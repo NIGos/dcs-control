@@ -1,6 +1,7 @@
 #pragma once
 
 #include "xrfg/fps_overlay_model.hpp"
+#include "xrfg/diagnostic_overlay_model.hpp"
 #include "xrfg/steamvr_delivery.hpp"
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -23,6 +24,11 @@ public:
         // presenter, which reads the vsync anchor from the same connection.
         SteamVrDelivery* delivery);
     ~OpenXrFpsOverlay();
+    // DCS VR Control diagnostic panel: the generation state shown on it. Called
+    // on the application's end-frame thread before application_frame.
+    void set_generation_status(const GenerationStatus& status) noexcept;
+    // Whether the diagnostic panel is currently toggled on (session only).
+    [[nodiscard]] bool diagnostic_visible() const noexcept;
     // Called on the application's end-frame thread, not the presenter thread.
     // Uploads at most 4 Hz; no explicit GPU fence wait, image-wait timeout zero.
     void application_frame(const XrFrameEndInfo* info) noexcept;

@@ -43,6 +43,7 @@ set(XRFG_NVIDIA_OPTICAL_FLOW_SDK_ROOT
     "Path to the NVIDIA Optical Flow SDK 5.0.7 root")
 
 add_library(xrfg_core STATIC
+    src/core/diagnostic_overlay_model.cpp
     src/core/fps_overlay_model.cpp
     src/core/image.cpp
     src/core/optical_flow.cpp
@@ -72,6 +73,14 @@ if(XRFG_BUILD_TESTS)
     add_executable(xrfg_fps_overlay_tests tests/fps_overlay_tests.cpp)
     target_link_libraries(xrfg_fps_overlay_tests PRIVATE xrfg_core)
     add_test(NAME xrfg_fps_overlay_tests COMMAND xrfg_fps_overlay_tests)
+    # DCS VR Control diagnostic panel model.
+    add_executable(xrfg_diagnostic_overlay_tests tests/diagnostic_overlay_tests.cpp)
+    target_link_libraries(xrfg_diagnostic_overlay_tests PRIVATE xrfg_core)
+    if(MSVC)
+        target_compile_options(xrfg_diagnostic_overlay_tests PRIVATE /W4 /permissive- /EHsc)
+        target_compile_definitions(xrfg_diagnostic_overlay_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME xrfg_diagnostic_overlay_tests COMMAND xrfg_diagnostic_overlay_tests)
 
     add_executable(xrfg_optical_flow_tests tests/optical_flow_tests.cpp)
     target_link_libraries(xrfg_optical_flow_tests PRIVATE xrfg_core)
@@ -290,6 +299,14 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         target_link_libraries(xrfg_openxr_fps_overlay_tests PRIVATE xrfg_fps_overlay)
         add_test(NAME xrfg_openxr_fps_overlay_d3d12 COMMAND xrfg_openxr_fps_overlay_tests)
         add_test(NAME xrfg_openxr_fps_overlay_d3d11 COMMAND xrfg_openxr_fps_overlay_tests d3d11)
+        # DCS VR Control diagnostic panel through the real overlay.
+        add_executable(xrfg_openxr_diagnostic_panel_tests tests/openxr_diagnostic_panel_tests.cpp)
+        target_link_libraries(xrfg_openxr_diagnostic_panel_tests PRIVATE xrfg_fps_overlay)
+        add_test(NAME xrfg_openxr_diagnostic_panel_d3d12 COMMAND xrfg_openxr_diagnostic_panel_tests)
+        add_test(NAME xrfg_openxr_diagnostic_panel_d3d11 COMMAND xrfg_openxr_diagnostic_panel_tests d3d11)
+        # The panel follows DCSVR_DIAG_* from the environment; keep the counter tests independent of the shell.
+        set_tests_properties(xrfg_openxr_fps_overlay_d3d12 xrfg_openxr_fps_overlay_d3d11 PROPERTIES
+            ENVIRONMENT "DCSVR_DIAG_OVERLAY=0;DCSVR_DIAG_HOTKEY=0:0")
     endif()
 
     add_library(XR_APILAYER_XRFrameBridge_diagnostic SHARED

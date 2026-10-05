@@ -26,6 +26,18 @@ template<class T> bool load(PFN_xrGetInstanceProcAddr get, XrInstance instance,
     output = reinterpret_cast<T>(function);
     return true;
 }
+// DCS VR Control passes these to the game. Missing or "0:0" leaves the panel
+// without a key; DCSVR_DIAG_OVERLAY=1 starts it visible. Neither is persisted.
+std::string environment(const char* name) {
+    char text[32]{};
+    const auto length = GetEnvironmentVariableA(name, text, sizeof(text));
+    return length > 0 && length < sizeof(text) ? std::string(text, length) : std::string();
+}
+bool game_in_foreground() noexcept {
+    const auto window = GetForegroundWindow();
+    DWORD process{};
+    return window && GetWindowThreadProcessId(window, &process) && process == GetCurrentProcessId();
+}
 }
 
 struct OpenXrFpsOverlay::Impl {
@@ -45,23 +57,23 @@ struct OpenXrFpsOverlay::Impl {
     PFN_xrReleaseSwapchainImage release{};
     PFN_xrGetSystemProperties system_properties{};
     std::filesystem::path ini;
-    std::mutex mutex;
+    mutable std::mutex mutex;
     FpsCounter counter;
+    // Application frames, for the panel's app -> out comparison.
+    FpsCounter application_counter;
     FpsOverlayPosition position{FpsOverlayPosition::upper_right};
     std::int64_t next_refresh{};
-    bool attempted{}, initialized{}, image_valid{}, acquired{}, waited{}, disabled{};
+    bool attempted{}, initialized{}, disabled{};
     // The number the overlay draws is what the headset received where that
     // can be known, and what was submitted everywhere else. Only SteamVR
     // reports the former. Borrowed: the session owns it, because the presenter
     // reads the vsync anchor from the same connection.
     SteamVrDelivery* delivery{};
     XrSpace space{};
-    XrSwapchain swapchain{};
-    std::uint32_t index{}, width{}, height{}, max_layers{};
+    std::uint32_t max_layers{}, max_width{}, max_height{};
     DXGI_FORMAT format{DXGI_FORMAT_UNKNOWN};
     OverlayPlacement placement{};
     bool placement_valid{};
-    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     ComPtr<ID3D12Device> device12;
     ComPtr<ID3D12CommandQueue> queue12;
     ComPtr<ID3D12Fence> fence12;
@@ -79,7 +91,25 @@ struct OpenXrFpsOverlay::Impl {
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
         std::uint64_t fence_value{};
     };
-    std::vector<Image> images;
+    // One small swapchain and its quad. The counter's is made with the
+    // overlay; the diagnostic panel's only when it is first shown, so a
+    // session that never opens it holds no extra swapchain.
+    struct Surface {
+        XrSwapchain swapchain{};
+        std::uint32_t index{}, width{}, height{};
+        bool attempted{}, ready{}, image_valid{}, acquired{}, waited{}, failed{};
+        XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        std::vector<Image> images;
+    };
+    Surface number;
+    Surface panel;
+    DiagnosticToggle toggle;
+    DiagnosticHotkey hotkey;
+    GenerationStatus generation;
+    OverlayPlacement panel_placement{};
+    HANDLE status_mapping{};
+    const DcsVrStatusV1* status_view{};
+    std::uint64_t next_status_open_ms{};
 
     ~Impl() {
         // Only teardown waits for this overlay's last upload. No global queue
@@ -93,80 +123,43 @@ struct OpenXrFpsOverlay::Impl {
             else result = S_FALSE;
             if (result == S_OK) WaitForSingleObject(event, INFINITE);
         }
-        if (swapchain && destroy_swapchain) destroy_swapchain(swapchain);
+        if (panel.swapchain && destroy_swapchain) destroy_swapchain(panel.swapchain);
+        if (number.swapchain && destroy_swapchain) destroy_swapchain(number.swapchain);
         if (space && destroy_space) destroy_space(space);
         if (event) CloseHandle(event);
+        if (status_view) UnmapViewOfFile(status_view);
+        if (status_mapping) CloseHandle(status_mapping);
     }
 
-    bool initialize(std::uint32_t eye_width) {
-        if (attempted) return initialized;
-        attempted = true;
-        if ((!device11 && (!device12 || !queue12)) || !system) return false;
-        if (!load(get, instance, "xrCreateReferenceSpace", create_space) ||
-            !load(get, instance, "xrDestroySpace", destroy_space) ||
-            !load(get, instance, "xrCreateSwapchain", create_swapchain) ||
-            !load(get, instance, "xrDestroySwapchain", destroy_swapchain) ||
-            !load(get, instance, "xrEnumerateSwapchainFormats", enumerate_formats) ||
-            !load(get, instance, "xrEnumerateSwapchainImages", enumerate_images) ||
-            !load(get, instance, "xrAcquireSwapchainImage", acquire) ||
-            !load(get, instance, "xrWaitSwapchainImage", wait) ||
-            !load(get, instance, "xrReleaseSwapchainImage", release) ||
-            !load(get, instance, "xrGetSystemProperties", system_properties)) return false;
-        XrSystemProperties properties{XR_TYPE_SYSTEM_PROPERTIES};
-        if (XR_FAILED(system_properties(instance, system, &properties))) return false;
-        max_layers = std::min(properties.graphicsProperties.maxLayerCount, 128u);
-        if (max_layers < 2) return false;
-        std::uint32_t count{};
-        if (XR_FAILED(enumerate_formats(session, 0, &count, nullptr)) || !count || count > 1024) return false;
-        std::vector<std::int64_t> formats(count);
-        if (XR_FAILED(enumerate_formats(session, count, &count, formats.data()))) return false;
-        for (auto candidate : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-                               DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB}) {
-            if (std::find(formats.begin(), formats.end(), candidate) != formats.end()) { format = candidate; break; }
-        }
-        if (format == DXGI_FORMAT_UNKNOWN) return false;
-        width = overlay_texture_width(eye_width);
-        height = width / 2;
-        if (width > properties.graphicsProperties.maxSwapchainImageWidth ||
-            height > properties.graphicsProperties.maxSwapchainImageHeight) return false;
-        XrReferenceSpaceCreateInfo space_info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
-        space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
-        space_info.poseInReferenceSpace.orientation.w = 1;
-        if (XR_FAILED(create_space(session, &space_info, &space))) return false;
+    bool create_surface(Surface& surface, std::uint32_t surface_width, std::uint32_t surface_height) {
+        if (surface.attempted) return surface.ready;
+        surface.attempted = true;
+        if (surface_width > max_width || surface_height > max_height) return false;
         XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
         info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
             XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
         info.format = format;
         info.sampleCount = info.faceCount = info.arraySize = info.mipCount = 1;
-        info.width = width;
-        info.height = height;
-        if (XR_FAILED(create_swapchain(session, &info, &swapchain))) return false;
-        if (XR_FAILED(enumerate_images(swapchain, 0, &count, nullptr)) || !count || count > 64) return false;
-        images.resize(count);
-        event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!event) return false;
+        info.width = surface_width;
+        info.height = surface_height;
+        if (XR_FAILED(create_swapchain(session, &info, &surface.swapchain))) { surface.swapchain = XR_NULL_HANDLE; return false; }
+        std::uint32_t count{};
+        if (XR_FAILED(enumerate_images(surface.swapchain, 0, &count, nullptr)) || !count || count > 64) return false;
+        surface.images.resize(count);
         if (device11) {
             std::vector<XrSwapchainImageD3D11KHR> buffers(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
-            if (XR_FAILED(enumerate_images(swapchain, count, &count,
+            if (XR_FAILED(enumerate_images(surface.swapchain, count, &count,
                 reinterpret_cast<XrSwapchainImageBaseHeader*>(buffers.data())))) return false;
-            for (std::size_t i = 0; i < images.size(); ++i) {
-                images[i].texture11 = buffers[i].texture;
-                if (!images[i].texture11) return false;
+            for (std::size_t i = 0; i < surface.images.size(); ++i) {
+                surface.images[i].texture11 = buffers[i].texture;
+                if (!surface.images[i].texture11) return false;
             }
-            ComPtr<ID3D11DeviceContext> immediate;
-            device11->GetImmediateContext(&immediate);
-            if (!immediate || FAILED(immediate.As(&context11))) return false;
-            immediate.As(&multithread11);
-            ComPtr<ID3D11Device5> device5;
-            if (FAILED(device11.As(&device5)) || FAILED(device5->CreateFence(
-                0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence11)))) return false;
         } else {
             std::vector<XrSwapchainImageD3D12KHR> buffers(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
-            if (XR_FAILED(enumerate_images(swapchain, count, &count,
+            if (XR_FAILED(enumerate_images(surface.swapchain, count, &count,
                 reinterpret_cast<XrSwapchainImageBaseHeader*>(buffers.data())))) return false;
-            if (FAILED(device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence12)))) return false;
-            for (std::size_t i = 0; i < images.size(); ++i) {
-                auto& image = images[i];
+            for (std::size_t i = 0; i < surface.images.size(); ++i) {
+                auto& image = surface.images[i];
                 image.texture12 = buffers[i].texture;
                 if (!image.texture12) return false;
                 const auto desc = image.texture12->GetDesc();
@@ -187,40 +180,96 @@ struct OpenXrFpsOverlay::Impl {
                         nullptr, IID_PPV_ARGS(&image.list))) || FAILED(image.list->Close())) return false;
             }
         }
-        quad.space = space;
-        quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        quad.subImage.swapchain = swapchain;
-        quad.subImage.imageRect.extent = {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)};
-        quad.pose.orientation.w = 1;
+        surface.width = surface_width;
+        surface.height = surface_height;
+        surface.quad.space = space;
+        surface.quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        surface.quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        surface.quad.subImage.swapchain = surface.swapchain;
+        surface.quad.subImage.imageRect.extent = {static_cast<std::int32_t>(surface_width), static_cast<std::int32_t>(surface_height)};
+        surface.quad.pose.orientation.w = 1;
+        surface.ready = true;
+        return true;
+    }
+
+    bool initialize(std::uint32_t eye_width) {
+        if (attempted) return initialized;
+        attempted = true;
+        if ((!device11 && (!device12 || !queue12)) || !system) return false;
+        if (!load(get, instance, "xrCreateReferenceSpace", create_space) ||
+            !load(get, instance, "xrDestroySpace", destroy_space) ||
+            !load(get, instance, "xrCreateSwapchain", create_swapchain) ||
+            !load(get, instance, "xrDestroySwapchain", destroy_swapchain) ||
+            !load(get, instance, "xrEnumerateSwapchainFormats", enumerate_formats) ||
+            !load(get, instance, "xrEnumerateSwapchainImages", enumerate_images) ||
+            !load(get, instance, "xrAcquireSwapchainImage", acquire) ||
+            !load(get, instance, "xrWaitSwapchainImage", wait) ||
+            !load(get, instance, "xrReleaseSwapchainImage", release) ||
+            !load(get, instance, "xrGetSystemProperties", system_properties)) return false;
+        XrSystemProperties properties{XR_TYPE_SYSTEM_PROPERTIES};
+        if (XR_FAILED(system_properties(instance, system, &properties))) return false;
+        max_layers = std::min(properties.graphicsProperties.maxLayerCount, 128u);
+        max_width = properties.graphicsProperties.maxSwapchainImageWidth;
+        max_height = properties.graphicsProperties.maxSwapchainImageHeight;
+        if (max_layers < 2) return false;
+        std::uint32_t count{};
+        if (XR_FAILED(enumerate_formats(session, 0, &count, nullptr)) || !count || count > 1024) return false;
+        std::vector<std::int64_t> formats(count);
+        if (XR_FAILED(enumerate_formats(session, count, &count, formats.data()))) return false;
+        for (auto candidate : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                               DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB}) {
+            if (std::find(formats.begin(), formats.end(), candidate) != formats.end()) { format = candidate; break; }
+        }
+        if (format == DXGI_FORMAT_UNKNOWN) return false;
+        const auto width = overlay_texture_width(eye_width);
+        if (width > max_width || width / 2 > max_height) return false;
+        XrReferenceSpaceCreateInfo space_info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+        space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+        space_info.poseInReferenceSpace.orientation.w = 1;
+        if (XR_FAILED(create_space(session, &space_info, &space))) return false;
+        event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!event) return false;
+        if (device11) {
+            ComPtr<ID3D11DeviceContext> immediate;
+            device11->GetImmediateContext(&immediate);
+            if (!immediate || FAILED(immediate.As(&context11))) return false;
+            immediate.As(&multithread11);
+            ComPtr<ID3D11Device5> device5;
+            if (FAILED(device11.As(&device5)) || FAILED(device5->CreateFence(
+                0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence11)))) return false;
+        } else if (FAILED(device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence12)))) {
+            return false;
+        }
+        if (!create_surface(number, width, width / 2)) return false;
         initialized = true;
         return true;
     }
 
-    bool upload(const FpsSnapshot& snapshot) {
-        if (!acquired) {
+    // Uploads one image of `surface`. A failure disables only that surface.
+    bool upload(Surface& surface, const std::vector<std::uint32_t>& pixels) {
+        if (surface.failed || !surface.ready) return false;
+        if (pixels.size() != static_cast<std::size_t>(surface.width) * surface.height) return false;
+        if (!surface.acquired) {
             XrSwapchainImageAcquireInfo info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-            if (XR_FAILED(acquire(swapchain, &info, &index))) { disabled = true; return false; }
-            acquired = true;
-            waited = false;
+            if (XR_FAILED(acquire(surface.swapchain, &info, &surface.index))) { surface.failed = true; return false; }
+            surface.acquired = true;
+            surface.waited = false;
         }
-        if (index >= images.size()) { disabled = true; return false; }
-        if (!waited) {
+        if (surface.index >= surface.images.size()) { surface.failed = true; return false; }
+        if (!surface.waited) {
             XrSwapchainImageWaitInfo info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
             info.timeout = 0;
-            const auto result = wait(swapchain, &info);
+            const auto result = wait(surface.swapchain, &info);
             // XR_TIMEOUT_EXPIRED is positive, but does NOT grant ownership.
             if (result == XR_TIMEOUT_EXPIRED) return false;
-            if (result != XR_SUCCESS) { disabled = true; return false; }
-            waited = true;
+            if (result != XR_SUCCESS) { surface.failed = true; return false; }
+            surface.waited = true;
         }
-        auto& image = images[index];
+        auto& image = surface.images[surface.index];
         const auto completed = fence12 ? fence12->GetCompletedValue() : fence11->GetCompletedValue();
-        if (completed == UINT64_MAX) { disabled = true; return false; }
+        if (completed == UINT64_MAX) { surface.failed = true; return false; }
         if (completed < image.fence_value) return false;
-        const bool bgra = format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-        const auto pixels = rasterize_fps_overlay(width, height, snapshot, bgra);
-        if (pixels.empty()) return false;
+        const auto width = surface.width, height = surface.height;
         HRESULT result = S_OK;
         const auto value = next_fence++;
         if (device11) {
@@ -233,11 +282,11 @@ struct OpenXrFpsOverlay::Impl {
             if (multithread11) multithread11->Leave();
         } else {
             if (FAILED(image.allocator->Reset()) || FAILED(image.list->Reset(image.allocator.Get(), nullptr))) {
-                disabled = true; return false;
+                surface.failed = true; return false;
             }
             void* mapped{};
             const D3D12_RANGE empty{};
-            if (FAILED(image.upload->Map(0, &empty, &mapped))) { disabled = true; return false; }
+            if (FAILED(image.upload->Map(0, &empty, &mapped))) { surface.failed = true; return false; }
             for (std::uint32_t row = 0; row < height; ++row)
                 std::memcpy(static_cast<std::uint8_t*>(mapped) + image.footprint.Offset +
                     static_cast<std::size_t>(row) * image.footprint.Footprint.RowPitch,
@@ -259,23 +308,52 @@ struct OpenXrFpsOverlay::Impl {
             image.list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
             std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
             image.list->ResourceBarrier(1, &barrier);
-            if (FAILED(image.list->Close())) { disabled = true; return false; }
+            if (FAILED(image.list->Close())) { surface.failed = true; return false; }
             ID3D12CommandList* lists[]{image.list.Get()};
             queue12->ExecuteCommandLists(1, lists);
             result = queue12->Signal(fence12.Get(), value);
         }
-        if (FAILED(result)) { disabled = true; return false; }
+        if (FAILED(result)) { surface.failed = true; return false; }
         last_fence = image.fence_value = value;
         XrSwapchainImageReleaseInfo info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        if (XR_FAILED(release(swapchain, &info))) { disabled = true; return false; }
-        acquired = waited = false;
-        image_valid = true;
+        if (XR_FAILED(release(surface.swapchain, &info))) { surface.failed = true; return false; }
+        surface.acquired = surface.waited = false;
+        surface.image_valid = true;
         return true;
+    }
+
+    bool bgra() const noexcept {
+        return format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    }
+
+    // Cheeky's status block, opened lazily and retried once a second while absent.
+    void read_status(DiagnosticInputs& inputs) noexcept {
+        const auto tick = GetTickCount64();
+        if (!status_view && tick >= next_status_open_ms) {
+            next_status_open_ms = tick + 1000;
+            const auto name = L"Local\\DcsVrControlStatus-" + std::to_wstring(GetCurrentProcessId());
+            status_mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
+            if (status_mapping) {
+                status_view = static_cast<const DcsVrStatusV1*>(
+                    MapViewOfFile(status_mapping, FILE_MAP_READ, 0, 0, sizeof(DcsVrStatusV1)));
+                if (!status_view) { CloseHandle(status_mapping); status_mapping = nullptr; }
+            }
+        }
+        if (!status_view) return;
+        inputs.cheeky_present = load_dcsvr_status(*status_view, inputs.cheeky);
+        inputs.cheeky_fresh = inputs.cheeky_present && inputs.cheeky.publish_tick_ms <= tick &&
+            tick - inputs.cheeky.publish_tick_ms <= kDcsVrStatusStaleMs;
     }
 
     void application_frame(const XrFrameEndInfo* info) {
         const auto now = now_ns();
         if (!info || info->type != XR_TYPE_FRAME_END_INFO) return;
+        application_counter.submitted(now, false);
+        // Every frame, so a short press is not missed between refreshes.
+        if (hotkey.virtual_key && toggle.poll(diagnostic_hotkey_down(hotkey,
+                [](unsigned key) { return (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0; }),
+                game_in_foreground()))
+            next_refresh = now;
         if (now < next_refresh) return;
         next_refresh = now + 250'000'000;
         std::array<wchar_t, 32> setting{};
@@ -284,7 +362,9 @@ struct OpenXrFpsOverlay::Impl {
         std::string value;
         for (wchar_t c : setting) { if (!c) break; value += c < 128 ? static_cast<char>(c) : '?'; }
         position = parse_overlay_position(value);
-        if (position == FpsOverlayPosition::off || disabled || !info->layerCount || !info->layers) return;
+        const bool counter_on = position != FpsOverlayPosition::off;
+        const bool panel_on = toggle.visible();
+        if ((!counter_on && !panel_on) || disabled || !info->layerCount || !info->layers) return;
         float left = -1, right = 1, down = -1, up = 1;
         std::uint32_t eye_width = 0;
         for (std::uint32_t i = 0; i < info->layerCount; ++i) {
@@ -314,8 +394,11 @@ struct OpenXrFpsOverlay::Impl {
             }
         }
         if (!eye_width) return;
-        placement = overlay_placement(position, left, right, down, up);
-        placement_valid = true;
+        if (counter_on) {
+            placement = overlay_placement(position, left, right, down, up);
+            placement_valid = true;
+        }
+        panel_placement = diagnostic_panel_placement(position, left, right, down, up);
         if (!initialize(eye_width)) return;
         // A quad layer in front of the view, which the runtime composites in
         // the order the layer list gives. An application that submits its own
@@ -324,15 +407,30 @@ struct OpenXrFpsOverlay::Impl {
         // head turns enough to move it off. Reproduced in Callisto Protocol,
         // and reported as the counter vanishing, so rule it out before
         // suspecting the upload path.
-        quad.pose.position = {placement.x, placement.y, placement.z};
-        quad.size = {placement.width, placement.height};
         auto snapshot = counter.snapshot(now);
         if (delivery) {
             if (const auto received = delivery->delivered_fps(now)) {
                 snapshot.submitted_fps = delivered_new_images(*received, snapshot);
             }
         }
-        upload(snapshot);
+        if (counter_on) {
+            number.quad.pose.position = {placement.x, placement.y, placement.z};
+            number.quad.size = {placement.width, placement.height};
+            upload(number, rasterize_fps_overlay(number.width, number.height, snapshot, bgra()));
+        }
+        if (panel_on && create_surface(panel, kDiagnosticPanelWidth, kDiagnosticPanelHeight)) {
+            panel.quad.pose.position = {panel_placement.x, panel_placement.y, panel_placement.z};
+            panel.quad.size = {panel_placement.width, panel_placement.height};
+            DiagnosticInputs inputs;
+            inputs.output_fps = snapshot.submitted_fps;
+            inputs.app_fps = application_counter.snapshot(now).submitted_fps;
+            inputs.generating = snapshot.active;
+            inputs.generation = generation;
+            inputs.hotkey = hotkey;
+            read_status(inputs);
+            upload(panel, rasterize_diagnostic_panel(panel.width, panel.height,
+                format_diagnostic_lines(inputs), bgra()));
+        }
     }
 };
 
@@ -346,6 +444,8 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
     impl_->device12 = device12; impl_->queue12 = queue12; impl_->device11 = device11;
     impl_->ini = ini;
     impl_->delivery = delivery;
+    if (!parse_diagnostic_hotkey(environment("DCSVR_DIAG_HOTKEY"), impl_->hotkey)) impl_->hotkey = {};
+    impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
 }
 OpenXrFpsOverlay::~OpenXrFpsOverlay() = default;
 
@@ -353,10 +453,20 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
     try { std::scoped_lock lock(impl_->mutex); impl_->application_frame(info); }
     catch (...) { /* Overlay is optional: never fail the game's frame. */ }
 }
+void OpenXrFpsOverlay::set_generation_status(const GenerationStatus& status) noexcept {
+    std::scoped_lock lock(impl_->mutex);
+    impl_->generation = status;
+}
+bool OpenXrFpsOverlay::diagnostic_visible() const noexcept {
+    std::scoped_lock lock(impl_->mutex);
+    return impl_->toggle.visible();
+}
 void OpenXrFpsOverlay::reset_metrics() noexcept {
     std::scoped_lock lock(impl_->mutex);
     impl_->counter.reset();
-    impl_->image_valid = false;
+    impl_->application_counter.reset();
+    impl_->number.image_valid = false;
+    impl_->panel.image_valid = false;
     impl_->next_refresh = 0;
     impl_->placement_valid = false;
 }
@@ -364,8 +474,10 @@ void OpenXrFpsOverlay::reset_metrics() noexcept {
 void OpenXrFpsOverlay::suspend() noexcept {
     std::scoped_lock lock(impl_->mutex);
     impl_->disabled = true;
-    impl_->image_valid = false;
+    impl_->number.image_valid = false;
+    impl_->panel.image_valid = false;
     impl_->counter.reset();
+    impl_->application_counter.reset();
 }
 
 FpsSnapshot OpenXrFpsOverlay::metrics() const noexcept {
@@ -375,7 +487,8 @@ FpsSnapshot OpenXrFpsOverlay::metrics() const noexcept {
 
 std::optional<OverlayPlacement> OpenXrFpsOverlay::marker_placement() const noexcept {
     std::scoped_lock lock(impl_->mutex);
-    if (impl_->disabled || impl_->position == FpsOverlayPosition::off || !impl_->placement_valid)
+    if (impl_->disabled || impl_->number.failed || impl_->position == FpsOverlayPosition::off ||
+        !impl_->placement_valid)
         return std::nullopt;
     return impl_->placement;
 }
@@ -387,18 +500,25 @@ XrResult OpenXrFpsOverlay::end_frame(
     XrFrameEndInfo composed{};
     const bool nonempty = info && info->type == XR_TYPE_FRAME_END_INFO && info->layers && info->layerCount;
     const XrFrameEndInfo* submitted = info;
-    if (nonempty && impl_->initialized && impl_->image_valid && !impl_->disabled &&
-        impl_->position != FpsOverlayPosition::off && info->layerCount < impl_->max_layers) {
+    auto& impl = *impl_;
+    const bool usable = nonempty && impl.initialized && !impl.disabled;
+    const bool add_number = usable && impl.number.image_valid && !impl.number.failed &&
+        impl.position != FpsOverlayPosition::off;
+    const bool add_panel = usable && impl.panel.ready && impl.panel.image_valid && !impl.panel.failed &&
+        impl.toggle.visible();
+    std::uint32_t room = usable && info->layerCount < impl.max_layers ? impl.max_layers - info->layerCount : 0;
+    if (room && (add_number || add_panel)) {
         std::copy_n(info->layers, info->layerCount, layers.begin());
-        layers[info->layerCount] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&impl_->quad);
         composed = *info; // Preserve every app layer, next chain and display time.
         composed.layers = layers.data();
-        ++composed.layerCount;
+        // The counter keeps its place; the panel goes on top when there is room for it.
+        if (add_number && room) { layers[composed.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&impl.number.quad); --room; }
+        if (add_panel && room) { layers[composed.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&impl.panel.quad); --room; }
         submitted = &composed;
     }
-    const auto result = impl_->downstream_end(impl_->session, submitted);
+    const auto result = impl.downstream_end(impl.session, submitted);
     if (result == XR_SUCCESS && nonempty)
-        impl_->counter.submitted(now_ns(), synthetic, new_content);
+        impl.counter.submitted(now_ns(), synthetic, new_content);
     return result;
 }
 

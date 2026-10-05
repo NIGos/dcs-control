@@ -10751,6 +10751,18 @@ XrResult layer_end_frame_impl(
     }
     if (state->fps_overlay && !manually_disarmed) {
         std::scoped_lock gpu_lock(state->gpu_mutex);
+        // DCS VR Control diagnostic panel: what generation is doing now, as
+        // apply_embedded_control just left it.
+        xrfg::GenerationStatus generation;
+        generation.known = true;
+        generation.enabled = state->menu_enabled.load();
+        generation.nvidia =
+            state->optical_flow_backend == xrfg::D3D12OpticalFlowBackend::nvidia;
+        generation.nvidia_unavailable = state->nvidia_backend_unavailable;
+        generation.budget_exhausted =
+            state->generation_budget_exhausted.load(std::memory_order_acquire);
+        generation.multiplier = state->frames_per_application_frame.load();
+        state->fps_overlay->set_generation_status(generation);
         state->fps_overlay->application_frame(end_info);
     }
 
