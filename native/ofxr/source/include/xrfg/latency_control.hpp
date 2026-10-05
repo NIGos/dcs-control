@@ -210,11 +210,28 @@ Nanoseconds rebase_display_time_correction(
 //             max_downshift_window), with no missed slot in it (the layer
 //             reports missed slots in 2X only: in 3X they are the release
 //             delay probing), and at least nine frames in ten judged.
-//   2X -> 3X  p90 value > two periods, or upshift_late_events missed slots,
-//             over the last upshift_window (0.75 s).
+//   2X -> 3X  p90 value > two periods over the last upshift_window (0.75 s),
+//             or upshift_late_episodes episodes of missed slots over the
+//             last upshift_late_window (2 s).
 //
 // Never within min_dwell of the previous switch, and samples within settle of
 // a switch are not counted: the pipeline re-phases once on a switch.
+//
+// DCS VR Control (0005): one hitch is not a trend. Live DCS flights in 2X
+// with p90 work of 12-16 ms (of a 22.2 ms budget) went back to 3X every time
+// a single application frame ran long - 52, 72 or 100 ms, terrain streaming
+// or a view change - because that one frame left two first synthetics
+// unwritten 20 ms apart, and two missed slots in 0.75 s was the whole test.
+// Each such switch re-phases the pipeline, moves the display time the
+// application is told by a whole period or two, and is followed by a
+// downshift a few seconds later: a hitch became four. Missed slots now count
+// as episodes - every miss within late_episode_gap of the first miss of an
+// episode belongs to it - and it takes several episodes within a longer
+// window. An application that really cannot hold 2X misses a slot every few
+// frames and gets there within a few hundred milliseconds, and its p90 work
+// says so as well. Frames longer than stall (a pause, a loading screen, a
+// menu: one sample of 15 s was seen) say nothing about the rate an
+// application can hold and are not counted at all.
 struct AdaptiveConfig {
     double downshift_fraction{0.85};
     Nanoseconds downshift_window{3 * kSecond};
@@ -224,7 +241,10 @@ struct AdaptiveConfig {
     Nanoseconds settle{1 * kSecond};
     // An upshift this soon after a downshift is a flap.
     Nanoseconds flap_window{20 * kSecond};
-    std::uint32_t upshift_late_events{2};
+    Nanoseconds late_episode_gap{100 * kMillisecond};
+    Nanoseconds upshift_late_window{2 * kSecond};
+    std::uint32_t upshift_late_episodes{3};
+    Nanoseconds stall{250 * kMillisecond};
     std::uint32_t min_samples_down{20};
     std::uint32_t min_samples_up{6};
 };
@@ -247,6 +267,8 @@ struct AdaptiveStats {
     Nanoseconds p90{-1};
     // Judged frames.
     std::uint32_t samples{};
+    // Episodes of missed slots (DCS VR Control 0005: not single misses; see
+    // AdaptiveConfig).
     std::uint32_t late{};
     // Each component on its own, -1 without samples.
     Nanoseconds cpu_p90{-1};
@@ -272,11 +294,14 @@ public:
     // Starts (or restarts) in `mode` at `now`; the dwell counts from here.
     void start(std::uint32_t mode, Nanoseconds now) noexcept;
     // One application frame: its CPU time and its GPU time (negative: not
-    // measured). A negative CPU time is ignored.
+    // measured). A negative CPU time is ignored, and so is a frame either of
+    // whose times is over the stall bound.
     void add_frame(Nanoseconds at, Nanoseconds cpu, Nanoseconds gpu) noexcept;
     // One frame's pipeline latency, release to first synthetic written.
     // Diagnostic, and the fallback for frames without a GPU figure.
     void add_latency(Nanoseconds at, Nanoseconds latency) noexcept;
+    // Missed slots at `at`. Counted as episodes: one that falls within
+    // late_episode_gap of the first miss of the current episode belongs to it.
     void add_late(Nanoseconds at, std::uint32_t count = 1) noexcept;
     [[nodiscard]] AdaptiveDecision evaluate(
         Nanoseconds now, Nanoseconds period) const noexcept;
@@ -308,6 +333,7 @@ private:
     std::array<Nanoseconds, kWorkSamples> latency_{};
     std::size_t latency_count_{};
     std::size_t latency_next_{};
+    // Each entry is the first miss of an episode.
     std::array<Nanoseconds, kLateEvents> late_at_{};
     std::size_t late_count_{};
     std::size_t late_next_{};

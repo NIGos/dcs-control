@@ -261,6 +261,10 @@ void AdaptiveFrameGenController::add_frame(
     if (cpu < 0) {
         return;
     }
+    // DCS VR Control (0005): a stall is not a rate; see AdaptiveConfig.
+    if (cpu > config_.stall || gpu > config_.stall) {
+        return;
+    }
     frame_at_[frame_next_] = at;
     cpu_[frame_next_] = cpu;
     gpu_[frame_next_] = gpu < 0 ? -1 : gpu;
@@ -270,7 +274,7 @@ void AdaptiveFrameGenController::add_frame(
 
 void AdaptiveFrameGenController::add_latency(
     Nanoseconds at, Nanoseconds latency) noexcept {
-    if (latency < 0) {
+    if (latency < 0 || latency > config_.stall) {
         return;
     }
     latency_at_[latency_next_] = at;
@@ -280,11 +284,22 @@ void AdaptiveFrameGenController::add_latency(
 }
 
 void AdaptiveFrameGenController::add_late(Nanoseconds at, std::uint32_t count) noexcept {
-    for (std::uint32_t index = 0; index < count; ++index) {
-        late_at_[late_next_] = at;
-        late_next_ = (late_next_ + 1) % kLateEvents;
-        late_count_ = std::min(late_count_ + 1, kLateEvents);
+    if (count == 0) {
+        return;
     }
+    // DCS VR Control (0005): an episode, not a count. Anchored at its first
+    // miss rather than extended by each one, so misses that keep coming open
+    // a new episode every late_episode_gap.
+    if (late_count_ != 0) {
+        const Nanoseconds episode =
+            late_at_[(late_next_ + kLateEvents - 1) % kLateEvents];
+        if (at >= episode && at - episode < config_.late_episode_gap) {
+            return;
+        }
+    }
+    late_at_[late_next_] = at;
+    late_next_ = (late_next_ + 1) % kLateEvents;
+    late_count_ = std::min(late_count_ + 1, kLateEvents);
 }
 
 namespace {
@@ -381,10 +396,12 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
     }
     decision.threshold = two_periods;
     decision.stats = stats(now, config_.upshift_window);
+    // Missed slots over their own, longer window (0005).
+    decision.stats.late = stats(now, config_.upshift_late_window).late;
     if (now - last_switch_ < config_.min_dwell) {
         return decision;
     }
-    if (decision.stats.late >= config_.upshift_late_events) {
+    if (decision.stats.late >= config_.upshift_late_episodes) {
         decision.target = 3;
         decision.reason = AdaptiveReason::late;
     } else if (decision.stats.samples >= config_.min_samples_up &&

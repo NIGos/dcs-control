@@ -611,6 +611,100 @@ void adaptive_tests() {
             decision.stats.limiter == AdaptiveLimiter::cpu, "CPU-bound upshift");
     }
     {
+        // DCS VR Control (0005), the live flights' shape: steady 2X at 12-16
+        // ms of work, with one long application frame now and then (52, 72,
+        // 100 ms) that leaves two first synthetics unwritten 20 ms apart.
+        // That used to be the whole test for 2X -> 3X; it is one episode now.
+        AdaptiveFrameGenController controller;
+        controller.start(2, start);
+        Nanoseconds now = start;
+        AdaptiveDecision decision{};
+        bool moved = false;
+        std::uint32_t frame = 0;
+        while (now < start + 60 * kSecond && !moved) {
+            ++frame;
+            // A hitch every 7 s: one 72 ms frame, then two misses 20 ms apart.
+            const bool hitch = frame % 315 == 0;
+            now += hitch ? 72 * kMillisecond : 2 * kPeriod;
+            controller.add_frame(now, hitch ? 70 * kMillisecond : 14 * kMillisecond, 15 * kMillisecond);
+            if (hitch) {
+                controller.add_late(now);
+                controller.add_late(now + 20 * kMillisecond);
+            }
+            decision = controller.evaluate(now, kPeriod);
+            moved = decision.target != 0;
+        }
+        require(!moved, "single hitches do not leave 2X");
+        require(controller.stats(now, 60 * kSecond).late >= 5, "each hitch is one episode");
+    }
+    {
+        // A longer hitch, misses over 150 ms: two episodes, still not enough.
+        AdaptiveFrameGenController controller;
+        controller.start(2, start);
+        const Nanoseconds at = start + 10 * kSecond;
+        controller.add_late(at);
+        controller.add_late(at + 50 * kMillisecond);
+        controller.add_late(at + 99 * kMillisecond);
+        controller.add_late(at + 150 * kMillisecond);
+        const auto stats = controller.stats(at + kSecond, 2 * kSecond);
+        require(stats.late == 2, "misses within the gap of an episode's first belong to it");
+        require(controller.evaluate(at + 200 * kMillisecond, kPeriod).target == 0, "two episodes stay in 2X");
+        // A third, distinct one inside the window: the trouble is sustained.
+        controller.add_late(at + 900 * kMillisecond);
+        const auto decision = controller.evaluate(at + 900 * kMillisecond, kPeriod);
+        require(decision.target == 3 && decision.reason == AdaptiveReason::late && decision.stats.late == 3,
+            "three episodes in the late window go to 3X");
+        // The same three spread wider than the window do not.
+        AdaptiveFrameGenController spread;
+        spread.start(2, start);
+        spread.add_late(at);
+        spread.add_late(at + kSecond);
+        spread.add_late(at + 2100 * kMillisecond);
+        require(spread.evaluate(at + 2100 * kMillisecond, kPeriod).target == 0, "episodes outside the window");
+    }
+    {
+        // An application that cannot hold 2X misses continuously: one miss
+        // every 50 ms is an episode every 100 ms, and it leaves 2X as soon as
+        // the dwell allows.
+        AdaptiveFrameGenController controller;
+        controller.start(2, start);
+        Nanoseconds now = start;
+        AdaptiveDecision decision{};
+        while (now < start + 10 * kSecond && decision.target == 0) {
+            now += 50 * kMillisecond;
+            controller.add_frame(now, 14 * kMillisecond, 15 * kMillisecond);
+            controller.add_late(now);
+            decision = controller.evaluate(now, kPeriod);
+        }
+        require(decision.target == 3 && decision.reason == AdaptiveReason::late, "sustained misses go to 3X");
+        require(now - start < 5 * kSecond + 100 * kMillisecond, "right after the dwell");
+    }
+    {
+        // A stall (a pause, a loading screen) is not a rate: its frame is not
+        // a sample, in either direction.
+        AdaptiveFrameGenController controller;
+        controller.start(2, start);
+        Nanoseconds now = start + 10 * kSecond;
+        for (int i = 0; i < 5; ++i) {
+            now += 2 * kPeriod;
+            controller.add_frame(now, 14 * kMillisecond, 15 * kMillisecond);
+        }
+        now += 15 * kSecond;
+        controller.add_frame(now, 15 * kSecond, 15 * kSecond);
+        controller.add_latency(now, 15 * kSecond);
+        for (int i = 0; i < 2; ++i) {
+            now += 2 * kPeriod;
+            controller.add_frame(now, 14 * kMillisecond, 15 * kMillisecond);
+        }
+        const auto stats = controller.stats(now, 20 * kSecond);
+        require(stats.frames == 7 && stats.p90 == 15 * kMillisecond && stats.latency_p90 == -1,
+            "stall frames are not counted");
+        require(controller.evaluate(now, kPeriod).target == 0, "a stall does not leave 2X");
+        // But a frame of 200 ms, under the stall bound, is still evidence.
+        controller.add_frame(now + 1, 200 * kMillisecond, 15 * kMillisecond);
+        require(controller.stats(now + 1, 20 * kSecond).frames == 8, "slow frames count");
+    }
+    {
         // Steady 2X with margin stays there.
         AdaptiveFrameGenController controller;
         controller.start(2, start);
