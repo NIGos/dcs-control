@@ -101,6 +101,7 @@ struct GenerationStatus {
     bool nvidia_unavailable{}; // NVIDIA failed to initialise; FidelityFX took over
     bool budget_exhausted{};   // runtime refused private swapchains: pass-through
     std::uint32_t multiplier{2};
+    bool adaptive{};           // [ofxr] adaptive_frame_gen: the multiplier is chosen live
 };
 
 enum class DiagnosticColor : std::uint8_t { white, green, amber, grey, red };

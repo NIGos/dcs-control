@@ -94,6 +94,22 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_triple_frame_gen(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS VR Control. `[ofxr] adaptive_frame_gen`: the session moves between 2X
+// and 3X on its own, from the application's measured work per frame; the
+// triple_frame_gen value is the mode it starts in, and a change of it while
+// the session runs is taken as the user's choice: the session switches to it
+// and the adaptive dwell starts over from there. Off unless set to 1. Read at
+// xrCreateSession, where it reserves what 3X needs, and then followed live.
+[[nodiscard]] bool read_adaptive_frame_gen(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS VR Control. `[ofxr] display_time_correction`: the display time the
+// application is told under the presenter names the scanout its real frame
+// actually lands on (measured), so it predicts its head pose for when the
+// frame is shown. On unless set to 0. Read once per session.
+[[nodiscard]] bool read_display_time_correction(
+    const std::filesystem::path& module_directory) noexcept;
+
 // Held by every running session that cannot follow the "3X Frame Gen"
 // switch live - one started with "Prefer FPS over latency" off, or one the
 // runtime's swapchain limit pushed back to a single synthetic. The tray asks

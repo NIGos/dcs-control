@@ -46,6 +46,7 @@ add_library(xrfg_core STATIC
     src/core/diagnostic_overlay_model.cpp
     src/core/fps_overlay_model.cpp
     src/core/image.cpp
+    src/core/latency_control.cpp
     src/core/optical_flow.cpp
     src/core/pose.cpp)
 target_include_directories(xrfg_core PUBLIC include)
@@ -81,6 +82,15 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_diagnostic_overlay_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_diagnostic_overlay_tests COMMAND xrfg_diagnostic_overlay_tests)
+    # DCS VR Control latency controls: 3X release delay, told display time,
+    # adaptive 2X/3X.
+    add_executable(xrfg_latency_control_tests tests/latency_control_tests.cpp)
+    target_link_libraries(xrfg_latency_control_tests PRIVATE xrfg_core)
+    if(MSVC)
+        target_compile_options(xrfg_latency_control_tests PRIVATE /W4 /permissive- /EHsc)
+        target_compile_definitions(xrfg_latency_control_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME xrfg_latency_control_tests COMMAND xrfg_latency_control_tests)
 
     add_executable(xrfg_optical_flow_tests tests/optical_flow_tests.cpp)
     target_link_libraries(xrfg_optical_flow_tests PRIVATE xrfg_core)
@@ -764,6 +774,61 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             set_tests_properties(xrfg_layer_vulkan_${depth} PROPERTIES
                 TIMEOUT 60
                 SKIP_REGULAR_EXPRESSION "SKIP: no Vulkan implementation on this machine")
+        endforeach()
+
+        # DCS VR Control: the display time the application is told under the
+        # presenter is its real frame's presentation time, once measured, in
+        # each shape: 2X with the deeper pipeline (the shipped default), 2X
+        # shallow and 3X. On a fake runtime paced like a display.
+        add_test(
+            NAME xrfg_layer_display_time_deep
+            COMMAND xrfg_layer_call_chain
+                $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>
+                "${CMAKE_CURRENT_BINARY_DIR}/xrfg-layer-display-time-deep.log"
+                dcs-latency)
+        set_tests_properties(xrfg_layer_display_time_deep PROPERTIES TIMEOUT 60)
+        foreach(shape shallow triple)
+            if(shape STREQUAL "shallow")
+                set(shape_ini "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_shallow_pipeline.ini")
+            else()
+                set(shape_ini "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_triple_frame_gen.ini")
+            endif()
+            add_test(
+                NAME xrfg_layer_display_time_${shape}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DPIPELINE_INI=${shape_ini}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/display-time-${shape}"
+                    "-DMODE=dcs-latency"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+            set_tests_properties(xrfg_layer_display_time_${shape} PROPERTIES TIMEOUT 120)
+        endforeach()
+        # Adaptive 2X/3X: 3X -> 2X on headroom, back to 3X when the
+        # application turns heavy, through the live switch.
+        add_test(
+            NAME xrfg_layer_adaptive_frame_gen
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DADAPTIVE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-frame-gen"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_frame_gen.cmake")
+        set_tests_properties(xrfg_layer_adaptive_frame_gen PROPERTIES TIMEOUT 120)
+        # Adaptive starting in 2X with the deeper pipeline off still reserves
+        # 3X's synthetic ring (the call chain expects two synthetic slots
+        # whenever adaptive_frame_gen=1), and the scenarios hold as they are.
+        foreach(mode default steamvr-presenter flight-simulator dcs)
+            add_test(
+                NAME xrfg_layer_adaptive_2x_${mode}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive_shallow.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-2x-${mode}"
+                    "-DMODE=${mode}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+            set_tests_properties(xrfg_layer_adaptive_2x_${mode} PROPERTIES TIMEOUT 60)
         endforeach()
 
         # The D3D11 bridge needs d3d11_bridge=1, which the shipped ini

@@ -7,6 +7,7 @@
 #include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/generation_backpressure.hpp"
 #include "xrfg/implicit_layer.hpp"
+#include "xrfg/latency_control.hpp"
 #include "xrfg/embedded_control.hpp"
 #include "xrfg/provider_api.hpp"
 #include <atomic>
@@ -726,11 +727,155 @@ struct JoinProbe {
     }
 };
 
+[[nodiscard]] xrfg::latency::Nanoseconds steady_nanoseconds(
+    std::chrono::steady_clock::time_point at) noexcept {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        at.time_since_epoch()).count();
+}
+
+// DCS VR Control: when each application frame's first synthetic was actually
+// written, for adaptive 2X/3X. The layer has the fence that says so (the one
+// the presenter polls), but nothing waits on it: the presenter only looks at
+// the moment it hands a frame over. This thread waits on it, frame by frame,
+// and reports the application's work - from its release by the once-per-pair
+// hold to that moment, so its CPU time, its GPU time and the synthesis behind
+// it - to the adaptive controller. One event, one wait at a time; a frame
+// whose fence does not complete within a second is dropped, and a device
+// removed ends nothing but that frame's sample.
+struct ReadinessProbe {
+    struct Item {
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Fence>> fences;
+        std::vector<std::uint64_t> values;
+        std::chrono::steady_clock::time_point released_at{};
+    };
+
+    ReadinessProbe(
+        std::mutex& sink_mutex,
+        xrfg::latency::AdaptiveFrameGenController& sink)
+        : sink_mutex_(&sink_mutex), sink_(&sink) {
+        event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (event_ != nullptr) {
+            try {
+                thread_ = std::thread([this] { run(); });
+            } catch (...) {
+            }
+        }
+    }
+    ReadinessProbe(const ReadinessProbe&) = delete;
+    ReadinessProbe& operator=(const ReadinessProbe&) = delete;
+
+    ~ReadinessProbe() {
+        {
+            std::scoped_lock lock(mutex_);
+            stop_ = true;
+        }
+        condition_.notify_all();
+        if (event_ != nullptr) {
+            SetEvent(event_);
+        }
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+        if (event_ != nullptr) {
+            CloseHandle(event_);
+        }
+    }
+
+    void submit(Item item) noexcept {
+        try {
+            if (!thread_.joinable() || item.fences.empty()) {
+                return;
+            }
+            {
+                std::scoped_lock lock(mutex_);
+                // Never a backlog: a probe that falls behind reports late.
+                constexpr std::size_t kMaximumItems = 8;
+                while (items_.size() >= kMaximumItems) {
+                    items_.pop_front();
+                }
+                items_.push_back(std::move(item));
+            }
+            condition_.notify_one();
+        } catch (...) {
+        }
+    }
+
+private:
+    void run() noexcept {
+        try {
+            for (;;) {
+                Item item;
+                {
+                    std::unique_lock lock(mutex_);
+                    condition_.wait(
+                        lock, [&] { return stop_ || !items_.empty(); });
+                    if (stop_) {
+                        return;
+                    }
+                    item = std::move(items_.front());
+                    items_.pop_front();
+                }
+                bool complete = true;
+                for (std::size_t index = 0;
+                     complete && index < item.fences.size(); ++index) {
+                    ID3D12Fence* fence = item.fences[index].Get();
+                    const std::uint64_t value = item.values[index];
+                    for (;;) {
+                        const std::uint64_t completed = fence->GetCompletedValue();
+                        if (completed == std::numeric_limits<std::uint64_t>::max()) {
+                            complete = false;
+                            break;
+                        }
+                        if (completed >= value) {
+                            break;
+                        }
+                        if (FAILED(fence->SetEventOnCompletion(value, event_))) {
+                            complete = false;
+                            break;
+                        }
+                        const DWORD waited = WaitForSingleObject(event_, 1'000);
+                        {
+                            std::scoped_lock lock(mutex_);
+                            if (stop_) {
+                                return;
+                            }
+                        }
+                        if (waited != WAIT_OBJECT_0) {
+                            complete = false;
+                            break;
+                        }
+                    }
+                }
+                if (!complete) {
+                    continue;
+                }
+                const auto ready = std::chrono::steady_clock::now();
+                const auto work = std::chrono::duration_cast<
+                    std::chrono::nanoseconds>(ready - item.released_at).count();
+                std::scoped_lock lock(*sink_mutex_);
+                sink_->add_work(steady_nanoseconds(ready), work);
+            }
+        } catch (...) {
+        }
+    }
+
+    std::mutex* sink_mutex_{};
+    xrfg::latency::AdaptiveFrameGenController* sink_{};
+    HANDLE event_{};
+    std::thread thread_;
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    std::deque<Item> items_;
+    bool stop_{};
+};
+
 struct SessionState {
     explicit SessionState(std::shared_ptr<Dispatch> next_dispatch)
         : dispatch(std::move(next_dispatch)), manual_control(current_layer_directory()) {}
 
     ~SessionState() {
+        // Its thread reports into adaptive_controller; stop it first.
+        readiness_probe.reset();
         xrfg::embedded::detach(control_id);
         if (presenter_pace_timer != nullptr) {
             CloseHandle(presenter_pace_timer);
@@ -1188,32 +1333,57 @@ struct SessionState {
     // real frame's hand-over, which was the first version of this test -
     // left most of that period unused: The Callisto Protocol settled at 4 ms
     // of delay with the application still finishing 8 ms before it could be
-    // queued. A runtime that paces the presenter with its own wait gives no
-    // such hold to look from, and there the test stays at the previous real
-    // frame's hand-over.
+    // queued.
+    //
+    // A runtime that paces the presenter with its own wait gives no such
+    // hold to look from. There the test was first made at the previous real
+    // frame's hand-over, a whole period early, and on Pimax OpenXR with DCS
+    // World at 90 Hz that failed on every frame of a flight - "delay 0,
+    // ceiling 0, 30 of 30 late" each second - while the same first synthetics
+    // were written by their own hand-over on all but a handful. So off
+    // SteamVR the first synthetic is judged at its own hand-over: late when
+    // it goes to the runtime unwritten, or when its slot comes with nothing
+    // queued and the previous frame is repeated. The runtime still has until
+    // its compositor runs to see the pixels (it waits on the binding queue),
+    // which is the margin that test keeps. (DCS VR Control.)
     //
     // It is judged over thirty frames, a second of them, because a frame
     // that runs long is late whatever the delay, and stepping back for each
-    // one held the delay far below what the title could take. A window with
-    // none late raises the delay by two milliseconds, up to the ceiling. One
-    // with two or more puts the ceiling three milliseconds under where that
-    // happened and holds it there for ten windows before probing above it
-    // again at the same two milliseconds. Late frames with no delay applied
-    // move nothing: a start-up burst once put the ceiling at zero and cost
-    // the first forty seconds of a session. Guarded by presenter_mutex.
-    std::chrono::nanoseconds triple_release_delay{0};
-    // Negative until the first window sets it to two periods: the
-    // application needs the third to render in.
-    std::chrono::nanoseconds triple_release_ceiling{-1};
-    std::uint32_t triple_release_ceiling_hold{};
-    std::uint32_t triple_release_window_frames{};
-    std::uint32_t triple_release_window_late{};
-    // First synthetics that went to the runtime before their output was
-    // written, this window. What the margin exists to keep at zero.
-    std::uint32_t triple_release_window_unwritten{};
+    // one held the delay far below what the title could take. See
+    // xrfg::latency::TripleReleaseTuner for the steps, the ceiling and the
+    // hold that backs off after each failed probe. Guarded by
+    // presenter_mutex.
+    xrfg::latency::TripleReleaseTuner triple_release;
     // A real frame has gone out and the next hand-over is a frame's first
     // synthetic: the pace looks at it before that hand-over.
     bool triple_release_probe_due{};
+    // Off SteamVR: a real frame has gone out in 3X, so the next slot is due
+    // a first synthetic and is judged.
+    bool triple_leader_due{};
+    // DCS VR Control: the display time the application is told under the
+    // presenter, moved to name the scanout its real frame lands on; see
+    // xrfg::latency::DisplayTimeCorrector. Fed by the presenter with every
+    // real frame it hands over. Guarded by presenter_mutex.
+    bool display_time_correction_enabled{};
+    xrfg::latency::DisplayTimeCorrector display_time_corrector;
+    // DCS VR Control: adaptive 2X/3X ("[ofxr] adaptive_frame_gen"). The
+    // controller, its work samples and its missed slots are guarded by
+    // adaptive_mutex; the samples come from the readiness probe's thread and
+    // the decisions are taken on the application's xrEndFrame thread, in
+    // apply_live_frame_multiplier.
+    std::atomic<bool> adaptive_active{false};
+    std::mutex adaptive_mutex;
+    xrfg::latency::AdaptiveFrameGenController adaptive_controller;
+    // Missed slots counted by the presenter since the xrEndFrame thread last
+    // took them.
+    std::atomic<std::uint32_t> adaptive_missed_slots{0};
+    // The ini's triple_frame_gen as last read, so a change of it is seen.
+    bool adaptive_ini_triple{};
+    // When the once-per-pair hold last released the application; the start
+    // of its work. The application's xrEndFrame thread only.
+    std::chrono::steady_clock::time_point application_released_at{};
+    std::chrono::steady_clock::time_point latency_status_at{};
+    std::unique_ptr<ReadinessProbe> readiness_probe;
     // The application's thread only.
     HANDLE application_release_timer{};
     // A condition variable waits on the system tick, which is 15.6 ms by
@@ -1259,6 +1429,16 @@ struct SessionState {
     // never two in a row.
     std::uint64_t presenter_frame_serial{};
     std::uint64_t application_served_serial{};
+    // DCS VR Control: the presenter frame the application was last released
+    // at, by the once-per-pair hold, and that frame's predicted display time.
+    // With the display time correction on, the application's next display
+    // time counts from this frame rather than from whichever the presenter
+    // happens to be on when the wait comes in: the slot its real frame lands
+    // on is set by the queue at its release, and a release delay or a wait
+    // issued a little later would otherwise move what it is told by a whole
+    // period, now and then, while the frame lands where it always does.
+    XrTime application_release_display_time{};
+    std::uint64_t application_release_serial{};
     bool presenter_stop_requested{};
     bool presenter_active{};
     XrSession handle{XR_NULL_HANDLE};
@@ -3255,6 +3435,15 @@ create_vulkan_frame_generation_swapchains(
             session->fixed_frame_multiplier.hold();
         }
         session->triple_switchable = false;
+        // Adaptive needs the ring this just gave up.
+        if (session->adaptive_active.exchange(false)) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::adaptive_switch,
+                static_cast<std::int64_t>(xrfg::latency::AdaptiveReason::enabled),
+                2,
+                0,
+                0);
+        }
         for (const ProjectionResourceMapping& mapping : mappings) {
             const auto swapchain = find_swapchain(mapping.application_swapchain);
             if (!swapchain) {
@@ -4195,6 +4384,13 @@ XrResult layer_create_session_impl(
         xrfg::implicit_layer::read_deep_pipeline(current_layer_directory());
     const bool triple_requested =
         xrfg::implicit_layer::read_triple_frame_gen(current_layer_directory());
+    // DCS VR Control: adaptive 2X/3X and the display time correction.
+    const bool adaptive_requested =
+        xrfg::implicit_layer::read_adaptive_frame_gen(current_layer_directory());
+    state->display_time_correction_enabled =
+        xrfg::implicit_layer::read_display_time_correction(
+            current_layer_directory());
+    state->adaptive_ini_triple = triple_requested;
     state->vulkan_support =
         xrfg::implicit_layer::read_vulkan_support(current_layer_directory());
     state->menu_enabled = initial_control.desired.enabled;
@@ -4361,13 +4557,33 @@ XrResult layer_create_session_impl(
         state->frames_per_application_frame = 3;
         state->deep_pipeline = false;
     }
+    // Adaptive mode always reserves what 3X needs, the synthetic ring's two
+    // slots, whatever the shape it starts in, so that it can switch: the
+    // deeper pipeline's ring is the same one.
     state->two_slot_synthetic_ring =
-        state->deep_pipeline || state->frames_per_application_frame > 2;
+        state->deep_pipeline || state->frames_per_application_frame > 2 ||
+        (adaptive_requested && triple_binding);
     state->triple_switchable =
         triple_binding && state->two_slot_synthetic_ring;
     if (triple_binding && !state->triple_switchable) {
         state->fixed_frame_multiplier.hold();
     }
+    if (adaptive_requested && state->triple_switchable) {
+        state->adaptive_active = true;
+        state->adaptive_controller.start(
+            state->frames_per_application_frame,
+            steady_nanoseconds(std::chrono::steady_clock::now()));
+        state->readiness_probe = std::make_unique<ReadinessProbe>(
+            state->adaptive_mutex, state->adaptive_controller);
+        xrfg::bridge_flight_logger().event(
+            xrfg::BridgeFlightOperation::adaptive_switch,
+            static_cast<std::int64_t>(xrfg::latency::AdaptiveReason::enabled),
+            0,
+            state->frames_per_application_frame,
+            0);
+    }
+    state->display_time_corrector.mode = xrfg::latency::display_time_mode(
+        state->frames_per_application_frame, state->deep_pipeline);
     // 700: the session's shape. a frames per application frame, b the deeper
     // pipeline, c whether 3X was asked for - or 2 when the record marks a
     // live change rather than the session's creation.
@@ -4770,9 +4986,38 @@ XrResult layer_wait_frame_impl(
         // The application's timeline is anchored to the runtime's own
         // prediction, one virtual period ahead of the frame the presenter is
         // about to submit.
+        //
+        // DCS VR Control: plus the display time correction, which is how
+        // much later than that the application's real frames have actually
+        // been landing - the queue in front of them and the application's
+        // own pipelining - so the time it predicts its head pose for is the
+        // time the frame is shown. Measured by the presenter on every real
+        // frame it hands over; see display_time_corrector. Only this
+        // timeline moves: every submission still goes to the runtime with
+        // the runtime's own predicted time (continuous_presenter_main), and
+        // the comparisons the layer makes between application display times
+        // (the pairing lookup, the interpolation interval, the generation
+        // quarantine) are between times on this one timeline. A synthetic
+        // carries its real frame's render pose and FOV, as it always has.
+        const XrDuration display_time_correction =
+            state->display_time_correction_enabled
+                ? static_cast<XrDuration>(
+                      state->display_time_corrector.correction)
+                : 0;
+        // And counted from the frame the application was released at, while
+        // that is still this pair's; see application_release_display_time.
+        XrTime presenter_anchor =
+            state->presenter_frame_state.predictedDisplayTime;
+        if (state->display_time_correction_enabled &&
+            state->application_release_display_time != 0 &&
+            state->presenter_frame_serial >= state->application_release_serial &&
+            state->presenter_frame_serial - state->application_release_serial <
+                state->frames_per_application_frame) {
+            presenter_anchor = state->application_release_display_time;
+        }
         const XrTime anchor = add_display_duration(
-            state->presenter_frame_state.predictedDisplayTime,
-            virtual_period);
+            add_display_duration(presenter_anchor, virtual_period),
+            display_time_correction);
         // A second wait inside one presenter frame has to come back later than
         // the first, so the guard below steps off the last time served. That
         // step invents time the runtime never advanced, and the ceiling is
@@ -6389,7 +6634,8 @@ void fail_pending_presenter_submissions_locked(
 }
 
 // How long before its hand-over a frame's first synthetic has to be written
-// for the 3X release delay to count it on time. See triple_release_delay.
+// for the 3X release delay to count it on time, on SteamVR. See
+// triple_release.
 constexpr auto kTripleReadinessMargin = std::chrono::nanoseconds(4'000'000);
 
 struct TripleReleaseReport {
@@ -6411,68 +6657,30 @@ struct TripleReleaseReport {
 }
 
 // One observation for the 3X release delay, and the step when a window of
-// them closes. presenter_mutex held; the report is for the caller to record
-// once it has let go.
+// them closes; see xrfg::latency::TripleReleaseTuner. presenter_mutex held;
+// the report is for the caller to record once it has let go.
 void observe_triple_release(
     SessionState& state,
     bool leader_ready,
     TripleReleaseReport* report) noexcept {
-    const auto period = std::chrono::nanoseconds(
-        static_cast<std::int64_t>(state.presenter_display_period));
-    if (period <= std::chrono::nanoseconds::zero()) {
-        return;
-    }
-    if (!leader_ready) {
-        ++state.triple_release_window_late;
-    }
-    constexpr std::uint32_t kWindowFrames = 30;
-    constexpr std::uint32_t kHoldWindows = 10;
-    constexpr auto kMillisecond = std::chrono::nanoseconds(1'000'000);
-    if (++state.triple_release_window_frames < kWindowFrames) {
-        return;
-    }
-    const std::uint32_t late = state.triple_release_window_late;
-    const std::uint32_t unwritten = state.triple_release_window_unwritten;
-    state.triple_release_window_frames = 0;
-    state.triple_release_window_late = 0;
-    state.triple_release_window_unwritten = 0;
-    auto& delay = state.triple_release_delay;
-    auto& ceiling = state.triple_release_ceiling;
-    if (ceiling < std::chrono::nanoseconds::zero()) {
-        ceiling = period * 2;
-    }
-    if (late >= 2) {
-        // Only a delay can be blamed. Frames that are late with none
-        // applied are the title's own - a session's first second always
-        // has some - and say nothing about where the ceiling belongs.
-        if (delay > std::chrono::nanoseconds::zero()) {
-            ceiling = std::max(
-                std::chrono::nanoseconds::zero(), delay - 3 * kMillisecond);
-            delay = ceiling;
-            state.triple_release_ceiling_hold = kHoldWindows;
-        }
-    } else if (late == 0) {
-        if (delay < ceiling) {
-            delay = std::min(ceiling, delay + 2 * kMillisecond);
-        } else if (state.triple_release_ceiling_hold > 0) {
-            --state.triple_release_ceiling_hold;
-        } else {
-            ceiling = std::min(period * 2, ceiling + 2 * kMillisecond);
-            delay = ceiling;
-        }
-    }
-    if (report != nullptr) {
-        report->delay_us = delay.count() / 1000;
-        report->ceiling_us = ceiling.count() / 1000;
-        report->late = late;
-        report->unwritten = unwritten;
+    const auto window = xrfg::latency::observe_triple_release(
+        state.triple_release,
+        static_cast<xrfg::latency::Nanoseconds>(state.presenter_display_period),
+        !leader_ready);
+    if (window.closed && report != nullptr) {
+        report->delay_us = window.delay / 1000;
+        report->ceiling_us = window.ceiling / 1000;
+        report->late = window.late;
+        report->unwritten = window.unwritten;
     }
 }
 
 // 801: the 3X release delay, once a window. a the delay in microseconds; b
 // how many of the window's thirty first synthetics were late by the test in
 // force, with the count handed over unwritten in the bits above 16; c the
-// ceiling in microseconds.
+// ceiling in microseconds. Off SteamVR the test in force is the hand-over
+// itself, so there the two counts agree except for slots that found nothing
+// queued.
 void log_triple_release(const TripleReleaseReport& report) noexcept {
     if (report.delay_us < 0) {
         return;
@@ -7141,11 +7349,22 @@ void continuous_presenter_main(
             std::int64_t held_reason = 0;
             // 3X release delay, recorded after the lock.
             TripleReleaseReport release_report{};
+            // DCS VR Control: slots this cycle missed (adaptive 2X/3X), and a
+            // display time correction step, both recorded after the lock.
+            std::uint32_t missed_slots = 0;
+            xrfg::latency::DisplayTimeStep display_time_step{};
+            std::size_t display_time_mode = 0;
             {
                 std::scoped_lock lock(state->presenter_mutex);
                 // The boundary the application's release is steered against;
                 // see application_completion_phase.
                 state->presenter_pop_at = pop_now;
+                // Off SteamVR, 3X: whether this slot is a first synthetic's
+                // and is judged for the release delay; see triple_release.
+                const bool judge_leader = state->triple_leader_due &&
+                    state->frames_per_application_frame > 2 &&
+                    !state->dispatch->steamvr_runtime;
+                state->triple_leader_due = false;
                 if (!state->presenter_stop_requested &&
                     !state->presenter_submissions.empty()) {
                     const auto& front = state->presenter_submissions.front();
@@ -7186,6 +7405,9 @@ void continuous_presenter_main(
                         held_sequence = front->sequence;
                         held_reason = too_young ? 400 : 401;
                         repeated_frame = state->presenter_last_frame;
+                        // A synthetic not written a period after it was
+                        // queued is a slot the application missed.
+                        missed_slots += not_written ? 1U : 0U;
                     } else {
                         if (too_young || not_written) {
                             // Recorded below as 402: would have held.
@@ -7196,33 +7418,96 @@ void continuous_presenter_main(
                         }
                         request = front;
                         state->presenter_submissions.pop_front();
-                        // 3X release delay; see triple_release_delay.
+                        const bool leader = request->owned_frame &&
+                            request->owned_frame->leads_frame;
+                        const bool leader_written = leader &&
+                            synthetic_output_ready(*request->owned_frame);
+                        // A first synthetic handed over unwritten: the
+                        // runtime may still see it in time, but it is the
+                        // application's frame arriving late all the same.
+                        // Only where its readiness is known at all.
+                        if (leader && !leader_written) {
+                            ++missed_slots;
+                        }
+                        // 3X release delay; see triple_release.
                         if (state->frames_per_application_frame > 2 &&
                             request->owned_frame) {
-                            if (request->owned_frame->leads_frame) {
-                                if (!synthetic_output_ready(
-                                        *request->owned_frame)) {
-                                    ++state->triple_release_window_unwritten;
+                            if (leader) {
+                                if (!leader_written) {
+                                    ++state->triple_release.window_unwritten;
+                                }
+                                if (judge_leader) {
+                                    observe_triple_release(
+                                        *state, leader_written,
+                                        &release_report);
                                 }
                             } else if (!request->owned_frame->synthetic) {
                                 // A real frame is going out, so the next
                                 // hand-over is a first synthetic. SteamVR's
                                 // pace looks at it the margin before that;
-                                // elsewhere this is the only place to look.
+                                // elsewhere it is judged at its own slot.
                                 if (state->dispatch->steamvr_runtime) {
                                     state->triple_release_probe_due = true;
                                 } else {
-                                    observe_triple_release(
-                                        *state,
-                                        triple_leader_ready(*state),
-                                        &release_report);
+                                    state->triple_leader_due = true;
                                 }
                             }
+                        }
+                        // DCS VR Control: where the application's real frame
+                        // lands against the display time it was told; see
+                        // display_time_corrector. A synthetic says nothing,
+                        // and neither does a frame the runtime will not show.
+                        const XrFrameEndInfo* real_info =
+                            request->owned_frame
+                                ? (request->owned_frame->synthetic
+                                       ? nullptr
+                                       : &request->owned_frame->info)
+                                : request->borrowed_frame;
+                        if (real_info != nullptr &&
+                            state->display_time_correction_enabled &&
+                            frame_state.shouldRender == XR_TRUE &&
+                            real_info->displayTime > 0 &&
+                            frame_state.predictedDisplayTime > 0) {
+                            display_time_step =
+                                xrfg::latency::observe_presented(
+                                    state->display_time_corrector,
+                                    static_cast<xrfg::latency::Nanoseconds>(
+                                        frame_state.predictedDisplayTime -
+                                        real_info->displayTime),
+                                    static_cast<xrfg::latency::Nanoseconds>(
+                                        state->presenter_display_period));
+                            display_time_mode =
+                                state->display_time_corrector.mode;
                         }
                     }
                 } else if (!state->presenter_stop_requested) {
                     repeated_frame = state->presenter_last_frame;
+                    // The slot came with nothing queued: the application
+                    // missed it. In 3X off SteamVR, judged as the first
+                    // synthetic's when it was the one due.
+                    if (repeated_frame != nullptr) {
+                        ++missed_slots;
+                    }
+                    if (judge_leader) {
+                        observe_triple_release(*state, false, &release_report);
+                    }
                 }
+            }
+            // Fed to adaptive control in 2X only. In 3X a missed slot is the
+            // release delay probing its ceiling (see triple_release) far more
+            // often than the application running out of time, and the
+            // application's own time is what the work samples measure.
+            if (missed_slots != 0 && state->adaptive_active.load() &&
+                state->frames_per_application_frame == 2) {
+                state->adaptive_missed_slots.fetch_add(missed_slots);
+            }
+            if (display_time_step.changed) {
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::display_time_correction,
+                    display_time_step.median / 1000,
+                    static_cast<std::uint64_t>(display_time_step.before / 1000),
+                    static_cast<std::uint64_t>(display_time_step.after / 1000),
+                    display_time_mode);
             }
             // Recorded outside presenter_mutex, which the application waits
             // on. result=400: a synthetic held for the pipeline's depth;
@@ -8278,6 +8563,8 @@ void continuous_presenter_main(
         // wait of this one straight away or never.
         state->presenter_frame_serial = 0;
         state->application_served_serial = 0;
+        state->application_release_display_time = 0;
+        state->application_release_serial = 0;
         // A schedule left over from a previous presenter would stall the first
         // submission of this one.
         // A display time from a previous presenter says nothing about this
@@ -8432,6 +8719,11 @@ void wait_for_presenter_pair(
             ? reached - served - kPresenterFramesPerPair
             : 0;
         state->application_served_serial = reached;
+        if (state->presenter_frame_state_valid) {
+            state->application_release_display_time =
+                state->presenter_frame_state.predictedDisplayTime;
+            state->application_release_serial = reached;
+        }
         // Keep the application's completion off the pop boundary; see
         // application_completion_phase. The step is decided here, under the
         // lock, and slept after it.
@@ -8440,8 +8732,9 @@ void wait_for_presenter_pair(
         std::int64_t steer_step_us = 0;
         if (state->frames_per_application_frame > 2) {
             // 3X is steered on synthesis readiness instead, on every
-            // runtime: see triple_release_delay.
-            release_offset = state->triple_release_delay;
+            // runtime: see triple_release.
+            release_offset =
+                std::chrono::nanoseconds(state->triple_release.delay);
         } else if (!state->dispatch->steamvr_runtime &&
             state->presenter_display_period > 0) {
             const auto period = std::chrono::nanoseconds(
@@ -8519,6 +8812,9 @@ void wait_for_presenter_pair(
                 }
             }
         }
+        // DCS VR Control: the application starts its next frame now; its work
+        // for adaptive 2X/3X is counted from here.
+        state->application_released_at = std::chrono::steady_clock::now();
         // result=800: the release offset stepped. a the median completion
         // phase that triggered it, b the offset now in force, c the step,
         // all in microseconds.
@@ -9748,10 +10044,13 @@ struct PreparedProjectionFrame {
             // the runtime reads the D3D11 images the copy writes. Both
             // accessors hand back a fence the presenter can poll without
             // either object's lock.
-            // And 3X, where the release delay is steered on it.
+            // And 3X, where the release delay is steered on it, and adaptive
+            // 2X/3X in either shape, which times the application's work by
+            // it (DCS VR Control).
             if (request_pair &&
                 (state->session->deep_pipeline ||
-                 state->session->frames_per_application_frame > 2)) {
+                 state->session->frames_per_application_frame > 2 ||
+                 state->session->adaptive_active.load())) {
                 if (generation->interop) {
                     std::uint64_t published = 0;
                     if (SUCCEEDED(generation->interop->publication_fence(
@@ -10745,6 +11044,17 @@ void note_bridged_submissions(
 // follows primes rather than pairing across the change. The application
 // sees its period step between two and three display periods at its next
 // wait, and one frame without synthetics.
+//
+// DCS VR Control: with `[ofxr] adaptive_frame_gen` the same switch is taken
+// on the adaptive controller's decision (see
+// xrfg::latency::AdaptiveFrameGenController), so an adaptive switch costs
+// exactly what a tray switch does. Under adaptive control the ini's
+// triple_frame_gen is the mode the session started in; a change of it while
+// the session runs is the user choosing a mode, so the session switches to
+// it and the controller starts over from there, dwell and all. Turning
+// adaptive off live puts the session in the mode the ini names; turning it on
+// live starts the controller in the mode the session is in. A switch resets
+// the 3X release delay and rebases the display time correction.
 void apply_live_frame_multiplier(
     const std::shared_ptr<SessionState>& state,
     bool use_continuous_presenter) noexcept {
@@ -10752,25 +11062,126 @@ void apply_live_frame_multiplier(
         if (!state->triple_switchable) {
             return;
         }
+        using xrfg::latency::AdaptiveReason;
+        const auto now = std::chrono::steady_clock::now();
+        const auto now_ns = steady_nanoseconds(now);
+        const std::uint32_t current = state->frames_per_application_frame;
+        std::uint32_t target = 0;
+        AdaptiveReason reason = AdaptiveReason::none;
+        std::int64_t decided_p90_ns = -1;
+        bool adaptive = state->adaptive_active.load();
+        bool adaptive_toggled = false;
+        bool ini_triple = state->adaptive_ini_triple;
         // The ini is rewritten by the tray; a read every quarter second is
         // cheap and nothing here is urgent.
-        const auto now = std::chrono::steady_clock::now();
-        if (now < state->triple_poll_at) {
-            return;
+        if (now >= state->triple_poll_at) {
+            state->triple_poll_at = now + std::chrono::milliseconds(250);
+            ini_triple =
+                xrfg::implicit_layer::read_triple_frame_gen(current_layer_directory());
+            const bool ini_adaptive =
+                xrfg::implicit_layer::read_adaptive_frame_gen(current_layer_directory());
+            const std::uint32_t ini_target = ini_triple ? 3U : 2U;
+            if (ini_adaptive != adaptive) {
+                adaptive = ini_adaptive;
+                adaptive_toggled = true;
+                state->adaptive_active = adaptive;
+                if (adaptive) {
+                    {
+                        std::scoped_lock adaptive_lock(state->adaptive_mutex);
+                        state->adaptive_controller.start(current, now_ns);
+                    }
+                    state->adaptive_missed_slots = 0;
+                    if (!state->readiness_probe) {
+                        state->readiness_probe = std::make_unique<ReadinessProbe>(
+                            state->adaptive_mutex, state->adaptive_controller);
+                    }
+                } else {
+                    target = ini_target;
+                    reason = AdaptiveReason::manual;
+                }
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_switch,
+                    static_cast<std::int64_t>(AdaptiveReason::enabled),
+                    adaptive ? 0U : current,
+                    adaptive ? current : 0U,
+                    0);
+            } else if (!adaptive || ini_triple != state->adaptive_ini_triple) {
+                target = ini_target;
+                reason = AdaptiveReason::manual;
+            }
         }
-        state->triple_poll_at = now + std::chrono::milliseconds(250);
-        const std::uint32_t target =
-            xrfg::implicit_layer::read_triple_frame_gen(current_layer_directory())
-                ? 3U
-                : 2U;
-        if (target == state->frames_per_application_frame) {
+        XrDuration period = 0;
+        {
+            std::scoped_lock lock(state->presenter_mutex);
+            period = state->presenter_display_period;
+        }
+        if (period <= 0) {
+            std::scoped_lock lock(state->mutex);
+            period = state->minimum_runtime_display_period;
+        }
+        if (adaptive && target == 0) {
+            std::scoped_lock adaptive_lock(state->adaptive_mutex);
+            const std::uint32_t missed = state->adaptive_missed_slots.exchange(0);
+            if (missed != 0) {
+                state->adaptive_controller.add_late(now_ns, missed);
+            }
+            const auto decision = state->adaptive_controller.evaluate(
+                now_ns, static_cast<xrfg::latency::Nanoseconds>(period));
+            if (decision.target != 0 && decision.target != current) {
+                target = decision.target;
+                reason = decision.reason;
+                decided_p90_ns = decision.stats.p90;
+            }
+        }
+        // Once a second while the presenter runs: what the controls see.
+        if (period > 0 && now >= state->latency_status_at &&
+            (adaptive || state->display_time_correction_enabled)) {
+            state->latency_status_at = now + std::chrono::seconds(1);
+            xrfg::latency::AdaptiveStats stats{};
+            if (adaptive) {
+                std::scoped_lock adaptive_lock(state->adaptive_mutex);
+                stats = state->adaptive_controller.stats(
+                    now_ns, xrfg::latency::kSecond);
+            }
+            xrfg::latency::Nanoseconds correction = 0;
+            {
+                std::scoped_lock lock(state->presenter_mutex);
+                correction = state->display_time_correction_enabled
+                    ? state->display_time_corrector.correction
+                    : 0;
+            }
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::latency_status,
+                static_cast<std::int64_t>(current) + (adaptive ? 10 : 0),
+                stats.p90 > 0 ? static_cast<std::uint64_t>(stats.p90 / 1000) : 0U,
+                std::min<std::uint64_t>(stats.samples, 0xFFFFU) |
+                    (std::min<std::uint64_t>(stats.late, 0xFFFFU) << 16),
+                static_cast<std::uint64_t>(correction / 1000));
+        }
+        if (target == 0 || target == current) {
+            if (reason == AdaptiveReason::manual) {
+                if (adaptive && ini_triple != state->adaptive_ini_triple) {
+                    // The user picked the mode the session is already in:
+                    // the controller starts over from it all the same.
+                    std::scoped_lock adaptive_lock(state->adaptive_mutex);
+                    state->adaptive_controller.start(current, now_ns);
+                }
+                state->adaptive_ini_triple = ini_triple;
+            }
             return;
         }
         if (use_continuous_presenter &&
             XR_FAILED(wait_for_presenter_idle(state))) {
+            // Nothing changed; the next call decides again (and a manual
+            // change is still seen, its ini value not having been taken).
             return;
         }
+        if (reason == AdaptiveReason::manual) {
+            state->adaptive_ini_triple = ini_triple;
+        }
         bool deep = false;
+        xrfg::latency::Nanoseconds correction_before = 0;
+        xrfg::latency::Nanoseconds correction = 0;
         {
             std::scoped_lock content_lock(state->presenter_content_mutex);
             std::scoped_lock lock(state->presenter_mutex);
@@ -10779,23 +11190,61 @@ void apply_live_frame_multiplier(
                 target == 2U && state->deep_pipeline_configured;
             deep = state->deep_pipeline;
             // The release delay belongs to the shape it was found in.
-            state->triple_release_delay = std::chrono::nanoseconds::zero();
-            state->triple_release_ceiling = std::chrono::nanoseconds(-1);
-            state->triple_release_ceiling_hold = 0;
-            state->triple_release_window_frames = 0;
-            state->triple_release_window_late = 0;
-            state->triple_release_window_unwritten = 0;
+            state->triple_release.reset();
             state->triple_release_probe_due = false;
+            state->triple_leader_due = false;
+            // The display time correction too, scaled to the new period or
+            // taken from what was learned in this shape before.
+            const auto display_period = static_cast<xrfg::latency::Nanoseconds>(
+                state->presenter_display_period > 0
+                    ? state->presenter_display_period
+                    : period);
+            correction_before = state->display_time_corrector.correction;
+            correction = xrfg::latency::rebase_display_time_correction(
+                state->display_time_corrector,
+                xrfg::latency::display_time_mode(target, deep),
+                display_period * current,
+                display_period * target,
+                display_period);
             // The once-per-frame hold counts from here in the new shape.
             state->application_served_serial = state->presenter_frame_serial;
+            state->application_release_display_time = 0;
         }
         clear_generation_continuity(state);
+        if (adaptive) {
+            std::scoped_lock adaptive_lock(state->adaptive_mutex);
+            if (reason == AdaptiveReason::manual) {
+                state->adaptive_controller.start(target, now_ns);
+            } else {
+                state->adaptive_controller.switched(target, now_ns);
+            }
+            state->adaptive_missed_slots = 0;
+        }
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::presenter_transition,
             700,
             target,
             deep ? 1u : 0u,
             2);
+        if (adaptive || adaptive_toggled) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::adaptive_switch,
+                static_cast<std::int64_t>(reason),
+                current,
+                target,
+                decided_p90_ns > 0
+                    ? static_cast<std::uint64_t>(decided_p90_ns / 1000)
+                    : 0U);
+        }
+        if (state->display_time_correction_enabled) {
+            // result 0: rebased by a switch rather than measured.
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::display_time_correction,
+                0,
+                static_cast<std::uint64_t>(correction_before / 1000),
+                static_cast<std::uint64_t>(correction / 1000),
+                xrfg::latency::display_time_mode(target, deep));
+        }
     } catch (...) {
     }
 }
@@ -10920,6 +11369,7 @@ XrResult layer_end_frame_impl(
         generation.budget_exhausted =
             state->generation_budget_exhausted.load(std::memory_order_acquire);
         generation.multiplier = state->frames_per_application_frame.load();
+        generation.adaptive = state->adaptive_active.load();
         state->fps_overlay->set_generation_status(generation);
         state->fps_overlay->application_frame(end_info);
     }
@@ -11477,11 +11927,29 @@ XrResult layer_end_frame_impl(
     XrResult result = XR_SUCCESS;
     if (use_continuous_presenter) {
         if (pair_ready) {
+            // DCS VR Control: adaptive 2X/3X times this frame by its first
+            // synthetic; see ReadinessProbe. Taken before the presenter can
+            // see the frame.
+            ReadinessProbe::Item readiness{};
+            if (state->adaptive_active.load() && state->readiness_probe &&
+                state->application_released_at !=
+                    std::chrono::steady_clock::time_point{}) {
+                for (const auto& ready : presenter_first_frame->synthetic_ready) {
+                    if (ready.fence && ready.value != 0) {
+                        readiness.fences.push_back(ready.fence);
+                        readiness.values.push_back(ready.value);
+                    }
+                }
+                readiness.released_at = state->application_released_at;
+            }
             result = enqueue_presenter_pair(
                 state,
                 presenter_first_frame,
                 presenter_extra_frame,
                 presenter_current_frame);
+            if (XR_SUCCEEDED(result) && !readiness.fences.empty()) {
+                state->readiness_probe->submit(std::move(readiness));
+            }
             if (XR_FAILED(result)) {
                 // Refused before anything was queued, so nothing else will
                 // ever release these.

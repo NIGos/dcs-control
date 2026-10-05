@@ -158,6 +158,21 @@ std::atomic<std::uint32_t> g_budget_refusals{0};
 // decides whether the frame pairs, and it has to accept the older pending
 // frame. The fake runtime behaves exactly as in steamvr-presenter.
 bool g_dcs_mode = false;
+// dcs-latency (DCS VR Control): the dcs shape for a few hundred frames on a
+// fake runtime whose predicted display times advance one display period per
+// wait, as a real one's do, so the display time the application is told can
+// be checked against the runtime display time its real frame is handed over
+// for. The application's submitted pose encodes the time it was told.
+bool g_display_latency_mode = false;
+// dcs-adaptive (DCS VR Control): dcs-latency with `adaptive_frame_gen=1`,
+// starting in 3X. The application is light, so adaptive control has to move
+// it to 2X; once there it turns heavy (a simulated render of
+// g_simulated_render_ms), so it has to come back to 3X; and then the display
+// time it is told must again be its real frame's.
+bool g_adaptive_latency_mode = false;
+int g_simulated_render_ms = 0;
+std::mutex g_told_mutex;
+std::vector<std::pair<float, XrTime>> g_told_by_pose;
 bool g_flight_simulator_mode = false;
 bool g_destroy_pending_swapchain = false;
 bool g_destroy_pending_space = false;
@@ -347,6 +362,12 @@ std::array<ComPtr<ID3D12Resource>, 3> g_synthetic_swapchain_right_b_images;
 }
 
 [[nodiscard]] XrTime fake_camera_time(XrTime display_time) noexcept {
+    // dcs-latency advances a whole period per wait for hundreds of frames;
+    // a tenth of the usual step keeps the camera (and its FOV, which widens
+    // with it) inside what a projection can be, and every period distinct.
+    if (g_display_latency_mode) {
+        return (display_time / kFakeDisplayPeriod) * 10;
+    }
     if (g_steamvr_presenter_mode || g_flight_simulator_mode) {
         return (display_time / kFakeDisplayPeriod) * 100;
     }
@@ -487,6 +508,65 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_session(XrSession) {
     return XR_SUCCESS;
 }
 
+// dcs-latency: blocks like a runtime pacing to its display, to the next tick
+// of a kFakeDisplayPeriod grid, so the wall clock and the display times the
+// fake hands out advance together and a release delay means what it would on
+// a headset. A high-resolution timer: a sleep rounds up to the system tick.
+void pace_like_a_display() {
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    static std::mutex pace_mutex;
+    static std::chrono::steady_clock::time_point next_tick{};
+    static HANDLE timer = [] {
+        HANDLE created = CreateWaitableTimerExW(
+            nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS);
+        return created != nullptr
+            ? created
+            : CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+    }();
+    std::chrono::steady_clock::time_point target{};
+    {
+        std::scoped_lock lock(pace_mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (next_tick < now) {
+            next_tick = now;
+        }
+        next_tick += std::chrono::nanoseconds(kFakeDisplayPeriod);
+        target = next_tick;
+    }
+    const auto remaining = target - std::chrono::steady_clock::now();
+    if (timer != nullptr && remaining > std::chrono::nanoseconds::zero()) {
+        LARGE_INTEGER due{};
+        due.QuadPart = -static_cast<LONGLONG>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count() / 100);
+        if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+            WaitForSingleObject(timer, INFINITE);
+        }
+    }
+}
+
+// A sleep that is not rounded up to the system tick.
+void precise_sleep(std::chrono::nanoseconds duration) {
+    static thread_local HANDLE timer = [] {
+        HANDLE created = CreateWaitableTimerExW(
+            nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS);
+        return created != nullptr
+            ? created
+            : CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+    }();
+    if (timer == nullptr || duration <= std::chrono::nanoseconds::zero()) {
+        return;
+    }
+    LARGE_INTEGER due{};
+    due.QuadPart = -static_cast<LONGLONG>(duration.count() / 100);
+    if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+        WaitForSingleObject(timer, INFINITE);
+    }
+}
+
 XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
     XrSession,
     const XrFrameWaitInfo*,
@@ -520,6 +600,10 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
+    if (g_display_latency_mode &&
+        GetCurrentThreadId() != g_test_application_thread_id) {
+        pace_like_a_display();
+    }
     if (g_flight_simulator_mode &&
         GetCurrentThreadId() != g_test_application_thread_id) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -549,7 +633,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
             : XR_TRUE;
     g_next_display_time += g_flight_simulator_mode
         ? kFakeDisplayPeriod * 3
-        : 100;
+        : g_display_latency_mode ? kFakeDisplayPeriod : 100;
     {
         std::scoped_lock lock(g_frame_loop_mutex);
         if (!g_waited_display_times.empty()) {
@@ -2084,8 +2168,8 @@ int main(int argc, char** argv) {
             "d3d11-double-wide|steamvr-inline|steamvr-presenter|"
             "flight-simulator|uevr-pipelined-time|inverted-fov|"
             "d3d11-inverted-fov|d3d11-single-threaded|vulkan|swapchain-budget|"
-            "dcs|dcs-d3d11|d3d11-bridge|d3d11-bridge-acquire-ahead|"
-            "d3d11-bridge-unsubmitted]\n";
+            "dcs|dcs-d3d11|dcs-latency|dcs-adaptive|d3d11-bridge|"
+            "d3d11-bridge-acquire-ahead|d3d11-bridge-unsubmitted]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2095,7 +2179,11 @@ int main(int argc, char** argv) {
         argc == 4 && std::strcmp(argv[3], "d3d11-bridge-unsubmitted") == 0;
     g_d3d11_bridge_mode = g_acquire_ahead_mode || g_unsubmitted_mode ||
         (argc == 4 && std::strcmp(argv[3], "d3d11-bridge") == 0);
-    g_dcs_mode = g_dcs_d3d11_mode ||
+    g_adaptive_latency_mode =
+        argc == 4 && std::strcmp(argv[3], "dcs-adaptive") == 0;
+    g_display_latency_mode = g_adaptive_latency_mode ||
+        (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
+    g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
     g_cropped_subimage_mode =
         argc == 4 && std::strcmp(argv[3], "cropped-split-eye") == 0;
@@ -2103,7 +2191,11 @@ int main(int argc, char** argv) {
         argc == 4 && std::strcmp(argv[3], "d3d11-double-wide") == 0;
     g_destroy_pending_space =
         argc == 4 && std::strcmp(argv[3], "steamvr-destroy-space") == 0;
-    g_steamvr_presenter_mode = g_destroy_pending_space || g_dcs_mode ||
+    // dcs-latency and dcs-adaptive run on a runtime that is not SteamVR, as
+    // DCS World on Pimax OpenXR does: the presenter comes by the pipelined
+    // route and paces on the runtime's own wait.
+    g_steamvr_presenter_mode = g_destroy_pending_space ||
+        (g_dcs_mode && !g_display_latency_mode) ||
         (argc == 4 && std::strcmp(argv[3], "steamvr-presenter") == 0);
     g_single_threaded_mode =
         argc == 4 && std::strcmp(argv[3], "d3d11-single-threaded") == 0;
@@ -2146,11 +2238,19 @@ int main(int argc, char** argv) {
             g_frames_per_application_frame = 3;
             g_deep_pipeline = true;
         }
+        // Adaptive 2X/3X reserves 3X's ring from the start, on a binding 3X
+        // covers - any but a D3D11 session left on the interop.
+        if (GetPrivateProfileIntW(
+                L"ofxr", L"adaptive_frame_gen", 0, ini.wstring().c_str()) != 0 &&
+            !(g_d3d11_interop_mode && !g_d3d11_bridge_mode)) {
+            g_deep_pipeline = true;
+        }
     }
     if (argc == 4 && !g_split_eye_mode && !g_double_wide_mode &&
         !g_d3d11_interop_mode && !g_steamvr_runtime_mode &&
         !g_flight_simulator_mode && !g_uevr_pipelined_display_time_mode &&
-        !g_inverted_vertical_fov && !g_vulkan_mode && !g_swapchain_budget_mode) {
+        !g_inverted_vertical_fov && !g_vulkan_mode && !g_swapchain_budget_mode &&
+        !g_display_latency_mode) {
         std::cerr << "unknown test mode\n";
         return EXIT_FAILURE;
     }
@@ -2159,7 +2259,7 @@ int main(int argc, char** argv) {
         CreateMutexA(nullptr, FALSE, "Local\\XRFGLayerCallChainFakeRuntimeTest");
     const DWORD mutex_wait = execution_mutex == nullptr
                                  ? WAIT_FAILED
-                                 : WaitForSingleObject(execution_mutex, 30'000);
+                                 : WaitForSingleObject(execution_mutex, 120'000);
     if (execution_mutex == nullptr ||
         (mutex_wait != WAIT_OBJECT_0 && mutex_wait != WAIT_ABANDONED_0)) {
         if (execution_mutex != nullptr) {
@@ -2913,6 +3013,11 @@ int main(int argc, char** argv) {
             projection_views[index].pose = submitted.pose;
             projection_views[index].fov = submitted.fov;
         }
+        if (g_display_latency_mode) {
+            std::scoped_lock lock(g_told_mutex);
+            g_told_by_pose.emplace_back(
+                projection_views[0].pose.position.x, display_time);
+        }
 
         XrFrameEndInfo frame_end_info{XR_TYPE_FRAME_END_INFO};
         frame_end_info.displayTime = display_time;
@@ -3387,9 +3492,16 @@ int main(int argc, char** argv) {
                 while (!wait_started.load(std::memory_order_acquire)) {
                     std::this_thread::yield();
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                if (g_display_latency_mode) {
+                    precise_sleep(std::chrono::milliseconds(2));
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
                 ok = XR_SUCCEEDED(begin_frame(session, &frame_begin_info));
                 wait_thread.join();
+                if (g_simulated_render_ms > 0) {
+                    precise_sleep(std::chrono::milliseconds(g_simulated_render_ms));
+                }
                 ok = ok && XR_SUCCEEDED(next_wait_result) &&
                     capture_fresh_application_image() &&
                     submit_frame(pending.predictedDisplayTime) &&
@@ -3424,10 +3536,110 @@ int main(int argc, char** argv) {
             std::scoped_lock lock(g_end_records_mutex);
             records_before_overlapping_frames = g_end_records.size();
         }
-        constexpr int kOverlappingFrames = 8;
+        // dcs-latency / dcs-adaptive: the told display time against the
+        // runtime display time each real frame was handed over for, matched
+        // through the pose the application submitted (it encodes the time it
+        // was told).
+        const auto collect_told_and_shown = [&] {
+            std::vector<std::pair<XrTime, XrTime>> pairs;
+            std::scoped_lock lock(g_end_records_mutex);
+            std::scoped_lock told_lock(g_told_mutex);
+            for (const EndFrameRecord& record : g_end_records) {
+                if (record.target != SubmittedTarget::current) {
+                    continue;
+                }
+                for (const auto& [pose_x, told] : g_told_by_pose) {
+                    if (pose_x == record.poses[0].position.x) {
+                        pairs.emplace_back(told, record.display_time);
+                        break;
+                    }
+                }
+            }
+            return pairs;
+        };
+        // The settled stretch the check is made on: this many real frames
+        // in a row told exactly the time they were shown for. Two windows of
+        // the correction, so a residual it had not corrected could not hide
+        // in it.
+        constexpr std::size_t kSettledFrames = 60;
+        const auto settled_exact = [&] {
+            const auto pairs = collect_told_and_shown();
+            if (pairs.size() < kSettledFrames) {
+                return false;
+            }
+            for (std::size_t index = pairs.size() - kSettledFrames;
+                 index < pairs.size(); ++index) {
+                if (pairs[index].first != pairs[index].second) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        // Runs on until the told time has settled, within a bound. Whatever
+        // moves where real frames land - the 3X queue settling a slot deeper,
+        // the release delay probing, a switch, a stall of the machine - the
+        // correction has to measure it again and then hold; the bound is
+        // what says it did so in time. Returns the frames it took.
+        const auto run_until_settled = [&](int bound) {
+            int extra = 0;
+            while (sequence_succeeded && extra < bound && !settled_exact()) {
+                for (int step = 0; sequence_succeeded && step < 10; ++step) {
+                    sequence_succeeded = run_frame(true);
+                    ++extra;
+                }
+            }
+            return extra;
+        };
+        // dcs-latency: long enough for the correction to settle (two
+        // agreeing windows of thirty real frames), and in 3X for the queue
+        // to reach its depth first, then until it has.
+        const int kOverlappingFrames = g_adaptive_latency_mode ? 0
+            : g_display_latency_mode
+                ? (g_frames_per_application_frame > 2 ? 300 : 160)
+                : 8;
         for (int index = 0; sequence_succeeded && index < kOverlappingFrames;
              ++index) {
             sequence_succeeded = run_frame(true);
+        }
+        constexpr int kSettleBound = 400;
+        int settle_frames = 0;
+        if (g_display_latency_mode && !g_adaptive_latency_mode) {
+            settle_frames = run_until_settled(kSettleBound);
+        }
+        // dcs-adaptive: 3X light until adaptive control moves it to 2X, then
+        // heavy until it moves it back to 3X, then, still in 3X, a frame
+        // that leaves 2X no headroom (so adaptive control has no reason to
+        // move again) until the told time has settled on the new shape.
+        // Each multiplier change shows in the virtual period.
+        bool adaptive_downshift_seen = false;
+        bool adaptive_upshift_seen = false;
+        bool adaptive_moved_after = false;
+        if (g_adaptive_latency_mode) {
+            int phase = 0;
+            for (int index = 0; sequence_succeeded && phase < 2 && index < 1500;
+                 ++index) {
+                g_simulated_render_ms = phase == 1 ? 30 : 0;
+                sequence_succeeded = run_frame(true);
+                const XrDuration multiplier =
+                    pending.predictedDisplayPeriod / kFakeDisplayPeriod;
+                if (phase == 0 && multiplier == 2) {
+                    adaptive_downshift_seen = true;
+                    phase = 1;
+                } else if (phase == 1 && multiplier == 3) {
+                    adaptive_upshift_seen = true;
+                    phase = 2;
+                }
+            }
+            // Over 85% of two periods (17 ms at the fake's 10 ms), well
+            // inside three.
+            g_simulated_render_ms = 20;
+            for (int index = 0; sequence_succeeded && index < 90; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            settle_frames = run_until_settled(kSettleBound);
+            adaptive_moved_after = pending.predictedDisplayPeriod !=
+                kFakeDisplayPeriod * 3;
+            g_simulated_render_ms = 0;
         }
         sequence_succeeded = sequence_succeeded &&
             XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) &&
@@ -3472,6 +3684,49 @@ int main(int argc, char** argv) {
         const std::uint32_t off_thread =
             g_off_thread_frame_calls.load(std::memory_order_relaxed);
         bool valid = false;
+        if (g_display_latency_mode) {
+            // Every real frame of the settled stretch went to the runtime
+            // for exactly the display time the application was told when it
+            // waited for it: told == real presentation time. Without the
+            // correction no frame is exact in any shape.
+            const auto told_and_shown = collect_told_and_shown();
+            const bool settled = settled_exact();
+            valid = sequence_succeeded && teardown_succeeded &&
+                presenter_seen && violations == 0 && settled &&
+                settle_frames < kSettleBound &&
+                (!g_adaptive_latency_mode ||
+                 (adaptive_downshift_seen && adaptive_upshift_seen &&
+                  !adaptive_moved_after)) &&
+                g_waited_display_times.empty() && !g_begun_display_time;
+            if (!valid) {
+                std::cerr << "DCS display-time validation failed: sequence="
+                          << sequence_succeeded << " teardown="
+                          << teardown_succeeded << " promoted="
+                          << presenter_seen << " downshift="
+                          << adaptive_downshift_seen << " upshift="
+                          << adaptive_upshift_seen << " moved-after="
+                          << adaptive_moved_after << " real="
+                          << told_and_shown.size() << " settled=" << settled
+                          << " settle-frames=" << settle_frames
+                          << " period=" << kFakeDisplayPeriod
+                          << " multiplier=" << g_frames_per_application_frame
+                          << "\n  shown-told in periods, in order:";
+                for (const auto& [told, shown] : told_and_shown) {
+                    std::cerr << ' ' << (shown - told) / kFakeDisplayPeriod;
+                }
+                std::cerr << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << (g_adaptive_latency_mode
+                    ? "OpenXR DCS adaptive 2X/3X test passed: 3X -> 2X -> 3X, "
+                      "and real frames shown at the time the application was "
+                      "told"
+                    : "OpenXR DCS display-time test passed: real frames shown "
+                      "at the time the application was told")
+                      << " (settled after " << settle_frames
+                      << " extra frames)\n";
+            return EXIT_SUCCESS;
+        }
         if (g_dcs_d3d11_mode) {
             // The D3D11 shape never takes the presenter: no virtual period,
             // no frame begun by a presenter, nothing to the runtime off the

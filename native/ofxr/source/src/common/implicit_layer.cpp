@@ -243,6 +243,34 @@ bool read_triple_frame_gen(
     }
 }
 
+bool read_adaptive_frame_gen(
+    const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return false;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        return GetPrivateProfileIntW(
+                   L"ofxr", L"adaptive_frame_gen", 0, ini_path.c_str()) != 0;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool read_display_time_correction(
+    const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return true;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        return GetPrivateProfileIntW(
+                   L"ofxr", L"display_time_correction", 1, ini_path.c_str()) != 0;
+    } catch (...) {
+        return true;
+    }
+}
+
 namespace {
 constexpr wchar_t kFixedFrameMultiplierEvent[] =
     L"Local\\OFXRBridgeFixedFrameMultiplier";

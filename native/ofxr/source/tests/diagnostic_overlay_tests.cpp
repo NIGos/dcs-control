@@ -112,6 +112,13 @@ int main() {
         require(generation(in, C::green) == "Framegen: OFXR NVIDIA 2x", "NVIDIA 2x");
         in.generation.multiplier = 3;
         require(generation(in, C::green) == "Framegen: OFXR NVIDIA 3x", "3x");
+        in.generation.adaptive = true;
+        require(generation(in, C::green) == "Framegen: OFXR NVIDIA 3x auto", "3x auto");
+        in.generation.multiplier = 2;
+        require(generation(in, C::green) == "Framegen: OFXR NVIDIA 2x auto", "2x auto");
+        in.generating = false;
+        require(generation(in, C::amber) == "Framegen: OFXR NVIDIA 2x auto - not generating", "auto not generating");
+        in.generating = true; in.generation.adaptive = false;
         in.generation.multiplier = 2; in.generation.nvidia = false;
         require(generation(in, C::green) == "Framegen: OFXR FidelityFX 2x", "FidelityFX");
         in.generation.nvidia_unavailable = true;

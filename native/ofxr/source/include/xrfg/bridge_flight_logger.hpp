@@ -172,6 +172,25 @@ enum class BridgeFlightOperation : std::uint32_t {
     // A D3D11 session bridged to a D3D12 runtime session: result is a stage
     // or a failure code (see the layer's D3D11 bridge).
     d3d11_bridge,
+    // DCS VR Control. Adaptive 2X/3X: the frame multiplier changed or the
+    // adaptive mode was turned on or off. result is why: 1 the application
+    // had headroom for 2X, 2 its p90 work was over two display periods in
+    // 2X, 3 2X missed slots, 4 the ini's triple_frame_gen changed, 5 adaptive
+    // turned on (a=0) or off (b=0). a= the multiplier before, b= after, c= the
+    // p90 work in microseconds that decided it (0 when not measured).
+    adaptive_switch,
+    // DCS VR Control. Once a second while the presenter runs: result= the
+    // frame multiplier, plus 10 under adaptive control; a= the p90 of the
+    // application's work over that second in microseconds (release to first
+    // synthetic written, so CPU and GPU), 0 without samples; b= samples in
+    // bits 0-15, missed slots in bits 16-31; c= the display time correction
+    // in microseconds.
+    latency_status,
+    // DCS VR Control. The display time the application is told moved: result=
+    // the median residual that moved it, real presentation minus told, in
+    // microseconds (signed); a= the correction before, b= after, both in
+    // microseconds; c= the shape (0 2X, 1 2X deep, 2 3X).
+    display_time_correction,
 };
 
 struct BridgeFlightToken {
