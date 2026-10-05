@@ -310,6 +310,19 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         target_link_libraries(xrfg_openxr_fps_overlay_tests PRIVATE xrfg_fps_overlay)
         add_test(NAME xrfg_openxr_fps_overlay_d3d12 COMMAND xrfg_openxr_fps_overlay_tests)
         add_test(NAME xrfg_openxr_fps_overlay_d3d11 COMMAND xrfg_openxr_fps_overlay_tests d3d11)
+        # DCS VR Control (0007): the GPU statistics sampler on this machine's
+        # own GPU (skipped without a hardware D3D12 adapter).
+        add_executable(xrfg_gpu_stats_sampler_tests
+            tests/gpu_stats_sampler_tests.cpp
+            src/layer/gpu_stats_sampler.cpp)
+        target_include_directories(xrfg_gpu_stats_sampler_tests PRIVATE include)
+        target_link_libraries(xrfg_gpu_stats_sampler_tests PRIVATE xrfg_core d3d12 dxgi)
+        target_compile_definitions(xrfg_gpu_stats_sampler_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(xrfg_gpu_stats_sampler_tests PRIVATE /W4 /permissive- /EHsc)
+        endif()
+        add_test(NAME xrfg_gpu_stats_sampler_tests COMMAND xrfg_gpu_stats_sampler_tests)
+        set_tests_properties(xrfg_gpu_stats_sampler_tests PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
         # DCS VR Control diagnostic panel through the real overlay.
         add_executable(xrfg_openxr_diagnostic_panel_tests tests/openxr_diagnostic_panel_tests.cpp)
         target_link_libraries(xrfg_openxr_diagnostic_panel_tests PRIVATE xrfg_fps_overlay)
@@ -322,6 +335,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
 
     add_library(XR_APILAYER_XRFrameBridge_diagnostic SHARED
         src/common/embedded_control.cpp
+        src/layer/gpu_stats_sampler.cpp
         src/layer/openxr_layer.cpp
         src/layer/provider_api.cpp)
     target_include_directories(XR_APILAYER_XRFrameBridge_diagnostic PRIVATE
@@ -928,6 +942,23 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     "-DEXPECT_SKIP=${skip_expected}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_late_skip.cmake")
             set_tests_properties(xrfg_layer_late_skip_${skip_case} PROPERTIES TIMEOUT 120)
+        endforeach()
+
+        # DCS VR Control (0007): 3X with the deeper pipeline, an application
+        # steady at a third of the display rate, and the same with its frame
+        # varying by 3 ms either way: every slot fresh, no first synthetic
+        # late.
+        foreach(deep_case steady jitter)
+            add_test(
+                NAME xrfg_layer_triple_deep_${deep_case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DTRIPLE_DEEP_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_triple_deep.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/triple-deep-${deep_case}"
+                    "-DCASE=${deep_case}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_triple_deep.cmake")
+            set_tests_properties(xrfg_layer_triple_deep_${deep_case} PROPERTIES TIMEOUT 120)
         endforeach()
 
         # NVIDIA optical flow cannot initialise on the fake runtime's WARP

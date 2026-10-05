@@ -27,6 +27,9 @@ public:
     // DCS VR Control diagnostic panel: the generation state shown on it. Called
     // on the application's end-frame thread before application_frame.
     void set_generation_status(const GenerationStatus& status) noexcept;
+    // DCS VR Control (0007): `[ofxr] diag_vram` - the panel's VRAM line, as
+    // last sampled off the render path. `show` false leaves the line out.
+    void set_vram_status(const VramStatus& status, bool show) noexcept;
     // Whether the diagnostic panel is currently toggled on (session only).
     [[nodiscard]] bool diagnostic_visible() const noexcept;
     // Called on the application's end-frame thread, not the presenter thread.

@@ -7,6 +7,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -283,9 +284,26 @@ void triple_slack_tests() {
 }
 
 void display_time_tests() {
-    require(display_time_mode(3, true) == 2 && display_time_mode(3, false) == 2 &&
+    // DCS VR Control (0007): 3X has a deeper pipeline of its own.
+    require(display_time_mode(3, true) == 3 && display_time_mode(3, false) == 2 &&
             display_time_mode(2, true) == 1 && display_time_mode(2, false) == 0,
         "mode keys");
+    {
+        // What was learned in 3X shallow is not what 3X deep starts from: a
+        // shape of its own, first scaled, then learned.
+        DisplayTimeCorrector corrector;
+        corrector.mode = display_time_mode(3, false);
+        corrector.correction = 2 * kPeriod;
+        corrector.learned[2] = 2 * kPeriod;
+        const auto deep = rebase_display_time_correction(
+            corrector, display_time_mode(3, true), 3 * kPeriod, 3 * kPeriod, kPeriod);
+        require(corrector.mode == 3 && deep == 2 * kPeriod, "3X deep starts from the scaled 3X value");
+        corrector.learned[3] = 3 * kPeriod;
+        rebase_display_time_correction(corrector, 2, 3 * kPeriod, 3 * kPeriod, kPeriod);
+        require(corrector.correction == 2 * kPeriod, "3X shallow keeps its own");
+        rebase_display_time_correction(corrector, 3, 3 * kPeriod, 3 * kPeriod, kPeriod);
+        require(corrector.correction == 3 * kPeriod, "3X deep its own");
+    }
     {
         // DCS VR Control (0004): the first live 3X flight with release
         // anchoring held 33.3 ms (one virtual period, not the 55.6 ms the
@@ -718,6 +736,341 @@ void adaptive_tests() {
 // DCS VR Control (0006): late submissions, the late-frame skip, and the
 // synthesis GPU split.
 
+// ---------------------------------------------------------------------------
+// DCS VR Control (0007): probing 2X from a stable 3X.
+
+struct ProbeRun {
+    std::vector<Nanoseconds> started;
+    std::vector<Nanoseconds> failed;
+    std::vector<Nanoseconds> kept;
+    std::vector<Nanoseconds> skipped;
+    std::vector<Nanoseconds> intervals; // the next interval at each failure
+    Nanoseconds other_switch{-1};
+};
+
+// An application whose work reads `work3` in 3X (inflated by the cap or not)
+// and `work2` in 2X, missing a 2X slot every `late_every_2x` frames (0:
+// never). Probe events are acted on as the layer acts on them.
+ProbeRun drive_probes(AdaptiveFrameGenController& controller, Nanoseconds& now,
+    Nanoseconds seconds, Nanoseconds work3, Nanoseconds work2,
+    std::uint32_t late_every_2x, double projected_load = -1.0) {
+    ProbeRun run{};
+    const Nanoseconds end = now + seconds;
+    std::uint32_t index = 0;
+    while (now < end) {
+        const Nanoseconds frame = kPeriod * controller.mode();
+        now += frame;
+        const Nanoseconds work = controller.mode() == 3 ? work3 : work2;
+        controller.add_frame(now, work, work);
+        if (controller.mode() == 2 && late_every_2x != 0 && ++index % late_every_2x == 0) {
+            controller.add_late(now);
+        }
+        if (projected_load >= 0.0) {
+            controller.set_projected_gpu_load(now, projected_load);
+        }
+        const auto decision = controller.evaluate(now, kPeriod);
+        switch (decision.probe) {
+        case AdaptiveProbeEvent::started: run.started.push_back(now); break;
+        case AdaptiveProbeEvent::failed:
+            run.failed.push_back(now);
+            run.intervals.push_back(decision.probe_interval);
+            break;
+        case AdaptiveProbeEvent::kept:
+            run.kept.push_back(now);
+            controller.probe_kept(now);
+            break;
+        case AdaptiveProbeEvent::skipped:
+            run.skipped.push_back(now);
+            controller.probe_skipped(now);
+            break;
+        default: break;
+        }
+        if (decision.target != 0) {
+            if (decision.reason != AdaptiveReason::probe &&
+                decision.reason != AdaptiveReason::probe_failed &&
+                run.other_switch < 0) {
+                run.other_switch = now;
+            }
+            controller.switched(decision.target, now, decision.reason);
+        }
+    }
+    return run;
+}
+
+void probe_tests() {
+    const Nanoseconds start = 50 * kSecond;
+    AdaptiveConfig config;
+    config.probe = true;
+    {
+        // Off by default: the 0004-0006 behaviour is unchanged without it.
+        AdaptiveFrameGenController controller;
+        controller.start(3, start);
+        Nanoseconds now = start;
+        const auto run = drive_probes(controller, now, 60 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 0);
+        require(run.started.empty() && controller.mode() == 3, "no probe unless configured");
+    }
+    {
+        // The live case: 3X reads 27 ms a frame - its own cap, not the
+        // application's work - over the 18.9 ms the headroom rule needs, so
+        // the rules alone never leave 3X. The application really needs 20 ms
+        // and holds 2X (45 at 90 Hz) without a missed slot: the probe finds
+        // that and keeps 2X.
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start;
+        const auto run = drive_probes(controller, now, 90 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 0);
+        require(run.started.size() == 1, "one probe: " + std::to_string(run.started.size()));
+        require(run.started[0] - start >= 20 * kSecond && run.started[0] - start < 20 * kSecond + 4 * kPeriod,
+            "after the probe interval in a stable 3X");
+        require(run.kept.size() == 1 && run.failed.empty(), "the window held");
+        require(run.kept[0] - run.started[0] >= 2500 * kMillisecond &&
+                run.kept[0] - run.started[0] < 2500 * kMillisecond + 3 * kPeriod,
+            "kept at the end of the window");
+        require(run.other_switch < 0 && controller.mode() == 2, "and 2X stays");
+        require(!controller.probing() && controller.probe_interval() == 20 * kSecond, "the interval is the base one");
+    }
+    {
+        // An application that cannot hold 2X: a slot missed every third
+        // frame. Each probe goes back to 3X within a second (past the dwell),
+        // and the interval doubles to its ceiling: 20, 40, 80, 120, 120 s.
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start;
+        const auto run = drive_probes(controller, now, 500 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 3);
+        require(run.started.size() >= 5 && run.failed.size() >= 5, "probes made and failed: " +
+            std::to_string(run.started.size()) + "/" + std::to_string(run.failed.size()));
+        require(run.kept.empty() && run.other_switch < 0, "never kept, never another switch");
+        for (std::size_t i = 0; i < run.failed.size(); ++i) {
+            require(run.failed[i] - run.started[i] < kSecond,
+                "back to 3X quickly: " + std::to_string(run.failed[i] - run.started[i]));
+            require(run.failed[i] - run.started[i] >= 500 * kMillisecond, "not before the probe's settle");
+        }
+        const Nanoseconds expected[] = {40 * kSecond, 80 * kSecond, 120 * kSecond, 120 * kSecond};
+        for (std::size_t i = 0; i < 4; ++i) {
+            require(run.intervals[i] == expected[i], "backoff " + std::to_string(i) + ": " +
+                std::to_string(run.intervals[i]));
+            const Nanoseconds gap = run.started[i + 1] - run.failed[i];
+            require(gap >= expected[i] && gap < expected[i] + 4 * kPeriod,
+                "next probe after the grown interval: " + std::to_string(gap));
+        }
+        require(controller.mode() == 3, "ends in 3X");
+    }
+    {
+        // A failure resets once one holds: back to the base interval.
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start;
+        auto first = drive_probes(controller, now, 25 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 3);
+        require(first.failed.size() == 1 && controller.probe_interval() == 40 * kSecond, "one failure");
+        auto second = drive_probes(controller, now, 50 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 0);
+        require(second.kept.size() == 1 && controller.probe_interval() == 20 * kSecond, "a kept probe resets");
+    }
+    {
+        // Clearly impossible: a median of 32 ms is more than 1.4 x two
+        // periods (31.1 ms). No probe, and no backoff for it either.
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start;
+        const auto run = drive_probes(controller, now, 70 * kSecond, 32 * kMillisecond, 20 * kMillisecond, 0);
+        require(run.started.empty() && run.skipped.size() == 3, "skipped at 20, 40, 60 s: " +
+            std::to_string(run.skipped.size()));
+        require(controller.probe_interval() == 20 * kSecond, "skips do not grow the interval");
+    }
+    {
+        // Or the GPU says so: at 2X it would need 115% of the adapter.
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start;
+        const auto run = drive_probes(controller, now, 30 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 0, 1.15);
+        require(run.started.empty() && run.skipped.size() == 1, "GPU rules it out");
+        Nanoseconds later = now;
+        const auto fits = drive_probes(controller, later, 30 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 0, 0.8);
+        require(fits.started.size() == 1, "and in once it fits");
+    }
+    {
+        // A probe that runs slow in 2X (p90 over two periods) without a
+        // missed slot fails as well.
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start;
+        const auto run = drive_probes(controller, now, 25 * kSecond, 27 * kMillisecond, 25 * kMillisecond, 0);
+        require(run.failed.size() == 1 && run.failed[0] - run.started[0] < 1500 * kMillisecond,
+            "slow fails the probe");
+    }
+    {
+        // The median is reported beside the p90.
+        AdaptiveFrameGenController controller;
+        controller.start(3, start);
+        for (int i = 0; i < 10; ++i) {
+            controller.add_frame(start + 2 * kSecond + i, (10 + i) * kMillisecond, 1 * kMillisecond);
+        }
+        const auto stats = controller.stats(start + 3 * kSecond, 3 * kSecond);
+        require(stats.p50 == 14 * kMillisecond && stats.p90 == 18 * kMillisecond, "p50 and p90: " +
+            std::to_string(stats.p50) + " " + std::to_string(stats.p90));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DCS VR Control (0007): holds attributed to frames.
+
+void blocked_interval_tests() {
+    constexpr std::uint32_t render = 1;
+    constexpr std::uint32_t wait = 2;
+    {
+        // DCS's shape: the render thread released at 0 and held 5 ms in its
+        // xrEndFrame at the end; the wait thread held 4 ms in xrWaitFrame
+        // before the render thread could begin (at 8 ms), and 10 ms later
+        // while the render thread drew. Only the first wait counts.
+        BlockedIntervalLog log;
+        log.add(render, 30 * kMillisecond, 35 * kMillisecond);
+        log.add(wait, 2 * kMillisecond, 6 * kMillisecond);
+        log.add(wait, 12 * kMillisecond, 22 * kMillisecond);
+        const auto split = log.blocked(0, 35 * kMillisecond, render, 8 * kMillisecond);
+        require(split.own == 5 * kMillisecond, "own holds: " + std::to_string(split.own));
+        require(split.total == 9 * kMillisecond, "plus the wait before the begin: " + std::to_string(split.total));
+    }
+    {
+        // Two threads held at once delay the frame once; a hold straddling
+        // the frame's start is clipped to it.
+        BlockedIntervalLog log;
+        log.add(render, -5 * kMillisecond, 3 * kMillisecond);
+        log.add(wait, 1 * kMillisecond, 4 * kMillisecond);
+        const auto split = log.blocked(0, 20 * kMillisecond, render, 20 * kMillisecond);
+        require(split.own == 3 * kMillisecond && split.total == 4 * kMillisecond, "union, clipped");
+    }
+    {
+        // Holds outside the frame do not count; an empty interval is zero.
+        BlockedIntervalLog log;
+        log.add(render, 50 * kMillisecond, 60 * kMillisecond);
+        log.add(render, 5, 5);
+        require(log.blocked(0, 40 * kMillisecond, render, 40 * kMillisecond).total == 0, "outside");
+        require(log.blocked(10, 10, render, 10).total == 0, "empty frame");
+        // The ring forgets the oldest.
+        for (std::size_t i = 0; i < BlockedIntervalLog::kCapacity; ++i) {
+            log.add(render, 100 * kMillisecond + static_cast<Nanoseconds>(i) * 10, 100 * kMillisecond + static_cast<Nanoseconds>(i) * 10 + 5);
+        }
+        require(log.blocked(0, 70 * kMillisecond, render, 0).total == 0, "overwritten");
+        log.reset();
+        require(log.blocked(0, 200 * kMillisecond, render, 0).total == 0, "reset");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DCS VR Control (0007): GPU busy per frame.
+
+void gpu_busy_tests() {
+    {
+        GpuBusyMeter meter;
+        require(!meter.latest().valid, "nothing yet");
+        // 250 ms: the process's busiest engine ran 100 ms, the adapter's
+        // 150 ms, over 8 application frames.
+        meter.observe({kSecond, 100 * kMillisecond, 150 * kMillisecond, 8, 250 * kMillisecond});
+        const auto reading = meter.latest();
+        require(reading.valid && reading.per_frame == 12'500'000, "busy per frame: " + std::to_string(reading.per_frame));
+        require(reading.process_load > 0.399 && reading.process_load < 0.401, "process load");
+        require(reading.adapter_load > 0.599 && reading.adapter_load < 0.601, "adapter load");
+        require(meter.fresh(kSecond + 500 * kMillisecond, kSecond).valid, "fresh");
+        require(!meter.fresh(3 * kSecond, kSecond).valid, "stale");
+    }
+    {
+        // Short samples are folded into the next.
+        GpuBusyMeter meter;
+        meter.observe({100 * kMillisecond, 20 * kMillisecond, 20 * kMillisecond, 2, 100 * kMillisecond});
+        require(!meter.latest().valid, "too short alone");
+        meter.observe({200 * kMillisecond, 30 * kMillisecond, 40 * kMillisecond, 3, 100 * kMillisecond});
+        require(meter.latest().valid && meter.latest().per_frame == 10 * kMillisecond, "folded: " +
+            std::to_string(meter.latest().per_frame));
+        // No frames: loads, but nothing per frame.
+        meter.observe({500 * kMillisecond, 30 * kMillisecond, 40 * kMillisecond, 0, 300 * kMillisecond});
+        require(meter.latest().valid && meter.latest().per_frame == -1, "no frames");
+        // Counters that went backwards start over.
+        meter.observe({600 * kMillisecond, -5, 10, 1, 100 * kMillisecond});
+        meter.observe({700 * kMillisecond, 10 * kMillisecond, 10 * kMillisecond, 1, 100 * kMillisecond});
+        require(meter.latest().at == 500 * kMillisecond, "the bad sample and its fold are dropped");
+        // The adapter is never less loaded than the process on it.
+        GpuBusyMeter other;
+        other.observe({kSecond, 200 * kMillisecond, 100 * kMillisecond, 4, 400 * kMillisecond});
+        require(other.latest().adapter_load >= other.latest().process_load, "adapter >= process");
+    }
+    {
+        // 2X projection: the process's 40% grows by half, the 20% that is
+        // everyone else's stays.
+        const double load = projected_gpu_load_at_double_rate(0.4, 0.6);
+        require(load > 0.799 && load < 0.801, "projected: " + std::to_string(load));
+        require(projected_gpu_load_at_double_rate(0.7, 0.7) > 1.0, "a busy GPU projects past 1");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DCS VR Control (0007): 3X's deeper pipeline.
+
+void triple_depth_tests() {
+    {
+        TripleDepth depth;
+        depth.arm(true, 2);
+        require(!depth.pending, "2X has its own deeper pipeline");
+        depth.arm(false, 3);
+        require(!depth.pending, "shallow 3X takes no shift");
+        depth.arm(true, 3);
+        require(depth.pending, "deep 3X arms");
+        require(!depth.take(false, true, true), "only at a slot after a real frame");
+        require(!depth.take(true, false, true), "not ahead of a frame's second synthetic");
+        require(!depth.take(true, true, false), "not without a frame to re-present");
+        require(depth.take(true, true, true) && depth.inserted == 1 && depth.slots == 1, "taken once");
+        require(!depth.take(true, true, true) && depth.inserted == 1, "and only once");
+        // On time: no more.
+        for (std::uint32_t i = 0; i < 10 * TripleDepth::kWindow; ++i) {
+            require(!depth.observe_leader(i % 15 == 0), "two late in thirty asks for nothing");
+        }
+        require(!depth.pending && depth.slots == 1, "one slot holds");
+        // One hitch - three late at once, then on time - asks for nothing.
+        for (std::uint32_t i = 0; i < 4 * TripleDepth::kWindow; ++i) {
+            require(!depth.observe_leader(i >= 40 && i < 43), "one hitch asks for nothing");
+        }
+        // Three late in a window, two windows running: one more slot, then
+        // no more past two.
+        bool asked = false;
+        std::uint32_t seen = 0;
+        for (std::uint32_t i = 0; i < 2 * TripleDepth::kWindow && !asked; ++i, ++seen) {
+            asked = depth.observe_leader(i % 10 == 0);
+        }
+        require(asked && depth.pending && seen == 2 * TripleDepth::kWindow,
+            "three late in thirty, twice, asks for a second slot");
+        require(!depth.observe_leader(true), "nothing counted while one is pending");
+        require(depth.take(true, true, true) && depth.slots == 2 && depth.inserted == 2, "second slot");
+        for (std::uint32_t i = 0; i < 3 * TripleDepth::kWindow; ++i) {
+            require(!depth.observe_leader(true), "two is the most");
+        }
+        depth.arm(true, 3);
+        require(depth.pending && depth.slots == 0, "a new shape starts over");
+        require(depth.take(true, true, true) && depth.inserted == 3 && depth.slots == 1, "re-armed by a new shape");
+        depth.arm(true, 2);
+        require(!depth.active && !depth.observe_leader(true), "inactive outside 3X");
+    }
+    {
+        // The release delay keeps the depth's period in hand.
+        require(triple_slack_for_tuner(14 * kMillisecond, kPeriod, true) == 14 * kMillisecond - kPeriod, "deep");
+        require(triple_slack_for_tuner(14 * kMillisecond, kPeriod, false) == 14 * kMillisecond, "shallow");
+        // A deep 3X with 13.1 ms of measured slack (a period plus 2 ms) sits
+        // in the tuner's band: no raise, no back-off.
+        TripleReleaseTuner tuner;
+        TripleReleaseWindow window{};
+        for (std::uint32_t i = 0; i < TripleReleaseTuner::kWindowFrames; ++i) {
+            window = observe_triple_slack(tuner, kPeriod,
+                triple_slack_for_tuner(kPeriod + 2 * kMillisecond + 100'000, kPeriod, true));
+        }
+        require(window.closed && tuner.delay <= kMillisecond, "a period kept: delay " + std::to_string(tuner.delay));
+        // And one that falls under a period backs off at once.
+        tuner.delay = 6 * kMillisecond;
+        for (std::uint32_t i = 0; i < TripleReleaseTuner::kWindowFrames; ++i) {
+            window = observe_triple_slack(tuner, kPeriod,
+                triple_slack_for_tuner(kPeriod - 3 * kMillisecond, kPeriod, true));
+        }
+        require(window.closed && tuner.delay < 6 * kMillisecond, "under a period backs off: " +
+            std::to_string(tuner.delay));
+    }
+}
+
 void late_submission_tests() {
     {
         // The threshold is exclusive and configurable.
@@ -934,6 +1287,10 @@ int main() {
         late_submission_tests();
         late_skip_tests();
         gpu_split_tests();
+        probe_tests();
+        blocked_interval_tests();
+        gpu_busy_tests();
+        triple_depth_tests();
         std::cout << "Latency control tests passed\n";
         return 0;
     } catch (const std::exception& error) {

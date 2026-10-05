@@ -271,6 +271,39 @@ bool read_late_frame_skip(
     }
 }
 
+namespace {
+
+// DCS VR Control (0007): an [ofxr] switch with a default.
+[[nodiscard]] bool read_ofxr_switch(
+    const std::filesystem::path& module_directory,
+    const wchar_t* key,
+    bool fallback) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return fallback;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        return GetPrivateProfileIntW(
+                   L"ofxr", key, fallback ? 1 : 0, ini_path.c_str()) != 0;
+    } catch (...) {
+        return fallback;
+    }
+}
+
+} // namespace
+
+bool read_adaptive_probe(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"adaptive_probe", true);
+}
+
+bool read_own_binding_queue(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"own_binding_queue", true);
+}
+
+bool read_diag_vram(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"diag_vram", false);
+}
+
 bool read_display_time_correction(
     const std::filesystem::path& module_directory) noexcept {
     try {

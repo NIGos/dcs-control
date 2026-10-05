@@ -7,7 +7,9 @@
 #     quad-view swapchains behind Quad Views),
 #   - the named one took its history when it armed, once,
 #   - its release copies were deferred while generation ran and made at release
-#     again around the fall-back.
+#     again around the fall-back;
+#   - (0007) the runtime, which is not SteamVR here, was handed a binding
+#     queue of the layer's own (session_binding capability bit 16).
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN PIPELINE_INI WORK_DIR)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -43,6 +45,17 @@ if(NOT flight_log_count EQUAL 1)
 endif()
 list(GET flight_logs 0 flight_log)
 file(READ "${flight_log}" contents)
+
+# DCS VR Control (0007): session_binding a= the binding structure type in its
+# low 32 bits and the capabilities above; 16 is the layer's own binding queue.
+string(REGEX MATCH "op=session_binding result=2 dur_us=0 a=([0-9]+) " binding "${contents}")
+if(binding STREQUAL "")
+    message(FATAL_ERROR "No session_binding record")
+endif()
+math(EXPR own_binding_queue "(${CMAKE_MATCH_1} >> 36) & 1")
+if(NOT own_binding_queue EQUAL 1)
+    message(FATAL_ERROR "The bridged session did not hand the runtime a queue of the layer's own: ${binding}")
+endif()
 
 # The fake runtime's handles: 0x303 the named colour swapchain, 0x30e the
 # never-named one.

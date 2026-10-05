@@ -106,6 +106,9 @@ struct OpenXrFpsOverlay::Impl {
     DiagnosticToggle toggle;
     DiagnosticHotkey hotkey;
     GenerationStatus generation;
+    // DCS VR Control (0007).
+    VramStatus vram;
+    bool show_vram{};
     OverlayPlacement panel_placement{};
     HANDLE status_mapping{};
     const DcsVrStatusV1* status_view{};
@@ -427,6 +430,8 @@ struct OpenXrFpsOverlay::Impl {
             inputs.generating = snapshot.active;
             inputs.generation = generation;
             inputs.hotkey = hotkey;
+            inputs.show_vram = show_vram;
+            inputs.vram = vram;
             read_status(inputs);
             upload(panel, rasterize_diagnostic_panel(panel.width, panel.height,
                 format_diagnostic_lines(inputs), bgra()));
@@ -456,6 +461,11 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
 void OpenXrFpsOverlay::set_generation_status(const GenerationStatus& status) noexcept {
     std::scoped_lock lock(impl_->mutex);
     impl_->generation = status;
+}
+void OpenXrFpsOverlay::set_vram_status(const VramStatus& status, bool show) noexcept {
+    std::scoped_lock lock(impl_->mutex);
+    impl_->vram = status;
+    impl_->show_vram = show;
 }
 bool OpenXrFpsOverlay::diagnostic_visible() const noexcept {
     std::scoped_lock lock(impl_->mutex);

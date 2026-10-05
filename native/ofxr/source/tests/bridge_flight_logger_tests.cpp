@@ -196,6 +196,26 @@ int main(int argc, char** argv) {
             5850,
             20,
             0);
+        // DCS VR Control (0007): the probe and the old figures beside the
+        // corrected ones.
+        enabled.event(
+            xrfg::BridgeFlightOperation::adaptive_probe,
+            3,
+            2,
+            24100,
+            40000);
+        enabled.event(
+            xrfg::BridgeFlightOperation::adaptive_throughput,
+            4,
+            27000,
+            31000,
+            600);
+        enabled.event(
+            xrfg::BridgeFlightOperation::adaptive_throughput,
+            5,
+            520,
+            640,
+            900);
         enabled.shutdown();
 
         const std::string log = read(log_path);
@@ -243,6 +263,14 @@ int main(int argc, char** argv) {
                 log.find("op=adaptive_throughput result=3 dur_us=0 a=5850 b=20 c=0") !=
                     std::string::npos,
             "bridge log is missing the 0006 submission timing records");
+        require(
+            log.find("op=adaptive_probe result=3 dur_us=0 a=2 b=24100 c=40000") !=
+                    std::string::npos &&
+                log.find("op=adaptive_throughput result=4 dur_us=0 a=27000 b=31000 c=600") !=
+                    std::string::npos &&
+                log.find("op=adaptive_throughput result=5 dur_us=0 a=520 b=640 c=900") !=
+                    std::string::npos,
+            "bridge log is missing the 0007 probe and throughput records");
 
         std::cout << "Bridge flight logger tests passed.\n";
         return 0;

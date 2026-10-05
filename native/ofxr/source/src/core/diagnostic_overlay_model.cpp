@@ -116,6 +116,29 @@ std::string format_generation_line(const DiagnosticInputs& in, DiagnosticColor& 
     return text;
 }
 
+std::string format_vram_line(const VramStatus& vram, DiagnosticColor& color) {
+    if (!vram.known) { color = DiagnosticColor::grey; return "VRAM: not available"; }
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    const auto gb = [](std::uint64_t bytes) { return fixed(static_cast<float>(static_cast<double>(bytes) / kGiB), 1); };
+    const bool adapter_wide = vram.adapter_used != 0 && vram.adapter_total != 0;
+    const std::uint64_t used = adapter_wide ? vram.adapter_used : vram.process_usage;
+    const std::uint64_t total = adapter_wide ? vram.adapter_total
+        : vram.budget != 0 ? vram.budget : vram.adapter_total;
+    std::string text = "VRAM " + gb(used) + " / " + gb(total) + " GB";
+    if (adapter_wide) {
+        text += " (app " + gb(vram.process_usage);
+        if (vram.budget != 0) text += ", budget " + gb(vram.budget);
+        text += ")";
+    } else if (vram.budget != 0) {
+        text += " (app / budget)";
+    }
+    color = DiagnosticColor::white;
+    if (vram.budget != 0 && vram.process_usage > vram.budget) color = DiagnosticColor::red;
+    else if ((total != 0 && used * 10 >= total * 9) ||
+             (vram.budget != 0 && vram.process_usage * 10 >= vram.budget * 9)) color = DiagnosticColor::amber;
+    return text;
+}
+
 std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) {
     std::vector<DiagnosticLine> lines;
     lines.push_back({"FPS " + whole(in.output_fps), DiagnosticColor::white});
@@ -126,6 +149,11 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
     lines.push_back(std::move(generation));
     lines.push_back({"App " + whole(in.app_fps) + " fps -> out " + whole(in.output_fps) + " fps",
         DiagnosticColor::white});
+    if (in.show_vram) { // 0007
+        DiagnosticLine vram;
+        vram.text = format_vram_line(in.vram, vram.color);
+        lines.push_back(std::move(vram));
+    }
     if (in.hotkey.virtual_key)
         lines.push_back({diagnostic_hotkey_label(in.hotkey) + ": hide", DiagnosticColor::grey});
     return lines;

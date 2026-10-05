@@ -104,6 +104,16 @@ struct GenerationStatus {
     bool adaptive{};           // [ofxr] adaptive_frame_gen: the multiplier is chosen live
 };
 
+// DCS VR Control (0007): the GPU's memory, for `[ofxr] diag_vram`; sampled
+// off the render path (xrfg::GpuStatsSampler). Bytes.
+struct VramStatus {
+    bool known{};                 // the process figures below were read
+    std::uint64_t process_usage{}; // this process, local segment group (DXGI CurrentUsage)
+    std::uint64_t budget{};        // the budget DXGI gives this process
+    std::uint64_t adapter_used{};  // every process, resident in dedicated memory; 0 unknown
+    std::uint64_t adapter_total{}; // the adapter's dedicated memory; 0 unknown
+};
+
 enum class DiagnosticColor : std::uint8_t { white, green, amber, grey, red };
 struct DiagnosticLine {
     std::string text;
@@ -119,10 +129,21 @@ struct DiagnosticInputs {
     bool cheeky_fresh{};       // and was published within kDcsVrStatusStaleMs
     DcsVrStatusV1 cheeky{};
     DiagnosticHotkey hotkey;   // shown as the hide hint when valid
+    // DCS VR Control (0007): `[ofxr] diag_vram`.
+    bool show_vram{};
+    VramStatus vram;
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 [[nodiscard]] std::string format_generation_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+// DCS VR Control (0007): "VRAM 28.4 / 32.0 GB" - what every process has
+// resident in the adapter's dedicated memory against that memory, where the
+// adapter-wide figure can be read, followed by this process's own usage and
+// budget; this process's usage against its budget otherwise. Gigabytes are
+// 2^30 bytes, as the GPU's own figures are. Amber from 90% of the total (or
+// of the budget, for this process), red past the budget: the driver starts
+// moving this process's memory out to system RAM there.
+[[nodiscard]] std::string format_vram_line(const VramStatus& vram, DiagnosticColor& color);
 [[nodiscard]] std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& inputs);
 
 inline constexpr std::uint32_t kDiagnosticPanelWidth = 768;

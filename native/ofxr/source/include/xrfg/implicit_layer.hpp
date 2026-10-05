@@ -81,16 +81,18 @@ struct ConfiguredNvidiaOptions {
 
 // `[ofxr] deep_pipeline`: one display period of extra depth, bought with one
 // display period of latency. On unless set to 0. Read once per session, at
-// xrCreateSession; the tray calls it "Prefer FPS over latency".
+// xrCreateSession; the tray calls it "Prefer FPS over latency". DCS VR
+// Control (0007): it applies to 3X as well (see read_triple_frame_gen).
 [[nodiscard]] bool read_deep_pipeline(
     const std::filesystem::path& module_directory) noexcept;
 
 // `[ofxr] triple_frame_gen`: two synthetic frames per application frame
 // instead of one, for an application running at a third of the display rate.
 // Off unless set to 1. Read at xrCreateSession and then followed while the
-// session runs, where the session can take either shape; it takes the
-// shallow pipeline whatever deep_pipeline says. The tray calls it
-// "3X Frame Gen".
+// session runs, where the session can take either shape. DCS VR Control
+// (0007): with deep_pipeline=1 it takes 3X's own deeper pipeline on a D3D12
+// binding (the D3D11 bridge's included), the shallow one otherwise. The tray
+// calls it "3X Frame Gen".
 [[nodiscard]] bool read_triple_frame_gen(
     const std::filesystem::path& module_directory) noexcept;
 
@@ -115,6 +117,26 @@ struct ConfiguredNvidiaOptions {
 // made while that lasts, and its slot re-presents the previous real frame on
 // time instead. On unless set to 0. Read once per session.
 [[nodiscard]] bool read_late_frame_skip(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS VR Control (0007). `[ofxr] adaptive_probe`: under adaptive 2X/3X, a
+// stable 3X tries 2X now and then and keeps it when it holds (see
+// xrfg::latency::AdaptiveConfig::probe). On unless set to 0. Read once per
+// session.
+[[nodiscard]] bool read_adaptive_probe(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS VR Control (0007). `[ofxr] own_binding_queue`: a D3D11 session the
+// bridge took over hands every runtime a queue of the layer's own, as it
+// always did on SteamVR, so a submission waits on the GPU only for what it
+// names. On unless set to 0. Read once per session.
+[[nodiscard]] bool read_own_binding_queue(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS VR Control (0007). `[ofxr] diag_vram`: the diagnostic panel shows the
+// GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
+// session.
+[[nodiscard]] bool read_diag_vram(
     const std::filesystem::path& module_directory) noexcept;
 
 // Held by every running session that cannot follow the "3X Frame Gen"

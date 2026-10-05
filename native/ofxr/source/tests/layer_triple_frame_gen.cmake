@@ -82,9 +82,16 @@ endif()
 list(GET flight_logs 0 flight_log)
 file(READ "${flight_log}" contents)
 
-# presenter_transition 700: a is the frames per application frame.
+# presenter_transition 700: a is the frames per application frame, b the
+# deeper pipeline - which the ini asks for and, since DCS VR Control 0007, 3X
+# takes on a D3D12 binding (the bridge's included) but not through Vulkan.
+if(MODE STREQUAL "vulkan")
+    set(expected_deep 0)
+else()
+    set(expected_deep 1)
+endif()
 string(FIND "${contents}"
-    "op=presenter_transition result=700 dur_us=0 a=3 b=0 c=1" found)
+    "op=presenter_transition result=700 dur_us=0 a=3 b=${expected_deep} c=1" found)
 if(found EQUAL -1)
     message(FATAL_ERROR "The session did not take three frames per application frame")
 endif()

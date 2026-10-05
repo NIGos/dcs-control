@@ -139,6 +139,57 @@ int main() {
             lines[4].text == "Alt+Shift+F12: hide" && lines[4].color == C::grey, "panel lines");
         in.hotkey = {};
         require(format_diagnostic_lines(in).size() == 4, "hint without a key");
+
+        // DCS VR Control (0007): the VRAM line, only with diag_vram.
+        {
+            constexpr std::uint64_t GiB = 1024ULL * 1024ULL * 1024ULL;
+            const auto vram_text = [](const VramStatus& status, DiagnosticColor expected) {
+                DiagnosticColor color{};
+                const auto text = format_vram_line(status, color);
+                require(color == expected, "VRAM line colour for: " + text);
+                return text;
+            };
+            VramStatus status{};
+            require(vram_text(status, C::grey) == "VRAM: not available", "VRAM unknown");
+            // The live case: 28.4 of 32.0 GB in use across the GPU, this process 25.1 of a 30.2 budget.
+            status.known = true;
+            status.adapter_total = 32ULL * GiB;
+            status.adapter_used = static_cast<std::uint64_t>(28.4 * GiB);
+            status.process_usage = static_cast<std::uint64_t>(25.1 * GiB);
+            status.budget = static_cast<std::uint64_t>(30.2 * GiB);
+            require(vram_text(status, C::white) == "VRAM 28.4 / 32.0 GB (app 25.1, budget 30.2)",
+                "adapter-wide VRAM line: " + vram_text(status, C::white));
+            status.adapter_used = static_cast<std::uint64_t>(29.5 * GiB);
+            require(vram_text(status, C::amber) == "VRAM 29.5 / 32.0 GB (app 25.1, budget 30.2)", "90% is amber");
+            status.process_usage = static_cast<std::uint64_t>(30.5 * GiB);
+            require(vram_text(status, C::red) == "VRAM 29.5 / 32.0 GB (app 30.5, budget 30.2)", "over budget is red");
+            // Without the adapter-wide figure: the process against its budget.
+            status.adapter_used = 0;
+            status.process_usage = 12ULL * GiB;
+            require(vram_text(status, C::white) == "VRAM 12.0 / 30.2 GB (app / budget)", "process-only line: " +
+                vram_text(status, C::white));
+            status.budget = 0;
+            require(vram_text(status, C::white) == "VRAM 12.0 / 32.0 GB", "no budget either");
+            // In the panel after the rate line, and it fits.
+            in = inputs(); in.hotkey = {0x7B, 6};
+            in.show_vram = true;
+            in.vram.known = true; in.vram.adapter_total = 32ULL * GiB; in.vram.adapter_used = 28ULL * GiB;
+            in.vram.process_usage = 25ULL * GiB; in.vram.budget = 30ULL * GiB;
+            const auto with_vram = format_diagnostic_lines(in);
+            require(with_vram.size() == 6 && with_vram[4].text.rfind("VRAM 28.0 / 32.0 GB", 0) == 0 &&
+                with_vram[5].text == "Alt+Shift+F12: hide", "VRAM line placed before the hint");
+            require(with_vram[4].text.size() <= diagnostic_panel_columns(kDiagnosticPanelWidth), "VRAM line cut");
+            // Six lines fit the panel's height.
+            const auto pixels = rasterize_diagnostic_panel(kDiagnosticPanelWidth, kDiagnosticPanelHeight,
+                {{"1", C::white}, {"2", C::white}, {"3", C::white}, {"4", C::white}, {"5", C::white}, {"6", C::white}}, false);
+            bool last_line_inked = false;
+            for (unsigned y = 8 + 5 * 20; y < 8 + 5 * 20 + 14 && !last_line_inked; ++y)
+                for (unsigned x = 0; x < 40 && !last_line_inked; ++x)
+                    last_line_inked = pixels[static_cast<std::size_t>(y) * kDiagnosticPanelWidth + x] != 0x99000000u;
+            require(last_line_inked, "sixth line drawn");
+            in.show_vram = false;
+            require(format_diagnostic_lines(in).size() == 5, "no VRAM line without diag_vram");
+        }
         // Every line the formatter can produce fits the panel.
         in = inputs(); in.cheeky.nr_evaluations_per_second = 0;
         std::memset(in.cheeky.reason, 'w', sizeof(in.cheeky.reason) - 1); in.cheeky.reason[sizeof(in.cheeky.reason) - 1] = 0;

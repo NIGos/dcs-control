@@ -212,6 +212,20 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     handed over late in the second (3X), c= 0.
     // latency_status's b carries the same late first synthetics in bits
     // 32-47 (0006).
+    //   DCS VR Control (0007): result=1's figures are the corrected ones
+    //     (see xrfg::latency::BlockedIntervalLog and GpuBusyMeter): CPU less
+    //     the layer's holds on every application thread that delayed the
+    //     frame, GPU the busy time the OS scheduler measured for the process
+    //     per application frame (GPU source 3), the 0004 bracket where that
+    //     is not available.
+    //   result=4 (0007): the 0004 figures beside them, for comparison: a=
+    //     CPU less the xrEndFrame thread's own holds only, b= the GPU bracket
+    //     span plus the layer's synthesis, c= the holds on other threads
+    //     before the frame's xrBeginFrame that result=1 subtracts as well.
+    //   result=5 (0007): the GPU's load, in permille of wall time over the
+    //     latest scheduler sample: a= this process's busiest engine, b= the
+    //     adapter's busiest engine (every process), c= the adapter's load
+    //     projected to 2X (see projected_gpu_load_at_double_rate).
     adaptive_throughput,
     // DCS VR Control (0006). The presenter's submissions timed from the
     // return of the runtime's xrWaitFrame for their slot to the call into the
@@ -234,6 +248,16 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=4: a first synthetic arrived for a slot the skip had already
     //     re-presented and was dropped; a= its sequence, b= 0, c= 0.
     submission_timing,
+    // DCS VR Control (0007). Adaptive 2X/3X's probe of 2X from a stable 3X
+    // (see xrfg::latency::AdaptiveConfig::probe). result=1 started (a= the
+    // median judged work in 3X, us; b= the projected GPU load at 2X in
+    // permille, 0 unknown; c= the interval it waited, ms); 2 kept, 2X stays
+    // (a= missed-slot episodes in its window, b= its p90 work in 2X, us; c=
+    // the interval now in force, ms); 3 failed, back to 3X (a= episodes, b=
+    // p90 work, us; c= the next interval, ms); 4 skipped as impossible (a=
+    // the median judged work, us; b= the projected GPU load, permille; c=
+    // the interval to the next look, ms).
+    adaptive_probe,
 };
 
 struct BridgeFlightToken {

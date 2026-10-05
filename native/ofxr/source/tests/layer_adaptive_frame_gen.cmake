@@ -42,13 +42,14 @@ file(READ "${flight_log}" contents)
 foreach(expected IN ITEMS
         # Adaptive on at creation, starting in 3X as triple_frame_gen says.
         "op=adaptive_switch result=5 dur_us=0 a=0 b=3 c=0"
-        # The ring 3X needs, and the session's shape.
-        "op=presenter_transition result=700 dur_us=0 a=3 b=0 c=1"
+        # The ring 3X needs, and the session's shape: 3X with the deeper
+        # pipeline the ini asks for (DCS VR Control 0007).
+        "op=presenter_transition result=700 dur_us=0 a=3 b=1 c=1"
         # Headroom: 3X -> 2X, then the live switch's own record.
         "op=adaptive_switch result=1 dur_us=0 a=3 b=2 c="
         "op=presenter_transition result=700 dur_us=0 a=2 b=1 c=2"
         # Heavy in 2X: back to 3X.
-        "op=presenter_transition result=700 dur_us=0 a=3 b=0 c=2"
+        "op=presenter_transition result=700 dur_us=0 a=3 b=1 c=2"
         # Status under adaptive control, in each mode.
         "op=latency_status result=13 "
         "op=latency_status result=12 "

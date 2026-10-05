@@ -200,6 +200,18 @@ int g_simulated_render_ms = 0;
 // never engage.
 bool g_late_skip_mode = false;
 bool g_late_skip_expected = true;
+// dcs-triple-deep / dcs-triple-deep-jitter (DCS VR Control, 0007): dcs-latency's
+// shape in 3X with the deeper pipeline (deep_pipeline=1 in the ini), the
+// application steady at a third of the display rate with a frame that, at the
+// shallow depth, finishes close to its first synthetic's slot - and in the
+// -jitter case varies by up to 3 ms either way. With the depth no first
+// synthetic may go out late and every slot of the steady stretch must show a
+// fresh frame (the one re-presented slot that sets the depth comes first);
+// the flight log is checked for that by layer_triple_deep.cmake, the order of
+// what was shown here.
+bool g_triple_deep_mode = false;
+int g_triple_deep_jitter_us = 0;
+int g_simulated_render_us = 0;
 // dcs-throughput-down / dcs-throughput-gpu (DCS VR Control, 0004):
 // dcs-adaptive's shape, starting in 3X, with the application's CPU and GPU
 // time per frame set apart - CPU by a sleep from the frame's start, GPU by a
@@ -2401,7 +2413,8 @@ int main(int argc, char** argv) {
             "dcs|dcs-d3d11|dcs-latency|dcs-adaptive|dcs-throughput-down|"
             "dcs-throughput-gpu|d3d11-bridge|"
             "d3d11-bridge-acquire-ahead|d3d11-bridge-unsubmitted|"
-            "d3d11-bridge-fallback|dcs-late-skip]\n";
+            "d3d11-bridge-fallback|dcs-late-skip|dcs-triple-deep|"
+            "dcs-triple-deep-jitter]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2418,6 +2431,12 @@ int main(int argc, char** argv) {
         argc == 4 && std::strcmp(argv[3], "dcs-adaptive") == 0;
     g_late_skip_mode = argc == 4 && std::strcmp(argv[3], "dcs-late-skip") == 0;
     {
+        const bool steady = argc == 4 && std::strcmp(argv[3], "dcs-triple-deep") == 0;
+        const bool jitter = argc == 4 && std::strcmp(argv[3], "dcs-triple-deep-jitter") == 0;
+        g_triple_deep_mode = steady || jitter;
+        g_triple_deep_jitter_us = jitter ? 3000 : 0;
+    }
+    {
         const bool throughput_down =
             argc == 4 && std::strcmp(argv[3], "dcs-throughput-down") == 0;
         const bool throughput_gpu =
@@ -2429,6 +2448,7 @@ int main(int argc, char** argv) {
         g_adaptive_latency_mode = g_adaptive_latency_mode || g_throughput_mode;
     }
     g_display_latency_mode = g_adaptive_latency_mode || g_late_skip_mode ||
+        g_triple_deep_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
     g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
@@ -3889,7 +3909,9 @@ int main(int argc, char** argv) {
                 phases[2] = ms_since(mark);
                 wait_thread.join();
                 phases[3] = ms_since(mark);
-                if (g_simulated_render_ms > 0) {
+                if (g_simulated_render_us > 0) {
+                    precise_sleep(std::chrono::microseconds(g_simulated_render_us));
+                } else if (g_simulated_render_ms > 0) {
                     precise_sleep(std::chrono::milliseconds(g_simulated_render_ms));
                 }
                 if (g_throughput_mode) {
@@ -4011,7 +4033,7 @@ int main(int argc, char** argv) {
         // agreeing windows of thirty real frames), and in 3X for the queue
         // to reach its depth first, then until it has.
         const int kOverlappingFrames =
-            (g_adaptive_latency_mode || g_late_skip_mode) ? 0
+            (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode) ? 0
             : g_display_latency_mode
                 ? (g_frames_per_application_frame > 2 ? 300 : 160)
                 : 8;
@@ -4022,8 +4044,29 @@ int main(int argc, char** argv) {
         constexpr int kSettleBound = 400;
         int settle_frames = 0;
         if (g_display_latency_mode && !g_adaptive_latency_mode &&
-            !g_late_skip_mode) {
+            !g_late_skip_mode && !g_triple_deep_mode) {
             settle_frames = run_until_settled(kSettleBound);
+        }
+        // dcs-triple-deep (0007): 14 s of a steady application, the last 8
+        // of them the stretch checked here. Its frame takes 13 ms of render
+        // on top of the shape's 2 ms and the test's own overhead, varying by
+        // up to g_triple_deep_jitter_us either way in a fixed sequence.
+        std::size_t triple_deep_steady_from = 0;
+        if (g_triple_deep_mode) {
+            constexpr int kTripleDeepFrames = 460;
+            constexpr int kTripleDeepSteadyFrom = 200;
+            for (int index = 0; sequence_succeeded && index < kTripleDeepFrames;
+                 ++index) {
+                // -1, 0, +1 in thirds of the jitter, spread over the range.
+                const int step = static_cast<int>((static_cast<unsigned>(index) * 2654435761U) >> 29) % 7 - 3;
+                g_simulated_render_us = 13'000 + g_triple_deep_jitter_us * step / 3;
+                sequence_succeeded = run_frame(true);
+                if (index == kTripleDeepSteadyFrom) {
+                    std::scoped_lock lock(g_end_records_mutex);
+                    triple_deep_steady_from = g_end_records.size();
+                }
+            }
+            g_simulated_render_us = 0;
         }
         // dcs-late-skip (0006): where each phase starts in the records.
         std::size_t late_skip_heavy_from = 0;
@@ -4192,6 +4235,93 @@ int main(int argc, char** argv) {
                       << " ms, GPU " << g_throughput_gpu_ms << " ms per frame, "
                       << (adaptive_downshift_seen ? "3X -> 2X" : "held 3X") << " after "
                       << throughput_frames << " frames\n";
+            return EXIT_SUCCESS;
+        }
+        if (g_triple_deep_mode) {
+            // 0007: over the steady stretch, every slot a fresh frame - two
+            // synthetics and a real one per application frame, nothing
+            // re-presented - and over the whole run nothing out of order.
+            std::vector<EndFrameRecord> records;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                records = g_end_records;
+            }
+            std::vector<std::pair<float, XrTime>> told;
+            {
+                std::scoped_lock lock(g_told_mutex);
+                told = g_told_by_pose;
+            }
+            const auto told_for = [&](float pose_x) -> XrTime {
+                for (const auto& [pose, time] : told) {
+                    if (pose == pose_x) {
+                        return time;
+                    }
+                }
+                return -1;
+            };
+            std::size_t unordered = 0;
+            std::size_t repeats_steady = 0;
+            std::size_t repeats_total = 0;
+            std::size_t synthetic_steady = 0;
+            std::size_t real_steady = 0;
+            std::size_t empty_mid = 0;
+            XrTime last_told = 0;
+            for (std::size_t index = 0; index < records.size(); ++index) {
+                const EndFrameRecord& record = records[index];
+                if (record.layer_count == 0) {
+                    empty_mid += index + 1 < records.size() ? 1U : 0U;
+                    continue;
+                }
+                if (record.target != SubmittedTarget::current &&
+                    record.target != SubmittedTarget::synthetic) {
+                    continue;
+                }
+                const XrTime time = told_for(record.poses[0].position.x);
+                if (time >= 0) {
+                    unordered += time < last_told ? 1U : 0U;
+                    last_told = std::max(last_told, time);
+                }
+                const bool repeat = index > 0 &&
+                    record.target == SubmittedTarget::current &&
+                    records[index - 1].target == SubmittedTarget::current &&
+                    records[index - 1].poses[0].position.x ==
+                        record.poses[0].position.x;
+                repeats_total += repeat ? 1U : 0U;
+                // The last few submissions are the teardown's.
+                if (index >= triple_deep_steady_from && index + 6 < records.size()) {
+                    repeats_steady += repeat ? 1U : 0U;
+                    if (record.target == SubmittedTarget::synthetic) {
+                        ++synthetic_steady;
+                    } else if (!repeat) {
+                        ++real_steady;
+                    }
+                }
+            }
+            valid = sequence_succeeded && teardown_succeeded &&
+                presenter_seen && violations == 0 && unordered == 0 &&
+                empty_mid <= 1 && repeats_steady == 0 && real_steady >= 200 &&
+                synthetic_steady + 2 >= 2 * real_steady &&
+                g_waited_display_times.empty() && !g_begun_display_time;
+            if (!valid) {
+                std::cerr << "DCS 3X deep validation failed: sequence="
+                          << sequence_succeeded << " teardown=" << teardown_succeeded
+                          << " promoted=" << presenter_seen
+                          << " violations=" << violations
+                          << " unordered=" << unordered
+                          << " empty-mid=" << empty_mid
+                          << " repeats-steady=" << repeats_steady
+                          << " repeats-total=" << repeats_total
+                          << " steady synthetic/real=" << synthetic_steady << '/'
+                          << real_steady << " records=" << records.size()
+                          << " steady-from=" << triple_deep_steady_from
+                          << " jitter-us=" << g_triple_deep_jitter_us << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << "OpenXR DCS 3X deep test passed: " << real_steady
+                      << " steady application frames with " << synthetic_steady
+                      << " synthetics and no slot re-presented (jitter "
+                      << g_triple_deep_jitter_us << " us, " << repeats_total
+                      << " re-presented over the run)\n";
             return EXIT_SUCCESS;
         }
         if (g_late_skip_mode) {

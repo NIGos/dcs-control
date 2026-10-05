@@ -4,6 +4,7 @@
 #include "xrfg/d3d11_bridge.hpp"
 #include "xrfg/d3d11_d3d12_interop.hpp"
 #include "xrfg/frame_gpu_timer.hpp"
+#include "xrfg/gpu_stats_sampler.hpp"
 #include "xrfg/vulkan_d3d12_interop.hpp"
 #include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/generation_backpressure.hpp"
@@ -937,14 +938,31 @@ private:
 // shows as CPU time - an overestimate, which keeps 3X).
 thread_local std::int64_t t_application_blocked_ns = 0;
 
+// DCS VR Control (0007): and every such hold, on whichever application
+// thread, as an interval: a hold on the wait thread before the render thread
+// begins its frame delays the frame as much as one on the render thread does.
+// See xrfg::latency::BlockedIntervalLog for how a frame's share is taken.
+// Process-wide, as the thread-local above is: holds name no session.
+std::mutex g_blocked_mutex;
+xrfg::latency::BlockedIntervalLog g_blocked_log;
+
 struct ApplicationBlockedScope {
     std::chrono::steady_clock::time_point started{std::chrono::steady_clock::now()};
     ApplicationBlockedScope() = default;
     ApplicationBlockedScope(const ApplicationBlockedScope&) = delete;
     ApplicationBlockedScope& operator=(const ApplicationBlockedScope&) = delete;
     ~ApplicationBlockedScope() {
+        const auto ended = std::chrono::steady_clock::now();
         t_application_blocked_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - started).count();
+            ended - started).count();
+        try {
+            std::scoped_lock lock(g_blocked_mutex);
+            g_blocked_log.add(
+                GetCurrentThreadId(),
+                steady_nanoseconds(started),
+                steady_nanoseconds(ended));
+        } catch (...) {
+        }
     }
 };
 
@@ -974,9 +992,21 @@ struct ApplicationThroughput {
         std::int64_t app{-1};
         std::int64_t layer{-1};
         std::int64_t optical_flow{-1};
+        // DCS VR Control (0007): the 0004 figures, logged beside the
+        // corrected ones (adaptive_throughput result=4), and the holds on
+        // other threads the corrected CPU figure subtracts as well.
+        std::int64_t cpu_old{-1};
+        std::int64_t gpu_old{-1};
+        std::int64_t other_blocked{-1};
     };
     std::array<Part, 128> parts{};
     std::size_t parts_next{};
+    // DCS VR Control (0007): where the judged GPU figure came from: 3 the
+    // OS scheduler's busy time, otherwise gpu_source's bracket.
+    std::uint32_t judged_gpu_source{};
+    // The GPU's load as last read (fractions of wall time), for result=5.
+    double process_load{-1.0};
+    double adapter_load{-1.0};
 };
 
 // p90s of the GPU parts over (now - span, now], for adaptive_throughput: the
@@ -985,6 +1015,10 @@ struct ThroughputPartP90s {
     std::int64_t app{-1};
     std::int64_t layer{-1};
     std::int64_t optical_flow{-1};
+    // DCS VR Control (0007).
+    std::int64_t cpu_old{-1};
+    std::int64_t gpu_old{-1};
+    std::int64_t other_blocked{-1};
 };
 
 [[nodiscard]] ThroughputPartP90s throughput_part_p90s(
@@ -994,12 +1028,27 @@ struct ThroughputPartP90s {
     std::array<std::int64_t, 128> app{};
     std::array<std::int64_t, 128> layer{};
     std::array<std::int64_t, 128> optical_flow{};
+    std::array<std::int64_t, 128> cpu_old{};
+    std::array<std::int64_t, 128> gpu_old{};
+    std::array<std::int64_t, 128> other_blocked{};
     std::size_t app_n = 0;
     std::size_t layer_n = 0;
     std::size_t optical_flow_n = 0;
+    std::size_t cpu_old_n = 0;
+    std::size_t gpu_old_n = 0;
+    std::size_t other_blocked_n = 0;
     for (const auto& part : throughput.parts) {
         if (part.at <= now - span || part.at > now) {
             continue;
+        }
+        if (part.cpu_old >= 0) {
+            cpu_old[cpu_old_n++] = part.cpu_old;
+        }
+        if (part.gpu_old >= 0) {
+            gpu_old[gpu_old_n++] = part.gpu_old;
+        }
+        if (part.other_blocked >= 0) {
+            other_blocked[other_blocked_n++] = part.other_blocked;
         }
         if (part.app >= 0) {
             app[app_n++] = part.app;
@@ -1020,7 +1069,9 @@ struct ThroughputPartP90s {
         return values[std::max<std::size_t>(rank, 1) - 1];
     };
     return {p90(app, app_n), p90(layer, layer_n),
-            p90(optical_flow, optical_flow_n)};
+            p90(optical_flow, optical_flow_n),
+            p90(cpu_old, cpu_old_n), p90(gpu_old, gpu_old_n),
+            p90(other_blocked, other_blocked_n)};
 }
 
 struct SessionState {
@@ -1030,6 +1081,7 @@ struct SessionState {
     ~SessionState() {
         // Its thread reports into adaptive_controller; stop it first.
         readiness_probe.reset();
+        gpu_stats.reset(); // DCS VR Control (0007)
         xrfg::embedded::detach(control_id);
         if (presenter_pace_timer != nullptr) {
             CloseHandle(presenter_pace_timer);
@@ -1204,9 +1256,11 @@ struct SessionState {
     // second synthetic fills the extra display period of an application
     // running at a third of the display rate. The application's virtual
     // period, the once-per-frame hold, the synthetic ring and the
-    // interpolation instants all follow it. Three always runs the shallow
-    // pipeline. Not through the D3D11 interop, whose publish carries one
-    // synthetic; the Vulkan interop's carries both.
+    // interpolation instants all follow it. Three ran the shallow pipeline
+    // only until DCS VR Control 0007, which gives it a deeper one of its own
+    // on a D3D12 binding (triple_deep_supported, xrfg::latency::TripleDepth).
+    // Not through the D3D11 interop, whose publish carries one synthetic; the
+    // Vulkan interop's carries both.
     //
     // It follows the tray's switch while the session runs
     // (apply_live_frame_multiplier), which is the one thing allowed to move
@@ -1575,6 +1629,21 @@ struct SessionState {
     std::uint32_t skip_ready_second{};
     // `[ofxr] late_frame_skip`. Fixed for the session.
     bool late_frame_skip_enabled{true};
+    // DCS VR Control (0007): 3X can take the deeper pipeline on this binding
+    // (D3D12, the D3D11 bridge's included): deep_pipeline=1 then applies to
+    // 3X as well. Fixed for the session.
+    bool triple_deep_supported{};
+    // The 3X deeper pipeline's one re-presented slot (see
+    // xrfg::latency::TripleDepth). Guarded by presenter_mutex.
+    xrfg::latency::TripleDepth triple_depth;
+    // `[ofxr] diag_vram`. Fixed for the session.
+    bool diag_vram{};
+    // When the application's thread last entered xrBeginFrame, for the
+    // blocked-interval attribution (sample_application_throughput).
+    std::atomic<std::int64_t> application_begin_entered_ns{0};
+    // Application frames ended, read by the GPU statistics sampler.
+    std::atomic<std::uint64_t> application_frames_ended{0};
+    bool gpu_stats_tried{}; // the xrEndFrame thread
     // The skip itself (see xrfg::latency::LateFrameSkipController): while it
     // is on, the application's xrEndFrame makes one synthetic per frame, at
     // the second synthetic's instant, and the presenter re-presents the
@@ -1602,6 +1671,9 @@ struct SessionState {
     // Declared after everything its thread reports into, so it is destroyed
     // (and its thread joined) before them.
     std::unique_ptr<ReadinessProbe> readiness_probe;
+    // DCS VR Control (0007): the same for the GPU statistics sampler, whose
+    // thread reads application_frames_ended.
+    std::unique_ptr<xrfg::GpuStatsSampler> gpu_stats;
     // The application's thread only.
     HANDLE application_release_timer{};
     // A condition variable waits on the system tick, which is 15.6 ms by
@@ -4761,6 +4833,16 @@ XrResult layer_create_session_impl(
     // DCS VR Control (0006).
     state->late_frame_skip_enabled =
         xrfg::implicit_layer::read_late_frame_skip(current_layer_directory());
+    // DCS VR Control (0007).
+    state->diag_vram =
+        xrfg::implicit_layer::read_diag_vram(current_layer_directory());
+    {
+        xrfg::latency::AdaptiveConfig adaptive_config{};
+        adaptive_config.probe =
+            xrfg::implicit_layer::read_adaptive_probe(current_layer_directory());
+        state->adaptive_controller =
+            xrfg::latency::AdaptiveFrameGenController(adaptive_config);
+    }
     state->adaptive_ini_triple = triple_requested;
     state->vulkan_support =
         xrfg::implicit_layer::read_vulkan_support(current_layer_directory());
@@ -4924,10 +5006,19 @@ XrResult layer_create_session_impl(
         state->graphics_binding == SessionGraphicsBinding::d3d12 ||
         state->graphics_binding == SessionGraphicsBinding::vulkan;
     state->deep_pipeline_configured = state->deep_pipeline;
+    // DCS VR Control (0007): 3X takes the deeper pipeline too, on a D3D12
+    // binding (the D3D11 bridge's included), where the presenter can put the
+    // one re-presented slot it needs; see xrfg::latency::TripleDepth. A
+    // Vulkan session never takes a presenter and stays at 3X's shallow depth.
+    state->triple_deep_supported =
+        state->graphics_binding == SessionGraphicsBinding::d3d12;
     if (triple_requested && triple_binding) {
         state->frames_per_application_frame = 3;
-        state->deep_pipeline = false;
+        state->deep_pipeline =
+            state->deep_pipeline_configured && state->triple_deep_supported;
     }
+    state->triple_depth.arm(
+        state->deep_pipeline, state->frames_per_application_frame);
     // Adaptive mode always reserves what 3X needs, the synthetic ring's two
     // slots, whatever the shape it starts in, so that it can switch: the
     // deeper pipeline's ring is the same one.
@@ -4965,7 +5056,26 @@ XrResult layer_create_session_impl(
         state->frames_per_application_frame,
         state->deep_pipeline ? 1u : 0u,
         triple_requested ? 1u : 0u);
-    if (dispatch->steamvr_runtime &&
+    // DCS VR Control (0007): and a D3D11 session the bridge took over, on
+    // every runtime (`[ofxr] own_binding_queue`, on by default). The queue
+    // the runtime was otherwise given is the bridge's own, and on it sit,
+    // in submission order, the bridge's wait for the application's D3D11
+    // rendering at each of its releases and - with no binding queue of its
+    // own to defer them to - each frame's join to its synthesis, made at the
+    // application's xrEndFrame. A runtime that judges a submission complete
+    // by that queue (Pimax OpenXR) then sees every submission handed over
+    // after the application's next frame wait for that frame's rendering
+    // and synthesis, whatever it names: on a live DCS flight in 3X the
+    // re-presented slots of the late-frame skip - a frame finished long
+    // before - reached the queue 7-10 ms after their hand-over (p50, every
+    // one of ~30 a second), and Pimax's own log counted 20-30 missed and
+    // as many discarded frames a second with its GPU readout at 50-67%. With
+    // a queue of the layer's own a submission waits only for what it names
+    // (its own synthesis, joined at its hand-over), as on SteamVR.
+    const bool own_binding_queue = dispatch->steamvr_runtime ||
+        (state->d3d11_bridge &&
+         xrfg::implicit_layer::read_own_binding_queue(current_layer_directory()));
+    if (own_binding_queue &&
         state->graphics_binding == SessionGraphicsBinding::d3d12 &&
         create_info != nullptr && state->d3d12_device && state->d3d12_queue) {
         const auto* first = state->d3d11_bridge
@@ -5584,6 +5694,10 @@ XrResult layer_begin_frame_impl(
     if (!state || state->dispatch->begin_frame == nullptr) {
         return XR_ERROR_HANDLE_INVALID;
     }
+    // DCS VR Control (0007): where this frame's own work starts; holds on
+    // other threads before it delayed it (sample_application_throughput).
+    state->application_begin_entered_ns.store(
+        steady_nanoseconds(std::chrono::steady_clock::now()));
     std::unique_lock frame_call_lock(state->frame_call_mutex);
     XrResult result = XR_ERROR_RUNTIME_FAILURE;
     try {
@@ -7053,12 +7167,16 @@ void drain_triple_slack(
         if (sample_epoch != epoch) {
             continue;
         }
+        // DCS VR Control (0007): with the deeper pipeline a period of it is
+        // the depth, kept in hand.
+        const auto period = static_cast<xrfg::latency::Nanoseconds>(
+            state.presenter_display_period);
         fill_triple_release_report(
             xrfg::latency::observe_triple_slack(
                 state.triple_release,
-                static_cast<xrfg::latency::Nanoseconds>(
-                    state.presenter_display_period),
-                slack),
+                period,
+                xrfg::latency::triple_slack_for_tuner(
+                    slack, period, state.deep_pipeline)),
             report);
     }
 }
@@ -7119,6 +7237,33 @@ void report_triple_slot_missed(SessionState& state) noexcept {
     const auto& front = state.presenter_submissions.front();
     return front->owned_frame && front->owned_frame->synthetic &&
         front->owned_frame->skip_led;
+}
+
+// DCS VR Control (0007): this slot - the one after a real frame, in 3X with
+// the deeper pipeline - is re-presented to put every later frame a slot
+// deeper (xrfg::latency::TripleDepth): a slot is wanted, the frame waiting is
+// a first synthetic - or the late-frame skip's one synthetic, whose slot the
+// skip would re-present all the same - or nothing is, and there is a frame to
+// re-present. presenter_mutex held.
+[[nodiscard]] const std::shared_ptr<GeneratedFrameEndInfo>&
+triple_depth_repeat_locked(const SessionState& state) noexcept {
+    return state.presenter_last_frame ? state.presenter_last_frame
+                                      : state.presenter_skip_repeat;
+}
+
+[[nodiscard]] bool triple_depth_slot_due_locked(const SessionState& state) noexcept {
+    if (!state.triple_depth.pending || !state.deep_pipeline ||
+        state.frames_per_application_frame <= 2 ||
+        !state.presenter_previous_real ||
+        triple_depth_repeat_locked(state) == nullptr) {
+        return false;
+    }
+    if (state.presenter_submissions.empty()) {
+        return true;
+    }
+    const auto& front = state.presenter_submissions.front();
+    return front->owned_frame && front->owned_frame->synthetic &&
+        front->owned_frame->leads_frame;
 }
 
 // DCS VR Control (0006): once a second on the presenter thread, the
@@ -7782,7 +7927,8 @@ void continuous_presenter_main(
                        XR_FAILED(state->presenter_failure) ||
                        state->presenter_last_frame != nullptr ||
                        !state->presenter_submissions.empty() ||
-                       late_skip_slot_due_locked(*state);
+                       late_skip_slot_due_locked(*state) ||
+                       triple_depth_slot_due_locked(*state); // 0007
             });
         }
 
@@ -7837,6 +7983,11 @@ void continuous_presenter_main(
         bool gen1_slot = false;
         bool skip_slot = false;
         bool skip_would_be_ready = false;
+        // DCS VR Control (0007): this slot is the 3X deeper pipeline's one
+        // re-presented slot.
+        bool depth_slot = false;
+        std::uint32_t depth_inserted = 0;
+        std::uint32_t depth_slots = 0;
         // Same, for the vsync lock. Recorded after presenter_mutex is released:
         // the presenter thread takes it every frame and logging under it has
         // deadlocked the layer twice.
@@ -7918,10 +8069,24 @@ void continuous_presenter_main(
                 state->presenter_pop_at = pop_now;
                 // Off SteamVR, 3X: whether this slot is a first synthetic's
                 // and is judged for the release delay; see triple_release.
-                const bool judge_leader = state->triple_leader_due &&
+                // DCS VR Control (0007): the deeper pipeline's slot first: it
+                // is no first synthetic's, so it judges nothing and leaves the
+                // leader due for the next one.
+                depth_slot = !state->presenter_stop_requested &&
+                    triple_depth_slot_due_locked(*state);
+                if (depth_slot) {
+                    const bool taken = state->triple_depth.take(true, true, true);
+                    static_cast<void>(taken);
+                    depth_inserted = state->triple_depth.inserted;
+                    depth_slots = state->triple_depth.slots;
+                }
+                const bool judge_leader = !depth_slot &&
+                    state->triple_leader_due &&
                     state->frames_per_application_frame > 2 &&
                     !state->dispatch->steamvr_runtime;
-                state->triple_leader_due = false;
+                if (!depth_slot) {
+                    state->triple_leader_due = false;
+                }
                 // DCS VR Control (0006): the slot after a real frame, in 3X,
                 // is the one a first synthetic takes.
                 gen1_slot = state->presenter_previous_real &&
@@ -7943,7 +8108,11 @@ void continuous_presenter_main(
                     }
                 }
                 state->presenter_skip_slot_consumed = false;
-                if (!state->presenter_stop_requested &&
+                if (depth_slot) {
+                    // DCS VR Control (0007): re-presented on time, nothing
+                    // popped; the first synthetic waiting takes the next slot.
+                    repeated_frame = triple_depth_repeat_locked(*state);
+                } else if (!state->presenter_stop_requested &&
                     late_skip_slot_due_locked(*state)) {
                     // DCS VR Control (0006): re-presented on time. Nothing
                     // is popped: the frame's synthetic, if it is here
@@ -7966,7 +8135,10 @@ void continuous_presenter_main(
                     const auto period = std::chrono::nanoseconds(
                         static_cast<std::int64_t>(
                             state->presenter_display_period));
+                    // DCS VR Control (0007): 2X's deeper pipeline only; 3X's
+                    // takes its depth from one re-presented slot instead.
                     const bool holdable_synthetic = state->deep_pipeline &&
+                        state->frames_per_application_frame <= 2 &&
                         period > std::chrono::nanoseconds::zero() &&
                         front->owned_frame && front->owned_frame->synthetic;
                     const bool too_young = holdable_synthetic && age < period;
@@ -8054,7 +8226,18 @@ void continuous_presenter_main(
                                 // hand-over is a first synthetic. SteamVR's
                                 // pace looks at it the margin before that;
                                 // elsewhere it is judged at its own slot.
-                                if (state->dispatch->steamvr_runtime) {
+                                if (state->dispatch->steamvr_runtime &&
+                                    state->deep_pipeline) {
+                                    // DCS VR Control (0007): with the deeper
+                                    // pipeline the look is taken here, a
+                                    // period before the first synthetic's
+                                    // hand-over rather than the margin, so
+                                    // the release delay keeps that period
+                                    // in hand.
+                                    observe_triple_release(
+                                        *state, triple_leader_ready(*state),
+                                        &release_report);
+                                } else if (state->dispatch->steamvr_runtime) {
                                     state->triple_release_probe_due = true;
                                 } else {
                                     state->triple_leader_due = true;
@@ -8102,7 +8285,7 @@ void continuous_presenter_main(
                 }
                 // DCS VR Control (0006): the skip is on and this was its
                 // slot, but there was no frame it could safely re-present.
-                if (gen1_slot && !skip_slot &&
+                if (gen1_slot && !skip_slot && !depth_slot &&
                     state->late_skip_active.load() &&
                     state->presenter_skip_repeat == nullptr) {
                     ++state->skip_unavailable_second;
@@ -8137,6 +8320,19 @@ void continuous_presenter_main(
             // repeat. a is its age in microseconds, b the display period in
             // microseconds, c its sequence.
             log_triple_release(release_report);
+            // DCS VR Control (0007): result=403, a slot the 3X deeper
+            // pipeline re-presented to deepen itself. a= the slots now in
+            // force in this shape (1, then 2 at most), b= the display period
+            // in microseconds, c= how many this session has made.
+            if (depth_slot) {
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::presenter_transition,
+                    403,
+                    depth_slots,
+                    static_cast<std::uint64_t>(
+                        state->presenter_display_period / 1000),
+                    depth_inserted);
+            }
             if (held_age_ns >= 0) {
                 xrfg::bridge_flight_logger().event(
                     xrfg::BridgeFlightOperation::presenter_transition,
@@ -9190,13 +9386,17 @@ void continuous_presenter_main(
                         skip_repeat_safe(*request->owned_frame)
                     ? request->owned_frame
                     : nullptr;
+            } else if (depth_slot) {
+                // DCS VR Control (0007): the next slot is still the first
+                // synthetic's.
+                state->presenter_skip_slot_consumed = false;
             } else {
                 state->presenter_previous_real = false;
                 state->presenter_skip_slot_consumed = skip_slot;
             }
             // The skip's evidence: one observation per first synthetic's
             // slot, 3X off SteamVR only.
-            if (skip_controlled && slot_timed && gen1_slot &&
+            if (skip_controlled && slot_timed && gen1_slot && !depth_slot &&
                 state->frames_per_application_frame > 2) {
                 const auto now_ns = steady_nanoseconds(downstream_end_started);
                 if (skip_slot) {
@@ -9213,6 +9413,19 @@ void continuous_presenter_main(
                 if (skip_step.transition !=
                     xrfg::latency::LateSkipTransition::none) {
                     state->late_skip_active = state->late_skip.active();
+                }
+            }
+            // DCS VR Control (0007): and the deeper pipeline's, which takes
+            // one more slot while first synthetics keep going out late.
+            if (slot_timed && gen1_slot && !depth_slot &&
+                state->triple_depth.active &&
+                state->frames_per_application_frame > 2) {
+                if (skip_slot) {
+                    state->triple_depth.observe_leader(!skip_would_be_ready);
+                } else if (submission_kind == SubmissionKind::gen1) {
+                    state->triple_depth.observe_leader(submitted_late);
+                } else if (submission_kind == SubmissionKind::repeat) {
+                    state->triple_depth.observe_leader(true);
                 }
             }
             if (XR_FAILED(end_result)) {
@@ -9321,6 +9534,9 @@ void continuous_presenter_main(
         state->presenter_skip_slot_consumed = false;
         state->late_skip.reset();
         state->late_skip_active = false;
+        // DCS VR Control (0007): a new presenter's queue has no depth yet.
+        state->triple_depth.arm(
+            state->deep_pipeline, state->frames_per_application_frame);
         state->presenter_stop_requested = false;
         state->presenter_active = true;
         state->presenter_thread = std::thread(continuous_presenter_main, state);
@@ -11954,6 +12170,7 @@ void apply_live_frame_multiplier(
         std::uint32_t target = 0;
         AdaptiveReason reason = AdaptiveReason::none;
         std::int64_t decided_p90_ns = -1;
+        xrfg::latency::AdaptiveDecision probe_decision{}; // DCS VR Control (0007)
         bool adaptive = state->adaptive_active.load();
         bool adaptive_toggled = false;
         bool ini_triple = state->adaptive_ini_triple;
@@ -12017,10 +12234,54 @@ void apply_live_frame_multiplier(
                 now_ns, state->adaptive_late_leaders.exchange(0));
             const auto decision = state->adaptive_controller.evaluate(
                 now_ns, static_cast<xrfg::latency::Nanoseconds>(period));
+            // DCS VR Control (0007): a probe's events that move nothing are
+            // acted on here; the ones that switch, below with the switch.
+            if (decision.probe == xrfg::latency::AdaptiveProbeEvent::kept) {
+                state->adaptive_controller.probe_kept(now_ns);
+            } else if (decision.probe == xrfg::latency::AdaptiveProbeEvent::skipped) {
+                state->adaptive_controller.probe_skipped(now_ns);
+            }
+            probe_decision = decision;
             if (decision.target != 0 && decision.target != current) {
                 target = decision.target;
                 reason = decision.reason;
                 decided_p90_ns = decision.stats.p90;
+            }
+        }
+        // DCS VR Control (0007): adaptive_probe; see bridge_flight_logger.hpp.
+        // Recorded outside adaptive_mutex.
+        if (probe_decision.probe != xrfg::latency::AdaptiveProbeEvent::none) {
+            const auto us = [](std::int64_t ns) {
+                return ns > 0 ? static_cast<std::uint64_t>(ns / 1000) : 0U;
+            };
+            const auto permille = [](double load) {
+                return load > 0.0 ? static_cast<std::uint64_t>(load * 1000.0 + 0.5) : 0U;
+            };
+            const auto ms = static_cast<std::uint64_t>(
+                std::max<std::int64_t>(0, probe_decision.probe_interval / 1'000'000));
+            switch (probe_decision.probe) {
+            case xrfg::latency::AdaptiveProbeEvent::started:
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_probe, 1,
+                    us(probe_decision.stats.p50),
+                    permille(probe_decision.projected_gpu_load), ms);
+                break;
+            case xrfg::latency::AdaptiveProbeEvent::kept:
+            case xrfg::latency::AdaptiveProbeEvent::failed:
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_probe,
+                    probe_decision.probe == xrfg::latency::AdaptiveProbeEvent::kept ? 2 : 3,
+                    probe_decision.probe_late,
+                    us(probe_decision.stats.p90), ms);
+                break;
+            case xrfg::latency::AdaptiveProbeEvent::skipped:
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_probe, 4,
+                    us(probe_decision.stats.p50),
+                    permille(probe_decision.projected_gpu_load), ms);
+                break;
+            default:
+                break;
             }
         }
         // Once a second while the presenter runs: what the controls see.
@@ -12062,7 +12323,7 @@ void apply_live_frame_multiplier(
                     us(stats.cpu_p90),
                     us(stats.gpu_p90),
                     static_cast<std::uint64_t>(stats.limiter) +
-                        10U * state->throughput.gpu_source);
+                        10U * state->throughput.judged_gpu_source);
                 xrfg::bridge_flight_logger().event(
                     xrfg::BridgeFlightOperation::adaptive_throughput,
                     2,
@@ -12078,6 +12339,29 @@ void apply_live_frame_multiplier(
                     us(parts.optical_flow),
                     stats.late_leaders,
                     0);
+                // DCS VR Control (0007): the 0004 figures beside the
+                // corrected ones, and the GPU's load.
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_throughput,
+                    4,
+                    us(parts.cpu_old),
+                    us(parts.gpu_old),
+                    us(parts.other_blocked));
+                const auto permille = [](double load) {
+                    return load > 0.0
+                        ? static_cast<std::uint64_t>(load * 1000.0 + 0.5)
+                        : 0U;
+                };
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_throughput,
+                    5,
+                    permille(state->throughput.process_load),
+                    permille(state->throughput.adapter_load),
+                    state->throughput.adapter_load >= 0.0
+                        ? permille(xrfg::latency::projected_gpu_load_at_double_rate(
+                              state->throughput.process_load,
+                              state->throughput.adapter_load))
+                        : 0U);
             }
         }
         if (target == 0 || target == current) {
@@ -12108,9 +12392,12 @@ void apply_live_frame_multiplier(
             std::scoped_lock content_lock(state->presenter_content_mutex);
             std::scoped_lock lock(state->presenter_mutex);
             state->frames_per_application_frame = target;
-            state->deep_pipeline =
-                target == 2U && state->deep_pipeline_configured;
+            // DCS VR Control (0007): deep_pipeline=1 applies to 3X as well,
+            // where the binding allows it.
+            state->deep_pipeline = state->deep_pipeline_configured &&
+                (target == 2U || state->triple_deep_supported);
             deep = state->deep_pipeline;
+            state->triple_depth.arm(deep, target);
             // The release delay belongs to the shape it was found in.
             state->triple_release.reset();
             // DCS VR Control (0004): slack measured in the old shape is not
@@ -12147,7 +12434,8 @@ void apply_live_frame_multiplier(
             if (reason == AdaptiveReason::manual) {
                 state->adaptive_controller.start(target, now_ns);
             } else {
-                state->adaptive_controller.switched(target, now_ns);
+                // DCS VR Control (0007): with the reason, so a probe is known.
+                state->adaptive_controller.switched(target, now_ns, reason);
             }
             state->adaptive_missed_slots = 0;
             state->adaptive_late_leaders = 0;
@@ -12219,6 +12507,43 @@ void create_application_gpu_timer(SessionState& state) noexcept {
     }
 }
 
+// DCS VR Control (0007): the GPU statistics sampler (busy time for adaptive
+// 2X/3X, memory for `[ofxr] diag_vram`), made on the xrEndFrame thread the
+// first time either is wanted, on the adapter the session renders on.
+void ensure_gpu_stats(SessionState& state) noexcept {
+    const bool busy = state.adaptive_active.load();
+    if (state.gpu_stats_tried || (!busy && !state.diag_vram)) {
+        return;
+    }
+    state.gpu_stats_tried = true;
+    try {
+        LUID adapter{};
+        bool found = false;
+        if (state.d3d12_device) {
+            adapter = state.d3d12_device->GetAdapterLuid();
+            found = true;
+        } else if (state.d3d11_device) {
+            Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+            Microsoft::WRL::ComPtr<IDXGIAdapter> dxgi_adapter;
+            DXGI_ADAPTER_DESC description{};
+            if (SUCCEEDED(state.d3d11_device.As(&dxgi_device)) &&
+                SUCCEEDED(dxgi_device->GetAdapter(dxgi_adapter.GetAddressOf())) &&
+                SUCCEEDED(dxgi_adapter->GetDesc(&description))) {
+                adapter = description.AdapterLuid;
+                found = true;
+            }
+        }
+        if (found) {
+            // Busy time is sampled for as long as the session lives once it
+            // is wanted: adaptive control can be turned on again.
+            state.gpu_stats = std::make_unique<xrfg::GpuStatsSampler>(
+                adapter, true, state.diag_vram,
+                &state.application_frames_ended);
+        }
+    } catch (...) {
+    }
+}
+
 // DCS VR Control (0004): one application frame's throughput evidence, taken
 // as its xrEndFrame is entered: the CPU time since the previous one less what
 // this thread spent blocked in the layer (ApplicationBlockedScope), and the
@@ -12228,6 +12553,17 @@ void create_application_gpu_timer(SessionState& state) noexcept {
 // frame; one older than a quarter second is not used, and the frame then has
 // no GPU figure. Under adaptive control only; otherwise the bookkeeping is
 // just reset.
+//
+// DCS VR Control (0007): what is judged is corrected on both sides, the old
+// figures logged beside it (adaptive_throughput result=4):
+//   CPU  the interval less the layer's holds on every application thread
+//        that delayed this frame - the xrEndFrame thread's own, and other
+//        threads' before this frame's xrBeginFrame (DCS World's wait
+//        thread) - as a union; see xrfg::latency::BlockedIntervalLog.
+//   GPU  the busy time the OS scheduler measured for this process per
+//        application frame (xrfg::GpuStatsSampler), which leaves out the
+//        idle the bracket above cannot see; the bracket where no fresh
+//        reading exists.
 void sample_application_throughput(
     SessionState& state, std::chrono::steady_clock::time_point entered) noexcept {
     auto& throughput = state.throughput;
@@ -12235,6 +12571,8 @@ void sample_application_throughput(
         throughput.gpu_timer->close();
     }
     const std::int64_t blocked = std::exchange(t_application_blocked_ns, 0);
+    state.application_frames_ended.fetch_add(1, std::memory_order_relaxed);
+    ensure_gpu_stats(state);
     if (!state.adaptive_active.load()) {
         throughput.last_entry = {};
         return;
@@ -12269,16 +12607,51 @@ void sample_application_throughput(
     if (throughput.last_entry != std::chrono::steady_clock::time_point{}) {
         const std::int64_t interval = std::chrono::duration_cast<
             std::chrono::nanoseconds>(entered - throughput.last_entry).count();
-        const std::int64_t cpu = std::max<std::int64_t>(0, interval - blocked);
+        const std::int64_t cpu_old = std::max<std::int64_t>(0, interval - blocked);
+        // DCS VR Control (0007): every thread's holds that delayed it.
+        const auto from = steady_nanoseconds(throughput.last_entry);
+        const auto at = steady_nanoseconds(entered);
+        const std::int64_t begin_at = state.application_begin_entered_ns.load();
+        const std::int64_t other_until =
+            begin_at > from && begin_at <= at ? begin_at : from;
+        xrfg::latency::BlockedSplit split{};
+        try {
+            std::scoped_lock lock(g_blocked_mutex);
+            split = g_blocked_log.blocked(
+                from, at, GetCurrentThreadId(), other_until);
+        } catch (...) {
+        }
+        const std::int64_t cpu = std::max<std::int64_t>(
+            0, interval - std::max(split.total, blocked));
         const bool gpu_fresh =
             throughput.last_gpu_app_ns >= 0 &&
             entered - throughput.last_gpu_at < std::chrono::milliseconds(250);
         const std::int64_t gpu_app = gpu_fresh ? throughput.last_gpu_app_ns : -1;
-        const std::int64_t gpu = gpu_app >= 0 ? gpu_app + layer_per_frame : -1;
-        const auto at = steady_nanoseconds(entered);
+        const std::int64_t gpu_old = gpu_app >= 0 ? gpu_app + layer_per_frame : -1;
+        // DCS VR Control (0007): the scheduler's busy time where it is fresh.
+        std::int64_t gpu = gpu_old;
+        throughput.judged_gpu_source = throughput.gpu_source;
+        double projected_load = -1.0;
+        if (state.gpu_stats) {
+            const auto snapshot = state.gpu_stats->snapshot();
+            const auto busy = snapshot.busy;
+            if (busy.valid && at - busy.at <= xrfg::latency::kSecond) {
+                throughput.process_load = busy.process_load;
+                throughput.adapter_load = busy.adapter_load;
+                projected_load = xrfg::latency::projected_gpu_load_at_double_rate(
+                    busy.process_load, busy.adapter_load);
+                if (busy.per_frame >= 0) {
+                    gpu = busy.per_frame;
+                    throughput.judged_gpu_source = 3;
+                }
+            }
+        }
         try {
             std::scoped_lock adaptive_lock(state.adaptive_mutex);
             state.adaptive_controller.add_frame(at, cpu, gpu);
+            if (projected_load >= 0.0) {
+                state.adaptive_controller.set_projected_gpu_load(at, projected_load);
+            }
         } catch (...) {
         }
         auto& part = throughput.parts[throughput.parts_next];
@@ -12286,6 +12659,9 @@ void sample_application_throughput(
         part.app = gpu_app;
         part.layer = layer_per_frame;
         part.optical_flow = optical_flow_per_frame;
+        part.cpu_old = cpu_old;
+        part.gpu_old = gpu_old;
+        part.other_blocked = std::max<std::int64_t>(0, split.total - split.own);
         throughput.parts_next = (throughput.parts_next + 1) % throughput.parts.size();
     }
     throughput.last_entry = entered;
@@ -12434,6 +12810,11 @@ XrResult layer_end_frame_impl(
         generation.multiplier = state->frames_per_application_frame.load();
         generation.adaptive = state->adaptive_active.load();
         state->fps_overlay->set_generation_status(generation);
+        // DCS VR Control (0007): `[ofxr] diag_vram`.
+        if (state->diag_vram && state->gpu_stats) {
+            state->fps_overlay->set_vram_status(
+                state->gpu_stats->snapshot().vram, true);
+        }
         state->fps_overlay->application_frame(end_info);
     }
 
@@ -12705,9 +13086,17 @@ XrResult layer_end_frame_impl(
     // holding on purpose. That needs the synthetic ring for the same reason
     // the current one exists -- the previous pair's synthetic is no longer
     // retired by the time we release into it.
+    // DCS VR Control (0007): 3X's deeper pipeline admits at the shallow
+    // bound. Its extra slot sits inside the frame's own three: the
+    // application arrives while its previous frame's second synthetic is
+    // going out, and by then only that frame's real one is outstanding - so
+    // the two synthetic slots are free, as they are shallow.
     if (use_continuous_presenter) {
         const XrResult capacity_result = wait_for_presenter_capacity(
-            state, state->deep_pipeline ? 2 : 1);
+            state,
+            state->deep_pipeline && state->frames_per_application_frame <= 2
+                ? 2
+                : 1);
         if (XR_FAILED(capacity_result)) {
             return capacity_result;
         }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace xrfg::latency {
 namespace {
@@ -276,7 +277,8 @@ SynthesisGpuSplit split_synthesis_gpu_time(
 std::size_t display_time_mode(
     std::uint32_t frames_per_application_frame, bool deep_pipeline) noexcept {
     if (frames_per_application_frame > 2) {
-        return 2;
+        // DCS VR Control (0007): 3X has a deeper pipeline of its own.
+        return deep_pipeline ? 3 : 2;
     }
     return deep_pipeline ? 1 : 0;
 }
@@ -367,7 +369,9 @@ Nanoseconds rebase_display_time_correction(
 }
 
 AdaptiveFrameGenController::AdaptiveFrameGenController(AdaptiveConfig config) noexcept
-    : config_(config), downshift_window_(config.downshift_window) {}
+    : config_(config),
+      downshift_window_(config.downshift_window),
+      probe_interval_(config.probe_interval) {}
 
 void AdaptiveFrameGenController::start(std::uint32_t mode, Nanoseconds now) noexcept {
     mode_ = mode > 2 ? 3U : 2U;
@@ -382,6 +386,11 @@ void AdaptiveFrameGenController::start(std::uint32_t mode, Nanoseconds now) noex
     late_next_ = 0;
     late_leader_filled_ = 0;
     late_leader_next_ = 0;
+    // 0007: a probe is due one interval after a start in 3X.
+    probing_ = false;
+    probe_started_ = 0;
+    probe_interval_ = config_.probe_interval;
+    next_probe_at_ = now + probe_interval_;
 }
 
 void AdaptiveFrameGenController::add_late_leaders(
@@ -454,13 +463,25 @@ namespace {
     return values[std::max<std::size_t>(rank, 1) - 1];
 }
 
+// DCS VR Control (0007): the median of values already sorted by
+// nearest_rank_p90; -1 for none.
+[[nodiscard]] Nanoseconds sorted_median(
+    const std::array<Nanoseconds, 512>& values, std::size_t n) noexcept {
+    return n == 0 ? -1 : values[(n - 1) / 2];
+}
+
 } // namespace
 
 AdaptiveStats AdaptiveFrameGenController::stats(
     Nanoseconds now, Nanoseconds span) const noexcept {
+    return stats_between(
+        std::max(now - span, last_switch_ + config_.settle), now);
+}
+
+AdaptiveStats AdaptiveFrameGenController::stats_between(
+    Nanoseconds from, Nanoseconds now) const noexcept {
     static_assert(kWorkSamples == 512);
     AdaptiveStats result{};
-    const Nanoseconds from = std::max(now - span, last_switch_ + config_.settle);
     const auto inside = [&](Nanoseconds at) { return at > from && at <= now; };
     std::array<Nanoseconds, kWorkSamples> values{};
     std::size_t n = 0;
@@ -494,6 +515,7 @@ AdaptiveStats AdaptiveFrameGenController::stats(
     result.gpu_p90 = nearest_rank_p90(gpu, gpu_n);
     result.samples = static_cast<std::uint32_t>(n);
     result.p90 = nearest_rank_p90(values, n);
+    result.p50 = sorted_median(values, n); // 0007
     if (result.gpu_p90 >= 0 || result.cpu_p90 >= 0) {
         result.limiter = result.gpu_p90 > result.cpu_p90
             ? AdaptiveLimiter::gpu
@@ -535,6 +557,30 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
             decision.stats.p90 <= decision.threshold) {
             decision.target = 2;
             decision.reason = AdaptiveReason::headroom;
+            return decision;
+        }
+        // DCS VR Control (0007): or try it; see AdaptiveConfig::probe.
+        if (config_.probe && now >= next_probe_at_) {
+            decision.probe_interval = probe_interval_;
+            const AdaptiveStats recent = stats(now, config_.probe_lookback);
+            const bool load_fresh = projected_gpu_load_ >= 0.0 &&
+                now - projected_gpu_load_at_ <= 2 * kSecond;
+            decision.projected_gpu_load = load_fresh ? projected_gpu_load_ : -1.0;
+            const bool work_rules_out =
+                recent.samples >= config_.min_samples_up && recent.p50 >= 0 &&
+                static_cast<double>(recent.p50) >
+                    config_.probe_impossible_fraction *
+                        static_cast<double>(two_periods);
+            const bool gpu_rules_out = load_fresh &&
+                projected_gpu_load_ > config_.probe_impossible_gpu_load;
+            decision.stats.p50 = recent.p50;
+            if (work_rules_out || gpu_rules_out) {
+                decision.probe = AdaptiveProbeEvent::skipped;
+            } else {
+                decision.target = 2;
+                decision.reason = AdaptiveReason::probe;
+                decision.probe = AdaptiveProbeEvent::started;
+            }
         }
         return decision;
     }
@@ -542,6 +588,31 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
     decision.stats = stats(now, config_.upshift_window);
     // Missed slots over their own, longer window (0005).
     decision.stats.late = stats(now, config_.upshift_late_window).late;
+    // DCS VR Control (0007): a probe is judged on its own window, and fails
+    // past min_dwell: what it tried did not work, and every slot it stays
+    // costs the user.
+    if (probing_) {
+        decision.probe_interval = probe_interval_;
+        const Nanoseconds judged_from = probe_started_ + config_.probe_settle;
+        decision.probe_late = late_episodes_since(judged_from, now);
+        // Its own settle, shorter than stats()'s.
+        const AdaptiveStats window = stats_between(judged_from, now);
+        const bool slow = window.samples >= config_.min_samples_up &&
+            window.p90 > two_periods;
+        if (decision.probe_late >= config_.probe_fail_episodes || slow) {
+            decision.target = 3;
+            decision.reason = AdaptiveReason::probe_failed;
+            decision.probe = AdaptiveProbeEvent::failed;
+            decision.probe_interval = std::min(
+                probe_interval_ * 2, config_.probe_max_interval);
+            decision.stats.p90 = window.p90;
+        } else if (now - probe_started_ >= config_.probe_window) {
+            decision.probe = AdaptiveProbeEvent::kept;
+            decision.probe_interval = config_.probe_interval;
+            decision.stats.p90 = window.p90;
+        }
+        return decision;
+    }
     if (now - last_switch_ < config_.min_dwell) {
         return decision;
     }
@@ -556,10 +627,20 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
     return decision;
 }
 
-void AdaptiveFrameGenController::switched(std::uint32_t to, Nanoseconds now) noexcept {
+void AdaptiveFrameGenController::switched(
+    std::uint32_t to, Nanoseconds now, AdaptiveReason reason) noexcept {
     to = to > 2 ? 3U : 2U;
     if (to == 2 && mode_ > 2) {
         last_downshift_ = now;
+        // DCS VR Control (0007): a probe is a trial, not a downshift the
+        // headroom rule made; a failed one does not lengthen its window.
+        if (reason == AdaptiveReason::probe) {
+            last_downshift_ = -1;
+            probing_ = true;
+            probe_started_ = now;
+        } else {
+            probing_ = false;
+        }
     } else if (to == 3 && mode_ == 2) {
         if (last_downshift_ >= 0 && now - last_downshift_ < config_.flap_window) {
             downshift_window_ = std::min(
@@ -567,9 +648,176 @@ void AdaptiveFrameGenController::switched(std::uint32_t to, Nanoseconds now) noe
         } else {
             downshift_window_ = config_.downshift_window;
         }
+        // 0007: back in 3X; a failed probe backs off.
+        if (probing_) {
+            probe_interval_ = std::min(
+                probe_interval_ * 2, config_.probe_max_interval);
+        }
+        probing_ = false;
+        next_probe_at_ = now + probe_interval_;
     }
     mode_ = to;
     last_switch_ = now;
+}
+
+void AdaptiveFrameGenController::probe_kept(Nanoseconds now) noexcept {
+    static_cast<void>(now);
+    probing_ = false;
+    probe_interval_ = config_.probe_interval;
+}
+
+void AdaptiveFrameGenController::probe_skipped(Nanoseconds now) noexcept {
+    next_probe_at_ = now + probe_interval_;
+}
+
+void AdaptiveFrameGenController::set_projected_gpu_load(
+    Nanoseconds at, double load) noexcept {
+    projected_gpu_load_ = load;
+    projected_gpu_load_at_ = at;
+}
+
+std::uint32_t AdaptiveFrameGenController::late_episodes_since(
+    Nanoseconds from, Nanoseconds now) const noexcept {
+    std::uint32_t episodes = 0;
+    for (std::size_t index = 0; index < late_count_; ++index) {
+        if (late_at_[index] > from && late_at_[index] <= now) {
+            ++episodes;
+        }
+    }
+    return episodes;
+}
+
+// ---------------------------------------------------------------------------
+// DCS VR Control (0007): blocked intervals.
+
+void BlockedIntervalLog::add(
+    std::uint32_t thread, Nanoseconds start, Nanoseconds end) noexcept {
+    if (end <= start) {
+        return;
+    }
+    entries_[next_] = Entry{start, end, thread};
+    next_ = (next_ + 1) % kCapacity;
+    filled_ = std::min(filled_ + 1, kCapacity);
+}
+
+void BlockedIntervalLog::reset() noexcept {
+    next_ = 0;
+    filled_ = 0;
+}
+
+namespace {
+
+// Union length of [start, end) pairs, sorted in place.
+[[nodiscard]] Nanoseconds union_length(
+    std::array<std::pair<Nanoseconds, Nanoseconds>, BlockedIntervalLog::kCapacity>& spans,
+    std::size_t n) noexcept {
+    std::sort(spans.begin(), spans.begin() + static_cast<std::ptrdiff_t>(n));
+    Nanoseconds total = 0;
+    Nanoseconds open_start = 0;
+    Nanoseconds open_end = -1;
+    bool open = false;
+    for (std::size_t index = 0; index < n; ++index) {
+        const auto [start, end] = spans[index];
+        if (!open) {
+            open_start = start;
+            open_end = end;
+            open = true;
+        } else if (start <= open_end) {
+            open_end = std::max(open_end, end);
+        } else {
+            total += open_end - open_start;
+            open_start = start;
+            open_end = end;
+        }
+    }
+    if (open) {
+        total += open_end - open_start;
+    }
+    return total;
+}
+
+} // namespace
+
+BlockedSplit BlockedIntervalLog::blocked(
+    Nanoseconds from,
+    Nanoseconds to,
+    std::uint32_t frame_thread,
+    Nanoseconds other_until) const noexcept {
+    BlockedSplit split{};
+    if (to <= from) {
+        return split;
+    }
+    other_until = std::clamp(other_until, from, to);
+    std::array<std::pair<Nanoseconds, Nanoseconds>, kCapacity> own{};
+    std::array<std::pair<Nanoseconds, Nanoseconds>, kCapacity> all{};
+    std::size_t own_n = 0;
+    std::size_t all_n = 0;
+    for (std::size_t index = 0; index < filled_; ++index) {
+        const Entry& entry = entries_[index];
+        const bool mine = entry.thread == frame_thread;
+        const Nanoseconds limit = mine ? to : other_until;
+        const Nanoseconds start = std::max(entry.start, from);
+        const Nanoseconds end = std::min(entry.end, limit);
+        if (end <= start) {
+            continue;
+        }
+        all[all_n++] = {start, end};
+        if (mine) {
+            own[own_n++] = {start, end};
+        }
+    }
+    split.own = union_length(own, own_n);
+    split.total = union_length(all, all_n);
+    return split;
+}
+
+// ---------------------------------------------------------------------------
+// DCS VR Control (0007): GPU busy time.
+
+void GpuBusyMeter::observe(const GpuBusySample& sample) noexcept {
+    if (sample.span <= 0 || sample.process_busy_delta < 0 ||
+        sample.adapter_busy_delta < 0) {
+        // Counters that went backwards (an adapter reset): start over.
+        pending_ = {};
+        return;
+    }
+    pending_.at = sample.at;
+    pending_.process_busy_delta += sample.process_busy_delta;
+    pending_.adapter_busy_delta += sample.adapter_busy_delta;
+    pending_.frames_delta += sample.frames_delta;
+    pending_.span += sample.span;
+    if (pending_.span < kMinimumSpan) {
+        return;
+    }
+    GpuBusyReading reading{};
+    reading.valid = true;
+    reading.at = pending_.at;
+    const double span = static_cast<double>(pending_.span);
+    reading.process_load = static_cast<double>(pending_.process_busy_delta) / span;
+    reading.adapter_load = std::max(
+        reading.process_load,
+        static_cast<double>(pending_.adapter_busy_delta) / span);
+    reading.per_frame = pending_.frames_delta == 0
+        ? -1
+        : pending_.process_busy_delta /
+              static_cast<Nanoseconds>(pending_.frames_delta);
+    latest_ = reading;
+    pending_ = {};
+}
+
+GpuBusyReading GpuBusyMeter::fresh(
+    Nanoseconds now, Nanoseconds max_age) const noexcept {
+    if (!latest_.valid || now - latest_.at > max_age) {
+        return {};
+    }
+    return latest_;
+}
+
+double projected_gpu_load_at_double_rate(
+    double process_load, double adapter_load) noexcept {
+    process_load = std::max(0.0, process_load);
+    const double others = std::max(0.0, adapter_load - process_load);
+    return others + process_load * 1.5;
 }
 
 } // namespace xrfg::latency
