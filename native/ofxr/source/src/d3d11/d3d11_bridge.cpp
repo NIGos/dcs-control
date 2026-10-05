@@ -92,6 +92,19 @@ struct D3D11BridgeSwapchain::Impl {
     std::array<CopyList, kCopyListCount> copy_lists{};
     std::size_t next_copy_list{};
     bool enabled{};
+    // Release copies into the runtime's images are skipped while the
+    // swapchain goes unsubmitted (see D3D11BridgeSwapchain::release).
+    // `skipping`: releases leave the runtime's image alone. `pinned`: the
+    // swapchain was named again after skipping and copies for good, so a
+    // swapchain submitted only now and then costs one late copy, not one per
+    // transition. `stale_index`: the last image released without a copy,
+    // which a frame naming the swapchain would otherwise show stale.
+    bool skipping{};
+    bool pinned{};
+    bool released_since_frame{};
+    std::uint32_t unsubmitted_frames{};
+    std::uint32_t stale_index{kNoStaleIndex};
+    static constexpr std::uint32_t kNoStaleIndex = std::numeric_limits<std::uint32_t>::max();
 
     ~Impl() {
         if (fence_event != nullptr) {
@@ -476,13 +489,10 @@ struct D3D11BridgeSwapchain::Impl {
         }
     }
 
-    [[nodiscard]] HRESULT release(std::uint32_t index) noexcept {
-        if (!enabled || index >= runtime_images.size()) {
-            return E_INVALIDARG;
-        }
-        if (path == D3D11BridgePath::depth_private) {
-            return S_OK;
-        }
+    // The application's texture into the shared one (copy and resolve
+    // paths), then the hand-over: its context signals and the layer's queue
+    // waits, so whatever the queue does next reads the finished rendering.
+    [[nodiscard]] HRESULT hand_over(std::uint32_t index) noexcept {
         move_own_to_shared(index);
         // The application's rendering into the shared texture, complete on
         // its context, before the layer's queue reads it.
@@ -496,6 +506,61 @@ struct D3D11BridgeSwapchain::Impl {
         result = d3d12_queue->Wait(d3d12_fence.Get(), rendered);
         if (FAILED(result)) {
             enabled = false;
+        }
+        return result;
+    }
+
+    [[nodiscard]] HRESULT release(std::uint32_t index) noexcept {
+        if (!enabled || index >= runtime_images.size()) {
+            return E_INVALIDARG;
+        }
+        if (path == D3D11BridgePath::depth_private) {
+            return S_OK;
+        }
+        released_since_frame = true;
+        if (skipping) {
+            // Nothing downstream reads the runtime's image of a swapchain no
+            // frame names; it is brought up to date if a frame ever does.
+            stale_index = index;
+            return S_FALSE;
+        }
+        return copy_to_runtime(index);
+    }
+
+    [[nodiscard]] HRESULT frame_ended(bool submitted) noexcept {
+        if (!enabled || path == D3D11BridgePath::depth_private) {
+            return S_OK;
+        }
+        const bool released = released_since_frame;
+        released_since_frame = false;
+        if (submitted) {
+            unsubmitted_frames = 0;
+            if (!skipping) {
+                return S_OK;
+            }
+            skipping = false;
+            pinned = true;
+            if (stale_index == kNoStaleIndex) {
+                return S_OK;
+            }
+            const std::uint32_t index = stale_index;
+            stale_index = kNoStaleIndex;
+            const HRESULT result = copy_to_runtime(index);
+            return FAILED(result) ? result : S_FALSE;
+        }
+        // Only frames the application released this swapchain into count: a
+        // swapchain it has stopped rendering costs nothing either way.
+        if (released && !skipping && !pinned &&
+            ++unsubmitted_frames >=
+                D3D11BridgeSwapchain::kUnsubmittedFramesBeforeSkip) {
+            skipping = true;
+        }
+        return S_OK;
+    }
+
+    [[nodiscard]] HRESULT copy_to_runtime(std::uint32_t index) noexcept {
+        HRESULT result = hand_over(index);
+        if (FAILED(result)) {
             return result;
         }
         CopyList* copy = nullptr;
@@ -665,6 +730,24 @@ HRESULT D3D11BridgeSwapchain::release(std::uint32_t index) noexcept {
         return impl_->release(index);
     } catch (...) {
         return E_FAIL;
+    }
+}
+
+HRESULT D3D11BridgeSwapchain::frame_ended(bool submitted) noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->frame_ended(submitted);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+bool D3D11BridgeSwapchain::copies_on_release() const noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->path != D3D11BridgePath::depth_private && !impl_->skipping;
+    } catch (...) {
+        return true;
     }
 }
 

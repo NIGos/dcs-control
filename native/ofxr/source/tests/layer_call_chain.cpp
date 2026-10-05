@@ -98,6 +98,16 @@ bool g_d3d11_bridge_mode = false;
 // ahead of the one it renders, and the first acquire is outstanding across
 // a session restart (Ready or Not's VR mod acquires before xrBeginSession).
 bool g_acquire_ahead_mode = false;
+// d3d11-bridge-unsubmitted: the application keeps rendering and releasing its
+// swapchain through a stretch of frames that submit no layers (as DCS's
+// quad-view swapchains never reach the runtime behind Quad Views), then names
+// it again. The bridge stops copying, and the layer stops capturing history,
+// after kUnsubmittedFramesBeforeSkip such frames; the frame that names it
+// again carries the last release, and generation restarts from a prime
+// rather than from history older than the gap.
+bool g_unsubmitted_mode = false;
+// Frames ended with no layers at all (d3d11-bridge-unsubmitted).
+bool g_submit_no_layers = false;
 std::atomic<bool> g_acquire_ahead_active{false};
 std::atomic<std::uint32_t> g_acquire_ahead_calls{0};
 std::atomic<bool> g_bridge_session_bound{false};
@@ -2074,13 +2084,16 @@ int main(int argc, char** argv) {
             "d3d11-double-wide|steamvr-inline|steamvr-presenter|"
             "flight-simulator|uevr-pipelined-time|inverted-fov|"
             "d3d11-inverted-fov|d3d11-single-threaded|vulkan|swapchain-budget|"
-            "dcs|dcs-d3d11|d3d11-bridge|d3d11-bridge-acquire-ahead]\n";
+            "dcs|dcs-d3d11|d3d11-bridge|d3d11-bridge-acquire-ahead|"
+            "d3d11-bridge-unsubmitted]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
     g_acquire_ahead_mode =
         argc == 4 && std::strcmp(argv[3], "d3d11-bridge-acquire-ahead") == 0;
-    g_d3d11_bridge_mode = g_acquire_ahead_mode ||
+    g_unsubmitted_mode =
+        argc == 4 && std::strcmp(argv[3], "d3d11-bridge-unsubmitted") == 0;
+    g_d3d11_bridge_mode = g_acquire_ahead_mode || g_unsubmitted_mode ||
         (argc == 4 && std::strcmp(argv[3], "d3d11-bridge") == 0);
     g_dcs_mode = g_dcs_d3d11_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
@@ -2904,7 +2917,8 @@ int main(int argc, char** argv) {
         XrFrameEndInfo frame_end_info{XR_TYPE_FRAME_END_INFO};
         frame_end_info.displayTime = display_time;
         frame_end_info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-        frame_end_info.layerCount = g_flight_simulator_mode ? 2 : 1;
+        frame_end_info.layerCount =
+            g_submit_no_layers ? 0 : (g_flight_simulator_mode ? 2 : 1);
         frame_end_info.layers = layers;
         // SteamVR throttles the *inline* second cycle, not the application's
         // own wait. Mark the window so the fake runtime can tell them apart by
@@ -3197,8 +3211,28 @@ int main(int argc, char** argv) {
                     paint_d3d11_image(
                         d3d11_swapchain_images[acquired_index].texture, red));
         };
-        for (int index = 0; index < 10; ++index) {
+        // d3d11-bridge-unsubmitted: 10 frames as usual, kUnsubmittedGap
+        // frames that end with no layers while the swapchain is still
+        // rendered and released, then kUnsubmittedAfter frames naming it again.
+        constexpr int kUnsubmittedBefore = 10;
+        constexpr int kUnsubmittedGap = 35;
+        constexpr int kUnsubmittedAfter = 12;
+        constexpr int kUnsubmittedSkipFrom = 30; // kUnsubmittedFramesBeforeSkip
+        const int frame_count = g_unsubmitted_mode
+            ? kUnsubmittedBefore + kUnsubmittedGap + kUnsubmittedAfter
+            : 10;
+        std::uint32_t synthetic_at_resume = 0;
+        int stale_checks = 0;
+        for (int index = 0; index < frame_count; ++index) {
             const auto red = static_cast<std::uint8_t>(40 + index * 20);
+            const int gap_index = index - kUnsubmittedBefore;
+            const bool in_gap = g_unsubmitted_mode && gap_index >= 0 &&
+                gap_index < kUnsubmittedGap;
+            g_submit_no_layers = in_gap;
+            if (g_unsubmitted_mode && gap_index == kUnsubmittedGap) {
+                synthetic_at_resume =
+                    g_synthetic_acquire_calls.load(std::memory_order_relaxed);
+            }
             frame_sequence_succeeded = frame_sequence_succeeded &&
                 XR_SUCCEEDED(wait_frame(
                     session, &frame_wait_info, &application_frame)) &&
@@ -3219,14 +3253,20 @@ int main(int argc, char** argv) {
                 ++pixel_failures;
             }
             // d3d11-bridge: what the application painted into the D3D11
-            // texture is in the runtime's D3D12 image after the release.
+            // texture is in the runtime's D3D12 image after the release -
+            // except, in the unsubmitted mode, once the gap has run long
+            // enough for the bridge to stop copying: then the runtime's image
+            // must keep older content. The first frame after the gap names
+            // the swapchain again and has to find its last release there.
             if (g_d3d11_bridge_mode && frame_sequence_succeeded) {
                 std::uint8_t found = 0;
+                const bool skipped = in_gap && gap_index >= kUnsubmittedSkipFrom;
                 if (!d3d12_image_first_red(
                         g_application_swapchain_images[acquired_index].Get(), &found) ||
-                    found != red) {
+                    (skipped ? found == red : found != red)) {
                     ++pixel_failures;
                 }
+                stale_checks += skipped ? 1 : 0;
             }
         }
         const bool teardown_succeeded =
@@ -3243,6 +3283,17 @@ int main(int argc, char** argv) {
             g_off_thread_frame_calls.load(std::memory_order_relaxed);
         const std::uint32_t synthetic_acquires =
             g_synthetic_acquire_calls.load(std::memory_order_relaxed);
+        // d3d11-bridge-unsubmitted: after the gap the first frame has no
+        // capture (its release was not captured) and passes through, the
+        // next primes, every later one pairs - so at most kUnsubmittedAfter - 2
+        // synthetics, and at least one fewer for slack. More would mean a
+        // pair built on history from before the gap; none would mean the
+        // return was quarantined.
+        const std::uint32_t resumed_synthetics = synthetic_acquires - synthetic_at_resume;
+        const bool unsubmitted_valid = !g_unsubmitted_mode ||
+            (stale_checks == kUnsubmittedGap - kUnsubmittedSkipFrom &&
+             resumed_synthetics >= static_cast<std::uint32_t>(kUnsubmittedAfter - 4) &&
+             resumed_synthetics <= static_cast<std::uint32_t>(kUnsubmittedAfter - 2));
         // swapchain-budget: exactly one refusal, the deeper attempt's fourth
         // private swapchain, and every swapchain the layer got is given back.
         const std::uint32_t refusals = g_budget_refusals.load(std::memory_order_relaxed);
@@ -3254,7 +3305,7 @@ int main(int argc, char** argv) {
         // inline here; only the single-threaded device forbids a presenter.
         const bool valid = frame_sequence_succeeded && teardown_succeeded &&
             (off_thread == 0 || g_vulkan_mode) && pixel_failures == 0 &&
-            budget_valid &&
+            budget_valid && unsubmitted_valid &&
             (!g_d3d11_bridge_mode ||
              g_bridge_session_bound.load(std::memory_order_acquire)) &&
             // The private depth swapchain's information never reaches the
@@ -3267,6 +3318,7 @@ int main(int argc, char** argv) {
         if (!valid) {
             std::cerr << (g_vulkan_mode ? "Vulkan"
                           : g_acquire_ahead_mode ? "D3D11 bridge, acquire ahead"
+                          : g_unsubmitted_mode ? "D3D11 bridge, unsubmitted"
                           : g_d3d11_bridge_mode ? "D3D11 bridge"
                                                 : "single-threaded D3D11")
                       << " validation failed: sequence="
@@ -3274,6 +3326,8 @@ int main(int argc, char** argv) {
                       << teardown_succeeded << " off-thread=" << off_thread
                       << " synthetic=" << synthetic_acquires
                       << " stale-pixels=" << pixel_failures
+                      << " skipped-checks=" << stale_checks
+                      << " resumed-synthetic=" << resumed_synthetics
                       << " private-depth=" << private_depth
                       << " budget-refusals=" << refusals
                       << " creates=" << g_create_swapchain_calls.load()

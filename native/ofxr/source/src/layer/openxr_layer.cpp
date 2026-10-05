@@ -5821,12 +5821,32 @@ XrResult layer_release_swapchain_image_impl(
             }
         }
     }
+    std::unique_lock<std::mutex> gpu_lock;
+    if (state->session->manual_control.stop_requested() || !state->session->menu_enabled) {
+        // Preserve the application's acquire/wait/release bookkeeping, but
+        // stop recording new bridge history after the manual arm is revoked.
+        history.reset();
+        interop.reset();
+    }
     // Bridged: the application's rendering goes to the runtime's image now,
     // whatever generation does with it afterwards. A failed copy is logged
     // and the release still goes down, so the runtime shows its last content
     // rather than the session failing.
+    //
+    // A swapchain no frame has named for a while (D3D11BridgeSwapchain::
+    // release returns S_FALSE: DCS's quad-view swapchains behind Quad Views)
+    // is neither copied nor captured: generation only ever runs on swapchains
+    // a projection layer names, and nothing ordered the layer's queue after
+    // the application's rendering. Its last_released_capture is left empty
+    // below, so a frame that names it again cannot generate from history
+    // older than its release; note_bridged_submissions restarts continuity
+    // when it comes back.
     if (bridge && candidate_index) {
         const HRESULT copy_result = bridge->release(*candidate_index);
+        if (copy_result == S_FALSE) {
+            history.reset();
+            interop.reset();
+        }
         if (FAILED(copy_result)) {
             xrfg::bridge_flight_logger().event(
                 xrfg::BridgeFlightOperation::d3d11_bridge,
@@ -5835,14 +5855,6 @@ XrResult layer_release_swapchain_image_impl(
                 *candidate_index,
                 static_cast<std::uint64_t>(static_cast<std::uint32_t>(copy_result)));
         }
-    }
-
-    std::unique_lock<std::mutex> gpu_lock;
-    if (state->session->manual_control.stop_requested() || !state->session->menu_enabled) {
-        // Preserve the application's acquire/wait/release bookkeeping, but
-        // stop recording new bridge history after the manual arm is revoked.
-        history.reset();
-        interop.reset();
     }
     if (candidate_index && history) {
         gpu_lock = std::unique_lock<std::mutex>(state->session->gpu_mutex);
@@ -10577,6 +10589,149 @@ struct PrivateDepthStrip {
     return &storage.info;
 }
 
+// The swapchains an application's frame names, for the D3D11 bridge's
+// release copies (D3D11BridgeSwapchain::release). Returns false when the
+// frame carries anything this layer cannot see every swapchain of - a layer
+// type or chained structure it does not know - and the caller then treats
+// every swapchain as named, which keeps every copy.
+[[nodiscard]] bool collect_named_swapchains(
+    const XrFrameEndInfo* end_info,
+    std::vector<XrSwapchain>* named) {
+    if (end_info == nullptr || end_info->type != XR_TYPE_FRAME_END_INFO ||
+        end_info->next != nullptr ||
+        (end_info->layerCount != 0 && end_info->layers == nullptr)) {
+        return false;
+    }
+    for (std::uint32_t layer_index = 0; layer_index < end_info->layerCount; ++layer_index) {
+        const XrCompositionLayerBaseHeader* const layer = end_info->layers[layer_index];
+        if (layer == nullptr) {
+            continue;
+        }
+        if (layer->next != nullptr) {
+            return false;
+        }
+        switch (layer->type) {
+            case XR_TYPE_COMPOSITION_LAYER_PROJECTION: {
+                const auto* projection =
+                    reinterpret_cast<const XrCompositionLayerProjection*>(layer);
+                if (projection->viewCount != 0 && projection->views == nullptr) {
+                    return false;
+                }
+                for (std::uint32_t view_index = 0; view_index < projection->viewCount;
+                     ++view_index) {
+                    const XrCompositionLayerProjectionView& view =
+                        projection->views[view_index];
+                    named->push_back(view.subImage.swapchain);
+                    for (const auto* next = static_cast<const XrBaseInStructure*>(view.next);
+                         next != nullptr; next = next->next) {
+                        if (next->type != XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR) {
+                            return false;
+                        }
+                        named->push_back(
+                            reinterpret_cast<const XrCompositionLayerDepthInfoKHR*>(next)
+                                ->subImage.swapchain);
+                    }
+                }
+                break;
+            }
+            case XR_TYPE_COMPOSITION_LAYER_QUAD:
+                named->push_back(
+                    reinterpret_cast<const XrCompositionLayerQuad*>(layer)->subImage.swapchain);
+                break;
+            case XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR:
+                named->push_back(reinterpret_cast<const XrCompositionLayerCylinderKHR*>(layer)
+                                     ->subImage.swapchain);
+                break;
+            case XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR:
+                named->push_back(reinterpret_cast<const XrCompositionLayerEquirectKHR*>(layer)
+                                     ->subImage.swapchain);
+                break;
+            case XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR:
+                named->push_back(reinterpret_cast<const XrCompositionLayerEquirect2KHR*>(layer)
+                                     ->subImage.swapchain);
+                break;
+            case XR_TYPE_COMPOSITION_LAYER_CUBE_KHR:
+                named->push_back(
+                    reinterpret_cast<const XrCompositionLayerCubeKHR*>(layer)->swapchain);
+                break;
+            default:
+                return false;
+        }
+    }
+    return true;
+}
+
+// A bridged D3D11 session: tells every bridged swapchain whether this frame
+// names it, before anything of the frame goes downstream. A swapchain that
+// had stopped copying and is named again gets its last released image copied
+// here, on the session's queue; the release mark that follows puts that copy
+// ahead of the binding queue's join for this frame, as a copy at release
+// would have been. Called before app_end_frame_release_value is taken.
+void note_bridged_submissions(
+    const std::shared_ptr<SessionState>& state,
+    const XrFrameEndInfo* end_info) noexcept {
+    try {
+        if (!state->d3d11_bridge) {
+            return;
+        }
+        std::vector<XrSwapchain> named;
+        const bool complete = collect_named_swapchains(end_info, &named);
+        bool caught_up = false;
+        bool restart_continuity = false;
+        for (const auto& swapchain_state : find_swapchains(state)) {
+            std::shared_ptr<xrfg::D3D11BridgeSwapchain> bridge;
+            {
+                std::scoped_lock lock(swapchain_state->mutex);
+                bridge = swapchain_state->bridge;
+            }
+            if (!bridge) {
+                continue;
+            }
+            const bool submitted = !complete ||
+                std::find(named.begin(), named.end(), swapchain_state->handle) != named.end();
+            const bool copied_before = bridge->copies_on_release();
+            const HRESULT result = bridge->frame_ended(submitted);
+            const bool copies_now = bridge->copies_on_release();
+            if (copies_now && !copied_before) {
+                // Back after skipping: its releases were not captured, so a
+                // generator that ran on it holds history from before the gap.
+                // Start over, as after any break in the sequence: this frame
+                // passes through (no capture) or primes, the next pairs.
+                std::scoped_lock lock(swapchain_state->mutex);
+                restart_continuity = restart_continuity ||
+                    swapchain_state->frame_generation != nullptr;
+            }
+            if (copies_now != copied_before) {
+                // 5: the swapchain's release copies stopped (c = 0) or
+                // resumed (c = 1).
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::d3d11_bridge,
+                    5,
+                    handle_value(swapchain_state->handle),
+                    0,
+                    copies_now ? 1U : 0U);
+            }
+            if (result == S_FALSE) {
+                caught_up = true;
+            } else if (FAILED(result)) {
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::d3d11_bridge,
+                    4,
+                    handle_value(swapchain_state->handle),
+                    0,
+                    static_cast<std::uint64_t>(static_cast<std::uint32_t>(result)));
+            }
+        }
+        if (caught_up) {
+            mark_application_release(state.get());
+        }
+        if (restart_continuity) {
+            clear_generation_continuity(state);
+        }
+    } catch (...) {
+    }
+}
+
 // Follows the tray's "3X Frame Gen" switch while the session runs. Called at
 // the top of the application's xrEndFrame, under frame_call_mutex, before
 // this frame is prepared.
@@ -10681,6 +10836,9 @@ XrResult layer_end_frame_impl(
             }
         }
     }
+    // D3D11 bridge: copies skipped for swapchains no frame named are caught
+    // up here if this one names them, before the counter below is taken.
+    note_bridged_submissions(state, end_info);
     // Every image of the application's that this frame names was released
     // before this call, so the counter as it stands now covers them all.
     {

@@ -99,7 +99,32 @@ public:
     // context signals, the layer's queue waits and copies the shared texture
     // into the runtime's image. What the layer queues after this on the same
     // queue - the history capture - reads the shared texture in order.
+    //
+    // A swapchain the application keeps releasing but never names in a
+    // submitted frame (DCS through Quad Views: the four quad-view swapchains
+    // are composited by the layer above and never reach the runtime) stops
+    // copying into the runtime's images once frame_ended has seen it go
+    // unsubmitted for kUnsubmittedFramesBeforeSkip frames in a row. Such a
+    // release does nothing on either queue and returns S_FALSE: the caller
+    // must then queue nothing that reads the shared texture (the layer skips
+    // the frame-generation history capture with it), because no hand-over
+    // orders the layer's queue after the application's rendering. The
+    // decision is taken under the bridge's own lock, so it cannot disagree
+    // with what the release did.
     [[nodiscard]] HRESULT release(std::uint32_t index) noexcept;
+
+    // Once per application xrEndFrame of the session, before the frame goes
+    // downstream: `submitted` says whether the frame names this swapchain.
+    // A swapchain that skipped its copies and is named again gets the image
+    // it released last copied now, ahead of the submission, and never skips
+    // again. Returns S_FALSE when it queued such a copy (the caller then
+    // marks the release for the runtime's queue), S_OK otherwise.
+    [[nodiscard]] HRESULT frame_ended(bool submitted) noexcept;
+
+    // Whether a release copies into the runtime's image right now.
+    [[nodiscard]] bool copies_on_release() const noexcept;
+
+    static constexpr std::uint32_t kUnsubmittedFramesBeforeSkip = 30;
 
     // Everything the layer will read from image `index` this frame has been
     // queued: signal, so the next before_write of this image waits for it.

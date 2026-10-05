@@ -794,6 +794,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
         set_tests_properties(xrfg_layer_d3d11_bridge_acquire_ahead PROPERTIES TIMEOUT 60)
 
+        # The same bridge with a swapchain the application keeps releasing
+        # through a stretch of frames that name no layer, as DCS's quad-view
+        # swapchains behind Quad Views: copies and history captures stop after
+        # 30 such frames, the frame that names it again carries its last
+        # release, and generation restarts from a prime.
+        add_test(
+            NAME xrfg_layer_d3d11_bridge_unsubmitted
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-unsubmitted"
+                "-DMODE=d3d11-bridge-unsubmitted"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_d3d11_bridge_unsubmitted PROPERTIES TIMEOUT 60)
+
         # NVIDIA optical flow cannot initialise on the fake runtime's WARP
         # device, so an ini asking for it exercises the layer's fallback to
         # FidelityFX: the default scenario's exact expectations only hold if

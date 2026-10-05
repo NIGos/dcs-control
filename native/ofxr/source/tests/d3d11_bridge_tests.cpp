@@ -423,6 +423,163 @@ void test_resolve(const Devices& devices) {
         "resolve: the runtime's single-sample image holds the resolved colour");
 }
 
+// Copies into the runtime's images for a swapchain no frame names: DCS
+// through Quad Views releases four quad-view swapchains every frame that
+// only the layer above reads. The bridge stops copying them after
+// kUnsubmittedFramesBeforeSkip frames, and a frame that names one again gets
+// the image released last copied before it goes down, after which the
+// swapchain copies for good.
+struct UnsubmittedFixture {
+    std::array<ComPtr<ID3D12Resource>, 3> runtime;
+    xrfg::D3D11BridgeSwapchain bridge;
+};
+
+[[nodiscard]] bool create_unsubmitted_fixture(
+    const Devices& devices, UnsubmittedFixture* fixture, const char* name) {
+    std::vector<ID3D12Resource*> images;
+    for (auto& image : fixture->runtime) {
+        image = create_runtime_image(devices.d3d12.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, false, 1);
+        if (!image) {
+            expect(false, name);
+            return false;
+        }
+        images.push_back(image.Get());
+    }
+    xrfg::D3D11BridgeSwapchainDescription requested{};
+    requested.requested_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    requested.requested_sample_count = 1;
+    std::uint32_t stage = 0;
+    const HRESULT init = fixture->bridge.initialize(
+        devices.d3d11.Get(), devices.context.Get(), devices.d3d12.Get(),
+        devices.queue.Get(), images, requested, &stage);
+    expect(SUCCEEDED(init), name);
+    return SUCCEEDED(init);
+}
+
+// Paints image `index` with `red` and releases it, as an application frame.
+// `release_result` receives what the release returned (S_FALSE: skipped).
+[[nodiscard]] bool render_and_release(
+    const Devices& devices, xrfg::D3D11BridgeSwapchain& bridge,
+    std::uint32_t index, std::uint8_t red, HRESULT* release_result = nullptr) {
+    std::vector<std::uint8_t> pixels(8 * 8 * 4, 0);
+    for (std::size_t offset = 0; offset < pixels.size(); offset += 4) {
+        pixels[offset] = red;
+        pixels[offset + 3] = 255;
+    }
+    if (FAILED(bridge.before_write(index))) return false;
+    devices.context->UpdateSubresource(
+        bridge.d3d11_images()[index], 0, nullptr, pixels.data(), 8 * 4, 0);
+    const HRESULT released = bridge.release(index);
+    if (release_result != nullptr) *release_result = released;
+    return SUCCEEDED(released) && SUCCEEDED(bridge.mark_read(index));
+}
+
+[[nodiscard]] int runtime_red(const Devices& devices, ID3D12Resource* image) {
+    std::vector<std::uint8_t> bytes;
+    UINT pitch = 0;
+    if (!read_back(devices, image, false, &bytes, &pitch) || bytes.empty()) {
+        return -1;
+    }
+    return bytes[0];
+}
+
+void test_unsubmitted_skip(const Devices& devices) {
+    UnsubmittedFixture fixture;
+    if (!create_unsubmitted_fixture(devices, &fixture, "unsubmitted: bridge initialised")) {
+        return;
+    }
+    xrfg::D3D11BridgeSwapchain& bridge = fixture.bridge;
+    constexpr std::uint32_t threshold = xrfg::D3D11BridgeSwapchain::kUnsubmittedFramesBeforeSkip;
+    // Frames that release nothing never count towards skipping.
+    for (std::uint32_t frame = 0; frame < threshold * 2; ++frame) {
+        expect(SUCCEEDED(bridge.frame_ended(false)), "unsubmitted: idle frame_ended");
+    }
+    expect(bridge.copies_on_release(), "unsubmitted: frames without releases do not count");
+
+    std::uint32_t frame = 0;
+    std::uint32_t index = 0;
+    std::uint8_t red = 0;
+    // Up to the threshold every release still copies.
+    bool copied_every_frame = true;
+    for (; frame < threshold; ++frame) {
+        index = frame % 3;
+        red = static_cast<std::uint8_t>(10 + frame);
+        expect(bridge.copies_on_release(), "unsubmitted: copies before the threshold");
+        HRESULT released = E_FAIL;
+        expect(render_and_release(devices, bridge, index, red, &released), "unsubmitted: release");
+        expect(released == S_OK, "unsubmitted: a copying release returns S_OK");
+        expect(SUCCEEDED(bridge.wait_for_idle()), "unsubmitted: idle");
+        copied_every_frame = copied_every_frame &&
+            runtime_red(devices, fixture.runtime[index].Get()) == red;
+        expect(SUCCEEDED(bridge.frame_ended(false)), "unsubmitted: frame_ended");
+    }
+    expect(copied_every_frame, "unsubmitted: every release before the threshold reached the runtime");
+    expect(!bridge.copies_on_release(), "unsubmitted: copies stop at the threshold");
+
+    // Skipping: the runtime's image keeps its old content.
+    for (std::uint32_t skipped = 0; skipped < 4; ++skipped, ++frame) {
+        index = frame % 3;
+        red = static_cast<std::uint8_t>(10 + frame);
+        // S_FALSE tells the layer to queue no read of the shared texture
+        // (no history capture) after it.
+        HRESULT released = E_FAIL;
+        expect(render_and_release(devices, bridge, index, red, &released),
+            "unsubmitted: skipped release");
+        expect(released == S_FALSE, "unsubmitted: a skipped release returns S_FALSE");
+        expect(SUCCEEDED(bridge.frame_ended(false)), "unsubmitted: skipped frame_ended");
+    }
+    expect(SUCCEEDED(bridge.wait_for_idle()), "unsubmitted: idle after skipping");
+    expect(runtime_red(devices, fixture.runtime[index].Get()) != red,
+        "unsubmitted: a skipped release leaves the runtime's image alone");
+
+    // Named again: the last released image is caught up before the frame
+    // goes down, and from then on every release copies.
+    expect(bridge.frame_ended(true) == S_FALSE, "unsubmitted: catch-up copy queued");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "unsubmitted: idle after catch-up");
+    expect(runtime_red(devices, fixture.runtime[index].Get()) == red,
+        "unsubmitted: the catch-up copy holds the last released image");
+    expect(bridge.copies_on_release(), "unsubmitted: copies resume once named");
+    copied_every_frame = true;
+    for (std::uint32_t pinned = 0; pinned < threshold * 2; ++pinned, ++frame) {
+        index = frame % 3;
+        red = static_cast<std::uint8_t>(10 + frame);
+        HRESULT released = E_FAIL;
+        expect(render_and_release(devices, bridge, index, red, &released), "unsubmitted: pinned release");
+        expect(released == S_OK, "unsubmitted: a pinned release copies");
+        expect(SUCCEEDED(bridge.wait_for_idle()), "unsubmitted: pinned idle");
+        copied_every_frame = copied_every_frame &&
+            runtime_red(devices, fixture.runtime[index].Get()) == red;
+        expect(bridge.frame_ended(false) == S_OK, "unsubmitted: pinned frame_ended");
+    }
+    expect(copied_every_frame && bridge.copies_on_release(),
+        "unsubmitted: a swapchain named after skipping copies for good");
+}
+
+void test_submitted_never_skips(const Devices& devices) {
+    UnsubmittedFixture fixture;
+    if (!create_unsubmitted_fixture(devices, &fixture, "submitted: bridge initialised")) {
+        return;
+    }
+    xrfg::D3D11BridgeSwapchain& bridge = fixture.bridge;
+    bool copied_every_frame = true;
+    for (std::uint32_t frame = 0;
+         frame < xrfg::D3D11BridgeSwapchain::kUnsubmittedFramesBeforeSkip * 3; ++frame) {
+        const std::uint32_t index = frame % 3;
+        const auto red = static_cast<std::uint8_t>(20 + frame);
+        HRESULT released = E_FAIL;
+        expect(render_and_release(devices, bridge, index, red, &released), "submitted: release");
+        expect(released == S_OK, "submitted: every release copies");
+        expect(SUCCEEDED(bridge.wait_for_idle()), "submitted: idle");
+        copied_every_frame = copied_every_frame &&
+            runtime_red(devices, fixture.runtime[index].Get()) == red;
+        // Named every other frame, as a swapchain a slower layer submits:
+        // the run of unnamed frames never reaches the threshold.
+        expect(bridge.frame_ended(frame % 2 == 0) == S_OK, "submitted: frame_ended");
+    }
+    expect(copied_every_frame && bridge.copies_on_release(),
+        "submitted: a swapchain frames keep naming copies every release");
+}
+
 } // namespace
 
 int main() {
@@ -436,6 +593,8 @@ int main() {
     test_depth(devices);
     test_packed_depth(devices);
     test_resolve(devices);
+    test_unsubmitted_skip(devices);
+    test_submitted_never_skips(devices);
     if (g_failures != 0) {
         std::cerr << g_failures << " D3D11 bridge check(s) failed\n";
         return 1;
