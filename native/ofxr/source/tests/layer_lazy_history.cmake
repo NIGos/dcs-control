@@ -58,9 +58,26 @@ if(NOT own_binding_queue EQUAL 1)
 endif()
 
 # The fake runtime's handles: 0x303 the named colour swapchain, 0x30e the
-# never-named one.
+# never-named one. DCS VR Control (0008): with lazy runtime swapchains (the
+# default) the application is given the layer's own handles instead; the
+# d3d11_bridge result=8 record maps each (a) to the runtime swapchain made to
+# learn its shape (c).
 set(named_handle 771)
 set(unused_handle 782)
+set(lazy OFF)
+string(REGEX MATCH "op=d3d11_bridge result=8 dur_us=0 a=([0-9]+) b=[0-9]+ c=771" named_lazy "${contents}")
+if(named_lazy)
+    set(lazy ON)
+    set(named_handle ${CMAKE_MATCH_1})
+    string(REGEX MATCH "op=d3d11_bridge result=8 dur_us=0 a=([0-9]+) b=[0-9]+ c=782" unused_lazy "${contents}")
+    if(NOT unused_lazy)
+        message(FATAL_ERROR "The named swapchain is lazy and the never-named one is not")
+    endif()
+    set(unused_handle ${CMAKE_MATCH_1})
+endif()
+if(DEFINED EXPECT_LAZY AND NOT EXPECT_LAZY STREQUAL lazy)
+    message(FATAL_ERROR "Lazy runtime swapchains: expected ${EXPECT_LAZY}, found ${lazy}")
+endif()
 string(FIND "${contents}" "op=swapchain_eligibility result=17 dur_us=0 a=${unused_handle} " unused_awaiting)
 if(unused_awaiting EQUAL -1)
     message(FATAL_ERROR "The never-named swapchain was not left awaiting a projection use")
@@ -73,6 +90,55 @@ string(REGEX MATCHALL "op=swapchain_eligibility result=24 dur_us=0 a=${named_han
 list(LENGTH named_histories named_history_count)
 if(NOT named_history_count EQUAL 1)
     message(FATAL_ERROR "The named swapchain took ${named_history_count} history rings, not one")
+endif()
+# DCS VR Control (0008): the layer enabled the fake runtime's visibility mask
+# and fetched a 16-triangle visible mesh for each view of the session.
+foreach(expected IN ITEMS
+        "op=visibility_mask result=1 dur_us=0 a=1 "
+        "op=visibility_mask result=2 dur_us=0 a=0 b=16 "
+        "op=visibility_mask result=2 dur_us=0 a=1 b=16 ")
+    string(FIND "${contents}" "${expected}" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "The flight log is missing: ${expected}")
+    endif()
+endforeach()
+if(lazy)
+    # DCS VR Control (0008): the named swapchain got a runtime swapchain for
+    # the frames that went down as the application's own (the arming frame,
+    # the fall-back), gave it back once generation ran with none of them
+    # (reclaim after 200 ms in this ini), made it again when needed, and
+    # never needed one made at a submission rather than at the application's
+    # xrEndFrame; the never-named one never got any.
+    string(REGEX MATCHALL "op=d3d11_bridge result=9 dur_us=0 a=${named_handle} " made "${contents}")
+    list(LENGTH made made_count)
+    string(REGEX MATCHALL "op=d3d11_bridge result=10 dur_us=0 a=${named_handle} " reclaimed "${contents}")
+    list(LENGTH reclaimed reclaimed_count)
+    # Made for the arming frame, given back while generation ran (a 300 ms
+    # stretch before the fall-back), made again for the fall-back, given
+    # back again after it.
+    if(made_count LESS 2)
+        message(FATAL_ERROR "The runtime swapchain was made ${made_count} times, expected again for the fall-back")
+    endif()
+    if(reclaimed_count LESS 2)
+        message(FATAL_ERROR "The runtime swapchain was given back ${reclaimed_count} times, expected twice")
+    endif()
+    string(FIND "${contents}" "op=d3d11_bridge result=9 dur_us=0 a=${unused_handle} " unused_made)
+    if(NOT unused_made EQUAL -1)
+        message(FATAL_ERROR "The never-named swapchain got a runtime swapchain")
+    endif()
+    foreach(unexpected IN ITEMS "op=d3d11_bridge result=11 " "op=d3d11_bridge result=12 " "op=d3d11_bridge result=14 " "op=d3d11_bridge result=7 ")
+        string(FIND "${contents}" "${unexpected}" found)
+        if(NOT found EQUAL -1)
+            message(FATAL_ERROR "Unexpected record: ${unexpected}")
+        endif()
+    endforeach()
+    # DCS VR Control (0008): and its history read the shared textures in place.
+    string(FIND "${contents}" "op=d3d11_bridge result=13 dur_us=0 a=${named_handle} " in_place)
+    if(in_place EQUAL -1)
+        message(FATAL_ERROR "The lazy swapchain's history did not read the shared textures in place")
+    endif()
+    message(STATUS "Lazy history and lazy runtime swapchains verified: ${made_count} made, ${reclaimed_count} given back")
+    return()
 endif()
 foreach(expected IN ITEMS
         # Deferred once generation ran, copying again for the fall-back, and

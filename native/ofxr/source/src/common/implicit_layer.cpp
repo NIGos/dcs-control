@@ -304,6 +304,34 @@ bool read_diag_vram(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"diag_vram", false);
 }
 
+bool read_lazy_runtime_swapchains(
+    const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"lazy_runtime_swapchains", true);
+}
+
+std::uint32_t read_lazy_runtime_reclaim_ms(
+    const std::filesystem::path& module_directory) noexcept {
+    constexpr UINT kDefault = 5000;
+    try {
+        if (module_directory.empty()) {
+            return kDefault;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        return static_cast<std::uint32_t>(GetPrivateProfileIntW(
+            L"ofxr", L"lazy_runtime_reclaim_ms", kDefault, ini_path.c_str()));
+    } catch (...) {
+        return kDefault;
+    }
+}
+
+bool read_history_in_place(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"history_in_place", true);
+}
+
+bool read_visibility_mask(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"visibility_mask", true);
+}
+
 bool read_display_time_correction(
     const std::filesystem::path& module_directory) noexcept {
     try {

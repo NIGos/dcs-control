@@ -135,6 +135,21 @@ struct D3D11BridgeSwapchain::Impl {
     // hand-over is already on the queue and a catch-up only copies.
     bool deferring{};
     bool stale_handed_over{};
+    // DCS VR Control (0008): virtual mode (make_virtual). The runtime images
+    // are gone; what initialize made them from is kept for the extra images.
+    bool virtual_mode{};
+    D3D12_RESOURCE_DESC first_runtime_description{};
+    D3D11BridgeSwapchainDescription requested_description{};
+    // The fence value of the last copy into a runtime image.
+    std::uint64_t last_copy_signalled{};
+    // `skipping` is the one make_virtual starts in.
+    bool initial_skip{};
+    // note_external_read: per shared texture, the last read on another queue.
+    struct ExternalRead {
+        ComPtr<ID3D12Fence> fence;
+        std::uint64_t value{};
+    };
+    std::vector<ExternalRead> external_reads;
 
     ~Impl() {
         if (fence_event != nullptr) {
@@ -283,6 +298,35 @@ struct D3D11BridgeSwapchain::Impl {
         return result;
     }
 
+    // One shared texture (and the application's own texture, off the direct
+    // path) for a runtime image of this description.
+    [[nodiscard]] HRESULT add_image(
+        const D3D12_RESOURCE_DESC& runtime_description,
+        const D3D11BridgeSwapchainDescription& requested,
+        std::uint32_t* failure_stage) noexcept {
+        ComPtr<ID3D12Resource> shared;
+        ComPtr<ID3D11Texture2D> opened;
+        HRESULT result = create_shared_texture(
+            shared_description(runtime_description, path, requested),
+            &shared, &opened, failure_stage);
+        if (FAILED(result)) {
+            return result;
+        }
+        if (path != D3D11BridgePath::direct) {
+            ComPtr<ID3D11Texture2D> own;
+            result = create_own_texture(
+                runtime_description, requested, &own, failure_stage);
+            if (FAILED(result)) {
+                return result;
+            }
+            d3d11_own.push_back(std::move(own));
+        }
+        shared_format = shared->GetDesc().Format;
+        shared_images.push_back(std::move(shared));
+        d3d11_shared.push_back(std::move(opened));
+        return S_OK;
+    }
+
     [[nodiscard]] HRESULT create_images(
         std::span<ID3D12Resource* const> input_runtime_images,
         const D3D11BridgeSwapchainDescription& requested,
@@ -291,29 +335,48 @@ struct D3D11BridgeSwapchain::Impl {
         d3d11_shared.clear();
         d3d11_own.clear();
         for (ID3D12Resource* image : input_runtime_images) {
-            const D3D12_RESOURCE_DESC runtime_description = image->GetDesc();
-            ComPtr<ID3D12Resource> shared;
-            ComPtr<ID3D11Texture2D> opened;
-            HRESULT result = create_shared_texture(
-                shared_description(runtime_description, path, requested),
-                &shared, &opened, failure_stage);
+            const HRESULT result =
+                add_image(image->GetDesc(), requested, failure_stage);
             if (FAILED(result)) {
                 return result;
             }
-            if (path != D3D11BridgePath::direct) {
-                ComPtr<ID3D11Texture2D> own;
-                result = create_own_texture(
-                    runtime_description, requested, &own, failure_stage);
-                if (FAILED(result)) {
-                    return result;
-                }
-                d3d11_own.push_back(std::move(own));
-            }
-            shared_format = shared->GetDesc().Format;
-            shared_images.push_back(std::move(shared));
-            d3d11_shared.push_back(std::move(opened));
         }
         return S_OK;
+    }
+
+    // DCS VR Control (0008): see D3D11BridgeSwapchain::make_virtual.
+    [[nodiscard]] HRESULT make_virtual(std::uint32_t extra_images) noexcept {
+        if (!enabled || virtual_mode || path == D3D11BridgePath::depth_private ||
+            runtime_depth || shared_images.empty()) {
+            return E_INVALIDARG;
+        }
+        std::uint32_t stage = 0;
+        for (std::uint32_t extra = 0; extra < extra_images; ++extra) {
+            const HRESULT result =
+                add_image(first_runtime_description, requested_description, &stage);
+            if (FAILED(result)) {
+                return result;
+            }
+            shared_views.push_back(shared_images.back().Get());
+            application_views.push_back(
+                path == D3D11BridgePath::direct ? d3d11_shared.back().Get()
+                                                : d3d11_own.back().Get());
+            last_read.push_back(0);
+        }
+        runtime_images.clear();
+        virtual_mode = true;
+        deferring = true;
+        // Nothing names it yet: releases are neither handed over nor
+        // captured until a frame does (frame_ended).
+        skipping = true;
+        initial_skip = true;
+        stale_index = kNoStaleIndex;
+        stale_handed_over = false;
+        return S_OK;
+    }
+
+    [[nodiscard]] std::uint32_t image_total() const noexcept {
+        return static_cast<std::uint32_t>(last_read.size());
     }
 
     // depth_private: the application's textures only; the runtime's images
@@ -378,6 +441,8 @@ struct D3D11BridgeSwapchain::Impl {
         }
         runtime_depth = is_depth_format(runtime_images.front()->GetDesc().Format);
         resolve_format = requested.requested_format;
+        first_runtime_description = runtime_images.front()->GetDesc(); // 0008
+        requested_description = requested;
 
         // The path. Multisampling can never be shared, so it resolves.
         // Depth is tried shared first; the driver decides, and the copy
@@ -644,7 +709,7 @@ struct D3D11BridgeSwapchain::Impl {
     }
 
     [[nodiscard]] HRESULT release(std::uint32_t index) noexcept {
-        if (!enabled || index >= runtime_images.size()) {
+        if (!enabled || index >= image_total()) {
             return E_INVALIDARG;
         }
         if (path == D3D11BridgePath::depth_private) {
@@ -658,7 +723,8 @@ struct D3D11BridgeSwapchain::Impl {
             stale_handed_over = false;
             return S_FALSE;
         }
-        if (deferring) {
+        // DCS VR Control (0008): virtual mode defers every copy.
+        if (deferring || virtual_mode) {
             // DCS VR Control (0006): the layer's queue still reads the shared
             // texture (the history capture), so the hand-over is made; the
             // copy into the runtime's image waits for a frame that names it.
@@ -681,7 +747,8 @@ struct D3D11BridgeSwapchain::Impl {
     // unsubmitted skip left behind is not this: frame_ended copies it when a
     // frame names the swapchain again, and nothing else may.
     [[nodiscard]] HRESULT catch_up() noexcept {
-        if (!enabled || path == D3D11BridgePath::depth_private ||
+        // DCS VR Control (0008): virtual mode copies in copy_pending_to only.
+        if (!enabled || path == D3D11BridgePath::depth_private || virtual_mode ||
             stale_index == kNoStaleIndex || !stale_handed_over) {
             return S_OK;
         }
@@ -704,8 +771,14 @@ struct D3D11BridgeSwapchain::Impl {
                 return S_OK;
             }
             skipping = false;
-            pinned = true;
-            if (stale_index == kNoStaleIndex) {
+            // DCS VR Control (0008): the skip a virtual swapchain starts in
+            // is not one it came back from; it may skip again later.
+            pinned = !initial_skip;
+            initial_skip = false;
+            // DCS VR Control (0008): virtual mode copies nothing here; the
+            // release left behind stays pending, not handed over, for
+            // copy_pending_to.
+            if (stale_index == kNoStaleIndex || virtual_mode) {
                 return S_OK;
             }
             const std::uint32_t index = stale_index;
@@ -737,12 +810,44 @@ struct D3D11BridgeSwapchain::Impl {
     // The shared texture into the runtime's image, on the layer's queue,
     // behind a hand-over of that texture already made.
     [[nodiscard]] HRESULT copy_shared_to_runtime(std::uint32_t index) noexcept {
+        if (index >= runtime_images.size()) {
+            return E_INVALIDARG;
+        }
+        return copy_shared_to(index, runtime_images[index].Get());
+    }
+
+    // DCS VR Control (0008): see D3D11BridgeSwapchain::copy_pending_to.
+    [[nodiscard]] HRESULT copy_pending_to(ID3D12Resource* runtime_image) noexcept {
+        if (!enabled || !virtual_mode || runtime_image == nullptr) {
+            return E_INVALIDARG;
+        }
+        if (stale_index == kNoStaleIndex) {
+            return S_OK;
+        }
+        const std::uint32_t index = stale_index;
+        if (!stale_handed_over) {
+            const HRESULT handed = hand_over(index);
+            if (FAILED(handed)) {
+                return handed;
+            }
+            stale_handed_over = true;
+        }
+        const HRESULT result = copy_shared_to(index, runtime_image);
+        if (FAILED(result)) {
+            return result;
+        }
+        stale_index = kNoStaleIndex;
+        stale_handed_over = false;
+        return S_FALSE;
+    }
+
+    [[nodiscard]] HRESULT copy_shared_to(
+        std::uint32_t index, ID3D12Resource* runtime_image) noexcept {
         CopyList* copy = nullptr;
         HRESULT result = take_copy_list(&copy);
         if (FAILED(result)) {
             return result;
         }
-        ID3D12Resource* const runtime_image = runtime_images[index].Get();
         // XR_KHR_D3D12_enable: the runtime hands images out in and expects
         // them back in RENDER_TARGET (DEPTH_WRITE for depth). The shared
         // texture is a simultaneous-access resource and needs no barrier.
@@ -808,11 +913,12 @@ struct D3D11BridgeSwapchain::Impl {
         copy->timed = static_cast<bool>(copy_timestamps);
         last_signalled = copied;
         last_read[index] = copied;
+        last_copy_signalled = copied; // 0008
         return S_OK;
     }
 
     [[nodiscard]] HRESULT mark_read(std::uint32_t index) noexcept {
-        if (!enabled || index >= runtime_images.size()) {
+        if (!enabled || index >= image_total()) {
             return E_INVALIDARG;
         }
         if (path == D3D11BridgePath::depth_private) {
@@ -830,8 +936,30 @@ struct D3D11BridgeSwapchain::Impl {
     }
 
     [[nodiscard]] HRESULT before_write(std::uint32_t index) noexcept {
-        if (!enabled || index >= runtime_images.size()) {
+        if (!enabled || index >= image_total()) {
             return E_INVALIDARG;
+        }
+        // DCS VR Control (0008): a read on another queue still running.
+        if (index < external_reads.size() && external_reads[index].fence) {
+            ExternalRead read = std::move(external_reads[index]);
+            external_reads[index] = {};
+            const std::uint64_t completed = read.fence->GetCompletedValue();
+            if (completed == std::numeric_limits<std::uint64_t>::max() ||
+                completed < read.value) {
+                HRESULT result = d3d12_queue->Wait(read.fence.Get(), read.value);
+                if (SUCCEEDED(result)) {
+                    const std::uint64_t value = allocate();
+                    result = d3d12_queue->Signal(d3d12_fence.Get(), value);
+                    if (SUCCEEDED(result)) {
+                        last_signalled = value;
+                        last_read[index] = value;
+                    }
+                }
+                if (FAILED(result)) {
+                    enabled = false;
+                    return result;
+                }
+            }
         }
         if (path == D3D11BridgePath::depth_private || last_read[index] == 0) {
             return S_OK;
@@ -934,7 +1062,8 @@ HRESULT D3D11BridgeSwapchain::frame_ended(bool submitted) noexcept {
 void D3D11BridgeSwapchain::set_defer_copies(bool defer) noexcept {
     try {
         std::scoped_lock lock(impl_->mutex);
-        impl_->deferring = defer;
+        // DCS VR Control (0008): virtual mode always defers.
+        impl_->deferring = defer || impl_->virtual_mode;
     } catch (...) {
     }
 }
@@ -984,6 +1113,89 @@ std::int64_t D3D11BridgeSwapchain::consume_copy_gpu_nanoseconds() noexcept {
         return total;
     } catch (...) {
         return 0;
+    }
+}
+
+HRESULT D3D11BridgeSwapchain::make_virtual(std::uint32_t extra_images) noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->make_virtual(extra_images);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+bool D3D11BridgeSwapchain::is_virtual() const noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->virtual_mode;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::uint32_t D3D11BridgeSwapchain::image_count() const noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->image_total();
+    } catch (...) {
+        return 0;
+    }
+}
+
+bool D3D11BridgeSwapchain::has_pending_copy() const noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->virtual_mode &&
+            impl_->stale_index != Impl::kNoStaleIndex;
+    } catch (...) {
+        return false;
+    }
+}
+
+void D3D11BridgeSwapchain::note_external_read(
+    std::uint32_t index, ID3D12Fence* fence, std::uint64_t value) noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        if (fence == nullptr || index >= impl_->image_total()) {
+            return;
+        }
+        if (impl_->external_reads.size() < impl_->image_total()) {
+            impl_->external_reads.resize(impl_->image_total());
+        }
+        auto& read = impl_->external_reads[index];
+        // Fences only move forward: a later read on the same fence supersedes.
+        if (read.fence.Get() != fence || value > read.value) {
+            read.fence = fence;
+            read.value = value;
+        }
+    } catch (...) {
+    }
+}
+
+bool D3D11BridgeSwapchain::copies_complete() const noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        if (impl_->last_copy_signalled == 0) {
+            return true;
+        }
+        if (!impl_->d3d12_fence) {
+            return false;
+        }
+        const std::uint64_t completed = impl_->d3d12_fence->GetCompletedValue();
+        return completed != std::numeric_limits<std::uint64_t>::max() &&
+            completed >= impl_->last_copy_signalled;
+    } catch (...) {
+        return false;
+    }
+}
+
+HRESULT D3D11BridgeSwapchain::copy_pending_to(ID3D12Resource* runtime_image) noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->copy_pending_to(runtime_image);
+    } catch (...) {
+        return E_FAIL;
     }
 }
 

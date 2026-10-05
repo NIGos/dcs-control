@@ -163,6 +163,48 @@ public:
     // cannot time.
     [[nodiscard]] std::int64_t consume_copy_gpu_nanoseconds() noexcept;
 
+    // DCS VR Control (0008): virtual mode - the layer's lazy runtime
+    // swapchains. The runtime's images go (the layer destroys the runtime
+    // swapchain they came from right after initialize, and makes one again
+    // only when a frame names this swapchain directly), and the bridge
+    // copies into a runtime image only when the layer hands it one
+    // (copy_pending_to). `extra_images` more shared textures (and the
+    // application's own textures their path needs) are made like the
+    // others; the application then sees image_count() images.
+    //
+    // In virtual mode a release always hands the shared texture over to the
+    // layer's queue and copies nothing (as a deferred release does), unless
+    // the swapchain is skipping (kUnsubmittedFramesBeforeSkip), when it
+    // returns S_FALSE as before; set_defer_copies and catch_up have no
+    // effect; frame_ended copies nothing. A virtual swapchain starts out
+    // skipping: until a frame names it, its releases are neither handed
+    // over nor captured (DCS's quad-view swapchains behind Quad Views never
+    // are, and never cost a runtime swapchain at all).
+    [[nodiscard]] HRESULT make_virtual(std::uint32_t extra_images) noexcept;
+    [[nodiscard]] bool is_virtual() const noexcept;
+    // Images the application sees: the runtime's count, plus the extra ones
+    // of virtual mode.
+    [[nodiscard]] std::uint32_t image_count() const noexcept;
+    // Virtual: a released image whose content no runtime image has yet.
+    [[nodiscard]] bool has_pending_copy() const noexcept;
+    // Virtual: the image released last into `runtime_image` (a runtime
+    // image the caller has acquired and waited, in RENDER_TARGET), on the
+    // layer's queue, handing it over first if its release did not. S_FALSE
+    // when a copy was queued, S_OK when nothing was pending.
+    [[nodiscard]] HRESULT copy_pending_to(ID3D12Resource* runtime_image) noexcept;
+    // Every copy into a runtime image has completed on the GPU (true when
+    // there has been none). Does not wait.
+    [[nodiscard]] bool copies_complete() const noexcept;
+    // DCS VR Control (0008): a read of shared texture `index` made on another
+    // queue (frame synthesis reading the history in place) completes when
+    // `fence` reaches `value`. The application's next write of it waits for
+    // that too: at before_write, if the read is still running, the layer's
+    // queue waits for it and signals after, and the application's context
+    // waits for that signal - so no queue waits on another unless the read is
+    // in fact still running when the texture is wanted again.
+    void note_external_read(
+        std::uint32_t index, ID3D12Fence* fence, std::uint64_t value) noexcept;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

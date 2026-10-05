@@ -258,6 +258,15 @@ enum class BridgeFlightOperation : std::uint32_t {
     // the median judged work, us; b= the projected GPU load, permille; c=
     // the interval to the next look, ms).
     adaptive_probe,
+    // DCS VR Control (0008). The runtime's visibility mask
+    // (XR_KHR_visibility_mask), which the generated frames' final draw keeps
+    // to. result=1 at instance creation: a= 1 the layer enabled the
+    // extension, 2 the application had, 0 neither (the runtime does not list
+    // it, or the ini turned it off). result=2 per view of a session: a= the
+    // view, b= the triangles of its visible mesh (0: none, the whole image
+    // is drawn), c= its area as a share of its bounding rectangle, in
+    // permille. result=3: the runtime said the mask changed (a= the view).
+    visibility_mask,
 };
 
 struct BridgeFlightToken {

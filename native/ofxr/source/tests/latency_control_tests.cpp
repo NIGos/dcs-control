@@ -2,6 +2,7 @@
 // application is told, and adaptive 2X/3X.
 #include "xrfg/latency_control.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <iostream>
@@ -285,7 +286,11 @@ void triple_slack_tests() {
 
 void display_time_tests() {
     // DCS VR Control (0007): 3X has a deeper pipeline of its own.
-    require(display_time_mode(3, true) == 3 && display_time_mode(3, false) == 2 &&
+    // DCS VR Control (0008): 3X deep by the slots actually taken; none taken
+    // is 3X's own shape.
+    require(display_time_mode(3, true, 1) == 3 && display_time_mode(3, true, 2) == 4 &&
+            display_time_mode(3, true, 0) == 2 && display_time_mode(3, true) == 2 &&
+            display_time_mode(3, false, 1) == 2 &&
             display_time_mode(2, true) == 1 && display_time_mode(2, false) == 0,
         "mode keys");
     {
@@ -296,13 +301,47 @@ void display_time_tests() {
         corrector.correction = 2 * kPeriod;
         corrector.learned[2] = 2 * kPeriod;
         const auto deep = rebase_display_time_correction(
-            corrector, display_time_mode(3, true), 3 * kPeriod, 3 * kPeriod, kPeriod);
+            corrector, display_time_mode(3, true, 1), 3 * kPeriod, 3 * kPeriod, kPeriod);
         require(corrector.mode == 3 && deep == 2 * kPeriod, "3X deep starts from the scaled 3X value");
         corrector.learned[3] = 3 * kPeriod;
         rebase_display_time_correction(corrector, 2, 3 * kPeriod, 3 * kPeriod, kPeriod);
         require(corrector.correction == 2 * kPeriod, "3X shallow keeps its own");
         rebase_display_time_correction(corrector, 3, 3 * kPeriod, 3 * kPeriod, kPeriod);
         require(corrector.correction == 3 * kPeriod, "3X deep its own");
+    }
+    {
+        // DCS VR Control (0008): a slot taken after the switch moves every
+        // real frame a period later. Nothing learned with one slot yet: the
+        // correction moves by that period and settles; learned: restored.
+        DisplayTimeCorrector corrector;
+        corrector.mode = display_time_mode(3, true, 0);
+        corrector.correction = 2 * kPeriod;
+        corrector.count = 7;
+        corrector.pending_step = 1;
+        const auto one = rebase_display_time_for_depth(
+            corrector, display_time_mode(3, true, 1), 1, kPeriod);
+        require(one == 3 * kPeriod && corrector.mode == 3 &&
+                corrector.skip == DisplayTimeCorrector::kSettleSamples &&
+                corrector.count == 0 && corrector.pending_step == 0,
+            "one slot: a period more, settled");
+        corrector.learned[4] = 6 * kPeriod;
+        rebase_display_time_for_depth(corrector, display_time_mode(3, true, 2), 1, kPeriod);
+        require(corrector.correction == 6 * kPeriod && corrector.mode == 4, "two slots: learned");
+        // A new presenter forgets its slots; the period is not known there.
+        corrector.learned[2] = -1;
+        corrector.last_period = kPeriod;
+        rebase_display_time_for_depth(corrector, display_time_mode(3, true, 0), -2, 0);
+        require(corrector.correction == 4 * kPeriod && corrector.mode == 2,
+            "a new presenter: two periods back, on the last period seen");
+        // Never below zero, never past the ceiling.
+        corrector.correction = kPeriod;
+        rebase_display_time_for_depth(corrector, 3, -1, kPeriod);
+        rebase_display_time_for_depth(corrector, 3, -1, kPeriod);
+        require(corrector.correction == 0, "clamped at zero");
+        // observe_presented remembers the period.
+        DisplayTimeCorrector fresh;
+        observe_presented(fresh, 0, kPeriod);
+        require(fresh.last_period == kPeriod, "last period kept");
     }
     {
         // DCS VR Control (0004): the first live 3X flight with release
@@ -863,7 +902,99 @@ void probe_tests() {
         auto first = drive_probes(controller, now, 25 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 3);
         require(first.failed.size() == 1 && controller.probe_interval() == 40 * kSecond, "one failure");
         auto second = drive_probes(controller, now, 50 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 0);
-        require(second.kept.size() == 1 && controller.probe_interval() == 20 * kSecond, "a kept probe resets");
+        // DCS VR Control (0008): kept is not yet held; the interval stands
+        // until a return to 3X says whether 2X lasted past flap_window.
+        require(second.kept.size() == 1 && controller.probe_interval() == 40 * kSecond,
+            "a kept probe is judged later: " + std::to_string(controller.probe_interval()));
+        // 2X holds for a minute, then the application slows down for good:
+        // the probe succeeded, and the next one is due at the base interval.
+        auto held = drive_probes(controller, now, 60 * kSecond, 27 * kMillisecond, 20 * kMillisecond, 0);
+        require(held.other_switch < 0 && controller.mode() == 2, "2X holds");
+        auto slowed = drive_probes(controller, now, 3 * kSecond, 27 * kMillisecond, 25 * kMillisecond, 0);
+        require(slowed.other_switch >= 0 && controller.mode() == 3, "back to 3X on the rules");
+        require(controller.probe_interval() == 20 * kSecond,
+            "a probe that held past flap_window resets: " + std::to_string(controller.probe_interval()));
+    }
+    {
+        // DCS VR Control (0008): the review's flapping case. 20 ms of work a
+        // frame (2X holds it, the headroom rule's 18.9 ms never lets 3X go)
+        // and a 0.8 s burst of 26 ms every 7 s. 0007 kept every probe whose
+        // 2.5 s window missed the burst, went back to 3X on the burst a few
+        // seconds later, reset the interval to 20 s and cleared the flap
+        // record: 24 switches in ten minutes.
+        AdaptiveFrameGenController controller(config);
+        controller.start(2, start);
+        Nanoseconds now = start;
+        std::uint32_t switches = 0;
+        std::uint32_t probe_switches = 0;
+        const Nanoseconds end = now + 600 * kSecond;
+        while (now < end) {
+            const Nanoseconds phase = (now - start) % (7 * kSecond);
+            const Nanoseconds work = phase < 800 * kMillisecond ? 26 * kMillisecond : 20 * kMillisecond;
+            const Nanoseconds frame = controller.mode() == 3
+                ? 3 * kPeriod
+                : std::max(2 * kPeriod, work);
+            now += frame;
+            controller.add_frame(now, work, work);
+            if (controller.mode() == 2 && work > 2 * kPeriod) {
+                controller.add_late(now);
+            }
+            const auto decision = controller.evaluate(now, kPeriod);
+            if (decision.probe == AdaptiveProbeEvent::kept) {
+                controller.probe_kept(now);
+            } else if (decision.probe == AdaptiveProbeEvent::skipped) {
+                controller.probe_skipped(now);
+            }
+            if (decision.target != 0 && decision.target != controller.mode()) {
+                ++switches;
+                probe_switches += decision.reason == AdaptiveReason::probe ? 1U : 0U;
+                controller.switched(decision.target, now, decision.reason);
+            }
+        }
+        std::cout << "  flapping burst case: " << switches << " switches in 10 min ("
+                  << probe_switches << " probes), probe interval now "
+                  << controller.probe_interval() / kSecond << " s\n";
+        require(switches <= 14, "a burst every 7 s does not flap: " + std::to_string(switches));
+        require(controller.probe_interval() == 120 * kSecond, "backed off to the ceiling");
+    }
+    {
+        // DCS VR Control (0008): a probe does not wipe the headroom rule's
+        // flap record. A headroom downshift, an upshift within flap_window
+        // (doubles the window to 6 s), a probe that fails: the window stays
+        // doubled rather than being reset by the probe's upshift.
+        AdaptiveConfig flap = config;
+        flap.probe_interval = 8 * kSecond;
+        AdaptiveFrameGenController controller(flap);
+        controller.start(3, start);
+        Nanoseconds now = start;
+        controller.switched(2, now += 10 * kSecond, AdaptiveReason::headroom);
+        controller.switched(3, now += 6 * kSecond, AdaptiveReason::slow);
+        require(controller.downshift_window() == 6 * kSecond, "a real flap doubles the window");
+        controller.switched(2, now += 9 * kSecond, AdaptiveReason::probe);
+        controller.switched(3, now += 6 * kSecond, AdaptiveReason::probe_failed);
+        require(controller.downshift_window() == 6 * kSecond,
+            "a probe's upshift leaves it doubled: " + std::to_string(controller.downshift_window()));
+        require(controller.probe_interval() == 16 * kSecond, "and backs the probe off");
+    }
+    {
+        // DCS VR Control (0008): a started probe the layer could not act on
+        // (the presenter's drain failed) is moved on with probe_skipped, and
+        // is not started again on every following frame.
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start + 21 * kSecond;
+        for (int i = 0; i < 40; ++i) {
+            controller.add_frame(now - i * 3 * kPeriod, 20 * kMillisecond, 20 * kMillisecond);
+        }
+        auto decision = controller.evaluate(now, kPeriod);
+        require(decision.probe == AdaptiveProbeEvent::started, "a probe is due");
+        require(controller.evaluate(now + kPeriod, kPeriod).probe == AdaptiveProbeEvent::started,
+            "and stays due while nothing acts on it");
+        controller.probe_skipped(now);
+        require(controller.evaluate(now + 3 * kPeriod, kPeriod).probe == AdaptiveProbeEvent::none,
+            "not started again once skipped");
+        require(controller.next_probe_at() == now + 20 * kSecond && controller.mode() == 3,
+            "next one an interval later, still in 3X");
     }
     {
         // Clearly impossible: a median of 32 ms is more than 1.4 x two

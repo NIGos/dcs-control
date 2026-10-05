@@ -42,6 +42,11 @@ struct D3D12ReprojectionView {
     // per array slice is supplied in slice order.
     std::uint32_t array_slice{
         std::numeric_limits<std::uint32_t>::max()};
+    // DCS VR Control (0008): which view of the session's view configuration
+    // this is (0 left, 1 right), for the visibility mask
+    // (set_visibility_mask); the sentinel draws the whole rectangle.
+    std::uint32_t mask_view{
+        std::numeric_limits<std::uint32_t>::max()};
 };
 
 struct D3D12FrameSynthesisTicket {
@@ -236,6 +241,20 @@ public:
         std::uint32_t timeout_milliseconds) noexcept;
 
     [[nodiscard]] HRESULT wait_for_idle() noexcept;
+
+    // DCS VR Control (0008): the runtime's visibility mask
+    // (XR_KHR_visibility_mask, VISIBLE_TRIANGLE_MESH) for view `view` (0, 1):
+    // a triangle list, as x, y pairs of tangents on the view's z = -1 plane
+    // (x right, y up). From the next submission, a synthetic target view
+    // whose mask_view names it is drawn only over those triangles, mapped
+    // into its own field of view and image rectangle; every pixel they cover
+    // comes out exactly as before, and the pixels outside - which the lens
+    // never shows - are left as they were. The caller decides any margin.
+    // An empty list (or more than kMaxMaskVertices vertices) draws the whole
+    // rectangle again.
+    static constexpr std::uint32_t kMaxMaskVertices = 3072;
+    [[nodiscard]] HRESULT set_visibility_mask(
+        std::uint32_t view, std::span<const float> tangent_xy) noexcept;
     // Caller excludes presenter use and new history captures. Keeps XR destinations.
     [[nodiscard]] HRESULT reconfigure(D3D12OpticalFlowBackend backend,
         D3D12NvidiaOpticalFlowOptions options) noexcept;

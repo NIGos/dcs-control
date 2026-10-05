@@ -672,6 +672,82 @@ void test_deferred_copies(const Devices& devices) {
     expect(bridge.catch_up() == S_OK, "deferred: nothing left after the skip's catch-up");
 }
 
+// DCS VR Control (0008): virtual mode, the layer's lazy runtime swapchains.
+// The runtime's images go; one extra shared texture is made; a release hands
+// the shared texture over and copies nothing (nothing at all before a frame
+// names the swapchain); copy_pending_to puts the last release, and only it,
+// into whatever runtime image the layer hands over.
+void test_virtual(const Devices& devices) {
+    UnsubmittedFixture fixture;
+    if (!create_unsubmitted_fixture(devices, &fixture, "virtual: bridge initialised")) {
+        return;
+    }
+    xrfg::D3D11BridgeSwapchain& bridge = fixture.bridge;
+    expect(!bridge.is_virtual() && bridge.image_count() == 3, "virtual: three images before");
+    expect(SUCCEEDED(bridge.make_virtual(1)), "virtual: made virtual");
+    expect(bridge.is_virtual() && bridge.image_count() == 4 &&
+               bridge.d3d11_images().size() == 4 && bridge.shared_images().size() == 4,
+        "virtual: one extra image");
+    expect(FAILED(bridge.make_virtual(1)), "virtual: once only");
+    expect(bridge.d3d11_images()[3] != nullptr && bridge.shared_images()[3] != nullptr,
+        "virtual: the extra image is real");
+
+    // Not named yet: the release is skipped (no hand-over, no capture).
+    HRESULT released = E_FAIL;
+    expect(!bridge.copies_on_release(), "virtual: starts out skipping");
+    expect(render_and_release(devices, bridge, 3, 31, &released) && released == S_FALSE,
+        "virtual: a release before any frame names it is skipped");
+    expect(bridge.has_pending_copy(), "virtual: but remembered");
+    // Named: nothing is copied by frame_ended, the release stays pending,
+    // and the swapchain is not pinned - it may skip again.
+    expect(bridge.frame_ended(true) == S_OK, "virtual: frame_ended copies nothing");
+    expect(bridge.copies_on_release() && bridge.has_pending_copy(),
+        "virtual: hands over from now on, the release still pending");
+    // The layer hands a runtime image over: the skipped release is handed
+    // over and copied.
+    expect(bridge.copy_pending_to(fixture.runtime[1].Get()) == S_FALSE,
+        "virtual: the pending release copied");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "virtual: idle");
+    expect(runtime_red(devices, fixture.runtime[1].Get()) == 31,
+        "virtual: the runtime image holds the extra image's content");
+    expect(!bridge.has_pending_copy() &&
+               bridge.copy_pending_to(fixture.runtime[2].Get()) == S_OK,
+        "virtual: nothing pending after the copy");
+    expect(bridge.copies_complete(), "virtual: the copy completed");
+
+    // Releases hand over (S_OK: the layer may capture) and copy nothing,
+    // whatever the deferral is set to.
+    bridge.set_defer_copies(false);
+    expect(bridge.defers_copies(), "virtual: always defers");
+    for (std::uint32_t frame = 0; frame < 4; ++frame) {
+        expect(render_and_release(devices, bridge, frame, static_cast<std::uint8_t>(40 + frame),
+                   &released) && released == S_OK,
+            "virtual: a release hands over");
+        expect(SUCCEEDED(bridge.frame_ended(true)), "virtual: named frame");
+    }
+    expect(bridge.catch_up() == S_OK, "virtual: catch_up is not the layer's way here");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "virtual: idle after releases");
+    expect(runtime_red(devices, fixture.runtime[2].Get()) != 43,
+        "virtual: no release reached a runtime image by itself");
+    expect(bridge.copy_pending_to(fixture.runtime[2].Get()) == S_FALSE,
+        "virtual: the last release copied on demand");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "virtual: idle after the copy");
+    expect(runtime_red(devices, fixture.runtime[2].Get()) == 43,
+        "virtual: only the last release, image 3");
+
+    // Unnamed for the threshold: it skips again (it was never pinned).
+    for (std::uint32_t step = 0;
+         step < xrfg::D3D11BridgeSwapchain::kUnsubmittedFramesBeforeSkip + 1; ++step) {
+        expect(render_and_release(devices, bridge, step % 4,
+                   static_cast<std::uint8_t>(60 + step), &released),
+            "virtual: unnamed release");
+        expect(SUCCEEDED(bridge.frame_ended(false)), "virtual: unnamed frame");
+    }
+    expect(!bridge.copies_on_release() && released == S_FALSE,
+        "virtual: a virtual swapchain no frame names skips");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "virtual: idle at the end");
+}
+
 } // namespace
 
 // DCS VR Control (0004): adaptive 2X/3X's GPU evidence. The bridge's copies
@@ -779,6 +855,7 @@ int main() {
     test_unsubmitted_skip(devices);
     test_submitted_never_skips(devices);
     test_deferred_copies(devices);
+    test_virtual(devices); // DCS VR Control (0008)
     test_gpu_timing(devices);
     if (g_failures != 0) {
         std::cerr << g_failures << " D3D11 bridge check(s) failed\n";

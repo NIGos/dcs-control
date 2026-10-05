@@ -5,6 +5,11 @@ Texture2D<uint> FlowAuxiliary : register(t3);
 Texture2D<int2> ForwardFlow : register(t4);
 Texture2D<uint> ForwardAuxiliary : register(t5);
 Texture2DArray<float2> GameMotionVectors : register(t6);
+// DCS VR Control (0008): the runtime's visibility mask for the view being
+// drawn, as clip-space positions of a triangle list (see
+// D3D12FrameSynthesizer::set_visibility_mask), read by the vertex shader
+// when SynthesisFlags bit 1 is set.
+StructuredBuffer<float2> MaskVertices : register(t7);
 RWTexture2D<float4> PackedColor : register(u0);
 // The NVIDIA pack is compiled twice: once for BGRA8 inputs, and once with
 // XRFG_NVIDIA_LUMA_INPUT for R8 inputs, which the engine takes as grayscale
@@ -684,6 +689,13 @@ struct FullscreenVertex {
 
 FullscreenVertex FullscreenTriangleVS(uint vertex_id : SV_VertexID) {
     FullscreenVertex output;
+    // DCS VR Control (0008): only what the lens shows. The pixel shader
+    // works from SV_Position alone, so every pixel this covers comes out
+    // exactly as under the full-screen triangle.
+    if ((SynthesisFlags & 2u) != 0u) {
+        output.position = float4(MaskVertices[vertex_id], 0.0, 1.0);
+        return output;
+    }
     float2 position = vertex_id == 0 ? float2(-1.0, -1.0)
                      : vertex_id == 1 ? float2(-1.0, 3.0)
                                       : float2(3.0, -1.0);

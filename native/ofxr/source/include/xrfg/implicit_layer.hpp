@@ -139,6 +139,32 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_diag_vram(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS VR Control (0008). `[ofxr] lazy_runtime_swapchains`: a bridged D3D11
+// session's colour swapchains hold no runtime swapchain of their own while
+// nothing is shown from it - the application renders into the bridge's
+// shared textures, generation shows them through the layer's private
+// swapchains, and a runtime swapchain is made only for a frame that names
+// the application's swapchain directly (and given back once none has for
+// `lazy_runtime_reclaim_ms`, 5000 by default). On unless set to 0. Read once
+// per session.
+[[nodiscard]] bool read_lazy_runtime_swapchains(
+    const std::filesystem::path& module_directory) noexcept;
+[[nodiscard]] std::uint32_t read_lazy_runtime_reclaim_ms(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS VR Control (0008). `[ofxr] history_in_place`: on such a lazy
+// swapchain, frame generation reads the application's frames straight from
+// the bridge's shared textures instead of copying each into a history ring
+// of its own. On unless set to 0. Read once per swapchain.
+[[nodiscard]] bool read_history_in_place(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS VR Control (0008). `[ofxr] visibility_mask`: the generated frame's
+// final draw skips what the runtime's visibility mask (XR_KHR_visibility_mask)
+// says the lens never shows. On unless set to 0. Read once per instance.
+[[nodiscard]] bool read_visibility_mask(
+    const std::filesystem::path& module_directory) noexcept;
+
 // Held by every running session that cannot follow the "3X Frame Gen"
 // switch live - one started with "Prefer FPS over latency" off, or one the
 // runtime's swapchain limit pushed back to a single synthetic. The tray asks

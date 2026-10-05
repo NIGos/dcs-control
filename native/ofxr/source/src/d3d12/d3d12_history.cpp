@@ -109,8 +109,12 @@ struct D3D12SwapchainHistory::Impl {
     std::vector<ComPtr<ID3D12Resource>> source_images;
     ComPtr<ID3D12Fence> producer_fence;
     HANDLE fence_event{};
-    std::array<HistorySlot, D3D12SwapchainHistory::kSlotCount> slots;
+    // kSlotCount slots of their own, or (in place) one per source.
+    std::vector<HistorySlot> slots;
     D3D12_RESOURCE_STATES release_state{};
+    // DCS VR Control (0008): see initialize_in_place.
+    bool in_place{};
+    D3D12SwapchainHistory::ReadRetiredHook read_retired_hook;
     std::uint64_t next_serial{1};
     std::uint64_t next_fence_value{1};
     std::uint64_t next_lease_serial{1};
@@ -191,7 +195,8 @@ struct D3D12SwapchainHistory::Impl {
         ID3D12CommandQueue* input_queue,
         std::span<ID3D12Resource* const> inputs,
         D3D12_RESOURCE_STATES input_release_state,
-        D3D12HistoryInitializationStage* failure_stage) {
+        D3D12HistoryInitializationStage* failure_stage,
+        bool input_in_place = false) {
         if (failure_stage != nullptr) {
             *failure_stage = D3D12HistoryInitializationStage::complete;
         }
@@ -257,7 +262,29 @@ struct D3D12SwapchainHistory::Impl {
         D3D12_RESOURCE_DESC history_description = source_description;
         history_description.Flags = static_cast<D3D12_RESOURCE_FLAGS>(
             history_description.Flags & ~D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
+        in_place = input_in_place;
+        if (in_place) {
+            // DCS VR Control (0008): the sources are the slots; a consumer
+            // reads them, so they must allow it.
+            slots.resize(source_images.size());
+            for (std::size_t index = 0; index < source_images.size(); ++index) {
+                if ((source_images[index]->GetDesc().Flags &
+                     D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0) {
+                    if (failure_stage != nullptr) {
+                        *failure_stage =
+                            D3D12HistoryInitializationStage::source_validation;
+                    }
+                    return E_INVALIDARG;
+                }
+                slots[index].resource = source_images[index];
+            }
+        } else {
+            slots.resize(D3D12SwapchainHistory::kSlotCount);
+        }
         for (HistorySlot& slot : slots) {
+            if (in_place) {
+                break;
+            }
             HRESULT result = device->CreateCommittedResource(
                 &heap_properties,
                 D3D12_HEAP_FLAG_NONE,
@@ -409,6 +436,9 @@ struct D3D12SwapchainHistory::Impl {
             capture_enabled = false;
             return E_FAIL;
         }
+        if (in_place) {
+            return capture_in_place(source_index, output_ticket);
+        }
 
         HistorySlot& slot = slots[next_slot];
         HRESULT result = prepare_slot_for_capture(slot);
@@ -494,7 +524,9 @@ struct D3D12SwapchainHistory::Impl {
         pending_ticket = {};
         has_pending_capture = false;
         ++next_serial;
-        next_slot = (next_slot + 1U) % D3D12SwapchainHistory::kSlotCount;
+        if (!in_place) {
+            next_slot = (next_slot + 1U) % D3D12SwapchainHistory::kSlotCount;
+        }
         return S_OK;
     }
 
@@ -580,6 +612,53 @@ struct D3D12SwapchainHistory::Impl {
         slot.consumer_fence = completion_fence;
         slot.consumer_fence_value = completion_value;
         slot.active_lease_serial = 0;
+        // DCS VR Control (0008): every read of this source is queued now.
+        if (in_place && read_retired_hook) {
+            try {
+                read_retired_hook(lease.slot, completion_fence, completion_value);
+            } catch (...) {
+            }
+        }
+        return S_OK;
+    }
+
+    // DCS VR Control (0008): see D3D12SwapchainHistory::initialize_in_place.
+    // A source a consumer still holds is not captured over (the owner should
+    // never have let it be written); one whose last consumer is still on the
+    // GPU is, because the owner's write already waited for that read.
+    [[nodiscard]] HRESULT capture_in_place(
+        std::uint32_t source_index,
+        D3D12HistoryCaptureTicket* output_ticket) noexcept {
+        HistorySlot& slot = slots[source_index];
+        if (slot.active_lease_serial != 0) {
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
+        }
+        slot.valid = false;
+        slot.ticket = {};
+        if (next_fence_value == 0 ||
+            next_fence_value == std::numeric_limits<std::uint64_t>::max()) {
+            capture_enabled = false;
+            return E_FAIL;
+        }
+        completion_unknown = true;
+        const std::uint64_t value = next_fence_value;
+        const HRESULT result = queue->Signal(producer_fence.Get(), value);
+        if (FAILED(result)) {
+            capture_enabled = false;
+            return result;
+        }
+        completion_unknown = false;
+        last_submitted_fence_value = value;
+        ++next_fence_value;
+        slot.capture_fence_value = value;
+        D3D12HistoryCaptureTicket submitted_ticket{};
+        submitted_ticket.serial = next_serial;
+        submitted_ticket.fence_value = value;
+        submitted_ticket.slot = source_index;
+        submitted_ticket.source_index = source_index;
+        pending_ticket = submitted_ticket;
+        has_pending_capture = true;
+        *output_ticket = submitted_ticket;
         return S_OK;
     }
 
@@ -678,6 +757,62 @@ HRESULT D3D12SwapchainHistory::initialize(
         return E_OUTOFMEMORY;
     } catch (...) {
         return E_FAIL;
+    }
+}
+
+HRESULT D3D12SwapchainHistory::initialize_in_place(
+    ID3D12Device* device,
+    ID3D12CommandQueue* queue,
+    std::span<ID3D12Resource* const> source_images,
+    D3D12_RESOURCE_STATES release_state,
+    D3D12HistoryInitializationStage* failure_stage) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
+        }
+        auto candidate = std::make_unique<Impl>();
+        const HRESULT result = candidate->initialize(
+            device, queue, source_images, release_state, failure_stage, true);
+        if (FAILED(result)) {
+            return result;
+        }
+        impl_ = std::move(candidate);
+        return S_OK;
+    } catch (const std::bad_alloc&) {
+        return E_OUTOFMEMORY;
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+bool D3D12SwapchainHistory::in_place() const noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ != nullptr && impl_->in_place;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool D3D12SwapchainHistory::source_leased(std::uint32_t source_index) const noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ != nullptr && impl_->in_place &&
+            source_index < impl_->slots.size() &&
+            impl_->slots[source_index].active_lease_serial != 0;
+    } catch (...) {
+        return true;
+    }
+}
+
+void D3D12SwapchainHistory::set_read_retired_hook(ReadRetiredHook hook) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->read_retired_hook = std::move(hook);
+        }
+    } catch (...) {
     }
 }
 

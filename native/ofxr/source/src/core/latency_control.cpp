@@ -275,10 +275,16 @@ SynthesisGpuSplit split_synthesis_gpu_time(
 }
 
 std::size_t display_time_mode(
-    std::uint32_t frames_per_application_frame, bool deep_pipeline) noexcept {
+    std::uint32_t frames_per_application_frame,
+    bool deep_pipeline,
+    std::uint32_t triple_depth_slots) noexcept {
     if (frames_per_application_frame > 2) {
         // DCS VR Control (0007): 3X has a deeper pipeline of its own.
-        return deep_pipeline ? 3 : 2;
+        // DCS VR Control (0008): by the slots taken, none being 3X's own.
+        if (!deep_pipeline || triple_depth_slots == 0) {
+            return 2;
+        }
+        return triple_depth_slots >= 2 ? 4 : 3;
     }
     return deep_pipeline ? 1 : 0;
 }
@@ -293,6 +299,7 @@ DisplayTimeStep observe_presented(
     if (period <= 0) {
         return step;
     }
+    corrector.last_period = period; // 0008
     if (corrector.skip > 0) {
         --corrector.skip;
         return step;
@@ -368,6 +375,30 @@ Nanoseconds rebase_display_time_correction(
     return corrector.correction;
 }
 
+Nanoseconds rebase_display_time_for_depth(
+    DisplayTimeCorrector& corrector,
+    std::size_t new_mode,
+    std::int32_t slots_added,
+    Nanoseconds period) noexcept {
+    new_mode = std::min(new_mode, DisplayTimeCorrector::kModes - 1);
+    if (period <= 0) {
+        period = corrector.last_period;
+    }
+    if (corrector.learned[new_mode] >= 0) {
+        corrector.correction = corrector.learned[new_mode];
+    } else if (period > 0) {
+        corrector.correction = std::clamp(
+            corrector.correction + static_cast<Nanoseconds>(slots_added) * period,
+            Nanoseconds{0},
+            DisplayTimeCorrector::kMaxPeriods * period);
+    }
+    corrector.mode = new_mode;
+    corrector.count = 0;
+    corrector.pending_step = 0;
+    corrector.skip = DisplayTimeCorrector::kSettleSamples;
+    return corrector.correction;
+}
+
 AdaptiveFrameGenController::AdaptiveFrameGenController(AdaptiveConfig config) noexcept
     : config_(config),
       downshift_window_(config.downshift_window),
@@ -388,7 +419,7 @@ void AdaptiveFrameGenController::start(std::uint32_t mode, Nanoseconds now) noex
     late_leader_next_ = 0;
     // 0007: a probe is due one interval after a start in 3X.
     probing_ = false;
-    probe_started_ = 0;
+    probe_started_ = -1;
     probe_interval_ = config_.probe_interval;
     next_probe_at_ = now + probe_interval_;
 }
@@ -608,7 +639,9 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
             decision.stats.p90 = window.p90;
         } else if (now - probe_started_ >= config_.probe_window) {
             decision.probe = AdaptiveProbeEvent::kept;
-            decision.probe_interval = config_.probe_interval;
+            // DCS VR Control (0008): unchanged until the next return to 3X
+            // says whether 2X held past flap_window (switched()).
+            decision.probe_interval = probe_interval_;
             decision.stats.p90 = window.p90;
         }
         return decision;
@@ -631,29 +664,47 @@ void AdaptiveFrameGenController::switched(
     std::uint32_t to, Nanoseconds now, AdaptiveReason reason) noexcept {
     to = to > 2 ? 3U : 2U;
     if (to == 2 && mode_ > 2) {
-        last_downshift_ = now;
         // DCS VR Control (0007): a probe is a trial, not a downshift the
-        // headroom rule made; a failed one does not lengthen its window.
+        // headroom rule made: it leaves the headroom rule's flap record
+        // (last_downshift_) as it was. DCS VR Control (0008): 0007 cleared
+        // it, so an upshift after a probe always found "no recent downshift"
+        // and reset a window that real flaps had doubled.
         if (reason == AdaptiveReason::probe) {
-            last_downshift_ = -1;
             probing_ = true;
             probe_started_ = now;
         } else {
+            last_downshift_ = now;
             probing_ = false;
+            probe_started_ = -1;
         }
     } else if (to == 3 && mode_ == 2) {
-        if (last_downshift_ >= 0 && now - last_downshift_ < config_.flap_window) {
-            downshift_window_ = std::min(
-                downshift_window_ * 2, config_.max_downshift_window);
-        } else {
-            downshift_window_ = config_.downshift_window;
-        }
-        // 0007: back in 3X; a failed probe backs off.
-        if (probing_) {
+        // DCS VR Control (0008): a return to 3X within flap_window of a
+        // probe's start is that probe failing, whether its own window had
+        // already declared it kept or not: a burst a few seconds after the
+        // window closed flapped exactly as one inside it does. It backs the
+        // probe off and leaves the headroom rule's window alone (the probe
+        // was not the headroom rule's downshift).
+        const bool probe_flap = probe_started_ >= 0 &&
+            (probing_ || now - probe_started_ < config_.flap_window);
+        if (probe_flap) {
             probe_interval_ = std::min(
                 probe_interval_ * 2, config_.probe_max_interval);
+        } else {
+            if (last_downshift_ >= 0 &&
+                now - last_downshift_ < config_.flap_window) {
+                downshift_window_ = std::min(
+                    downshift_window_ * 2, config_.max_downshift_window);
+            } else {
+                downshift_window_ = config_.downshift_window;
+            }
+            // A probe whose 2X held past flap_window succeeded: the interval
+            // starts again from the base one.
+            if (probe_started_ >= 0) {
+                probe_interval_ = config_.probe_interval;
+            }
         }
         probing_ = false;
+        probe_started_ = -1;
         next_probe_at_ = now + probe_interval_;
     }
     mode_ = to;
@@ -663,7 +714,9 @@ void AdaptiveFrameGenController::switched(
 void AdaptiveFrameGenController::probe_kept(Nanoseconds now) noexcept {
     static_cast<void>(now);
     probing_ = false;
-    probe_interval_ = config_.probe_interval;
+    // DCS VR Control (0008): the interval is not reset here. The probe's
+    // start is kept, and the next return to 3X decides: within flap_window
+    // of it, the probe failed after all; later, it succeeded (switched()).
 }
 
 void AdaptiveFrameGenController::probe_skipped(Nanoseconds now) noexcept {

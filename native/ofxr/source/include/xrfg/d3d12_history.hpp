@@ -3,6 +3,7 @@
 #include <d3d12.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -54,6 +55,35 @@ public:
         // D3D11 interop mirrors use COMMON at both API ownership boundaries.
         D3D12_RESOURCE_STATES release_state,
         D3D12HistoryInitializationStage* failure_stage = nullptr) noexcept;
+
+    // DCS VR Control (0008): a history read straight from its sources, for
+    // sources the layer owns and the application never writes while a
+    // consumer holds them - the D3D11 bridge's shared textures of a lazy
+    // swapchain, whose acquire the layer answers (it never hands out a
+    // source_leased one). No slot of its own is made: each source is its own
+    // slot (a ticket's slot is its source index), and a capture copies
+    // nothing - it only signals the producer fence on the queue, behind the
+    // hand-over of the application's rendering already queued there. What a
+    // consumer reads is then exactly what a copy would have held. When a
+    // consumer retires a lease, the read-retired hook (set_read_retired_hook)
+    // is called with the source and the fence value that completes its reads
+    // (on whatever queue the consumer ran), so the owner can make the next
+    // write of that source wait for them.
+    [[nodiscard]] HRESULT initialize_in_place(
+        ID3D12Device* device,
+        ID3D12CommandQueue* queue,
+        std::span<ID3D12Resource* const> source_images,
+        D3D12_RESOURCE_STATES release_state,
+        D3D12HistoryInitializationStage* failure_stage = nullptr) noexcept;
+    [[nodiscard]] bool in_place() const noexcept;
+    // In place: a consumer holds this source (an active lease) - it must not
+    // be written.
+    [[nodiscard]] bool source_leased(std::uint32_t source_index) const noexcept;
+    using ReadRetiredHook = std::function<void(
+        std::uint32_t source_index, ID3D12Fence* completion_fence,
+        std::uint64_t completion_value)>;
+    // Called under the history's own lock; must not call back into it.
+    void set_read_retired_hook(ReadRetiredHook hook) noexcept;
 
     // Queues the source-to-history copy and returns after signaling its fence;
     // it never waits for GPU completion on the release path. If the next ring

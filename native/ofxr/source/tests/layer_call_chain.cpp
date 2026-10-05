@@ -123,6 +123,19 @@ std::atomic<bool> g_bridge_session_bound{false};
 // swapchain. The fake runtime checks that at every such submission: the image
 // the application released last holds what it painted.
 std::atomic<int> g_bridge_last_index{-1};
+// DCS VR Control (0008): with lazy runtime swapchains (the layer's default)
+// the application's handle is the layer's own and the runtime's image that
+// holds its last release is the one the layer last released at the runtime,
+// recorded here; `g_bridge_lazy` says which the checks use.
+bool g_bridge_lazy = false;
+std::atomic<int> g_application_last_acquired{-1};
+std::atomic<int> g_application_last_released{-1};
+std::atomic<std::uint32_t> g_bridge_application_creates{0};
+std::atomic<std::uint32_t> g_bridge_application_destroys{0};
+[[nodiscard]] int bridge_runtime_index(int application_index) {
+    return g_bridge_lazy ? g_application_last_released.load(std::memory_order_acquire)
+                         : application_index;
+}
 std::atomic<int> g_bridge_last_red{-1};
 std::atomic<std::uint32_t> g_bridge_named_checks{0};
 std::atomic<std::uint32_t> g_bridge_named_stale{0};
@@ -211,6 +224,13 @@ bool g_late_skip_expected = true;
 // what was shown here.
 bool g_triple_deep_mode = false;
 int g_triple_deep_jitter_us = 0;
+// dcs-triple-deep-quad (DCS VR Control, 0008): dcs-triple-deep with a quad
+// layer in every real frame. Such a frame is never kept to re-present (only
+// one made of the layer's own projections is), and a pipelined application
+// leaves the presenter no other, so the deeper pipeline can never take its
+// slot: the display time correction must stay keyed as 3X's own shape (mode
+// 2), never as the deeper one (3 or 4) - checked by layer_triple_deep.cmake.
+bool g_triple_deep_quad_mode = false;
 int g_simulated_render_us = 0;
 // dcs-throughput-down / dcs-throughput-gpu (DCS VR Control, 0004):
 // dcs-adaptive's shape, starting in 3X, with the application's CPU and GPU
@@ -523,8 +543,13 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_enumerate_instance_extension_properties(
     // other D3D11 mode then runs the direct D3D11 path - the one a runtime
     // without D3D12 gets, and the one d3d11_bridge=0 selects - so both stay
     // covered.
-    constexpr const char* kNames[] = {"XR_KHR_D3D11_enable", "XR_KHR_D3D12_enable"};
-    const std::uint32_t listed = g_d3d11_bridge_mode ? 2U : 1U;
+    // DCS VR Control (0008): and XR_KHR_visibility_mask everywhere, which the
+    // layer enables itself for its generated frames' final draw.
+    const std::array<const char*, 3> names = g_d3d11_bridge_mode
+        ? std::array<const char*, 3>{
+              "XR_KHR_D3D11_enable", "XR_KHR_D3D12_enable", "XR_KHR_visibility_mask"}
+        : std::array<const char*, 3>{"XR_KHR_D3D11_enable", "XR_KHR_visibility_mask", ""};
+    const std::uint32_t listed = g_d3d11_bridge_mode ? 3U : 2U;
     *count = listed;
     if (capacity == 0 || properties == nullptr) {
         return XR_SUCCESS;
@@ -533,9 +558,50 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_enumerate_instance_extension_properties(
         return XR_ERROR_SIZE_INSUFFICIENT;
     }
     for (std::uint32_t index = 0; index < listed; ++index) {
-        std::strncpy(properties[index].extensionName, kNames[index], XR_MAX_EXTENSION_NAME_SIZE - 1);
+        std::strncpy(properties[index].extensionName, names[index], XR_MAX_EXTENSION_NAME_SIZE - 1);
         properties[index].extensionName[XR_MAX_EXTENSION_NAME_SIZE - 1] = '\0';
         properties[index].extensionVersion = 1;
+    }
+    return XR_SUCCESS;
+}
+
+// DCS VR Control (0008): a visible mesh per view - a fan of 16 triangles
+// around the view's centre, radius 0.9 in tangent units (inside the fake's
+// field of view, so the corners of each image are left out).
+std::atomic<std::uint32_t> g_visibility_mask_calls{0};
+XRAPI_ATTR XrResult XRAPI_CALL fake_get_visibility_mask(
+    XrSession,
+    XrViewConfigurationType configuration,
+    std::uint32_t view,
+    XrVisibilityMaskTypeKHR type,
+    XrVisibilityMaskKHR* mask) {
+    if (mask == nullptr || mask->type != XR_TYPE_VISIBILITY_MASK_KHR ||
+        configuration != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO || view > 1) {
+        return XR_ERROR_VALIDATION_FAILURE;
+    }
+    g_visibility_mask_calls.fetch_add(1, std::memory_order_relaxed);
+    if (type != XR_VISIBILITY_MASK_TYPE_VISIBLE_TRIANGLE_MESH_KHR) {
+        mask->vertexCountOutput = 0;
+        mask->indexCountOutput = 0;
+        return XR_SUCCESS;
+    }
+    constexpr std::uint32_t kSegments = 16;
+    mask->vertexCountOutput = kSegments + 1;
+    mask->indexCountOutput = kSegments * 3;
+    if (mask->vertexCapacityInput == 0 && mask->indexCapacityInput == 0) {
+        return XR_SUCCESS;
+    }
+    if (mask->vertexCapacityInput < kSegments + 1 || mask->indexCapacityInput < kSegments * 3 ||
+        mask->vertices == nullptr || mask->indices == nullptr) {
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    }
+    mask->vertices[0] = {0.0F, 0.0F};
+    for (std::uint32_t segment = 0; segment < kSegments; ++segment) {
+        const float angle = 6.2831853F * static_cast<float>(segment) / kSegments;
+        mask->vertices[segment + 1] = {0.9F * std::cos(angle), 0.9F * std::sin(angle)};
+        mask->indices[segment * 3] = 0;
+        mask->indices[segment * 3 + 1] = segment + 1;
+        mask->indices[segment * 3 + 2] = (segment + 1) % kSegments + 1;
     }
     return XR_SUCCESS;
 }
@@ -1007,7 +1073,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     }
     // DCS VR Control (0006): see g_bridge_named_stale.
     if (g_d3d11_bridge_mode && record.target == SubmittedTarget::original) {
-        const int index = g_bridge_last_index.load(std::memory_order_acquire);
+        const int index =
+            bridge_runtime_index(g_bridge_last_index.load(std::memory_order_acquire));
         const int expected = g_bridge_last_red.load(std::memory_order_acquire);
         if (index >= 0 && expected >= 0 &&
             static_cast<std::size_t>(index) < g_application_swapchain_images.size()) {
@@ -1139,8 +1206,21 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
         *swapchain = g_application_unused_swapchain;
         return XR_SUCCESS;
     }
+    // DCS VR Control (0008): on the bridge the application's colour
+    // swapchain may be made more than once - at its creation, to learn the
+    // shape of its images, and again whenever a lazy swapchain needs a runtime
+    // one - so it is told apart by usage (only the layer asks for a transfer
+    // destination) rather than by call number, and the private slots keep
+    // their numbering after it.
+    if (g_d3d11_bridge_mode && create_info != nullptr &&
+        (create_info->usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) == 0) {
+        g_bridge_application_creates.fetch_add(1, std::memory_order_relaxed);
+        *swapchain = g_application_swapchain;
+        return XR_SUCCESS;
+    }
     const std::uint32_t call =
-        g_create_swapchain_calls.fetch_add(1, std::memory_order_relaxed);
+        g_create_swapchain_calls.fetch_add(1, std::memory_order_relaxed) +
+        (g_d3d11_bridge_mode ? 1U : 0U);
     if (g_split_eye_mode) {
         const bool private_info_valid =
             create_info != nullptr &&
@@ -1344,6 +1424,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_poll_event(
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL fake_destroy_swapchain(XrSwapchain swapchain) {
+    if (g_d3d11_bridge_mode && swapchain == g_application_swapchain) {
+        g_bridge_application_destroys.fetch_add(1, std::memory_order_relaxed);
+    }
     g_swapchain_destroyed.store(true, std::memory_order_release);
     g_destroy_swapchain_calls.fetch_add(1, std::memory_order_relaxed);
     if (g_swapchain_budget_mode &&
@@ -1482,9 +1565,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
     if (g_acquire_ahead_active.load(std::memory_order_acquire)) {
         // A real ring: the application holds two images at once.
         *index = g_acquire_ahead_calls.fetch_add(1, std::memory_order_relaxed) % 3U;
+        g_application_last_acquired.store(
+            static_cast<int>(*index), std::memory_order_release);
         return XR_SUCCESS;
     }
     *index = 2;
+    g_application_last_acquired.store(2, std::memory_order_release);
     return XR_SUCCESS;
 }
 
@@ -1518,6 +1604,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
         return XR_SUCCESS;
     }
     g_application_release_calls.fetch_add(1, std::memory_order_relaxed);
+    g_application_last_released.store(
+        g_application_last_acquired.load(std::memory_order_acquire),
+        std::memory_order_release);
     if (!g_log_path.empty()) {
         std::ofstream stream(g_log_path, std::ios::out | std::ios::app);
         stream << "[XRFG-FAKE] downstream release entered\n";
@@ -1571,6 +1660,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_get_instance_proc_addr(
     XRFG_FAKE_FUNCTION("xrCreateSession", fake_create_session)
     XRFG_FAKE_FUNCTION("xrEnumerateInstanceExtensionProperties", fake_enumerate_instance_extension_properties)
     XRFG_FAKE_FUNCTION("xrGetD3D12GraphicsRequirementsKHR", fake_get_d3d12_graphics_requirements)
+    XRFG_FAKE_FUNCTION("xrGetVisibilityMaskKHR", fake_get_visibility_mask)
     XRFG_FAKE_FUNCTION("xrDestroySession", fake_destroy_session)
     XRFG_FAKE_FUNCTION("xrBeginSession", fake_begin_session)
     XRFG_FAKE_FUNCTION("xrEndSession", fake_end_session)
@@ -2414,7 +2504,7 @@ int main(int argc, char** argv) {
             "dcs-throughput-gpu|d3d11-bridge|"
             "d3d11-bridge-acquire-ahead|d3d11-bridge-unsubmitted|"
             "d3d11-bridge-fallback|dcs-late-skip|dcs-triple-deep|"
-            "dcs-triple-deep-jitter]\n";
+            "dcs-triple-deep-jitter|dcs-triple-deep-quad]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2433,7 +2523,9 @@ int main(int argc, char** argv) {
     {
         const bool steady = argc == 4 && std::strcmp(argv[3], "dcs-triple-deep") == 0;
         const bool jitter = argc == 4 && std::strcmp(argv[3], "dcs-triple-deep-jitter") == 0;
-        g_triple_deep_mode = steady || jitter;
+        g_triple_deep_quad_mode =
+            argc == 4 && std::strcmp(argv[3], "dcs-triple-deep-quad") == 0;
+        g_triple_deep_mode = steady || jitter || g_triple_deep_quad_mode;
         g_triple_deep_jitter_us = jitter ? 3000 : 0;
     }
     {
@@ -2630,7 +2722,7 @@ int main(int argc, char** argv) {
         std::uint32_t count = 0;
         const auto enumerate = reinterpret_cast<PFN_xrEnumerateInstanceExtensionProperties>(probe);
         if (XR_FAILED(enumerate(nullptr, 0, &count, nullptr)) ||
-            count != (g_d3d11_bridge_mode ? 2U : 1U)) {
+            count != (g_d3d11_bridge_mode ? 3U : 2U)) { // 0008: + visibility mask
             std::cerr << "null-instance extension enumeration did not reach the runtime\n";
             return EXIT_FAILURE;
         }
@@ -3008,6 +3100,8 @@ int main(int argc, char** argv) {
     if (XR_FAILED(create_swapchain(session, &swapchain_info, &swapchain))) {
         return EXIT_FAILURE;
     }
+    // DCS VR Control (0008): see g_bridge_lazy.
+    g_bridge_lazy = g_d3d11_bridge_mode && swapchain != g_application_swapchain;
     // d3d11-bridge: a depth swapchain in the packed format, which the
     // bridge cannot share. The creation must succeed, the application must
     // get D3D11 textures it can bind as depth, and the depth information
@@ -3127,12 +3221,52 @@ int main(int argc, char** argv) {
             static_cast<std::uint32_t>(swapchain_images.size()),
             &image_count,
             full_image_headers)) ||
-        XR_FAILED(acquire_image(swapchain, &acquire_info, &acquired_index)) || acquired_index != 2 ||
+        XR_FAILED(acquire_image(swapchain, &acquire_info, &acquired_index)) ||
+        acquired_index != (g_bridge_lazy ? 0U : 2U) ||
         XR_FAILED(wait_image(swapchain, &image_wait_info)) ||
         XR_FAILED(release_image(swapchain, &release_info))) {
         return EXIT_FAILURE;
     }
 
+    // DCS VR Control (0008): a lazy swapchain's acquire, wait and release
+    // never reach the runtime; the layer keeps the order itself. The
+    // runtime's own cases below (a failing release, concurrent acquires)
+    // are the pass-through's and run on every other mode.
+    if (g_bridge_lazy) {
+        std::array<std::uint32_t, 3> held{};
+        const bool lazy_order_valid =
+            release_image(swapchain, &release_info) == XR_ERROR_CALL_ORDER_INVALID &&
+            wait_image(swapchain, &image_wait_info) == XR_ERROR_CALL_ORDER_INVALID &&
+            XR_SUCCEEDED(acquire_image(swapchain, &acquire_info, &held[0])) &&
+            XR_SUCCEEDED(acquire_image(swapchain, &acquire_info, &held[1])) &&
+            XR_SUCCEEDED(acquire_image(swapchain, &acquire_info, &held[2])) &&
+            acquire_image(swapchain, &acquire_info, &acquired_index) ==
+                XR_ERROR_CALL_ORDER_INVALID &&
+            held[0] == 1 && held[1] == 2 && held[2] == 0 &&
+            release_image(swapchain, &release_info) == XR_ERROR_CALL_ORDER_INVALID &&
+            XR_SUCCEEDED(wait_image(swapchain, &image_wait_info)) &&
+            XR_SUCCEEDED(release_image(swapchain, &release_info)) &&
+            XR_SUCCEEDED(wait_image(swapchain, &image_wait_info)) &&
+            XR_SUCCEEDED(release_image(swapchain, &release_info)) &&
+            XR_SUCCEEDED(wait_image(swapchain, &image_wait_info)) &&
+            XR_SUCCEEDED(release_image(swapchain, &release_info)) &&
+            wait_for_queue_idle() &&
+            // Nothing the application did reached the runtime's swapchain:
+            // made once to learn its shape, and gone.
+            g_application_release_calls.load(std::memory_order_relaxed) == 0 &&
+            g_bridge_application_creates.load(std::memory_order_relaxed) == 1 &&
+            g_bridge_application_destroys.load(std::memory_order_relaxed) == 1;
+        if (!lazy_order_valid) {
+            std::cerr << "d3d11-bridge: the lazy swapchain's acquire order is wrong: "
+                      << held[0] << ',' << held[1] << ',' << held[2] << " releases="
+                      << g_application_release_calls.load() << " creates="
+                      << g_bridge_application_creates.load() << " destroys="
+                      << g_bridge_application_destroys.load() << '\n';
+            return EXIT_FAILURE;
+        }
+    }
+
+    if (!g_bridge_lazy) {
     g_fail_next_release.store(true, std::memory_order_release);
     if (XR_FAILED(acquire_image(swapchain, &acquire_info, &acquired_index)) || acquired_index != 2 ||
         XR_FAILED(wait_image(swapchain, &image_wait_info)) ||
@@ -3187,6 +3321,7 @@ int main(int argc, char** argv) {
         !wait_for_queue_idle()) {
         return EXIT_FAILURE;
     }
+    } // !g_bridge_lazy
 
     XrFrameWaitInfo frame_wait_info{XR_TYPE_FRAME_WAIT_INFO};
     XrFrameBeginInfo frame_begin_info{XR_TYPE_FRAME_BEGIN_INFO};
@@ -3291,8 +3426,9 @@ int main(int argc, char** argv) {
         XrFrameEndInfo frame_end_info{XR_TYPE_FRAME_END_INFO};
         frame_end_info.displayTime = display_time;
         frame_end_info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-        frame_end_info.layerCount =
-            g_submit_no_layers ? 0 : (g_flight_simulator_mode ? 2 : 1);
+        frame_end_info.layerCount = g_submit_no_layers
+            ? 0
+            : (g_flight_simulator_mode || g_triple_deep_quad_mode ? 2 : 1);
         frame_end_info.layers = layers;
         // SteamVR throttles the *inline* second cycle, not the application's
         // own wait. Mark the window so the fake runtime can tell them apart by
@@ -3557,7 +3693,7 @@ int main(int argc, char** argv) {
             std::uint32_t unused_count = 0;
             frame_sequence_succeeded =
                 XR_SUCCEEDED(create_swapchain(session, &unused_info, &unused_swapchain)) &&
-                unused_swapchain == g_application_unused_swapchain &&
+                (unused_swapchain == g_application_unused_swapchain || g_bridge_lazy) &&
                 XR_SUCCEEDED(enumerate_images(
                     unused_swapchain,
                     static_cast<std::uint32_t>(unused_images.size()),
@@ -3642,6 +3778,11 @@ int main(int argc, char** argv) {
         // as the application's own whose release reached the runtime.
         int deferred_frames = 0;
         int passthrough_frames = 0;
+        // DCS VR Control (0008): generated frames whose real frame reached a
+        // private current image - copied from the history, which on a lazy
+        // swapchain reads the shared texture in place.
+        int generated_frames = 0;
+        int current_hits = 0;
         for (int index = 0; index < frame_count; ++index) {
             const auto red = static_cast<std::uint8_t>(40 + index * 20);
             const int gap_index = index - kUnsubmittedBefore;
@@ -3661,6 +3802,12 @@ int main(int argc, char** argv) {
                 if (index == kFallbackResume) {
                     // Past the structural quarantine.
                     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+                }
+                if (index == kFallbackFrame - 1) {
+                    // DCS VR Control (0008): past the lazy runtime swapchain's
+                    // reclaim (200 ms in this test's ini) while generation
+                    // runs, so the fall-back has to make it again.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
                 }
             }
             std::size_t records_before = 0;
@@ -3704,6 +3851,9 @@ int main(int argc, char** argv) {
             // fake runtime checks the same at the submission itself.
             if (g_d3d11_bridge_mode && frame_sequence_succeeded) {
                 bool generated = false;
+                // DCS VR Control (0008): a submission named the application's
+                // swapchain itself.
+                bool named_directly = false;
                 {
                     std::scoped_lock lock(g_end_records_mutex);
                     for (std::size_t record = records_before;
@@ -3711,16 +3861,43 @@ int main(int argc, char** argv) {
                         generated = generated ||
                             g_end_records[record].target == SubmittedTarget::current ||
                             g_end_records[record].target == SubmittedTarget::synthetic;
+                        named_directly = named_directly ||
+                            g_end_records[record].target == SubmittedTarget::original;
                     }
                 }
                 std::uint8_t found = 0;
                 const bool skipped = in_gap && gap_index >= kUnsubmittedSkipFrom;
-                if (!d3d12_image_first_red(
-                        g_application_swapchain_images[acquired_index].Get(), &found)) {
+                // DCS VR Control (0008): the runtime's image the layer last
+                // released (lazy), or the one the application did.
+                const int runtime_index =
+                    bridge_runtime_index(static_cast<int>(acquired_index));
+                // Lazy, and no frame has named it yet: nothing there (0).
+                const bool readable = runtime_index < 0 ||
+                    d3d12_image_first_red(
+                        g_application_swapchain_images[static_cast<std::size_t>(runtime_index)].Get(),
+                        &found);
+                if (!readable) {
                     ++pixel_failures;
                 } else if (skipped) {
                     pixel_failures += found == red ? 1 : 0;
                 } else if (generated) {
+                    deferred_frames += found != red ? 1 : 0;
+                    ++generated_frames;
+                    bool hit = false;
+                    for (const auto* images :
+                         {&g_current_swapchain_images, &g_current_swapchain_b_images}) {
+                        for (const auto& image : *images) {
+                            std::uint8_t current_red = 0;
+                            hit = hit ||
+                                (d3d12_image_first_red(image.Get(), &current_red) &&
+                                 current_red == red);
+                        }
+                    }
+                    current_hits += hit ? 1 : 0;
+                } else if (g_bridge_lazy && !named_directly) {
+                    // DCS VR Control (0008): nothing went down naming the
+                    // swapchain (a frame with no layers): no runtime image
+                    // is wanted, and a lazy swapchain makes none up to date.
                     deferred_frames += found != red ? 1 : 0;
                 } else {
                     pixel_failures += found != red ? 1 : 0;
@@ -3779,6 +3956,8 @@ int main(int argc, char** argv) {
         const bool deferral_valid = !g_d3d11_bridge_mode ||
             (named_stale == 0 && named_checks >= 1 &&
              deferred_frames >= expected_deferred &&
+             // DCS VR Control (0008): the real frames came through.
+             current_hits + 2 >= generated_frames && current_hits >= 3 &&
              (!g_bridge_fallback_mode ||
               (passthrough_frames >= 4 && named_checks >= 4)));
         const bool valid = frame_sequence_succeeded && teardown_succeeded &&
@@ -3809,6 +3988,8 @@ int main(int argc, char** argv) {
                       << " resumed-synthetic=" << resumed_synthetics
                       << " deferred=" << deferred_frames
                       << " passthrough=" << passthrough_frames
+                      << " generated=" << generated_frames
+                      << " current-hits=" << current_hits
                       << " named-checks=" << named_checks
                       << " named-stale=" << named_stale
                       << " private-depth=" << private_depth
@@ -4302,6 +4483,16 @@ int main(int argc, char** argv) {
                 empty_mid <= 1 && repeats_steady == 0 && real_steady >= 200 &&
                 synthetic_steady + 2 >= 2 * real_steady &&
                 g_waited_display_times.empty() && !g_begun_display_time;
+            if (g_triple_deep_quad_mode) {
+                // 0008: no depth can be taken, so the shallow pipeline's late
+                // first synthetics are expected; what is checked is that it
+                // still runs in order and generates (the flight log is
+                // checked for the display time and the depth).
+                valid = sequence_succeeded && teardown_succeeded &&
+                    presenter_seen && violations == 0 && unordered == 0 &&
+                    real_steady >= 100 && synthetic_steady >= 100 &&
+                    g_waited_display_times.empty() && !g_begun_display_time;
+            }
             if (!valid) {
                 std::cerr << "DCS 3X deep validation failed: sequence="
                           << sequence_succeeded << " teardown=" << teardown_succeeded
@@ -4317,7 +4508,8 @@ int main(int argc, char** argv) {
                           << " jitter-us=" << g_triple_deep_jitter_us << '\n';
                 return EXIT_FAILURE;
             }
-            std::cout << "OpenXR DCS 3X deep test passed: " << real_steady
+            std::cout << "OpenXR DCS 3X deep test passed"
+                      << (g_triple_deep_quad_mode ? " (quad layer)" : "") << ": " << real_steady
                       << " steady application frames with " << synthetic_steady
                       << " synthetics and no slot re-presented (jitter "
                       << g_triple_deep_jitter_us << " us, " << repeats_total

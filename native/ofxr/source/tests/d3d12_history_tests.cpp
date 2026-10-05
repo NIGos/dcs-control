@@ -924,7 +924,10 @@ void get_copy_layouts(
 void upload_pattern(
     D3D12WarpFixture& fixture,
     ID3D12Resource* texture,
-    const StereoPattern& pattern) {
+    const StereoPattern& pattern,
+    // DCS VR Control (0008): a simultaneous-access texture rests in COMMON
+    // and needs no barrier around the copy.
+    bool simultaneous_access = false) {
     require(texture != nullptr, "upload target is null");
     const D3D12_RESOURCE_DESC description = texture->GetDesc();
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, kEyeCount> layouts{};
@@ -976,7 +979,9 @@ void upload_pattern(
             texture,
             D3D12_RESOURCE_STATE_RENDER_TARGET,
             D3D12_RESOURCE_STATE_COPY_DEST);
-        command_list->ResourceBarrier(1, &to_copy_destination);
+        if (!simultaneous_access) {
+            command_list->ResourceBarrier(1, &to_copy_destination);
+        }
         for (UINT eye = 0; eye < kEyeCount; ++eye) {
             D3D12_TEXTURE_COPY_LOCATION source{};
             source.pResource = upload.Get();
@@ -993,7 +998,9 @@ void upload_pattern(
             texture,
             D3D12_RESOURCE_STATE_COPY_DEST,
             D3D12_RESOURCE_STATE_RENDER_TARGET);
-        command_list->ResourceBarrier(1, &to_render_target);
+        if (!simultaneous_access) {
+            command_list->ResourceBarrier(1, &to_render_target);
+        }
     });
 }
 
@@ -1937,6 +1944,306 @@ void test_depth_private_history_allows_shader_resource_views(D3D12WarpFixture& f
 // pixels - the failure this configuration actually had, where every timing
 // record said the frame was generated, paced and complete and the runtime
 // still displayed something else.
+// DCS VR Control (0008): a history read in place - its sources are the slots
+// (the D3D11 bridge's simultaneous-access shared textures, resting in
+// COMMON) - gives the synthesizer exactly what a copying history does. The
+// same three frames go through a copying history and an in-place one, each
+// with its own synthesizer; every output must be byte for byte the same. And
+// the in-place history's bookkeeping: a source a consumer holds is leased
+// until the pair after it, the read-retired hook names each source once its
+// reads are all queued, and a capture over a leased source is refused.
+void test_in_place_history_matches_copies(
+    D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
+    const std::array<StereoPattern, 3> frames{
+        translated_motion_pattern(kWidth, kHeight, {0, 0}),
+        translated_motion_pattern(kWidth, kHeight, {6, 4}),
+        translated_motion_pattern(kWidth, kHeight, {12, 8}),
+    };
+    const D3D12_HEAP_PROPERTIES properties = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+    D3D12_RESOURCE_DESC shared_description = stereo_texture_description();
+    shared_description.Flags =
+        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
+        D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+
+    struct Run {
+        std::array<ComPtr<ID3D12Resource>, 3> sources;
+        std::array<ComPtr<ID3D12Resource>, 3> current;
+        std::array<ComPtr<ID3D12Resource>, 2> synthetic;
+        std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+        std::unique_ptr<xrfg::D3D12FrameSynthesizer> synthesizer;
+        std::vector<std::uint32_t> retired;
+    };
+    std::array<Run, 2> runs; // 0: copying, 1: in place
+    for (std::size_t run_index = 0; run_index < runs.size(); ++run_index) {
+        Run& run = runs[run_index];
+        const bool in_place = run_index == 1;
+        for (std::size_t index = 0; index < run.sources.size(); ++index) {
+            if (in_place) {
+                require_hresult(
+                    fixture.device()->CreateCommittedResource(
+                        &properties,
+                        D3D12_HEAP_FLAG_NONE,
+                        &shared_description,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        nullptr,
+                        IID_PPV_ARGS(run.sources[index].GetAddressOf())),
+                    "ID3D12Device::CreateCommittedResource(in-place source)");
+            } else {
+                run.sources[index] = create_source_texture(fixture);
+            }
+            upload_pattern(fixture, run.sources[index].Get(), frames[index], in_place);
+        }
+        for (auto& image : run.current) {
+            image = create_source_texture(fixture);
+        }
+        for (auto& image : run.synthetic) {
+            image = create_source_texture(fixture);
+        }
+        std::array<ID3D12Resource*, 3> source_pointers{
+            run.sources[0].Get(), run.sources[1].Get(), run.sources[2].Get()};
+        std::array<ID3D12Resource*, 3> current_pointers{
+            run.current[0].Get(), run.current[1].Get(), run.current[2].Get()};
+        std::array<ID3D12Resource*, 2> synthetic_pointers{
+            run.synthetic[0].Get(), run.synthetic[1].Get()};
+        run.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        const HRESULT initialized = in_place
+            ? run.history->initialize_in_place(
+                  fixture.device(), fixture.queue(),
+                  std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                  D3D12_RESOURCE_STATE_COMMON)
+            : run.history->initialize(
+                  fixture.device(), fixture.queue(),
+                  std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                  D3D12_RESOURCE_STATE_RENDER_TARGET);
+        require(operation_succeeded(initialized), "in-place test: history initialization failed");
+        require(run.history->in_place() == in_place, "in-place test: history mode");
+        if (in_place) {
+            run.history->set_read_retired_hook(
+                [&run](std::uint32_t source, ID3D12Fence* fence, std::uint64_t value) {
+                    require(fence != nullptr && value != 0,
+                        "in-place test: the hook carries the reads' completion");
+                    run.retired.push_back(source);
+                });
+        }
+        run.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
+        require(
+            operation_succeeded(run.synthesizer->initialize(
+                fixture.device(),
+                fixture.queue(),
+                run.history,
+                std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                kFormat,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                backend)),
+            "in-place test: synthesizer initialization failed");
+    }
+
+    const ReprojectionViews views = make_reprojection_views();
+    for (std::size_t run_index = 0; run_index < runs.size(); ++run_index) {
+        Run& run = runs[run_index];
+        const bool in_place = run_index == 1;
+        xrfg::D3D12HistoryCaptureTicket capture{};
+        xrfg::D3D12FrameSynthesisTicket ticket{};
+        require(
+            operation_succeeded(run.history->capture(0, &capture)) &&
+                operation_succeeded(run.history->commit(capture)),
+            "in-place test: capture A");
+        require(!in_place || (capture.slot == 0 && capture.source_index == 0),
+            "in-place test: an in-place ticket's slot is its source");
+        require(operation_succeeded(run.synthesizer->submit_prime(capture, views, 0, &ticket)),
+            "in-place test: prime");
+        if (in_place) {
+            require(run.history->source_leased(0) && !run.history->source_leased(1),
+                "in-place test: the primed source is held for the next pair");
+            xrfg::D3D12HistoryCaptureTicket refused{};
+            require(run.history->capture(0, &refused) == HRESULT_FROM_WIN32(ERROR_BUSY),
+                "in-place test: a held source is not captured over");
+        }
+        for (std::uint32_t frame = 1; frame < 3; ++frame) {
+            require(
+                operation_succeeded(run.history->capture(frame, &capture)) &&
+                    operation_succeeded(run.history->commit(capture)),
+                "in-place test: capture");
+            require(
+                operation_succeeded(run.synthesizer->submit_pair(
+                    capture, views, views, frame - 1, frame, &ticket)),
+                "in-place test: pair");
+            if (in_place) {
+                require(!run.history->source_leased(frame - 1) &&
+                            run.history->source_leased(frame),
+                    "in-place test: a pair lets go of its previous source");
+                require(!run.retired.empty() && run.retired.back() == frame - 1,
+                    "in-place test: the hook names the source let go of");
+            }
+        }
+        require(operation_succeeded(run.synthesizer->wait_for_idle()),
+            "in-place test: synthesis idle");
+    }
+    require(runs[1].retired.size() >= 2, "in-place test: the hook ran for each retired source");
+    for (std::size_t index = 0; index < 3; ++index) {
+        require(
+            readback_pattern(fixture, runs[0].current[index].Get(),
+                D3D12_RESOURCE_STATE_RENDER_TARGET) ==
+                readback_pattern(fixture, runs[1].current[index].Get(),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET),
+            "in-place test: a current output differs from the copying history's");
+    }
+    for (std::size_t index = 0; index < 2; ++index) {
+        require(
+            readback_pattern(fixture, runs[0].synthetic[index].Get(),
+                D3D12_RESOURCE_STATE_RENDER_TARGET) ==
+                readback_pattern(fixture, runs[1].synthetic[index].Get(),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET),
+            "in-place test: a synthetic output differs from the copying history's");
+    }
+    // The second synthetic really is a blend of moving frames, not a trivial
+    // copy, or the comparison above would prove little.
+    require(runs[1].synthetic[1] != nullptr &&
+                readback_pattern(fixture, runs[1].synthetic[1].Get(),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET) != frames[2],
+        "in-place test: the synthetic is not simply the current frame");
+    for (Run& run : runs) {
+        require(operation_succeeded(run.synthesizer->retire_previous()),
+            "in-place test: retire the rolling source");
+        require(operation_succeeded(run.history->wait_for_idle()), "in-place test: history idle");
+        run.synthesizer.reset();
+    }
+    std::cout << "in-place history matches the copying history byte for byte ("
+              << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX")
+              << ")\n";
+}
+
+// DCS VR Control (0008): the visibility mask. The same pair is synthesized
+// with and without a mask covering the left half of each view's field of
+// view (two triangles, given as tangents); with the mask every pixel whose
+// centre is in the left half is byte for byte the unmasked synthetic, and
+// every pixel of the right half keeps what the destination held before.
+void test_visibility_mask_draws_only_the_visible_area(
+    D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
+    const std::array<StereoPattern, 2> frames{
+        translated_motion_pattern(kWidth, kHeight, {0, 0}),
+        translated_motion_pattern(kWidth, kHeight, {6, 4}),
+    };
+    const StereoPattern sentinel = make_solid_pattern({
+        RgbaBytes{255, 0, 255, 255},
+        RgbaBytes{0, 255, 255, 255},
+    });
+    ReprojectionViews views = make_reprojection_views();
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        views[eye].mask_view = eye;
+    }
+    struct Run {
+        std::array<ComPtr<ID3D12Resource>, 2> sources;
+        std::array<ComPtr<ID3D12Resource>, 2> current;
+        ComPtr<ID3D12Resource> synthetic;
+        std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+        std::unique_ptr<xrfg::D3D12FrameSynthesizer> synthesizer;
+    };
+    std::array<Run, 2> runs; // 0: no mask, 1: masked
+    for (std::size_t run_index = 0; run_index < runs.size(); ++run_index) {
+        Run& run = runs[run_index];
+        for (std::size_t index = 0; index < 2; ++index) {
+            run.sources[index] = create_source_texture(fixture);
+            upload_pattern(fixture, run.sources[index].Get(), frames[index]);
+            run.current[index] = create_source_texture(fixture);
+        }
+        run.synthetic = create_source_texture(fixture);
+        upload_pattern(fixture, run.synthetic.Get(), sentinel);
+        std::array<ID3D12Resource*, 2> source_pointers{run.sources[0].Get(), run.sources[1].Get()};
+        std::array<ID3D12Resource*, 2> current_pointers{run.current[0].Get(), run.current[1].Get()};
+        std::array<ID3D12Resource*, 1> synthetic_pointers{run.synthetic.Get()};
+        run.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require(operation_succeeded(run.history->initialize(
+                    fixture.device(), fixture.queue(),
+                    std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET)),
+            "mask test: history initialization failed");
+        run.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
+        require(operation_succeeded(run.synthesizer->initialize(
+                    fixture.device(), fixture.queue(), run.history,
+                    std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                    std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                    kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET, backend)),
+            "mask test: synthesizer initialization failed");
+        if (run_index == 1) {
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                const float left = std::tan(views[eye].fov.angle_left);
+                const float right = std::tan(views[eye].fov.angle_right);
+                const float up = std::tan(views[eye].fov.angle_up);
+                const float down = std::tan(views[eye].fov.angle_down);
+                const float middle = 0.5F * (left + right);
+                const std::array<float, 12> half{
+                    left, down, middle, down, middle, up,
+                    left, down, middle, up, left, up};
+                require(operation_succeeded(run.synthesizer->set_visibility_mask(eye, half)),
+                    "mask test: set_visibility_mask");
+            }
+            const std::array<float, 4> not_triangles{0.0F, 0.0F, 1.0F, 1.0F};
+            require(FAILED(run.synthesizer->set_visibility_mask(0, not_triangles)) &&
+                        FAILED(run.synthesizer->set_visibility_mask(2, {})),
+                "mask test: a malformed mask is refused");
+        }
+        xrfg::D3D12HistoryCaptureTicket capture{};
+        xrfg::D3D12FrameSynthesisTicket ticket{};
+        require(operation_succeeded(run.history->capture(0, &capture)) &&
+                    operation_succeeded(run.history->commit(capture)) &&
+                    operation_succeeded(run.synthesizer->submit_prime(capture, views, 0, &ticket)),
+            "mask test: prime");
+        require(operation_succeeded(run.history->capture(1, &capture)) &&
+                    operation_succeeded(run.history->commit(capture)) &&
+                    operation_succeeded(run.synthesizer->submit_pair(
+                        capture, views, views, 0, 1, &ticket)),
+            "mask test: pair");
+        require(operation_succeeded(run.synthesizer->wait_for_idle()), "mask test: idle");
+    }
+    const StereoPattern full = readback_pattern(
+        fixture, runs[0].synthetic.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const StereoPattern masked = readback_pattern(
+        fixture, runs[1].synthetic.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    std::size_t inside_differ = 0;
+    std::size_t outside_written = 0;
+    std::size_t inside = 0;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        for (UINT y = 0; y < kHeight; ++y) {
+            for (UINT x = 0; x < kWidth; ++x) {
+                const std::size_t offset =
+                    (static_cast<std::size_t>(y) * kWidth + x) * kBytesPerPixel;
+                const bool visible = 2U * x + 1U < kWidth; // centre left of the middle
+                const bool same_as_full =
+                    std::equal(full[eye].begin() + offset,
+                        full[eye].begin() + offset + kBytesPerPixel,
+                        masked[eye].begin() + offset);
+                const bool untouched =
+                    std::equal(sentinel[eye].begin() + offset,
+                        sentinel[eye].begin() + offset + kBytesPerPixel,
+                        masked[eye].begin() + offset);
+                if (visible) {
+                    ++inside;
+                    inside_differ += same_as_full ? 0U : 1U;
+                } else {
+                    outside_written += untouched ? 0U : 1U;
+                }
+            }
+        }
+    }
+    require(inside > 0 && inside_differ == 0,
+        "mask test: a visible pixel differs from the unmasked synthetic (" +
+            std::to_string(inside_differ) + ")");
+    require(outside_written == 0,
+        "mask test: a pixel outside the mask was drawn (" + std::to_string(outside_written) + ")");
+    require(full != sentinel, "mask test: the unmasked run drew the whole destination");
+    for (Run& run : runs) {
+        require(operation_succeeded(run.synthesizer->retire_previous()), "mask test: retire");
+        run.synthesizer.reset();
+    }
+    std::cout << "visibility mask: " << inside << " visible pixels identical, the rest untouched ("
+              << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX")
+              << ")\n";
+}
+
 void test_synthesis_on_a_dedicated_queue(D3D12WarpFixture& fixture) {
     D3D12_COMMAND_QUEUE_DESC queue_description{};
     queue_description.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -4001,6 +4308,8 @@ int main() {
         test_depth_capture_path(fixture);
         test_depth_private_history_allows_shader_resource_views(fixture);
         test_rolling_frame_synthesizer(fixture);
+        test_in_place_history_matches_copies(fixture); // DCS VR Control (0008)
+        test_visibility_mask_draws_only_the_visible_area(fixture); // 0008
         test_synthesis_on_a_dedicated_queue(fixture);
         test_double_wide_single_slice_views(fixture);
         test_stereo_motion_synthesis_beats_same_pixel_blend(fixture);
@@ -4058,6 +4367,14 @@ int main() {
             nvidia_options.bidirectional = bidirectional_length == 1 &&
                 bidirectional[0] == '1';
             D3D12WarpFixture nvidia_fixture(true);
+            // DCS VR Control (0008): the in-place history on the optical-flow
+            // engine too (first: nothing below depends on it).
+            test_in_place_history_matches_copies(
+                nvidia_fixture,
+                xrfg::D3D12OpticalFlowBackend::nvidia);
+            test_visibility_mask_draws_only_the_visible_area(
+                nvidia_fixture,
+                xrfg::D3D12OpticalFlowBackend::nvidia);
             test_stereo_motion_synthesis_beats_same_pixel_blend(
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia,

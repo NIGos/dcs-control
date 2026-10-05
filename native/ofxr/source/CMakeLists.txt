@@ -918,8 +918,33 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
                 "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_logging.ini"
                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-fallback"
+                "-DEXPECT_LAZY=ON"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
         set_tests_properties(xrfg_layer_d3d11_bridge_fallback PROPERTIES TIMEOUT 60)
+
+        # DCS VR Control (0008): lazy runtime swapchains are the default; the
+        # bridge's own runtime swapchains (`lazy_runtime_swapchains=0`) keep
+        # their tests: the plain run and the fall-back's deferred copies.
+        add_test(
+            NAME xrfg_layer_d3d11_bridge_eager
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_eager.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-eager"
+                "-DMODE=d3d11-bridge"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_d3d11_bridge_eager PROPERTIES TIMEOUT 60)
+        add_test(
+            NAME xrfg_layer_d3d11_bridge_fallback_eager
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_logging_eager.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-fallback-eager"
+                "-DEXPECT_LAZY=OFF"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
+        set_tests_properties(xrfg_layer_d3d11_bridge_fallback_eager PROPERTIES TIMEOUT 60)
 
         # DCS VR Control (0006): late submissions and the 3X late-frame skip
         # on a runtime that paces like a display, with the skip on (the
@@ -948,7 +973,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # steady at a third of the display rate, and the same with its frame
         # varying by 3 ms either way: every slot fresh, no first synthetic
         # late.
-        foreach(deep_case steady jitter)
+        # DCS VR Control (0008): and with a quad layer in every real frame,
+        # where no slot can be taken: the display time correction and the
+        # release delay must treat it as 3X's own shallow pipeline.
+        foreach(deep_case steady jitter quad)
             add_test(
                 NAME xrfg_layer_triple_deep_${deep_case}
                 COMMAND "${CMAKE_COMMAND}"

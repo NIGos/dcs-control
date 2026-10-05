@@ -305,24 +305,37 @@ struct DisplayTimeCorrector {
     static constexpr std::uint32_t kSettleSamples = 6;
     // Mode keys: what was learned in each shape is kept for when the session
     // comes back to it. DCS VR Control (0007): four, with 3X's deeper
-    // pipeline.
-    static constexpr std::size_t kModes = 4;
+    // pipeline. DCS VR Control (0008): five - 3X's deeper pipeline is keyed
+    // by the slots it has actually taken (one or two), and 3X with the
+    // deeper pipeline armed but no slot taken yet is 3X's own shape.
+    static constexpr std::size_t kModes = 5;
 
     Nanoseconds correction{0};
     std::array<Nanoseconds, kWindowSamples> window{};
     std::size_t count{};
     std::uint32_t skip{};
     Nanoseconds pending_step{};
-    std::array<Nanoseconds, kModes> learned{-1, -1, -1, -1};
+    std::array<Nanoseconds, kModes> learned{-1, -1, -1, -1, -1};
     std::size_t mode{};
+    // DCS VR Control (0008): the display period of the last observation,
+    // for a rebase made where the presenter's period is not known (a new
+    // presenter's).
+    Nanoseconds last_period{};
 
     void reset() noexcept { *this = DisplayTimeCorrector{}; }
 };
 
 // 0: 2X shallow, 1: 2X with the deeper pipeline, 2: 3X, 3 (0007): 3X with
-// the deeper pipeline.
+// the deeper pipeline. DCS VR Control (0008): 3X's deeper pipeline by the
+// slots it has taken (TripleDepth::slots): 3 with one, 4 with two, and 2 -
+// 3X's own shape, which it is - while none is taken. 0007 keyed it on the
+// configuration alone, so a session in which no slot could be taken (every
+// real frame carrying a quad layer, say) learned and kept "deep" figures for
+// a shallow pipeline.
 [[nodiscard]] std::size_t display_time_mode(
-    std::uint32_t frames_per_application_frame, bool deep_pipeline) noexcept;
+    std::uint32_t frames_per_application_frame,
+    bool deep_pipeline,
+    std::uint32_t triple_depth_slots = 0) noexcept;
 
 struct DisplayTimeStep {
     bool window_closed{};
@@ -346,6 +359,19 @@ Nanoseconds rebase_display_time_correction(
     std::size_t new_mode,
     Nanoseconds old_virtual_period,
     Nanoseconds new_virtual_period,
+    Nanoseconds period) noexcept;
+
+// DCS VR Control (0008): 3X's deeper pipeline took (`slots_added` > 0) or
+// lost (< 0, a new presenter) slots: every real frame from here lands that
+// many periods later (earlier). Starts from what was learned in the new
+// shape if anything was, otherwise from the correction moved by those
+// periods; settles either way (the frames in the queue were told under the
+// old value). `period` <= 0 uses the corrector's last observed one. Returns
+// the correction now in force.
+Nanoseconds rebase_display_time_for_depth(
+    DisplayTimeCorrector& corrector,
+    std::size_t new_mode,
+    std::int32_t slots_added,
     Nanoseconds period) noexcept;
 
 // ---------------------------------------------------------------------------
@@ -445,6 +471,15 @@ struct AdaptiveConfig {
     // can inflate the figures it measures, but not past what one frame in
     // three periods allows), or the GPU's projected load at 2X (see
     // projected_gpu_load_at_double_rate) over probe_impossible_gpu_load.
+    //
+    // DCS VR Control (0008): a probe is judged again at the next return to
+    // 3X. Within flap_window of its start it failed after all, kept or not
+    // (an application with a short burst every few seconds held each 2.5 s
+    // window and was back in 3X a few seconds later: 24 switches in ten
+    // minutes, the interval reset by every kept window); the interval only
+    // starts again from probe_interval once 2X has held past flap_window. A
+    // probe leaves the headroom rule's own flap record (the doubling of
+    // downshift_window) as it was.
     bool probe{false};
     Nanoseconds probe_interval{20 * kSecond};
     Nanoseconds probe_max_interval{120 * kSecond};
@@ -598,7 +633,9 @@ private:
     std::size_t late_leader_next_{};
     // 0007: the probe.
     bool probing_{};
-    Nanoseconds probe_started_{};
+    // DCS VR Control (0008): kept after the probe's window, until the next
+    // return to 3X; -1 when no probe is pending judgement.
+    Nanoseconds probe_started_{-1};
     Nanoseconds probe_interval_{};
     Nanoseconds next_probe_at_{};
     double projected_gpu_load_{-1.0};
@@ -849,6 +886,10 @@ struct TripleDepth {
 // of the measured slack is the depth itself and is not given back as delay,
 // so the tuner keeps that period in hand (it raises only past a period plus
 // kSlackMargin, and backs off as soon as less than a period is left).
+//
+// DCS VR Control (0008): `deep_pipeline` is whether a slot has actually been
+// taken (TripleDepth::slots > 0), not the configuration: until one is, the
+// pipeline is 3X's shallow one and there is no period of depth to keep.
 [[nodiscard]] constexpr Nanoseconds triple_slack_for_tuner(
     Nanoseconds slack, Nanoseconds period, bool deep_pipeline) noexcept {
     return deep_pipeline && period > 0 ? slack - period : slack;

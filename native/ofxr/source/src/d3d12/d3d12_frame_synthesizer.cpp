@@ -67,7 +67,10 @@ struct NvidiaInputScaleRatio {
     }
 }
 constexpr UINT kMaxReprojectionViews = 2;
-constexpr UINT kSrvDescriptorCount = 7;
+// DCS VR Control (0008): the eighth, t7, is the visibility mask's vertices.
+constexpr UINT kSrvDescriptorCount = 8;
+constexpr UINT kMaskSrvDescriptor = 7;
+constexpr UINT kMaskVerticesPerView = D3D12FrameSynthesizer::kMaxMaskVertices;
 constexpr UINT kUavDescriptorCount = 3;
 constexpr UINT kDescriptorBlockSize =
     kSrvDescriptorCount + kUavDescriptorCount;
@@ -679,6 +682,11 @@ struct D3D12FrameSynthesizer::Impl {
         ComPtr<ID3D12CommandAllocator> timing_marker_allocator;
         ComPtr<ID3D12GraphicsCommandList> timing_marker_command_list;
         ComPtr<ID3D12DescriptorHeap> descriptor_heap;
+        // DCS VR Control (0008): this slot's visibility-mask vertices, one
+        // region of kMaskVerticesPerView per target view, written when the
+        // slot records and read by its draws (an upload buffer, mapped).
+        ComPtr<ID3D12Resource> mask_vertices;
+        float* mask_mapped{};
         std::array<NvidiaEyeResources, kMaxReprojectionViews> nvidia_eyes;
         D3D12NvidiaGpuTiming timing_metadata{};
         D3D12NvidiaGpuTiming cached_timing{};
@@ -1637,6 +1645,70 @@ struct D3D12FrameSynthesizer::Impl {
             IID_PPV_ARGS(nvidia_timestamp_readback.GetAddressOf()));
     }
 
+    // DCS VR Control (0008): see set_visibility_mask. Per view: tangent
+    // x, y pairs of a triangle list, empty for none.
+    std::array<std::vector<float>, kMaxReprojectionViews> visibility_masks;
+
+    // Writes each target view's mask into the slot's vertex buffer, mapped
+    // into the view's field of view (clip space of its image rectangle).
+    // Returns per view the first vertex and the count, 0 for the whole
+    // rectangle.
+    [[nodiscard]] std::array<std::pair<UINT, UINT>, kMaxReprojectionViews> write_view_masks(
+        WorkSlot& slot,
+        std::span<const D3D12ReprojectionView> views) noexcept {
+        std::array<std::pair<UINT, UINT>, kMaxReprojectionViews> result{};
+        if (slot.mask_mapped == nullptr) {
+            return result;
+        }
+        for (UINT index = 0; index < views.size() && index < kMaxReprojectionViews; ++index) {
+            const D3D12ReprojectionView& view = views[index];
+            if (view.mask_view >= kMaxReprojectionViews) {
+                continue;
+            }
+            const std::vector<float>& mask = visibility_masks[view.mask_view];
+            const std::size_t vertices = mask.size() / 2U;
+            if (vertices < 3 || vertices > kMaskVerticesPerView) {
+                continue;
+            }
+            const float left = std::tan(view.fov.angle_left);
+            const float right = std::tan(view.fov.angle_right);
+            const float up = std::tan(view.fov.angle_up);
+            const float down = std::tan(view.fov.angle_down);
+            if (!(right - left > 1.0e-6F) || !(up - down > 1.0e-6F)) {
+                continue;
+            }
+            float* const output = slot.mask_mapped +
+                static_cast<std::size_t>(index) * kMaskVerticesPerView * 2U;
+            for (std::size_t vertex = 0; vertex < vertices; ++vertex) {
+                output[vertex * 2U] =
+                    2.0F * (mask[vertex * 2U] - left) / (right - left) - 1.0F;
+                output[vertex * 2U + 1U] =
+                    2.0F * (mask[vertex * 2U + 1U] - down) / (up - down) - 1.0F;
+            }
+            result[index] = {index * kMaskVerticesPerView, static_cast<UINT>(vertices)};
+        }
+        return result;
+    }
+
+    static void draw_view(
+        ID3D12GraphicsCommandList* command_list,
+        const std::pair<UINT, UINT>& mask) noexcept {
+        if (mask.second != 0) {
+            command_list->DrawInstanced(mask.second, 1, mask.first, 0);
+        } else {
+            command_list->DrawInstanced(3, 1, 0, 0);
+        }
+    }
+
+    [[nodiscard]] HRESULT set_visibility_mask(
+        std::uint32_t view, std::span<const float> tangent_xy) {
+        if (view >= kMaxReprojectionViews || tangent_xy.size() % 6U != 0) {
+            return E_INVALIDARG;
+        }
+        visibility_masks[view].assign(tangent_xy.begin(), tangent_xy.end());
+        return S_OK;
+    }
+
     [[nodiscard]] HRESULT create_work_slots(UINT node_mask) noexcept {
 
         descriptor_increment = device->GetDescriptorHandleIncrementSize(
@@ -1749,6 +1821,61 @@ struct D3D12FrameSynthesizer::Impl {
             }
             const D3D12_CPU_DESCRIPTOR_HANDLE cpu_start =
                 slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+
+            // DCS VR Control (0008): the visibility mask's vertices, the
+            // same view in every block.
+            {
+                D3D12_HEAP_PROPERTIES upload_heap{};
+                upload_heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+                upload_heap.CreationNodeMask = node_mask == 0 ? 1U : node_mask;
+                upload_heap.VisibleNodeMask = upload_heap.CreationNodeMask;
+                D3D12_RESOURCE_DESC buffer{};
+                buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                buffer.Width = static_cast<UINT64>(kMaxReprojectionViews) *
+                    kMaskVerticesPerView * 2U * sizeof(float);
+                buffer.Height = 1;
+                buffer.DepthOrArraySize = 1;
+                buffer.MipLevels = 1;
+                buffer.SampleDesc.Count = 1;
+                buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                slot.mask_vertices.Reset();
+                slot.mask_mapped = nullptr;
+                result = device->CreateCommittedResource(
+                    &upload_heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &buffer,
+                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                    nullptr,
+                    IID_PPV_ARGS(slot.mask_vertices.GetAddressOf()));
+                if (FAILED(result)) {
+                    return result;
+                }
+                void* mapped = nullptr;
+                const D3D12_RANGE no_read{0, 0};
+                result = slot.mask_vertices->Map(0, &no_read, &mapped);
+                if (FAILED(result)) {
+                    return result;
+                }
+                slot.mask_mapped = static_cast<float*>(mapped);
+                D3D12_SHADER_RESOURCE_VIEW_DESC mask_view{};
+                mask_view.Format = DXGI_FORMAT_UNKNOWN;
+                mask_view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+                mask_view.Shader4ComponentMapping =
+                    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                mask_view.Buffer.FirstElement = 0;
+                mask_view.Buffer.NumElements =
+                    kMaxReprojectionViews * kMaskVerticesPerView;
+                mask_view.Buffer.StructureByteStride = 2U * sizeof(float);
+                for (UINT block = 0; block < kMaxReprojectionViews; ++block) {
+                    device->CreateShaderResourceView(
+                        slot.mask_vertices.Get(),
+                        &mask_view,
+                        offset_cpu_handle(
+                            cpu_start,
+                            block * kDescriptorBlockSize + kMaskSrvDescriptor,
+                            descriptor_increment));
+                }
+            }
 
             D3D12_SHADER_RESOURCE_VIEW_DESC srv_description{};
             srv_description.Shader4ComponentMapping =
@@ -2795,6 +2922,8 @@ struct D3D12FrameSynthesizer::Impl {
         }
 
         const auto rtv_start = rtv_heap->GetCPUDescriptorHandleForHeapStart();
+        // DCS VR Control (0008): each target view's visibility mask.
+        const auto view_masks = write_view_masks(slot, target_views);
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
@@ -2813,6 +2942,9 @@ struct D3D12FrameSynthesizer::Impl {
                         descriptor_increment));
                 parameters.slice = slice;
                 parameters.view_index = view_index;
+                parameters.synthesis_flags = view_masks[view_index].second != 0
+                    ? (parameters.synthesis_flags | 2U)
+                    : (parameters.synthesis_flags & ~2U);
                 // The optical-flow fields are unused by the game-motion branch.
                 // Reuse them to carry the DLSS output rectangle associated with
                 // the stable eye stream without growing the root constants.
@@ -2845,7 +2977,7 @@ struct D3D12FrameSynthesizer::Impl {
                 slot.command_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
                 set_viewport_and_scissor(slot.command_list.Get(), target_views[view_index].image_rect,
                     static_cast<UINT>(image_description.Width), image_description.Height);
-                slot.command_list->DrawInstanced(3, 1, 0, 0);
+                draw_view(slot.command_list.Get(), view_masks[view_index]);
                 clear_synthetic_marker(slot.command_list.Get(), rtv, target_views[view_index],
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
@@ -3319,6 +3451,8 @@ struct D3D12FrameSynthesizer::Impl {
 
         const D3D12_CPU_DESCRIPTOR_HANDLE rtv_start =
             rtv_heap->GetCPUDescriptorHandleForHeapStart();
+        // DCS VR Control (0008): each target view's visibility mask.
+        const auto view_masks = write_view_masks(slot, target_views);
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
@@ -3335,6 +3469,9 @@ struct D3D12FrameSynthesizer::Impl {
                     image_description.DepthOrArraySize);
                 parameters.slice = slice;
                 parameters.view_index = view_index;
+                parameters.synthesis_flags = view_masks[view_index].second != 0
+                    ? (parameters.synthesis_flags | 2U)
+                    : (parameters.synthesis_flags & ~2U);
                 const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
                     gpu_start,
                     slice * kDescriptorBlockSize,
@@ -3361,7 +3498,7 @@ struct D3D12FrameSynthesizer::Impl {
                     target_views[view_index].image_rect,
                     static_cast<UINT>(image_description.Width),
                     image_description.Height);
-                synthesis->DrawInstanced(3, 1, 0, 0);
+                draw_view(synthesis, view_masks[view_index]);
                 clear_synthetic_marker(synthesis, rtv, target_views[view_index],
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
@@ -3663,6 +3800,8 @@ struct D3D12FrameSynthesizer::Impl {
 
         const D3D12_CPU_DESCRIPTOR_HANDLE rtv_start =
             rtv_heap->GetCPUDescriptorHandleForHeapStart();
+        // DCS VR Control (0008): each target view's visibility mask.
+        const auto view_masks = write_view_masks(slot, target_views);
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
@@ -3679,6 +3818,9 @@ struct D3D12FrameSynthesizer::Impl {
                     image_description.DepthOrArraySize);
                 parameters.slice = slice;
                 parameters.view_index = view_index;
+                parameters.synthesis_flags = view_masks[view_index].second != 0
+                    ? (parameters.synthesis_flags | 2U)
+                    : (parameters.synthesis_flags & ~2U);
                 slot.command_list->SetGraphicsRoot32BitConstants(
                     2,
                     kSynthesisConstantCount,
@@ -3694,7 +3836,7 @@ struct D3D12FrameSynthesizer::Impl {
                     target_views[view_index].image_rect,
                     static_cast<UINT>(image_description.Width),
                     image_description.Height);
-                slot.command_list->DrawInstanced(3, 1, 0, 0);
+                draw_view(slot.command_list.Get(), view_masks[view_index]);
                 clear_synthetic_marker(slot.command_list.Get(), rtv, target_views[view_index],
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
@@ -3889,6 +4031,8 @@ struct D3D12FrameSynthesizer::Impl {
             slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart();
         const D3D12_CPU_DESCRIPTOR_HANDLE rtv_start =
             rtv_heap->GetCPUDescriptorHandleForHeapStart();
+        // DCS VR Control (0008): each target view's visibility mask.
+        const auto view_masks = write_view_masks(slot, target_views);
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
@@ -3905,6 +4049,9 @@ struct D3D12FrameSynthesizer::Impl {
                     image_description.DepthOrArraySize);
                 parameters.slice = slice;
                 parameters.view_index = view_index;
+                parameters.synthesis_flags = view_masks[view_index].second != 0
+                    ? (parameters.synthesis_flags | 2U)
+                    : (parameters.synthesis_flags & ~2U);
                 const UINT descriptor_base =
                     backend == D3D12OpticalFlowBackend::nvidia
                         ? slice * kDescriptorBlockSize
@@ -3935,7 +4082,7 @@ struct D3D12FrameSynthesizer::Impl {
                     target_views[view_index].image_rect,
                     static_cast<UINT>(image_description.Width),
                     image_description.Height);
-                slot.command_list->DrawInstanced(3, 1, 0, 0);
+                draw_view(slot.command_list.Get(), view_masks[view_index]);
                 clear_synthetic_marker(slot.command_list.Get(), rtv, target_views[view_index],
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
@@ -4893,6 +5040,17 @@ HRESULT D3D12FrameSynthesizer::retire_previous() noexcept {
     try {
         std::scoped_lock lock(mutex_);
         return impl_ == nullptr ? S_OK : impl_->retire_previous();
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+HRESULT D3D12FrameSynthesizer::set_visibility_mask(
+    std::uint32_t view, std::span<const float> tangent_xy) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ == nullptr ? E_UNEXPECTED
+                                : impl_->set_visibility_mask(view, tangent_xy);
     } catch (...) {
         return E_FAIL;
     }
