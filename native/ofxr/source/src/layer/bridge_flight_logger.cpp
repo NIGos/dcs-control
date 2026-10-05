@@ -100,6 +100,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "latency_status";
     case BridgeFlightOperation::display_time_correction:
         return "display_time_correction";
+    case BridgeFlightOperation::adaptive_throughput:
+        return "adaptive_throughput";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";
@@ -487,6 +489,32 @@ void BridgeFlightLogger::event(
         operation,
         result,
         0,
+        a,
+        b,
+        c);
+}
+
+void BridgeFlightLogger::timed_event(
+    BridgeFlightOperation operation,
+    std::int64_t result,
+    std::uint64_t duration_us,
+    std::uint64_t a,
+    std::uint64_t b,
+    std::uint64_t c) noexcept {
+    if (!enabled()) {
+        return;
+    }
+    LARGE_INTEGER now{};
+    if (!QueryPerformanceCounter(&now)) {
+        return;
+    }
+    impl_->write(
+        impl_->next_sequence.fetch_add(1, std::memory_order_relaxed),
+        now.QuadPart,
+        'I',
+        operation,
+        result,
+        duration_us,
         a,
         b,
         c);

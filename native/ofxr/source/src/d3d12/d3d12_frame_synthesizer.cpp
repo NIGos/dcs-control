@@ -756,6 +756,16 @@ struct D3D12FrameSynthesizer::Impl {
     // it is a moment that can be compared to when the frame was submitted.
     std::uint64_t calibration_gpu_ticks{};
     std::uint64_t calibration_qpc_ticks{};
+    // DCS VR Control (0004): when the calibration above was last taken, on
+    // the QPC timeline. It was taken once, at creation, and the GPU's
+    // timestamp clock and QPC can drift apart: six and a half minutes into a
+    // live DCS flight the synthesis spans placed on the log's timeline ended
+    // ~25 ms before the readiness fence reported the same output written,
+    // and never later than 14 ms before they were harvested. The durations,
+    // differences of GPU ticks, cannot be affected. Taken again at most once
+    // a second while timings are harvested, so a span's place on the
+    // timeline is never more than a second's drift out.
+    std::uint64_t calibration_refreshed_qpc{};
     std::uint64_t qpc_frequency{};
     ComPtr<ID3D12Resource> nvidia_timestamp_readback;
     HANDLE fence_event{};
@@ -1591,6 +1601,7 @@ struct D3D12FrameSynthesizer::Impl {
             calibration_gpu_ticks = 0;
             calibration_qpc_ticks = 0;
         }
+        calibration_refreshed_qpc = calibration_qpc_ticks;
         result = device->CreateQueryHeap(
             &query_description,
             IID_PPV_ARGS(nvidia_timestamp_heap.GetAddressOf()));
@@ -2193,6 +2204,23 @@ struct D3D12FrameSynthesizer::Impl {
             : static_cast<std::uint64_t>(microseconds + 0.5L);
     }
 
+    void refresh_clock_calibration() noexcept {
+        LARGE_INTEGER now{};
+        if (qpc_frequency == 0 || !QueryPerformanceCounter(&now) ||
+            static_cast<std::uint64_t>(now.QuadPart) <
+                calibration_refreshed_qpc + qpc_frequency) {
+            return;
+        }
+        std::uint64_t gpu_ticks = 0;
+        std::uint64_t qpc_ticks = 0;
+        if (SUCCEEDED(queue->GetClockCalibration(&gpu_ticks, &qpc_ticks)) &&
+            gpu_ticks != 0) {
+            calibration_gpu_ticks = gpu_ticks;
+            calibration_qpc_ticks = qpc_ticks;
+        }
+        calibration_refreshed_qpc = static_cast<std::uint64_t>(now.QuadPart);
+    }
+
     [[nodiscard]] HRESULT harvest_nvidia_gpu_timing(
         WorkSlot& slot) noexcept {
         if (!nvidia_gpu_timing_enabled || !slot.timing_pending) {
@@ -2226,6 +2254,7 @@ struct D3D12FrameSynthesizer::Impl {
         // The span marks are written by both backends; the stage marks only
         // by NVIDIA, so their ordering is checked only where they exist.
         slot.cached_timing = slot.timing_metadata;
+        refresh_clock_calibration();
         slot.cached_timing.gpu_begin_qpc = timestamp_qpc(values[kSpanBegin]);
         slot.cached_timing.gpu_end_qpc = timestamp_qpc(values[kSpanEnd]);
         slot.cached_timing.total_microseconds = timestamp_microseconds(

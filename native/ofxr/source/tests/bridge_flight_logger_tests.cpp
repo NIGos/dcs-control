@@ -151,6 +151,20 @@ int main(int argc, char** argv) {
             404,
             1010,
             77);
+        // DCS VR Control (0004): the synthesis total in dur_us as well.
+        enabled.timed_event(
+            xrfg::BridgeFlightOperation::nvidia_gpu_total,
+            0,
+            3737,
+            850,
+            3737,
+            78);
+        enabled.event(
+            xrfg::BridgeFlightOperation::adaptive_throughput,
+            1,
+            15000,
+            18000,
+            12);
         enabled.event(
             xrfg::BridgeFlightOperation::adaptive_switch,
             1,
@@ -204,6 +218,12 @@ int main(int argc, char** argv) {
                 log.find("op=display_time_correction result=-11111 dur_us=0 a=55555 b=44444 c=2") !=
                     std::string::npos,
             "bridge log is missing the DCS VR Control latency records");
+        require(
+            log.find("phase=I op=nvidia_gpu_total result=0 dur_us=3737 a=850 b=3737 c=78") !=
+                    std::string::npos &&
+                log.find("op=adaptive_throughput result=1 dur_us=0 a=15000 b=18000 c=12") !=
+                    std::string::npos,
+            "bridge log is missing the 0004 GPU timing records");
 
         std::cout << "Bridge flight logger tests passed.\n";
         return 0;

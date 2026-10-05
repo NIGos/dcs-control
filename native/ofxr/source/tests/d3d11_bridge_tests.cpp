@@ -5,9 +5,12 @@
 // is what that texture holds after a release.
 
 #include "xrfg/d3d11_bridge.hpp"
+#include "xrfg/frame_gpu_timer.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <thread>
 #include <cstring>
 #include <iostream>
 #include <vector>
@@ -582,6 +585,97 @@ void test_submitted_never_skips(const Devices& devices) {
 
 } // namespace
 
+// DCS VR Control (0004): adaptive 2X/3X's GPU evidence. The bridge's copies
+// are timed, and a frame bracketed on either API comes back from collect()
+// without anyone waiting on the GPU, once and in order.
+void test_gpu_timing(const Devices& devices) {
+    {
+        std::array<ComPtr<ID3D12Resource>, 2> runtime;
+        for (auto& image : runtime) {
+            image = create_runtime_image(devices.d3d12.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, false, 2);
+        }
+        std::vector<ID3D12Resource*> images{runtime[0].Get(), runtime[1].Get()};
+        xrfg::D3D11BridgeSwapchain bridge;
+        xrfg::D3D11BridgeSwapchainDescription requested{};
+        requested.requested_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        requested.requested_sample_count = 1;
+        std::uint32_t stage = 0;
+        expect(SUCCEEDED(bridge.initialize(
+                   devices.d3d11.Get(), devices.context.Get(), devices.d3d12.Get(),
+                   devices.queue.Get(), images, requested, &stage)),
+            "timing: bridge initialised");
+        expect(bridge.consume_copy_gpu_nanoseconds() == 0, "timing: nothing copied, nothing timed");
+        for (std::uint32_t index = 0; index < 6; ++index) {
+            expect(SUCCEEDED(bridge.before_write(index % 2)), "timing: before_write");
+            expect(SUCCEEDED(bridge.release(index % 2)), "timing: release");
+            expect(SUCCEEDED(bridge.mark_read(index % 2)), "timing: mark_read");
+        }
+        expect(SUCCEEDED(bridge.wait_for_idle()), "timing: idle");
+        const std::int64_t copies = bridge.consume_copy_gpu_nanoseconds();
+        expect(copies >= 0 && copies < 1'000'000'000, "timing: copy time is a plausible total");
+        expect(bridge.consume_copy_gpu_nanoseconds() == 0, "timing: consumed once");
+    }
+    const auto drain = [](xrfg::FrameGpuTimer& timer, std::size_t expected) {
+        std::array<std::int64_t, 16> values{};
+        std::size_t total = 0;
+        bool sane = true;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (total < expected && std::chrono::steady_clock::now() < deadline) {
+            const std::size_t got = timer.collect(values);
+            for (std::size_t index = 0; index < got; ++index) {
+                sane = sane && values[index] >= 0 && values[index] < 1'000'000'000;
+            }
+            total += got;
+            if (total < expected) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        return sane && total == expected && timer.collect(values) == 0;
+    };
+    {
+        xrfg::D3D11FrameGpuTimer timer;
+        expect(SUCCEEDED(timer.initialize(devices.d3d11.Get(), devices.context.Get())),
+            "timing: D3D11 timer initialised");
+        ComPtr<ID3D11Texture2D> texture;
+        D3D11_TEXTURE2D_DESC description{};
+        description.Width = 256;
+        description.Height = 256;
+        description.MipLevels = 1;
+        description.ArraySize = 1;
+        description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        description.SampleDesc.Count = 1;
+        description.BindFlags = D3D11_BIND_RENDER_TARGET;
+        expect(SUCCEEDED(devices.d3d11->CreateTexture2D(&description, nullptr, texture.GetAddressOf())),
+            "timing: D3D11 work texture");
+        ComPtr<ID3D11RenderTargetView> view;
+        expect(SUCCEEDED(devices.d3d11->CreateRenderTargetView(texture.Get(), nullptr, view.GetAddressOf())),
+            "timing: D3D11 work view");
+        timer.close(); // nothing open: nothing recorded
+        for (int frame = 0; frame < 3; ++frame) {
+            timer.open();
+            const float colour[4] = {0.1F * static_cast<float>(frame), 0, 0, 1};
+            devices.context->ClearRenderTargetView(view.Get(), colour);
+            timer.close();
+        }
+        expect(drain(timer, 3), "timing: three D3D11 brackets collected, once each");
+    }
+    {
+        xrfg::D3D12QueueFrameGpuTimer timer;
+        expect(SUCCEEDED(timer.initialize(devices.d3d12.Get(), devices.queue.Get())),
+            "timing: D3D12 timer initialised");
+        // More brackets than the ring holds: the overflow goes unmeasured
+        // rather than overwriting what the GPU has not reported.
+        for (int frame = 0; frame < 12; ++frame) {
+            timer.open();
+            timer.close();
+        }
+        expect(drain(timer, 8), "timing: a full ring of D3D12 brackets, the rest dropped");
+        timer.open();
+        timer.close();
+        expect(drain(timer, 1), "timing: the ring is reusable once collected");
+    }
+}
+
 int main() {
     Devices devices;
     if (!create_devices(&devices)) {
@@ -595,6 +689,7 @@ int main() {
     test_resolve(devices);
     test_unsubmitted_skip(devices);
     test_submitted_never_skips(devices);
+    test_gpu_timing(devices);
     if (g_failures != 0) {
         std::cerr << g_failures << " D3D11 bridge check(s) failed\n";
         return 1;

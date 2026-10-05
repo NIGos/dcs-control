@@ -76,6 +76,77 @@ TripleReleaseWindow observe_triple_release(
     return report;
 }
 
+TripleReleaseWindow observe_triple_slack(
+    TripleReleaseTuner& tuner, Nanoseconds period, Nanoseconds slack) noexcept {
+    TripleReleaseWindow report{};
+    if (period <= 0) {
+        return report;
+    }
+    if (slack < 0) {
+        ++tuner.window_late;
+    }
+    tuner.slack[tuner.window_frames % TripleReleaseTuner::kWindowFrames] = slack;
+    if (++tuner.window_frames < TripleReleaseTuner::kWindowFrames) {
+        return report;
+    }
+    const std::uint32_t late_count = tuner.window_late;
+    const std::uint32_t unwritten = tuner.window_unwritten;
+    tuner.window_frames = 0;
+    tuner.window_late = 0;
+    tuner.window_unwritten = 0;
+    auto sorted = tuner.slack;
+    std::sort(sorted.begin(), sorted.end());
+    const Nanoseconds low = sorted[1];
+    auto& delay = tuner.delay;
+    auto& ceiling = tuner.ceiling;
+    if (ceiling < 0) {
+        ceiling = period * 2;
+    }
+    if (low < 0) {
+        // Two or more frames written after their hand-over. Only a delay
+        // can be given back; with none, the lateness is the title's own.
+        if (delay > 0) {
+            tuner.last_failure = delay;
+            const Nanoseconds back = std::max(
+                TripleReleaseTuner::kBackoffStep, kSlackMargin - low);
+            ceiling = std::max<Nanoseconds>(0, delay - back);
+            delay = ceiling;
+            tuner.hold = tuner.backoff;
+            tuner.backoff = std::min(
+                tuner.backoff * 2, TripleReleaseTuner::kMaxHoldWindows);
+        }
+    } else if (low >= kSlackMargin) {
+        if (tuner.last_failure >= 0 && delay >= tuner.last_failure) {
+            tuner.backoff = TripleReleaseTuner::kBaseHoldWindows;
+            tuner.last_failure = -1;
+        }
+        // Delaying the release moves the frame's readiness later by at most
+        // the same amount, so what is left above the margin is what can be
+        // taken - a step at a time.
+        const Nanoseconds raise = std::min(kMaxSlackRaise, low - kSlackMargin);
+        if (raise > 0) {
+            if (delay < ceiling) {
+                delay = std::min(ceiling, delay + raise);
+            } else if (tuner.hold > 0) {
+                --tuner.hold;
+            } else {
+                ceiling = std::min(period * 2, ceiling + raise);
+                delay = ceiling;
+            }
+        }
+    }
+    report.closed = true;
+    report.delay = delay;
+    report.ceiling = ceiling;
+    report.late = late_count;
+    report.unwritten = unwritten;
+    report.hold = tuner.hold;
+    report.slack_valid = true;
+    report.slack_low = low;
+    report.slack_median = sorted[sorted.size() / 2];
+    return report;
+}
+
 std::size_t display_time_mode(
     std::uint32_t frames_per_application_frame, bool deep_pipeline) noexcept {
     if (frames_per_application_frame > 2) {
@@ -177,20 +248,35 @@ void AdaptiveFrameGenController::start(std::uint32_t mode, Nanoseconds now) noex
     last_switch_ = now;
     last_downshift_ = -1;
     downshift_window_ = config_.downshift_window;
-    work_count_ = 0;
-    work_next_ = 0;
+    frame_count_ = 0;
+    frame_next_ = 0;
+    latency_count_ = 0;
+    latency_next_ = 0;
     late_count_ = 0;
     late_next_ = 0;
 }
 
-void AdaptiveFrameGenController::add_work(Nanoseconds at, Nanoseconds work) noexcept {
-    if (work < 0) {
+void AdaptiveFrameGenController::add_frame(
+    Nanoseconds at, Nanoseconds cpu, Nanoseconds gpu) noexcept {
+    if (cpu < 0) {
         return;
     }
-    work_at_[work_next_] = at;
-    work_[work_next_] = work;
-    work_next_ = (work_next_ + 1) % kWorkSamples;
-    work_count_ = std::min(work_count_ + 1, kWorkSamples);
+    frame_at_[frame_next_] = at;
+    cpu_[frame_next_] = cpu;
+    gpu_[frame_next_] = gpu < 0 ? -1 : gpu;
+    frame_next_ = (frame_next_ + 1) % kWorkSamples;
+    frame_count_ = std::min(frame_count_ + 1, kWorkSamples);
+}
+
+void AdaptiveFrameGenController::add_latency(
+    Nanoseconds at, Nanoseconds latency) noexcept {
+    if (latency < 0) {
+        return;
+    }
+    latency_at_[latency_next_] = at;
+    latency_[latency_next_] = latency;
+    latency_next_ = (latency_next_ + 1) % kWorkSamples;
+    latency_count_ = std::min(latency_count_ + 1, kWorkSamples);
 }
 
 void AdaptiveFrameGenController::add_late(Nanoseconds at, std::uint32_t count) noexcept {
@@ -201,28 +287,68 @@ void AdaptiveFrameGenController::add_late(Nanoseconds at, std::uint32_t count) n
     }
 }
 
+namespace {
+
+// Nearest-rank p90 of the first n values (sorted in place); -1 for none.
+[[nodiscard]] Nanoseconds nearest_rank_p90(
+    std::array<Nanoseconds, 512>& values, std::size_t n) noexcept {
+    if (n == 0) {
+        return -1;
+    }
+    std::sort(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(n));
+    const std::size_t rank = (n * 9 + 9) / 10; // ceil(0.9 n)
+    return values[std::max<std::size_t>(rank, 1) - 1];
+}
+
+} // namespace
+
 AdaptiveStats AdaptiveFrameGenController::stats(
     Nanoseconds now, Nanoseconds span) const noexcept {
+    static_assert(kWorkSamples == 512);
     AdaptiveStats result{};
     const Nanoseconds from = std::max(now - span, last_switch_ + config_.settle);
+    const auto inside = [&](Nanoseconds at) { return at > from && at <= now; };
     std::array<Nanoseconds, kWorkSamples> values{};
     std::size_t n = 0;
-    for (std::size_t index = 0; index < work_count_; ++index) {
-        if (work_at_[index] > from && work_at_[index] <= now) {
-            values[n++] = work_[index];
+    for (std::size_t index = 0; index < latency_count_; ++index) {
+        if (inside(latency_at_[index])) {
+            values[n++] = latency_[index];
         }
+    }
+    result.latency_p90 = nearest_rank_p90(values, n);
+    std::array<Nanoseconds, kWorkSamples> cpu{};
+    std::array<Nanoseconds, kWorkSamples> gpu{};
+    std::size_t cpu_n = 0;
+    std::size_t gpu_n = 0;
+    n = 0;
+    for (std::size_t index = 0; index < frame_count_; ++index) {
+        if (!inside(frame_at_[index])) {
+            continue;
+        }
+        ++result.frames;
+        cpu[cpu_n++] = cpu_[index];
+        if (gpu_[index] >= 0) {
+            gpu[gpu_n++] = gpu_[index];
+            values[n++] = std::max(cpu_[index], gpu_[index]);
+        } else if (result.latency_p90 >= 0) {
+            // No GPU figure: the old evidence stands in for it.
+            values[n++] = std::max(cpu_[index], result.latency_p90);
+        }
+    }
+    result.gpu_samples = static_cast<std::uint32_t>(gpu_n);
+    result.cpu_p90 = nearest_rank_p90(cpu, cpu_n);
+    result.gpu_p90 = nearest_rank_p90(gpu, gpu_n);
+    result.samples = static_cast<std::uint32_t>(n);
+    result.p90 = nearest_rank_p90(values, n);
+    if (result.gpu_p90 >= 0 || result.cpu_p90 >= 0) {
+        result.limiter = result.gpu_p90 > result.cpu_p90
+            ? AdaptiveLimiter::gpu
+            : AdaptiveLimiter::cpu;
     }
     for (std::size_t index = 0; index < late_count_; ++index) {
-        if (late_at_[index] > from && late_at_[index] <= now) {
+        if (inside(late_at_[index])) {
             ++result.late;
         }
-    }
-    result.samples = static_cast<std::uint32_t>(n);
-    if (n > 0) {
-        std::sort(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(n));
-        // Nearest rank.
-        const std::size_t rank = (n * 9 + 9) / 10; // ceil(0.9 n)
-        result.p90 = values[std::max<std::size_t>(rank, 1) - 1];
     }
     return result;
 }
@@ -242,7 +368,10 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
             now - (last_switch_ + config_.settle) < downshift_window_) {
             return decision;
         }
+        // Nine frames in ten judged: frames with no evidence at all must not
+        // leave the decision to the few that have it.
         if (decision.stats.samples >= config_.min_samples_down &&
+            decision.stats.samples * 10 >= decision.stats.frames * 9 &&
             decision.stats.late == 0 &&
             decision.stats.p90 <= decision.threshold) {
             decision.target = 2;

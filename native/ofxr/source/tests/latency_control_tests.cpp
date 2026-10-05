@@ -191,10 +191,126 @@ struct TellSimulation {
     }
 };
 
+
+// DCS VR Control (0004): the slack-steered release delay.
+void triple_slack_tests() {
+    {
+        // The live flight: every first synthetic written ~28 ms after its
+        // hand-over. Nothing to give back at zero delay; the window reports
+        // the shortfall.
+        TripleReleaseTuner tuner;
+        TripleReleaseWindow window{};
+        for (std::uint32_t i = 0; i < 10 * TripleReleaseTuner::kWindowFrames; ++i) {
+            window = observe_triple_slack(tuner, kPeriod, -28 * kMillisecond);
+        }
+        require(window.closed && window.slack_valid, "slack window closes");
+        require(tuner.delay == 0 && window.late == 30, "no delay, all late");
+        require(window.slack_low == -28 * kMillisecond, "shortfall reported");
+    }
+    {
+        // Room: written 12 ms before the hand-over at zero delay, and the
+        // delay eats into it one for one. Ramps up to the room less the
+        // margin, without late windows, and holds there.
+        TripleReleaseTuner tuner;
+        const Nanoseconds room = 12 * kMillisecond;
+        std::uint32_t late_windows = 0;
+        Nanoseconds first_raise = -1;
+        for (std::uint32_t i = 0; i < 60 * TripleReleaseTuner::kWindowFrames; ++i) {
+            const Nanoseconds jitter = (i % 7) * 100'000;
+            const auto window = observe_triple_slack(tuner, kPeriod, room - tuner.delay - jitter);
+            if (window.closed) {
+                late_windows += window.late >= 2 ? 1U : 0U;
+                if (first_raise < 0) first_raise = window.delay;
+            }
+        }
+        require(first_raise == kMaxSlackRaise, "first window raises by the capped step");
+        require(late_windows == 0, "ramp never late");
+        require(tuner.delay >= room - kSlackMargin - kMillisecond && tuner.delay <= room - kSlackMargin,
+            "settles at the room less the margin: " + std::to_string(tuner.delay));
+    }
+    {
+        // A title with two slow frames a second and 15 ms of room on the
+        // rest: the binary test never raised here; the second-lowest sample
+        // is the judge, so this one does.
+        TripleReleaseTuner tuner;
+        for (std::uint32_t i = 0; i < 20 * TripleReleaseTuner::kWindowFrames; ++i) {
+            const bool slow = i % TripleReleaseTuner::kWindowFrames == 0;
+            observe_triple_slack(tuner, kPeriod, slow ? -5 * kMillisecond : 15 * kMillisecond - tuner.delay);
+        }
+        TripleReleaseTuner binary;
+        for (std::uint32_t i = 0; i < 20 * TripleReleaseTuner::kWindowFrames; ++i) {
+            observe_triple_release(binary, kPeriod, i % 15 == 0);
+        }
+        require(binary.delay == 0, "binary test frozen by two late frames a window");
+        require(tuner.delay >= 10 * kMillisecond, "slack test ramps past one outlier: " + std::to_string(tuner.delay));
+    }
+    {
+        // The room shrinks (the title got heavier): a late window backs off
+        // by the shortfall, holds, and the delay ends back inside the room.
+        TripleReleaseTuner tuner;
+        Nanoseconds room = 14 * kMillisecond;
+        for (std::uint32_t i = 0; i < 20 * TripleReleaseTuner::kWindowFrames; ++i) {
+            observe_triple_slack(tuner, kPeriod, room - tuner.delay);
+        }
+        const Nanoseconds before = tuner.delay;
+        require(before >= 10 * kMillisecond, "ramped first");
+        room = 5 * kMillisecond;
+        TripleReleaseWindow window{};
+        for (std::uint32_t i = 0; i < TripleReleaseTuner::kWindowFrames; ++i) {
+            window = observe_triple_slack(tuner, kPeriod, room - tuner.delay);
+        }
+        require(window.late == 30 && tuner.delay <= room - kSlackMargin && tuner.hold > 0,
+            "one failed window backs off by the whole shortfall: " + std::to_string(tuner.delay));
+        require(tuner.last_failure == before, "failure remembered");
+        for (std::uint32_t i = 0; i < 40 * TripleReleaseTuner::kWindowFrames; ++i) {
+            const auto w = observe_triple_slack(tuner, kPeriod, room - tuner.delay);
+            require(!w.closed || w.late < 2, "no further late windows");
+        }
+        require(tuner.delay <= room && tuner.delay >= room - kSlackMargin - kMaxSlackRaise, "held inside the room");
+    }
+    {
+        // Slots that came with nothing queued arrive as minus one period.
+        TripleReleaseTuner tuner;
+        tuner.delay = 6 * kMillisecond;
+        tuner.ceiling = 6 * kMillisecond;
+        TripleReleaseWindow window{};
+        for (std::uint32_t i = 0; i < TripleReleaseTuner::kWindowFrames; ++i) {
+            window = observe_triple_slack(tuner, kPeriod, i < 3 ? -kPeriod : 3 * kMillisecond);
+        }
+        require(window.closed && tuner.delay == 0, "missed slots back off fully");
+        require(observe_triple_slack(tuner, 0, -1).closed == false, "no period, no observation");
+    }
+}
+
 void display_time_tests() {
     require(display_time_mode(3, true) == 2 && display_time_mode(3, false) == 2 &&
             display_time_mode(2, true) == 1 && display_time_mode(2, false) == 0,
         "mode keys");
+    {
+        // DCS VR Control (0004): the first live 3X flight with release
+        // anchoring held 33.3 ms (one virtual period, not the 55.6 ms the
+        // presenter-anchored version had learned). Its real frames against
+        // the told times, matched frame by frame in the log: 119 of 150
+        // exact, 26 one period late (frames that missed their slot), 4 later
+        // still. The median says the correction is right, and a window that
+        // mixed cannot move it either way.
+        DisplayTimeCorrector corrector;
+        corrector.mode = 2;
+        corrector.correction = 3 * kPeriod;
+        bool moved = false;
+        for (int i = 0; i < 150 * 4; ++i) {
+            const int slot = i % 150;
+            const Nanoseconds residual = slot < 119 ? 0 : slot < 145 ? kPeriod : 2 * kPeriod;
+            moved = observe_presented(corrector, residual, kPeriod).changed || moved;
+        }
+        require(!moved && corrector.correction == 3 * kPeriod,
+            "live 3X residuals keep the release-anchored correction");
+        // All exact: learned for the shape, so a switch back restores it.
+        for (std::size_t i = 0; i < DisplayTimeCorrector::kWindowSamples; ++i) {
+            observe_presented(corrector, 0, kPeriod);
+        }
+        require(corrector.learned[2] == 3 * kPeriod, "learned in 3X");
+    }
     const Pipeline triple{3, false, 5};      // measured on DCS/Pimax: +55.56 ms at 90 Hz
     const Pipeline deep_pair{2, true, 3};    // +33.3 ms
     const Pipeline shallow_pair{2, false, 2};
@@ -299,7 +415,7 @@ AdaptiveRun drive(AdaptiveFrameGenController& controller, Nanoseconds& now, Nano
     std::uint32_t index = 0;
     while (now < end) {
         now += frame;
-        controller.add_work(now, work);
+        controller.add_frame(now, work, work);
         if (late_every != 0 && ++index % late_every == 0) {
             controller.add_late(now);
         }
@@ -348,12 +464,12 @@ void adaptive_tests() {
         // A p90 is a p90: one slow frame in ten does not block it.
         AdaptiveFrameGenController controller;
         controller.start(3, start);
-        for (int i = 0; i < 9; ++i) controller.add_work(start + 2 * kSecond + i, 10 * kMillisecond);
-        controller.add_work(start + 2 * kSecond + 9, 30 * kMillisecond);
+        for (int i = 0; i < 9; ++i) controller.add_frame(start + 2 * kSecond + i, 10 * kMillisecond, 10 * kMillisecond);
+        controller.add_frame(start + 2 * kSecond + 9, 30 * kMillisecond, 30 * kMillisecond);
         const auto stats = controller.stats(start + 3 * kSecond, 3 * kSecond);
         require(stats.samples == 10 && stats.p90 == 10 * kMillisecond, "nearest-rank p90");
         // Samples inside the settle after a start are not counted.
-        controller.add_work(start + kSecond / 2, 50 * kMillisecond);
+        controller.add_frame(start + kSecond / 2, 50 * kMillisecond, 50 * kMillisecond);
         require(controller.stats(start + 3 * kSecond, 3 * kSecond).samples == 10, "settle ignored");
     }
     {
@@ -396,6 +512,105 @@ void adaptive_tests() {
         require(controller.downshift_window() == 3 * kSecond, "no flap, base window");
     }
     {
+        // DCS VR Control (0004), the live flight's shape at 90 Hz: pipeline
+        // latency 40 ms (what the first version judged, and never left 3X
+        // on), but 15 ms of CPU and 18 ms of GPU per frame. Downshifts.
+        AdaptiveFrameGenController controller;
+        controller.start(3, start);
+        Nanoseconds now = start;
+        AdaptiveRun run{};
+        while (now < start + 20 * kSecond && run.target == 0) {
+            now += 3 * kPeriod;
+            controller.add_latency(now, 40 * kMillisecond);
+            controller.add_frame(now, 15 * kMillisecond, 18 * kMillisecond);
+            const auto decision = controller.evaluate(now, kPeriod);
+            if (decision.target != 0) { run.target = decision.target; run.decision = decision; }
+        }
+        require(run.target == 2 && run.decision.reason == AdaptiveReason::headroom, "throughput downshift");
+        require(run.decision.stats.cpu_p90 == 15 * kMillisecond && run.decision.stats.gpu_p90 == 18 * kMillisecond &&
+            run.decision.stats.latency_p90 == 40 * kMillisecond && run.decision.stats.p90 == 18 * kMillisecond,
+            "components reported");
+        require(run.decision.stats.limiter == AdaptiveLimiter::gpu, "GPU is the limiter");
+    }
+    {
+        // Same, with 25 ms of GPU: two periods cannot hold it. Stays 3X.
+        AdaptiveFrameGenController controller;
+        controller.start(3, start);
+        Nanoseconds now = start;
+        bool moved = false;
+        while (now < start + 60 * kSecond) {
+            now += 3 * kPeriod;
+            controller.add_latency(now, 40 * kMillisecond);
+            controller.add_frame(now, 15 * kMillisecond, 25 * kMillisecond);
+            moved = moved || controller.evaluate(now, kPeriod).target != 0;
+        }
+        require(!moved, "GPU-bound stays 3X");
+    }
+    {
+        // No GPU figure: the latency stands in, so the live flight's 50 ms
+        // keeps 3X ...
+        AdaptiveFrameGenController controller;
+        controller.start(3, start);
+        Nanoseconds now = start;
+        bool moved = false;
+        while (now < start + 30 * kSecond) {
+            now += 3 * kPeriod;
+            controller.add_latency(now, 50 * kMillisecond);
+            controller.add_frame(now, 15 * kMillisecond, -1);
+            moved = moved || controller.evaluate(now, kPeriod).target != 0;
+        }
+        require(!moved, "latency fallback is conservative");
+        const auto stats = controller.stats(now, kSecond);
+        require(stats.gpu_samples == 0 && stats.p90 == 50 * kMillisecond, "fallback value");
+    }
+    {
+        // ... and with no evidence at all for the GPU, nothing is judged.
+        AdaptiveFrameGenController controller;
+        controller.start(3, start);
+        Nanoseconds now = start;
+        bool moved = false;
+        while (now < start + 30 * kSecond) {
+            now += 3 * kPeriod;
+            controller.add_frame(now, 10 * kMillisecond, -1);
+            moved = moved || controller.evaluate(now, kPeriod).target != 0;
+        }
+        const auto stats = controller.stats(now, kSecond);
+        require(!moved && stats.samples == 0 && stats.frames > 0 && stats.cpu_p90 == 10 * kMillisecond,
+            "CPU alone never downshifts");
+    }
+    {
+        // Mostly measured, a few frames without: still judged while nine in
+        // ten have evidence; with fewer, not.
+        for (int unmeasured_every : {20, 5}) {
+            AdaptiveFrameGenController controller;
+            controller.start(3, start);
+            Nanoseconds now = start;
+            bool moved = false;
+            int index = 0;
+            while (now < start + 20 * kSecond && !moved) {
+                now += 3 * kPeriod;
+                const bool unmeasured = ++index % unmeasured_every == 0;
+                controller.add_frame(now, 12 * kMillisecond, unmeasured ? -1 : 14 * kMillisecond);
+                moved = controller.evaluate(now, kPeriod).target != 0;
+            }
+            require(moved == (unmeasured_every == 20), "nine in ten judged");
+        }
+    }
+    {
+        // 2X: CPU over two periods goes back to 3X on its own.
+        AdaptiveFrameGenController controller;
+        controller.start(2, start);
+        Nanoseconds now = start;
+        AdaptiveDecision decision{};
+        while (now < start + 10 * kSecond && decision.target == 0) {
+            now += 2 * kPeriod;
+            controller.add_frame(now, 24 * kMillisecond, 10 * kMillisecond);
+            decision = controller.evaluate(now, kPeriod);
+        }
+        require(decision.target == 3 && decision.reason == AdaptiveReason::slow &&
+            decision.stats.limiter == AdaptiveLimiter::cpu, "CPU-bound upshift");
+    }
+    {
         // Steady 2X with margin stays there.
         AdaptiveFrameGenController controller;
         controller.start(2, start);
@@ -410,6 +625,7 @@ void adaptive_tests() {
 int main() {
     try {
         triple_release_tests();
+        triple_slack_tests();
         display_time_tests();
         adaptive_tests();
         std::cout << "Latency control tests passed\n";

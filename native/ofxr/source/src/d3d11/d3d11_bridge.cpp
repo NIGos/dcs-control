@@ -61,6 +61,9 @@ struct D3D11BridgeSwapchain::Impl {
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12GraphicsCommandList> list;
         std::uint64_t fence_value{};
+        // DCS VR Control (0004): the list carries two timestamps not yet
+        // read back.
+        bool timed{};
     };
 
     std::mutex mutex;
@@ -91,6 +94,12 @@ struct D3D11BridgeSwapchain::Impl {
     std::vector<std::uint64_t> last_read;
     std::array<CopyList, kCopyListCount> copy_lists{};
     std::size_t next_copy_list{};
+    // DCS VR Control (0004): copy timing; see consume_copy_gpu_nanoseconds.
+    // Null when the queue cannot time, and the copies then go untimed.
+    ComPtr<ID3D12QueryHeap> copy_timestamps;
+    ComPtr<ID3D12Resource> copy_readback;
+    std::uint64_t timestamp_frequency{};
+    std::int64_t copy_gpu_nanoseconds{};
     bool enabled{};
     // Release copies into the runtime's images are skipped while the
     // swapchain goes unsubmitted (see D3D11BridgeSwapchain::release).
@@ -425,8 +434,76 @@ struct D3D11BridgeSwapchain::Impl {
                 return result;
             }
         }
+        create_copy_timing();
         enabled = true;
         return S_OK;
+    }
+
+    // Optional: the bridge works the same without it.
+    void create_copy_timing() noexcept {
+        UINT64 frequency = 0;
+        if (FAILED(d3d12_queue->GetTimestampFrequency(&frequency)) || frequency == 0) {
+            return;
+        }
+        D3D12_QUERY_HEAP_DESC heap_description{};
+        heap_description.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        heap_description.Count = static_cast<UINT>(2 * kCopyListCount);
+        heap_description.NodeMask = d3d12_queue->GetDesc().NodeMask;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC buffer{};
+        buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buffer.Width = 2 * kCopyListCount * sizeof(std::uint64_t);
+        buffer.Height = 1;
+        buffer.DepthOrArraySize = 1;
+        buffer.MipLevels = 1;
+        buffer.SampleDesc.Count = 1;
+        buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(d3d12_device->CreateQueryHeap(
+                &heap_description, IID_PPV_ARGS(copy_timestamps.GetAddressOf()))) ||
+            FAILED(d3d12_device->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST,
+                nullptr, IID_PPV_ARGS(copy_readback.GetAddressOf())))) {
+            copy_timestamps.Reset();
+            copy_readback.Reset();
+            return;
+        }
+        timestamp_frequency = frequency;
+    }
+
+    // Reads back every timed list the queue has finished with.
+    void harvest_copy_timing() noexcept {
+        if (!copy_timestamps || !d3d12_fence) {
+            return;
+        }
+        const std::uint64_t completed = d3d12_fence->GetCompletedValue();
+        if (completed == std::numeric_limits<std::uint64_t>::max()) {
+            return;
+        }
+        for (std::size_t index = 0; index < copy_lists.size(); ++index) {
+            CopyList& copy = copy_lists[index];
+            if (!copy.timed || completed < copy.fence_value) {
+                continue;
+            }
+            copy.timed = false;
+            const SIZE_T first = 2 * index * sizeof(std::uint64_t);
+            const D3D12_RANGE range{first, first + 2 * sizeof(std::uint64_t)};
+            void* mapped = nullptr;
+            if (FAILED(copy_readback->Map(0, &range, &mapped)) || mapped == nullptr) {
+                continue;
+            }
+            const auto* ticks = reinterpret_cast<const std::uint64_t*>(
+                static_cast<const std::uint8_t*>(mapped) + first);
+            const std::uint64_t begin = ticks[0];
+            const std::uint64_t end = ticks[1];
+            const D3D12_RANGE none{0, 0};
+            copy_readback->Unmap(0, &none);
+            if (end >= begin) {
+                copy_gpu_nanoseconds += static_cast<std::int64_t>(
+                    static_cast<long double>(end - begin) * 1'000'000'000.0L /
+                    static_cast<long double>(timestamp_frequency));
+            }
+        }
     }
 
     // A copy list whose previous use the queue has finished with. Bounded
@@ -445,6 +522,9 @@ struct D3D11BridgeSwapchain::Impl {
             }
             WaitForSingleObject(fence_event, 2000);
         }
+        // Its timestamps are about to be overwritten.
+        harvest_copy_timing();
+        copy.timed = false;
         HRESULT result = copy.allocator->Reset();
         if (FAILED(result)) {
             return result;
@@ -581,6 +661,12 @@ struct D3D11BridgeSwapchain::Impl {
         barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         barrier.Transition.StateBefore = resting;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+        const UINT timestamp_index = static_cast<UINT>(
+            2 * static_cast<std::size_t>(copy - copy_lists.data()));
+        if (copy_timestamps) {
+            copy->list->EndQuery(
+                copy_timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, timestamp_index);
+        }
         copy->list->ResourceBarrier(1, &barrier);
         const D3D12_RESOURCE_DESC runtime_description = runtime_image->GetDesc();
         if (path == D3D11BridgePath::mip_copy) {
@@ -604,6 +690,14 @@ struct D3D11BridgeSwapchain::Impl {
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
         barrier.Transition.StateAfter = resting;
         copy->list->ResourceBarrier(1, &barrier);
+        if (copy_timestamps) {
+            copy->list->EndQuery(
+                copy_timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, timestamp_index + 1);
+            copy->list->ResolveQueryData(
+                copy_timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, timestamp_index, 2,
+                copy_readback.Get(),
+                static_cast<UINT64>(timestamp_index) * sizeof(std::uint64_t));
+        }
         result = copy->list->Close();
         if (FAILED(result)) {
             return result;
@@ -617,6 +711,7 @@ struct D3D11BridgeSwapchain::Impl {
             return result;
         }
         copy->fence_value = copied;
+        copy->timed = static_cast<bool>(copy_timestamps);
         last_signalled = copied;
         last_read[index] = copied;
         return S_OK;
@@ -757,6 +852,18 @@ HRESULT D3D11BridgeSwapchain::mark_read(std::uint32_t index) noexcept {
         return impl_->mark_read(index);
     } catch (...) {
         return E_FAIL;
+    }
+}
+
+std::int64_t D3D11BridgeSwapchain::consume_copy_gpu_nanoseconds() noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        impl_->harvest_copy_timing();
+        const std::int64_t total = impl_->copy_gpu_nanoseconds;
+        impl_->copy_gpu_nanoseconds = 0;
+        return total;
+    } catch (...) {
+        return 0;
     }
 }
 

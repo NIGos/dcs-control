@@ -60,6 +60,9 @@ struct TripleReleaseTuner {
     // First synthetics handed to the runtime before their output was written,
     // this window. Recorded for the log whatever the test in force.
     std::uint32_t window_unwritten{};
+    // DCS VR Control (0004): the slack test's window; see
+    // observe_triple_slack.
+    std::array<Nanoseconds, kWindowFrames> slack{};
 
     void reset() noexcept { *this = TripleReleaseTuner{}; }
 };
@@ -71,11 +74,47 @@ struct TripleReleaseWindow {
     std::uint32_t late{};
     std::uint32_t unwritten{};
     std::uint32_t hold{};
+    // The slack test only: the window's second-lowest and median slack.
+    bool slack_valid{};
+    Nanoseconds slack_low{};
+    Nanoseconds slack_median{};
 };
 
 // One frame's observation. A non-positive period is ignored.
 TripleReleaseWindow observe_triple_release(
     TripleReleaseTuner& tuner, Nanoseconds period, bool late) noexcept;
+
+// DCS VR Control (0004): the release delay steered on slack rather than on a
+// yes/no lateness test, for runtimes that pace the presenter with their own
+// wait (everything but SteamVR).
+//
+// Why: judged yes/no at the first synthetic's own hand-over, a first live
+// flight on Pimax OpenXR (DCS World, 90 Hz, 3X) logged "delay 0, 30 of 30
+// late, 30 unwritten, ceiling 22.2 ms" every second for the whole flight.
+// Its frames were queued ~1.5 ms before their first synthetic's slot and
+// that synthetic was written ~30 ms later: the delay could only ever be at
+// zero, which is right, but the test could not tell that from a title with
+// 28 ms of room and two slow frames a second - with any lateness at zero
+// delay it never raised, and it never said how much room there was.
+//
+// One sample per application frame: how long before its hand-over the
+// frame's first synthetic was written (negative: after it; a slot that came
+// with nothing queued is reported as minus one period). Judged kWindowFrames
+// at a time on the second-lowest sample, so one outlier a second neither
+// raises nor lowers it:
+//   low >= kSlackMargin   raise by what is left above the margin, at most
+//                         kMaxSlackRaise, through the same ceiling and hold
+//                         as observe_triple_release
+//   low < 0, delay > 0    back off by the shortfall plus the margin (at least
+//                         kBackoffStep), put the ceiling there and hold it,
+//                         doubling the hold for every further failure
+//   otherwise             in band, or late with nothing to give back: hold.
+// `late` in the window report counts negative samples.
+inline constexpr Nanoseconds kSlackMargin = 2 * kMillisecond;
+inline constexpr Nanoseconds kMaxSlackRaise = 4 * kMillisecond;
+
+TripleReleaseWindow observe_triple_slack(
+    TripleReleaseTuner& tuner, Nanoseconds period, Nanoseconds slack) noexcept;
 
 // ---------------------------------------------------------------------------
 // Display time correction.
@@ -143,18 +182,35 @@ Nanoseconds rebase_display_time_correction(
 // ---------------------------------------------------------------------------
 // Adaptive 2X / 3X.
 //
-// Fed the application's work per frame - from its release to the moment its
-// frame's first synthetic exists, so CPU and GPU both - and every frame that
-// missed its slot. Decides from that, not from the application's paced
-// interval: an application paced to a third of the refresh in 3X may well be
-// able to hold half of it.
+// Fed throughput evidence per application frame and every frame that missed
+// its slot. Decides from that, not from the application's paced interval: an
+// application paced to a third of the refresh in 3X may well be able to hold
+// half of it.
 //
-//   3X -> 2X  p90 work <= downshift_fraction of two periods over the last
+// DCS VR Control (0004): throughput, not latency. The first version was fed
+// the application's pipeline latency - from its release to the moment its
+// frame's first synthetic existed - and a live DCS flight never left 3X on
+// it: p90 50-57 ms against a 18.9 ms threshold, every second, while the
+// application spent a p50 of 17.5 ms per frame on the CPU. CPU and GPU
+// overlap, and so do consecutive frames, so a frame can take 50 ms end to
+// end in an application that can start one every 20 ms. A frame's sample is
+// now its two throughput costs:
+//   cpu  the frame's interval less the time it spent blocked in the layer
+//        (the virtual wait, the once-per-frame hold and release delay, the
+//        queue's capacity bound, swapchain waits)
+//   gpu  the GPU time the frame costs (the layer measures the application's
+//        frame on its own context or queue and adds its own synthesis and
+//        copy time; negative when nothing measured it)
+// and the value judged is max(cpu, gpu). A frame without a GPU figure is
+// judged on max(cpu, p90 pipeline latency) when latency samples exist - the
+// old, conservative evidence - and is not counted at all otherwise.
+//
+//   3X -> 2X  p90 value <= downshift_fraction of two periods over the last
 //             downshift_window (3 s, doubled after each flap, up to
 //             max_downshift_window), with no missed slot in it (the layer
 //             reports missed slots in 2X only: in 3X they are the release
-//             delay probing).
-//   2X -> 3X  p90 work > two periods, or upshift_late_events missed slots,
+//             delay probing), and at least nine frames in ten judged.
+//   2X -> 3X  p90 value > two periods, or upshift_late_events missed slots,
 //             over the last upshift_window (0.75 s).
 //
 // Never within min_dwell of the previous switch, and samples within settle of
@@ -182,10 +238,24 @@ enum class AdaptiveReason : std::uint32_t {
     enabled = 5,      // adaptive turned on or off (caller's record)
 };
 
+// Which cost bounds the application, by the p90s: 1 CPU, 2 GPU, 0 neither
+// measured.
+enum class AdaptiveLimiter : std::uint32_t { none = 0, cpu = 1, gpu = 2 };
+
 struct AdaptiveStats {
+    // p90 of the judged value, max(cpu, gpu); -1 without judged frames.
     Nanoseconds p90{-1};
+    // Judged frames.
     std::uint32_t samples{};
     std::uint32_t late{};
+    // Each component on its own, -1 without samples.
+    Nanoseconds cpu_p90{-1};
+    Nanoseconds gpu_p90{-1};
+    Nanoseconds latency_p90{-1};
+    // Frames seen, and those of them with a GPU figure.
+    std::uint32_t frames{};
+    std::uint32_t gpu_samples{};
+    AdaptiveLimiter limiter{AdaptiveLimiter::none};
 };
 
 struct AdaptiveDecision {
@@ -201,7 +271,12 @@ public:
 
     // Starts (or restarts) in `mode` at `now`; the dwell counts from here.
     void start(std::uint32_t mode, Nanoseconds now) noexcept;
-    void add_work(Nanoseconds at, Nanoseconds work) noexcept;
+    // One application frame: its CPU time and its GPU time (negative: not
+    // measured). A negative CPU time is ignored.
+    void add_frame(Nanoseconds at, Nanoseconds cpu, Nanoseconds gpu) noexcept;
+    // One frame's pipeline latency, release to first synthetic written.
+    // Diagnostic, and the fallback for frames without a GPU figure.
+    void add_latency(Nanoseconds at, Nanoseconds latency) noexcept;
     void add_late(Nanoseconds at, std::uint32_t count = 1) noexcept;
     [[nodiscard]] AdaptiveDecision evaluate(
         Nanoseconds now, Nanoseconds period) const noexcept;
@@ -224,10 +299,15 @@ private:
     Nanoseconds last_switch_{};
     Nanoseconds last_downshift_{-1};
     Nanoseconds downshift_window_{};
-    std::array<Nanoseconds, kWorkSamples> work_at_{};
-    std::array<Nanoseconds, kWorkSamples> work_{};
-    std::size_t work_count_{};
-    std::size_t work_next_{};
+    std::array<Nanoseconds, kWorkSamples> frame_at_{};
+    std::array<Nanoseconds, kWorkSamples> cpu_{};
+    std::array<Nanoseconds, kWorkSamples> gpu_{};
+    std::size_t frame_count_{};
+    std::size_t frame_next_{};
+    std::array<Nanoseconds, kWorkSamples> latency_at_{};
+    std::array<Nanoseconds, kWorkSamples> latency_{};
+    std::size_t latency_count_{};
+    std::size_t latency_next_{};
     std::array<Nanoseconds, kLateEvents> late_at_{};
     std::size_t late_count_{};
     std::size_t late_next_{};

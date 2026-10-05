@@ -132,6 +132,14 @@ public:
 
     [[nodiscard]] HRESULT wait_for_idle() noexcept;
 
+    // DCS VR Control (0004): the GPU time of this swapchain's copies into
+    // the runtime's images that have completed since the last call, in
+    // nanoseconds (two timestamps around each copy list on the layer's
+    // queue, read back without waiting). Part of the layer's own GPU cost
+    // per application frame, for adaptive 2X/3X. Zero where the queue
+    // cannot time.
+    [[nodiscard]] std::int64_t consume_copy_gpu_nanoseconds() noexcept;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

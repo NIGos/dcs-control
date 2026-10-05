@@ -213,6 +213,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     add_library(xrfg_d3d12_history STATIC
         src/d3d11/d3d11_d3d12_interop.cpp
         src/d3d11/d3d11_bridge.cpp
+        src/d3d11/frame_gpu_timer.cpp
         src/vulkan/vulkan_d3d12_interop.cpp
         src/d3d12/d3d12_history.cpp
         src/d3d12/d3d12_frame_synthesizer.cpp
@@ -815,6 +816,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-frame-gen"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_frame_gen.cmake")
         set_tests_properties(xrfg_layer_adaptive_frame_gen PROPERTIES TIMEOUT 120)
+        # DCS VR Control (0004): adaptive control judges throughput, not
+        # pipeline latency. An application whose frames take far longer end to
+        # end than either its CPU or its GPU needs per frame goes to 2X; one
+        # whose GPU cannot hold two periods stays in 3X.
+        foreach(case down gpu)
+            add_test(
+                NAME xrfg_layer_adaptive_throughput_${case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DADAPTIVE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-throughput-${case}"
+                    "-DCASE=${case}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_throughput.cmake")
+            set_tests_properties(xrfg_layer_adaptive_throughput_${case} PROPERTIES TIMEOUT 120)
+        endforeach()
         # Adaptive starting in 2X with the deeper pipeline off still reserves
         # 3X's synthetic ring (the call chain expects two synthetic slots
         # whenever adaptive_frame_gen=1), and the scenarios hold as they are.

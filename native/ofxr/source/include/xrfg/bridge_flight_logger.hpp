@@ -177,20 +177,35 @@ enum class BridgeFlightOperation : std::uint32_t {
     // had headroom for 2X, 2 its p90 work was over two display periods in
     // 2X, 3 2X missed slots, 4 the ini's triple_frame_gen changed, 5 adaptive
     // turned on (a=0) or off (b=0). a= the multiplier before, b= after, c= the
-    // p90 work in microseconds that decided it (0 when not measured).
+    // p90 in microseconds that decided it (0004: of max(CPU, GPU) per
+    // application frame, see adaptive_throughput; 0 when not measured).
     adaptive_switch,
     // DCS VR Control. Once a second while the presenter runs: result= the
-    // frame multiplier, plus 10 under adaptive control; a= the p90 of the
-    // application's work over that second in microseconds (release to first
-    // synthetic written, so CPU and GPU), 0 without samples; b= samples in
-    // bits 0-15, missed slots in bits 16-31; c= the display time correction
-    // in microseconds.
+    // frame multiplier, plus 10 under adaptive control; a= the p90 over that
+    // second of the value adaptive control judges, max(CPU, GPU) per
+    // application frame (see adaptive_throughput), in microseconds, 0
+    // without samples; b= judged frames in bits 0-15, missed slots in bits
+    // 16-31; c= the display time correction in microseconds.
     latency_status,
     // DCS VR Control. The display time the application is told moved: result=
     // the median residual that moved it, real presentation minus told, in
     // microseconds (signed); a= the correction before, b= after, both in
     // microseconds; c= the shape (0 2X, 1 2X deep, 2 3X).
     display_time_correction,
+    // DCS VR Control (0004). Once a second under adaptive control, beside
+    // latency_status, over the same second; all times p90s in microseconds,
+    // 0 without samples.
+    //   result=1: a= CPU per application frame (its interval less what it
+    //     spent blocked in the layer), b= GPU per application frame (the
+    //     application's frame on its own context or queue plus the layer's
+    //     synthesis and copies), c= the limiter (1 CPU, 2 GPU, 0 neither
+    //     measured) plus 10 x the GPU source (0 none, 1 D3D11 context
+    //     bracket, 2 D3D12 queue bracket).
+    //   result=2: a= the application's own GPU bracket, b= the layer's GPU
+    //     time per application frame (synthesis and bridge copies), c= the
+    //     pipeline latency, release to first synthetic written (what the
+    //     first version of adaptive control judged; diagnostic now).
+    adaptive_throughput,
 };
 
 struct BridgeFlightToken {
@@ -235,6 +250,16 @@ public:
     void event(
         BridgeFlightOperation operation,
         std::int64_t result = 0,
+        std::uint64_t a = 0,
+        std::uint64_t b = 0,
+        std::uint64_t c = 0) noexcept;
+
+    // DCS VR Control (0004): an instant record that carries a duration
+    // measured elsewhere (a GPU span) in its dur_us column.
+    void timed_event(
+        BridgeFlightOperation operation,
+        std::int64_t result,
+        std::uint64_t duration_us,
         std::uint64_t a = 0,
         std::uint64_t b = 0,
         std::uint64_t c = 0) noexcept;

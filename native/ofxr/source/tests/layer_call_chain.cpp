@@ -19,7 +19,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <condition_variable>
 #include <deque>
+#include <functional>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -171,6 +173,30 @@ bool g_display_latency_mode = false;
 // time it is told must again be its real frame's.
 bool g_adaptive_latency_mode = false;
 int g_simulated_render_ms = 0;
+// dcs-throughput-down / dcs-throughput-gpu (DCS VR Control, 0004):
+// dcs-adaptive's shape, starting in 3X, with the application's CPU and GPU
+// time per frame set apart - CPU by a sleep from the frame's start, GPU by a
+// wait on its own queue that a simulated GPU signals g_throughput_gpu_ms
+// after the previous frame's GPU work or the submission, whichever is later
+// (an application that submits as it records). Neither waits for its queue,
+// so the two overlap as they do in a real title. -down: CPU 5 and GPU 6 ms;
+// measured with the test's and the layer's own overhead on WARP that is
+// 10-13 ms of CPU and 11-15 ms of GPU (the layer's synthesis included),
+// under 85% of two of the fake's 10 ms periods (17 ms) - the live case was
+// CPU 15, GPU 18 at 90 Hz, where the margin is the same 85%: adaptive
+// control must move it to 2X. -gpu: GPU 23 ms, over two periods (the live
+// case's 25 ms at 90 Hz): it must stay in 3X. The fake cannot make a
+// pipeline latency far beyond the frame's GPU time - the layer's own part of
+// it is a few milliseconds on WARP - so the latency-40 case itself is the
+// controller's unit test (xrfg_latency_control_tests).
+bool g_throughput_mode = false;
+// Where each throughput frame's time went on the test's side, in ms: before
+// begin, begin, the wait thread's join, the CPU sleep, the swapchain calls,
+// xrEndFrame. Printed with the result: a loaded machine shows here.
+std::vector<std::array<double, 7>> g_throughput_phases;
+bool g_throughput_expect_downshift = false;
+int g_throughput_cpu_ms = 0;
+int g_throughput_gpu_ms = 0;
 std::mutex g_told_mutex;
 std::vector<std::pair<float, XrTime>> g_told_by_pose;
 bool g_flight_simulator_mode = false;
@@ -546,6 +572,154 @@ void pace_like_a_display() {
         }
     }
 }
+
+void precise_sleep(std::chrono::nanoseconds duration);
+
+// DCS VR Control (0004): the dcs-throughput scenarios' wait thread, made
+// once. Run behaves as a std::thread running the job (join() included): on
+// this thread when one is given, on a thread of its own otherwise.
+class PersistentWaitThread {
+public:
+    PersistentWaitThread() : thread_([this] { loop(); }) {}
+    PersistentWaitThread(const PersistentWaitThread&) = delete;
+    PersistentWaitThread& operator=(const PersistentWaitThread&) = delete;
+    ~PersistentWaitThread() {
+        {
+            std::scoped_lock lock(mutex_);
+            stop_ = true;
+        }
+        condition_.notify_all();
+        thread_.join();
+    }
+    class Run {
+    public:
+        Run(PersistentWaitThread* owner, std::function<void()> job) : owner_(owner) {
+            if (owner_ != nullptr) {
+                std::scoped_lock lock(owner_->mutex_);
+                owner_->job_ = std::move(job);
+                owner_->done_ = false;
+                owner_->condition_.notify_all();
+            } else {
+                thread_ = std::thread(std::move(job));
+            }
+        }
+        Run(const Run&) = delete;
+        Run& operator=(const Run&) = delete;
+        void join() {
+            if (owner_ != nullptr) {
+                std::unique_lock lock(owner_->mutex_);
+                owner_->condition_.wait(lock, [&] { return owner_->done_; });
+            } else if (thread_.joinable()) {
+                thread_.join();
+            }
+        }
+
+    private:
+        PersistentWaitThread* owner_{};
+        std::thread thread_;
+    };
+
+private:
+    void loop() {
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            condition_.wait(lock, [&] { return stop_ || static_cast<bool>(job_); });
+            if (stop_) {
+                return;
+            }
+            auto job = std::move(job_);
+            job_ = nullptr;
+            lock.unlock();
+            job();
+            lock.lock();
+            done_ = true;
+            condition_.notify_all();
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    std::function<void()> job_;
+    bool done_{true};
+    bool stop_{};
+    std::thread thread_;
+};
+std::unique_ptr<PersistentWaitThread> g_persistent_wait_thread;
+
+// DCS VR Control (0004): a GPU that takes a set time per frame, for the
+// dcs-throughput scenarios. submit() puts a wait on the application's queue
+// for a fence value this thread signals once the work would be done: a set
+// time after the later of the submission and the previous frame's work.
+class GpuWorkSimulator {
+public:
+    bool initialize() {
+        if (!g_device || !g_queue ||
+            FAILED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence_.GetAddressOf())))) {
+            return false;
+        }
+        thread_ = std::thread([this] { run(); });
+        return true;
+    }
+    GpuWorkSimulator() = default;
+    GpuWorkSimulator(const GpuWorkSimulator&) = delete;
+    GpuWorkSimulator& operator=(const GpuWorkSimulator&) = delete;
+    ~GpuWorkSimulator() {
+        {
+            std::scoped_lock lock(mutex_);
+            stop_ = true;
+        }
+        condition_.notify_all();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+        // Nothing may stay blocked on the queue behind a value never signalled.
+        if (fence_) {
+            fence_->Signal(next_value_);
+        }
+    }
+    bool submit(std::chrono::nanoseconds work) {
+        const auto now = std::chrono::steady_clock::now();
+        std::uint64_t value = 0;
+        {
+            std::scoped_lock lock(mutex_);
+            const auto start = std::max(now, last_done_);
+            last_done_ = start + work;
+            value = next_value_++;
+            pending_.emplace_back(value, last_done_);
+        }
+        condition_.notify_one();
+        return SUCCEEDED(g_queue->Wait(fence_.Get(), value));
+    }
+
+private:
+    void run() {
+        for (;;) {
+            std::unique_lock lock(mutex_);
+            condition_.wait(lock, [&] { return stop_ || !pending_.empty(); });
+            if (stop_) {
+                return;
+            }
+            const auto [value, done] = pending_.front();
+            const auto now = std::chrono::steady_clock::now();
+            if (now < done) {
+                lock.unlock();
+                precise_sleep(done - now);
+                continue;
+            }
+            pending_.pop_front();
+            lock.unlock();
+            fence_->Signal(value);
+        }
+    }
+    ComPtr<ID3D12Fence> fence_;
+    std::thread thread_;
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    std::deque<std::pair<std::uint64_t, std::chrono::steady_clock::time_point>> pending_;
+    std::chrono::steady_clock::time_point last_done_{};
+    std::uint64_t next_value_{1};
+    bool stop_{};
+};
+std::unique_ptr<GpuWorkSimulator> g_gpu_simulator;
 
 // A sleep that is not rounded up to the system tick.
 void precise_sleep(std::chrono::nanoseconds duration) {
@@ -2168,7 +2342,8 @@ int main(int argc, char** argv) {
             "d3d11-double-wide|steamvr-inline|steamvr-presenter|"
             "flight-simulator|uevr-pipelined-time|inverted-fov|"
             "d3d11-inverted-fov|d3d11-single-threaded|vulkan|swapchain-budget|"
-            "dcs|dcs-d3d11|dcs-latency|dcs-adaptive|d3d11-bridge|"
+            "dcs|dcs-d3d11|dcs-latency|dcs-adaptive|dcs-throughput-down|"
+            "dcs-throughput-gpu|d3d11-bridge|"
             "d3d11-bridge-acquire-ahead|d3d11-bridge-unsubmitted]\n";
         return EXIT_FAILURE;
     }
@@ -2181,6 +2356,17 @@ int main(int argc, char** argv) {
         (argc == 4 && std::strcmp(argv[3], "d3d11-bridge") == 0);
     g_adaptive_latency_mode =
         argc == 4 && std::strcmp(argv[3], "dcs-adaptive") == 0;
+    {
+        const bool throughput_down =
+            argc == 4 && std::strcmp(argv[3], "dcs-throughput-down") == 0;
+        const bool throughput_gpu =
+            argc == 4 && std::strcmp(argv[3], "dcs-throughput-gpu") == 0;
+        g_throughput_mode = throughput_down || throughput_gpu;
+        g_throughput_expect_downshift = throughput_down;
+        g_throughput_cpu_ms = 5;
+        g_throughput_gpu_ms = throughput_down ? 6 : 23;
+        g_adaptive_latency_mode = g_adaptive_latency_mode || g_throughput_mode;
+    }
     g_display_latency_mode = g_adaptive_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
     g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
@@ -3470,6 +3656,9 @@ int main(int argc, char** argv) {
         // has to begin that frame instead of waiting for its own.
         bool sequence_succeeded = true;
         bool presenter_seen = false;
+        if (g_throughput_mode) {
+            g_persistent_wait_thread = std::make_unique<PersistentWaitThread>();
+        }
         XrFrameState pending{XR_TYPE_FRAME_STATE};
         sequence_succeeded =
             XR_SUCCEEDED(wait_frame(session, &frame_wait_info, &pending));
@@ -3488,7 +3677,22 @@ int main(int argc, char** argv) {
             };
             bool ok = true;
             if (overlapping) {
-                std::thread wait_thread(wait_next);
+                // dcs-throughput: the frame's GPU work goes in as it starts.
+                const auto frame_started = std::chrono::steady_clock::now();
+                if (g_throughput_mode && g_gpu_simulator) {
+                    ok = g_gpu_simulator->submit(
+                        std::chrono::milliseconds(g_throughput_gpu_ms));
+                }
+                const double submit_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - frame_started).count();
+                // dcs-throughput: a thread made once, not one per frame. A new
+                // thread waits for the loader lock to attach to every DLL in
+                // the process, and with WARP busy that wait alone ran to a p90
+                // of 20-100 ms a frame - the test application's own
+                // throughput, which these scenarios set.
+                PersistentWaitThread::Run wait_thread(
+                    g_throughput_mode ? g_persistent_wait_thread.get() : nullptr,
+                    wait_next);
                 while (!wait_started.load(std::memory_order_acquire)) {
                     std::this_thread::yield();
                 }
@@ -3497,15 +3701,48 @@ int main(int argc, char** argv) {
                 } else {
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 }
-                ok = XR_SUCCEEDED(begin_frame(session, &frame_begin_info));
+                const auto ms_since = [](std::chrono::steady_clock::time_point& mark) {
+                    const auto now = std::chrono::steady_clock::now();
+                    const double value =
+                        std::chrono::duration<double, std::milli>(now - mark).count();
+                    mark = now;
+                    return value;
+                };
+                auto mark = frame_started + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double, std::milli>(submit_ms));
+                std::array<double, 7> phases{};
+                phases[0] = submit_ms;
+                phases[1] = ms_since(mark);
+                ok = XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) && ok;
+                phases[2] = ms_since(mark);
                 wait_thread.join();
+                phases[3] = ms_since(mark);
                 if (g_simulated_render_ms > 0) {
                     precise_sleep(std::chrono::milliseconds(g_simulated_render_ms));
                 }
-                ok = ok && XR_SUCCEEDED(next_wait_result) &&
-                    capture_fresh_application_image() &&
-                    submit_frame(pending.predictedDisplayTime) &&
-                    wait_for_queue_idle();
+                if (g_throughput_mode) {
+                    // The CPU's share, from the frame's start; the queue is
+                    // never waited for, so the GPU's runs beside it.
+                    precise_sleep(frame_started +
+                        std::chrono::milliseconds(g_throughput_cpu_ms) -
+                        std::chrono::steady_clock::now());
+                    phases[4] = ms_since(mark);
+                    ok = ok && XR_SUCCEEDED(next_wait_result) &&
+                        XR_SUCCEEDED(acquire_image(swapchain, &acquire_info, &acquired_index)) &&
+                        XR_SUCCEEDED(wait_image(swapchain, &image_wait_info)) &&
+                        XR_SUCCEEDED(release_image(swapchain, &release_info));
+                    phases[5] = ms_since(mark);
+                    ok = ok && submit_frame(pending.predictedDisplayTime);
+                    phases[6] = ms_since(mark);
+                    if (g_gpu_simulator) {
+                        g_throughput_phases.push_back(phases);
+                    }
+                } else {
+                    ok = ok && XR_SUCCEEDED(next_wait_result) &&
+                        capture_fresh_application_image() &&
+                        submit_frame(pending.predictedDisplayTime) &&
+                        wait_for_queue_idle();
+                }
             } else {
                 ok = XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) &&
                     capture_fresh_application_image() &&
@@ -3614,7 +3851,30 @@ int main(int argc, char** argv) {
         bool adaptive_downshift_seen = false;
         bool adaptive_upshift_seen = false;
         bool adaptive_moved_after = false;
-        if (g_adaptive_latency_mode) {
+        // dcs-throughput: 3X until adaptive control moves it, or for long
+        // enough that it would have (dwell 5 s, a 3 s window after a 1 s
+        // settle, and room for a loaded machine).
+        int throughput_frames = 0;
+        if (g_throughput_mode) {
+            g_gpu_simulator = std::make_unique<GpuWorkSimulator>();
+            sequence_succeeded = sequence_succeeded && g_gpu_simulator->initialize();
+            const auto until = std::chrono::steady_clock::now() +
+                std::chrono::seconds(g_throughput_expect_downshift ? 30 : 15);
+            while (sequence_succeeded && !adaptive_downshift_seen &&
+                   std::chrono::steady_clock::now() < until) {
+                sequence_succeeded = run_frame(true);
+                ++throughput_frames;
+                adaptive_downshift_seen =
+                    pending.predictedDisplayPeriod == kFakeDisplayPeriod * 2;
+            }
+            // A few frames in the new shape, then the queue is let go.
+            for (int index = 0; sequence_succeeded && index < 10; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            g_gpu_simulator.reset();
+            sequence_succeeded = sequence_succeeded && wait_for_queue_idle();
+            g_persistent_wait_thread.reset();
+        } else if (g_adaptive_latency_mode) {
             int phase = 0;
             for (int index = 0; sequence_succeeded && phase < 2 && index < 1500;
                  ++index) {
@@ -3684,6 +3944,49 @@ int main(int argc, char** argv) {
         const std::uint32_t off_thread =
             g_off_thread_frame_calls.load(std::memory_order_relaxed);
         bool valid = false;
+        if (g_throughput_mode) {
+            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                violations == 0 &&
+                adaptive_downshift_seen == g_throughput_expect_downshift;
+            if (!valid) {
+                std::cerr << "DCS throughput validation failed: sequence="
+                          << sequence_succeeded << " teardown=" << teardown_succeeded
+                          << " promoted=" << presenter_seen << " violations=" << violations
+                          << " downshift=" << adaptive_downshift_seen << " expected="
+                          << g_throughput_expect_downshift << " frames=" << throughput_frames
+                          << " cpu=" << g_throughput_cpu_ms << " gpu=" << g_throughput_gpu_ms
+                          << "\n  test-side p50/p90 ms (gpu submit, pre-begin, begin, join, cpu, swapchain, end):";
+                for (std::size_t phase = 0; phase < 7; ++phase) {
+                    std::vector<double> values;
+                    for (const auto& frame : g_throughput_phases) values.push_back(frame[phase]);
+                    std::sort(values.begin(), values.end());
+                    if (!values.empty()) {
+                        std::cerr << ' ' << values[values.size() / 2] << '/'
+                               << values[values.size() * 9 / 10];
+                    }
+                }
+                std::cerr << '\n';
+                return EXIT_FAILURE;
+            }
+            {
+                std::cout << "  test-side p50/p90 ms (gpu submit, pre-begin, begin, join, cpu, swapchain, end):";
+                for (std::size_t phase = 0; phase < 7; ++phase) {
+                    std::vector<double> values;
+                    for (const auto& frame : g_throughput_phases) values.push_back(frame[phase]);
+                    std::sort(values.begin(), values.end());
+                    if (!values.empty()) {
+                        std::cout << ' ' << values[values.size() / 2] << '/'
+                               << values[values.size() * 9 / 10];
+                    }
+                }
+                std::cout << '\n';
+            }
+            std::cout << "OpenXR DCS throughput test passed: CPU " << g_throughput_cpu_ms
+                      << " ms, GPU " << g_throughput_gpu_ms << " ms per frame, "
+                      << (adaptive_downshift_seen ? "3X -> 2X" : "held 3X") << " after "
+                      << throughput_frames << " frames\n";
+            return EXIT_SUCCESS;
+        }
         if (g_display_latency_mode) {
             // Every real frame of the settled stretch went to the runtime
             // for exactly the display time the application was told when it
