@@ -115,7 +115,17 @@ struct ConfiguredNvidiaOptions {
 // DCS VR Control (0006). `[ofxr] late_frame_skip`: in 3X, on a runtime other
 // than SteamVR, a first synthetic that keeps reaching the runtime late is not
 // made while that lasts, and its slot re-presents the previous real frame on
-// time instead. On unless set to 0. Read once per session.
+// time instead. Read once per session.
+//
+// DCS VR Control (0009): off unless set to 1. A skipped first synthetic turns
+// 3X's 90 fresh frames a second into 60 (two of every three slots), and on a
+// live DCS flight the skip, once on, held for minutes: its exit test needed
+// the first synthetic ready three periods after release, which a pipelined
+// application whose frame took 36-40 ms from release to synthesis never
+// was. The deeper pipeline now takes as many slots as that latency needs
+// (xrfg::latency::TripleDepth), and the skip, where it is turned on, engages
+// only once that depth is exhausted - a last resort for an application that
+// has fallen below a third of the refresh rate.
 [[nodiscard]] bool read_late_frame_skip(
     const std::filesystem::path& module_directory) noexcept;
 

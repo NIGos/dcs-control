@@ -216,6 +216,13 @@ int main(int argc, char** argv) {
             520,
             640,
             900);
+        // DCS VR Control (0009): a scene change.
+        enabled.event(
+            xrfg::BridgeFlightOperation::scene_change,
+            33640,
+            3,
+            2ULL | (1ULL << 16),
+            44444);
         enabled.shutdown();
 
         const std::string log = read(log_path);
@@ -271,6 +278,10 @@ int main(int argc, char** argv) {
                 log.find("op=adaptive_throughput result=5 dur_us=0 a=520 b=640 c=900") !=
                     std::string::npos,
             "bridge log is missing the 0007 probe and throughput records");
+        require(
+            log.find("op=scene_change result=33640 dur_us=0 a=3 b=65538 c=44444") !=
+                std::string::npos,
+            "bridge log is missing the 0009 scene change record");
 
         std::cout << "Bridge flight logger tests passed.\n";
         return 0;

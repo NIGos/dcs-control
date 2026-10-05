@@ -284,7 +284,8 @@ std::size_t display_time_mode(
         if (!deep_pipeline || triple_depth_slots == 0) {
             return 2;
         }
-        return triple_depth_slots >= 2 ? 4 : 3;
+        // DCS VR Control (0009): up to four slots, modes 3 to 6.
+        return 2U + std::min(triple_depth_slots, TripleDepth::kMaxSlots);
     }
     return deep_pipeline ? 1 : 0;
 }
@@ -375,6 +376,13 @@ Nanoseconds rebase_display_time_correction(
     return corrector.correction;
 }
 
+void restart_display_time_learning(DisplayTimeCorrector& corrector) noexcept {
+    corrector.learned.fill(-1);
+    corrector.count = 0;
+    corrector.pending_step = 0;
+    corrector.skip = DisplayTimeCorrector::kSettleSamples;
+}
+
 Nanoseconds rebase_display_time_for_depth(
     DisplayTimeCorrector& corrector,
     std::size_t new_mode,
@@ -422,6 +430,17 @@ void AdaptiveFrameGenController::start(std::uint32_t mode, Nanoseconds now) noex
     probe_started_ = -1;
     probe_interval_ = config_.probe_interval;
     next_probe_at_ = now + probe_interval_;
+    quiet_until_ = -1; // 0009
+}
+
+void AdaptiveFrameGenController::scene_changed(Nanoseconds now) noexcept {
+    // DCS VR Control (0009): see the declaration.
+    const std::uint32_t mode = mode_;
+    start(mode, now);
+    quiet_until_ = now + config_.scene_settle;
+    // The dwell is behind it: the ordinary rules decide from quiet_until_.
+    last_switch_ = quiet_until_ - std::max(config_.min_dwell, config_.settle);
+    next_probe_at_ = quiet_until_ + config_.scene_probe_delay;
 }
 
 void AdaptiveFrameGenController::add_late_leaders(
@@ -512,6 +531,8 @@ AdaptiveStats AdaptiveFrameGenController::stats(
 AdaptiveStats AdaptiveFrameGenController::stats_between(
     Nanoseconds from, Nanoseconds now) const noexcept {
     static_assert(kWorkSamples == 512);
+    // DCS VR Control (0009): nothing from a scene's settle.
+    from = std::max(from, quiet_until_);
     AdaptiveStats result{};
     const auto inside = [&](Nanoseconds at) { return at > from && at <= now; };
     std::array<Nanoseconds, kWorkSamples> values{};
@@ -572,12 +593,15 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
         return decision;
     }
     const Nanoseconds two_periods = period * 2;
+    // DCS VR Control (0009): a new scene settles first.
+    const bool quiet = now < quiet_until_;
     if (mode_ > 2) {
         decision.threshold = static_cast<Nanoseconds>(
             config_.downshift_fraction * static_cast<double>(two_periods));
         decision.stats = stats(now, downshift_window_);
-        if (now - last_switch_ < config_.min_dwell ||
-            now - (last_switch_ + config_.settle) < downshift_window_) {
+        if (quiet || now - last_switch_ < config_.min_dwell ||
+            now - (last_switch_ + config_.settle) < downshift_window_ ||
+            (quiet_until_ >= 0 && now - quiet_until_ < downshift_window_)) {
             return decision;
         }
         // Nine frames in ten judged: frames with no evidence at all must not
@@ -646,7 +670,7 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
         }
         return decision;
     }
-    if (now - last_switch_ < config_.min_dwell) {
+    if (quiet || now - last_switch_ < config_.min_dwell) {
         return decision;
     }
     if (decision.stats.late >= config_.upshift_late_episodes) {

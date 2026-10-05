@@ -862,8 +862,9 @@ void probe_tests() {
         require(run.started[0] - start >= 20 * kSecond && run.started[0] - start < 20 * kSecond + 4 * kPeriod,
             "after the probe interval in a stable 3X");
         require(run.kept.size() == 1 && run.failed.empty(), "the window held");
-        require(run.kept[0] - run.started[0] >= 2500 * kMillisecond &&
-                run.kept[0] - run.started[0] < 2500 * kMillisecond + 3 * kPeriod,
+        // DCS VR Control (0009): a three-second window.
+        require(run.kept[0] - run.started[0] >= 3000 * kMillisecond &&
+                run.kept[0] - run.started[0] < 3000 * kMillisecond + 3 * kPeriod,
             "kept at the end of the window");
         require(run.other_switch < 0 && controller.mode() == 2, "and 2X stays");
         require(!controller.probing() && controller.probe_interval() == 20 * kSecond, "the interval is the base one");
@@ -880,9 +881,10 @@ void probe_tests() {
             std::to_string(run.started.size()) + "/" + std::to_string(run.failed.size()));
         require(run.kept.empty() && run.other_switch < 0, "never kept, never another switch");
         for (std::size_t i = 0; i < run.failed.size(); ++i) {
-            require(run.failed[i] - run.started[i] < kSecond,
+            // DCS VR Control (0009): a settle of a second.
+            require(run.failed[i] - run.started[i] < 1500 * kMillisecond,
                 "back to 3X quickly: " + std::to_string(run.failed[i] - run.started[i]));
-            require(run.failed[i] - run.started[i] >= 500 * kMillisecond, "not before the probe's settle");
+            require(run.failed[i] - run.started[i] >= 1000 * kMillisecond, "not before the probe's settle");
         }
         const Nanoseconds expected[] = {40 * kSecond, 80 * kSecond, 120 * kSecond, 120 * kSecond};
         for (std::size_t i = 0; i < 4; ++i) {
@@ -1135,6 +1137,150 @@ void gpu_busy_tests() {
 // ---------------------------------------------------------------------------
 // DCS VR Control (0007): 3X's deeper pipeline.
 
+// DCS VR Control (0009): the live flight of 2026-10-05 23:22, light mission
+// -> heavy mission -> the light one reloaded, at the controller's level.
+void scene_change_tests() {
+    const Nanoseconds start = 70 * kSecond;
+    AdaptiveConfig config;
+    config.probe = true;
+    {
+        require(!scene_change_gap(999 * kMillisecond), "under a second is a hitch");
+        require(scene_change_gap(kSecond) && scene_change_gap(25 * kSecond), "a second or more is a scene");
+    }
+    {
+        // Light mission: 3X reads 20 ms of work a frame (the headroom rule's
+        // 18.9 ms keeps it there), and two probes fail on missed slots - the
+        // interval backs off to 80 s, as it had at the heavy mission's load.
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start;
+        auto light = drive_probes(controller, now, 70 * kSecond, 20 * kMillisecond, 19 * kMillisecond, 3);
+        require(light.failed.size() == 2 && controller.probe_interval() == 80 * kSecond,
+            "two failures: 80 s: " + std::to_string(controller.probe_interval()));
+        require(controller.mode() == 3, "3X");
+        // The mission load: 25 s without a frame, then the scene change.
+        now += 25 * kSecond;
+        const Nanoseconds changed = now;
+        controller.scene_changed(now);
+        require(controller.probe_interval() == 20 * kSecond, "the backoff is gone");
+        require(controller.downshift_window() == AdaptiveConfig{}.downshift_window, "and the flap record");
+        require(controller.next_probe_at() == changed + config.scene_settle + config.scene_probe_delay,
+            "first probe a settle and a delay later");
+        require(controller.mode() == 3, "the mode stays");
+        // The first two seconds: frames of 46-215 ms and missed slots - none
+        // of it judged or counted.
+        while (now < changed + config.scene_settle - kPeriod) {
+            now += 3 * kPeriod;
+            controller.add_frame(now, 180 * kMillisecond, 46 * kMillisecond);
+            controller.add_late(now);
+            const auto decision = controller.evaluate(now, kPeriod);
+            require(decision.target == 0, "nothing decided while the scene settles");
+        }
+        // The reloaded light mission holds 2X (the probe keeps it) at most
+        // a few seconds past the settle, instead of 80 s later.
+        auto after = drive_probes(controller, now, 20 * kSecond, 20 * kMillisecond, 19 * kMillisecond, 0);
+        require(after.started.size() == 1, "one probe after the scene change");
+        require(after.started[0] - changed <= config.scene_settle + config.scene_probe_delay + 4 * kPeriod,
+            "within six seconds of the load: " + std::to_string(after.started[0] - changed));
+        require(after.kept.size() == 1 && controller.mode() == 2, "kept: 2X at 45");
+    }
+    {
+        // Without the scene change the same reload waits out the 80 s
+        // backoff (what the flight did: no probe in the 31 s it lasted).
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start;
+        drive_probes(controller, now, 70 * kSecond, 20 * kMillisecond, 19 * kMillisecond, 3);
+        now += 25 * kSecond;
+        auto after = drive_probes(controller, now, 31 * kSecond, 20 * kMillisecond, 19 * kMillisecond, 0);
+        require(after.started.empty(), "0008: no probe in the reloaded mission's 31 s");
+    }
+    {
+        // A mission start in 2X: the load's first frames (p90 46-215 ms,
+        // missed slots) sent 2X to 3X within half a second every time. Now
+        // they are not counted, and a scene 2X holds stays in 2X.
+        AdaptiveFrameGenController controller(config);
+        controller.start(2, start);
+        Nanoseconds now = start + 30 * kSecond;
+        controller.scene_changed(now);
+        const Nanoseconds changed = now;
+        for (int i = 0; i < 20; ++i) {
+            now += 2 * kPeriod;
+            controller.add_frame(now, 46 * kMillisecond + i * kMillisecond, 30 * kMillisecond);
+            controller.add_late(now);
+            require(controller.evaluate(now, kPeriod).target == 0, "the transient decides nothing");
+        }
+        Nanoseconds first_switch = -1;
+        while (now < changed + 15 * kSecond) {
+            now += 2 * kPeriod;
+            controller.add_frame(now, 15 * kMillisecond, 19 * kMillisecond);
+            const auto decision = controller.evaluate(now, kPeriod);
+            if (decision.target != 0 && first_switch < 0) {
+                first_switch = now;
+            }
+        }
+        require(first_switch < 0 && controller.mode() == 2, "2X holds after the transient");
+        // And a scene that really is too heavy for 2X goes to 3X as soon as
+        // the settle is over.
+        controller.scene_changed(now);
+        const Nanoseconds again = now;
+        Nanoseconds upshift = -1;
+        while (now < again + 5 * kSecond && upshift < 0) {
+            now += 2 * kPeriod;
+            controller.add_frame(now, 28 * kMillisecond, 26 * kMillisecond);
+            const auto decision = controller.evaluate(now, kPeriod);
+            if (decision.target == 3) {
+                upshift = now;
+                controller.switched(3, now, decision.reason);
+            }
+        }
+        require(upshift >= again + config.scene_settle &&
+                upshift < again + config.scene_settle + kSecond,
+            "too heavy: 3X right after the settle: " + std::to_string(upshift - again));
+    }
+    {
+        // In 3X with headroom (2X's 45 at 13 ms of work): 2X a full
+        // downshift window after the settle - quickly, not after a dwell.
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        Nanoseconds now = start + 3 * kSecond;
+        controller.add_frame(now, 13 * kMillisecond, 13 * kMillisecond);
+        controller.switched(3, now); // a switch just before the load
+        controller.scene_changed(now);
+        const Nanoseconds changed = now;
+        Nanoseconds downshift = -1;
+        while (now < changed + 10 * kSecond && downshift < 0) {
+            now += 3 * kPeriod;
+            controller.add_frame(now, 13 * kMillisecond, 13 * kMillisecond);
+            const auto decision = controller.evaluate(now, kPeriod);
+            if (decision.target == 2) {
+                downshift = now;
+                require(decision.reason == AdaptiveReason::headroom, "on the headroom rule");
+            }
+        }
+        const Nanoseconds expected = changed + config.scene_settle + AdaptiveConfig{}.downshift_window;
+        require(downshift >= expected && downshift < expected + 4 * kPeriod,
+            "2X a settle and a window after the load: " + std::to_string(downshift - changed));
+    }
+    {
+        // The display time correction keeps its value and measures again,
+        // forgetting what the heavy mission's shapes taught.
+        DisplayTimeCorrector corrector;
+        corrector.correction = 4 * kPeriod;
+        corrector.learned[4] = 4 * kPeriod;
+        corrector.learned[2] = 5 * kPeriod;
+        corrector.count = 12;
+        corrector.pending_step = -1;
+        restart_display_time_learning(corrector);
+        require(corrector.correction == 4 * kPeriod, "the correction in force stays");
+        require(corrector.count == 0 && corrector.pending_step == 0 &&
+                corrector.skip == DisplayTimeCorrector::kSettleSamples, "measured again");
+        for (const auto value : corrector.learned) {
+            require(value < 0, "nothing learned is kept");
+        }
+    }
+}
+
 void triple_depth_tests() {
     {
         TripleDepth depth;
@@ -1168,15 +1314,96 @@ void triple_depth_tests() {
         require(asked && depth.pending && seen == 2 * TripleDepth::kWindow,
             "three late in thirty, twice, asks for a second slot");
         require(!depth.observe_leader(true), "nothing counted while one is pending");
+        require(!depth.exhausted(), "a pending slot is depth still to come");
         require(depth.take(true, true, true) && depth.slots == 2 && depth.inserted == 2, "second slot");
+        // DCS VR Control (0009): a window with every first synthetic late
+        // (the live heavy mission at two slots) asks for the next at once,
+        // up to four.
+        for (std::uint32_t slot = 3; slot <= TripleDepth::kMaxSlots; ++slot) {
+            require(!depth.exhausted(), "slots left: not exhausted");
+            seen = 0;
+            asked = false;
+            for (std::uint32_t i = 0; i < TripleDepth::kWindow && !asked; ++i, ++seen) {
+                asked = depth.observe_leader(true);
+            }
+            require(asked && seen == TripleDepth::kWindow,
+                "one window of late first synthetics asks for slot " + std::to_string(slot));
+            require(depth.take(true, true, true) && depth.slots == slot, "slot taken");
+        }
+        require(TripleDepth::kMaxSlots == 4, "four slots: five periods for a first synthetic");
+        require(depth.exhausted(), "every slot taken: exhausted");
         for (std::uint32_t i = 0; i < 3 * TripleDepth::kWindow; ++i) {
-            require(!depth.observe_leader(true), "two is the most");
+            require(!depth.observe_leader(true), "four is the most");
         }
         depth.arm(true, 3);
-        require(depth.pending && depth.slots == 0, "a new shape starts over");
-        require(depth.take(true, true, true) && depth.inserted == 3 && depth.slots == 1, "re-armed by a new shape");
+        require(depth.pending && depth.slots == 0 && !depth.exhausted(), "a new shape starts over");
+        require(depth.take(true, true, true) && depth.inserted == 5 && depth.slots == 1, "re-armed by a new shape");
         depth.arm(true, 2);
         require(!depth.active && !depth.observe_leader(true), "inactive outside 3X");
+        require(depth.exhausted(), "no depth to take outside 3X: the skip may judge");
+        depth.arm(false, 3);
+        require(depth.exhausted(), "nor in shallow 3X");
+    }
+    {
+        // DCS VR Control (0009): nine late of thirty, then on time - a burst
+        // under the fast threshold - asks for nothing on its own.
+        TripleDepth depth;
+        depth.arm(true, 3);
+        require(depth.take(true, true, true), "first slot");
+        bool asked = false;
+        for (std::uint32_t i = 0; i < TripleDepth::kWindow; ++i) {
+            asked = depth.observe_leader(i < TripleDepth::kGrowLateFast - 1) || asked;
+        }
+        for (std::uint32_t i = 0; i < 3 * TripleDepth::kWindow; ++i) {
+            asked = depth.observe_leader(false) || asked;
+        }
+        require(!asked && depth.slots == 1, "a burst under the fast threshold is a hitch");
+    }
+    {
+        // DCS VR Control (0009): off SteamVR a first synthetic is late for
+        // the depth by its slack, past half a period. The live flight's
+        // light mission at two slots: written ~2 ms after its hand-over,
+        // shown (0-4 missed a second) - on time. At one slot 10-13 ms after,
+        // 29 missed a second - late. Light2 / heavy at two slots: the frame
+        // took 36-40 ms against 33.3, written 3-7 ms after - late from 5.6.
+        require(!triple_depth_leader_late(4 * kMillisecond, kPeriod), "written before: on time");
+        require(!triple_depth_leader_late(-2 * kMillisecond, kPeriod), "2 ms after: shown");
+        require(!triple_depth_leader_late(-kPeriod / 2, kPeriod), "half a period: still on time");
+        require(triple_depth_leader_late(-kPeriod / 2 - 1, kPeriod), "past half a period: late");
+        require(triple_depth_leader_late(-7 * kMillisecond, kPeriod), "7 ms after: late");
+        require(triple_depth_leader_late(-12 * kMillisecond, kPeriod), "12 ms after: late");
+        require(triple_depth_leader_late(-kPeriod, kPeriod), "a slot with nothing queued: late");
+        require(!triple_depth_leader_late(-21 * kMillisecond, 0), "no period: nothing judged");
+        require(triple_depth_leader_late(4 * kMillisecond, kPeriod, true), "handed over late: late");
+        // Fed a heavy mission's samples, the depth grows from two slots to
+        // three within a window, and stays once they are on time.
+        TripleDepth depth;
+        depth.arm(true, 3);
+        require(depth.take(true, true, true), "first slot");
+        const auto feed = [&](Nanoseconds slack, std::uint32_t frames) {
+            bool asked = false;
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                asked = depth.observe_leader(triple_depth_leader_late(slack, kPeriod)) || asked;
+                if (depth.pending) {
+                    require(depth.take(true, true, true), "taken");
+                }
+            }
+            return asked;
+        };
+        require(feed(-12 * kMillisecond, TripleDepth::kWindow) && depth.slots == 2, "one slot short: a second");
+        require(feed(-7 * kMillisecond, TripleDepth::kWindow) && depth.slots == 3, "heavy: a third");
+        require(!feed(4 * kMillisecond, 10 * TripleDepth::kWindow) && depth.slots == 3, "on time: holds");
+    }
+    {
+        // The display time modes follow the slots: 3X's own shape without
+        // one, then one mode per slot, up to four.
+        require(display_time_mode(3, true, 0) == 2, "no slot: 3X's own");
+        require(display_time_mode(3, true, 1) == 3 && display_time_mode(3, true, 2) == 4,
+            "one and two slots as before");
+        require(display_time_mode(3, true, 3) == 5 && display_time_mode(3, true, 4) == 6,
+            "three and four");
+        require(display_time_mode(3, true, 9) == DisplayTimeCorrector::kModes - 1, "capped");
+        require(display_time_mode(3, false, 4) == 2, "shallow 3X has no depth");
     }
     {
         // The release delay keeps the depth's period in hand.
@@ -1306,7 +1533,7 @@ void late_skip_tests() {
         // While on, a frame that was prepared before it engaged is not judged.
         require(skip.observe_leader(now, true).transition == LateSkipTransition::none,
             "first synthetics while on are ignored");
-        // Ready every time: leaves after two good windows, not before the dwell.
+        // Ready every time: leaves at the first good window past the dwell.
         const Nanoseconds entered = now;
         int ready_frames = 0;
         while (skip.active() && ready_frames < 2000) {
@@ -1316,7 +1543,7 @@ void late_skip_tests() {
         }
         require(!skip.active() && step.transition == LateSkipTransition::left, "leaves once there is room");
         require(now - entered >= LateSkipConfig{}.min_dwell, "not before the dwell");
-        require(ready_frames >= 60, "two good windows at least: " + std::to_string(ready_frames));
+        require(ready_frames >= 30, "a good window at least: " + std::to_string(ready_frames));
         require(ready_frames <= 120, "and soon after the dwell: " + std::to_string(ready_frames));
     }
     {
@@ -1338,10 +1565,40 @@ void late_skip_tests() {
             }
             return last;
         };
-        require(window(30).transition == LateSkipTransition::none, "one good window is not enough");
-        require(window(20).transition == LateSkipTransition::none && skip.active(), "a bad one resets");
-        require(window(28).transition == LateSkipTransition::none, "good again: one");
-        require(window(29).transition == LateSkipTransition::left && !skip.active(), "two in a row: leaves");
+        // DCS VR Control (0009): one window with 24 of 30 that would have
+        // been ready is enough (0006: two windows of 28).
+        require(window(20).transition == LateSkipTransition::none && skip.active(), "20 of 30 holds it");
+        require(window(23).transition == LateSkipTransition::none && skip.active(), "23 of 30 holds it");
+        require(window(24).transition == LateSkipTransition::left && !skip.active(), "24 of 30: leaves");
+    }
+    {
+        // DCS VR Control (0009): the live heavy mission - the skip on, three
+        // to eleven of thirty skipped slots that would have been ready, for a
+        // minute - stays on (it cannot help); once the deeper pipeline makes
+        // them ready (26-30 of 30), it lets go within a window of the dwell.
+        LateFrameSkipController skip;
+        Nanoseconds now = start;
+        for (int i = 0; i < 30; ++i) {
+            now += frame;
+            skip.observe_leader(now, true);
+        }
+        require(skip.active(), "engaged");
+        const std::uint32_t heavy_ready[] = {0, 0, 1, 11, 0, 3, 2, 0, 3, 0};
+        for (const std::uint32_t ready : heavy_ready) {
+            for (std::uint32_t i = 0; i < 30; ++i) {
+                now += frame;
+                skip.observe_skipped(now, i < ready);
+            }
+        }
+        require(skip.active(), "never ready: stays on");
+        int frames = 0;
+        while (skip.active() && frames < 300) {
+            now += frame;
+            skip.observe_skipped(now, frames % 15 != 0); // 28 of 30
+            ++frames;
+        }
+        require(!skip.active() && frames == 30, "ready again: off after one window, " +
+            std::to_string(frames));
     }
     {
         // Flapping: back within the flap window doubles the dwell, up to the
@@ -1422,6 +1679,7 @@ int main() {
         blocked_interval_tests();
         gpu_busy_tests();
         triple_depth_tests();
+        scene_change_tests(); // 0009
         std::cout << "Latency control tests passed\n";
         return 0;
     } catch (const std::exception& error) {

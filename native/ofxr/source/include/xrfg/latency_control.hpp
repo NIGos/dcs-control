@@ -20,6 +20,8 @@
 //   GpuBusyMeter               (0007) GPU busy time per application frame
 //                              from the scheduler's running-time counters
 //   TripleDepth                (0007) the 3X deeper pipeline's one-slot shift
+//   SceneChange                (0009) a stall of the application (a mission
+//                              load) that starts every adaptive state over
 //
 // All times are nanoseconds on one monotonic timeline the caller chooses.
 
@@ -207,11 +209,19 @@ struct SubmissionTally {
 //              and never sooner than the dwell after entering
 // The dwell starts at min_dwell and doubles, up to max_dwell, when the skip
 // comes back within flap_window of leaving; a full flap_window off resets it.
+//
+// DCS VR Control (0009): off unless `[ofxr] late_frame_skip=1`, and then the
+// last resort: under 3X's deeper pipeline the layer feeds it only once
+// TripleDepth has taken all its slots (more depth fixes lateness without
+// losing a frame; the skip loses one in three). And it lets go sooner: one
+// window with 24 of 30 skipped slots that would have been ready (0006: two
+// windows of 28). A live flight's skip held for 60 s with the application
+// at 30 frames a second because the stricter test was never met.
 struct LateSkipConfig {
     std::uint32_t window_frames{30};
     std::uint32_t enter_late{6};
-    std::uint32_t exit_ready{28};
-    std::uint32_t exit_windows{2};
+    std::uint32_t exit_ready{24};
+    std::uint32_t exit_windows{1};
     Nanoseconds min_dwell{3 * kSecond};
     Nanoseconds max_dwell{24 * kSecond};
     Nanoseconds flap_window{15 * kSecond};
@@ -308,14 +318,16 @@ struct DisplayTimeCorrector {
     // pipeline. DCS VR Control (0008): five - 3X's deeper pipeline is keyed
     // by the slots it has actually taken (one or two), and 3X with the
     // deeper pipeline armed but no slot taken yet is 3X's own shape.
-    static constexpr std::size_t kModes = 5;
+    // DCS VR Control (0009): seven, the deeper pipeline taking up to four
+    // slots (TripleDepth::kMaxSlots).
+    static constexpr std::size_t kModes = 7;
 
     Nanoseconds correction{0};
     std::array<Nanoseconds, kWindowSamples> window{};
     std::size_t count{};
     std::uint32_t skip{};
     Nanoseconds pending_step{};
-    std::array<Nanoseconds, kModes> learned{-1, -1, -1, -1, -1};
+    std::array<Nanoseconds, kModes> learned{-1, -1, -1, -1, -1, -1, -1};
     std::size_t mode{};
     // DCS VR Control (0008): the display period of the last observation,
     // for a rebase made where the presenter's period is not known (a new
@@ -327,7 +339,8 @@ struct DisplayTimeCorrector {
 
 // 0: 2X shallow, 1: 2X with the deeper pipeline, 2: 3X, 3 (0007): 3X with
 // the deeper pipeline. DCS VR Control (0008): 3X's deeper pipeline by the
-// slots it has taken (TripleDepth::slots): 3 with one, 4 with two, and 2 -
+// slots it has taken (TripleDepth::slots): 3 with one, 4 with two (0009: 5
+// with three, 6 with four), and 2 -
 // 3X's own shape, which it is - while none is taken. 0007 keyed it on the
 // configuration alone, so a session in which no slot could be taken (every
 // real frame carrying a quad layer, say) learned and kept "deep" figures for
@@ -360,6 +373,13 @@ Nanoseconds rebase_display_time_correction(
     Nanoseconds old_virtual_period,
     Nanoseconds new_virtual_period,
     Nanoseconds period) noexcept;
+
+// DCS VR Control (0009): a scene change (see SceneChange). The correction in
+// force stays - it is the pipeline's shape, which the scene does not change -
+// but it is measured again from the next real frame, and nothing learned in
+// another shape is restored by a later switch: what a heavy mission's frames
+// taught is not what the next mission's will.
+void restart_display_time_learning(DisplayTimeCorrector& corrector) noexcept;
 
 // DCS VR Control (0008): 3X's deeper pipeline took (`slots_added` > 0) or
 // lost (< 0, a new presenter) slots: every real frame from here lands that
@@ -480,15 +500,32 @@ struct AdaptiveConfig {
     // starts again from probe_interval once 2X has held past flap_window. A
     // probe leaves the headroom rule's own flap record (the doubling of
     // downshift_window) as it was.
+    //
+    // DCS VR Control (0009): the probe's settle is a second and its window
+    // three (0007: half a second of two and a half). And the evidence it is
+    // judged on changed: a synthetic handed over before it was written was
+    // a missed slot at once, but the runtime waits for it on the layer's own
+    // queue and shows it if it is written in time - on the live flight both
+    // probes failed within 0.7 s on 2 such "episodes" while the headset
+    // reported no missed frame at all in either window. Now only one still
+    // unwritten at the next slot counts (see the layer's missed slots).
     bool probe{false};
     Nanoseconds probe_interval{20 * kSecond};
     Nanoseconds probe_max_interval{120 * kSecond};
-    Nanoseconds probe_window{2500 * kMillisecond};
-    Nanoseconds probe_settle{500 * kMillisecond};
+    Nanoseconds probe_window{3 * kSecond};
+    Nanoseconds probe_settle{1 * kSecond};
     std::uint32_t probe_fail_episodes{2};
     Nanoseconds probe_lookback{3 * kSecond};
     double probe_impossible_fraction{1.4};
     double probe_impossible_gpu_load{1.0};
+
+    // DCS VR Control (0009): after a scene change (scene_changed()), nothing
+    // is judged or counted for scene_settle - the new scene's first frames
+    // stream textures and compile shaders, and on a live flight they sent
+    // every mission start to 3X within half a second (p90s of 46-215 ms) -
+    // and the first probe comes scene_probe_delay after that.
+    Nanoseconds scene_settle{2 * kSecond};
+    Nanoseconds scene_probe_delay{4 * kSecond};
 };
 
 enum class AdaptiveReason : std::uint32_t {
@@ -581,6 +618,16 @@ public:
         std::uint32_t to,
         Nanoseconds now,
         AdaptiveReason reason = AdaptiveReason::none) noexcept;
+    // DCS VR Control (0009): the application stalled long enough to be a
+    // new scene (see SceneChange). Starts over in the mode it is in, as if
+    // the session had just begun there, except that the dwell is behind it:
+    // every sample, missed slot and late first synthetic is forgotten, the
+    // probe's backoff and the headroom rule's flap record are cleared, and
+    // after scene_settle the ordinary rules decide at once (3X -> 2X as soon
+    // as a full downshift_window has been seen, the first probe
+    // scene_probe_delay later).
+    void scene_changed(Nanoseconds now) noexcept;
+    [[nodiscard]] Nanoseconds quiet_until() const noexcept { return quiet_until_; }
     // DCS VR Control (0007): the caller acted on a probe event that moves
     // nothing (AdaptiveProbeEvent::kept and ::skipped).
     void probe_kept(Nanoseconds now) noexcept;
@@ -640,6 +687,9 @@ private:
     Nanoseconds next_probe_at_{};
     double projected_gpu_load_{-1.0};
     Nanoseconds projected_gpu_load_at_{};
+    // DCS VR Control (0009): nothing is decided before this, and nothing
+    // before it is counted (scene_changed()).
+    Nanoseconds quiet_until_{-1};
     // Missed-slot episodes after `from`, up to `now`.
     [[nodiscard]] std::uint32_t late_episodes_since(
         Nanoseconds from, Nanoseconds now) const noexcept;
@@ -805,11 +855,26 @@ private:
 // kGrowLate or more of a window of kWindow of them, in kGrowWindows windows
 // in a row, so that one hitch (a frame of 90 ms late three first synthetics
 // at once) does not add a period of latency for good - one more slot is
-// taken the same way, up to kMaxSlots: with two, the first synthetic has the whole
-// three-period cycle, which is all an application that holds 3X at all can
-// need. Slack beyond what the frames use is not given back by removing a
-// slot but by the release delay, which keeps one period of it in hand
-// (triple_slack_for_tuner).
+// taken the same way, up to kMaxSlots. Slack beyond what the frames use is
+// not given back by removing a slot but by the release delay, which keeps one
+// period of it in hand (triple_slack_for_tuner).
+//
+// DCS VR Control (0009): up to four slots, not two. 0007 reasoned that with
+// two the first synthetic has the whole three-period cycle, "all an
+// application that holds 3X at all can need" - true of its rate, not of its
+// latency. A pipelined application starts a frame before the previous one's
+// GPU work is done: on a live DCS flight at 30 frames a second (33.5 ms
+// apart) a frame took 33 ms from release to its first synthetic in a light
+// mission and 36-40 ms in a heavy one and right after a reload. With two
+// slots (33.3 ms) the light mission just made it and the others never did:
+// every first synthetic went out late, the late-frame skip took over and
+// the headset saw 60 distinct frames a second at 30 real ones. Four slots
+// give the first synthetic five periods (55.6 ms at 90 Hz). A window with
+// kGrowLateFast or more late takes the next slot at once (a sustained
+// shortfall shows in every first synthetic); otherwise kGrowLate in
+// kGrowWindows windows in a row, so one hitch does not add a period.
+// Slots are given back only by a new shape: a switch, a new presenter, or a
+// scene change (the application stalling drains the queue).
 //
 // It is not done by holding every first synthetic until it is a period old
 // (2X's deeper pipeline): under a pipelined application there is no frame to
@@ -822,10 +887,11 @@ private:
 // late-frame skip's one synthetic) is waiting or not yet there, when there
 // is a frame to re-present.
 struct TripleDepth {
-    static constexpr std::uint32_t kMaxSlots = 2;
+    static constexpr std::uint32_t kMaxSlots = 4;
     static constexpr std::uint32_t kWindow = 30;
     static constexpr std::uint32_t kGrowLate = 3;
     static constexpr std::uint32_t kGrowWindows = 2;
+    static constexpr std::uint32_t kGrowLateFast = 10;
 
     bool active{};               // 3X with the deeper pipeline in force
     bool pending{};              // a slot is wanted
@@ -855,9 +921,10 @@ struct TripleDepth {
             return false;
         }
         late_windows = window_late >= kGrowLate ? late_windows + 1 : 0;
+        const bool fast = window_late >= kGrowLateFast; // 0009
         window = 0;
         window_late = 0;
-        const bool grow = late_windows >= kGrowWindows;
+        const bool grow = fast || late_windows >= kGrowWindows;
         if (grow) {
             late_windows = 0;
         }
@@ -880,7 +947,47 @@ struct TripleDepth {
         late_windows = 0;
         return true;
     }
+    // DCS VR Control (0009): every slot it can take is taken and none is
+    // wanted - only then may the late-frame skip judge lateness.
+    [[nodiscard]] bool exhausted() const noexcept {
+        return !active || (!pending && slots >= kMaxSlots);
+    }
 };
+
+// ---------------------------------------------------------------------------
+// DCS VR Control (0009): a scene change.
+//
+// DCS World loads a mission with its render loop stopped: on a live flight the
+// application's xrEndFrame calls were 22-34 s apart at each load (and 1.8-
+// 2.2 s apart at a mission's end), and the frames after it streamed and
+// compiled for seconds. Everything the latency controls had learned belonged
+// to the scene before: adaptive control switched to 3X on the first frames'
+// p90 (46-215 ms) within half a second of every mission start, the probe was
+// backed off to 80 s by the previous mission's failures, the late-frame skip
+// stayed on, and 3X's deeper pipeline counted slots the drained queue no
+// longer had. A gap between two of the application's xrEndFrame calls of
+// kSceneChangeGap or more starts all of them over.
+inline constexpr Nanoseconds kSceneChangeGap = 1 * kSecond;
+
+[[nodiscard]] constexpr bool scene_change_gap(Nanoseconds gap) noexcept {
+    return gap >= kSceneChangeGap;
+}
+
+// DCS VR Control (0009): whether a first synthetic was late for the deeper
+// pipeline's purposes, off SteamVR: handed over late (`handed_late`, as 0007
+// judged it - a slot that came with nothing queued is that too), or written
+// too long after its hand-over, by its slack sample (written before its
+// hand-over, negative after; see lead_slack_with_lateness). 0007 judged the
+// hand-over alone, so a first synthetic handed over on time and written long
+// after - what the runtime then waits for, and misses its slot on - never
+// asked for depth. Late past half a period: on the live flight first synthetics
+// written up to 2 ms after their hand-over were shown (the headset missed
+// 0-4 frames a second), and ones written 10-13 ms after missed (29 a
+// second).
+[[nodiscard]] constexpr bool triple_depth_leader_late(
+    Nanoseconds slack, Nanoseconds period, bool handed_late = false) noexcept {
+    return handed_late || (period > 0 && slack < -(period / 2));
+}
 
 // The release delay's slack sample in 3X with the deeper pipeline: a period
 // of the measured slack is the depth itself and is not given back as delay,

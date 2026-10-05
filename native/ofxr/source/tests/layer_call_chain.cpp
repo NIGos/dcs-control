@@ -232,6 +232,25 @@ int g_triple_deep_jitter_us = 0;
 // 2), never as the deeper one (3 or 4) - checked by layer_triple_deep.cmake.
 bool g_triple_deep_quad_mode = false;
 int g_simulated_render_us = 0;
+// dcs-triple-scenes (DCS VR Control, 0009): the live flight of 2026-10-05
+// 23:22 in 3X with the deeper pipeline and the late-frame skip at its
+// default (off): a light mission (13 ms of render a frame, as
+// dcs-triple-deep), a heavy one whose frame takes longer from release to its
+// GPU's end than three periods while the application still holds a third of
+// the rate - 10 ms of render, then 18 ms of GPU work the CPU does not wait
+// for (g_late_gpu_ms), about 30 ms plus synthesis against the 30 ms two
+// slots give the first synthetic - then a 1.5 s stall (a mission load: a
+// scene change) and the light mission again. Every phase's steady tail must
+// show every slot fresh: no slot re-presented, no first synthetic late. With
+// 0008's two-slot cap the heavy phase could not be (every first synthetic
+// late, the skip on: 60 fresh frames of 90 on the headset).
+// dcs-adaptive-scenes (0009): adaptive 2X/3X starting in 2X, light (4 ms),
+// the stall, three frames of 120 ms (the new scene's first frames), light
+// again. The transient must not send 2X to 3X (0008 did, within half a
+// second of every mission start): no switch in the scene's settle.
+bool g_scenes_mode = false;
+bool g_scenes_adaptive = false;
+int g_late_gpu_ms = 0;
 // dcs-throughput-down / dcs-throughput-gpu (DCS VR Control, 0004):
 // dcs-adaptive's shape, starting in 3X, with the application's CPU and GPU
 // time per frame set apart - CPU by a sleep from the frame's start, GPU by a
@@ -2504,7 +2523,8 @@ int main(int argc, char** argv) {
             "dcs-throughput-gpu|d3d11-bridge|"
             "d3d11-bridge-acquire-ahead|d3d11-bridge-unsubmitted|"
             "d3d11-bridge-fallback|dcs-late-skip|dcs-triple-deep|"
-            "dcs-triple-deep-jitter|dcs-triple-deep-quad]\n";
+            "dcs-triple-deep-jitter|dcs-triple-deep-quad|dcs-triple-scenes|"
+            "dcs-adaptive-scenes]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2527,6 +2547,11 @@ int main(int argc, char** argv) {
             argc == 4 && std::strcmp(argv[3], "dcs-triple-deep-quad") == 0;
         g_triple_deep_mode = steady || jitter || g_triple_deep_quad_mode;
         g_triple_deep_jitter_us = jitter ? 3000 : 0;
+        // DCS VR Control (0009).
+        g_scenes_adaptive =
+            argc == 4 && std::strcmp(argv[3], "dcs-adaptive-scenes") == 0;
+        g_scenes_mode = g_scenes_adaptive ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-triple-scenes") == 0);
     }
     {
         const bool throughput_down =
@@ -2540,7 +2565,7 @@ int main(int argc, char** argv) {
         g_adaptive_latency_mode = g_adaptive_latency_mode || g_throughput_mode;
     }
     g_display_latency_mode = g_adaptive_latency_mode || g_late_skip_mode ||
-        g_triple_deep_mode ||
+        g_triple_deep_mode || g_scenes_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
     g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
@@ -2597,8 +2622,9 @@ int main(int argc, char** argv) {
             g_frames_per_application_frame = 3;
             g_deep_pipeline = true;
         }
+        // DCS VR Control (0009): off unless the ini says 1, as the layer.
         g_late_skip_expected = GetPrivateProfileIntW(
-            L"ofxr", L"late_frame_skip", 1, ini.wstring().c_str()) != 0;
+            L"ofxr", L"late_frame_skip", 0, ini.wstring().c_str()) != 0;
         // Adaptive 2X/3X reserves 3X's ring from the start, on a binding 3X
         // covers - any but a D3D11 session left on the interop.
         if (GetPrivateProfileIntW(
@@ -4112,6 +4138,18 @@ int main(int argc, char** argv) {
                     if (g_gpu_simulator) {
                         g_throughput_phases.push_back(phases);
                     }
+                } else if (g_late_gpu_ms > 0 && g_gpu_simulator) {
+                    // DCS VR Control (0009): dcs-triple-scenes' heavy phase.
+                    // The frame's GPU work goes in as its CPU part ends and
+                    // is not waited for: the frame is done on the GPU that
+                    // long after its xrEndFrame, while the next one renders.
+                    ok = ok && XR_SUCCEEDED(next_wait_result) &&
+                        g_gpu_simulator->submit(
+                            std::chrono::milliseconds(g_late_gpu_ms)) &&
+                        XR_SUCCEEDED(acquire_image(swapchain, &acquire_info, &acquired_index)) &&
+                        XR_SUCCEEDED(wait_image(swapchain, &image_wait_info)) &&
+                        XR_SUCCEEDED(release_image(swapchain, &release_info)) &&
+                        submit_frame(pending.predictedDisplayTime);
                 } else {
                     ok = ok && XR_SUCCEEDED(next_wait_result) &&
                         capture_fresh_application_image() &&
@@ -4214,7 +4252,8 @@ int main(int argc, char** argv) {
         // agreeing windows of thirty real frames), and in 3X for the queue
         // to reach its depth first, then until it has.
         const int kOverlappingFrames =
-            (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode) ? 0
+            (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode ||
+             g_scenes_mode) ? 0
             : g_display_latency_mode
                 ? (g_frames_per_application_frame > 2 ? 300 : 160)
                 : 8;
@@ -4225,7 +4264,7 @@ int main(int argc, char** argv) {
         constexpr int kSettleBound = 400;
         int settle_frames = 0;
         if (g_display_latency_mode && !g_adaptive_latency_mode &&
-            !g_late_skip_mode && !g_triple_deep_mode) {
+            !g_late_skip_mode && !g_triple_deep_mode && !g_scenes_mode) {
             settle_frames = run_until_settled(kSettleBound);
         }
         // dcs-triple-deep (0007): 14 s of a steady application, the last 8
@@ -4248,6 +4287,54 @@ int main(int argc, char** argv) {
                 }
             }
             g_simulated_render_us = 0;
+        }
+        // dcs-triple-scenes / dcs-adaptive-scenes (0009): where each phase
+        // ends in the records: light, heavy (the light one's end again in
+        // the adaptive case), the stall, the light one after it.
+        std::array<std::size_t, 4> scene_marks{};
+        const auto scene_mark = [&] {
+            std::scoped_lock lock(g_end_records_mutex);
+            return g_end_records.size();
+        };
+        if (g_scenes_mode) {
+            g_gpu_simulator = std::make_unique<GpuWorkSimulator>();
+            sequence_succeeded = sequence_succeeded && g_gpu_simulator->initialize();
+            const int light_us = g_scenes_adaptive ? 4'000 : 13'000;
+            g_simulated_render_us = light_us;
+            for (int index = 0; sequence_succeeded && index < (g_scenes_adaptive ? 300 : 300);
+                 ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            scene_marks[0] = scene_mark();
+            if (!g_scenes_adaptive) {
+                g_simulated_render_us = 20'000;
+                g_late_gpu_ms = 26;
+                for (int index = 0; sequence_succeeded && index < 420; ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+                g_late_gpu_ms = 0;
+                sequence_succeeded = sequence_succeeded && wait_for_queue_idle();
+            }
+            scene_marks[1] = scene_mark();
+            // The mission load: the application stops calling frame
+            // functions for a second and a half.
+            precise_sleep(std::chrono::milliseconds(1500));
+            scene_marks[2] = scene_mark();
+            if (g_scenes_adaptive) {
+                // The new scene's first frames.
+                g_simulated_render_us = 120'000;
+                for (int index = 0; sequence_succeeded && index < 3; ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+            }
+            g_simulated_render_us = light_us;
+            for (int index = 0; sequence_succeeded && index < 330; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            scene_marks[3] = scene_mark();
+            g_simulated_render_us = 0;
+            g_gpu_simulator.reset();
+            sequence_succeeded = sequence_succeeded && wait_for_queue_idle();
         }
         // dcs-late-skip (0006): where each phase starts in the records.
         std::size_t late_skip_heavy_from = 0;
@@ -4416,6 +4503,120 @@ int main(int argc, char** argv) {
                       << " ms, GPU " << g_throughput_gpu_ms << " ms per frame, "
                       << (adaptive_downshift_seen ? "3X -> 2X" : "held 3X") << " after "
                       << throughput_frames << " frames\n";
+            return EXIT_SUCCESS;
+        }
+        if (g_scenes_mode) {
+            // 0009: each phase's steady tail (the last 300 submissions, three
+            // seconds at the fake's 100 Hz) shows a fresh frame in every slot
+            // - nothing re-presented, nothing empty, two synthetics for each
+            // real frame - and nothing over the run goes out of order.
+            std::vector<EndFrameRecord> records;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                records = g_end_records;
+            }
+            std::vector<std::pair<float, XrTime>> told;
+            {
+                std::scoped_lock lock(g_told_mutex);
+                told = g_told_by_pose;
+            }
+            const auto told_for = [&](float pose_x) -> XrTime {
+                for (const auto& [pose, time] : told) {
+                    if (pose == pose_x) {
+                        return time;
+                    }
+                }
+                return -1;
+            };
+            std::size_t unordered = 0;
+            XrTime last_told = 0;
+            for (const EndFrameRecord& record : records) {
+                if (record.layer_count == 0 ||
+                    (record.target != SubmittedTarget::current &&
+                     record.target != SubmittedTarget::synthetic)) {
+                    continue;
+                }
+                const XrTime time = told_for(record.poses[0].position.x);
+                if (time >= 0) {
+                    unordered += time < last_told ? 1U : 0U;
+                    last_told = std::max(last_told, time);
+                }
+            }
+            struct Tail {
+                std::size_t repeats{};
+                std::size_t empty{};
+                std::size_t real{};
+                std::size_t synthetic{};
+            };
+            const auto tail = [&](std::size_t end) {
+                Tail result{};
+                end = std::min(end, records.size());
+                const std::size_t from = end > 300 ? end - 300 : 0;
+                for (std::size_t index = from; index < end; ++index) {
+                    const EndFrameRecord& record = records[index];
+                    if (record.layer_count == 0) {
+                        ++result.empty;
+                        continue;
+                    }
+                    const bool repeat = index > 0 &&
+                        record.target == SubmittedTarget::current &&
+                        records[index - 1].target == SubmittedTarget::current &&
+                        records[index - 1].poses[0].position.x ==
+                            record.poses[0].position.x;
+                    if (repeat) {
+                        ++result.repeats;
+                    } else if (record.target == SubmittedTarget::synthetic) {
+                        ++result.synthetic;
+                    } else if (record.target == SubmittedTarget::current) {
+                        ++result.real;
+                    }
+                }
+                return result;
+            };
+            std::vector<std::pair<const char*, Tail>> tails;
+            if (!g_scenes_adaptive) {
+                tails.emplace_back("light", tail(scene_marks[0]));
+                tails.emplace_back("heavy", tail(scene_marks[1]));
+            }
+            // The last few submissions are the teardown's.
+            tails.emplace_back("light again", tail(scene_marks[3] > 6 ? scene_marks[3] - 6 : 0));
+            bool tails_valid = true;
+            std::ostringstream summary;
+            for (const auto& [name, value] : tails) {
+                summary << ' ' << name << ": real " << value.real << " synthetic "
+                        << value.synthetic << " repeat " << value.repeats
+                        << " empty " << value.empty << ';';
+                if (g_scenes_adaptive) {
+                    tails_valid = tails_valid && value.repeats == 0 && value.empty == 0;
+                } else {
+                    tails_valid = tails_valid && value.repeats == 0 &&
+                        value.empty == 0 && value.real >= 90 &&
+                        value.synthetic + 2 >= 2 * value.real;
+                }
+            }
+            const XrDuration multiplier =
+                pending.predictedDisplayPeriod / kFakeDisplayPeriod;
+            const bool shape_valid = g_scenes_adaptive ? multiplier == 2 : multiplier == 3;
+            const bool valid = sequence_succeeded && teardown_succeeded &&
+                presenter_seen && violations == 0 && unordered == 0 &&
+                tails_valid && shape_valid &&
+                g_waited_display_times.empty() && !g_begun_display_time;
+            if (!valid) {
+                std::cerr << "DCS scenes validation failed: sequence="
+                          << sequence_succeeded << " teardown=" << teardown_succeeded
+                          << " promoted=" << presenter_seen
+                          << " violations=" << violations
+                          << " unordered=" << unordered
+                          << " multiplier=" << multiplier
+                          << " records=" << records.size()
+                          << " marks=" << scene_marks[0] << '/' << scene_marks[1]
+                          << '/' << scene_marks[2] << '/' << scene_marks[3]
+                          << summary.str() << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << "OpenXR DCS scenes test passed ("
+                      << (g_scenes_adaptive ? "adaptive" : "3X deep") << "):"
+                      << summary.str() << " final multiplier " << multiplier << '\n';
             return EXIT_SUCCESS;
         }
         if (g_triple_deep_mode) {

@@ -259,15 +259,16 @@ bool read_adaptive_frame_gen(
 
 bool read_late_frame_skip(
     const std::filesystem::path& module_directory) noexcept {
+    // DCS VR Control (0009): off unless set to 1.
     try {
         if (module_directory.empty()) {
-            return true;
+            return false;
         }
         const auto ini_path = module_directory / L"ofxr_bridge.ini";
         return GetPrivateProfileIntW(
-                   L"ofxr", L"late_frame_skip", 1, ini_path.c_str()) != 0;
+                   L"ofxr", L"late_frame_skip", 0, ini_path.c_str()) != 0;
     } catch (...) {
-        return true;
+        return false;
     }
 }
 

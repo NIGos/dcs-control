@@ -267,6 +267,13 @@ enum class BridgeFlightOperation : std::uint32_t {
     // is drawn), c= its area as a share of its bounding rectangle, in
     // permille. result=3: the runtime said the mask changed (a= the view).
     visibility_mask,
+    // DCS VR Control (0009). A scene change: the application's xrEndFrame
+    // calls were result milliseconds apart (a mission load), and every
+    // adaptive state started over (xrfg::latency::SceneChange). a= the frame
+    // multiplier; b= 3X deeper-pipeline slots given back (bits 0-15), the
+    // late-frame skip was on (bit 16), a probe of 2X was under way (bit 17);
+    // c= the display time correction in force, in microseconds.
+    scene_change,
 };
 
 struct BridgeFlightToken {

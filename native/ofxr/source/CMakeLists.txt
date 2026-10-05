@@ -988,6 +988,24 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_triple_deep.cmake")
             set_tests_properties(xrfg_layer_triple_deep_${deep_case} PROPERTIES TIMEOUT 120)
         endforeach()
+        # DCS VR Control (0009): light -> heavy -> a mission load -> light, as
+        # the live flight of 2026-10-05 23:22: in 3X with the deeper pipeline
+        # (every slot fresh in each phase, a third slot for the heavy one,
+        # the depth re-armed by the scene change, the late-frame skip off by
+        # default), and under adaptive 2X/3X (no switch on the new scene's
+        # first frames).
+        foreach(scene_case triple adaptive)
+            add_test(
+                NAME xrfg_layer_scene_change_${scene_case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DSCENES_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_scenes_${scene_case}.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/scene-change-${scene_case}"
+                    "-DCASE=${scene_case}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_scene_change.cmake")
+            set_tests_properties(xrfg_layer_scene_change_${scene_case} PROPERTIES TIMEOUT 150)
+        endforeach()
 
         # NVIDIA optical flow cannot initialise on the fake runtime's WARP
         # device, so an ini asking for it exercises the layer's fallback to
