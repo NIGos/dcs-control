@@ -892,6 +892,44 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
         set_tests_properties(xrfg_layer_d3d11_bridge_unsubmitted PROPERTIES TIMEOUT 60)
 
+        # DCS VR Control (0006): while generation runs the bridge leaves the
+        # runtime's images alone, and a frame that falls back to the
+        # application's own composition mid-run (a sub-image change
+        # quarantines generation) finds them caught up at its submission;
+        # and a colour swapchain no frame names never takes a history ring.
+        add_test(
+            NAME xrfg_layer_d3d11_bridge_fallback
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_logging.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-fallback"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
+        set_tests_properties(xrfg_layer_d3d11_bridge_fallback PROPERTIES TIMEOUT 60)
+
+        # DCS VR Control (0006): late submissions and the 3X late-frame skip
+        # on a runtime that paces like a display, with the skip on (the
+        # default) and turned off by the ini.
+        foreach(skip_case on off)
+            if(skip_case STREQUAL "on")
+                set(skip_ini "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_late_skip.ini")
+                set(skip_expected ON)
+            else()
+                set(skip_ini "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_late_skip_off.ini")
+                set(skip_expected OFF)
+            endif()
+            add_test(
+                NAME xrfg_layer_late_skip_${skip_case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DSKIP_INI=${skip_ini}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/late-skip-${skip_case}"
+                    "-DEXPECT_SKIP=${skip_expected}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_late_skip.cmake")
+            set_tests_properties(xrfg_layer_late_skip_${skip_case} PROPERTIES TIMEOUT 120)
+        endforeach()
+
         # NVIDIA optical flow cannot initialise on the fake runtime's WARP
         # device, so an ini asking for it exercises the layer's fallback to
         # FidelityFX: the default scenario's exact expectations only hold if

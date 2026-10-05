@@ -183,6 +183,19 @@ int main(int argc, char** argv) {
             55555,
             44444,
             2);
+        // DCS VR Control (0006): the per-second submission timing.
+        enabled.event(
+            xrfg::BridgeFlightOperation::submission_timing,
+            1,
+            (30ULL << 0) | (30ULL << 16) | (30ULL << 32),
+            20ULL << 16,
+            8500);
+        enabled.event(
+            xrfg::BridgeFlightOperation::adaptive_throughput,
+            3,
+            5850,
+            20,
+            0);
         enabled.shutdown();
 
         const std::string log = read(log_path);
@@ -224,6 +237,12 @@ int main(int argc, char** argv) {
                 log.find("op=adaptive_throughput result=1 dur_us=0 a=15000 b=18000 c=12") !=
                     std::string::npos,
             "bridge log is missing the 0004 GPU timing records");
+        require(
+            log.find("op=submission_timing result=1 dur_us=0 a=128850984990 b=1310720 c=8500") !=
+                    std::string::npos &&
+                log.find("op=adaptive_throughput result=3 dur_us=0 a=5850 b=20 c=0") !=
+                    std::string::npos,
+            "bridge log is missing the 0006 submission timing records");
 
         std::cout << "Bridge flight logger tests passed.\n";
         return 0;

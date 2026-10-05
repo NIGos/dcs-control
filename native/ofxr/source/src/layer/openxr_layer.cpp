@@ -746,6 +746,10 @@ struct LeadReadiness {
     std::atomic<std::int64_t> ready_ns{-1};
     std::atomic<std::int64_t> handed_ns{-1};
     std::atomic<bool> reported{false};
+    // DCS VR Control (0006): how long after its slot's wait returned it was
+    // handed over; stored before handed_ns. A late hand-over is late however
+    // early it was written (xrfg::latency::lead_slack_with_lateness).
+    std::atomic<std::int64_t> wait_to_handed_ns{0};
 };
 
 struct TripleSlackSink {
@@ -764,7 +768,10 @@ void report_lead_slack(LeadReadiness& lead, TripleSlackSink& sink) noexcept {
         // Drained every presenter cycle; a bound only against a presenter
         // that has stopped.
         if (sink.samples.size() < 256) {
-            sink.samples.emplace_back(lead.epoch, handed - ready);
+            sink.samples.emplace_back(
+                lead.epoch,
+                xrfg::latency::lead_slack_with_lateness(
+                    handed - ready, lead.wait_to_handed_ns.load()));
         }
     } catch (...) {
     }
@@ -955,27 +962,41 @@ struct ApplicationThroughput {
     // The layer's own GPU time per frame, averaged over the last frames:
     // synthesis and copy timings are harvested in bursts.
     std::array<std::int64_t, 8> layer_ring{};
+    // DCS VR Control (0006): the optical-flow engine waits, averaged the same
+    // way; logged, never judged.
+    std::array<std::int64_t, 8> optical_flow_ring{};
     std::size_t layer_next{};
     std::size_t layer_filled{};
-    // For adaptive_throughput result=2: the two GPU parts per frame.
+    // For adaptive_throughput result=2: the two GPU parts per frame (and,
+    // 0006, the optical-flow waits for result=3).
     struct Part {
         std::int64_t at{};
         std::int64_t app{-1};
         std::int64_t layer{-1};
+        std::int64_t optical_flow{-1};
     };
     std::array<Part, 128> parts{};
     std::size_t parts_next{};
 };
 
-// p90s of the two GPU parts over (now - span, now], for adaptive_throughput.
-[[nodiscard]] std::pair<std::int64_t, std::int64_t> throughput_part_p90s(
+// p90s of the GPU parts over (now - span, now], for adaptive_throughput: the
+// application's, the layer's shader work, and (0006) the optical-flow waits.
+struct ThroughputPartP90s {
+    std::int64_t app{-1};
+    std::int64_t layer{-1};
+    std::int64_t optical_flow{-1};
+};
+
+[[nodiscard]] ThroughputPartP90s throughput_part_p90s(
     const ApplicationThroughput& throughput,
     std::int64_t now,
     std::int64_t span) noexcept {
     std::array<std::int64_t, 128> app{};
     std::array<std::int64_t, 128> layer{};
+    std::array<std::int64_t, 128> optical_flow{};
     std::size_t app_n = 0;
     std::size_t layer_n = 0;
+    std::size_t optical_flow_n = 0;
     for (const auto& part : throughput.parts) {
         if (part.at <= now - span || part.at > now) {
             continue;
@@ -986,6 +1007,9 @@ struct ApplicationThroughput {
         if (part.layer >= 0) {
             layer[layer_n++] = part.layer;
         }
+        if (part.optical_flow >= 0) {
+            optical_flow[optical_flow_n++] = part.optical_flow;
+        }
     }
     const auto p90 = [](std::array<std::int64_t, 128>& values, std::size_t n) {
         if (n == 0) {
@@ -995,7 +1019,8 @@ struct ApplicationThroughput {
         const std::size_t rank = (n * 9 + 9) / 10;
         return values[std::max<std::size_t>(rank, 1) - 1];
     };
-    return {p90(app, app_n), p90(layer, layer_n)};
+    return {p90(app, app_n), p90(layer, layer_n),
+            p90(optical_flow, optical_flow_n)};
 }
 
 struct SessionState {
@@ -1529,11 +1554,51 @@ struct SessionState {
     // D3D11 bridge's copies - added up until that thread takes it.
     ApplicationThroughput throughput;
     std::atomic<std::int64_t> layer_gpu_ns{0};
+    // DCS VR Control (0006): the time the layer's queue waited for the NVIDIA
+    // optical-flow engine, kept out of layer_gpu_ns and logged on its own.
+    std::atomic<std::int64_t> layer_optical_flow_ns{0};
     // DCS VR Control (0004): the 3X release delay's slack samples off
     // SteamVR (LeadReadiness), and the tuner epoch they are tagged with,
     // advanced whenever the tuner is reset.
     TripleSlackSink triple_slack_sink;
     std::atomic<std::uint32_t> triple_release_epoch{0};
+    // DCS VR Control (0006): late submissions and the 3X late-frame skip.
+    //
+    // Each submission is timed from the return of the runtime's xrWaitFrame
+    // for its slot to its call into the runtime's xrEndFrame, less the pace's
+    // own deliberate hold (see xrfg::latency::kLateSubmissionThreshold), and
+    // tallied by kind for submission_timing. Presenter thread only.
+    xrfg::latency::SubmissionTally submission_tally;
+    std::chrono::steady_clock::time_point submission_tally_at{};
+    std::uint32_t skip_slots_second{};
+    std::uint32_t skip_unavailable_second{};
+    std::uint32_t skip_ready_second{};
+    // `[ofxr] late_frame_skip`. Fixed for the session.
+    bool late_frame_skip_enabled{true};
+    // The skip itself (see xrfg::latency::LateFrameSkipController): while it
+    // is on, the application's xrEndFrame makes one synthetic per frame, at
+    // the second synthetic's instant, and the presenter re-presents the
+    // previous real frame in the slot the first synthetic would have taken.
+    // The controller and the fields below are guarded by presenter_mutex;
+    // late_skip_active is what the xrEndFrame thread reads.
+    xrfg::latency::LateFrameSkipController late_skip;
+    std::atomic<bool> late_skip_active{false};
+    // The last submission was a fresh real frame, so this slot is the one a
+    // first synthetic takes in 3X.
+    bool presenter_previous_real{};
+    // The last submission was a slot the skip re-presented: a first synthetic
+    // that turns up now (a frame prepared just before the skip engaged) has
+    // had its slot, and is dropped rather than shown a slot late.
+    bool presenter_skip_slot_consumed{};
+    // The real frame the skip re-presents: the last fresh submission when
+    // that was a real frame made entirely of the layer's own projection
+    // layers (no application swapchain, no other layer kinds), and null
+    // otherwise. Reset wherever presenter_last_frame is, for the same
+    // reasons.
+    std::shared_ptr<GeneratedFrameEndInfo> presenter_skip_repeat;
+    // First synthetics handed over late in 3X, for adaptive control's status
+    // (AdaptiveStats::late_leaders); taken by the xrEndFrame thread.
+    std::atomic<std::uint32_t> adaptive_late_leaders{0};
     // Declared after everything its thread reports into, so it is destroyed
     // (and its thread joined) before them.
     std::unique_ptr<ReadinessProbe> readiness_probe;
@@ -2001,8 +2066,17 @@ struct FrameGenerationSwapchainState {
 // that adaptive control adds to the application's. nvidia_gpu_total now
 // carries the total in its dur_us column as well as in b: it read 0 there,
 // which made a log look as if synthesis was never timed.
+//
+// DCS VR Control (0006): only the shader work goes into layer_gpu_ns - the
+// pack and the final draw (xrfg::latency::split_synthesis_gpu_time). The two
+// eyes' optical flow runs on the NVIDIA optical-flow engine while the queue
+// waits for it, which costs the application's rendering nothing, and counting
+// that wait made a live DCS flight's synthesis read 7.4 ms for 1.5 ms of
+// shader work - pushing adaptive control towards 3X. The waits go into
+// layer_optical_flow_ns, logged beside it (adaptive_throughput result=3).
 void log_completed_nvidia_gpu_timings(
     std::atomic<std::int64_t>* layer_gpu_ns,
+    std::atomic<std::int64_t>* layer_optical_flow_ns,
     const std::shared_ptr<xrfg::D3D12FrameSynthesizer>& synthesizer) noexcept {
     if (!synthesizer) {
         return;
@@ -2026,9 +2100,17 @@ void log_completed_nvidia_gpu_timings(
             timing.pack_microseconds,
             timing.eye0_microseconds,
             timing.eye1_microseconds);
+        const auto split = xrfg::latency::split_synthesis_gpu_time(
+            timing.pack_microseconds,
+            timing.eye0_microseconds,
+            timing.eye1_microseconds,
+            timing.composition_microseconds,
+            timing.total_microseconds);
         if (layer_gpu_ns != nullptr) {
-            layer_gpu_ns->fetch_add(
-                static_cast<std::int64_t>(timing.total_microseconds) * 1000);
+            layer_gpu_ns->fetch_add(split.shader);
+        }
+        if (layer_optical_flow_ns != nullptr) {
+            layer_optical_flow_ns->fetch_add(split.optical_flow_wait);
         }
         xrfg::bridge_flight_logger().timed_event(
             xrfg::BridgeFlightOperation::nvidia_gpu_total,
@@ -2094,6 +2176,13 @@ enum class SwapchainEligibilityReason : std::int64_t {
     // with the deeper pipeline; it fell back to the shallow depth and armed
     // again. `detail` is the runtime's refusal, `auxiliary` the session.
     deep_pipeline_fallback = 23,
+    // DCS VR Control (0006): the D3D12 history ring (on a bridged D3D11
+    // session, a full-size copy of each image) is taken when the swapchain
+    // first arms, not at enumeration (24, `detail` the image count), and
+    // given back when the swapchain is declined or the session's budget is
+    // (25). A swapchain no projection layer ever names never holds one.
+    history_created = 24,
+    history_released = 25,
 };
 
 void log_swapchain_eligibility(
@@ -2783,6 +2872,93 @@ template <typename Initialize>
                                            : kSyntheticSlotCountShallow;
 }
 
+// DCS VR Control (0006): the D3D12 path's history ring, taken when the
+// swapchain first arms rather than when its images are enumerated. The ring
+// holds a full-size copy per slot, and enumeration cannot tell a stereo
+// view's swapchain from one no projection layer will ever name: DCS through
+// Quad Views enumerates four quad-view swapchains that are never eligible
+// (awaiting_projection_use for the whole session) and held ~132 MB of
+// history for them. Nothing reads a history before its swapchain arms: the
+// arming frame passes through, and the next frame's release is the first
+// capture either way. Callers hold the swapchain's call_mutex and the
+// session's gpu_mutex. S_FALSE: already there; a failure leaves none.
+[[nodiscard]] HRESULT ensure_swapchain_history(
+    const std::shared_ptr<SwapchainState>& state) noexcept {
+    try {
+        std::vector<ID3D12Resource*> resources;
+        {
+            std::scoped_lock lock(state->mutex);
+            if (state->d3d12_history) {
+                return S_FALSE;
+            }
+            for (const auto& image : state->enumerated_d3d12_images) {
+                resources.push_back(image.Get());
+            }
+        }
+        const auto release_state = required_release_state(*state);
+        const bool protected_content =
+            (state->create_info.createFlags &
+             XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT) != 0;
+        if (!release_state ||
+            *release_state != D3D12_RESOURCE_STATE_RENDER_TARGET ||
+            protected_content || resources.empty() ||
+            std::find(resources.begin(), resources.end(), nullptr) !=
+                resources.end() ||
+            state->session->d3d12_device == nullptr ||
+            state->session->d3d12_queue == nullptr) {
+            return E_INVALIDARG;
+        }
+        auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        const HRESULT result = history->initialize(
+            state->session->d3d12_device.Get(),
+            state->session->d3d12_queue.Get(),
+            std::span<ID3D12Resource* const>(resources.data(), resources.size()),
+            *release_state);
+        if (FAILED(result)) {
+            return result;
+        }
+        {
+            std::scoped_lock lock(state->mutex);
+            state->d3d12_history = std::move(history);
+            state->last_released_capture.reset();
+            state->last_released_motion_vectors.reset();
+        }
+        log_swapchain_eligibility(
+            state,
+            SwapchainEligibilityReason::history_created,
+            resources.size(),
+            (static_cast<std::uint64_t>(state->enumerated_image_count) << 32) |
+                state->create_info.arraySize);
+        return S_OK;
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+// DCS VR Control (0006): a swapchain that will not generate gives its history
+// back. Callers hold call_mutex and have drained the swapchain's GPU work.
+void release_swapchain_history(
+    const std::shared_ptr<SwapchainState>& state) noexcept {
+    try {
+        std::shared_ptr<xrfg::D3D12SwapchainHistory> retired;
+        {
+            std::scoped_lock lock(state->mutex);
+            if (state->session->graphics_binding != SessionGraphicsBinding::d3d12 ||
+                !state->d3d12_history || state->frame_generation) {
+                return;
+            }
+            retired = std::move(state->d3d12_history);
+            state->last_released_capture.reset();
+            state->last_released_motion_vectors.reset();
+        }
+        static_cast<void>(retired->wait_for_idle());
+        retired.reset();
+        log_swapchain_eligibility(
+            state, SwapchainEligibilityReason::history_released);
+    } catch (...) {
+    }
+}
+
 [[nodiscard]] std::shared_ptr<FrameGenerationSwapchainState>
 create_d3d12_frame_generation_swapchains(
     const std::shared_ptr<SwapchainState>& state,
@@ -2797,6 +2973,20 @@ create_d3d12_frame_generation_swapchains(
         *failure_detail = 0;
     }
     try {
+        // DCS VR Control (0006): taken now, on first use; see
+        // ensure_swapchain_history.
+        if (const HRESULT history_result = ensure_swapchain_history(state);
+            FAILED(history_result) && history_result != E_INVALIDARG) {
+            if (failure_reason != nullptr) {
+                *failure_reason =
+                    SwapchainEligibilityReason::history_initialize_failed;
+            }
+            if (failure_detail != nullptr) {
+                *failure_detail = static_cast<std::uint64_t>(
+                    static_cast<std::uint32_t>(history_result));
+            }
+            return nullptr;
+        }
         const auto& dispatch = state->session->dispatch;
         const bool is_color =
             (state->create_info.usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) != 0;
@@ -3183,6 +3373,7 @@ void release_session_generation_budget(
             // The retained repeat names private swapchains of its own.
             std::scoped_lock lock(session->presenter_mutex);
             session->presenter_last_frame.reset();
+            session->presenter_skip_repeat.reset(); // DCS VR Control (0006)
         }
         for (const auto& swapchain : find_swapchains(session)) {
             std::scoped_lock call_lock(swapchain->call_mutex);
@@ -3190,6 +3381,7 @@ void release_session_generation_budget(
             swapchain->generation_declined = true;
             drain_swapchain_gpu(swapchain);
             destroy_frame_generation_swapchains(swapchain);
+            release_swapchain_history(swapchain); // DCS VR Control (0006)
         }
     } catch (...) {
     }
@@ -3548,6 +3740,8 @@ create_vulkan_frame_generation_swapchains(
         if (!candidate) {
             state->generation_declined = true;
             log_swapchain_eligibility(state, reason, detail, auxiliary);
+            // DCS VR Control (0006): nothing will capture into it now.
+            release_swapchain_history(state);
             return !budget_refusal(reason);
         }
         {
@@ -4564,6 +4758,9 @@ XrResult layer_create_session_impl(
     state->display_time_correction_enabled =
         xrfg::implicit_layer::read_display_time_correction(
             current_layer_directory());
+    // DCS VR Control (0006).
+    state->late_frame_skip_enabled =
+        xrfg::implicit_layer::read_late_frame_skip(current_layer_directory());
     state->adaptive_ini_triple = triple_requested;
     state->vulkan_support =
         xrfg::implicit_layer::read_vulkan_support(current_layer_directory());
@@ -5667,6 +5864,7 @@ XrResult layer_destroy_swapchain_impl(XrSwapchain swapchain) {
         {
             std::scoped_lock presenter_lock(state->session->presenter_mutex);
             state->session->presenter_last_frame.reset();
+            state->session->presenter_skip_repeat.reset(); // DCS VR Control (0006)
         }
         state->session->generation_steady_state_established = false;
         xrfg::bridge_flight_logger().event(
@@ -6017,9 +6215,11 @@ XrResult layer_enumerate_swapchain_images_impl(
         }
         std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
         bool resources_changed = false;
+        bool first_enumeration = false;
         {
             std::scoped_lock lock(state->mutex);
             history = state->d3d12_history;
+            first_enumeration = state->enumerated_d3d12_images.empty();
             resources_changed = !state->enumerated_d3d12_images.empty() &&
                 (state->enumerated_d3d12_images.size() != resources.size() ||
                  !std::equal(
@@ -6038,28 +6238,19 @@ XrResult layer_enumerate_swapchain_images_impl(
                 GenerationQuarantineReason::d3d12_images_changed,
                 handle_value(state->handle));
         }
-        const bool reused_history =
-            !resources_changed && history && history->initialized();
+        // DCS VR Control (0006): no history is made here any more - it is
+        // taken when the swapchain first arms (ensure_swapchain_history), so
+        // a swapchain no projection layer names never holds one. The same
+        // images enumerated again keep whatever the swapchain has, armed or
+        // not, and an earlier refusal with them.
+        const bool reused_history = !first_enumeration && !resources_changed &&
+            (!history || history->initialized());
         if (!reused_history) {
             history.reset();
         }
         const auto release_state = required_release_state(*state);
         const bool protected_content =
             (state->create_info.createFlags & XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT) != 0;
-        HRESULT history_result = S_OK;
-        bool history_attempted = false;
-        if (!history && release_state && !protected_content) {
-            history_attempted = true;
-            auto candidate = std::make_shared<xrfg::D3D12SwapchainHistory>();
-            history_result = candidate->initialize(
-                state->session->d3d12_device.Get(),
-                state->session->d3d12_queue.Get(),
-                std::span<ID3D12Resource* const>(resources.data(), resources.size()),
-                *release_state);
-            if (SUCCEEDED(history_result)) {
-                history = std::move(candidate);
-            }
-        }
         if (!reused_history) {
             drain_swapchain_gpu(state);
             destroy_frame_generation_swapchains(state);
@@ -6093,11 +6284,6 @@ XrResult layer_enumerate_swapchain_images_impl(
         } else if (protected_content) {
             eligibility_reason = SwapchainEligibilityReason::protected_content;
             eligibility_detail = state->create_info.createFlags;
-        } else if (!history) {
-            eligibility_reason = SwapchainEligibilityReason::history_initialize_failed;
-            eligibility_detail = history_attempted
-                ? static_cast<std::uint64_t>(history_result)
-                : 0;
         } else if (*release_state == D3D12_RESOURCE_STATE_DEPTH_WRITE) {
             eligibility_reason = SwapchainEligibilityReason::depth_only;
             eligibility_detail = state->create_info.usageFlags;
@@ -6118,7 +6304,8 @@ XrResult layer_enumerate_swapchain_images_impl(
         const bool static_image =
             (state->create_info.createFlags &
              XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT) != 0;
-        if (history && release_state == D3D12_RESOURCE_STATE_RENDER_TARGET &&
+        if (release_state == D3D12_RESOURCE_STATE_RENDER_TARGET &&
+            !protected_content &&
             !has_generation && !state->generation_declined &&
             !state->session->generation_budget_exhausted.load(
                 std::memory_order_acquire)) {
@@ -6427,6 +6614,10 @@ struct GeneratedFrameEndInfo {
     // The first of an application frame's submissions, when that is a
     // synthetic: the one the 3X release delay is judged on.
     bool leads_frame{};
+    // DCS VR Control (0006): made while the 3X late-frame skip was on - the
+    // frame's only synthetic, at the second synthetic's instant, whose slot
+    // is the one after the re-presented first. See late_skip.
+    bool skip_led{};
     XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO};
     std::vector<ProjectionLayerCopy> projections;
     std::vector<OwnedCompositionLayer> composition_layers;
@@ -6895,6 +7086,91 @@ void report_triple_slot_missed(SessionState& state) noexcept {
     const auto& front = state.presenter_submissions.front();
     return front->owned_frame && front->owned_frame->leads_frame &&
         synthetic_output_ready(*front->owned_frame);
+}
+
+// DCS VR Control (0006): whether the late-frame skip may re-present this
+// frame in a later slot: a real frame (not a synthetic) whose every layer is
+// one of the layer's own projection layers - views on private swapchains,
+// chains stripped (make_presenter_owned_frame) - so nothing in it is an
+// application swapchain the application could be writing by then, or a layer
+// kind whose handles the presenter does not own. The space it names is the
+// application's, as on every repeat; destroying one settles the presenter and
+// drops this frame first (PresenterResourceLifetimeGuard).
+[[nodiscard]] bool skip_repeat_safe(const GeneratedFrameEndInfo& frame) noexcept {
+    return !frame.synthetic && frame.composition_layers.empty() &&
+        !frame.projections.empty() &&
+        frame.info.layerCount == frame.projections.size();
+}
+
+// DCS VR Control (0006): this slot - the one after a real frame, in 3X off
+// SteamVR - is re-presented by the late-frame skip: there is a frame to
+// re-present, and either the frame waiting is one made under the skip or
+// nothing is waiting and the skip is on. A first synthetic made before the
+// skip engaged keeps its slot. presenter_mutex held.
+[[nodiscard]] bool late_skip_slot_due_locked(const SessionState& state) noexcept {
+    if (!state.presenter_previous_real || !state.presenter_skip_repeat ||
+        state.frames_per_application_frame <= 2 ||
+        state.dispatch->steamvr_runtime) {
+        return false;
+    }
+    if (state.presenter_submissions.empty()) {
+        return state.late_skip_active.load();
+    }
+    const auto& front = state.presenter_submissions.front();
+    return front->owned_frame && front->owned_frame->synthetic &&
+        front->owned_frame->skip_led;
+}
+
+// DCS VR Control (0006): once a second on the presenter thread, the
+// submission_timing records (see bridge_flight_logger.hpp): result=1 the
+// submissions and the late ones by kind, result=2 in 3X off SteamVR the
+// late-frame skip. Not under presenter_mutex.
+void log_submission_timing(
+    SessionState& state,
+    std::chrono::steady_clock::time_point now,
+    bool skip_controlled) noexcept {
+    if (now < state.submission_tally_at) {
+        return;
+    }
+    const bool first = state.submission_tally_at ==
+        std::chrono::steady_clock::time_point{};
+    state.submission_tally_at = now + std::chrono::seconds(1);
+    if (!first) {
+        const auto& tally = state.submission_tally;
+        const auto pack = [](const std::array<std::uint32_t, 4>& counts) {
+            std::uint64_t packed = 0;
+            for (std::size_t index = 0; index < counts.size(); ++index) {
+                packed |= std::min<std::uint64_t>(counts[index], 0xFFFFU)
+                    << (16 * index);
+            }
+            return packed;
+        };
+        const auto us = [](xrfg::latency::Nanoseconds value) {
+            return std::min<std::uint64_t>(
+                static_cast<std::uint64_t>(std::max<std::int64_t>(0, value / 1000)),
+                0xFFFFFFFFULL);
+        };
+        xrfg::bridge_flight_logger().event(
+            xrfg::BridgeFlightOperation::submission_timing,
+            1,
+            pack(tally.frames),
+            pack(tally.late),
+            us(tally.worst_gen1) | (us(tally.worst) << 32));
+        if (skip_controlled && state.frames_per_application_frame > 2) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::submission_timing,
+                2,
+                state.late_skip_active.load() ? 1U : 0U,
+                std::min<std::uint64_t>(state.skip_slots_second, 0xFFFFU) |
+                    (std::min<std::uint64_t>(state.skip_unavailable_second, 0xFFFFU)
+                     << 16),
+                state.skip_ready_second);
+        }
+    }
+    state.submission_tally.reset();
+    state.skip_slots_second = 0;
+    state.skip_unavailable_second = 0;
+    state.skip_ready_second = 0;
 }
 
 // One observation for the 3X release delay, and the step when a window of
@@ -7388,6 +7664,11 @@ void continuous_presenter_main(
             state->presenter_condition.notify_all();
             break;
         }
+        // DCS VR Control (0006): this slot's submission is timed from here;
+        // see submission_tally. An adopted frame was waited by the
+        // application, at a time this thread does not know.
+        const auto wait_returned = std::chrono::steady_clock::now();
+        const bool slot_timed = !adopted_frame_state.has_value();
 
         {
             std::scoped_lock lock(state->presenter_mutex);
@@ -7491,13 +7772,17 @@ void continuous_presenter_main(
         // This prevents an unsupported first application layer list from being
         // alternated with empty presenter frames while still allowing the
         // virtualized application to advance and enqueue that list.
+        //
+        // DCS VR Control (0006): nor a slot the late-frame skip re-presents,
+        // which is not to wait for the application at all.
         {
             std::unique_lock lock(state->presenter_mutex);
             state->presenter_condition.wait(lock, [&] {
                 return state->presenter_stop_requested ||
                        XR_FAILED(state->presenter_failure) ||
                        state->presenter_last_frame != nullptr ||
-                       !state->presenter_submissions.empty();
+                       !state->presenter_submissions.empty() ||
+                       late_skip_slot_due_locked(*state);
             });
         }
 
@@ -7532,7 +7817,12 @@ void continuous_presenter_main(
         // frame open across the pace is what every ordinary application does
         // - begin, render, end - and lets the queue timestamps span the work
         // actually being done.
+        //
+        // DCS VR Control (0006): the pace's hold is deliberate, so it is not
+        // counted against the submission's timing.
+        const auto pace_started = std::chrono::steady_clock::now();
         pace_presenter_submission(state);
+        const auto pace_hold = std::chrono::steady_clock::now() - pace_started;
 
         std::shared_ptr<PresenterSubmission> request;
         std::shared_ptr<GeneratedFrameEndInfo> repeated_frame;
@@ -7541,6 +7831,12 @@ void continuous_presenter_main(
         // Which half of the pair the presenter submitted, kept at this scope so
         // the flight record below can carry it.
         bool fresh_synthetic = false;
+        // DCS VR Control (0006): whether this slot is the one a first
+        // synthetic takes in 3X, whether the late-frame skip re-presented it,
+        // and, if so, whether the first synthetic would have been ready.
+        bool gen1_slot = false;
+        bool skip_slot = false;
+        bool skip_would_be_ready = false;
         // Same, for the vsync lock. Recorded after presenter_mutex is released:
         // the presenter thread takes it every frame and logging under it has
         // deadlocked the layer twice.
@@ -7609,6 +7905,12 @@ void continuous_presenter_main(
             std::uint32_t missed_slots = 0;
             xrfg::latency::DisplayTimeStep display_time_step{};
             std::size_t display_time_mode = 0;
+            // DCS VR Control (0006): how long after its slot's wait this goes
+            // out, less the pace's own hold; and the late-frame skip's part in
+            // this slot, all decided under the lock and acted on after it.
+            const auto wait_to_pop = std::chrono::duration_cast<
+                std::chrono::nanoseconds>(pop_now - wait_returned - pace_hold);
+            std::shared_ptr<PresenterSubmission> dropped_leader;
             {
                 std::scoped_lock lock(state->presenter_mutex);
                 // The boundary the application's release is steered against;
@@ -7620,7 +7922,44 @@ void continuous_presenter_main(
                     state->frames_per_application_frame > 2 &&
                     !state->dispatch->steamvr_runtime;
                 state->triple_leader_due = false;
+                // DCS VR Control (0006): the slot after a real frame, in 3X,
+                // is the one a first synthetic takes.
+                gen1_slot = state->presenter_previous_real &&
+                    state->frames_per_application_frame > 2;
+                // A first synthetic whose slot the late-frame skip has
+                // already re-presented - its frame was prepared just before
+                // the skip engaged - is dropped rather than shown a slot late,
+                // which would put every later frame a slot behind. Its images
+                // are released and its deferred copy queued below.
+                if (state->presenter_skip_slot_consumed &&
+                    !state->presenter_stop_requested &&
+                    !state->presenter_submissions.empty()) {
+                    const auto& front = state->presenter_submissions.front();
+                    if (front->owned_frame && front->owned_frame->synthetic &&
+                        front->owned_frame->leads_frame &&
+                        !front->owned_frame->skip_led) {
+                        dropped_leader = front;
+                        state->presenter_submissions.pop_front();
+                    }
+                }
+                state->presenter_skip_slot_consumed = false;
                 if (!state->presenter_stop_requested &&
+                    late_skip_slot_due_locked(*state)) {
+                    // DCS VR Control (0006): re-presented on time. Nothing
+                    // is popped: the frame's synthetic, if it is here
+                    // already, takes the next slot - its own.
+                    skip_slot = true;
+                    repeated_frame = state->presenter_skip_repeat;
+                    if (!state->presenter_submissions.empty()) {
+                        const auto& front = state->presenter_submissions.front();
+                        // Made at the same point in the GPU's work as the
+                        // first synthetic would have been: written now, the
+                        // first would have made this slot.
+                        skip_would_be_ready = front->owned_frame &&
+                            front->owned_frame->skip_led &&
+                            synthetic_output_ready(*front->owned_frame);
+                    }
+                } else if (!state->presenter_stop_requested &&
                     !state->presenter_submissions.empty()) {
                     const auto& front = state->presenter_submissions.front();
                     const auto age = pop_now - front->queued_at;
@@ -7698,6 +8037,13 @@ void continuous_presenter_main(
                                 const auto& lead =
                                     request->owned_frame->lead_readiness;
                                 if (judge_leader && lead) {
+                                    // DCS VR Control (0006): handed over
+                                    // late is late however early it was
+                                    // written.
+                                    lead->wait_to_handed_ns = slot_timed
+                                        ? std::max<std::int64_t>(
+                                              0, wait_to_pop.count())
+                                        : 0;
                                     lead->handed_ns =
                                         steady_nanoseconds(pop_now);
                                     report_lead_slack(
@@ -7754,6 +8100,13 @@ void continuous_presenter_main(
                         report_triple_slot_missed(*state);
                     }
                 }
+                // DCS VR Control (0006): the skip is on and this was its
+                // slot, but there was no frame it could safely re-present.
+                if (gen1_slot && !skip_slot &&
+                    state->late_skip_active.load() &&
+                    state->presenter_skip_repeat == nullptr) {
+                    ++state->skip_unavailable_second;
+                }
                 // DCS VR Control (0004): whatever slack has been reported,
                 // judged now. Off SteamVR, 3X only.
                 if (state->frames_per_application_frame > 2 &&
@@ -7792,6 +8145,40 @@ void continuous_presenter_main(
                     static_cast<std::uint64_t>(
                         state->presenter_display_period / 1000),
                     held_sequence);
+            }
+            // DCS VR Control (0006): a dropped first synthetic still owns its
+            // private images and, where the copy is deferred, its real frame's
+            // current copy: release the one and queue the other now, ahead of
+            // that real frame, as its hand-over would have. Then it is done.
+            if (dropped_leader) {
+                run_private_releases(
+                    state.get(), dropped_leader->owned_frame->pending_releases);
+                for (const auto& pending :
+                     dropped_leader->owned_frame->pending_current_copies) {
+                    if (pending.synthesizer) {
+                        static_cast<void>(
+                            pending.synthesizer->flush_current_copy(
+                                state->d3d12_synthesis_queue
+                                    ? runtime_queue(*state)
+                                    : nullptr,
+                                pending.fence_value));
+                    }
+                }
+                {
+                    std::scoped_lock lock(state->presenter_mutex);
+                    dropped_leader->result = XR_SUCCESS;
+                    dropped_leader->completed = true;
+                    if (state->outstanding_presenter_submissions != 0) {
+                        --state->outstanding_presenter_submissions;
+                    }
+                }
+                state->presenter_condition.notify_all();
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::submission_timing,
+                    4,
+                    dropped_leader->sequence,
+                    0,
+                    0);
             }
             // A fresh frame whose images were left acquired: join the
             // application's queue to synthesis and hand them to the runtime
@@ -8750,6 +9137,27 @@ void continuous_presenter_main(
                          << 56));
             }
         }
+        // DCS VR Control (0006): what this submission was, and how long after
+        // its slot's wait it reached the runtime, less the pace's own hold.
+        using xrfg::latency::SubmissionKind;
+        const SubmissionKind submission_kind = !request
+            ? SubmissionKind::repeat
+            : !request->owned_frame || !request->owned_frame->synthetic
+                ? SubmissionKind::real
+                : request->owned_frame->leads_frame &&
+                        !request->owned_frame->skip_led
+                    ? SubmissionKind::gen1
+                    : SubmissionKind::gen2;
+        const std::int64_t wait_to_submit = std::max<std::int64_t>(
+            0,
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                downstream_end_started - wait_returned - pace_hold)
+                .count());
+        const bool submitted_late = slot_timed &&
+            xrfg::latency::submission_late(wait_to_submit);
+        xrfg::latency::LateSkipStep skip_step{};
+        const bool skip_controlled = state->late_frame_skip_enabled &&
+            !state->dispatch->steamvr_runtime;
         {
             std::scoped_lock lock(state->presenter_mutex);
             if (request) {
@@ -8769,12 +9177,79 @@ void continuous_presenter_main(
                     // the last submitted image until the next owned pair.
                     state->presenter_last_frame.reset();
                 }
+                // DCS VR Control (0006): what the late-frame skip may
+                // re-present is always the last fresh submission, and only a
+                // real frame made of the layer's own projection layers - so
+                // it never shows anything older than what the runtime last
+                // had, nor any handle of the application's.
+                state->presenter_previous_real =
+                    submission_kind == SubmissionKind::real &&
+                    XR_SUCCEEDED(end_result);
+                state->presenter_skip_repeat =
+                    state->presenter_previous_real && request->owned_frame &&
+                        skip_repeat_safe(*request->owned_frame)
+                    ? request->owned_frame
+                    : nullptr;
+            } else {
+                state->presenter_previous_real = false;
+                state->presenter_skip_slot_consumed = skip_slot;
+            }
+            // The skip's evidence: one observation per first synthetic's
+            // slot, 3X off SteamVR only.
+            if (skip_controlled && slot_timed && gen1_slot &&
+                state->frames_per_application_frame > 2) {
+                const auto now_ns = steady_nanoseconds(downstream_end_started);
+                if (skip_slot) {
+                    skip_step = state->late_skip.observe_skipped(
+                        now_ns, skip_would_be_ready);
+                } else if (submission_kind == SubmissionKind::gen1) {
+                    skip_step = state->late_skip.observe_leader(
+                        now_ns, submitted_late);
+                } else if (submission_kind == SubmissionKind::repeat) {
+                    // The slot came with nothing queued: its first synthetic
+                    // missed it entirely.
+                    skip_step = state->late_skip.observe_leader(now_ns, true);
+                }
+                if (skip_step.transition !=
+                    xrfg::latency::LateSkipTransition::none) {
+                    state->late_skip_active = state->late_skip.active();
+                }
             }
             if (XR_FAILED(end_result)) {
                 fail_pending_presenter_submissions_locked(*state, end_result);
             }
         }
         state->presenter_condition.notify_all();
+        // Recorded and passed on outside presenter_mutex.
+        if (slot_timed) {
+            state->submission_tally.add(submission_kind, wait_to_submit);
+            if (skip_slot) {
+                ++state->skip_slots_second;
+                state->skip_ready_second += skip_would_be_ready ? 1U : 0U;
+            }
+            // A wait past the stall bound is a pause or a loading screen, not
+            // a rate (see AdaptiveConfig::stall).
+            if (submitted_late && state->adaptive_active.load() &&
+                wait_to_submit <= xrfg::latency::AdaptiveConfig{}.stall) {
+                if (state->frames_per_application_frame == 2 && request) {
+                    // 2X: a slot that went out late is a slot missed.
+                    state->adaptive_missed_slots.fetch_add(1);
+                } else if (submission_kind == SubmissionKind::gen1) {
+                    state->adaptive_late_leaders.fetch_add(1);
+                }
+            }
+        }
+        if (skip_step.transition != xrfg::latency::LateSkipTransition::none) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::submission_timing,
+                3,
+                static_cast<std::uint64_t>(skip_step.transition),
+                std::min<std::uint64_t>(skip_step.window_late, 0xFFFFU) |
+                    (std::min<std::uint64_t>(skip_step.window_ready, 0xFFFFU)
+                     << 16),
+                static_cast<std::uint64_t>(skip_step.dwell / 1'000'000));
+        }
+        log_submission_timing(*state, downstream_end_started, skip_controlled);
         if (XR_FAILED(end_result)) {
             break;
         }
@@ -8810,6 +9285,7 @@ void continuous_presenter_main(
         }
         state->presenter_submissions.clear();
         state->presenter_last_frame.reset();
+        state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
         state->presenter_frame_state = XrFrameState{XR_TYPE_FRAME_STATE};
         if (!preserve_virtual_timeline) {
             state->last_virtual_display_time = 0;
@@ -8840,6 +9316,11 @@ void continuous_presenter_main(
         state->presenter_last_predicted_valid = false;
         state->presenter_schedule_valid = false;
         state->presenter_display_period = 0;
+        // DCS VR Control (0006): the late-frame skip starts over off.
+        state->presenter_previous_real = false;
+        state->presenter_skip_slot_consumed = false;
+        state->late_skip.reset();
+        state->late_skip_active = false;
         state->presenter_stop_requested = false;
         state->presenter_active = true;
         state->presenter_thread = std::thread(continuous_presenter_main, state);
@@ -8882,6 +9363,9 @@ void stop_continuous_presenter(
             state->presenter_active = false;
             state->presenter_frame_state_valid = false;
             state->presenter_last_frame.reset();
+            state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
+            state->late_skip.reset();
+            state->late_skip_active = false;
         }
         state->presenter_condition.notify_all();
     } catch (...) {
@@ -9162,6 +9646,7 @@ PresenterResourceLifetimeGuard::PresenterResourceLifetimeGuard(
         content_lock = std::unique_lock<std::mutex>(state->presenter_content_mutex);
         std::scoped_lock lock(state->presenter_mutex);
         state->presenter_last_frame.reset();
+        state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
     }
 }
 
@@ -10143,7 +10628,9 @@ struct PreparedProjectionFrame {
         {
             std::scoped_lock gpu_lock(state->session->gpu_mutex);
             log_completed_nvidia_gpu_timings(
-                &state->session->layer_gpu_ns, generation->synthesizer);
+                &state->session->layer_gpu_ns,
+                &state->session->layer_optical_flow_ns,
+                generation->synthesizer);
             if (generation->interop) {
                 submit_result =
                     generation->interop->prepare_synthesis();
@@ -10562,6 +11049,7 @@ void schedule_generation_quarantine(
         {
             std::scoped_lock lock(state->presenter_mutex);
             state->presenter_last_frame.reset();
+            state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
         }
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::continuity_reset,
@@ -10919,6 +11407,7 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     {
         std::scoped_lock lock(state->presenter_mutex);
         state->presenter_last_frame.reset();
+        state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
     }
     auto swapchains = find_swapchains(state);
     std::vector<std::unique_lock<std::mutex>> capture_locks;
@@ -11307,6 +11796,126 @@ void note_bridged_submissions(
     }
 }
 
+// DCS VR Control (0006): while generation rewrites a bridged swapchain's
+// frames onto the layer's private swapchains, its releases do not copy into
+// the runtime's images (D3D11BridgeSwapchain::set_defer_copies). Before any
+// submission that may name such a swapchain directly goes downstream - a
+// frame passed through for whatever reason, or a generated frame whose other
+// layers name it - the image it released last is copied here, on the
+// session's queue, and the release mark is moved past that copy, as 0002's
+// catch-up does for a skipped swapchain. `frame` null: every bridged
+// swapchain, named or not. `stop_deferring`: and their releases copy again
+// from now on. The decision to defer is only ever made after a frame has
+// gone to the runtime rewritten (update_bridged_copy_deferral), so a release
+// that turns out to belong to a pass-through frame is always caught up here
+// before that frame goes down.
+void catch_up_bridged_copies(
+    const std::shared_ptr<SessionState>& state,
+    const XrFrameEndInfo* frame,
+    bool stop_deferring) noexcept {
+    try {
+        if (!state->d3d11_bridge) {
+            return;
+        }
+        std::vector<XrSwapchain> named;
+        const bool every = frame == nullptr ||
+            !collect_named_swapchains(frame, &named);
+        bool copied = false;
+        for (const auto& swapchain_state : find_swapchains(state)) {
+            std::shared_ptr<xrfg::D3D11BridgeSwapchain> bridge;
+            {
+                std::scoped_lock lock(swapchain_state->mutex);
+                bridge = swapchain_state->bridge;
+            }
+            if (!bridge) {
+                continue;
+            }
+            if (stop_deferring && bridge->defers_copies()) {
+                bridge->set_defer_copies(false);
+                // See update_bridged_copy_deferral.
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::d3d11_bridge,
+                    7,
+                    handle_value(swapchain_state->handle),
+                    0,
+                    0);
+            }
+            if (!every &&
+                std::find(named.begin(), named.end(), swapchain_state->handle) ==
+                    named.end()) {
+                continue;
+            }
+            const HRESULT result = bridge->catch_up();
+            if (result == S_FALSE) {
+                copied = true;
+            } else if (FAILED(result)) {
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::d3d11_bridge,
+                    4,
+                    handle_value(swapchain_state->handle),
+                    1,
+                    static_cast<std::uint64_t>(static_cast<std::uint32_t>(result)));
+            }
+        }
+        if (copied) {
+            mark_application_release(state.get());
+            std::scoped_lock join_lock(state->binding_join_mutex);
+            state->app_end_frame_release_value = state->app_release_counter;
+        }
+    } catch (...) {
+    }
+}
+
+// DCS VR Control (0006): after a frame has gone to the runtime, the bridged
+// swapchains its releases need not copy for. When the frame went down
+// rewritten onto the private swapchains (`output`, what the runtime was
+// given), that is every bridged swapchain nothing in it names directly: the
+// projection views it was generated from, and the depth the generated frames
+// do not carry. When it went down as the application's own (`output` null),
+// none. Logged (d3d11_bridge result=7) when a swapchain changes.
+void update_bridged_copy_deferral(
+    const std::shared_ptr<SessionState>& state,
+    const XrFrameEndInfo* output) noexcept {
+    try {
+        if (!state->d3d11_bridge) {
+            return;
+        }
+        std::vector<XrSwapchain> named;
+        const bool output_known = output != nullptr &&
+            collect_named_swapchains(output, &named);
+        for (const auto& swapchain_state : find_swapchains(state)) {
+            std::shared_ptr<xrfg::D3D11BridgeSwapchain> bridge;
+            {
+                std::scoped_lock lock(swapchain_state->mutex);
+                bridge = swapchain_state->bridge;
+            }
+            if (!bridge) {
+                continue;
+            }
+            // Nothing reaches the runtime's images of a private depth
+            // swapchain in any case.
+            if (bridge->path() == xrfg::D3D11BridgePath::depth_private) {
+                continue;
+            }
+            const XrSwapchain handle = swapchain_state->handle;
+            const bool defer = output_known &&
+                std::find(named.begin(), named.end(), handle) == named.end();
+            if (defer != bridge->defers_copies()) {
+                bridge->set_defer_copies(defer);
+                // 7: the swapchain's release copies are deferred (c = 1)
+                // or made at release again (c = 0).
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::d3d11_bridge,
+                    7,
+                    handle_value(handle),
+                    0,
+                    defer ? 1U : 0U);
+            }
+        }
+    } catch (...) {
+    }
+}
+
 // Follows the tray's "3X Frame Gen" switch while the session runs. Called at
 // the top of the application's xrEndFrame, under frame_call_mutex, before
 // this frame is prepared.
@@ -11367,6 +11976,7 @@ void apply_live_frame_multiplier(
                         state->adaptive_controller.start(current, now_ns);
                     }
                     state->adaptive_missed_slots = 0;
+                    state->adaptive_late_leaders = 0;
                     if (!state->readiness_probe) {
                         state->readiness_probe = std::make_unique<ReadinessProbe>(
                             state->adaptive_mutex, state->adaptive_controller,
@@ -11402,6 +12012,9 @@ void apply_live_frame_multiplier(
             if (missed != 0) {
                 state->adaptive_controller.add_late(now_ns, missed);
             }
+            // DCS VR Control (0006): shown, not judged.
+            state->adaptive_controller.add_late_leaders(
+                now_ns, state->adaptive_late_leaders.exchange(0));
             const auto decision = state->adaptive_controller.evaluate(
                 now_ns, static_cast<xrfg::latency::Nanoseconds>(period));
             if (decision.target != 0 && decision.target != current) {
@@ -11432,14 +12045,16 @@ void apply_live_frame_multiplier(
                 static_cast<std::int64_t>(current) + (adaptive ? 10 : 0),
                 stats.p90 > 0 ? static_cast<std::uint64_t>(stats.p90 / 1000) : 0U,
                 std::min<std::uint64_t>(stats.samples, 0xFFFFU) |
-                    (std::min<std::uint64_t>(stats.late, 0xFFFFU) << 16),
+                    (std::min<std::uint64_t>(stats.late, 0xFFFFU) << 16) |
+                    // DCS VR Control (0006): late first synthetics (3X).
+                    (std::min<std::uint64_t>(stats.late_leaders, 0xFFFFU) << 32),
                 static_cast<std::uint64_t>(correction / 1000));
             // DCS VR Control (0004): what the judged value is made of.
             if (adaptive) {
                 const auto us = [](std::int64_t ns) {
                     return ns > 0 ? static_cast<std::uint64_t>(ns / 1000) : 0U;
                 };
-                const auto [app_p90, layer_p90] = throughput_part_p90s(
+                const auto parts = throughput_part_p90s(
                     state->throughput, now_ns, xrfg::latency::kSecond);
                 xrfg::bridge_flight_logger().event(
                     xrfg::BridgeFlightOperation::adaptive_throughput,
@@ -11451,9 +12066,18 @@ void apply_live_frame_multiplier(
                 xrfg::bridge_flight_logger().event(
                     xrfg::BridgeFlightOperation::adaptive_throughput,
                     2,
-                    us(app_p90),
-                    us(layer_p90),
+                    us(parts.app),
+                    us(parts.layer),
                     us(stats.latency_p90));
+                // DCS VR Control (0006): the optical-flow engine waits per
+                // application frame, which result=2's layer figure leaves out,
+                // and the late first synthetics of the second.
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_throughput,
+                    3,
+                    us(parts.optical_flow),
+                    stats.late_leaders,
+                    0);
             }
         }
         if (target == 0 || target == current) {
@@ -11494,6 +12118,12 @@ void apply_live_frame_multiplier(
             ++state->triple_release_epoch;
             state->triple_release_probe_due = false;
             state->triple_leader_due = false;
+            // DCS VR Control (0006): the late-frame skip belongs to 3X and
+            // to the evidence it was found on; the queue is empty here.
+            state->late_skip.reset();
+            state->late_skip_active = false;
+            state->presenter_previous_real = false;
+            state->presenter_skip_slot_consumed = false;
             // The display time correction too, scaled to the new period or
             // taken from what was learned in this shape before.
             const auto display_period = static_cast<xrfg::latency::Nanoseconds>(
@@ -11520,6 +12150,7 @@ void apply_live_frame_multiplier(
                 state->adaptive_controller.switched(target, now_ns);
             }
             state->adaptive_missed_slots = 0;
+            state->adaptive_late_leaders = 0;
         }
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::presenter_transition,
@@ -11620,15 +12251,21 @@ void sample_application_throughput(
         }
     }
     throughput.layer_ring[throughput.layer_next] = state.layer_gpu_ns.exchange(0);
+    throughput.optical_flow_ring[throughput.layer_next] =
+        state.layer_optical_flow_ns.exchange(0);
     throughput.layer_next = (throughput.layer_next + 1) % throughput.layer_ring.size();
     throughput.layer_filled =
         std::min(throughput.layer_filled + 1, throughput.layer_ring.size());
     std::int64_t layer_sum = 0;
+    std::int64_t optical_flow_sum = 0;
     for (std::size_t index = 0; index < throughput.layer_filled; ++index) {
         layer_sum += throughput.layer_ring[index];
+        optical_flow_sum += throughput.optical_flow_ring[index];
     }
     const std::int64_t layer_per_frame =
         layer_sum / static_cast<std::int64_t>(throughput.layer_filled);
+    const std::int64_t optical_flow_per_frame =
+        optical_flow_sum / static_cast<std::int64_t>(throughput.layer_filled);
     if (throughput.last_entry != std::chrono::steady_clock::time_point{}) {
         const std::int64_t interval = std::chrono::duration_cast<
             std::chrono::nanoseconds>(entered - throughput.last_entry).count();
@@ -11648,6 +12285,7 @@ void sample_application_throughput(
         part.at = at;
         part.app = gpu_app;
         part.layer = layer_per_frame;
+        part.optical_flow = optical_flow_per_frame;
         throughput.parts_next = (throughput.parts_next + 1) % throughput.parts.size();
     }
     throughput.last_entry = entered;
@@ -11776,6 +12414,7 @@ XrResult layer_end_frame_impl(
         {
             std::scoped_lock presenter_lock(state->presenter_mutex);
             state->presenter_last_frame.reset();
+            state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
         }
         state->manual_stop_applied = true;
         if (state->fps_overlay) state->fps_overlay->suspend();
@@ -11837,6 +12476,10 @@ XrResult layer_end_frame_impl(
             if (XR_FAILED(exclusive_result)) {
                 return exclusive_result;
             }
+            // DCS VR Control (0006): the application's own composition goes
+            // down: whatever a release left uncopied while generation ran is
+            // copied first, and releases copy again until it runs again.
+            catch_up_bridged_copies(state, nullptr, true);
             xrfg::bridge_flight_logger().event(
                 xrfg::BridgeFlightOperation::generation_prepare,
                 static_cast<std::int64_t>(reason),
@@ -12088,16 +12731,33 @@ XrResult layer_end_frame_impl(
     // constant offset nobody would see. Alternating early and late is what
     // reads as judder.
     const std::uint32_t frames_per_frame = state->frames_per_application_frame;
+    // DCS VR Control (0006): while the 3X late-frame skip is on, the frame's
+    // first synthetic is not made - its slot re-presents the previous real
+    // frame - and its one synthetic is the second, at the second's instant.
+    // Only for a frame the presenter could re-present in turn: projection
+    // layers alone (see skip_repeat_safe). The presenter tells such a frame
+    // by skip_led and gives its synthetic the second synthetic's slot.
+    const bool skip_led_frame = use_continuous_presenter &&
+        frames_per_frame > 2 && metadata_pairable &&
+        state->late_skip_active.load() && end_info != nullptr &&
+        end_info->layerCount != 0 && end_info->layers != nullptr &&
+        std::all_of(
+            end_info->layers,
+            end_info->layers + end_info->layerCount,
+            [](const XrCompositionLayerBaseHeader* layer) {
+                return layer != nullptr &&
+                    layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION;
+            });
     const float interpolation_fraction = synthetic_interpolation_fraction(
         state,
         previous_snapshot,
         current_snapshot,
         frames_per_frame,
-        0);
+        skip_led_frame ? 1 : 0);
     // 3X: the second synthetic, a period after the first and a period before
     // the real frame.
     const std::optional<float> extra_interpolation_fraction =
-        frames_per_frame > 2
+        frames_per_frame > 2 && !skip_led_frame
             ? std::optional<float>(synthetic_interpolation_fraction(
                   state,
                   previous_snapshot,
@@ -12280,6 +12940,7 @@ XrResult layer_end_frame_impl(
     std::shared_ptr<GeneratedFrameEndInfo> presenter_first_frame;
     first_generated.synthetic = pair_ready;
     first_generated.leads_frame = pair_ready;
+    first_generated.skip_led = pair_ready && skip_led_frame; // DCS VR Control (0006)
     extra_ready = extra_ready && pair_ready;
     extra_generated.synthetic = extra_ready;
     std::shared_ptr<GeneratedFrameEndInfo> presenter_extra_frame;
@@ -12376,7 +13037,10 @@ XrResult layer_end_frame_impl(
                     state->application_released_at !=
                         std::chrono::steady_clock::time_point{};
                 readiness.released_at = state->application_released_at;
-                if (triple_slack && !readiness.fences.empty()) {
+                // DCS VR Control (0006): not for a frame made under the
+                // late-frame skip, whose synthetic is not the first.
+                if (triple_slack && !readiness.fences.empty() &&
+                    !presenter_first_frame->skip_led) {
                     auto lead = std::make_shared<LeadReadiness>();
                     lead->epoch = state->triple_release_epoch.load();
                     presenter_first_frame->lead_readiness = lead;
@@ -12386,6 +13050,9 @@ XrResult layer_end_frame_impl(
                     readiness.fences.clear();
                 }
             }
+            // DCS VR Control (0006): a layer of the frame's other than its
+            // projections may name a swapchain whose copy was deferred.
+            catch_up_bridged_copies(state, &presenter_current_frame->info, false);
             result = enqueue_presenter_pair(
                 state,
                 presenter_first_frame,
@@ -12436,6 +13103,7 @@ XrResult layer_end_frame_impl(
                         : state->frames_per_application_frame.load());
             }
         } else if (presenter_first_frame) {
+            catch_up_bridged_copies(state, &presenter_first_frame->info, false); // 0006
             auto request = enqueue_presenter_submission(
                 state,
                 presenter_first_frame,
@@ -12465,9 +13133,17 @@ XrResult layer_end_frame_impl(
                 result = wait_for_presenter_submission(state, request);
             }
         } else {
+            // DCS VR Control (0006): the application's own composition.
+            catch_up_bridged_copies(state, nullptr, true);
             result = submit_borrowed_to_presenter();
         }
     } else {
+        // DCS VR Control (0006): the application's own composition, or a
+        // generated frame whose other layers may name a deferred swapchain.
+        catch_up_bridged_copies(
+            state,
+            submitted_end_info == end_info ? nullptr : submitted_end_info,
+            submitted_end_info == end_info);
         join_runtime_queue_to_application(
             state.get(), state->app_end_frame_release_value);
         result = with_runtime_entry(state, [&] {
@@ -12507,6 +13183,28 @@ XrResult layer_end_frame_impl(
     }
     if (pair_ready) {
         state->generation_steady_state_established = true;
+    }
+    // DCS VR Control (0006): this frame went to the runtime rewritten onto
+    // the private swapchains, or it did not; the next releases copy into the
+    // runtime's images accordingly. A frame that ends up passed through
+    // instead catches them up before it goes down (catch_up_bridged_copies).
+    {
+        const bool rewritten = prepared.kind == PreparedGenerationKind::prime ||
+            pair_ready;
+        const XrFrameEndInfo* output = nullptr;
+        if (rewritten) {
+            if (use_continuous_presenter) {
+                output = presenter_current_frame
+                    ? &presenter_current_frame->info
+                    : presenter_first_frame ? &presenter_first_frame->info
+                                            : nullptr;
+            } else {
+                output = pair_ready ? &current_generated.info
+                                    : submitted_end_info;
+            }
+        }
+        update_bridged_copy_deferral(
+            state, output != end_info ? output : nullptr);
     }
     if (use_continuous_presenter && !pipelined_presenter_mode) {
         // A frame the layer could not generate from is already handled: it was

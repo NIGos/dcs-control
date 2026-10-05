@@ -110,6 +110,13 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_display_time_correction(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS VR Control (0006). `[ofxr] late_frame_skip`: in 3X, on a runtime other
+// than SteamVR, a first synthetic that keeps reaching the runtime late is not
+// made while that lasts, and its slot re-presents the previous real frame on
+// time instead. On unless set to 0. Read once per session.
+[[nodiscard]] bool read_late_frame_skip(
+    const std::filesystem::path& module_directory) noexcept;
+
 // Held by every running session that cannot follow the "3X Frame Gen"
 // switch live - one started with "Prefer FPS over latency" off, or one the
 // runtime's swapchain limit pushed back to a single synthetic. The tray asks

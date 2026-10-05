@@ -583,6 +583,95 @@ void test_submitted_never_skips(const Devices& devices) {
         "submitted: a swapchain frames keep naming copies every release");
 }
 
+// DCS VR Control (0006): while generation rewrites the frames that name a
+// swapchain onto the layer's private swapchains, releases hand the shared
+// texture over (the history capture reads it) but do not copy into the
+// runtime's image; a submission that names the swapchain directly catches the
+// last release up first.
+void test_deferred_copies(const Devices& devices) {
+    UnsubmittedFixture fixture;
+    if (!create_unsubmitted_fixture(devices, &fixture, "deferred: bridge initialised")) {
+        return;
+    }
+    xrfg::D3D11BridgeSwapchain& bridge = fixture.bridge;
+    expect(!bridge.defers_copies(), "deferred: off by default");
+    HRESULT released = E_FAIL;
+    expect(render_and_release(devices, bridge, 0, 50, &released) && released == S_OK,
+        "deferred: an ordinary release copies");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "deferred: idle");
+    expect(runtime_red(devices, fixture.runtime[0].Get()) == 50, "deferred: copied at release");
+    expect(bridge.catch_up() == S_OK, "deferred: nothing to catch up after a copy");
+
+    bridge.set_defer_copies(true);
+    expect(bridge.defers_copies(), "deferred: on");
+    std::uint32_t index = 0;
+    std::uint8_t red = 0;
+    bool untouched = true;
+    for (std::uint32_t frame = 1; frame <= 4; ++frame) {
+        index = frame % 3;
+        red = static_cast<std::uint8_t>(50 + frame);
+        expect(render_and_release(devices, bridge, index, red, &released),
+            "deferred: release");
+        // S_OK, not S_FALSE: the shared texture was handed over, so the layer
+        // may read it (the history capture) after the release.
+        expect(released == S_OK, "deferred: a deferred release returns S_OK");
+        expect(SUCCEEDED(bridge.wait_for_idle()), "deferred: idle");
+        untouched = untouched && runtime_red(devices, fixture.runtime[index].Get()) != red;
+    }
+    expect(untouched, "deferred: the runtime's image is left alone");
+    expect(bridge.copies_on_release(), "deferred: not the unsubmitted skip");
+
+    // Named directly: the last release, and only it, is copied now.
+    const std::uint32_t older = 3 % 3;
+    expect(bridge.catch_up() == S_FALSE, "deferred: catch-up copy queued");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "deferred: idle after catch-up");
+    expect(runtime_red(devices, fixture.runtime[index].Get()) == red,
+        "deferred: the catch-up holds the last released image");
+    expect(runtime_red(devices, fixture.runtime[older].Get()) != 53,
+        "deferred: older releases are not copied");
+    expect(bridge.catch_up() == S_OK, "deferred: caught up once");
+
+    // The next frame is the application's own again: a release with deferral
+    // off copies, and whatever a deferred release left behind is dropped.
+    index = 2;
+    expect(render_and_release(devices, bridge, index, 77, &released) && released == S_OK,
+        "deferred: deferred release before the switch");
+    bridge.set_defer_copies(false);
+    index = 0;
+    expect(render_and_release(devices, bridge, index, 78, &released) && released == S_OK,
+        "deferred: copying release after the switch");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "deferred: idle after the switch");
+    expect(runtime_red(devices, fixture.runtime[0].Get()) == 78, "deferred: copies again");
+    expect(bridge.catch_up() == S_OK, "deferred: a newer copy supersedes what was left");
+
+    // Deferral and the unsubmitted skip: the skip takes precedence, and its
+    // catch-up (frame_ended) still delivers the last release.
+    bridge.set_defer_copies(true);
+    std::uint32_t frame = 10;
+    for (std::uint32_t step = 0;
+         step < xrfg::D3D11BridgeSwapchain::kUnsubmittedFramesBeforeSkip + 2;
+         ++step, ++frame) {
+        index = frame % 3;
+        red = static_cast<std::uint8_t>(100 + step);
+        expect(render_and_release(devices, bridge, index, red, &released),
+            "deferred: unsubmitted release");
+        expect(SUCCEEDED(bridge.frame_ended(false)), "deferred: unsubmitted frame_ended");
+    }
+    expect(!bridge.copies_on_release() && released == S_FALSE,
+        "deferred: the unsubmitted skip takes over");
+    // What the skip left behind is frame_ended's to copy, when a frame names
+    // the swapchain again - not a deferral catch-up's on every pass-through.
+    expect(bridge.catch_up() == S_OK, "deferred: catch_up leaves the skip's image alone");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "deferred: idle while skipping");
+    expect(runtime_red(devices, fixture.runtime[index].Get()) != red,
+        "deferred: still skipped");
+    expect(bridge.frame_ended(true) == S_FALSE, "deferred: named again, caught up");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "deferred: idle after the skip");
+    expect(runtime_red(devices, fixture.runtime[index].Get()) == red,
+        "deferred: the skip's catch-up holds the last release");
+    expect(bridge.catch_up() == S_OK, "deferred: nothing left after the skip's catch-up");
+}
+
 } // namespace
 
 // DCS VR Control (0004): adaptive 2X/3X's GPU evidence. The bridge's copies
@@ -689,6 +778,7 @@ int main() {
     test_resolve(devices);
     test_unsubmitted_skip(devices);
     test_submitted_never_skips(devices);
+    test_deferred_copies(devices);
     test_gpu_timing(devices);
     if (g_failures != 0) {
         std::cerr << g_failures << " D3D11 bridge check(s) failed\n";

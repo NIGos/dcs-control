@@ -9,6 +9,12 @@
 //                              told must move to name the scanout its real
 //                              frame actually lands on
 //   AdaptiveFrameGenController when to run 2X and when 3X
+//   SubmissionTally            (0006) which submissions reached the runtime
+//                              late after its wait for their slot
+//   LateFrameSkipController    (0006) when 3X stops making a first synthetic
+//                              that keeps missing its slot
+//   split_synthesis_gpu_time   (0006) synthesis shader time apart from the
+//                              optical-flow engine waits
 //
 // All times are nanoseconds on one monotonic timeline the caller chooses.
 
@@ -115,6 +121,162 @@ inline constexpr Nanoseconds kMaxSlackRaise = 4 * kMillisecond;
 
 TripleReleaseWindow observe_triple_slack(
     TripleReleaseTuner& tuner, Nanoseconds period, Nanoseconds slack) noexcept;
+
+// ---------------------------------------------------------------------------
+// DCS VR Control (0006): late submissions.
+//
+// Live DCS flights on Pimax OpenXR in 3X (90 Hz) logged "a:~90 fps" from the
+// runtime with "Missed:30, Discard:30" every second. The first synthetic after
+// each real frame reached the runtime 4.8-8.5 ms (p50) and 9.9-17.4 ms (p90)
+// after the runtime's xrWaitFrame for its slot had returned, against 1.1 ms or
+// less on a healthy slot: it needs the application's next real frame, and
+// with the GPU over budget that frame came late. The runtime then shows the
+// previous image again for that slot and throws one of the next two away, so
+// the headset sees about 60 distinct frames a second, unevenly - while every
+// count the layer kept (by display time) read a clean 90.
+//
+// So every presenter submission is timed from the return of the runtime wait
+// for its slot to the moment it is handed to the runtime's xrEndFrame, and is
+// late past kLateSubmissionThreshold. What is late is reported by kind.
+inline constexpr Nanoseconds kLateSubmissionThreshold = 2 * kMillisecond;
+
+enum class SubmissionKind : std::uint32_t {
+    real = 0,    // an application frame (owned real, prime or passed through)
+    gen1 = 1,    // the first synthetic after a real frame
+    gen2 = 2,    // 3X: the second synthetic
+    repeat = 3,  // nothing new: the previous frame again
+};
+inline constexpr std::size_t kSubmissionKinds = 4;
+
+[[nodiscard]] constexpr bool submission_late(
+    Nanoseconds wait_to_submit,
+    Nanoseconds threshold = kLateSubmissionThreshold) noexcept {
+    return wait_to_submit > threshold;
+}
+
+// Per-second tallies of the presenter's submissions, by kind.
+struct SubmissionTally {
+    std::array<std::uint32_t, kSubmissionKinds> frames{};
+    std::array<std::uint32_t, kSubmissionKinds> late{};
+    // The latest a gen1 went out, and the latest of anything, after its wait.
+    Nanoseconds worst_gen1{};
+    Nanoseconds worst{};
+
+    void add(SubmissionKind kind, Nanoseconds wait_to_submit,
+        Nanoseconds threshold = kLateSubmissionThreshold) noexcept;
+    void reset() noexcept { *this = SubmissionTally{}; }
+};
+
+// The 3X release delay's slack sample for a first synthetic, given how late it
+// was handed over. A first synthetic that was written before its hand-over but
+// handed over late (its slot's wait had returned more than the threshold
+// before) is late all the same: the room the slack test measured was room the
+// slot did not have. Its sample is then no larger than minus that excess, so
+// the tuner backs off; on time, the written slack stands.
+[[nodiscard]] Nanoseconds lead_slack_with_lateness(
+    Nanoseconds written_slack,
+    Nanoseconds wait_to_submit,
+    Nanoseconds threshold = kLateSubmissionThreshold) noexcept;
+
+// ---------------------------------------------------------------------------
+// DCS VR Control (0006): 3X late-frame skip.
+//
+// While the first synthetic of each application frame keeps missing its slot,
+// it is not made at all: its slot shows the frame the runtime already has
+// (the presenter re-presents the previous real frame on time), the second
+// synthetic - a period further away, so a period more for the application's
+// frame to arrive - and the real frame keep theirs, and synthesis does one
+// interpolation per frame instead of two. The runtime stops missing and
+// discarding, and the GPU time goes to the application's frame.
+//
+// One observation per application frame, at the slot a first synthetic would
+// take:
+//   off: whether the first synthetic went out late (by the test above), or
+//        its slot came with nothing queued
+//   on:  whether it would have been on time - the frame's second synthetic,
+//        made at the same point in the GPU's work, was queued and written
+//        when that slot came
+// Judged kWindowFrames at a time:
+//   off -> on  enter_late or more late in one window
+//   on -> off  exit_windows windows in a row with at least exit_ready ready,
+//              and never sooner than the dwell after entering
+// The dwell starts at min_dwell and doubles, up to max_dwell, when the skip
+// comes back within flap_window of leaving; a full flap_window off resets it.
+struct LateSkipConfig {
+    std::uint32_t window_frames{30};
+    std::uint32_t enter_late{6};
+    std::uint32_t exit_ready{28};
+    std::uint32_t exit_windows{2};
+    Nanoseconds min_dwell{3 * kSecond};
+    Nanoseconds max_dwell{24 * kSecond};
+    Nanoseconds flap_window{15 * kSecond};
+};
+
+enum class LateSkipTransition : std::uint32_t {
+    none = 0,
+    entered = 1,
+    left = 2,
+};
+
+struct LateSkipStep {
+    LateSkipTransition transition{LateSkipTransition::none};
+    // A window closed with this observation; its counts are below.
+    bool window_closed{};
+    std::uint32_t window_late{};
+    std::uint32_t window_ready{};
+    Nanoseconds dwell{};
+};
+
+class LateFrameSkipController {
+public:
+    explicit LateFrameSkipController(LateSkipConfig config = {}) noexcept;
+
+    // Starts over, off, keeping nothing.
+    void reset() noexcept;
+    // Off: one first synthetic's slot, late or not.
+    LateSkipStep observe_leader(Nanoseconds now, bool late) noexcept;
+    // On: one skipped slot, and whether its first synthetic would have been
+    // ready for it.
+    LateSkipStep observe_skipped(Nanoseconds now, bool would_be_ready) noexcept;
+    [[nodiscard]] bool active() const noexcept { return active_; }
+    [[nodiscard]] Nanoseconds dwell() const noexcept { return dwell_; }
+
+private:
+    LateSkipStep close_window(Nanoseconds now) noexcept;
+    LateSkipConfig config_;
+    bool active_{};
+    std::uint32_t window_frames_{};
+    std::uint32_t window_late_{};
+    std::uint32_t window_ready_{};
+    std::uint32_t good_windows_{};
+    Nanoseconds entered_at_{};
+    Nanoseconds left_at_{-1};
+    Nanoseconds dwell_{};
+};
+
+// ---------------------------------------------------------------------------
+// DCS VR Control (0006): what synthesis costs the GPU.
+//
+// The NVIDIA path times five points: the pack (downscale) on the layer's
+// queue, each eye's optical flow - which runs on the optical-flow engine while
+// the queue waits for it - and the final draw. Adaptive 2X/3X was given the
+// whole span, so a live DCS flight's synthesis read 7.4 ms when the shader
+// work was about 1.5: 2.9 ms per eye was the graphics queue waiting for the
+// engine, which takes nothing from the application's rendering. The shader
+// part is the pack plus the composition; the waits are reported separately.
+// Without the stage marks (the FidelityFX backend, whose optical flow is
+// shader work on the queue), the span is all shader work.
+struct SynthesisGpuSplit {
+    Nanoseconds shader{};
+    Nanoseconds optical_flow_wait{};
+};
+
+[[nodiscard]] SynthesisGpuSplit split_synthesis_gpu_time(
+    std::uint64_t pack_microseconds,
+    std::uint64_t eye0_microseconds,
+    std::uint64_t eye1_microseconds,
+    std::uint64_t composition_microseconds,
+    std::uint64_t total_microseconds) noexcept;
 
 // ---------------------------------------------------------------------------
 // Display time correction.
@@ -232,6 +394,13 @@ Nanoseconds rebase_display_time_correction(
 // says so as well. Frames longer than stall (a pause, a loading screen, a
 // menu: one sample of 15 s was seen) say nothing about the rate an
 // application can hold and are not counted at all.
+//
+// DCS VR Control (0006): in 2X a submission handed to the runtime late (see
+// kLateSubmissionThreshold) is a missed slot as well. A pipelined
+// application's presenter has no frame to repeat and waits for the
+// application instead, so its slots were never counted missed at all - they
+// went out late, and the runtime missed them. In 3X late first synthetics are
+// counted (add_late_leaders) but decide nothing.
 struct AdaptiveConfig {
     double downshift_fraction{0.85};
     Nanoseconds downshift_window{3 * kSecond};
@@ -278,6 +447,10 @@ struct AdaptiveStats {
     std::uint32_t frames{};
     std::uint32_t gpu_samples{};
     AdaptiveLimiter limiter{AdaptiveLimiter::none};
+    // DCS VR Control (0006): first synthetics handed over late in 3X
+    // (add_late_leaders). 3X has nowhere lower to go, so nothing decides on
+    // these; they are what the status record shows.
+    std::uint32_t late_leaders{};
 };
 
 struct AdaptiveDecision {
@@ -303,6 +476,9 @@ public:
     // Missed slots at `at`. Counted as episodes: one that falls within
     // late_episode_gap of the first miss of the current episode belongs to it.
     void add_late(Nanoseconds at, std::uint32_t count = 1) noexcept;
+    // DCS VR Control (0006): first synthetics handed over late in 3X, counted
+    // one by one (AdaptiveStats::late_leaders).
+    void add_late_leaders(Nanoseconds at, std::uint32_t count = 1) noexcept;
     [[nodiscard]] AdaptiveDecision evaluate(
         Nanoseconds now, Nanoseconds period) const noexcept;
     // The caller applied a switch.
@@ -337,6 +513,11 @@ private:
     std::array<Nanoseconds, kLateEvents> late_at_{};
     std::size_t late_count_{};
     std::size_t late_next_{};
+    // 0006: one entry per late first synthetic, with its count.
+    std::array<Nanoseconds, kLateEvents> late_leader_at_{};
+    std::array<std::uint32_t, kLateEvents> late_leader_count_{};
+    std::size_t late_leader_filled_{};
+    std::size_t late_leader_next_{};
 };
 
 } // namespace xrfg::latency

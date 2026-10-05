@@ -102,6 +102,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "display_time_correction";
     case BridgeFlightOperation::adaptive_throughput:
         return "adaptive_throughput";
+    case BridgeFlightOperation::submission_timing:
+        return "submission_timing";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";

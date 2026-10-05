@@ -58,6 +58,10 @@ XrSwapchain g_application_swapchain_right = fake_handle<XrSwapchain>(0x306);
 // private and must strip the depth information naming it from every
 // submission; the fake counts the ones that reach it.
 XrSwapchain g_application_depth_swapchain = fake_handle<XrSwapchain>(0x30d);
+// d3d11-bridge-fallback (DCS VR Control, 0006): a colour swapchain the
+// application creates and enumerates but no frame ever names, as DCS's
+// quad-view swapchains behind Quad Views. It must never hold a history.
+XrSwapchain g_application_unused_swapchain = fake_handle<XrSwapchain>(0x30e);
 std::atomic<std::uint32_t> g_private_depth_submissions{0};
 XrSwapchain g_current_swapchain_right = fake_handle<XrSwapchain>(0x307);
 XrSwapchain g_synthetic_swapchain_right = fake_handle<XrSwapchain>(0x308);
@@ -113,6 +117,19 @@ bool g_submit_no_layers = false;
 std::atomic<bool> g_acquire_ahead_active{false};
 std::atomic<std::uint32_t> g_acquire_ahead_calls{0};
 std::atomic<bool> g_bridge_session_bound{false};
+// DCS VR Control (0006): the bridge leaves the runtime's image alone while
+// generation rewrites the application's frames onto private swapchains, and
+// must bring it up to date before any submission that names the application's
+// swapchain. The fake runtime checks that at every such submission: the image
+// the application released last holds what it painted.
+std::atomic<int> g_bridge_last_index{-1};
+std::atomic<int> g_bridge_last_red{-1};
+std::atomic<std::uint32_t> g_bridge_named_checks{0};
+std::atomic<std::uint32_t> g_bridge_named_stale{0};
+// d3d11-bridge-fallback: a frame whose sub-image changes mid-run, so
+// generation is quarantined and frames pass through while it lasts.
+bool g_bridge_fallback_mode = false;
+[[nodiscard]] bool d3d12_image_first_red(ID3D12Resource* image, std::uint8_t* red);
 [[nodiscard]] bool create_fake_d3d12_images();
 // vulkan: the application binds a real Vulkan device, so the layer's Vulkan
 // interop runs against the driver rather than a stand-in. Importing the D3D12
@@ -173,6 +190,16 @@ bool g_display_latency_mode = false;
 // time it is told must again be its real frame's.
 bool g_adaptive_latency_mode = false;
 int g_simulated_render_ms = 0;
+// dcs-late-skip (DCS VR Control, 0006): dcs-latency's shape in 3X with the
+// application light, then heavy enough that every first synthetic misses its
+// slot while the second still makes its own (15 ms of a 30 ms cycle at the
+// fake's 10 ms period), then light again. The late-frame skip has to engage
+// while it is heavy - the first synthetic's slot re-presents the previous
+// real frame - and let go once it is light, and nothing may ever be shown
+// out of order. With `late_frame_skip=0` in the ini beside the layer, it must
+// never engage.
+bool g_late_skip_mode = false;
+bool g_late_skip_expected = true;
 // dcs-throughput-down / dcs-throughput-gpu (DCS VR Control, 0004):
 // dcs-adaptive's shape, starting in 3X, with the application's CPU and GPU
 // time per frame set apart - CPU by a sleep from the frame's start, GPU by a
@@ -966,6 +993,28 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     if (!saw_projection && end_info->layerCount != 0) {
         record.target = SubmittedTarget::mixed;
     }
+    // DCS VR Control (0006): see g_bridge_named_stale.
+    if (g_d3d11_bridge_mode && record.target == SubmittedTarget::original) {
+        const int index = g_bridge_last_index.load(std::memory_order_acquire);
+        const int expected = g_bridge_last_red.load(std::memory_order_acquire);
+        if (index >= 0 && expected >= 0 &&
+            static_cast<std::size_t>(index) < g_application_swapchain_images.size()) {
+            std::uint8_t found = 0;
+            g_bridge_named_checks.fetch_add(1, std::memory_order_relaxed);
+            if (!d3d12_image_first_red(
+                    g_application_swapchain_images[static_cast<std::size_t>(index)].Get(),
+                    &found) ||
+                found != static_cast<std::uint8_t>(expected)) {
+                g_bridge_named_stale.fetch_add(1, std::memory_order_relaxed);
+                if (!g_log_path.empty()) {
+                    std::ofstream stream(g_log_path, std::ios::out | std::ios::app);
+                    stream << "[XRFG-FAKE] application image stale at submission: index="
+                           << index << " expected=" << expected
+                           << " found=" << static_cast<int>(found) << '\n';
+                }
+            }
+        }
+    }
     if (g_flight_simulator_mode &&
         g_delay_composition_validation.exchange(
             false,
@@ -1070,6 +1119,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
     if (g_d3d11_bridge_mode && create_info != nullptr &&
         (create_info->usageFlags & XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) {
         *swapchain = g_application_depth_swapchain;
+        return XR_SUCCESS;
+    }
+    // And so does the never-named one (d3d11-bridge-fallback), told apart by
+    // its width.
+    if (g_bridge_fallback_mode && create_info != nullptr && create_info->width == 6) {
+        *swapchain = g_application_unused_swapchain;
         return XR_SUCCESS;
     }
     const std::uint32_t call =
@@ -1294,6 +1349,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_enumerate_swapchain_images(
     XrSwapchainImageBaseHeader* images) {
     if (!is_application_swapchain(swapchain) &&
         swapchain != g_application_depth_swapchain &&
+        swapchain != g_application_unused_swapchain &&
         !is_current_swapchain(swapchain) &&
         !is_synthetic_swapchain(swapchain)) {
         return XR_ERROR_HANDLE_INVALID;
@@ -2344,7 +2400,8 @@ int main(int argc, char** argv) {
             "d3d11-inverted-fov|d3d11-single-threaded|vulkan|swapchain-budget|"
             "dcs|dcs-d3d11|dcs-latency|dcs-adaptive|dcs-throughput-down|"
             "dcs-throughput-gpu|d3d11-bridge|"
-            "d3d11-bridge-acquire-ahead|d3d11-bridge-unsubmitted]\n";
+            "d3d11-bridge-acquire-ahead|d3d11-bridge-unsubmitted|"
+            "d3d11-bridge-fallback|dcs-late-skip]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2352,10 +2409,14 @@ int main(int argc, char** argv) {
         argc == 4 && std::strcmp(argv[3], "d3d11-bridge-acquire-ahead") == 0;
     g_unsubmitted_mode =
         argc == 4 && std::strcmp(argv[3], "d3d11-bridge-unsubmitted") == 0;
+    g_bridge_fallback_mode =
+        argc == 4 && std::strcmp(argv[3], "d3d11-bridge-fallback") == 0;
     g_d3d11_bridge_mode = g_acquire_ahead_mode || g_unsubmitted_mode ||
+        g_bridge_fallback_mode ||
         (argc == 4 && std::strcmp(argv[3], "d3d11-bridge") == 0);
     g_adaptive_latency_mode =
         argc == 4 && std::strcmp(argv[3], "dcs-adaptive") == 0;
+    g_late_skip_mode = argc == 4 && std::strcmp(argv[3], "dcs-late-skip") == 0;
     {
         const bool throughput_down =
             argc == 4 && std::strcmp(argv[3], "dcs-throughput-down") == 0;
@@ -2367,7 +2428,7 @@ int main(int argc, char** argv) {
         g_throughput_gpu_ms = throughput_down ? 6 : 23;
         g_adaptive_latency_mode = g_adaptive_latency_mode || g_throughput_mode;
     }
-    g_display_latency_mode = g_adaptive_latency_mode ||
+    g_display_latency_mode = g_adaptive_latency_mode || g_late_skip_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
     g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
@@ -2424,6 +2485,8 @@ int main(int argc, char** argv) {
             g_frames_per_application_frame = 3;
             g_deep_pipeline = true;
         }
+        g_late_skip_expected = GetPrivateProfileIntW(
+            L"ofxr", L"late_frame_skip", 1, ini.wstring().c_str()) != 0;
         // Adaptive 2X/3X reserves 3X's ring from the start, on a binding 3X
         // covers - any but a D3D11 session left on the interop.
         if (GetPrivateProfileIntW(
@@ -3461,6 +3524,30 @@ int main(int argc, char** argv) {
         // this thread. In vulkan mode the generation behind those counts ran
         // through the Vulkan interop on a real device.
         bool frame_sequence_succeeded = true;
+        // d3d11-bridge-fallback (0006): a colour swapchain enumerated and
+        // never named; see g_application_unused_swapchain.
+        XrSwapchain unused_swapchain = XR_NULL_HANDLE;
+        if (g_bridge_fallback_mode) {
+            XrSwapchainCreateInfo unused_info = swapchain_info;
+            unused_info.width = 6;
+            std::array<XrSwapchainImageD3D11KHR, 3> unused_images{};
+            for (auto& image : unused_images) {
+                image.type = XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR;
+            }
+            std::uint32_t unused_count = 0;
+            frame_sequence_succeeded =
+                XR_SUCCEEDED(create_swapchain(session, &unused_info, &unused_swapchain)) &&
+                unused_swapchain == g_application_unused_swapchain &&
+                XR_SUCCEEDED(enumerate_images(
+                    unused_swapchain,
+                    static_cast<std::uint32_t>(unused_images.size()),
+                    &unused_count,
+                    reinterpret_cast<XrSwapchainImageBaseHeader*>(unused_images.data()))) &&
+                unused_count == 3;
+            if (!frame_sequence_succeeded) {
+                std::cerr << "d3d11-bridge-fallback: the unused swapchain was refused\n";
+            }
+        }
         // In vulkan mode every frame is painted a colour of its own before
         // it is released, and once a pair has gone out its current copy has
         // to be found in a private image: the pixels crossed into D3D12 and
@@ -3502,6 +3589,16 @@ int main(int argc, char** argv) {
                     paint_d3d11_image(
                         d3d11_swapchain_images[acquired_index].texture, red));
         };
+        // DCS VR Control (0006): what the application releases next, for the
+        // fake runtime's check at a submission naming its swapchain.
+        auto note_bridge_release = [&](std::uint8_t red) {
+            if (g_d3d11_bridge_mode) {
+                g_bridge_last_index.store(
+                    static_cast<int>(acquired_index), std::memory_order_release);
+                g_bridge_last_red.store(red, std::memory_order_release);
+            }
+            return true;
+        };
         // d3d11-bridge-unsubmitted: 10 frames as usual, kUnsubmittedGap
         // frames that end with no layers while the swapchain is still
         // rendered and released, then kUnsubmittedAfter frames naming it again.
@@ -3509,11 +3606,22 @@ int main(int argc, char** argv) {
         constexpr int kUnsubmittedGap = 35;
         constexpr int kUnsubmittedAfter = 12;
         constexpr int kUnsubmittedSkipFrom = 30; // kUnsubmittedFramesBeforeSkip
+        // d3d11-bridge-fallback: frames 0-5 as usual, frame 6 changes its
+        // sub-image (generation is quarantined for a second and frames pass
+        // through), then after the quarantine generation primes and pairs
+        // again.
+        constexpr int kFallbackFrame = 6;
+        constexpr int kFallbackResume = 9;
         const int frame_count = g_unsubmitted_mode
             ? kUnsubmittedBefore + kUnsubmittedGap + kUnsubmittedAfter
-            : 10;
+            : g_bridge_fallback_mode ? 16 : 10;
         std::uint32_t synthetic_at_resume = 0;
         int stale_checks = 0;
+        // DCS VR Control (0006): frames generated with the runtime's image
+        // left behind (the release copy deferred), and frames that went down
+        // as the application's own whose release reached the runtime.
+        int deferred_frames = 0;
+        int passthrough_frames = 0;
         for (int index = 0; index < frame_count; ++index) {
             const auto red = static_cast<std::uint8_t>(40 + index * 20);
             const int gap_index = index - kUnsubmittedBefore;
@@ -3523,6 +3631,22 @@ int main(int argc, char** argv) {
             if (g_unsubmitted_mode && gap_index == kUnsubmittedGap) {
                 synthetic_at_resume =
                     g_synthetic_acquire_calls.load(std::memory_order_relaxed);
+            }
+            if (g_bridge_fallback_mode) {
+                for (auto& view : projection_views) {
+                    view.subImage.imageRect.extent =
+                        index == kFallbackFrame ? XrExtent2Di{4, 3}
+                                                : XrExtent2Di{4, 4};
+                }
+                if (index == kFallbackResume) {
+                    // Past the structural quarantine.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+                }
+            }
+            std::size_t records_before = 0;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                records_before = g_end_records.size();
             }
             frame_sequence_succeeded = frame_sequence_succeeded &&
                 XR_SUCCEEDED(wait_frame(
@@ -3535,6 +3659,7 @@ int main(int argc, char** argv) {
                  (XR_SUCCEEDED(acquire_image(depth_swapchain, &acquire_info, &depth_index)) &&
                   XR_SUCCEEDED(wait_image(depth_swapchain, &image_wait_info)) &&
                   XR_SUCCEEDED(release_image(depth_swapchain, &release_info)))) &&
+                note_bridge_release(red) &&
                 XR_SUCCEEDED(release_image(swapchain, &release_info)) &&
                 submit_frame(application_frame.predictedDisplayTime) &&
                 wait_for_queue_idle();
@@ -3544,18 +3669,42 @@ int main(int argc, char** argv) {
                 ++pixel_failures;
             }
             // d3d11-bridge: what the application painted into the D3D11
-            // texture is in the runtime's D3D12 image after the release -
-            // except, in the unsubmitted mode, once the gap has run long
-            // enough for the bridge to stop copying: then the runtime's image
-            // must keep older content. The first frame after the gap names
-            // the swapchain again and has to find its last release there.
+            // texture is in the runtime's D3D12 image once its frame has gone
+            // down - except, in the unsubmitted mode, once the gap has run
+            // long enough for the bridge to stop copying: then the runtime's
+            // image must keep older content. The first frame after the gap
+            // names the swapchain again and has to find its last release
+            // there.
+            //
+            // DCS VR Control (0006): and except a frame the layer generated:
+            // that frame went down on the private swapchains, nothing reads
+            // the runtime's image, and the bridge does not copy into it. Any
+            // frame that went down as the application's own (or with no
+            // layers) has it up to date, whatever the frame before was; the
+            // fake runtime checks the same at the submission itself.
             if (g_d3d11_bridge_mode && frame_sequence_succeeded) {
+                bool generated = false;
+                {
+                    std::scoped_lock lock(g_end_records_mutex);
+                    for (std::size_t record = records_before;
+                         record < g_end_records.size(); ++record) {
+                        generated = generated ||
+                            g_end_records[record].target == SubmittedTarget::current ||
+                            g_end_records[record].target == SubmittedTarget::synthetic;
+                    }
+                }
                 std::uint8_t found = 0;
                 const bool skipped = in_gap && gap_index >= kUnsubmittedSkipFrom;
                 if (!d3d12_image_first_red(
-                        g_application_swapchain_images[acquired_index].Get(), &found) ||
-                    (skipped ? found == red : found != red)) {
+                        g_application_swapchain_images[acquired_index].Get(), &found)) {
                     ++pixel_failures;
+                } else if (skipped) {
+                    pixel_failures += found == red ? 1 : 0;
+                } else if (generated) {
+                    deferred_frames += found != red ? 1 : 0;
+                } else {
+                    pixel_failures += found != red ? 1 : 0;
+                    ++passthrough_frames;
                 }
                 stale_checks += skipped ? 1 : 0;
             }
@@ -3565,6 +3714,8 @@ int main(int argc, char** argv) {
             XR_SUCCEEDED(destroy_swapchain(swapchain)) &&
             (depth_swapchain == XR_NULL_HANDLE ||
              XR_SUCCEEDED(destroy_swapchain(depth_swapchain))) &&
+            (unused_swapchain == XR_NULL_HANDLE ||
+             XR_SUCCEEDED(destroy_swapchain(unused_swapchain))) &&
             XR_SUCCEEDED(destroy_session(session)) &&
             XR_SUCCEEDED(destroy_instance(instance));
         FreeLibrary(module);
@@ -3594,9 +3745,25 @@ int main(int argc, char** argv) {
                  g_create_swapchain_calls.load(std::memory_order_relaxed) - refusals);
         // The fake runtime never throttles this mode, so vulkan stays
         // inline here; only the single-threaded device forbids a presenter.
+        // DCS VR Control (0006): no submission naming the application's
+        // swapchain ever found its runtime image behind what was released;
+        // generated frames did leave it behind (the copies were skipped);
+        // and the fallback run passed frames through after deferring.
+        const std::uint32_t named_checks =
+            g_bridge_named_checks.load(std::memory_order_relaxed);
+        const std::uint32_t named_stale =
+            g_bridge_named_stale.load(std::memory_order_relaxed);
+        const int expected_deferred = g_unsubmitted_mode ? 10
+            : g_bridge_fallback_mode ? 6
+            : 5;
+        const bool deferral_valid = !g_d3d11_bridge_mode ||
+            (named_stale == 0 && named_checks >= 1 &&
+             deferred_frames >= expected_deferred &&
+             (!g_bridge_fallback_mode ||
+              (passthrough_frames >= 4 && named_checks >= 4)));
         const bool valid = frame_sequence_succeeded && teardown_succeeded &&
             (off_thread == 0 || g_vulkan_mode) && pixel_failures == 0 &&
-            budget_valid && unsubmitted_valid &&
+            budget_valid && unsubmitted_valid && deferral_valid &&
             (!g_d3d11_bridge_mode ||
              g_bridge_session_bound.load(std::memory_order_acquire)) &&
             // The private depth swapchain's information never reaches the
@@ -3610,6 +3777,7 @@ int main(int argc, char** argv) {
             std::cerr << (g_vulkan_mode ? "Vulkan"
                           : g_acquire_ahead_mode ? "D3D11 bridge, acquire ahead"
                           : g_unsubmitted_mode ? "D3D11 bridge, unsubmitted"
+                          : g_bridge_fallback_mode ? "D3D11 bridge, fallback"
                           : g_d3d11_bridge_mode ? "D3D11 bridge"
                                                 : "single-threaded D3D11")
                       << " validation failed: sequence="
@@ -3619,6 +3787,10 @@ int main(int argc, char** argv) {
                       << " stale-pixels=" << pixel_failures
                       << " skipped-checks=" << stale_checks
                       << " resumed-synthetic=" << resumed_synthetics
+                      << " deferred=" << deferred_frames
+                      << " passthrough=" << passthrough_frames
+                      << " named-checks=" << named_checks
+                      << " named-stale=" << named_stale
                       << " private-depth=" << private_depth
                       << " budget-refusals=" << refusals
                       << " creates=" << g_create_swapchain_calls.load()
@@ -3781,10 +3953,18 @@ int main(int argc, char** argv) {
             std::vector<std::pair<XrTime, XrTime>> pairs;
             std::scoped_lock lock(g_end_records_mutex);
             std::scoped_lock told_lock(g_told_mutex);
+            // DCS VR Control (0006): a real frame the 3X late-frame skip
+            // re-presents goes down again a slot later with the same pose;
+            // only its first hand-over is where it was shown.
+            float previous_current_pose = std::numeric_limits<float>::quiet_NaN();
             for (const EndFrameRecord& record : g_end_records) {
                 if (record.target != SubmittedTarget::current) {
                     continue;
                 }
+                if (record.poses[0].position.x == previous_current_pose) {
+                    continue;
+                }
+                previous_current_pose = record.poses[0].position.x;
                 for (const auto& [pose_x, told] : g_told_by_pose) {
                     if (pose_x == record.poses[0].position.x) {
                         pairs.emplace_back(told, record.display_time);
@@ -3830,7 +4010,8 @@ int main(int argc, char** argv) {
         // dcs-latency: long enough for the correction to settle (two
         // agreeing windows of thirty real frames), and in 3X for the queue
         // to reach its depth first, then until it has.
-        const int kOverlappingFrames = g_adaptive_latency_mode ? 0
+        const int kOverlappingFrames =
+            (g_adaptive_latency_mode || g_late_skip_mode) ? 0
             : g_display_latency_mode
                 ? (g_frames_per_application_frame > 2 ? 300 : 160)
                 : 8;
@@ -3840,8 +4021,34 @@ int main(int argc, char** argv) {
         }
         constexpr int kSettleBound = 400;
         int settle_frames = 0;
-        if (g_display_latency_mode && !g_adaptive_latency_mode) {
+        if (g_display_latency_mode && !g_adaptive_latency_mode &&
+            !g_late_skip_mode) {
             settle_frames = run_until_settled(kSettleBound);
+        }
+        // dcs-late-skip (0006): where each phase starts in the records.
+        std::size_t late_skip_heavy_from = 0;
+        std::size_t late_skip_light_from = 0;
+        if (g_late_skip_mode) {
+            g_simulated_render_ms = 0;
+            for (int index = 0; sequence_succeeded && index < 90; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                late_skip_heavy_from = g_end_records.size();
+            }
+            g_simulated_render_ms = 15;
+            for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                late_skip_light_from = g_end_records.size();
+            }
+            g_simulated_render_ms = 0;
+            for (int index = 0; sequence_succeeded && index < 240; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
         }
         // dcs-adaptive: 3X light until adaptive control moves it to 2X, then
         // heavy until it moves it back to 3X, then, still in 3X, a frame
@@ -3985,6 +4192,107 @@ int main(int argc, char** argv) {
                       << " ms, GPU " << g_throughput_gpu_ms << " ms per frame, "
                       << (adaptive_downshift_seen ? "3X -> 2X" : "held 3X") << " after "
                       << throughput_frames << " frames\n";
+            return EXIT_SUCCESS;
+        }
+        if (g_late_skip_mode) {
+            std::vector<EndFrameRecord> records;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                records = g_end_records;
+            }
+            std::vector<std::pair<float, XrTime>> told;
+            {
+                std::scoped_lock lock(g_told_mutex);
+                told = g_told_by_pose;
+            }
+            const auto told_for = [&](float pose_x) -> XrTime {
+                for (const auto& [pose, time] : told) {
+                    if (pose == pose_x) {
+                        return time;
+                    }
+                }
+                return -1;
+            };
+            // A re-presented slot: the real frame submitted right before,
+            // again. Every frame's submissions carry the pose of the frame
+            // they belong to, which encodes the display time it was told, so
+            // anything shown out of order shows as that time going back.
+            std::size_t repeats_heavy = 0;
+            std::size_t repeats_tail = 0;
+            std::size_t repeats_total = 0;
+            std::size_t empty_mid = 0;
+            std::size_t synthetic_tail = 0;
+            std::size_t real_tail = 0;
+            std::size_t unordered = 0;
+            XrTime last_told = 0;
+            const std::size_t tail_from =
+                records.size() > 90 ? records.size() - 90 : 0;
+            for (std::size_t index = 0; index < records.size(); ++index) {
+                const EndFrameRecord& record = records[index];
+                if (record.layer_count == 0) {
+                    empty_mid += index + 1 < records.size() ? 1U : 0U;
+                    continue;
+                }
+                if (record.target != SubmittedTarget::current &&
+                    record.target != SubmittedTarget::synthetic) {
+                    continue;
+                }
+                const XrTime time = told_for(record.poses[0].position.x);
+                if (time >= 0) {
+                    unordered += time < last_told ? 1U : 0U;
+                    last_told = std::max(last_told, time);
+                }
+                const bool repeat = index > 0 &&
+                    record.target == SubmittedTarget::current &&
+                    records[index - 1].target == SubmittedTarget::current &&
+                    records[index - 1].poses[0].position.x ==
+                        record.poses[0].position.x;
+                repeats_total += repeat ? 1U : 0U;
+                if (repeat && index >= late_skip_heavy_from &&
+                    index < late_skip_light_from) {
+                    ++repeats_heavy;
+                }
+                if (index >= tail_from) {
+                    repeats_tail += repeat ? 1U : 0U;
+                    if (record.target == SubmittedTarget::synthetic) {
+                        ++synthetic_tail;
+                    } else if (!repeat) {
+                        ++real_tail;
+                    }
+                }
+            }
+            valid = sequence_succeeded && teardown_succeeded &&
+                presenter_seen && violations == 0 && unordered == 0 &&
+                empty_mid <= 1 && repeats_tail == 0 &&
+                (g_late_skip_expected
+                     ? repeats_heavy >= 20 && synthetic_tail >= 2 * real_tail - 2 &&
+                         real_tail >= 20
+                     // (A presenter start may hand its seed frame over twice;
+                     // that is before the measured phases.)
+                     : repeats_heavy == 0) &&
+                g_waited_display_times.empty() && !g_begun_display_time;
+            if (!valid) {
+                std::cerr << "DCS late-frame skip validation failed: sequence="
+                          << sequence_succeeded << " teardown=" << teardown_succeeded
+                          << " promoted=" << presenter_seen
+                          << " violations=" << violations
+                          << " expected=" << g_late_skip_expected
+                          << " unordered=" << unordered
+                          << " empty-mid=" << empty_mid
+                          << " repeats-heavy=" << repeats_heavy
+                          << " repeats-tail=" << repeats_tail
+                          << " repeats-total=" << repeats_total
+                          << " tail synthetic/real=" << synthetic_tail << '/'
+                          << real_tail << " records=" << records.size()
+                          << " heavy-from=" << late_skip_heavy_from
+                          << " light-from=" << late_skip_light_from << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << "OpenXR DCS late-frame skip test passed: "
+                      << (g_late_skip_expected ? "engaged" : "off by the ini")
+                      << ", " << repeats_heavy
+                      << " first-synthetic slots re-presented while heavy, "
+                         "none out of order\n";
             return EXIT_SUCCESS;
         }
         if (g_display_latency_mode) {

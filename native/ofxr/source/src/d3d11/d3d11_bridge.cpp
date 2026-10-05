@@ -71,10 +71,24 @@ struct D3D11BridgeSwapchain::Impl {
     ComPtr<ID3D11DeviceContext4> d3d11_context4;
     ComPtr<ID3D12Device> d3d12_device;
     ComPtr<ID3D12CommandQueue> d3d12_queue;
+    // Signalled by the layer's queue only (copies, reads), waited by the
+    // application's context and the CPU.
     ComPtr<ID3D12Fence> d3d12_fence;
     ComPtr<ID3D11Fence> d3d11_fence;
+    // DCS VR Control (0006): signalled by the application's context only (its
+    // rendering is finished: the hand-over), waited by the layer's queue.
+    // One fence used to carry both directions, with values from one counter:
+    // a context signal could reach the GPU before an earlier-numbered signal
+    // of the queue's, and the queue's then moved the fence back below it.
+    // The queue's wait for the hand-over was never satisfied after that, the
+    // queue hung, and with it the device - reproduced by the bridge's own
+    // tests under load (a device removal a few runs in twenty). A fence with
+    // one signaller only ever moves forward.
+    ComPtr<ID3D12Fence> d3d12_render_fence;
+    ComPtr<ID3D11Fence> d3d11_render_fence;
     HANDLE fence_event{};
     std::uint64_t next_fence_value{1};
+    std::uint64_t next_render_value{1};
     std::uint64_t last_signalled{};
     D3D11BridgePath path{D3D11BridgePath::direct};
     DXGI_FORMAT shared_format{DXGI_FORMAT_UNKNOWN};
@@ -114,6 +128,13 @@ struct D3D11BridgeSwapchain::Impl {
     std::uint32_t unsubmitted_frames{};
     std::uint32_t stale_index{kNoStaleIndex};
     static constexpr std::uint32_t kNoStaleIndex = std::numeric_limits<std::uint32_t>::max();
+    // DCS VR Control (0006): releases hand the shared texture to the layer's
+    // queue but leave the runtime's image alone, because the frame goes to
+    // the runtime on the layer's private swapchains; see defer_copies.
+    // `stale_handed_over`: stale_index came from such a release, so its
+    // hand-over is already on the queue and a catch-up only copies.
+    bool deferring{};
+    bool stale_handed_over{};
 
     ~Impl() {
         if (fence_event != nullptr) {
@@ -126,6 +147,14 @@ struct D3D11BridgeSwapchain::Impl {
             enabled = false;
         }
         return next_fence_value++;
+    }
+
+    // DCS VR Control (0006): a value on the hand-over fence.
+    [[nodiscard]] std::uint64_t allocate_render() noexcept {
+        if (next_render_value == std::numeric_limits<std::uint64_t>::max()) {
+            enabled = false;
+        }
+        return next_render_value++;
     }
 
     [[nodiscard]] HRESULT create_shared_texture(
@@ -408,6 +437,30 @@ struct D3D11BridgeSwapchain::Impl {
             *failure_stage = 22;
             return result;
         }
+        // DCS VR Control (0006): the hand-over's own fence; see
+        // d3d12_render_fence.
+        result = d3d12_device->CreateFence(
+            0, D3D12_FENCE_FLAG_SHARED,
+            IID_PPV_ARGS(d3d12_render_fence.GetAddressOf()));
+        if (FAILED(result)) {
+            *failure_stage = 24;
+            return result;
+        }
+        UniqueHandle render_fence_handle;
+        result = d3d12_device->CreateSharedHandle(
+            d3d12_render_fence.Get(), nullptr, GENERIC_ALL, nullptr,
+            &render_fence_handle.value);
+        if (FAILED(result)) {
+            *failure_stage = 25;
+            return result;
+        }
+        result = device5->OpenSharedFence(
+            render_fence_handle.value,
+            IID_PPV_ARGS(d3d11_render_fence.GetAddressOf()));
+        if (FAILED(result)) {
+            *failure_stage = 26;
+            return result;
+        }
         fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (fence_event == nullptr) {
             *failure_stage = 23;
@@ -576,14 +629,14 @@ struct D3D11BridgeSwapchain::Impl {
         move_own_to_shared(index);
         // The application's rendering into the shared texture, complete on
         // its context, before the layer's queue reads it.
-        const std::uint64_t rendered = allocate();
-        HRESULT result = d3d11_context4->Signal(d3d11_fence.Get(), rendered);
+        const std::uint64_t rendered = allocate_render();
+        HRESULT result = d3d11_context4->Signal(d3d11_render_fence.Get(), rendered);
         if (FAILED(result)) {
             enabled = false;
             return result;
         }
         d3d11_context4->Flush1(D3D11_CONTEXT_TYPE_ALL, nullptr);
-        result = d3d12_queue->Wait(d3d12_fence.Get(), rendered);
+        result = d3d12_queue->Wait(d3d12_render_fence.Get(), rendered);
         if (FAILED(result)) {
             enabled = false;
         }
@@ -602,9 +655,41 @@ struct D3D11BridgeSwapchain::Impl {
             // Nothing downstream reads the runtime's image of a swapchain no
             // frame names; it is brought up to date if a frame ever does.
             stale_index = index;
+            stale_handed_over = false;
             return S_FALSE;
         }
+        if (deferring) {
+            // DCS VR Control (0006): the layer's queue still reads the shared
+            // texture (the history capture), so the hand-over is made; the
+            // copy into the runtime's image waits for a frame that names it.
+            const HRESULT handed = hand_over(index);
+            if (FAILED(handed)) {
+                return handed;
+            }
+            stale_index = index;
+            stale_handed_over = true;
+            return S_OK;
+        }
+        // A newer copy makes any older image left behind irrelevant.
+        stale_index = kNoStaleIndex;
+        stale_handed_over = false;
         return copy_to_runtime(index);
+    }
+
+    // DCS VR Control (0006): the last image a deferred release left without
+    // its copy, copied now. S_FALSE when a copy was queued. An image the
+    // unsubmitted skip left behind is not this: frame_ended copies it when a
+    // frame names the swapchain again, and nothing else may.
+    [[nodiscard]] HRESULT catch_up() noexcept {
+        if (!enabled || path == D3D11BridgePath::depth_private ||
+            stale_index == kNoStaleIndex || !stale_handed_over) {
+            return S_OK;
+        }
+        const std::uint32_t index = stale_index;
+        stale_index = kNoStaleIndex;
+        stale_handed_over = false;
+        const HRESULT result = copy_shared_to_runtime(index);
+        return FAILED(result) ? result : S_FALSE;
     }
 
     [[nodiscard]] HRESULT frame_ended(bool submitted) noexcept {
@@ -624,8 +709,11 @@ struct D3D11BridgeSwapchain::Impl {
                 return S_OK;
             }
             const std::uint32_t index = stale_index;
+            const bool handed_over = stale_handed_over;
             stale_index = kNoStaleIndex;
-            const HRESULT result = copy_to_runtime(index);
+            stale_handed_over = false;
+            const HRESULT result = handed_over ? copy_shared_to_runtime(index)
+                                               : copy_to_runtime(index);
             return FAILED(result) ? result : S_FALSE;
         }
         // Only frames the application released this swapchain into count: a
@@ -639,12 +727,18 @@ struct D3D11BridgeSwapchain::Impl {
     }
 
     [[nodiscard]] HRESULT copy_to_runtime(std::uint32_t index) noexcept {
-        HRESULT result = hand_over(index);
+        const HRESULT result = hand_over(index);
         if (FAILED(result)) {
             return result;
         }
+        return copy_shared_to_runtime(index);
+    }
+
+    // The shared texture into the runtime's image, on the layer's queue,
+    // behind a hand-over of that texture already made.
+    [[nodiscard]] HRESULT copy_shared_to_runtime(std::uint32_t index) noexcept {
         CopyList* copy = nullptr;
-        result = take_copy_list(&copy);
+        HRESULT result = take_copy_list(&copy);
         if (FAILED(result)) {
             return result;
         }
@@ -832,6 +926,32 @@ HRESULT D3D11BridgeSwapchain::frame_ended(bool submitted) noexcept {
     try {
         std::scoped_lock lock(impl_->mutex);
         return impl_->frame_ended(submitted);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+void D3D11BridgeSwapchain::set_defer_copies(bool defer) noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        impl_->deferring = defer;
+    } catch (...) {
+    }
+}
+
+bool D3D11BridgeSwapchain::defers_copies() const noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->deferring;
+    } catch (...) {
+        return false;
+    }
+}
+
+HRESULT D3D11BridgeSwapchain::catch_up() noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->catch_up();
     } catch (...) {
         return E_FAIL;
     }

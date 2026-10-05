@@ -60,8 +60,11 @@ struct D3D11BridgeSwapchainDescription {
 // shared one. See SessionState::d3d11_bridge in the layer for why the
 // runtime is handed a D3D12 session at all.
 //
-// Every method returns immediately; the two sides are ordered on one shared
-// fence, and the only CPU wait is wait_for_idle at teardown.
+// Every method returns immediately; the two sides are ordered on shared
+// fences, and the only CPU wait is wait_for_idle at teardown. DCS VR Control
+// (0006): two fences, one per direction - the application's context signals
+// the hand-over on one, the layer's queue its reads on the other - so that
+// neither fence ever has two signallers racing it backwards.
 class D3D11BridgeSwapchain final {
 public:
     D3D11BridgeSwapchain();
@@ -123,6 +126,26 @@ public:
 
     // Whether a release copies into the runtime's image right now.
     [[nodiscard]] bool copies_on_release() const noexcept;
+
+    // DCS VR Control (0006). While frame generation rewrites the frames onto
+    // the layer's own private swapchains and nothing the runtime is given
+    // names this swapchain, nothing reads the runtime's image of it, and the
+    // copies into it were for nothing (2 x 116 MB per frame for DCS, 0.3-0.4
+    // ms of GPU). With deferral on, a release still
+    // hands the shared texture over to the layer's queue - the history
+    // capture reads it - and returns S_OK, but copies nothing; the image is
+    // remembered. Whatever submission does name the swapchain directly (a
+    // pass-through, a quarantine, a disarm, a fallback of any kind) must call
+    // catch_up() before it goes downstream, exactly as frame_ended does for
+    // a skipped swapchain. A release that copies again (deferral off) drops
+    // whatever was left behind. Skipping (above) takes precedence.
+    void set_defer_copies(bool defer) noexcept;
+    [[nodiscard]] bool defers_copies() const noexcept;
+    // The image a deferred release left without its copy, copied now on the
+    // session's queue. S_FALSE when a copy was queued (the caller then marks
+    // the release for the runtime's queue), S_OK when nothing was left
+    // behind. An image the unsubmitted skip left behind is frame_ended's.
+    [[nodiscard]] HRESULT catch_up() noexcept;
 
     static constexpr std::uint32_t kUnsubmittedFramesBeforeSkip = 30;
 

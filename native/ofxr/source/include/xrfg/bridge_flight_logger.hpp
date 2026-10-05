@@ -205,7 +205,35 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     time per application frame (synthesis and bridge copies), c= the
     //     pipeline latency, release to first synthetic written (what the
     //     first version of adaptive control judged; diagnostic now).
+    //     DCS VR Control (0006): b counts synthesis shader work only (the
+    //     pack and the final draw), not the NVIDIA optical-flow engine waits.
+    //   result=3 (0006): a= the layer queue's wait for the NVIDIA
+    //     optical-flow engine per application frame, b= first synthetics
+    //     handed over late in the second (3X), c= 0.
+    // latency_status's b carries the same late first synthetics in bits
+    // 32-47 (0006).
     adaptive_throughput,
+    // DCS VR Control (0006). The presenter's submissions timed from the
+    // return of the runtime's xrWaitFrame for their slot to the call into the
+    // runtime's xrEndFrame; late past 2 ms (kLateSubmissionThreshold). Kinds:
+    // real (an application frame), gen1 (the first synthetic after a real
+    // frame), gen2 (3X's second synthetic), repeat (nothing new: the previous
+    // frame again, including a slot the late-frame skip re-presents).
+    //   result=1, once a second while the presenter runs: a= submissions by
+    //     kind, 16 bits each: real 0-15, gen1 16-31, gen2 32-47, repeat
+    //     48-63; b= the late ones, packed the same; c= the latest gen1 in
+    //     microseconds (bits 0-31) and the latest of any kind (bits 32-63).
+    //   result=2, once a second in 3X: the late-frame skip. a= 1 while on;
+    //     b= slots it re-presented in the second (bits 0-15) and slots it
+    //     wanted to but could not, for want of a frame safe to re-present
+    //     (bits 16-31); c= skipped slots whose first synthetic would have
+    //     been ready (the exit test).
+    //   result=3: the skip turned on (a=1) or off (a=2); b= the window's
+    //     late first synthetics (bits 0-15) and its ready skipped slots
+    //     (bits 16-31); c= the dwell in force, in milliseconds.
+    //   result=4: a first synthetic arrived for a slot the skip had already
+    //     re-presented and was dropped; a= its sequence, b= 0, c= 0.
+    submission_timing,
 };
 
 struct BridgeFlightToken {
