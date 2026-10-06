@@ -1696,6 +1696,8 @@ struct SessionState {
     xrfg::latency::TripleDepth triple_depth;
     // `[ofxr] diag_vram`. Fixed for the session.
     bool diag_vram{};
+    // DCS VR Control (0011): when vram_status was last logged.
+    std::uint64_t vram_logged_ms{};
     // When the application's thread last entered xrBeginFrame, for the
     // blocked-interval attribution (sample_application_throughput).
     std::atomic<std::int64_t> application_begin_entered_ns{0};
@@ -3022,6 +3024,11 @@ void configure_smooth_cursor(
             source = session.cursor_templates->source;
         }
         options.enabled = !options.templates.empty();
+        // DCS VR Control (0011): with the flight log on, a few captures of
+        // what the detection sees go next to it.
+        if (xrfg::bridge_flight_logger().enabled()) {
+            options.capture_directory = xrfg::bridge_flight_logger().log_path().parent_path();
+        }
         const HRESULT result = synthesizer.set_smooth_cursor(options);
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::smooth_cursor,
@@ -13959,6 +13966,43 @@ void ensure_gpu_stats(SessionState& state) noexcept {
     }
 }
 
+// DCS VR Control (0011): with `[ofxr] diag_vram` the memory the panel shows
+// also goes to the flight log once a second (vram_status), so a flight that
+// ran short of video memory can be told from one that did not afterwards.
+void log_vram_status(SessionState& state) noexcept {
+    if (!state.diag_vram || !xrfg::bridge_flight_logger().enabled()) {
+        return;
+    }
+    const std::uint64_t now = GetTickCount64();
+    if (now - state.vram_logged_ms < 1000U) {
+        return;
+    }
+    state.vram_logged_ms = now;
+    // Only once the session's device is known: ensure_gpu_stats tries once.
+    if (state.d3d12_device || state.d3d11_device) {
+        ensure_gpu_stats(state);
+    }
+    if (!state.gpu_stats) {
+        return;
+    }
+    const xrfg::VramStatus vram = state.gpu_stats->snapshot().vram;
+    if (!vram.known) {
+        return;
+    }
+    const auto mib = [](std::uint64_t bytes) { return std::min<std::uint64_t>(bytes >> 20U, 0xffffffffU); };
+    // Windows gives a process in the background a smaller budget.
+    DWORD foreground_process = 0;
+    if (HWND foreground = GetForegroundWindow(); foreground != nullptr) {
+        GetWindowThreadProcessId(foreground, &foreground_process);
+    }
+    xrfg::bridge_flight_logger().event(
+        xrfg::BridgeFlightOperation::vram_status,
+        1,
+        mib(vram.process_usage) | (mib(vram.budget) << 32U),
+        mib(vram.adapter_used) | (mib(vram.adapter_total) << 32U),
+        foreground_process == GetCurrentProcessId() ? 1U : 0U);
+}
+
 // DCS VR Control (0004): one application frame's throughput evidence, taken
 // as its xrEndFrame is entered: the CPU time since the previous one less what
 // this thread spent blocked in the layer (ApplicationBlockedScope), and the
@@ -14213,6 +14257,7 @@ XrResult layer_end_frame_impl(
     apply_scene_change(state); // DCS VR Control (0009)
     apply_live_frame_multiplier(state, use_continuous_presenter);
     apply_embedded_control(state);
+    log_vram_status(*state); // DCS VR Control (0011)
     const bool manually_disarmed = state->manual_control.stop_requested();
     if (manually_disarmed && !state->manual_stop_applied) {
         // The existing queue has been drained before taking the content lock.

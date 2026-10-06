@@ -230,6 +230,25 @@ int main(int argc, char** argv) {
             45ULL | (44ULL << 16),
             1ULL << 16,
             7ULL << 48);
+        // DCS VR Control (0011): the weak matches' second and the memory.
+        enabled.event(
+            xrfg::BridgeFlightOperation::smooth_cursor,
+            3,
+            612,
+            750,
+            0xa1be0802ULL);
+        // DCS VR Control (0011): a quick swapchain call leaves no line, a
+        // failed one its end line.
+        const auto quick = enabled.begin(xrfg::BridgeFlightOperation::application_swapchain_acquire, 7, 0, 0);
+        enabled.end(quick, xrfg::BridgeFlightOperation::application_swapchain_acquire, 0, 7, 0, 0);
+        const auto failed = enabled.begin(xrfg::BridgeFlightOperation::private_swapchain_wait, 8, 0, 0);
+        enabled.end(failed, xrfg::BridgeFlightOperation::private_swapchain_wait, -1, 8, 0, 0);
+        enabled.event(
+            xrfg::BridgeFlightOperation::vram_status,
+            1,
+            17748ULL | (31419ULL << 32),
+            29000ULL | (32607ULL << 32),
+            0);
         enabled.shutdown();
 
         const std::string log = read(log_path);
@@ -293,6 +312,18 @@ int main(int argc, char** argv) {
             log.find("op=smooth_cursor result=1 dur_us=0 a=2883629 b=65536 c=1970324836974592") !=
                 std::string::npos,
             "bridge log is missing the 0010 smooth cursor record");
+        require(
+            log.find("op=smooth_cursor result=3 dur_us=0 a=612 b=750 c=2713585666") !=
+                std::string::npos,
+            "bridge log is missing the 0011 weak-match record");
+        require(
+            log.find("op=vram_status result=1 dur_us=0 a=134943577490772 b=140045998649672 c=0") !=
+                std::string::npos,
+            "bridge log is missing the 0011 video memory record");
+        require(log.find("op=app_swapchain_acquire") == std::string::npos &&
+                    log.find("phase=B op=private_swapchain_wait") == std::string::npos &&
+                    log.find("phase=E op=private_swapchain_wait result=-1") != std::string::npos,
+            "bridge log: quick swapchain calls must be quiet and failed ones logged");
 
         std::cout << "Bridge flight logger tests passed.\n";
         return 0;

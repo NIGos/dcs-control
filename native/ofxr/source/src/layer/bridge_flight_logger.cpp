@@ -112,6 +112,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "scene_change";
     case BridgeFlightOperation::smooth_cursor: // DCS VR Control (0010)
         return "smooth_cursor";
+    case BridgeFlightOperation::vram_status: // DCS VR Control (0011)
+        return "vram_status";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";
@@ -435,6 +437,28 @@ std::filesystem::path BridgeFlightLogger::log_path() const {
     return impl_ ? impl_->path : std::filesystem::path{};
 }
 
+namespace {
+// DCS VR Control (0011): the swapchain calls the layer makes for every image of
+// every frame (about 50 lines per DCS frame, two thirds of a flight log, each
+// a synchronous write on the game's render thread). They are logged only when
+// they took kQuietThresholdMicroseconds or longer or failed: one end line
+// then, with the duration.
+constexpr std::uint64_t kQuietThresholdMicroseconds = 250;
+[[nodiscard]] bool quiet_operation(BridgeFlightOperation operation) noexcept {
+    switch (operation) {
+    case BridgeFlightOperation::application_swapchain_acquire:
+    case BridgeFlightOperation::application_swapchain_wait:
+    case BridgeFlightOperation::application_swapchain_release:
+    case BridgeFlightOperation::private_swapchain_acquire:
+    case BridgeFlightOperation::private_swapchain_wait:
+    case BridgeFlightOperation::private_swapchain_release:
+        return true;
+    default:
+        return false;
+    }
+}
+}  // namespace
+
 BridgeFlightToken BridgeFlightLogger::begin(
     BridgeFlightOperation operation,
     std::uint64_t a,
@@ -450,8 +474,10 @@ BridgeFlightToken BridgeFlightLogger::begin(
     const BridgeFlightToken token{
         impl_->next_sequence.fetch_add(1, std::memory_order_relaxed),
         now.QuadPart};
-    impl_->write(
-        token.sequence, token.start_counter, 'B', operation, 0, 0, a, b, c);
+    if (!quiet_operation(operation)) {
+        impl_->write(
+            token.sequence, token.start_counter, 'B', operation, 0, 0, a, b, c);
+    }
     return token;
 }
 
@@ -475,6 +501,9 @@ void BridgeFlightLogger::end(
               (now.QuadPart - token.start_counter) * 1000000ll /
               impl_->frequency.QuadPart)
         : 0;
+    if (quiet_operation(operation) && result >= 0 && duration < kQuietThresholdMicroseconds) {
+        return;
+    }
     impl_->write(
         token.sequence, now.QuadPart, 'E', operation, result, duration, a, b, c);
 }

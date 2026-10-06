@@ -23,7 +23,7 @@
 //                   template: zero-mean normalised correlation of the
 //                   template's opaque pixels only (so the background never
 //                   takes part), coarse positions, the tracked scale or all
-//                   eight
+//                   ten
 //   CursorVerifyCS  one group per view: refines the best candidate with every
 //                   sample and measures the best look-alike elsewhere in a
 //                   window around it (the margin)
@@ -126,6 +126,12 @@ static const uint kStatJump = 6;
 static const uint kStatBusy = 7;
 static const uint kStatAcquired = 8;
 static const uint kStatTracked = 9;
+// (0011) Why matches were too weak: the sum of the failing detections'
+// scores (x1000) and scale steps, and the latest one too weak or too close to
+// a look-alike packed (template, scale step, score and look-alike score x255).
+static const uint kStatScoreSum = 10;
+static const uint kStatScaleSum = 11;
+static const uint kStatLastWeak = 12;
 // The tiles the search visits: (view << 16) | tile.
 static const uint kListCount = 256;
 static const uint kListEntries = 260;
@@ -133,8 +139,12 @@ static const uint kMaxListEntries = 400;
 
 // The sprite's size in the eye image against the 32x32 cursor image: DCS has
 // no size option, but the size in pixels follows the headset's resolution.
-static const uint kScaleCount = 8;
-static const float kScales[8] = {0.4, 0.5, 0.63, 0.794, 1.0, 1.26, 1.587, 2.0};
+// In the cockpit DCS draws the cursor image as a spot 2 degrees across
+// (enlight's RayCursor, built with a 1-degree half-angle), about 65 px in a
+// Pimax Crystal Super's 5424-px eye image: twice the image or a little more,
+// hence the two largest steps (0011).
+static const uint kScaleCount = 10;
+static const float kScales[10] = {0.4, 0.5, 0.63, 0.794, 1.0, 1.26, 1.587, 2.0, 2.52, 3.17};
 
 static const uint kMaxHotTiles = 24;
 static const float kHotDifference = 0.08;
@@ -346,9 +356,47 @@ float correlation(int2 position, float scale, uint slice, uint count,
     return gs_shape != 0u ? abs(score) : score;
 }
 
+// The same correlation on each texel's footprint (0011). From twice the
+// image's size up (DCS's cockpit spot) a texel covers 2x2 pixels or more and
+// its centre pixel matches a position a pixel off just as well, so the
+// refinement takes the footprint's first and last pixel - the footprint the
+// composition redraws (cursor_texel) - and only the true position has both
+// inside the sprite.
+float footprint_correlation(int2 position, float scale, uint slice, uint count,
+    float template_mean, float template_spread) {
+    float sum = 0.0;
+    float sum_squares = 0.0;
+    float cross_sum = 0.0;
+    for (uint i = 0; i < count; ++i) {
+        uint packed = gs_texel[i];
+        float2 texel = float2(float(packed & 0xffu), float(packed >> 8));
+        // The pixels cursor_texel (floor((pixel + 0.5) / scale)) gives this texel.
+        int2 first = position + int2(ceil(texel * scale - 0.5));
+        int2 last = max(first, position + int2(ceil((texel + 1.0) * scale - 0.5)) - 1);
+        float value = 0.5 * (frame_luma(first, slice) + frame_luma(last, slice));
+        sum += value;
+        sum_squares += value * value;
+        cross_sum += value * gs_luma[i];
+    }
+    float n = float(max(count, 1u));
+    float mean = sum / n;
+    float spread = sum_squares - n * mean * mean;
+    bool structured = spread >= n * 1.0e-4 && template_spread > 0.0;
+    float score = structured
+        ? (cross_sum - n * mean * template_mean) * rsqrt(max(spread * template_spread, 1.0e-12))
+        : 0.0;
+    return gs_shape != 0u ? abs(score) : score;
+}
+
 // A shape template's colour against the image's under its opaque samples, as
 // chromaticity (so brightness does not count): 1 the same, falling to 0 at a
-// clearly different hue. Inner-contrast templates are not checked.
+// clearly different hue. Inner-contrast templates are not checked. In the
+// cockpit DCS lights the cursor image with the scene's exposure, mixes it
+// into the frame before tone mapping and DLSS, and leaves 30 % of the panel
+// behind it showing (enlight/rayCursor.fx): its yellow cross arrives orange,
+// its green one paler. A chromaticity distance up to 0.3 (yellow to orange)
+// therefore still counts as the same colour; grey (0.67 from yellow, green
+// or cyan) and another primary (1.0) do not (0011).
 float shape_colour_match(uint template_index, int2 position, float scale, uint slice, uint count) {
     float3 image = float3(0.0, 0.0, 0.0);
     float3 sprite = float3(0.0, 0.0, 0.0);
@@ -375,7 +423,7 @@ float shape_colour_match(uint template_index, int2 position, float scale, uint s
     float3 sprite_chroma = sprite / max(sprite.r + sprite.g + sprite.b, 1.0e-4);
     float distance = abs(image_chroma.r - sprite_chroma.r) + abs(image_chroma.g - sprite_chroma.g) +
         abs(image_chroma.b - sprite_chroma.b);
-    return template_is_shape(template_index) ? saturate(1.0 - distance * 4.0) : 1.0;
+    return template_is_shape(template_index) ? saturate(1.0 - max(distance - 0.3, 0.0) * 4.0) : 1.0;
 }
 
 void template_statistics(uint count, out float mean, out float spread) {
@@ -643,7 +691,9 @@ void CursorVerifyCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
     if (found && thread_index < 25u) {
         int2 candidate = position + int2(int(thread_index % 5u) - 2, int(thread_index / 5u) - 2);
         if (all(candidate >= rect_min) && all(candidate + extent <= rect_max)) {
-            score = correlation(candidate, scale, slice, count, template_mean, template_spread);
+            score = scale >= 1.5
+                ? footprint_correlation(candidate, scale, slice, count, template_mean, template_spread)
+                : correlation(candidate, scale, slice, count, template_mean, template_spread);
             refined = candidate;
         }
     }
@@ -797,10 +847,16 @@ void CursorGateCS() {
         moved[v] = current[v].position -
             (previous[v].position - Mappings[v].SourceRect.xy + Mappings[v].TargetRect.xy);
     }
+    Detection weak = current[0];
     for (uint view = 0; view < views && reason == kReasonNone; ++view) {
         uint a = judge_detection(previous[view]);
         uint b = judge_detection(current[view]);
         reason = a != kReasonNone ? a : b;
+        if (a != kReasonNone) {
+            weak = previous[view];
+        } else {
+            weak = current[view];
+        }
     }
     if (TrackIndex >= 2u) {
         reason = kReasonNotFound;
@@ -894,13 +950,125 @@ void CursorGateCS() {
             counter = kStatBusy;
         } else if (reason == kReasonScore) {
             counter = kStatScore;
+            CursorState[kStatsBase + kStatScoreSum] += uint(saturate(weak.score) * 1000.0);
+            CursorState[kStatsBase + kStatScaleSum] += weak.scale_index;
+            CursorState[kStatsBase + kStatLastWeak] = min(weak.template_index, 255u) |
+                (weak.scale_index << 8) | (uint(saturate(weak.score) * 255.0) << 16) |
+                (uint(saturate(weak.second) * 255.0) << 24);
         } else if (reason == kReasonMargin) {
             counter = kStatMargin;
+            CursorState[kStatsBase + kStatLastWeak] = min(weak.template_index, 255u) |
+                (weak.scale_index << 8) | (uint(saturate(weak.score) * 255.0) << 16) |
+                (uint(saturate(weak.second) * 255.0) << 24);
         } else if (reason == kReasonStereo) {
             counter = kStatStereo;
         } else if (reason == kReasonJump) {
             counter = kStatJump;
         }
         CursorState[kStatsBase + counter] += 1u;
+    }
+}
+
+// DCS VR Control (0011): a diagnostic capture of what the detection sees, a
+// few times a flight while the mouse moves (D3D12SmoothCursorOptions::
+// capture_directory). Written into the buffer bound as CursorCandidates for
+// this dispatch alone: a header, then two 384x384 crops of the first view
+// around each frame's detection (previous, then current; the other frame's
+// place, or the view's centre, where a frame found nothing), then the first
+// view of the current frame at an eighth of its size. RGBA8, red in the low
+// byte, as the image's bytes (sRGB-encoded again where read linear).
+static const uint kCaptureHeaderWords = 64;
+static const uint kCaptureCrop = 384;
+static const uint kCaptureOverviewMax = 720;
+static const uint kCaptureOverviewStep = 8;
+
+float linear_to_srgb(float value) {
+    value = saturate(value);
+    return value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
+}
+
+uint pack_capture(float4 colour) {
+    float3 c = colour.rgb;
+    if ((Flags & 1u) != 0u) {
+        c = float3(linear_to_srgb(c.r), linear_to_srgb(c.g), linear_to_srgb(c.b));
+    }
+    uint3 bytes = uint3(saturate(c) * 255.0 + 0.5);
+    return bytes.r | (bytes.g << 8) | (bytes.b << 16) | 0xff000000u;
+}
+
+// The centre of a frame's detection box in its own image, or false.
+bool capture_centre(uint ring, out float2 centre) {
+    uint entry = entry_base(ring, 0u);
+    uint status = CursorState[entry + kEntryStatus];
+    float scale = kScales[min(CursorState[entry + kEntryScale], kScaleCount - 1u)];
+    centre = float2(float(asint(CursorState[entry + kEntryX])), float(asint(CursorState[entry + kEntryY]))) +
+        0.5 * float(kTemplateSize) * scale;
+    return status == kStatusFound;
+}
+
+[numthreads(8, 8, 1)]
+void CursorCaptureCS(uint3 id : SV_DispatchThreadID) {
+    uint slice = view_slice(0u);
+    float4 target_rect = Mappings[0].TargetRect;
+    float4 source_rect = Mappings[0].SourceRect;
+    uint overview_width = min(uint(target_rect.z) / kCaptureOverviewStep, kCaptureOverviewMax);
+    uint overview_height = min(uint(target_rect.w) / kCaptureOverviewStep, kCaptureOverviewMax);
+    float2 previous_centre;
+    float2 current_centre;
+    bool previous_found = TrackIndex < 2u && capture_centre(TrackIndex, previous_centre);
+    bool current_found = capture_centre(EntryIndex, current_centre);
+    if (!previous_found) {
+        previous_centre = current_found
+            ? current_centre - target_rect.xy + source_rect.xy
+            : source_rect.xy + 0.5 * source_rect.zw;
+    }
+    if (!current_found) {
+        current_centre = previous_found
+            ? previous_centre - source_rect.xy + target_rect.xy
+            : target_rect.xy + 0.5 * target_rect.zw;
+    }
+    if (all(id == uint3(0, 0, 0))) {
+        CursorCandidates[0] = 0x43535243u; // "CRSC"
+        CursorCandidates[1] = kCaptureCrop;
+        CursorCandidates[2] = overview_width | (overview_height << 16);
+        CursorCandidates[3] = kCaptureOverviewStep;
+        CursorCandidates[4] = Width | (Height << 16);
+        CursorCandidates[5] = Flags;
+        CursorCandidates[6] = asuint(MouseDelta.x);
+        CursorCandidates[7] = asuint(MouseDelta.y);
+        CursorCandidates[8] = asuint(previous_centre.x);
+        CursorCandidates[9] = asuint(previous_centre.y);
+        CursorCandidates[10] = asuint(current_centre.x);
+        CursorCandidates[11] = asuint(current_centre.y);
+        // Both frames' first-view entries as the detection left them.
+        for (uint word = 0; word < 16u; ++word) {
+            CursorCandidates[16u + word] = TrackIndex < 2u ? CursorState[entry_base(TrackIndex, 0u) + word] : 0u;
+            CursorCandidates[32u + word] = CursorState[entry_base(EntryIndex, 0u) + word];
+        }
+        CursorCandidates[48] = asuint(target_rect.x);
+        CursorCandidates[49] = asuint(target_rect.y);
+        CursorCandidates[50] = asuint(target_rect.z);
+        CursorCandidates[51] = asuint(target_rect.w);
+    }
+    uint base = kCaptureHeaderWords;
+    if (id.z < 2u) {
+        if (id.x >= kCaptureCrop || id.y >= kCaptureCrop) {
+            return;
+        }
+        bool previous = id.z == 0u;
+        float2 centre = previous ? previous_centre : current_centre;
+        int2 pixel = int2(floor(centre)) - int2(kCaptureCrop / 2u, kCaptureCrop / 2u) + int2(id.xy);
+        bool inside = all(pixel >= int2(0, 0)) && pixel.x < int(Width) && pixel.y < int(Height);
+        float4 colour = inside
+            ? (previous ? PreviousFrame.Load(int4(pixel, int(slice), 0)) : CurrentFrame.Load(int4(pixel, int(slice), 0)))
+            : float4(0.0, 0.0, 0.0, 1.0);
+        CursorCandidates[base + id.z * kCaptureCrop * kCaptureCrop + id.y * kCaptureCrop + id.x] = pack_capture(colour);
+    } else {
+        if (id.x >= overview_width || id.y >= overview_height) {
+            return;
+        }
+        int2 pixel = int2(target_rect.xy) + int2(id.xy) * int(kCaptureOverviewStep);
+        float4 colour = CurrentFrame.Load(int4(pixel, int(slice), 0));
+        CursorCandidates[base + 2u * kCaptureCrop * kCaptureCrop + id.y * kCaptureOverviewMax + id.x] = pack_capture(colour);
     }
 }

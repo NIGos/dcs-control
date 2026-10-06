@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -113,6 +114,14 @@ struct D3D12SmoothCursorOptions {
     // The detection runs only while the Windows cursor moved within this
     // long; otherwise nothing of the feature runs at all.
     std::uint32_t active_milliseconds{5000};
+    // (0011) Where to write diagnostic captures of what the detection sees
+    // (empty: none), at most capture_limit of them, capture_interval_ms
+    // apart, while the mouse moves: cursor-capture-<pid>-<n>-previous.bmp,
+    // -current.bmp (384x384 around each frame's detection), -overview.bmp
+    // (the first view at an eighth of its size) and -info.txt.
+    std::filesystem::path capture_directory;
+    std::uint32_t capture_limit{8};
+    std::uint32_t capture_interval_ms{5000};
 };
 
 // Running totals since set_smooth_cursor. The GPU counts are as of the latest
@@ -131,6 +140,12 @@ struct D3D12SmoothCursorStats {
     std::uint64_t idle_pairs{};     // pairs with the mouse idle (nothing ran)
     std::uint64_t timed_pairs{};    // pairs whose detection was GPU-timed
     std::uint64_t detection_microseconds{}; // their summed GPU time
+    // (0011) The too-weak matches: their summed scores (x1000) and scale
+    // steps, and the latest one (template | step << 8 | score x255 << 16 |
+    // look-alike x255 << 24).
+    std::uint64_t weak_score_milli{};
+    std::uint64_t weak_scale_steps{};
+    std::uint32_t last_weak{};
     std::uint32_t templates{};      // templates uploaded
     std::uint32_t matchable_templates{};
 };

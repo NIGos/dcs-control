@@ -287,7 +287,23 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     templates loaded, b= where from (1 DCS's Visualizer.dll in the
     //     process, 2 Visualizer.dll in cursor_templates, 3 the built-in
     //     arrow), c= the HRESULT of turning it on.
+    //   result=3 (0011), once a second when matches were too weak: a= their
+    //     mean score x1000, b= their mean scale step x100 (the steps run 0.4,
+    //     0.5, 0.63, 0.79, 1, 1.26, 1.59, 2, 2.52, 3.17 times the image), c=
+    //     the latest one too weak or too close to a look-alike: template
+    //     (bits 0-7), scale step (8-15), score x255 (16-23), look-alike x255
+    //     (24-31).
+    //   result=4 (0011), per diagnostic capture written next to the log
+    //     (cursor-capture-<pid>-<a>-*.bmp/-info.txt): a= its number, b= the
+    //     current frame's detection status, c= the previous frame's.
     smooth_cursor,
+    // DCS VR Control (0011). Video memory once a second with `[ofxr]
+    // diag_vram` (what the panel shows), in MiB: a= this process's resident
+    // use (bits 0-31) and the budget DXGI gives it (32-63); b= every
+    // process's use of the adapter's dedicated memory (0-31) and its size
+    // (32-63), 0 where not known; c= 1 while the application owns the
+    // foreground window (Windows budgets a background process lower).
+    vram_status,
 };
 
 struct BridgeFlightToken {

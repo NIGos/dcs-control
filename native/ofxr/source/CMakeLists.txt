@@ -159,6 +159,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     set(XRFG_CURSOR_SEARCH_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_search_shader.hpp")
     set(XRFG_CURSOR_VERIFY_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_verify_shader.hpp")
     set(XRFG_CURSOR_GATE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_gate_shader.hpp")
+    set(XRFG_CURSOR_CAPTURE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_capture_shader.hpp")
     set(XRFG_CURSOR_REGION_VERTEX_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_region_vertex_shader.hpp")
     set(XRFG_CURSOR_COMPOSITE_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_composite_pixel_shader.hpp")
     add_custom_command(
@@ -179,6 +180,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${XRFG_CURSOR_SEARCH_HEADER}"
             "${XRFG_CURSOR_VERIFY_HEADER}"
             "${XRFG_CURSOR_GATE_HEADER}"
+            "${XRFG_CURSOR_CAPTURE_HEADER}"
             "${XRFG_CURSOR_REGION_VERTEX_HEADER}"
             "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
@@ -247,6 +249,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_CURSOR_GATE_HEADER}" /Vn g_xrfg_cursor_gate_shader
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CursorCaptureCS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_CURSOR_CAPTURE_HEADER}" /Vn g_xrfg_cursor_capture_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T vs_5_1 /E CursorRegionVS
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_CURSOR_REGION_VERTEX_HEADER}" /Vn g_xrfg_cursor_region_vertex_shader
@@ -285,6 +291,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_CURSOR_SEARCH_HEADER}"
         "${XRFG_CURSOR_VERIFY_HEADER}"
         "${XRFG_CURSOR_GATE_HEADER}"
+        "${XRFG_CURSOR_CAPTURE_HEADER}"
         "${XRFG_CURSOR_REGION_VERTEX_HEADER}"
         "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}")
     target_include_directories(xrfg_d3d12_history

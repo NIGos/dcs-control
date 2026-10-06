@@ -224,15 +224,21 @@ float4 bilinear_current_source(float2 coordinate, uint slice) {
         top_left + int2(1, 1),
         int2(int(Width) - 1, int(Height) - 1));
     float2 fraction = bounded - float2(top_left);
-    float4 top = lerp(
-        CurrentFrame.Load(int4(top_left, int(slice), 0)),
-        CurrentFrame.Load(int4(bottom_right.x, top_left.y, int(slice), 0)),
-        fraction.x);
-    float4 bottom = lerp(
-        CurrentFrame.Load(int4(top_left.x, bottom_right.y, int(slice), 0)),
-        CurrentFrame.Load(int4(bottom_right, int(slice), 0)),
-        fraction.x);
-    return lerp(top, bottom, fraction.y);
+    // DCS VR Control (0011): on a pixel centre (the composition's own
+    // fallback sample) the weights are 1, 0, 0, 0: one texel, the same bits.
+    float4 result = CurrentFrame.Load(int4(top_left, int(slice), 0));
+    [branch] if (any(fraction != float2(0.0, 0.0))) {
+        float4 top = lerp(
+            result,
+            CurrentFrame.Load(int4(bottom_right.x, top_left.y, int(slice), 0)),
+            fraction.x);
+        float4 bottom = lerp(
+            CurrentFrame.Load(int4(top_left.x, bottom_right.y, int(slice), 0)),
+            CurrentFrame.Load(int4(bottom_right, int(slice), 0)),
+            fraction.x);
+        result = lerp(top, bottom, fraction.y);
+    }
+    return result;
 }
 
 // The ratio the flow input was packed at, relative to the source image.

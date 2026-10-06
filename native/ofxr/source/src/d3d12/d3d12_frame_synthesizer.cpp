@@ -2,6 +2,9 @@
 #include "xrfg/bridge_flight_logger.hpp"
 
 #include <windows.h>
+#include <cstdio>
+#include <string>
+#include <thread>
 #include <wrl/client.h>
 
 #include <FidelityFX/host/backends/dx12/ffx_dx12.h>
@@ -23,6 +26,7 @@
 #include "cursor_begin_shader.hpp"
 #include "cursor_composite_pixel_shader.hpp"
 #include "cursor_gate_shader.hpp"
+#include "cursor_capture_shader.hpp"
 #include "cursor_motion_shader.hpp"
 #include "cursor_region_vertex_shader.hpp"
 #include "cursor_search_shader.hpp"
@@ -345,8 +349,15 @@ constexpr UINT kCursorStateWords = 1024;
 // each with a candidate per template.
 constexpr UINT kCursorListEntries = 400;
 constexpr UINT kCursorStatsBase = 192;
-constexpr UINT kCursorStatsWords = 10;
+constexpr UINT kCursorStatsWords = 13;
+static_assert(kCursorStatsWords * sizeof(std::uint32_t) <= 64U); // one slot's readback region
 constexpr UINT kCursorTileSize = 32;
+// (0011) The diagnostic capture's layout (smooth_cursor.hlsl CursorCaptureCS).
+constexpr UINT kCaptureHeaderWords = 64;
+constexpr UINT kCaptureCrop = 384;
+constexpr UINT kCaptureOverviewMax = 720;
+constexpr UINT kCaptureWords =
+    kCaptureHeaderWords + 2U * kCaptureCrop * kCaptureCrop + kCaptureOverviewMax * kCaptureOverviewMax;
 constexpr UINT kCursorNoEntry = 2;
 
 struct CursorParameters {
@@ -482,6 +493,91 @@ constexpr UINT kCursorFlagMouseKnown = 4U;
         *matchable = usable;
     }
     return words;
+}
+
+// DCS VR Control (0011): one diagnostic capture's files (see
+// D3D12SmoothCursorOptions::capture_directory).
+void write_cursor_capture_files(
+    const std::vector<std::uint32_t>& capture,
+    const std::filesystem::path& directory,
+    std::uint32_t index) noexcept {
+    try {
+        const std::uint32_t* words = capture.data();
+        if (words[0] == 0x43535243U) {
+            const std::wstring stem = L"cursor-capture-" + std::to_wstring(GetCurrentProcessId()) +
+                L"-" + std::to_wstring(index);
+            const auto bmp = [&](const wchar_t* suffix, const std::uint32_t* pixels,
+                                 UINT width, UINT height, UINT stride) {
+                const UINT row = (width * 3U + 3U) & ~3U;
+                std::vector<std::uint8_t> file(54U + static_cast<std::size_t>(row) * height, 0U);
+                const auto put32 = [&](std::size_t at, std::uint32_t value) {
+                    for (int b = 0; b < 4; ++b) file[at + b] = static_cast<std::uint8_t>(value >> (8 * b));
+                };
+                file[0] = 'B'; file[1] = 'M';
+                put32(2, static_cast<std::uint32_t>(file.size())); put32(10, 54); put32(14, 40);
+                put32(18, width); put32(22, height);
+                file[26] = 1; file[28] = 24;
+                put32(34, row * height);
+                for (UINT y = 0; y < height; ++y) {
+                    std::uint8_t* out = file.data() + 54 + static_cast<std::size_t>(height - 1U - y) * row;
+                    for (UINT x = 0; x < width; ++x) {
+                        const std::uint32_t rgba = pixels[static_cast<std::size_t>(y) * stride + x];
+                        out[x * 3U] = static_cast<std::uint8_t>(rgba >> 16U);
+                        out[x * 3U + 1U] = static_cast<std::uint8_t>(rgba >> 8U);
+                        out[x * 3U + 2U] = static_cast<std::uint8_t>(rgba);
+                    }
+                }
+                HANDLE handle = CreateFileW((directory / (stem + suffix)).c_str(),
+                    GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (handle != INVALID_HANDLE_VALUE) {
+                    DWORD written = 0;
+                    WriteFile(handle, file.data(), static_cast<DWORD>(file.size()), &written, nullptr);
+                    CloseHandle(handle);
+                }
+            };
+            const std::uint32_t* crops = words + kCaptureHeaderWords;
+            bmp(L"-previous.bmp", crops, kCaptureCrop, kCaptureCrop, kCaptureCrop);
+            bmp(L"-current.bmp", crops + kCaptureCrop * kCaptureCrop, kCaptureCrop, kCaptureCrop, kCaptureCrop);
+            const UINT overview_width = std::min<UINT>(words[2] & 0xffffU, kCaptureOverviewMax);
+            const UINT overview_height = std::min<UINT>(words[2] >> 16U, kCaptureOverviewMax);
+            if (overview_width != 0U && overview_height != 0U) {
+                bmp(L"-overview.bmp", crops + 2U * kCaptureCrop * kCaptureCrop,
+                    overview_width, overview_height, kCaptureOverviewMax);
+            }
+            float values[8]{};
+            std::memcpy(values, words + 6, sizeof(values));
+            float rect[4]{};
+            std::memcpy(rect, words + 48, sizeof(rect));
+            std::string text;
+            char line[256]{};
+            std::snprintf(line, sizeof(line),
+                "image %ux%u flags %u view0 rect %.0f,%.0f %.0fx%.0f overview step %u\n"
+                "mouse delta %.1f,%.1f\nprevious crop centre %.1f,%.1f\ncurrent crop centre %.1f,%.1f\n",
+                words[4] & 0xffffU, words[4] >> 16U, words[5], rect[0], rect[1], rect[2], rect[3], words[3],
+                values[0], values[1], values[2], values[3], values[4], values[5]);
+            text += line;
+            for (int frame = 0; frame < 2; ++frame) {
+                const std::uint32_t* entry = words + (frame == 0 ? 16 : 32);
+                float score = 0.0F;
+                float second = 0.0F;
+                std::memcpy(&score, entry + 5, sizeof(score));
+                std::memcpy(&second, entry + 6, sizeof(second));
+                std::snprintf(line, sizeof(line),
+                    "%s: status %u at %d,%d template %u scale step %u score %.3f look-alike %.3f mode %u\n",
+                    frame == 0 ? "previous" : "current", entry[0], static_cast<std::int32_t>(entry[1]),
+                    static_cast<std::int32_t>(entry[2]), entry[3], entry[4], score, second, entry[9]);
+                text += line;
+            }
+            HANDLE handle = CreateFileW((directory / (stem + L"-info.txt")).c_str(),
+                GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (handle != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                WriteFile(handle, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+                CloseHandle(handle);
+            }
+        }
+    } catch (...) {
+    }
 }
 
 [[nodiscard]] bool finite(float value) noexcept {
@@ -865,6 +961,8 @@ struct D3D12FrameSynthesizer::Impl {
         ComPtr<ID3D12GraphicsCommandList> cursor_command_list;
         bool cursor_recorded{};
         bool cursor_timed{};
+        // (0011) This slot's list took the diagnostic capture.
+        bool cursor_capture{};
         // Nonzero while this slot's copy of the cursor counters waits to be
         // read: the order it was submitted in.
         std::uint64_t cursor_order{};
@@ -1039,6 +1137,20 @@ struct D3D12FrameSynthesizer::Impl {
     ComPtr<ID3D12PipelineState> cursor_search_pipeline;
     ComPtr<ID3D12PipelineState> cursor_verify_pipeline;
     ComPtr<ID3D12PipelineState> cursor_gate_pipeline;
+    // (0011) The diagnostic capture: its pipeline, its buffer and readback,
+    // and how many were taken.
+    ComPtr<ID3D12PipelineState> cursor_capture_pipeline;
+    ComPtr<ID3D12Resource> cursor_capture;
+    ComPtr<ID3D12Resource> cursor_capture_readback;
+    std::filesystem::path cursor_capture_directory;
+    std::uint32_t cursor_capture_limit{};
+    std::uint32_t cursor_capture_interval_ms{};
+    std::uint32_t cursor_captures{};
+    std::uint64_t cursor_capture_last_ms{};
+    // The slot whose list holds the capture not yet written, or none.
+    std::uint64_t cursor_capture_fence{};
+    bool cursor_capture_pending{};
+    bool cursor_capture_now{};
     // The pass that redraws the pixels around the cursor after the
     // composition (frame_synthesis.hlsl CursorRegionVS/CursorCompositePS).
     ComPtr<ID3D12PipelineState> cursor_composite_pipeline;
@@ -2059,6 +2171,10 @@ struct D3D12FrameSynthesizer::Impl {
                 sizeof(g_xrfg_cursor_gate_shader), &cursor_gate_pipeline);
         }
         if (SUCCEEDED(result)) {
+            result = pipeline(g_xrfg_cursor_capture_shader,
+                sizeof(g_xrfg_cursor_capture_shader), &cursor_capture_pipeline);
+        }
+        if (SUCCEEDED(result)) {
             D3D12_INDIRECT_ARGUMENT_DESC dispatch{};
             dispatch.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
             D3D12_COMMAND_SIGNATURE_DESC signature{};
@@ -2241,6 +2357,30 @@ struct D3D12FrameSynthesizer::Impl {
             }
             ID3D12CommandList* lists[] = {cursor_upload_list.Get()};
             queue->ExecuteCommandLists(1, lists);
+            // (0011) The diagnostic capture, only when asked for.
+            if (!options.capture_directory.empty() && options.capture_limit != 0U) {
+                description = buffer_description(
+                    static_cast<UINT64>(kCaptureWords) * sizeof(std::uint32_t),
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+                if (SUCCEEDED(device->CreateCommittedResource(
+                        &heap, D3D12_HEAP_FLAG_NONE, &description,
+                        D3D12_RESOURCE_STATE_COMMON, nullptr,
+                        IID_PPV_ARGS(cursor_capture.GetAddressOf())))) {
+                    description = buffer_description(
+                        static_cast<UINT64>(kCaptureWords) * sizeof(std::uint32_t),
+                        D3D12_RESOURCE_FLAG_NONE);
+                    if (SUCCEEDED(device->CreateCommittedResource(
+                            &readback_heap, D3D12_HEAP_FLAG_NONE, &description,
+                            D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                            IID_PPV_ARGS(cursor_capture_readback.GetAddressOf())))) {
+                        cursor_capture_directory = options.capture_directory;
+                        cursor_capture_limit = options.capture_limit;
+                        cursor_capture_interval_ms = options.capture_interval_ms;
+                    } else {
+                        cursor_capture.Reset();
+                    }
+                }
+            }
             cursor_tiles_x = tiles_x;
             cursor_tiles_y = tiles_y;
             cursor_template_count = static_cast<UINT>(options.templates.size());
@@ -2293,6 +2433,11 @@ struct D3D12FrameSynthesizer::Impl {
             }
         }
         cursor_plan.current_entry = 1U - cursor_plan.previous_entry;
+        // (0011) A diagnostic capture with this pair, now and then.
+        cursor_capture_now = cursor_capture != nullptr && !cursor_capture_pending &&
+            cursor_captures < cursor_capture_limit &&
+            (cursor_capture_last_ms == 0 ||
+                cursor_now_milliseconds - cursor_capture_last_ms >= cursor_capture_interval_ms);
         cursor_plan.mouse_known =
             previous_serial != 0 && cursor_pointer_serial == previous_serial;
         if (cursor_plan.mouse_known) {
@@ -2314,10 +2459,17 @@ struct D3D12FrameSynthesizer::Impl {
                 cursor_entry_serial[cursor_plan.previous_entry] = previous_serial;
                 cursor_entry_serial[cursor_plan.current_entry] = current_serial;
                 slot.cursor_order = cursor_next_order++;
+                if (slot.cursor_capture) {
+                    cursor_capture_pending = true;
+                    cursor_capture_fence = slot.fence_value;
+                    cursor_capture_last_ms = cursor_now_milliseconds;
+                }
             } else {
                 cursor_entry_serial = {};
             }
         }
+        slot.cursor_capture = false;
+        cursor_capture_now = false;
         if (cursor_position_known) {
             cursor_pointer_serial = current_serial;
             cursor_pointer_x = cursor_x;
@@ -2424,6 +2576,22 @@ struct D3D12FrameSynthesizer::Impl {
         list->SetComputeRoot32BitConstants(5, kCursorConstantCount, &parameters, 0);
         list->SetPipelineState(cursor_gate_pipeline.Get());
         list->Dispatch(1, 1, 1);
+        if (cursor_capture_now) {
+            // (0011) The capture reads the entries the gate just used: the
+            // capture buffer stands in for the candidates for one dispatch.
+            list->ResourceBarrier(static_cast<UINT>(uav.size()), uav.data());
+            list->SetComputeRootUnorderedAccessView(3, cursor_capture->GetGPUVirtualAddress());
+            list->SetPipelineState(cursor_capture_pipeline.Get());
+            list->Dispatch((kCaptureOverviewMax + 7U) / 8U, (kCaptureOverviewMax + 7U) / 8U, 3);
+            const D3D12_RESOURCE_BARRIER capture_to_copy = transition_barrier(
+                cursor_capture.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->ResourceBarrier(1, &capture_to_copy);
+            list->CopyBufferRegion(cursor_capture_readback.Get(), 0, cursor_capture.Get(), 0,
+                static_cast<UINT64>(kCaptureWords) * sizeof(std::uint32_t));
+            list->SetComputeRootUnorderedAccessView(3, cursor_candidates->GetGPUVirtualAddress());
+            slot.cursor_capture = true;
+        }
         // The counters go to this slot's readback region, read when the slot
         // is next taken.
         const D3D12_RESOURCE_BARRIER to_copy = transition_barrier(
@@ -2483,6 +2651,9 @@ struct D3D12FrameSynthesizer::Impl {
                 cursor_stats.busy = values[7];
                 cursor_stats.acquired = values[8];
                 cursor_stats.tracked = values[9];
+                cursor_stats.weak_score_milli = values[10];
+                cursor_stats.weak_scale_steps = values[11];
+                cursor_stats.last_weak = values[12];
             }
         }
         slot.cursor_order = 0;
@@ -2491,6 +2662,44 @@ struct D3D12FrameSynthesizer::Impl {
     void harvest_all_cursor_stats() noexcept {
         for (WorkSlot& slot : work_slots) {
             harvest_cursor_stats(slot);
+        }
+        write_cursor_capture();
+    }
+
+    // (0011) The pending diagnostic capture, once its list has run: copied
+    // out of the readback buffer here, written as three 24-bit BMPs and the
+    // detection's figures as text on a thread of its own, so the frame that
+    // finds it ready does not wait for the files.
+    void write_cursor_capture() noexcept {
+        if (!cursor_capture_pending || cursor_capture_readback == nullptr ||
+            fence_status(fence.Get(), cursor_capture_fence) != S_OK) {
+            return;
+        }
+        cursor_capture_pending = false;
+        const std::uint32_t index = ++cursor_captures;
+        void* mapped = nullptr;
+        const D3D12_RANGE read_range{0, static_cast<SIZE_T>(kCaptureWords) * sizeof(std::uint32_t)};
+        if (FAILED(cursor_capture_readback->Map(0, &read_range, &mapped)) || mapped == nullptr) {
+            return;
+        }
+        std::shared_ptr<std::vector<std::uint32_t>> copy;
+        try {
+            const auto* source = static_cast<const std::uint32_t*>(mapped);
+            copy = std::make_shared<std::vector<std::uint32_t>>(source, source + kCaptureWords);
+        } catch (...) {
+        }
+        const D3D12_RANGE no_write{0, 0};
+        cursor_capture_readback->Unmap(0, &no_write);
+        if (!copy || (*copy)[0] != 0x43535243U) {
+            return;
+        }
+        bridge_flight_logger().event(BridgeFlightOperation::smooth_cursor, 4, index,
+            (*copy)[32], (*copy)[16]);
+        try {
+            std::thread([copy, directory = cursor_capture_directory, index] {
+                write_cursor_capture_files(*copy, directory, index);
+            }).detach();
+        } catch (...) {
         }
     }
 
@@ -2529,6 +2738,17 @@ struct D3D12FrameSynthesizer::Impl {
             (field(c.idle_pairs, l.idle_pairs) << 32U) | (mean_us << 48U);
         if (a != 0U || b != 0U || d != 0U) {
             bridge_flight_logger().event(BridgeFlightOperation::smooth_cursor, 1, a, b, d);
+        }
+        // (0011) Matches too weak this second: their mean score (x1000) and
+        // mean scale step (x100), and the latest one as the GPU packed it.
+        const std::uint64_t weak = c.low_score >= l.low_score ? c.low_score - l.low_score : 0U;
+        if (weak != 0U) {
+            const std::uint64_t score_sum = c.weak_score_milli >= l.weak_score_milli
+                ? c.weak_score_milli - l.weak_score_milli : 0U;
+            const std::uint64_t step_sum = c.weak_scale_steps >= l.weak_scale_steps
+                ? c.weak_scale_steps - l.weak_scale_steps : 0U;
+            bridge_flight_logger().event(BridgeFlightOperation::smooth_cursor, 3,
+                score_sum / weak, step_sum * 100U / weak, c.last_weak);
         }
         cursor_logged = cursor_stats;
     }
@@ -5714,6 +5934,7 @@ struct D3D12FrameSynthesizer::Impl {
             previous.producer_fence.Get(),
             previous.ticket.fence_value);
         if (FAILED(result)) {
+            finish_cursor_pair(slot, cursor_previous_serial, current.serial, false); // 0011
             cancel_next();
             return result;
         }

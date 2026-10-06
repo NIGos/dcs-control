@@ -3,6 +3,7 @@
 #include "xrfg/dlss_motion_vectors.hpp"
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include "xrfg/d3d12_frame_synthesizer.hpp"
 #include "xrfg/smooth_cursor_templates.hpp"
 
@@ -4348,6 +4349,19 @@ using CursorPosition = std::array<int, 2>;
     return marker;
 }
 
+// (0011) DCS's cockpit cursor in the manner of its yellow cross (147): one
+// colour, two 2-texel bars over 18x18 texels.
+[[nodiscard]] xrfg::D3D12CursorTemplate yellow_cross_template() noexcept {
+    xrfg::D3D12CursorTemplate cross{};
+    for (UINT y = 7; y < 25; ++y) {
+        for (UINT x = 7; x < 25; ++x) {
+            const bool bar = (x >= 15 && x < 17) || (y >= 15 && y < 17);
+            cross.rgba[y * xrfg::kD3D12CursorTemplateSize + x] = bar ? 0xff00ffffU : 0U;
+        }
+    }
+    return cross;
+}
+
 // A cursor image as drawn: the template resized by nearest texel, the way
 // the detection and the composition map pixels to texels.
 struct Sprite {
@@ -4402,6 +4416,37 @@ void draw_cursor(StereoPattern* pattern, UINT eye, CursorPosition at, const Spri
     draw_cursor_sized(pattern, eye, kCursorWidth, kCursorHeight, at, sprite);
 }
 
+// (0011) As DCS's cockpit draws it (enlight/rayCursor.fx): the image as a
+// spot, brighter at its centre (x0.5 at the rim to x1.5), lit by the scene so
+// its yellow arrives orange, added over the panel with 30 % of the panel
+// still showing under its opaque texels.
+void draw_ray_cursor(StereoPattern* pattern, UINT eye, CursorPosition at, const Sprite& sprite) {
+    const float half = static_cast<float>(sprite.size) * 0.5F;
+    for (int ty = 0; ty < sprite.size; ++ty) {
+        for (int tx = 0; tx < sprite.size; ++tx) {
+            const std::uint32_t rgba = sprite.rgba[static_cast<std::size_t>(ty * sprite.size + tx)];
+            const int x = at[0] + tx;
+            const int y = at[1] + ty;
+            if ((rgba >> 24U) == 0U || x < 0 || y < 0 || x >= static_cast<int>(kCursorWidth) ||
+                y >= static_cast<int>(kCursorHeight)) {
+                continue;
+            }
+            const float dx = (static_cast<float>(tx) + 0.5F - half) / half;
+            const float dy = (static_cast<float>(ty) + 0.5F - half) / half;
+            const float t = std::clamp(1.0F - (dx * dx + dy * dy), 0.0F, 1.0F);
+            const float gain = (t * t * (3.0F - 2.0F * t) + 0.5F) / 1.5F;
+            const std::array<float, 3> lit{235.0F, 150.0F, 20.0F};
+            const std::size_t offset =
+                (static_cast<std::size_t>(y) * kCursorWidth + static_cast<std::size_t>(x)) * kBytesPerPixel;
+            for (UINT channel = 0; channel < 3U; ++channel) {
+                const float under = static_cast<float>((*pattern)[eye][offset + channel]);
+                (*pattern)[eye][offset + channel] = static_cast<std::uint8_t>(
+                    std::lround(std::clamp(under * 0.3F + lit[channel] * gain, 0.0F, 255.0F)));
+            }
+        }
+    }
+}
+
 void draw_cursor_into(StereoPattern* pattern, UINT width, UINT height, CursorPosition at,
     const Sprite& sprite) {
     for (UINT eye = 0; eye < kEyeCount; ++eye) {
@@ -4426,6 +4471,10 @@ struct CursorScenario {
     bool marker{false};
     // How large DCS draws it against the 32x32 image.
     float scale{1.0F};
+    // (0011) DCS's cockpit spot: the yellow cross drawn as draw_ray_cursor.
+    bool ray{false};
+    // (0011) Where the diagnostic capture goes (empty: none).
+    std::filesystem::path capture;
     // Head yaw between the two frames (radians): the scene turns past the
     // view-locked cursor and the previous frame is warped into the current
     // camera.
@@ -4449,8 +4498,15 @@ struct CursorRun {
     xrfg::D3D12OpticalFlowBackend backend,
     xrfg::D3D12NvidiaOpticalFlowOptions nvidia_options,
     const CursorScenario& scenario) {
-    const Sprite sprite = make_sprite(
-        scenario.marker ? marker_template() : xrfg::built_in_arrow_template(), scenario.scale);
+    const Sprite sprite = make_sprite(scenario.ray ? yellow_cross_template()
+        : scenario.marker ? marker_template() : xrfg::built_in_arrow_template(), scenario.scale);
+    const auto draw = [&](StereoPattern* pattern, UINT eye, CursorPosition at) {
+        if (scenario.ray) {
+            draw_ray_cursor(pattern, eye, at, sprite);
+        } else {
+            draw_cursor(pattern, eye, at, sprite);
+        }
+    };
     CursorRun run;
     const ReprojectionViews previous_views = make_reprojection_views();
     const ReprojectionViews current_views = make_reprojection_views(scenario.yaw);
@@ -4466,12 +4522,12 @@ struct CursorRun {
         const CursorPosition to{from[0] + scenario.motion[0], from[1] + scenario.motion[1]};
         if (scenario.distractor) {
             const CursorPosition still{from[0] + (*scenario.distractor)[0], from[1] + (*scenario.distractor)[1]};
-            draw_cursor(&run.previous_frame, eye, still, sprite);
-            draw_cursor(&run.current_frame, eye, still, sprite);
+            draw(&run.previous_frame, eye, still);
+            draw(&run.current_frame, eye, still);
         }
         if (scenario.draw) {
-            draw_cursor(&run.previous_frame, eye, from, sprite);
-            draw_cursor(&run.current_frame, eye, to, sprite);
+            draw(&run.previous_frame, eye, from);
+            draw(&run.current_frame, eye, to);
         }
     }
     std::array<ComPtr<ID3D12Resource>, 2> sources{
@@ -4506,6 +4562,10 @@ struct CursorRun {
         options.enabled = true;
         options.templates.push_back(xrfg::built_in_arrow_template());
         options.templates.push_back(marker_template());
+        options.templates.push_back(yellow_cross_template());
+        options.capture_directory = scenario.capture;
+        options.capture_limit = 1;
+        options.capture_interval_ms = 0;
         require(synthesizer.set_smooth_cursor(options) == S_OK, "cursor: set_smooth_cursor");
     }
     synthesizer.note_cursor_position(1200, 700, 100'000);
@@ -4550,9 +4610,10 @@ struct CursorRun {
 }
 
 struct CursorMeasure {
-    // Opaque cursor texels at the expected position that differ from the
-    // cursor's colour by more than 2/255, and the offset (within 2 px) where
-    // the cursor matches best.
+    // Opaque cursor texels at the expected position that differ by more than
+    // 2/255 from the current real frame's cursor (the sprite's own colour,
+    // or for DCS's spot what it left of the panel too), and the offset
+    // (within 2 px) where the cursor matches best.
     std::size_t cursor_mismatches{};
     CursorPosition best_offset{};
     // Pixels near either real frame's position (but away from the expected
@@ -4566,8 +4627,8 @@ struct CursorMeasure {
 };
 
 [[nodiscard]] CursorMeasure measure_cursor(
-    const StereoPattern& output, const StereoPattern& background, UINT eye,
-    CursorPosition from, CursorPosition to, CursorPosition expected, const Sprite& sprite) {
+    const StereoPattern& output, const StereoPattern& background, const StereoPattern& current,
+    UINT eye, CursorPosition from, CursorPosition to, CursorPosition expected, const Sprite& sprite) {
     const int kSize = sprite.size;
     const auto pixel = [&](const StereoPattern& pattern, int x, int y, UINT channel) {
         return static_cast<int>(pattern[eye][(static_cast<std::size_t>(y) * kCursorWidth +
@@ -4601,7 +4662,7 @@ struct CursorMeasure {
                     const int y = expected[1] + oy + ty;
                     for (UINT channel = 0; channel < 3U; ++channel) {
                         if (std::abs(pixel(output, x, y, channel) -
-                                static_cast<int>((rgba >> (8U * channel)) & 0xffU)) > 2) {
+                                pixel(current, to[0] + tx, to[1] + ty, channel)) > 2) {
                             ++mismatches;
                             break;
                         }
@@ -4653,17 +4714,25 @@ void test_smooth_cursor(
     xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx,
     xrfg::D3D12NvidiaOpticalFlowOptions nvidia_options = {}) {
     const char* label = backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX";
-    for (const int variant : {0, 1, 2, 3, 4, 5}) {
+    for (const int variant : {0, 1, 2, 3, 4, 5, 6, 7}) {
         // 2X, 3X, 2X while the head turns, the green marker in 2X, and the
-        // arrow drawn a quarter larger and a fifth smaller than its image.
-        const bool triple = variant == 1;
+        // arrow drawn a quarter larger and a fifth smaller than its image;
+        // (0011) DCS's cockpit spot, twice its image in 2X and two and a half
+        // times in 3X.
+        const bool triple = variant == 1 || variant == 7;
         CursorScenario on{};
         on.triple = triple;
         on.yaw = variant == 2 ? 0.03F : 0.0F;
         on.marker = variant == 3;
-        on.scale = variant == 4 ? 1.26F : variant == 5 ? 0.794F : 1.0F;
-        const Sprite sprite = make_sprite(
-            on.marker ? marker_template() : xrfg::built_in_arrow_template(), on.scale);
+        on.ray = variant >= 6;
+        on.scale = variant == 4 ? 1.26F : variant == 5 ? 0.794F : variant == 6 ? 2.0F
+            : variant == 7 ? 2.52F : 1.0F;
+        if (on.ray) {
+            on.previous = {CursorPosition{40, 50}, CursorPosition{28, 50}};
+            on.motion = {70, 16};
+        }
+        const Sprite sprite = make_sprite(on.ray ? yellow_cross_template()
+            : on.marker ? marker_template() : xrfg::built_in_arrow_template(), on.scale);
         CursorScenario off = on;
         off.feature = false;
         const CursorRun with = run_cursor_scenario(fixture, backend, nvidia_options, on);
@@ -4679,7 +4748,8 @@ void test_smooth_cursor(
                 std::to_string(with.stats.low_score) + ", margin " +
                 std::to_string(with.stats.ambiguous) + ", stereo " +
                 std::to_string(with.stats.stereo) + ", jump " + std::to_string(with.stats.jump) +
-                ", busy " + std::to_string(with.stats.busy) + ")");
+                ", busy " + std::to_string(with.stats.busy) + ", last rejected 0x" +
+                [&] { char text[16]{}; std::snprintf(text, sizeof(text), "%08x", with.stats.last_weak); return std::string(text); }() + ")");
         for (UINT output = 0; output < (triple ? 2U : 1U); ++output) {
             const float t = with.fractions[output];
             for (UINT eye = 0; eye < kEyeCount; ++eye) {
@@ -4688,12 +4758,13 @@ void test_smooth_cursor(
                 const CursorPosition expected{
                     to[0] + static_cast<int>(std::lround((from[0] - to[0]) * (1.0F - t))),
                     to[1] + static_cast<int>(std::lround((from[1] - to[1]) * (1.0F - t)))};
-                const CursorMeasure good = measure_cursor(
-                    with.synthetic[output], with.background, eye, from, to, expected, sprite);
-                const CursorMeasure bad = measure_cursor(
-                    without.synthetic[output], with.background, eye, from, to, expected, sprite);
+                const CursorMeasure good = measure_cursor(with.synthetic[output], with.background,
+                    with.current_frame, eye, from, to, expected, sprite);
+                const CursorMeasure bad = measure_cursor(without.synthetic[output], with.background,
+                    with.current_frame, eye, from, to, expected, sprite);
                 std::cout << "smooth cursor " << label << (triple ? " 3X" : " 2X")
                           << (on.yaw != 0.0F ? " turning" : "") << (on.marker ? " marker" : "")
+                          << (on.ray ? " cockpit-spot" : "")
                           << (on.scale != 1.0F ? " scale=" + std::to_string(on.scale) : std::string())
                           << " t=" << t
                           << " eye=" << eye << ": on mismatches=" << good.cursor_mismatches
@@ -4710,6 +4781,53 @@ void test_smooth_cursor(
                     "cursor: the scene does not show the problem without the feature");
             }
         }
+    }
+
+    // (0011) The diagnostic capture: the cockpit spot's pair writes both
+    // crops, centred on each frame's detection, the overview and the figures.
+    {
+        const std::filesystem::path directory =
+            std::filesystem::temp_directory_path() / ("xrfg-cursor-capture-" + std::to_string(GetCurrentProcessId()));
+        std::filesystem::remove_all(directory);
+        std::filesystem::create_directories(directory);
+        CursorScenario on{};
+        on.ray = true;
+        on.scale = 2.0F;
+        on.previous = {CursorPosition{40, 50}, CursorPosition{28, 50}};
+        on.motion = {70, 16};
+        on.capture = directory;
+        const CursorRun with = run_cursor_scenario(fixture, backend, nvidia_options, on);
+        const std::wstring stem = L"cursor-capture-" + std::to_wstring(GetCurrentProcessId()) + L"-1";
+        const auto read_file = [&](const wchar_t* suffix) {
+            std::ifstream file(directory / (stem + suffix), std::ios::binary);
+            return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        };
+        // Written on a thread of their own, the figures last.
+        for (int wait = 0; wait < 100; ++wait) {
+            const std::vector<std::uint8_t> figures = read_file(L"-info.txt");
+            if (std::string(figures.begin(), figures.end()).find("current:") != std::string::npos) {
+                break;
+            }
+            Sleep(50);
+        }
+        const std::vector<std::uint8_t> current = read_file(L"-current.bmp");
+        const std::vector<std::uint8_t> overview = read_file(L"-overview.bmp");
+        const std::vector<std::uint8_t> info = read_file(L"-info.txt");
+        require(with.stats.drawn == 1 && current.size() == 54U + 384U * 384U * 3U &&
+                    read_file(L"-previous.bmp").size() == current.size() && !overview.empty() && !info.empty(),
+            "cursor capture: the files were not written");
+        // The crop is centred on the current detection: its centre pixel is
+        // the cross's centre (the lit orange, not the panel).
+        const std::size_t row = 384U * 3U;
+        const std::size_t centre = 54U + (384U - 1U - 192U) * row + 192U * 3U;
+        const int blue = current[centre], green = current[centre + 1U], red = current[centre + 2U];
+        require(red > 200 && green > 100 && blue < 120,
+            "cursor capture: the current crop is not centred on the cursor (" + std::to_string(red) + "," +
+                std::to_string(green) + "," + std::to_string(blue) + ")");
+        const std::string text(info.begin(), info.end());
+        require(text.find("current: status 1") != std::string::npos, "cursor capture: the figures are missing");
+        std::filesystem::remove_all(directory);
+        std::cout << "smooth cursor " << label << ": diagnostic capture written and centred\n";
     }
 
     // A second identical arrow that stays still 34 px below: either could be

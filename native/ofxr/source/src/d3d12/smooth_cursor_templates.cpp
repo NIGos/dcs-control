@@ -8,10 +8,12 @@
 namespace xrfg {
 namespace {
 
-constexpr std::array<std::uint16_t, 16> kCockpitCursorIds{
-    116, 132, 145, 146, 147, 148, 149, 151,
-    301, 302, 303, 306, 307, 308, 309, 310,
-};
+// (0011) The cursors a VR pilot moves: the yellow cross (147) and the green
+// sight (145) DCS swaps between in the cockpit, and the white dot (149) of
+// the menus (as seen in the headset). The control markers DCS shows over a
+// switch last only while the mouse rests on it, when there is nothing to
+// smooth, and every image searched costs a pass and is one more look-alike.
+constexpr std::array<std::uint16_t, 3> kCockpitCursorIds{147, 145, 149};
 
 [[nodiscard]] std::uint32_t read_u32(std::span<const std::uint8_t> bytes, std::size_t at) noexcept {
     return static_cast<std::uint32_t>(bytes[at]) |
