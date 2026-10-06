@@ -223,6 +223,13 @@ int main(int argc, char** argv) {
             3,
             2ULL | (1ULL << 16),
             44444);
+        // DCS VR Control (0010): the smooth cursor's second.
+        enabled.event(
+            xrfg::BridgeFlightOperation::smooth_cursor,
+            1,
+            45ULL | (44ULL << 16),
+            1ULL << 16,
+            7ULL << 48);
         enabled.shutdown();
 
         const std::string log = read(log_path);
@@ -282,6 +289,10 @@ int main(int argc, char** argv) {
             log.find("op=scene_change result=33640 dur_us=0 a=3 b=65538 c=44444") !=
                 std::string::npos,
             "bridge log is missing the 0009 scene change record");
+        require(
+            log.find("op=smooth_cursor result=1 dur_us=0 a=2883629 b=65536 c=1970324836974592") !=
+                std::string::npos,
+            "bridge log is missing the 0010 smooth cursor record");
 
         std::cout << "Bridge flight logger tests passed.\n";
         return 0;

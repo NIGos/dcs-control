@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include "xrfg/d3d12_frame_synthesizer.hpp"
+#include "xrfg/smooth_cursor_templates.hpp"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -21,6 +22,7 @@
 #include <future>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -4287,6 +4289,669 @@ void test_nvidia_serialized_eye_context_stress(
 
 }  // namespace
 
+// DCS VR Control (0010): the smooth mouse cursor. A small arrow that moves
+// further than its own size between two real frames over a textured,
+// otherwise still image: in the generated frames it must appear exactly once,
+// at its position for that frame's instant, with neither real frame's copy
+// left behind; and wherever the detection cannot be sure (a look-alike next
+// to it, no cursor, an idle mouse) every generated pixel must come out exactly
+// as with the feature off.
+constexpr UINT kCursorWidth = 320;
+constexpr UINT kCursorHeight = 240;
+
+[[nodiscard]] RgbaBytes cursor_background_texel(UINT x, UINT y, UINT eye) noexcept {
+    // A panel-like texture: soft shading, grain and a few hard-edged blocks.
+    std::uint32_t hash = (x * 73856093U) ^ (y * 19349663U) ^ (eye * 83492791U);
+    hash ^= hash >> 13U;
+    hash *= 0x5bd1e995U;
+    hash ^= hash >> 15U;
+    const float grain = static_cast<float>(hash & 31U) - 16.0F;
+    const float xf = static_cast<float>(x);
+    const float yf = static_cast<float>(y);
+    float base = 70.0F + 30.0F * std::sin(xf * 0.05F) * std::cos(yf * 0.07F) + grain;
+    if (((x / 40U) + (y / 30U)) % 5U == 0U) {
+        base += 60.0F;
+    }
+    const auto channel = [](float value) noexcept {
+        return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 255.0F)));
+    };
+    return {channel(base + 6.0F), channel(base), channel(base * 0.8F + 10.0F), 255};
+}
+
+[[nodiscard]] StereoPattern cursor_background() {
+    StereoPattern pattern;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        pattern[eye].resize(static_cast<std::size_t>(kCursorWidth) * kCursorHeight * kBytesPerPixel);
+        for (UINT y = 0; y < kCursorHeight; ++y) {
+            for (UINT x = 0; x < kCursorWidth; ++x) {
+                const RgbaBytes texel = cursor_background_texel(x, y, eye);
+                std::copy(texel.begin(), texel.end(), pattern[eye].begin() +
+                    static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * kCursorWidth + x) * kBytesPerPixel));
+            }
+        }
+    }
+    return pattern;
+}
+
+using CursorPosition = std::array<int, 2>;
+
+// A control marker in the manner of DCS's: a plain green cross, one colour
+// and no outline, so it can only be matched by its shape.
+[[nodiscard]] xrfg::D3D12CursorTemplate marker_template() noexcept {
+    xrfg::D3D12CursorTemplate marker{};
+    for (UINT y = 4; y < 19; ++y) {
+        for (UINT x = 4; x < 19; ++x) {
+            const bool bar = (x >= 10 && x < 13) || (y >= 10 && y < 13);
+            marker.rgba[y * xrfg::kD3D12CursorTemplateSize + x] = bar ? 0xff28dc00U : 0U;
+        }
+    }
+    return marker;
+}
+
+// A cursor image as drawn: the template resized by nearest texel, the way
+// the detection and the composition map pixels to texels.
+struct Sprite {
+    int size{};
+    std::vector<std::uint32_t> rgba;
+};
+
+[[nodiscard]] Sprite make_sprite(const xrfg::D3D12CursorTemplate& source, float scale = 1.0F) {
+    Sprite sprite;
+    sprite.size = static_cast<int>(std::ceil(static_cast<float>(xrfg::kD3D12CursorTemplateSize) * scale));
+    sprite.rgba.assign(static_cast<std::size_t>(sprite.size) * static_cast<std::size_t>(sprite.size), 0U);
+    for (int y = 0; y < sprite.size; ++y) {
+        for (int x = 0; x < sprite.size; ++x) {
+            const int tx = static_cast<int>(std::floor((static_cast<float>(x) + 0.5F) / scale));
+            const int ty = static_cast<int>(std::floor((static_cast<float>(y) + 0.5F) / scale));
+            if (tx < static_cast<int>(xrfg::kD3D12CursorTemplateSize) &&
+                ty < static_cast<int>(xrfg::kD3D12CursorTemplateSize)) {
+                sprite.rgba[static_cast<std::size_t>(y * sprite.size + x)] =
+                    source.rgba[static_cast<std::size_t>(ty) * xrfg::kD3D12CursorTemplateSize +
+                        static_cast<std::size_t>(tx)];
+            }
+        }
+    }
+    return sprite;
+}
+
+void draw_cursor_sized(StereoPattern* pattern, UINT eye, UINT width, UINT height,
+    CursorPosition at, const Sprite& sprite) {
+    for (int ty = 0; ty < sprite.size; ++ty) {
+        for (int tx = 0; tx < sprite.size; ++tx) {
+            const std::uint32_t rgba = sprite.rgba[static_cast<std::size_t>(ty * sprite.size + tx)];
+            const std::uint32_t alpha = rgba >> 24U;
+            const int x = at[0] + tx;
+            const int y = at[1] + ty;
+            if (alpha == 0U || x < 0 || y < 0 || x >= static_cast<int>(width) ||
+                y >= static_cast<int>(height)) {
+                continue;
+            }
+            const std::size_t offset =
+                (static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)) * kBytesPerPixel;
+            for (UINT channel = 0; channel < 3U; ++channel) {
+                const std::uint32_t colour = (rgba >> (8U * channel)) & 0xffU;
+                const std::uint32_t under = (*pattern)[eye][offset + channel];
+                (*pattern)[eye][offset + channel] = static_cast<std::uint8_t>(
+                    (colour * alpha + under * (255U - alpha) + 127U) / 255U);
+            }
+        }
+    }
+}
+
+void draw_cursor(StereoPattern* pattern, UINT eye, CursorPosition at, const Sprite& sprite) {
+    draw_cursor_sized(pattern, eye, kCursorWidth, kCursorHeight, at, sprite);
+}
+
+void draw_cursor_into(StereoPattern* pattern, UINT width, UINT height, CursorPosition at,
+    const Sprite& sprite) {
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        draw_cursor_sized(pattern, eye, width, height, at, sprite);
+    }
+}
+
+struct CursorScenario {
+    // The cursor's top-left corner in the previous frame, per eye, and how
+    // far it moves (the same in both eyes: it is view-locked).
+    std::array<CursorPosition, kEyeCount> previous{CursorPosition{60, 70}, CursorPosition{48, 70}};
+    CursorPosition motion{24, 10};
+    bool draw{true};
+    // A second, identical arrow that does not move, relative to the
+    // previous position.
+    std::optional<CursorPosition> distractor;
+    bool feature{true};
+    bool mouse_moves{true};
+    bool triple{false};
+    // The cursor is the green marker rather than the arrow (both are
+    // offered to the detection).
+    bool marker{false};
+    // How large DCS draws it against the 32x32 image.
+    float scale{1.0F};
+    // Head yaw between the two frames (radians): the scene turns past the
+    // view-locked cursor and the previous frame is warped into the current
+    // camera.
+    float yaw{0.0F};
+};
+
+struct CursorRun {
+    // The current camera's view without the cursor: what the generated
+    // frame must show wherever the cursor is not.
+    StereoPattern background;
+    StereoPattern previous_frame;
+    StereoPattern current_frame;
+    StereoPattern current_output;
+    std::array<StereoPattern, 2> synthetic;
+    std::array<float, 2> fractions{0.5F, 0.5F};
+    xrfg::D3D12SmoothCursorStats stats{};
+};
+
+[[nodiscard]] CursorRun run_cursor_scenario(
+    D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend,
+    xrfg::D3D12NvidiaOpticalFlowOptions nvidia_options,
+    const CursorScenario& scenario) {
+    const Sprite sprite = make_sprite(
+        scenario.marker ? marker_template() : xrfg::built_in_arrow_template(), scenario.scale);
+    CursorRun run;
+    const ReprojectionViews previous_views = make_reprojection_views();
+    const ReprojectionViews current_views = make_reprojection_views(scenario.yaw);
+    run.previous_frame = scenario.yaw == 0.0F
+        ? cursor_background()
+        : ray_direction_pattern(kCursorWidth, kCursorHeight, previous_views);
+    run.current_frame = scenario.yaw == 0.0F
+        ? run.previous_frame
+        : ray_direction_pattern(kCursorWidth, kCursorHeight, current_views);
+    run.background = run.current_frame;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        const CursorPosition from = scenario.previous[eye];
+        const CursorPosition to{from[0] + scenario.motion[0], from[1] + scenario.motion[1]};
+        if (scenario.distractor) {
+            const CursorPosition still{from[0] + (*scenario.distractor)[0], from[1] + (*scenario.distractor)[1]};
+            draw_cursor(&run.previous_frame, eye, still, sprite);
+            draw_cursor(&run.current_frame, eye, still, sprite);
+        }
+        if (scenario.draw) {
+            draw_cursor(&run.previous_frame, eye, from, sprite);
+            draw_cursor(&run.current_frame, eye, to, sprite);
+        }
+    }
+    std::array<ComPtr<ID3D12Resource>, 2> sources{
+        create_source_texture(fixture, kCursorWidth, kCursorHeight),
+        create_source_texture(fixture, kCursorWidth, kCursorHeight)};
+    std::array<ComPtr<ID3D12Resource>, 2> currents{
+        create_source_texture(fixture, kCursorWidth, kCursorHeight),
+        create_source_texture(fixture, kCursorWidth, kCursorHeight)};
+    std::array<ComPtr<ID3D12Resource>, 2> synthetics{
+        create_source_texture(fixture, kCursorWidth, kCursorHeight),
+        create_source_texture(fixture, kCursorWidth, kCursorHeight)};
+    upload_pattern(fixture, sources[0].Get(), run.previous_frame);
+    upload_pattern(fixture, sources[1].Get(), run.current_frame);
+    std::array<ID3D12Resource*, 2> source_pointers{sources[0].Get(), sources[1].Get()};
+    std::array<ID3D12Resource*, 2> current_pointers{currents[0].Get(), currents[1].Get()};
+    std::array<ID3D12Resource*, 2> synthetic_pointers{synthetics[0].Get(), synthetics[1].Get()};
+    auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+    require(operation_succeeded(history->initialize(
+                fixture.device(), fixture.queue(),
+                std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                D3D12_RESOURCE_STATE_RENDER_TARGET)),
+        "cursor: history initialization");
+    xrfg::D3D12FrameSynthesizer synthesizer;
+    require(operation_succeeded(synthesizer.initialize(
+                fixture.device(), fixture.queue(), history,
+                std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET, backend, nvidia_options)),
+        "cursor: synthesizer initialization");
+    if (scenario.feature) {
+        xrfg::D3D12SmoothCursorOptions options{};
+        options.enabled = true;
+        options.templates.push_back(xrfg::built_in_arrow_template());
+        options.templates.push_back(marker_template());
+        require(synthesizer.set_smooth_cursor(options) == S_OK, "cursor: set_smooth_cursor");
+    }
+    synthesizer.note_cursor_position(1200, 700, 100'000);
+    xrfg::D3D12HistoryCaptureTicket capture{};
+    xrfg::D3D12FrameSynthesisTicket ticket{};
+    require(operation_succeeded(history->capture(0, &capture)) &&
+                operation_succeeded(history->commit(capture)) &&
+                operation_succeeded(synthesizer.submit_prime(capture, previous_views, 0, &ticket)),
+        "cursor: prime");
+    if (scenario.feature) {
+        xrfg::D3D12SmoothCursorOptions again{};
+        again.enabled = true;
+        again.templates.push_back(xrfg::built_in_arrow_template());
+        require(synthesizer.set_smooth_cursor(again) == E_ILLEGAL_METHOD_CALL,
+            "cursor: the templates were replaced after a submission");
+    }
+    require_frame_start_gate(synthesizer, "cursor: frame-start gate");
+    synthesizer.note_cursor_position(
+        scenario.mouse_moves ? 1200 + scenario.motion[0] : 1200,
+        scenario.mouse_moves ? 700 + scenario.motion[1] : 700,
+        100'011);
+    std::optional<xrfg::D3D12ExtraSynthetic> extra;
+    if (scenario.triple) {
+        run.fractions = {1.0F / 3.0F, 2.0F / 3.0F};
+        extra = xrfg::D3D12ExtraSynthetic{1, run.fractions[1]};
+    }
+    require(operation_succeeded(history->capture(1, &capture)) &&
+                operation_succeeded(history->commit(capture)) &&
+                operation_succeeded(synthesizer.submit_pair(
+                    capture, current_views, current_views, 0, 1, &ticket, std::nullopt, {}, false,
+                    run.fractions[0], extra)),
+        "cursor: pair");
+    require(operation_succeeded(synthesizer.wait_for_idle()), "cursor: idle");
+    run.current_output = readback_pattern(fixture, currents[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    run.synthetic[0] = readback_pattern(fixture, synthetics[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (scenario.triple) {
+        run.synthetic[1] = readback_pattern(fixture, synthetics[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
+    require(operation_succeeded(synthesizer.smooth_cursor_stats(&run.stats)), "cursor: stats");
+    require(operation_succeeded(synthesizer.retire_previous()), "cursor: retire");
+    return run;
+}
+
+struct CursorMeasure {
+    // Opaque cursor texels at the expected position that differ from the
+    // cursor's colour by more than 2/255, and the offset (within 2 px) where
+    // the cursor matches best.
+    std::size_t cursor_mismatches{};
+    CursorPosition best_offset{};
+    // Pixels near either real frame's position (but away from the expected
+    // one): their mean distance from the true background, and the share of
+    // them more than 40/255 away - a ghost.
+    double ghost_mean{};
+    double ghost_share{};
+    // The same distance everywhere well away from the cursor: the
+    // synthesis's own error on this scene, which the ghost region shares.
+    double rest_mean{};
+};
+
+[[nodiscard]] CursorMeasure measure_cursor(
+    const StereoPattern& output, const StereoPattern& background, UINT eye,
+    CursorPosition from, CursorPosition to, CursorPosition expected, const Sprite& sprite) {
+    const int kSize = sprite.size;
+    const auto pixel = [&](const StereoPattern& pattern, int x, int y, UINT channel) {
+        return static_cast<int>(pattern[eye][(static_cast<std::size_t>(y) * kCursorWidth +
+            static_cast<std::size_t>(x)) * kBytesPerPixel + channel]);
+    };
+    const auto covered = [&](CursorPosition at, int x, int y, int grow) {
+        for (int dy = -grow; dy <= grow; ++dy) {
+            for (int dx = -grow; dx <= grow; ++dx) {
+                const int tx = x + dx - at[0];
+                const int ty = y + dy - at[1];
+                if (tx >= 0 && ty >= 0 && tx < kSize && ty < kSize &&
+                    (sprite.rgba[static_cast<std::size_t>(ty * kSize + tx)] >> 24U) != 0U) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    CursorMeasure measure{};
+    std::size_t best = std::numeric_limits<std::size_t>::max();
+    for (int oy = -2; oy <= 2; ++oy) {
+        for (int ox = -2; ox <= 2; ++ox) {
+            std::size_t mismatches = 0;
+            for (int ty = 0; ty < kSize; ++ty) {
+                for (int tx = 0; tx < kSize; ++tx) {
+                    const std::uint32_t rgba = sprite.rgba[static_cast<std::size_t>(ty * kSize + tx)];
+                    if ((rgba >> 24U) != 255U) {
+                        continue;
+                    }
+                    const int x = expected[0] + ox + tx;
+                    const int y = expected[1] + oy + ty;
+                    for (UINT channel = 0; channel < 3U; ++channel) {
+                        if (std::abs(pixel(output, x, y, channel) -
+                                static_cast<int>((rgba >> (8U * channel)) & 0xffU)) > 2) {
+                            ++mismatches;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (ox == 0 && oy == 0) {
+                measure.cursor_mismatches = mismatches;
+            }
+            if (mismatches < best) {
+                best = mismatches;
+                measure.best_offset = {ox, oy};
+            }
+        }
+    }
+    double total = 0.0;
+    std::size_t count = 0;
+    std::size_t ghosts = 0;
+    double rest_total = 0.0;
+    std::size_t rest_count = 0;
+    for (int y = 16; y + 16 < static_cast<int>(kCursorHeight); ++y) {
+        for (int x = 16; x + 16 < static_cast<int>(kCursorWidth); ++x) {
+            int distance = 0;
+            for (UINT channel = 0; channel < 3U; ++channel) {
+                distance = std::max(distance,
+                    std::abs(pixel(output, x, y, channel) - pixel(background, x, y, channel)));
+            }
+            if (!covered(from, x, y, 8) && !covered(to, x, y, 8) && !covered(expected, x, y, 8)) {
+                rest_total += distance;
+                ++rest_count;
+            }
+            if (!(covered(from, x, y, 1) || covered(to, x, y, 1)) || covered(expected, x, y, 2)) {
+                continue;
+            }
+            total += distance;
+            ghosts += distance > 40 ? 1U : 0U;
+            ++count;
+        }
+    }
+    require(count > 0 && rest_count > 0, "cursor: no ghost region");
+    measure.ghost_mean = total / static_cast<double>(count) / 255.0;
+    measure.ghost_share = static_cast<double>(ghosts) / static_cast<double>(count);
+    measure.rest_mean = rest_total / static_cast<double>(rest_count) / 255.0;
+    return measure;
+}
+
+void test_smooth_cursor(
+    D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx,
+    xrfg::D3D12NvidiaOpticalFlowOptions nvidia_options = {}) {
+    const char* label = backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX";
+    for (const int variant : {0, 1, 2, 3, 4, 5}) {
+        // 2X, 3X, 2X while the head turns, the green marker in 2X, and the
+        // arrow drawn a quarter larger and a fifth smaller than its image.
+        const bool triple = variant == 1;
+        CursorScenario on{};
+        on.triple = triple;
+        on.yaw = variant == 2 ? 0.03F : 0.0F;
+        on.marker = variant == 3;
+        on.scale = variant == 4 ? 1.26F : variant == 5 ? 0.794F : 1.0F;
+        const Sprite sprite = make_sprite(
+            on.marker ? marker_template() : xrfg::built_in_arrow_template(), on.scale);
+        CursorScenario off = on;
+        off.feature = false;
+        const CursorRun with = run_cursor_scenario(fixture, backend, nvidia_options, on);
+        const CursorRun without = run_cursor_scenario(fixture, backend, nvidia_options, off);
+        // Real frames are never touched.
+        require(with.current_output == with.current_frame && without.current_output == with.current_output,
+            "cursor: the real frame changed");
+        require(with.stats.pairs == 1 && with.stats.drawn == 1,
+            std::string("cursor: the gate did not accept a clean moving cursor (") + label +
+                ", pairs " + std::to_string(with.stats.pairs) + ", drawn " +
+                std::to_string(with.stats.drawn) + ", not found " +
+                std::to_string(with.stats.not_found) + ", score " +
+                std::to_string(with.stats.low_score) + ", margin " +
+                std::to_string(with.stats.ambiguous) + ", stereo " +
+                std::to_string(with.stats.stereo) + ", jump " + std::to_string(with.stats.jump) +
+                ", busy " + std::to_string(with.stats.busy) + ")");
+        for (UINT output = 0; output < (triple ? 2U : 1U); ++output) {
+            const float t = with.fractions[output];
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                const CursorPosition from = on.previous[eye];
+                const CursorPosition to{from[0] + on.motion[0], from[1] + on.motion[1]};
+                const CursorPosition expected{
+                    to[0] + static_cast<int>(std::lround((from[0] - to[0]) * (1.0F - t))),
+                    to[1] + static_cast<int>(std::lround((from[1] - to[1]) * (1.0F - t)))};
+                const CursorMeasure good = measure_cursor(
+                    with.synthetic[output], with.background, eye, from, to, expected, sprite);
+                const CursorMeasure bad = measure_cursor(
+                    without.synthetic[output], with.background, eye, from, to, expected, sprite);
+                std::cout << "smooth cursor " << label << (triple ? " 3X" : " 2X")
+                          << (on.yaw != 0.0F ? " turning" : "") << (on.marker ? " marker" : "")
+                          << (on.scale != 1.0F ? " scale=" + std::to_string(on.scale) : std::string())
+                          << " t=" << t
+                          << " eye=" << eye << ": on mismatches=" << good.cursor_mismatches
+                          << " best_offset=(" << good.best_offset[0] << "," << good.best_offset[1]
+                          << ") ghost_mean=" << good.ghost_mean << " ghost_share=" << good.ghost_share
+                          << " rest_mean=" << good.rest_mean
+                          << " | off mismatches=" << bad.cursor_mismatches
+                          << " ghost_mean=" << bad.ghost_mean << " ghost_share=" << bad.ghost_share << '\n';
+                require(good.cursor_mismatches == 0 && good.best_offset == CursorPosition{0, 0},
+                    "cursor: not drawn exactly at its position for the generated instant");
+                require(good.ghost_mean < good.rest_mean + 0.02 && good.ghost_share < 0.02,
+                    "cursor: a stale copy is left in the generated frame");
+                require(bad.ghost_share > 0.2 || bad.cursor_mismatches > 0,
+                    "cursor: the scene does not show the problem without the feature");
+            }
+        }
+    }
+
+    // A second identical arrow that stays still 34 px below: either could be
+    // the cursor, so the gate must leave the frame exactly as without.
+    {
+        CursorScenario on{};
+        on.distractor = CursorPosition{0, 34};
+        CursorScenario off = on;
+        off.feature = false;
+        const CursorRun with = run_cursor_scenario(fixture, backend, nvidia_options, on);
+        const CursorRun without = run_cursor_scenario(fixture, backend, nvidia_options, off);
+        require(with.stats.pairs == 1 && with.stats.drawn == 0 &&
+                    with.stats.ambiguous + with.stats.low_score + with.stats.jump > 0,
+            "cursor: a look-alike next to the cursor was not rejected");
+        require(with.synthetic[0] == without.synthetic[0],
+            "cursor: a rejected pair changed the generated frame");
+        std::cout << "smooth cursor " << label << ": look-alike rejected (ambiguous "
+                  << with.stats.ambiguous << ", score " << with.stats.low_score << ", jump "
+                  << with.stats.jump << "), output identical to off\n";
+    }
+
+    // No cursor in the frames, the mouse moving: nothing found, nothing
+    // changed. The cursor moving, the mouse idle: nothing runs at all.
+    {
+        CursorScenario absent{};
+        absent.draw = false;
+        CursorScenario absent_off = absent;
+        absent_off.feature = false;
+        const CursorRun with = run_cursor_scenario(fixture, backend, nvidia_options, absent);
+        const CursorRun without = run_cursor_scenario(fixture, backend, nvidia_options, absent_off);
+        require(with.stats.pairs == 1 && with.stats.drawn == 0 && with.stats.not_found == 1 &&
+                    with.synthetic[0] == without.synthetic[0],
+            "cursor: frames without a cursor changed");
+        CursorScenario idle{};
+        idle.mouse_moves = false;
+        CursorScenario idle_off = idle;
+        idle_off.feature = false;
+        const CursorRun idle_with = run_cursor_scenario(fixture, backend, nvidia_options, idle);
+        const CursorRun idle_without = run_cursor_scenario(fixture, backend, nvidia_options, idle_off);
+        require(idle_with.stats.idle_pairs == 1 && idle_with.stats.pairs == 0 &&
+                    idle_with.synthetic[0] == idle_without.synthetic[0] &&
+                    idle_with.current_output == idle_without.current_output,
+            "cursor: an idle mouse changed the generated frame");
+        std::cout << "smooth cursor " << label
+                  << ": no cursor and idle mouse leave the output identical to off\n";
+    }
+}
+
+void test_cursor_template_decoding() {
+    // A 32-bit cursor resource as Windows stores it: hotspot, header,
+    // bottom-up BGRA rows, then the AND mask.
+    constexpr std::size_t kSize = xrfg::kD3D12CursorTemplateSize;
+    std::vector<std::uint8_t> bits(4U + 40U + kSize * kSize * 4U + kSize * 4U, 0U);
+    const auto put32 = [&](std::size_t at, std::uint32_t value) {
+        for (std::size_t i = 0; i < 4U; ++i) {
+            bits[at + i] = static_cast<std::uint8_t>(value >> (8U * i));
+        }
+    };
+    put32(4, 40);
+    put32(8, 32);
+    put32(12, 64);
+    bits[4 + 12] = 1;
+    bits[4 + 14] = 32;
+    // Texel (3, 5): opaque blue-ish; everything else transparent.
+    const std::size_t row = 4U + 40U + (kSize - 1U - 5U) * kSize * 4U;
+    bits[row + 3U * 4U + 0U] = 200; // B
+    bits[row + 3U * 4U + 1U] = 100; // G
+    bits[row + 3U * 4U + 2U] = 50;  // R
+    bits[row + 3U * 4U + 3U] = 255; // A
+    xrfg::D3D12CursorTemplate decoded{};
+    require(xrfg::decode_cursor_resource(bits, &decoded), "cursor template: 32-bit decode");
+    require(decoded.rgba[5 * kSize + 3] == (50U | (100U << 8U) | (200U << 16U) | (255U << 24U)) &&
+                decoded.rgba[0] == 0U,
+        "cursor template: 32-bit texels");
+    bits[4 + 14] = 16;
+    require(!xrfg::decode_cursor_resource(bits, &decoded), "cursor template: 16-bit refused");
+    const xrfg::D3D12CursorTemplate arrow = xrfg::built_in_arrow_template();
+    std::size_t opaque = 0;
+    for (const std::uint32_t rgba : arrow.rgba) {
+        opaque += (rgba >> 24U) == 255U ? 1U : 0U;
+    }
+    require(opaque > 100U && opaque < 400U, "cursor template: built-in arrow");
+    // With a directory that holds no Visualizer.dll (and none loaded in this
+    // process) the built-in arrow stands in.
+    const xrfg::CursorTemplateSet fallback =
+        xrfg::load_dcs_cursor_templates(std::filesystem::temp_directory_path());
+    require(fallback.source == xrfg::CursorTemplateSource::built_in && fallback.templates.size() == 1,
+        "cursor template: fallback");
+    // XRFG_TEST_DCS_BIN: a DCS bin directory, read for the game's cursors.
+    std::array<wchar_t, 512> dcs_bin{};
+    const DWORD length = GetEnvironmentVariableW(L"XRFG_TEST_DCS_BIN", dcs_bin.data(),
+        static_cast<DWORD>(dcs_bin.size()));
+    if (length > 0 && length < dcs_bin.size()) {
+        const xrfg::CursorTemplateSet dcs =
+            xrfg::load_dcs_cursor_templates(std::filesystem::path(dcs_bin.data()));
+        require(dcs.source == xrfg::CursorTemplateSource::dcs_file && !dcs.templates.empty(),
+            "cursor template: DCS's Visualizer.dll");
+        std::cout << "cursor templates from DCS: " << dcs.templates.size() << " (ids";
+        for (const auto& item : dcs.templates) {
+            std::cout << ' ' << item.source_id;
+        }
+        std::cout << ")\n";
+    }
+    std::cout << "cursor template decoding and fallback passed\n";
+}
+
+// XRFG_TEST_CURSOR_BENCH=1 on NVIDIA hardware: the detection's and the
+// composition's GPU time at a headset's resolution, the cursor moving every
+// frame (one acquisition, then tracking), against the feature off.
+void bench_smooth_cursor(D3D12WarpFixture& fixture, UINT width, UINT height) {
+    // Two identical pipelines, one with the feature and one without, driven
+    // alternately so both see the same clocks. Three frames cycle with the
+    // cursor 30 px apart in each (and the mouse moving with it), so after
+    // the first pair every detection tracks.
+    const xrfg::D3D12CursorTemplate arrow = xrfg::built_in_arrow_template();
+    const Sprite sprite = make_sprite(arrow);
+    constexpr UINT kFrames = 3;
+    constexpr int kPairs = 240;
+    const std::array<CursorPosition, kFrames> positions{
+        CursorPosition{static_cast<int>(width / 2), static_cast<int>(height / 2)},
+        CursorPosition{static_cast<int>(width / 2) + 30, static_cast<int>(height / 2)},
+        CursorPosition{static_cast<int>(width / 2) + 15, static_cast<int>(height / 2) + 26}};
+    struct Pipeline {
+        std::array<ComPtr<ID3D12Resource>, kFrames> sources{};
+        std::array<ComPtr<ID3D12Resource>, 2> currents{};
+        std::array<ComPtr<ID3D12Resource>, 2> synthetics{};
+        std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+        std::unique_ptr<xrfg::D3D12FrameSynthesizer> synthesizer;
+        std::vector<std::uint64_t> composition;
+        std::vector<std::uint64_t> total;
+        std::vector<std::uint64_t> detection;
+        std::uint64_t first_detection{};
+    };
+    std::array<Pipeline, 2> pipelines{};
+    StereoPattern background;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        background[eye].resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+        for (UINT y = 0; y < height; ++y) {
+            for (UINT x = 0; x < width; ++x) {
+                const RgbaBytes texel = cursor_background_texel(x % kCursorWidth, y % kCursorHeight, eye);
+                std::copy(texel.begin(), texel.end(), background[eye].begin() +
+                    static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * width + x) * kBytesPerPixel));
+            }
+        }
+    }
+    for (UINT index = 0; index < pipelines.size(); ++index) {
+        Pipeline& pipeline = pipelines[index];
+        for (UINT frame = 0; frame < kFrames; ++frame) {
+            pipeline.sources[frame] = create_source_texture(fixture, width, height);
+            StereoPattern image = background;
+            draw_cursor_into(&image, width, height, positions[frame], sprite);
+            upload_pattern(fixture, pipeline.sources[frame].Get(), image);
+        }
+        for (auto& c : pipeline.currents) c = create_source_texture(fixture, width, height);
+        for (auto& s : pipeline.synthetics) s = create_source_texture(fixture, width, height);
+        std::array<ID3D12Resource*, kFrames> source_pointers{};
+        for (UINT i = 0; i < kFrames; ++i) source_pointers[i] = pipeline.sources[i].Get();
+        std::array<ID3D12Resource*, 2> current_pointers{pipeline.currents[0].Get(), pipeline.currents[1].Get()};
+        std::array<ID3D12Resource*, 2> synthetic_pointers{pipeline.synthetics[0].Get(), pipeline.synthetics[1].Get()};
+        pipeline.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require(operation_succeeded(pipeline.history->initialize(fixture.device(), fixture.queue(),
+                    std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET)), "bench: history");
+        pipeline.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
+        require(operation_succeeded(pipeline.synthesizer->initialize(fixture.device(), fixture.queue(),
+                    pipeline.history,
+                    std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                    std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                    kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    xrfg::D3D12OpticalFlowBackend::nvidia, {}, true)), "bench: synthesizer");
+        if (index == 1) {
+            xrfg::D3D12SmoothCursorOptions options{};
+            options.enabled = true;
+            // The full cockpit set's worth of templates: the built-in arrow
+            // and fifteen shifted copies, so the cost is the real one.
+            for (UINT i = 0; i < xrfg::kD3D12MaxCursorTemplates; ++i) {
+                xrfg::D3D12CursorTemplate copy{};
+                for (UINT t = 0; t < copy.rgba.size(); ++t) {
+                    const UINT x = t % 32U;
+                    const UINT y = t / 32U;
+                    copy.rgba[t] = x >= i % 4U && y >= i / 4U
+                        ? arrow.rgba[(y - i / 4U) * 32U + (x - i % 4U)] : 0U;
+                }
+                options.templates.push_back(copy);
+            }
+            require(pipeline.synthesizer->set_smooth_cursor(options) == S_OK, "bench: set_smooth_cursor");
+        }
+    }
+    const ReprojectionViews views = make_reprojection_views();
+    for (int frame = 0; frame <= kPairs; ++frame) {
+        const UINT slot = static_cast<UINT>(frame) % kFrames;
+        for (Pipeline& pipeline : pipelines) {
+            pipeline.synthesizer->note_cursor_position(positions[slot][0], positions[slot][1],
+                200'000U + static_cast<std::uint64_t>(frame) * 11U);
+            xrfg::D3D12HistoryCaptureTicket capture{};
+            xrfg::D3D12FrameSynthesisTicket ticket{};
+            require(operation_succeeded(pipeline.history->capture(slot, &capture)) &&
+                        operation_succeeded(pipeline.history->commit(capture)), "bench: capture");
+            const HRESULT submitted = frame == 0
+                ? pipeline.synthesizer->submit_prime(capture, views, 0, &ticket)
+                : pipeline.synthesizer->submit_pair(capture, views, views, 0,
+                      static_cast<std::uint32_t>(frame % 2), &ticket, std::nullopt, {}, false, 0.5F);
+            require(operation_succeeded(submitted), "bench: submission");
+            require_frame_start_gate(*pipeline.synthesizer, "bench: frame-start gate");
+            xrfg::D3D12NvidiaGpuTiming timing{};
+            while (pipeline.synthesizer->consume_nvidia_gpu_timing(&timing) == S_OK) {
+                if (timing.previous_serial == 0) {
+                    continue;
+                }
+                pipeline.composition.push_back(timing.composition_microseconds);
+                pipeline.total.push_back(timing.total_microseconds);
+                if (timing.cursor_microseconds != 0) {
+                    if (pipeline.first_detection == 0) {
+                        pipeline.first_detection = timing.cursor_microseconds;
+                    } else {
+                        pipeline.detection.push_back(timing.cursor_microseconds);
+                    }
+                }
+            }
+        }
+    }
+    const auto median = [](std::vector<std::uint64_t> values) -> std::uint64_t {
+        if (values.empty()) return 0;
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    xrfg::D3D12SmoothCursorStats stats{};
+    require(operation_succeeded(pipelines[1].synthesizer->wait_for_idle()) &&
+                operation_succeeded(pipelines[0].synthesizer->wait_for_idle()), "bench: idle");
+    static_cast<void>(pipelines[1].synthesizer->smooth_cursor_stats(&stats));
+    std::cout << "cursor bench " << width << "x" << height << " x2: composition median off "
+              << median(pipelines[0].composition) << " us, on " << median(pipelines[1].composition)
+              << " us (" << pipelines[1].composition.size() << " pairs); whole pair median off "
+              << median(pipelines[0].total) << " us, on " << median(pipelines[1].total)
+              << " us; detection: acquisition "
+              << pipelines[1].first_detection << " us, tracking median " << median(pipelines[1].detection)
+              << " us (" << pipelines[1].detection.size() << "); gate pairs " << stats.pairs << " drawn "
+              << stats.drawn << " acquired " << stats.acquired << " tracked " << stats.tracked
+              << " not_found " << stats.not_found << " margin " << stats.ambiguous << " jump "
+              << stats.jump << " busy " << stats.busy << '\n';
+}
+
 int main() {
     const bool trace_test = std::getenv("XRFG_TEST_GPU_TRACE") != nullptr;
     const auto trace_dir = std::filesystem::temp_directory_path() /
@@ -4300,6 +4965,27 @@ int main() {
     try {
         if (GetEnvironmentVariableA("XRFG_TEST_NVIDIA_QUALITY", nullptr, 0)) {
             run_nvidia_fast_controls();
+            return 0;
+        }
+        // DCS VR Control (0010): the smooth cursor on the optical-flow engine
+        // alone, and its GPU cost on hardware.
+        if (GetEnvironmentVariableA("XRFG_TEST_NVIDIA_CURSOR", nullptr, 0)) {
+            D3D12WarpFixture nvidia_fixture(true);
+            test_smooth_cursor(nvidia_fixture, xrfg::D3D12OpticalFlowBackend::nvidia);
+            xrfg::D3D12NvidiaOpticalFlowOptions full_bidirectional{};
+            full_bidirectional.input_scale = xrfg::D3D12NvidiaInputScale::full;
+            full_bidirectional.bidirectional = true;
+            test_smooth_cursor(nvidia_fixture, xrfg::D3D12OpticalFlowBackend::nvidia,
+                full_bidirectional);
+            nvidia_fixture.require_no_debug_errors();
+            std::cout << "D3D12 NVIDIA smooth cursor tests passed\n";
+            return 0;
+        }
+        if (GetEnvironmentVariableA("XRFG_TEST_CURSOR_BENCH", nullptr, 0)) {
+            D3D12WarpFixture bench_fixture(true);
+            bench_smooth_cursor(bench_fixture, 2560, 2560);
+            bench_smooth_cursor(bench_fixture, 3200, 3200);
+            bench_fixture.require_no_debug_errors();
             return 0;
         }
         D3D12WarpFixture fixture;
@@ -4317,6 +5003,8 @@ int main() {
         test_dlss_motion_vector_gpu_ingress(fixture);
         test_dlss_motion_vector_strafe_rejects_double_edges(fixture);
         test_rotation_aware_synthesis_beats_uncompensated_flow(fixture);
+        test_cursor_template_decoding(); // DCS VR Control (0010)
+        test_smooth_cursor(fixture); // 0010
         test_submission_backpressure_and_recovery(
             fixture,
             xrfg::D3D12OpticalFlowBackend::fidelity_fx);
@@ -4391,6 +5079,10 @@ int main() {
             test_dlss_motion_vector_gpu_ingress(
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
+            test_smooth_cursor( // DCS VR Control (0010)
+                nvidia_fixture,
+                xrfg::D3D12OpticalFlowBackend::nvidia,
+                nvidia_options);
             test_submission_backpressure_and_recovery(
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia,

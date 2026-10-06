@@ -274,6 +274,20 @@ enum class BridgeFlightOperation : std::uint32_t {
     // late-frame skip was on (bit 16), a probe of 2X was under way (bit 17);
     // c= the display time correction in force, in microseconds.
     scene_change,
+    // DCS VR Control (0010). The smooth mouse cursor (`[ofxr] smooth_cursor`).
+    //   result=1, once a second while it is on and anything happened, counts
+    //     over that second, 16 bits each: a= pairs the gate judged (0-15),
+    //     drawn (16-31), frame-views searched by acquisition (32-47) and by
+    //     tracking (48-63); b= rejected: not found (0-15), score too low
+    //     (16-31), a look-alike too close (32-47), the views disagree
+    //     (48-63); c= rejected for an impossible jump (0-15), too much
+    //     motion to search (16-31), pairs with the mouse idle (32-47), the
+    //     mean GPU time of the detection in microseconds (48-63, 0 untimed).
+    //   result=2, once per synthesizer the layer turns it on for: a= the
+    //     templates loaded, b= where from (1 DCS's Visualizer.dll in the
+    //     process, 2 Visualizer.dll in cursor_templates, 3 the built-in
+    //     arrow), c= the HRESULT of turning it on.
+    smooth_cursor,
 };
 
 struct BridgeFlightToken {

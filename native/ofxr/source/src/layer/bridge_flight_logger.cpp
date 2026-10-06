@@ -110,6 +110,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "visibility_mask";
     case BridgeFlightOperation::scene_change: // DCS VR Control (0009)
         return "scene_change";
+    case BridgeFlightOperation::smooth_cursor: // DCS VR Control (0010)
+        return "smooth_cursor";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";

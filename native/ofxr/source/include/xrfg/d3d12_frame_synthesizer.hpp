@@ -7,12 +7,14 @@
 
 #include <d3d12.h>
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace xrfg {
 
@@ -83,6 +85,54 @@ struct D3D12NvidiaGpuTiming {
     std::uint64_t gpu_begin_qpc{};
     std::uint64_t gpu_end_qpc{};
     std::uint32_t eye_count{};
+    // DCS VR Control (0010): the smooth cursor's detection passes, when the
+    // pair ran them; 0 otherwise.
+    std::uint64_t cursor_microseconds{};
+};
+
+// DCS VR Control (0010): smooth mouse cursor. One cursor image the detection
+// matches and the synthesis uses as the sprite's shape: 32x32 texels, straight
+// alpha, RGBA8 with red in the low byte. Positions everywhere are the box's
+// top-left corner, so a hotspot plays no part.
+inline constexpr std::uint32_t kD3D12CursorTemplateSize = 32;
+inline constexpr std::uint32_t kD3D12MaxCursorTemplates = 16;
+
+struct D3D12CursorTemplate {
+    std::array<std::uint32_t,
+        kD3D12CursorTemplateSize * kD3D12CursorTemplateSize> rgba{};
+    // Where it came from (a resource id), for the log only.
+    std::uint32_t source_id{};
+};
+
+struct D3D12SmoothCursorOptions {
+    bool enabled{};
+    // At most kD3D12MaxCursorTemplates; one with too little inner contrast to
+    // be matched on its own (a plain dot) is kept for the shape but never
+    // matched.
+    std::vector<D3D12CursorTemplate> templates;
+    // The detection runs only while the Windows cursor moved within this
+    // long; otherwise nothing of the feature runs at all.
+    std::uint32_t active_milliseconds{5000};
+};
+
+// Running totals since set_smooth_cursor. The GPU counts are as of the latest
+// completed work slot, so they trail the submissions by a frame or two.
+struct D3D12SmoothCursorStats {
+    std::uint64_t pairs{};          // pairs the gate judged
+    std::uint64_t drawn{};          // ... and accepted: the cursor was redrawn
+    std::uint64_t not_found{};      // a frame or view without a match
+    std::uint64_t low_score{};      // a match below the acceptance score
+    std::uint64_t ambiguous{};      // a look-alike too close in score
+    std::uint64_t stereo{};         // the two views disagree
+    std::uint64_t jump{};           // an impossible move
+    std::uint64_t busy{};           // too much moved to search the frame
+    std::uint64_t acquired{};       // frame-views searched where motion was
+    std::uint64_t tracked{};        // frame-views searched around the last find
+    std::uint64_t idle_pairs{};     // pairs with the mouse idle (nothing ran)
+    std::uint64_t timed_pairs{};    // pairs whose detection was GPU-timed
+    std::uint64_t detection_microseconds{}; // their summed GPU time
+    std::uint32_t templates{};      // templates uploaded
+    std::uint32_t matchable_templates{};
 };
 
 enum class D3D12OpticalFlowBackend {
@@ -255,6 +305,19 @@ public:
     static constexpr std::uint32_t kMaxMaskVertices = 3072;
     [[nodiscard]] HRESULT set_visibility_mask(
         std::uint32_t view, std::span<const float> tangent_xy) noexcept;
+    // DCS VR Control (0010): turns the smooth cursor on with its templates
+    // (see D3D12SmoothCursorOptions and smooth_cursor.hlsl). Only before the
+    // first submission; E_ILLEGAL_METHOD_CALL afterwards. Off by default.
+    [[nodiscard]] HRESULT set_smooth_cursor(
+        const D3D12SmoothCursorOptions& options) noexcept;
+    // The Windows cursor's position (GetCursorPos, screen pixels) and the
+    // time in milliseconds (GetTickCount64), noted once per application frame
+    // before its submission. It decides whether the detection runs (the
+    // cursor moved recently) and predicts where to look.
+    void note_cursor_position(
+        std::int32_t x, std::int32_t y, std::uint64_t milliseconds) noexcept;
+    [[nodiscard]] HRESULT smooth_cursor_stats(
+        D3D12SmoothCursorStats* stats) noexcept;
     // Caller excludes presenter use and new history captures. Keeps XR destinations.
     [[nodiscard]] HRESULT reconfigure(D3D12OpticalFlowBackend backend,
         D3D12NvidiaOpticalFlowOptions options) noexcept;

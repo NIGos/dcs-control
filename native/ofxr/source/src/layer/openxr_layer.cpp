@@ -9,6 +9,7 @@
 #include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/generation_backpressure.hpp"
 #include "xrfg/implicit_layer.hpp"
+#include "xrfg/smooth_cursor_templates.hpp"
 #include "xrfg/latency_control.hpp"
 #include "xrfg/embedded_control.hpp"
 #include "xrfg/provider_api.hpp"
@@ -1680,6 +1681,12 @@ struct SessionState {
     std::uint32_t skip_ready_second{};
     // `[ofxr] late_frame_skip`. Fixed for the session.
     bool late_frame_skip_enabled{false};
+    // DCS VR Control (0010): `[ofxr] smooth_cursor` and the cursor images,
+    // read once per session (on the first synthesizer that wants them).
+    bool smooth_cursor{false};
+    std::filesystem::path cursor_templates_directory;
+    std::mutex cursor_templates_mutex;
+    std::optional<xrfg::CursorTemplateSet> cursor_templates;
     // DCS VR Control (0007): 3X can take the deeper pipeline on this binding
     // (D3D12, the D3D11 bridge's included): deep_pipeline=1 then applies to
     // 3X as well. Fixed for the session.
@@ -2993,6 +3000,39 @@ struct SynthesisInitializeRecord {
     std::uint32_t array_size{};
 };
 
+// DCS VR Control (0010): turns the smooth cursor on for a new synthesizer when
+// the ini asks for it, with the game's own cursor images (loaded once a
+// session; see load_dcs_cursor_templates). Logged as smooth_cursor result=2.
+void configure_smooth_cursor(
+    SessionState& session,
+    xrfg::D3D12FrameSynthesizer& synthesizer) noexcept {
+    if (!session.smooth_cursor) {
+        return;
+    }
+    try {
+        xrfg::D3D12SmoothCursorOptions options{};
+        xrfg::CursorTemplateSource source = xrfg::CursorTemplateSource::none;
+        {
+            std::scoped_lock lock(session.cursor_templates_mutex);
+            if (!session.cursor_templates) {
+                session.cursor_templates =
+                    xrfg::load_dcs_cursor_templates(session.cursor_templates_directory);
+            }
+            options.templates = session.cursor_templates->templates;
+            source = session.cursor_templates->source;
+        }
+        options.enabled = !options.templates.empty();
+        const HRESULT result = synthesizer.set_smooth_cursor(options);
+        xrfg::bridge_flight_logger().event(
+            xrfg::BridgeFlightOperation::smooth_cursor,
+            2,
+            options.templates.size(),
+            static_cast<std::uint64_t>(source),
+            static_cast<std::uint64_t>(static_cast<std::uint32_t>(result)));
+    } catch (...) {
+    }
+}
+
 template <typename Initialize>
 [[nodiscard]] HRESULT initialize_synthesis_with_fallback(
     SessionState& session,
@@ -3337,6 +3377,9 @@ create_d3d12_frame_generation_swapchains(
         auto generation = std::make_shared<FrameGenerationSwapchainState>();
         adopt_current_ring(generation, current);
         adopt_synthetic_ring(generation, synthetic);
+        if (state && state->session) {
+            configure_smooth_cursor(*state->session, *synthesizer); // 0010
+        }
         generation->synthesizer = std::move(synthesizer);
         if (failure_reason != nullptr) {
             *failure_reason = SwapchainEligibilityReason::ready;
@@ -3535,6 +3578,9 @@ create_d3d11_frame_generation_swapchains(
         auto generation = std::make_shared<FrameGenerationSwapchainState>();
         adopt_current_ring(generation, current);
         adopt_synthetic_ring(generation, synthetic);
+        if (state && state->session) {
+            configure_smooth_cursor(*state->session, *synthesizer); // 0010
+        }
         generation->synthesizer = std::move(synthesizer);
         generation->interop = std::move(interop);
         {
@@ -3808,6 +3854,9 @@ create_vulkan_frame_generation_swapchains(
         auto generation = std::make_shared<FrameGenerationSwapchainState>();
         adopt_current_ring(generation, current);
         adopt_synthetic_ring(generation, synthetic);
+        if (state && state->session) {
+            configure_smooth_cursor(*state->session, *synthesizer); // 0010
+        }
         generation->synthesizer = std::move(synthesizer);
         generation->interop = std::move(interop);
         {
@@ -5036,6 +5085,11 @@ XrResult layer_create_session_impl(
     // DCS VR Control (0006).
     state->late_frame_skip_enabled =
         xrfg::implicit_layer::read_late_frame_skip(current_layer_directory());
+    // DCS VR Control (0010).
+    state->smooth_cursor =
+        xrfg::implicit_layer::read_smooth_cursor(current_layer_directory());
+    state->cursor_templates_directory =
+        xrfg::implicit_layer::read_cursor_templates(current_layer_directory());
     // DCS VR Control (0007).
     state->diag_vram =
         xrfg::implicit_layer::read_diag_vram(current_layer_directory());
@@ -11921,6 +11975,15 @@ struct PreparedProjectionFrame {
                         view, masks[view]));
                 }
                 generation->visibility_mask_version = mask_version;
+            }
+            // DCS VR Control (0010): the Windows cursor as this frame goes
+            // in (the layer runs in the game's process).
+            if (state->session->smooth_cursor) {
+                POINT pointer{};
+                if (GetCursorPos(&pointer)) {
+                    generation->synthesizer->note_cursor_position(
+                        pointer.x, pointer.y, GetTickCount64());
+                }
             }
             if (!generation->interop || SUCCEEDED(submit_result)) {
                 submit_result = request_pair

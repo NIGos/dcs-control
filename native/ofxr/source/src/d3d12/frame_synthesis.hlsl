@@ -10,6 +10,11 @@ Texture2DArray<float2> GameMotionVectors : register(t6);
 // D3D12FrameSynthesizer::set_visibility_mask), read by the vertex shader
 // when SynthesisFlags bit 1 is set.
 StructuredBuffer<float2> MaskVertices : register(t7);
+// DCS VR Control (0010): the smooth cursor's templates (smooth_cursor.hlsl
+// lays them out) and its state, of which the composition reads only the
+// gate's record for this pair (CursorRegionVS, CursorCompositePS).
+StructuredBuffer<uint> CursorTemplates : register(t8);
+ByteAddressBuffer CursorState : register(t9);
 RWTexture2D<float4> PackedColor : register(u0);
 // The NVIDIA pack is compiled twice: once for BGRA8 inputs, and once with
 // XRFG_NVIDIA_LUMA_INPUT for R8 inputs, which the engine takes as grayscale
@@ -683,6 +688,155 @@ bool fast_stationary_patch(float2 pixel, uint slice, float4 current) {
     return stationary;
 }
 
+// DCS VR Control (0010): smooth mouse cursor. DCS draws its VR cursor as a
+// small view-locked sprite after DLSS. Flow cannot carry a sprite that moves
+// further than its own size between two real frames - each generated pixel
+// samples the flow at its own position, and no vector there lands on the
+// sprite - so it shows faded at both places. With the gate's record for this
+// pair (smooth_cursor.hlsl) a second, small draw after the composition
+// redoes the pixels around both real frames' cursors: every sample that
+// lands on one frame's cursor is taken from the other frame instead, which
+// removes both stale copies, and the cursor is drawn once more where it is at
+// this synthetic's instant, copied pixel for pixel from the current real
+// frame. The composition itself is untouched.
+// Positions are template-box top-left corners in each frame's own image;
+// view-locked, so the instant's position needs no head-pose mapping, and the
+// previous frame's copy is found in the previous frame's own coordinates, so
+// the head-rotation warp of that frame moves nothing it should not.
+static const uint kCursorTemplateSize = 32;
+static const uint kCursorTemplateTexels = 1024;
+static const uint kCursorCompositeBase = 160;
+
+struct CursorPlacement {
+    float2 position;
+    float scale;
+    uint template_index;
+};
+
+struct CursorComposite {
+    CursorPlacement previous;
+    CursorPlacement current;
+    uint valid;
+    uint3 padding;
+};
+
+CursorComposite load_cursor_composite(uint view) {
+    CursorComposite output = (CursorComposite)0;
+    uint record = (kCursorCompositeBase + min(view, 1u) * 16u) * 4u;
+    uint4 first = CursorState.Load4(record);
+    uint4 second = CursorState.Load4(record + 16u);
+    uint last = CursorState.Load(record + 32u);
+    output.valid = first.x;
+    output.previous.position = asfloat(first.yz);
+    output.current.position = float2(asfloat(first.w), asfloat(second.x));
+    output.previous.template_index = second.y;
+    output.current.template_index = second.z;
+    output.previous.scale = max(asfloat(second.w), 0.25);
+    output.current.scale = max(asfloat(last), 0.25);
+    return output;
+}
+
+float cursor_texel_alpha(uint template_index, int2 texel) {
+    // A branch, not a select: HLSL evaluates both sides of ?:, and every
+    // pixel would then read the buffer.
+    float alpha = 0.0;
+    [branch] if (all(texel >= int2(0, 0)) &&
+        all(texel < int2(int(kCursorTemplateSize), int(kCursorTemplateSize)))) {
+        alpha = float(CursorTemplates[min(template_index, 15u) * kCursorTemplateTexels +
+            uint(texel.y) * kCursorTemplateSize + uint(texel.x)] >> 24) / 255.0;
+    }
+    return alpha;
+}
+
+int2 cursor_texel(CursorPlacement cursor, float2 coordinate) {
+    return int2(floor((coordinate - cursor.position + 0.5) / cursor.scale));
+}
+
+// Whether the sprite reaches `coordinate` of its own frame, with a pixel and
+// a half to spare for the filtering that spreads it past its texels.
+bool cursor_covers(CursorPlacement cursor, float2 coordinate) {
+    float2 relative = coordinate - cursor.position;
+    float reach = float(kCursorTemplateSize) * cursor.scale;
+    float coverage = 0.0;
+    if (all(relative >= float2(-2.0, -2.0)) && all(relative <= float2(reach + 2.0, reach + 2.0))) {
+        [unroll] for (int dy = -1; dy <= 1; ++dy) {
+            [unroll] for (int dx = -1; dx <= 1; ++dx) {
+                coverage = max(coverage, cursor_texel_alpha(
+                    cursor.template_index,
+                    cursor_texel(cursor, coordinate + float2(float(dx), float(dy)) * 1.5)));
+            }
+        }
+    }
+    return coverage > 0.0;
+}
+
+// A pair of samples with the cursor taken out: where one frame's sample lands
+// on that frame's cursor and the other's does not, both use the other's.
+// Where both land on a cursor they are left (the redraw covers that overlap:
+// it lies between the two positions). The previous sample is named in the
+// previous frame's own coordinates.
+void cursor_clean_pair(
+    CursorComposite cursor,
+    float2 previous_source,
+    float2 current_coordinate,
+    inout float4 previous_colour,
+    inout float4 current_colour) {
+    if (cursor.valid != 0u) {
+        bool previous_hit = cursor_covers(cursor.previous, previous_source);
+        bool current_hit = cursor_covers(cursor.current, current_coordinate);
+        if (previous_hit && !current_hit) {
+            previous_colour = current_colour;
+        } else if (current_hit && !previous_hit) {
+            current_colour = previous_colour;
+        }
+    }
+}
+
+// The pixels the cursor pass redraws: both real frames' template boxes (the
+// previous one in the current frame's coordinates, which for a view-locked
+// cursor are the same image coordinates) and this margin around them. In it
+// the composition keeps to the camera mapping alone, with the cursor taken
+// out of both samples: the optical flow, measured on images that contain the
+// sprite, follows the sprite there instead of the scene behind it, and the
+// scene behind a cockpit cursor is still.
+static const float kCursorRegionMargin = 24.0;
+
+float4 cursor_region(CursorComposite cursor) {
+    float2 previous_in_target = cursor.previous.position -
+        PreviousMappings[ViewIndex].SourceRect.xy +
+        PreviousMappings[ViewIndex].TargetRect.xy;
+    float2 low = min(previous_in_target, cursor.current.position) - kCursorRegionMargin;
+    float2 high = max(
+        previous_in_target + float(kCursorTemplateSize) * cursor.previous.scale,
+        cursor.current.position + float(kCursorTemplateSize) * cursor.current.scale) +
+        kCursorRegionMargin;
+    return float4(low, high);
+}
+
+// The cursor where it is at this synthetic's instant: the current frame's own
+// pixels, moved by a whole number of pixels so they stay exactly as drawn.
+float4 cursor_draw(CursorComposite cursor, float2 pixel, float4 colour) {
+    float4 output = colour;
+    if (cursor.valid != 0u) {
+        float2 previous_in_target = cursor.previous.position -
+            PreviousMappings[ViewIndex].SourceRect.xy +
+            PreviousMappings[ViewIndex].TargetRect.xy;
+        float2 at = lerp(previous_in_target, cursor.current.position, synthesis_fraction());
+        float2 source = pixel - round(at - cursor.current.position);
+        float alpha = cursor_texel_alpha(
+            cursor.current.template_index, cursor_texel(cursor.current, source));
+        bool inside = all(source >= float2(0.0, 0.0)) &&
+            source.x < float(Width) && source.y < float(Height);
+        if (alpha > 0.0 && inside) {
+            output = saturate(lerp(
+                output,
+                CurrentFrame.Load(int4(int2(source), int(Slice), 0)),
+                alpha));
+        }
+    }
+    return output;
+}
+
 struct FullscreenVertex {
     float4 position : SV_Position;
 };
@@ -886,6 +1040,43 @@ float4 synthesize_midpoint(
         }
     }
     return output_color;
+}
+
+// DCS VR Control (0010): the cursor pass. Two triangles over cursor_region in
+// the view's viewport, or none (all six vertices at one point) when the gate
+// did not accept the pair.
+FullscreenVertex CursorRegionVS(uint vertex_id : SV_VertexID) {
+    FullscreenVertex output;
+    CursorComposite cursor = load_cursor_composite(ViewIndex);
+    float4 rect = PreviousMappings[ViewIndex].TargetRect;
+    float4 region = cursor_region(cursor);
+    float2 low = clamp(region.xy, rect.xy, rect.xy + rect.zw);
+    float2 high = clamp(region.zw, rect.xy, rect.xy + rect.zw);
+    static const float2 corners[6] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
+        float2(1.0, 0.0), float2(1.0, 1.0), float2(0.0, 1.0)};
+    float2 at = cursor.valid != 0u ? lerp(low, high, corners[min(vertex_id, 5u)]) : low;
+    float2 uv = (at - rect.xy) / max(rect.zw, float2(1.0, 1.0));
+    output.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    return output;
+}
+
+float4 CursorCompositePS(FullscreenVertex input) : SV_Target {
+    uint2 integer_pixel = uint2(input.position.xy);
+    float2 pixel = float2(integer_pixel);
+    CursorComposite cursor = load_cursor_composite(ViewIndex);
+    CameraSample current = sample_current_target(pixel, Slice, ViewIndex);
+    float4 output_color = saturate(current.color);
+    MappedCoordinate previous_coverage = map_target_to_source(
+        pixel, PreviousMappings[ViewIndex]);
+    if (previous_coverage.valid >= 0.5) {
+        float4 previous_colour = sample_previous_target(pixel, Slice, ViewIndex).color;
+        float4 current_colour = current.color;
+        cursor_clean_pair(cursor, previous_coverage.coordinate, pixel,
+            previous_colour, current_colour);
+        output_color = saturate(lerp(previous_colour, current_colour, synthesis_fraction()));
+    }
+    return cursor_draw(cursor, pixel, output_color);
 }
 
 float4 SynthesizeMidpointPS(FullscreenVertex input) : SV_Target {

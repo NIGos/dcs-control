@@ -175,6 +175,19 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_visibility_mask(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS VR Control (0010). `[ofxr] smooth_cursor`: generated frames draw the
+// application's mouse cursor where it is at their own instant (see
+// D3D12SmoothCursorOptions). Off unless set to 1. Read when a swapchain's
+// synthesis is set up.
+[[nodiscard]] bool read_smooth_cursor(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS VR Control (0010). `[ofxr] cursor_templates`: a directory holding the
+// game's Visualizer.dll, read for the cursor images when the running game has
+// not loaded one of its own (see load_dcs_cursor_templates). Empty: none.
+[[nodiscard]] std::filesystem::path read_cursor_templates(
+    const std::filesystem::path& module_directory) noexcept;
+
 // Held by every running session that cannot follow the "3X Frame Gen"
 // switch live - one started with "Prefer FPS over latency" off, or one the
 // runtime's swapchain limit pushed back to a single synthetic. The tray asks

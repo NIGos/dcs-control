@@ -18,6 +18,15 @@
 #include "nvidia_synthesize_midpoint_pixel_shader.hpp"
 #include "pack_flow_input_shader.hpp"
 #include "synthesize_midpoint_pixel_shader.hpp"
+// DCS VR Control (0010): the smooth cursor's detection (smooth_cursor.hlsl).
+#include "cursor_arguments_shader.hpp"
+#include "cursor_begin_shader.hpp"
+#include "cursor_composite_pixel_shader.hpp"
+#include "cursor_gate_shader.hpp"
+#include "cursor_motion_shader.hpp"
+#include "cursor_region_vertex_shader.hpp"
+#include "cursor_search_shader.hpp"
+#include "cursor_verify_shader.hpp"
 
 #include <algorithm>
 #include <array>
@@ -68,8 +77,12 @@ struct NvidiaInputScaleRatio {
 }
 constexpr UINT kMaxReprojectionViews = 2;
 // DCS VR Control (0008): the eighth, t7, is the visibility mask's vertices.
-constexpr UINT kSrvDescriptorCount = 8;
+// DCS VR Control (0010): the ninth and tenth, t8 and t9, the smooth cursor's
+// templates and its state (the gate's record the composition reads).
+constexpr UINT kSrvDescriptorCount = 10;
 constexpr UINT kMaskSrvDescriptor = 7;
+constexpr UINT kCursorTemplateSrvDescriptor = 8;
+constexpr UINT kCursorStateSrvDescriptor = 9;
 constexpr UINT kMaskVerticesPerView = D3D12FrameSynthesizer::kMaxMaskVertices;
 constexpr UINT kUavDescriptorCount = 3;
 constexpr UINT kDescriptorBlockSize =
@@ -88,7 +101,10 @@ constexpr UINT kNvidiaTimestampCompositionEnd = 4;
 // absolute times rather than only as a duration.
 constexpr UINT kSpanBegin = 5;
 constexpr UINT kSpanEnd = 6;
-constexpr UINT kTimestampCount = 7;
+// DCS VR Control (0010): around the smooth cursor's detection passes.
+constexpr UINT kCursorBegin = 7;
+constexpr UINT kCursorEnd = 8;
+constexpr UINT kTimestampCount = 9;
 constexpr float kPositionToleranceMeters = 1.0e-4F;
 constexpr float kCameraTolerance = 1.0e-5F;
 constexpr D3D12_RESOURCE_STATES kShaderReadState =
@@ -315,6 +331,158 @@ static_assert(offsetof(SynthesisParameters, game_motion_jitter_delta) == sizeof(
 static_assert(offsetof(SynthesisParameters, previous_mappings) == sizeof(UINT) * 20U);
 static_assert(offsetof(SynthesisParameters, slice) == sizeof(UINT) * 60U);
 static_assert(kSynthesisConstantCount + 2U <= 64U);
+
+// DCS VR Control (0010): the smooth cursor. Layouts mirror smooth_cursor.hlsl.
+constexpr UINT kCursorTemplateTexels =
+    kD3D12CursorTemplateSize * kD3D12CursorTemplateSize;
+constexpr UINT kCursorSamplesPerTemplate = 64;
+constexpr UINT kCursorSampleBase = kD3D12MaxCursorTemplates * kCursorTemplateTexels;
+constexpr UINT kCursorInfoBase =
+    kCursorSampleBase + kD3D12MaxCursorTemplates * kCursorSamplesPerTemplate;
+constexpr UINT kCursorTemplateWords = kCursorInfoBase + kD3D12MaxCursorTemplates;
+constexpr UINT kCursorStateWords = 1024;
+// The tiles one detection can visit (smooth_cursor.hlsl kMaxListEntries),
+// each with a candidate per template.
+constexpr UINT kCursorListEntries = 400;
+constexpr UINT kCursorStatsBase = 192;
+constexpr UINT kCursorStatsWords = 10;
+constexpr UINT kCursorTileSize = 32;
+constexpr UINT kCursorNoEntry = 2;
+
+struct CursorParameters {
+    UINT width{};
+    UINT height{};
+    UINT flags{};
+    UINT template_count{};
+    UINT entry_index{};
+    UINT track_index{kCursorNoEntry};
+    UINT tiles_x{};
+    UINT tiles_y{};
+    std::array<float, 2> mouse_delta{};
+    // The views (bits 0-7) and each one's array slice (8-15, 16-23).
+    UINT view_info{};
+    UINT padding{};
+    std::array<CameraMapping, kMaxReprojectionViews> mappings{};
+};
+constexpr UINT kCursorConstantCount =
+    static_cast<UINT>(sizeof(CursorParameters) / sizeof(UINT));
+static_assert(sizeof(CursorParameters) == sizeof(UINT) * 52U);
+static_assert(offsetof(CursorParameters, mappings) == sizeof(UINT) * 12U);
+// One table, four root descriptors and the constants.
+static_assert(1U + 2U * 4U + kCursorConstantCount <= 64U);
+constexpr UINT kCursorFlagLinear = 1U;
+constexpr UINT kCursorFlagPrevious = 2U;
+constexpr UINT kCursorFlagMouseKnown = 4U;
+
+[[nodiscard]] bool srgb_view_format(DXGI_FORMAT format) noexcept {
+    return format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+           format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+}
+
+[[nodiscard]] float cursor_template_luma(std::uint32_t rgba) noexcept {
+    return (0.2126F * static_cast<float>(rgba & 0xffU) +
+            0.7152F * static_cast<float>((rgba >> 8U) & 0xffU) +
+            0.0722F * static_cast<float>((rgba >> 16U) & 0xffU)) / 255.0F;
+}
+
+// The words the detection reads for the templates: their texels, up to 64
+// sample positions each (spread over the shape, the even ones first so the
+// first 32 are the coarse pass's) and each one's sample count. A template
+// with inner contrast samples its opaque texels and is matched on their
+// brightness; one of a single colour samples 40 of its opaque texels and 24
+// of the transparent ring around them, weighted 255 and 0 in bits 16-23, and
+// is matched on that shape (info bit 16). A template with fewer than eight
+// opaque texels has a count of 0: it is never matched, but lends its shape.
+[[nodiscard]] std::vector<std::uint32_t> cursor_template_words(
+    const std::vector<D3D12CursorTemplate>& templates,
+    std::uint32_t* matchable) {
+    std::vector<std::uint32_t> words(kCursorTemplateWords, 0U);
+    std::uint32_t usable = 0;
+    const std::size_t count = std::min<std::size_t>(
+        templates.size(), kD3D12MaxCursorTemplates);
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto& texels = templates[index].rgba;
+        std::copy(texels.begin(), texels.end(),
+            words.begin() + static_cast<std::ptrdiff_t>(index * kCursorTemplateTexels));
+        constexpr std::uint32_t kSize = kD3D12CursorTemplateSize;
+        const auto alpha = [&](int x, int y) {
+            return x < 0 || y < 0 || x >= static_cast<int>(kSize) || y >= static_cast<int>(kSize)
+                ? 0U
+                : texels[static_cast<std::size_t>(y) * kSize + static_cast<std::size_t>(x)] >> 24U;
+        };
+        std::vector<std::uint32_t> opaque;
+        std::vector<std::uint32_t> ring;
+        for (std::uint32_t texel = 0; texel < kCursorTemplateTexels; ++texel) {
+            const int x = static_cast<int>(texel % kSize);
+            const int y = static_cast<int>(texel / kSize);
+            if (alpha(x, y) >= 192U) {
+                opaque.push_back(texel);
+            } else if (alpha(x, y) == 0U &&
+                       (alpha(x - 1, y) >= 192U || alpha(x + 1, y) >= 192U ||
+                        alpha(x, y - 1) >= 192U || alpha(x, y + 1) >= 192U)) {
+                ring.push_back(texel);
+            }
+        }
+        const auto spread_out = [](const std::vector<std::uint32_t>& from, std::size_t wanted) {
+            std::vector<std::uint32_t> chosen;
+            wanted = std::min(wanted, from.size());
+            for (std::size_t sample = 0; sample < wanted; ++sample) {
+                chosen.push_back(from[sample * from.size() / wanted]);
+            }
+            return chosen;
+        };
+        // Inner contrast: the opaque texels' brightness varies enough to
+        // match on alone.
+        float sum = 0.0F;
+        float sum_squares = 0.0F;
+        const std::vector<std::uint32_t> inner = spread_out(opaque, kCursorSamplesPerTemplate);
+        for (const std::uint32_t texel : inner) {
+            const float value = cursor_template_luma(texels[texel]);
+            sum += value;
+            sum_squares += value * value;
+        }
+        const float n = static_cast<float>(std::max<std::size_t>(inner.size(), 1U));
+        const float mean = sum / n;
+        const bool contrast = inner.size() >= 8U &&
+            sum_squares - n * mean * mean >= n * 4.0e-3F;
+        const bool shape = !contrast && opaque.size() >= 8U && ring.size() >= 8U;
+        // (texel, weight) pairs in raster order, then the even ones first.
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> chosen;
+        if (contrast) {
+            for (const std::uint32_t texel : inner) {
+                chosen.emplace_back(texel, 255U);
+            }
+        } else if (shape) {
+            for (const std::uint32_t texel : spread_out(opaque, 40U)) {
+                chosen.emplace_back(texel, 255U);
+            }
+            for (const std::uint32_t texel :
+                 spread_out(ring, kCursorSamplesPerTemplate - chosen.size())) {
+                chosen.emplace_back(texel, 0U);
+            }
+            std::sort(chosen.begin(), chosen.end());
+        }
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> ordered;
+        for (std::size_t sample = 0; sample < chosen.size(); sample += 2) {
+            ordered.push_back(chosen[sample]);
+        }
+        for (std::size_t sample = 1; sample < chosen.size(); sample += 2) {
+            ordered.push_back(chosen[sample]);
+        }
+        for (std::size_t sample = 0; sample < ordered.size(); ++sample) {
+            const std::uint32_t texel = ordered[sample].first;
+            words[kCursorSampleBase + index * kCursorSamplesPerTemplate + sample] =
+                (texel % kSize) | ((texel / kSize) << 8U) | (ordered[sample].second << 16U);
+        }
+        words[kCursorInfoBase + index] = static_cast<std::uint32_t>(ordered.size()) |
+            (shape ? 0x10000U : 0U);
+        usable += contrast || shape ? 1U : 0U;
+    }
+    if (matchable != nullptr) {
+        *matchable = usable;
+    }
+    return words;
+}
 
 [[nodiscard]] bool finite(float value) noexcept {
     return std::isfinite(value);
@@ -690,6 +858,16 @@ struct D3D12FrameSynthesizer::Impl {
         std::array<NvidiaEyeResources, kMaxReprojectionViews> nvidia_eyes;
         D3D12NvidiaGpuTiming timing_metadata{};
         D3D12NvidiaGpuTiming cached_timing{};
+        // DCS VR Control (0010): the NVIDIA path's smooth-cursor detection,
+        // queued between the pack and the optical flow so that it runs while
+        // the flow engine works. Recorded only for a pair that runs it.
+        ComPtr<ID3D12CommandAllocator> cursor_allocator;
+        ComPtr<ID3D12GraphicsCommandList> cursor_command_list;
+        bool cursor_recorded{};
+        bool cursor_timed{};
+        // Nonzero while this slot's copy of the cursor counters waits to be
+        // read: the order it was submitted in.
+        std::uint64_t cursor_order{};
         std::uint64_t fence_value{};
         UINT timing_query_base{};
         bool timing_pending{};
@@ -837,6 +1015,65 @@ struct D3D12FrameSynthesizer::Impl {
     bool ffx_context_created{};
     bool flow_output_consumed{};
     bool nvidia_gpu_timing_enabled{};
+
+    // DCS VR Control (0010): the smooth cursor (smooth_cursor.hlsl). The
+    // template and state buffers exist from initialize on, so every
+    // descriptor block names real resources whether or not it is used; the
+    // rest is made by set_smooth_cursor. Every buffer rests in COMMON between
+    // submissions and is promoted where it is used.
+    ComPtr<ID3D12Resource> cursor_templates;
+    ComPtr<ID3D12Resource> cursor_state;
+    ComPtr<ID3D12Resource> cursor_candidates;
+    // The motion pass's and the search's dispatch sizes, which the detection
+    // decides on the GPU (ExecuteIndirect).
+    ComPtr<ID3D12Resource> cursor_arguments;
+    ComPtr<ID3D12CommandSignature> cursor_dispatch_signature;
+    ComPtr<ID3D12Resource> cursor_upload;
+    ComPtr<ID3D12CommandAllocator> cursor_upload_allocator;
+    ComPtr<ID3D12GraphicsCommandList> cursor_upload_list;
+    ComPtr<ID3D12Resource> cursor_stats_readback;
+    ComPtr<ID3D12RootSignature> cursor_root_signature;
+    ComPtr<ID3D12PipelineState> cursor_begin_pipeline;
+    ComPtr<ID3D12PipelineState> cursor_motion_pipeline;
+    ComPtr<ID3D12PipelineState> cursor_arguments_pipeline;
+    ComPtr<ID3D12PipelineState> cursor_search_pipeline;
+    ComPtr<ID3D12PipelineState> cursor_verify_pipeline;
+    ComPtr<ID3D12PipelineState> cursor_gate_pipeline;
+    // The pass that redraws the pixels around the cursor after the
+    // composition (frame_synthesis.hlsl CursorRegionVS/CursorCompositePS).
+    ComPtr<ID3D12PipelineState> cursor_composite_pipeline;
+    bool cursor_enabled{};
+    UINT cursor_template_count{};
+    UINT cursor_tiles_x{};
+    UINT cursor_tiles_y{};
+    std::uint32_t cursor_active_milliseconds{5000};
+    std::int32_t cursor_x{};
+    std::int32_t cursor_y{};
+    bool cursor_position_known{};
+    std::uint64_t cursor_moved_milliseconds{};
+    std::uint64_t cursor_now_milliseconds{};
+    // Which application frame's detection each of the two ring entries
+    // holds (its capture serial; 0 none).
+    std::array<std::uint64_t, 2> cursor_entry_serial{};
+    // The Windows cursor as it was noted for the last submitted frame.
+    std::uint64_t cursor_pointer_serial{};
+    std::int32_t cursor_pointer_x{};
+    std::int32_t cursor_pointer_y{};
+    // This pair's plan: set by submit_pair, read by the recorders.
+    struct CursorPlan {
+        bool run{};
+        bool detect_previous{};
+        bool mouse_known{};
+        UINT previous_entry{};
+        UINT current_entry{1};
+        std::array<float, 2> mouse_delta{};
+    };
+    CursorPlan cursor_plan{};
+    D3D12SmoothCursorStats cursor_stats{};
+    std::uint64_t cursor_stats_order{};
+    std::uint64_t cursor_next_order{1};
+    D3D12SmoothCursorStats cursor_logged{};
+    std::uint64_t cursor_log_milliseconds{};
 
     ~Impl() {
         // Nothing outside this object waits on the synthesis queue. Its work
@@ -1709,6 +1946,594 @@ struct D3D12FrameSynthesizer::Impl {
         return S_OK;
     }
 
+    // DCS VR Control (0010) ------------------------------------------------
+    [[nodiscard]] static D3D12_RESOURCE_DESC buffer_description(
+        UINT64 bytes,
+        D3D12_RESOURCE_FLAGS flags) noexcept {
+        D3D12_RESOURCE_DESC description{};
+        description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        description.Width = bytes;
+        description.Height = 1;
+        description.DepthOrArraySize = 1;
+        description.MipLevels = 1;
+        description.Format = DXGI_FORMAT_UNKNOWN;
+        description.SampleDesc.Count = 1;
+        description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        description.Flags = flags;
+        return description;
+    }
+
+    // The two buffers every descriptor block names. Committed resources start
+    // zeroed: no detection, no record.
+    [[nodiscard]] HRESULT create_cursor_buffers(UINT node_mask) noexcept {
+        const D3D12_HEAP_PROPERTIES heap = default_heap_properties(node_mask);
+        D3D12_RESOURCE_DESC description = buffer_description(
+            static_cast<UINT64>(kCursorTemplateWords) * sizeof(std::uint32_t),
+            D3D12_RESOURCE_FLAG_NONE);
+        HRESULT result = device->CreateCommittedResource(
+            &heap, D3D12_HEAP_FLAG_NONE, &description,
+            D3D12_RESOURCE_STATE_COMMON, nullptr,
+            IID_PPV_ARGS(cursor_templates.GetAddressOf()));
+        if (FAILED(result)) {
+            return result;
+        }
+        description = buffer_description(
+            static_cast<UINT64>(kCursorStateWords) * sizeof(std::uint32_t),
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        return device->CreateCommittedResource(
+            &heap, D3D12_HEAP_FLAG_NONE, &description,
+            D3D12_RESOURCE_STATE_COMMON, nullptr,
+            IID_PPV_ARGS(cursor_state.GetAddressOf()));
+    }
+
+    [[nodiscard]] HRESULT create_cursor_pipelines(UINT node_mask) noexcept {
+        D3D12_DESCRIPTOR_RANGE frames{};
+        frames.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        frames.NumDescriptors = 2;
+        frames.BaseShaderRegister = 0;
+        frames.OffsetInDescriptorsFromTableStart = 0;
+        std::array<D3D12_ROOT_PARAMETER, 6> parameters{};
+        parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        parameters[0].DescriptorTable.NumDescriptorRanges = 1;
+        parameters[0].DescriptorTable.pDescriptorRanges = &frames;
+        parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        parameters[1].Descriptor.ShaderRegister = 2;
+        parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        parameters[2].Descriptor.ShaderRegister = 0;
+        parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        parameters[3].Descriptor.ShaderRegister = 1;
+        parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        parameters[4].Descriptor.ShaderRegister = 2;
+        parameters[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameters[5].Constants.ShaderRegister = 0;
+        parameters[5].Constants.Num32BitValues = kCursorConstantCount;
+        for (D3D12_ROOT_PARAMETER& parameter : parameters) {
+            parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        }
+        D3D12_ROOT_SIGNATURE_DESC description{};
+        description.NumParameters = static_cast<UINT>(parameters.size());
+        description.pParameters = parameters.data();
+        ComPtr<ID3DBlob> serialized;
+        ComPtr<ID3DBlob> error;
+        HRESULT result = D3D12SerializeRootSignature(
+            &description, D3D_ROOT_SIGNATURE_VERSION_1,
+            serialized.GetAddressOf(), error.GetAddressOf());
+        if (FAILED(result)) {
+            return result;
+        }
+        result = device->CreateRootSignature(
+            node_mask, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+            IID_PPV_ARGS(cursor_root_signature.GetAddressOf()));
+        if (FAILED(result)) {
+            return result;
+        }
+        const auto pipeline = [&](const BYTE* code, std::size_t size,
+                                  ComPtr<ID3D12PipelineState>* output) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
+            compute.pRootSignature = cursor_root_signature.Get();
+            compute.CS = {code, size};
+            compute.NodeMask = node_mask;
+            return device->CreateComputePipelineState(
+                &compute, IID_PPV_ARGS(output->GetAddressOf()));
+        };
+        result = pipeline(g_xrfg_cursor_begin_shader,
+            sizeof(g_xrfg_cursor_begin_shader), &cursor_begin_pipeline);
+        if (SUCCEEDED(result)) {
+            result = pipeline(g_xrfg_cursor_motion_shader,
+                sizeof(g_xrfg_cursor_motion_shader), &cursor_motion_pipeline);
+        }
+        if (SUCCEEDED(result)) {
+            result = pipeline(g_xrfg_cursor_arguments_shader,
+                sizeof(g_xrfg_cursor_arguments_shader), &cursor_arguments_pipeline);
+        }
+        if (SUCCEEDED(result)) {
+            result = pipeline(g_xrfg_cursor_search_shader,
+                sizeof(g_xrfg_cursor_search_shader), &cursor_search_pipeline);
+        }
+        if (SUCCEEDED(result)) {
+            result = pipeline(g_xrfg_cursor_verify_shader,
+                sizeof(g_xrfg_cursor_verify_shader), &cursor_verify_pipeline);
+        }
+        if (SUCCEEDED(result)) {
+            result = pipeline(g_xrfg_cursor_gate_shader,
+                sizeof(g_xrfg_cursor_gate_shader), &cursor_gate_pipeline);
+        }
+        if (SUCCEEDED(result)) {
+            D3D12_INDIRECT_ARGUMENT_DESC dispatch{};
+            dispatch.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+            D3D12_COMMAND_SIGNATURE_DESC signature{};
+            signature.ByteStride = sizeof(D3D12_DISPATCH_ARGUMENTS);
+            signature.NumArgumentDescs = 1;
+            signature.pArgumentDescs = &dispatch;
+            signature.NodeMask = node_mask;
+            result = device->CreateCommandSignature(
+                &signature, nullptr,
+                IID_PPV_ARGS(cursor_dispatch_signature.GetAddressOf()));
+        }
+        return result;
+    }
+
+    // The composition's own root signature and output, no blending: it
+    // overwrites what the composition wrote under it.
+    [[nodiscard]] HRESULT create_cursor_composite_pipeline(UINT node_mask) noexcept {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC description{};
+        description.pRootSignature = root_signature.Get();
+        description.VS = {g_xrfg_cursor_region_vertex_shader,
+            sizeof(g_xrfg_cursor_region_vertex_shader)};
+        description.PS = {g_xrfg_cursor_composite_pixel_shader,
+            sizeof(g_xrfg_cursor_composite_pixel_shader)};
+        D3D12_RENDER_TARGET_BLEND_DESC& blend = description.BlendState.RenderTarget[0];
+        blend.SrcBlend = D3D12_BLEND_ONE;
+        blend.DestBlend = D3D12_BLEND_ZERO;
+        blend.BlendOp = D3D12_BLEND_OP_ADD;
+        blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+        blend.DestBlendAlpha = D3D12_BLEND_ZERO;
+        blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        blend.LogicOp = D3D12_LOGIC_OP_NOOP;
+        blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        description.SampleMask = std::numeric_limits<UINT>::max();
+        description.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        description.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        description.RasterizerState.DepthClipEnable = TRUE;
+        description.DepthStencilState.DepthEnable = FALSE;
+        description.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        description.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        description.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        description.NumRenderTargets = 1;
+        description.RTVFormats[0] = view_format;
+        description.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        description.SampleDesc.Count = 1;
+        description.NodeMask = node_mask;
+        return device->CreateGraphicsPipelineState(
+            &description, IID_PPV_ARGS(cursor_composite_pipeline.GetAddressOf()));
+    }
+
+    // After a view's composition draw, with its root constants still bound:
+    // the cursor pass, when this pair ran the detection. `restore` is the
+    // composition's pipeline, set back for the next view.
+    void draw_cursor_region(
+        ID3D12GraphicsCommandList* list,
+        const WorkSlot& slot,
+        ID3D12PipelineState* restore) noexcept {
+        if (!slot.cursor_recorded || cursor_composite_pipeline == nullptr) {
+            return;
+        }
+        list->SetPipelineState(cursor_composite_pipeline.Get());
+        list->DrawInstanced(6, 1, 0, 0);
+        list->SetPipelineState(restore);
+    }
+
+    [[nodiscard]] HRESULT set_smooth_cursor(
+        const D3D12SmoothCursorOptions& options) noexcept {
+        if (device == nullptr || queue == nullptr || cursor_templates == nullptr) {
+            return E_UNEXPECTED;
+        }
+        // Before any submission: the templates are uploaded on the queue
+        // ahead of everything that reads them.
+        if (cursor_enabled || next_fence_value != 1U) {
+            return E_ILLEGAL_METHOD_CALL;
+        }
+        if (!options.enabled) {
+            return S_OK;
+        }
+        if (options.templates.empty() ||
+            options.templates.size() > kD3D12MaxCursorTemplates) {
+            return E_INVALIDARG;
+        }
+        const UINT tiles_x = static_cast<UINT>(
+            (image_description.Width + kCursorTileSize - 1U) / kCursorTileSize);
+        const UINT tiles_y = (image_description.Height + kCursorTileSize - 1U) / kCursorTileSize;
+        // The best candidate's tile travels in 16 bits.
+        if (static_cast<UINT64>(tiles_x) * tiles_y > 0x10000U) {
+            return E_INVALIDARG;
+        }
+        try {
+            std::uint32_t matchable = 0;
+            const std::vector<std::uint32_t> words =
+                cursor_template_words(options.templates, &matchable);
+            const UINT node_mask = queue->GetDesc().NodeMask;
+            HRESULT result = create_cursor_pipelines(node_mask);
+            if (FAILED(result)) {
+                return result;
+            }
+            result = create_cursor_composite_pipeline(node_mask);
+            if (FAILED(result)) {
+                return result;
+            }
+            const D3D12_HEAP_PROPERTIES heap = default_heap_properties(node_mask);
+            D3D12_RESOURCE_DESC description = buffer_description(
+                static_cast<UINT64>(kCursorListEntries) * kD3D12MaxCursorTemplates * 2U *
+                    sizeof(std::uint32_t),
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            result = device->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &description,
+                D3D12_RESOURCE_STATE_COMMON, nullptr,
+                IID_PPV_ARGS(cursor_candidates.GetAddressOf()));
+            if (FAILED(result)) {
+                return result;
+            }
+            description = buffer_description(
+                2U * sizeof(D3D12_DISPATCH_ARGUMENTS),
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            result = device->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &description,
+                D3D12_RESOURCE_STATE_COMMON, nullptr,
+                IID_PPV_ARGS(cursor_arguments.GetAddressOf()));
+            if (FAILED(result)) {
+                return result;
+            }
+            D3D12_HEAP_PROPERTIES upload_heap{};
+            upload_heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+            upload_heap.CreationNodeMask = node_mask == 0 ? 1U : node_mask;
+            upload_heap.VisibleNodeMask = upload_heap.CreationNodeMask;
+            description = buffer_description(
+                static_cast<UINT64>(words.size()) * sizeof(std::uint32_t),
+                D3D12_RESOURCE_FLAG_NONE);
+            result = device->CreateCommittedResource(
+                &upload_heap, D3D12_HEAP_FLAG_NONE, &description,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                IID_PPV_ARGS(cursor_upload.GetAddressOf()));
+            if (FAILED(result)) {
+                return result;
+            }
+            void* mapped = nullptr;
+            const D3D12_RANGE no_read{0, 0};
+            result = cursor_upload->Map(0, &no_read, &mapped);
+            if (FAILED(result)) {
+                return result;
+            }
+            std::memcpy(mapped, words.data(), words.size() * sizeof(std::uint32_t));
+            cursor_upload->Unmap(0, nullptr);
+            D3D12_HEAP_PROPERTIES readback_heap{};
+            readback_heap.Type = D3D12_HEAP_TYPE_READBACK;
+            readback_heap.CreationNodeMask = upload_heap.CreationNodeMask;
+            readback_heap.VisibleNodeMask = upload_heap.CreationNodeMask;
+            description = buffer_description(
+                static_cast<UINT64>(work_slots.size()) * 64U, D3D12_RESOURCE_FLAG_NONE);
+            result = device->CreateCommittedResource(
+                &readback_heap, D3D12_HEAP_FLAG_NONE, &description,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                IID_PPV_ARGS(cursor_stats_readback.GetAddressOf()));
+            if (FAILED(result)) {
+                return result;
+            }
+            result = device->CreateCommandAllocator(
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                IID_PPV_ARGS(cursor_upload_allocator.GetAddressOf()));
+            if (FAILED(result)) {
+                return result;
+            }
+            result = device->CreateCommandList(
+                node_mask, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                cursor_upload_allocator.Get(), nullptr,
+                IID_PPV_ARGS(cursor_upload_list.GetAddressOf()));
+            if (FAILED(result)) {
+                return result;
+            }
+            // Promoted to COPY_DEST here and decayed back to COMMON once the
+            // list has run; every later list on the queue reads it after.
+            cursor_upload_list->CopyBufferRegion(
+                cursor_templates.Get(), 0, cursor_upload.Get(), 0,
+                static_cast<UINT64>(words.size()) * sizeof(std::uint32_t));
+            result = cursor_upload_list->Close();
+            if (FAILED(result)) {
+                return result;
+            }
+            ID3D12CommandList* lists[] = {cursor_upload_list.Get()};
+            queue->ExecuteCommandLists(1, lists);
+            cursor_tiles_x = tiles_x;
+            cursor_tiles_y = tiles_y;
+            cursor_template_count = static_cast<UINT>(options.templates.size());
+            cursor_active_milliseconds = options.active_milliseconds;
+            cursor_stats = {};
+            cursor_stats.templates = cursor_template_count;
+            cursor_stats.matchable_templates = matchable;
+            cursor_logged = cursor_stats;
+            cursor_enabled = matchable != 0U;
+            return cursor_enabled ? S_OK : S_FALSE;
+        } catch (...) {
+            return E_OUTOFMEMORY;
+        }
+    }
+
+    void note_cursor_position(
+        std::int32_t x, std::int32_t y, std::uint64_t milliseconds) noexcept {
+        cursor_now_milliseconds = milliseconds;
+        if (cursor_position_known && (x != cursor_x || y != cursor_y)) {
+            cursor_moved_milliseconds = milliseconds;
+        }
+        cursor_x = x;
+        cursor_y = y;
+        cursor_position_known = true;
+    }
+
+    // What this pair does about the cursor: nothing unless the feature is on
+    // and the mouse moved within the active window. A frame whose detection
+    // the ring still holds (the previous pair's current frame) is not
+    // searched again.
+    void plan_cursor(std::uint64_t previous_serial, UINT view_count) noexcept {
+        cursor_plan = {};
+        if (!cursor_enabled || view_count == 0 || view_count > kMaxReprojectionViews) {
+            return;
+        }
+        const bool active = cursor_position_known && cursor_moved_milliseconds != 0 &&
+            cursor_now_milliseconds >= cursor_moved_milliseconds &&
+            cursor_now_milliseconds - cursor_moved_milliseconds <= cursor_active_milliseconds;
+        if (!active) {
+            ++cursor_stats.idle_pairs;
+            return;
+        }
+        cursor_plan.run = true;
+        cursor_plan.detect_previous = true;
+        cursor_plan.previous_entry = 0;
+        for (UINT entry = 0; entry < 2U; ++entry) {
+            if (previous_serial != 0 && cursor_entry_serial[entry] == previous_serial) {
+                cursor_plan.previous_entry = entry;
+                cursor_plan.detect_previous = false;
+            }
+        }
+        cursor_plan.current_entry = 1U - cursor_plan.previous_entry;
+        cursor_plan.mouse_known =
+            previous_serial != 0 && cursor_pointer_serial == previous_serial;
+        if (cursor_plan.mouse_known) {
+            cursor_plan.mouse_delta = {
+                static_cast<float>(cursor_x - cursor_pointer_x),
+                static_cast<float>(cursor_y - cursor_pointer_y)};
+        }
+    }
+
+    // After a submission: which frames the ring now holds, and the pointer
+    // this frame was submitted with.
+    void finish_cursor_pair(
+        WorkSlot& slot,
+        std::uint64_t previous_serial,
+        std::uint64_t current_serial,
+        bool submitted) noexcept {
+        if (cursor_plan.run) {
+            if (submitted && slot.cursor_recorded) {
+                cursor_entry_serial[cursor_plan.previous_entry] = previous_serial;
+                cursor_entry_serial[cursor_plan.current_entry] = current_serial;
+                slot.cursor_order = cursor_next_order++;
+            } else {
+                cursor_entry_serial = {};
+            }
+        }
+        if (cursor_position_known) {
+            cursor_pointer_serial = current_serial;
+            cursor_pointer_x = cursor_x;
+            cursor_pointer_y = cursor_y;
+        }
+        cursor_plan = {};
+    }
+
+    // Finds the cursor in this pair's frames and writes the gate's record
+    // (smooth_cursor.hlsl). Both frames must be in a shader-read state, with
+    // their views in the slot's first descriptor block. Leaves the state
+    // readable by the composition that follows in the same list (a later
+    // list finds it decayed to COMMON, from which a read promotes it).
+    void record_cursor_detection(
+        ID3D12GraphicsCommandList* list,
+        WorkSlot& slot,
+        const RollingSource& previous_source,
+        std::span<const D3D12ReprojectionView> target_views) noexcept {
+        const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetComputeRootSignature(cursor_root_signature.Get());
+        list->SetComputeRootDescriptorTable(
+            0, slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart());
+        list->SetComputeRootShaderResourceView(1, cursor_templates->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(2, cursor_state->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(3, cursor_candidates->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(4, cursor_arguments->GetGPUVirtualAddress());
+        slot.cursor_timed = nvidia_gpu_timing_enabled && nvidia_timestamp_heap != nullptr;
+        if (slot.cursor_timed) {
+            list->EndQuery(nvidia_timestamp_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                slot.timing_query_base + kCursorBegin);
+        }
+        CursorParameters parameters{};
+        parameters.width = static_cast<UINT>(image_description.Width);
+        parameters.height = image_description.Height;
+        parameters.template_count = cursor_template_count;
+        parameters.tiles_x = cursor_tiles_x;
+        parameters.tiles_y = cursor_tiles_y;
+        const UINT view_count = static_cast<UINT>(
+            std::min<std::size_t>(target_views.size(), kMaxReprojectionViews));
+        parameters.view_info = view_count;
+        for (UINT view = 0; view < view_count; ++view) {
+            const UINT slice = resolved_array_slice(
+                target_views[view], view, target_views.size(),
+                image_description.DepthOrArraySize);
+            parameters.view_info |= (slice & 0xffU) << (8U + 8U * view);
+            parameters.mappings[view] = make_camera_mapping(
+                previous_source.views[view], target_views[view],
+                static_cast<UINT>(image_description.Width), image_description.Height);
+        }
+        const UINT base_flags = (srgb_view_format(view_format) ? kCursorFlagLinear : 0U) |
+            (cursor_plan.mouse_known ? kCursorFlagMouseKnown : 0U);
+        const std::array<D3D12_RESOURCE_BARRIER, 2> uav{
+            uav_barrier(cursor_state.Get()), uav_barrier(cursor_candidates.Get())};
+        // The dispatch sizes go from written (UAV) to read as arguments and
+        // back, with the state's and candidates' writes made visible too.
+        const std::array<D3D12_RESOURCE_BARRIER, 3> to_arguments{
+            uav_barrier(cursor_state.Get()), uav_barrier(cursor_candidates.Get()),
+            transition_barrier(cursor_arguments.Get(),
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)};
+        const std::array<D3D12_RESOURCE_BARRIER, 3> from_arguments{
+            uav_barrier(cursor_state.Get()), uav_barrier(cursor_candidates.Get()),
+            transition_barrier(cursor_arguments.Get(),
+                D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
+        const auto detect = [&](UINT entry, UINT track, bool previous,
+                                std::array<float, 2> mouse) {
+            parameters.entry_index = entry;
+            parameters.track_index = track;
+            parameters.flags = base_flags | (previous ? kCursorFlagPrevious : 0U);
+            parameters.mouse_delta = mouse;
+            list->SetComputeRoot32BitConstants(5, kCursorConstantCount, &parameters, 0);
+            list->SetPipelineState(cursor_begin_pipeline.Get());
+            list->Dispatch(1, 1, 1);
+            list->ResourceBarrier(static_cast<UINT>(to_arguments.size()), to_arguments.data());
+            list->SetPipelineState(cursor_motion_pipeline.Get());
+            list->ExecuteIndirect(cursor_dispatch_signature.Get(), 1,
+                cursor_arguments.Get(), 0, nullptr, 0);
+            list->ResourceBarrier(static_cast<UINT>(from_arguments.size()), from_arguments.data());
+            list->SetPipelineState(cursor_arguments_pipeline.Get());
+            list->Dispatch(1, 1, 1);
+            list->ResourceBarrier(static_cast<UINT>(to_arguments.size()), to_arguments.data());
+            list->SetPipelineState(cursor_search_pipeline.Get());
+            list->ExecuteIndirect(cursor_dispatch_signature.Get(), 1,
+                cursor_arguments.Get(), sizeof(D3D12_DISPATCH_ARGUMENTS), nullptr, 0);
+            list->ResourceBarrier(static_cast<UINT>(from_arguments.size()), from_arguments.data());
+            list->SetPipelineState(cursor_verify_pipeline.Get());
+            list->Dispatch(1, 1, view_count);
+            list->ResourceBarrier(static_cast<UINT>(uav.size()), uav.data());
+        };
+        dred_marker(list, "OFXR smooth cursor detection");
+        if (cursor_plan.detect_previous) {
+            detect(cursor_plan.previous_entry, kCursorNoEntry, true,
+                {-cursor_plan.mouse_delta[0], -cursor_plan.mouse_delta[1]});
+        }
+        detect(cursor_plan.current_entry, cursor_plan.previous_entry, false,
+            cursor_plan.mouse_delta);
+        parameters.entry_index = cursor_plan.current_entry;
+        parameters.track_index = cursor_plan.previous_entry;
+        parameters.flags = base_flags;
+        parameters.mouse_delta = cursor_plan.mouse_delta;
+        list->SetComputeRoot32BitConstants(5, kCursorConstantCount, &parameters, 0);
+        list->SetPipelineState(cursor_gate_pipeline.Get());
+        list->Dispatch(1, 1, 1);
+        // The counters go to this slot's readback region, read when the slot
+        // is next taken.
+        const D3D12_RESOURCE_BARRIER to_copy = transition_barrier(
+            cursor_state.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &to_copy);
+        list->CopyBufferRegion(
+            cursor_stats_readback.Get(), static_cast<UINT64>(slot_index) * 64U,
+            cursor_state.Get(), static_cast<UINT64>(kCursorStatsBase) * sizeof(std::uint32_t),
+            static_cast<UINT64>(kCursorStatsWords) * sizeof(std::uint32_t));
+        // The composition reads the record through a shader resource view.
+        const D3D12_RESOURCE_BARRIER to_read = transition_barrier(
+            cursor_state.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kShaderReadState);
+        list->ResourceBarrier(1, &to_read);
+        if (slot.cursor_timed) {
+            list->EndQuery(nvidia_timestamp_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                slot.timing_query_base + kCursorEnd);
+        }
+        slot.cursor_recorded = true;
+    }
+
+    // Every mark a resolve reads has to have been written: a pair without the
+    // detection writes the two cursor marks as an empty interval.
+    void write_unused_cursor_marks(ID3D12GraphicsCommandList* list, WorkSlot& slot) noexcept {
+        if (!slot.cursor_timed && nvidia_timestamp_heap != nullptr) {
+            list->EndQuery(nvidia_timestamp_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                slot.timing_query_base + kCursorBegin);
+            list->EndQuery(nvidia_timestamp_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                slot.timing_query_base + kCursorEnd);
+        }
+    }
+
+    void harvest_cursor_stats(WorkSlot& slot) noexcept {
+        if (slot.cursor_order == 0 || cursor_stats_readback == nullptr ||
+            fence_status(fence.Get(), slot.fence_value) != S_OK) {
+            return;
+        }
+        const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+        const SIZE_T begin = static_cast<SIZE_T>(slot_index) * 64U;
+        const D3D12_RANGE read_range{begin, begin + kCursorStatsWords * sizeof(std::uint32_t)};
+        void* mapped = nullptr;
+        if (SUCCEEDED(cursor_stats_readback->Map(0, &read_range, &mapped)) && mapped != nullptr) {
+            std::array<std::uint32_t, kCursorStatsWords> values{};
+            std::memcpy(values.data(), static_cast<const std::byte*>(mapped) + begin,
+                sizeof(values));
+            const D3D12_RANGE no_write{0, 0};
+            cursor_stats_readback->Unmap(0, &no_write);
+            if (slot.cursor_order > cursor_stats_order) {
+                cursor_stats_order = slot.cursor_order;
+                cursor_stats.pairs = values[0];
+                cursor_stats.drawn = values[1];
+                cursor_stats.not_found = values[2];
+                cursor_stats.low_score = values[3];
+                cursor_stats.ambiguous = values[4];
+                cursor_stats.stereo = values[5];
+                cursor_stats.jump = values[6];
+                cursor_stats.busy = values[7];
+                cursor_stats.acquired = values[8];
+                cursor_stats.tracked = values[9];
+            }
+        }
+        slot.cursor_order = 0;
+    }
+
+    void harvest_all_cursor_stats() noexcept {
+        for (WorkSlot& slot : work_slots) {
+            harvest_cursor_stats(slot);
+        }
+    }
+
+    // Once a second while the feature is on, into the flight log
+    // (BridgeFlightOperation::smooth_cursor).
+    void log_smooth_cursor() noexcept {
+        if (!cursor_enabled || !bridge_flight_logger().enabled()) {
+            return;
+        }
+        const std::uint64_t now = GetTickCount64();
+        if (cursor_log_milliseconds == 0) {
+            cursor_log_milliseconds = now;
+            return;
+        }
+        if (now - cursor_log_milliseconds < 1000U) {
+            return;
+        }
+        cursor_log_milliseconds = now;
+        harvest_all_cursor_stats();
+        const D3D12SmoothCursorStats& c = cursor_stats;
+        const D3D12SmoothCursorStats& l = cursor_logged;
+        const auto field = [](std::uint64_t now_value, std::uint64_t then_value) {
+            const std::uint64_t delta = now_value >= then_value ? now_value - then_value : 0U;
+            return std::min<std::uint64_t>(delta, 0xffffU);
+        };
+        const std::uint64_t timed = c.timed_pairs >= l.timed_pairs ? c.timed_pairs - l.timed_pairs : 0U;
+        const std::uint64_t mean_us = timed == 0 ? 0U
+            : std::min<std::uint64_t>(
+                  (c.detection_microseconds - l.detection_microseconds) / timed, 0xffffU);
+        const std::uint64_t a = field(c.pairs, l.pairs) | (field(c.drawn, l.drawn) << 16U) |
+            (field(c.acquired, l.acquired) << 32U) | (field(c.tracked, l.tracked) << 48U);
+        const std::uint64_t b = field(c.not_found, l.not_found) |
+            (field(c.low_score, l.low_score) << 16U) |
+            (field(c.ambiguous, l.ambiguous) << 32U) | (field(c.stereo, l.stereo) << 48U);
+        const std::uint64_t d = field(c.jump, l.jump) | (field(c.busy, l.busy) << 16U) |
+            (field(c.idle_pairs, l.idle_pairs) << 32U) | (mean_us << 48U);
+        if (a != 0U || b != 0U || d != 0U) {
+            bridge_flight_logger().event(BridgeFlightOperation::smooth_cursor, 1, a, b, d);
+        }
+        cursor_logged = cursor_stats;
+    }
+    // ---------------------------------------------------------------------
+
     [[nodiscard]] HRESULT create_work_slots(UINT node_mask) noexcept {
 
         descriptor_increment = device->GetDescriptorHandleIncrementSize(
@@ -1779,6 +2604,27 @@ struct D3D12FrameSynthesizer::Impl {
                 }
                 slot.synthesis_command_list->SetName(L"OFXR NVIDIA Synthesis");
                 result = slot.synthesis_command_list->Close();
+                if (FAILED(result)) {
+                    return result;
+                }
+                // DCS VR Control (0010).
+                result = device->CreateCommandAllocator(
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    IID_PPV_ARGS(slot.cursor_allocator.GetAddressOf()));
+                if (FAILED(result)) {
+                    return result;
+                }
+                result = device->CreateCommandList(
+                    node_mask,
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    slot.cursor_allocator.Get(),
+                    nullptr,
+                    IID_PPV_ARGS(slot.cursor_command_list.GetAddressOf()));
+                if (FAILED(result)) {
+                    return result;
+                }
+                slot.cursor_command_list->SetName(L"OFXR Smooth Cursor");
+                result = slot.cursor_command_list->Close();
                 if (FAILED(result)) {
                     return result;
                 }
@@ -1873,6 +2719,43 @@ struct D3D12FrameSynthesizer::Impl {
                         offset_cpu_handle(
                             cpu_start,
                             block * kDescriptorBlockSize + kMaskSrvDescriptor,
+                            descriptor_increment));
+                }
+            }
+
+            // DCS VR Control (0010): the smooth cursor's templates and state,
+            // the same views in every block.
+            {
+                D3D12_SHADER_RESOURCE_VIEW_DESC templates_view{};
+                templates_view.Format = DXGI_FORMAT_UNKNOWN;
+                templates_view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+                templates_view.Shader4ComponentMapping =
+                    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                templates_view.Buffer.FirstElement = 0;
+                templates_view.Buffer.NumElements = kCursorTemplateWords;
+                templates_view.Buffer.StructureByteStride = sizeof(std::uint32_t);
+                D3D12_SHADER_RESOURCE_VIEW_DESC state_view{};
+                state_view.Format = DXGI_FORMAT_R32_TYPELESS;
+                state_view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+                state_view.Shader4ComponentMapping =
+                    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                state_view.Buffer.FirstElement = 0;
+                state_view.Buffer.NumElements = kCursorStateWords;
+                state_view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+                for (UINT block = 0; block < kMaxReprojectionViews; ++block) {
+                    device->CreateShaderResourceView(
+                        cursor_templates.Get(),
+                        &templates_view,
+                        offset_cpu_handle(
+                            cpu_start,
+                            block * kDescriptorBlockSize + kCursorTemplateSrvDescriptor,
+                            descriptor_increment));
+                    device->CreateShaderResourceView(
+                        cursor_state.Get(),
+                        &state_view,
+                        offset_cpu_handle(
+                            cpu_start,
+                            block * kDescriptorBlockSize + kCursorStateSrvDescriptor,
                             descriptor_increment));
                 }
             }
@@ -2287,6 +3170,10 @@ struct D3D12FrameSynthesizer::Impl {
             nvidia_timestamp_readback.Reset();
             nvidia_timestamp_heap.Reset();
         }
+        result = create_cursor_buffers(node_mask);
+        if (FAILED(result)) {
+            return result;
+        }
         result = create_work_slots(node_mask);
         if (FAILED(result)) {
             return result;
@@ -2386,6 +3273,14 @@ struct D3D12FrameSynthesizer::Impl {
         slot.cached_timing.gpu_end_qpc = timestamp_qpc(values[kSpanEnd]);
         slot.cached_timing.total_microseconds = timestamp_microseconds(
             values[kSpanBegin], values[kSpanEnd]);
+        // DCS VR Control (0010).
+        if (slot.cursor_timed) {
+            slot.cached_timing.cursor_microseconds = timestamp_microseconds(
+                values[kCursorBegin], values[kCursorEnd]);
+            ++cursor_stats.timed_pairs;
+            cursor_stats.detection_microseconds += slot.cached_timing.cursor_microseconds;
+            slot.cursor_timed = false;
+        }
         if (backend != D3D12OpticalFlowBackend::nvidia) {
             slot.timing_pending = false;
             slot.timing_cached = true;
@@ -2596,6 +3491,7 @@ struct D3D12FrameSynthesizer::Impl {
             const HRESULT status =
                 fence_status(fence.Get(), work_slots[index].fence_value);
             if (status == S_OK) {
+                harvest_cursor_stats(work_slots[index]); // DCS VR Control (0010)
                 const HRESULT timing_result =
                     harvest_nvidia_gpu_timing(work_slots[index]);
                 if (FAILED(timing_result)) {
@@ -2899,6 +3795,11 @@ struct D3D12FrameSynthesizer::Impl {
             }
         }
         slot.command_list->ResourceBarrier(before_count, before.data());
+        // DCS VR Control (0010).
+        if (cursor_plan.run) {
+            record_cursor_detection(
+                slot.command_list.Get(), slot, previous_source, target_views);
+        }
 
         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
         slot.command_list->SetDescriptorHeaps(1, heaps);
@@ -2978,6 +3879,8 @@ struct D3D12FrameSynthesizer::Impl {
                 set_viewport_and_scissor(slot.command_list.Get(), target_views[view_index].image_rect,
                     static_cast<UINT>(image_description.Width), image_description.Height);
                 draw_view(slot.command_list.Get(), view_masks[view_index]);
+                draw_cursor_region(slot.command_list.Get(), slot,
+                    game_motion_graphics_pipeline.Get()); // 0010
                 clear_synthetic_marker(slot.command_list.Get(), rtv, target_views[view_index],
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
@@ -3014,6 +3917,9 @@ struct D3D12FrameSynthesizer::Impl {
     }
 
     [[nodiscard]] HRESULT reset_work_slot(WorkSlot& slot) noexcept {
+        // DCS VR Control (0010).
+        slot.cursor_recorded = false;
+        slot.cursor_timed = false;
         HRESULT result = slot.allocator->Reset();
         if (FAILED(result)) {
             synthesis_enabled = false;
@@ -3385,6 +4291,39 @@ struct D3D12FrameSynthesizer::Impl {
         }
         slot.command_list->ResourceBarrier(after_pack_count, after_pack.data());
         dred_marker(slot.command_list.Get(), "OFXR NVIDIA pack complete");
+        // DCS VR Control (0010): the smooth cursor's detection, in a list of
+        // its own that execute_nvidia_and_signal queues after the pack, where
+        // it runs while the optical-flow engine works.
+        if (cursor_plan.run && slot.cursor_command_list != nullptr) {
+            ID3D12GraphicsCommandList* const cursor = slot.cursor_command_list.Get();
+            HRESULT cursor_result = slot.cursor_allocator->Reset();
+            if (SUCCEEDED(cursor_result)) {
+                cursor_result = cursor->Reset(slot.cursor_allocator.Get(), nullptr);
+            }
+            if (FAILED(cursor_result)) {
+                return cursor_result;
+            }
+            const std::array<D3D12_RESOURCE_BARRIER, 2> cursor_before{
+                transition_barrier(previous_resource, D3D12_RESOURCE_STATE_COMMON,
+                    kShaderReadState),
+                transition_barrier(current_resource, D3D12_RESOURCE_STATE_COMMON,
+                    kShaderReadState)};
+            cursor->ResourceBarrier(
+                static_cast<UINT>(cursor_before.size()), cursor_before.data());
+            record_cursor_detection(cursor, slot, previous_source, target_views);
+            const std::array<D3D12_RESOURCE_BARRIER, 2> cursor_after{
+                transition_barrier(previous_resource, kShaderReadState,
+                    D3D12_RESOURCE_STATE_COMMON),
+                transition_barrier(current_resource, kShaderReadState,
+                    D3D12_RESOURCE_STATE_COMMON)};
+            cursor->ResourceBarrier(
+                static_cast<UINT>(cursor_after.size()), cursor_after.data());
+            cursor_result = cursor->Close();
+            if (FAILED(cursor_result)) {
+                slot.cursor_recorded = false;
+                return cursor_result;
+            }
+        }
         if (nvidia_gpu_timing_enabled) {
             slot.command_list->EndQuery(
                 nvidia_timestamp_heap.Get(),
@@ -3446,6 +4385,7 @@ struct D3D12FrameSynthesizer::Impl {
             nvidia_options.bidirectional
                 ? nvidia_bidirectional_graphics_pipeline.Get()
                 : nvidia_graphics_pipeline.Get());
+
         dred_marker(synthesis, "OFXR NVIDIA composition draw");
         synthesis->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
@@ -3499,6 +4439,10 @@ struct D3D12FrameSynthesizer::Impl {
                     static_cast<UINT>(image_description.Width),
                     image_description.Height);
                 draw_view(synthesis, view_masks[view_index]);
+                draw_cursor_region(synthesis, slot,
+                    nvidia_options.bidirectional
+                        ? nvidia_bidirectional_graphics_pipeline.Get()
+                        : nvidia_graphics_pipeline.Get()); // 0010
                 clear_synthetic_marker(synthesis, rtv, target_views[view_index],
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
@@ -3632,6 +4576,7 @@ struct D3D12FrameSynthesizer::Impl {
                 nvidia_timestamp_heap.Get(),
                 D3D12_QUERY_TYPE_TIMESTAMP,
                 slot.timing_query_base + kNvidiaTimestampCompositionEnd);
+            write_unused_cursor_marks(synthesis, slot); // 0010
             synthesis->ResolveQueryData(
                 nvidia_timestamp_heap.Get(),
                 D3D12_QUERY_TYPE_TIMESTAMP,
@@ -3783,6 +4728,11 @@ struct D3D12FrameSynthesizer::Impl {
                 before_pixel.data());
         }
         flow_output_consumed = true;
+        // DCS VR Control (0010).
+        if (cursor_plan.run) {
+            record_cursor_detection(
+                slot.command_list.Get(), slot, previous_source, target_views);
+        }
 
         slot.command_list->SetDescriptorHeaps(1, heaps);
         slot.command_list->SetGraphicsRootSignature(root_signature.Get());
@@ -3837,6 +4787,8 @@ struct D3D12FrameSynthesizer::Impl {
                     static_cast<UINT>(image_description.Width),
                     image_description.Height);
                 draw_view(slot.command_list.Get(), view_masks[view_index]);
+                draw_cursor_region(slot.command_list.Get(), slot,
+                    graphics_pipeline.Get()); // 0010
                 clear_synthetic_marker(slot.command_list.Get(), rtv, target_views[view_index],
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
@@ -3862,6 +4814,7 @@ struct D3D12FrameSynthesizer::Impl {
             // Only this path records a resolve of its own; the NVIDIA path
             // resolves on its synthesis list. Without one the span marks
             // never reach the readback buffer at all.
+            write_unused_cursor_marks(slot.command_list.Get(), slot); // 0010
             slot.command_list->ResolveQueryData(
                 nvidia_timestamp_heap.Get(),
                 D3D12_QUERY_TYPE_TIMESTAMP,
@@ -4252,6 +5205,13 @@ struct D3D12FrameSynthesizer::Impl {
             return result;
         }
         ++next_fence_value;
+        // DCS VR Control (0010): after the pack's signal, so the optical-flow
+        // engine starts without it, and before the wait for that engine, so
+        // this queue runs it meanwhile.
+        if (slot.cursor_recorded && slot.cursor_command_list != nullptr) {
+            ID3D12CommandList* cursor_lists[] = {slot.cursor_command_list.Get()};
+            queue->ExecuteCommandLists(1, cursor_lists);
+        }
 
         if (nvidia_gpu_timing_enabled) {
             result = slot.timing_marker_allocator->Reset();
@@ -4485,6 +5445,8 @@ struct D3D12FrameSynthesizer::Impl {
         current_destinations[current_destination_index].fence_value = fence_value;
         next_work_slot = (work_slot_index + 1U) %
             static_cast<std::uint32_t>(work_slots.size());
+        cursor_plan = {}; // DCS VR Control (0010)
+        finish_cursor_pair(slot, 0, current.serial, true);
 
         output_ticket->previous_serial = 0;
         output_ticket->current_serial = current.serial;
@@ -4676,6 +5638,8 @@ struct D3D12FrameSynthesizer::Impl {
                 current_source_views.end(),
                 previous.views.begin());
             previous.last_use_fence_value = fence_value;
+            cursor_plan = {}; // DCS VR Control (0010)
+            finish_cursor_pair(slot, 0, current.serial, true);
             current_destinations[current_destination_index].fence_value = fence_value;
             synthetic_destinations[synthetic_destination_index].fence_value = fence_value;
             if (extra_synthetic_destination) {
@@ -4727,6 +5691,9 @@ struct D3D12FrameSynthesizer::Impl {
             cancel_next();
             return result;
         }
+        // DCS VR Control (0010).
+        plan_cursor(previous.ticket.serial, previous.view_count);
+        const std::uint64_t cursor_previous_serial = previous.ticket.serial;
         bool used_game_motion = false;
         result = record_pair(
             slot,
@@ -4739,6 +5706,7 @@ struct D3D12FrameSynthesizer::Impl {
             &used_game_motion);
         if (FAILED(result)) {
             synthesis_enabled = false;
+            finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
             cancel_next();
             return result;
         }
@@ -4751,6 +5719,7 @@ struct D3D12FrameSynthesizer::Impl {
         }
         result = queue->Wait(next.producer_fence.Get(), current.fence_value);
         if (FAILED(result)) {
+            finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
             cancel_next();
             return result;
         }
@@ -4763,6 +5732,8 @@ struct D3D12FrameSynthesizer::Impl {
                      : execute_and_signal(
                            slot, work_slot_index, &next, &fence_value,
                            defer_current_copy);
+        finish_cursor_pair(slot, cursor_previous_serial, current.serial, SUCCEEDED(result));
+        log_smooth_cursor();
         if (FAILED(result)) {
             if (next.active()) {
                 cancel_next();
@@ -5051,6 +6022,49 @@ HRESULT D3D12FrameSynthesizer::set_visibility_mask(
         std::scoped_lock lock(mutex_);
         return impl_ == nullptr ? E_UNEXPECTED
                                 : impl_->set_visibility_mask(view, tangent_xy);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+HRESULT D3D12FrameSynthesizer::set_smooth_cursor(
+    const D3D12SmoothCursorOptions& options) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ == nullptr) {
+            return E_UNEXPECTED;
+        }
+        return impl_->set_smooth_cursor(options);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+void D3D12FrameSynthesizer::note_cursor_position(
+    std::int32_t x, std::int32_t y, std::uint64_t milliseconds) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->note_cursor_position(x, y, milliseconds);
+        }
+    } catch (...) {
+    }
+}
+
+HRESULT D3D12FrameSynthesizer::smooth_cursor_stats(
+    D3D12SmoothCursorStats* stats) noexcept {
+    if (stats == nullptr) {
+        return E_POINTER;
+    }
+    *stats = {};
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ == nullptr) {
+            return E_UNEXPECTED;
+        }
+        impl_->harvest_all_cursor_stats();
+        *stats = impl_->cursor_stats;
+        return S_OK;
     } catch (...) {
         return E_FAIL;
     }
