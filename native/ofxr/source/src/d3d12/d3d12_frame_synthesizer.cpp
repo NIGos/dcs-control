@@ -19,6 +19,10 @@
 #include "nvidia_pack_flow_input_shader.hpp"
 #include "nvidia_pack_luma_input_shader.hpp"
 #include "nvidia_synthesize_midpoint_pixel_shader.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader.hpp"
 #include "pack_flow_input_shader.hpp"
 #include "synthesize_midpoint_pixel_shader.hpp"
 // DCS VR Control (0010): the smooth cursor's detection (smooth_cursor.hlsl).
@@ -1014,6 +1018,9 @@ struct D3D12FrameSynthesizer::Impl {
     ComPtr<ID3D12PipelineState> nvidia_luma_pack_pipeline;
     ComPtr<ID3D12PipelineState> nvidia_graphics_pipeline;
     ComPtr<ID3D12PipelineState> nvidia_bidirectional_graphics_pipeline;
+    // (0011) 3X in one pass: both synthetics into two render targets.
+    ComPtr<ID3D12PipelineState> nvidia_triple_graphics_pipeline;
+    ComPtr<ID3D12PipelineState> nvidia_triple_bidirectional_graphics_pipeline;
     ComPtr<ID3D12Resource> packed_color;
     ComPtr<ID3D12Resource> optical_flow_vector;
     ComPtr<ID3D12Resource> optical_flow_scene_change;
@@ -1299,8 +1306,17 @@ struct D3D12FrameSynthesizer::Impl {
         D3D12_ROOT_SIGNATURE_DESC root_description{};
         root_description.NumParameters = static_cast<UINT>(parameters.size());
         root_description.pParameters = parameters.data();
-        root_description.NumStaticSamplers = 0;
-        root_description.pStaticSamplers = nullptr;
+        D3D12_STATIC_SAMPLER_DESC linear_clamp{};
+        linear_clamp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        linear_clamp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        linear_clamp.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        linear_clamp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        linear_clamp.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+        linear_clamp.MaxLOD = 0.0F;
+        linear_clamp.ShaderRegister = 0;
+        linear_clamp.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        root_description.NumStaticSamplers = 1;
+        root_description.pStaticSamplers = &linear_clamp;
         root_description.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
         ComPtr<ID3DBlob> serialized;
@@ -1456,10 +1472,42 @@ struct D3D12FrameSynthesizer::Impl {
                 sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader),
             };
         }
-        return device->CreateGraphicsPipelineState(
+        result = device->CreateGraphicsPipelineState(
             &graphics_description,
             IID_PPV_ARGS(
                 nvidia_bidirectional_graphics_pipeline.GetAddressOf()));
+        if (FAILED(result)) {
+            return result;
+        }
+        // DCS VR Control (0011): the 3X single-pass variants. Without them
+        // 3X draws one pass per synthetic as before (also when the
+        // environment sets XRFG_TRIPLE_TWO_PASSES, for comparison).
+        if (GetEnvironmentVariableW(L"XRFG_TRIPLE_TWO_PASSES", nullptr, 0) != 0) {
+            return S_OK;
+        }
+        const bool fast = nvidia_options.preset == D3D12NvidiaPerformancePreset::fast;
+        graphics_description.NumRenderTargets = 2;
+        graphics_description.RTVFormats[1] = view_format;
+        graphics_description.BlendState.RenderTarget[1] = graphics_description.BlendState.RenderTarget[0];
+        graphics_description.PS = fast
+            ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader,
+                  sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader)}
+            : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader,
+                  sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader)};
+        if (FAILED(device->CreateGraphicsPipelineState(&graphics_description,
+                IID_PPV_ARGS(nvidia_triple_graphics_pipeline.GetAddressOf())))) {
+            nvidia_triple_graphics_pipeline.Reset();
+        }
+        graphics_description.PS = fast
+            ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader,
+                  sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader)}
+            : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader,
+                  sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader)};
+        if (FAILED(device->CreateGraphicsPipelineState(&graphics_description,
+                IID_PPV_ARGS(nvidia_triple_bidirectional_graphics_pipeline.GetAddressOf())))) {
+            nvidia_triple_bidirectional_graphics_pipeline.Reset();
+        }
+        return S_OK;
     }
 
     [[nodiscard]] HRESULT create_fidelityfx_resources(UINT node_mask) {
@@ -4555,6 +4603,16 @@ struct D3D12FrameSynthesizer::Impl {
             slot.synthesis_command_list.Get();
         dred_marker(synthesis, "OFXR NVIDIA composition begin");
         if (nvidia_gpu_timing_enabled) {
+            // DCS VR Control (0011): with one eye the first eye's flow ends
+            // where the composition begins (the same queue wait precedes
+            // both), so its mark is taken here and the marker list is not
+            // submitted at all.
+            if (image_description.DepthOrArraySize == 1) {
+                synthesis->EndQuery(
+                    nvidia_timestamp_heap.Get(),
+                    D3D12_QUERY_TYPE_TIMESTAMP,
+                    slot.timing_query_base + kNvidiaTimestampEye0End);
+            }
             synthesis->EndQuery(
                 nvidia_timestamp_heap.Get(),
                 D3D12_QUERY_TYPE_TIMESTAMP,
@@ -4613,7 +4671,77 @@ struct D3D12FrameSynthesizer::Impl {
             rtv_heap->GetCPUDescriptorHandleForHeapStart();
         // DCS VR Control (0008): each target view's visibility mask.
         const auto view_masks = write_view_masks(slot, target_views);
-        for (UINT output = 0; output < synthetic_output_count(); ++output) {
+        // DCS VR Control (0011): 3X composes both synthetics in one pass.
+        ID3D12PipelineState* const triple_pipeline = nvidia_options.bidirectional
+            ? nvidia_triple_bidirectional_graphics_pipeline.Get()
+            : nvidia_triple_graphics_pipeline.Get();
+        if (synthetic_output_count() == 2U && triple_pipeline != nullptr) {
+            synthesis->SetPipelineState(triple_pipeline);
+            const UINT first_rtvs[2] = {
+                synthetic_output_destination(0, synthetic_destination_index) *
+                    image_description.DepthOrArraySize,
+                synthetic_output_destination(1, synthetic_destination_index) *
+                    image_description.DepthOrArraySize};
+            const UINT second_fraction =
+                packed_synthesis_fraction(synthetic_output_fraction(1)) >> 8U;
+            for (UINT view_index = 0;
+                 view_index < static_cast<UINT>(target_views.size());
+                 ++view_index) {
+                const UINT slice = resolved_array_slice(
+                    target_views[view_index],
+                    view_index,
+                    target_views.size(),
+                    image_description.DepthOrArraySize);
+                parameters.slice = slice;
+                parameters.view_index = view_index;
+                parameters.game_motion_padding = second_fraction;
+                const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
+                    gpu_start,
+                    slice * kDescriptorBlockSize,
+                    descriptor_increment);
+                synthesis->SetGraphicsRootDescriptorTable(0, block);
+                synthesis->SetGraphicsRootDescriptorTable(
+                    1,
+                    offset_gpu_handle(
+                        block,
+                        kSrvDescriptorCount,
+                        descriptor_increment));
+                const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[2] = {
+                    offset_cpu_handle(rtv_start, first_rtvs[0] + slice, rtv_increment),
+                    offset_cpu_handle(rtv_start, first_rtvs[1] + slice, rtv_increment)};
+                set_viewport_and_scissor(
+                    synthesis,
+                    target_views[view_index].image_rect,
+                    static_cast<UINT>(image_description.Width),
+                    image_description.Height);
+                for (UINT output = 0; output < 2U; ++output) {
+                    parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
+                        packed_synthesis_fraction(synthetic_output_fraction(output));
+                    parameters.synthesis_flags = view_masks[view_index].second != 0
+                        ? (parameters.synthesis_flags | 2U)
+                        : (parameters.synthesis_flags & ~2U);
+                    synthesis->SetGraphicsRoot32BitConstants(
+                        2,
+                        kSynthesisConstantCount,
+                        &parameters,
+                        0);
+                    if (output == 0U) {
+                        synthesis->OMSetRenderTargets(2, rtvs, FALSE, nullptr);
+                        draw_view(synthesis, view_masks[view_index]);
+                    }
+                    // The cursor and the marker are per synthetic.
+                    synthesis->OMSetRenderTargets(1, &rtvs[output], FALSE, nullptr);
+                    draw_cursor_region(synthesis, slot, triple_pipeline); // 0010
+                    clear_synthetic_marker(synthesis, rtvs[output], target_views[view_index],
+                        static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
+                }
+            }
+            parameters.game_motion_padding = 0U;
+        }
+        for (UINT output = 0;
+             !(synthetic_output_count() == 2U && triple_pipeline != nullptr) &&
+             output < synthetic_output_count();
+             ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
             const UINT first_rtv =
@@ -5433,7 +5561,9 @@ struct D3D12FrameSynthesizer::Impl {
             queue->ExecuteCommandLists(1, cursor_lists);
         }
 
-        if (nvidia_gpu_timing_enabled) {
+        const bool marker_list = nvidia_gpu_timing_enabled &&
+            image_description.DepthOrArraySize > 1; // DCS VR Control (0011)
+        if (marker_list) {
             result = slot.timing_marker_allocator->Reset();
             if (FAILED(result)) {
                 synthesis_enabled = false;
@@ -5508,7 +5638,7 @@ struct D3D12FrameSynthesizer::Impl {
             preceding_eye_value = next_nvidia_fence_value;
             if (eye_index == 0) {
                 eye0_fence_value = next_nvidia_fence_value;
-                if (nvidia_gpu_timing_enabled) {
+                if (marker_list) {
                     result = queue->Wait(
                         nvidia_fence.Get(), eye0_fence_value);
                     if (FAILED(result)) {
@@ -5530,9 +5660,13 @@ struct D3D12FrameSynthesizer::Impl {
             untracked_source = std::move(*newly_acquired);
             return result;
         }
+        // DCS VR Control (0011): without a deferred copy the composition and
+        // the current copy go in one submission (the same order, the same
+        // signal after both).
         ID3D12CommandList* synthesis_lists[] = {
-            slot.synthesis_command_list.Get()};
-        queue->ExecuteCommandLists(1, synthesis_lists);
+            slot.synthesis_command_list.Get(),
+            slot.current_copy_command_list.Get()};
+        queue->ExecuteCommandLists(defer_current_copy ? 1U : 2U, synthesis_lists);
 
         // The synthetic's pixels exist once this signals. The current copy
         // is held back so it is not queued ahead of the synthetic frame.
@@ -5555,9 +5689,6 @@ struct D3D12FrameSynthesizer::Impl {
             pending_copy_slot = slot_index;
             pending_copy_fence_value = completion_value;
         } else {
-            ID3D12CommandList* copy_lists[] = {
-                slot.current_copy_command_list.Get()};
-            queue->ExecuteCommandLists(1, copy_lists);
             completion_value = next_fence_value;
             ++next_fence_value;
             last_synthetic_fence_value = completion_value;

@@ -152,6 +152,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     set(XRFG_NVIDIA_BIDIRECTIONAL_SYNTHESIZE_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/nvidia_bidirectional_synthesize_midpoint_pixel_shader.hpp")
     set(XRFG_NVIDIA_FAST_SYNTHESIZE_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/nvidia_fast_synthesize_midpoint_pixel_shader.hpp")
     set(XRFG_NVIDIA_FAST_BIDIRECTIONAL_SYNTHESIZE_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader.hpp")
+    set(XRFG_NVIDIA_TRIPLE_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/nvidia_triple_synthesize_midpoint_pixel_shader.hpp")
+    set(XRFG_NVIDIA_TRIPLE_BIDIRECTIONAL_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader.hpp")
+    set(XRFG_NVIDIA_TRIPLE_FAST_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/nvidia_triple_fast_synthesize_midpoint_pixel_shader.hpp")
+    set(XRFG_NVIDIA_TRIPLE_FAST_BIDIRECTIONAL_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader.hpp")
     # DCS VR Control (0010): the smooth cursor's detection.
     set(XRFG_CURSOR_BEGIN_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_begin_shader.hpp")
     set(XRFG_CURSOR_MOTION_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_motion_shader.hpp")
@@ -174,6 +178,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${XRFG_NVIDIA_BIDIRECTIONAL_SYNTHESIZE_PIXEL_HEADER}"
             "${XRFG_NVIDIA_FAST_SYNTHESIZE_PIXEL_HEADER}"
             "${XRFG_NVIDIA_FAST_BIDIRECTIONAL_SYNTHESIZE_PIXEL_HEADER}"
+            "${XRFG_NVIDIA_TRIPLE_PIXEL_HEADER}"
+            "${XRFG_NVIDIA_TRIPLE_BIDIRECTIONAL_PIXEL_HEADER}"
+            "${XRFG_NVIDIA_TRIPLE_FAST_PIXEL_HEADER}"
+            "${XRFG_NVIDIA_TRIPLE_FAST_BIDIRECTIONAL_PIXEL_HEADER}"
             "${XRFG_CURSOR_BEGIN_HEADER}"
             "${XRFG_CURSOR_MOTION_HEADER}"
             "${XRFG_CURSOR_ARGUMENTS_HEADER}"
@@ -224,6 +232,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E SynthesizeNvidiaFastBidirectionalMidpointPS
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_NVIDIA_FAST_BIDIRECTIONAL_SYNTHESIZE_PIXEL_HEADER}" /Vn g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E SynthesizeNvidiaTripleMidpointPS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_NVIDIA_TRIPLE_PIXEL_HEADER}" /Vn g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E SynthesizeNvidiaTripleBidirectionalMidpointPS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_NVIDIA_TRIPLE_BIDIRECTIONAL_PIXEL_HEADER}" /Vn g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E SynthesizeNvidiaTripleFastMidpointPS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_NVIDIA_TRIPLE_FAST_PIXEL_HEADER}" /Vn g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E SynthesizeNvidiaTripleFastBidirectionalMidpointPS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_NVIDIA_TRIPLE_FAST_BIDIRECTIONAL_PIXEL_HEADER}" /Vn g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CursorBeginCS
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
@@ -285,6 +309,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_NVIDIA_BIDIRECTIONAL_SYNTHESIZE_PIXEL_HEADER}"
         "${XRFG_NVIDIA_FAST_SYNTHESIZE_PIXEL_HEADER}"
         "${XRFG_NVIDIA_FAST_BIDIRECTIONAL_SYNTHESIZE_PIXEL_HEADER}"
+        "${XRFG_NVIDIA_TRIPLE_PIXEL_HEADER}"
+        "${XRFG_NVIDIA_TRIPLE_BIDIRECTIONAL_PIXEL_HEADER}"
+        "${XRFG_NVIDIA_TRIPLE_FAST_PIXEL_HEADER}"
+        "${XRFG_NVIDIA_TRIPLE_FAST_BIDIRECTIONAL_PIXEL_HEADER}"
         "${XRFG_CURSOR_BEGIN_HEADER}"
         "${XRFG_CURSOR_MOTION_HEADER}"
         "${XRFG_CURSOR_ARGUMENTS_HEADER}"

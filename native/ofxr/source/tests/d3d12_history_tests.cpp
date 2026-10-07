@@ -4737,6 +4737,29 @@ void test_smooth_cursor(
         off.feature = false;
         const CursorRun with = run_cursor_scenario(fixture, backend, nvidia_options, on);
         const CursorRun without = run_cursor_scenario(fixture, backend, nvidia_options, off);
+        // (0011) The NVIDIA path composes 3X's two synthetics in one pass:
+        // the same frames as one pass per synthetic.
+        if (triple && backend == xrfg::D3D12OpticalFlowBackend::nvidia) {
+            SetEnvironmentVariableW(L"XRFG_TRIPLE_TWO_PASSES", L"1");
+            const CursorRun two_passes = run_cursor_scenario(fixture, backend, nvidia_options, on);
+            SetEnvironmentVariableW(L"XRFG_TRIPLE_TWO_PASSES", nullptr);
+            for (UINT output = 0; output < 2U; ++output) {
+                std::size_t differing = 0;
+                int largest = 0;
+                for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                    for (std::size_t i = 0; i < with.synthetic[output][eye].size(); ++i) {
+                        const int d = std::abs(static_cast<int>(with.synthetic[output][eye][i]) -
+                            static_cast<int>(two_passes.synthetic[output][eye][i]));
+                        differing += d != 0 ? 1U : 0U;
+                        largest = std::max(largest, d);
+                    }
+                }
+                std::cout << "3X single pass " << label << (on.ray ? " cockpit-spot" : "") << " output " << output
+                          << ": differing bytes " << differing << ", largest " << largest << std::endl;
+                require(differing == 0U,
+                    "3X single pass: the synthetics differ from one pass per synthetic");
+            }
+        }
         // Real frames are never touched.
         require(with.current_output == with.current_frame && without.current_output == with.current_output,
             "cursor: the real frame changed");
@@ -4934,6 +4957,165 @@ void test_cursor_template_decoding() {
     std::cout << "cursor template decoding and fallback passed\n";
 }
 
+// DCS VR Control (0012): one eye per swapchain, as DCS's Quad Views stereo
+// images are: the NVIDIA path then takes the first eye's flow mark in the
+// composition list instead of a marker list of its own. Every 2X and 3X pair
+// must still yield a complete, ordered GPU timing.
+void test_single_eye_nvidia_timing(D3D12WarpFixture& fixture) {
+    constexpr UINT kSide = 512;
+    D3D12_RESOURCE_DESC description = stereo_texture_description(kSide, kSide);
+    description.DepthOrArraySize = 1;
+    const D3D12_HEAP_PROPERTIES properties = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+    const auto texture = [&]() {
+        ComPtr<ID3D12Resource> created;
+        require_hresult(fixture.device()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &description,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(created.GetAddressOf())), "single eye: texture");
+        return created;
+    };
+    std::array<ComPtr<ID3D12Resource>, 3> sources{texture(), texture(), texture()};
+    std::array<ComPtr<ID3D12Resource>, 2> currents{texture(), texture()};
+    std::array<ComPtr<ID3D12Resource>, 2> synthetics{texture(), texture()};
+    std::array<ID3D12Resource*, 3> source_pointers{sources[0].Get(), sources[1].Get(), sources[2].Get()};
+    std::array<ID3D12Resource*, 2> current_pointers{currents[0].Get(), currents[1].Get()};
+    std::array<ID3D12Resource*, 2> synthetic_pointers{synthetics[0].Get(), synthetics[1].Get()};
+    auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+    require(operation_succeeded(history->initialize(fixture.device(), fixture.queue(),
+                std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                D3D12_RESOURCE_STATE_RENDER_TARGET)), "single eye: history");
+    xrfg::D3D12FrameSynthesizer synthesizer;
+    require(operation_succeeded(synthesizer.initialize(fixture.device(), fixture.queue(), history,
+                std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                xrfg::D3D12OpticalFlowBackend::nvidia, {}, true)), "single eye: synthesizer");
+    const ReprojectionViews stereo = make_reprojection_views();
+    const std::span<const xrfg::D3D12ReprojectionView> one_view(stereo.data(), 1);
+    std::size_t timings = 0;
+    for (int frame = 0; frame <= 24; ++frame) {
+        xrfg::D3D12HistoryCaptureTicket capture{};
+        xrfg::D3D12FrameSynthesisTicket ticket{};
+        require(operation_succeeded(history->capture(static_cast<UINT>(frame) % 3U, &capture)) &&
+                    operation_succeeded(history->commit(capture)), "single eye: capture");
+        const bool triple = frame > 12;
+        const HRESULT submitted = frame == 0
+            ? synthesizer.submit_prime(capture, one_view, 0, &ticket)
+            : synthesizer.submit_pair(capture, one_view, one_view, 0, 1, &ticket, std::nullopt, {}, false,
+                  triple ? 1.0F / 3.0F : 0.5F,
+                  triple ? std::optional<xrfg::D3D12ExtraSynthetic>(xrfg::D3D12ExtraSynthetic{1, 2.0F / 3.0F})
+                         : std::nullopt);
+        require(operation_succeeded(submitted), "single eye: submission");
+        require_frame_start_gate(synthesizer, "single eye: frame-start gate");
+        xrfg::D3D12NvidiaGpuTiming timing{};
+        while (synthesizer.consume_nvidia_gpu_timing(&timing) == S_OK) {
+            if (timing.previous_serial == 0) continue;
+            require(timing.eye_count == 1 && timing.eye1_microseconds == 0 &&
+                        timing.total_microseconds >= timing.composition_microseconds,
+                "single eye: incomplete or disordered GPU timing");
+            ++timings;
+        }
+    }
+    require(operation_succeeded(synthesizer.wait_for_idle()), "single eye: idle");
+    xrfg::D3D12NvidiaGpuTiming timing{};
+    while (synthesizer.consume_nvidia_gpu_timing(&timing) == S_OK) {
+        if (timing.previous_serial != 0) ++timings;
+    }
+    require(timings >= 18U, "single eye: the NVIDIA pairs produced no GPU timing (" + std::to_string(timings) + ")");
+    std::cout << "single-eye NVIDIA timing: " << timings << " timed pairs, 2X and 3X" << std::endl;
+}
+
+// DCS VR Control (0011): XRFG_TEST_TRIPLE_BENCH=1 on NVIDIA hardware: 3X's
+// composition GPU time per pair, both synthetics in one pass against one
+// pass per synthetic (XRFG_TRIPLE_TWO_PASSES), alternately on the same clocks.
+void bench_triple_composition(D3D12WarpFixture& fixture, UINT width, UINT height) {
+    constexpr UINT kFrames = 3;
+    constexpr int kPairs = 240;
+    struct Pipeline {
+        std::array<ComPtr<ID3D12Resource>, kFrames> sources{};
+        std::array<ComPtr<ID3D12Resource>, 2> currents{};
+        std::array<ComPtr<ID3D12Resource>, 2> synthetics{};
+        std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+        std::unique_ptr<xrfg::D3D12FrameSynthesizer> synthesizer;
+        std::vector<std::uint64_t> composition;
+        std::vector<std::uint64_t> total;
+    };
+    std::array<Pipeline, 2> pipelines{};
+    StereoPattern background;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        background[eye].resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+        for (UINT y = 0; y < height; ++y) {
+            for (UINT x = 0; x < width; ++x) {
+                const RgbaBytes texel = cursor_background_texel((x + 7U * y / 5U) % kCursorWidth, y % kCursorHeight, eye);
+                std::copy(texel.begin(), texel.end(), background[eye].begin() +
+                    static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * width + x) * kBytesPerPixel));
+            }
+        }
+    }
+    for (UINT index = 0; index < pipelines.size(); ++index) {
+        Pipeline& pipeline = pipelines[index];
+        for (UINT frame = 0; frame < kFrames; ++frame) {
+            pipeline.sources[frame] = create_source_texture(fixture, width, height);
+            StereoPattern image = background;
+            // A scene that moves a little every frame, so the flow is not zero.
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                std::rotate(image[eye].begin(), image[eye].begin() + frame * 12U * kBytesPerPixel, image[eye].end());
+            }
+            upload_pattern(fixture, pipeline.sources[frame].Get(), image);
+        }
+        for (auto& c : pipeline.currents) c = create_source_texture(fixture, width, height);
+        for (auto& t : pipeline.synthetics) t = create_source_texture(fixture, width, height);
+        std::array<ID3D12Resource*, kFrames> source_pointers{};
+        for (UINT i = 0; i < kFrames; ++i) source_pointers[i] = pipeline.sources[i].Get();
+        std::array<ID3D12Resource*, 2> current_pointers{pipeline.currents[0].Get(), pipeline.currents[1].Get()};
+        std::array<ID3D12Resource*, 2> synthetic_pointers{pipeline.synthetics[0].Get(), pipeline.synthetics[1].Get()};
+        pipeline.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require(operation_succeeded(pipeline.history->initialize(fixture.device(), fixture.queue(),
+                    std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET)), "triple bench: history");
+        if (index == 1) SetEnvironmentVariableW(L"XRFG_TRIPLE_TWO_PASSES", L"1");
+        pipeline.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
+        require(operation_succeeded(pipeline.synthesizer->initialize(fixture.device(), fixture.queue(),
+                    pipeline.history,
+                    std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                    std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                    kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    xrfg::D3D12OpticalFlowBackend::nvidia, {}, true)), "triple bench: synthesizer");
+        if (index == 1) SetEnvironmentVariableW(L"XRFG_TRIPLE_TWO_PASSES", nullptr);
+    }
+    const ReprojectionViews views = make_reprojection_views();
+    for (int frame = 0; frame <= kPairs; ++frame) {
+        const UINT slot = static_cast<UINT>(frame) % kFrames;
+        for (Pipeline& pipeline : pipelines) {
+            xrfg::D3D12HistoryCaptureTicket capture{};
+            xrfg::D3D12FrameSynthesisTicket ticket{};
+            require(operation_succeeded(pipeline.history->capture(slot, &capture)) &&
+                        operation_succeeded(pipeline.history->commit(capture)), "triple bench: capture");
+            const HRESULT submitted = frame == 0
+                ? pipeline.synthesizer->submit_prime(capture, views, 0, &ticket)
+                : pipeline.synthesizer->submit_pair(capture, views, views, 0, 1, &ticket, std::nullopt, {}, false,
+                      1.0F / 3.0F, xrfg::D3D12ExtraSynthetic{1, 2.0F / 3.0F});
+            require(operation_succeeded(submitted), "triple bench: submission");
+            require_frame_start_gate(*pipeline.synthesizer, "triple bench: frame-start gate");
+            xrfg::D3D12NvidiaGpuTiming timing{};
+            while (pipeline.synthesizer->consume_nvidia_gpu_timing(&timing) == S_OK) {
+                if (timing.previous_serial == 0) continue;
+                pipeline.composition.push_back(timing.composition_microseconds);
+                pipeline.total.push_back(timing.total_microseconds);
+            }
+        }
+    }
+    require(operation_succeeded(pipelines[0].synthesizer->wait_for_idle()) &&
+                operation_succeeded(pipelines[1].synthesizer->wait_for_idle()), "triple bench: idle");
+    const auto median = [](std::vector<std::uint64_t> values) -> std::uint64_t {
+        if (values.empty()) return 0;
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    std::cout << "triple bench " << width << "x" << height << " x2 eyes: composition median one pass "
+              << median(pipelines[0].composition) << " us, two passes " << median(pipelines[1].composition)
+              << " us (" << pipelines[0].composition.size() << " pairs); whole pair median one pass "
+              << median(pipelines[0].total) << " us, two passes " << median(pipelines[1].total) << " us" << std::endl;
+}
+
 // XRFG_TEST_CURSOR_BENCH=1 on NVIDIA hardware: the detection's and the
 // composition's GPU time at a headset's resolution, the cursor moving every
 // frame (one acquisition, then tracking), against the feature off.
@@ -5090,6 +5272,7 @@ int main() {
         if (GetEnvironmentVariableA("XRFG_TEST_NVIDIA_CURSOR", nullptr, 0)) {
             D3D12WarpFixture nvidia_fixture(true);
             test_smooth_cursor(nvidia_fixture, xrfg::D3D12OpticalFlowBackend::nvidia);
+            test_single_eye_nvidia_timing(nvidia_fixture); // DCS VR Control (0012)
             xrfg::D3D12NvidiaOpticalFlowOptions full_bidirectional{};
             full_bidirectional.input_scale = xrfg::D3D12NvidiaInputScale::full;
             full_bidirectional.bidirectional = true;
@@ -5097,6 +5280,13 @@ int main() {
                 full_bidirectional);
             nvidia_fixture.require_no_debug_errors();
             std::cout << "D3D12 NVIDIA smooth cursor tests passed\n";
+            return 0;
+        }
+        if (GetEnvironmentVariableA("XRFG_TEST_TRIPLE_BENCH", nullptr, 0)) {
+            D3D12WarpFixture bench_fixture(true);
+            bench_triple_composition(bench_fixture, 2712, 2678);
+            bench_triple_composition(bench_fixture, 5424, 5356);
+            bench_fixture.require_no_debug_errors();
             return 0;
         }
         if (GetEnvironmentVariableA("XRFG_TEST_CURSOR_BENCH", nullptr, 0)) {
