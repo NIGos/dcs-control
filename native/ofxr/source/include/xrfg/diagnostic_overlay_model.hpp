@@ -152,9 +152,13 @@ struct DiagnosticInputs {
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 [[nodiscard]] std::string format_generation_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
-// DCS Control (0013): "Engine: ON (13)" green, "Engine: ON, 1 turned off"
-// amber, "Engine: OFF (Alt+Shift+F11)" grey, "Engine: starting" grey. Empty
-// when the module is not loaded (the line is then left out).
+// DCS Control (0013, 0014): with the count switched on in DcsQvCull.ini
+// (bits 24-31): "Engine: all 17 on" green, "Engine: 12 of 17 on" amber (with
+// ", 1 turned off" when some turned themselves off), "Engine: none on" red.
+// A module without that count: "Engine: ON (13)" green, "Engine: ON, 1
+// turned off" amber. Always "Engine: OFF (Alt+Shift+F11)" grey when switched
+// off in flight, "Engine: starting" grey. Empty when the module is not loaded
+// (the line is then left out).
 [[nodiscard]] std::string format_engine_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS VR Control (0007): "VRAM 28.4 / 32.0 GB" - what every process has
 // resident in the adapter's dedicated memory against that memory, where the

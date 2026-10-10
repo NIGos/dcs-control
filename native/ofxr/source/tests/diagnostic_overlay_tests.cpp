@@ -72,6 +72,15 @@ int main() {
             require(engine(kEngineRunning | (13ULL << 8), C::grey) == "Engine: OFF (Alt+Shift+F11)", "engine off in flight");
             require(engine(kEngineRunning | kEngineOn | kEngineLatched | (12ULL << 8) | (1ULL << 16), C::amber) == "Engine: ON, 1 turned off", "engine latched");
             require(engine(0, C::grey) == "Engine: starting", "engine not ready");
+            // 0014: all, some or none of the optimizations switched on in the ini.
+            const auto count = [](std::uint64_t active, std::uint64_t latched, std::uint64_t configured) {
+                return kEngineRunning | kEngineOn | (active << 8) | (latched << 16) | (configured << 24) | (latched ? kEngineLatched : 0);
+            };
+            require(engine(count(17, 0, 17), C::green) == "Engine: all 17 on", "all on");
+            require(engine(count(12, 0, 17), C::amber) == "Engine: 12 of 17 on", "some on");
+            require(engine(count(15, 1, 17), C::amber) == "Engine: 15 of 17 on, 1 turned off", "some turned off");
+            require(engine(count(0, 0, 17), C::red) == "Engine: none on", "none on");
+            require(engine(count(0, 0, 17) & ~kEngineOn, C::grey) == "Engine: OFF (Alt+Shift+F11)", "off in flight wins");
             in.engine = {};
             C color{};
             require(format_engine_line(in, color).empty(), "no line without the module");

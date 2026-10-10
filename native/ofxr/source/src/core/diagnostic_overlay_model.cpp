@@ -150,6 +150,16 @@ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& colo
     }
     const auto active = static_cast<unsigned>((e.bits >> 8) & 0xFFU);
     const auto latched = static_cast<unsigned>((e.bits >> 16) & 0xFFU);
+    // 0014: optimizations switched on in the ini; 0 from a module that does
+    // not report it, which keeps the 0013 wording.
+    const auto configured = static_cast<unsigned>((e.bits >> 24) & 0xFFU);
+    if (configured) {
+        const auto off = latched ? ", " + std::to_string(latched) + " turned off" : std::string();
+        if (active == 0) { color = DiagnosticColor::red; return "Engine: none on" + off; }
+        if (active >= configured && !latched) { color = DiagnosticColor::green; return "Engine: all " + std::to_string(configured) + " on"; }
+        color = DiagnosticColor::amber;
+        return "Engine: " + std::to_string(active) + " of " + std::to_string(configured) + " on" + off;
+    }
     if ((e.bits & kEngineLatched) || latched) {
         color = DiagnosticColor::amber;
         return "Engine: ON, " + std::to_string(latched ? latched : 1U) + " turned off";
