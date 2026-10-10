@@ -139,6 +139,25 @@ std::string format_vram_line(const VramStatus& vram, DiagnosticColor& color) {
     return text;
 }
 
+std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& color) {
+    const auto& e = in.engine;
+    if (!e.known) return {};
+    if (!(e.bits & kEngineRunning)) { color = DiagnosticColor::grey; return "Engine: starting"; }
+    if (!(e.bits & kEngineOn)) {
+        color = DiagnosticColor::grey;
+        const auto key = diagnostic_hotkey_label(in.engine_hotkey);
+        return key.empty() ? std::string("Engine: OFF") : "Engine: OFF (" + key + ")";
+    }
+    const auto active = static_cast<unsigned>((e.bits >> 8) & 0xFFU);
+    const auto latched = static_cast<unsigned>((e.bits >> 16) & 0xFFU);
+    if ((e.bits & kEngineLatched) || latched) {
+        color = DiagnosticColor::amber;
+        return "Engine: ON, " + std::to_string(latched ? latched : 1U) + " turned off";
+    }
+    color = DiagnosticColor::green;
+    return "Engine: ON (" + std::to_string(active) + ")";
+}
+
 std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) {
     std::vector<DiagnosticLine> lines;
     lines.push_back({"FPS " + whole(in.output_fps), DiagnosticColor::white});
@@ -147,6 +166,9 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
     generation.text = format_generation_line(in, generation.color);
     lines.push_back(std::move(dlss));
     lines.push_back(std::move(generation));
+    DiagnosticLine engine; // 0013
+    engine.text = format_engine_line(in, engine.color);
+    if (!engine.text.empty()) lines.push_back(std::move(engine));
     lines.push_back({"App " + whole(in.app_fps) + " fps -> out " + whole(in.output_fps) + " fps",
         DiagnosticColor::white});
     if (in.show_vram) { // 0007

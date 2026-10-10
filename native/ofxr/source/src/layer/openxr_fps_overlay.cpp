@@ -112,6 +112,12 @@ struct OpenXrFpsOverlay::Impl {
     OverlayPlacement panel_placement{};
     HANDLE status_mapping{};
     const DcsVrStatusV1* status_view{};
+    // DCS Control (0013): DcsQvCull.dll's status export, looked up again while
+    // the module is absent (DCS loads it from a Lua hook, after OpenXR starts).
+    using EngineStatusFn = unsigned long long(__cdecl*)();
+    EngineStatusFn engine_status{};
+    std::uint64_t next_engine_lookup_ms{};
+    DiagnosticHotkey engine_hotkey;
     std::uint64_t next_status_open_ms{};
 
     ~Impl() {
@@ -348,6 +354,19 @@ struct OpenXrFpsOverlay::Impl {
             tick - inputs.cheeky.publish_tick_ms <= kDcsVrStatusStaleMs;
     }
 
+    void read_engine(DiagnosticInputs& inputs) {
+        inputs.engine_hotkey = engine_hotkey;
+        if (!engine_status) {
+            const auto tick = GetTickCount64();
+            if (tick < next_engine_lookup_ms) return;
+            next_engine_lookup_ms = tick + 2000;
+            if (HMODULE module = GetModuleHandleW(L"DcsQvCull.dll"))
+                engine_status = reinterpret_cast<EngineStatusFn>(GetProcAddress(module, "DcsQvCull_Status"));
+            if (!engine_status) return;
+        }
+        inputs.engine = {true, engine_status()};
+    }
+
     void application_frame(const XrFrameEndInfo* info) {
         const auto now = now_ns();
         if (!info || info->type != XR_TYPE_FRAME_END_INFO) return;
@@ -433,6 +452,7 @@ struct OpenXrFpsOverlay::Impl {
             inputs.show_vram = show_vram;
             inputs.vram = vram;
             read_status(inputs);
+            read_engine(inputs);
             upload(panel, rasterize_diagnostic_panel(panel.width, panel.height,
                 format_diagnostic_lines(inputs), bgra()));
         }
@@ -450,6 +470,7 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
     impl_->ini = ini;
     impl_->delivery = delivery;
     if (!parse_diagnostic_hotkey(environment("DCSVR_DIAG_HOTKEY"), impl_->hotkey)) impl_->hotkey = {};
+    if (!parse_diagnostic_hotkey(environment("DCSVR_ENGINE_HOTKEY"), impl_->engine_hotkey)) impl_->engine_hotkey = {};
     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
 }
 OpenXrFpsOverlay::~OpenXrFpsOverlay() = default;

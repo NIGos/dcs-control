@@ -120,6 +120,19 @@ struct DiagnosticLine {
     DiagnosticColor color{DiagnosticColor::white};
 };
 
+// DCS Control (0013): what DcsQvCull.dll's DcsQvCull_Status() export reports
+// (the engine optimizations inside DCS). Bit 0 running, bit 1 optimizations
+// on (not switched off in flight), bit 2 something turned itself off this
+// session, bits 8-15 optimizations active, bits 16-23 turned off by
+// themselves. known is false when the module or its export is absent.
+struct EngineStatus {
+    bool known{};
+    std::uint64_t bits{};
+};
+inline constexpr std::uint64_t kEngineRunning = 1ULL << 0;
+inline constexpr std::uint64_t kEngineOn = 1ULL << 1;
+inline constexpr std::uint64_t kEngineLatched = 1ULL << 2;
+
 struct DiagnosticInputs {
     float output_fps{};        // what the overlay's counter shows
     float app_fps{};           // distinct application frames
@@ -132,10 +145,17 @@ struct DiagnosticInputs {
     // DCS VR Control (0007): `[ofxr] diag_vram`.
     bool show_vram{};
     VramStatus vram;
+    // DCS Control (0013): the engine optimizations and their in-flight switch.
+    EngineStatus engine;
+    DiagnosticHotkey engine_hotkey;
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 [[nodiscard]] std::string format_generation_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+// DCS Control (0013): "Engine: ON (13)" green, "Engine: ON, 1 turned off"
+// amber, "Engine: OFF (Alt+Shift+F11)" grey, "Engine: starting" grey. Empty
+// when the module is not loaded (the line is then left out).
+[[nodiscard]] std::string format_engine_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS VR Control (0007): "VRAM 28.4 / 32.0 GB" - what every process has
 // resident in the adapter's dedicated memory against that memory, where the
 // adapter-wide figure can be read, followed by this process's own usage and

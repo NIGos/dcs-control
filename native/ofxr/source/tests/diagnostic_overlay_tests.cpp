@@ -57,6 +57,28 @@ int main() {
         shared.sequence = 6; shared.structure_size = 64;
         require(!load_dcsvr_status(shared, read), "foreign status size accepted");
 
+        // DCS Control (0013): the engine optimizations line.
+        {
+            auto in = inputs();
+            const auto engine = [&](std::uint64_t bits, C expected) {
+                in.engine = {true, bits};
+                C color{};
+                auto text = format_engine_line(in, color);
+                require(color == expected, "Engine line colour for: " + text);
+                return text;
+            };
+            in.engine_hotkey = {0x7A, 6}; // Alt+Shift+F11
+            require(engine(kEngineRunning | kEngineOn | (13ULL << 8), C::green) == "Engine: ON (13)", "engine on");
+            require(engine(kEngineRunning | (13ULL << 8), C::grey) == "Engine: OFF (Alt+Shift+F11)", "engine off in flight");
+            require(engine(kEngineRunning | kEngineOn | kEngineLatched | (12ULL << 8) | (1ULL << 16), C::amber) == "Engine: ON, 1 turned off", "engine latched");
+            require(engine(0, C::grey) == "Engine: starting", "engine not ready");
+            in.engine = {};
+            C color{};
+            require(format_engine_line(in, color).empty(), "no line without the module");
+            const auto with = [&](bool known) { in.engine = {known, kEngineRunning | kEngineOn | (13ULL << 8)}; return format_diagnostic_lines(in).size(); };
+            require(with(true) == with(false) + 1, "the engine line is added only with the module");
+        }
+
         // Hotkey: same format as DCSVR_NR_HOTKEY.
         DiagnosticHotkey key{};
         require(parse_diagnostic_hotkey("123:6", key) && key.virtual_key == 123 && key.modifiers == 6, "Alt+Shift+F12 not parsed");
