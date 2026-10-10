@@ -168,6 +168,23 @@ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& colo
     return "Engine: ON (" + std::to_string(active) + ")";
 }
 
+std::string format_pupil_line(const DiagnosticInputs& in, DiagnosticColor& color) {
+    const auto& p = in.pupil;
+    if (!p.known) return {};
+    if (!(p.bits & kPupilRunning)) { color = DiagnosticColor::grey; return "Pupil shift: starting"; }
+    if (!(p.bits & kPupilOn)) {
+        color = DiagnosticColor::grey;
+        const auto key = diagnostic_hotkey_label(in.pupil_hotkey);
+        return key.empty() ? std::string("Pupil shift: OFF") : "Pupil shift: OFF (" + key + ")";
+    }
+    if (!(p.bits & kPupilGaze)) { color = DiagnosticColor::amber; return "Pupil shift: no gaze"; }
+    if (p.bits & kPupilSimulated) { color = DiagnosticColor::amber; return "Pupil shift: ON, simulated gaze"; }
+    if (!(p.bits & kPupilRestored)) { color = DiagnosticColor::amber; return "Pupil shift: ON, poses not restored"; }
+    const auto tenths = static_cast<unsigned>((p.bits >> 8) & 0xFFU);
+    color = DiagnosticColor::green;
+    return "Pupil shift: ON, " + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " mm";
+}
+
 std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) {
     std::vector<DiagnosticLine> lines;
     lines.push_back({"FPS " + whole(in.output_fps), DiagnosticColor::white});
@@ -179,6 +196,9 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
     DiagnosticLine engine; // 0013
     engine.text = format_engine_line(in, engine.color);
     if (!engine.text.empty()) lines.push_back(std::move(engine));
+    DiagnosticLine pupil; // 0015
+    pupil.text = format_pupil_line(in, pupil.color);
+    if (!pupil.text.empty()) lines.push_back(std::move(pupil));
     lines.push_back({"App " + whole(in.app_fps) + " fps -> out " + whole(in.output_fps) + " fps",
         DiagnosticColor::white});
     if (in.show_vram) { // 0007

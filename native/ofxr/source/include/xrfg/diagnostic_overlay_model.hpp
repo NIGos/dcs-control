@@ -133,6 +133,21 @@ inline constexpr std::uint64_t kEngineRunning = 1ULL << 0;
 inline constexpr std::uint64_t kEngineOn = 1ULL << 1;
 inline constexpr std::uint64_t kEngineLatched = 1ULL << 2;
 
+// DCS Control (0015): what the pupil shift layer's PupilShift_Status() export
+// reports (XR_APILAYER_DCSVR_pupil_shift.dll). Bit 0 running, bit 1
+// correction on, bit 2 a gaze was applied in the last second, bit 3 the gaze
+// is simulated, bit 4 runtime poses were put back, bits 8-15 the largest pupil
+// shift in 0.1 mm. known is false when the layer is not loaded.
+struct PupilStatus {
+    bool known{};
+    std::uint64_t bits{};
+};
+inline constexpr std::uint64_t kPupilRunning = 1ULL << 0;
+inline constexpr std::uint64_t kPupilOn = 1ULL << 1;
+inline constexpr std::uint64_t kPupilGaze = 1ULL << 2;
+inline constexpr std::uint64_t kPupilSimulated = 1ULL << 3;
+inline constexpr std::uint64_t kPupilRestored = 1ULL << 4;
+
 struct DiagnosticInputs {
     float output_fps{};        // what the overlay's counter shows
     float app_fps{};           // distinct application frames
@@ -148,6 +163,9 @@ struct DiagnosticInputs {
     // DCS Control (0013): the engine optimizations and their in-flight switch.
     EngineStatus engine;
     DiagnosticHotkey engine_hotkey;
+    // DCS Control (0015): the pupil shift layer and its in-flight switch.
+    PupilStatus pupil;
+    DiagnosticHotkey pupil_hotkey;
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
@@ -160,6 +178,9 @@ struct DiagnosticInputs {
 // off in flight, "Engine: starting" grey. Empty when the module is not loaded
 // (the line is then left out).
 [[nodiscard]] std::string format_engine_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+// DCS Control (0015): "Pupil shift: ON, 3.2 mm" green, "Pupil shift: no gaze"
+// amber, "Pupil shift: OFF (Ctrl+Shift+F10)" grey. Empty without the layer.
+[[nodiscard]] std::string format_pupil_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS VR Control (0007): "VRAM 28.4 / 32.0 GB" - what every process has
 // resident in the adapter's dedicated memory against that memory, where the
 // adapter-wide figure can be read, followed by this process's own usage and

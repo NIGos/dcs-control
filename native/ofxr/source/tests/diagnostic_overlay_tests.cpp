@@ -88,6 +88,28 @@ int main() {
             require(with(true) == with(false) + 1, "the engine line is added only with the module");
         }
 
+        // DCS Control (0015): the pupil shift line.
+        {
+            auto in = inputs();
+            const auto pupil = [&](std::uint64_t bits, C expected) {
+                in.pupil = {true, bits};
+                C color{};
+                auto text = format_pupil_line(in, color);
+                require(color == expected, "Pupil line colour for: " + text);
+                return text;
+            };
+            in.pupil_hotkey = {0x79, 5}; // Ctrl+Shift+F10
+            const auto on = kPupilRunning | kPupilOn | kPupilGaze | kPupilRestored | (32ULL << 8);
+            require(pupil(on, C::green) == "Pupil shift: ON, 3.2 mm", "pupil on");
+            require(pupil(on & ~kPupilOn, C::grey) == "Pupil shift: OFF (Ctrl+Shift+F10)", "pupil off in flight");
+            require(pupil(kPupilRunning | kPupilOn, C::amber) == "Pupil shift: no gaze", "pupil without gaze");
+            require(pupil(on | kPupilSimulated, C::amber) == "Pupil shift: ON, simulated gaze", "pupil simulated");
+            require(pupil(on & ~kPupilRestored, C::amber) == "Pupil shift: ON, poses not restored", "pupil not restored");
+            require(pupil(0, C::grey) == "Pupil shift: starting", "pupil not ready");
+            const auto with = [&](bool known) { in.pupil = {known, on}; return format_diagnostic_lines(in).size(); };
+            require(with(true) == with(false) + 1, "the pupil line is added only with the layer");
+        }
+
         // Hotkey: same format as DCSVR_NR_HOTKEY.
         DiagnosticHotkey key{};
         require(parse_diagnostic_hotkey("123:6", key) && key.virtual_key == 123 && key.modifiers == 6, "Alt+Shift+F12 not parsed");
