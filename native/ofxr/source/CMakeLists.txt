@@ -1041,8 +1041,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         set_tests_properties(xrfg_layer_d3d11_bridge_fallback_eager PROPERTIES TIMEOUT 60)
 
         # DCS VR Control (0006): late submissions and the 3X late-frame skip
-        # on a runtime that paces like a display, with the skip on (the
-        # default) and turned off by the ini.
+        # on a runtime that paces like a display, with the skip turned on and
+        # off by the ini (off by default since 0009).
         foreach(skip_case on off)
             if(skip_case STREQUAL "on")
                 set(skip_ini "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_late_skip.ini")

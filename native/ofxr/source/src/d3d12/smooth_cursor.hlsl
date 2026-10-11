@@ -260,7 +260,9 @@ float srgb_to_linear(float value) {
     return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
 }
 
-float template_luma(uint template_index, uint2 texel) {
+// DCS Control (0016): one template texel's colour, linear where the frames
+// are (Flags bit 0), shared by template_luma and shape_colour_match.
+float3 template_colour(uint template_index, uint2 texel) {
     uint rgba = CursorTemplates[template_index * kTemplateTexels + texel.y * kTemplateSize + texel.x];
     float3 colour = float3(
         float(rgba & 0xffu),
@@ -269,7 +271,11 @@ float template_luma(uint template_index, uint2 texel) {
     if ((Flags & 1u) != 0u) {
         colour = float3(srgb_to_linear(colour.r), srgb_to_linear(colour.g), srgb_to_linear(colour.b));
     }
-    return luma(colour);
+    return colour;
+}
+
+float template_luma(uint template_index, uint2 texel) {
+    return luma(template_colour(template_index, texel));
 }
 
 // A template is matched one of two ways (the info word's bit 16). One with
@@ -410,13 +416,7 @@ float shape_colour_match(uint template_index, int2 position, float scale, uint s
                 ? PreviousFrame.Load(int4(pixel, int(slice), 0))
                 : CurrentFrame.Load(int4(pixel, int(slice), 0));
             image += colour.rgb;
-            uint rgba = CursorTemplates[template_index * kTemplateTexels + texel.y * kTemplateSize + texel.x];
-            float3 own = float3(float(rgba & 0xffu), float((rgba >> 8) & 0xffu),
-                float((rgba >> 16) & 0xffu)) / 255.0;
-            if ((Flags & 1u) != 0u) {
-                own = float3(srgb_to_linear(own.r), srgb_to_linear(own.g), srgb_to_linear(own.b));
-            }
-            sprite += own;
+            sprite += template_colour(template_index, texel);
         }
     }
     float3 image_chroma = image / max(image.r + image.g + image.b, 1.0e-4);
@@ -572,7 +572,7 @@ void CursorArgumentsCS() {
 
 // One group per listed tile and template: every coarse candidate position
 // of the tile (every second pixel, one per thread), at the tracked scale or
-// all eight, against the template's coarse samples.
+// all ten (kScaleCount), against the template's coarse samples.
 [numthreads(256, 1, 1)]
 void CursorSearchCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupIndex) {
     uint list_index = group_id.x;

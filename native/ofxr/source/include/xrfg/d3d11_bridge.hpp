@@ -60,8 +60,10 @@ struct D3D11BridgeSwapchainDescription {
 // shared one. See SessionState::d3d11_bridge in the layer for why the
 // runtime is handed a D3D12 session at all.
 //
-// Every method returns immediately; the two sides are ordered on shared
-// fences, and the only CPU wait is wait_for_idle at teardown. DCS VR Control
+// The two sides are ordered on shared fences. The CPU waits are
+// wait_for_idle at teardown and, in the copy paths, a wait of at most 2 s
+// for a copy list whose previous use the layer's queue has not finished
+// (which fails as "no copy" if it is still unfinished). DCS VR Control
 // (0006): two fences, one per direction - the application's context signals
 // the hand-over on one, the layer's queue its reads on the other - so that
 // neither fence ever has two signallers racing it backwards.

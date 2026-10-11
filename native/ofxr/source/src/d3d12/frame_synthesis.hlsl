@@ -821,13 +821,21 @@ struct FullscreenVertex {
     float4 position : SV_Position;
 };
 
+// DCS Control (0016): the vertex buffer holds one region of this many
+// vertices per target view (kMaskVerticesPerView in
+// d3d12_frame_synthesizer.cpp); the draw starts at vertex 0 and the shader
+// adds the region itself, since whether SV_VertexID includes
+// StartVertexLocation is not something to rely on.
+static const uint kMaskVerticesPerView = 3072u;
+
 FullscreenVertex FullscreenTriangleVS(uint vertex_id : SV_VertexID) {
     FullscreenVertex output;
     // DCS VR Control (0008): only what the lens shows. The pixel shader
     // works from SV_Position alone, so every pixel this covers comes out
     // exactly as under the full-screen triangle.
     if ((SynthesisFlags & 2u) != 0u) {
-        output.position = float4(MaskVertices[vertex_id], 0.0, 1.0);
+        output.position = float4(
+            MaskVertices[ViewIndex * kMaskVerticesPerView + vertex_id], 0.0, 1.0);
         return output;
     }
     float2 position = vertex_id == 0 ? float2(-1.0, -1.0)

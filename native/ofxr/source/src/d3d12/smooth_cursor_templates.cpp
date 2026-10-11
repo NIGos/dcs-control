@@ -13,6 +13,9 @@ namespace {
 // the menus (as seen in the headset). The control markers DCS shows over a
 // switch last only while the mouse rests on it, when there is nothing to
 // smooth, and every image searched costs a pass and is one more look-alike.
+// In the cockpit DCS draws them as a 2-degree spot projected into the scene
+// (enlight's RayCursor). DCS Control (0016): the unused accessor
+// dcs_cockpit_cursor_ids() is gone; the ids live only here.
 constexpr std::array<std::uint16_t, 3> kCockpitCursorIds{147, 145, 149};
 
 [[nodiscard]] std::uint32_t read_u32(std::span<const std::uint8_t> bytes, std::size_t at) noexcept {
@@ -86,10 +89,6 @@ constexpr std::array<std::uint16_t, 3> kCockpitCursorIds{147, 145, 149};
 }
 
 }  // namespace
-
-std::span<const std::uint16_t> dcs_cockpit_cursor_ids() noexcept {
-    return kCockpitCursorIds;
-}
 
 bool decode_cursor_resource(
     std::span<const std::uint8_t> bits,

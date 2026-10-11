@@ -116,10 +116,14 @@ struct OpenXrFpsOverlay::Impl {
     // the module is absent (DCS loads it from a Lua hook, after OpenXR starts).
     using EngineStatusFn = unsigned long long(__cdecl*)();
     EngineStatusFn engine_status{};
+    // DCS Control (0016): a reference on the module that exports the
+    // status function, so a Lua FreeLibrary cannot leave it dangling.
+    HMODULE engine_module{};
     std::uint64_t next_engine_lookup_ms{};
     DiagnosticHotkey engine_hotkey;
     // DCS Control (0015): the pupil shift layer's status export, looked up the same way.
     EngineStatusFn pupil_status{};
+    HMODULE pupil_module{};
     std::uint64_t next_pupil_lookup_ms{};
     DiagnosticHotkey pupil_hotkey;
     std::uint64_t next_status_open_ms{};
@@ -142,6 +146,24 @@ struct OpenXrFpsOverlay::Impl {
         if (event) CloseHandle(event);
         if (status_view) UnmapViewOfFile(status_view);
         if (status_mapping) CloseHandle(status_mapping);
+        if (engine_module) FreeLibrary(engine_module);
+        if (pupil_module) FreeLibrary(pupil_module);
+    }
+
+    // DCS Control (0016): GetModuleHandleExW with flags 0 takes a module
+    // reference, which the caller keeps for as long as it calls `name`.
+    template <typename Fn>
+    static Fn lookup_export(const wchar_t* module_name, const char* name, HMODULE& module) {
+        if (!GetModuleHandleExW(0, module_name, &module)) {
+            module = nullptr;
+            return nullptr;
+        }
+        auto function = reinterpret_cast<Fn>(GetProcAddress(module, name));
+        if (!function) {
+            FreeLibrary(module);
+            module = nullptr;
+        }
+        return function;
     }
 
     bool create_surface(Surface& surface, std::uint32_t surface_width, std::uint32_t surface_height) {
@@ -364,8 +386,8 @@ struct OpenXrFpsOverlay::Impl {
             const auto tick = GetTickCount64();
             if (tick < next_pupil_lookup_ms) return;
             next_pupil_lookup_ms = tick + 2000;
-            if (HMODULE module = GetModuleHandleW(L"XR_APILAYER_DCSVR_pupil_shift.dll"))
-                pupil_status = reinterpret_cast<EngineStatusFn>(GetProcAddress(module, "PupilShift_Status"));
+            pupil_status = lookup_export<EngineStatusFn>(
+                L"XR_APILAYER_DCSVR_pupil_shift.dll", "PupilShift_Status", pupil_module);
             if (!pupil_status) return;
         }
         inputs.pupil = {true, pupil_status()};
@@ -377,8 +399,8 @@ struct OpenXrFpsOverlay::Impl {
             const auto tick = GetTickCount64();
             if (tick < next_engine_lookup_ms) return;
             next_engine_lookup_ms = tick + 2000;
-            if (HMODULE module = GetModuleHandleW(L"DcsQvCull.dll"))
-                engine_status = reinterpret_cast<EngineStatusFn>(GetProcAddress(module, "DcsQvCull_Status"));
+            engine_status = lookup_export<EngineStatusFn>(
+                L"DcsQvCull.dll", "DcsQvCull_Status", engine_module);
             if (!engine_status) return;
         }
         inputs.engine = {true, engine_status()};

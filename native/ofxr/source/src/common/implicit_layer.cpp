@@ -318,8 +318,16 @@ std::uint32_t read_lazy_runtime_reclaim_ms(
             return kDefault;
         }
         const auto ini_path = module_directory / L"ofxr_bridge.ini";
-        return static_cast<std::uint32_t>(GetPrivateProfileIntW(
-            L"ofxr", L"lazy_runtime_reclaim_ms", kDefault, ini_path.c_str()));
+        const UINT value = GetPrivateProfileIntW(
+            L"ofxr", L"lazy_runtime_reclaim_ms", kDefault, ini_path.c_str());
+        // DCS Control (0016): 0 or a negative value (read as a huge UINT)
+        // would reclaim at once or never; out of range means the default.
+        // (100, not more: the layer tests reclaim after 200 ms.)
+        constexpr UINT kMinimum = 100;
+        constexpr UINT kMaximum = 600000;
+        return value < kMinimum || value > kMaximum
+            ? kDefault
+            : static_cast<std::uint32_t>(value);
     } catch (...) {
         return kDefault;
     }
@@ -344,12 +352,19 @@ std::filesystem::path read_cursor_templates(
             return {};
         }
         const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        // DCS Control (0016): a value that fills the buffer comes back
+        // truncated (length == size - 1); grow it and read again.
         std::wstring value(1024, L'\0');
-        const DWORD length = GetPrivateProfileStringW(
-            L"ofxr", L"cursor_templates", L"", value.data(),
-            static_cast<DWORD>(value.size()), ini_path.c_str());
-        value.resize(length);
-        return std::filesystem::path(value);
+        for (;;) {
+            const DWORD length = GetPrivateProfileStringW(
+                L"ofxr", L"cursor_templates", L"", value.data(),
+                static_cast<DWORD>(value.size()), ini_path.c_str());
+            if (length + 1 < value.size() || value.size() >= 32768) {
+                value.resize(length);
+                return std::filesystem::path(value);
+            }
+            value.assign(value.size() * 2, L'\0');
+        }
     } catch (...) {
         return {};
     }

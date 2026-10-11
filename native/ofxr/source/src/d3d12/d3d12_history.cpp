@@ -281,28 +281,27 @@ struct D3D12SwapchainHistory::Impl {
         } else {
             slots.resize(D3D12SwapchainHistory::kSlotCount);
         }
-        for (HistorySlot& slot : slots) {
-            if (in_place) {
-                break;
-            }
-            HRESULT result = device->CreateCommittedResource(
-                &heap_properties,
-                D3D12_HEAP_FLAG_NONE,
-                &history_description,
-                D3D12_RESOURCE_STATE_COMMON,
-                nullptr,
-                IID_PPV_ARGS(slot.resource.GetAddressOf()));
-            if (FAILED(result)) {
-                if (failure_stage != nullptr) {
-                    *failure_stage =
-                        D3D12HistoryInitializationStage::create_slot_resource;
+        if (!in_place) {
+            for (HistorySlot& slot : slots) {
+                HRESULT result = device->CreateCommittedResource(
+                    &heap_properties,
+                    D3D12_HEAP_FLAG_NONE,
+                    &history_description,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    nullptr,
+                    IID_PPV_ARGS(slot.resource.GetAddressOf()));
+                if (FAILED(result)) {
+                    if (failure_stage != nullptr) {
+                        *failure_stage =
+                            D3D12HistoryInitializationStage::create_slot_resource;
+                    }
+                    return result;
                 }
-                return result;
-            }
-            result = create_closed_command_list(
-                queue_description.NodeMask, slot, failure_stage);
-            if (FAILED(result)) {
-                return result;
+                result = create_closed_command_list(
+                    queue_description.NodeMask, slot, failure_stage);
+                if (FAILED(result)) {
+                    return result;
+                }
             }
         }
 

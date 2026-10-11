@@ -950,11 +950,12 @@ private:
 // once-per-frame hold with its release delay, and the waits for a submission
 // or for the queue to drain. Adaptive 2X/3X takes it from the thread that
 // calls xrEndFrame, once a frame, to tell the application's own CPU time from
-// the time the layer's pacing held it. Waits on any other thread are not
-// counted: DCS World waits for its frames on a second thread while the render
-// thread works, so that wait overlaps the application's work rather than
-// adding to its interval (where it does hold the render thread back, it
-// shows as CPU time - an overestimate, which keeps 3X).
+// the time the layer's pacing held it. This per-thread sum is only the
+// xrEndFrame thread's own; since 0007 the holds of every thread are also kept
+// as intervals (g_blocked_log below) and a hold on another thread - DCS
+// World's wait thread - counts where it delayed the frame, i.e. before its
+// xrBeginFrame (see sample_application_throughput). DCS Control (0016):
+// comment brought up to date.
 thread_local std::int64_t t_application_blocked_ns = 0;
 
 // DCS VR Control (0007): and every such hold, on whichever application
@@ -1177,6 +1178,10 @@ struct SessionState {
     XrViewConfigurationType view_configuration{XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
     std::array<std::vector<float>, 2> visibility_masks;
     std::uint32_t visibility_mask_fetched_version{};
+    // DCS Control (0016): fetches at the current version that failed; the
+    // version is latched only once both views came back, or after
+    // kVisibilityMaskAttempts tries (then failed views draw unmasked).
+    std::uint32_t visibility_mask_failures{};
     // Application frames submitted on this session, counted only until the
     // delivery connection is released. Guarded by frame_call_mutex.
     std::uint32_t application_frames_submitted{};
@@ -1605,7 +1610,8 @@ struct SessionState {
     // it goes to the runtime unwritten, or when its slot comes with nothing
     // queued and the previous frame is repeated. The runtime still has until
     // its compositor runs to see the pixels (it waits on the binding queue),
-    // which is the margin that test keeps. (DCS VR Control.)
+    // which is the margin that test kept. (DCS VR Control.) That was the
+    // test until 0004, below; SteamVR keeps the yes/no test above.
     //
     // DCS VR Control (0004): off SteamVR that yes/no test is replaced by how
     // much earlier or later than its hand-over the first synthetic was
@@ -2411,10 +2417,14 @@ struct SwapchainState {
         // DCS VR Control (0008): `[ofxr] history_in_place`, read at creation
         // (see ensure_swapchain_history).
         bool history_in_place{};
-        XrSwapchain probe{XR_NULL_HANDLE}; // the runtime's handle at creation
         std::uint32_t next_acquire{};
         XrSwapchain runtime{XR_NULL_HANDLE};
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> runtime_images;
+        // DCS Control (0016): an image of `runtime` acquired by catch_up_lazy
+        // whose bounded wait timed out or failed. It is never released
+        // unwaited; the next catch-up waits for it instead of acquiring.
+        bool unwaited{};
+        std::uint32_t unwaited_index{};
         std::chrono::steady_clock::time_point last_used{};
         // Downstream submissions naming it that are in flight; it is not
         // given back under one.
@@ -4729,6 +4739,10 @@ XrResult layer_create_api_layer_instance_impl(
     // DCS VR Control (0008): see Dispatch::get_visibility_mask.
     bool asked_visibility_mask = false;
     bool visibility_mask_added = false;
+    // DCS Control (0016): `[ofxr] visibility_mask=0` turns the feature off
+    // also when the application enabled XR_KHR_visibility_mask itself.
+    const bool visibility_mask_enabled =
+        xrfg::implicit_layer::read_visibility_mask(current_layer_directory());
     try {
         for (std::uint32_t index = 0; index < create_info->enabledExtensionCount; ++index) {
             const char* const extension = create_info->enabledExtensionNames[index];
@@ -4783,8 +4797,7 @@ XrResult layer_create_api_layer_instance_impl(
         // DCS VR Control (0008): the runtime's visibility mask, for the
         // generated frames' final draw, when it lists the extension and the
         // ini leaves it on (`[ofxr] visibility_mask`).
-        if (!asked_visibility_mask &&
-            xrfg::implicit_layer::read_visibility_mask(current_layer_directory())) {
+        if (!asked_visibility_mask && visibility_mask_enabled) {
             PFN_xrEnumerateInstanceExtensionProperties enumerate_extensions = nullptr;
             bool runtime_has_mask = false;
             if (XR_SUCCEEDED(next_get_instance_proc_addr(
@@ -4891,7 +4904,7 @@ XrResult layer_create_api_layer_instance_impl(
     }
 
     // DCS VR Control (0008): see Dispatch::get_visibility_mask.
-    if (visibility_mask_added || asked_visibility_mask) {
+    if (visibility_mask_enabled && (visibility_mask_added || asked_visibility_mask)) {
         static_cast<void>(load_function(
             next_get_instance_proc_addr,
             created_instance,
@@ -5614,6 +5627,7 @@ XrResult layer_begin_session_impl(
             ? begin_info->primaryViewConfigurationType
             : XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         state->visibility_mask_fetched_version = 0;
+        state->visibility_mask_failures = 0;
     }
     return result;
 }
@@ -6242,7 +6256,6 @@ XrResult layer_create_swapchain_impl(
                 swapchain_state->lazy.active = true;
                 swapchain_state->lazy.history_in_place =
                     xrfg::implicit_layer::read_history_in_place(current_layer_directory());
-                swapchain_state->lazy.probe = created_swapchain;
                 swapchain_state->handle = own_handle;
                 state->lazy_swapchain_count.fetch_add(1, std::memory_order_acq_rel);
                 // 8: lazy. a the application's handle, b the images it sees
@@ -6378,6 +6391,7 @@ XrResult layer_destroy_swapchain_impl(XrSwapchain swapchain) {
             runtime = state->lazy.runtime;
             state->lazy.runtime = XR_NULL_HANDLE;
             state->lazy.runtime_images.clear();
+            state->lazy.unwaited = false;
         }
         if (runtime != XR_NULL_HANDLE) {
             static_cast<void>(state->session->dispatch->destroy_swapchain(runtime));
@@ -7237,6 +7251,7 @@ XrResult layer_release_swapchain_image_impl(
 // image is drawn). Logged as visibility_mask result=2. Returns the version
 // the masks are at.
 constexpr float kVisibilityMaskMargin = 1.03F;
+constexpr std::uint32_t kVisibilityMaskAttempts = 3;
 
 std::uint32_t refresh_visibility_masks(SessionState& session) noexcept {
     try {
@@ -7247,14 +7262,16 @@ std::uint32_t refresh_visibility_masks(SessionState& session) noexcept {
         if (session.visibility_mask_fetched_version == version) {
             return version;
         }
-        session.visibility_mask_fetched_version = version;
         for (auto& mask : session.visibility_masks) {
             mask.clear();
         }
         if (dispatch->get_visibility_mask == nullptr ||
             session.view_configuration != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) {
+            session.visibility_mask_fetched_version = version;
+            session.visibility_mask_failures = 0;
             return version;
         }
+        bool complete = true;
         for (std::uint32_t view = 0; view < session.visibility_masks.size(); ++view) {
             XrVisibilityMaskKHR mask{XR_TYPE_VISIBILITY_MASK_KHR};
             XrResult result = dispatch->get_visibility_mask(
@@ -7308,6 +7325,7 @@ std::uint32_t refresh_visibility_masks(SessionState& session) noexcept {
                             (static_cast<double>(output[vertex + 3]) - output[vertex + 1]));
                 }
             }
+            complete = complete && XR_SUCCEEDED(result);
             const double rectangle =
                 static_cast<double>(max_x - min_x) * static_cast<double>(max_y - min_y);
             xrfg::bridge_flight_logger().event(
@@ -7319,6 +7337,14 @@ std::uint32_t refresh_visibility_masks(SessionState& session) noexcept {
                     ? static_cast<std::uint64_t>(std::min(1000.0, 1000.0 * area / rectangle))
                     : 0U);
         }
+        // DCS Control (0016): latch the version only once both views were
+        // fetched (or the attempts ran out); until then 0 keeps the
+        // generation's masks as they were and the next frame tries again.
+        if (!complete && ++session.visibility_mask_failures < kVisibilityMaskAttempts) {
+            return 0;
+        }
+        session.visibility_mask_failures = 0;
+        session.visibility_mask_fetched_version = version;
         return version;
     } catch (...) {
         return 0;
@@ -7402,6 +7428,7 @@ using OwnedCompositionLayer = std::variant<
         }
         state.lazy.runtime = handle;
         state.lazy.runtime_images = std::move(images);
+        state.lazy.unwaited = false;
         ++state.lazy.creations;
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::d3d11_bridge,
@@ -7440,21 +7467,33 @@ using OwnedCompositionLayer = std::variant<
         const auto& dispatch = session.dispatch;
         const XrSwapchain runtime = state.lazy.runtime;
         std::uint32_t index = 0;
-        XrSwapchainImageAcquireInfo acquire_info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        const XrResult acquire_result = with_runtime_entry(&session, [&] {
-            return dispatch->acquire_swapchain_image(runtime, &acquire_info, &index);
-        });
-        if (XR_FAILED(acquire_result)) {
-            return E_FAIL;
+        if (state.lazy.unwaited) {
+            index = state.lazy.unwaited_index;
+        } else {
+            XrSwapchainImageAcquireInfo acquire_info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            const XrResult acquire_result = with_runtime_entry(&session, [&] {
+                return dispatch->acquire_swapchain_image(runtime, &acquire_info, &index);
+            });
+            if (XR_FAILED(acquire_result)) {
+                return E_FAIL;
+            }
         }
+        // DCS Control (0016): bounded, on the application's thread. An image
+        // whose wait did not succeed must not be released (the runtime would
+        // refuse it, or worse); it stays acquired and is waited for next time.
         XrSwapchainImageWaitInfo wait_info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-        wait_info.timeout = XR_INFINITE_DURATION;
+        wait_info.timeout = 100'000'000; // 100 ms
         const XrResult wait_result = with_runtime_entry(&session, [&] {
             return dispatch->wait_swapchain_image(runtime, &wait_info);
         });
+        if (wait_result != XR_SUCCESS && wait_result != XR_SESSION_LOSS_PENDING) {
+            state.lazy.unwaited = true;
+            state.lazy.unwaited_index = index;
+            return E_FAIL;
+        }
+        state.lazy.unwaited = false;
         HRESULT copied = E_FAIL;
-        if ((wait_result == XR_SUCCESS || wait_result == XR_SESSION_LOSS_PENDING) &&
-            index < state.lazy.runtime_images.size()) {
+        if (index < state.lazy.runtime_images.size()) {
             // Whatever the runtime queued on the binding queue to keep the
             // image safe to write holds the copy too.
             carry_reacquire_to_application(&session);
@@ -7507,11 +7546,15 @@ struct LazyTranslation {
 // What to name in place of `handle`: its runtime swapchain for a lazy one of
 // this session (made and caught up here if the application's xrEndFrame did
 // not, which it always should), the handle itself for any other, null when
-// no runtime swapchain could be had.
+// no runtime swapchain could be had. DCS Control (0016): `presenter_thread`
+// never catches up - that reaches the bridge's hand-over on the
+// application's D3D11 immediate context, which only the application's
+// thread may use - and names the runtime swapchain as it is, if there is one.
 [[nodiscard]] XrSwapchain resolve_lazy_handle(
     SessionState& session,
     XrSwapchain handle,
-    LazyTranslation& storage) {
+    LazyTranslation& storage,
+    bool presenter_thread) {
     if (!may_be_lazy_handle(handle)) {
         return handle;
     }
@@ -7537,7 +7580,7 @@ struct LazyTranslation {
         behind = swapchain_state->lazy.runtime == XR_NULL_HANDLE ||
             (bridge && bridge->has_pending_copy());
     }
-    if (behind && bridge) {
+    if (behind && bridge && !presenter_thread) {
         const HRESULT caught_up = catch_up_lazy(*swapchain_state, *bridge);
         XrSwapchain runtime = XR_NULL_HANDLE;
         {
@@ -7613,11 +7656,12 @@ struct LazyTranslation {
 // swapchains instead. A layer whose lazy swapchain has no runtime swapchain
 // (none could be made) is left out rather than handed to the runtime with a
 // handle it never issued. Layers of types this layer does not know are
-// forwarded as they came.
+// forwarded as they came. `presenter_thread`: see resolve_lazy_handle.
 [[nodiscard]] const XrFrameEndInfo* translate_lazy_swapchains(
     SessionState& session,
     const XrFrameEndInfo* info,
-    LazyTranslation& storage) noexcept {
+    LazyTranslation& storage,
+    bool presenter_thread = false) noexcept {
     try {
         if (info == nullptr || info->layers == nullptr || info->layerCount == 0 ||
             session.lazy_swapchain_count.load(std::memory_order_acquire) == 0) {
@@ -7648,7 +7692,8 @@ struct LazyTranslation {
                 copy.views.assign(projection->views, projection->views + projection->viewCount);
                 for (XrCompositionLayerProjectionView& view : copy.views) {
                     const XrSwapchain resolved =
-                        resolve_lazy_handle(session, view.subImage.swapchain, storage);
+                        resolve_lazy_handle(
+                            session, view.subImage.swapchain, storage, presenter_thread);
                     dropped = dropped || resolved == XR_NULL_HANDLE;
                     view.subImage.swapchain = resolved;
                 }
@@ -7694,7 +7739,8 @@ struct LazyTranslation {
                 },
                 *owned);
             XrSwapchain* field = layer_swapchain_field(header);
-            const XrSwapchain resolved = resolve_lazy_handle(session, *field, storage);
+            const XrSwapchain resolved =
+                resolve_lazy_handle(session, *field, storage, presenter_thread);
             if (resolved == XR_NULL_HANDLE) {
                 continue;
             }
@@ -7705,8 +7751,24 @@ struct LazyTranslation {
         storage.info.layers = storage.layers.empty() ? nullptr : storage.layers.data();
         return &storage.info;
     } catch (...) {
-        return info;
     }
+    // DCS Control (0016): never forward the layer's own (odd) handles, which
+    // the runtime did not issue: the frame without the layers naming them,
+    // or without any layer if even that cannot be built.
+    storage.info = *info;
+    try {
+        storage.layers.clear();
+        for (std::uint32_t index = 0; index < info->layerCount; ++index) {
+            if (!layer_names_lazy_handle(info->layers[index])) {
+                storage.layers.push_back(info->layers[index]);
+            }
+        }
+    } catch (...) {
+        storage.layers.clear();
+    }
+    storage.info.layerCount = static_cast<std::uint32_t>(storage.layers.size());
+    storage.info.layers = storage.layers.empty() ? nullptr : storage.layers.data();
+    return &storage.info;
 }
 
 // A private image left acquired so that it is handed to the runtime by
@@ -8329,7 +8391,9 @@ void log_submission_timing(
 }
 
 // One observation for the 3X release delay, and the step when a window of
-// them closes; see xrfg::latency::TripleReleaseTuner. presenter_mutex held;
+// them closes; see xrfg::latency::TripleReleaseTuner. The yes/no readiness
+// test, which only SteamVR still uses; off SteamVR the tuner is fed the
+// slack samples instead (drain_triple_slack, since 0004). presenter_mutex held;
 // the report is for the caller to record once it has let go.
 void observe_triple_release(
     SessionState& state,
@@ -9687,8 +9751,8 @@ void continuous_presenter_main(
             // DCS VR Control (0008): a lazy swapchain the frame names goes
             // down as its runtime swapchain.
             LazyTranslation lazy_translation;
-            const XrFrameEndInfo* const downstream =
-                translate_lazy_swapchains(*state, &submitted, lazy_translation);
+            const XrFrameEndInfo* const downstream = translate_lazy_swapchains(
+                *state, &submitted, lazy_translation, /*presenter_thread=*/true);
             join_runtime_queue_to_application(
                 state.get(),
                 request ? request->app_release_value
@@ -10578,6 +10642,24 @@ void continuous_presenter_main(
     state->presenter_condition.notify_all();
 }
 
+// DCS Control (0016): the 3X pacing state that belongs to one presenter, one
+// scene and one shape - the release delay and the epoch its slack samples
+// are tagged with, a leader or probe due, the late-frame skip and the fences
+// of a leader handed over unwritten. Shared by the presenter's start, a scene
+// change and a live 2X/3X switch, which had drifted apart. The queue depth
+// (triple_depth) and the display time correction are re-armed by each
+// caller, which differ there. Under presenter_mutex.
+void reset_triple_state_locked(SessionState& state) noexcept {
+    state.triple_release.reset();
+    ++state.triple_release_epoch;
+    state.triple_release_probe_due = false;
+    state.triple_leader_due = false;
+    state.late_skip.reset();
+    state.late_skip_active = false;
+    state.presenter_skip_slot_consumed = false;
+    state.unwritten_leader_ready.clear();
+}
+
 [[nodiscard]] bool start_continuous_presenter(
     const std::shared_ptr<SessionState>& state,
     std::shared_ptr<GeneratedFrameEndInfo> seed_frame,
@@ -10628,10 +10710,11 @@ void continuous_presenter_main(
         state->presenter_schedule_valid = false;
         state->presenter_display_period = 0;
         // DCS VR Control (0006): the late-frame skip starts over off.
+        // DCS Control (0016): and the rest of the 3X state with it, as at a
+        // scene change - the previous presenter's release delay, leader due
+        // and unwritten leaders said nothing about this one.
         state->presenter_previous_real = false;
-        state->presenter_skip_slot_consumed = false;
-        state->late_skip.reset();
-        state->late_skip_active = false;
+        reset_triple_state_locked(*state);
         // DCS VR Control (0007): a new presenter's queue has no depth yet.
         const std::uint32_t slots_before = state->triple_depth.slots;
         state->triple_depth.arm(
@@ -13157,19 +13240,6 @@ void note_bridged_submissions(
     }
 }
 
-// DCS VR Control (0006): while generation rewrites a bridged swapchain's
-// frames onto the layer's private swapchains, its releases do not copy into
-// the runtime's images (D3D11BridgeSwapchain::set_defer_copies). Before any
-// submission that may name such a swapchain directly goes downstream - a
-// frame passed through for whatever reason, or a generated frame whose other
-// layers name it - the image it released last is copied here, on the
-// session's queue, and the release mark is moved past that copy, as 0002's
-// catch-up does for a skipped swapchain. `frame` null: every bridged
-// swapchain, named or not. `stop_deferring`: and their releases copy again
-// from now on. The decision to defer is only ever made after a frame has
-// gone to the runtime rewritten (update_bridged_copy_deferral), so a release
-// that turns out to belong to a pass-through frame is always caught up here
-// before that frame goes down.
 // DCS VR Control (0008): the per-frame bridged-swapchain walks below work on
 // per-thread scratch lists, so a frame allocates nothing once they have grown
 // to the session's size. The bridges are held only for the walk.
@@ -13227,6 +13297,20 @@ private:
         state.bridged_copy_swapchains.load(std::memory_order_acquire) != 0;
 }
 
+// DCS VR Control (0006): while generation rewrites a bridged swapchain's
+// frames onto the layer's private swapchains, its releases do not copy into
+// the runtime's images (D3D11BridgeSwapchain::set_defer_copies). Before any
+// submission that may name such a swapchain directly goes downstream - a
+// frame passed through for whatever reason, or a generated frame whose other
+// layers name it - the image it released last is copied here, on the
+// session's queue, and the release mark is moved past that copy, as 0002's
+// catch-up does for a skipped swapchain. `frame` null: every bridged
+// swapchain, named or not. `stop_deferring`: and their releases copy again
+// from now on. The decision to defer is only ever made after a frame has
+// gone to the runtime rewritten (update_bridged_copy_deferral), so a release
+// that turns out to belong to a pass-through frame is always caught up here
+// before that frame goes down. (DCS Control (0016): moved here from above
+// BridgedSwapchainWalkEntry, which it does not describe.)
 // `lazy_frame` (DCS VR Control, 0008): the frame whose lazy swapchains are
 // caught up (catch_up_lazy) - `frame` when that is given, otherwise the
 // application's own frame the caller is about to hand over. Only lazy
@@ -13444,6 +13528,7 @@ void reclaim_lazy_runtimes(const std::shared_ptr<SessionState>& state) noexcept 
                     now - lazy.last_used).count();
                 lazy.runtime = XR_NULL_HANDLE;
                 lazy.runtime_images.clear();
+                lazy.unwaited = false;
             }
             static_cast<void>(state->dispatch->destroy_swapchain(runtime));
             xrfg::bridge_flight_logger().event(
@@ -13516,14 +13601,7 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
             slots_before = state->triple_depth.slots;
             skip_was_on = state->late_skip.active();
             state->triple_depth.arm(state->deep_pipeline, multiplier);
-            state->triple_release.reset();
-            ++state->triple_release_epoch;
-            state->triple_release_probe_due = false;
-            state->triple_leader_due = false;
-            state->late_skip.reset();
-            state->late_skip_active = false;
-            state->presenter_skip_slot_consumed = false;
-            state->unwritten_leader_ready.clear();
+            reset_triple_state_locked(*state);
             const std::size_t shallow_mode = xrfg::latency::display_time_mode(
                 multiplier, state->deep_pipeline, 0);
             if (slots_before > 0 &&
@@ -13819,20 +13897,12 @@ void apply_live_frame_multiplier(
                 (target == 2U || state->triple_deep_supported);
             deep = state->deep_pipeline;
             state->triple_depth.arm(deep, target);
-            // The release delay belongs to the shape it was found in.
-            state->triple_release.reset();
-            // DCS VR Control (0004): slack measured in the old shape is not
-            // judged in the new one.
-            ++state->triple_release_epoch;
-            state->triple_release_probe_due = false;
-            state->triple_leader_due = false;
-            // DCS VR Control (0006): the late-frame skip belongs to 3X and
-            // to the evidence it was found on; the queue is empty here.
-            state->late_skip.reset();
-            state->late_skip_active = false;
+            // The release delay belongs to the shape it was found in; slack
+            // measured in the old shape is not judged in the new one (0004);
+            // the late-frame skip belongs to 3X and to the evidence it was
+            // found on, and the queue is empty here (0006).
+            reset_triple_state_locked(*state);
             state->presenter_previous_real = false;
-            state->presenter_skip_slot_consumed = false;
-            state->unwritten_leader_ready.clear(); // 0009
             // The display time correction too, scaled to the new period or
             // taken from what was learned in this shape before.
             const auto display_period = static_cast<xrfg::latency::Nanoseconds>(

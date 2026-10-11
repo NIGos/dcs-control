@@ -501,7 +501,9 @@ void BridgeFlightLogger::end(
               (now.QuadPart - token.start_counter) * 1000000ll /
               impl_->frequency.QuadPart)
         : 0;
-    if (quiet_operation(operation) && result >= 0 && duration < kQuietThresholdMicroseconds) {
+    // DCS Control (0016): only a plain success is quiet; S_FALSE and other
+    // positive results carry meaning (e.g. a stale copy taken) and are kept.
+    if (quiet_operation(operation) && result == 0 && duration < kQuietThresholdMicroseconds) {
         return;
     }
     impl_->write(

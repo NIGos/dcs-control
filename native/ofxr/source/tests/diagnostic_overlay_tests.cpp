@@ -249,6 +249,32 @@ int main() {
         require(diagnostic_panel_columns(kDiagnosticPanelWidth) >= 50, "panel too narrow");
         require(diagnostic_panel_columns(kDiagnosticPanelWidth) >=
             std::string("Framegen: OFXR FidelityFX 3x (NVIDIA failed) - not generating").size(), "framegen line cut");
+        // DCS Control (0016): the longest "not applied" reason is cut with an
+        // ellipsis to the panel's width, closing parenthesis included.
+        {
+            const std::string text = dlss(in, C::amber);
+            require(text.size() == diagnostic_panel_columns(kDiagnosticPanelWidth) &&
+                    text.size() >= 4 && text.compare(text.size() - 4, 4, "...)") == 0,
+                "long DLSS reason not cut to the panel: " + text);
+        }
+        // DCS Control (0016): every optional line at once still fits the
+        // panel's height - the last one is drawn.
+        {
+            in.show_vram = true;
+            in.vram = {true, 6ULL << 30, 7ULL << 30, 24ULL << 30, 32ULL << 30};
+            in.engine = {true, kEngineRunning | kEngineOn | (13ULL << 8)};
+            in.pupil = {true, kPupilRunning | kPupilOn | kPupilGaze | (32ULL << 8)};
+            in.hotkey = {0x7B, 6}; // Alt+Shift+F12
+            const auto all = format_diagnostic_lines(in);
+            require(all.size() == 8 && in.hotkey.virtual_key, "not every optional line present");
+            const auto pixels = rasterize_diagnostic_panel(kDiagnosticPanelWidth, kDiagnosticPanelHeight, all, false);
+            const unsigned last_top = 8 + static_cast<unsigned>(all.size() - 1) * 20;
+            bool last_inked = false;
+            for (unsigned y = last_top; y < last_top + 14 && y < kDiagnosticPanelHeight && !last_inked; ++y)
+                for (unsigned x = 0; x < kDiagnosticPanelWidth && !last_inked; ++x)
+                    last_inked = pixels[static_cast<std::size_t>(y) * kDiagnosticPanelWidth + x] != 0x99000000u;
+            require(last_inked, "the panel does not hold every optional line (" + std::to_string(all.size()) + ")");
+        }
 
         // Raster: translucent background, coloured ink, BGRA swap, long lines cut, bad sizes refused.
         std::vector<DiagnosticLine> sample{{"DLSS 5: ON", C::green}, {"Framegen: off", C::grey},

@@ -79,9 +79,17 @@ std::string format_dlss_line(const DiagnosticInputs& in, DiagnosticColor& color)
     if (!(s.flags & dcsvr_nr_enabled)) { color = DiagnosticColor::grey; return "DLSS 5: OFF"; }
     if (s.nr_evaluations_per_second == 0U) {
         color = DiagnosticColor::amber;
-        const std::string reason = s.reason[0] ? std::string(s.reason, strnlen(s.reason, sizeof(s.reason)))
-                                               : std::string("no NR evaluations");
-        return "DLSS 5: ON but not applied (" + reason + ")";
+        std::string reason = s.reason[0] ? std::string(s.reason, strnlen(s.reason, sizeof(s.reason)))
+                                         : std::string("no NR evaluations");
+        // DCS Control (0016): the reason is cut to the panel's width with an
+        // ellipsis, so the closing parenthesis and the cut both show.
+        const std::string prefix = "DLSS 5: ON but not applied (";
+        const std::size_t columns = diagnostic_panel_columns(kDiagnosticPanelWidth);
+        if (columns > prefix.size() + 4 && prefix.size() + reason.size() + 1 > columns) {
+            reason.resize(columns - prefix.size() - 1 - 3);
+            reason += "...";
+        }
+        return prefix + reason + ")";
     }
     color = DiagnosticColor::green;
     std::string detail;

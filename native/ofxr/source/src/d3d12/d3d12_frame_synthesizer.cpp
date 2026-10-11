@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -92,6 +93,9 @@ constexpr UINT kMaskSrvDescriptor = 7;
 constexpr UINT kCursorTemplateSrvDescriptor = 8;
 constexpr UINT kCursorStateSrvDescriptor = 9;
 constexpr UINT kMaskVerticesPerView = D3D12FrameSynthesizer::kMaxMaskVertices;
+// DCS Control (0016): repeated as kMaskVerticesPerView in frame_synthesis.hlsl.
+static_assert(kMaskVerticesPerView == 3072U,
+              "update kMaskVerticesPerView in frame_synthesis.hlsl as well");
 constexpr UINT kUavDescriptorCount = 3;
 constexpr UINT kDescriptorBlockSize =
     kSrvDescriptorCount + kUavDescriptorCount;
@@ -1150,6 +1154,11 @@ struct D3D12FrameSynthesizer::Impl {
     ComPtr<ID3D12Resource> cursor_capture;
     ComPtr<ID3D12Resource> cursor_capture_readback;
     std::filesystem::path cursor_capture_directory;
+    // DCS Control (0016): the thread writing the last capture's files, joined
+    // before the next one starts and in ~Impl, so it cannot outlive the
+    // module; cursor_capture_writing is cleared by it as it finishes.
+    std::thread cursor_capture_thread;
+    std::atomic<bool> cursor_capture_writing{false};
     std::uint32_t cursor_capture_limit{};
     std::uint32_t cursor_capture_interval_ms{};
     std::uint32_t cursor_captures{};
@@ -1195,6 +1204,9 @@ struct D3D12FrameSynthesizer::Impl {
     std::uint64_t cursor_log_milliseconds{};
 
     ~Impl() {
+        if (cursor_capture_thread.joinable()) {
+            cursor_capture_thread.join();
+        }
         // Nothing outside this object waits on the synthesis queue. Its work
         // writes into the slot command allocators and reads the history
         // slots, so releasing them with submissions still in flight is a
@@ -2091,7 +2103,9 @@ struct D3D12FrameSynthesizer::Impl {
         ID3D12GraphicsCommandList* command_list,
         const std::pair<UINT, UINT>& mask) noexcept {
         if (mask.second != 0) {
-            command_list->DrawInstanced(mask.second, 1, mask.first, 0);
+            // DCS Control (0016): the shader finds the view's region from
+            // ViewIndex (mask.first), so the draw starts at vertex 0.
+            command_list->DrawInstanced(mask.second, 1, 0, 0);
         } else {
             command_list->DrawInstanced(3, 1, 0, 0);
         }
@@ -2723,6 +2737,14 @@ struct D3D12FrameSynthesizer::Impl {
             fence_status(fence.Get(), cursor_capture_fence) != S_OK) {
             return;
         }
+        // DCS Control (0016): one writer at a time; the capture stays
+        // pending until the previous one's files are written.
+        if (cursor_capture_thread.joinable()) {
+            if (cursor_capture_writing.load(std::memory_order_acquire)) {
+                return;
+            }
+            cursor_capture_thread.join();
+        }
         cursor_capture_pending = false;
         const std::uint32_t index = ++cursor_captures;
         void* mapped = nullptr;
@@ -2744,10 +2766,14 @@ struct D3D12FrameSynthesizer::Impl {
         bridge_flight_logger().event(BridgeFlightOperation::smooth_cursor, 4, index,
             (*copy)[32], (*copy)[16]);
         try {
-            std::thread([copy, directory = cursor_capture_directory, index] {
-                write_cursor_capture_files(*copy, directory, index);
-            }).detach();
+            cursor_capture_writing.store(true, std::memory_order_release);
+            cursor_capture_thread = std::thread(
+                [this, copy, directory = cursor_capture_directory, index] {
+                    write_cursor_capture_files(*copy, directory, index);
+                    cursor_capture_writing.store(false, std::memory_order_release);
+                });
         } catch (...) {
+            cursor_capture_writing.store(false, std::memory_order_release);
         }
     }
 
@@ -4181,6 +4207,10 @@ struct D3D12FrameSynthesizer::Impl {
                 release_state)};
         slot.command_list->ResourceBarrier(static_cast<UINT>(finish.size()), finish.data());
         dred_marker(slot.command_list.Get(), "OFXR DLSS-vector complete");
+        // DCS Control (0016): this path resolves no timestamps, so the
+        // readback still holds an earlier pair's marks; the detection's time
+        // must not be taken from them.
+        slot.cursor_timed = false;
         return S_OK;
     }
 

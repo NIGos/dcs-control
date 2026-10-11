@@ -109,6 +109,7 @@ struct GpuStatsSampler::Impl {
         std::int64_t process_max = 0;
         std::int64_t adapter_max = 0;
         bool ok = true;
+        bool backwards = false;
         for (ULONG node = 0; node < nodes; ++node) {
             std::int64_t process = 0;
             std::int64_t whole = 0;
@@ -118,6 +119,12 @@ struct GpuStatsSampler::Impl {
                 break;
             }
             if (busy_primed) {
+                // DCS Control (0016): one engine's counter going backwards (a
+                // TDR or adapter reset) must not be hidden by the max over
+                // the other engines and read as an idle GPU.
+                if (process < process_previous[node] || whole < adapter_previous[node]) {
+                    backwards = true;
+                }
                 process_max = std::max(process_max, process - process_previous[node]);
                 adapter_max = std::max(adapter_max, whole - adapter_previous[node]);
             }
@@ -131,7 +138,8 @@ struct GpuStatsSampler::Impl {
         if (busy_primed) {
             latency::GpuBusySample sample{};
             sample.at = now;
-            sample.process_busy_delta = process_max * kRunningTimeUnit;
+            // A negative delta makes the meter start over (GpuBusyMeter::observe).
+            sample.process_busy_delta = backwards ? -1 : process_max * kRunningTimeUnit;
             sample.adapter_busy_delta = adapter_max * kRunningTimeUnit;
             sample.frames_delta = frame_count >= frames_previous
                 ? frame_count - frames_previous

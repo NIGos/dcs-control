@@ -629,16 +629,28 @@ struct D3D11BridgeSwapchain::Impl {
     // oldest, which cannot happen while the application's own frame loop
     // paces the releases four per swapchain apart.
     [[nodiscard]] HRESULT take_copy_list(CopyList** output) noexcept {
-        CopyList& copy = copy_lists[next_copy_list];
+        const std::size_t taken = next_copy_list;
+        CopyList& copy = copy_lists[taken];
         next_copy_list = (next_copy_list + 1) % kCopyListCount;
         if (copy.fence_value != 0 &&
             d3d12_fence->GetCompletedValue() < copy.fence_value) {
             const HRESULT result = d3d12_fence->SetEventOnCompletion(
                 copy.fence_value, fence_event);
             if (FAILED(result)) {
+                next_copy_list = taken;
                 return result;
             }
             WaitForSingleObject(fence_event, 2000);
+            // DCS Control (0016): the event is auto-reset and shared, so a
+            // stale signal or the 2 s timeout can end the wait early. Resetting
+            // a list the queue still executes is undefined; report no copy
+            // instead and retry the same list next time.
+            const std::uint64_t completed = d3d12_fence->GetCompletedValue();
+            if (completed == std::numeric_limits<std::uint64_t>::max() ||
+                completed < copy.fence_value) {
+                next_copy_list = taken;
+                return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            }
         }
         // Its timestamps are about to be overwritten.
         harvest_copy_timing();
@@ -944,8 +956,13 @@ struct D3D11BridgeSwapchain::Impl {
             ExternalRead read = std::move(external_reads[index]);
             external_reads[index] = {};
             const std::uint64_t completed = read.fence->GetCompletedValue();
-            if (completed == std::numeric_limits<std::uint64_t>::max() ||
-                completed < read.value) {
+            // DCS Control (0016): UINT64_MAX is the removed-device answer, not
+            // a pending read; queuing a Wait on it would never resolve.
+            if (completed == std::numeric_limits<std::uint64_t>::max()) {
+                enabled = false;
+                return DXGI_ERROR_DEVICE_REMOVED;
+            }
+            if (completed < read.value) {
                 HRESULT result = d3d12_queue->Wait(read.fence.Get(), read.value);
                 if (SUCCEEDED(result)) {
                     const std::uint64_t value = allocate();

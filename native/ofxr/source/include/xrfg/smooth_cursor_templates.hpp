@@ -30,12 +30,6 @@ struct CursorTemplateSet {
     CursorTemplateSource source{CursorTemplateSource::none};
 };
 
-// The cursor resources a VR pilot moves (by resource id in Visualizer.dll):
-// the cockpit's yellow cross (147) and green sight (145), and the menus'
-// white dot (149). In the cockpit DCS draws them as a 2-degree spot
-// projected into the scene (enlight's RayCursor; 0011).
-[[nodiscard]] std::span<const std::uint16_t> dcs_cockpit_cursor_ids() noexcept;
-
 // Decodes the bits of one RT_CURSOR resource (a hotspot, then a DIB with its
 // AND mask) into a 32x32 template. 32-bit images keep their alpha; 1, 4, 8
 // and 24-bit ones take it from the AND mask. False for any other size or

@@ -2123,6 +2123,8 @@ void test_in_place_history_matches_copies(
 // view (two triangles, given as tangents); with the mask every pixel whose
 // centre is in the left half is byte for byte the unmasked synthetic, and
 // every pixel of the right half keeps what the destination held before.
+// DCS Control (0016): the right eye's mask covers the right half instead,
+// so a draw that read the other view's vertices shows.
 void test_visibility_mask_draws_only_the_visible_area(
     D3D12WarpFixture& fixture,
     xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
@@ -2178,9 +2180,11 @@ void test_visibility_mask_draws_only_the_visible_area(
                 const float up = std::tan(views[eye].fov.angle_up);
                 const float down = std::tan(views[eye].fov.angle_down);
                 const float middle = 0.5F * (left + right);
+                const float from = eye == 0 ? left : middle;
+                const float to = eye == 0 ? middle : right;
                 const std::array<float, 12> half{
-                    left, down, middle, down, middle, up,
-                    left, down, middle, up, left, up};
+                    from, down, to, down, to, up,
+                    from, down, to, up, from, up};
                 require(operation_succeeded(run.synthesizer->set_visibility_mask(eye, half)),
                     "mask test: set_visibility_mask");
             }
@@ -2214,7 +2218,13 @@ void test_visibility_mask_draws_only_the_visible_area(
             for (UINT x = 0; x < kWidth; ++x) {
                 const std::size_t offset =
                     (static_cast<std::size_t>(y) * kWidth + x) * kBytesPerPixel;
-                const bool visible = 2U * x + 1U < kWidth; // centre left of the middle
+                // Centre left (right eye: right) of the middle. A centre on
+                // the middle line is the left edge of the right eye's mask,
+                // which the top-left rule may draw: not counted either way.
+                if (eye != 0 && 2U * x + 1U == kWidth) {
+                    continue;
+                }
+                const bool visible = eye == 0 ? 2U * x + 1U < kWidth : 2U * x + 1U > kWidth;
                 const bool same_as_full =
                     std::equal(full[eye].begin() + offset,
                         full[eye].begin() + offset + kBytesPerPixel,
