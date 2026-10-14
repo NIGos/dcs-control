@@ -248,6 +248,25 @@ std::string format_far_depth_line(const DiagnosticInputs& in, DiagnosticColor& c
     return text;
 }
 
+std::string format_dual_camera_line(const DiagnosticInputs& in, DiagnosticColor& color) {
+    const auto& d = in.dual_camera;
+    if (!d.known || !(d.bits & kDualCameraConfigured)) return {};
+    color = DiagnosticColor::grey;
+    if (d.bits & kDualCameraPaused) {
+        const auto key = diagnostic_hotkey_label(in.dual_camera_hotkey);
+        return key.empty() ? std::string("Dual camera: paused") : "Dual camera: paused (" + key + ")";
+    }
+    if (d.bits & kDualCameraObserve) return "Dual camera: observing";
+    if (d.bits & kDualCameraWaiting) return "Dual camera: waiting for Depth boost";
+    if (!(d.bits & kDualCameraOn)) { color = DiagnosticColor::amber; return "Dual camera: not patching"; }
+    const auto scale = static_cast<unsigned>((d.bits >> 8) & 0xFFU);
+    const auto frames = static_cast<unsigned>((d.bits >> 16) & 0xFFFFU);
+    const auto hundredths = std::to_string(scale % 100U);
+    color = DiagnosticColor::green;
+    return "Dual camera: ON x" + std::to_string(scale / 100U) + "." + (hundredths.size() < 2 ? "0" : "") + hundredths +
+        ", " + std::to_string(frames) + " fps";
+}
+
 std::string format_periphery_line(const DiagnosticInputs& in, DiagnosticColor& color) {
     const auto& p = in.periphery;
     if (!p.known) return {};
@@ -310,6 +329,9 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
     DiagnosticLine far_depth; // 0023
     far_depth.text = format_far_depth_line(in, far_depth.color);
     if (!far_depth.text.empty()) lines.push_back(std::move(far_depth));
+    DiagnosticLine dual_camera; // 0025
+    dual_camera.text = format_dual_camera_line(in, dual_camera.color);
+    if (!dual_camera.text.empty()) lines.push_back(std::move(dual_camera));
     lines.push_back({"App " + whole(in.app_fps) + " fps -> out " + whole(in.output_fps) + " fps",
         DiagnosticColor::white});
     if (in.show_vram) { // 0007

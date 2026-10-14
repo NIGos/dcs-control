@@ -132,6 +132,20 @@ struct EngineStatus {
 inline constexpr std::uint64_t kEngineRunning = 1ULL << 0;
 inline constexpr std::uint64_t kEngineOn = 1ULL << 1;
 inline constexpr std::uint64_t kEngineLatched = 1ULL << 2;
+// DCS Control (0025): DcsQvCull.dll's DcsQvCull_DualCameraStatus() (cockpit true
+// IPD, the dual camera): bit 0 configured, bit 1 patched in the last frame, bit
+// 2 paused by its key, bit 3 waiting for Depth boost, bit 4 observe only, bits
+// 8-15 the world scale x100, bits 16-31 patched frames per second. 0 when not
+// configured. known is false when the module or its export is absent.
+struct DualCameraStatus {
+    bool known{};
+    std::uint64_t bits{};
+};
+inline constexpr std::uint64_t kDualCameraConfigured = 1ULL << 0;
+inline constexpr std::uint64_t kDualCameraOn = 1ULL << 1;
+inline constexpr std::uint64_t kDualCameraPaused = 1ULL << 2;
+inline constexpr std::uint64_t kDualCameraWaiting = 1ULL << 3;
+inline constexpr std::uint64_t kDualCameraObserve = 1ULL << 4;
 
 // DCS Control (0015): what the pupil shift layer's PupilShift_Status() export
 // reports (XR_APILAYER_DCSVR_pupil_shift.dll). Bit 0 running, bit 1
@@ -227,6 +241,8 @@ struct DiagnosticInputs {
     PeripheryStatus periphery;
     FarDepthStatus far_depth; // 0023
     DiagnosticHotkey far_depth_hotkey; // 0024: DCSVR_FARDEPTH_HOTKEY
+    DualCameraStatus dual_camera; // 0025
+    DiagnosticHotkey dual_camera_hotkey; // 0025: DCSVR_DUALCAM_HOTKEY, else Alt+Shift+F7
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
@@ -260,6 +276,11 @@ struct DiagnosticInputs {
 // is held for a frame), "Far depth: waiting for engine" grey while it is on
 // without depth. Empty when Far depth is off or the export is absent.
 [[nodiscard]] std::string format_far_depth_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+// DCS Control (0025): "Dual camera: ON x1.40, 88 fps" green, "Dual camera: paused
+// (Alt+Shift+F7)" grey, "Dual camera: waiting for Depth boost" grey, "Dual
+// camera: observing" grey, "Dual camera: not patching" amber (on, with Depth
+// boost, but no frame patched). Empty when it is not configured.
+[[nodiscard]] std::string format_dual_camera_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS VR Control (0007): "VRAM 28.4 / 32.0 GB" - what every process has
 // resident in the adapter's dedicated memory against that memory, where the
 // adapter-wide figure can be read, followed by this process's own usage and
@@ -271,7 +292,7 @@ struct DiagnosticInputs {
 [[nodiscard]] std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& inputs);
 
 inline constexpr std::uint32_t kDiagnosticPanelWidth = 768;
-inline constexpr std::uint32_t kDiagnosticPanelHeight = 216; // DCS Control (0018, 0023): two more lines
+inline constexpr std::uint32_t kDiagnosticPanelHeight = 236; // DCS Control (0018, 0023, 0025): three more lines
 // Characters per line at the panel's fixed glyph scale; longer lines are cut.
 [[nodiscard]] std::size_t diagnostic_panel_columns(std::uint32_t width) noexcept;
 // Premultiplied RGBA (or BGRA) with a translucent dark background.
