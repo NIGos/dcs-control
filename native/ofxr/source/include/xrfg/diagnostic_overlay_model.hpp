@@ -211,12 +211,12 @@ struct DiagnosticInputs {
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 [[nodiscard]] std::string format_generation_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
-// DCS Control (0013, 0014): with the count switched on in DcsQvCull.ini
-// (bits 24-31): "Engine: all 17 on" green, "Engine: 12 of 17 on" amber (with
-// ", 1 turned off" when some turned themselves off), "Engine: none on" red.
-// A module without that count: "Engine: ON (13)" green, "Engine: ON, 1
-// turned off" amber. Always "Engine: OFF (Alt+Shift+F11)" grey when switched
-// off in flight, "Engine: starting" grey. Empty when the module is not loaded
+// DCS Control (0013, 0014; 0021 names it "Engine Opt.:"): with the count switched on in DcsQvCull.ini
+// (bits 24-31): "Engine Opt.: all 17 on" green, "Engine Opt.: 12 of 17 on" amber (with
+// ", 1 turned off" when some turned themselves off), "Engine Opt.: none on" red.
+// A module without that count: "Engine Opt.: ON (13)" green, "Engine Opt.: ON, 1
+// turned off" amber. Always "Engine Opt.: OFF (Alt+Shift+F11)" grey when switched
+// off in flight, "Engine Opt.: starting" grey. Empty when the module is not loaded
 // (the line is then left out).
 [[nodiscard]] std::string format_engine_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS Control (0015): "Pupil shift: ON, 3.2 mm" green, "Pupil shift: no gaze"

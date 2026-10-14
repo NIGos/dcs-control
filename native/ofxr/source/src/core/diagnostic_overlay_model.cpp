@@ -150,11 +150,11 @@ std::string format_vram_line(const VramStatus& vram, DiagnosticColor& color) {
 std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& color) {
     const auto& e = in.engine;
     if (!e.known) return {};
-    if (!(e.bits & kEngineRunning)) { color = DiagnosticColor::grey; return "Engine: starting"; }
+    if (!(e.bits & kEngineRunning)) { color = DiagnosticColor::grey; return "Engine Opt.: starting"; }
     if (!(e.bits & kEngineOn)) {
         color = DiagnosticColor::grey;
         const auto key = diagnostic_hotkey_label(in.engine_hotkey);
-        return key.empty() ? std::string("Engine: OFF") : "Engine: OFF (" + key + ")";
+        return key.empty() ? std::string("Engine Opt.: OFF") : "Engine Opt.: OFF (" + key + ")";
     }
     const auto active = static_cast<unsigned>((e.bits >> 8) & 0xFFU);
     const auto latched = static_cast<unsigned>((e.bits >> 16) & 0xFFU);
@@ -163,17 +163,17 @@ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& colo
     const auto configured = static_cast<unsigned>((e.bits >> 24) & 0xFFU);
     if (configured) {
         const auto off = latched ? ", " + std::to_string(latched) + " turned off" : std::string();
-        if (active == 0) { color = DiagnosticColor::red; return "Engine: none on" + off; }
-        if (active >= configured && !latched) { color = DiagnosticColor::green; return "Engine: all " + std::to_string(configured) + " on"; }
+        if (active == 0) { color = DiagnosticColor::red; return "Engine Opt.: none on" + off; }
+        if (active >= configured && !latched) { color = DiagnosticColor::green; return "Engine Opt.: all " + std::to_string(configured) + " on"; }
         color = DiagnosticColor::amber;
-        return "Engine: " + std::to_string(active) + " of " + std::to_string(configured) + " on" + off;
+        return "Engine Opt.: " + std::to_string(active) + " of " + std::to_string(configured) + " on" + off;
     }
     if ((e.bits & kEngineLatched) || latched) {
         color = DiagnosticColor::amber;
-        return "Engine: ON, " + std::to_string(latched ? latched : 1U) + " turned off";
+        return "Engine Opt.: ON, " + std::to_string(latched ? latched : 1U) + " turned off";
     }
     color = DiagnosticColor::green;
-    return "Engine: ON (" + std::to_string(active) + ")";
+    return "Engine Opt.: ON (" + std::to_string(active) + ")";
 }
 
 namespace {
