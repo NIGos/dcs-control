@@ -221,6 +221,14 @@ std::string depth_part(const DiagnosticInputs& in, DiagnosticColor& color, bool 
 }
 }
 
+std::string format_far_depth_line(const DiagnosticInputs& in, DiagnosticColor& color) {
+    const auto& f = in.far_depth;
+    if (!f.known || !(f.bits & kFarDepthOn)) return {};
+    if (f.bits & (kFarDepthValid | kFarDepthHeld)) { color = DiagnosticColor::green; return "Far depth: ON"; }
+    color = DiagnosticColor::grey;
+    return "Far depth: waiting for engine";
+}
+
 std::string format_periphery_line(const DiagnosticInputs& in, DiagnosticColor& color) {
     const auto& p = in.periphery;
     if (!p.known) return {};
@@ -280,6 +288,9 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
     DiagnosticLine periphery; // 0018
     periphery.text = format_periphery_line(in, periphery.color);
     if (!periphery.text.empty()) lines.push_back(std::move(periphery));
+    DiagnosticLine far_depth; // 0023
+    far_depth.text = format_far_depth_line(in, far_depth.color);
+    if (!far_depth.text.empty()) lines.push_back(std::move(far_depth));
     lines.push_back({"App " + whole(in.app_fps) + " fps -> out " + whole(in.output_fps) + " fps",
         DiagnosticColor::white});
     if (in.show_vram) { // 0007

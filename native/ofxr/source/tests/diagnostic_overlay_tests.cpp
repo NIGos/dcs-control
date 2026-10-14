@@ -157,6 +157,20 @@ int main() {
             const auto rows = [&](bool known) { in.periphery = {known, kPeripheryValid | kPeripheryOn | (40ULL << 16)}; return format_diagnostic_lines(in).size(); };
             require(rows(true) == rows(false) + 1, "the periphery line is added only with the export");
             in.periphery = {};
+
+            // DCS Control (0023): the Far depth line.
+            const auto far = [&](bool known, std::uint64_t bits, C expected) {
+                in.far_depth = {known, bits};
+                C color{};
+                auto text = format_far_depth_line(in, color);
+                if (!text.empty()) require(color == expected, "Far depth colour for: " + text);
+                return text;
+            };
+            require(far(true, kFarDepthOn | kFarDepthValid, C::green) == "Far depth: ON", "far depth on");
+            require(far(true, kFarDepthOn | kFarDepthHeld, C::green) == "Far depth: ON", "held field");
+            require(far(true, kFarDepthOn, C::grey) == "Far depth: waiting for engine", "no engine depth yet");
+            require(far(true, 0, C::grey).empty() && far(false, kFarDepthOn, C::grey).empty(), "off or absent: no line");
+            in.far_depth = {};
         }
 
         // Hotkey: same format as DCSVR_NR_HOTKEY.

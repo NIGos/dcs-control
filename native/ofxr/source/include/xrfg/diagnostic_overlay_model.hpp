@@ -186,6 +186,16 @@ struct PeripheryStatus {
 };
 inline constexpr std::uint64_t kPeripheryOn = 1ULL << 0;
 inline constexpr std::uint64_t kPeripheryValid = 1ULL << 2;
+// DCS Control (0023): the bundled Quad Views' DcsVr_QuadViewsDisparityStatus()
+// (Far depth): bit 0 on, bit 2 the engine's depth was valid this frame, bit 3
+// the last field is held (a frame without depth). known is false without it.
+struct FarDepthStatus {
+    bool known{};
+    std::uint64_t bits{};
+};
+inline constexpr std::uint64_t kFarDepthOn = 1ULL << 0;
+inline constexpr std::uint64_t kFarDepthValid = 1ULL << 2;
+inline constexpr std::uint64_t kFarDepthHeld = 1ULL << 3;
 
 struct DiagnosticInputs {
     float output_fps{};        // what the overlay's counter shows
@@ -210,6 +220,7 @@ struct DiagnosticInputs {
     // DCS Control (0018): the eye distance and the periphery stability pass.
     PupilIpd ipd;
     PeripheryStatus periphery;
+    FarDepthStatus far_depth; // 0023
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
@@ -239,6 +250,10 @@ struct DiagnosticInputs {
 // 0020: "Periphery: starting" grey before its first frame, "Periphery: not
 // updating" amber when its status stopped changing for 2 s.
 [[nodiscard]] std::string format_periphery_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+// DCS Control (0023): "Far depth: ON" green while the engine's depth arrives (or
+// is held for a frame), "Far depth: waiting for engine" grey while it is on
+// without depth. Empty when Far depth is off or the export is absent.
+[[nodiscard]] std::string format_far_depth_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS VR Control (0007): "VRAM 28.4 / 32.0 GB" - what every process has
 // resident in the adapter's dedicated memory against that memory, where the
 // adapter-wide figure can be read, followed by this process's own usage and
@@ -250,7 +265,7 @@ struct DiagnosticInputs {
 [[nodiscard]] std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& inputs);
 
 inline constexpr std::uint32_t kDiagnosticPanelWidth = 768;
-inline constexpr std::uint32_t kDiagnosticPanelHeight = 196; // DCS Control (0018): one more line
+inline constexpr std::uint32_t kDiagnosticPanelHeight = 216; // DCS Control (0018, 0023): two more lines
 // Characters per line at the panel's fixed glyph scale; longer lines are cut.
 [[nodiscard]] std::size_t diagnostic_panel_columns(std::uint32_t width) noexcept;
 // Premultiplied RGBA (or BGRA) with a translucent dark background.

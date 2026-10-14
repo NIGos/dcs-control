@@ -137,6 +137,10 @@ struct OpenXrFpsOverlay::Impl {
     std::uint64_t next_periphery_lookup_ms{};
     // 0020: the update counter (bits 48-55) and when it last moved.
     unsigned periphery_counter{0x100};
+    // DCS Control (0023): Far depth's status, from the same Quad Views module.
+    EngineStatusFn far_depth_status{};
+    HMODULE far_depth_module{};
+    std::uint64_t next_far_depth_lookup_ms{};
     std::uint64_t periphery_moved_ms{};
     std::uint64_t next_status_open_ms{};
 
@@ -162,6 +166,7 @@ struct OpenXrFpsOverlay::Impl {
         if (pupil_module) FreeLibrary(pupil_module);
         if (pupil_ipd_module) FreeLibrary(pupil_ipd_module);
         if (periphery_module) FreeLibrary(periphery_module);
+        if (far_depth_module) FreeLibrary(far_depth_module);
     }
 
     // DCS Control (0016): GetModuleHandleExW with flags 0 takes a module
@@ -418,6 +423,19 @@ struct OpenXrFpsOverlay::Impl {
         inputs.ipd = {true, pupil_ipd()};
     }
 
+    // DCS Control (0023): Far depth, exported by the bundled Quad Views.
+    void read_far_depth(DiagnosticInputs& inputs) {
+        if (!far_depth_status) {
+            const auto tick = GetTickCount64();
+            if (tick < next_far_depth_lookup_ms) return;
+            next_far_depth_lookup_ms = tick + 2000;
+            far_depth_status = lookup_export<EngineStatusFn>(
+                L"XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "DcsVr_QuadViewsDisparityStatus", far_depth_module);
+            if (!far_depth_status) return;
+        }
+        inputs.far_depth = {true, far_depth_status()};
+    }
+
     // DCS Control (0018): the bundled Quad Views' periphery stability pass.
     void read_periphery(DiagnosticInputs& inputs) {
         if (!periphery_status) {
@@ -536,6 +554,7 @@ struct OpenXrFpsOverlay::Impl {
             read_engine(inputs);
             read_pupil(inputs);
             read_periphery(inputs);
+            read_far_depth(inputs);
             upload(panel, rasterize_diagnostic_panel(panel.width, panel.height,
                 format_diagnostic_lines(inputs), bgra()));
         }
