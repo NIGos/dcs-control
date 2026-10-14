@@ -159,6 +159,9 @@ inline constexpr std::uint64_t kDepthSource = 1ULL << 6;
 inline constexpr std::uint64_t kPupilDisabled = 1ULL << 7;
 inline constexpr std::uint64_t kDepthEnabled = 1ULL << 26;
 inline constexpr std::uint64_t kDepthConstant = 1ULL << 27;
+// DCS Control (0022): bits 28-29 what drives the fixation distance: 1 the
+// eyes' vergence, 2 the scene depth DCS drew where the pilot looks.
+inline constexpr unsigned kDepthFixSourceShift = 28;
 // DCS Control (0018): the same layer's PupilShift_Ipd() export. Bits 0-15 the
 // base eye distance in 0.01 mm (the profile's Ipd= or the runtime's), bits
 // 16-31 the eye distance rendered now (the base times Depth boost's scale),

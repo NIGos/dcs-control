@@ -120,6 +120,7 @@ int main() {
             require(pupil(alone, C::green) == "Depth boost: x1.32 far", "depth alone");
             require(pupil((alone & ~(0xFFULL << 16)) | (5ULL << 16), C::green) == "Depth boost: x1.05 far", "two decimals");
             require(pupil(alone & ~kDepthSource, C::grey) == "Depth boost: waiting", "no vergence yet");
+            require(pupil((alone & ~kDepthSource) | (2ULL << kDepthFixSourceShift), C::green) == "Depth boost: x1.32 far", "the scene depth drives it without vergence");
             require(pupil(alone | kDepthConstant, C::amber) == "Depth boost: no depth (shared gaze)", "no depth");
             require(pupil(alone & ~kDepthOn, C::grey) == "Depth boost: OFF (Alt+Shift+F10)", "depth off in flight");
             require(pupil(kPupilDisabled | kDepthEnabled, C::grey) == "Depth boost: starting", "depth not ready");

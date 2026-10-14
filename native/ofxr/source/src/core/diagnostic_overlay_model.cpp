@@ -203,7 +203,8 @@ std::string depth_part(const DiagnosticInputs& in, DiagnosticColor& color, bool 
         return name + (key.empty() ? std::string("OFF") : "OFF (" + key + ")");
     }
     if (bits & kDepthConstant) { color = DiagnosticColor::amber; return name + (alone ? "no depth (shared gaze)" : "no depth"); }
-    if (!(bits & kDepthSource)) { color = DiagnosticColor::grey; return name + "waiting"; }
+    // 0022: waiting only while neither the eyes' vergence nor the scene depth drives it.
+    if (!(bits & kDepthSource) && ((bits >> kDepthFixSourceShift) & 3U) == 0U) { color = DiagnosticColor::grey; return name + "waiting"; }
     const auto percent = static_cast<unsigned>((bits >> 16) & 0xFFU);
     const auto fixation = static_cast<unsigned>((bits >> 24) & 3U);
     const auto hundredths = std::to_string(percent % 100);
