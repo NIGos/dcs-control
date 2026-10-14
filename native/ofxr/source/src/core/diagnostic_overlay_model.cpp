@@ -223,6 +223,8 @@ std::string depth_part(const DiagnosticInputs& in, DiagnosticColor& color, bool 
 std::string format_periphery_line(const DiagnosticInputs& in, DiagnosticColor& color) {
     const auto& p = in.periphery;
     if (!p.known) return {};
+    if (!(p.bits & kPeripheryValid)) { color = DiagnosticColor::grey; return "Periphery: starting"; }
+    if (p.stale) { color = DiagnosticColor::amber; return "Periphery: not updating"; }
     if (!(p.bits & kPeripheryOn)) { color = DiagnosticColor::grey; return "Periphery: OFF"; }
     const auto frames = static_cast<unsigned>((p.bits >> 16) & 0xFFFFU);
     if (frames == 0U) { color = DiagnosticColor::amber; return "Periphery: ON, not filtering"; }

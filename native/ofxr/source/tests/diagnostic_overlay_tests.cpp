@@ -145,11 +145,15 @@ int main() {
                 if (!text.empty()) require(color == expected, "Periphery colour for: " + text);
                 return text;
             };
-            require(periphery(true, kPeripheryOn | 2ULL | (50ULL << 8) | (88ULL << 16) | (3ULL << 32), C::green) == "Periphery: ON 0.50, 88 fps", "periphery on");
-            require(periphery(true, kPeripheryOn | (5ULL << 8), C::amber) == "Periphery: ON, not filtering", "periphery idle");
-            require(periphery(true, 0, C::grey) == "Periphery: OFF", "periphery off");
+            const auto valid = kPeripheryValid;
+            require(periphery(true, valid | kPeripheryOn | 2ULL | (50ULL << 8) | (88ULL << 16) | (3ULL << 32), C::green) == "Periphery: ON 0.50, 88 fps", "periphery on");
+            require(periphery(true, valid | kPeripheryOn | (5ULL << 8), C::amber) == "Periphery: ON, not filtering", "periphery idle");
+            require(periphery(true, valid, C::grey) == "Periphery: OFF", "periphery off");
+            require(periphery(true, 0, C::grey) == "Periphery: starting", "before the first frame");
+            in.periphery = {true, valid | kPeripheryOn | (88ULL << 16), true};
+            { C color{}; require(format_periphery_line(in, color) == "Periphery: not updating" && color == C::amber, "stale status"); }
             require(periphery(false, 0, C::grey).empty(), "no bundled Quad Views: no line");
-            const auto rows = [&](bool known) { in.periphery = {known, kPeripheryOn | (40ULL << 16)}; return format_diagnostic_lines(in).size(); };
+            const auto rows = [&](bool known) { in.periphery = {known, kPeripheryValid | kPeripheryOn | (40ULL << 16)}; return format_diagnostic_lines(in).size(); };
             require(rows(true) == rows(false) + 1, "the periphery line is added only with the export");
             in.periphery = {};
         }
