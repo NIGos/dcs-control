@@ -127,6 +127,14 @@ struct OpenXrFpsOverlay::Impl {
     std::uint64_t next_pupil_lookup_ms{};
     DiagnosticHotkey pupil_hotkey;
     DiagnosticHotkey depth_hotkey; // DCS Control (0017)
+    // DCS Control (0018): the layer's eye distance and the bundled Quad Views'
+    // periphery status, each with its own module reference.
+    EngineStatusFn pupil_ipd{};
+    HMODULE pupil_ipd_module{};
+    std::uint64_t next_ipd_lookup_ms{};
+    EngineStatusFn periphery_status{};
+    HMODULE periphery_module{};
+    std::uint64_t next_periphery_lookup_ms{};
     std::uint64_t next_status_open_ms{};
 
     ~Impl() {
@@ -149,6 +157,8 @@ struct OpenXrFpsOverlay::Impl {
         if (status_mapping) CloseHandle(status_mapping);
         if (engine_module) FreeLibrary(engine_module);
         if (pupil_module) FreeLibrary(pupil_module);
+        if (pupil_ipd_module) FreeLibrary(pupil_ipd_module);
+        if (periphery_module) FreeLibrary(periphery_module);
     }
 
     // DCS Control (0016): GetModuleHandleExW with flags 0 takes a module
@@ -393,6 +403,29 @@ struct OpenXrFpsOverlay::Impl {
             if (!pupil_status) return;
         }
         inputs.pupil = {true, pupil_status()};
+        // DCS Control (0018): a layer without PupilShift_Ipd() keeps the 0017 line.
+        if (!pupil_ipd) {
+            const auto tick = GetTickCount64();
+            if (tick < next_ipd_lookup_ms) return;
+            next_ipd_lookup_ms = tick + 2000;
+            pupil_ipd = lookup_export<EngineStatusFn>(
+                L"XR_APILAYER_DCSVR_pupil_shift.dll", "PupilShift_Ipd", pupil_ipd_module);
+            if (!pupil_ipd) return;
+        }
+        inputs.ipd = {true, pupil_ipd()};
+    }
+
+    // DCS Control (0018): the bundled Quad Views' periphery stability pass.
+    void read_periphery(DiagnosticInputs& inputs) {
+        if (!periphery_status) {
+            const auto tick = GetTickCount64();
+            if (tick < next_periphery_lookup_ms) return;
+            next_periphery_lookup_ms = tick + 2000;
+            periphery_status = lookup_export<EngineStatusFn>(
+                L"XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "DcsVr_QuadViewsPeripheryStatus", periphery_module);
+            if (!periphery_status) return;
+        }
+        inputs.periphery = {true, periphery_status()};
     }
 
     void read_engine(DiagnosticInputs& inputs) {
@@ -495,6 +528,7 @@ struct OpenXrFpsOverlay::Impl {
             read_status(inputs);
             read_engine(inputs);
             read_pupil(inputs);
+            read_periphery(inputs);
             upload(panel, rasterize_diagnostic_panel(panel.width, panel.height,
                 format_diagnostic_lines(inputs), bgra()));
         }

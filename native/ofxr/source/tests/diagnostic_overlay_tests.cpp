@@ -128,6 +128,28 @@ int main() {
             require(format_pupil_line(in, none).empty(), "neither: no line");
             const auto lines = [&](std::uint64_t bits) { in.pupil = {true, bits}; return format_diagnostic_lines(in).size(); };
             require(lines(on | boost) == lines(on) && lines(alone) == lines(on), "one line either way");
+
+            // DCS Control (0018): the eye distance rendered now, and the periphery line.
+            in.ipd = {true, 6560ULL | (7742ULL << 16) | (120ULL << 32) | (1ULL << 48)};
+            require(pupil(alone, C::green) == "Depth boost: x1.32 far, IPD 77.4 mm", "depth with the eye distance");
+            require(pupil(on | boost, C::green) == "Pupil shift: ON, 3.2 mm; Depth x1.32 far, IPD 77.4 mm", "both with the eye distance");
+            in.ipd = {true, 0};
+            require(pupil(alone, C::green) == "Depth boost: x1.32 far", "eye distance not known yet");
+            in.ipd = {};
+            const auto periphery = [&](bool known, std::uint64_t bits, C expected) {
+                in.periphery = {known, bits};
+                C color{};
+                auto text = format_periphery_line(in, color);
+                if (!text.empty()) require(color == expected, "Periphery colour for: " + text);
+                return text;
+            };
+            require(periphery(true, kPeripheryOn | 2ULL | (50ULL << 8) | (88ULL << 16) | (3ULL << 32), C::green) == "Periphery: ON 0.50, 88 fps", "periphery on");
+            require(periphery(true, kPeripheryOn | (5ULL << 8), C::amber) == "Periphery: ON, not filtering", "periphery idle");
+            require(periphery(true, 0, C::grey) == "Periphery: OFF", "periphery off");
+            require(periphery(false, 0, C::grey).empty(), "no bundled Quad Views: no line");
+            const auto rows = [&](bool known) { in.periphery = {known, kPeripheryOn | (40ULL << 16)}; return format_diagnostic_lines(in).size(); };
+            require(rows(true) == rows(false) + 1, "the periphery line is added only with the export");
+            in.periphery = {};
         }
 
         // Hotkey: same format as DCSVR_NR_HOTKEY.

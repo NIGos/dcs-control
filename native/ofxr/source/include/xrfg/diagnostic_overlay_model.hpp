@@ -159,6 +159,25 @@ inline constexpr std::uint64_t kDepthSource = 1ULL << 6;
 inline constexpr std::uint64_t kPupilDisabled = 1ULL << 7;
 inline constexpr std::uint64_t kDepthEnabled = 1ULL << 26;
 inline constexpr std::uint64_t kDepthConstant = 1ULL << 27;
+// DCS Control (0018): the same layer's PupilShift_Ipd() export. Bits 0-15 the
+// base eye distance in 0.01 mm (the profile's Ipd= or the runtime's), bits
+// 16-31 the eye distance rendered now (the base times Depth boost's scale),
+// bits 32-47 the larger pupil offset in 0.01 mm, bit 48 the base is the
+// runtime's, bit 49 the profile's. 0 until known; known is false without it.
+struct PupilIpd {
+    bool known{};
+    std::uint64_t bits{};
+};
+// DCS Control (0018): the bundled Quad Views' DcsVr_QuadViewsPeripheryStatus()
+// export. Bit 0 the periphery stability pass is on, bit 1 the last frame was
+// filtered, bits 8-15 the strength x100, bits 16-31 frames filtered in the
+// last second, bits 32-47 resets in the last second. known is false when the
+// bundled Quad Views (or its export) is not loaded.
+struct PeripheryStatus {
+    bool known{};
+    std::uint64_t bits{};
+};
+inline constexpr std::uint64_t kPeripheryOn = 1ULL << 0;
 
 struct DiagnosticInputs {
     float output_fps{};        // what the overlay's counter shows
@@ -180,6 +199,9 @@ struct DiagnosticInputs {
     DiagnosticHotkey pupil_hotkey;
     // DCS Control (0017): Depth boost's in-flight switch (DCSVR_DEPTH_HOTKEY).
     DiagnosticHotkey depth_hotkey;
+    // DCS Control (0018): the eye distance and the periphery stability pass.
+    PupilIpd ipd;
+    PeripheryStatus periphery;
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
@@ -201,6 +223,12 @@ struct DiagnosticInputs {
 // boost: OFF (Alt+Shift+F10)" grey. One line either way: the panel's height
 // is unchanged.
 [[nodiscard]] std::string format_pupil_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+// DCS Control (0018): with PupilShift_Ipd() the Depth part names the eye
+// distance rendered now, "Depth boost: x1.18 far, IPD 77.4 mm". And the
+// periphery line: "Periphery: ON 0.50, 88 fps" green, "Periphery: ON, not
+// filtering" amber (the pass runs but filtered nothing in the last second),
+// "Periphery: OFF" grey. Empty without the bundled Quad Views' export.
+[[nodiscard]] std::string format_periphery_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS VR Control (0007): "VRAM 28.4 / 32.0 GB" - what every process has
 // resident in the adapter's dedicated memory against that memory, where the
 // adapter-wide figure can be read, followed by this process's own usage and
@@ -212,7 +240,7 @@ struct DiagnosticInputs {
 [[nodiscard]] std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& inputs);
 
 inline constexpr std::uint32_t kDiagnosticPanelWidth = 768;
-inline constexpr std::uint32_t kDiagnosticPanelHeight = 176;
+inline constexpr std::uint32_t kDiagnosticPanelHeight = 196; // DCS Control (0018): one more line
 // Characters per line at the panel's fixed glyph scale; longer lines are cut.
 [[nodiscard]] std::size_t diagnostic_panel_columns(std::uint32_t width) noexcept;
 // Premultiplied RGBA (or BGRA) with a translucent dark background.

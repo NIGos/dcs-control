@@ -208,9 +208,29 @@ std::string depth_part(const DiagnosticInputs& in, DiagnosticColor& color, bool 
     const auto fixation = static_cast<unsigned>((bits >> 24) & 3U);
     const auto hundredths = std::to_string(percent % 100);
     color = DiagnosticColor::green;
-    return name + "x" + std::to_string(1U + percent / 100) + "." + (hundredths.size() < 2 ? "0" : "") + hundredths +
+    auto text = name + "x" + std::to_string(1U + percent / 100) + "." + (hundredths.size() < 2 ? "0" : "") + hundredths +
         (fixation == 2U ? " far" : fixation == 1U ? " cockpit" : "");
+    // DCS Control (0018): the eye distance rendered now, in tenths of a mm.
+    const auto rendered = static_cast<unsigned>((in.ipd.bits >> 16) & 0xFFFFU);
+    if (in.ipd.known && rendered > 0U) {
+        const auto tenths = (rendered + 5U) / 10U;
+        text += ", IPD " + std::to_string(tenths / 10U) + "." + std::to_string(tenths % 10U) + " mm";
+    }
+    return text;
 }
+}
+
+std::string format_periphery_line(const DiagnosticInputs& in, DiagnosticColor& color) {
+    const auto& p = in.periphery;
+    if (!p.known) return {};
+    if (!(p.bits & kPeripheryOn)) { color = DiagnosticColor::grey; return "Periphery: OFF"; }
+    const auto frames = static_cast<unsigned>((p.bits >> 16) & 0xFFFFU);
+    if (frames == 0U) { color = DiagnosticColor::amber; return "Periphery: ON, not filtering"; }
+    const auto strength = static_cast<unsigned>((p.bits >> 8) & 0xFFU);
+    const auto hundredths = std::to_string(strength % 100U);
+    color = DiagnosticColor::green;
+    return "Periphery: ON " + std::to_string(strength / 100U) + "." + (hundredths.size() < 2 ? "0" : "") + hundredths +
+        ", " + std::to_string(frames) + " fps";
 }
 
 std::string format_pupil_line(const DiagnosticInputs& in, DiagnosticColor& color) {
@@ -249,6 +269,9 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
     DiagnosticLine pupil; // 0015
     pupil.text = format_pupil_line(in, pupil.color);
     if (!pupil.text.empty()) lines.push_back(std::move(pupil));
+    DiagnosticLine periphery; // 0018
+    periphery.text = format_periphery_line(in, periphery.color);
+    if (!periphery.text.empty()) lines.push_back(std::move(periphery));
     lines.push_back({"App " + whole(in.app_fps) + " fps -> out " + whole(in.output_fps) + " fps",
         DiagnosticColor::white});
     if (in.show_vram) { // 0007
