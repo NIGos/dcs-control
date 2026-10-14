@@ -189,10 +189,15 @@ inline constexpr std::uint64_t kPeripheryValid = 1ULL << 2;
 // DCS Control (0023): the bundled Quad Views' DcsVr_QuadViewsDisparityStatus()
 // (Far depth): bit 0 on, bit 2 the engine's depth was valid this frame, bit 3
 // the last field is held (a frame without depth). known is false without it.
+// 0024: with DcsVr_QuadViewsDisparityStatus2 (extended): bit 4 switched off by
+// its key, bits 8-15 gain x100, bits 16-31 frames warped in the last second,
+// bits 32-39 HUD coverage % (255 unknown), bits 40-47 frames held.
 struct FarDepthStatus {
     bool known{};
     std::uint64_t bits{};
+    bool extended{};
 };
+inline constexpr std::uint64_t kFarDepthKeyOff = 1ULL << 4;
 inline constexpr std::uint64_t kFarDepthOn = 1ULL << 0;
 inline constexpr std::uint64_t kFarDepthValid = 1ULL << 2;
 inline constexpr std::uint64_t kFarDepthHeld = 1ULL << 3;
@@ -221,6 +226,7 @@ struct DiagnosticInputs {
     PupilIpd ipd;
     PeripheryStatus periphery;
     FarDepthStatus far_depth; // 0023
+    DiagnosticHotkey far_depth_hotkey; // 0024: DCSVR_FARDEPTH_HOTKEY
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);

@@ -170,6 +170,23 @@ int main() {
             require(far(true, kFarDepthOn | kFarDepthHeld, C::green) == "Far depth: ON", "held field");
             require(far(true, kFarDepthOn, C::grey) == "Far depth: waiting for engine", "no engine depth yet");
             require(far(true, 0, C::grey).empty() && far(false, kFarDepthOn, C::grey).empty(), "off or absent: no line");
+            // 0024: the extended status.
+            const auto far2 = [&](std::uint64_t bits, C expected) {
+                in.far_depth = {true, bits, true};
+                C color{};
+                auto text = format_far_depth_line(in, color);
+                require(color == expected, "Far depth colour for: " + text);
+                return text;
+            };
+            in.far_depth_hotkey = {0x77, 6}; // Alt+Shift+F8
+            const auto running = kFarDepthOn | 2ULL | kFarDepthValid | (100ULL << 8) | (88ULL << 16) | (12ULL << 32);
+            require(far2(running, C::green) == "Far depth: ON, 88 fps, HUD 12%", "full gain shows just ON");
+            require(far2((running & ~(0xFFULL << 8)) | (35ULL << 8), C::green) == "Far depth: ON 35%, 88 fps, HUD 12%", "ramping gain");
+            require(far2((running & ~(0xFFULL << 32)) | (76ULL << 32), C::amber) == "Far depth: ON, 88 fps, HUD 76%", "too much taken as HUD");
+            require(far2((running & ~(0xFFULL << 32)) | (255ULL << 32), C::green) == "Far depth: ON, 88 fps", "coverage unknown");
+            require(far2(2ULL | (1ULL << 4), C::grey) == "Far depth: OFF (Alt+Shift+F8)", "switched off by its key");
+            require(far2(kFarDepthOn | 2ULL, C::grey) == "Far depth: waiting for engine", "no depth yet");
+            in.far_depth = {};
             in.far_depth = {};
         }
 

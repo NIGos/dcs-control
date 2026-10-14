@@ -223,10 +223,29 @@ std::string depth_part(const DiagnosticInputs& in, DiagnosticColor& color, bool 
 
 std::string format_far_depth_line(const DiagnosticInputs& in, DiagnosticColor& color) {
     const auto& f = in.far_depth;
-    if (!f.known || !(f.bits & kFarDepthOn)) return {};
-    if (f.bits & (kFarDepthValid | kFarDepthHeld)) { color = DiagnosticColor::green; return "Far depth: ON"; }
-    color = DiagnosticColor::grey;
-    return "Far depth: waiting for engine";
+    if (!f.known) return {};
+    // 0024: switched off by its key, so the A/B shows which side is on screen.
+    if (f.extended && (f.bits & kFarDepthKeyOff)) {
+        color = DiagnosticColor::grey;
+        const auto key = diagnostic_hotkey_label(in.far_depth_hotkey);
+        return key.empty() ? std::string("Far depth: OFF") : "Far depth: OFF (" + key + ")";
+    }
+    if (!(f.bits & kFarDepthOn)) return {};
+    if (!(f.bits & (kFarDepthValid | kFarDepthHeld))) { color = DiagnosticColor::grey; return "Far depth: waiting for engine"; }
+    color = DiagnosticColor::green;
+    std::string text = "Far depth: ON";
+    if (!f.extended) return text;
+    const auto gain = static_cast<unsigned>((f.bits >> 8) & 0xFFU);
+    const auto warped = static_cast<unsigned>((f.bits >> 16) & 0xFFFFU);
+    const auto coverage = static_cast<unsigned>((f.bits >> 32) & 0xFFU);
+    if (gain < 100U) text += " " + std::to_string(gain) + "%";
+    text += ", " + std::to_string(warped) + " fps";
+    if (coverage != 255U) {
+        text += ", HUD " + std::to_string(coverage) + "%";
+        // More than 60% of the view taken as HUD means the coverage is wrong, not the HUD.
+        if (coverage > 60U) color = DiagnosticColor::amber;
+    }
+    return text;
 }
 
 std::string format_periphery_line(const DiagnosticInputs& in, DiagnosticColor& color) {
