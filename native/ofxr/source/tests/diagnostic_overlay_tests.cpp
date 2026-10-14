@@ -133,6 +133,8 @@ int main() {
             in.ipd = {true, 6560ULL | (7742ULL << 16) | (120ULL << 32) | (1ULL << 48)};
             require(pupil(alone, C::green) == "Depth boost: x1.32 far, IPD 77.4 mm", "depth with the eye distance");
             require(pupil(on | boost, C::green) == "Pupil shift: ON, 3.2 mm; Depth x1.32 far, IPD 77.4 mm", "both with the eye distance");
+            const auto cockpit = (on | boost | kPupilSimulated) & ~(3ULL << 24) | (1ULL << 24);
+            require(pupil(cockpit, C::amber) == "Pupil shift: ON, simulated gaze; Depth x1.32 cockpit", "too long: the IPD is dropped, not cut");
             in.ipd = {true, 0};
             require(pupil(alone, C::green) == "Depth boost: x1.32 far", "eye distance not known yet");
             in.ipd = {};

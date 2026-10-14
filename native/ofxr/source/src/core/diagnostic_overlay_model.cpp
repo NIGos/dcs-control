@@ -249,6 +249,11 @@ std::string format_pupil_line(const DiagnosticInputs& in, DiagnosticColor& color
     if (!depth) return text;
     DiagnosticColor depth_color{};
     text += "; " + depth_part(in, depth_color, false);
+    // DCS Control (0019): a line too long for the panel drops the eye distance
+    // rather than being cut in the middle of it.
+    if (const auto ipd = text.find(", IPD "); ipd != std::string::npos &&
+        text.size() > diagnostic_panel_columns(kDiagnosticPanelWidth))
+        text.erase(ipd);
     // The line takes the more urgent colour of its two parts.
     if (color == DiagnosticColor::amber || depth_color == DiagnosticColor::amber) color = DiagnosticColor::amber;
     else if (color == DiagnosticColor::green || depth_color == DiagnosticColor::green) color = DiagnosticColor::green;

@@ -5421,7 +5421,10 @@ XrResult layer_create_session_impl(
             state->d3d11_device.Get(), current_layer_directory() / L"ofxr_bridge.ini",
             state->steamvr_delivery.get());
     } catch (...) {}
-    if (state->graphics_binding == SessionGraphicsBinding::d3d11 &&
+    // DCS Control (0019): with generation off ([ofxr] enabled=0, read once at
+    // instance creation) nothing would ever use this D3D12 device and its
+    // high-priority queue: the in-headset panel draws on the D3D11 device.
+    if (state->graphics_binding == SessionGraphicsBinding::d3d11 && state->menu_enabled &&
         (state->graphics_binding_capabilities & 3ULL) == 3ULL) {
         const HRESULT bridge_device_result =
             xrfg::create_d3d12_device_for_d3d11(
