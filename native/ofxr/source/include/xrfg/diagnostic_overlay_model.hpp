@@ -147,6 +147,18 @@ inline constexpr std::uint64_t kPupilOn = 1ULL << 1;
 inline constexpr std::uint64_t kPupilGaze = 1ULL << 2;
 inline constexpr std::uint64_t kPupilSimulated = 1ULL << 3;
 inline constexpr std::uint64_t kPupilRestored = 1ULL << 4;
+// DCS Control (0017): Depth boost, carried by the same layer. Bit 5 on (enabled
+// and not switched off in flight), bit 6 the gaze carries each eye's vergence,
+// bit 7 the pupil correction is off in the profile (the layer runs for Depth
+// boost only), bits 16-23 the render IPD scale as round((s - 1) * 100), bits
+// 24-25 the fixation (1 cockpit, 2 far), bit 26 Depth boost enabled in the
+// profile, bit 27 the focus views share one gaze (no depth). A layer without
+// Depth boost leaves them 0: the 0015 line is unchanged.
+inline constexpr std::uint64_t kDepthOn = 1ULL << 5;
+inline constexpr std::uint64_t kDepthSource = 1ULL << 6;
+inline constexpr std::uint64_t kPupilDisabled = 1ULL << 7;
+inline constexpr std::uint64_t kDepthEnabled = 1ULL << 26;
+inline constexpr std::uint64_t kDepthConstant = 1ULL << 27;
 
 struct DiagnosticInputs {
     float output_fps{};        // what the overlay's counter shows
@@ -166,6 +178,8 @@ struct DiagnosticInputs {
     // DCS Control (0015): the pupil shift layer and its in-flight switch.
     PupilStatus pupil;
     DiagnosticHotkey pupil_hotkey;
+    // DCS Control (0017): Depth boost's in-flight switch (DCSVR_DEPTH_HOTKEY).
+    DiagnosticHotkey depth_hotkey;
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
@@ -180,6 +194,12 @@ struct DiagnosticInputs {
 [[nodiscard]] std::string format_engine_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS Control (0015): "Pupil shift: ON, 3.2 mm" green, "Pupil shift: no gaze"
 // amber, "Pupil shift: OFF (Ctrl+Shift+F10)" grey. Empty without the layer.
+// 0017: with Depth boost on the same line, "Pupil shift: ON, 3.2 mm; Depth
+// x1.32 far"; Depth boost alone, "Depth boost: x1.32 far" green, "Depth
+// boost: x1.00 cockpit" green, "Depth boost: waiting" grey (no per-eye
+// vergence seen yet), "Depth boost: no depth (shared gaze)" amber, "Depth
+// boost: OFF (Alt+Shift+F10)" grey. One line either way: the panel's height
+// is unchanged.
 [[nodiscard]] std::string format_pupil_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS VR Control (0007): "VRAM 28.4 / 32.0 GB" - what every process has
 // resident in the adapter's dedicated memory against that memory, where the

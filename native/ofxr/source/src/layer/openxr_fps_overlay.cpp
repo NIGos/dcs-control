@@ -126,6 +126,7 @@ struct OpenXrFpsOverlay::Impl {
     HMODULE pupil_module{};
     std::uint64_t next_pupil_lookup_ms{};
     DiagnosticHotkey pupil_hotkey;
+    DiagnosticHotkey depth_hotkey; // DCS Control (0017)
     std::uint64_t next_status_open_ms{};
 
     ~Impl() {
@@ -382,6 +383,7 @@ struct OpenXrFpsOverlay::Impl {
 
     void read_pupil(DiagnosticInputs& inputs) {
         inputs.pupil_hotkey = pupil_hotkey;
+        inputs.depth_hotkey = depth_hotkey;
         if (!pupil_status) {
             const auto tick = GetTickCount64();
             if (tick < next_pupil_lookup_ms) return;
@@ -512,6 +514,7 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
     if (!parse_diagnostic_hotkey(environment("DCSVR_DIAG_HOTKEY"), impl_->hotkey)) impl_->hotkey = {};
     if (!parse_diagnostic_hotkey(environment("DCSVR_ENGINE_HOTKEY"), impl_->engine_hotkey)) impl_->engine_hotkey = {};
     if (!parse_diagnostic_hotkey(environment("DCSVR_PUPIL_HOTKEY"), impl_->pupil_hotkey)) impl_->pupil_hotkey = {};
+    if (!parse_diagnostic_hotkey(environment("DCSVR_DEPTH_HOTKEY"), impl_->depth_hotkey)) impl_->depth_hotkey = {};
     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
 }
 OpenXrFpsOverlay::~OpenXrFpsOverlay() = default;

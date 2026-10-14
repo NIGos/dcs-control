@@ -108,6 +108,26 @@ int main() {
             require(pupil(0, C::grey) == "Pupil shift: starting", "pupil not ready");
             const auto with = [&](bool known) { in.pupil = {known, on}; return format_diagnostic_lines(in).size(); };
             require(with(true) == with(false) + 1, "the pupil line is added only with the layer");
+
+            // DCS Control (0017): Depth boost on the same line, or alone.
+            in.depth_hotkey = {0x79, 6}; // Alt+Shift+F10
+            const auto boost = kDepthEnabled | kDepthOn | kDepthSource | (32ULL << 16) | (2ULL << 24);
+            require(pupil(on | boost, C::green) == "Pupil shift: ON, 3.2 mm; Depth x1.32 far", "both");
+            require(pupil(on | (boost & ~(0xFFULL << 16) & ~(3ULL << 24)) | (1ULL << 24), C::green) == "Pupil shift: ON, 3.2 mm; Depth x1.00 cockpit", "both, cockpit");
+            require(pupil(on | (boost & ~kDepthOn), C::green) == "Pupil shift: ON, 3.2 mm; Depth OFF", "depth switched off");
+            require(pupil(on | (boost | kDepthConstant), C::amber) == "Pupil shift: ON, 3.2 mm; Depth no depth", "shared gaze");
+            const auto alone = kPupilRunning | kPupilDisabled | kPupilRestored | boost;
+            require(pupil(alone, C::green) == "Depth boost: x1.32 far", "depth alone");
+            require(pupil((alone & ~(0xFFULL << 16)) | (5ULL << 16), C::green) == "Depth boost: x1.05 far", "two decimals");
+            require(pupil(alone & ~kDepthSource, C::grey) == "Depth boost: waiting", "no vergence yet");
+            require(pupil(alone | kDepthConstant, C::amber) == "Depth boost: no depth (shared gaze)", "no depth");
+            require(pupil(alone & ~kDepthOn, C::grey) == "Depth boost: OFF (Alt+Shift+F10)", "depth off in flight");
+            require(pupil(kPupilDisabled | kDepthEnabled, C::grey) == "Depth boost: starting", "depth not ready");
+            in.pupil = {true, kPupilRunning | kPupilDisabled};
+            C none{};
+            require(format_pupil_line(in, none).empty(), "neither: no line");
+            const auto lines = [&](std::uint64_t bits) { in.pupil = {true, bits}; return format_diagnostic_lines(in).size(); };
+            require(lines(on | boost) == lines(on) && lines(alone) == lines(on), "one line either way");
         }
 
         // Hotkey: same format as DCSVR_NR_HOTKEY.
