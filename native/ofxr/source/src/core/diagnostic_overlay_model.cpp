@@ -216,7 +216,7 @@ std::string depth_part(const DiagnosticInputs& in, DiagnosticColor& color, bool 
         if (d.bits & kDualCameraOn) text += " (dual camera)";
         else if (!(d.bits & (kDualCameraPaused | kDualCameraWaiting | kDualCameraObserve)) && percent > 0U) {
             color = DiagnosticColor::amber;
-            text += ", dual camera not patching";
+            text += ", no dual camera";
         }
     }
     // DCS Control (0018): the eye distance rendered now, in tenths of a mm.

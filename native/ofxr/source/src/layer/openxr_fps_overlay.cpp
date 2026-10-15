@@ -125,7 +125,6 @@ struct OpenXrFpsOverlay::Impl {
     EngineStatusFn dual_camera_status{};
     HMODULE dual_camera_module{};
     std::uint64_t next_dual_camera_lookup_ms{};
-    DiagnosticHotkey dual_camera_hotkey;
     // DCS Control (0015): the pupil shift layer's status export, looked up the same way.
     EngineStatusFn pupil_status{};
     HMODULE pupil_module{};
@@ -470,7 +469,6 @@ struct OpenXrFpsOverlay::Impl {
 
     // DCS Control (0025): an older DcsQvCull.dll has no such export; the line is then left out.
     void read_dual_camera(DiagnosticInputs& inputs) {
-        inputs.dual_camera_hotkey = dual_camera_hotkey;
         if (!dual_camera_status) {
             const auto tick = GetTickCount64();
             if (tick < next_dual_camera_lookup_ms) return;
@@ -606,8 +604,6 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
     if (!parse_diagnostic_hotkey(environment("DCSVR_PUPIL_HOTKEY"), impl_->pupil_hotkey)) impl_->pupil_hotkey = {};
     if (!parse_diagnostic_hotkey(environment("DCSVR_DEPTH_HOTKEY"), impl_->depth_hotkey)) impl_->depth_hotkey = {};
     if (!parse_diagnostic_hotkey(environment("DCSVR_FARDEPTH_HOTKEY"), impl_->far_depth_hotkey)) impl_->far_depth_hotkey = {};
-    // The module's own default (DcsQvCull.ini [Perception] CockpitTrueIpdToggle=118:6) when DCS Control names none.
-    if (!parse_diagnostic_hotkey(environment("DCSVR_DUALCAM_HOTKEY"), impl_->dual_camera_hotkey)) impl_->dual_camera_hotkey = {0x76, 6};
     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
 }
 OpenXrFpsOverlay::~OpenXrFpsOverlay() = default;

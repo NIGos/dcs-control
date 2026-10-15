@@ -242,7 +242,6 @@ struct DiagnosticInputs {
     FarDepthStatus far_depth; // 0023
     DiagnosticHotkey far_depth_hotkey; // 0024: DCSVR_FARDEPTH_HOTKEY
     DualCameraStatus dual_camera; // 0025
-    DiagnosticHotkey dual_camera_hotkey; // 0025: DCSVR_DUALCAM_HOTKEY, else Alt+Shift+F7
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
@@ -266,8 +265,8 @@ struct DiagnosticInputs {
 [[nodiscard]] std::string format_pupil_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS Control (0026): with the dual camera configured (DcsQvCull_DualCameraStatus)
 // the Depth part says "(dual camera)" while it draws the cockpit at the true eye
-// distance, and turns amber with ", dual camera not patching" when Depth boost
-// boosts but the cockpit is not corrected.
+// distance, and turns amber with ", no dual camera" when Depth boost boosts but
+// the cockpit is not corrected (0027: short enough for the panel with Pupil shift).
 // DCS Control (0018): with PupilShift_Ipd() the Depth part names the eye
 // distance rendered now, "Depth boost: x1.18 far, IPD 77.4 mm". And the
 // periphery line: "Periphery: ON 0.50, 88 fps" green, "Periphery: ON, not

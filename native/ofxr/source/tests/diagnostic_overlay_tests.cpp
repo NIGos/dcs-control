@@ -188,11 +188,16 @@ int main() {
                 d.dual_camera = {true, kDualCameraConfigured | kDualCameraOn | (130ULL << 8) | (88ULL << 16)};
                 require(format_pupil_line(d, color) == "Depth boost: x1.30 far (dual camera)" && color == C::green, "dual camera on");
                 d.dual_camera = {true, kDualCameraConfigured};
-                require(format_pupil_line(d, color) == "Depth boost: x1.30 far, dual camera not patching" && color == C::amber, "boosting without the dual camera");
+                require(format_pupil_line(d, color) == "Depth boost: x1.30 far, no dual camera" && color == C::amber, "boosting without the dual camera");
                 d.dual_camera = {true, kDualCameraConfigured | kDualCameraWaiting};
                 require(format_pupil_line(d, color) == "Depth boost: x1.30 far" && color == C::green, "waiting for Depth boost's scale");
                 const auto lines = format_diagnostic_lines(d);
                 for (const auto& line : lines) require(line.text.rfind("Dual camera", 0) != 0, "no separate line");
+                // 0027: with Pupil shift too, the warning still fits the panel.
+                d.pupil.bits = (d.pupil.bits & ~kPupilDisabled) | (31ULL << 8);
+                d.dual_camera = {true, kDualCameraConfigured};
+                const auto both = format_pupil_line(d, color);
+                require(both.size() <= diagnostic_panel_columns(kDiagnosticPanelWidth) && both.find("no dual camera") != std::string::npos, "fits with Pupil shift: " + both);
             }
             const auto running = kFarDepthOn | 2ULL | kFarDepthValid | (100ULL << 8) | (88ULL << 16) | (12ULL << 32);
             require(far2(running, C::green) == "Far depth: ON, 88 fps, HUD 12%", "full gain shows just ON");
