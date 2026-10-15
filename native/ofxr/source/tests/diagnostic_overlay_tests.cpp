@@ -179,24 +179,21 @@ int main() {
                 return text;
             };
             in.far_depth_hotkey = {0x77, 6}; // Alt+Shift+F8
-            // DCS Control (0025): the Dual camera line.
-            const auto dual = [&](bool known, std::uint64_t bits, C expected) {
-                in.dual_camera = {known, bits};
+            // DCS Control (0026): the dual camera inside the Depth boost line.
+            {
+                DiagnosticInputs d{};
+                d.pupil = {true, kPupilRunning | kPupilDisabled | kDepthEnabled | kDepthOn | kDepthSource | (30ULL << 16) | (2ULL << 24)};
                 C color{};
-                auto text = format_dual_camera_line(in, color);
-                if (!text.empty()) require(color == expected, "Dual camera colour for: " + text);
-                return text;
-            };
-            in.dual_camera_hotkey = {0x76, 6}; // Alt+Shift+F7
-            const auto patching = kDualCameraConfigured | kDualCameraOn | (140ULL << 8) | (88ULL << 16);
-            require(dual(true, patching, C::green) == "Dual camera: ON x1.40, 88 fps", "dual camera on");
-            require(dual(true, (patching & ~(0xFFULL << 8)) | (105ULL << 8), C::green) == "Dual camera: ON x1.05, 88 fps", "small scale");
-            require(dual(true, kDualCameraConfigured | kDualCameraPaused, C::grey) == "Dual camera: paused (Alt+Shift+F7)", "paused by its key");
-            require(dual(true, kDualCameraConfigured | kDualCameraWaiting, C::grey) == "Dual camera: waiting for Depth boost", "waiting");
-            require(dual(true, kDualCameraConfigured | kDualCameraObserve, C::grey) == "Dual camera: observing", "observe");
-            require(dual(true, kDualCameraConfigured, C::amber) == "Dual camera: not patching", "not patching");
-            require(dual(true, 0, C::grey).empty() && dual(false, patching, C::grey).empty(), "not configured or absent: no line");
-            in.dual_camera = {};
+                require(format_pupil_line(d, color) == "Depth boost: x1.30 far" && color == C::green, "no dual camera: as before");
+                d.dual_camera = {true, kDualCameraConfigured | kDualCameraOn | (130ULL << 8) | (88ULL << 16)};
+                require(format_pupil_line(d, color) == "Depth boost: x1.30 far (dual camera)" && color == C::green, "dual camera on");
+                d.dual_camera = {true, kDualCameraConfigured};
+                require(format_pupil_line(d, color) == "Depth boost: x1.30 far, dual camera not patching" && color == C::amber, "boosting without the dual camera");
+                d.dual_camera = {true, kDualCameraConfigured | kDualCameraWaiting};
+                require(format_pupil_line(d, color) == "Depth boost: x1.30 far" && color == C::green, "waiting for Depth boost's scale");
+                const auto lines = format_diagnostic_lines(d);
+                for (const auto& line : lines) require(line.text.rfind("Dual camera", 0) != 0, "no separate line");
+            }
             const auto running = kFarDepthOn | 2ULL | kFarDepthValid | (100ULL << 8) | (88ULL << 16) | (12ULL << 32);
             require(far2(running, C::green) == "Far depth: ON, 88 fps, HUD 12%", "full gain shows just ON");
             require(far2((running & ~(0xFFULL << 8)) | (35ULL << 8), C::green) == "Far depth: ON 35%, 88 fps, HUD 12%", "ramping gain");

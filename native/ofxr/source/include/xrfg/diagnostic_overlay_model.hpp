@@ -264,6 +264,10 @@ struct DiagnosticInputs {
 // boost: OFF (Alt+Shift+F10)" grey. One line either way: the panel's height
 // is unchanged.
 [[nodiscard]] std::string format_pupil_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+// DCS Control (0026): with the dual camera configured (DcsQvCull_DualCameraStatus)
+// the Depth part says "(dual camera)" while it draws the cockpit at the true eye
+// distance, and turns amber with ", dual camera not patching" when Depth boost
+// boosts but the cockpit is not corrected.
 // DCS Control (0018): with PupilShift_Ipd() the Depth part names the eye
 // distance rendered now, "Depth boost: x1.18 far, IPD 77.4 mm". And the
 // periphery line: "Periphery: ON 0.50, 88 fps" green, "Periphery: ON, not
@@ -276,11 +280,6 @@ struct DiagnosticInputs {
 // is held for a frame), "Far depth: waiting for engine" grey while it is on
 // without depth. Empty when Far depth is off or the export is absent.
 [[nodiscard]] std::string format_far_depth_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
-// DCS Control (0025): "Dual camera: ON x1.40, 88 fps" green, "Dual camera: paused
-// (Alt+Shift+F7)" grey, "Dual camera: waiting for Depth boost" grey, "Dual
-// camera: observing" grey, "Dual camera: not patching" amber (on, with Depth
-// boost, but no frame patched). Empty when it is not configured.
-[[nodiscard]] std::string format_dual_camera_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS VR Control (0007): "VRAM 28.4 / 32.0 GB" - what every process has
 // resident in the adapter's dedicated memory against that memory, where the
 // adapter-wide figure can be read, followed by this process's own usage and
@@ -292,7 +291,7 @@ struct DiagnosticInputs {
 [[nodiscard]] std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& inputs);
 
 inline constexpr std::uint32_t kDiagnosticPanelWidth = 768;
-inline constexpr std::uint32_t kDiagnosticPanelHeight = 236; // DCS Control (0018, 0023, 0025): three more lines
+inline constexpr std::uint32_t kDiagnosticPanelHeight = 216; // DCS Control (0018, 0023): two more lines (0026: the dual camera shares Depth boost's)
 // Characters per line at the panel's fixed glyph scale; longer lines are cut.
 [[nodiscard]] std::size_t diagnostic_panel_columns(std::uint32_t width) noexcept;
 // Premultiplied RGBA (or BGRA) with a translucent dark background.

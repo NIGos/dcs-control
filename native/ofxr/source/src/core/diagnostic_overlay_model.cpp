@@ -211,6 +211,14 @@ std::string depth_part(const DiagnosticInputs& in, DiagnosticColor& color, bool 
     color = DiagnosticColor::green;
     auto text = name + "x" + std::to_string(1U + percent / 100) + "." + (hundredths.size() < 2 ? "0" : "") + hundredths +
         (fixation == 2U ? " far" : fixation == 1U ? " cockpit" : "");
+    // DCS Control (0026): the engine's dual camera keeps the cockpit at the true eye distance.
+    if (const auto& d = in.dual_camera; d.known && (d.bits & kDualCameraConfigured)) {
+        if (d.bits & kDualCameraOn) text += " (dual camera)";
+        else if (!(d.bits & (kDualCameraPaused | kDualCameraWaiting | kDualCameraObserve)) && percent > 0U) {
+            color = DiagnosticColor::amber;
+            text += ", dual camera not patching";
+        }
+    }
     // DCS Control (0018): the eye distance rendered now, in tenths of a mm.
     const auto rendered = static_cast<unsigned>((in.ipd.bits >> 16) & 0xFFFFU);
     if (in.ipd.known && rendered > 0U) {
@@ -246,25 +254,6 @@ std::string format_far_depth_line(const DiagnosticInputs& in, DiagnosticColor& c
         if (coverage > 60U) color = DiagnosticColor::amber;
     }
     return text;
-}
-
-std::string format_dual_camera_line(const DiagnosticInputs& in, DiagnosticColor& color) {
-    const auto& d = in.dual_camera;
-    if (!d.known || !(d.bits & kDualCameraConfigured)) return {};
-    color = DiagnosticColor::grey;
-    if (d.bits & kDualCameraPaused) {
-        const auto key = diagnostic_hotkey_label(in.dual_camera_hotkey);
-        return key.empty() ? std::string("Dual camera: paused") : "Dual camera: paused (" + key + ")";
-    }
-    if (d.bits & kDualCameraObserve) return "Dual camera: observing";
-    if (d.bits & kDualCameraWaiting) return "Dual camera: waiting for Depth boost";
-    if (!(d.bits & kDualCameraOn)) { color = DiagnosticColor::amber; return "Dual camera: not patching"; }
-    const auto scale = static_cast<unsigned>((d.bits >> 8) & 0xFFU);
-    const auto frames = static_cast<unsigned>((d.bits >> 16) & 0xFFFFU);
-    const auto hundredths = std::to_string(scale % 100U);
-    color = DiagnosticColor::green;
-    return "Dual camera: ON x" + std::to_string(scale / 100U) + "." + (hundredths.size() < 2 ? "0" : "") + hundredths +
-        ", " + std::to_string(frames) + " fps";
 }
 
 std::string format_periphery_line(const DiagnosticInputs& in, DiagnosticColor& color) {
@@ -329,9 +318,6 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
     DiagnosticLine far_depth; // 0023
     far_depth.text = format_far_depth_line(in, far_depth.color);
     if (!far_depth.text.empty()) lines.push_back(std::move(far_depth));
-    DiagnosticLine dual_camera; // 0025
-    dual_camera.text = format_dual_camera_line(in, dual_camera.color);
-    if (!dual_camera.text.empty()) lines.push_back(std::move(dual_camera));
     lines.push_back({"App " + whole(in.app_fps) + " fps -> out " + whole(in.output_fps) + " fps",
         DiagnosticColor::white});
     if (in.show_vram) { // 0007
