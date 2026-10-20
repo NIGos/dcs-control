@@ -1142,6 +1142,16 @@ inline constexpr Nanoseconds kSceneChangeGap = 1 * kSecond;
 // kQuiet (adaptive control's scene settle) in which a wait that runs out
 // keeps waiting instead: a mission's first frames, or a presenter's first,
 // may take that long.
+//
+// DCS Control (0040): and in flight. In the pipelined presenter mode none of
+// those comes after a single hitch of the runtime's (one xrEndFrame over
+// half a second), so frame generation stayed off until the next mission. The
+// frames passed through meanwhile still go through the presenter, with
+// bounded waits for it to drain and to hand their frame to the runtime: once
+// kHealthyFrames of them in a row did both within kHealthyWait, and at least
+// rearm_delay() has passed since the trip (2 s, doubled with each trip this
+// session, at most 64 s, so a runtime that keeps hitching is not chased),
+// the latch is re-armed.
 enum class StallVerdict : std::uint32_t {
     keep_waiting = 0,
     tripped = 1,  // the latch tripped now: the caller logs it, once
@@ -1152,10 +1162,19 @@ struct GenerationStall {
     static constexpr Nanoseconds kWaitBound = 500 * kMillisecond;
     static constexpr Nanoseconds kStalledWaitBound = 250 * kMillisecond;
     static constexpr Nanoseconds kQuiet = 2 * kSecond;
+    // DCS Control (0040).
+    static constexpr std::uint32_t kHealthyFrames = 90;
+    static constexpr Nanoseconds kHealthyWait = 50 * kMillisecond;
+    static constexpr Nanoseconds kRearmDelay = 2 * kSecond;
+    static constexpr std::uint32_t kRearmDelayDoublings = 5; // 64 s
 
     bool stalled{};
     std::uint32_t trips{};
     Nanoseconds quiet_until{-1};
+    // DCS Control (0040): when the latch last tripped, and the passed-through
+    // frames since whose waits were all well within the bound.
+    Nanoseconds tripped_at{};
+    std::uint32_t healthy_frames{};
 
     [[nodiscard]] Nanoseconds wait_bound() const noexcept {
         return stalled ? kStalledWaitBound : kWaitBound;
@@ -1163,6 +1182,7 @@ struct GenerationStall {
     // A bounded wait ran out at `now`.
     [[nodiscard]] StallVerdict timed_out(Nanoseconds now) noexcept {
         if (stalled) {
+            healthy_frames = 0; // DCS Control (0040)
             return StallVerdict::stalled;
         }
         if (now < quiet_until) {
@@ -1170,11 +1190,38 @@ struct GenerationStall {
         }
         stalled = true;
         ++trips;
+        tripped_at = now; // DCS Control (0040)
+        healthy_frames = 0;
         return StallVerdict::tripped;
     }
     void rearm(Nanoseconds now) noexcept {
         stalled = false;
         quiet_until = now + kQuiet;
+        healthy_frames = 0; // DCS Control (0040)
+    }
+    // DCS Control (0040): how long a trip holds at least, doubled with each
+    // trip after the first.
+    [[nodiscard]] Nanoseconds rearm_delay() const noexcept {
+        const std::uint32_t doublings =
+            std::min<std::uint32_t>(trips > 0 ? trips - 1 : 0, kRearmDelayDoublings);
+        return kRearmDelay << doublings;
+    }
+    // DCS Control (0040): a frame passed through while stalled, all its
+    // bounded waits held (`waits_held`), together `waited` long. True when
+    // the latch should be re-armed now (the caller re-arms and logs it).
+    [[nodiscard]] bool passed_through(Nanoseconds now, Nanoseconds waited, bool waits_held) noexcept {
+        if (!stalled) {
+            healthy_frames = 0;
+            return false;
+        }
+        if (!waits_held || waited < 0 || waited > kHealthyWait) {
+            healthy_frames = 0;
+            return false;
+        }
+        if (healthy_frames < kHealthyFrames) {
+            ++healthy_frames;
+        }
+        return healthy_frames >= kHealthyFrames && now - tripped_at >= rearm_delay();
     }
 };
 
@@ -1218,6 +1265,15 @@ template <typename Condition, typename Lock, typename Predicate,
 // jitter). Nothing when either release is missing, out of order, or the
 // interval implausible - no longer than the synthetics need, or more than
 // twice the cadence - and the caller keeps its own answer. Clamped to [0, 1].
+//
+// DCS Control (0040): `previous_frames`, where known (not 0), is the previous
+// frame's own cadence. The interval between the two releases is the previous
+// frame's hold - its cadence - not the current one's, so across a change of
+// cadence (adaptive cadence's 2 <-> 3, or a 2X <-> 3X switch) the regular
+// interval read as a late or early frame: 3 -> 2 put the synthetic at 2/3
+// instead of 1/2, and 2 -> 3 flipped between 0.05 and 1/3 on a release's
+// jitter. The regular cadence, and the twice-the-cadence bound, are the
+// previous frame's; the synthetics' own positions stay the current frame's.
 inline constexpr Nanoseconds kRegularBandDivisor = 4; // a quarter period
 
 [[nodiscard]] inline std::optional<float> measured_interpolation_fraction(
@@ -1225,13 +1281,15 @@ inline constexpr Nanoseconds kRegularBandDivisor = 4; // a quarter period
     Nanoseconds current_release,
     Nanoseconds period,
     std::uint32_t frames,
-    std::uint32_t index) noexcept {
+    std::uint32_t index,
+    std::uint32_t previous_frames = 0) noexcept {
     if (period <= 0 || frames < 2 || index + 1 >= frames ||
         previous_release <= 0 || current_release <= previous_release) {
         return std::nullopt;
     }
     const Nanoseconds interval = current_release - previous_release;
-    const Nanoseconds cadence = period * static_cast<Nanoseconds>(frames);
+    const Nanoseconds cadence = period *
+        static_cast<Nanoseconds>(previous_frames != 0 ? previous_frames : frames);
     if (interval <= period * static_cast<Nanoseconds>(frames - 1) ||
         interval > cadence * 2) {
         return std::nullopt;

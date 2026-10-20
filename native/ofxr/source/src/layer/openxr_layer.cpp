@@ -580,6 +580,10 @@ struct ProjectionSnapshot {
     // poseQpc, steady clock ns; 0 not known). Only under `[ofxr]
     // slot_content_time`.
     std::int64_t slot_content_ns{};
+    // DCS Control (0040): the frame's own cadence (presenter frames it was
+    // held for: frames_per_frame), 0 not known; the next frame's measured
+    // fraction compares the release interval with it.
+    std::uint32_t frames{};
 };
 
 struct ProjectionViewReference {
@@ -1492,7 +1496,9 @@ struct SessionState {
     // calls while the application observes a virtual half-rate loop.
     std::mutex presenter_mutex;
     std::condition_variable presenter_condition;
-    std::mutex presenter_content_mutex;
+    // DCS Control (0040): timed, so the application's takes of it can be
+    // bounded (lock_presenter_content_bounded).
+    std::timed_mutex presenter_content_mutex;
     std::deque<std::shared_ptr<PresenterSubmission>> presenter_submissions;
     std::shared_ptr<GeneratedFrameEndInfo> presenter_last_frame;
     std::thread presenter_thread;
@@ -2725,7 +2731,7 @@ void stop_continuous_presenter(
 struct PresenterResourceLifetimeGuard {
     explicit PresenterResourceLifetimeGuard(const std::shared_ptr<SessionState>& state);
     std::unique_lock<std::mutex> frame_lock;
-    std::unique_lock<std::mutex> content_lock;
+    std::unique_lock<std::timed_mutex> content_lock;
 };
 void schedule_generation_quarantine(
     const std::shared_ptr<SessionState>& state,
@@ -11180,6 +11186,7 @@ enum class PresenterWaitKind : std::uint64_t {
     idle = 2,
     submission = 3,
     pair = 4,
+    content = 5, // DCS Control (0040): presenter_content_mutex
 };
 
 // Waits on presenter_condition, presenter_mutex held through `lock`, until
@@ -11213,8 +11220,9 @@ template <typename Predicate>
 // result=950: an application wait for the presenter ran out and generation
 // fails open until a scene change, a new presenter or the runtime focusing
 // the session again. a= which wait (1 capacity, 2 idle, 3 a submission, 4
-// the once-per-pair hold), b= its bound in milliseconds, c= trips this
-// session. Never under presenter_mutex.
+// the once-per-pair hold, 5 the presenter's content lock - DCS Control
+// 0040), b= its bound in milliseconds, c= trips this session. Never under
+// presenter_mutex.
 void log_generation_stall(PresenterWaitKind kind, std::uint32_t trips) noexcept {
     xrfg::bridge_flight_logger().event(
         xrfg::BridgeFlightOperation::presenter_transition,
@@ -11225,9 +11233,53 @@ void log_generation_stall(PresenterWaitKind kind, std::uint32_t trips) noexcept 
         trips);
 }
 
+// DCS Control (0040): takes presenter_content_mutex into `lock`, bounded as the
+// waits for the presenter are (GenerationStall::wait_bound, the quiet period
+// riding out a long one). The presenter holds it across the runtime's
+// xrEndFrame, so a presenter wedged in there held the application's thread
+// with it for good. False when the bound gave up: the latch has tripped
+// (logged here, result=950 a= 5, once) and the caller fails open, touching
+// nothing the lock guards. Neither presenter_mutex nor the content lock may
+// be held by the caller (presenter_mutex is taken between tries).
+[[nodiscard]] bool lock_presenter_content_bounded(
+    SessionState& state, std::unique_lock<std::timed_mutex>& lock) {
+    lock = std::unique_lock<std::timed_mutex>(
+        state.presenter_content_mutex, std::defer_lock);
+    for (;;) {
+        xrfg::latency::Nanoseconds bound = 0;
+        {
+            std::scoped_lock presenter_lock(state.presenter_mutex);
+            bound = state.generation_stall.wait_bound();
+        }
+        if (lock.try_lock_for(std::chrono::nanoseconds(bound))) {
+            return true;
+        }
+        xrfg::latency::StallVerdict verdict{};
+        std::uint32_t trips = 0;
+        {
+            std::scoped_lock presenter_lock(state.presenter_mutex);
+            verdict = state.generation_stall.timed_out(
+                steady_nanoseconds(std::chrono::steady_clock::now()));
+            if (verdict == xrfg::latency::StallVerdict::tripped) {
+                state.generation_stalled = true;
+                ++state.generation_stall_serial;
+            }
+            trips = state.generation_stall.trips;
+        }
+        if (verdict == xrfg::latency::StallVerdict::keep_waiting) {
+            continue;
+        }
+        if (verdict == xrfg::latency::StallVerdict::tripped) {
+            log_generation_stall(PresenterWaitKind::content, trips);
+        }
+        return false;
+    }
+}
+
 // Re-arms the latch: a scene change, a new presenter, the session focused
 // again. presenter_mutex held. result=951 when it was tripped (a= what
-// re-armed it: 1 scene change, 2 presenter, 3 focus), logged by the caller.
+// re-armed it: 1 scene change, 2 presenter, 3 focus, 4 in flight - DCS
+// Control 0040, see note_stalled_pass_through), logged by the caller.
 [[nodiscard]] bool rearm_generation_stall_locked(SessionState& state) noexcept {
     const bool was_stalled = state.generation_stall.stalled;
     state.generation_stall.rearm(
@@ -11239,6 +11291,31 @@ void log_generation_stall(PresenterWaitKind kind, std::uint32_t trips) noexcept 
 void log_generation_stall_rearmed(std::uint64_t by) noexcept {
     xrfg::bridge_flight_logger().event(
         xrfg::BridgeFlightOperation::presenter_transition, 951, by, 0, 0);
+}
+
+// DCS Control (0040): a frame passed through the presenter while the latch is
+// tripped, `waited` long in all, its bounded waits all held (`waits_held`).
+// Enough such frames in a row, well within the bound, and long enough after
+// the trip, re-arm the latch in flight (xrfg::latency::GenerationStall::
+// passed_through; result=951 with a= 4). Takes presenter_mutex.
+void note_stalled_pass_through(
+    SessionState& state, std::chrono::nanoseconds waited, bool waits_held) noexcept {
+    try {
+        bool rearmed = false;
+        {
+            std::scoped_lock lock(state.presenter_mutex);
+            if (state.generation_stall.passed_through(
+                    steady_nanoseconds(std::chrono::steady_clock::now()),
+                    static_cast<xrfg::latency::Nanoseconds>(waited.count()),
+                    waits_held)) {
+                rearmed = rearm_generation_stall_locked(state);
+            }
+        }
+        if (rearmed) {
+            log_generation_stall_rearmed(4);
+        }
+    } catch (...) {
+    }
 }
 
 // DCS Control (0016): the 3X pacing state that belongs to one presenter, one
@@ -11448,7 +11525,10 @@ void stop_continuous_presenter(
 // DCS Control (0032): `frames`, where given, is the frame's own cadence
 // under adaptive cadence (1, 2 or 3 presenter frames); 0 is the multiplier,
 // as before.
-void wait_for_presenter_pair(
+// DCS Control (0040): true when the hold's bound ran out (the stall latch
+// tripped then, or had before), for the caller to branch on: the latch
+// itself may be re-armed (the session focused) before it reads it.
+[[nodiscard]] bool wait_for_presenter_pair(
     const std::shared_ptr<SessionState>& state,
     std::uint32_t frames = 0) noexcept {
     try {
@@ -11491,11 +11571,11 @@ void wait_for_presenter_pair(
             if (stall_tripped) {
                 log_generation_stall(PresenterWaitKind::pair, trips);
             }
-            return;
+            return true;
         }
         if (XR_FAILED(state->presenter_failure) ||
             state->presenter_stop_requested) {
-            return;
+            return false;
         }
         // Diagnostic only, and the number this hold is judged by. Assigning
         // the presenter's serial rather than advancing by the pair means an
@@ -11635,11 +11715,16 @@ void wait_for_presenter_pair(
             served);
     } catch (...) {
     }
+    return false;
 }
 
 // DCS Control (0029): bounded. Past the bound it returns XR_SUCCESS with
 // the stall latch tripped (generation_stalled): the frame goes on, and the
 // caller passes it through instead of generating.
+// DCS Control (0040): XR_TIMEOUT_EXPIRED (a success code) past the bound, for
+// the caller to branch on: a re-arm (the session focused) between the
+// timeout and the caller's read of generation_stalled cleared the latch, and
+// the frame went on without the room it waited for.
 [[nodiscard]] XrResult wait_for_presenter_capacity(
     const std::shared_ptr<SessionState>& state,
     std::size_t maximum_outstanding) noexcept {
@@ -11659,7 +11744,7 @@ void wait_for_presenter_pair(
             if (stall_tripped) {
                 log_generation_stall(PresenterWaitKind::capacity, trips);
             }
-            return XR_SUCCESS;
+            return XR_TIMEOUT_EXPIRED; // DCS Control (0040)
         }
         if (XR_FAILED(state->presenter_failure)) {
             return state->presenter_failure;
@@ -11720,7 +11805,14 @@ PresenterResourceLifetimeGuard::PresenterResourceLifetimeGuard(
         // The content lock must be acquired AFTER the drain: the presenter
         // needs it to complete the very submissions we are waiting for.
         static_cast<void>(wait_for_presenter_idle(state, false));
-        content_lock = std::unique_lock<std::mutex>(state->presenter_content_mutex);
+        // DCS Control (0040): bounded first, so a presenter wedged in the
+        // runtime trips the latch and is logged (result=950 a= 5); then on
+        // without a bound, as before: the caller is about to destroy what
+        // the presenter may still be using, so failing open is not an
+        // option here.
+        if (!lock_presenter_content_bounded(*state, content_lock)) {
+            content_lock.lock();
+        }
         std::scoped_lock lock(state->presenter_mutex);
         state->presenter_last_frame.reset();
         state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
@@ -11766,7 +11858,9 @@ enqueue_presenter_submission(
 // back out of the queue if the presenter has not reached it yet. One the
 // presenter has already taken is being handed to the runtime and is waited
 // for as before: returning would leave the runtime reading freed memory.
-// `ran_out`, where given, is set when the bound ran out.
+// `ran_out`, where given, is set when the bound ran out and the borrowed
+// frame was taken back out of the queue (DCS Control 0040: not when the
+// presenter had it and it completed).
 [[nodiscard]] XrResult wait_for_presenter_submission(
     const std::shared_ptr<SessionState>& state,
     const std::shared_ptr<PresenterSubmission>& request,
@@ -11781,11 +11875,13 @@ enqueue_presenter_submission(
         bool stall_tripped = false;
         if (!wait_presenter_bounded(*state, lock, done, stall_tripped)) {
             bool released = request->owned_frame != nullptr;
+            bool erased = false; // DCS Control (0040)
             if (!released) {
                 auto& queue = state->presenter_submissions;
                 const auto queued = std::find(queue.begin(), queue.end(), request);
                 if (queued != queue.end()) {
                     queue.erase(queued);
+                    erased = true;
                     if (state->outstanding_presenter_submissions != 0) {
                         --state->outstanding_presenter_submissions;
                     }
@@ -11797,7 +11893,10 @@ enqueue_presenter_submission(
             if (!released) {
                 state->presenter_condition.wait(lock, done);
             }
-            if (ran_out != nullptr) {
+            // DCS Control (0040): only where the borrowed frame was taken
+            // back out (never shown): one the presenter had taken and
+            // completed was handed to the runtime.
+            if (ran_out != nullptr && erased) {
                 *ran_out = true;
             }
             const std::uint32_t trips = state->generation_stall.trips;
@@ -13142,7 +13241,8 @@ struct PreparedProjectionFrame {
             current_snapshot.released_at_ns,
             static_cast<xrfg::latency::Nanoseconds>(period),
             frames,
-            index)) {
+            index,
+            previous_snapshot->frames)) { // DCS Control (0040)
         return *measured;
     }
     if (own_cadence) {
@@ -14832,8 +14932,15 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
         bool was_probing = false;
         bool stall_rearmed = false; // DCS Control (0029)
         xrfg::latency::Nanoseconds correction = 0;
+        // DCS Control (0040): bounded. A presenter wedged in the runtime's
+        // xrEndFrame holds the content lock: the reset is skipped (the
+        // latch has tripped, so nothing is generated meanwhile; the stall
+        // re-arms in flight or at the next scene change).
+        std::unique_lock<std::timed_mutex> content_lock;
+        if (!lock_presenter_content_bounded(*state, content_lock)) {
+            return;
+        }
         {
-            std::scoped_lock content_lock(state->presenter_content_mutex);
             std::scoped_lock lock(state->presenter_mutex);
             multiplier = state->frames_per_application_frame;
             slots_before = state->triple_depth.slots;
@@ -14862,6 +14969,7 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
             // scene's first frames in its quiet period.
             stall_rearmed = rearm_generation_stall_locked(*state);
         }
+        content_lock.unlock(); // DCS Control (0040): where the scope ended
         if (stall_rearmed) {
             log_generation_stall_rearmed(1);
         }
@@ -15762,7 +15870,7 @@ XrResult layer_end_frame_impl(
         (end_info == nullptr || end_info->type != XR_TYPE_FRAME_END_INFO)) {
         return XR_ERROR_VALIDATION_FAILURE;
     }
-    std::unique_lock<std::mutex> presenter_content_lock;
+    std::unique_lock<std::timed_mutex> presenter_content_lock;
     // Drains the presenter and takes the content lock. Used by the paths that
     // hand the runtime the application's own composition unchanged: they have
     // no private output of their own, so the retained repeat has to be settled
@@ -15778,8 +15886,11 @@ XrResult layer_end_frame_impl(
         if (idle_result != XR_SUCCESS) {
             return idle_result;
         }
-        presenter_content_lock =
-            std::unique_lock<std::mutex>(state->presenter_content_mutex);
+        // DCS Control (0040): and the content lock, bounded the same way:
+        // XR_TIMEOUT_EXPIRED as the drain's.
+        if (!lock_presenter_content_bounded(*state, presenter_content_lock)) {
+            return XR_TIMEOUT_EXPIRED;
+        }
         return XR_SUCCESS;
     };
 
@@ -15888,6 +15999,9 @@ XrResult layer_end_frame_impl(
                 static_cast<std::int64_t>(queued));
         }
     };
+    // DCS Control (0040): the drain before a pass-through ran out (for
+    // note_stalled_pass_through).
+    bool bypass_exclusive_timed_out = false;
     const auto bypass_generation =
         [&](GenerationPrepareReason reason) -> XrResult {
             // DCS Control (0032): nothing of this frame's names a private
@@ -15897,6 +16011,7 @@ XrResult layer_end_frame_impl(
             if (XR_FAILED(exclusive_result)) {
                 return exclusive_result;
             }
+            bypass_exclusive_timed_out = exclusive_result == XR_TIMEOUT_EXPIRED;
             // DCS Control (0029): the presenter did not drain within the
             // stall bound. Failing open: this frame is not shown (the
             // runtime keeps showing what it has) and the application goes
@@ -15989,13 +16104,25 @@ XrResult layer_end_frame_impl(
     // through, as with the tray's off switch. The generation continuity is
     // cleared once per trip, so the first frame after a re-arm primes rather
     // than pairing with one from before the stall.
-    const auto bypass_stalled = [&]() -> XrResult {
+    // DCS Control (0040): and a frame passed through the presenter counts
+    // towards re-arming the latch in flight; `waits_held` false for one whose
+    // admission wait already ran out.
+    const auto bypass_stalled = [&](bool waits_held = true) -> XrResult {
         const std::uint32_t serial = state->generation_stall_serial.load();
         if (state->generation_stall_cleared != serial) {
             state->generation_stall_cleared = serial;
             clear_generation_continuity(state);
         }
-        return bypass_generation(GenerationPrepareReason::generation_stalled);
+        const auto started = std::chrono::steady_clock::now();
+        const XrResult result =
+            bypass_generation(GenerationPrepareReason::generation_stalled);
+        if (use_continuous_presenter) {
+            note_stalled_pass_through(*state,
+                std::chrono::steady_clock::now() - started,
+                waits_held && XR_SUCCEEDED(result) &&
+                    !bypass_exclusive_timed_out && !borrowed_wait_ran_out);
+        }
+        return result;
     };
 
     bool generation_cooling_down = false;
@@ -16255,6 +16382,11 @@ XrResult layer_end_frame_impl(
         }
         // DCS Control (0029): the wait ran out: nothing is prepared yet, so
         // the frame passes through.
+        // DCS Control (0040): on the wait's own answer, whatever the latch
+        // says by now.
+        if (capacity_result == XR_TIMEOUT_EXPIRED) {
+            return bypass_stalled(false);
+        }
         if (state->generation_stalled.load()) {
             return bypass_stalled();
         }
@@ -16265,8 +16397,13 @@ XrResult layer_end_frame_impl(
             // the hand-over; a prime costs the presenter one frame, not two.
             // It returns without an error on a presenter failure; the enqueue
             // below is what refuses the frame.
-            wait_for_presenter_pair(state, cadence_hold_frames); // 0032
+            const bool hold_ran_out =
+                wait_for_presenter_pair(state, cadence_hold_frames); // 0032
             // DCS Control (0029): the hold ran out: pass the frame through.
+            // DCS Control (0040): on the hold's own answer.
+            if (hold_ran_out) {
+                return bypass_stalled(false);
+            }
             if (state->generation_stalled.load()) {
                 return bypass_stalled();
             }
@@ -16286,6 +16423,11 @@ XrResult layer_end_frame_impl(
     const std::uint32_t frames_per_frame = cadence_frame
         ? std::max<std::uint32_t>(2U, cadence_record->frames)
         : state->frames_per_application_frame.load();
+    // DCS Control (0040): the cadence the next frame's release interval
+    // follows (its hold): the frame's own, 1 at adaptive cadence's 1X.
+    current_snapshot.frames = cadence_frame
+        ? std::max<std::uint32_t>(1U, cadence_record->frames)
+        : frames_per_frame;
     // DCS VR Control (0006): while the 3X late-frame skip is on, the frame's
     // first synthetic is not made - its slot re-presents the previous real
     // frame - and its one synthetic is the second, at the second's instant.
@@ -16377,7 +16519,7 @@ XrResult layer_end_frame_impl(
     // presenter kept submitting throughout. Hold it only across the handoff.
     if (use_continuous_presenter) {
         presenter_content_lock =
-            std::unique_lock<std::mutex>(state->presenter_content_mutex);
+            std::unique_lock<std::timed_mutex>(state->presenter_content_mutex);
     }
     GenerationPrepareReason prepare_reason = prepared.reason;
     XrSwapchain failed_prepare_swapchain = prepared.failed_swapchain;
@@ -16665,6 +16807,11 @@ XrResult layer_end_frame_impl(
                 result = wait_for_presenter_capacity(
                     state,
                     state->deep_pipeline ? 3 : frames_per_frame);
+                // DCS Control (0040): the pair is queued; a bound that ran
+                // out only lets the application go on.
+                if (result == XR_TIMEOUT_EXPIRED) {
+                    result = XR_SUCCESS;
+                }
             }
         } else if (presenter_first_frame) {
             catch_up_bridged_copies(state, &presenter_first_frame->info, false); // 0006
@@ -16885,7 +17032,7 @@ XrResult layer_end_frame_impl(
     if (use_continuous_presenter && cadence_one && presenter_first_frame &&
         !pair_ready && XR_SUCCEEDED(result)) {
         frame_call_lock.unlock();
-        wait_for_presenter_pair(state, 1U);
+        static_cast<void>(wait_for_presenter_pair(state, 1U));
         return result;
     }
 
@@ -16916,7 +17063,7 @@ XrResult layer_end_frame_impl(
         // cadence.
         frame_call_lock.unlock();
         if (!presenter_hold_at_admission(*state)) {
-            wait_for_presenter_pair(state, cadence_hold_frames);
+            static_cast<void>(wait_for_presenter_pair(state, cadence_hold_frames));
         }
         return result;
     }

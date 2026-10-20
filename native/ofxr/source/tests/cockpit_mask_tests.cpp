@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono> // DCS Control (0040)
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -920,6 +921,183 @@ void test_stall_stops_the_heartbeat(Gpu& gpu) {
     std::cout << "cockpit mask: a stalled copy turns masks and the heartbeat off; the end clears it\n";
 }
 
+// DCS Control (0040): a stall ends once the copy queue has run everything
+// queued before it and the stall's hold has passed (result=15), the hold
+// doubling with each stall; the frames after it are copied as before.
+void test_stall_recovers(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"recover");
+    FakeProducer producer(gpu, suffix);
+    auto options = test_options(suffix);
+    options.stall_milliseconds = 100;
+    options.stall_recovery_milliseconds = 300;
+    xrfg::CockpitMaskConsumer consumer;
+    std::vector<std::int64_t> logged;
+    require_hresult(consumer.initialize(gpu.device.Get(),
+                        [&logged](std::int64_t code, std::uint64_t, std::uint64_t, std::uint64_t) {
+                            logged.push_back(code);
+                        },
+                        options),
+        "consumer initialize");
+    std::int64_t time = 2100;
+    for (std::uint64_t stall = 1; stall <= 2; ++stall) {
+        const std::uint64_t held = producer.commit(time, 255);
+        require(consumer.acquire(time++) != nullptr, "recover: paired before the stall");
+        Sleep(180);
+        producer.commit(time, 255);
+        require(consumer.acquire(time++) == nullptr &&
+                consumer.stats().last == xrfg::CockpitMaskLookup::stalled && consumer.stats().stalls == stall,
+            "recover: the copy that never completed stalls the masks");
+        const auto stalled_at = std::chrono::steady_clock::now();
+        const DWORD hold = 300U << (stall - 1U);
+        if (stall == 1) {
+            // The queue catches up at once: off for the hold all the same.
+            producer.signal(held);
+            Sleep(hold / 2U);
+            producer.commit(time, 255);
+            require(consumer.acquire(time++) == nullptr &&
+                    consumer.stats().last == xrfg::CockpitMaskLookup::stalled,
+                "recover: off for the hold though the queue caught up");
+        } else {
+            // Still behind past the hold: off however long it takes.
+            Sleep(hold + 50U);
+            producer.commit(time, 255);
+            require(consumer.acquire(time++) == nullptr &&
+                    consumer.stats().last == xrfg::CockpitMaskLookup::stalled,
+                "recover: off while the copy queue is still behind");
+            producer.signal(held);
+        }
+        std::shared_ptr<xrfg::D3D12CockpitMaskFrame> back;
+        std::uint64_t back_seq = 0;
+        for (int attempt = 0; attempt < 300 && back == nullptr; ++attempt) {
+            back_seq = producer.commit(time, 128);
+            producer.signal(back_seq);
+            back = consumer.acquire(time++);
+            if (back == nullptr) {
+                Sleep(10);
+            }
+        }
+        const auto off_for = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - stalled_at);
+        require(back != nullptr && consumer.stats().stall_recoveries == stall,
+            "recover: masks are back once the queue caught up");
+        require(off_for.count() >= static_cast<long long>(hold) - 20,
+            "recover: not before the hold (doubled for the second stall): " + std::to_string(off_for.count()) +
+                " ms");
+        gpu.wait(back->ready_fence.Get(), back->ready_value);
+        require(gpu.readback(back->texture.Get()) == producer.last_pattern_, "recover: the copy holds the new slot");
+        back.reset();
+    }
+    require(std::count(logged.begin(), logged.end(), 5) == 2 && std::count(logged.begin(), logged.end(), 15) == 2,
+        "recover: two stalls (result=5) and two recoveries (result=15) logged");
+    std::cout << "cockpit mask: a stall ends once the copy queue has caught up, after a doubling hold\n";
+}
+
+// DCS Control (0040): the release fence's signals queued after the last copy
+// have run once the consumer is gone (the end waits for one more done_fence
+// signal behind them).
+void test_end_drains_release_signals(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"enddrain");
+    FakeProducer producer(gpu, suffix);
+    std::uint64_t newest = 0;
+    {
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(), {}, test_options(suffix)), "consumer initialize");
+        const std::uint64_t seq = producer.commit(2500, 255);
+        producer.signal(seq);
+        require(consumer.acquire(2500) != nullptr, "end drain: paired");
+        newest = producer.commit(2501, 255);
+        producer.signal(newest);
+        require(consumer.acquire(2599) == nullptr && consumer.stats().last == xrfg::CockpitMaskLookup::no_slot,
+            "end drain: no slot, the newest released");
+    }
+    require(producer.release_fence_->GetCompletedValue() >= newest,
+        "end drain: the release signal queued after the last copy has run");
+    std::cout << "cockpit mask: the end drains the release signals as well\n";
+}
+
+// DCS Control (0040): a rect whose x + w wraps in 32 bits passes the
+// contracts' own view_usable(); the consumer checks in 64 bits and leaves
+// that eye out (its mask and its MVs), the other eye as before.
+void test_wrapped_rects(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"wrap");
+    FakeProducer producer(gpu, suffix);
+    FakeMotionProducer motion(gpu, suffix, producer);
+    auto options = test_options(suffix);
+    options.dcs_motion = true;
+    xrfg::CockpitMaskConsumer consumer;
+    require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+    const std::uint64_t seq = producer.commit(2700, 255);
+    const int slot = static_cast<int>(producer.header_.newestSlot);
+    cm::MaskView& mask_view = producer.header_.slot[slot].view[1];
+    mask_view.x = 0xFFFFFFF0U;
+    mask_view.w = 0x20U;
+    producer.publish();
+    require(cm::view_usable(producer.header_, slot, 1), "wrap: the mask contract's check passes it");
+    motion.commit(producer, 2690);
+    cmv::MotionView& motion_view = motion.header_.slot[slot].view[1];
+    motion_view.x = 0xFFFFFFF8U;
+    motion_view.w = 0x10U;
+    motion.publish();
+    require(cmv::view_usable(motion.header_, slot, 1), "wrap: the motion contract's check passes it");
+    producer.signal(seq);
+    const auto frame = consumer.acquire(2700);
+    require(frame != nullptr && frame->views[0].valid && !frame->views[1].valid,
+        "wrap: the wrapped mask rect is left out, the other eye kept");
+    require(frame->motion && frame->motion_views[0].valid && !frame->motion_views[1].valid,
+        "wrap: the wrapped MV rect is left out, the other eye kept");
+    gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+    std::cout << "cockpit mask: rects that wrap in 32 bits are left out\n";
+}
+
+// DCS Control (0040): the rect check, and the MVs' backoff decided once per
+// pair for every eye.
+void test_rects_and_motion_backoff() {
+    require(xrfg::cockpit_rect_inside(0, 0, 48, 20, 48, 20) && !xrfg::cockpit_rect_inside(1, 0, 48, 20, 48, 20) &&
+            !xrfg::cockpit_rect_inside(0, 1, 48, 20, 48, 20),
+        "rect: the edges");
+    require(!xrfg::cockpit_rect_inside(0xFFFFFFF0U, 0, 0x20U, 20, 48, 20) &&
+            !xrfg::cockpit_rect_inside(0, 0xFFFFFFFFU, 48, 2, 48, 20),
+        "rect: a sum that wraps in 32 bits is outside");
+    {
+        xrfg::DcsMotionBackoff backoff;
+        // Over a fifth of the pixels fell back in every pair: the window
+        // closes on its 32nd pair, the left eye having decided it already.
+        for (std::int64_t pair = 1; pair < 32; ++pair) {
+            require(!backoff.backing_off(pair) && !backoff.backing_off(pair), "backoff: not yet");
+            backoff.add(pair, 10, 10);
+            backoff.add(pair, 10, 10);
+        }
+        // A late result of an earlier pair (the other eye's) is no new pair.
+        for (int late = 0; late < 8; ++late) {
+            backoff.add(5, 10, 10);
+        }
+        require(backoff.remaining() == 0, "backoff: a late result does not close the window");
+        require(!backoff.backing_off(32), "backoff: the left eye decides pair 32");
+        backoff.add(32, 10, 10);
+        require(backoff.remaining() == xrfg::DcsMotionBackoff::kBackoffPairs, "backoff: the window closed");
+        require(!backoff.backing_off(32), "backoff: the right eye gets the left eye's answer for pair 32");
+        std::uint64_t held = 0;
+        for (std::int64_t pair = 33; pair < 33 + 200; ++pair) {
+            const bool left = backoff.backing_off(pair);
+            const bool right = backoff.backing_off(pair);
+            require(left == right, "backoff: both eyes decide alike");
+            held += left ? 1U : 0U;
+        }
+        require(held == xrfg::DcsMotionBackoff::kBackoffPairs, "backoff: the MVs held off for its pairs");
+    }
+    {
+        // A healthy window: no backoff.
+        xrfg::DcsMotionBackoff backoff;
+        for (std::int64_t pair = 1; pair <= 64; ++pair) {
+            require(!backoff.backing_off(pair), "healthy: no backoff");
+            backoff.add(pair, 100, 10);
+            backoff.add(pair, 100, 10);
+        }
+        require(backoff.remaining() == 0, "healthy: nothing held");
+    }
+    std::cout << "cockpit mask: 64-bit rects, and one MV backoff decision per pair\n";
+}
+
 void test_heartbeat_is_throttled(Gpu& gpu) {
     const std::wstring suffix = test_suffix(L"throttle");
     FakeProducer producer(gpu, suffix);
@@ -1605,6 +1783,7 @@ int main() {
     try {
         test_ini();
         test_parallax_and_focus_math(); // DCS Control (0034)
+        test_rects_and_motion_backoff(); // DCS Control (0040)
         Gpu gpu;
         test_missing_block_retries_once_a_second(gpu);
         test_pairing_gpu_wait_release_and_heartbeat(gpu);
@@ -1615,6 +1794,9 @@ int main() {
         test_motion_pairing_and_heartbeats(gpu); // DCS Control (0036)
         test_slot_time(gpu); // DCS Control (0039)
         test_stall_stops_the_heartbeat(gpu);
+        test_stall_recovers(gpu); // DCS Control (0040)
+        test_end_drains_release_signals(gpu); // DCS Control (0040)
+        test_wrapped_rects(gpu); // DCS Control (0040)
         std::cout << "cockpit mask consumer tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -554,13 +554,8 @@ constexpr UINT kDcsMotionSampledPixels = 256;
 // The sky's MVs (the camera's motion at infinity, R70 T2) instead of its flow
 // (the fixtures: a little closer to the true middle frame, and no worse).
 constexpr bool kDcsMotionSkyDefault = true;
-// The MVs' backoff. A pixel whose MV fails the colour check is composed by
-// both the MVs and the flow (about 1.7 times the flow's cost): where more
-// than a fifth of the sampled pixels of kDcsMotionWindowPairs pairs fell
-// back (thick smoke or cloud, a scene the MVs do not describe), the next
-// kDcsMotionBackoffPairs pairs take the flow alone, as before 0036.
-constexpr std::uint64_t kDcsMotionWindowPairs = 32;
-constexpr std::uint64_t kDcsMotionBackoffPairs = 96;
+// The MVs' backoff: DCS Control (0040) moved it to the consumer, one for
+// every eye (xrfg::DcsMotionBackoff).
 
 constexpr UINT kSynthesisConstantCount =
     static_cast<UINT>(sizeof(SynthesisParameters) / sizeof(UINT));
@@ -1212,6 +1207,9 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0036): the same for the MVs' counters.
         std::uint64_t motion_order{};
         std::shared_ptr<CockpitMaskPairCounters> motion_sink;
+        // DCS Control (0040): the pair (its current frame's display time),
+        // for the shared backoff's window.
+        std::int64_t motion_pair{};
         std::uint64_t fence_value{};
         UINT timing_query_base{};
         bool timing_pending{};
@@ -1476,12 +1474,6 @@ struct D3D12FrameSynthesizer::Impl {
     std::uint64_t dcs_motion_next_order{1};
     std::uint64_t dcs_motion_harvested_order{};
     std::array<std::uint32_t, 2> dcs_motion_harvested{};
-    // The backoff's window (sampled pixels along MVs and back to the flow,
-    // pairs) and the pairs it still holds the MVs off for.
-    std::uint64_t dcs_motion_window_pixels{};
-    std::uint64_t dcs_motion_window_fallbacks{};
-    std::uint64_t dcs_motion_window_pairs{};
-    std::uint64_t dcs_motion_backoff_left{};
     [[nodiscard]] bool dcs_motion_enabled() const noexcept {
         return nvidia_options.dcs_motion && nvidia_options.cockpit_mask &&
             backend == D3D12OpticalFlowBackend::nvidia;
@@ -3898,24 +3890,20 @@ struct D3D12FrameSynthesizer::Impl {
         write_cockpit_mask_block(slot, previous_texture, current_texture, previous_depth, current_depth);
         write_cockpit_mask_view(slot, true, any_depth);
 
-        std::array<D3D12_RESOURCE_BARRIER, 6> before{};
+        // DCS Control (0040): no barrier on the frames' masks and depth: the
+        // consumer's textures, read by every eye's synthesizer, each on a
+        // queue of its own under [ofxr] parallel_eye_synthesis, where two
+        // queues' explicit transitions of one resource at once are undefined.
+        // They rest in COMMON (made there; the copy queue's writes decay back
+        // to it), are only read here, and are promoted implicitly to
+        // NON_PIXEL_SHADER_RESOURCE by the first read and decay back to COMMON
+        // when the work completes - what the explicit pair did, per queue.
+        std::array<D3D12_RESOURCE_BARRIER, 2> before{};
         UINT before_count = 0;
         before[before_count++] = transition_barrier(
             target, D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        before[before_count++] = transition_barrier(
-            current_texture, D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        if (previous_texture != current_texture) {
-            before[before_count++] = transition_barrier(
-                previous_texture, D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        }
         if (any_depth) {
-            before[before_count++] = transition_barrier(
-                current_depth, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            before[before_count++] = transition_barrier(
-                previous_depth, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             before[before_count++] = transition_barrier(cockpit_depth_counters.Get(),
                 D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
@@ -3943,24 +3931,12 @@ struct D3D12FrameSynthesizer::Impl {
             list->Dispatch(
                 (parameters.output_width + 7U) / 8U, (parameters.output_height + 7U) / 8U, 1);
         }
-        std::array<D3D12_RESOURCE_BARRIER, 6> after{};
+        std::array<D3D12_RESOURCE_BARRIER, 2> after{};
         UINT after_count = 0;
         after[after_count++] = transition_barrier(
             target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        after[after_count++] = transition_barrier(
-            current_texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            D3D12_RESOURCE_STATE_COMMON);
-        if (previous_texture != current_texture) {
-            after[after_count++] = transition_barrier(
-                previous_texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                D3D12_RESOURCE_STATE_COMMON);
-        }
         if (any_depth) {
-            after[after_count++] = transition_barrier(
-                current_depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-            after[after_count++] = transition_barrier(
-                previous_depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
             after[after_count++] = transition_barrier(cockpit_depth_counters.Get(),
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         }
@@ -4169,11 +4145,10 @@ struct D3D12FrameSynthesizer::Impl {
             return;
         }
         // Backing off (the MVs fell back too often lately): the flow alone.
-        if (dcs_motion_backoff_left != 0) {
-            --dcs_motion_backoff_left;
-            if (current->counters) {
-                current->counters->motion_backoff_pairs.fetch_add(1U, std::memory_order_relaxed);
-            }
+        // DCS Control (0040): decided once per pair for every eye (the
+        // consumer's DcsMotionBackoff), so the eyes never compose apart.
+        if (current->counters && current->counters->motion_backoff.backing_off(current->display_time)) {
+            current->counters->motion_backoff_pairs.fetch_add(1U, std::memory_order_relaxed);
             return;
         }
         const UINT outputs = std::clamp(synthetic_output_count(), 1U, 2U);
@@ -4264,14 +4239,11 @@ struct D3D12FrameSynthesizer::Impl {
         device->CreateUnorderedAccessView(nullptr, nullptr, &null_target,
             offset_cpu_handle(start, base + kSrvDescriptorCount + 2U, descriptor_increment));
 
-        std::array<D3D12_RESOURCE_BARRIER, 4> before{};
+        // DCS Control (0040): none on the frame's MV and class copies (the
+        // consumer's, read by every eye's queue): promoted from COMMON by the
+        // read and decayed back, as the masks' (record_cockpit_mask).
+        std::array<D3D12_RESOURCE_BARRIER, 2> before{};
         UINT before_count = 0;
-        before[before_count++] = transition_barrier(
-            source, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        if (classes != nullptr) {
-            before[before_count++] = transition_barrier(
-                classes, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        }
         before[before_count++] = transition_barrier(
             dcs_motion_target.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         before[before_count++] = transition_barrier(
@@ -4308,14 +4280,8 @@ struct D3D12FrameSynthesizer::Impl {
                 2, static_cast<UINT>(sizeof(DcsMotionParameters) / sizeof(UINT)), &views[index], 0);
             list->Dispatch((views[index].output_width + 7U) / 8U, (views[index].output_height + 7U) / 8U, 1);
         }
-        std::array<D3D12_RESOURCE_BARRIER, 4> after{};
+        std::array<D3D12_RESOURCE_BARRIER, 2> after{};
         UINT after_count = 0;
-        after[after_count++] = transition_barrier(
-            source, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-        if (classes != nullptr) {
-            after[after_count++] = transition_barrier(
-                classes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-        }
         after[after_count++] = transition_barrier(
             dcs_motion_scatter.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         after[after_count++] = transition_barrier(
@@ -4326,6 +4292,7 @@ struct D3D12FrameSynthesizer::Impl {
             current->counters->motion_pairs.fetch_add(1U, std::memory_order_relaxed);
         }
         slot.motion_sink = current->counters;
+        slot.motion_pair = current->display_time; // DCS Control (0040)
     }
 
     // DCS Control (0036): after the composition: the MVs' targets back to
@@ -4381,17 +4348,10 @@ struct D3D12FrameSynthesizer::Impl {
                 if (pixels < 0x80000000U && fallbacks < 0x80000000U) {
                     dcs_motion_harvested = values;
                     dcs_motion_harvested_order = slot.motion_order;
-                    dcs_motion_window_pixels += pixels;
-                    dcs_motion_window_fallbacks += fallbacks;
-                    if (++dcs_motion_window_pairs >= kDcsMotionWindowPairs) {
-                        if (dcs_motion_window_fallbacks * 5U > dcs_motion_window_pixels + dcs_motion_window_fallbacks) {
-                            dcs_motion_backoff_left = kDcsMotionBackoffPairs;
-                        }
-                        dcs_motion_window_pixels = 0;
-                        dcs_motion_window_fallbacks = 0;
-                        dcs_motion_window_pairs = 0;
-                    }
                     if (slot.motion_sink) {
+                        // DCS Control (0040): into the window every eye
+                        // shares.
+                        slot.motion_sink->motion_backoff.add(slot.motion_pair, pixels, fallbacks);
                         slot.motion_sink->motion_pixels.fetch_add(
                             std::uint64_t(pixels) * kDcsMotionSampledPixels, std::memory_order_relaxed);
                         slot.motion_sink->motion_fallback_pixels.fetch_add(

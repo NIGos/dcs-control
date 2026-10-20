@@ -366,7 +366,8 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     generation.
     //   result=5, a copy of a mask never completed and masks are off for the
     //     session: a= the copy, b= the completed value, c= how long it waited
-    //     in ms.
+    //     in ms. DCS Control (0040): off until result=15 unless c= 0 (the
+    //     device removed, or a fence signal failed: for the session).
     //   result=6, the consumer could not be made (once): a= the HRESULT.
     //   result=7 (DCS Control 0034), with result=3: what the synthesis did
     //     with the masks over those 10 s, per eye of each pair that bound one.
@@ -409,6 +410,11 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     the MV atlas width (0-31) and height (32-63), c= the header flags.
     //   result=14 (0036), a motion handle did not open (once per
     //     generation): a= the HRESULT, b= which slot, c= the generation.
+    //   result=15 (DCS Control 0040), masks back on after a result=5 stall:
+    //     the copy queue ran everything queued before it and the stall's
+    //     hold passed (1 s, doubled for each stall after the first, at most
+    //     60 s). a= the last copy, b= stalls this session, c= how long the
+    //     stall lasted in ms.
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second

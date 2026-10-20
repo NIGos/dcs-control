@@ -180,6 +180,12 @@ struct CockpitMaskConsumer::Impl {
     std::int64_t last_display_time{};
     std::uint64_t last_release_value{};
     bool stalled{};
+    // DCS Control (0040): a stall that never ends (the device removed, a
+    // fence signal failed); otherwise when the last one started (QPC) and
+    // how long it holds at least, ms (see stall_recovery_milliseconds).
+    bool stall_permanent{};
+    std::int64_t stall_qpc{};
+    std::uint64_t stall_hold_ms{};
 
     CockpitMaskConsumerStats stats{};
     // Logging: presence from what the last second saw.
@@ -555,8 +561,11 @@ struct CockpitMaskConsumer::Impl {
             const cmv::MotionView& view = source.view[eye];
             // NaN means unknown: that view is not used (the producer resets
             // the slot as well).
+            // DCS Control (0040): the rect in 64 bits (view_usable's sum can
+            // wrap in 32).
             if (!finite4(view.fovTan) || !(view.fovTan[1] > view.fovTan[0]) ||
                 !(view.fovTan[2] > view.fovTan[3]) || view.w < 2 || view.h < 2 ||
+                !cockpit_rect_inside(view.x, view.y, view.w, view.h, header.atlasW, header.atlasH) ||
                 !std::isfinite(view.jitterCurPx[0]) || !std::isfinite(view.jitterCurPx[1]) ||
                 !std::isfinite(view.jitterPrevPx[0]) || !std::isfinite(view.jitterPrevPx[1])) {
                 continue;
@@ -593,6 +602,13 @@ struct CockpitMaskConsumer::Impl {
                 pairing.result = opened_result;
                 return pairing;
             }
+        }
+        // DCS Control (0040): and inside the textures as opened (the copy's
+        // box, and the private copies made at that size).
+        if (!cockpit_rect_inside(left, top, right - left, bottom - top, motion_opened->atlas_width,
+                motion_opened->atlas_height)) {
+            pairing.result = CockpitMotionLookup::no_view;
+            return pairing;
         }
         pairing.source = motion_opened->textures[static_cast<std::size_t>(motion_slot)].Get();
         pairing.class_source = motion_opened->with_class
@@ -873,6 +889,18 @@ struct CockpitMaskConsumer::Impl {
         if (!opened) {
             return;
         }
+        // DCS Control (0040): release signals queued after its last copy
+        // name its release fence: kept until a done_fence signal behind them
+        // has run, as the copies' textures are.
+        if (opened->release_fence && last_release_value != 0 && !stalled) {
+            const std::uint64_t value = next_copy_value;
+            if (SUCCEEDED(queue->Signal(done_fence.Get(), value))) {
+                ++next_copy_value;
+                last_copy_value = value;
+                last_copy_qpc = qpc_now(); // the stall check times it as a copy
+                opened->last_use_copy_value = value;
+            }
+        }
         try {
             retired.push_back(std::move(*opened));
         } catch (...) {
@@ -899,28 +927,70 @@ struct CockpitMaskConsumer::Impl {
             motion_retired.end());
     }
 
+    [[nodiscard]] double milliseconds_since(std::int64_t now, std::int64_t then) const noexcept {
+        return double(now - then) * 1000.0 / double(std::max<std::int64_t>(qpc_frequency, 1));
+    }
+
+    // DCS Control (0040): a stall that holds for the session, logged once.
+    void stall_for_good(std::uint64_t completed) noexcept {
+        if (!stall_permanent) {
+            if (!stalled) {
+                ++stats.stalls;
+            }
+            stall_permanent = true;
+            stalled = true;
+            log(5, last_copy_value, completed, 0);
+        }
+    }
+
     // The copy queue never finished a copy (the producer's fence not
     // signalled, a hang): release whatever waits on our fence and stop.
+    // DCS Control (0040): until the copy queue has run everything queued
+    // before the stall and the backoff has passed (result=15), unless the
+    // device is gone.
     [[nodiscard]] bool check_stall(std::int64_t now) noexcept {
         if (stalled) {
-            return true;
+            if (stall_permanent) {
+                return true;
+            }
+            const std::uint64_t completed = completed_copies();
+            if (completed == std::numeric_limits<std::uint64_t>::max()) {
+                stall_for_good(completed);
+                return true;
+            }
+            const double stalled_ms = milliseconds_since(now, stall_qpc);
+            // done_fence is signalled by the copy queue alone, after
+            // copy_fence: once it reaches the last copy, every copy and
+            // every signal of copy_fence queued before the stall has run,
+            // so nothing of the stall's is left to land on a later frame.
+            if (completed < last_copy_value || stalled_ms < double(stall_hold_ms)) {
+                return true;
+            }
+            stalled = false;
+            ++stats.stall_recoveries;
+            log(15, last_copy_value, stats.stalls, static_cast<std::uint64_t>(stalled_ms));
+            return false;
         }
         const std::uint64_t completed = completed_copies();
         if (completed == std::numeric_limits<std::uint64_t>::max()) {
-            stalled = true;
-            log(5, last_copy_value, completed, 0);
+            stall_for_good(completed);
             return true;
         }
         if (last_copy_value == 0 || completed >= last_copy_value) {
             return false;
         }
-        const double waited_ms =
-            double(now - last_copy_qpc) * 1000.0 / double(std::max<std::int64_t>(qpc_frequency, 1));
+        const double waited_ms = milliseconds_since(now, last_copy_qpc);
         if (waited_ms < double(options.stall_milliseconds)) {
             return false;
         }
         static_cast<void>(copy_fence->Signal(last_copy_value));
         stalled = true;
+        // DCS Control (0040): the hold doubles with each stall.
+        ++stats.stalls;
+        stall_qpc = now;
+        const std::uint64_t shift = std::min<std::uint64_t>(stats.stalls - 1U, 16U);
+        stall_hold_ms = std::min<std::uint64_t>(std::uint64_t(options.stall_recovery_milliseconds) << shift,
+            CockpitMaskConsumerOptions::kMaximumStallRecoveryMilliseconds);
         log(5, last_copy_value, completed, static_cast<std::uint64_t>(waited_ms));
         return true;
     }
@@ -1167,8 +1237,10 @@ struct CockpitMaskConsumer::Impl {
                 continue;
             }
             const cm::MaskView& view = source.view[eye];
+            // DCS Control (0040): the rect in 64 bits (the depth's, on the
+            // same grid, is checked equal to this one).
             if (!(view.fovTan[1] > view.fovTan[0]) || !(view.fovTan[2] > view.fovTan[3]) ||
-                view.x + view.w > opened->atlas_width || view.y + view.h > opened->atlas_height) {
+                !cockpit_rect_inside(view.x, view.y, view.w, view.h, opened->atlas_width, opened->atlas_height)) {
                 continue;
             }
             views[eye].valid = true;
@@ -1268,15 +1340,14 @@ struct CockpitMaskConsumer::Impl {
         }
         ID3D12CommandList* lists[] = {entry->list.Get()};
         queue->ExecuteCommandLists(1, lists);
-        const std::uint64_t copy_value = next_copy_value;
-        if (FAILED(queue->Signal(copy_fence.Get(), copy_value)) ||
-            FAILED(queue->Signal(done_fence.Get(), copy_value))) {
-            stalled = true;
-            return CockpitMaskLookup::copy_failed;
-        }
-        ++next_copy_value;
-        // After the copy on the same queue: the slot is ours no longer.
-        signal_release(source.maskSeq);
+        // DCS Control (0040): the list runs whatever the signals below do,
+        // so its textures (the entry's, the producer's it reads) count as in
+        // use from here: noted before the signals, which may fail. A failed
+        // one never completes the copy (done_fence stays short of it): masks
+        // are off for the session, and the textures it names are kept to
+        // the end (the destructor's drain does not wait on a stalled queue
+        // and leaks them).
+        const std::uint64_t copy_value = next_copy_value++;
         entry->copy_value = copy_value;
         last_copy_value = copy_value;
         last_copy_qpc = now;
@@ -1287,6 +1358,13 @@ struct CockpitMaskConsumer::Impl {
         if (with_motion && motion_opened) { // DCS Control (0036)
             motion_opened->last_use_copy_value = copy_value;
         }
+        if (FAILED(queue->Signal(copy_fence.Get(), copy_value)) ||
+            FAILED(queue->Signal(done_fence.Get(), copy_value))) {
+            stall_for_good(completed_copies());
+            return CockpitMaskLookup::copy_failed;
+        }
+        // After the copy on the same queue: the slot is ours no longer.
+        signal_release(source.maskSeq);
 
         D3D12CockpitMaskFrame& frame = *entry->frame;
         frame.clear_readers();
@@ -1585,6 +1663,17 @@ CockpitMaskConsumer::~CockpitMaskConsumer() {
     try {
         std::scoped_lock lock(impl_->mutex);
         impl_->last_frame.reset();
+        // DCS Control (0040): the release fence's signals (signal_release)
+        // go on the queue after the last copy's done_fence signal, and name
+        // the producer's fence this frees: one more done_fence signal behind
+        // everything queued, so the drain below covers them as well.
+        if (!impl_->stalled && impl_->queue && impl_->done_fence) {
+            const std::uint64_t final_value = impl_->next_copy_value;
+            if (SUCCEEDED(impl_->queue->Signal(impl_->done_fence.Get(), final_value))) {
+                ++impl_->next_copy_value;
+                impl_->last_copy_value = final_value;
+            }
+        }
         // The copies read the producer's textures and write ours: keep them
         // alive until the queue is done, and leak them if it never is (a
         // stalled queue: not waited for at all).

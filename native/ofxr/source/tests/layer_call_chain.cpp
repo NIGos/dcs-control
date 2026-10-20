@@ -273,6 +273,10 @@ int g_late_gpu_ms = 0;
 // checked by layer_call_chain_depth.cmake), and once the runtime answers
 // again the application's frames must reach it passed through: its own
 // swapchain, no synthetic.
+// DCS Control (0040): until the latch re-arms in flight (GenerationStall::
+// passed_through: a run of frames whose waits held well within the bound,
+// and its delay after the trip): then synthetics again, without a second
+// trip (result=950 still once).
 bool g_presenter_stall_mode = false;
 std::atomic<int> g_presenter_stall_ms{0};
 constexpr int kPresenterStallMs = 2500;
@@ -4449,7 +4453,9 @@ int main(int argc, char** argv) {
                 std::scoped_lock lock(g_end_records_mutex);
                 stall_recovered_from = g_end_records.size();
             }
-            for (int index = 0; sequence_succeeded && index < 120; ++index) {
+            // DCS Control (0040): long enough for the re-arm in flight and a
+            // stretch of generation after it.
+            for (int index = 0; sequence_succeeded && index < 360; ++index) {
                 sequence_succeeded = run_frame(true);
             }
             g_simulated_render_us = 0;
@@ -4943,21 +4949,28 @@ int main(int argc, char** argv) {
                 std::scoped_lock lock(g_end_records_mutex);
                 records = g_end_records;
             }
+            // DCS Control (0040): the frames passed through from the stall
+            // to the first synthetic after it (the re-arm in flight), and the
+            // synthetics from there on (those still queued at the stall,
+            // before the first frame passed through, are the old run's).
             std::size_t original_after = 0;
             std::size_t synthetic_after_stall = 0;
-            const std::size_t tail_from = stall_recovered_from + 30;
-            for (std::size_t index = tail_from;
+            bool resumed = false;
+            for (std::size_t index = stall_from;
                  index + 6 < records.size(); ++index) {
-                original_after +=
-                    records[index].target == SubmittedTarget::original ? 1U : 0U;
-                synthetic_after_stall +=
-                    records[index].target == SubmittedTarget::synthetic ? 1U : 0U;
+                if (records[index].target == SubmittedTarget::synthetic) {
+                    resumed = resumed || original_after != 0;
+                    synthetic_after_stall += resumed ? 1U : 0U;
+                } else if (!resumed &&
+                           records[index].target == SubmittedTarget::original) {
+                    ++original_after;
+                }
             }
             const bool stall_valid = sequence_succeeded && teardown_succeeded &&
                 presenter_seen && violations == 0 &&
                 synthetic_before_stall >= 100 &&
                 stall_longest_frame_ms < 1500.0 && stall_frames >= 4 &&
-                original_after >= 60 && synthetic_after_stall == 0 &&
+                original_after >= 60 && synthetic_after_stall >= 100 &&
                 g_waited_display_times.empty() && !g_begun_display_time;
             if (!stall_valid) {
                 std::cerr << "DCS presenter stall validation failed: sequence="
@@ -4978,7 +4991,8 @@ int main(int argc, char** argv) {
                       << stall_frames << " frames through a " << kPresenterStallMs
                       << " ms runtime stall, longest " << stall_longest_frame_ms
                       << " ms; " << original_after
-                      << " passed through after it, no synthetic\n";
+                      << " passed through after it, then generation re-armed in flight ("
+                      << synthetic_after_stall << " synthetics)\n";
             return EXIT_SUCCESS;
         }
         if (g_triple_deep_mode) {

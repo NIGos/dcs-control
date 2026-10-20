@@ -1894,6 +1894,64 @@ void generation_stall_tests() {
             "the quiet is the scene settle");
     }
     {
+        // DCS Control (0040): re-armed in flight, after kHealthyFrames frames
+        // passed through with every wait well within the bound and
+        // rearm_delay() after the trip, which doubles with each trip.
+        GenerationStall stall;
+        const Nanoseconds healthy = 12 * kMillisecond;
+        require(!stall.passed_through(kSecond, healthy, true), "armed: nothing to re-arm");
+        require(stall.timed_out(10 * kSecond) == StallVerdict::tripped && stall.trips == 1, "tripped");
+        require(stall.rearm_delay() == 2 * kSecond, "the first trip holds 2 s");
+        Nanoseconds now = 10 * kSecond;
+        bool rearm = false;
+        std::uint32_t frames = 0;
+        // Healthy frames at 90/s: enough of them before 2 s, but not the delay.
+        while (!rearm && now < 20 * kSecond) {
+            now += 11 * kMillisecond;
+            ++frames;
+            rearm = stall.passed_through(now, healthy, true);
+            require(!rearm || now - 10 * kSecond >= 2 * kSecond, "not before the delay");
+        }
+        require(rearm && now - 10 * kSecond < 2 * kSecond + 20 * kMillisecond,
+            "re-armed once the delay passed: " + std::to_string(frames) + " frames");
+        stall.rearm(now);
+        require(!stall.stalled, "re-armed");
+        // The second trip: 4 s, and a slow frame or a wait that ran out starts
+        // the count over.
+        now += 5 * kSecond; // past the quiet period
+        require(stall.timed_out(now) == StallVerdict::tripped && stall.trips == 2, "tripped again");
+        require(stall.rearm_delay() == 4 * kSecond, "doubled");
+        const Nanoseconds tripped = now;
+        now += 5 * kSecond;
+        for (std::uint32_t i = 0; i + 1 < GenerationStall::kHealthyFrames; ++i) {
+            now += 11 * kMillisecond;
+            require(!stall.passed_through(now, healthy, true), "counting");
+        }
+        require(!stall.passed_through(now + kMillisecond, GenerationStall::kHealthyWait + 1, true),
+            "a slow frame starts over");
+        for (std::uint32_t i = 0; i + 1 < GenerationStall::kHealthyFrames; ++i) {
+            now += 11 * kMillisecond;
+            require(!stall.passed_through(now, healthy, true), "counting again");
+        }
+        require(stall.timed_out(now) == StallVerdict::stalled, "a wait runs out again");
+        require(!stall.passed_through(now, healthy, true), "and the count starts over");
+        require(!stall.passed_through(now, healthy, false), "a frame whose wait ran out does not count");
+        std::uint32_t needed = 0;
+        do {
+            now += 11 * kMillisecond;
+            ++needed;
+        } while (!stall.passed_through(now, healthy, true));
+        require(needed == GenerationStall::kHealthyFrames && now - tripped >= 4 * kSecond,
+            "re-armed after a full run of healthy frames");
+        // The delay doubles to at most 64 s.
+        for (int trip = 0; trip < 10; ++trip) {
+            stall.rearm(now);
+            now += 5 * kSecond;
+            require(stall.timed_out(now) == StallVerdict::tripped, "trips");
+        }
+        require(stall.rearm_delay() == 64 * kSecond, "at most 64 s");
+    }
+    {
         // Stalled for good: the wait gives up after its bound and trips once.
         StalledRuntime runtime(std::chrono::seconds(30));
         GenerationStall stall; // never re-armed: no quiet period
@@ -2013,6 +2071,34 @@ void measured_interpolation_tests() {
     require(!measured_interpolation_fraction(at(0), at(6.5), kPeriod, 3, 0), "past twice the cadence");
     require(!measured_interpolation_fraction(at(0), at(4), 0, 3, 0), "no period");
     require(!measured_interpolation_fraction(at(0), at(4), kPeriod, 3, 2), "no third synthetic");
+    // DCS Control (0040): across a change of cadence the release interval is
+    // the previous frame's hold. 3 -> 2: three periods is that frame's
+    // regular cadence, not a late frame (it was measured at 2/3).
+    require(near(measured_interpolation_fraction(at(0), at(3), kPeriod, 2, 0), 2.0 / 3.0),
+        "without the previous cadence: three periods read as late at 2X");
+    require(!measured_interpolation_fraction(at(0), at(3), kPeriod, 2, 0, 3), "3 -> 2 on cadence");
+    require(!measured_interpolation_fraction(at(0), at(3.2), kPeriod, 2, 0, 3), "3 -> 2 jitter");
+    // 2 -> 3: two periods and a little is the previous frame's cadence; it
+    // flipped between ~0.05 and the fixed answer on the release's jitter.
+    require(measured_interpolation_fraction(at(0), at(2.1), kPeriod, 3, 0).has_value(),
+        "without the previous cadence: 2.1 periods read as early at 3X");
+    require(!measured_interpolation_fraction(at(0), at(2.1), kPeriod, 3, 0, 2) &&
+            !measured_interpolation_fraction(at(0), at(2.1), kPeriod, 3, 1, 2),
+        "2 -> 3 on cadence");
+    // Still measured off the previous cadence: 2 -> 3 a period late, 3 -> 2
+    // a period late.
+    require(near(measured_interpolation_fraction(at(0), at(3), kPeriod, 3, 0, 2), 1.0 / 3.0) &&
+            near(measured_interpolation_fraction(at(0), at(3), kPeriod, 3, 1, 2), 2.0 / 3.0),
+        "2 -> 3, late: the measured interval");
+    require(near(measured_interpolation_fraction(at(0), at(4), kPeriod, 2, 0, 3), 0.75),
+        "3 -> 2, late: the measured interval");
+    require(!measured_interpolation_fraction(at(0), at(6.5), kPeriod, 2, 0, 3) &&
+            near(measured_interpolation_fraction(at(0), at(5.5), kPeriod, 2, 0, 3), 1.0 - 1.0 / 5.5),
+        "3 -> 2: twice the previous cadence bounds it");
+    // The same cadence given explicitly: as without it.
+    require(near(measured_interpolation_fraction(at(0), at(4), kPeriod, 3, 0, 3), 0.5) &&
+            !measured_interpolation_fraction(at(0), at(3), kPeriod, 3, 0, 3),
+        "an unchanged cadence: as before");
 }
 
 // ---------------------------------------------------------------------------

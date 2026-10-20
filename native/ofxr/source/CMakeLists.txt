@@ -1354,7 +1354,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # DCS Control (0029): the runtime stalls the presenter for 2.5 s in
         # 3X with the deeper pipeline: the application's frame calls stay
         # bounded, generation fails open once (result=950) and the frames
-        # pass through after it.
+        # pass through after it. DCS Control (0040): until the latch re-arms
+        # in flight (result=951 a= 4), without a second trip.
         add_test(
             NAME xrfg_layer_presenter_stall
             COMMAND "${CMAKE_COMMAND}"
