@@ -426,6 +426,27 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=4, a switch to 3X (or a frame of three) held at 2X for now:
     //     the slot is not ready yet; b= the target. Once per wait.
     synthetic_slot,
+    // DCS Control (0039): where synthetics were placed in time, with `[ofxr]
+    // slot_content_time` (xrfg::latency::slot_time_fraction).
+    //   result=1, once a second while synthetics are made: a= synthetics
+    //     placed by DCS's poseQpc (bits 0-15), by 0037's clock (16-31), by
+    //     the display times (32-47), and the slot clock's rejections (48-63);
+    //     b= t - k/N over them: the mean in 1e-5 (0-31, signed), the
+    //     minimum (32-47) and maximum (48-63) in 1e-4, signed; c= the latency
+    //     window's median, told display time less poseQpc, us (signed 64-bit;
+    //     the two clocks' epochs differ, so only its changes mean anything;
+    //     0 while the window fills).
+    //   result=2, the slot clock backed off: a= synthetics it stays off for,
+    //     b= the backoffs so far, c= the rejection that started it
+    //     (xrfg::latency::SlotTimeOutcome).
+    //   result=3, with result=1: the real frames' records over that second.
+    //     a= frames with a usable record (0-15), without one (16-31),
+    //     synthetics held to the band (32-47); b= the median age of the
+    //     content when the layer had the frame (its xrEndFrame less poseQpc,
+    //     one QPC clock), us; c= the last lookup's reason
+    //     (xrfg::CockpitSlotTimeLookup, 0-7) and source (8-15: 1 the motion
+    //     block, 2 the depth block).
+    content_time,
 };
 
 struct BridgeFlightToken {

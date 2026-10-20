@@ -45,6 +45,17 @@
 // once per second while it consumes MVs, whatever the header says, in BOTH this block and the mask block. Without it
 // the engine copies nothing (no extra GPU work) and sets header_flags::idle.
 //
+// Content time per slot (R74a, revision 3, additive: header.slotTime[3] took 144 bytes at the start of the former
+// reserved tail; every older offset, the size 2048 and version 1 are unchanged). header_flags::slot_time (128): the
+// writer fills it. slotTime[s] describes slot[s]'s frame when slotTime[s].seq == slot[s].seq != 0 (slot_time_usable).
+// The same record, byte for byte, is in the depth companion (dcsvr_cockpit_depth.h, header.slotTime, where the fields
+// are documented): poseQpc = QPC at the entry of DCS's own xrLocateViews call whose pose DCS rendered this frame
+// (paired by displayTime, then by the returned view 0 orientation, else the last such call), poseReturnQpc, its
+// displayTime, simTime = DCS model time (seconds), time_flags. A frame-generation reader can time a pair (A, B) by
+// content: fraction of a display time T between them = (QPC(T) - A.poseQpc) / (B.poseQpc - A.poseQpc), with QPC(T)
+// from XR_KHR_win32_convert_performance_counter_time; with time_flags::sim_stable on both, simTime may time world and
+// ownship motion instead.
+//
 // Self-contained: <atomic>, <cstddef>, <cstdint>, <cstring>. #pragma pack(8), little-endian. The name takes the optional
 // suffix of the environment variable DCSVR_PERCEPTION_SHM_SUFFIX (as the mask; tests use it).
 #pragma once
@@ -60,7 +71,8 @@ constexpr const wchar_t* block_name = L"Local\\DcsVrMotion_v1";
 constexpr const char* name_suffix_variable = "DCSVR_PERCEPTION_SHM_SUFFIX";
 constexpr std::uint32_t block_magic = 0x564D4344u;  // "DCMV"
 constexpr std::uint32_t block_version = 1;
-constexpr std::uint32_t contract_revision = 2;  // 2 (R70 live): slot_flags::jitter_free, the sky bit beyond 65504 m
+constexpr std::uint32_t contract_revision = 3;  // 2 (R70 live): slot_flags::jitter_free, the sky bit beyond 65504 m;
+                                                // 3 (R74a): slotTime
 constexpr int max_views = 2;  // v1: periphery only (0 left, 1 right)
 constexpr int slot_count = 3;
 constexpr std::uint32_t format_r16g16_float = 34;  // DXGI_FORMAT_R16G16_FLOAT
@@ -97,6 +109,17 @@ struct MotionSlot {               // 184 bytes
     MotionView view[max_views];
 };
 
+// R74a: content time of the frame of slot[s]; identical to dcsvr_cockpit_depth::SlotTime (fields documented there).
+struct SlotTime {                 // 48 bytes
+    std::uint64_t seq;            // == slot[s].seq when this record belongs to that slot's frame; 0: none
+    std::int64_t poseQpc;         // QPC at the entry of DCS's xrLocateViews whose pose DCS rendered (pose_observed)
+    std::int64_t poseReturnQpc;   // QPC when that call returned
+    std::int64_t poseDisplayTime; // that call's XrViewLocateInfo::displayTime
+    double simTime;               // DCS model time, seconds (sim_observed)
+    std::uint32_t flags;          // time_flags
+    std::uint32_t locateCalls;    // DCS's xrLocateViews calls with this frame's displayTime
+};
+
 struct Header {                   // 2048 bytes
     std::uint64_t seq;
     std::uint32_t magic, version, structSize, flags;
@@ -112,7 +135,8 @@ struct Header {                   // 2048 bytes
     std::uint64_t classTextureHandle[slot_count];  // class atlases (NT handles), or 0
     std::uint64_t reserved1;
     MotionSlot slot[slot_count];
-    std::uint64_t reserved2[166];
+    SlotTime slotTime[slot_count];                 // R74a (revision 3, header_flags::slot_time): see slot_time_usable
+    std::uint64_t reserved2[148];
     std::uint64_t readerHeartbeatQpc;              // offset 2040, written by the READER only (R67 rules)
 };
 #pragma pack(pop)
@@ -134,6 +158,11 @@ static_assert(offsetof(Header, magic) == 8 && offsetof(Header, flags) == 20 && o
                   offsetof(Header, slot) == 160 && sizeof(Header) == 2048,
               "Header layout");
 static_assert(offsetof(Header, readerHeartbeatQpc) == 2040, "readerHeartbeatQpc: the last 8 bytes");
+static_assert(sizeof(SlotTime) == 48 && offsetof(SlotTime, poseQpc) == 8 && offsetof(SlotTime, poseReturnQpc) == 16 &&
+                  offsetof(SlotTime, poseDisplayTime) == 24 && offsetof(SlotTime, simTime) == 32 &&
+                  offsetof(SlotTime, flags) == 40 && offsetof(SlotTime, locateCalls) == 44 &&
+                  offsetof(Header, slotTime) == 712 && offsetof(Header, reserved2) == 712 + 144,
+              "SlotTime layout (R74a): 48 bytes, slotTime at 712");
 
 namespace header_flags {
 constexpr std::uint32_t active = 1u;
@@ -142,7 +171,15 @@ constexpr std::uint32_t reader_heartbeat = 8u;
 constexpr std::uint32_t idle = 16u;              // no fresh heartbeat (this block's or the mask's): no new slots
 constexpr std::uint32_t shares_mask_fence = 32u;
 constexpr std::uint32_t class_atlas = 64u;       // classFormat / classTextureHandle set
+constexpr std::uint32_t slot_time = 128u;        // R74a: the writer fills slotTime (revision >= 3)
 }  // namespace header_flags
+namespace time_flags {                           // R74a: SlotTime::flags (as dcsvr_cockpit_depth::time_flags)
+constexpr std::uint32_t pose_observed = 1u;
+constexpr std::uint32_t pose_matched = 2u;
+constexpr std::uint32_t pose_ambiguous = 4u;
+constexpr std::uint32_t sim_observed = 8u;
+constexpr std::uint32_t sim_stable = 16u;
+}  // namespace time_flags
 namespace slot_flags {
 constexpr std::uint32_t valid = 1u;
 constexpr std::uint32_t display_time = 2u;
@@ -228,6 +265,19 @@ inline int find_slot(const Header& h, std::int64_t displayTime) {
 inline bool paired_with_mask(const Header& h, int s, int maskSlotIndex, std::uint64_t maskSeq, std::uint32_t maskGeneration) {
     return s >= 0 && s < slot_count && s == maskSlotIndex && maskSeq != 0 && h.slot[s].seq == maskSeq &&
            h.generation == maskGeneration;
+}
+// R74a: slotTime[s] describes slot s's frame.
+inline bool slot_time_usable(const Header& h, int s) {
+    return s >= 0 && s < slot_count && (h.flags & header_flags::slot_time) && h.revision >= 3 &&
+           h.slot[s].seq != 0 && h.slotTime[s].seq == h.slot[s].seq;
+}
+// R74a: the content fraction of a time t (QPC ticks) between captures A and B (their slotTime): 0 at A's pose, 1 at
+// B's; false when either pose is not observed or B is not after A.
+inline bool content_fraction(const SlotTime& a, const SlotTime& b, std::int64_t tQpc, double& out) {
+    if (!(a.flags & time_flags::pose_observed) || !(b.flags & time_flags::pose_observed) || b.poseQpc <= a.poseQpc)
+        return false;
+    out = double(tQpc - a.poseQpc) / double(b.poseQpc - a.poseQpc);
+    return true;
 }
 inline bool view_usable(const Header& h, int s, int v) {
     if (s < 0 || s >= slot_count || v < 0 || v >= max_views) return false;

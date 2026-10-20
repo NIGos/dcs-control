@@ -194,6 +194,14 @@ struct ConfiguredNvidiaOptions {
 // default and when the key is missing. Read once per session.
 [[nodiscard]] bool read_content_time_fraction(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0039). `[ofxr] slot_content_time`: place each synthetic in
+// DCS's own content time - the poseQpc of each real frame, which DCS
+// Control's engine module exports beside the cockpit depth and motion vectors
+// (xrfg::CockpitMaskConsumer::slot_time, xrfg::latency::slot_time_fraction).
+// Needs cockpit_mask=1 and cockpit_depth=1 or dcs_motion=1. Off (0) by
+// default and when the key is missing. Read once per session.
+[[nodiscard]] bool read_slot_content_time(
+    const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0038). `[ofxr] parallel_eye_synthesis`: where synthesis runs
 // on a queue of the layer's own (a D3D12 session, or a D3D11 one through the
 // bridge), each application swapchain's synthesizer gets a queue of its own,

@@ -12,8 +12,9 @@
 // draw) or, when nearM > 0, a depth nearer than nearM metres along the view axis. Sampled after the view's opaque
 // G-buffer and water passes and before its transparent passes, so canopy and HUD glass are NOT in it (DCS's
 // transparent cockpit materials also write COCKPIT into the stencil; reading later would cover the whole canopy).
-// 128 is reserved for v1.1 (overlay symbology: HUD / helmet symbols drawn after DLSS); a v1 reader treats any non-zero
-// value as masked.
+// 128 (v1.1, R74b) = overlay symbology: a world texel (not cockpit) on which DCS's OverlayHDRPass drew (the HUD and the
+// other cockpit indicators DCS draws after DLSS with HUD_MFD_after_DLSS); see "Overlay symbology" below. A v1 reader
+// treats any non-zero value as masked, which stays correct.
 //
 // Where. Each slot is one texture (an atlas): view v of the slot occupies the rect (x, y, w, h) of view[v]; its edges
 // are the tangents fovTan (left, right, up, down; x right, y up, in the view's own frame) of DCS's projection of that
@@ -76,6 +77,18 @@
 //    the old writer's header writes copy the whole block and reset the field to 0 at every commit; harmless, the old
 //    writer produces masks regardless.
 //
+// Overlay symbology (v1.1, R74b, additive: no layout change, version 1). With [Perception] CockpitMaskOverlay=1 (opt-in;
+// default 0 until a live check with lit HUD symbology) the writer marks, per view, every mask texel that is 0 (world)
+// and on which DCS's OverlayHDRPass of that view changed the HDR image (a per-texel signature of the view's HDR
+// target, taken at the pass begin and at its end, over the texel's footprint in DCS's output resolution) with
+// value_overlay (128). Cockpit texels stay 255. The
+// see-through glass (canopy, HUD combiner) is not drawn in that pass, so it stays 0 where no symbol is: only the
+// symbols themselves (and their anti-aliased edges) are 128. Safety: when the changed world texels exceed 40 % of the
+// view's rect (a full-screen pass, a target DCS switched), the view gets no 128 that frame. view_flags::overlay (32):
+// the view's overlay coverage was computed this frame (texels can be 128); slot_flags::overlay (32): some view has it.
+// Without the flag a view carries 0 / 255 only (v1). Symbology drawn later, after the tone map (OverlayLDRPass,
+// GUIPass), is not covered in v1.1.
+//
 // Depth companion (R69, v1 additive). With [Perception] CockpitDepthExport=1 the same pass also writes the cockpit
 // depth into Local\DcsVrCockpitDepth_v1 (dcsvr_cockpit_depth.h): same slot index, same seq (maskSeq), same commit, the
 // same fence. A mask slot whose depth was written carries slot_flags::depth (16); a v1 reader ignores the bit.
@@ -99,7 +112,7 @@ constexpr int max_views = 4;
 constexpr int slot_count = 3;
 constexpr std::uint32_t format_r8_unorm = 61;  // DXGI_FORMAT_R8_UNORM
 constexpr std::uint8_t value_world = 0;
-constexpr std::uint8_t value_overlay = 128;  // reserved (v1.1)
+constexpr std::uint8_t value_overlay = 128;  // v1.1 (R74b): overlay symbology over the world (view_flags::overlay)
 constexpr std::uint8_t value_cockpit = 255;
 constexpr std::int64_t reader_heartbeat_period_ms = 1000;   // the reader stores readerHeartbeatQpc at least this often
 constexpr std::int64_t reader_heartbeat_timeout_ms = 2000;  // the writer goes idle when it is 0 or older than this
@@ -188,6 +201,7 @@ constexpr std::uint32_t late_commit = 4u;    // committed at the next frame's fi
 constexpr std::uint32_t partial = 8u;        // a configured view is missing in this frame
 constexpr std::uint32_t depth = 16u;         // R69 (v1, additive): the companion block Local\DcsVrCockpitDepth_v1
                                              // (dcsvr_cockpit_depth.h) holds this slot's depth, same index and seq
+constexpr std::uint32_t overlay = 32u;       // R74b (v1.1, additive): some view has view_flags::overlay (128 texels)
 }  // namespace slot_flags
 namespace view_flags {
 constexpr std::uint32_t valid = 1u;          // the rect holds this frame's mask of the view
@@ -195,7 +209,14 @@ constexpr std::uint32_t after_water = 2u;    // sampled at the view's WaterSeaPa
 constexpr std::uint32_t stencil = 4u;        // the stencil composition was read (else near depth only)
 constexpr std::uint32_t near_depth = 8u;     // the near-depth test was used (nearM > 0)
 constexpr std::uint32_t focus = 16u;         // a focus view (2 / 3)
+constexpr std::uint32_t overlay = 32u;       // R74b (v1.1): overlay symbology computed for this view (texels may be 128)
 }  // namespace view_flags
+
+// R74b: a mask texel value: 0 world, 128 overlay symbology over the world (v1.1), 255 cockpit; a v1 reader's rule
+// (non-zero = masked) is is_masked.
+inline bool is_masked(std::uint8_t t) { return t != value_world; }
+inline bool is_cockpit(std::uint8_t t) { return t >= 192; }
+inline bool is_overlay(std::uint8_t t) { return t >= 64 && t < 192; }
 
 // ---- Seqlock (same protocol as dcsvr_perception_shm.h) ------------------------------------------------------------------
 static_assert(sizeof(std::atomic<std::uint64_t>) == 8 && std::atomic<std::uint64_t>::is_always_lock_free, "seq");

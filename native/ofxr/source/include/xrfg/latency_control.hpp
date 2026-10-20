@@ -1424,6 +1424,224 @@ private:
 }
 
 // ---------------------------------------------------------------------------
+// DCS Control (0039): synthetics placed by DCS's own content clock
+// (`[ofxr] slot_content_time=1`).
+//
+// 0037's rule on a better clock. 0037 timed each real frame by when the
+// layer released it or its xrWaitFrame returned, which is only near when DCS
+// started it. DCS Control's engine module now exports, per committed frame,
+// when DCS entered its own xrLocateViews for the pose it rendered (R74a
+// SlotTime.poseQpc, xrfg::CockpitSlotTime): DCS's world and ownship advance
+// with the wall clock between those calls, so that is when the frame's
+// content is from (live: 0.01-0.15 ms p50 from the true pose interval, the
+// display time 3.8-4.5 ms). With C the poseQpc of each real frame (steady
+// clock nanoseconds) and the latency window as 0037's (the median of told
+// display less C over the last frames, ContentLatencyTracker):
+//
+//     target = display(B) - (frames - 1 - index) * period - latency
+//     t      = (target - C(A)) / (C(B) - C(A))
+//
+// - the constant-latency placement ("(a)" of the p39 study): the synthetic's
+// world is where the line through the real frames' median latency puts it.
+// The study (R71 and R74 yaw fixtures, the real middle frame of three as the
+// synthetic) compared it with the B-anchored target C(B) + slot - display(B)
+// (B's own latency, "(b)"): (a) was nearer the real middle frame in time and
+// image on all eight sequences, and the only placement to halve the distance
+// to the constant-latency line (0.74 ms against 1.4-1.9 ms for the display
+// fraction, 0037, k / frames and the real middle frame itself). It is not
+// nearer the real middle frame than k / frames (image MAE 1.22 against 0.72
+// on R71, 2.71 against 1.43 on R74): DCS's poseQpc steps are regular where
+// its display steps are not, so its own frames sit off that line too. Which
+// of the two reads smoother in the headset is what this switch is for.
+//
+// The answer is held within half a synthetic's spacing (0.5 / frames) of
+// k / frames, the fixed answer (index + 1) / frames, so it never passes a
+// neighbour. One further than twice that from it, or a pair whose contents
+// go back or lie implausibly far apart, is rejected: the caller's own chain
+// answers (0037's clock, then the display fraction). Rejections close
+// together back the slot clock off for a while (SlotTimeBackoff).
+inline constexpr std::uint32_t kSlotTimeBackoffWindow = 16;     // synthetics judged
+inline constexpr std::uint32_t kSlotTimeBackoffRejects = 4;     // rejected among them
+inline constexpr std::uint32_t kSlotTimeBackoffSynthetics = 180; // then off for (2 s at 90 Hz)
+
+enum class SlotTimeOutcome : std::uint32_t {
+    placed = 0,   // on the band
+    clamped = 1,  // placed, held to the band
+    missing = 2,  // a content time or the latency window missing: not judged
+    interval = 3, // contents out of order or implausibly far apart: rejected
+    outlier = 4,  // past the band by more than its width: rejected
+};
+
+struct SlotTimePlacement {
+    std::optional<float> fraction;
+    SlotTimeOutcome outcome{SlotTimeOutcome::missing};
+    double raw{}; // before the band (0 when not computed)
+
+    [[nodiscard]] bool rejected() const noexcept {
+        return outcome == SlotTimeOutcome::interval || outcome == SlotTimeOutcome::outlier;
+    }
+};
+
+[[nodiscard]] inline SlotTimePlacement slot_time_fraction(
+    Nanoseconds previous_display,
+    Nanoseconds previous_content,
+    Nanoseconds current_display,
+    Nanoseconds current_content,
+    std::optional<Nanoseconds> latency,
+    Nanoseconds period,
+    std::uint32_t frames,
+    std::uint32_t index) noexcept {
+    SlotTimePlacement out{};
+    if (period <= 0 || frames < 2 || index + 1 >= frames || !latency ||
+        previous_display <= 0 || current_display <= 0 ||
+        previous_content <= 0 || current_content <= 0) {
+        return out;
+    }
+    const Nanoseconds interval = current_content - previous_content;
+    // Out of order, shorter than half a period or longer than three times
+    // the cadence: not two consecutive frames of a running application (or a
+    // record of another frame).
+    if (current_display <= previous_display || interval < period / 2 ||
+        interval > period * static_cast<Nanoseconds>(frames) * 3) {
+        out.outcome = SlotTimeOutcome::interval;
+        return out;
+    }
+    const Nanoseconds before =
+        period * static_cast<Nanoseconds>(frames - 1 - index);
+    const Nanoseconds target = current_display - before - *latency;
+    out.raw = static_cast<double>(target - previous_content) / static_cast<double>(interval);
+    const double centre = static_cast<double>(index + 1) / static_cast<double>(frames);
+    const double band = 0.5 / static_cast<double>(frames);
+    if (!(out.raw >= centre - 2.0 * band && out.raw <= centre + 2.0 * band)) {
+        out.outcome = SlotTimeOutcome::outlier;
+        return out;
+    }
+    const double low = std::max(0.0, centre - band);
+    const double high = std::min(1.0, centre + band);
+    const double held = out.raw < low ? low : (out.raw > high ? high : out.raw);
+    out.outcome = held != out.raw ? SlotTimeOutcome::clamped : SlotTimeOutcome::placed;
+    out.fraction = static_cast<float>(held);
+    return out;
+}
+
+// DCS Control (0039): kSlotTimeBackoffRejects rejections among the last
+// kSlotTimeBackoffWindow synthetics the slot clock judged turn it off for the
+// next kSlotTimeBackoffSynthetics synthetics; then it judges afresh.
+class SlotTimeBackoff {
+public:
+    // Whether the slot clock may place this synthetic; each refusal counts
+    // one synthetic of the backoff.
+    [[nodiscard]] bool admit() noexcept {
+        if (remaining_ == 0) {
+            return true;
+        }
+        --remaining_;
+        return false;
+    }
+
+    // A judged synthetic's outcome (missing ones are not judged). True when
+    // it started a backoff.
+    bool record(bool rejected) noexcept {
+        constexpr std::uint32_t kWindowMask =
+            kSlotTimeBackoffWindow >= 32 ? 0xffffffffU : (1U << kSlotTimeBackoffWindow) - 1U;
+        history_ = ((history_ << 1U) | (rejected ? 1U : 0U)) & kWindowMask;
+        std::uint32_t count = 0;
+        for (std::uint32_t bits = history_; bits != 0; bits &= bits - 1U) {
+            ++count;
+        }
+        if (count < kSlotTimeBackoffRejects) {
+            return false;
+        }
+        history_ = 0;
+        remaining_ = kSlotTimeBackoffSynthetics;
+        ++backoffs_;
+        return true;
+    }
+
+    void reset() noexcept {
+        history_ = 0;
+        remaining_ = 0;
+    }
+
+    [[nodiscard]] std::uint32_t remaining() const noexcept { return remaining_; }
+    [[nodiscard]] std::uint64_t backoffs() const noexcept { return backoffs_; }
+
+private:
+    std::uint32_t history_{};
+    std::uint32_t remaining_{};
+    std::uint64_t backoffs_{};
+};
+
+// DCS Control (0039): where each synthetic's placement came from, over one
+// second, for the flight log (BridgeFlightOperation::content_time result=1).
+enum class SyntheticTimeSource : std::uint32_t {
+    fixed = 0, // the display fraction (or 0029's measured one, or k / frames)
+    layer = 1, // 0037's clock (`[ofxr] content_time_fraction`)
+    slot = 2,  // DCS's poseQpc (0039)
+};
+
+struct ContentTimeSecond {
+    std::uint32_t slot{};
+    std::uint32_t layer{};
+    std::uint32_t fixed{};
+    std::uint32_t rejects{};
+    std::uint32_t clamped{};
+    std::uint32_t count{};
+    double offset_sum{}; // of t - k / frames
+    double offset_min{};
+    double offset_max{};
+
+    void add(SyntheticTimeSource source, float fraction, std::uint32_t frames, std::uint32_t index) noexcept {
+        switch (source) {
+        case SyntheticTimeSource::slot:
+            ++slot;
+            break;
+        case SyntheticTimeSource::layer:
+            ++layer;
+            break;
+        default:
+            ++fixed;
+            break;
+        }
+        const double fixed_answer = frames == 0
+            ? 0.5
+            : static_cast<double>(index + 1) / static_cast<double>(frames);
+        const double offset = static_cast<double>(fraction) - fixed_answer;
+        offset_min = count == 0 ? offset : std::min(offset_min, offset);
+        offset_max = count == 0 ? offset : std::max(offset_max, offset);
+        offset_sum += offset;
+        ++count;
+    }
+
+    // The record's a: synthetics placed by the slot clock (bits 0-15), by
+    // 0037's (16-31), by the fallback (32-47), slot-clock rejections (48-63).
+    [[nodiscard]] std::uint64_t sources_word() const noexcept {
+        const auto field = [](std::uint32_t value) {
+            return static_cast<std::uint64_t>(std::min<std::uint32_t>(value, 0xffffU));
+        };
+        return field(slot) | (field(layer) << 16U) | (field(fixed) << 32U) | (field(rejects) << 48U);
+    }
+
+    // The record's b: the mean of t - k / frames in 1e-5 (bits 0-31, signed),
+    // its minimum and maximum in 1e-4 (32-47, 48-63, signed).
+    [[nodiscard]] std::uint64_t offsets_word() const noexcept {
+        if (count == 0) {
+            return 0;
+        }
+        const auto scaled = [](double value, double scale, double limit) {
+            const double v = std::max(-limit, std::min(limit, value * scale));
+            return static_cast<std::int64_t>(v < 0.0 ? v - 0.5 : v + 0.5);
+        };
+        const std::int64_t mean = scaled(offset_sum / static_cast<double>(count), 1.0e5, 2147483647.0);
+        const std::int64_t low = scaled(offset_min, 1.0e4, 32767.0);
+        const std::int64_t high = scaled(offset_max, 1.0e4, 32767.0);
+        return (static_cast<std::uint64_t>(mean) & 0xffffffffULL) |
+            ((static_cast<std::uint64_t>(low) & 0xffffULL) << 32U) |
+            ((static_cast<std::uint64_t>(high) & 0xffffULL) << 48U);
+    }
+};
+
+// ---------------------------------------------------------------------------
 // DCS Control (0032): per-frame cadence (`[ofxr] adaptive_cadence=1`, under
 // adaptive_frame_gen=1).
 //
