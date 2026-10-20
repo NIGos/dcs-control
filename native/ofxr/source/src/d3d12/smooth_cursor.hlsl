@@ -112,7 +112,7 @@ static const uint kModeOff = 0;
 static const uint kModeTrack = 1;
 static const uint kModeAcquire = 2;
 
-static const uint kLearnBase = 128;     // per view: gain x, gain y, known
+static const uint kLearnBase = 128;     // per view: gain x, gain y, known, refusals (0042)
 static const uint kStereoBase = 144;    // learned vertical offset, known
 static const uint kCompositeBase = 160; // per view, 16
 static const uint kStatsBase = 192;
@@ -184,6 +184,13 @@ float3 rotate_by_quaternion(float4 quaternion, float3 input_vector) {
 
 // As frame_synthesis.hlsl's map_target_to_source / map_source_to_target,
 // nearest pixel and without the validity bookkeeping it does not need here.
+// DCS Control (0042): the vertical span is signed (up is the first tangent,
+// so it is normally negative); kept away from zero with its sign, as
+// frame_synthesis.hlsl does.
+float signed_span(float span) {
+    return span < 0.0 ? min(span, -1.0e-7) : max(span, 1.0e-7);
+}
+
 float2 target_to_source(float2 target, CameraMapping mapping, out bool valid) {
     float2 uv = (target - mapping.TargetRect.xy + 0.5) / mapping.TargetRect.zw;
     float3 ray = float3(
@@ -197,7 +204,7 @@ float2 target_to_source(float2 target, CameraMapping mapping, out bool valid) {
         (tangent.x - mapping.SourceTangents.x) /
             max(mapping.SourceTangents.y - mapping.SourceTangents.x, 1.0e-7),
         (tangent.y - mapping.SourceTangents.z) /
-            (mapping.SourceTangents.w - mapping.SourceTangents.z));
+            signed_span(mapping.SourceTangents.w - mapping.SourceTangents.z));
     return mapping.SourceRect.xy + source_uv * mapping.SourceRect.zw - 0.5;
 }
 
@@ -215,7 +222,7 @@ float2 source_to_target(float2 source, CameraMapping mapping, out bool valid) {
         (tangent.x - mapping.TargetTangents.x) /
             max(mapping.TargetTangents.y - mapping.TargetTangents.x, 1.0e-7),
         (tangent.y - mapping.TargetTangents.z) /
-            (mapping.TargetTangents.w - mapping.TargetTangents.z));
+            signed_span(mapping.TargetTangents.w - mapping.TargetTangents.z));
     return mapping.TargetRect.xy + target_uv * mapping.TargetRect.zw - 0.5;
 }
 
@@ -871,6 +878,44 @@ void CursorGateCS() {
             if (distance > limit || (still_mouse && distance > 4.0)) {
                 reason = kReasonJump;
             }
+            // DCS Control (0042): a moving mouse, a match that does not move
+            // with it: a HUD symbol, not the cursor. On an axis whose gain is
+            // learned, the match moves MouseDelta x gain, within max(8 px,
+            // 35%); before that, the same way as the mouse wherever it moved
+            // 3 px or more. A gain that keeps refusing a match that moves the
+            // mouse's way (another cursor, another scale) is forgotten after
+            // 16 such pairs in a row and learned again.
+            if ((Flags & 4u) != 0u) {
+                uint learn = kLearnBase + view2 * 8u;
+                bool known = CursorState[learn + 2u] != 0u;
+                bool gain_refused = false;
+                bool direction_refused = false;
+                [unroll] for (uint axis = 0; axis < 2u; ++axis) {
+                    float mouse = MouseDelta[axis];
+                    float image = moved[view2][axis];
+                    float gain = asfloat(CursorState[learn + axis]);
+                    bool against = abs(mouse) >= 3.0 && image * sign(mouse) <= 0.0;
+                    direction_refused = direction_refused || against;
+                    if (known && gain > 0.0) {
+                        float expected = mouse * gain;
+                        gain_refused = gain_refused ||
+                            abs(image - expected) > max(8.0, 0.35 * abs(expected));
+                    }
+                }
+                if (direction_refused || gain_refused) {
+                    reason = kReasonJump;
+                }
+                if (gain_refused && !direction_refused) {
+                    uint refusals = CursorState[learn + 3u] + 1u;
+                    if (refusals >= 16u) {
+                        CursorState[learn] = 0u;
+                        CursorState[learn + 1u] = 0u;
+                        CursorState[learn + 2u] = 0u;
+                        refusals = 0u;
+                    }
+                    CursorState[learn + 3u] = refusals;
+                }
+            }
         }
     }
     if (reason == kReasonNone && views == 2u) {
@@ -921,6 +966,7 @@ void CursorGateCS() {
         for (uint view4 = 0; view4 < views; ++view4) {
             uint learn = kLearnBase + view4 * 8u;
             bool known = CursorState[learn + 2u] != 0u;
+            CursorState[learn + 3u] = 0u; // DCS Control (0042): the gain's refusals in a row
             float2 gain = float2(asfloat(CursorState[learn]), asfloat(CursorState[learn + 1u]));
             if ((Flags & 4u) != 0u) {
                 [unroll] for (uint axis = 0; axis < 2u; ++axis) {

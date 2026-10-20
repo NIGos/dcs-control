@@ -110,6 +110,7 @@ std::string format_dlss_line(const DiagnosticInputs& in, DiagnosticColor& color)
 std::string format_generation_line(const DiagnosticInputs& in, DiagnosticColor& color) {
     const auto& g = in.generation;
     if (!g.known) { color = DiagnosticColor::grey; return "Framegen: unknown"; }
+    if (g.restart_needed) { color = DiagnosticColor::amber; return "Framegen: restart the game to turn on"; } // 0042
     if (!g.enabled) { color = DiagnosticColor::grey; return "Framegen: off"; }
     if (g.budget_exhausted) { color = DiagnosticColor::red; return "Framegen: fallback (swapchain limit)"; }
     std::string text = std::string("Framegen: OFXR ") + (g.nvidia && !g.nvidia_unavailable ? "NVIDIA" : "FidelityFX") +
@@ -156,6 +157,8 @@ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& colo
         const auto key = diagnostic_hotkey_label(in.engine_hotkey);
         return key.empty() ? std::string("Engine Opt.: OFF") : "Engine Opt.: OFF (" + key + ")";
     }
+    // DCS Control (0042): during warm-up the counts are not final yet.
+    if (e.bits & kEngineWarming) { color = DiagnosticColor::grey; return "Engine Opt.: warming up"; }
     const auto active = static_cast<unsigned>((e.bits >> 8) & 0xFFU);
     const auto latched = static_cast<unsigned>((e.bits >> 16) & 0xFFU);
     // 0014: optimizations switched on in the ini; 0 from a module that does

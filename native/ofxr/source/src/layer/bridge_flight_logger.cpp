@@ -9,6 +9,7 @@
 #include <cwchar>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 
@@ -225,17 +226,35 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
 
 } // namespace
 
+namespace {
+// DCS Control (0042): the thread's completion event, closed when the thread
+// exits. The handle and the closed flag are trivial thread_locals, never
+// destroyed, so a write after the closer ran (the close record written from
+// ~BridgeFlightLogger, after the main thread's thread_locals are gone) reads
+// null and writes with an event of its own instead (Impl::write_at).
+thread_local HANDLE t_completion_event = nullptr;
+thread_local bool t_completion_event_closed = false;
+struct CompletionEventCloser {
+    bool armed{};
+    ~CompletionEventCloser() {
+        if (t_completion_event != nullptr) {
+            CloseHandle(t_completion_event);
+            t_completion_event = nullptr;
+        }
+        t_completion_event_closed = true;
+    }
+};
+thread_local CompletionEventCloser t_completion_event_closer;
+} // namespace
+
 [[nodiscard]] HANDLE write_completion_event() noexcept {
     // One event per thread, so two writes in flight never share completion
-    // state. Deliberately never closed: a thread_local with a destructor is
-    // destroyed at thread exit, and for the main thread that happens BEFORE
-    // static destructors run - so the close record written from
-    // ~BridgeFlightLogger would reach an already-closed handle and vanish,
-    // leaving every log looking truncated. Measured exactly that way before
-    // the handle was made to leak. A handful of logging threads each leak one
-    // event for the life of the process, which the OS reclaims at exit.
-    thread_local HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    return handle;
+    // state.
+    if (t_completion_event == nullptr && !t_completion_event_closed) {
+        t_completion_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        t_completion_event_closer.armed = true;
+    }
+    return t_completion_event;
 }
 
 struct BridgeFlightLogger::Impl {
@@ -256,9 +275,17 @@ struct BridgeFlightLogger::Impl {
     std::atomic<std::uint64_t> write_offset{0};
     std::uint64_t maximum_bytes{32 * kMegabyte};
     bool flush_each_event{};
-    bool active{};
+    // DCS Control (0042): atomic, as a failed wrap turns it off while other
+    // threads read it.
+    std::atomic<bool> active{};
+    // DCS Control (0042): the header record's maximum, written again at the
+    // top of the file after each wrap.
+    std::uint64_t header_maximum_mb{};
+    // DCS Control (0042): tests only (BridgeFlightLogger::test_fail_wraps).
+    std::atomic<bool> test_fail_wrap{};
 
-    void write(
+    [[nodiscard]] int format_line(
+        std::array<char, 384>& line,
         std::uint64_t sequence,
         std::int64_t counter,
         char phase,
@@ -267,16 +294,11 @@ struct BridgeFlightLogger::Impl {
         std::uint64_t duration_microseconds,
         std::uint64_t a,
         std::uint64_t b,
-        std::uint64_t c) noexcept {
-        if (!active || file == INVALID_HANDLE_VALUE) {
-            return;
-        }
-
+        std::uint64_t c) const noexcept {
         const double elapsed_ms = frequency.QuadPart > 0
             ? static_cast<double>(counter - origin.QuadPart) * 1000.0 /
                   static_cast<double>(frequency.QuadPart)
             : 0.0;
-        std::array<char, 384> line{};
         const int length = std::snprintf(
             line.data(),
             line.size(),
@@ -292,7 +314,81 @@ struct BridgeFlightLogger::Impl {
             static_cast<unsigned long long>(a),
             static_cast<unsigned long long>(b),
             static_cast<unsigned long long>(c));
-        if (length <= 0 || static_cast<std::size_t>(length) >= line.size()) {
+        return length <= 0 || static_cast<std::size_t>(length) >= line.size() ? 0 : length;
+    }
+
+    // Positioned: the offset comes from the reservation, so concurrent
+    // writers never contend for the file pointer. Synchronous to this
+    // caller either way - the record has reached the OS by the time this
+    // returns, which is what survives a crash.
+    void write_at(const char* data, int length, std::uint64_t at) noexcept {
+        OVERLAPPED overlapped{};
+        overlapped.Offset = static_cast<DWORD>(at & 0xFFFFFFFFull);
+        overlapped.OffsetHigh = static_cast<DWORD>(at >> 32);
+        overlapped.hEvent = write_completion_event();
+        // DCS Control (0042): no event of the thread's (it has exited, or
+        // none could be made): one for this write alone.
+        HANDLE own_event = nullptr;
+        if (overlapped.hEvent == nullptr) {
+            own_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (own_event == nullptr) {
+                return;
+            }
+            overlapped.hEvent = own_event;
+        }
+        DWORD written = 0;
+        BOOL complete = WriteFile(
+            file, data, static_cast<DWORD>(length), &written, &overlapped);
+        if (!complete && GetLastError() == ERROR_IO_PENDING) {
+            complete = GetOverlappedResult(file, &overlapped, &written, TRUE);
+        }
+        if (complete && flush_each_event) {
+            static_cast<void>(FlushFileBuffers(file));
+        }
+        if (own_event != nullptr) {
+            CloseHandle(own_event);
+        }
+    }
+
+    // DCS Control (0042): a logger record of its own (the header again after
+    // a wrap, or the last line), at `at` or else at the reserved end.
+    // Exclusive lock held.
+    void write_logger_record(
+        std::int64_t result, std::uint64_t a, std::uint64_t b, std::uint64_t c,
+        std::optional<std::uint64_t> at = std::nullopt) noexcept {
+        std::array<char, 384> record{};
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        const int length = format_line(
+            record, next_sequence.fetch_add(1, std::memory_order_relaxed),
+            now.QuadPart, 'I', BridgeFlightOperation::logger, result, 0, a, b, c);
+        if (length != 0) {
+            write_at(record.data(), length,
+                at ? *at
+                   : write_offset.fetch_add(
+                         static_cast<std::uint64_t>(length), std::memory_order_relaxed));
+        }
+    }
+
+    void write(
+        std::uint64_t sequence,
+        std::int64_t counter,
+        char phase,
+        BridgeFlightOperation operation,
+        std::int64_t result,
+        std::uint64_t duration_microseconds,
+        std::uint64_t a,
+        std::uint64_t b,
+        std::uint64_t c) noexcept {
+        if (!active.load(std::memory_order_relaxed) || file == INVALID_HANDLE_VALUE) {
+            return;
+        }
+
+        std::array<char, 384> line{};
+        const int length = format_line(
+            line, sequence, counter, phase, operation, result,
+            duration_microseconds, a, b, c);
+        if (length == 0) {
             return;
         }
 
@@ -307,34 +403,38 @@ struct BridgeFlightLogger::Impl {
             // slot at the new base.
             ReleaseSRWLockShared(&wrap_lock);
             AcquireSRWLockExclusive(&wrap_lock);
+            // DCS Control (0042): logging stopped by a failed wrap while this
+            // one waited.
+            if (!active.load(std::memory_order_relaxed)) {
+                ReleaseSRWLockExclusive(&wrap_lock);
+                return;
+            }
             if (write_offset.load(std::memory_order_relaxed) > maximum_bytes) {
                 LARGE_INTEGER beginning{};
-                if (SetFilePointerEx(file, beginning, nullptr, FILE_BEGIN) &&
-                    SetEndOfFile(file)) {
-                    write_offset.store(0, std::memory_order_relaxed);
+                if (test_fail_wrap.load(std::memory_order_relaxed) ||
+                    !SetFilePointerEx(file, beginning, nullptr, FILE_BEGIN) ||
+                    !SetEndOfFile(file)) {
+                    // DCS Control (0042): the file cannot be cut back, so the
+                    // cap cannot hold: logging stops here, with a last line
+                    // in this record's place saying so (c = 2). Every later
+                    // reservation lies past it and is dropped.
+                    write_logger_record(static_cast<std::int64_t>(GetLastError()), 0, 0, 2, at);
+                    active.store(false, std::memory_order_relaxed);
+                    ReleaseSRWLockExclusive(&wrap_lock);
+                    return;
                 }
+                write_offset.store(0, std::memory_order_relaxed);
+                // DCS Control (0042): the header again, so a wrapped file
+                // still says what wrote it and how.
+                write_logger_record(
+                    XRFG_IMPLEMENTATION_VERSION, header_maximum_mb,
+                    flush_each_event ? 1u : 0u, GetCurrentProcessId());
             }
             at = write_offset.fetch_add(span, std::memory_order_relaxed);
             ReleaseSRWLockExclusive(&wrap_lock);
             AcquireSRWLockShared(&wrap_lock);
         }
-        // Positioned: the offset comes from the reservation, so concurrent
-        // writers never contend for the file pointer. Synchronous to this
-        // caller either way - the record has reached the OS by the time write
-        // returns, which is what survives a crash.
-        OVERLAPPED overlapped{};
-        overlapped.Offset = static_cast<DWORD>(at & 0xFFFFFFFFull);
-        overlapped.OffsetHigh = static_cast<DWORD>(at >> 32);
-        overlapped.hEvent = write_completion_event();
-        DWORD written = 0;
-        BOOL complete = WriteFile(
-            file, line.data(), static_cast<DWORD>(length), &written, &overlapped);
-        if (!complete && GetLastError() == ERROR_IO_PENDING) {
-            complete = GetOverlappedResult(file, &overlapped, &written, TRUE);
-        }
-        if (complete && flush_each_event) {
-            static_cast<void>(FlushFileBuffers(file));
-        }
+        write_at(line.data(), length, at);
         ReleaseSRWLockShared(&wrap_lock);
     }
 };
@@ -371,6 +471,7 @@ void BridgeFlightLogger::initialize(
             256);
         implementation->maximum_bytes =
             static_cast<std::uint64_t>(maximum_mb) * kMegabyte;
+        implementation->header_maximum_mb = maximum_mb; // DCS Control (0042)
         implementation->flush_each_event = GetPrivateProfileIntW(
             kConfigurationSection,
             L"flush_each_event",
@@ -426,7 +527,13 @@ void BridgeFlightLogger::shutdown() noexcept {
 }
 
 bool BridgeFlightLogger::enabled() const noexcept {
-    return impl_ && impl_->active;
+    return impl_ && impl_->active.load(std::memory_order_relaxed);
+}
+
+void BridgeFlightLogger::test_fail_wraps() noexcept {
+    if (impl_) {
+        impl_->test_fail_wrap.store(true, std::memory_order_relaxed);
+    }
 }
 
 std::int64_t BridgeFlightLogger::microseconds_for_counter(

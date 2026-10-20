@@ -1152,6 +1152,12 @@ inline constexpr Nanoseconds kSceneChangeGap = 1 * kSecond;
 // rearm_delay() has passed since the trip (2 s, doubled with each trip this
 // session, at most 64 s, so a runtime that keeps hitching is not chased),
 // the latch is re-armed.
+//
+// DCS Control (0042): at most 16 s, and the doubling decays. Each kRearmDecay
+// (60 s) armed without a trip halves the delay the trips so far had built
+// (down to the base 2 s) before the next trip doubles it, so a few unrelated
+// hitches over a long flight no longer make every later one cost the cap
+// (trips 75 s apart had reached 64 s in a live flight).
 enum class StallVerdict : std::uint32_t {
     keep_waiting = 0,
     tripped = 1,  // the latch tripped now: the caller logs it, once
@@ -1166,7 +1172,9 @@ struct GenerationStall {
     static constexpr std::uint32_t kHealthyFrames = 90;
     static constexpr Nanoseconds kHealthyWait = 50 * kMillisecond;
     static constexpr Nanoseconds kRearmDelay = 2 * kSecond;
-    static constexpr std::uint32_t kRearmDelayDoublings = 5; // 64 s
+    // DCS Control (0042): 16 s (0040: 5, 64 s).
+    static constexpr std::uint32_t kRearmDelayDoublings = 3;
+    static constexpr Nanoseconds kRearmDecay = 60 * kSecond; // DCS Control (0042)
 
     bool stalled{};
     std::uint32_t trips{};
@@ -1175,6 +1183,11 @@ struct GenerationStall {
     // frames since whose waits were all well within the bound.
     Nanoseconds tripped_at{};
     std::uint32_t healthy_frames{};
+    // DCS Control (0042): the doublings rearm_delay() holds (0 before any
+    // trip, 1 the base delay), decayed at each trip by the armed time since
+    // the last re-arm (rearmed_at).
+    std::uint32_t delay_level{};
+    Nanoseconds rearmed_at{};
 
     [[nodiscard]] Nanoseconds wait_bound() const noexcept {
         return stalled ? kStalledWaitBound : kWaitBound;
@@ -1192,18 +1205,29 @@ struct GenerationStall {
         ++trips;
         tripped_at = now; // DCS Control (0040)
         healthy_frames = 0;
+        // DCS Control (0042): halved for each kRearmDecay armed since the
+        // last re-arm, then doubled for this trip.
+        if (delay_level > 0 && now > rearmed_at) {
+            const auto halvings = (now - rearmed_at) / kRearmDecay;
+            delay_level = halvings >= static_cast<Nanoseconds>(delay_level)
+                ? 0
+                : delay_level - static_cast<std::uint32_t>(halvings);
+        }
+        delay_level = std::min<std::uint32_t>(delay_level + 1, kRearmDelayDoublings + 1);
         return StallVerdict::tripped;
     }
     void rearm(Nanoseconds now) noexcept {
         stalled = false;
         quiet_until = now + kQuiet;
         healthy_frames = 0; // DCS Control (0040)
+        rearmed_at = now; // DCS Control (0042)
     }
     // DCS Control (0040): how long a trip holds at least, doubled with each
-    // trip after the first.
+    // trip after the first. DCS Control (0042): and halved back for each
+    // kRearmDecay without one.
     [[nodiscard]] Nanoseconds rearm_delay() const noexcept {
         const std::uint32_t doublings =
-            std::min<std::uint32_t>(trips > 0 ? trips - 1 : 0, kRearmDelayDoublings);
+            std::min<std::uint32_t>(delay_level > 0 ? delay_level - 1 : 0, kRearmDelayDoublings);
         return kRearmDelay << doublings;
     }
     // DCS Control (0040): a frame passed through while stalled, all its

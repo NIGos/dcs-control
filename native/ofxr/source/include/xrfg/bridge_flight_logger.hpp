@@ -57,6 +57,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     // microseconds, c its sequence. 403 and 404: the 3X deeper pipeline's
     // re-presented and given-back slots (a the slots in force, b the period
     // in microseconds, c the session's count).
+    // DCS Control (0042): 960, the presenter thread started: a its OS thread
+    // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
+    // finds the thread by this id).
     presenter_transition,
     nvidia_gpu_stages,
     nvidia_gpu_total,
@@ -415,6 +418,11 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     hold passed (1 s, doubled for each stall after the first, at most
     //     60 s). a= the last copy, b= stalls this session, c= how long the
     //     stall lasted in ms.
+    //   result=16 (DCS Control 0042), once after each generation latch
+    //     re-arm (presenter_transition 951) or mask stall recovery
+    //     (result=15): the first frame that paired a mask since. a= the time
+    //     from the re-arm or recovery to that frame in ms, b= which (951 or
+    //     15).
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second
@@ -473,6 +481,9 @@ public:
 
     [[nodiscard]] bool enabled() const noexcept;
     [[nodiscard]] std::filesystem::path log_path() const;
+    // DCS Control (0042): tests only. Every later wrap fails as a file that
+    // cannot be cut back would: logging stops at the cap with a last line.
+    void test_fail_wraps() noexcept;
 
     // Places a QueryPerformanceCounter value on this log's own timeline,
     // so a GPU timestamp calibrated to QPC can be compared directly with

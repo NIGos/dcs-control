@@ -206,6 +206,10 @@ public:
     // in fact still running when the texture is wanted again.
     void note_external_read(
         std::uint32_t index, ID3D12Fence* fence, std::uint64_t value) noexcept;
+    // DCS Control (0042): tests only. The next `count` copies into a runtime
+    // image fail as a busy copy list would (ERROR_TIMEOUT), after their
+    // hand-over.
+    void test_fail_next_copies(std::uint32_t count) noexcept;
 
 private:
     struct Impl;

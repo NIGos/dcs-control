@@ -4475,6 +4475,8 @@ struct CursorScenario {
     std::optional<CursorPosition> distractor;
     bool feature{true};
     bool mouse_moves{true};
+    // DCS Control (0042): the mouse's movement when it is not `motion`.
+    std::optional<CursorPosition> mouse;
     bool triple{false};
     // The cursor is the green marker rather than the arrow (both are
     // offered to the detection).
@@ -4593,9 +4595,10 @@ struct CursorRun {
             "cursor: the templates were replaced after a submission");
     }
     require_frame_start_gate(synthesizer, "cursor: frame-start gate");
+    const CursorPosition mouse = scenario.mouse.value_or(scenario.motion);
     synthesizer.note_cursor_position(
-        scenario.mouse_moves ? 1200 + scenario.motion[0] : 1200,
-        scenario.mouse_moves ? 700 + scenario.motion[1] : 700,
+        scenario.mouse_moves ? 1200 + mouse[0] : 1200,
+        scenario.mouse_moves ? 700 + mouse[1] : 700,
         100'011);
     std::optional<xrfg::D3D12ExtraSynthetic> extra;
     if (scenario.triple) {
@@ -4880,6 +4883,24 @@ void test_smooth_cursor(
         std::cout << "smooth cursor " << label << ": look-alike rejected (ambiguous "
                   << with.stats.ambiguous << ", score " << with.stats.low_score << ", jump "
                   << with.stats.jump << "), output identical to off\n";
+    }
+
+    // DCS Control (0042): a match moving against the mouse (a HUD symbol
+    // that looks like the cursor) is not the cursor: the gate refuses it and
+    // the frame is left exactly as without.
+    {
+        CursorScenario against{};
+        against.mouse = CursorPosition{-24, -10};
+        CursorScenario against_off = against;
+        against_off.feature = false;
+        const CursorRun with = run_cursor_scenario(fixture, backend, nvidia_options, against);
+        const CursorRun without = run_cursor_scenario(fixture, backend, nvidia_options, against_off);
+        require(with.stats.pairs == 1 && with.stats.drawn == 0 && with.stats.jump == 1 &&
+                    with.synthetic[0] == without.synthetic[0],
+            "cursor: a match moving against the mouse was drawn (pairs " + std::to_string(with.stats.pairs) +
+                ", drawn " + std::to_string(with.stats.drawn) + ", jump " + std::to_string(with.stats.jump) +
+                ", not found " + std::to_string(with.stats.not_found) + ")");
+        std::cout << "smooth cursor " << label << ": a match moving against the mouse rejected\n";
     }
 
     // No cursor in the frames, the mouse moving: nothing found, nothing

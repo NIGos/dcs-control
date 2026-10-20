@@ -1949,7 +1949,23 @@ void generation_stall_tests() {
             now += 5 * kSecond;
             require(stall.timed_out(now) == StallVerdict::tripped, "trips");
         }
-        require(stall.rearm_delay() == 64 * kSecond, "at most 64 s");
+        // DCS Control (0042): at most 16 s (0040: 64 s).
+        require(stall.rearm_delay() == 16 * kSecond, "at most 16 s");
+        // DCS Control (0042): and decays, halved for every 60 s armed
+        // without a trip, before the next trip doubles it.
+        const auto trip_after = [&](Nanoseconds clean) {
+            stall.rearm(now);
+            now += clean;
+            require(stall.timed_out(now) == StallVerdict::tripped, "decay: trips");
+            return stall.rearm_delay();
+        };
+        require(trip_after(30 * kSecond) == 16 * kSecond, "decay: under 60 s keeps the cap");
+        require(trip_after(120 * kSecond + kSecond) == 8 * kSecond,
+            "decay: 2 minutes clean halves it twice, the trip doubles it once");
+        require(trip_after(60 * kSecond) == 8 * kSecond, "decay: 60 s clean, one halving and a doubling");
+        require(trip_after(10 * 60 * kSecond) == 2 * kSecond, "decay: a long clean stretch is back to the base");
+        require(trip_after(5 * kSecond) == 4 * kSecond, "decay: and doubles again from there");
+        require(stall.trips == 17, "decay: every trip still counted");
     }
     {
         // Stalled for good: the wait gives up after its bound and trips once.

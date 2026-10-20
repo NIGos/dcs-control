@@ -364,6 +364,13 @@ public:
     // Relinquishes the retained rolling source against its last GPU-use fence.
     // This is nonblocking and is required before history invalidation.
     [[nodiscard]] HRESULT retire_previous() noexcept;
+    // DCS Control (0042): a fence and value that complete every GPU read of
+    // the history this synthesizer has submitted (a held-back current copy
+    // is submitted first, so the value is sure to be signalled). Nonblocking.
+    // S_FALSE with no fence when nothing was submitted; a failure when the
+    // completion is unknown (a failed signal): no such value exists.
+    [[nodiscard]] HRESULT submitted_reads_fence(
+        ID3D12Fence** fence, std::uint64_t* value) noexcept;
 
     // Called after the runtime has paced the next application frame but before
     // that frame is returned to the application. Gives the previous complete

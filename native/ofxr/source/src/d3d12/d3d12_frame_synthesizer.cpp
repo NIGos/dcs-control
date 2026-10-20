@@ -8156,6 +8156,26 @@ struct D3D12FrameSynthesizer::Impl {
         return S_OK;
     }
 
+    // DCS Control (0042): see D3D12FrameSynthesizer::submitted_reads_fence.
+    [[nodiscard]] HRESULT submitted_reads_fence(
+        ID3D12Fence** output_fence, std::uint64_t* output_value) noexcept {
+        *output_fence = nullptr;
+        *output_value = 0;
+        if (last_submitted_fence_value == 0) {
+            return S_FALSE;
+        }
+        if (fence == nullptr || completion_unknown) {
+            return E_UNEXPECTED;
+        }
+        const HRESULT flushed = flush_pending_copy();
+        if (FAILED(flushed)) {
+            return flushed;
+        }
+        fence.CopyTo(output_fence);
+        *output_value = last_submitted_fence_value;
+        return S_OK;
+    }
+
     [[nodiscard]] HRESULT wait_for_idle() noexcept {
         // last_submitted_fence_value is the value a deferred copy will signal,
         // so waiting for it without submitting that copy would never return.
@@ -8402,6 +8422,21 @@ HRESULT D3D12FrameSynthesizer::retire_previous() noexcept {
     try {
         std::scoped_lock lock(mutex_);
         return impl_ == nullptr ? S_OK : impl_->retire_previous();
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+HRESULT D3D12FrameSynthesizer::submitted_reads_fence(
+    ID3D12Fence** fence, std::uint64_t* value) noexcept {
+    try {
+        if (fence == nullptr || value == nullptr) {
+            return E_POINTER;
+        }
+        *fence = nullptr;
+        *value = 0;
+        std::scoped_lock lock(mutex_);
+        return impl_ == nullptr ? S_FALSE : impl_->submitted_reads_fence(fence, value);
     } catch (...) {
         return E_FAIL;
     }

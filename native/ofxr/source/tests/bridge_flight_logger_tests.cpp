@@ -325,6 +325,47 @@ int main(int argc, char** argv) {
                     log.find("phase=E op=private_swapchain_wait result=-1") != std::string::npos,
             "bridge log: quick swapchain calls must be quiet and failed ones logged");
 
+        // DCS Control (0042): at the cap the file wraps and starts with the
+        // header record again; a wrap that cannot cut the file back stops
+        // logging with a last line rather than growing past the cap.
+        {
+            const fs::path wrap_directory = temporary.path / "wrap";
+            fs::create_directories(wrap_directory);
+            write(
+                wrap_directory / "ofxr_bridge.ini",
+                "[diagnostics]\r\n"
+                "logging_enabled=1\r\n"
+                "max_file_mb=1\r\n");
+            xrfg::BridgeFlightLogger wrapping;
+            wrapping.initialize(wrap_directory);
+            require(wrapping.enabled(), "wrap: logging did not start");
+            const fs::path wrap_path = wrapping.log_path();
+            for (int index = 0; index < 20000; ++index) {
+                wrapping.event(xrfg::BridgeFlightOperation::synthesis_pair, index, 1, 2, 3);
+            }
+            require(wrapping.enabled(), "wrap: a wrap that worked stopped logging");
+            wrapping.test_fail_wraps();
+            for (int index = 0; index < 20000 && wrapping.enabled(); ++index) {
+                wrapping.event(xrfg::BridgeFlightOperation::synthesis_pair, index, 4, 5, 6);
+            }
+            require(!wrapping.enabled(), "wrap: a failed wrap did not stop logging");
+            wrapping.event(xrfg::BridgeFlightOperation::synthesis_pair, 1, 7, 8, 9);
+            wrapping.shutdown();
+            const std::string wrapped = read(wrap_path);
+            const std::string first_line = wrapped.substr(0, wrapped.find("\r\n"));
+            require(first_line.find(" op=logger result=") != std::string::npos &&
+                        first_line.find(" dur_us=0 a=1 b=0 c=" + std::to_string(GetCurrentProcessId())) !=
+                            std::string::npos,
+                "wrap: the wrapped file does not start with the header record");
+            require(wrapped.find("op=synthesis_pair result=0 dur_us=0 a=1 b=2 c=3") == std::string::npos,
+                "wrap: the file did not wrap");
+            require(wrapped.find(" op=logger result=") != wrapped.rfind(" op=logger result=") &&
+                        wrapped.rfind("a=0 b=0 c=2\r\n") != std::string::npos &&
+                        wrapped.find("a=7 b=8 c=9") == std::string::npos,
+                "wrap: the failed wrap's last line is missing, or logging went on");
+            require(wrapped.size() <= 1024 * 1024 + 512, "wrap: the file grew past the cap");
+        }
+
         std::cout << "Bridge flight logger tests passed.\n";
         return 0;
     } catch (const std::exception& exception) {

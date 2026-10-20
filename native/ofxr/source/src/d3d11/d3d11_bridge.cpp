@@ -142,6 +142,7 @@ struct D3D11BridgeSwapchain::Impl {
     D3D11BridgeSwapchainDescription requested_description{};
     // The fence value of the last copy into a runtime image.
     std::uint64_t last_copy_signalled{};
+    std::uint32_t test_copy_failures{}; // DCS Control (0042): tests only
     // `skipping` is the one make_virtual starts in.
     bool initial_skip{};
     // note_external_read: per shared texture, the last read on another queue.
@@ -751,7 +752,18 @@ struct D3D11BridgeSwapchain::Impl {
         // A newer copy makes any older image left behind irrelevant.
         stale_index = kNoStaleIndex;
         stale_handed_over = false;
-        return copy_to_runtime(index);
+        // DCS Control (0042): a copy that fails after its hand-over is left
+        // behind as a deferred one, for catch_up to retry, rather than lost.
+        const HRESULT handed = hand_over(index);
+        if (FAILED(handed)) {
+            return handed;
+        }
+        const HRESULT copied = copy_shared_to_runtime(index);
+        if (FAILED(copied)) {
+            stale_index = index;
+            stale_handed_over = true;
+        }
+        return copied;
     }
 
     // DCS VR Control (0006): the last image a deferred release left without
@@ -764,11 +776,15 @@ struct D3D11BridgeSwapchain::Impl {
             stale_index == kNoStaleIndex || !stale_handed_over) {
             return S_OK;
         }
-        const std::uint32_t index = stale_index;
+        // DCS Control (0042): cleared only once the copy is queued; a failed
+        // one stays behind (handed over) for the next catch-up.
+        const HRESULT result = copy_shared_to_runtime(stale_index);
+        if (FAILED(result)) {
+            return result;
+        }
         stale_index = kNoStaleIndex;
         stale_handed_over = false;
-        const HRESULT result = copy_shared_to_runtime(index);
-        return FAILED(result) ? result : S_FALSE;
+        return S_FALSE;
     }
 
     [[nodiscard]] HRESULT frame_ended(bool submitted) noexcept {
@@ -793,13 +809,21 @@ struct D3D11BridgeSwapchain::Impl {
             if (stale_index == kNoStaleIndex || virtual_mode) {
                 return S_OK;
             }
+            // DCS Control (0042): cleared only once the copy is queued. A
+            // failed one stays behind as a deferred copy (handed over: the
+            // hand-over either happened or disabled the bridge), which
+            // catch_up retries before the next frame naming it goes down.
             const std::uint32_t index = stale_index;
             const bool handed_over = stale_handed_over;
-            stale_index = kNoStaleIndex;
-            stale_handed_over = false;
             const HRESULT result = handed_over ? copy_shared_to_runtime(index)
                                                : copy_to_runtime(index);
-            return FAILED(result) ? result : S_FALSE;
+            if (FAILED(result)) {
+                stale_handed_over = true;
+                return result;
+            }
+            stale_index = kNoStaleIndex;
+            stale_handed_over = false;
+            return S_FALSE;
         }
         // Only frames the application released this swapchain into count: a
         // swapchain it has stopped rendering costs nothing either way.
@@ -855,6 +879,10 @@ struct D3D11BridgeSwapchain::Impl {
 
     [[nodiscard]] HRESULT copy_shared_to(
         std::uint32_t index, ID3D12Resource* runtime_image) noexcept {
+        if (test_copy_failures != 0) { // DCS Control (0042)
+            --test_copy_failures;
+            return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
         CopyList* copy = nullptr;
         HRESULT result = take_copy_list(&copy);
         if (FAILED(result)) {
@@ -994,14 +1022,31 @@ struct D3D11BridgeSwapchain::Impl {
             d3d12_fence->GetCompletedValue() >= last_signalled) {
             return S_OK;
         }
-        const HRESULT result =
-            d3d12_fence->SetEventOnCompletion(last_signalled, fence_event);
-        if (FAILED(result)) {
-            return result;
+        // DCS Control (0042): fence_event is auto-reset and shared with
+        // take_copy_list, so a stale signal can end a wait early. Idle only
+        // once the fence says so (UINT64_MAX is a removed device), waiting
+        // again within the same 2 s otherwise.
+        const auto deadline = GetTickCount64() + 2000;
+        for (;;) {
+            const HRESULT result =
+                d3d12_fence->SetEventOnCompletion(last_signalled, fence_event);
+            if (FAILED(result)) {
+                return result;
+            }
+            const auto now = GetTickCount64();
+            const DWORD remaining = now < deadline ? static_cast<DWORD>(deadline - now) : 0;
+            const DWORD waited = WaitForSingleObject(fence_event, remaining);
+            const std::uint64_t completed = d3d12_fence->GetCompletedValue();
+            if (completed == std::numeric_limits<std::uint64_t>::max()) {
+                return DXGI_ERROR_DEVICE_REMOVED;
+            }
+            if (completed >= last_signalled) {
+                return S_OK;
+            }
+            if (waited != WAIT_OBJECT_0 || GetTickCount64() >= deadline) {
+                return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            }
         }
-        return WaitForSingleObject(fence_event, 2000) == WAIT_OBJECT_0
-            ? S_OK
-            : HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     }
 };
 
@@ -1186,6 +1231,14 @@ void D3D11BridgeSwapchain::note_external_read(
             read.fence = fence;
             read.value = value;
         }
+    } catch (...) {
+    }
+}
+
+void D3D11BridgeSwapchain::test_fail_next_copies(std::uint32_t count) noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        impl_->test_copy_failures = count;
     } catch (...) {
     }
 }

@@ -102,6 +102,9 @@ struct GenerationStatus {
     bool budget_exhausted{};   // runtime refused private swapchains: pass-through
     std::uint32_t multiplier{2};
     bool adaptive{};           // [ofxr] adaptive_frame_gen: the multiplier is chosen live
+    // DCS Control (0042): turned on while the game ran, in a session that
+    // started with it off (panel only): refused until the game restarts.
+    bool restart_needed{};
 };
 
 // DCS VR Control (0007): the GPU's memory, for `[ofxr] diag_vram`; sampled
@@ -125,6 +128,9 @@ struct DiagnosticLine {
 // on (not switched off in flight), bit 2 something turned itself off this
 // session, bits 8-15 optimizations active, bits 16-23 turned off by
 // themselves. known is false when the module or its export is absent.
+// DCS Control (0042): bit 3 warming up (shader variants still compiling after
+// the start; the counts are not final yet), bit 38 Perception only (the engine
+// optimizations off by design: no engine line).
 struct EngineStatus {
     bool known{};
     std::uint64_t bits{};
@@ -134,6 +140,7 @@ inline constexpr std::uint64_t kEngineOn = 1ULL << 1;
 // DCS Control (0028): Perception only (engine optimizations off by design): no engine line.
 inline constexpr std::uint64_t kEnginePerceptionOnly = 1ULL << 38;
 inline constexpr std::uint64_t kEngineLatched = 1ULL << 2;
+inline constexpr std::uint64_t kEngineWarming = 1ULL << 3; // DCS Control (0042)
 // DCS Control (0025): DcsQvCull.dll's DcsQvCull_DualCameraStatus() (cockpit true
 // IPD, the dual camera): bit 0 configured, bit 1 patched in the last frame, bit
 // 2 paused by its key, bit 3 waiting for Depth boost, bit 4 observe only, bits

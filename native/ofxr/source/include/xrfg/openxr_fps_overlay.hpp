@@ -7,6 +7,7 @@
 #include <d3d12.h>
 #include <openxr/openxr.h>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -24,6 +25,14 @@ public:
         // presenter, which reads the vsync anchor from the same connection.
         SteamVrDelivery* delivery);
     ~OpenXrFpsOverlay();
+    // DCS Control (0042): the session's runtime-entry gate (D3D11: one
+    // runtime call at a time across the application's thread and the
+    // presenter). Runs `call` inside it when it can be taken at once and
+    // returns true; returns false without running it otherwise. Each image
+    // upload (acquire, wait, copy, release) goes through it; one that cannot
+    // is skipped until the next refresh. None set: uploads run ungated.
+    using RuntimeGate = std::function<bool(const std::function<void()>& call)>;
+    void set_runtime_gate(RuntimeGate gate) noexcept;
     // DCS VR Control diagnostic panel: the generation state shown on it. Called
     // on the application's end-frame thread before application_frame.
     void set_generation_status(const GenerationStatus& status) noexcept;

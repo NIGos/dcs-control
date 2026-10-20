@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -149,6 +150,7 @@ struct OpenXrFpsOverlay::Impl {
     std::uint64_t next_far_depth_lookup_ms{};
     std::uint64_t periphery_moved_ms{};
     std::uint64_t next_status_open_ms{};
+    RuntimeGate runtime_gate; // DCS Control (0042)
 
     ~Impl() {
         // Only teardown waits for this overlay's last upload. No global queue
@@ -306,8 +308,19 @@ struct OpenXrFpsOverlay::Impl {
         return true;
     }
 
-    // Uploads one image of `surface`. A failure disables only that surface.
+    // DCS Control (0042): upload_gated inside the session's runtime-entry
+    // gate, skipped while another thread is inside the runtime (this runs
+    // under the overlay's lock, so it must never wait for the gate: the
+    // presenter takes that lock while it holds the gate).
     bool upload(Surface& surface, const std::vector<std::uint32_t>& pixels) {
+        if (!runtime_gate) return upload_gated(surface, pixels);
+        bool uploaded = false;
+        if (!runtime_gate([&] { uploaded = upload_gated(surface, pixels); })) return false;
+        return uploaded;
+    }
+
+    // Uploads one image of `surface`. A failure disables only that surface.
+    bool upload_gated(Surface& surface, const std::vector<std::uint32_t>& pixels) {
         if (surface.failed || !surface.ready) return false;
         if (pixels.size() != static_cast<std::size_t>(surface.width) * surface.height) return false;
         if (!surface.acquired) {
@@ -608,6 +621,11 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
 }
 OpenXrFpsOverlay::~OpenXrFpsOverlay() = default;
 
+void OpenXrFpsOverlay::set_runtime_gate(RuntimeGate gate) noexcept {
+    try { std::scoped_lock lock(impl_->mutex); impl_->runtime_gate = std::move(gate); }
+    catch (...) {}
+}
+
 void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
     try { std::scoped_lock lock(impl_->mutex); impl_->application_frame(info); }
     catch (...) { /* Overlay is optional: never fail the game's frame. */ }
@@ -659,12 +677,20 @@ std::optional<OverlayPlacement> OpenXrFpsOverlay::marker_placement() const noexc
 
 XrResult OpenXrFpsOverlay::end_frame(
     const XrFrameEndInfo* info, bool synthetic, bool new_content) {
-    std::scoped_lock lock(impl_->mutex);
+    // DCS Control (0042): the frame is composed under the lock with copies of
+    // the quads, and handed to the runtime without it: a runtime xrEndFrame
+    // that blocks must not hold up the application's thread in
+    // application_frame (which takes this lock under the session's GPU lock).
+    std::unique_lock lock(impl_->mutex);
     std::array<const XrCompositionLayerBaseHeader*, 128> layers{};
+    XrCompositionLayerQuad number_quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    XrCompositionLayerQuad panel_quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrFrameEndInfo composed{};
     const bool nonempty = info && info->type == XR_TYPE_FRAME_END_INFO && info->layers && info->layerCount;
     const XrFrameEndInfo* submitted = info;
     auto& impl = *impl_;
+    const PFN_xrEndFrame downstream_end = impl.downstream_end;
+    const XrSession session = impl.session;
     const bool usable = nonempty && impl.initialized && !impl.disabled;
     const bool add_number = usable && impl.number.image_valid && !impl.number.failed &&
         impl.position != FpsOverlayPosition::off;
@@ -676,13 +702,18 @@ XrResult OpenXrFpsOverlay::end_frame(
         composed = *info; // Preserve every app layer, next chain and display time.
         composed.layers = layers.data();
         // The counter keeps its place; the panel goes on top when there is room for it.
-        if (add_number && room) { layers[composed.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&impl.number.quad); --room; }
-        if (add_panel && room) { layers[composed.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&impl.panel.quad); --room; }
+        number_quad = impl.number.quad;
+        panel_quad = impl.panel.quad;
+        if (add_number && room) { layers[composed.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&number_quad); --room; }
+        if (add_panel && room) { layers[composed.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panel_quad); --room; }
         submitted = &composed;
     }
-    const auto result = impl.downstream_end(impl.session, submitted);
-    if (result == XR_SUCCESS && nonempty)
+    lock.unlock();
+    const auto result = downstream_end(session, submitted);
+    if (result == XR_SUCCESS && nonempty) {
+        lock.lock();
         impl.counter.submitted(now_ns(), synthetic, new_content);
+    }
     return result;
 }
 

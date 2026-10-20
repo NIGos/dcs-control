@@ -72,6 +72,11 @@ int main() {
             require(engine(kEngineRunning | (13ULL << 8), C::grey) == "Engine Opt.: OFF (Alt+Shift+F11)", "engine off in flight");
             require(engine(kEngineRunning | kEngineOn | kEngineLatched | (12ULL << 8) | (1ULL << 16), C::amber) == "Engine Opt.: ON, 1 turned off", "engine latched");
             require(engine(0, C::grey) == "Engine Opt.: starting", "engine not ready");
+            // 0042: warming up (bit 3), grey, whatever the counts say meanwhile; OFF in flight still wins.
+            require(engine(kEngineRunning | kEngineOn | kEngineWarming | (12ULL << 8) | (17ULL << 24), C::grey) ==
+                "Engine Opt.: warming up", "engine warming up");
+            require(engine(kEngineRunning | kEngineWarming | (12ULL << 8), C::grey) ==
+                "Engine Opt.: OFF (Alt+Shift+F11)", "off in flight wins over warming up");
             // 0028: Perception only (bit 38): the engine optimizations are off by design, so no line.
             require(engine(kEngineRunning | kEnginePerceptionOnly, C{}).empty(), "perception only: no engine line");
             // 0014: all, some or none of the optimizations switched on in the ini.
@@ -287,6 +292,9 @@ int main() {
         require(generation(in, C::red) == "Framegen: fallback (swapchain limit)", "budget");
         in.generation.enabled = false;
         require(generation(in, C::grey) == "Framegen: off", "off");
+        in.generation.restart_needed = true; // 0042
+        require(generation(in, C::amber) == "Framegen: restart the game to turn on", "restart needed");
+        in.generation.restart_needed = false;
         in.generation.known = false;
         require(generation(in, C::grey) == "Framegen: unknown", "unknown");
 

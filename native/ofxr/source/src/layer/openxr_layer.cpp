@@ -1405,6 +1405,9 @@ struct SessionState {
     // cannot finish creating its swapchains has no way to recover, while one
     // that merely loses generation carries on.
     std::atomic<bool> generation_budget_exhausted{false};
+    // DCS Control (0042): generation was turned on in a session that has no
+    // D3D12 device for it (started panel only): refused, restart needed.
+    std::atomic<bool> generation_restart_needed{false};
     Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3d11_context;
     // The application's Vulkan session, for the interop; the queue is the
@@ -1776,6 +1779,12 @@ struct SessionState {
     std::mutex cockpit_mask_mutex;
     std::shared_ptr<xrfg::CockpitMaskConsumer> cockpit_mask;
     bool cockpit_mask_tried{};
+    // DCS Control (0042): since when (steady ns, 0 none) the first frame to
+    // pair a mask is awaited after a latch re-arm (951) or a mask stall's
+    // recovery (cockpit_mask result=15), and which; logged once as
+    // cockpit_mask result=16.
+    std::atomic<std::int64_t> mask_pairing_since_ns{0};
+    std::atomic<std::uint32_t> mask_pairing_cause{0};
     // DCS VR Control (0011): when vram_status was last logged.
     std::uint64_t vram_logged_ms{};
     // When the application's thread last entered xrBeginFrame, for the
@@ -2263,6 +2272,29 @@ template <typename Call>
     return call();
 }
 
+// DCS Control (0042): with_runtime_entry for a caller that must never wait
+// for the gate (the overlay, under a lock of its own the presenter takes
+// while it holds the gate): false, and `call` not run, while another thread
+// is inside the runtime.
+template <typename Call>
+[[nodiscard]] bool try_with_runtime_entry(SessionState* session, Call&& call) {
+    const bool gated = session != nullptr &&
+        (session->d3d11_device != nullptr ||
+         session->graphics_binding == SessionGraphicsBinding::vulkan);
+    if (!gated) {
+        call();
+        return true;
+    }
+    if (!session->runtime_entry_mutex.try_lock()) {
+        return false;
+    }
+    const std::lock_guard<std::recursive_mutex> held(
+        session->runtime_entry_mutex, std::adopt_lock);
+    const RuntimeEntry gate(session); // recursive: at once, and counted
+    call();
+    return true;
+}
+
 // The frame paths hold the session by shared_ptr and the swapchain paths by
 // raw pointer; the gate does not care which.
 template <typename Call>
@@ -2575,6 +2607,11 @@ struct SwapchainState {
         // unwaited; the next catch-up waits for it instead of acquiring.
         bool unwaited{};
         std::uint32_t unwaited_index{};
+        // DCS Control (0042): `runtime` has had an image copied into and
+        // released. Until then no frame may name it (the runtime would be
+        // handed a swapchain with no released image): the layers naming it
+        // go down without it.
+        bool released_any{};
         std::chrono::steady_clock::time_point last_used{};
         // Downstream submissions naming it that are in flight; it is not
         // given back under one.
@@ -5747,6 +5784,13 @@ XrResult layer_create_session_impl(
             state->d3d12_device.Get(), runtime_queue(*state),
             state->d3d11_device.Get(), current_layer_directory() / L"ofxr_bridge.ini",
             state->steamvr_delivery.get());
+        // DCS Control (0042): its swapchain calls go through the session's
+        // runtime-entry gate, as every other runtime call of the layer does.
+        SessionState* const gated_session = state.get();
+        state->fps_overlay->set_runtime_gate(
+            [gated_session](const std::function<void()>& call) {
+                return try_with_runtime_entry(gated_session, call);
+            });
     } catch (...) {}
     // DCS Control (0019): with generation off ([ofxr] enabled=0, read once at
     // instance creation) nothing would ever use this D3D12 device and its
@@ -7285,6 +7329,10 @@ XrResult layer_enumerate_swapchain_images_impl(
         for (int attempt = 0; attempt < 3; ++attempt) {
             std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
             std::shared_ptr<FrameGenerationSwapchainState> generation;
+            // DCS Control (0042): the image handed out regardless while
+            // synthesis still holds it, and the bridge that guards its writes.
+            std::optional<std::uint32_t> still_read;
+            std::shared_ptr<xrfg::D3D11BridgeSwapchain> still_read_bridge;
             {
                 std::scoped_lock lock(state.mutex);
                 const std::uint32_t count =
@@ -7330,7 +7378,11 @@ XrResult layer_enumerate_swapchain_images_impl(
                             chosen = candidate;
                         }
                     }
-                    if (chosen) {
+                    if (chosen && held_by_synthesis(*chosen)) {
+                        still_read = chosen;
+                        still_read_bridge = state.bridge;
+                        generation = state.frame_generation;
+                    } else if (chosen) {
                         xrfg::bridge_flight_logger().event(
                             xrfg::BridgeFlightOperation::d3d11_bridge,
                             14,
@@ -7348,9 +7400,45 @@ XrResult layer_enumerate_swapchain_images_impl(
                     state.acquired_indices.push_back(*chosen);
                     state.lazy.next_acquire = (*chosen + 1) % count;
                     *index = *chosen;
-                    return XR_SUCCESS;
+                    if (!still_read) {
+                        return XR_SUCCESS;
+                    }
+                } else {
+                    generation = state.frame_generation;
                 }
-                generation = state.frame_generation;
+            }
+            if (still_read) {
+                // DCS Control (0042): synthesis could not let go of it
+                // (retire_previous failed), so its reads were never recorded
+                // against the texture: the application's next write of it
+                // waits for everything synthesis has submitted instead. c of
+                // the record: 1 recorded, 2 no such fence (the device is
+                // failing; handed out as before).
+                std::uint64_t recorded = 2;
+                if (generation && generation->synthesizer && still_read_bridge) {
+                    Microsoft::WRL::ComPtr<ID3D12Fence> reads_fence;
+                    std::uint64_t reads_value = 0;
+                    HRESULT reads = E_FAIL;
+                    {
+                        std::scoped_lock gpu_lock(state.session->gpu_mutex);
+                        reads = generation->synthesizer->submitted_reads_fence(
+                            reads_fence.GetAddressOf(), &reads_value);
+                    }
+                    if (reads == S_OK && reads_fence) {
+                        still_read_bridge->note_external_read(
+                            *still_read, reads_fence.Get(), reads_value);
+                        recorded = 1;
+                    } else if (reads == S_FALSE) {
+                        recorded = 1; // nothing submitted: nothing to wait for
+                    }
+                }
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::d3d11_bridge,
+                    14,
+                    handle_value(state.handle),
+                    *still_read,
+                    recorded);
+                return XR_SUCCESS;
             }
             // Ask the synthesis to let go of the image it keeps; the next
             // frame then primes (clear_generation_continuity, which this
@@ -7835,6 +7923,7 @@ using OwnedCompositionLayer = std::variant<
         state.lazy.runtime = handle;
         state.lazy.runtime_images = std::move(images);
         state.lazy.unwaited = false;
+        state.lazy.released_any = false; // DCS Control (0042)
         ++state.lazy.creations;
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::d3d11_bridge,
@@ -7909,9 +7998,14 @@ using OwnedCompositionLayer = std::variant<
             }
         }
         XrSwapchainImageReleaseInfo release_info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        static_cast<void>(with_runtime_entry(&session, [&] {
+        const XrResult release_result = with_runtime_entry(&session, [&] {
             return dispatch->release_swapchain_image(runtime, &release_info);
-        }));
+        });
+        // DCS Control (0042): only a copied and released image makes the
+        // runtime swapchain nameable.
+        if (copied == S_FALSE && XR_SUCCEEDED(release_result)) {
+            state.lazy.released_any = true;
+        }
         return copied;
     } catch (...) {
         return E_FAIL;
@@ -7972,7 +8066,7 @@ struct LazyTranslation {
     for (const auto& pinned : storage.pinned) {
         if (pinned == swapchain_state) {
             std::scoped_lock lazy_lock(pinned->lazy_mutex);
-            return pinned->lazy.runtime;
+            return pinned->lazy.released_any ? pinned->lazy.runtime : XR_NULL_HANDLE;
         }
     }
     std::shared_ptr<xrfg::D3D11BridgeSwapchain> bridge;
@@ -8009,7 +8103,10 @@ struct LazyTranslation {
         }
     }
     std::scoped_lock lazy_lock(swapchain_state->lazy_mutex);
-    if (swapchain_state->lazy.runtime == XR_NULL_HANDLE) {
+    // DCS Control (0042): nor while no image of it has been released (its
+    // first catch-up's bounded wait ran out, or the copy failed).
+    if (swapchain_state->lazy.runtime == XR_NULL_HANDLE ||
+        !swapchain_state->lazy.released_any) {
         return XR_NULL_HANDLE;
     }
     ++swapchain_state->lazy.pins;
@@ -9258,6 +9355,10 @@ void pace_presenter_submission(
 
 void continuous_presenter_main(
     const std::shared_ptr<SessionState>& state) noexcept {
+    // DCS Control (0042): the thread's OS id, for tooling that looks for it.
+    xrfg::bridge_flight_logger().event(
+        xrfg::BridgeFlightOperation::presenter_transition, 960,
+        GetCurrentThreadId(), 0, 0);
     for (;;) {
         {
             std::scoped_lock lock(state->presenter_mutex);
@@ -11282,9 +11383,13 @@ void log_generation_stall(PresenterWaitKind kind, std::uint32_t trips) noexcept 
 // Control 0040, see note_stalled_pass_through), logged by the caller.
 [[nodiscard]] bool rearm_generation_stall_locked(SessionState& state) noexcept {
     const bool was_stalled = state.generation_stall.stalled;
-    state.generation_stall.rearm(
-        steady_nanoseconds(std::chrono::steady_clock::now()));
+    const auto now = steady_nanoseconds(std::chrono::steady_clock::now());
+    state.generation_stall.rearm(now);
     state.generation_stalled = false;
+    if (was_stalled) { // DCS Control (0042)
+        state.mask_pairing_cause = 951;
+        state.mask_pairing_since_ns = std::max<std::int64_t>(now, 1);
+    }
     return was_stalled;
 }
 
@@ -12697,11 +12802,18 @@ struct PreparedProjectionFrame {
             // DCS Control (0036): and DCS's motion vectors with [ofxr]
             // dcs_motion (the NVIDIA backend's compositions read them).
             consumer_options.dcs_motion = session.nvidia_options.dcs_motion;
+            // The consumer is the session's: the session outlives it.
+            SessionState* const owner = &session;
             const HRESULT result = created->initialize(
                 session.d3d12_device.Get(),
-                [](std::int64_t code, std::uint64_t a, std::uint64_t b, std::uint64_t c) {
+                [owner](std::int64_t code, std::uint64_t a, std::uint64_t b, std::uint64_t c) {
                     xrfg::bridge_flight_logger().event(
                         xrfg::BridgeFlightOperation::cockpit_mask, code, a, b, c);
+                    if (code == 15) { // DCS Control (0042): see mask_pairing_since_ns
+                        owner->mask_pairing_cause = 15;
+                        owner->mask_pairing_since_ns = std::max<std::int64_t>(
+                            steady_nanoseconds(std::chrono::steady_clock::now()), 1);
+                    }
                 },
                 consumer_options);
             if (SUCCEEDED(result)) {
@@ -12716,7 +12828,23 @@ struct PreparedProjectionFrame {
     } catch (...) {
         return nullptr;
     }
-    return consumer ? consumer->acquire(static_cast<std::int64_t>(display_time)) : nullptr;
+    if (!consumer) {
+        return nullptr;
+    }
+    auto frame = consumer->acquire(static_cast<std::int64_t>(display_time));
+    // DCS Control (0042): the first frame to pair a mask since a re-arm or a
+    // mask stall's recovery (cockpit_mask result=16).
+    if (frame && session.mask_pairing_since_ns.load(std::memory_order_relaxed) != 0) {
+        const std::int64_t since = session.mask_pairing_since_ns.exchange(0);
+        if (since != 0) {
+            const std::int64_t now = steady_nanoseconds(std::chrono::steady_clock::now());
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::cockpit_mask, 16,
+                static_cast<std::uint64_t>(std::max<std::int64_t>(now - since, 0) / 1'000'000),
+                session.mask_pairing_cause.load(), 0);
+        }
+    }
+    return frame;
 }
 
 // DCS Control (0039): the content time of the frame the application submits
@@ -12952,8 +13080,17 @@ struct PreparedProjectionFrame {
                 generation->visibility_mask_version = mask_version;
             }
             // DCS VR Control (0010): the Windows cursor as this frame goes
-            // in (the layer runs in the game's process).
-            if (state->session->smooth_cursor) {
+            // in (the layer runs in the game's process). DCS Control (0042):
+            // only while the game is in the foreground: a mouse used in
+            // another window moves no cursor of the game's, and must not set
+            // the detection off.
+            DWORD foreground_process = 0;
+            if (HWND foreground = state->session->smooth_cursor ? GetForegroundWindow() : nullptr;
+                foreground != nullptr) {
+                GetWindowThreadProcessId(foreground, &foreground_process);
+            }
+            if (state->session->smooth_cursor &&
+                foreground_process == GetCurrentProcessId()) {
                 POINT pointer{};
                 if (GetCursorPos(&pointer)) {
                     generation->synthesizer->note_cursor_position(
@@ -13969,7 +14106,17 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     state->optical_flow_backend = backend;
     state->nvidia_options = options;
     state->dlss_motion_vectors = control.desired.motion_vectors == 1;
-    for (const auto& chain : swapchains) {
+    // DCS Control (0042): a session that started with generation off made no
+    // D3D12 device (0019), and making one under a running game is too risky:
+    // an enable is refused (the panel and log say a restart is needed)
+    // rather than reported applied while nothing generates.
+    const bool restart_needed = control.desired.enabled && !state->d3d12_device;
+    state->generation_restart_needed = restart_needed;
+    if (restart_needed) {
+        result = E_ILLEGAL_STATE_CHANGE;
+    }
+    const decltype(swapchains) none;
+    for (const auto& chain : restart_needed ? none : swapchains) {
         std::unique_lock lock(chain->mutex);
         // The same gates the enumeration path applies, and for the same reason.
         //
@@ -14924,7 +15071,6 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
         if (gap < 0) {
             return;
         }
-        ++state->scene_changes;
         const auto now_ns = steady_nanoseconds(std::chrono::steady_clock::now());
         std::uint32_t multiplier = 0;
         std::uint32_t slots_before = 0;
@@ -14932,14 +15078,65 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
         bool was_probing = false;
         bool stall_rearmed = false; // DCS Control (0029)
         xrfg::latency::Nanoseconds correction = 0;
+        // DCS Control (0042): the adaptive controllers start over before the
+        // content lock, which needs none of it, so a lock that runs out
+        // cannot leave them deciding on the old scene's samples.
+        // DCS Control (0032): adaptive cadence leaves 1X at once and starts
+        // over from 2.
+        std::optional<xrfg::latency::CadenceStep> cadence_step;
+        // DCS Control (0034): the stall is the moment to make the ring's
+        // second synthetic slot (made lazily) unseen, when 3X looks near:
+        // the scene before it worked, at its p90, past the 3X -> 2X headroom
+        // bound of two periods (the band a heavier new scene crosses into 3X
+        // from).
+        bool heavy_for_two = false;
+        if (state->adaptive_active.load() && state->lazy_second_synthetic &&
+            !state->second_synthetic_wanted.load() &&
+            state->frames_per_application_frame.load() == 2) {
+            XrDuration period = 0;
+            {
+                std::scoped_lock lock(state->presenter_mutex);
+                period = state->presenter_display_period;
+            }
+            std::scoped_lock adaptive_lock(state->adaptive_mutex);
+            // The last three seconds before the stall.
+            const auto before = state->adaptive_controller.stats(
+                now_ns, gap + 3 * xrfg::latency::kSecond);
+            heavy_for_two = period > 0 && before.p90 > 0 &&
+                static_cast<double>(before.p90) >
+                    xrfg::latency::AdaptiveConfig{}.downshift_fraction * 2.0 *
+                        static_cast<double>(period);
+        }
+        if (heavy_for_two) {
+            static_cast<void>(second_synthetic_ready(state, 3));
+        }
+        if (state->adaptive_active.load()) {
+            std::scoped_lock adaptive_lock(state->adaptive_mutex);
+            was_probing = state->adaptive_controller.probing();
+            state->adaptive_controller.scene_changed(now_ns);
+            state->adaptive_missed_slots = 0;
+            state->adaptive_late_leaders = 0;
+            if (state->cadence_running.load()) {
+                cadence_step = state->cadence_controller.scene_changed(now_ns);
+            }
+        }
+        if (cadence_step) {
+            apply_cadence_step(*state, *cadence_step);
+        }
         // DCS Control (0040): bounded. A presenter wedged in the runtime's
         // xrEndFrame holds the content lock: the reset is skipped (the
         // latch has tripped, so nothing is generated meanwhile; the stall
         // re-arms in flight or at the next scene change).
         std::unique_lock<std::timed_mutex> content_lock;
         if (!lock_presenter_content_bounded(*state, content_lock)) {
+            // DCS Control (0042): and kept for the next frame, unless a newer
+            // gap has come meanwhile.
+            if (state->scene_change_gap_ns < 0) {
+                state->scene_change_gap_ns = gap;
+            }
             return;
         }
+        ++state->scene_changes;
         {
             std::scoped_lock lock(state->presenter_mutex);
             multiplier = state->frames_per_application_frame;
@@ -14972,47 +15169,6 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
         content_lock.unlock(); // DCS Control (0040): where the scope ended
         if (stall_rearmed) {
             log_generation_stall_rearmed(1);
-        }
-        // DCS Control (0032): adaptive cadence leaves 1X at once and starts
-        // over from 2.
-        std::optional<xrfg::latency::CadenceStep> cadence_step;
-        // DCS Control (0034): the stall is the moment to make the ring's
-        // second synthetic slot (made lazily) unseen, when 3X looks near:
-        // the scene before it worked, at its p90, past the 3X -> 2X headroom
-        // bound of two periods (the band a heavier new scene crosses into 3X
-        // from).
-        bool heavy_for_two = false;
-        if (state->adaptive_active.load() && state->lazy_second_synthetic &&
-            !state->second_synthetic_wanted.load() && multiplier == 2) {
-            XrDuration period = 0;
-            {
-                std::scoped_lock lock(state->presenter_mutex);
-                period = state->presenter_display_period;
-            }
-            std::scoped_lock adaptive_lock(state->adaptive_mutex);
-            // The last three seconds before the stall.
-            const auto before = state->adaptive_controller.stats(
-                now_ns, gap + 3 * xrfg::latency::kSecond);
-            heavy_for_two = period > 0 && before.p90 > 0 &&
-                static_cast<double>(before.p90) >
-                    xrfg::latency::AdaptiveConfig{}.downshift_fraction * 2.0 *
-                        static_cast<double>(period);
-        }
-        if (heavy_for_two) {
-            static_cast<void>(second_synthetic_ready(state, 3));
-        }
-        if (state->adaptive_active.load()) {
-            std::scoped_lock adaptive_lock(state->adaptive_mutex);
-            was_probing = state->adaptive_controller.probing();
-            state->adaptive_controller.scene_changed(now_ns);
-            state->adaptive_missed_slots = 0;
-            state->adaptive_late_leaders = 0;
-            if (state->cadence_running.load()) {
-                cadence_step = state->cadence_controller.scene_changed(now_ns);
-            }
-        }
-        if (cadence_step) {
-            apply_cadence_step(*state, *cadence_step);
         }
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::scene_change,
@@ -15913,7 +16069,11 @@ XrResult layer_end_frame_impl(
         if (state->fps_overlay) state->fps_overlay->suspend();
     }
     if (state->fps_overlay && !manually_disarmed) {
-        std::scoped_lock gpu_lock(state->gpu_mutex);
+        // DCS Control (0042): the status is read under the GPU lock and
+        // handed to the overlay outside it; only the upload, which queues GPU
+        // work, stays under it (the overlay no longer holds its own lock
+        // across the runtime's xrEndFrame, so this waits on nothing long).
+        std::unique_lock gpu_lock(state->gpu_mutex);
         // DCS VR Control diagnostic panel: what generation is doing now, as
         // apply_embedded_control just left it.
         xrfg::GenerationStatus generation;
@@ -15926,12 +16086,18 @@ XrResult layer_end_frame_impl(
             state->generation_budget_exhausted.load(std::memory_order_acquire);
         generation.multiplier = state->frames_per_application_frame.load();
         generation.adaptive = state->adaptive_active.load();
-        state->fps_overlay->set_generation_status(generation);
+        generation.restart_needed = state->generation_restart_needed.load();
         // DCS VR Control (0007): `[ofxr] diag_vram`.
+        std::optional<xrfg::VramStatus> vram;
         if (state->diag_vram && state->gpu_stats) {
-            state->fps_overlay->set_vram_status(
-                state->gpu_stats->snapshot().vram, true);
+            vram = state->gpu_stats->snapshot().vram;
         }
+        gpu_lock.unlock();
+        state->fps_overlay->set_generation_status(generation);
+        if (vram) {
+            state->fps_overlay->set_vram_status(*vram, true);
+        }
+        gpu_lock.lock();
         state->fps_overlay->application_frame(end_info);
     }
 
