@@ -228,28 +228,17 @@ struct D3D12NvidiaOpticalFlowOptions {
     // DCS Control (0030): [ofxr] nvidia_occlusion_aware. 0: the composition
     // as before. 1: at a moving edge each flow vector is followed to the
     // pixel it belongs to (two fixed-point steps where the field changes).
-    // 2: that, and where the two frames still disagree there the frame that
-    // shows the pixel (revealed: current; covered: previous) instead of the
-    // cross-fade of both.
-    // DCS Control (0031): 3: level 2 only where a cockpit mask is bound and
-    // does not cover the pixel, level 1 everywhere else (and without a mask).
-    // With a mask bound, every level leaves the masked pixels to the cockpit
-    // rule (see set_cockpit_mask).
+    // DCS Control (0057): levels 2 and 3 (the occlusion choice) are gone;
+    // any value but 0 is level 1.
+    // DCS Control (0031): with a mask bound, it leaves the masked pixels to
+    // the cockpit rule (see set_cockpit_mask).
     std::uint32_t occlusion_aware{0};
     // DCS Control (0031): [ofxr] cockpit_mask. The compositions that read a
     // cockpit mask are made (with the others, at initialization) only with
     // this; without it set_cockpit_mask is ignored and the composition is as
     // before.
     bool cockpit_mask{};
-    // DCS Control (0033): [ofxr] fast_composition. On the NVIDIA backend a
-    // pass before the composition finds the still tiles of each view (16 x 16
-    // pixels with exactly zero flow left after the head-rotation warp, away
-    // from the cockpit mask), and a view with at least an eighth of its tiles
-    // still is drawn by a counterpart of its composition that gives their
-    // pixels the value the full composition comes to there directly: the
-    // same image for less GPU time. Without it the composition is exactly as
-    // before.
-    bool fast_composition{};
+    // DCS Control (0057): 0033's fast_composition is gone.
     // DCS Control (0034): [ofxr] cockpit_parallax_limit. With a cockpit mask
     // bound, an eye whose cockpit parallax between the pair's two real frames
     // (xrfg::cockpit_parallax_pixels) is over this many output pixels has the
@@ -298,27 +287,9 @@ struct D3D12ExtraSynthetic {
     float interpolation_fraction{0.5F};
 };
 
-// DCS Control (0038): under `[ofxr] parallel_eye_synthesis=2`, the order in
-// which several synthesizers (one per application swapchain: DCS has one per
-// eye), each on a queue of its own, hand their NVIDIA optical-flow jobs to the
-// engine, shared between them. Each job waits for the one handed over before
-// it (whichever synthesizer it came from), so the engine never has two jobs
-// in flight, as when they all shared one queue. The last job's output fence
-// point, under mutex.
-struct D3D12OpticalFlowChain {
-    D3D12OpticalFlowChain() noexcept = default;
-    D3D12OpticalFlowChain(const D3D12OpticalFlowChain&) = delete;
-    D3D12OpticalFlowChain& operator=(const D3D12OpticalFlowChain&) = delete;
-    ~D3D12OpticalFlowChain() {
-        if (fence != nullptr) {
-            fence->Release();
-        }
-    }
-
-    std::mutex mutex;
-    ID3D12Fence* fence{}; // AddRef'd; null until the first job
-    std::uint64_t value{};
-};
+// DCS Control (0057): 0038's D3D12OpticalFlowChain (`[ofxr]
+// parallel_eye_synthesis=2`, the eyes' optical-flow jobs in one order) is
+// gone with that level.
 
 // Owns a rolling exclusive history lease. Each resource supports at most two
 // bounded projection views. They ordinarily map one-to-one to at most two
@@ -494,12 +465,6 @@ public:
     // carry HUD symbology (D3D12CockpitMaskFrame::hud) for each of its views
     // composes clean frames and gets the nearest frame's symbology back.
     void set_cockpit_mask(std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept;
-
-    // DCS Control (0038): the optical-flow order this synthesizer's NVIDIA
-    // jobs join (null: none, the default - its jobs wait only for its own).
-    // Set before the first submission; kept across reconfigure. Changes no
-    // pixel: only when the engine starts a job.
-    void set_optical_flow_chain(std::shared_ptr<D3D12OpticalFlowChain> chain) noexcept;
 
     // DCS Control (0034): more synthetic destination images, after the ones
     // initialize took (a second synthetic slot made when it is first needed):

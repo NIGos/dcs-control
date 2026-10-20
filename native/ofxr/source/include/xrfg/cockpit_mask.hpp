@@ -22,8 +22,8 @@
 // fence wait (D3D12DcsMotionView); a frame without them composes its world by
 // the optical flow, as before.
 //
-// DCS Control (0039): with [ofxr] slot_content_time, also each frame's content
-// time from the same companions (R74a SlotTime; CockpitMaskConsumer::slot_time).
+// DCS Control (0057): 0039's content time from the companions (R74a SlotTime)
+// is no longer read: the contracts keep the fields, OFXR leaves them alone.
 //
 // DCS Control (0049): with [ofxr] hud_symbology, also the HUD / helmet
 // symbology DCS drew into each frame (xrfg/dcsvr_symbology.h, R89 v1): per HMD
@@ -620,53 +620,6 @@ enum class CockpitHudLookup : std::uint32_t {
     no_texture = 13,         // the private copy could not be made
 };
 
-// DCS Control (0039): why the last slot_time() returned what it did. Values
-// are logged (content_time result=3).
-enum class CockpitSlotTimeLookup : std::uint32_t {
-    none = 0,
-    paired = 1,          // the frame's own record, its pose observed and matched
-    off = 2,             // neither [ofxr] cockpit_depth nor dcs_motion: no companion read
-    no_block = 3,        // no mask or companion block open yet (acquire opens them)
-    header_busy = 4,     // a writer held its seqlock through every attempt
-    header_unusable = 5, // inactive, other version or process, no QPC frequency
-    no_slot = 6,         // no mask slot committed for this displayTime
-    unpaired = 7,        // no companion slot of the mask slot's index, seq and generation
-    no_record = 8,       // the companion carries no slotTime for it (an older writer, or not hooked)
-    unobserved = 9,      // the record has no pose (time_flags::pose_observed clear)
-    unmatched = 10,      // its call's pose is not the one DCS submitted (pose_matched clear)
-};
-
-// DCS Control (0039): a real frame's content time, from DCS Control's engine
-// module (R74a: SlotTime in Local\DcsVrMotion_v1 and Local\DcsVrCockpitDepth_v1,
-// the same record in both): when DCS entered its own xrLocateViews for the
-// pose it rendered the frame with. DCS's world and ownship advance with the
-// wall clock between those calls, so this, not the display time DCS was told
-// or when the layer saw the frame, is when the frame's content is from.
-struct CockpitSlotTime {
-    CockpitSlotTimeLookup result{CockpitSlotTimeLookup::none};
-    std::uint32_t source{};     // 1 the motion block, 2 the depth block
-    std::uint64_t seq{};        // the slot's (the mask's) seq
-    std::int64_t pose_qpc{};    // QPC at the call's entry
-    // pose_qpc on the steady clock's timeline (QPC since 0, nanoseconds; the
-    // layer's steady_clock on Windows), 0 when not paired.
-    std::int64_t pose_ns{};
-    std::uint32_t flags{};      // dcsvr_motion::time_flags
-    std::uint32_t locate_calls{};
-};
-
-// DCS Control (0039): QPC ticks to nanoseconds as std::chrono::steady_clock
-// does on Windows (whole seconds and the remainder apart: no overflow for any
-// uptime). 0 for a value or frequency that is not positive.
-[[nodiscard]] inline std::int64_t qpc_to_nanoseconds(std::int64_t qpc, std::int64_t frequency) noexcept {
-    if (qpc <= 0 || frequency <= 0) {
-        return 0;
-    }
-    constexpr std::int64_t kNanosecondsPerSecond = 1'000'000'000;
-    const std::int64_t whole = qpc / frequency;
-    const std::int64_t part = qpc % frequency;
-    return whole * kNanosecondsPerSecond + part * kNanosecondsPerSecond / frequency;
-}
-
 // Whether a mask is coming, as the flight log reports changes of it.
 enum class CockpitMaskPresence : std::uint32_t {
     absent = 0,   // no block
@@ -824,16 +777,6 @@ public:
     // works only while it is), and stops it when the copies stall.
     [[nodiscard]] std::shared_ptr<D3D12CockpitMaskFrame> acquire(
         std::int64_t display_time) noexcept;
-
-    // DCS Control (0039): the content time of the frame the application
-    // submits with `display_time`: the mask slot committed for it, and its
-    // companion's slotTime record for that slot (same index, seq and
-    // generation; dcsvr_*::slot_time_usable), the motion block's preferred,
-    // else the depth block's (with [ofxr] dcs_motion / cockpit_depth). Only a
-    // record whose pose was observed and matched DCS's submitted one is
-    // paired. Header reads alone: no copy, no wait, no heartbeat; the blocks
-    // are the ones acquire() opened.
-    [[nodiscard]] CockpitSlotTime slot_time(std::int64_t display_time) noexcept;
 
     // DCS Control (0043): drops the retired sets (the producer's textures of
     // a generation or header no longer used) whose copies have completed.

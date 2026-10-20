@@ -5287,9 +5287,9 @@ void bench_smooth_cursor(D3D12WarpFixture& fixture, UINT width, UINT height) {
 // swapchains, one per eye, each with its own history and synthesizer - DCS's
 // shape - submitted the way the layer submits a frame (both captures, then
 // eye 0's pair, then eye 1's). Mode 0, shared: both synthesizers on one
-// synthesis queue, as before. 1, parallel: a queue each. 2, chained: a queue
-// each, their optical-flow jobs in one D3D12OpticalFlowChain (the key's
-// values). A pair is "written" when the later eye's synthetic
+// synthesis queue, as before. 1, parallel: a queue each (the key's values;
+// DCS Control (0057): 0038's 2, chained, is gone). A pair is "written" when
+// the later eye's synthetic
 // is (its gpu_end_qpc, before the current copy), measured from the earlier
 // eye's pack.
 struct EyeSwapchain {
@@ -5375,9 +5375,8 @@ EyeSwapchainRun run_eye_swapchains(D3D12WarpFixture& fixture, UINT width, UINT h
             list->ResourceBarrier(1, &restore);
         });
     }
-    // The layer's queues: one shared, or one per swapchain and the chain.
+    // The layer's queues: one shared, or one per swapchain.
     const ComPtr<ID3D12CommandQueue> shared = synthesis_queue(fixture);
-    const auto chain = mode == 2 ? std::make_shared<xrfg::D3D12OpticalFlowChain>() : nullptr;
     std::array<ComPtr<ID3D12CommandQueue>, kEyeCount> queues{};
     for (UINT eye = 0; eye < kEyeCount; ++eye) {
         EyeSwapchain& swapchain = eyes[eye];
@@ -5410,7 +5409,6 @@ EyeSwapchainRun run_eye_swapchains(D3D12WarpFixture& fixture, UINT width, UINT h
                     std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
                     kFormat, D3D12_RESOURCE_STATE_COMMON,
                     xrfg::D3D12OpticalFlowBackend::nvidia, options, true)), "parallel eyes: synthesizer");
-        if (chain) swapchain.synthesizer->set_optical_flow_chain(chain);
         require_hresult(swapchain.synthesizer->completion_fence(swapchain.completion.GetAddressOf()),
             "parallel eyes: completion fence");
     }
@@ -5453,7 +5451,7 @@ EyeSwapchainRun run_eye_swapchains(D3D12WarpFixture& fixture, UINT width, UINT h
                 std::to_string(frame) + " HRESULT " + std::to_string(static_cast<std::int32_t>(submitted)));
         }
         if (!paced && !read_outputs) {
-            continue; // back to back: the queues and the chain under load
+            continue; // back to back: the queues under load
         }
         for (UINT eye = 0; eye < kEyeCount; ++eye) {
             ID3D12Fence* const fence = eyes[eye].completion.Get();
@@ -5511,17 +5509,17 @@ EyeSwapchainRun run_eye_swapchains(D3D12WarpFixture& fixture, UINT width, UINT h
     return run;
 }
 
-// Every channel of every pixel of every output, shared against parallel and
-// chained, at 2X, 3X and with bidirectional flow and the occlusion handling;
-// then both back to back (no CPU wait between pairs) for a while: two
-// optical-flow jobs in flight at once on the engine (parallel), and the
-// chain's deadlock check (chained).
+// Every channel of every pixel of every output, shared against parallel, at
+// 2X, 3X and with bidirectional flow and the moving-edge handling; then back
+// to back (no CPU wait between pairs) for a while: two optical-flow jobs in
+// flight at once on the engine (parallel). DCS Control (0057): without
+// 0038's chained mode.
 void run_parallel_eye_synthesis_equivalence() {
     D3D12WarpFixture fixture(true);
     constexpr UINT kSide = 1024;
     xrfg::D3D12NvidiaOpticalFlowOptions bidirectional{};
     bidirectional.bidirectional = true;
-    bidirectional.occlusion_aware = 2;
+    bidirectional.occlusion_aware = 1; // DCS Control (0057): levels 2 and 3 are gone
     struct Case {
         bool triple;
         xrfg::D3D12NvidiaOpticalFlowOptions options;
@@ -5532,8 +5530,9 @@ void run_parallel_eye_synthesis_equivalence() {
     for (const Case& c : cases) {
         const EyeSwapchainRun shared = run_eye_swapchains(fixture, kSide, kSide, 6, 0, c.triple, true, false,
             c.options);
+        print_output_hash(std::string("parallel eyes ") + c.name, shared.outputs); // DCS Control (0057)
         std::size_t bytes = 0;
-        for (int mode : {1, 2}) {
+        for (int mode : {1}) { // DCS Control (0057): 2 is gone
             const EyeSwapchainRun other = run_eye_swapchains(fixture, kSide, kSide, 6, mode, c.triple, true, false,
                 c.options);
             require(!shared.outputs.empty() && shared.outputs.size() == other.outputs.size(),
@@ -5549,23 +5548,23 @@ void run_parallel_eye_synthesis_equivalence() {
         require(shared.outputs[0] != shared.outputs[c.triple ? 4U : 2U],
             std::string("parallel eyes ") + c.name + ": synthetic equals the current frame");
         std::cout << "parallel eye synthesis " << c.name << ": " << shared.outputs.size()
-                  << " outputs, " << bytes << " bytes (parallel and chained) identical to the shared queue"
+                  << " outputs, " << bytes << " bytes (parallel) identical to the shared queue"
                   << std::endl;
     }
     const auto started = std::chrono::steady_clock::now();
-    for (int mode : {1, 2}) {
+    for (int mode : {1}) { // DCS Control (0057): 2 is gone
         static_cast<void>(run_eye_swapchains(fixture, kSide, kSide, 400, mode, false, false, false));
         static_cast<void>(run_eye_swapchains(fixture, kSide, kSide, 200, mode, true, false, false));
     }
-    std::cout << "parallel eye synthesis: 1200 pairs back to back in "
+    std::cout << "parallel eye synthesis: 600 pairs back to back in "
               << std::chrono::duration_cast<std::chrono::milliseconds>(
                      std::chrono::steady_clock::now() - started).count()
               << " ms, no stall" << std::endl;
 }
 
 // XRFG_TEST_PARALLEL_EYES_BENCH=1 on NVIDIA hardware: GPU time from the first
-// eye's pack to both synthetics written, per pair, shared against parallel and
-// chained, alternately on the same clocks, at 2X and 3X. XRFG_PARALLEL_EYES_SIZE=<n>
+// eye's pack to both synthetics written, per pair, shared against parallel,
+// alternately on the same clocks, at 2X and 3X. XRFG_PARALLEL_EYES_SIZE=<n>
 // for an n x n eye image (default 4800: a flow input of 2400 at
 // nvidia_input_scale=50, about the 2.9 ms flow of a live Pimax flight).
 void bench_parallel_eye_synthesis() {
@@ -5583,9 +5582,9 @@ void bench_parallel_eye_synthesis() {
         return values[static_cast<std::size_t>(p * static_cast<double>(values.size() - 1))];
     };
     for (bool triple : {false, true}) {
-        std::array<std::vector<double>, 3> total, eye0;
+        std::array<std::vector<double>, 2> total, eye0; // DCS Control (0057): without chained
         for (int round = 0; round < 4; ++round) {
-            for (int mode : {0, 1, 2}) {
+            for (int mode : {0, 1}) {
                 const EyeSwapchainRun run = run_eye_swapchains(fixture, side, side, 40, mode, triple, false, true,
                     options);
                 // The first pairs warm up.
@@ -5597,13 +5596,13 @@ void bench_parallel_eye_synthesis() {
         }
         std::cout << "parallel eyes bench " << side << "x" << side << " x2 swapchains " << (triple ? "3X" : "2X")
                   << ": written (both eyes) p10/p50/p90 us";
-        const char* const names[] = {"shared", "parallel", "chained"};
-        for (int mode : {0, 1, 2}) {
+        const char* const names[] = {"shared", "parallel"};
+        for (int mode : {0, 1}) {
             std::cout << " " << names[mode] << " " << percentile(total[mode], 0.1) << "/"
                       << percentile(total[mode], 0.5) << "/" << percentile(total[mode], 0.9);
         }
         std::cout << "; eye 0 written p50 us";
-        for (int mode : {0, 1, 2}) {
+        for (int mode : {0, 1}) {
             std::cout << " " << names[mode] << " " << percentile(eye0[mode], 0.5);
         }
         std::cout << " (" << total[0].size() << " pairs each)" << std::endl;
@@ -5612,7 +5611,7 @@ void bench_parallel_eye_synthesis() {
 }
 
 // DCS Control (0033): whether a hardware NVIDIA adapter is present (the
-// fast composition's tests need the optical-flow engine).
+// NVIDIA-only tests need the optical-flow engine).
 bool nvidia_hardware_present() {
     ComPtr<IDXGIFactory6> factory;
     if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf())))) {
@@ -5643,40 +5642,26 @@ int main() {
         xrfg::bridge_flight_logger().initialize(trace_dir);
     }
     try {
-        // DCS Control (0033): [ofxr] fast_composition against the composition
-        // as before, and its GPU time at a headset's resolution.
-        if (GetEnvironmentVariableA("XRFG_TEST_FAST_COMPOSITION", nullptr, 0)) {
-            if (!nvidia_hardware_present()) {
-                std::cout << "D3D12 fast composition tests skipped: no NVIDIA hardware adapter\n";
-                return 0;
+        // DCS Control (0057): 0033's XRFG_TEST_FAST_COMPOSITION (and its
+        // bench) are gone with [ofxr] fast_composition. The NVIDIA-only tests
+        // below return kSkipped without NVIDIA hardware (ctest:
+        // SKIP_RETURN_CODE, shown as skipped).
+        constexpr int kSkipped = 77;
+        // The benches (ctest label bench) run on the optical-flow engine.
+        for (const char* bench : {"XRFG_TEST_PARALLEL_EYES_BENCH", "XRFG_TEST_DCS_MOTION_BENCH",
+                 "XRFG_TEST_COCKPIT_DEPTH_BENCH", "XRFG_TEST_OCCLUSION_BENCH", "XRFG_TEST_TRIPLE_BENCH",
+                 "XRFG_TEST_CURSOR_BENCH"}) {
+            if (GetEnvironmentVariableA(bench, nullptr, 0) && !nvidia_hardware_present()) {
+                std::cout << bench << " skipped: no NVIDIA hardware adapter\n";
+                return kSkipped;
             }
-            run_fast_composition_equivalence();
-            std::cout << "D3D12 fast composition tests passed\n";
-            return 0;
-        }
-        if (GetEnvironmentVariableA("XRFG_TEST_FAST_COMPOSITION_BENCH", nullptr, 0)) {
-            D3D12WarpFixture bench_fixture(true);
-            for (UINT size : {2712U, 5424U}) {
-                const UINT height = size == 2712U ? 2678U : 5356U;
-                for (int scene : {0, 1, 2, 3}) {
-                    bench_fast_composition(bench_fixture, size, height, scene, false);
-                    bench_fast_composition(bench_fixture, size, height, scene, true);
-                }
-            }
-            for (int scene : {0, 1, 2, 3}) {
-                bench_fast_composition(bench_fixture, 5424, 5356, scene, true, true);
-            }
-            bench_synthetic_copy(bench_fixture, 2712, 2678);
-            bench_synthetic_copy(bench_fixture, 5424, 5356);
-            bench_fixture.require_no_debug_errors();
-            return 0;
         }
         // DCS Control (0038): [ofxr] parallel_eye_synthesis against the shared
         // synthesis queue, every byte, and its time to written.
         if (GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES", nullptr, 0)) {
             if (!nvidia_hardware_present()) {
                 std::cout << "D3D12 parallel eye synthesis tests skipped: no NVIDIA hardware adapter\n";
-                return 0;
+                return kSkipped;
             }
             run_parallel_eye_synthesis_equivalence();
             std::cout << "D3D12 parallel eye synthesis tests passed\n";
@@ -5703,7 +5688,7 @@ int main() {
         if (GetEnvironmentVariableA("XRFG_TEST_DCS_MOTION", nullptr, 0)) {
             if (!nvidia_hardware_present()) {
                 std::cout << "D3D12 DCS motion tests skipped: no NVIDIA hardware adapter\n";
-                return 0;
+                return kSkipped; // DCS Control (0057)
             }
             run_dcs_motion_fixtures();
             std::cout << "D3D12 DCS motion tests passed\n";
@@ -5724,20 +5709,16 @@ int main() {
         }
         if (GetEnvironmentVariableA("XRFG_TEST_OCCLUSION_BENCH", nullptr, 0)) {
             D3D12WarpFixture bench_fixture(true);
-            // DCS Control (0031): and level 3, and the cockpit mask's own
-            // cost (each level without and with a mask).
-            for (std::uint32_t level = 1; level <= 3; ++level) {
-                bench_occlusion_composition(bench_fixture, 5424, 5356, 0, level);
-                bench_occlusion_composition(bench_fixture, 5424, 5356, 1, level);
-            }
+            // DCS Control (0031): and the cockpit mask's own cost (without
+            // and with a mask). DCS Control (0057): level 1 only.
+            bench_occlusion_composition(bench_fixture, 5424, 5356, 0, 1);
+            bench_occlusion_composition(bench_fixture, 5424, 5356, 1, 1);
             // At a headset's eye image as well (the resample's grid is the
             // same size at both: it is bounded to 512 texels across).
-            for (std::uint32_t level : {1U, 3U}) {
-                bench_occlusion_composition(bench_fixture, 5424, 5356, 0, level, true);
-                bench_occlusion_composition(bench_fixture, 5424, 5356, 1, level, true);
-                bench_occlusion_composition(bench_fixture, 2712, 2678, 0, level, true);
-                bench_occlusion_composition(bench_fixture, 2712, 2678, 1, level, true);
-            }
+            bench_occlusion_composition(bench_fixture, 5424, 5356, 0, 1, true);
+            bench_occlusion_composition(bench_fixture, 5424, 5356, 1, 1, true);
+            bench_occlusion_composition(bench_fixture, 2712, 2678, 0, 1, true);
+            bench_occlusion_composition(bench_fixture, 2712, 2678, 1, 1, true);
             bench_fixture.require_no_debug_errors();
             return 0;
         }
@@ -5839,15 +5820,15 @@ int main() {
                 static_cast<DWORD>(bidirectional.size()));
             nvidia_options.bidirectional = bidirectional_length == 1 &&
                 bidirectional[0] == '1';
-            // DCS Control (0030): XRFG_TEST_NVIDIA_OCCLUSION=1 or 2 (0031: or 3) runs
-            // this suite at that nvidia_occlusion_aware level.
+            // DCS Control (0030): XRFG_TEST_NVIDIA_OCCLUSION=1 runs this suite
+            // at that nvidia_occlusion_aware level (0057: 2 and 3 are gone).
             std::array<char, 8> occlusion{};
             const DWORD occlusion_length = GetEnvironmentVariableA(
                 "XRFG_TEST_NVIDIA_OCCLUSION",
                 occlusion.data(),
                 static_cast<DWORD>(occlusion.size()));
             nvidia_options.occlusion_aware = occlusion_length == 1 && occlusion[0] >= '0' &&
-                    occlusion[0] <= '3' ? static_cast<std::uint32_t>(occlusion[0] - '0') : 0U;
+                    occlusion[0] <= '1' ? static_cast<std::uint32_t>(occlusion[0] - '0') : 0U;
             D3D12WarpFixture nvidia_fixture(true);
             // DCS VR Control (0008): the in-place history on the optical-flow
             // engine too (first: nothing below depends on it).

@@ -573,16 +573,8 @@ struct ProjectionSnapshot {
     // application to start this frame (steady clock, ns; 0 not known), for
     // xrfg::latency::measured_interpolation_fraction.
     std::int64_t released_at_ns{};
-    // DCS Control (0037): when the application started this frame, its
-    // content time (steady clock, ns; 0 not known): the later of that
-    // release and the return of the frame's own xrWaitFrame. Only under
-    // `[ofxr] content_time_fraction`.
-    std::int64_t content_ns{};
-    // DCS Control (0039): DCS's own content time for this frame - when it
-    // entered xrLocateViews for the pose it rendered (the engine module's
-    // poseQpc, steady clock ns; 0 not known). Only under `[ofxr]
-    // slot_content_time`.
-    std::int64_t slot_content_ns{};
+    // DCS Control (0057): 0037's content_ns and 0039's slot_content_ns are
+    // gone with their keys.
     // DCS Control (0040): the frame's own cadence (presenter frames it was
     // held for: frames_per_frame), 0 not known; the next frame's measured
     // fraction compares the release interval with it.
@@ -646,9 +638,7 @@ struct PendingApplicationFrame {
     std::uint32_t frames{};
     std::uint32_t told_periods{};
     bool cadence{};
-    // DCS Control (0037): when the layer's xrWaitFrame returned this frame
-    // to the application (steady clock, ns).
-    std::int64_t wait_returned_ns{};
+    // DCS Control (0057): 0037's wait_returned_ns is gone with its key.
 };
 
 enum class GenerationQuarantineReason : std::int64_t {
@@ -1498,14 +1488,13 @@ struct SessionState {
     // holds only this. Null when the application binds D3D11, where
     // d3d12_queue is already the layer's own bridge queue.
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> d3d12_synthesis_queue;
-    // DCS Control (0038): `[ofxr] parallel_eye_synthesis` (0, 1 or 2), set
+    // DCS Control (0038): `[ofxr] parallel_eye_synthesis` (0 or 1), set
     // only where there is a d3d12_synthesis_queue: each application
     // swapchain's synthesizer then gets a queue of its own like it
-    // (own_synthesis_queue). At 2 their NVIDIA optical-flow jobs keep one
-    // order through optical_flow_chain (null otherwise). 0: every
-    // synthesizer shares d3d12_synthesis_queue, as before.
+    // (own_synthesis_queue). 0: every synthesizer shares
+    // d3d12_synthesis_queue, as before.
+    // DCS Control (0057): level 2's optical_flow_chain is gone.
     std::uint32_t parallel_eye_synthesis{};
-    std::shared_ptr<xrfg::D3D12OpticalFlowChain> optical_flow_chain;
     // The queue the runtime is handed at session creation, in place of the
     // application's, on a native D3D12 session. Null where that could not be
     // arranged, and then d3d12_queue is what the runtime has.
@@ -1920,26 +1909,9 @@ struct SessionState {
     // synthetics plus one, the periods it is handed and told, and the
     // presenter frames the once-per-frame hold keeps it.
     bool cadence_configured{};
-    // DCS Control (0037): `[ofxr] content_time_fraction` (read once per
-    // session): synthetics are placed in the application's content time
-    // (xrfg::latency::content_time_fraction), from the real frames' latency
-    // window (content_latency, under mutex).
-    bool content_time_fraction{};
-    xrfg::latency::ContentLatencyTracker content_latency;
-    // DCS Control (0039): `[ofxr] slot_content_time` (read once per session,
-    // with cockpit_mask and cockpit_depth or dcs_motion): synthetics are
-    // placed by DCS's poseQpc (xrfg::latency::slot_time_fraction), from that
-    // clock's own latency window, behind a backoff; and what it did, logged
-    // once a second (BridgeFlightOperation::content_time). Under mutex.
-    bool slot_content_time{};
-    xrfg::latency::ContentLatencyTracker slot_latency;
-    xrfg::latency::SlotTimeBackoff slot_backoff;
-    xrfg::latency::ContentTimeSecond content_time_second;
-    std::uint32_t slot_records{};
-    std::uint32_t slot_records_missing{};
-    std::vector<std::int64_t> slot_ages_us;
-    xrfg::CockpitSlotTime slot_last_lookup{};
-    std::chrono::steady_clock::time_point content_time_logged_at{};
+    // DCS Control (0057): 0037's content_time_fraction and 0039's
+    // slot_content_time (and their latency windows, backoff and record) are
+    // gone with their keys: synthetics are placed by the display times.
     std::atomic<bool> cadence_running{false};
     std::atomic<std::uint32_t> cadence_hold{2};
     xrfg::latency::CadenceController cadence_controller;
@@ -3429,8 +3401,8 @@ void configure_smooth_cursor(
 // eyes' flows go to the engine as soon as their packs are done, and the first
 // eye's composition runs beside the second's flow. Measured on an RTX 5090
 // (two 4800x4800 eyes, flow at 2400x2400), the pair is written about 0.9 ms
-// (2X) to 1.3 ms (3X) sooner at the median. At 2 the flows keep one order
-// (D3D12OpticalFlowChain) and that gain is gone: it is there for comparison.
+// (2X) to 1.3 ms (3X) sooner at the median. DCS Control (0057): level 2 (the
+// flows in one order, for comparison) is gone.
 // Null - the shared queue - when off or where the queue cannot be made.
 [[nodiscard]] Microsoft::WRL::ComPtr<ID3D12CommandQueue> own_synthesis_queue(
     SessionState& session) noexcept {
@@ -3454,8 +3426,9 @@ void configure_smooth_cursor(
 // nothing of the session's that the frame path may change meanwhile - and
 // what it leaves for that thread to apply when it takes the generation in:
 // the history it made (published then, with the generation), a fallback
-// from NVIDIA to FidelityFX, and the smooth cursor and the optical-flow
-// order, which queue work of their own and are set then, under gpu_mutex.
+// from NVIDIA to FidelityFX, and the smooth cursor, which queues work of its
+// own and is set then, under gpu_mutex. DCS Control (0057): 0038's
+// optical-flow order (own_queue) is gone.
 struct AsyncArmInputs {
     xrfg::D3D12OpticalFlowBackend backend{};
     xrfg::D3D12NvidiaOpticalFlowOptions nvidia_options{};
@@ -3463,7 +3436,6 @@ struct AsyncArmInputs {
     std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
     bool history_new{};
     bool nvidia_fell_back{};
-    bool own_queue{};
 };
 
 template <typename Initialize>
@@ -3849,17 +3821,10 @@ create_d3d12_frame_generation_swapchains(
         adopt_current_ring(generation, current);
         adopt_synthetic_ring(generation, synthetic);
         generation->private_info = private_info; // DCS Control (0034)
-        if (async != nullptr) {
-            // DCS Control (0050): set when the generation is taken in.
-            async->own_queue = own_queue.Get() != nullptr;
-        } else if (state && state->session) {
+        // DCS Control (0050): with `async`, set when the generation is taken
+        // in. DCS Control (0057): 0038's optical-flow order (level 2) is gone.
+        if (async == nullptr && state && state->session) {
             configure_smooth_cursor(*state->session, *synthesizer); // 0010
-            // DCS Control (0038): at 2, the jobs of a queue of its own join
-            // the session's optical-flow order.
-            if (own_queue && state->session->optical_flow_chain) {
-                synthesizer->set_optical_flow_chain(
-                    state->session->optical_flow_chain);
-            }
         }
         generation->synthesizer = std::move(synthesizer);
         if (failure_reason != nullptr) {
@@ -4556,8 +4521,8 @@ void log_slow_step(
 // nothing else names yet). On the device it only creates objects - the
 // history's and the synthesizer's resources, pipelines, fences and its
 // optical-flow session - which D3D12 allows from any thread; nothing it does
-// queues GPU work (the smooth cursor's upload and the optical-flow order are
-// set when the generation is taken in, under gpu_mutex, as everything else
+// queues GPU work (the smooth cursor's upload is set when the generation is
+// taken in, under gpu_mutex, as everything else
 // that queues work), so no queue sees work from it. What it reads of the
 // session's that the frame path may change - the backend, the optical-flow
 // options, the synthetic ring's size - is taken when it starts; a fallback
@@ -4821,10 +4786,6 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
             }
             if (taken) {
                 configure_smooth_cursor(*session, *generation->synthesizer); // 0010
-                if (inputs.own_queue && session->optical_flow_chain) {
-                    generation->synthesizer->set_optical_flow_chain(
-                        session->optical_flow_chain); // DCS Control (0038)
-                }
             }
         }
         if (!taken) {
@@ -5920,8 +5881,6 @@ XrResult layer_create_session_impl(
         xrfg::implicit_layer::read_nvidia_occlusion_aware(current_layer_directory()),
         // DCS Control (0031): fixed for the session.
         xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()),
-        // DCS Control (0033): fixed for the session.
-        xrfg::implicit_layer::read_fast_composition(current_layer_directory()),
         // DCS Control (0034): fixed for the session.
         xrfg::implicit_layer::read_cockpit_parallax_limit(current_layer_directory()),
         // DCS Control (0035): fixed for the session (with cockpit_mask).
@@ -6154,15 +6113,6 @@ XrResult layer_create_session_impl(
     // triple_frame_gen says: each frame gets its own synthetics instead.
     state->cadence_configured =
         xrfg::implicit_layer::read_adaptive_cadence(current_layer_directory());
-    // DCS Control (0037).
-    state->content_time_fraction =
-        xrfg::implicit_layer::read_content_time_fraction(current_layer_directory());
-    // DCS Control (0039): only where the records can come: the cockpit mask's
-    // consumer reads them from the depth or motion companion.
-    state->slot_content_time =
-        xrfg::implicit_layer::read_slot_content_time(current_layer_directory()) &&
-        state->cockpit_mask_enabled &&
-        (state->nvidia_options.cockpit_depth || state->nvidia_options.dcs_motion);
     // DCS Control (0038): taken up with the synthesis queue below.
     const std::uint32_t parallel_eye_synthesis =
         xrfg::implicit_layer::read_parallel_eye_synthesis(current_layer_directory());
@@ -6380,16 +6330,12 @@ XrResult layer_create_session_impl(
             state->d3d12_synthesis_queue.Reset();
         } else {
             state->graphics_binding_capabilities |= 8ULL;
-            // DCS Control (0038): capability 256, a queue per swapchain;
-            // 512 as well with the optical-flow jobs one at a time.
+            // DCS Control (0038): capability 256, a queue per swapchain.
+            // DCS Control (0057): 512 (the optical-flow jobs one at a time,
+            // level 2) is gone.
             if (parallel_eye_synthesis != 0) {
                 state->parallel_eye_synthesis = parallel_eye_synthesis;
                 state->graphics_binding_capabilities |= 256ULL;
-            }
-            if (parallel_eye_synthesis == 2) {
-                state->optical_flow_chain =
-                    std::make_shared<xrfg::D3D12OpticalFlowChain>();
-                state->graphics_binding_capabilities |= 512ULL;
             }
         }
     }
@@ -7042,8 +6988,6 @@ XrResult layer_wait_frame_impl(
             cadence_frames, // DCS Control (0032)
             cadence_told_periods,
             cadence_frames != 0,
-            // DCS Control (0037)
-            steady_nanoseconds(std::chrono::steady_clock::now()),
         });
         constexpr std::size_t kMaximumPendingFrameRecords = 32;
         while (state->pending_frames.size() > kMaximumPendingFrameRecords) {
@@ -13691,24 +13635,6 @@ struct PreparedProjectionFrame {
     return frame;
 }
 
-// DCS Control (0039): the content time of the frame the application submits
-// with `display_time` (xrfg::CockpitMaskConsumer::slot_time), from the
-// consumer acquire_cockpit_mask made on the first frame it generated (none
-// before). Header reads alone: never blocks.
-[[nodiscard]] xrfg::CockpitSlotTime query_slot_content_time(
-    SessionState& session, XrTime display_time) noexcept {
-    xrfg::CockpitSlotTime none{};
-    none.result = xrfg::CockpitSlotTimeLookup::no_block;
-    std::shared_ptr<xrfg::CockpitMaskConsumer> consumer;
-    try {
-        std::scoped_lock lock(session.cockpit_mask_mutex);
-        consumer = session.cockpit_mask;
-    } catch (...) {
-        return none;
-    }
-    return consumer ? consumer->slot_time(static_cast<std::int64_t>(display_time)) : none;
-}
-
 // DCS Control (0043): the cockpit mask consumer's retired sets (mask, depth,
 // motion) whose copies completed, dropped on every xrEndFrame once a consumer
 // exists, frame generation on or off (acquire_cockpit_mask runs only while
@@ -14260,145 +14186,18 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                       static_cast<float>(interval);
 }
 
-// DCS Control (0037): under `[ofxr] content_time_fraction`, the synthetic is
-// placed in the application's content time instead
-// (xrfg::latency::content_time_fraction): at its slot less the real frames'
-// latency, between the two frames' starts. The answer above stays the
-// fallback - for a frame without both content times, a latency window still
-// filling, or inputs that do not hold together - and bounds this one.
-//
-// DCS Control (0039): under `[ofxr] slot_content_time`, DCS's own content
-// clock comes first (xrfg::latency::slot_time_fraction: the two frames'
-// poseQpc, that clock's latency window, held to k / frames' band), then
-// 0037's, then the display fraction above. `placed`: this answer places a
-// synthetic that will be made - only those are judged by the backoff
-// (xrfg::latency::SlotTimeBackoff) and counted in the once-a-second
-// content_time record.
+// DCS Control (0057): 0037's content time (`[ofxr] content_time_fraction`)
+// and 0039's slot clock (`[ofxr] slot_content_time`) are gone: a synthetic is
+// placed by the answer above, as it was with both keys off.
 [[nodiscard]] float synthetic_interpolation_fraction(
     const std::shared_ptr<SessionState>& state,
     const std::optional<ProjectionSnapshot>& previous_snapshot,
     const ProjectionSnapshot& current_snapshot,
     std::uint32_t frames = 2,
     std::uint32_t index = 0,
-    bool own_cadence = false,
-    bool placed = false) noexcept {
-    const float fallback = display_interpolation_fraction(
+    bool own_cadence = false) noexcept {
+    return display_interpolation_fraction(
         state, previous_snapshot, current_snapshot, frames, index, own_cadence);
-    if (!state || (!state->content_time_fraction && !state->slot_content_time)) {
-        return fallback;
-    }
-    XrDuration period = 0;
-    std::optional<xrfg::latency::Nanoseconds> latency;
-    std::optional<xrfg::latency::Nanoseconds> slot_latency;
-    {
-        std::scoped_lock lock(state->mutex);
-        period = state->minimum_runtime_display_period;
-        latency = state->content_latency.latency();
-        slot_latency = state->slot_latency.latency();
-    }
-    float answer = fallback;
-    xrfg::latency::SyntheticTimeSource source = xrfg::latency::SyntheticTimeSource::fixed;
-    if (state->content_time_fraction && previous_snapshot) {
-        const auto content = xrfg::latency::content_time_fraction(
-            static_cast<xrfg::latency::Nanoseconds>(previous_snapshot->display_time),
-            previous_snapshot->content_ns,
-            static_cast<xrfg::latency::Nanoseconds>(current_snapshot.display_time),
-            current_snapshot.content_ns,
-            latency,
-            static_cast<xrfg::latency::Nanoseconds>(period),
-            frames,
-            index,
-            fallback);
-        if (content) {
-            answer = *content;
-            source = xrfg::latency::SyntheticTimeSource::layer;
-        }
-    }
-    if (!state->slot_content_time) {
-        return answer;
-    }
-    // DCS Control (0039).
-    std::optional<std::array<std::uint64_t, 3>> backoff_record;
-    std::optional<std::array<std::uint64_t, 6>> second_records;
-    try {
-        std::scoped_lock lock(state->mutex);
-        xrfg::latency::SlotTimePlacement slot{};
-        const bool admitted = !placed || state->slot_backoff.admit();
-        if (previous_snapshot && admitted) {
-            slot = xrfg::latency::slot_time_fraction(
-                static_cast<xrfg::latency::Nanoseconds>(previous_snapshot->display_time),
-                previous_snapshot->slot_content_ns,
-                static_cast<xrfg::latency::Nanoseconds>(current_snapshot.display_time),
-                current_snapshot.slot_content_ns,
-                slot_latency,
-                static_cast<xrfg::latency::Nanoseconds>(period),
-                frames,
-                index);
-        }
-        if (slot.fraction) {
-            answer = *slot.fraction;
-            source = xrfg::latency::SyntheticTimeSource::slot;
-        }
-        if (!placed) {
-            return answer;
-        }
-        xrfg::latency::ContentTimeSecond& second = state->content_time_second;
-        if (slot.outcome != xrfg::latency::SlotTimeOutcome::missing &&
-            state->slot_backoff.record(slot.rejected())) {
-            backoff_record = std::array<std::uint64_t, 3>{
-                state->slot_backoff.remaining(),
-                state->slot_backoff.backoffs(),
-                static_cast<std::uint64_t>(slot.outcome)};
-        }
-        second.rejects += slot.rejected() ? 1U : 0U;
-        second.clamped += slot.outcome == xrfg::latency::SlotTimeOutcome::clamped ? 1U : 0U;
-        second.add(source, answer, frames, index);
-        const auto now = std::chrono::steady_clock::now();
-        if (state->content_time_logged_at == std::chrono::steady_clock::time_point{}) {
-            state->content_time_logged_at = now;
-        } else if (now - state->content_time_logged_at >= std::chrono::seconds(1)) {
-            state->content_time_logged_at = now;
-            std::int64_t age_us = 0;
-            if (!state->slot_ages_us.empty()) {
-                const auto middle = state->slot_ages_us.begin() +
-                    static_cast<std::ptrdiff_t>(state->slot_ages_us.size() / 2);
-                std::nth_element(state->slot_ages_us.begin(), middle, state->slot_ages_us.end());
-                age_us = *middle;
-            }
-            const auto field16 = [](std::uint32_t value) {
-                return static_cast<std::uint64_t>(std::min<std::uint32_t>(value, 0xffffU));
-            };
-            second_records = std::array<std::uint64_t, 6>{
-                second.sources_word(),
-                second.offsets_word(),
-                static_cast<std::uint64_t>(slot_latency ? *slot_latency / 1000 : 0),
-                field16(state->slot_records) | (field16(state->slot_records_missing) << 16U) |
-                    (field16(second.clamped) << 32U),
-                static_cast<std::uint64_t>(std::max<std::int64_t>(age_us, 0)),
-                static_cast<std::uint64_t>(state->slot_last_lookup.result) |
-                    (static_cast<std::uint64_t>(state->slot_last_lookup.source & 0xffU) << 8U)};
-            second = {};
-            state->slot_records = 0;
-            state->slot_records_missing = 0;
-            state->slot_ages_us.clear();
-        }
-    } catch (...) {
-        return answer;
-    }
-    if (backoff_record) {
-        xrfg::bridge_flight_logger().event(
-            xrfg::BridgeFlightOperation::content_time, 2,
-            (*backoff_record)[0], (*backoff_record)[1], (*backoff_record)[2]);
-    }
-    if (second_records) {
-        xrfg::bridge_flight_logger().event(
-            xrfg::BridgeFlightOperation::content_time, 1,
-            (*second_records)[0], (*second_records)[1], (*second_records)[2]);
-        xrfg::bridge_flight_logger().event(
-            xrfg::BridgeFlightOperation::content_time, 3,
-            (*second_records)[3], (*second_records)[4], (*second_records)[5]);
-    }
-    return answer;
 }
 [[nodiscard]] PreparedProjectionFrame prepare_projection_frame(
     const ProjectionSnapshot& snapshot,
@@ -14954,7 +14753,6 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         static_cast<xrfg::D3D12NvidiaInputScale>(control.desired.scale), control.desired.backward,
         state->nvidia_options.occlusion_aware, // DCS Control (0030): the session's
         state->nvidia_options.cockpit_mask, // DCS Control (0031): the session's
-        state->nvidia_options.fast_composition, // DCS Control (0033): the session's
         state->nvidia_options.cockpit_parallax_limit_pixels, // DCS Control (0034): the session's
         state->nvidia_options.cockpit_depth, // DCS Control (0035): the session's
         state->nvidia_options.dcs_motion, // DCS Control (0036): the session's
@@ -17256,52 +17054,6 @@ XrResult layer_end_frame_impl(
         current_snapshot.released_at_ns =
             steady_nanoseconds(state->application_released_at);
     }
-    // DCS Control (0037): the frame's content time - it cannot have started
-    // before it was released or before its own xrWaitFrame returned (DCS
-    // keeps two waits in flight, so either can be the later) - and the
-    // real frame's latency into the window, once per real frame.
-    if (state->content_time_fraction && has_projection) {
-        std::int64_t wait_returned_ns = 0;
-        if (end_info != nullptr) {
-            if (const auto record = latest_pending_application_frame(
-                    state, end_info->displayTime, consume_in_submission_order)) {
-                wait_returned_ns = record->wait_returned_ns;
-            }
-        }
-        current_snapshot.content_ns =
-            std::max(current_snapshot.released_at_ns, wait_returned_ns);
-        std::scoped_lock lock(state->mutex);
-        state->content_latency.observe(
-            static_cast<xrfg::latency::Nanoseconds>(current_snapshot.display_time),
-            current_snapshot.content_ns);
-    }
-    // DCS Control (0039): the frame's content time from DCS itself (when it
-    // entered xrLocateViews for the pose it rendered), and the real frame's
-    // latency on that clock into its own window. A frame without a usable
-    // record stays out of the window (its gap rule starts it over after a
-    // pause) and has no slot content time: its pair falls back.
-    if (state->slot_content_time && has_projection) {
-        const xrfg::CockpitSlotTime record =
-            query_slot_content_time(*state, current_snapshot.display_time);
-        const std::int64_t now_ns = steady_nanoseconds(std::chrono::steady_clock::now());
-        std::scoped_lock lock(state->mutex);
-        state->slot_last_lookup = record;
-        if (record.result == xrfg::CockpitSlotTimeLookup::paired) {
-            current_snapshot.slot_content_ns = record.pose_ns;
-            state->slot_latency.observe(
-                static_cast<xrfg::latency::Nanoseconds>(current_snapshot.display_time),
-                record.pose_ns);
-            ++state->slot_records;
-            try {
-                if (state->slot_ages_us.size() < 4096) {
-                    state->slot_ages_us.push_back((now_ns - record.pose_ns) / 1000);
-                }
-            } catch (...) {
-            }
-        } else {
-            ++state->slot_records_missing;
-        }
-    }
     ProjectionMappingResult resource_mappings{};
     if (has_projection) {
         resource_mappings = build_projection_resource_mappings(current_snapshot);
@@ -17539,8 +17291,7 @@ XrResult layer_end_frame_impl(
         current_snapshot,
         frames_per_frame,
         skip_led_frame ? 1 : 0,
-        cadence_frame, // DCS Control (0032)
-        metadata_pairable); // DCS Control (0039): a synthetic will be made
+        cadence_frame); // DCS Control (0032)
     // 3X: the second synthetic, a period after the first and a period before
     // the real frame.
     const std::optional<float> extra_interpolation_fraction =
@@ -17551,8 +17302,7 @@ XrResult layer_end_frame_impl(
                   current_snapshot,
                   frames_per_frame,
                   1,
-                  cadence_frame,
-                  metadata_pairable)) // DCS Control (0039)
+                  cadence_frame))
             : std::nullopt;
     // DCS Control (0050): this frame's number for the private slot its
     // capture writes (begin_capture_epoch), under `[ofxr]

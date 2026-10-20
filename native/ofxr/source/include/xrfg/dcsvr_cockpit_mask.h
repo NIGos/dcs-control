@@ -51,6 +51,33 @@
 // generation changed, so a reader that opens the handles right after a consistent read never opens a closed one; a
 // reader re-checks generation after opening and drops what it opened when it changed.
 //
+// Held set across an export off / on (R85; semantics only: no field, flag, size or version change). Switching an
+// export (CockpitMaskExport, CockpitDepthExport, CockpitMotionExport) off no longer releases the shared objects:
+// within one engine session on one D3D11 device the textures, both fences and their NT handles of mask, depth and
+// motion stay alive while the export is off, and when it is on again the SAME generation is published with the SAME
+// handle values. Meanwhile the block's last record keeps that generation and those handles with header_flags::active
+// clear (no slot valid; maskSeq kept): unusable as before (header_usable needs active). So:
+//  - active 1 -> 0 -> 1 with an unchanged generation: the handles are the ones of the opened set; a reader MAY keep
+//    its opened set (textures, fences) across the inactive stretch and use it again (no new import); a reader that
+//    drops its set on an inactive header and opens the handles again on active also stays correct (they are open).
+//  - A generation change still means new objects: drop the old set (the old handles stay open >= 2 s, as above).
+//  - The engine changes the generation (and releases the old objects) only on: a layout change (render size, DLSS
+//    mode, divisor, views, a companion switched on that the held set lacks, the motion class byte), a device change
+//    or a removed device, the engine payload's stop or reload, a fault. Such a release while the export is off
+//    publishes a new non-zero generation with flags 0 and no handles first (R76), then the old handles' 2 s grace.
+//  - No relayout while no flight frame is drawn (R88; semantics only). The F10 map, loading screens and menus render
+//    at other sizes; a layout change seen there no longer releases the set: the block keeps the generation and the
+//    handles with header_flags::active clear (as for an export off; mask, depth and motion alike), and the first
+//    frame with the held layout again publishes it active under the SAME generation (nothing to import). A layout
+//    that still differs on flight frames (a resolution or DLSS change made on the map) releases it as any layout
+//    change: a new generation. A set not made yet is not made on the map either (the record stays inactive).
+//  - Cost: the held set's video memory while the export is off (DLSS periphery atlas 952 x 468: mask ~1.3 MB, with
+//    depth and motion ~13 MB). Why: every OPEN of a shared NT-handle texture adds its full size to Windows' PDH
+//    "GPU Process Memory\Dedicated Usage" for good (also when the same allocation is opened again; nothing brings it
+//    down). An accounting artefact, not real memory (nvidia-smi and DXGI CurrentUsage stay flat; Dev's import bench),
+//    but tools and users read it: R84b ~100 MB/min while the export keys were switched. Fewer opens is the only lever,
+//    so the generation changes only where it must, and a reader should keep its set across an inactive stretch.
+//
 // Staleness (reader rules). Use a slot only when header.flags has active, magic / version / structSize / ownerPid
 // match, slot.flags has valid and display_time, slot.displayTime equals the displayTime of the frame being processed,
 // and the view's view_flags has valid. Anything else (no block, inactive, generation change in flight, no matching

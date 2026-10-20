@@ -26,10 +26,8 @@
 // includes_jitter, and sky_is_infinity), not reset and not late are handed on;
 // anything else is that frame without MVs: the optical flow, as before.
 //
-// DCS Control (0039): with [ofxr] slot_content_time each frame's content time
-// (R74a SlotTime) is read from the same companions' headers for the mask slot
-// of its displayTime (slot_time), the motion block's first, else the depth
-// block's; nothing is copied for it.
+// DCS Control (0057): 0039's content time (R74a SlotTime) is no longer read
+// from the companions' headers; the contracts keep the fields.
 //
 // DCS Control (0049): with [ofxr] hud_symbology the HUD / helmet symbology
 // (Local\DcsVrSymbology_v1, R89 v1) the same way as the motion vectors: the
@@ -2049,123 +2047,6 @@ struct CockpitMaskConsumer::Impl {
         return CockpitMaskLookup::paired;
     }
 
-    // DCS Control (0039): one companion's slotTime record for the mask slot
-    // `slot` (seq `mask_seq`, generation `generation`) chosen for
-    // `display_time`. The two companions' headers have the same shape where
-    // it counts here (find_slot, paired_with_mask, slot_time_usable, the time
-    // flags), so one template reads either.
-    template <typename Header, typename Read, typename Usable, typename Find, typename Paired, typename TimeUsable>
-    [[nodiscard]] CockpitSlotTime companion_slot_time(const Header* companion, std::uint32_t source,
-        std::int64_t display_time, int slot, std::uint64_t mask_seq, std::uint32_t generation, Read read,
-        Usable usable, Find find, Paired paired, TimeUsable time_usable) noexcept {
-        CockpitSlotTime out{};
-        out.source = source;
-        if (companion == nullptr) {
-            out.result = CockpitSlotTimeLookup::no_block;
-            return out;
-        }
-        Header header{};
-        if (!read(companion, header)) {
-            out.result = CockpitSlotTimeLookup::header_busy;
-            return out;
-        }
-        if (!usable(header, process_id) || header.qpcFrequency <= 0) {
-            out.result = CockpitSlotTimeLookup::header_unusable;
-            return out;
-        }
-        const int companion_slot = find(header, display_time);
-        if (!paired(header, companion_slot, slot, mask_seq, generation)) {
-            out.result = CockpitSlotTimeLookup::unpaired;
-            return out;
-        }
-        if (!time_usable(header, companion_slot)) {
-            out.result = CockpitSlotTimeLookup::no_record;
-            return out;
-        }
-        const auto& record = header.slotTime[companion_slot];
-        out.seq = record.seq;
-        out.pose_qpc = record.poseQpc;
-        out.flags = record.flags;
-        out.locate_calls = record.locateCalls;
-        // The same bits in both contracts (dcsvr_motion::time_flags).
-        if ((record.flags & cmv::time_flags::pose_observed) == 0 || record.poseQpc <= 0) {
-            out.result = CockpitSlotTimeLookup::unobserved;
-            return out;
-        }
-        if ((record.flags & cmv::time_flags::pose_matched) == 0) {
-            out.result = CockpitSlotTimeLookup::unmatched;
-            return out;
-        }
-        out.pose_ns = qpc_to_nanoseconds(record.poseQpc, header.qpcFrequency);
-        out.result = out.pose_ns > 0 ? CockpitSlotTimeLookup::paired : CockpitSlotTimeLookup::unobserved;
-        return out;
-    }
-
-    // DCS Control (0039): see CockpitMaskConsumer::slot_time.
-    [[nodiscard]] CockpitSlotTime read_slot_time(std::int64_t display_time) noexcept {
-        CockpitSlotTime none{};
-        if (!options.cockpit_depth && !options.dcs_motion) {
-            none.result = CockpitSlotTimeLookup::off;
-            return none;
-        }
-        if (block == nullptr || display_time == 0) {
-            none.result = display_time == 0 ? CockpitSlotTimeLookup::no_slot : CockpitSlotTimeLookup::no_block;
-            return none;
-        }
-        cm::Header mask{};
-        if (!cm::seqlock_read(block, mask)) {
-            none.result = CockpitSlotTimeLookup::header_busy;
-            return none;
-        }
-        if (!cm::header_usable(mask, process_id)) {
-            none.result = CockpitSlotTimeLookup::header_unusable;
-            return none;
-        }
-        const int slot = cm::find_slot(mask, display_time);
-        if (slot < 0) {
-            none.result = CockpitSlotTimeLookup::no_slot;
-            return none;
-        }
-        const std::uint64_t mask_seq = mask.slot[slot].maskSeq;
-        // The motion block's first (the record is the same in both).
-        CockpitSlotTime motion{};
-        if (options.dcs_motion) {
-            motion = companion_slot_time<cmv::Header>(motion_block, 1, display_time, slot, mask_seq,
-                mask.generation, [](const cmv::Header* from, cmv::Header& to) { return cmv::seqlock_read(from, to); },
-                [](const cmv::Header& h, DWORD pid) { return cmv::header_usable(h, pid); },
-                [](const cmv::Header& h, std::int64_t time) { return cmv::find_slot(h, time); },
-                [](const cmv::Header& h, int s, int m, std::uint64_t seq, std::uint32_t g) {
-                    return cmv::paired_with_mask(h, s, m, seq, g);
-                },
-                [](const cmv::Header& h, int s) { return cmv::slot_time_usable(h, s); });
-            if (motion.result == CockpitSlotTimeLookup::paired) {
-                return motion;
-            }
-        }
-        CockpitSlotTime depth{};
-        if (options.cockpit_depth) {
-            depth = companion_slot_time<cd::Header>(depth_block, 2, display_time, slot, mask_seq, mask.generation,
-                [](const cd::Header* from, cd::Header& to) { return cd::seqlock_read(from, to); },
-                [](const cd::Header& h, DWORD pid) { return cd::header_usable(h, pid); },
-                [](const cd::Header& h, std::int64_t time) { return cd::find_slot(h, time); },
-                [](const cd::Header& h, int s, int m, std::uint64_t seq, std::uint32_t g) {
-                    return cd::paired_with_mask(h, s, m, seq, g);
-                },
-                [](const cd::Header& h, int s) { return cd::slot_time_usable(h, s); });
-            if (depth.result == CockpitSlotTimeLookup::paired) {
-                return depth;
-            }
-        }
-        // Neither: the reason of whichever got further.
-        if (!options.dcs_motion) {
-            return depth;
-        }
-        if (!options.cockpit_depth) {
-            return motion;
-        }
-        return static_cast<std::uint32_t>(depth.result) > static_cast<std::uint32_t>(motion.result) ? depth : motion;
-    }
-
     // DCS Control (0036): a frame's motion pairing, by reason.
     void account_motion(const MotionPairing& motion) noexcept {
         stats.motion_last = motion.result;
@@ -2450,21 +2331,6 @@ std::shared_ptr<D3D12CockpitMaskFrame> CockpitMaskConsumer::acquire(
         return result == CockpitMaskLookup::paired ? frame : nullptr;
     } catch (...) {
         return nullptr;
-    }
-}
-
-// DCS Control (0039).
-CockpitSlotTime CockpitMaskConsumer::slot_time(std::int64_t display_time) noexcept {
-    CockpitSlotTime none{};
-    if (impl_ == nullptr) {
-        none.result = CockpitSlotTimeLookup::no_block;
-        return none;
-    }
-    try {
-        std::scoped_lock lock(impl_->mutex);
-        return impl_->read_slot_time(display_time);
-    } catch (...) {
-        return none;
     }
 }
 

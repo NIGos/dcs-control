@@ -198,11 +198,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}_masked
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
     endforeach()
-    # DCS Control (0033): the NVIDIA compositions with the still-tile path
-    # compiled in (XRFG_FAST_COMPOSITION=1), plain and masked, and the passes
-    # that classify the tiles, used only with [ofxr] fast_composition=1:
-    # without it the composition runs the shaders above, as before 0033.
-    set(XRFG_FAST_COMPOSITION_VARIANTS
+    # DCS Control (0057): the NVIDIA compositions (0033 listed them for its
+    # still-tile variants, which are gone with [ofxr] fast_composition); the
+    # DCS motion variants below are made of each.
+    set(XRFG_NVIDIA_COMPOSITION_VARIANTS
         SynthesizeNvidiaMidpointPS nvidia_synthesize_midpoint_pixel_shader
         SynthesizeNvidiaBidirectionalMidpointPS nvidia_bidirectional_synthesize_midpoint_pixel_shader
         SynthesizeNvidiaFastMidpointPS nvidia_fast_synthesize_midpoint_pixel_shader
@@ -211,32 +210,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         SynthesizeNvidiaTripleBidirectionalMidpointPS nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader
         SynthesizeNvidiaTripleFastMidpointPS nvidia_triple_fast_synthesize_midpoint_pixel_shader
         SynthesizeNvidiaTripleFastBidirectionalMidpointPS nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader)
-    set(XRFG_FAST_COMPOSITION_HEADERS)
-    set(XRFG_FAST_COMPOSITION_COMMANDS)
-    list(LENGTH XRFG_FAST_COMPOSITION_VARIANTS XRFG_FAST_COMPOSITION_VARIANT_LENGTH)
-    math(EXPR XRFG_FAST_COMPOSITION_VARIANT_LAST "${XRFG_FAST_COMPOSITION_VARIANT_LENGTH} - 1")
-    foreach(XRFG_INDEX RANGE 0 ${XRFG_FAST_COMPOSITION_VARIANT_LAST} 2)
-        math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
-        list(GET XRFG_FAST_COMPOSITION_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
-        list(GET XRFG_FAST_COMPOSITION_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
-        foreach(XRFG_MASK 0 1)
-            if(XRFG_MASK)
-                set(XRFG_SUFFIX "_masked_fast")
-            else()
-                set(XRFG_SUFFIX "_fast")
-            endif()
-            set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}${XRFG_SUFFIX}.hpp")
-            list(APPEND XRFG_FAST_COMPOSITION_HEADERS "${XRFG_HEADER}")
-            list(APPEND XRFG_FAST_COMPOSITION_COMMANDS
-                COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
-                    /D XRFG_COCKPIT_MASK=${XRFG_MASK} /D XRFG_FAST_COMPOSITION=1
-                    /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
-                    /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}${XRFG_SUFFIX}
-                    "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
-        endforeach()
-    endforeach()
+    list(LENGTH XRFG_NVIDIA_COMPOSITION_VARIANTS XRFG_NVIDIA_COMPOSITION_VARIANT_LENGTH)
+    math(EXPR XRFG_NVIDIA_COMPOSITION_VARIANT_LAST "${XRFG_NVIDIA_COMPOSITION_VARIANT_LENGTH} - 1")
     # DCS Control (0035): the compositions with the cockpit depth compiled in
-    # as well (XRFG_COCKPIT_DEPTH=1), plain and with the still-tile path, and
+    # as well (XRFG_COCKPIT_DEPTH=1), and
     # the depth's resample, used only with [ofxr] cockpit_depth for a pair
     # whose frames carry depth: every other pair runs the shaders above,
     # byte for byte as before 0035. Their own command, so the build compiles
@@ -253,25 +230,15 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
         list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
         list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
-        set(XRFG_SUFFIXES "_masked_depth")
-        if(NOT XRFG_ENTRY STREQUAL "SynthesizeMidpointPS")
-            list(APPEND XRFG_SUFFIXES "_masked_depth_fast")
-        endif()
-        foreach(XRFG_SUFFIX ${XRFG_SUFFIXES})
-            if(XRFG_SUFFIX STREQUAL "_masked_depth_fast")
-                set(XRFG_FAST 1)
-            else()
-                set(XRFG_FAST 0)
-            endif()
-            set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}${XRFG_SUFFIX}.hpp")
-            list(APPEND XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_HEADER}")
-            list(APPEND XRFG_COCKPIT_DEPTH_COMMANDS
-                COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
-                    /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1 /D XRFG_FAST_COMPOSITION=${XRFG_FAST}
-                    /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
-                    /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}${XRFG_SUFFIX}
-                    "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
-        endforeach()
+        # DCS Control (0057): without 0033's still-tile variant.
+        set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}_masked_depth.hpp")
+        list(APPEND XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_HEADER}")
+        list(APPEND XRFG_COCKPIT_DEPTH_COMMANDS
+            COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
+                /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1
+                /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}_masked_depth
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
     endforeach()
     add_custom_command(
         OUTPUT ${XRFG_COCKPIT_DEPTH_HEADERS}
@@ -283,7 +250,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         VERBATIM)
     # DCS Control (0036): the NVIDIA compositions with DCS's motion vectors
     # compiled in as well (XRFG_DCS_MOTION=1, always with the mask: masked or
-    # with depth, plain or with the still-tile path), and the MVs' resample
+    # with depth), and the MVs' resample
     # and scatter (dcs_motion.hlsl), used only with [ofxr] dcs_motion for a
     # pair whose current frame carries proven MVs: every other pair runs the
     # shaders above, byte for byte as before 0036. One command per suffix, so
@@ -304,29 +271,25 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/dcs_motion.hlsl"
         VERBATIM)
     set(XRFG_DCS_MOTION_HEADERS "${XRFG_DCS_MOTION_RESAMPLE_HEADER}" "${XRFG_DCS_MOTION_SCATTER_HEADER}")
-    foreach(XRFG_SUFFIX _masked_motion _masked_motion_fast _masked_depth_motion _masked_depth_motion_fast)
+    # DCS Control (0057): without 0033's still-tile variants.
+    foreach(XRFG_SUFFIX _masked_motion _masked_depth_motion)
         if(XRFG_SUFFIX MATCHES "_depth_")
             set(XRFG_DEPTH 1)
         else()
             set(XRFG_DEPTH 0)
         endif()
-        if(XRFG_SUFFIX MATCHES "_fast$")
-            set(XRFG_FAST 1)
-        else()
-            set(XRFG_FAST 0)
-        endif()
         set(XRFG_SUFFIX_HEADERS)
         set(XRFG_SUFFIX_COMMANDS)
-        foreach(XRFG_INDEX RANGE 0 ${XRFG_FAST_COMPOSITION_VARIANT_LAST} 2)
+        foreach(XRFG_INDEX RANGE 0 ${XRFG_NVIDIA_COMPOSITION_VARIANT_LAST} 2)
             math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
-            list(GET XRFG_FAST_COMPOSITION_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
-            list(GET XRFG_FAST_COMPOSITION_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
+            list(GET XRFG_NVIDIA_COMPOSITION_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
+            list(GET XRFG_NVIDIA_COMPOSITION_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
             set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}${XRFG_SUFFIX}.hpp")
             list(APPEND XRFG_SUFFIX_HEADERS "${XRFG_HEADER}")
             list(APPEND XRFG_SUFFIX_COMMANDS
                 COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
                     /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=${XRFG_DEPTH}
-                    /D XRFG_FAST_COMPOSITION=${XRFG_FAST} /D XRFG_DCS_MOTION=1
+                    /D XRFG_DCS_MOTION=1
                     /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
                     /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}${XRFG_SUFFIX}
                     "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
@@ -371,19 +334,6 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/hud_symbology.hlsl"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/hud_symbology.hlsl"
         VERBATIM)
-    foreach(XRFG_ENTRY_NAME ClassifyStillTilesCS:fast_composition_classify DecideStillTilesCS:fast_composition_decide)
-        string(REPLACE ":" ";" XRFG_ENTRY_PAIR "${XRFG_ENTRY_NAME}")
-        list(GET XRFG_ENTRY_PAIR 0 XRFG_ENTRY)
-        list(GET XRFG_ENTRY_PAIR 1 XRFG_NAME)
-        set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}_shader.hpp")
-        list(APPEND XRFG_FAST_COMPOSITION_HEADERS "${XRFG_HEADER}")
-        list(APPEND XRFG_FAST_COMPOSITION_COMMANDS
-            COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E ${XRFG_ENTRY}
-                /D XRFG_COCKPIT_MASK=1 /D XRFG_FAST_COMPOSITION=1 /D XRFG_STILL_TILE_CLASSIFY=1
-                /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
-                /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}_shader
-                "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
-    endforeach()
     add_custom_command(
         OUTPUT
             "${XRFG_PACK_INPUT_HEADER}"
@@ -411,7 +361,6 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
             "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
             ${XRFG_COCKPIT_MASK_HEADERS}
-            ${XRFG_FAST_COMPOSITION_HEADERS}
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E PackFlowInput
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
@@ -511,7 +460,6 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             /Fh "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}" /Vn g_xrfg_cockpit_mask_resample_shader
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
         ${XRFG_COCKPIT_MASK_COMMANDS}
-        ${XRFG_FAST_COMPOSITION_COMMANDS}
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
@@ -554,7 +502,6 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
         "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
         ${XRFG_COCKPIT_MASK_HEADERS}
-        ${XRFG_FAST_COMPOSITION_HEADERS}
         ${XRFG_COCKPIT_DEPTH_HEADERS}
         ${XRFG_DCS_MOTION_HEADERS} # DCS Control (0036)
         ${XRFG_HUD_SYMBOLOGY_HEADERS}) # DCS Control (0049)
@@ -1520,26 +1467,31 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 WIN32_LEAN_AND_MEAN)
         endif()
         add_test(NAME xrfg_d3d12_history_tests COMMAND xrfg_d3d12_history_tests)
-        # DCS Control (0033): [ofxr] fast_composition against the composition
-        # as before, every channel of every pixel, on NVIDIA hardware (the
-        # optical-flow engine); it passes as skipped without one.
-        add_test(NAME xrfg_d3d12_fast_composition COMMAND xrfg_d3d12_history_tests)
-        set_tests_properties(xrfg_d3d12_fast_composition PROPERTIES
-            ENVIRONMENT "XRFG_TEST_FAST_COMPOSITION=1" TIMEOUT 600)
+        # DCS Control (0057): 0033's xrfg_d3d12_fast_composition is gone with
+        # [ofxr] fast_composition. The NVIDIA-only tests below exit with 77
+        # without NVIDIA hardware, which ctest shows as skipped.
         # DCS Control (0036): DCS's motion vectors against the true middle
         # frame (thin wires over a rolling world, an occlusion, transparent
         # overlays without MVs, the sky), against the flow alone and the MVs
-        # without checks, on NVIDIA hardware; it passes as skipped without one.
+        # without checks, on NVIDIA hardware; skipped without one.
         add_test(NAME xrfg_d3d12_dcs_motion COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_dcs_motion PROPERTIES
-            ENVIRONMENT "XRFG_TEST_DCS_MOTION=1" TIMEOUT 600)
+            ENVIRONMENT "XRFG_TEST_DCS_MOTION=1" TIMEOUT 600 SKIP_RETURN_CODE 77)
         # DCS Control (0038): [ofxr] parallel_eye_synthesis (a synthesis queue
-        # per eye swapchain; at 2 the optical-flow jobs in one chain) against
-        # the shared queue, every byte of every output, then back to back; on
-        # NVIDIA hardware, it passes as skipped without one.
+        # per eye swapchain) against the shared queue, every byte of every
+        # output, then back to back; on NVIDIA hardware, skipped without one.
         add_test(NAME xrfg_d3d12_parallel_eye_synthesis COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_parallel_eye_synthesis PROPERTIES
-            ENVIRONMENT "XRFG_TEST_PARALLEL_EYES=1" TIMEOUT 600)
+            ENVIRONMENT "XRFG_TEST_PARALLEL_EYES=1" TIMEOUT 600 SKIP_RETURN_CODE 77)
+        # DCS Control (0057): the benches (GPU times printed, nothing
+        # required), labelled bench: `ctest -L bench` runs them, a build
+        # leaves them out (-LE bench). Skipped without NVIDIA hardware.
+        foreach(XRFG_BENCH PARALLEL_EYES DCS_MOTION COCKPIT_DEPTH OCCLUSION TRIPLE CURSOR)
+            string(TOLOWER "${XRFG_BENCH}" XRFG_BENCH_NAME)
+            add_test(NAME xrfg_d3d12_bench_${XRFG_BENCH_NAME} COMMAND xrfg_d3d12_history_tests)
+            set_tests_properties(xrfg_d3d12_bench_${XRFG_BENCH_NAME} PROPERTIES
+                ENVIRONMENT "XRFG_TEST_${XRFG_BENCH}_BENCH=1" LABELS bench TIMEOUT 1800 SKIP_RETURN_CODE 77)
+        endforeach()
 
         # DCS Control (0031): the cockpit mask consumer against a fake producer
         # (shared atlases and fences with NT handles, as DCS Control's engine

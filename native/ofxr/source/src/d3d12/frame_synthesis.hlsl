@@ -715,7 +715,7 @@ bool fast_stationary_patch(float2 pixel, uint slice, float4 current) {
 }
 
 // DCS Control (0030): moving edges on the NVIDIA path, SynthesisFlags bit 2
-// ([ofxr] nvidia_occlusion_aware=1 or 2). The flow is a current-to-previous
+// ([ofxr] nvidia_occlusion_aware=1). The flow is a current-to-previous
 // vector attached to the CURRENT pixel, so the pixel c that lands on the
 // output pixel p at instant t solves c = p - (1 - t) * flow(c): reading the
 // flow at p itself is exact only where the field is constant, and at a moving
@@ -724,30 +724,10 @@ bool moving_edge_flag() {
     return (SynthesisFlags & 4u) != 0u;
 }
 
-// DCS Control (0030): SynthesisFlags bit 3 ([ofxr] nvidia_occlusion_aware=2)
-// adds the occlusion choice on top of bit 2: where the two frames still
-// disagree at a moving edge the pixel is being covered or revealed, and the
-// cross-fade at the same pixel shows both frames' content at half strength
-// there (a double image); occlusion_aware_midpoint takes the frame that
-// shows the pixel instead.
-bool occlusion_choice_flag() {
-    return (SynthesisFlags & 8u) != 0u;
-}
-
-// The flow cell under a pixel, without interpolation: a neighbour probe.
-float2 flow_point(float2 pixel, uint slice, uint view_index, float value_scale) {
-    float2 scaled = flow_input_coordinate(pixel);
-    float2 packed_coordinate = float2(scaled.x, scaled.y + float(slice * PackedEyeStride));
-    FlowGridBounds bounds = flow_grid_bounds(PreviousMappings[view_index].TargetRect, slice);
-    int2 cell = clamp(
-        int2(round((packed_coordinate + 0.5) / float(FlowBlockSize) - 0.5)),
-        bounds.minimum,
-        bounds.maximum);
-    return float2(BackwardFlow.Load(int3(cell, 0))) * value_scale /
-        max(flow_input_scale(), float2(1.0e-6, 1.0e-6));
-}
-
-// DCS Control (0031): flow_point and the cost of its cell.
+// DCS Control (0031): the flow cell under a pixel, without interpolation (a
+// neighbour probe), and the cost of that cell.
+// DCS Control (0057): bit 3, 0030's occlusion choice, and its flow_point and
+// occlusion_aware_midpoint are gone with nvidia_occlusion_aware=2 and 3.
 float2 cockpit_flow_point(float2 pixel, float value_scale, out float cost) {
     float2 scaled = flow_input_coordinate(pixel);
     float2 packed_coordinate = float2(scaled.x, scaled.y + float(Slice * PackedEyeStride));
@@ -794,126 +774,9 @@ float2 flow_fixed_point(
     return backward;
 }
 
-// Where the flow midpoint fails, which frame actually shows this pixel.
-// Two candidate motions: A, the one the midpoint used, and B, the most
-// different vector within a few cells (the other side of a moving edge). A
-// motion is "consistent" when the current frame shows content with that
-// motion at its current endpoint (it is its own fixed point).
-//  - A consistent and both endpoints agree: the midpoint stands (A first,
-//    so wherever the old path was right this changes nothing).
-//  - else B consistent and agreeing: the object whose path crosses this
-//    pixel at this instant though the flow here belongs to what is behind.
-//  - else revealed (the previous endpoint is confirmed taken by the other
-//    motion): the current frame's sample alone; covered (the current
-//    endpoint is confirmed taken by the other motion): the previous frame's.
-//  - else the old composition.
-// All of it as weights, faded in by how clearly there are two motions and
-// how strongly the frames disagree, so nothing switches hard from frame to
-// frame. With the bidirectional flow its cycle check is part of flow_trust.
-float4 occlusion_aware_midpoint(
-    float2 pixel,
-    float2 backward,
-    CameraSample previous_a,
-    CameraSample current_a,
-    float disagreement_a,
-    float flow_trust,
-    float4 composed,
-    float value_scale,
-    bool use_nvidia_cost) {
-    float fraction = synthesis_fraction();
-    float cell = flow_cell_pixels();
-    float2 current_a_at = pixel - (1.0 - fraction) * backward;
-    float residual_a = length(flow_for_pixel(
-        current_a_at, Slice, ViewIndex, value_scale, use_nvidia_cost) - backward);
-    static const float2 directions[4] = {
-        float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0)};
-    float2 other = backward;
-    float split = 0.0;
-    [unroll] for (uint ring = 0; ring < 2; ++ring) {
-        float radius = cell * (ring == 0 ? 2.0 : 5.0);
-        [unroll] for (uint i = 0; i < 4; ++i) {
-            float2 probe = flow_point(pixel + directions[i] * radius, Slice, ViewIndex, value_scale);
-            float distance_to_a = length(probe - backward);
-            if (distance_to_a > split) {
-                split = distance_to_a;
-                other = probe;
-            }
-        }
-    }
-    float edge = smoothstep(1.0, 3.0, max(split, residual_a)) *
-        smoothstep(8.0 / 255.0, 16.0 / 255.0, disagreement_a);
-    float4 result = composed;
-    [branch] if (edge > 0.0) {
-        float consistent_a = current_a.valid >= 0.5
-            ? 1.0 - smoothstep(0.5, 2.0, residual_a) : 0.0;
-        float agree_a = previous_a.valid >= 0.5 && current_a.valid >= 0.5
-            ? saturate(1.0 - disagreement_a * 6.0) : 0.0;
-        float2 current_b_at = pixel - (1.0 - fraction) * other;
-        float residual_b = length(flow_for_pixel(
-            current_b_at, Slice, ViewIndex, value_scale, use_nvidia_cost) - other);
-        CameraSample previous_b = sample_previous_target(
-            pixel + fraction * other, Slice, ViewIndex);
-        CameraSample current_b = sample_current_target(current_b_at, Slice, ViewIndex);
-        float consistent_b = current_b.valid >= 0.5
-            ? 1.0 - smoothstep(0.5, 2.0, residual_b) : 0.0;
-        float agree_b = previous_b.valid >= 0.5 && current_b.valid >= 0.5
-            ? saturate(1.0 - rgb_error(previous_b.color, current_b.color) * 6.0) : 0.0;
-
-        float weight_a = consistent_a * agree_a * flow_trust;
-        float weight_b = consistent_b * agree_b * (1.0 - weight_a);
-        float remaining = saturate(1.0 - weight_a - weight_b);
-
-        // Only where something is left to explain and the flow is trusted
-        // at all: the four confirmations are most of this branch's cost.
-        float4 single = composed;
-        float certainty = 0.0;
-        [branch] if (remaining * flow_trust > 0.01) {
-            // Which frame shows it, confirmed rather than assumed: a candidate's
-            // previous endpoint is "taken" when the other motion carries what is
-            // there to the current frame (the occluder that hid it), and its
-            // current endpoint is taken when the other motion brings it there
-            // from the previous frame (the occluder that now hides it).
-            float2 previous_a_at = pixel + fraction * backward;
-            float2 previous_b_at = pixel + fraction * other;
-            float taken_previous_a = sample_match(previous_a,
-                sample_current_target(previous_a_at - other, Slice, ViewIndex));
-            float taken_previous_b = sample_match(previous_b,
-                sample_current_target(previous_b_at - backward, Slice, ViewIndex));
-            float taken_current_a = sample_match(current_a,
-                sample_previous_target(current_a_at + other, Slice, ViewIndex));
-            float taken_current_b = sample_match(current_b,
-                sample_previous_target(current_b_at + backward, Slice, ViewIndex));
-            // Revealed: the current endpoint is this motion's own, the previous
-            // one was behind the occluder: the current frame alone.
-            float revealed_a = consistent_a * taken_previous_a * (1.0 - agree_a);
-            float revealed_b = consistent_b * taken_previous_b * (1.0 - agree_b);
-            // Covered: the current endpoint is the occluder's, the previous one
-            // is not: the previous frame alone.
-            float covered_a = taken_current_a * (1.0 - taken_previous_a) * (1.0 - agree_a) *
-                (previous_a.valid >= 0.5 ? 1.0 : 0.0);
-            float covered_b = taken_current_b * (1.0 - taken_previous_b) * (1.0 - agree_b) *
-                (previous_b.valid >= 0.5 ? 1.0 : 0.0);
-            float explained = revealed_a + revealed_b + covered_a + covered_b;
-            single = (revealed_a * current_a.color + revealed_b * current_b.color +
-                covered_a * previous_a.color + covered_b * previous_b.color) / max(explained, 1.0e-4);
-            // Only as far as the flow here is trusted at all (its cost, and the
-            // cycle and endpoint checks where they run): a vector the engine
-            // could not match says nothing about which frame shows the pixel.
-            certainty = saturate(explained) * flow_trust;
-        }
-
-        float4 occlusion = weight_a * lerp(previous_a.color, current_a.color, fraction) +
-            weight_b * lerp(previous_b.color, current_b.color, fraction) +
-            remaining * lerp(composed, single, certainty);
-        result = saturate(lerp(composed, occlusion, edge));
-    }
-    return result;
-}
-
 // DCS Control (0031): the cockpit mask (D3D12FrameSynthesizer::set_cockpit_mask).
-// Bit 4: bound for this pair. Bit 5 ([ofxr] nvidia_occlusion_aware=3): the
-// occlusion choice only where it is bound and leaves the pixel to the world.
-// Bits 6-7: its cell, 4 << n pixels.
+// Bit 4: bound for this pair. Bits 6-7: its cell, 4 << n pixels.
+// DCS Control (0057): bit 5 (nvidia_occlusion_aware=3) is gone.
 // Compiled in only for the compositions built with XRFG_COCKPIT_MASK=1, which
 // D3D12FrameSynthesizer uses for a pair that binds a mask: the others are the
 // compositions as before (the code below folds away).
@@ -927,10 +790,6 @@ bool cockpit_mask_bound() {
 // DCS Control (0034): xrfg::kFocusBandDepth, the confidence left on the
 // moving focus edge itself being 1 minus this.
 static const float kFocusBandDepth = 0.5;
-
-bool occlusion_choice_outside_mask_only() {
-    return (SynthesisFlags & 32u) != 0u;
-}
 
 // The mask at target pixel `pixel` of this view (cockpit_mask.hlsl): 1 the
 // cockpit, 0.5 within three mask texels of it, 0 elsewhere (outside the
@@ -1160,18 +1019,10 @@ float4 dcs_motion_field(float2 pixel, uint slice) {
     return value;
 }
 
-// Whether the MVs see motion at `pixel` (the still-tile path stays off
-// there): a vector over the composition's snap (1/64 px), or anything the
-// scatter brings. Elsewhere the MV composition is the two frames at the very
-// pixel, the still tiles' own value: the same image either way.
+// DCS Control (0057): dcs_motion_moving, which kept 0033's still-tile path off
+// where the MVs see motion, is gone with it. The composition's snap: a vector
+// over 1/64 px moves the pixel.
 static const float kDcsMotionSnap = 1.0 / 64.0;
-bool dcs_motion_moving(float2 pixel) {
-    float4 here = dcs_motion_field(pixel, ViewIndex * 3u);
-    int2 cell = int2(floor((pixel - PreviousMappings[ViewIndex].TargetRect.xy + 0.5) / dcs_motion_cell()));
-    uint keys = DcsMotionScatter.Load(int4(cell, int(ViewIndex * 2u), 0)) |
-        DcsMotionScatter.Load(int4(cell, int(ViewIndex * 2u + 1u), 0));
-    return keys != 0u || (here.w > 0.5 && dot(here.xy, here.xy) > kDcsMotionSnap * kDcsMotionSnap);
-}
 
 // The MVs' composition of the pixel at `position` at this instant (`color`) and how
 // far it holds: 1 it alone, 0 the flow's as before, between the two blended.
@@ -1461,197 +1312,8 @@ FullscreenVertex FullscreenTriangleVS(uint vertex_id : SV_VertexID) {
     return output;
 }
 
-// DCS Control (0033): [ofxr] fast_composition=1, still tiles. Compiled in
-// only for the shaders built with XRFG_FAST_COMPOSITION=1: the NVIDIA
-// compositions D3D12FrameSynthesizer makes only with that key (without it the
-// compositions are these shaders exactly as before 0033), and the pass that
-// classifies their tiles.
-//
-// A tile is still when synthesize_midpoint on the NVIDIA path
-// (pose-compensated flow) comes, at every pixel of it, to
-// saturate(lerp(previous at the pixel, current at the pixel, t)) - or to the
-// current frame alone where the previous frame's coverage or the current
-// rectangle ends, as at any pixel - whatever else it computes:
-//  - every flow cell any pixel of the tile interpolates (flow_for_pixel_spread:
-//    the same cells, bounds and clamps) is exactly zero, so every endpoint is
-//    the pixel itself, the flow midpoint and the stable midpoint are one
-//    value, and the confidence, cost, cycle, endpoint and stationary checks
-//    that weigh one against the other cannot change it; the moving-edge step
-//    needs a vector to move;
-//  - with the occlusion choice (levels 2 and 3) the cells it probes, up to
-//    five cells away, are zero too, so it finds no second motion (its edge
-//    weight is 0) and leaves the pixel as composed;
-//  - no pixel of it is within the cockpit mask's reach (below 0.25: none of
-//    the cockpit rules run);
-//  - or the pair repeats a capture, whose flow is zero and where none of
-//    those rules runs.
-// The tiles' flags, one byte per tile of kStillTileSize pixels (in the
-// image's own pixels, from 0), slice ViewIndex; the composition reads them at
-// t6, which the NVIDIA compositions do not otherwise read (the game-motion
-// composition's vectors). How many tiles of each view are still decides
-// which composition draws it (DecideStillTilesCS): where too few are, the
-// one without this path, so a view in motion costs only the classification.
-#ifndef XRFG_FAST_COMPOSITION
-#define XRFG_FAST_COMPOSITION 0
-#endif
-#if XRFG_FAST_COMPOSITION
-static const uint kStillTileSize = 16u;
-Texture2DArray<uint> StillTiles : register(t6);
-#ifndef XRFG_STILL_TILE_CLASSIFY
-#define XRFG_STILL_TILE_CLASSIFY 0
-#endif
-#if XRFG_STILL_TILE_CLASSIFY
-// The classification's own (compiled with XRFG_STILL_TILE_CLASSIFY=1).
-RWTexture2DArray<uint> StillTilesOut : register(u0);
-// Per view, from byte 0, the still tiles counted so far (a uint each); from
-// byte 64 the predicates the composition's draws are predicated on (a
-// uint64 each): 1 draw the still-tile composition, 0 the one without.
-RWByteAddressBuffer StillCounts : register(u1);
-static const uint kStillPredicateOffset = 64u;
-groupshared uint g_still_tiles;
-
-// The flow cell flow_for_pixel_spread starts its 2x2 interpolation from at
-// `pixel` (its top-left cell; the other is one further, within the bounds).
-int2 still_flow_cell(float2 pixel, FlowGridBounds bounds) {
-    float2 scaled = flow_input_coordinate(pixel);
-    float2 packed_coordinate = float2(scaled.x, scaled.y + float(Slice * PackedEyeStride));
-    float2 flow_coordinate = (packed_coordinate + 0.5) / float(FlowBlockSize) - 0.5;
-    float2 bounded = clamp(flow_coordinate, float2(bounds.minimum), float2(bounds.maximum));
-    return int2(floor(bounded));
-}
-
-// One thread per tile of the view's image (Width x Height), for view
-// ViewIndex: 1 still, 0 not; and the view's count of still tiles.
-[numthreads(8, 8, 1)]
-void ClassifyStillTilesCS(uint3 thread_id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
-    if (group_index == 0u) {
-        g_still_tiles = 0u;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    uint2 tiles = (uint2(Width, Height) + kStillTileSize - 1u) / kStillTileSize;
-    bool inside = thread_id.x < tiles.x && thread_id.y < tiles.y;
-    uint2 first_pixel = thread_id.xy * kStillTileSize;
-    uint2 last_pixel = min(first_pixel + kStillTileSize - 1u, uint2(Width, Height) - 1u);
-    bool still = inside;
-    if (inside && repeated_capture_flag() == 0) {
-        // The mask texels cockpit_mask_at reads for these pixels.
-        if (cockpit_mask_bound()) {
-            float cell = float(4u << ((SynthesisFlags >> 6) & 3u));
-            float2 origin = PreviousMappings[ViewIndex].TargetRect.xy;
-            int2 first_texel = int2(floor((float2(first_pixel) - origin + 0.5) / cell));
-            int2 last_texel = int2(floor((float2(last_pixel) - origin + 0.5) / cell));
-            for (int y = first_texel.y; y <= last_texel.y && still; ++y) {
-                for (int x = first_texel.x; x <= last_texel.x; ++x) {
-                    if (CockpitMask.Load(int4(x, y, int(ViewIndex), 0)).x >= 0.25) {
-                        still = false;
-                    }
-                }
-            }
-        }
-        // The flow cells: rounding is monotonic, so the first pixel's start
-        // cell and the last pixel's start cell plus one bound every pixel's.
-        FlowGridBounds bounds = flow_grid_bounds(PreviousMappings[ViewIndex].TargetRect, Slice);
-        int reach = moving_edge_flag() && occlusion_choice_flag() ? 6 : 0;
-        int2 first_cell = max(still_flow_cell(float2(first_pixel), bounds) - reach, bounds.minimum);
-        int2 last_cell = min(still_flow_cell(float2(last_pixel), bounds) + 1 + reach, bounds.maximum);
-        for (int y = first_cell.y; y <= last_cell.y && still; ++y) {
-            for (int x = first_cell.x; x <= last_cell.x; ++x) {
-                int2 flow = BackwardFlow.Load(int3(x, y, 0));
-                if ((flow.x | flow.y) != 0) {
-                    still = false;
-                }
-            }
-        }
-    }
-    if (inside) {
-        StillTilesOut[uint3(thread_id.xy, ViewIndex)] = still ? 1u : 0u;
-        if (still) {
-            InterlockedAdd(g_still_tiles, 1u);
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (group_index == 0u && g_still_tiles != 0u) {
-        StillCounts.InterlockedAdd(ViewIndex * 4u, g_still_tiles);
-    }
-}
-
-// After every view's classification: each view's predicate, 1 where at
-// least GameMotionPadding of its tiles (an eighth of them; one for a test) are
-// still, and its count back to 0 for the next pair.
-[numthreads(1, 1, 1)]
-void DecideStillTilesCS() {
-    uint threshold = max(GameMotionPadding, 1u);
-    [unroll] for (uint view = 0u; view < 2u; ++view) {
-        uint count = StillCounts.Load(view * 4u);
-        StillCounts.Store2(kStillPredicateOffset + view * 8u, uint2(count >= threshold ? 1u : 0u, 0u));
-        StillCounts.Store(view * 4u, 0u);
-    }
-}
-#endif
-
-// Whether `input`'s pixel lies in a still tile; then its composition: the
-// two frames at the pixel, or the current frame alone where
-// synthesize_midpoint has no previous sample there (the same tests, in the
-// same order).
-bool still_tile_pixel(FullscreenVertex input, out float4 previous_color, out float4 current_color,
-    out bool blend) {
-    previous_color = float4(0.0, 0.0, 0.0, 1.0);
-    current_color = float4(0.0, 0.0, 0.0, 1.0);
-    blend = false;
-    uint2 integer_pixel = uint2(input.position.xy);
-    bool still = StillTiles.Load(int4(integer_pixel / kStillTileSize, ViewIndex, 0)) != 0u;
-#if XRFG_DCS_MOTION
-    // DCS Control (0036): nor where DCS's MVs see motion (a thin thing the
-    // flow missed), which the MV composition takes.
-    [branch] if (still && dcs_motion_bound()) {
-        still = !dcs_motion_moving(float2(integer_pixel));
-    }
-#endif
-    [branch] if (still) {
-        bool in_bounds = integer_pixel.x < Width && integer_pixel.y < Height && Slice < ArraySize;
-        if (in_bounds) {
-            float2 pixel = float2(integer_pixel);
-            CameraSample current = sample_current_target(pixel, Slice, ViewIndex);
-            CameraSample previous = sample_previous_target(pixel, Slice, ViewIndex);
-            current_color = current.color;
-            previous_color = previous.color;
-            blend = previous.valid >= 0.5 && current.valid >= 0.5;
-        }
-    }
-    return still;
-}
-#define XRFG_STILL_TILE_RETURN(input) \
-    { \
-        float4 still_previous; \
-        float4 still_current; \
-        bool still_blend; \
-        [branch] if (still_tile_pixel(input, still_previous, still_current, still_blend)) { \
-            return still_blend \
-                ? saturate(lerp(still_previous, still_current, synthesis_fraction())) \
-                : saturate(still_current); \
-        } \
-    }
-#define XRFG_STILL_TILE_RETURN_TRIPLE(input) \
-    { \
-        float4 still_previous; \
-        float4 still_current; \
-        bool still_blend; \
-        [branch] if (still_tile_pixel(input, still_previous, still_current, still_blend)) { \
-            TripleOutputs still_output; \
-            still_output.first = still_blend \
-                ? saturate(lerp(still_previous, still_current, synthesis_fraction())) \
-                : saturate(still_current); \
-            g_synthesis_fraction = second_synthesis_fraction(); \
-            still_output.second = still_blend \
-                ? saturate(lerp(still_previous, still_current, synthesis_fraction())) \
-                : saturate(still_current); \
-            return still_output; \
-        } \
-    }
-#else
-#define XRFG_STILL_TILE_RETURN(input)
-#define XRFG_STILL_TILE_RETURN_TRIPLE(input)
-#endif
+// DCS Control (0057): 0033's still tiles (`[ofxr] fast_composition`), their
+// classification and the compositions' still-tile path are gone.
 
 // DCS Control (0035): the cockpit depth's pixels, ahead of the composition: a
 // masked pixel of a view with depth whose 6DoF reprojection holds
@@ -1815,7 +1477,6 @@ float4 synthesize_midpoint(
                 bool moving_edge_mode = input_pose_compensated && use_nvidia_cost &&
                     !use_game_motion_pipeline && moving_edge_flag() &&
                     repeated_capture_flag() == 0;
-                float2 edge_backward = float2(0.0, 0.0);
                 uint cockpit_side = 0u; // DCS Control (0031)
                 bool cockpit_override = false;
                 if (use_game_motion_pipeline) {
@@ -1929,7 +1590,6 @@ float4 synthesize_midpoint(
                             }
                         }
                     }
-                    edge_backward = residual_backward;
                     previous_sample = sample_previous_target(
                         pixel + residual_backward * synthesis_fraction(), Slice, ViewIndex);
                     current_sample = sample_current_target(
@@ -2020,28 +1680,9 @@ float4 synthesize_midpoint(
                             stable_midpoint,
                             flow_midpoint,
                             confidence));
-                        // DCS Control (0030): where the frames disagree at a
-                        // moving edge, the frame that shows the pixel instead
-                        // of the cross-fade (occlusion_aware_midpoint).
-                        // DCS Control (0031): level 3 only where a mask is
-                        // bound and leaves the pixel to the world, and never
-                        // where one frame was chosen beside the cockpit.
-                        [branch] if (moving_edge_mode && occlusion_choice_flag() &&
-                            (!occlusion_choice_outside_mask_only() ||
-                                (cockpit_mask_bound() && cockpit_code < 0.75)) &&
-                            cockpit_side == 0u &&
-                            disagreement > 8.0 / 255.0) {
-                            output_color = occlusion_aware_midpoint(
-                                pixel,
-                                edge_backward,
-                                previous_sample,
-                                current_sample,
-                                disagreement,
-                                fast_confidence * consistency_confidence * cost_confidence,
-                                output_color,
-                                flow_value_scale,
-                                use_nvidia_cost);
-                        }
+                        // DCS Control (0057): 0030's occlusion choice
+                        // (nvidia_occlusion_aware=2, and 0031's level 3) is
+                        // gone.
                     } else {
                         output_color = saturate(lerp(
                             stable_midpoint,
@@ -2105,27 +1746,23 @@ float4 SynthesizeGameMotionMidpointPS(FullscreenVertex input) : SV_Target {
 // The NVIDIA variants read flow in signed S10.5 fixed point, and from a
 // previous input the pack warped into the current camera (PackNvidiaFlowInput).
 float4 SynthesizeNvidiaMidpointPS(FullscreenVertex input) : SV_Target {
-    XRFG_STILL_TILE_RETURN(input) // DCS Control (0033)
     XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     XRFG_DCS_MOTION_COMPOSE(input, synthesize_midpoint(input, 1.0 / 32.0, true, false, false, false, true)) // DCS Control (0036)
 }
 
 float4 SynthesizeNvidiaBidirectionalMidpointPS(
     FullscreenVertex input) : SV_Target {
-    XRFG_STILL_TILE_RETURN(input) // DCS Control (0033)
     XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     XRFG_DCS_MOTION_COMPOSE(input, synthesize_midpoint(input, 1.0 / 32.0, true, true, false, false, true)) // DCS Control (0036)
 }
 
 float4 SynthesizeNvidiaFastMidpointPS(FullscreenVertex input) : SV_Target {
-    XRFG_STILL_TILE_RETURN(input) // DCS Control (0033)
     XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     XRFG_DCS_MOTION_COMPOSE(input, synthesize_midpoint(input, 1.0 / 32.0, true, false, true, false, true)) // DCS Control (0036)
 }
 
 float4 SynthesizeNvidiaFastBidirectionalMidpointPS(
     FullscreenVertex input) : SV_Target {
-    XRFG_STILL_TILE_RETURN(input) // DCS Control (0033)
     XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     XRFG_DCS_MOTION_COMPOSE(input, synthesize_midpoint(input, 1.0 / 32.0, true, true, true, false, true)) // DCS Control (0036)
 }
@@ -2148,7 +1785,6 @@ float second_synthesis_fraction() {
 }
 
 TripleOutputs SynthesizeNvidiaTripleMidpointPS(FullscreenVertex input) {
-    XRFG_STILL_TILE_RETURN_TRIPLE(input) // DCS Control (0033)
     XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     // DCS Control (0036): XRFG_DCS_MOTION_ASSIGN is the plain assignment
@@ -2162,7 +1798,6 @@ TripleOutputs SynthesizeNvidiaTripleMidpointPS(FullscreenVertex input) {
 }
 
 TripleOutputs SynthesizeNvidiaTripleBidirectionalMidpointPS(FullscreenVertex input) {
-    XRFG_STILL_TILE_RETURN_TRIPLE(input) // DCS Control (0033)
     XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     // DCS Control (0036): XRFG_DCS_MOTION_ASSIGN is the plain assignment
@@ -2176,7 +1811,6 @@ TripleOutputs SynthesizeNvidiaTripleBidirectionalMidpointPS(FullscreenVertex inp
 }
 
 TripleOutputs SynthesizeNvidiaTripleFastMidpointPS(FullscreenVertex input) {
-    XRFG_STILL_TILE_RETURN_TRIPLE(input) // DCS Control (0033)
     XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     // DCS Control (0036): XRFG_DCS_MOTION_ASSIGN is the plain assignment
@@ -2190,7 +1824,6 @@ TripleOutputs SynthesizeNvidiaTripleFastMidpointPS(FullscreenVertex input) {
 }
 
 TripleOutputs SynthesizeNvidiaTripleFastBidirectionalMidpointPS(FullscreenVertex input) {
-    XRFG_STILL_TILE_RETURN_TRIPLE(input) // DCS Control (0033)
     XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     // DCS Control (0036): XRFG_DCS_MOTION_ASSIGN is the plain assignment

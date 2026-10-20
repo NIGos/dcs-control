@@ -40,6 +40,13 @@
 //
 // Fence: fenceHandle is the SAME NT handle value as the mask block's (header_flags::shares_mask_fence). One
 // Wait(fence, seq) covers mask, depth and motion. Generation == the mask's generation (textures made together).
+// Held set (R85, semantics only; dcsvr_cockpit_mask.h "Held set"): switching CockpitMotionExport (or the mask) off
+// keeps the MV / class textures and the fence alive; this block's last record keeps the generation and the handles
+// with header_flags::active clear. Back on, the same generation and handles are published active; the first commit
+// after it is a reset (as after any install). An unchanged generation across active 1 -> 0 -> 1 means the same
+// objects (a reader may keep its opened set); a generation change means new ones. The same across the F10 map and
+// loading screens (R88: no relayout while no flight frame is drawn; the mask block's "Held set"); the first commit
+// after it is a reset.
 //
 // Reader heartbeat (R67 rules): readerHeartbeatQpc (offset 2040), stored by the reader (reader_heartbeat), at least
 // once per second while it consumes MVs, whatever the header says, in BOTH this block and the mask block. Without it

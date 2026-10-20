@@ -160,11 +160,11 @@ struct ConfiguredNvidiaOptions {
     const std::filesystem::path& module_directory) noexcept;
 
 // DCS Control (0030). `[ofxr] nvidia_occlusion_aware`: the NVIDIA
-// composition's moving-edge handling, 0 (default), 1 or 2
+// composition's moving-edge handling, 0 (default) or 1
 // (D3D12NvidiaOpticalFlowOptions::occlusion_aware); anything else is 0. Read
 // once per session.
-// DCS Control (0031): and 3, level 2 outside the cockpit mask, level 1
-// elsewhere and without a mask.
+// DCS Control (0057): levels 2 and 3 (the occlusion choice, everywhere or
+// outside the cockpit mask) are gone: an old ini's 2 or 3 reads as 0.
 [[nodiscard]] std::uint32_t read_nvidia_occlusion_aware(
     const std::filesystem::path& module_directory) noexcept;
 
@@ -195,30 +195,17 @@ struct ConfiguredNvidiaOptions {
 // once per session.
 [[nodiscard]] bool read_hud_symbology(
     const std::filesystem::path& module_directory) noexcept;
-// DCS Control (0037). `[ofxr] content_time_fraction`: place each synthetic
-// in the application's content time - its slot less the real frames' latency,
-// between the two frames' starts - instead of by the display times the
-// application was told (xrfg::latency::content_time_fraction). Off (0) by
-// default and when the key is missing. Read once per session.
-[[nodiscard]] bool read_content_time_fraction(
-    const std::filesystem::path& module_directory) noexcept;
-// DCS Control (0039). `[ofxr] slot_content_time`: place each synthetic in
-// DCS's own content time - the poseQpc of each real frame, which DCS
-// Control's engine module exports beside the cockpit depth and motion vectors
-// (xrfg::CockpitMaskConsumer::slot_time, xrfg::latency::slot_time_fraction).
-// Needs cockpit_mask=1 and cockpit_depth=1 or dcs_motion=1. Off (0) by
-// default and when the key is missing. Read once per session.
-[[nodiscard]] bool read_slot_content_time(
-    const std::filesystem::path& module_directory) noexcept;
-// DCS Control (0038). `[ofxr] parallel_eye_synthesis`: where synthesis runs
-// on a queue of the layer's own (a D3D12 session, or a D3D11 one through the
-// bridge), each application swapchain's synthesizer gets a queue of its own,
-// so one eye's synthesis stops waiting behind the other's, with the same
-// pixels. 1: the eyes' NVIDIA optical-flow jobs may run on the engine at the
-// same time; 2: they keep one order between them
-// (xrfg::D3D12OpticalFlowChain), one job at a time as on one queue. 0 (off),
-// the default, when the key is missing and for anything else. Read once per
-// session.
+// DCS Control (0057): `[ofxr] content_time_fraction` (0037) and
+// `slot_content_time` (0039) are gone; an old ini's keys are ignored.
+// DCS Control (0038). `[ofxr] parallel_eye_synthesis` (a developer key):
+// where synthesis runs on a queue of the layer's own (a D3D12 session, or a
+// D3D11 one through the bridge), 1 gives each application swapchain's
+// synthesizer a queue of its own, so one eye's synthesis stops waiting
+// behind the other's, with the same pixels; the eyes' NVIDIA optical-flow
+// jobs may then run on the engine at the same time. 0 (off), the default,
+// when the key is missing and for anything else. Read once per session.
+// DCS Control (0057): level 2 (the flows in one order) is gone and reads as
+// 0.
 [[nodiscard]] std::uint32_t read_parallel_eye_synthesis(
     const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0034). `[ofxr] lazy_synthetic_slot`: adaptive 2X/3X at the
@@ -238,12 +225,8 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] float read_cockpit_parallax_limit(
     const std::filesystem::path& module_directory) noexcept;
 
-// DCS Control (0033). `[ofxr] fast_composition`: the NVIDIA composition
-// composes still tiles directly, to the same image
-// (D3D12NvidiaOpticalFlowOptions::fast_composition). Off (0) by default and
-// when the key is missing. Read once per session.
-[[nodiscard]] bool read_fast_composition(
-    const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0057): `[ofxr] fast_composition` (0033) is gone; an old ini's
+// key is ignored.
 
 // DCS Control (0050). `[ofxr] pipelined_deep_hold`: at 2X with the deeper
 // pipeline on a pipelined presenter (DCS: wait and end on two threads), the

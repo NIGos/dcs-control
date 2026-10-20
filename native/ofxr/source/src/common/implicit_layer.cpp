@@ -321,7 +321,7 @@ std::uint32_t read_nvidia_occlusion_aware(
         const auto ini_path = module_directory / L"ofxr_bridge.ini";
         const UINT value = GetPrivateProfileIntW(
             L"ofxr", L"nvidia_occlusion_aware", 0, ini_path.c_str());
-        return value <= 3U ? value : 0U; // DCS Control (0031): and 3
+        return value <= 1U ? value : 0U; // DCS Control (0057): levels 2 and 3 are gone
     } catch (...) {
         return 0;
     }
@@ -347,16 +347,6 @@ bool read_hud_symbology(const std::filesystem::path& module_directory) noexcept 
     return read_ofxr_switch(module_directory, L"hud_symbology", false);
 }
 
-// DCS Control (0037).
-bool read_content_time_fraction(const std::filesystem::path& module_directory) noexcept {
-    return read_ofxr_switch(module_directory, L"content_time_fraction", false);
-}
-
-// DCS Control (0039).
-bool read_slot_content_time(const std::filesystem::path& module_directory) noexcept {
-    return read_ofxr_switch(module_directory, L"slot_content_time", false);
-}
-
 // DCS Control (0038).
 std::uint32_t read_parallel_eye_synthesis(
     const std::filesystem::path& module_directory) noexcept {
@@ -367,7 +357,7 @@ std::uint32_t read_parallel_eye_synthesis(
         const auto ini_path = module_directory / L"ofxr_bridge.ini";
         const UINT value = GetPrivateProfileIntW(
             L"ofxr", L"parallel_eye_synthesis", 0, ini_path.c_str());
-        return value <= 2U ? value : 0U;
+        return value <= 1U ? value : 0U; // DCS Control (0057): level 2 is gone
     } catch (...) {
         return 0;
     }
@@ -400,11 +390,6 @@ float read_cockpit_parallax_limit(const std::filesystem::path& module_directory)
     } catch (...) {
         return kDefault;
     }
-}
-
-// DCS Control (0033).
-bool read_fast_composition(const std::filesystem::path& module_directory) noexcept {
-    return read_ofxr_switch(module_directory, L"fast_composition", false);
 }
 
 // DCS Control (0050).

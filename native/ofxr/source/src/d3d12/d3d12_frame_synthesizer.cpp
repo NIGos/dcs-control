@@ -48,29 +48,10 @@
 #include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked.hpp"
 #include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked.hpp"
 #include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked.hpp"
-// DCS Control (0033): the NVIDIA compositions with the still-tile path, and
-// the pass that classifies the tiles.
-#include "fast_composition_classify_shader.hpp"
-#include "fast_composition_decide_shader.hpp"
-#include "nvidia_synthesize_midpoint_pixel_shader_fast.hpp"
-#include "nvidia_synthesize_midpoint_pixel_shader_masked_fast.hpp"
-#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_fast.hpp"
-#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_fast.hpp"
-#include "nvidia_fast_synthesize_midpoint_pixel_shader_fast.hpp"
-#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_fast.hpp"
-#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_fast.hpp"
-#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_fast.hpp"
-#include "nvidia_triple_synthesize_midpoint_pixel_shader_fast.hpp"
-#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_fast.hpp"
-#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_fast.hpp"
-#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_fast.hpp"
-#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_fast.hpp"
-#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_fast.hpp"
-#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_fast.hpp"
-#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_fast.hpp"
+// DCS Control (0057): 0033's still-tile compositions and classification are
+// gone with [ofxr] fast_composition.
 // DCS Control (0035): the cockpit depth's resample and the compositions with
-// the depth compiled in (XRFG_COCKPIT_DEPTH=1), plain and with the still-tile
-// path.
+// the depth compiled in (XRFG_COCKPIT_DEPTH=1).
 #include "cockpit_mask_resample_depth_shader.hpp"
 #include "synthesize_midpoint_pixel_shader_masked_depth.hpp"
 #include "nvidia_synthesize_midpoint_pixel_shader_masked_depth.hpp"
@@ -81,17 +62,9 @@
 #include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth.hpp"
 #include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth.hpp"
 #include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth.hpp"
-#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
-#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
-#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
-#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
-#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
-#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
-#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
-#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
 // DCS Control (0036): DCS's motion vectors' resample and scatter, and the
 // NVIDIA compositions with them compiled in (XRFG_DCS_MOTION=1), masked or
-// with depth, plain or with the still-tile path.
+// with depth.
 #include "dcs_motion_resample_shader.hpp"
 #include "dcs_motion_scatter_shader.hpp"
 #include "nvidia_synthesize_midpoint_pixel_shader_masked_motion.hpp"
@@ -102,14 +75,6 @@
 #include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
 #include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion.hpp"
 #include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
-#include "nvidia_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
-#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
-#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
-#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
-#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
-#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
-#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
-#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
 #include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
 #include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
 #include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
@@ -118,14 +83,6 @@
 #include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
 #include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
 #include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
-#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
-#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
-#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
-#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
-#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
-#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
-#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
-#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
 
 #include <algorithm>
 #include <array>
@@ -205,22 +162,14 @@ constexpr UINT kDescriptorBlockSize =
 constexpr UINT kCockpitMaskBlock = kMaxReprojectionViews;
 constexpr UINT kDescriptorCount =
     kDescriptorBlockSize * (kMaxReprojectionViews + 1U);
-// DCS Control (0033): [ofxr] fast_composition. The still tiles' size (as
-// kStillTileSize in frame_synthesis.hlsl), the slot heap's one block more for
-// their classification (u0 the tiles' flags), only with the key, and the
-// views' blocks' descriptor the compositions read them from (t6, which the
-// NVIDIA compositions do not otherwise read).
-constexpr UINT kStillTileSize = 16;
-constexpr UINT kStillTilesBlock = kMaxReprojectionViews + 1U;
-constexpr UINT kStillTilesSrvDescriptor = 6;
-// DCS Control (0036): with [ofxr] dcs_motion, one block more after the still
-// tiles' (whose place it keeps): the MVs' resample and scatter (t0 the MV
-// copy, t1 the class copy, t2 the resampled motion; u0 the resampled motion,
-// u1 the scatter).
+// DCS Control (0057): 0033's still tiles are gone with [ofxr]
+// fast_composition. The block after the cockpit mask's that held their
+// classification stays reserved (allocated with dcs_motion only), so the MVs'
+// block below keeps its place in the slot heap.
+// DCS Control (0036): with [ofxr] dcs_motion, one block more after that
+// reserved one: the MVs' resample and scatter (t0 the MV copy, t1 the class
+// copy, t2 the resampled motion; u0 the resampled motion, u1 the scatter).
 constexpr UINT kDcsMotionBlock = kMaxReprojectionViews + 2U;
-// Per view a uint count from byte 0 and a uint64 predicate from byte 64.
-constexpr UINT kStillPredicateBytes = 128;
-constexpr UINT kStillPredicateOffset = 64;
 constexpr UINT kNvidiaTimestampCount = 5;
 constexpr UINT kNvidiaTimestampPackBegin = 0;
 constexpr UINT kNvidiaTimestampPackEnd = 1;
@@ -453,16 +402,15 @@ struct SynthesisParameters {
     return packed << 8U;
 }
 
-// DCS Control (0030): SynthesisFlags bits 2 and 3, the NVIDIA composition's
-// moving-edge following and occlusion choice (frame_synthesis.hlsl). Bits
-// 0-7 survive the per-output fraction updates, which keep the low byte.
+// DCS Control (0030): SynthesisFlags bit 2, the NVIDIA composition's
+// moving-edge following (frame_synthesis.hlsl). Bits 0-7 survive the
+// per-output fraction updates, which keep the low byte.
+// DCS Control (0057): bit 3 (the occlusion choice, nvidia_occlusion_aware=2)
+// and bit 5 (that outside the cockpit mask, =3) are gone.
 constexpr UINT kSynthesisMovingEdgeFlag = 4U;
-constexpr UINT kSynthesisOcclusionChoiceFlag = 8U;
-// DCS Control (0031): bit 4, a cockpit mask is bound for this pair (t10); bit
-// 5, the occlusion choice only where it is bound and does not cover the pixel
-// ([ofxr] nvidia_occlusion_aware=3); bits 6-7, the mask's cell, 4 << n pixels.
+// DCS Control (0031): bit 4, a cockpit mask is bound for this pair (t10);
+// bits 6-7, the mask's cell, 4 << n pixels.
 constexpr UINT kSynthesisCockpitMaskFlag = 16U;
-constexpr UINT kSynthesisOcclusionOutsideMaskFlag = 32U;
 constexpr UINT kSynthesisCockpitMaskCellShift = 6U;
 
 // DCS Control (0031): cockpit_mask.hlsl's constants, in the 62 at b0.
@@ -1510,21 +1458,15 @@ struct D3D12FrameSynthesizer::Impl {
     D3D12NvidiaOpticalFlowOptions nvidia_options{};
     // DCS Control (0030): read by the NVIDIA composition only.
     [[nodiscard]] UINT occlusion_aware_flag() const noexcept {
+        // DCS Control (0057): level 1 only (2 and 3 are gone).
         return backend == D3D12OpticalFlowBackend::nvidia && nvidia_options.occlusion_aware != 0U
-            ? (nvidia_options.occlusion_aware >= 3U
-                  ? kSynthesisMovingEdgeFlag | kSynthesisOcclusionChoiceFlag |
-                      kSynthesisOcclusionOutsideMaskFlag // DCS Control (0031)
-                  : nvidia_options.occlusion_aware >= 2U
-                  ? kSynthesisMovingEdgeFlag | kSynthesisOcclusionChoiceFlag
-                  : kSynthesisMovingEdgeFlag)
+            ? kSynthesisMovingEdgeFlag
             : 0U;
     }
     // DCS Control (0031): the cockpit mask (set_cockpit_mask). pending is the
     // next submission's; previous_cockpit_mask the retained capture's; the
     // pair_ ones are what the pair being recorded binds.
     std::shared_ptr<D3D12CockpitMaskFrame> pending_cockpit_mask;
-    // DCS Control (0038): set_optical_flow_chain (null: none).
-    std::shared_ptr<D3D12OpticalFlowChain> optical_flow_chain;
     std::shared_ptr<D3D12CockpitMaskFrame> previous_cockpit_mask;
     std::shared_ptr<D3D12CockpitMaskFrame> pair_mask_current;
     std::shared_ptr<D3D12CockpitMaskFrame> pair_mask_previous;
@@ -1692,33 +1634,6 @@ struct D3D12FrameSynthesizer::Impl {
     }
     UINT cockpit_mask_cell{4};
     UINT cockpit_mask_cell_code{};
-    // DCS Control (0033): [ofxr] fast_composition's still tiles (one byte per
-    // tile, a slice per view), the pass that classifies them, and whether the
-    // pair being recorded did (record_still_tiles to finish_still_tiles).
-    ComPtr<ID3D12Resource> still_tiles;
-    ComPtr<ID3D12PipelineState> still_tiles_pipeline;
-    UINT still_tiles_width{};
-    UINT still_tiles_height{};
-    bool pair_still_tiles{};
-    // XRFG_TEST_STILL_TILES_ANY (tests): a view with one still tile draws the
-    // still-tile composition, instead of one with an eighth of them.
-    bool still_tiles_any{};
-    // The views' counts of still tiles and the predicates their composition
-    // draws are predicated on (frame_synthesis.hlsl, StillCounts), and the
-    // pass that sets them.
-    ComPtr<ID3D12Resource> still_predicates;
-    ComPtr<ID3D12PipelineState> still_decide_pipeline;
-    // Each NVIDIA composition (plain or masked) with its still-tile
-    // counterpart.
-    std::vector<std::pair<ID3D12PipelineState*, ComPtr<ID3D12PipelineState>>> still_pipelines;
-    [[nodiscard]] ID3D12PipelineState* still_pipeline(ID3D12PipelineState* pipeline) const noexcept {
-        for (const auto& [plain, still] : still_pipelines) {
-            if (pipeline != nullptr && plain == pipeline) {
-                return still.Get();
-            }
-        }
-        return nullptr;
-    }
     // DCS Control (0049): [ofxr] hud_symbology (hud_enabled()). The passes
     // (made at first use), two clean copies of real frames (the two a pair
     // reads; made at first use, the images' size, their format family's
@@ -2131,72 +2046,8 @@ struct D3D12FrameSynthesizer::Impl {
         }
     }
 
-    // DCS Control (0033): [ofxr] fast_composition, on the NVIDIA backend (the
-    // only one whose compositions have the still-tile path).
-    [[nodiscard]] bool fast_composition_enabled() const noexcept {
-        return nvidia_options.fast_composition && backend == D3D12OpticalFlowBackend::nvidia;
-    }
-    // DCS Control (0033): `shader`'s counterpart with the still-tile path
-    // (frame_synthesis.hlsl, XRFG_FAST_COMPOSITION) under [ofxr]
-    // fast_composition, else `shader` itself (also for the compositions that
-    // have none: FidelityFX and game motion).
-    [[nodiscard]] D3D12_SHADER_BYTECODE composition_shader(
-        D3D12_SHADER_BYTECODE shader) const noexcept {
-        if (!fast_composition_enabled()) {
-            return shader;
-        }
-        const std::array<std::pair<const void*, D3D12_SHADER_BYTECODE>, 40> variants{{
-            // DCS Control (0036): the MV compositions'.
-            {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
-            {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
-            {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
-            {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
-            {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
-            {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
-            {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
-            {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
-            {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
-            {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
-            {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
-            {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
-            {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
-            {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
-            {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
-            {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
-            // DCS Control (0035): the depth compositions'.
-            {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
-            {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
-            {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
-            {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
-            {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
-            {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
-            {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
-            {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
-            {g_xrfg_nvidia_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_fast)}},
-            {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_fast)}},
-            {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_fast)}},
-            {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_fast)}},
-            {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_fast)}},
-            {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked, {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_fast, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_fast)}},
-            {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_fast)}},
-            {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked, {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_fast, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_fast)}},
-            {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_fast)}},
-            {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked, {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_fast, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_fast)}},
-            {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_fast)}},
-            {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked, {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_fast, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_fast)}},
-            {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_fast)}},
-            {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked, {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_fast, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_fast)}},
-            {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_fast)}},
-            {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked, {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_fast, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_fast)}},
-        }};
-        for (const auto& [plain, fast] : variants) {
-            if (shader.pShaderBytecode == plain) {
-                return fast;
-            }
-        }
-        return shader;
-    }
-
+    // DCS Control (0057): 0033's fast_composition_enabled and
+    // composition_shader (the still-tile variants) are gone.
     [[nodiscard]] HRESULT create_root_signature_and_pipelines(UINT node_mask) noexcept {
         std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges{};
         ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
@@ -2335,30 +2186,6 @@ struct D3D12FrameSynthesizer::Impl {
                 dcs_motion_scatter_pipeline.Reset();
             }
         }
-        // DCS Control (0033): the still tiles' classification and decision.
-        if (fast_composition_enabled()) {
-            compute_description.CS = {
-                g_xrfg_fast_composition_classify_shader,
-                sizeof(g_xrfg_fast_composition_classify_shader),
-            };
-            result = device->CreateComputePipelineState(
-                &compute_description,
-                IID_PPV_ARGS(still_tiles_pipeline.GetAddressOf()));
-            if (FAILED(result)) {
-                return result;
-            }
-            compute_description.CS = {
-                g_xrfg_fast_composition_decide_shader,
-                sizeof(g_xrfg_fast_composition_decide_shader),
-            };
-            result = device->CreateComputePipelineState(
-                &compute_description,
-                IID_PPV_ARGS(still_decide_pipeline.GetAddressOf()));
-            if (FAILED(result)) {
-                return result;
-            }
-        }
-
         D3D12_GRAPHICS_PIPELINE_STATE_DESC graphics_description{};
         graphics_description.pRootSignature = root_signature.Get();
         graphics_description.VS = {
@@ -2418,24 +2245,8 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(result)) {
             return result;
         }
-        // DCS Control (0033): beside an NVIDIA composition just made from
-        // graphics_description, its still-tile counterpart (under
-        // fast_composition; where it cannot be made the composition is drawn
-        // without it).
-        const auto make_still = [&](ID3D12PipelineState* plain_pipeline) {
-            const D3D12_SHADER_BYTECODE plain = graphics_description.PS;
-            const D3D12_SHADER_BYTECODE still = composition_shader(plain);
-            if (plain_pipeline == nullptr || still.pShaderBytecode == plain.pShaderBytecode) {
-                return;
-            }
-            graphics_description.PS = still;
-            ComPtr<ID3D12PipelineState> made;
-            if (SUCCEEDED(device->CreateGraphicsPipelineState(
-                    &graphics_description, IID_PPV_ARGS(made.GetAddressOf())))) {
-                still_pipelines.emplace_back(plain_pipeline, std::move(made));
-            }
-            graphics_description.PS = plain;
-        };
+        // DCS Control (0057): 0033's still-tile counterparts (make_still) are
+        // gone with [ofxr] fast_composition.
         // DCS Control (0031): the masked counterparts, made the same way.
         // DCS Control (0035): and with [ofxr] cockpit_depth their depth
         // counterparts (one that cannot be made leaves its pairs to the
@@ -2460,10 +2271,8 @@ struct D3D12FrameSynthesizer::Impl {
                     return;
                 }
                 graphics_description.PS = shader;
-                if (SUCCEEDED(device->CreateGraphicsPipelineState(
+                if (FAILED(device->CreateGraphicsPipelineState(
                         &graphics_description, IID_PPV_ARGS(motion->ReleaseAndGetAddressOf())))) {
-                    make_still(motion->Get());
-                } else {
                     motion->Reset();
                 }
             };
@@ -2471,13 +2280,11 @@ struct D3D12FrameSynthesizer::Impl {
             const HRESULT made = device->CreateGraphicsPipelineState(
                 &graphics_description, IID_PPV_ARGS(masked.ReleaseAndGetAddressOf()));
             if (SUCCEEDED(made)) {
-                make_still(masked.Get()); // DCS Control (0033)
                 make_motion(masked_motion_shader, masked_motion); // DCS Control (0036)
                 if (nvidia_options.cockpit_depth) { // DCS Control (0035)
                     graphics_description.PS = depth_shader;
                     if (SUCCEEDED(device->CreateGraphicsPipelineState(
                             &graphics_description, IID_PPV_ARGS(depth.ReleaseAndGetAddressOf())))) {
-                        make_still(depth.Get());
                         make_motion(depth_motion_shader, depth_motion); // DCS Control (0036)
                     } else {
                         depth.Reset();
@@ -2524,7 +2331,6 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(result)) {
             return result;
         }
-        make_still(nvidia_graphics_pipeline.Get()); // DCS Control (0033)
         const bool fast_preset = nvidia_options.preset == D3D12NvidiaPerformancePreset::fast;
         result = make_masked(fast_preset
                 ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked,
@@ -2563,7 +2369,6 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(result)) {
             return result;
         }
-        make_still(nvidia_bidirectional_graphics_pipeline.Get()); // DCS Control (0033)
         result = make_masked(fast_preset
                 ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked,
                       sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked)}
@@ -2623,7 +2428,6 @@ struct D3D12FrameSynthesizer::Impl {
             nvidia_triple_graphics_pipeline_motion.Reset(); // DCS Control (0036)
             nvidia_triple_graphics_pipeline_depth_motion.Reset();
         }
-        make_still(nvidia_triple_graphics_pipeline.Get()); // DCS Control (0033)
         graphics_description.PS = fast
             ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader,
                   sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader)}
@@ -2653,7 +2457,6 @@ struct D3D12FrameSynthesizer::Impl {
             nvidia_triple_bidirectional_graphics_pipeline_motion.Reset(); // DCS Control (0036)
             nvidia_triple_bidirectional_graphics_pipeline_depth_motion.Reset();
         }
-        make_still(nvidia_triple_bidirectional_graphics_pipeline.Get()); // DCS Control (0033)
         return S_OK;
     }
 
@@ -4759,194 +4562,6 @@ struct D3D12FrameSynthesizer::Impl {
         slot.motion_sink.reset();
     }
 
-    // DCS Control (0033): the still tiles' flags, one byte per kStillTileSize
-    // pixels of the image, a slice per view. Only with fast_composition.
-    [[nodiscard]] HRESULT create_still_tiles(UINT node_mask) noexcept {
-        if (!fast_composition_enabled()) {
-            return S_OK;
-        }
-        still_tiles_any = GetEnvironmentVariableW(L"XRFG_TEST_STILL_TILES_ANY", nullptr, 0) != 0;
-        still_tiles_width = (static_cast<UINT>(image_description.Width) + kStillTileSize - 1U) / kStillTileSize;
-        still_tiles_height = (image_description.Height + kStillTileSize - 1U) / kStillTileSize;
-        const D3D12_HEAP_PROPERTIES heap = default_heap_properties(node_mask);
-        D3D12_RESOURCE_DESC description = texture2d_description(
-            still_tiles_width, still_tiles_height, DXGI_FORMAT_R8_UINT,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        description.DepthOrArraySize = static_cast<UINT16>(kMaxReprojectionViews);
-        HRESULT result = device->CreateCommittedResource(
-            &heap, D3D12_HEAP_FLAG_NONE, &description, D3D12_RESOURCE_STATE_COMMON, nullptr,
-            IID_PPV_ARGS(still_tiles.GetAddressOf()));
-        if (FAILED(result)) {
-            return result;
-        }
-        still_tiles->SetName(L"OFXR Still Tiles");
-        // Created zeroed: no tile counted yet.
-        const D3D12_RESOURCE_DESC predicates = buffer_description(
-            kStillPredicateBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        result = device->CreateCommittedResource(
-            &heap, D3D12_HEAP_FLAG_NONE, &predicates, D3D12_RESOURCE_STATE_COMMON, nullptr,
-            IID_PPV_ARGS(still_predicates.GetAddressOf()));
-        if (SUCCEEDED(result)) {
-            still_predicates->SetName(L"OFXR Still Tile Predicates");
-        }
-        return result;
-    }
-
-    // DCS Control (0033): t6 of the views' blocks: the still tiles, which only
-    // the still-tile compositions read (the others read nothing there, or the
-    // game-motion composition its vectors, which it writes there itself).
-    void write_still_tiles_view(WorkSlot& slot) noexcept {
-        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
-        view.Format = DXGI_FORMAT_R8_UINT;
-        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        view.Texture2DArray.MipLevels = 1;
-        view.Texture2DArray.ArraySize = kMaxReprojectionViews;
-        const D3D12_CPU_DESCRIPTOR_HANDLE start =
-            slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
-        for (UINT block = 0; block < kMaxReprojectionViews; ++block) {
-            device->CreateShaderResourceView(
-                still_tiles.Get(),
-                &view,
-                offset_cpu_handle(
-                    start,
-                    block * kDescriptorBlockSize + kStillTilesSrvDescriptor,
-                    descriptor_increment));
-        }
-    }
-
-    // DCS Control (0033): records the classification of every view's tiles
-    // into still_tiles on `list`, before the composition and after the cockpit
-    // mask's resample (whose flag bits `parameters` carries; the views'
-    // blocks hold the flow and the mask), and binds them (t6). Does nothing
-    // without fast_composition.
-    void record_still_tiles(
-        ID3D12GraphicsCommandList* list,
-        WorkSlot& slot,
-        SynthesisParameters parameters,
-        std::span<const D3D12ReprojectionView> target_views) noexcept {
-        pair_still_tiles = false;
-        if (!fast_composition_enabled() || still_tiles == nullptr || still_tiles_pipeline == nullptr ||
-            still_predicates == nullptr || still_decide_pipeline == nullptr) {
-            return;
-        }
-        const D3D12_CPU_DESCRIPTOR_HANDLE start =
-            slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
-        const UINT base = kStillTilesBlock * kDescriptorBlockSize;
-        D3D12_UNORDERED_ACCESS_VIEW_DESC target{};
-        target.Format = DXGI_FORMAT_R8_UINT;
-        target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
-        target.Texture2DArray.ArraySize = kMaxReprojectionViews;
-        device->CreateUnorderedAccessView(
-            still_tiles.Get(), nullptr, &target,
-            offset_cpu_handle(start, base + kSrvDescriptorCount, descriptor_increment));
-        D3D12_UNORDERED_ACCESS_VIEW_DESC counts{};
-        counts.Format = DXGI_FORMAT_R32_TYPELESS;
-        counts.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        counts.Buffer.NumElements = kStillPredicateBytes / 4U;
-        counts.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        device->CreateUnorderedAccessView(
-            still_predicates.Get(), nullptr, &counts,
-            offset_cpu_handle(start, base + kSrvDescriptorCount + 1U, descriptor_increment));
-        D3D12_UNORDERED_ACCESS_VIEW_DESC null_target{};
-        null_target.Format = DXGI_FORMAT_R8_UNORM;
-        null_target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-        for (UINT index = 2; index < kUavDescriptorCount; ++index) {
-            device->CreateUnorderedAccessView(
-                nullptr, nullptr, &null_target,
-                offset_cpu_handle(start, base + kSrvDescriptorCount + index, descriptor_increment));
-        }
-        write_still_tiles_view(slot);
-
-        // The flow and the cockpit mask wait in the pixel shader's state for
-        // the composition; this pass reads them from a compute shader.
-        std::array<D3D12_RESOURCE_BARRIER, 3U + kMaxReprojectionViews> before{};
-        std::array<D3D12_RESOURCE_BARRIER, 3U + kMaxReprojectionViews> after{};
-        UINT count = 0;
-        before[count] = transition_barrier(
-            still_tiles.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        after[count++] = transition_barrier(
-            still_tiles.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        before[count] = transition_barrier(
-            still_predicates.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        after[count++] = transition_barrier(
-            still_predicates.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_PREDICATION);
-        for (UINT eye = 0; eye < image_description.DepthOrArraySize && eye < kMaxReprojectionViews; ++eye) {
-            ID3D12Resource* const flow = slot.nvidia_eyes[eye].flow.Get();
-            before[count] = transition_barrier(
-                flow, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kShaderReadState);
-            after[count++] = transition_barrier(
-                flow, kShaderReadState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        }
-        if (pair_mask_bound) {
-            ID3D12Resource* const mask_target = bound_cockpit_mask_target(); // DCS Control (0035)
-            before[count] = transition_barrier(
-                mask_target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kShaderReadState);
-            after[count++] = transition_barrier(
-                mask_target, kShaderReadState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        }
-        list->ResourceBarrier(count, before.data());
-        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
-        list->SetDescriptorHeaps(1, heaps);
-        list->SetComputeRootSignature(root_signature.Get());
-        list->SetPipelineState(still_tiles_pipeline.Get());
-        const D3D12_GPU_DESCRIPTOR_HANDLE gpu_start =
-            slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart();
-        list->SetComputeRootDescriptorTable(
-            1, offset_gpu_handle(gpu_start, base + kSrvDescriptorCount, descriptor_increment));
-        for (UINT view_index = 0; view_index < static_cast<UINT>(target_views.size()); ++view_index) {
-            const UINT slice = resolved_array_slice(
-                target_views[view_index],
-                view_index,
-                target_views.size(),
-                image_description.DepthOrArraySize);
-            parameters.slice = slice;
-            parameters.view_index = view_index;
-            // The views' blocks as the composition binds them: the flow (t2)
-            // and the cockpit mask (t10) of this view.
-            list->SetComputeRootDescriptorTable(
-                0, offset_gpu_handle(gpu_start, slice * kDescriptorBlockSize, descriptor_increment));
-            list->SetComputeRoot32BitConstants(2, kSynthesisConstantCount, &parameters, 0);
-            list->Dispatch((still_tiles_width + 7U) / 8U, (still_tiles_height + 7U) / 8U, 1);
-        }
-        // Every view counted: each one's predicate, and the counts back to 0.
-        // A view is drawn with the still-tile composition from an eighth of
-        // its tiles still: below that its other pixels' share of the still
-        // test outweighs the still ones' saving (measured break-even at 5424
-        // px, 2X, no mask: about 3/16).
-        D3D12_RESOURCE_BARRIER counted{};
-        counted.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        counted.UAV.pResource = still_predicates.Get();
-        list->ResourceBarrier(1, &counted);
-        parameters.game_motion_padding = still_tiles_any
-            ? 1U : std::max((still_tiles_width * still_tiles_height + 7U) / 8U, 1U);
-        list->SetComputeRoot32BitConstants(2, kSynthesisConstantCount, &parameters, 0);
-        list->SetPipelineState(still_decide_pipeline.Get());
-        list->Dispatch(1, 1, 1);
-        list->ResourceBarrier(count, after.data());
-        pair_still_tiles = true;
-    }
-
-    // DCS Control (0033): after the composition: the still tiles back to
-    // COMMON, where the next pair's classification takes them from.
-    void finish_still_tiles(ID3D12GraphicsCommandList* list) noexcept {
-        if (!pair_still_tiles) {
-            return;
-        }
-        const std::array<D3D12_RESOURCE_BARRIER, 2> barriers{
-            transition_barrier(
-                still_tiles.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                D3D12_RESOURCE_STATE_COMMON),
-            transition_barrier(
-                still_predicates.Get(), D3D12_RESOURCE_STATE_PREDICATION,
-                D3D12_RESOURCE_STATE_COMMON),
-        };
-        list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-        pair_still_tiles = false;
-    }
-
     // DCS Control (0049): a pair's symbology fallback, counted where its
     // current frame's mask counts (cockpit_mask result=20).
     void count_hud_fallback(std::uint32_t reason, std::uint64_t views) noexcept {
@@ -6072,32 +5687,6 @@ struct D3D12FrameSynthesizer::Impl {
         }
     }
 
-    // DCS Control (0033): view `view_index`'s composition with `pipeline`.
-    // With still tiles classified for this pair, drawn twice under opposite
-    // predicates on the view's decision: by `pipeline`'s still-tile
-    // counterpart where enough of the view's tiles are still, else by
-    // `pipeline` itself; exactly one of the two draws runs and both give the
-    // same image. Leaves `pipeline` set and predication off.
-    void draw_composition(
-        ID3D12GraphicsCommandList* list,
-        const std::pair<UINT, UINT>& mask,
-        ID3D12PipelineState* pipeline,
-        UINT view_index) noexcept {
-        ID3D12PipelineState* const still = pair_still_tiles ? still_pipeline(pipeline) : nullptr;
-        if (still == nullptr || view_index >= kMaxReprojectionViews) {
-            draw_view(list, mask);
-            return;
-        }
-        const UINT64 predicate = kStillPredicateOffset + 8ULL * view_index;
-        list->SetPredication(still_predicates.Get(), predicate, D3D12_PREDICATION_OP_EQUAL_ZERO);
-        list->SetPipelineState(still);
-        draw_view(list, mask);
-        list->SetPredication(still_predicates.Get(), predicate, D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
-        list->SetPipelineState(pipeline);
-        draw_view(list, mask);
-        list->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-    }
-
     [[nodiscard]] HRESULT create_work_slots(UINT node_mask) noexcept {
 
         descriptor_increment = device->GetDescriptorHandleIncrementSize(
@@ -6221,7 +5810,7 @@ struct D3D12FrameSynthesizer::Impl {
             D3D12_DESCRIPTOR_HEAP_DESC descriptor_description{};
             descriptor_description.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
             descriptor_description.NumDescriptors = kDescriptorCount +
-                (fast_composition_enabled() || dcs_motion_enabled() ? kDescriptorBlockSize : 0U) + // 0033
+                (dcs_motion_enabled() ? kDescriptorBlockSize : 0U) + // 0033's place, reserved (0057)
                 (dcs_motion_enabled() ? kDescriptorBlockSize : 0U); // DCS Control (0036)
             descriptor_description.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             descriptor_description.NodeMask = node_mask;
@@ -6796,10 +6385,6 @@ struct D3D12FrameSynthesizer::Impl {
             return result;
         }
         result = create_cockpit_mask_resources(node_mask); // DCS Control (0031)
-        if (FAILED(result)) {
-            return result;
-        }
-        result = create_still_tiles(node_mask); // DCS Control (0033)
         if (FAILED(result)) {
             return result;
         }
@@ -8077,9 +7662,6 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0036): DCS's motion vectors, resampled into the target
         // views (counted in the composition's time as well).
         record_dcs_motion(synthesis, slot, previous_source, target_views);
-        // DCS Control (0033): the still tiles (counted in the composition's
-        // time as well).
-        record_still_tiles(synthesis, slot, parameters, target_views);
 
         synthesis->SetDescriptorHeaps(1, heaps);
         synthesis->SetGraphicsRootSignature(root_signature.Get());
@@ -8166,8 +7748,7 @@ struct D3D12FrameSynthesizer::Impl {
                         0);
                     if (output == 0U) {
                         synthesis->OMSetRenderTargets(2, rtvs, FALSE, nullptr);
-                        draw_composition(synthesis, view_masks[view_index], triple_pipeline,
-                            view_index); // DCS Control (0033)
+                        draw_view(synthesis, view_masks[view_index]); // DCS Control (0057)
                     }
                     // The cursor and the marker are per synthetic.
                     synthesis->OMSetRenderTargets(1, &rtvs[output], FALSE, nullptr);
@@ -8230,11 +7811,7 @@ struct D3D12FrameSynthesizer::Impl {
                     target_views[view_index].image_rect,
                     static_cast<UINT>(image_description.Width),
                     image_description.Height);
-                draw_composition(synthesis, view_masks[view_index], // DCS Control (0033)
-                    composition_pipeline(nvidia_options.bidirectional
-                        ? nvidia_bidirectional_graphics_pipeline.Get()
-                        : nvidia_graphics_pipeline.Get()),
-                    view_index);
+                draw_view(synthesis, view_masks[view_index]); // DCS Control (0057)
                 draw_cursor_region(synthesis, slot,
                     composition_pipeline(nvidia_options.bidirectional
                         ? nvidia_bidirectional_graphics_pipeline.Get()
@@ -8250,7 +7827,6 @@ struct D3D12FrameSynthesizer::Impl {
 
         finish_cockpit_mask(synthesis); // DCS Control (0031)
         finish_dcs_motion(synthesis, slot); // DCS Control (0036)
-        finish_still_tiles(synthesis); // DCS Control (0033)
         std::array<D3D12_RESOURCE_BARRIER,
                    3U + 4U * kMaxReprojectionViews> before_current_copy{};
         UINT before_current_copy_count = 0;
@@ -9104,29 +8680,13 @@ struct D3D12FrameSynthesizer::Impl {
 
         std::uint64_t preceding_eye_value = 0;
         std::uint64_t eye0_fence_value = 0;
-        // DCS Control (0038): with an optical-flow chain, the first job waits
-        // for the last job any synthesizer in it handed the engine; held for
-        // the whole loop, so the chain's order is the order of the executes.
-        std::unique_lock<std::mutex> chain_lock;
-        if (optical_flow_chain) {
-            chain_lock = std::unique_lock<std::mutex>(optical_flow_chain->mutex);
-        }
-        const auto advance_chain = [this](std::uint64_t value) noexcept {
-            if (!optical_flow_chain) return;
-            if (optical_flow_chain->fence != nvidia_fence.Get()) {
-                if (optical_flow_chain->fence != nullptr) {
-                    optical_flow_chain->fence->Release();
-                }
-                optical_flow_chain->fence = nvidia_fence.Get();
-                optical_flow_chain->fence->AddRef();
-            }
-            optical_flow_chain->value = value;
-        };
+        // DCS Control (0057): 0038's optical-flow chain (parallel_eye_synthesis=2)
+        // is gone: each job waits for its pack and this synthesizer's last.
         for (UINT eye_index = 0;
              eye_index < image_description.DepthOrArraySize;
              ++eye_index) {
             NvidiaEyeResources& eye = slot.nvidia_eyes[eye_index];
-            std::array<NV_OF_FENCE_POINT, 3> input_fence_points{};
+            std::array<NV_OF_FENCE_POINT, 2> input_fence_points{};
             input_fence_points[0].fence = fence.Get();
             input_fence_points[0].value = pack_ready_value;
             UINT input_fence_count = 1;
@@ -9135,17 +8695,6 @@ struct D3D12FrameSynthesizer::Impl {
                     nvidia_fence.Get();
                 input_fence_points[input_fence_count].value =
                     preceding_eye_value;
-                ++input_fence_count;
-            } else if (optical_flow_chain &&
-                       optical_flow_chain->fence != nullptr &&
-                       optical_flow_chain->fence != nvidia_fence.Get() &&
-                       optical_flow_chain->value != 0) {
-                // DCS Control (0038): another synthesizer's job, last in the
-                // chain (this one's own are ordered by the queue wait above).
-                input_fence_points[input_fence_count].fence =
-                    optical_flow_chain->fence;
-                input_fence_points[input_fence_count].value =
-                    optical_flow_chain->value;
                 ++input_fence_count;
             }
 
@@ -9177,7 +8726,6 @@ struct D3D12FrameSynthesizer::Impl {
                 return result;
             }
             preceding_eye_value = next_nvidia_fence_value;
-            advance_chain(next_nvidia_fence_value); // DCS Control (0038)
             if (eye_index == 0) {
                 eye0_fence_value = next_nvidia_fence_value;
                 if (marker_list) {
@@ -9195,9 +8743,6 @@ struct D3D12FrameSynthesizer::Impl {
             }
             last_nvidia_fence_value = next_nvidia_fence_value;
             ++next_nvidia_fence_value;
-        }
-        if (chain_lock.owns_lock()) {
-            chain_lock.unlock(); // DCS Control (0038)
         }
         result = queue->Wait(nvidia_fence.Get(), last_nvidia_fence_value);
         if (FAILED(result)) {
@@ -9938,7 +9483,6 @@ HRESULT D3D12FrameSynthesizer::reconfigure(D3D12OpticalFlowBackend backend,
             impl_->history, current, synthetic, impl_->view_format, impl_->release_state,
             backend, options, impl_->nvidia_gpu_timing_enabled);
         if (FAILED(result)) return result;
-        candidate->optical_flow_chain = impl_->optical_flow_chain; // DCS Control (0038)
         impl_ = std::move(candidate);
         return S_OK;
     } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
@@ -10092,18 +9636,6 @@ void D3D12FrameSynthesizer::set_cockpit_mask(
         std::scoped_lock lock(mutex_);
         if (impl_ != nullptr) {
             impl_->pending_cockpit_mask = std::move(frame);
-        }
-    } catch (...) {
-    }
-}
-
-// DCS Control (0038).
-void D3D12FrameSynthesizer::set_optical_flow_chain(
-    std::shared_ptr<D3D12OpticalFlowChain> chain) noexcept {
-    try {
-        std::scoped_lock lock(mutex_);
-        if (impl_ != nullptr) {
-            impl_->optical_flow_chain = std::move(chain);
         }
     } catch (...) {
     }

@@ -60,6 +60,12 @@
 //   mask's release fence (when the reader uses it) holds the shared slot for both.
 // Generation. Mask and depth textures are made together: the depth header's generation always equals the mask
 // header's generation of the same layout; a reader re-opens both on any change.
+// Held set (R85, semantics only; dcsvr_cockpit_mask.h "Held set"): switching CockpitDepthExport (or the mask) off
+// keeps the depth textures and the fence alive; this block's last record keeps the generation and the handles with
+// header_flags::active clear. Back on, the same generation and the same handles are published active (also while
+// the mask stayed active in between with that generation). An unchanged generation across active 1 -> 0 -> 1 means
+// the same objects (a reader may keep its opened set); a generation change means new ones. The same across the F10
+// map and loading screens (R88: no relayout while no flight frame is drawn; the mask block's "Held set").
 //
 // Reader heartbeat (R67 rules, per block). readerHeartbeatQpc (offset 2040, the last 8 bytes) is the one field the
 // reader writes (reader_heartbeat, outside the seqlock, FILE_MAP_READ | FILE_MAP_WRITE). The engine produces depth

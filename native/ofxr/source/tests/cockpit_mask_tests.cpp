@@ -1709,120 +1709,6 @@ void test_motion_pairing_and_heartbeats(Gpu& gpu) {
                  "partial, NaN jitter, F10, heartbeats, [ofxr] dcs_motion\n";
 }
 
-// DCS Control (0039): a frame's content time (R74a SlotTime), read for the
-// mask slot of its displayTime from the companion paired with it (same
-// index, seq, generation): the motion block's record first, the depth
-// block's otherwise; only a pose observed and matched; with the reason when
-// there is none.
-void test_slot_time(Gpu& gpu) {
-    require(xrfg::qpc_to_nanoseconds(10'000'001, 10'000'000) == 1'000'000'100 &&
-            xrfg::qpc_to_nanoseconds(3'147'602'131'473, 10'000'000) == 314'760'213'147'300 &&
-            xrfg::qpc_to_nanoseconds(0, 10'000'000) == 0 && xrfg::qpc_to_nanoseconds(5, 0) == 0,
-        "slot time: QPC to steady-clock nanoseconds");
-    const std::wstring suffix = test_suffix(L"slottime");
-    FakeProducer producer(gpu, suffix);
-    FakeDepthProducer depth(gpu, suffix, producer);
-    FakeMotionProducer motion(gpu, suffix, producer);
-    using Lookup = xrfg::CockpitSlotTimeLookup;
-    constexpr std::uint32_t kMatched = cmv::time_flags::pose_observed | cmv::time_flags::pose_matched;
-    constexpr std::uint32_t kObserved = cmv::time_flags::pose_observed;
-    const std::int64_t frequency = qpc_frequency();
-    // One frame: the mask, its MVs and its depth, each companion with the
-    // record given (0: none), through acquire (which opens the blocks).
-    const auto frame_at = [&](xrfg::CockpitMaskConsumer& consumer, std::int64_t time, std::int64_t motion_qpc,
-                              std::uint32_t motion_flags, std::int64_t depth_qpc, std::uint32_t depth_flags) {
-        const std::uint64_t seq = producer.commit(time, 255);
-        motion.pose_qpc = motion_qpc;
-        motion.time_flags = motion_flags;
-        motion.commit(producer, time - 10);
-        depth.pose_qpc = depth_qpc;
-        depth.time_flags = depth_flags;
-        depth.commit(producer);
-        auto frame = consumer.acquire(time);
-        require(frame != nullptr, "slot time: the frame's mask");
-        producer.signal(seq);
-        gpu.wait(frame->ready_fence.Get(), frame->ready_value);
-        return seq;
-    };
-    {
-        auto options = test_options(suffix);
-        options.cockpit_depth = true;
-        options.dcs_motion = true;
-        xrfg::CockpitMaskConsumer consumer;
-        require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
-        require(consumer.slot_time(10000).result == Lookup::no_block, "slot time: no block before acquire opens it");
-        // Both records: the motion block's.
-        std::uint64_t seq = frame_at(consumer, 10000, 5'000'000'123, kMatched, 5'000'000'000, kMatched);
-        xrfg::CockpitSlotTime time = consumer.slot_time(10000);
-        require(time.result == Lookup::paired && time.source == 1 && time.seq == seq &&
-                time.pose_qpc == 5'000'000'123 && time.flags == kMatched && time.locate_calls == 1 &&
-                time.pose_ns == xrfg::qpc_to_nanoseconds(5'000'000'123, frequency),
-            "slot time: the frame's record, the motion block's first");
-        // Asked again, the same answer (header reads only).
-        require(consumer.slot_time(10000).pose_qpc == 5'000'000'123, "slot time: read again");
-        // Not this frame's: no slot for that displayTime, or none at all.
-        require(consumer.slot_time(10001).result == Lookup::no_slot && consumer.slot_time(0).result == Lookup::no_slot,
-            "slot time: a displayTime without a slot");
-        // The motion record's pose unmatched: the depth block's.
-        seq = frame_at(consumer, 10100, 5'100'000'123, kObserved, 5'100'000'000, kMatched);
-        time = consumer.slot_time(10100);
-        require(time.result == Lookup::paired && time.source == 2 && time.seq == seq &&
-                time.pose_qpc == 5'100'000'000,
-            "slot time: the depth block's when the motion record's pose is unmatched");
-        // Neither matched.
-        frame_at(consumer, 10200, 5'200'000'000, kObserved, 5'200'000'000, kObserved);
-        time = consumer.slot_time(10200);
-        require(time.result == Lookup::unmatched && time.pose_ns == 0, "slot time: no matched pose, none");
-        // No pose observed in the motion block, no record in the depth's.
-        frame_at(consumer, 10300, 5'300'000'000, 0U, 0, 0U);
-        require(consumer.slot_time(10300).result == Lookup::unobserved, "slot time: no pose observed, none");
-        // A record of another frame (its seq): none in either.
-        frame_at(consumer, 10400, 5'400'000'000, kMatched, 5'400'000'000, kMatched);
-        motion.header_.slotTime[motion.header_.newestSlot].seq += 3;
-        motion.publish();
-        depth.header_.slotTime[depth.header_.newestSlot].seq += 3;
-        depth.publish();
-        require(consumer.slot_time(10400).result == Lookup::no_record, "slot time: a record of another frame");
-        // The motion slot of another seq (not paired with the mask's): the
-        // depth block's.
-        frame_at(consumer, 10500, 5'500'000'111, kMatched, 5'500'000'000, kMatched);
-        motion.header_.slot[motion.header_.newestSlot].seq += 7;
-        motion.publish();
-        time = consumer.slot_time(10500);
-        require(time.result == Lookup::paired && time.source == 2 && time.pose_qpc == 5'500'000'000,
-            "slot time: an unpaired motion slot, the depth block's record");
-        depth.header_.slot[depth.header_.newestSlot].seq += 7;
-        depth.publish();
-        require(consumer.slot_time(10500).result == Lookup::unpaired, "slot time: neither companion paired");
-        // An older writer (no header_flags::slot_time): none.
-        motion.header_.flags &= ~cmv::header_flags::slot_time;
-        depth.header_.flags &= ~cd::header_flags::slot_time;
-        frame_at(consumer, 10600, 5'600'000'000, kMatched, 5'600'000'000, kMatched);
-        require(consumer.slot_time(10600).result == Lookup::no_record, "slot time: a writer without slotTime");
-        motion.header_.flags |= cmv::header_flags::slot_time;
-        depth.header_.flags |= cd::header_flags::slot_time;
-    }
-    // [ofxr] cockpit_depth alone: the depth block's record.
-    {
-        auto options = test_options(suffix);
-        options.cockpit_depth = true;
-        xrfg::CockpitMaskConsumer consumer;
-        require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
-        const std::uint64_t seq = frame_at(consumer, 10700, 5'700'000'123, kMatched, 5'700'000'000, kMatched);
-        const xrfg::CockpitSlotTime time = consumer.slot_time(10700);
-        require(time.result == Lookup::paired && time.source == 2 && time.seq == seq && time.pose_qpc == 5'700'000'000,
-            "slot time: cockpit_depth alone reads the depth block");
-    }
-    // Neither companion wanted: nothing is read.
-    {
-        xrfg::CockpitMaskConsumer consumer;
-        require_hresult(consumer.initialize(gpu.device.Get(), {}, test_options(suffix)), "consumer initialize");
-        frame_at(consumer, 10800, 5'800'000'000, kMatched, 5'800'000'000, kMatched);
-        require(consumer.slot_time(10800).result == Lookup::off, "slot time: off without a companion");
-    }
-    std::cout << "slot time: the record paired by slot, seq and generation, motion first, matched poses only\n";
-}
-
 // DCS Control (0034): the cockpit's parallax between two real frames
 // (xrfg::cockpit_parallax_pixels) and the focus edge's move
 // (xrfg::focus_edge_motion_pixels).
@@ -1888,7 +1774,10 @@ void test_parallax_and_focus_math() {
 }
 
 // `[ofxr] cockpit_mask`: 1 on, missing or anything else off; and
-// `nvidia_occlusion_aware` takes 3.
+// `nvidia_occlusion_aware` takes 1.
+// DCS Control (0057): its 2 and 3 read as 0, parallel_eye_synthesis's 2 as
+// 0, and the removed keys (fast_composition, content_time_fraction,
+// slot_content_time) in an old ini change nothing.
 void test_ini() {
     const auto directory = std::filesystem::temp_directory_path() /
         (L"ofxr-cockpit-mask-" + std::to_wstring(GetCurrentProcessId()));
@@ -1898,8 +1787,6 @@ void test_ini() {
     };
     write("[ofxr]\nbackend=nvidia\n");
     const bool missing = xrfg::implicit_layer::read_cockpit_mask(directory);
-    // DCS Control (0033): and [ofxr] fast_composition, off unless 1.
-    const bool fast_missing = xrfg::implicit_layer::read_fast_composition(directory);
     // DCS Control (0034): and [ofxr] lazy_synthetic_slot, on unless 0.
     const bool lazy_missing = xrfg::implicit_layer::read_lazy_synthetic_slot(directory);
     // DCS Control (0035): and [ofxr] cockpit_depth, off unless 1.
@@ -1922,13 +1809,7 @@ void test_ini() {
     const bool hud_off = xrfg::implicit_layer::read_hud_symbology(directory);
     require(!hud_missing && hud_on && !hud_off && !xrfg::implicit_layer::read_hud_symbology({}),
         "ini: hud_symbology is 1 on, off otherwise");
-    // DCS Control (0039): and [ofxr] slot_content_time, off unless 1.
-    const bool slot_missing = xrfg::implicit_layer::read_slot_content_time(directory);
-    write("[ofxr]\nslot_content_time=1\n");
-    const bool slot_on = xrfg::implicit_layer::read_slot_content_time(directory);
-    write("[ofxr]\nslot_content_time=0\n");
-    const bool slot_off = xrfg::implicit_layer::read_slot_content_time(directory);
-    // DCS Control (0038): and [ofxr] parallel_eye_synthesis, 0 unless 1 or 2.
+    // DCS Control (0038): and [ofxr] parallel_eye_synthesis, 0 unless 1.
     const std::uint32_t parallel_missing = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
     write("[ofxr]\nparallel_eye_synthesis=1\n");
     const std::uint32_t parallel_on = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
@@ -1938,14 +1819,18 @@ void test_ini() {
     const std::uint32_t parallel_bad = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
     write("[ofxr]\nparallel_eye_synthesis=0\n");
     const std::uint32_t parallel_off = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
-    write("[ofxr]\ncockpit_mask=1\nnvidia_occlusion_aware=3\nfast_composition=1\n");
+    // DCS Control (0057): an old ini with the removed keys on.
+    write("[ofxr]\ncockpit_mask=1\nnvidia_occlusion_aware=1\nfast_composition=1\ncontent_time_fraction=1\n"
+          "slot_content_time=1\n");
     const bool on = xrfg::implicit_layer::read_cockpit_mask(directory);
     const auto level = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
-    const bool fast_on = xrfg::implicit_layer::read_fast_composition(directory);
+    write("[ofxr]\nnvidia_occlusion_aware=2\n");
+    const auto level_two = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
+    write("[ofxr]\nnvidia_occlusion_aware=3\n");
+    const auto level_three = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
     write("[ofxr]\ncockpit_mask=0\nnvidia_occlusion_aware=4\nfast_composition=0\nlazy_synthetic_slot=0\n");
     const bool off = xrfg::implicit_layer::read_cockpit_mask(directory);
     const auto out_of_range = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
-    const bool fast_off = xrfg::implicit_layer::read_fast_composition(directory);
     const bool lazy_off = xrfg::implicit_layer::read_lazy_synthetic_slot(directory);
     require(lazy_missing && !lazy_off, "ini: lazy_synthetic_slot is on unless 0");
     // DCS Control (0034): [ofxr] cockpit_parallax_limit, 0.5 px unless a
@@ -1966,19 +1851,16 @@ void test_ini() {
     std::filesystem::remove_all(directory, ignored);
     require(!missing && on && !off && !xrfg::implicit_layer::read_cockpit_mask({}),
         "ini: cockpit_mask is 1 on, off otherwise");
-    require(level == 3 && out_of_range == 0, "ini: nvidia_occlusion_aware takes 3");
-    require(!fast_missing && fast_on && !fast_off && !xrfg::implicit_layer::read_fast_composition({}),
-        "ini: fast_composition is 1 on, off otherwise");
+    require(level == 1 && level_two == 0 && level_three == 0 && out_of_range == 0,
+        "ini: nvidia_occlusion_aware takes 1, 2 and 3 read as 0"); // DCS Control (0057)
     require(!depth_missing && depth_on && !depth_off && !xrfg::implicit_layer::read_cockpit_depth({}),
         "ini: cockpit_depth is 1 on, off otherwise"); // DCS Control (0035)
     require(!motion_missing && motion_on && !motion_off && !xrfg::implicit_layer::read_dcs_motion({}),
         "ini: dcs_motion is 1 on, off otherwise"); // DCS Control (0036)
-    require(parallel_missing == 0 && parallel_on == 1 && parallel_chained == 2 && parallel_bad == 0 &&
+    require(parallel_missing == 0 && parallel_on == 1 && parallel_chained == 0 && parallel_bad == 0 &&
             parallel_off == 0 && xrfg::implicit_layer::read_parallel_eye_synthesis({}) == 0,
-        "ini: parallel_eye_synthesis is 1 or 2, 0 otherwise"); // DCS Control (0038)
-    require(!slot_missing && slot_on && !slot_off && !xrfg::implicit_layer::read_slot_content_time({}),
-        "ini: slot_content_time is 1 on, off otherwise"); // DCS Control (0039)
-    std::cout << "cockpit mask: [ofxr] cockpit_mask and nvidia_occlusion_aware=3 read\n";
+        "ini: parallel_eye_synthesis is 1, 0 otherwise"); // DCS Control (0057): 2 is gone
+    std::cout << "cockpit mask: [ofxr] cockpit_mask and nvidia_occlusion_aware=1 read\n";
 }
 
 // DCS Control (0043): a mask header no longer usable retires the depth and
@@ -2128,7 +2010,6 @@ int main() {
         test_depth_pairing_and_heartbeats(gpu); // DCS Control (0035)
         test_depth_without_block(gpu); // DCS Control (0035)
         test_motion_pairing_and_heartbeats(gpu); // DCS Control (0036)
-        test_slot_time(gpu); // DCS Control (0039)
         test_stall_stops_the_heartbeat(gpu);
         test_stall_recovers(gpu); // DCS Control (0040)
         test_end_drains_release_signals(gpu); // DCS Control (0040)
