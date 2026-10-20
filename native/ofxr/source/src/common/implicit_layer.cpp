@@ -342,6 +342,11 @@ bool read_dcs_motion(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"dcs_motion", false);
 }
 
+// DCS Control (0037).
+bool read_content_time_fraction(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"content_time_fraction", false);
+}
+
 // DCS Control (0034).
 bool read_lazy_synthetic_slot(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"lazy_synthetic_slot", true);

@@ -2016,6 +2016,273 @@ void measured_interpolation_tests() {
 }
 
 // ---------------------------------------------------------------------------
+// DCS Control (0037): synthetics placed in content time.
+
+namespace content_time {
+
+// Clocks with different epochs, as the layer's are (XrTime, steady clock).
+constexpr Nanoseconds kDisplayEpoch = 7'000 * kSecond;
+constexpr Nanoseconds kContentEpoch = 50 * kSecond;
+
+Nanoseconds periods(double value) {
+    return static_cast<Nanoseconds>(std::llround(value * static_cast<double>(kPeriod)));
+}
+
+// The layer's answer without 0037 for a told interval (display periods).
+float display_fraction(double told, std::uint32_t frames, std::uint32_t index) {
+    const double before = static_cast<double>(frames - 1 - index);
+    if (told <= static_cast<double>(frames - 1) || told > 2.0 * frames) {
+        return static_cast<float>(index + 1) / static_cast<float>(frames);
+    }
+    return static_cast<float>(1.0 - before / told);
+}
+
+struct Placement {
+    float fraction{};
+    float fallback{};
+    bool content{};              // content_time_fraction answered
+    double line_error{};         // shown content less the constant-latency line, periods
+    double display_line_error{}; // the same for the display fraction
+};
+
+// Runs real frames (told display and content start, in periods) through the
+// tracker and places each pair's synthetic `index` of `frames`. The line is
+// the true latency, `latency` periods.
+std::vector<Placement> run(
+    const std::vector<double>& told,
+    const std::vector<double>& content,
+    double latency,
+    std::uint32_t frames = 2,
+    std::uint32_t index = 0) {
+    ContentLatencyTracker tracker;
+    std::vector<Placement> out;
+    for (std::size_t i = 0; i < told.size(); ++i) {
+        const Nanoseconds display = kDisplayEpoch + periods(told[i]);
+        const Nanoseconds start = kContentEpoch + periods(content[i]);
+        tracker.observe(display, start);
+        if (i == 0) {
+            continue;
+        }
+        Placement placement;
+        placement.fallback = display_fraction(told[i] - told[i - 1], frames, index);
+        const auto value = content_time_fraction(
+            kDisplayEpoch + periods(told[i - 1]),
+            kContentEpoch + periods(content[i - 1]),
+            display,
+            start,
+            tracker.latency(),
+            kPeriod,
+            frames,
+            index,
+            placement.fallback);
+        placement.content = value.has_value();
+        placement.fraction = value ? *value : placement.fallback;
+        const double slot = told[i] - static_cast<double>(frames - 1 - index);
+        const double line = slot - latency;
+        const double interval = content[i] - content[i - 1];
+        placement.line_error = content[i - 1] + placement.fraction * interval - line;
+        placement.display_line_error =
+            content[i - 1] + placement.fallback * interval - line;
+        out.push_back(placement);
+    }
+    return out;
+}
+
+double worst(const std::vector<Placement>& placements, std::size_t from, bool display) {
+    double result = 0.0;
+    for (std::size_t i = from; i < placements.size(); ++i) {
+        const double error = display ? placements[i].display_line_error
+                                     : placements[i].line_error;
+        result = std::max(result, std::abs(error));
+    }
+    return result;
+}
+
+} // namespace content_time
+
+void content_time_tests() {
+    using namespace content_time;
+    const auto near = [](float value, double expected) {
+        return value > expected - 0.002 && value < expected + 0.002;
+    };
+    // A steady application: told and started two periods apart (2X), three
+    // (3X), at a constant latency: the fixed k / frames.
+    {
+        std::vector<double> told;
+        std::vector<double> content;
+        for (int i = 0; i < 12; ++i) {
+            told.push_back(2.0 * i + 3.0);
+            content.push_back(2.0 * i);
+        }
+        const auto placements = run(told, content, 3.0);
+        for (std::size_t i = kContentLatencyMinimum - 1; i < placements.size(); ++i) {
+            require(placements[i].content && near(placements[i].fraction, 0.5),
+                "steady 2X: one half");
+        }
+        for (double& value : told) {
+            value *= 1.5;
+        }
+        for (double& value : content) {
+            value *= 1.5;
+        }
+        for (std::uint32_t index = 0; index < 2; ++index) {
+            const auto triple = run(told, content, 4.5, 3, index);
+            for (std::size_t i = kContentLatencyMinimum - 1; i < triple.size(); ++i) {
+                require(triple[i].content &&
+                        near(triple[i].fraction, (index + 1) / 3.0),
+                    "steady 3X: thirds");
+            }
+        }
+    }
+    // Irregular display steps, steady content: an application at 2.25
+    // periods a frame in 2X (40 fps at 90 Hz) starts every 2.25 periods and
+    // is told the scanout after, 2 or 3 periods on. Told less started is
+    // 3.75, 3.5, 3.25 and 3 periods in turn: the line is their median,
+    // 3.375. The display fraction (1/2 or 2/3, with the told step) puts the
+    // world up to a quarter period off it; the content one keeps every
+    // synthetic on it.
+    {
+        std::vector<double> told;
+        std::vector<double> content;
+        for (int i = 0; i < 26; ++i) {
+            content.push_back(2.25 * i);
+            told.push_back(std::ceil(2.25 * i) + 3.0);
+        }
+        const auto placements = run(told, content, 3.375);
+        std::size_t answered = 0;
+        for (std::size_t i = kContentLatencyWindow; i < placements.size(); ++i) {
+            const Placement& placement = placements[i];
+            require(placement.content, "irregular display: answered");
+            ++answered;
+            require(placement.fraction >= placement.fallback - 0.25F - 1e-6F &&
+                    placement.fraction <= placement.fallback + 0.25F + 1e-6F,
+                "irregular display: within the band");
+            require(std::abs(placement.line_error) < 0.01,
+                "irregular display: on the line: " +
+                    std::to_string(placement.line_error));
+        }
+        require(answered >= 10, "irregular display: frames answered");
+        require(worst(placements, kContentLatencyWindow, true) > 0.2,
+            "irregular display: the display fraction is off the line");
+    }
+    // Steady display, irregular content: told two periods apart, started with
+    // up to 0.4 periods of jitter either way. The display fraction stays at
+    // 1/2 and carries every start's jitter onto the screen; the content one
+    // stays near the line, and a frame that starts late after one on time
+    // (more content between the two) has its synthetic nearer the previous
+    // frame, one that starts early nearer the current.
+    {
+        const std::vector<double> jitter{0.0, 0.3, -0.2, 0.4, -0.4, 0.1, 0.0, -0.3,
+            0.2, 0.35, -0.1, 0.0, 0.4, -0.25, 0.15, 0.0, -0.35, 0.25, 0.0, 0.3};
+        std::vector<double> told;
+        std::vector<double> content;
+        for (std::size_t i = 0; i < jitter.size(); ++i) {
+            told.push_back(2.0 * static_cast<double>(i) + 3.0);
+            content.push_back(2.0 * static_cast<double>(i) + jitter[i]);
+        }
+        const auto placements = run(told, content, 3.0);
+        std::size_t directed = 0;
+        for (std::size_t i = kContentLatencyWindow; i < placements.size(); ++i) {
+            const Placement& placement = placements[i];
+            require(placement.content, "irregular content: answered");
+            require(near(placement.fallback, 0.5), "irregular content: display at 1/2");
+            // The window's median is within 0.1 period of the line here.
+            require(std::abs(placement.line_error) < 0.1,
+                "irregular content: near the line: " +
+                    std::to_string(placement.line_error));
+            if (jitter[i] == 0.0 && jitter[i + 1] > 0.0) {
+                require(placement.fraction < 0.48F, "a late start: nearer the previous");
+                ++directed;
+            } else if (jitter[i] == 0.0 && jitter[i + 1] < 0.0) {
+                require(placement.fraction > 0.52F, "an early start: nearer the current");
+                ++directed;
+            }
+        }
+        require(directed >= 3, "irregular content: placements moved");
+        require(worst(placements, kContentLatencyWindow, false) <
+                    0.5 * worst(placements, kContentLatencyWindow, true),
+            "irregular content: nearer the line than the display fraction");
+    }
+    // Missing or implausible timestamps: nothing, and the caller keeps its
+    // own answer.
+    {
+        const Nanoseconds d0 = kDisplayEpoch;
+        const Nanoseconds c0 = kContentEpoch;
+        const std::optional<Nanoseconds> latency =
+            periods(3.0) + kDisplayEpoch - kContentEpoch;
+        const auto place = [&](Nanoseconds pd, Nanoseconds pc, Nanoseconds cd, Nanoseconds cc,
+                               std::optional<Nanoseconds> l, Nanoseconds period = kPeriod,
+                               std::uint32_t frames = 2, std::uint32_t index = 0,
+                               float fallback = 0.5F) {
+            return content_time_fraction(pd, pc, cd, cc, l, period, frames, index, fallback);
+        };
+        require(place(d0, c0, d0 + periods(2), c0 + periods(2), latency).has_value(),
+            "a complete pair answers");
+        require(!place(d0, 0, d0 + periods(2), c0 + periods(2), latency), "no previous start");
+        require(!place(d0, c0, d0 + periods(2), 0, latency), "no current start");
+        require(!place(0, c0, d0 + periods(2), c0 + periods(2), latency), "no previous display");
+        require(!place(d0, c0, d0 + periods(2), c0 + periods(2), std::nullopt), "no latency");
+        require(!place(d0, c0, d0, c0 + periods(2), latency), "no told interval");
+        require(!place(d0, c0 + periods(2), d0 + periods(2), c0, latency), "starts out of order");
+        require(!place(d0, c0, d0 + periods(2), c0 + periods(0.4), latency), "starts too close");
+        require(!place(d0, c0, d0 + periods(2), c0 + periods(6.5), latency), "starts too far apart");
+        require(!place(d0, c0, d0 + periods(2), c0 + periods(2), latency, 0), "no period");
+        require(!place(d0, c0, d0 + periods(2), c0 + periods(2), latency, kPeriod, 2, 1),
+            "no second synthetic in 2X");
+        require(!place(d0, c0, d0 + periods(2), c0 + periods(2), latency, kPeriod, 2, 0, -1.0F),
+            "no usable fallback");
+        // A latency far off: held to the band around the fallback.
+        const auto far = place(d0, c0, d0 + periods(2), c0 + periods(2), *latency + periods(5));
+        require(far && near(*far, 0.25), "held to the band");
+        // The tracker: nothing until it has three frames; a missing start, a
+        // clock going back or a gap starts it over.
+        ContentLatencyTracker tracker;
+        const auto feed = [&](double told, double start) {
+            tracker.observe(kDisplayEpoch + periods(told), kContentEpoch + periods(start));
+        };
+        feed(3, 0);
+        feed(5, 2);
+        require(!tracker.latency(), "two frames are not a window");
+        feed(7, 4);
+        require(tracker.latency() &&
+                    *tracker.latency() == kDisplayEpoch - kContentEpoch + periods(3),
+            "three frames are");
+        tracker.observe(kDisplayEpoch + periods(9), 0);
+        require(!tracker.latency() && tracker.count() == 0, "a missing start starts over");
+        feed(11, 8);
+        feed(13, 10);
+        feed(15, 12);
+        require(tracker.latency().has_value(), "filled again");
+        feed(14, 14);
+        require(tracker.count() == 1, "a display time going back starts over");
+        feed(17, 16);
+        feed(19, 18);
+        feed(21, 20);
+        require(tracker.count() == 4, "filling");
+        feed(21.0 + 30.0, 20.0 + 30.0); // a third of a second later
+        require(tracker.count() == 1, "a gap starts over");
+        // One outlier (a stray release, a frame of another clock) is left
+        // out; three in a row are the new latency.
+        ContentLatencyTracker outliers;
+        const auto feed_o = [&](double told, double start) {
+            outliers.observe(kDisplayEpoch + periods(told), kContentEpoch + periods(start));
+        };
+        for (int i = 0; i < 5; ++i) {
+            feed_o(2.0 * i + 3.0, 2.0 * i);
+        }
+        const auto before = outliers.latency();
+        feed_o(13.0 + 12.0, 10.0); // 12 periods (133 ms) later than the rest
+        require(outliers.latency() == before && outliers.count() == 5,
+            "one outlier is left out");
+        feed_o(15.0 + 12.0, 12.0);
+        feed_o(17.0 + 12.0, 14.0);
+        require(outliers.count() == 3 && outliers.latency() &&
+                    *outliers.latency() == kDisplayEpoch - kContentEpoch + periods(15),
+            "three in a row are the new latency");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // DCS Control (0032): adaptive cadence.
 
 // The application under CadenceController: each frame ends one hold (the
@@ -2555,6 +2822,7 @@ int main() {
         triple_depth_shrink_tests(); // DCS Control (0029)
         generation_stall_tests(); // DCS Control (0029)
         measured_interpolation_tests(); // DCS Control (0029)
+        content_time_tests(); // DCS Control (0037)
         cadence_choice_tests(); // DCS Control (0032)
         cadence_three_allowed_tests(); // DCS Control (0034)
         cadence_one_tests();

@@ -187,6 +187,13 @@ struct ConfiguredNvidiaOptions {
 // missing. Read once per session.
 [[nodiscard]] bool read_dcs_motion(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0037). `[ofxr] content_time_fraction`: place each synthetic
+// in the application's content time - its slot less the real frames' latency,
+// between the two frames' starts - instead of by the display times the
+// application was told (xrfg::latency::content_time_fraction). Off (0) by
+// default and when the key is missing. Read once per session.
+[[nodiscard]] bool read_content_time_fraction(
+    const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0034). `[ofxr] lazy_synthetic_slot`: adaptive 2X/3X at the
 // shallow depth makes the synthetic ring's second slot (one more private
 // swapchain per application swapchain) only when 3X, or adaptive cadence's

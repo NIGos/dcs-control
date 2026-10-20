@@ -570,6 +570,11 @@ struct ProjectionSnapshot {
     // application to start this frame (steady clock, ns; 0 not known), for
     // xrfg::latency::measured_interpolation_fraction.
     std::int64_t released_at_ns{};
+    // DCS Control (0037): when the application started this frame, its
+    // content time (steady clock, ns; 0 not known): the later of that
+    // release and the return of the frame's own xrWaitFrame. Only under
+    // `[ofxr] content_time_fraction`.
+    std::int64_t content_ns{};
 };
 
 struct ProjectionViewReference {
@@ -629,6 +634,9 @@ struct PendingApplicationFrame {
     std::uint32_t frames{};
     std::uint32_t told_periods{};
     bool cadence{};
+    // DCS Control (0037): when the layer's xrWaitFrame returned this frame
+    // to the application (steady clock, ns).
+    std::int64_t wait_returned_ns{};
 };
 
 enum class GenerationQuarantineReason : std::int64_t {
@@ -1802,6 +1810,12 @@ struct SessionState {
     // synthetics plus one, the periods it is handed and told, and the
     // presenter frames the once-per-frame hold keeps it.
     bool cadence_configured{};
+    // DCS Control (0037): `[ofxr] content_time_fraction` (read once per
+    // session): synthetics are placed in the application's content time
+    // (xrfg::latency::content_time_fraction), from the real frames' latency
+    // window (content_latency, under mutex).
+    bool content_time_fraction{};
+    xrfg::latency::ContentLatencyTracker content_latency;
     std::atomic<bool> cadence_running{false};
     std::atomic<std::uint32_t> cadence_hold{2};
     xrfg::latency::CadenceController cadence_controller;
@@ -5504,6 +5518,9 @@ XrResult layer_create_session_impl(
     // triple_frame_gen says: each frame gets its own synthetics instead.
     state->cadence_configured =
         xrfg::implicit_layer::read_adaptive_cadence(current_layer_directory());
+    // DCS Control (0037).
+    state->content_time_fraction =
+        xrfg::implicit_layer::read_content_time_fraction(current_layer_directory());
     const bool cadence_requested =
         state->cadence_configured && adaptive_requested && triple_binding;
     if (triple_requested && triple_binding && !cadence_requested) {
@@ -6265,6 +6282,8 @@ XrResult layer_wait_frame_impl(
             cadence_frames, // DCS Control (0032)
             cadence_told_periods,
             cadence_frames != 0,
+            // DCS Control (0037)
+            steady_nanoseconds(std::chrono::steady_clock::now()),
         });
         constexpr std::size_t kMaximumPendingFrameRecords = 32;
         while (state->pending_frames.size() > kMaximumPendingFrameRecords) {
@@ -12988,13 +13007,13 @@ struct PreparedProjectionFrame {
 // k / frames. Its told interval also carries the slots the presenter lost
 // before it, which fall between earlier frames, not between this one and
 // the one before.
-[[nodiscard]] float synthetic_interpolation_fraction(
+[[nodiscard]] float display_interpolation_fraction(
     const std::shared_ptr<SessionState>& state,
     const std::optional<ProjectionSnapshot>& previous_snapshot,
     const ProjectionSnapshot& current_snapshot,
-    std::uint32_t frames = 2,
-    std::uint32_t index = 0,
-    bool own_cadence = false) noexcept {
+    std::uint32_t frames,
+    std::uint32_t index,
+    bool own_cadence) noexcept {
     const float kFixedMidpoint =
         static_cast<float>(index + 1) / static_cast<float>(frames);
     const XrDuration periods_before_current =
@@ -13030,6 +13049,44 @@ struct PreparedProjectionFrame {
     }
     return 1.0F - static_cast<float>(period * periods_before_current) /
                       static_cast<float>(interval);
+}
+
+// DCS Control (0037): under `[ofxr] content_time_fraction`, the synthetic is
+// placed in the application's content time instead
+// (xrfg::latency::content_time_fraction): at its slot less the real frames'
+// latency, between the two frames' starts. The answer above stays the
+// fallback - for a frame without both content times, a latency window still
+// filling, or inputs that do not hold together - and bounds this one.
+[[nodiscard]] float synthetic_interpolation_fraction(
+    const std::shared_ptr<SessionState>& state,
+    const std::optional<ProjectionSnapshot>& previous_snapshot,
+    const ProjectionSnapshot& current_snapshot,
+    std::uint32_t frames = 2,
+    std::uint32_t index = 0,
+    bool own_cadence = false) noexcept {
+    const float fallback = display_interpolation_fraction(
+        state, previous_snapshot, current_snapshot, frames, index, own_cadence);
+    if (!state || !state->content_time_fraction || !previous_snapshot) {
+        return fallback;
+    }
+    XrDuration period = 0;
+    std::optional<xrfg::latency::Nanoseconds> latency;
+    {
+        std::scoped_lock lock(state->mutex);
+        period = state->minimum_runtime_display_period;
+        latency = state->content_latency.latency();
+    }
+    const auto content = xrfg::latency::content_time_fraction(
+        static_cast<xrfg::latency::Nanoseconds>(previous_snapshot->display_time),
+        previous_snapshot->content_ns,
+        static_cast<xrfg::latency::Nanoseconds>(current_snapshot.display_time),
+        current_snapshot.content_ns,
+        latency,
+        static_cast<xrfg::latency::Nanoseconds>(period),
+        frames,
+        index,
+        fallback);
+    return content ? *content : fallback;
 }
 [[nodiscard]] PreparedProjectionFrame prepare_projection_frame(
     const ProjectionSnapshot& snapshot,
@@ -15769,6 +15826,25 @@ XrResult layer_end_frame_impl(
     if (state->application_released_at != std::chrono::steady_clock::time_point{}) {
         current_snapshot.released_at_ns =
             steady_nanoseconds(state->application_released_at);
+    }
+    // DCS Control (0037): the frame's content time - it cannot have started
+    // before it was released or before its own xrWaitFrame returned (DCS
+    // keeps two waits in flight, so either can be the later) - and the
+    // real frame's latency into the window, once per real frame.
+    if (state->content_time_fraction && has_projection) {
+        std::int64_t wait_returned_ns = 0;
+        if (end_info != nullptr) {
+            if (const auto record = latest_pending_application_frame(
+                    state, end_info->displayTime, consume_in_submission_order)) {
+                wait_returned_ns = record->wait_returned_ns;
+            }
+        }
+        current_snapshot.content_ns =
+            std::max(current_snapshot.released_at_ns, wait_returned_ns);
+        std::scoped_lock lock(state->mutex);
+        state->content_latency.observe(
+            static_cast<xrfg::latency::Nanoseconds>(current_snapshot.display_time),
+            current_snapshot.content_ns);
     }
     ProjectionMappingResult resource_mappings{};
     if (has_projection) {
