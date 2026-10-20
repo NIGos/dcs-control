@@ -643,6 +643,17 @@ struct CockpitMaskConsumerOptions {
     // block is, with a reader heartbeat of its own (the producer copies MVs
     // only while it and the mask's are fresh).
     bool dcs_motion{false};
+    // DCS Control (0041): tests only. Makes one step of every copy fail as
+    // it would on a broken device (the list's Reset, its Close, the queue's
+    // Wait, the copy fence's Signal after the copy is queued), and is called
+    // after a block's handles opened, before the header is read again (0
+    // mask, 1 depth, 2 motion).
+    static constexpr std::uint32_t kTestFailListReset = 1;
+    static constexpr std::uint32_t kTestFailListClose = 2;
+    static constexpr std::uint32_t kTestFailQueueWait = 3;
+    static constexpr std::uint32_t kTestFailCopySignal = 4;
+    std::uint32_t test_copy_failure{0};
+    std::function<void(int)> test_before_open_recheck;
 };
 
 class CockpitMaskConsumer final {

@@ -179,6 +179,10 @@ struct CockpitMaskConsumer::Impl {
     std::shared_ptr<D3D12CockpitMaskFrame> last_frame;
     std::int64_t last_display_time{};
     std::uint64_t last_release_value{};
+    // DCS Control (0041): the generation and newestMaskSeq of the last
+    // consistent, usable header (released from when the header is busy).
+    std::uint32_t last_header_generation{};
+    std::uint64_t last_header_newest_seq{};
     bool stalled{};
     // DCS Control (0040): a stall that never ends (the device removed, a
     // fence signal failed); otherwise when the last one started (QPC) and
@@ -476,7 +480,12 @@ struct CockpitMaskConsumer::Impl {
             }
         }
         cmv::Header again{};
-        if (!cmv::seqlock_read(motion_block, again) || again.generation != header.generation) {
+        // DCS Control (0041): and still active.
+        if (options.test_before_open_recheck) {
+            options.test_before_open_recheck(2);
+        }
+        if (!cmv::seqlock_read(motion_block, again) || again.generation != header.generation ||
+            (again.flags & cmv::header_flags::active) == 0) {
             return CockpitMotionLookup::generation_mismatch;
         }
         retire_motion_opened();
@@ -734,7 +743,12 @@ struct CockpitMaskConsumer::Impl {
             }
         }
         cd::Header again{};
-        if (!cd::seqlock_read(depth_block, again) || again.generation != header.generation) {
+        // DCS Control (0041): and still active.
+        if (options.test_before_open_recheck) {
+            options.test_before_open_recheck(1);
+        }
+        if (!cd::seqlock_read(depth_block, again) || again.generation != header.generation ||
+            (again.flags & cd::header_flags::active) == 0) {
             return CockpitDepthLookup::generation_mismatch;
         }
         retire_depth_opened();
@@ -1075,7 +1089,13 @@ struct CockpitMaskConsumer::Impl {
         // The handles stay open for 2 s after a generation change, so they
         // were valid when opened only if the generation still holds now.
         cm::Header again{};
-        if (!cm::seqlock_read(block, again) || again.generation != header.generation) {
+        // DCS Control (0041): and still active (the handles of an inactive
+        // export may be gone).
+        if (options.test_before_open_recheck) {
+            options.test_before_open_recheck(0);
+        }
+        if (!cm::seqlock_read(block, again) || again.generation != header.generation ||
+            (again.flags & cm::header_flags::active) == 0) {
             return CockpitMaskLookup::generation_changed;
         }
         retire_opened();
@@ -1097,6 +1117,20 @@ struct CockpitMaskConsumer::Impl {
         if (SUCCEEDED(queue->Signal(opened->release_fence.Get(), value))) {
             last_release_value = value;
             ++stats.releases_signalled;
+        }
+    }
+
+    // DCS Control (0041): every slot up to `newest` of `generation` back to
+    // the producer, on a frame that queues no copy of its own: the signal runs
+    // on the copy queue after every copy queued before it, so no slot is
+    // released while a copy of ours still reads it. Only for the generation
+    // opened (its release fence). Without it a producer that skips frames
+    // while we hold every slot (and, before R76, stopped refreshing its
+    // heartbeat then) and a reader that releases only on a fresh header lock
+    // each other out: no mask, depth or motion for the rest of the generation.
+    void release_unused(std::uint32_t generation, std::uint64_t newest) noexcept {
+        if (opened && opened->release_fence && opened->generation == generation) {
+            signal_release(newest);
         }
     }
 
@@ -1201,6 +1235,8 @@ struct CockpitMaskConsumer::Impl {
         last_block_ms = now_ms;
         cm::Header header{};
         if (!cm::seqlock_read(block, header)) {
+            // DCS Control (0041): the last consistent header's slots back.
+            release_unused(last_header_generation, last_header_newest_seq);
             return CockpitMaskLookup::header_busy;
         }
         if (!cm::header_usable(header, process_id) ||
@@ -1212,7 +1248,13 @@ struct CockpitMaskConsumer::Impl {
             retire_opened();
             return CockpitMaskLookup::adapter_mismatch;
         }
+        last_header_generation = header.generation; // DCS Control (0041)
+        last_header_newest_seq = header.newestMaskSeq;
         if (!cm::heartbeat_fresh(header, now, options.heartbeat_milliseconds)) {
+            // DCS Control (0041): stale, the slots go back all the same: a
+            // producer that holds its heartbeat while we hold every slot
+            // (before R76) publishes again only once they are released.
+            release_unused(header.generation, header.newestMaskSeq);
             return CockpitMaskLookup::stale;
         }
         last_usable_ms = now_ms;
@@ -1295,8 +1337,13 @@ struct CockpitMaskConsumer::Impl {
             motion.result = CockpitMotionLookup::no_texture;
         }
         const bool with_motion = motion.result == CockpitMotionLookup::paired;
-        if (FAILED(entry->allocator->Reset()) ||
+        // DCS Control (0041): a copy that fails before it is queued releases
+        // the slots as a frame without one does (release_unused); one that
+        // fails after it releases its own slot behind it.
+        if (options.test_copy_failure == CockpitMaskConsumerOptions::kTestFailListReset ||
+            FAILED(entry->allocator->Reset()) ||
             FAILED(entry->list->Reset(entry->allocator.Get(), nullptr))) {
+            release_unused(header.generation, header.newestMaskSeq);
             return CockpitMaskLookup::copy_failed;
         }
         D3D12_TEXTURE_COPY_LOCATION destination{};
@@ -1330,12 +1377,16 @@ struct CockpitMaskConsumer::Impl {
                     &destination, motion.box.left, motion.box.top, 0, &origin, &motion.box);
             }
         }
-        if (FAILED(entry->list->Close())) {
+        if (FAILED(entry->list->Close()) ||
+            options.test_copy_failure == CockpitMaskConsumerOptions::kTestFailListClose) {
+            release_unused(header.generation, header.newestMaskSeq); // DCS Control (0041)
             return CockpitMaskLookup::copy_failed;
         }
         // The producer signals maskSeq once the slot's writes are queued; the
         // copy waits for it on the GPU, never here.
-        if (FAILED(queue->Wait(opened->fence.Get(), source.maskSeq))) {
+        if (options.test_copy_failure == CockpitMaskConsumerOptions::kTestFailQueueWait ||
+            FAILED(queue->Wait(opened->fence.Get(), source.maskSeq))) {
+            release_unused(header.generation, header.newestMaskSeq); // DCS Control (0041)
             return CockpitMaskLookup::copy_failed;
         }
         ID3D12CommandList* lists[] = {entry->list.Get()};
@@ -1358,9 +1409,14 @@ struct CockpitMaskConsumer::Impl {
         if (with_motion && motion_opened) { // DCS Control (0036)
             motion_opened->last_use_copy_value = copy_value;
         }
-        if (FAILED(queue->Signal(copy_fence.Get(), copy_value)) ||
+        if (options.test_copy_failure == CockpitMaskConsumerOptions::kTestFailCopySignal ||
+            FAILED(queue->Signal(copy_fence.Get(), copy_value)) ||
             FAILED(queue->Signal(done_fence.Get(), copy_value))) {
             stall_for_good(completed_copies());
+            // DCS Control (0041): the Wait and the copy are queued: the slot
+            // goes back behind them on the same queue (never a newer one, and
+            // never before the copy has read it), as after a copy that worked.
+            signal_release(source.maskSeq);
             return CockpitMaskLookup::copy_failed;
         }
         // After the copy on the same queue: the slot is ours no longer.

@@ -40,6 +40,10 @@
 // another queue) signals `releaseFence` with the maskSeq it finished reading: the engine then never writes a slot whose
 // maskSeq is above the completed value of releaseFence (that frame gets no mask instead; it never waits). A reader
 // that never signals releaseFence (value stays 0) is not waited for: it must copy the slot out on its queue at once.
+// While active, a frame skipped because releaseFence holds every slot still refreshes heartbeatQpc (at least every
+// 100 ms; newestMaskSeq and the slots unchanged; R76), so a reader whose release is gated on a fresh header always gets
+// to release: a reader that finds a fresh header but no slot for its frame should signal releaseFence with
+// newestMaskSeq (it has nothing pending). Clarification only: no field, flag, size or version changes.
 //
 // Header updates. The block is guarded by the seqlock of dcsvr_perception_shm.h (seq odd while writing, even when
 // stable; a reader copies between two equal even reads). One writer. The engine writes it at each commit and when it

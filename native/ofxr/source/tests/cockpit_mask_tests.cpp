@@ -365,6 +365,11 @@ public:
     void clear_reader_heartbeat() {
         cm::reader_heartbeat_of(block_).store(0, std::memory_order_release);
     }
+    // DCS Control (0041): a header write that never ends (seq odd) until
+    // the next publish().
+    void hold_seqlock() {
+        cm::seq_of(block_).fetch_or(1U, std::memory_order_acq_rel);
+    }
 
     cm::Header header_{};
     std::vector<std::uint8_t> last_pattern_;
@@ -1013,6 +1018,187 @@ void test_end_drains_release_signals(Gpu& gpu) {
     require(producer.release_fence_->GetCompletedValue() >= newest,
         "end drain: the release signal queued after the last copy has run");
     std::cout << "cockpit mask: the end drains the release signals as well\n";
+}
+
+// DCS Control (0041): R76. The reader pauses while the producer fills every
+// slot: all are held (above the release fence), and a producer before R76
+// then skips its frames without refreshing its heartbeat. The stale header
+// still releases them, so the producer publishes again and masks come back;
+// a header held busy releases what the last consistent one showed.
+void test_stale_heartbeat_releases_held_slots(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"pause");
+    FakeProducer producer(gpu, suffix);
+    xrfg::CockpitMaskConsumer consumer;
+    require_hresult(consumer.initialize(gpu.device.Get(), {}, test_options(suffix)), "consumer initialize");
+    const std::uint64_t first = producer.commit(9000, 255);
+    producer.signal(first);
+    auto frame = consumer.acquire(9000);
+    require(frame != nullptr, "pause: paired before the pause");
+    gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+    gpu.wait(producer.release_fence_.Get(), first);
+    frame.reset();
+    // The pause: every slot committed again, none released.
+    std::uint64_t newest = first;
+    for (int index = 0; index < cm::slot_count; ++index) {
+        newest = producer.commit(9001 + index, 255);
+        producer.signal(newest);
+    }
+    require(producer.release_fence_->GetCompletedValue() < newest - static_cast<std::uint64_t>(cm::slot_count - 1),
+        "pause: every slot is held");
+    // The old producer skips frames now, its heartbeat ageing.
+    producer.publish(800);
+    require(consumer.acquire(9100) == nullptr && consumer.stats().last == xrfg::CockpitMaskLookup::stale,
+        "pause: the header is stale");
+    gpu.wait(producer.release_fence_.Get(), newest, 2000);
+    require(producer.release_fence_->GetCompletedValue() == newest,
+        "pause: the stale header releases every slot up to newestMaskSeq");
+    // The producer may write again: masks are back with its next frame.
+    const std::uint64_t back = producer.commit(9101, 128);
+    producer.signal(back);
+    auto again = consumer.acquire(9101);
+    require(again != nullptr, "pause: masks are back once the producer publishes");
+    gpu.wait(again->ready_fence.Get(), again->ready_value);
+    require(gpu.readback(again->texture.Get()) == producer.last_pattern_, "pause: the copy holds the new slot");
+    gpu.wait(producer.release_fence_.Get(), back);
+    again.reset();
+
+    // Busy: the last consistent header's newest goes back.
+    const std::uint64_t paired = producer.commit(9200, 255);
+    const std::uint64_t later = producer.commit(9201, 255);
+    producer.signal(later);
+    auto busy_frame = consumer.acquire(9200);
+    require(busy_frame != nullptr, "busy: paired before");
+    gpu.wait(producer.release_fence_.Get(), paired);
+    require(producer.release_fence_->GetCompletedValue() == paired, "busy: the copy releases its own slot alone");
+    producer.hold_seqlock();
+    require(consumer.acquire(9202) == nullptr && consumer.stats().last == xrfg::CockpitMaskLookup::header_busy,
+        "busy: the header is held");
+    gpu.wait(producer.release_fence_.Get(), later, 2000);
+    require(producer.release_fence_->GetCompletedValue() == later,
+        "busy: the last consistent header's newestMaskSeq is released");
+    producer.publish();
+    gpu.wait(busy_frame->ready_fence.Get(), busy_frame->ready_value);
+    std::cout << "cockpit mask: a stale or busy header releases the held slots (R76)\n";
+}
+
+// DCS Control (0041): a copy that fails releases the slots: before it is
+// queued, up to newestMaskSeq at once (nothing of this frame is pending);
+// after it is queued, its own slot alone and only behind the copy (which
+// waits for the producer's fence).
+void test_copy_failures_release(Gpu& gpu) {
+    using Options = xrfg::CockpitMaskConsumerOptions;
+    int run = 0;
+    for (const std::uint32_t failure :
+        {Options::kTestFailListReset, Options::kTestFailListClose, Options::kTestFailQueueWait}) {
+        const std::wstring suffix = test_suffix((L"copyfail" + std::to_wstring(++run)).c_str());
+        FakeProducer producer(gpu, suffix);
+        auto options = test_options(suffix);
+        options.test_copy_failure = failure;
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+        producer.commit(9300, 255);
+        const std::uint64_t newest = producer.commit(9301, 255);
+        const std::string what = "copy failure " + std::to_string(failure) + ": ";
+        require(consumer.acquire(9300) == nullptr && consumer.stats().last == xrfg::CockpitMaskLookup::copy_failed,
+            what + "reported");
+        gpu.wait(producer.release_fence_.Get(), newest, 2000);
+        require(producer.release_fence_->GetCompletedValue() == newest, what + "newestMaskSeq released");
+    }
+    const std::wstring suffix = test_suffix(L"copyfail_signal");
+    FakeProducer producer(gpu, suffix);
+    auto options = test_options(suffix);
+    options.test_copy_failure = Options::kTestFailCopySignal;
+    xrfg::CockpitMaskConsumer consumer;
+    require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+    const std::uint64_t own = producer.commit(9400, 255);
+    const std::uint64_t newer = producer.commit(9401, 255);
+    require(consumer.acquire(9400) == nullptr && consumer.stats().last == xrfg::CockpitMaskLookup::copy_failed,
+        "copy failure after the copy: reported");
+    Sleep(100);
+    require(producer.release_fence_->GetCompletedValue() == 0,
+        "copy failure after the copy: nothing released before the copy has run");
+    producer.signal(own);
+    gpu.wait(producer.release_fence_.Get(), own, 2000);
+    Sleep(50);
+    require(producer.release_fence_->GetCompletedValue() == own && own < newer,
+        "copy failure after the copy: its own slot released behind it, not a newer one");
+    require(consumer.acquire(9401) == nullptr && consumer.stats().last == xrfg::CockpitMaskLookup::stalled,
+        "copy failure after the copy: masks off for the session");
+    std::cout << "cockpit mask: a failed copy releases the slots it no longer reads\n";
+}
+
+// DCS Control (0041): a header that turns inactive while the handles open
+// is rejected as a generation change is (mask, depth, motion), and the
+// next frame opens them.
+void test_inactive_header_at_open(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"inactive_open");
+    FakeProducer producer(gpu, suffix);
+    FakeDepthProducer depth(gpu, suffix, producer);
+    FakeMotionProducer motion(gpu, suffix, producer);
+    std::uint32_t deactivate = 0; // bit per block: 1 mask, 2 depth, 4 motion
+    auto options = test_options(suffix);
+    options.cockpit_depth = true;
+    options.dcs_motion = true;
+    options.test_before_open_recheck = [&](int which) {
+        if ((deactivate & (1U << which)) == 0) {
+            return;
+        }
+        if (which == 0) {
+            producer.header_.flags &= ~cm::header_flags::active;
+            producer.publish();
+        } else if (which == 1) {
+            depth.header_.flags &= ~cd::header_flags::active;
+            depth.publish();
+        } else {
+            motion.header_.flags &= ~cmv::header_flags::active;
+            motion.publish();
+        }
+    };
+    xrfg::CockpitMaskConsumer consumer;
+    require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+    const auto commit = [&](std::int64_t time) {
+        const std::uint64_t seq = producer.commit(time, 255);
+        depth.commit(producer);
+        motion.commit(producer, time - 10);
+        return seq;
+    };
+    // The mask's header.
+    deactivate = 1U;
+    std::uint64_t seq = commit(9500);
+    require(consumer.acquire(9500) == nullptr &&
+            consumer.stats().last == xrfg::CockpitMaskLookup::generation_changed &&
+            consumer.stats().generations_opened == 0,
+        "inactive at open: the mask's handles are dropped");
+    deactivate = 0;
+    producer.header_.flags |= cm::header_flags::active;
+    producer.signal(seq);
+    // The depth's and the motion's headers.
+    deactivate = 2U | 4U;
+    seq = commit(9510);
+    auto alone = consumer.acquire(9510);
+    require(alone != nullptr && !alone->depth && !alone->motion && consumer.stats().generations_opened == 1,
+        "inactive at open: the mask alone");
+    require(consumer.stats().depth_last == xrfg::CockpitDepthLookup::generation_mismatch &&
+            consumer.stats().depth_generations_opened == 0,
+        "inactive at open: the depth's handles are dropped");
+    require(consumer.stats().motion_last == xrfg::CockpitMotionLookup::generation_mismatch &&
+            consumer.stats().motion_generations_opened == 0,
+        "inactive at open: the motion's handles are dropped");
+    producer.signal(seq);
+    gpu.wait(alone->ready_fence.Get(), alone->ready_value);
+    alone.reset();
+    deactivate = 0;
+    depth.header_.flags |= cd::header_flags::active;
+    motion.header_.flags |= cmv::header_flags::active;
+    // Active again: all three open and pair.
+    seq = commit(9520);
+    auto all = consumer.acquire(9520);
+    require(all != nullptr && all->depth && all->motion && consumer.stats().depth_generations_opened == 1 &&
+            consumer.stats().motion_generations_opened == 1,
+        "inactive at open: opened once active again");
+    producer.signal(seq);
+    gpu.wait(all->ready_fence.Get(), all->ready_value);
+    std::cout << "cockpit mask: a header inactive at open is rejected (mask, depth, motion)\n";
 }
 
 // DCS Control (0040): a rect whose x + w wraps in 32 bits passes the
@@ -1796,6 +1982,9 @@ int main() {
         test_stall_stops_the_heartbeat(gpu);
         test_stall_recovers(gpu); // DCS Control (0040)
         test_end_drains_release_signals(gpu); // DCS Control (0040)
+        test_stale_heartbeat_releases_held_slots(gpu); // DCS Control (0041)
+        test_copy_failures_release(gpu); // DCS Control (0041)
+        test_inactive_header_at_open(gpu); // DCS Control (0041)
         test_wrapped_rects(gpu); // DCS Control (0040)
         std::cout << "cockpit mask consumer tests passed\n";
         return 0;
