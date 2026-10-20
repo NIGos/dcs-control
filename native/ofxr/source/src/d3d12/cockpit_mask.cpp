@@ -30,11 +30,22 @@
 // (R74a SlotTime) is read from the same companions' headers for the mask slot
 // of its displayTime (slot_time), the motion block's first, else the depth
 // block's; nothing is copied for it.
+//
+// DCS Control (0049): with [ofxr] hud_symbology the HUD / helmet symbology
+// (Local\DcsVrSymbology_v1, R89 v1) the same way as the motion vectors: the
+// block opened once the mask's is, its own reader heartbeat (offset 2040)
+// stored beside the mask's, its slot paired with the mask slot (same index,
+// seq, generation and fence), the present views' windows of its emission and
+// class atlases copied in the same list after the same wait and before the
+// same release; its set kept while the export is off with the same
+// generation (0044). A view that overflowed is not present (consumer rule
+// 1); anything missing is that frame without symbology: composed as before.
 
 #include "xrfg/cockpit_mask.hpp"
 #include "xrfg/dcsvr_cockpit_depth.h"
 #include "xrfg/dcsvr_cockpit_mask.h"
 #include "xrfg/dcsvr_motion.h" // DCS Control (0036)
+#include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
 
 #include <windows.h>
 
@@ -51,6 +62,7 @@ using Microsoft::WRL::ComPtr;
 namespace cm = dcsvr_cockpit_mask;
 namespace cd = dcsvr_cockpit_depth; // DCS Control (0035)
 namespace cmv = dcsvr_motion; // DCS Control (0036)
+namespace csy = dcsvr_symbology; // DCS Control (0049)
 
 void D3D12CockpitMaskFrame::note_reader(ID3D12Fence* fence, std::uint64_t value) noexcept {
     if (fence == nullptr || value == 0) {
@@ -116,6 +128,11 @@ void store_depth_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
 // DCS Control (0036): "motion vectors wanted", the motion header's own.
 void store_motion_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
     cmv::reader_heartbeat(static_cast<cmv::Header*>(block), qpc);
+}
+
+// DCS Control (0049): "symbology wanted", the symbology header's own.
+void store_hud_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
+    csy::reader_heartbeat(static_cast<csy::Header*>(block), qpc);
 }
 
 [[nodiscard]] bool finite4(const float (&values)[4]) noexcept {
@@ -282,8 +299,45 @@ struct CockpitMaskConsumer::Impl {
     std::vector<MotionOpened> motion_retired;
     std::uint32_t motion_open_failure_logged_generation{};
 
+    // DCS Control (0049): the symbology block, opened only with
+    // options.hud_symbology and once the mask's block is.
+    struct HudOpened {
+        std::uint32_t generation{};
+        std::array<ComPtr<ID3D12Resource>, csy::slot_count> textures{};
+        std::array<ComPtr<ID3D12Resource>, csy::slot_count> class_textures{};
+        std::uint32_t atlas_width{};
+        std::uint32_t atlas_height{};
+        std::uint64_t last_use_copy_value{};
+    };
+    // What one frame's symbology pairing found: the producer's slot
+    // textures, the frame's views and eyes, and per present view the window
+    // to copy (the same box in both atlases).
+    struct HudPairing {
+        CockpitHudLookup result{CockpitHudLookup::none};
+        ID3D12Resource* source{};
+        ID3D12Resource* class_source{};
+        D3D12HudSymbology symbology{};
+        std::array<D3D12_BOX, csy::max_views> boxes{};
+        UINT box_count{};
+    };
+    std::wstring hud_name;
+    HANDLE hud_mapping{};
+    const csy::Header* hud_block{};
+    void* hud_writable_block{};
+    std::int64_t hud_last_heartbeat_qpc{};
+    std::uint64_t hud_next_open_ms{};
+    std::optional<HudOpened> hud_opened;
+    std::vector<HudOpened> hud_retired;
+    std::uint32_t hud_open_failure_logged_generation{};
+
     ~Impl() {
         stop_heartbeat();
+        if (hud_block != nullptr) { // DCS Control (0049)
+            UnmapViewOfFile(hud_block);
+        }
+        if (hud_mapping != nullptr) {
+            CloseHandle(hud_mapping);
+        }
         if (motion_block != nullptr) { // DCS Control (0036)
             UnmapViewOfFile(motion_block);
         }
@@ -350,6 +404,11 @@ struct CockpitMaskConsumer::Impl {
             store_motion_reader_heartbeat(motion_writable_block, 0);
         }
         motion_last_heartbeat_qpc = 0;
+        // DCS Control (0049): and "no symbology wanted".
+        if (hud_writable_block != nullptr && hud_last_heartbeat_qpc != 0) {
+            store_hud_reader_heartbeat(hud_writable_block, 0);
+        }
+        hud_last_heartbeat_qpc = 0;
         // DCS Control (0043): no lookup may follow (a stall, the end): the
         // retired sets whose copies completed go now.
         drop_retired();
@@ -692,6 +751,312 @@ struct CockpitMaskConsumer::Impl {
             (!with_class || make(frame.motion_class_texture, DXGI_FORMAT_R8_UINT, L"OFXR DCS Motion Class Copy"));
     }
 
+    // DCS Control (0049): "symbology wanted", on the same terms as the
+    // mask's (the producer writes symbology only while both are fresh).
+    void hud_heartbeat(std::int64_t now) noexcept {
+        if (hud_writable_block == nullptr) {
+            return;
+        }
+        const std::int64_t interval =
+            qpc_frequency * static_cast<std::int64_t>(options.heartbeat_store_milliseconds) / 1000;
+        if (hud_last_heartbeat_qpc != 0 && now - hud_last_heartbeat_qpc < interval) {
+            return;
+        }
+        store_hud_reader_heartbeat(hud_writable_block, now);
+        hud_last_heartbeat_qpc = now;
+        ++stats.hud_heartbeats_stored;
+    }
+
+    // DCS Control (0049): the symbology block, as the motion block's.
+    [[nodiscard]] bool open_hud_block(std::uint64_t now_ms) noexcept {
+        if (hud_block != nullptr) {
+            return true;
+        }
+        if (hud_next_open_ms != 0 && now_ms < hud_next_open_ms) {
+            return false;
+        }
+        hud_next_open_ms = now_ms + options.retry_milliseconds;
+        bool writable = true;
+        hud_mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, hud_name.c_str());
+        if (hud_mapping == nullptr) {
+            writable = false;
+            hud_mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, hud_name.c_str());
+        }
+        if (hud_mapping == nullptr) {
+            return false;
+        }
+        void* view = MapViewOfFile(hud_mapping,
+            writable ? FILE_MAP_READ | FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, sizeof(csy::Header));
+        if (view == nullptr) {
+            CloseHandle(hud_mapping);
+            hud_mapping = nullptr;
+            return false;
+        }
+        hud_block = static_cast<const csy::Header*>(view);
+        hud_writable_block = writable ? view : nullptr;
+        hud_last_heartbeat_qpc = 0;
+        return true;
+    }
+
+    void retire_hud_opened() noexcept {
+        if (!hud_opened) {
+            return;
+        }
+        try {
+            hud_retired.push_back(std::move(*hud_opened));
+        } catch (...) {
+            static_cast<void>(drain(1000));
+        }
+        hud_opened.reset();
+    }
+
+    // DCS Control (0049): the emission and class textures of `header`'s
+    // generation (both needed: the class says what may be taken out).
+    [[nodiscard]] CockpitHudLookup open_hud_handles(const csy::Header& header) noexcept {
+        HudOpened next{};
+        next.generation = header.generation;
+        next.atlas_width = header.atlasW;
+        next.atlas_height = header.atlasH;
+        const auto failed = [&](HRESULT result, std::uint64_t which) {
+            if (hud_open_failure_logged_generation != header.generation) {
+                hud_open_failure_logged_generation = header.generation;
+                log(18, static_cast<std::uint32_t>(result), which, header.generation);
+            }
+            return CockpitHudLookup::open_failed;
+        };
+        const auto open = [&](std::uint64_t handle, ComPtr<ID3D12Resource>& texture, bool class_atlas) {
+            if (handle == 0) {
+                return E_HANDLE;
+            }
+            HRESULT result = device->OpenSharedHandle(
+                reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(handle)),
+                IID_PPV_ARGS(texture.GetAddressOf()));
+            if (FAILED(result)) {
+                return result;
+            }
+            const D3D12_RESOURCE_DESC description = texture->GetDesc();
+            const bool format_ok = class_atlas
+                ? (description.Format == DXGI_FORMAT_R8_UINT || description.Format == DXGI_FORMAT_R8_TYPELESS)
+                : (description.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
+                      description.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS);
+            return description.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && format_ok &&
+                    description.Width >= header.atlasW && description.Height >= header.atlasH &&
+                    description.SampleDesc.Count == 1
+                ? S_OK
+                : E_INVALIDARG;
+        };
+        for (int index = 0; index < csy::slot_count; ++index) {
+            HRESULT result = open(header.textureHandle[index], next.textures[index], false);
+            if (FAILED(result)) {
+                return failed(result, static_cast<std::uint64_t>(index));
+            }
+            result = open(header.classTextureHandle[index], next.class_textures[index], true);
+            if (FAILED(result)) {
+                return failed(result, static_cast<std::uint64_t>(csy::slot_count + index));
+            }
+        }
+        csy::Header again{};
+        // And still active (DCS Control 0041's rule).
+        if (options.test_before_open_recheck) {
+            options.test_before_open_recheck(3);
+        }
+        if (!csy::seqlock_read(hud_block, again) || again.generation != header.generation ||
+            (again.flags & csy::header_flags::active) == 0) {
+            return CockpitHudLookup::generation_mismatch;
+        }
+        retire_hud_opened();
+        hud_opened = std::move(next);
+        ++stats.hud_generations_opened;
+        log(17, header.generation,
+            static_cast<std::uint64_t>(header.atlasW) | (static_cast<std::uint64_t>(header.atlasH) << 32U),
+            static_cast<std::uint64_t>(header.flags) | (static_cast<std::uint64_t>(header.emissionFlags) << 32U));
+        return CockpitHudLookup::paired;
+    }
+
+    // DCS Control (0049): the symbology slot of the mask slot `slot` already
+    // chosen for `display_time` (mask header `mask`), or why there is none.
+    // Never waits.
+    [[nodiscard]] HudPairing pair_hud(const cm::Header& mask, int slot, std::int64_t display_time) noexcept {
+        HudPairing pairing{};
+        if (!options.hud_symbology) {
+            pairing.result = CockpitHudLookup::off;
+            return pairing;
+        }
+        if (hud_block == nullptr) {
+            pairing.result = CockpitHudLookup::no_block;
+            return pairing;
+        }
+        csy::Header header{};
+        if (!csy::seqlock_read(hud_block, header)) {
+            pairing.result = CockpitHudLookup::header_busy;
+            return pairing;
+        }
+        if (!csy::header_usable(header, process_id) || header.adapterLuid != adapter_luid) {
+            // Kept while the export is off with the same generation (0044).
+            if (!hud_opened ||
+                !inactive_same_generation(header, csy::block_magic, csy::block_version, csy::header_flags::active,
+                    hud_opened->generation, process_id, adapter_luid)) {
+                retire_hud_opened();
+            }
+            pairing.result = CockpitHudLookup::header_unusable;
+            return pairing;
+        }
+        if ((header.flags & csy::header_flags::idle) != 0) {
+            pairing.result = CockpitHudLookup::idle;
+            return pairing;
+        }
+        // One fence: the mask's, whose single Wait the copy already takes.
+        if ((header.flags & csy::header_flags::fence) == 0 ||
+            (header.flags & csy::header_flags::shares_mask_fence) == 0 ||
+            header.fenceHandle != mask.fenceHandle) {
+            pairing.result = CockpitHudLookup::fence_mismatch;
+            return pairing;
+        }
+        if (header.generation != mask.generation) {
+            pairing.result = CockpitHudLookup::generation_mismatch;
+            return pairing;
+        }
+        if ((header.flags & csy::header_flags::class_atlas) == 0 || header.classFormat != csy::format_r8_uint) {
+            pairing.result = CockpitHudLookup::header_unusable;
+            return pairing;
+        }
+        const int hud_slot = csy::find_slot(header, display_time);
+        if (!csy::paired_with_mask(header, hud_slot, slot, mask.slot[slot].maskSeq, mask.generation)) {
+            pairing.result = CockpitHudLookup::unpaired;
+            return pairing;
+        }
+        const csy::EmissionSlot& source = header.slot[hud_slot];
+        if ((source.flags & csy::slot_flags::late_commit) != 0) {
+            pairing.result = CockpitHudLookup::late_commit;
+            return pairing;
+        }
+        D3D12HudSymbology& out = pairing.symbology;
+        // Quad Views' edge blend; its own defaults where the writer could not
+        // read its settings (smoothen_focus_view_edges 0.2, focus_view_shape 0).
+        const bool qv_known = (header.flags & csy::header_flags::qv_settings) != 0;
+        const float smoothing = qv_known ? header.qv.smoothenFocusViewEdges : 0.2F;
+        const float shape = qv_known ? header.qv.focusViewShape : 0.0F;
+        out.focus_smoothing = std::isfinite(smoothing) ? std::clamp(smoothing, 0.0F, 0.5F) : 0.2F;
+        out.focus_shape = std::isfinite(shape) ? std::clamp(shape, 0.0F, 16.0F) : 0.0F;
+        out.alpha_valid = (header.emissionFlags & csy::emission_flags::alpha_valid) != 0;
+        out.emission_flags = header.emissionFlags;
+        if (csy::layout_usable(header, hud_slot)) {
+            for (int eye = 0; eye < csy::eye_count; ++eye) {
+                const csy::EyeFocus& focus = source.focus.eye[eye];
+                float rect[4]{};
+                // From the tangents (the same source as rectNorm, which is
+                // the fallback).
+                bool ok = finite4(focus.eyeFovTan) && finite4(focus.focusFovTan) &&
+                    csy::focus_rect(focus.eyeFovTan, focus.focusFovTan, rect) && finite4(rect);
+                if (!ok && finite4(focus.rectNorm) && focus.rectNorm[2] > focus.rectNorm[0] &&
+                    focus.rectNorm[3] > focus.rectNorm[1]) {
+                    std::copy(std::begin(focus.rectNorm), std::end(focus.rectNorm), std::begin(rect));
+                    ok = true;
+                }
+                out.eyes[eye].layout = ok;
+                out.eyes[eye].focus_rect = {rect[0], rect[1], rect[2], rect[3]};
+            }
+        } else {
+            ++stats.hud_no_layout;
+        }
+        for (int view = 0; view < csy::max_views; ++view) {
+            const csy::EmissionView& m = source.view[view];
+            if ((m.flags & csy::view_flags::overflow) != 0) {
+                ++stats.hud_overflow;
+            }
+            // Consumer rule 1 (overflow is not present), the rects in 64 bits.
+            if (!csy::view_present(header, hud_slot, view) ||
+                !cockpit_rect_inside(m.x, m.y, m.capW, m.capH, header.atlasW, header.atlasH) ||
+                !cockpit_rect_inside(m.winX, m.winY, m.winW, m.winH, m.outW, m.outH) ||
+                m.winW > m.capW || m.winH > m.capH) {
+                continue;
+            }
+            D3D12HudSymbologyView& entry = out.views[static_cast<std::size_t>(view)];
+            entry.present = true;
+            entry.x = m.x;
+            entry.y = m.y;
+            entry.out_width = m.outW;
+            entry.out_height = m.outH;
+            entry.window_x = m.winX;
+            entry.window_y = m.winY;
+            entry.window_width = m.winW;
+            entry.window_height = m.winH;
+            entry.flags = m.flags;
+            ++stats.hud_view_present[static_cast<std::size_t>(view)];
+            pairing.boxes[pairing.box_count++] = {m.x, m.y, 0, m.x + m.winW, m.y + m.winH, 1};
+        }
+        if (pairing.box_count == 0 || !(out.eye_present(0) || out.eye_present(1))) {
+            pairing.result = CockpitHudLookup::no_view;
+            return pairing;
+        }
+        if (!hud_opened || hud_opened->generation != header.generation) {
+            const CockpitHudLookup opened_result = open_hud_handles(header);
+            if (opened_result != CockpitHudLookup::paired) {
+                pairing.result = opened_result;
+                return pairing;
+            }
+        }
+        // And inside the textures as opened (the copy's boxes, and the
+        // private copies made at that size).
+        for (UINT index = 0; index < pairing.box_count; ++index) {
+            const D3D12_BOX& box = pairing.boxes[index];
+            if (!cockpit_rect_inside(box.left, box.top, box.right - box.left, box.bottom - box.top,
+                    hud_opened->atlas_width, hud_opened->atlas_height)) {
+                pairing.result = CockpitHudLookup::no_view;
+                return pairing;
+            }
+        }
+        pairing.source = hud_opened->textures[static_cast<std::size_t>(hud_slot)].Get();
+        pairing.class_source = hud_opened->class_textures[static_cast<std::size_t>(hud_slot)].Get();
+        pairing.result = CockpitHudLookup::paired;
+        return pairing;
+    }
+
+    // DCS Control (0049): a ring entry's symbology copies, made at first use
+    // (again when the producer's atlas changes size).
+    [[nodiscard]] bool ensure_hud_textures(
+        D3D12CockpitMaskFrame& frame, std::uint32_t width, std::uint32_t height) noexcept {
+        const auto make = [&](ComPtr<ID3D12Resource>& texture, DXGI_FORMAT format, const wchar_t* label) {
+            if (texture) {
+                const D3D12_RESOURCE_DESC current = texture->GetDesc();
+                if (current.Width == width && current.Height == height) {
+                    return true;
+                }
+                texture.Reset();
+            }
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC description{};
+            description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            description.Width = width;
+            description.Height = height;
+            description.DepthOrArraySize = 1;
+            description.MipLevels = 1;
+            description.Format = format;
+            description.SampleDesc.Count = 1;
+            description.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+            if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                    D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(texture.GetAddressOf())))) {
+                texture.Reset();
+                return false;
+            }
+            texture->SetName(label);
+            return true;
+        };
+        return make(frame.hud_texture, DXGI_FORMAT_R16G16B16A16_FLOAT, L"OFXR HUD Symbology Copy") &&
+            make(frame.hud_class_texture, DXGI_FORMAT_R8_UINT, L"OFXR HUD Symbology Class Copy");
+    }
+
+    // DCS Control (0049): a frame's symbology pairing, by reason.
+    void account_hud(const HudPairing& hud) noexcept {
+        stats.hud_last = hud.result;
+        if (hud.result == CockpitHudLookup::paired) {
+            ++stats.hud_paired;
+        } else if (hud.result != CockpitHudLookup::off) {
+            ++stats.hud_misses;
+        }
+    }
+
     // DCS Control (0035): the depth block, looked for at most once a retry
     // interval while missing (writable for the heartbeat; read-only if
     // refused, when the producer stays idle).
@@ -965,12 +1330,15 @@ struct CockpitMaskConsumer::Impl {
         retire_opened();
         retire_depth_opened();
         retire_motion_opened();
+        retire_hud_opened(); // DCS Control (0049)
     }
 
     void drop_retired() noexcept {
         const std::uint64_t completed = completed_copies();
         // DCS Control (0043): counted (stats().sets_dropped).
-        const std::size_t before = retired.size() + depth_retired.size() + motion_retired.size();
+        // DCS Control (0049): the symbology's as well.
+        const std::size_t before =
+            retired.size() + depth_retired.size() + motion_retired.size() + hud_retired.size();
         retired.erase(
             std::remove_if(retired.begin(), retired.end(),
                 [completed](const Opened& old) { return old.last_use_copy_value <= completed; }),
@@ -983,7 +1351,12 @@ struct CockpitMaskConsumer::Impl {
             std::remove_if(motion_retired.begin(), motion_retired.end(),
                 [completed](const MotionOpened& old) { return old.last_use_copy_value <= completed; }),
             motion_retired.end());
-        stats.sets_dropped += before - (retired.size() + depth_retired.size() + motion_retired.size());
+        hud_retired.erase( // DCS Control (0049)
+            std::remove_if(hud_retired.begin(), hud_retired.end(),
+                [completed](const HudOpened& old) { return old.last_use_copy_value <= completed; }),
+            hud_retired.end());
+        stats.sets_dropped +=
+            before - (retired.size() + depth_retired.size() + motion_retired.size() + hud_retired.size());
     }
 
     [[nodiscard]] double milliseconds_since(std::int64_t now, std::int64_t then) const noexcept {
@@ -1277,6 +1650,10 @@ struct CockpitMaskConsumer::Impl {
         if (options.dcs_motion && open_motion_block(now_ms)) {
             motion_heartbeat(now);
         }
+        // DCS Control (0049): and the symbology block's.
+        if (options.hud_symbology && open_hud_block(now_ms)) {
+            hud_heartbeat(now);
+        }
         last_block_ms = now_ms;
         cm::Header header{};
         if (!cm::seqlock_read(block, header)) {
@@ -1393,6 +1770,13 @@ struct CockpitMaskConsumer::Impl {
             motion.result = CockpitMotionLookup::no_texture;
         }
         const bool with_motion = motion.result == CockpitMotionLookup::paired;
+        // DCS Control (0049): this frame's symbology, if it has any.
+        HudPairing hud = pair_hud(header, slot, display_time);
+        if (hud.result == CockpitHudLookup::paired &&
+            !ensure_hud_textures(*entry->frame, hud_opened->atlas_width, hud_opened->atlas_height)) {
+            hud.result = CockpitHudLookup::no_texture;
+        }
+        const bool with_hud = hud.result == CockpitHudLookup::paired;
         // DCS Control (0041): a copy that fails before it is queued releases
         // the slots as a frame without one does (release_unused); one that
         // fails after it releases its own slot behind it.
@@ -1433,6 +1817,20 @@ struct CockpitMaskConsumer::Impl {
                     &destination, motion.box.left, motion.box.top, 0, &origin, &motion.box);
             }
         }
+        if (with_hud) {
+            // DCS Control (0049): the present views' windows of both
+            // atlases, to the same place, in the same list: the one wait
+            // covers them.
+            for (UINT index = 0; index < hud.box_count; ++index) {
+                const D3D12_BOX& hud_box = hud.boxes[index];
+                destination.pResource = entry->frame->hud_texture.Get();
+                origin.pResource = hud.source;
+                entry->list->CopyTextureRegion(&destination, hud_box.left, hud_box.top, 0, &origin, &hud_box);
+                destination.pResource = entry->frame->hud_class_texture.Get();
+                origin.pResource = hud.class_source;
+                entry->list->CopyTextureRegion(&destination, hud_box.left, hud_box.top, 0, &origin, &hud_box);
+            }
+        }
         if (FAILED(entry->list->Close()) ||
             options.test_copy_failure == CockpitMaskConsumerOptions::kTestFailListClose) {
             release_unused(header.generation, header.newestMaskSeq); // DCS Control (0041)
@@ -1464,6 +1862,9 @@ struct CockpitMaskConsumer::Impl {
         }
         if (with_motion && motion_opened) { // DCS Control (0036)
             motion_opened->last_use_copy_value = copy_value;
+        }
+        if (with_hud && hud_opened) { // DCS Control (0049)
+            hud_opened->last_use_copy_value = copy_value;
         }
         if (options.test_copy_failure == CockpitMaskConsumerOptions::kTestFailCopySignal ||
             FAILED(queue->Signal(copy_fence.Get(), copy_value)) ||
@@ -1502,6 +1903,10 @@ struct CockpitMaskConsumer::Impl {
         frame.motion_previous_display_time = with_motion ? motion.previous_display_time : 0;
         frame.motion_slot_flags = with_motion ? motion.slot_flags : 0U;
         account_motion(motion);
+        // DCS Control (0049): the symbology, or none for this frame.
+        frame.hud = with_hud;
+        frame.hud_symbology = with_hud ? hud.symbology : D3D12HudSymbology{};
+        account_hud(hud);
         frame.display_time = display_time;
         frame.mask_seq = source.maskSeq;
         last_frame = entry->frame;
@@ -1758,6 +2163,35 @@ struct CockpitMaskConsumer::Impl {
                             saturate16(backoffs) |
                                 (std::min<std::uint64_t>(stats.motion_generations_opened, 0xffffffffULL) << 32U));
                     }
+                    // DCS Control (0049): the HUD symbology: what the frames
+                    // carried (result=19) and what the synthesis did with it
+                    // (result=20).
+                    if (options.hud_symbology) {
+                        const auto saturate24 = [](std::uint64_t value) {
+                            return std::min<std::uint64_t>(value, 0xffffffU);
+                        };
+                        std::uint64_t present = 0;
+                        for (std::size_t view = 0; view < stats.hud_view_present.size(); ++view) {
+                            present |= saturate16(stats.hud_view_present[view] - stats_at_log.hud_view_present[view])
+                                << (16U * view);
+                        }
+                        log(19,
+                            saturate24(stats.hud_paired - stats_at_log.hud_paired) |
+                                (saturate24(stats.hud_misses - stats_at_log.hud_misses) << 24U) |
+                                (static_cast<std::uint64_t>(stats.hud_last) << 48U),
+                            present,
+                            saturate16(stats.hud_overflow - stats_at_log.hud_overflow) |
+                                (saturate16(stats.hud_no_layout - stats_at_log.hud_no_layout) << 16U) |
+                                (std::min<std::uint64_t>(stats.hud_generations_opened, 0xffffffffULL) << 32U));
+                        const std::uint64_t views = pair_counters->hud_views.exchange(0);
+                        const std::uint64_t fallbacks = pair_counters->hud_fallback_views.exchange(0);
+                        const std::uint64_t from_previous = pair_counters->hud_from_previous.exchange(0);
+                        const std::uint64_t from_current = pair_counters->hud_from_current.exchange(0);
+                        const std::uint64_t reason = pair_counters->hud_fallback_reason.exchange(0);
+                        log(20, views, fallbacks,
+                            saturate24(from_previous) | (saturate24(from_current) << 24U) |
+                                (std::min<std::uint64_t>(reason, 0xffU) << 48U));
+                    }
                 }
             }
             last_stats_log_ms = now_ms;
@@ -1827,6 +2261,8 @@ HRESULT CockpitMaskConsumer::initialize(
         impl->depth_name = cd::block_name + impl->name.substr(std::wstring(cm::block_name).size());
         // DCS Control (0036): and the motion block's.
         impl->motion_name = cmv::block_name + impl->name.substr(std::wstring(cm::block_name).size());
+        // DCS Control (0049): and the symbology block's.
+        impl->hud_name = csy::block_name + impl->name.substr(std::wstring(cm::block_name).size());
         D3D12_COMMAND_QUEUE_DESC queue_description{};
         queue_description.Type = D3D12_COMMAND_LIST_TYPE_COPY;
         HRESULT result = device->CreateCommandQueue(
@@ -1919,9 +2355,9 @@ CockpitMaskConsumerStats CockpitMaskConsumer::stats() const noexcept {
         CockpitMaskConsumerStats out = impl_->stats;
         // DCS Control (0043): the sets held now.
         out.sets_opened = (impl_->opened ? 1U : 0U) + (impl_->depth_opened ? 1U : 0U) +
-            (impl_->motion_opened ? 1U : 0U);
-        out.sets_retired = static_cast<std::uint32_t>(
-            impl_->retired.size() + impl_->depth_retired.size() + impl_->motion_retired.size());
+            (impl_->motion_opened ? 1U : 0U) + (impl_->hud_opened ? 1U : 0U); // DCS Control (0049)
+        out.sets_retired = static_cast<std::uint32_t>(impl_->retired.size() + impl_->depth_retired.size() +
+            impl_->motion_retired.size() + impl_->hud_retired.size());
         return out;
     } catch (...) {
         return {};

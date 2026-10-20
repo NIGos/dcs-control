@@ -339,6 +339,38 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             VERBATIM)
         list(APPEND XRFG_DCS_MOTION_HEADERS ${XRFG_SUFFIX_HEADERS})
     endforeach()
+    # DCS Control (0049): the HUD symbology's passes (hud_symbology.hlsl),
+    # run only with [ofxr] hud_symbology for a pair whose frames carry it.
+    set(XRFG_HUD_SYMBOLOGY_HEADERS
+        "${XRFG_GENERATED_SHADER_DIR}/hud_fullscreen_vertex_shader.hpp"
+        "${XRFG_GENERATED_SHADER_DIR}/hud_remove_pixel_shader.hpp"
+        "${XRFG_GENERATED_SHADER_DIR}/hud_readd_pixel_shader.hpp"
+        "${XRFG_GENERATED_SHADER_DIR}/hud_readd_alpha_pixel_shader.hpp")
+    add_custom_command(
+        OUTPUT ${XRFG_HUD_SYMBOLOGY_HEADERS}
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T vs_5_1 /E HudFullscreenVS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_GENERATED_SHADER_DIR}/hud_fullscreen_vertex_shader.hpp"
+            /Vn g_xrfg_hud_fullscreen_vertex_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/hud_symbology.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E HudRemovePS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_GENERATED_SHADER_DIR}/hud_remove_pixel_shader.hpp"
+            /Vn g_xrfg_hud_remove_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/hud_symbology.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E HudReaddPS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_GENERATED_SHADER_DIR}/hud_readd_pixel_shader.hpp"
+            /Vn g_xrfg_hud_readd_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/hud_symbology.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E HudReaddAlphaPS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_GENERATED_SHADER_DIR}/hud_readd_alpha_pixel_shader.hpp"
+            /Vn g_xrfg_hud_readd_alpha_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/hud_symbology.hlsl"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/hud_symbology.hlsl"
+        VERBATIM)
     foreach(XRFG_ENTRY_NAME ClassifyStillTilesCS:fast_composition_classify DecideStillTilesCS:fast_composition_decide)
         string(REPLACE ":" ";" XRFG_ENTRY_PAIR "${XRFG_ENTRY_NAME}")
         list(GET XRFG_ENTRY_PAIR 0 XRFG_ENTRY)
@@ -495,6 +527,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         src/d3d12/d3d12_frame_synthesizer.cpp
         src/d3d12/smooth_cursor_templates.cpp
         src/d3d12/cockpit_mask.cpp
+        src/d3d12/hud_symbology.cpp # DCS Control (0049)
         src/common/dlss_motion_vectors.cpp
         "${XRFG_PACK_INPUT_HEADER}"
         "${XRFG_GAME_MOTION_SYNTHESIZE_PIXEL_HEADER}"
@@ -523,7 +556,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         ${XRFG_COCKPIT_MASK_HEADERS}
         ${XRFG_FAST_COMPOSITION_HEADERS}
         ${XRFG_COCKPIT_DEPTH_HEADERS}
-        ${XRFG_DCS_MOTION_HEADERS}) # DCS Control (0036)
+        ${XRFG_DCS_MOTION_HEADERS} # DCS Control (0036)
+        ${XRFG_HUD_SYMBOLOGY_HEADERS}) # DCS Control (0049)
     target_include_directories(xrfg_d3d12_history
         PUBLIC include "${XRFG_VULKAN_INCLUDE_DIR}"
         PRIVATE
@@ -1484,7 +1518,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # module makes them), and `[ofxr] cockpit_mask`. The masked composition
         # is tested with the synthesis (xrfg_d3d12_history_tests).
         add_executable(xrfg_cockpit_mask_tests tests/cockpit_mask_tests.cpp)
-        target_include_directories(xrfg_cockpit_mask_tests PRIVATE include)
+        # DCS Control (0049): with the HUD symbology's tests
+        # (tests/hud_symbology_tests.inc), which also run the synthesizer's
+        # cockpit mask resample (a generated shader header).
+        target_include_directories(xrfg_cockpit_mask_tests PRIVATE include "${XRFG_GENERATED_SHADER_DIR}")
         target_link_libraries(xrfg_cockpit_mask_tests PRIVATE
             xrfg_d3d12_history
             xrfg_implicit_layer

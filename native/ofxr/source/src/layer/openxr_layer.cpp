@@ -5508,6 +5508,9 @@ XrResult layer_create_session_impl(
         xrfg::implicit_layer::read_diag_vram(current_layer_directory());
     // DCS Control (0031).
     state->cockpit_mask_enabled = state->nvidia_options.cockpit_mask;
+    // DCS Control (0049): fixed for the session (with cockpit_mask).
+    state->nvidia_options.hud_symbology = state->nvidia_options.cockpit_mask &&
+        xrfg::implicit_layer::read_hud_symbology(current_layer_directory());
     {
         xrfg::latency::AdaptiveConfig adaptive_config{};
         adaptive_config.probe =
@@ -13038,6 +13041,9 @@ struct PreparedProjectionFrame {
             // DCS Control (0036): and DCS's motion vectors with [ofxr]
             // dcs_motion (the NVIDIA backend's compositions read them).
             consumer_options.dcs_motion = session.nvidia_options.dcs_motion;
+            // DCS Control (0049): and the HUD symbology with [ofxr]
+            // hud_symbology.
+            consumer_options.hud_symbology = session.nvidia_options.hud_symbology;
             // The consumer is the session's: the session outlives it.
             SessionState* const owner = &session;
             const HRESULT result = created->initialize(
@@ -14349,7 +14355,8 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         state->nvidia_options.fast_composition, // DCS Control (0033): the session's
         state->nvidia_options.cockpit_parallax_limit_pixels, // DCS Control (0034): the session's
         state->nvidia_options.cockpit_depth, // DCS Control (0035): the session's
-        state->nvidia_options.dcs_motion}; // DCS Control (0036): the session's
+        state->nvidia_options.dcs_motion, // DCS Control (0036): the session's
+        state->nvidia_options.hud_symbology}; // DCS Control (0049): the session's
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||

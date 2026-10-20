@@ -229,6 +229,14 @@ struct D3D12NvidiaOpticalFlowOptions {
     // the optical flow elsewhere. Without it, or without MVs, the composition
     // is exactly as before.
     bool dcs_motion{};
+    // DCS Control (0049): [ofxr] hud_symbology (with cockpit_mask). A pair
+    // whose two frames both carry HUD / helmet symbology for every view
+    // (D3D12CockpitMaskFrame::hud) has it taken out of both before the flow
+    // and the composition (clean copies; the current output's copy still
+    // reads the real frame) and the nearest frame's put back into each
+    // synthetic (xrfg/hud_symbology.hpp). Any other pair, and every pair
+    // without it, is composed exactly as before.
+    bool hud_symbology{};
 };
 
 // A second synthetic produced from the same pair, for a session that hands
@@ -430,6 +438,9 @@ public:
     // at the previous frame (motion_previous_display_time == its
     // display_time) composes the world along them (frame_synthesis.hlsl,
     // XRFG_DCS_MOTION); every pixel they do not hold for, as above.
+    // DCS Control (0049): with [ofxr] hud_symbology, a pair whose two frames
+    // carry HUD symbology (D3D12CockpitMaskFrame::hud) for each of its views
+    // composes clean frames and gets the nearest frame's symbology back.
     void set_cockpit_mask(std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept;
 
     // DCS Control (0038): the optical-flow order this synthesizer's NVIDIA

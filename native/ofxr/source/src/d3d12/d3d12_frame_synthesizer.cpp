@@ -1,5 +1,6 @@
 #include "xrfg/d3d12_frame_synthesizer.hpp"
 #include "xrfg/bridge_flight_logger.hpp"
+#include "xrfg/hud_symbology.hpp" // DCS Control (0049)
 
 #include <windows.h>
 #include <cstdio>
@@ -1567,6 +1568,30 @@ struct D3D12FrameSynthesizer::Impl {
             }
         }
         return nullptr;
+    }
+    // DCS Control (0049): [ofxr] hud_symbology (hud_enabled()). The passes
+    // (made at first use), two clean copies of real frames (the two a pair
+    // reads; made at first use, the images' size, their format family's
+    // TYPELESS format), each tagged with the capture and the mask frame whose
+    // symbology it had taken out (serial 0: nothing valid), and what the pair
+    // being recorded uses (record_hud_removal to commit_hud_pair).
+    std::unique_ptr<D3D12HudSymbologyPasses> hud_passes;
+    bool hud_passes_failed{};
+    struct HudClean {
+        ComPtr<ID3D12Resource> texture;
+        std::uint64_t serial{};
+        std::uint64_t mask_seq{};
+    };
+    std::array<HudClean, 2> hud_clean{};
+    struct HudPair {
+        bool active{};
+        int previous_entry{-1};
+        int current_entry{-1};
+        UINT next_call{};
+    };
+    HudPair hud_pair{};
+    [[nodiscard]] bool hud_enabled() const noexcept {
+        return nvidia_options.hud_symbology && nvidia_options.cockpit_mask;
     }
     bool synthesis_enabled{};
     bool completion_unknown{};
@@ -4552,6 +4577,272 @@ struct D3D12FrameSynthesizer::Impl {
         pair_still_tiles = false;
     }
 
+    // DCS Control (0049): a pair's symbology fallback, counted where its
+    // current frame's mask counts (cockpit_mask result=20).
+    void count_hud_fallback(std::uint32_t reason, std::uint64_t views) noexcept {
+        D3D12CockpitMaskFrame* const current = pair_mask_current.get();
+        if (current == nullptr || !current->counters) {
+            return;
+        }
+        current->counters->hud_fallback_views.fetch_add(views, std::memory_order_relaxed);
+        if (reason != kHudFallbackNone) {
+            current->counters->hud_fallback_reason.store(reason, std::memory_order_relaxed);
+        }
+    }
+
+    // DCS Control (0049): the passes and the two clean copies, made at first
+    // use; false (for the session) where they cannot be.
+    [[nodiscard]] bool ensure_hud_resources() noexcept {
+        if (hud_passes_failed) {
+            return false;
+        }
+        if (!hud_passes) {
+            try {
+                auto passes = std::make_unique<D3D12HudSymbologyPasses>();
+                if (FAILED(passes->initialize(device.Get(), static_cast<std::uint32_t>(work_slots.size())))) {
+                    hud_passes_failed = true;
+                    return false;
+                }
+                hud_passes = std::move(passes);
+            } catch (...) {
+                hud_passes_failed = true;
+                return false;
+            }
+        }
+        for (HudClean& clean : hud_clean) {
+            if (clean.texture) {
+                continue;
+            }
+            const D3D12_HEAP_PROPERTIES heap = default_heap_properties(0);
+            D3D12_RESOURCE_DESC description = texture2d_description(static_cast<UINT>(image_description.Width),
+                image_description.Height, hud_typeless_format(view_format), D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+            // The frames' own shape, so the whole-frame copy is legal.
+            description.DepthOrArraySize = image_description.DepthOrArraySize;
+            description.MipLevels = image_description.MipLevels;
+            if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                    D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(clean.texture.GetAddressOf())))) {
+                clean.texture.Reset();
+                hud_passes_failed = true;
+                return false;
+            }
+            clean.texture->SetName(L"OFXR HUD Symbology Clean Frame");
+            clean.serial = 0;
+        }
+        return true;
+    }
+
+    // DCS Control (0049): the symbology taken out of the pair's two real
+    // frames, recorded on `list` before the pack: each frame copied whole
+    // into a clean copy of its own and P - D drawn over its windows (every
+    // view of the frame that carries symbology), the previous frame's copy
+    // kept from the pair before when it holds that very frame. On success
+    // *previous_resource and *current_resource name the clean copies, which
+    // the pack, the flow, the composition (and the cursor's detection) read
+    // instead; the current output's copy keeps reading the real frame. Only
+    // for a pair whose two frames carry symbology for the same views (a view
+    // in one frame only would leave a half-faded symbol: the pair is composed
+    // as before instead). Nothing waits; the frames' copies are waited for
+    // by the queue (submit_pair).
+    void record_hud_removal(ID3D12GraphicsCommandList* list, WorkSlot& slot, const RollingSource& previous_source,
+        const RollingSource& current_source, std::span<const D3D12ReprojectionView> target_views,
+        ID3D12Resource** previous_resource, ID3D12Resource** current_resource) noexcept {
+        hud_pair = {};
+        if (!hud_enabled()) {
+            return;
+        }
+        D3D12CockpitMaskFrame* const current = pair_mask_current.get();
+        D3D12CockpitMaskFrame* const previous_frame = pair_mask_previous.get();
+        const bool current_has = current != nullptr && current->hud && current->hud_texture != nullptr &&
+            current->hud_class_texture != nullptr;
+        const bool previous_has = previous_frame != nullptr && previous_frame != current && previous_frame->hud &&
+            previous_frame->hud_texture != nullptr && previous_frame->hud_class_texture != nullptr;
+        const UINT view_count = static_cast<UINT>(target_views.size());
+        if (!current_has || !previous_has) {
+            if (current_has != previous_has) {
+                count_hud_fallback(kHudFallbackNone, view_count);
+            }
+            return;
+        }
+        // Every view: both frames with symbology for its eye, or neither.
+        UINT active_views = 0;
+        for (UINT index = 0; index < view_count; ++index) {
+            const bool now = current->hud_symbology.eye_present(cockpit_mask_eye(target_views[index], index));
+            const bool before =
+                previous_frame->hud_symbology.eye_present(cockpit_mask_eye(previous_source.views[index], index));
+            if (now != before) {
+                count_hud_fallback(kHudFallbackNone, view_count);
+                return;
+            }
+            active_views += now ? 1U : 0U;
+        }
+        if (active_views == 0) {
+            return;
+        }
+        // sRGB views of the frames, the clean copies and the synthetics: the
+        // symbology is in the linear light of an sRGB decode.
+        const DXGI_FORMAT srgb = hud_srgb_format(view_format);
+        bool viewable = hud_srgb_viewable(image_description.Format, srgb);
+        for (const Destination& destination : synthetic_destinations) {
+            viewable = viewable && destination.resource &&
+                hud_srgb_viewable(destination.resource->GetDesc().Format, srgb);
+        }
+        if (!viewable) {
+            count_hud_fallback(kHudFallbackFormat, view_count);
+            return;
+        }
+        if (!ensure_hud_resources()) {
+            count_hud_fallback(kHudFallbackPasses, view_count);
+            return;
+        }
+        int previous_entry = -1;
+        for (int entry = 0; entry < static_cast<int>(hud_clean.size()); ++entry) {
+            if (hud_clean[entry].serial != 0 && hud_clean[entry].serial == previous_source.ticket.serial &&
+                hud_clean[entry].mask_seq == previous_frame->mask_seq) {
+                previous_entry = entry;
+            }
+        }
+        const bool previous_kept = previous_entry >= 0;
+        const int current_entry = previous_kept ? 1 - previous_entry : 0;
+        if (!previous_kept) {
+            previous_entry = 1;
+        }
+        const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+        UINT call = 0;
+        const UINT width = static_cast<UINT>(image_description.Width);
+        const auto make_clean = [&](const RollingSource& source, HudClean& clean,
+                                    const D3D12CockpitMaskFrame& frame) noexcept {
+            // Nothing valid in it until the pair is submitted (commit_hud_pair).
+            clean.serial = 0;
+            ID3D12Resource* const image = source.resource.Get();
+            ID3D12Resource* const target = clean.texture.Get();
+            const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy{
+                transition_barrier(image, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                transition_barrier(target, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST)};
+            list->ResourceBarrier(static_cast<UINT>(before_copy.size()), before_copy.data());
+            list->CopyResource(target, image);
+            const std::array<D3D12_RESOURCE_BARRIER, 2> before_draw{
+                transition_barrier(image, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+                transition_barrier(target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET)};
+            list->ResourceBarrier(static_cast<UINT>(before_draw.size()), before_draw.data());
+            bool ok = true;
+            for (UINT index = 0; index < source.view_count; ++index) {
+                const UINT eye = cockpit_mask_eye(source.views[index], index);
+                if (!frame.hud_symbology.eye_present(eye)) {
+                    continue;
+                }
+                const UINT slice = resolved_array_slice(
+                    source.views[index], index, source.view_count, image_description.DepthOrArraySize);
+                const D3D12ImageRect rect = resolved_rect(source.views[index].image_rect, width,
+                    image_description.Height);
+                ok = ok && slice != std::numeric_limits<UINT>::max() &&
+                    hud_passes->record_removal(list, slot_index, call++, image, target, srgb, slice,
+                        HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
+                        hud_eye_input(frame.hud_symbology, eye), frame.hud_texture.Get(),
+                        frame.hud_class_texture.Get());
+            }
+            const std::array<D3D12_RESOURCE_BARRIER, 2> after_draw{
+                transition_barrier(image, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
+                transition_barrier(target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON)};
+            list->ResourceBarrier(static_cast<UINT>(after_draw.size()), after_draw.data());
+            return ok;
+        };
+        bool ok = previous_kept || make_clean(previous_source, hud_clean[previous_entry], *previous_frame);
+        ok = ok && make_clean(current_source, hud_clean[current_entry], *current);
+        if (!ok) {
+            // The copies recorded are harmless: nothing reads them.
+            count_hud_fallback(kHudFallbackPasses, view_count);
+            return;
+        }
+        hud_pair.active = true;
+        hud_pair.previous_entry = previous_entry;
+        hud_pair.current_entry = current_entry;
+        hud_pair.next_call = D3D12HudSymbologyPasses::kCallsPerSlot / 2U;
+        *previous_resource = hud_clean[previous_entry].texture.Get();
+        *current_resource = hud_clean[current_entry].texture.Get();
+        if (current->counters) {
+            current->counters->hud_views.fetch_add(active_views, std::memory_order_relaxed);
+        }
+    }
+
+    // DCS Control (0049): the nearest real frame's symbology back into each
+    // synthetic of the pair (all its outputs), recorded on `list` after the
+    // composition: from the current frame from half way on, else from the
+    // previous one, never both. Collimated symbology through the head
+    // rotation between that frame's camera and the synthetic's (the
+    // composition's own camera mapping), helmet symbology where it was.
+    void record_hud_readd(ID3D12GraphicsCommandList* list, WorkSlot& slot, const RollingSource& previous_source,
+        const RollingSource& current_source, std::span<const D3D12ReprojectionView> target_views,
+        std::uint32_t synthetic_destination_index) noexcept {
+        if (!hud_pair.active || !hud_passes) {
+            return;
+        }
+        D3D12CockpitMaskFrame* const current = pair_mask_current.get();
+        D3D12CockpitMaskFrame* const previous_frame = pair_mask_previous.get();
+        if (current == nullptr || previous_frame == nullptr) {
+            return;
+        }
+        const DXGI_FORMAT srgb = hud_srgb_format(view_format);
+        const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+        const UINT width = static_cast<UINT>(image_description.Width);
+        const UINT view_count = static_cast<UINT>(target_views.size());
+        for (UINT output = 0; output < synthetic_output_count(); ++output) {
+            const bool from_current = hud_readd_from_current(synthetic_output_fraction(output));
+            const D3D12CockpitMaskFrame& frame = from_current ? *current : *previous_frame;
+            const RollingSource& source = from_current ? current_source : previous_source;
+            ID3D12Resource* const clean =
+                hud_clean[static_cast<std::size_t>(from_current ? hud_pair.current_entry : hud_pair.previous_entry)]
+                    .texture.Get();
+            const std::uint32_t destination_index = synthetic_output_destination(output, synthetic_destination_index);
+            if (destination_index >= synthetic_destinations.size()) {
+                continue;
+            }
+            ID3D12Resource* const destination = synthetic_destinations[destination_index].resource.Get();
+            for (UINT index = 0; index < view_count && index < source.view_count; ++index) {
+                const UINT eye = cockpit_mask_eye(source.views[index], index);
+                if (!frame.hud_symbology.eye_present(eye) ||
+                    hud_pair.next_call >= D3D12HudSymbologyPasses::kCallsPerSlot) {
+                    continue;
+                }
+                const UINT slice = resolved_array_slice(
+                    target_views[index], index, view_count, image_description.DepthOrArraySize);
+                if (slice == std::numeric_limits<UINT>::max()) {
+                    continue;
+                }
+                const D3D12ImageRect rect = resolved_rect(target_views[index].image_rect, width,
+                    image_description.Height);
+                const CameraMapping mapping =
+                    make_camera_mapping(source.views[index], target_views[index], width, image_description.Height);
+                HudRotation rotation{};
+                rotation.enabled = true;
+                rotation.target_to_source = mapping.target_to_source_rotation;
+                rotation.target_tangents = mapping.target_tangents;
+                rotation.source_tangents = mapping.source_tangents;
+                const bool recorded = hud_passes->record_readd(list, slot_index, hud_pair.next_call++, destination,
+                    srgb, slice, HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
+                    hud_eye_input(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
+                    clean, rotation, frame.hud_symbology.alpha_valid);
+                if (recorded && current->counters) {
+                    (from_current ? current->counters->hud_from_current : current->counters->hud_from_previous)
+                        .fetch_add(1U, std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+
+    // DCS Control (0049): after the pair was submitted, its clean copies hold
+    // their frames: the current one's is the next pair's previous.
+    void commit_hud_pair(std::uint64_t previous_serial, std::uint64_t previous_mask_seq,
+        std::uint64_t current_serial, std::uint64_t current_mask_seq) noexcept {
+        if (hud_pair.active && hud_pair.previous_entry >= 0 && hud_pair.current_entry >= 0) {
+            hud_clean[static_cast<std::size_t>(hud_pair.previous_entry)].serial = previous_serial;
+            hud_clean[static_cast<std::size_t>(hud_pair.previous_entry)].mask_seq = previous_mask_seq;
+            hud_clean[static_cast<std::size_t>(hud_pair.current_entry)].serial = current_serial;
+            hud_clean[static_cast<std::size_t>(hud_pair.current_entry)].mask_seq = current_mask_seq;
+        }
+        hud_pair = {};
+    }
+
     // DCS Control (0033): view `view_index`'s composition with `pipeline`.
     // With still tiles classified for this pair, drawn twice under opposite
     // predicates on the view's decision: by `pipeline`'s still-tile
@@ -6305,10 +6596,17 @@ struct D3D12FrameSynthesizer::Impl {
             return E_UNEXPECTED;
         }
         dred_marker(slot.command_list.Get(), "OFXR NVIDIA pack begin");
-        ID3D12Resource* const previous_resource = previous_source.resource.Get();
-        ID3D12Resource* const current_resource = current_source.resource.Get();
+        ID3D12Resource* previous_resource = previous_source.resource.Get();
+        ID3D12Resource* current_resource = current_source.resource.Get();
         ID3D12Resource* const current_destination =
             current_destinations[current_destination_index].resource.Get();
+        // DCS Control (0049): with the HUD symbology taken out, the pack and
+        // the composition read the clean copies; the current output's copy
+        // still reads the real frame.
+        ID3D12Resource* const current_copy_resource = current_resource;
+        record_hud_removal(slot.command_list.Get(), slot, previous_source, current_source, target_views,
+            &previous_resource, &current_resource);
+        const bool current_cleaned = current_resource != current_copy_resource;
         create_source_views(slot, previous_resource, current_resource);
         if (nvidia_gpu_timing_enabled) {
             slot.timing_metadata = {};
@@ -6716,6 +7014,10 @@ struct D3D12FrameSynthesizer::Impl {
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
         }
+        // DCS Control (0049): the nearest frame's HUD symbology back into
+        // every synthetic, after its composition.
+        record_hud_readd(synthesis, slot, previous_source, current_source, target_views,
+            synthetic_destination_index);
 
         finish_cockpit_mask(synthesis); // DCS Control (0031)
         finish_dcs_motion(synthesis, slot); // DCS Control (0036)
@@ -6754,6 +7056,12 @@ struct D3D12FrameSynthesizer::Impl {
             previous_resource,
             kShaderReadState,
             D3D12_RESOURCE_STATE_COMMON);
+        if (current_cleaned) {
+            // DCS Control (0049): the clean copy is done with here; the copy
+            // below takes the real frame from COMMON.
+            before_current_copy[before_current_copy_count++] = transition_barrier(
+                current_resource, kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
+        }
         synthesis->ResourceBarrier(
             before_current_copy_count,
             before_current_copy.data());
@@ -6770,8 +7078,8 @@ struct D3D12FrameSynthesizer::Impl {
         // are left in their normal states while it waits to be submitted.
         const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
             transition_barrier(
-                current_resource,
-                kShaderReadState,
+                current_copy_resource, // DCS Control (0049): the real frame
+                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
                 D3D12_RESOURCE_STATE_COPY_SOURCE),
             transition_barrier(
                 current_destination,
@@ -6786,7 +7094,7 @@ struct D3D12FrameSynthesizer::Impl {
         dred_marker(slot.current_copy_command_list.Get(), "OFXR NVIDIA current copy");
         slot.current_copy_command_list->CopyResource(
             current_destination,
-            current_resource);
+            current_copy_resource);
         // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
         // that never arrived: the purple marker rides only on the synthetic,
         // so a steady purple square means either "only synthetics are shown"
@@ -6832,7 +7140,7 @@ struct D3D12FrameSynthesizer::Impl {
         }
         const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
             transition_barrier(
-                current_resource,
+                current_copy_resource, // DCS Control (0049)
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
                 D3D12_RESOURCE_STATE_COMMON),
             transition_barrier(
@@ -6873,12 +7181,17 @@ struct D3D12FrameSynthesizer::Impl {
         bool* used_game_motion) noexcept {
         if (used_game_motion == nullptr) return E_POINTER;
         *used_game_motion = false;
+        hud_pair = {}; // DCS Control (0049)
         if (valid_game_motion_pair(previous_source, current_source)) {
             const HRESULT result = record_game_motion_pair(slot, previous_source,
                 current_source, target_views, synthetic_destination_index,
                 current_destination_index, debug_marker);
             if (SUCCEEDED(result)) {
                 *used_game_motion = true;
+                // DCS Control (0049): that path leaves the symbology alone.
+                if (hud_enabled() && pair_mask_current && pair_mask_current->hud) {
+                    count_hud_fallback(kHudFallbackGameMotion, target_views.size());
+                }
                 return result;
             }
             report_dlss_motion_vector_status(DlssMotionVectorStatus::invalid_input);
@@ -6895,10 +7208,16 @@ struct D3D12FrameSynthesizer::Impl {
                 current_destination_index,
                 debug_marker);
         }
-        ID3D12Resource* const previous_resource = previous_source.resource.Get();
-        ID3D12Resource* const current_resource = current_source.resource.Get();
+        ID3D12Resource* previous_resource = previous_source.resource.Get();
+        ID3D12Resource* current_resource = current_source.resource.Get();
         ID3D12Resource* const current_destination =
             current_destinations[current_destination_index].resource.Get();
+        // DCS Control (0049): as the NVIDIA path: the clean copies for the
+        // pack and the composition, the real frame for the current copy.
+        ID3D12Resource* const current_copy_resource = current_resource;
+        record_hud_removal(slot.command_list.Get(), slot, previous_source, current_source, target_views,
+            &previous_resource, &current_resource);
+        const bool current_cleaned = current_resource != current_copy_resource;
         create_source_views(slot, previous_resource, current_resource);
         dred_marker(slot.command_list.Get(), "OFXR FidelityFX pair begin");
 
@@ -7071,16 +7390,24 @@ struct D3D12FrameSynthesizer::Impl {
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
         }
+        // DCS Control (0049): the nearest frame's HUD symbology back.
+        record_hud_readd(slot.command_list.Get(), slot, previous_source, current_source, target_views,
+            synthetic_destination_index);
 
         finish_cockpit_mask(slot.command_list.Get()); // DCS Control (0031)
-        const std::array<D3D12_RESOURCE_BARRIER, 1> before_current_copy{
+        const std::array<D3D12_RESOURCE_BARRIER, 2> before_current_copy{
             transition_barrier(
                 previous_resource,
                 kShaderReadState,
                 D3D12_RESOURCE_STATE_COMMON),
+            // DCS Control (0049): with a clean copy, it is done with here.
+            transition_barrier(
+                current_resource,
+                kShaderReadState,
+                D3D12_RESOURCE_STATE_COMMON),
         };
         slot.command_list->ResourceBarrier(
-            static_cast<UINT>(before_current_copy.size()),
+            current_cleaned ? 2U : 1U,
             before_current_copy.data());
         if (nvidia_gpu_timing_enabled && nvidia_timestamp_heap) {
             // Last mark of the pair's synthesis, before the current copy
@@ -7107,8 +7434,8 @@ struct D3D12FrameSynthesizer::Impl {
         // are left in their normal states while it waits to be submitted.
         const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy_states{
             transition_barrier(
-                current_resource,
-                kShaderReadState,
+                current_copy_resource, // DCS Control (0049): the real frame
+                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState,
                 D3D12_RESOURCE_STATE_COPY_SOURCE),
             transition_barrier(
                 current_destination,
@@ -7123,7 +7450,7 @@ struct D3D12FrameSynthesizer::Impl {
         dred_marker(slot.current_copy_command_list.Get(), "OFXR FidelityFX current copy");
         slot.current_copy_command_list->CopyResource(
             current_destination,
-            current_resource);
+            current_copy_resource);
         // DIAGNOSTIC. The real frame is otherwise indistinguishable from one
         // that never arrived: the purple marker rides only on the synthetic,
         // so a steady purple square means either "only synthetics are shown"
@@ -7169,7 +7496,7 @@ struct D3D12FrameSynthesizer::Impl {
         }
         const std::array<D3D12_RESOURCE_BARRIER, 2> after_current_copy{
             transition_barrier(
-                current_resource,
+                current_copy_resource, // DCS Control (0049)
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
                 D3D12_RESOURCE_STATE_COMMON),
             transition_barrier(
@@ -8039,6 +8366,7 @@ struct D3D12FrameSynthesizer::Impl {
             synthesis_enabled = false;
             pair_mask_current.reset(); // DCS Control (0031)
             pair_mask_previous.reset();
+            hud_pair = {}; // DCS Control (0049)
             finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
             cancel_next();
             return result;
@@ -8063,6 +8391,12 @@ struct D3D12FrameSynthesizer::Impl {
         const bool previous_mask_bound = pair_mask_previous_bound;
         pair_mask_current.reset();
         pair_mask_previous.reset();
+        // DCS Control (0049): the symbology copies came with both frames'
+        // masks (the same ready fence): waited for here where the mask itself
+        // was not bound, and kept unwritten until the pair completes.
+        const bool hud_used = hud_pair.active;
+        const bool hud_current_wait = hud_used && !mask_bound;
+        const bool hud_previous_wait = hud_used && !previous_mask_bound;
         if (mask_bound) {
             result = queue->Wait(current_mask->ready_fence.Get(), current_mask->ready_value);
             if (SUCCEEDED(result) && previous_mask_bound) {
@@ -8070,6 +8404,22 @@ struct D3D12FrameSynthesizer::Impl {
                     previous_cockpit_mask->ready_value);
             }
             if (FAILED(result)) {
+                hud_pair = {}; // DCS Control (0049)
+                finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
+                cancel_next();
+                return result;
+            }
+        }
+        if (hud_current_wait || hud_previous_wait) {
+            result = S_OK;
+            if (hud_current_wait) {
+                result = queue->Wait(current_mask->ready_fence.Get(), current_mask->ready_value);
+            }
+            if (SUCCEEDED(result) && hud_previous_wait) {
+                result = queue->Wait(previous_cockpit_mask->ready_fence.Get(), previous_cockpit_mask->ready_value);
+            }
+            if (FAILED(result)) {
+                hud_pair = {};
                 finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
                 cancel_next();
                 return result;
@@ -8115,6 +8465,17 @@ struct D3D12FrameSynthesizer::Impl {
                 previous_cockpit_mask->note_reader(fence.Get(), fence_value);
             }
         }
+        if (hud_current_wait) { // DCS Control (0049)
+            current_mask->note_reader(fence.Get(), fence_value);
+        }
+        if (hud_previous_wait) {
+            previous_cockpit_mask->note_reader(fence.Get(), fence_value);
+        }
+        if (hud_used) {
+            commit_hud_pair(previous_serial, previous_cockpit_mask ? previous_cockpit_mask->mask_seq : 0U,
+                current.serial, current_mask ? current_mask->mask_seq : 0U);
+        }
+        hud_pair = {};
         previous_cockpit_mask = std::move(current_mask);
         current_destinations[current_destination_index].fence_value = fence_value;
         synthetic_destinations[synthetic_destination_index].fence_value = fence_value;

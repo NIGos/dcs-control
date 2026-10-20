@@ -14,17 +14,25 @@
 // class copies, the true-motion offset of both jitter flags, reset, prevSeq 0,
 // late commits, unproven flags, partial slots, NaN jitter, the F10 frame
 // without a motion slot, the third heartbeat, and [ofxr] dcs_motion.
+// DCS Control (0049): and the HUD symbology (hud_symbology_tests.inc).
 
 #include "xrfg/cockpit_mask.hpp"
+#include "xrfg/d3d12_frame_synthesizer.hpp" // DCS Control (0049)
+#include "xrfg/d3d12_history.hpp"
 #include "xrfg/dcsvr_cockpit_depth.h"
 #include "xrfg/dcsvr_cockpit_mask.h"
 #include "xrfg/dcsvr_motion.h" // DCS Control (0036)
+#include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
+#include "xrfg/hud_symbology.hpp"
 #include "xrfg/implicit_layer.hpp"
 
 #include <windows.h>
 #include <d3d12.h>
+#include <DirectXPackedVector.h> // DCS Control (0049)
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+
+#include "cockpit_mask_resample_shader.hpp" // DCS Control (0049): the synthesizer's resample
 
 #include <algorithm>
 #include <array>
@@ -1904,6 +1912,14 @@ void test_ini() {
     const bool motion_on = xrfg::implicit_layer::read_dcs_motion(directory);
     write("[ofxr]\ndcs_motion=0\n");
     const bool motion_off = xrfg::implicit_layer::read_dcs_motion(directory);
+    // DCS Control (0049): and [ofxr] hud_symbology, off unless 1.
+    const bool hud_missing = xrfg::implicit_layer::read_hud_symbology(directory);
+    write("[ofxr]\nhud_symbology=1\n");
+    const bool hud_on = xrfg::implicit_layer::read_hud_symbology(directory);
+    write("[ofxr]\nhud_symbology=0\n");
+    const bool hud_off = xrfg::implicit_layer::read_hud_symbology(directory);
+    require(!hud_missing && hud_on && !hud_off && !xrfg::implicit_layer::read_hud_symbology({}),
+        "ini: hud_symbology is 1 on, off otherwise");
     // DCS Control (0039): and [ofxr] slot_content_time, off unless 1.
     const bool slot_missing = xrfg::implicit_layer::read_slot_content_time(directory);
     write("[ofxr]\nslot_content_time=1\n");
@@ -2093,6 +2109,8 @@ void test_inactive_header_keeps_sets(Gpu& gpu) {
     std::cout << "cockpit mask: the export off with the same generation keeps the sets, a new one drops them\n";
 }
 
+#include "hud_symbology_tests.inc" // DCS Control (0049)
+
 }  // namespace
 
 int main() {
@@ -2117,6 +2135,7 @@ int main() {
         test_inactive_header_at_open(gpu); // DCS Control (0041)
         test_wrapped_rects(gpu); // DCS Control (0040)
         test_inactive_header_keeps_sets(gpu); // DCS Control (0043), (0044)
+        test_hud_symbology(gpu); // DCS Control (0049)
         std::cout << "cockpit mask consumer tests passed\n";
         return 0;
     } catch (const std::exception& error) {

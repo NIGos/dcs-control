@@ -24,6 +24,14 @@
 //
 // DCS Control (0039): with [ofxr] slot_content_time, also each frame's content
 // time from the same companions (R74a SlotTime; CockpitMaskConsumer::slot_time).
+//
+// DCS Control (0049): with [ofxr] hud_symbology, also the HUD / helmet
+// symbology DCS drew into each frame (xrfg/dcsvr_symbology.h, R89 v1): per HMD
+// view a window of the linear delta it added (RGBA16F) and its class (R8),
+// copied with the mask after the same fence wait (D3D12HudSymbology). The
+// synthesis takes it out of both real frames and puts the nearest frame's
+// back into the synthetic (xrfg/hud_symbology.hpp); a frame without it is
+// composed as before.
 
 #include "xrfg/pose.hpp"
 
@@ -285,6 +293,72 @@ struct CockpitMaskPairCounters {
     std::atomic<std::uint64_t> motion_fallback_pixels{};
     // DCS Control (0040): the backoff itself, shared by every eye.
     DcsMotionBackoff motion_backoff;
+    // DCS Control (0049): the HUD symbology (cockpit_mask result=20). Views
+    // whose symbology was taken out of both real frames and put back into
+    // the synthetics; views left as before because only one frame of the
+    // pair had symbology there; the synthetics' views given the previous
+    // frame's or the current one's; and why the synthesis could not use it
+    // at all (0 it could; xrfg::kHudFallback*), the last reason seen.
+    std::atomic<std::uint64_t> hud_views{};
+    std::atomic<std::uint64_t> hud_fallback_views{};
+    std::atomic<std::uint64_t> hud_from_previous{};
+    std::atomic<std::uint64_t> hud_from_current{};
+    std::atomic<std::uint32_t> hud_fallback_reason{};
+};
+
+// DCS Control (0049): why the synthesis left a pair's symbology alone
+// (CockpitMaskPairCounters::hud_fallback_reason).
+inline constexpr std::uint32_t kHudFallbackNone = 0;
+inline constexpr std::uint32_t kHudFallbackFormat = 1;    // no sRGB view of the images (an exact UNORM format)
+inline constexpr std::uint32_t kHudFallbackPasses = 2;    // the passes or a clean copy could not be made
+inline constexpr std::uint32_t kHudFallbackGameMotion = 3; // the pair took the DLSS motion-vector path
+
+// DCS Control (0049): one HMD view's symbology in a frame's private copy
+// (dcsvr_symbology::EmissionView, checked): the view's fixed atlas sub-rect
+// origin, its output size, and this frame's window in its output pixels
+// (view pixel (window_x + i, window_y + j) is atlas texel (x + i, y + j)).
+// `present` false: nothing for this view this frame (not present, overflow,
+// or a record that does not check); the rest is then not read.
+struct D3D12HudSymbologyView {
+    bool present{};
+    std::uint32_t x{};
+    std::uint32_t y{};
+    std::uint32_t out_width{};
+    std::uint32_t out_height{};
+    std::uint32_t window_x{};
+    std::uint32_t window_y{};
+    std::uint32_t window_width{};
+    std::uint32_t window_height{};
+    std::uint32_t flags{}; // dcsvr_symbology::view_flags, for the log
+};
+
+// DCS Control (0049): where Quad Views put eye e's focus view (2 + e) in the
+// stereo eye image this frame: u0, v0, u1, v1, normalised (u right, v down),
+// from the published tangents (dcsvr_symbology::focus_rect). `layout` false:
+// not known this frame, and the eye's symbology is not used.
+struct D3D12HudSymbologyEye {
+    bool layout{};
+    std::array<float, 4> focus_rect{};
+};
+
+// DCS Control (0049): a frame's symbology (D3D12CockpitMaskFrame::hud_texture
+// and hud_class_texture hold its windows). Views 0 / 1 the periphery of the
+// left / right eye (1:1 over the stereo eye image), 2 / 3 their focus views;
+// Quad Views' edge blend from focus_smoothing and focus_shape
+// (dcsvr_symbology::focus_weight).
+struct D3D12HudSymbology {
+    std::array<D3D12HudSymbologyView, 4> views{};
+    std::array<D3D12HudSymbologyEye, 2> eyes{};
+    float focus_smoothing{};
+    float focus_shape{};
+    // emission_flags::alpha_valid: E.a is the symbols' coverage.
+    bool alpha_valid{};
+    std::uint32_t emission_flags{};
+    // Whether eye `eye` (0, 1) has symbology to take out this frame: a known
+    // focus layout and its periphery or its focus view present.
+    [[nodiscard]] bool eye_present(std::uint32_t eye) const noexcept {
+        return eye < 2U && eyes[eye].layout && (views[eye].present || views[2U + eye].present);
+    }
 };
 
 // DCS Control (0036): one eye's DCS motion vectors in a frame (R70 Stage 2,
@@ -433,6 +507,15 @@ public:
     std::array<D3D12DcsMotionView, 2> motion_views{};
     std::int64_t motion_previous_display_time{};
     std::uint32_t motion_slot_flags{};
+    // DCS Control (0049): with [ofxr] hud_symbology, the frame's HUD / helmet
+    // symbology: an R16G16B16A16_FLOAT copy of the emission atlas and an
+    // R8_UINT copy of its class atlas (the present views' windows only),
+    // copied with the mask and complete with it (ready_fence). `hud` false:
+    // none for this frame (the textures may hold an older frame's).
+    Microsoft::WRL::ComPtr<ID3D12Resource> hud_texture;
+    Microsoft::WRL::ComPtr<ID3D12Resource> hud_class_texture;
+    bool hud{};
+    D3D12HudSymbology hud_symbology{};
 
     // A submission that reads the texture completes at `value` of `fence`.
     void note_reader(ID3D12Fence* fence, std::uint64_t value) noexcept;
@@ -508,6 +591,26 @@ enum class CockpitMotionLookup : std::uint32_t {
     no_view = 13,            // no eye with a usable view (jitter unknown, bad rect or tangents)
     open_failed = 14,        // a shared handle did not open on this device
     no_texture = 15,         // the private copy could not be made
+};
+
+// DCS Control (0049): why the last frame with a mask got its HUD symbology or
+// not. Anything but `paired` is that frame without it: composed as before.
+// Values are logged.
+enum class CockpitHudLookup : std::uint32_t {
+    none = 0,
+    paired = 1,              // the frame's symbology, copied with its mask
+    off = 2,                 // [ofxr] hud_symbology is not on
+    no_block = 3,            // no symbology block (the export is off), or not yet looked for
+    header_busy = 4,         // the writer held the seqlock through every attempt
+    header_unusable = 5,     // inactive, other version, process, adapter or format
+    idle = 6,                // the producer idles (a heartbeat not fresh)
+    fence_mismatch = 7,      // not the mask's fence (one fence covers all)
+    generation_mismatch = 8, // made apart from the mask's textures
+    unpaired = 9,            // no symbology slot of this frame's index, seq and generation
+    late_commit = 10,        // committed without xrEndFrame's hook
+    no_view = 11,            // no view present (or every one overflowed), or no eye with a focus layout
+    open_failed = 12,        // a shared handle did not open on this device
+    no_texture = 13,         // the private copy could not be made
 };
 
 // DCS Control (0039): why the last slot_time() returned what it did. Values
@@ -609,6 +712,18 @@ struct CockpitMaskConsumerStats {
     // DCS Control (0044): acquires that found the export off with the
     // generation opened: the sets kept, nothing copied.
     std::uint64_t inactive_kept{};
+    // DCS Control (0049): the HUD symbology. Frames given it and those
+    // without (by any reason but `off`), the views present (per view) and
+    // overflowed (all views) in the frames looked at, frames whose slot had
+    // no focus layout, generations opened, heartbeats stored.
+    std::uint64_t hud_paired{};
+    std::uint64_t hud_misses{};
+    std::array<std::uint64_t, 4> hud_view_present{};
+    std::uint64_t hud_overflow{};
+    std::uint64_t hud_no_layout{};
+    std::uint64_t hud_generations_opened{};
+    std::uint64_t hud_heartbeats_stored{};
+    CockpitHudLookup hud_last{CockpitHudLookup::none};
 };
 
 struct CockpitMaskConsumerOptions {
@@ -652,11 +767,16 @@ struct CockpitMaskConsumerOptions {
     // block is, with a reader heartbeat of its own (the producer copies MVs
     // only while it and the mask's are fresh).
     bool dcs_motion{false};
+    // DCS Control (0049): [ofxr] hud_symbology. Also read the HUD / helmet
+    // symbology (Local\DcsVrSymbology_v1, the same suffix), opened only once
+    // the mask's block is, with a reader heartbeat of its own (the producer
+    // writes it only while it and the mask's are fresh).
+    bool hud_symbology{false};
     // DCS Control (0041): tests only. Makes one step of every copy fail as
     // it would on a broken device (the list's Reset, its Close, the queue's
     // Wait, the copy fence's Signal after the copy is queued), and is called
     // after a block's handles opened, before the header is read again (0
-    // mask, 1 depth, 2 motion).
+    // mask, 1 depth, 2 motion; DCS Control (0049): 3 symbology).
     static constexpr std::uint32_t kTestFailListReset = 1;
     static constexpr std::uint32_t kTestFailListClose = 2;
     static constexpr std::uint32_t kTestFailQueueWait = 3;

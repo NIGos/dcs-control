@@ -429,6 +429,29 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     (result=15): the first frame that paired a mask since. a= the time
     //     from the re-arm or recovery to that frame in ms, b= which (951 or
     //     15).
+    //   result=17 (DCS Control 0049), the HUD symbology's textures opened
+    //     (`[ofxr] hud_symbology`, Local\DcsVrSymbology_v1): a= the
+    //     generation, b= the atlas width (0-31) and height (32-63), c= the
+    //     header flags (0-31) and the emission flags (32-63, 8 = coverage
+    //     alpha valid).
+    //   result=18 (0049), a symbology handle did not open (once per
+    //     generation): a= the HRESULT, b= which (0-2 a slot's emission atlas,
+    //     3-5 its class atlas), c= the generation.
+    //   result=19 (0049), with result=3 under hud_symbology: what the frames
+    //     carried over those 10 s. a= frames given symbology (0-23), frames
+    //     without it (24-47), the last frame's lookup (48-55,
+    //     xrfg::CockpitHudLookup); b= frames with each view present: view 0
+    //     left periphery (0-15), 1 right periphery (16-31), 2 left focus
+    //     (32-47), 3 right focus (48-63); c= views that overflowed their
+    //     capacity (0-15, left alone), frames without a focus layout (16-31),
+    //     the symbology generations opened (32-63).
+    //   result=20 (0049), with result=19: what the synthesis did with it. a=
+    //     views taken out of both real frames and put back; b= views left as
+    //     before (one frame of the pair without symbology there, or the
+    //     reason below); c= synthetic views given the previous frame's
+    //     symbology (0-23), the current frame's (24-47), the last fallback
+    //     reason (48-55: 0 none, 1 no sRGB view of the images, 2 the passes
+    //     or a clean copy could not be made, 3 the DLSS motion-vector path).
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second

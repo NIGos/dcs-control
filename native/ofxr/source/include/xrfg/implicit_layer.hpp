@@ -187,6 +187,14 @@ struct ConfiguredNvidiaOptions {
 // missing. Read once per session.
 [[nodiscard]] bool read_dcs_motion(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0049). `[ofxr] hud_symbology`: with cockpit_mask, also read the
+// HUD / helmet symbology the engine module shares beside the mask
+// (Local\DcsVrSymbology_v1), take it out of the real frames before the
+// optical flow and the composition and put the nearest frame's back into
+// each generated frame. Off (0) by default and when the key is missing. Read
+// once per session.
+[[nodiscard]] bool read_hud_symbology(
+    const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0037). `[ofxr] content_time_fraction`: place each synthetic
 // in the application's content time - its slot less the real frames' latency,
 // between the two frames' starts - instead of by the display times the
