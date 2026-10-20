@@ -1097,6 +1097,18 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
     const bool enough = stats.judged_samples >= config_.min_samples;
     if (level_ == 2) {
         const bool missed = step.late_episodes >= config_.up_late_episodes;
+        if ((missed ||
+                (enough &&
+                    stats.judged > fraction_of(config_.up_fraction, two_periods))) &&
+            !three_allowed_) {
+            // DCS Control (0034): due, but there is no slot for a frame of
+            // three yet: 2 holds (and 1X is not entered from a frame this
+            // heavy either).
+            step.three_held = true;
+            one_fit_since_ = -1;
+            fill(step);
+            return step;
+        }
         if (missed ||
             (enough &&
              stats.judged > fraction_of(config_.up_fraction, two_periods))) {

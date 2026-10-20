@@ -5390,6 +5390,7 @@ int main() {
         test_in_place_history_matches_copies(fixture); // DCS VR Control (0008)
         test_visibility_mask_draws_only_the_visible_area(fixture); // 0008
         test_cockpit_mask_composition(fixture); // DCS Control (0031)
+        test_focus_edge_band(fixture); // DCS Control (0034)
         test_synthesis_on_a_dedicated_queue(fixture);
         test_double_wide_single_slice_views(fixture);
         test_stereo_motion_synthesis_beats_same_pixel_blend(fixture);
@@ -5467,6 +5468,9 @@ int main() {
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
             test_cockpit_mask_composition( // DCS Control (0031)
+                nvidia_fixture,
+                xrfg::D3D12OpticalFlowBackend::nvidia);
+            test_focus_edge_band( // DCS Control (0034)
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
             test_stereo_motion_synthesis_beats_same_pixel_blend(

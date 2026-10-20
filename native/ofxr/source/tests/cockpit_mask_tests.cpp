@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -295,20 +296,26 @@ public:
         record.qpcCommit = qpc_now();
         record.flags = cm::slot_flags::valid | cm::slot_flags::display_time;
         record.viewMask = view_mask;
-        for (int view = 0; view < 2; ++view) {
+        // DCS Control (0034): views 2 and 3 (the focus insets) with
+        // view_mask's bits 2 and 3, their tangents from focus_tan_ (their
+        // rects alias the periphery's: only the tangents are read).
+        for (int view = 0; view < cm::max_views; ++view) {
             cm::MaskView& entry = record.view[view];
-            entry.flags = (view_mask & (1U << view)) != 0 ? cm::view_flags::valid | cm::view_flags::stencil : 0U;
-            entry.x = static_cast<std::uint32_t>(view) * kViewWidth;
+            const bool focus = view >= 2;
+            entry.flags = (view_mask & (1U << view)) != 0
+                ? cm::view_flags::valid | cm::view_flags::stencil | (focus ? cm::view_flags::focus : 0U)
+                : 0U;
+            entry.x = static_cast<std::uint32_t>(view % 2) * kViewWidth;
             entry.y = 0;
             entry.w = kViewWidth;
             entry.h = kAtlasHeight;
             entry.srcW = kViewWidth * 2;
             entry.srcH = kAtlasHeight * 2;
             entry.divisor = 2;
-            entry.fovTan[0] = -1.0F;
-            entry.fovTan[1] = 1.0F;
-            entry.fovTan[2] = 0.8F;
-            entry.fovTan[3] = -0.8F;
+            entry.fovTan[0] = focus ? focus_tan_[0] : -1.0F;
+            entry.fovTan[1] = focus ? focus_tan_[1] : 1.0F;
+            entry.fovTan[2] = focus ? focus_tan_[2] : 0.8F;
+            entry.fovTan[3] = focus ? focus_tan_[3] : -0.8F;
         }
         header_.newestMaskSeq = mask_seq_;
         header_.newestSlot = static_cast<std::uint32_t>(slot);
@@ -335,6 +342,8 @@ public:
     cm::Header header_{};
     std::vector<std::uint8_t> last_pattern_;
     ComPtr<ID3D12Fence> release_fence_;
+    // DCS Control (0034): the focus views' tangents commit() writes.
+    std::array<float, 4> focus_tan_{-0.3F, 0.25F, 0.2F, -0.35F};
 
 private:
     void close_handles(bool keep = false) {
@@ -566,6 +575,103 @@ void test_heartbeat_is_throttled(Gpu& gpu) {
     std::cout << "cockpit mask: the heartbeat is stored at most every 250 ms\n";
 }
 
+// DCS Control (0034): the focus views' tangents come with the frame (views 2
+// and 3, when the producer exports them), per eye; and every frame points at
+// the consumer's counters.
+void test_focus_views_and_counters(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"focus");
+    FakeProducer producer(gpu, suffix);
+    xrfg::CockpitMaskConsumer consumer;
+    require_hresult(consumer.initialize(gpu.device.Get(), {}, test_options(suffix)), "consumer initialize");
+    std::uint64_t seq = producer.commit(5000, 255, 15U);
+    producer.signal(seq);
+    const auto both = consumer.acquire(5000);
+    require(both != nullptr && both->focus[0].valid && both->focus[1].valid &&
+            both->focus[0].fov_tan == producer.focus_tan_ && both->focus[1].fov_tan == producer.focus_tan_,
+        "focus: both eyes' insets and their tangents");
+    require(both->counters != nullptr, "focus: the frame points at the counters");
+    seq = producer.commit(5001, 255, 3U);
+    producer.signal(seq);
+    const auto none = consumer.acquire(5001);
+    require(none != nullptr && !none->focus[0].valid && !none->focus[1].valid,
+        "focus: none without the focus views");
+    require(none->counters == both->counters, "focus: one set of counters for every frame");
+    seq = producer.commit(5002, 255, 7U);
+    producer.signal(seq);
+    const auto left = consumer.acquire(5002);
+    require(left != nullptr && left->focus[0].valid && !left->focus[1].valid, "focus: the left inset alone");
+    producer.focus_tan_ = {0.4F, 0.2F, 0.2F, -0.2F}; // right < left: unusable
+    seq = producer.commit(5003, 255, 15U);
+    producer.signal(seq);
+    const auto bad = consumer.acquire(5003);
+    require(bad != nullptr && !bad->focus[0].valid && !bad->focus[1].valid, "focus: unusable tangents are not taken");
+    std::cout << "cockpit mask: the focus insets' tangents and the pair counters\n";
+}
+
+// DCS Control (0034): the cockpit's parallax between two real frames
+// (xrfg::cockpit_parallax_pixels) and the focus edge's move
+// (xrfg::focus_edge_motion_pixels).
+void test_parallax_and_focus_math() {
+    const auto within = [](float a, float b, float tolerance) { return std::abs(a - b) <= tolerance; };
+    xrfg::Pose previous{};
+    xrfg::Pose current{};
+    // Tangents -1..1 over 1000 px: 500 px per unit of tangent.
+    const std::array<float, 4> square{-1.0F, 1.0F, 1.0F, -1.0F};
+    require(xrfg::cockpit_parallax_pixels(previous, current, square, 1000.0F, 1000.0F) == 0.0F,
+        "parallax: none for a still head");
+    current.position.x = 0.003F;
+    require(within(xrfg::cockpit_parallax_pixels(previous, current, square, 1000.0F, 1000.0F),
+                0.003F * 500.0F / 0.6F, 1.0e-3F),
+        "parallax: 3 mm across the view axis at 0.6 m");
+    current.position = {0.0F, -0.002F, 0.0F};
+    require(within(xrfg::cockpit_parallax_pixels(previous, current, square, 1000.0F, 1000.0F),
+                0.002F * 500.0F / 0.6F, 1.0e-3F),
+        "parallax: vertical as well");
+    // 0.1 mm: under the 0.5 px the rule allows.
+    current.position = {0.0001F, 0.0F, 0.0F};
+    require(xrfg::cockpit_parallax_pixels(previous, current, square, 1000.0F, 1000.0F) <
+            xrfg::kCockpitParallaxLimitPixels,
+        "parallax: a tenth of a millimetre is under the limit");
+    // Along the axis: the widest tangent's corner moves the most.
+    current.position = {0.0F, 0.0F, -0.003F};
+    require(within(xrfg::cockpit_parallax_pixels(previous, current, square, 1000.0F, 1000.0F),
+                0.003F * std::sqrt(2.0F) * 500.0F / 0.6F, 1.0e-2F),
+        "parallax: along the view axis, at the widest corner");
+    // In the current view's own frame: turned 90 degrees about y, a move
+    // along tracking x is along its axis.
+    const float half = std::sqrt(0.5F);
+    current.orientation = {0.0F, half, 0.0F, half};
+    current.position = {0.003F, 0.0F, 0.0F};
+    require(within(xrfg::cockpit_parallax_pixels(previous, current, square, 1000.0F, 1000.0F),
+                0.003F * std::sqrt(2.0F) * 500.0F / 0.6F, 1.0e-2F),
+        "parallax: the translation is taken in the current view's frame");
+    // R68's neck pivot: 100 deg/s with the eyes 9 cm from the yaw axis is
+    // 0.157 m/s, 3.49 mm a pair in 2X at 90 Hz; at 46 px/deg (2636 px per
+    // unit of tangent at the centre) that is 15.3 px at 0.6 m.
+    current = {};
+    current.position.x = 0.157F * 0.0222F;
+    require(within(xrfg::cockpit_parallax_pixels(previous, current, square, 5272.0F, 5272.0F), 15.3F, 0.2F),
+        "parallax: R68's 15 px for a 100 deg/s turn");
+    require(xrfg::cockpit_parallax_pixels(previous, current, {1.0F, -1.0F, 1.0F, -1.0F}, 1000.0F, 1000.0F) == 0.0F,
+        "parallax: an unusable view gives none");
+
+    const std::array<float, 4> identity{0.0F, 0.0F, 0.0F, 1.0F};
+    const std::array<float, 4> inset{-0.3F, 0.3F, 0.3F, -0.3F};
+    require(xrfg::focus_edge_motion_pixels(inset, inset, identity, square, 1000.0F, 1000.0F) == 0.0F,
+        "focus: an inset that stayed has not moved");
+    const std::array<float, 4> moved{-0.29F, 0.31F, 0.3F, -0.3F};
+    require(within(xrfg::focus_edge_motion_pixels(inset, moved, identity, square, 1000.0F, 1000.0F), 5.0F, 1.0e-2F),
+        "focus: the gaze moved the inset by 0.01 (5 px)");
+    // The head turned 1 degree with the gaze still: the same inset in each
+    // frame's own tangents, moved on the pre-warped pair.
+    const float angle = 0.5F * 3.14159265F / 180.0F;
+    const std::array<float, 4> turned{0.0F, std::sin(angle), 0.0F, std::cos(angle)};
+    require(xrfg::focus_edge_motion_pixels(inset, inset, turned, square, 1000.0F, 1000.0F) >
+            xrfg::kFocusEdgeMovedPixels,
+        "focus: a head turn moves the inset on the pre-warped pair");
+    std::cout << "cockpit mask: the parallax and focus edge figures\n";
+}
+
 // `[ofxr] cockpit_mask`: 1 on, missing or anything else off; and
 // `nvidia_occlusion_aware` takes 3.
 void test_ini() {
@@ -579,14 +685,32 @@ void test_ini() {
     const bool missing = xrfg::implicit_layer::read_cockpit_mask(directory);
     // DCS Control (0033): and [ofxr] fast_composition, off unless 1.
     const bool fast_missing = xrfg::implicit_layer::read_fast_composition(directory);
+    // DCS Control (0034): and [ofxr] lazy_synthetic_slot, on unless 0.
+    const bool lazy_missing = xrfg::implicit_layer::read_lazy_synthetic_slot(directory);
     write("[ofxr]\ncockpit_mask=1\nnvidia_occlusion_aware=3\nfast_composition=1\n");
     const bool on = xrfg::implicit_layer::read_cockpit_mask(directory);
     const auto level = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
     const bool fast_on = xrfg::implicit_layer::read_fast_composition(directory);
-    write("[ofxr]\ncockpit_mask=0\nnvidia_occlusion_aware=4\nfast_composition=0\n");
+    write("[ofxr]\ncockpit_mask=0\nnvidia_occlusion_aware=4\nfast_composition=0\nlazy_synthetic_slot=0\n");
     const bool off = xrfg::implicit_layer::read_cockpit_mask(directory);
     const auto out_of_range = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
     const bool fast_off = xrfg::implicit_layer::read_fast_composition(directory);
+    const bool lazy_off = xrfg::implicit_layer::read_lazy_synthetic_slot(directory);
+    require(lazy_missing && !lazy_off, "ini: lazy_synthetic_slot is on unless 0");
+    // DCS Control (0034): [ofxr] cockpit_parallax_limit, 0.5 px unless a
+    // usable number is given (0: the gate off).
+    const float limit_missing = xrfg::implicit_layer::read_cockpit_parallax_limit(directory);
+    write("[ofxr]\ncockpit_parallax_limit=2.5\n");
+    const float limit_set = xrfg::implicit_layer::read_cockpit_parallax_limit(directory);
+    write("[ofxr]\ncockpit_parallax_limit=0\n");
+    const float limit_off = xrfg::implicit_layer::read_cockpit_parallax_limit(directory);
+    write("[ofxr]\ncockpit_parallax_limit=fast\n");
+    const float limit_bad = xrfg::implicit_layer::read_cockpit_parallax_limit(directory);
+    write("[ofxr]\ncockpit_parallax_limit=-1\n");
+    const float limit_negative = xrfg::implicit_layer::read_cockpit_parallax_limit(directory);
+    require(limit_missing == 0.5F && limit_set == 2.5F && limit_off == 0.0F && limit_bad == 0.5F &&
+            limit_negative == 0.5F && xrfg::implicit_layer::read_cockpit_parallax_limit({}) == 0.5F,
+        "ini: cockpit_parallax_limit");
     std::error_code ignored;
     std::filesystem::remove_all(directory, ignored);
     require(!missing && on && !off && !xrfg::implicit_layer::read_cockpit_mask({}),
@@ -602,10 +726,12 @@ void test_ini() {
 int main() {
     try {
         test_ini();
+        test_parallax_and_focus_math(); // DCS Control (0034)
         Gpu gpu;
         test_missing_block_retries_once_a_second(gpu);
         test_pairing_gpu_wait_release_and_heartbeat(gpu);
         test_heartbeat_is_throttled(gpu);
+        test_focus_views_and_counters(gpu); // DCS Control (0034)
         test_stall_stops_the_heartbeat(gpu);
         std::cout << "cockpit mask consumer tests passed\n";
         return 0;

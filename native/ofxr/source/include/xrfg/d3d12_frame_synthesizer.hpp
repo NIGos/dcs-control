@@ -208,6 +208,12 @@ struct D3D12NvidiaOpticalFlowOptions {
     // same image for less GPU time. Without it the composition is exactly as
     // before.
     bool fast_composition{};
+    // DCS Control (0034): [ofxr] cockpit_parallax_limit. With a cockpit mask
+    // bound, an eye whose cockpit parallax between the pair's two real frames
+    // (xrfg::cockpit_parallax_pixels) is over this many output pixels has the
+    // mask's same-pixel rule off: its masked pixels take the flow. 0: the
+    // rule as 0031 had it, whatever the head did.
+    float cockpit_parallax_limit_pixels{kCockpitParallaxLimitPixels};
 };
 
 // A second synthetic produced from the same pair, for a session that hands
@@ -371,6 +377,13 @@ public:
     // for the frame's copy; nothing waits on the CPU. Consumed by the next
     // submission. Without one the composition is as before.
     void set_cockpit_mask(std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept;
+
+    // DCS Control (0034): more synthetic destination images, after the ones
+    // initialize took (a second synthetic slot made when it is first needed):
+    // they take the next flat indices, in the order given. The same checks
+    // as initialize's; on failure nothing changes. Between submissions.
+    [[nodiscard]] HRESULT add_synthetic_destinations(
+        std::span<ID3D12Resource* const> synthetic_destination_images) noexcept;
 
     // Caller excludes presenter use and new history captures. Keeps XR destinations.
     [[nodiscard]] HRESULT reconfigure(D3D12OpticalFlowBackend backend,

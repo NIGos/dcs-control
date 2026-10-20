@@ -1020,6 +1020,19 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-frame-gen"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_frame_gen.cmake")
         set_tests_properties(xrfg_layer_adaptive_frame_gen PROPERTIES TIMEOUT 120)
+        # DCS Control (0034): adaptive at the shallow depth, starting in 2X:
+        # the synthetic ring's second slot is made only when 3X first needs
+        # it, and 3X starts only once it is in (one synthetic slot while 2X
+        # holds: xrfg_layer_adaptive_2x_*).
+        add_test(
+            NAME xrfg_layer_adaptive_lazy_slot
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DADAPTIVE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive_lazy.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-lazy-slot"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_lazy_slot.cmake")
+        set_tests_properties(xrfg_layer_adaptive_lazy_slot PROPERTIES TIMEOUT 120)
         # DCS Control (0032): the same with `adaptive_cadence=0` written out:
         # whole-mode 2X/3X exactly as with no key.
         add_test(

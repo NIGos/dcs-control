@@ -173,6 +173,22 @@ struct ConfiguredNvidiaOptions {
 // (0) by default and when the key is missing. Read once per session.
 [[nodiscard]] bool read_cockpit_mask(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0034). `[ofxr] lazy_synthetic_slot`: adaptive 2X/3X at the
+// shallow depth makes the synthetic ring's second slot (one more private
+// swapchain per application swapchain) only when 3X, or adaptive cadence's
+// frame of three, first needs it, on a thread of its own; 3X waits at 2X
+// until it is there. On (1) by default; 0 makes both slots at arming, as
+// before. Read once per session.
+[[nodiscard]] bool read_lazy_synthetic_slot(
+    const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0034). `[ofxr] cockpit_parallax_limit`: the cockpit's
+// worst-case parallax between two real frames (at 0.6 m, in output pixels)
+// over which the cockpit mask's same-pixel rule is off for that eye and pair
+// (xrfg::cockpit_parallax_pixels). 0.5 by default (also for a missing or
+// unreadable value); 0 turns the gate off (0031's rule as it was). Read once
+// per session.
+[[nodiscard]] float read_cockpit_parallax_limit(
+    const std::filesystem::path& module_directory) noexcept;
 
 // DCS Control (0033). `[ofxr] fast_composition`: the NVIDIA composition
 // composes still tiles directly, to the same image

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <array>
+#include <cmath>
 #include <cwchar>
 #include <system_error>
 #include <vector>
@@ -329,6 +330,35 @@ std::uint32_t read_nvidia_occlusion_aware(
 // DCS Control (0031).
 bool read_cockpit_mask(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"cockpit_mask", false);
+}
+
+// DCS Control (0034).
+bool read_lazy_synthetic_slot(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"lazy_synthetic_slot", true);
+}
+
+float read_cockpit_parallax_limit(const std::filesystem::path& module_directory) noexcept {
+    constexpr float kDefault = 0.5F;
+    try {
+        if (module_directory.empty()) {
+            return kDefault;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        std::array<wchar_t, 32> value{};
+        const DWORD length = GetPrivateProfileStringW(L"ofxr", L"cockpit_parallax_limit", L"",
+            value.data(), static_cast<DWORD>(value.size()), ini_path.c_str());
+        if (length == 0 || length >= value.size() - 1) {
+            return kDefault;
+        }
+        wchar_t* end = nullptr;
+        const float parsed = std::wcstof(value.data(), &end);
+        if (end == value.data() || !std::isfinite(parsed) || parsed < 0.0F || parsed > 10000.0F) {
+            return kDefault;
+        }
+        return parsed;
+    } catch (...) {
+        return kDefault;
+    }
 }
 
 // DCS Control (0033).

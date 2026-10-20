@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <optional>
@@ -147,6 +148,11 @@ struct CockpitMaskConsumer::Impl {
     std::uint64_t last_presence_log_ms{};
     std::uint64_t last_stats_log_ms{};
     CockpitMaskConsumerStats stats_at_log{};
+    // DCS Control (0034): what the synthesis did with the masks (every frame
+    // handed out points here), logged and started over with the ten second
+    // counters.
+    std::shared_ptr<CockpitMaskPairCounters> pair_counters =
+        std::make_shared<CockpitMaskPairCounters>();
     mutable std::mutex mutex;
 
     ~Impl() {
@@ -523,6 +529,23 @@ struct CockpitMaskConsumer::Impl {
             right = std::max(right, view.x + view.w);
             bottom = std::max(bottom, view.y + view.h);
         }
+        // DCS Control (0034): the focus views' tangents (2 left, 3 right),
+        // where the producer exports them; their texels are not needed.
+        std::array<D3D12CockpitFocusView, 2> focus{};
+        for (int eye = 0; eye < 2; ++eye) {
+            const int focus_view = 2 + eye;
+            if (!cm::view_usable(header, slot, focus_view)) {
+                continue;
+            }
+            const cm::MaskView& view = source.view[focus_view];
+            if (!(view.fovTan[1] > view.fovTan[0]) || !(view.fovTan[2] > view.fovTan[3]) ||
+                !std::isfinite(view.fovTan[0]) || !std::isfinite(view.fovTan[1]) ||
+                !std::isfinite(view.fovTan[2]) || !std::isfinite(view.fovTan[3])) {
+                continue;
+            }
+            focus[eye].valid = true;
+            focus[eye].fov_tan = {view.fovTan[0], view.fovTan[1], view.fovTan[2], view.fovTan[3]};
+        }
         if (!views[0].valid && !views[1].valid) {
             signal_release(header.newestMaskSeq);
             return CockpitMaskLookup::no_view;
@@ -575,6 +598,8 @@ struct CockpitMaskConsumer::Impl {
         frame.ready_fence = copy_fence;
         frame.ready_value = copy_value;
         frame.views = views;
+        frame.focus = focus; // DCS Control (0034)
+        frame.counters = pair_counters;
         frame.display_time = display_time;
         frame.mask_seq = source.maskSeq;
         last_frame = entry->frame;
@@ -633,6 +658,15 @@ struct CockpitMaskConsumer::Impl {
                         (saturate16(stats.stale - stats_at_log.stale) << 16U) |
                         (saturate16(stats.other_misses - stats_at_log.other_misses) << 32U) |
                         (static_cast<std::uint64_t>(result) << 48U));
+                // DCS Control (0034): and what the synthesis did with them.
+                if (pair_counters) {
+                    const std::uint64_t eyes = pair_counters->eyes.exchange(0);
+                    const std::uint64_t skips = pair_counters->parallax_skips.exchange(0);
+                    const std::uint64_t band = pair_counters->focus_band_eyes.exchange(0);
+                    const std::uint64_t largest =
+                        pair_counters->parallax_max_centipixels.exchange(0);
+                    log(7, eyes, skips, saturate16(band) | (std::min<std::uint64_t>(largest, 0xffffffffULL) << 32U));
+                }
             }
             last_stats_log_ms = now_ms;
             stats_at_log = stats;

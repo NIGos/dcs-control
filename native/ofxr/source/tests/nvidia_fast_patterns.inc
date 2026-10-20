@@ -306,7 +306,10 @@ StereoPattern synthesize_nvidia_pair(D3D12WarpFixture& fixture, const StereoPatt
     const xrfg::D3D12NvidiaOpticalFlowOptions& options,
     const std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2>& cockpit_mask = {},
     xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::nvidia,
-    bool cockpit_mask_session = true) {
+    bool cockpit_mask_session = true,
+    // DCS Control (0034): the previous capture's views, where they differ
+    // from the current one's (a head that moved between the two).
+    const ReprojectionViews* previous_views = nullptr) {
     std::array<ComPtr<ID3D12Resource>, 2> sources{
         create_source_texture(fixture, width, height), create_source_texture(fixture, width, height)};
     auto current = create_source_texture(fixture, width, height);
@@ -332,7 +335,8 @@ StereoPattern synthesize_nvidia_pair(D3D12WarpFixture& fixture, const StereoPatt
     require_hresult(history->capture(0, &ca), "occlusion A");
     require_hresult(history->commit(ca), "occlusion commit A");
     synth.set_cockpit_mask(cockpit_mask[0]); // DCS Control (0031)
-    require_hresult(synth.submit_prime(ca, views, 0, &output), "occlusion prime");
+    require_hresult(synth.submit_prime(ca, previous_views != nullptr ? *previous_views : views, 0, &output),
+        "occlusion prime");
     fixture.execute_and_wait([](ID3D12GraphicsCommandList*) {});
     require_hresult(history->capture(1, &cb), "occlusion B");
     require_hresult(history->commit(cb), "occlusion commit B");
@@ -489,6 +493,179 @@ void test_cockpit_mask_composition(D3D12WarpFixture& fixture,
             "cockpit mask: the patch is not composed along the flow without the mask");
         require(mae_masked <= mae_none * 1.02 + 0.01, "cockpit mask: the rest of the image is worse");
     }
+
+    // DCS Control (0034): the cockpit's parallax gate. A head that moved
+    // less than the rule allows (0.05 mm: 0.01 px at 0.6 m here) leaves the
+    // masked composition byte for byte as a still head's. One that leaned 2 cm
+    // (5.5 px) composes a masked pixel along its own flow where that stays in
+    // the cockpit and agrees at its ends: the patch (which does move) comes
+    // no further from the true middle frame than the frames at the very
+    // pixel, the thin bars (whose flow, if any, is the world's) are still
+    // the frames at the very pixel, and the rest is no worse.
+    const auto still = run({mask, mask});
+    ReprojectionViews nudged = views;
+    for (auto& view : nudged) {
+        view.pose.position.x -= 0.00005F;
+    }
+    require(synthesize_nvidia_pair(fixture, previous, current, width, height, options, {mask, mask}, backend,
+                true, &nudged) == still,
+        "cockpit parallax: a head still within the limit changes the composition");
+    ReprojectionViews leaned = views;
+    for (auto& view : leaned) {
+        view.pose.position.x -= 0.02F;
+    }
+    const auto leaned_masked = synthesize_nvidia_pair(
+        fixture, previous, current, width, height, options, {mask, mask}, backend, true, &leaned);
+    // [ofxr] cockpit_parallax_limit=0: the gate off, 0031's rule whatever the
+    // head did (the camera mapping is rotation alone: as a still head).
+    xrfg::D3D12NvidiaOpticalFlowOptions ungated = options;
+    ungated.cockpit_parallax_limit_pixels = 0.0F;
+    require(synthesize_nvidia_pair(fixture, previous, current, width, height, ungated, {mask, mask}, backend,
+                true, &leaned) == still,
+        "cockpit parallax: the gate is not off with a limit of 0");
+    const auto leaned_none = synthesize_nvidia_pair(
+        fixture, previous, current, width, height, options, {}, backend, true, &leaned);
+    std::vector<std::uint8_t> patch_inside(cockpit.size(), 0);
+    for (UINT y = 76; y < 108; ++y) {
+        for (UINT x = 76; x < 108; ++x) {
+            patch_inside[static_cast<std::size_t>(y) * width + x] = 1;
+        }
+    }
+    const int leaned_inside = worst_on(leaned_masked, leaned_none, patch_inside);
+    const double leaned_rest = masked_mae(leaned_masked, middle, width, height, rest);
+    const double leaned_rest_none = masked_mae(leaned_none, middle, width, height, rest);
+    std::cout << "cockpit parallax ("
+              << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX")
+              << "): leaned 2 cm, patch against the unmasked composition worst " << leaned_inside
+              << ", patch against the same pixel worst " << worst_on(leaned_masked, same_pixel, patch_inside)
+              << " (still head " << worst_on(still, same_pixel, patch_inside) << "); the still bars worst "
+              << worst_on(leaned_masked, middle, cockpit) << " (unmasked " << worst_on(leaned_none, middle, cockpit)
+              << "); the rest mae "
+              << leaned_rest << " (without a mask " << leaned_rest_none << ")" << std::endl;
+    const double leaned_patch = masked_mae(leaned_masked, middle, width, height, patch_inside);
+    const double still_patch = masked_mae(still, middle, width, height, patch_inside);
+    std::cout << "cockpit parallax: the patch against the true middle frame mae " << leaned_patch
+              << " leaned, " << still_patch << " still head (the same pixel)" << std::endl;
+    require(leaned_patch <= still_patch + 1.0e-9,
+        "cockpit parallax: a translated eye's masked pixels are no closer to the middle frame");
+    // Where the flow left the cockpit (the thin bars, whose flow is the
+    // world's on the optical-flow engine) the frames at the very pixel stay;
+    // where it ends within the dilated mask beside a bar, its ends agree
+    // with the bar within the rule's test (a few levels of the bilinear
+    // sample at the bar's edge), never the world's 113.
+    require(worst_on(leaned_masked, middle, cockpit) <= 8,
+        "cockpit parallax: a thin still cockpit part takes the world's flow");
+    require(leaned_rest <= leaned_rest_none * 1.02 + 0.01, "cockpit parallax: the rest of the image is worse");
+}
+
+// DCS Control (0034): the moving focus edge. A still, textured world under
+// Quad Views' focus inset (brighter here), which the gaze moved 12 px right
+// and 6 px down between the two captures: a brightness edge that moves while
+// nothing in the scene does. With both frames' insets given (as the cockpit
+// mask's focus views carry them) the flow's confidence is lowered within 3 %
+// of the width of both edges: there the composition comes no further from
+// the two frames at the very pixel than without, and everywhere else it is
+// byte for byte the composition without them. Without one frame's inset, or
+// with insets that did not move, nothing changes at all.
+void test_focus_edge_band(D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
+    constexpr UINT width = 320, height = 240;
+    const ReprojectionViews views = make_reprojection_views();
+    struct Inset {
+        int left, top, right, bottom; // pixel edges
+    };
+    const Inset inset_a{100, 70, 200, 160};
+    const Inset inset_b{112, 76, 212, 166};
+    const auto scene = [&](const Inset& inset) {
+        StereoPattern image;
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            auto& bytes = image[eye];
+            bytes.resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+            for (UINT y = 0; y < height; ++y) {
+                for (UINT x = 0; x < width; ++x) {
+                    auto texel = occlusion_texture(double(x), double(y), 0);
+                    const bool inside = int(x) >= inset.left && int(x) < inset.right && int(y) >= inset.top &&
+                        int(y) < inset.bottom;
+                    if (inside) {
+                        for (auto& c : texel) c = static_cast<std::uint8_t>(std::min(255, int(c) + 40));
+                    }
+                    const std::size_t i = (static_cast<std::size_t>(y) * width + x) * kBytesPerPixel;
+                    bytes[i] = texel[0];
+                    bytes[i + 1] = texel[1];
+                    bytes[i + 2] = texel[2];
+                    bytes[i + 3] = 255;
+                }
+            }
+        }
+        return image;
+    };
+    const auto previous = scene(inset_a);
+    const auto current = scene(inset_b);
+    const auto tangents_of = [&](const Inset& inset, UINT eye) {
+        const auto& fov = views[eye].fov;
+        const float left = std::tan(fov.angle_left), right = std::tan(fov.angle_right);
+        const float up = std::tan(fov.angle_up), down = std::tan(fov.angle_down);
+        return std::array<float, 4>{left + (right - left) * float(inset.left) / float(width),
+            left + (right - left) * float(inset.right) / float(width),
+            up + (down - up) * float(inset.top) / float(height),
+            up + (down - up) * float(inset.bottom) / float(height)};
+    };
+    // No cockpit in view: an empty mask, carrying the insets.
+    const auto frame_with = [&](const Inset* inset) {
+        auto frame = make_cockpit_mask_frame(fixture, width, height, {}, 2, views);
+        for (UINT eye = 0; eye < kEyeCount && inset != nullptr; ++eye) {
+            frame->focus[eye].valid = true;
+            frame->focus[eye].fov_tan = tangents_of(*inset, eye);
+        }
+        return frame;
+    };
+    const xrfg::D3D12NvidiaOpticalFlowOptions options{};
+    const auto run = [&](std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> frames) {
+        return synthesize_nvidia_pair(fixture, previous, current, width, height, options, frames, backend);
+    };
+    const auto without = run({frame_with(nullptr), frame_with(nullptr)});
+    const auto with = run({frame_with(&inset_a), frame_with(&inset_b)});
+    require(run({frame_with(nullptr), frame_with(&inset_b)}) == without,
+        "focus band: one frame's inset alone changes the composition");
+    require(run({frame_with(&inset_b), frame_with(&inset_b)}) == without,
+        "focus band: an inset that did not move changes the composition");
+    // The band: within 3 % of the width (9.6 px) of either outline, and the
+    // mask's cell (4 px) beyond, where its texel may reach.
+    const float reach = xrfg::kFocusBandFraction * float(width) + 6.0F;
+    const auto outline_distance = [](const Inset& inset, float x, float y) {
+        const float cx = 0.5F * float(inset.left + inset.right), cy = 0.5F * float(inset.top + inset.bottom);
+        const float qx = std::abs(x - cx) - 0.5F * float(inset.right - inset.left);
+        const float qy = std::abs(y - cy) - 0.5F * float(inset.bottom - inset.top);
+        const float outside = std::sqrt(std::max(qx, 0.0F) * std::max(qx, 0.0F) + std::max(qy, 0.0F) * std::max(qy, 0.0F));
+        return outside + std::abs(std::min(std::max(qx, qy), 0.0F));
+    };
+    std::vector<std::uint8_t> band(static_cast<std::size_t>(width) * height, 0), away(band.size(), 0);
+    for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) {
+            const float px = float(x) + 0.5F, py = float(y) + 0.5F;
+            const float distance = std::min(outline_distance(inset_a, px, py), outline_distance(inset_b, px, py));
+            band[static_cast<std::size_t>(y) * width + x] = distance <= reach ? 1 : 0;
+            away[static_cast<std::size_t>(y) * width + x] = distance > reach ? 1 : 0;
+        }
+    }
+    const StereoPattern same_pixel = midpoint_pattern(previous, current);
+    const double band_with = masked_mae(with, same_pixel, width, height, band);
+    const double band_without = masked_mae(without, same_pixel, width, height, band);
+    int away_worst = 0;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        for (std::size_t at = 0; at < away.size(); ++at) {
+            if (away[at] == 0) continue;
+            for (UINT c = 0; c < 3; ++c) {
+                away_worst = std::max(away_worst,
+                    std::abs(int(with[eye][at * kBytesPerPixel + c]) - int(without[eye][at * kBytesPerPixel + c])));
+            }
+        }
+    }
+    std::cout << "focus band (" << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX")
+              << "): about the moving edge, from the same pixel mae " << band_with << " (without the insets "
+              << band_without << "); away from it, against without, worst " << away_worst << std::endl;
+    require(away_worst == 0, "focus band: the composition changed away from the moving edge");
+    require(band_with <= band_without + 1.0e-9, "focus band: the moving edge is composed further from the frames");
 }
 
 // The moving-edge region: where the foreground covers a pixel at some of the

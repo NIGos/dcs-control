@@ -1349,6 +1349,21 @@ struct SessionState {
     // the session move between them without making a swapchain. Cleared
     // with the ring by fall_back_to_shallow_pipeline.
     bool two_slot_synthetic_ring{};
+    // DCS Control (0034): the ring's second synthetic slot is made only when
+    // first needed (`[ofxr] lazy_synthetic_slot`, on by default): set at
+    // creation for adaptive 2X/3X at the shallow depth on a D3D12 binding (the
+    // D3D11 bridge's included), whose 2X uses one slot only. The deeper
+    // pipeline uses both at 2X already and a session that starts in 3X needs
+    // both at once: those make both at arming, as before. Wanted latches at
+    // the first need (every generation then gets its slot; one armed later
+    // makes both at once); ready_all once every generation has it. Failed: a
+    // creation was refused, and 3X stays out of reach for the session.
+    bool lazy_second_synthetic{};
+    std::atomic<bool> second_synthetic_wanted{false};
+    std::atomic<bool> second_synthetic_ready_all{false};
+    std::atomic<bool> second_synthetic_failed{false};
+    // The xrEndFrame thread: a held switch has been logged (once per wait).
+    bool second_synthetic_hold_logged{};
     // The switch can be followed live: a binding 3X covers, and a ring it
     // fits in.
     bool triple_switchable{};
@@ -2267,6 +2282,10 @@ constexpr std::size_t kSyntheticSlotCountShallow = 1;
 constexpr std::size_t kSyntheticSlotCountDeep = 2;
 constexpr std::size_t kPrivateRingSlotMax = 2;
 
+// DCS Control (0034): a second synthetic slot being made on a thread of its
+// own (see SessionState::lazy_second_synthetic).
+struct LazySyntheticSlot;
+
 struct FrameGenerationSwapchainState {
     std::array<PrivateSwapchainState, kCurrentSlotCount> current{};
     // Destination images are addressed by a flat index across every slot, so
@@ -2283,6 +2302,11 @@ struct FrameGenerationSwapchainState {
     // DCS VR Control (0008): the Dispatch::visibility_mask_version whose
     // masks the synthesizer has (0: none yet).
     std::uint32_t visibility_mask_version{};
+    // DCS Control (0034): what the private swapchains were made with (the
+    // second synthetic slot is made the same way, later), and that slot's
+    // creation once started. Under the swapchain's call_mutex.
+    XrSwapchainCreateInfo private_info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    std::shared_ptr<LazySyntheticSlot> lazy_slot;
 };
 
 // DCS VR Control (0004): harvested whenever the synthesizer times (with
@@ -2794,6 +2818,11 @@ void drain_swapchain_gpu(const std::shared_ptr<SwapchainState>& state) noexcept 
     }
 }
 
+// DCS Control (0034): waits for a second synthetic slot's creation to end
+// and destroys what it made if the ring never took it. Defined below.
+void retire_lazy_synthetic_slot(
+    const std::shared_ptr<Dispatch>& dispatch, LazySyntheticSlot& slot) noexcept;
+
 void destroy_frame_generation_swapchains(
     const std::shared_ptr<SwapchainState>& state) noexcept {
     try {
@@ -2807,6 +2836,9 @@ void destroy_frame_generation_swapchains(
         }
 
         const auto& dispatch = state->session->dispatch;
+        if (generation->lazy_slot) {
+            retire_lazy_synthetic_slot(dispatch, *generation->lazy_slot);
+        }
         for (PrivateSwapchainState& image : generation->synthetic) {
             static_cast<void>(
                 release_private_image(state->session.get(), dispatch, image));
@@ -2972,6 +3004,66 @@ struct CreatedPrivateSwapchain {
     }
     output->state.handle = handle;
     return true;
+}
+
+// DCS Control (0034): the second synthetic slot of a ring made with one,
+// created on a thread of its own so that no application thread ever waits on
+// a swapchain creation (a full-size image set takes the runtime tens of
+// milliseconds). The thread fills `created` and sets `done`; the
+// application's xrEndFrame thread takes it into the ring
+// (adopt_second_synthetic) under the swapchain's call_mutex, between two
+// frames, and only then may a frame of three use it.
+struct LazySyntheticSlot {
+    std::mutex mutex;
+    std::thread worker;
+    bool started{};
+    bool done{};
+    bool succeeded{};
+    bool adopted{};
+    bool failure_logged{};
+    XrResult refusal{XR_SUCCESS};
+    CreatedPrivateSwapchain created;
+    std::chrono::steady_clock::time_point started_at{};
+    std::chrono::steady_clock::time_point finished_at{};
+
+    LazySyntheticSlot() = default;
+    LazySyntheticSlot(const LazySyntheticSlot&) = delete;
+    LazySyntheticSlot& operator=(const LazySyntheticSlot&) = delete;
+    // Normally joined by retire_lazy_synthetic_slot. Otherwise (the last
+    // reference may be the thread's own) never joined from here: a slot the
+    // ring never took is then left to the runtime's session teardown.
+    ~LazySyntheticSlot() {
+        if (worker.joinable()) {
+            worker.detach();
+        }
+    }
+};
+
+void retire_lazy_synthetic_slot(
+    const std::shared_ptr<Dispatch>& dispatch, LazySyntheticSlot& slot) noexcept {
+    try {
+        std::thread worker;
+        {
+            std::scoped_lock lock(slot.mutex);
+            worker = std::move(slot.worker);
+        }
+        if (worker.joinable()) {
+            if (worker.get_id() == std::this_thread::get_id()) {
+                worker.detach();
+                return;
+            }
+            worker.join();
+        }
+        std::scoped_lock lock(slot.mutex);
+        if (slot.done && slot.succeeded && !slot.adopted &&
+            slot.created.state.handle != XR_NULL_HANDLE && dispatch &&
+            dispatch->destroy_swapchain != nullptr) {
+            static_cast<void>(dispatch->destroy_swapchain(slot.created.state.handle));
+        }
+        slot.created.state.handle = XR_NULL_HANDLE;
+        slot.adopted = true;
+    } catch (...) {
+    }
 }
 
 struct CreatedPrivateRing {
@@ -3172,6 +3264,11 @@ template <typename Initialize>
 
 [[nodiscard]] std::size_t synthetic_slot_count_for(
     const SessionState& session) noexcept {
+    // DCS Control (0034): one until the second is first needed.
+    if (session.two_slot_synthetic_ring && session.lazy_second_synthetic &&
+        !session.second_synthetic_wanted.load()) {
+        return kSyntheticSlotCountShallow;
+    }
     return session.two_slot_synthetic_ring ? kSyntheticSlotCountDeep
                                            : kSyntheticSlotCountShallow;
 }
@@ -3473,6 +3570,7 @@ create_d3d12_frame_generation_swapchains(
         auto generation = std::make_shared<FrameGenerationSwapchainState>();
         adopt_current_ring(generation, current);
         adopt_synthetic_ring(generation, synthetic);
+        generation->private_info = private_info; // DCS Control (0034)
         if (state && state->session) {
             configure_smooth_cursor(*state->session, *synthesizer); // 0010
         }
@@ -3674,6 +3772,7 @@ create_d3d11_frame_generation_swapchains(
         auto generation = std::make_shared<FrameGenerationSwapchainState>();
         adopt_current_ring(generation, current);
         adopt_synthetic_ring(generation, synthetic);
+        generation->private_info = private_info; // DCS Control (0034)
         if (state && state->session) {
             configure_smooth_cursor(*state->session, *synthesizer); // 0010
         }
@@ -3950,6 +4049,7 @@ create_vulkan_frame_generation_swapchains(
         auto generation = std::make_shared<FrameGenerationSwapchainState>();
         adopt_current_ring(generation, current);
         adopt_synthetic_ring(generation, synthetic);
+        generation->private_info = private_info; // DCS Control (0034)
         if (state && state->session) {
             configure_smooth_cursor(*state->session, *synthesizer); // 0010
         }
@@ -5179,7 +5279,9 @@ XrResult layer_create_session_impl(
         // DCS Control (0031): fixed for the session.
         xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()),
         // DCS Control (0033): fixed for the session.
-        xrfg::implicit_layer::read_fast_composition(current_layer_directory())};
+        xrfg::implicit_layer::read_fast_composition(current_layer_directory()),
+        // DCS Control (0034): fixed for the session.
+        xrfg::implicit_layer::read_cockpit_parallax_limit(current_layer_directory())};
     // One display period of extra depth, bought with one display period of
     // latency: every synthetic is held until it is a period old, so synthesis
     // gets a period to finish instead of the gap the game leaves. On by
@@ -5411,6 +5513,12 @@ XrResult layer_create_session_impl(
     state->two_slot_synthetic_ring =
         state->deep_pipeline || state->frames_per_application_frame > 2 ||
         (adaptive_requested && triple_binding);
+    // DCS Control (0034): adaptive at the shallow depth, starting in 2X, on a
+    // D3D12 binding: the second slot waits for its first need.
+    state->lazy_second_synthetic = state->two_slot_synthetic_ring &&
+        !state->deep_pipeline && state->frames_per_application_frame <= 2 &&
+        state->graphics_binding == SessionGraphicsBinding::d3d12 &&
+        xrfg::implicit_layer::read_lazy_synthetic_slot(current_layer_directory());
     state->triple_switchable =
         triple_binding && state->two_slot_synthetic_ring;
     if (triple_binding && !state->triple_switchable) {
@@ -13463,7 +13571,8 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         static_cast<xrfg::D3D12NvidiaInputScale>(control.desired.scale), control.desired.backward,
         state->nvidia_options.occlusion_aware, // DCS Control (0030): the session's
         state->nvidia_options.cockpit_mask, // DCS Control (0031): the session's
-        state->nvidia_options.fast_composition}; // DCS Control (0033): the session's
+        state->nvidia_options.fast_composition, // DCS Control (0033): the session's
+        state->nvidia_options.cockpit_parallax_limit_pixels}; // DCS Control (0034): the session's
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||
@@ -14181,6 +14290,190 @@ void log_cadence_event(const xrfg::latency::CadenceStep& step) noexcept {
         figure);
 }
 
+// DCS Control (0034): the bytes a slot's images take, for the log: four a
+// texel (the colour formats a game hands a headset), every layer and image.
+[[nodiscard]] std::uint64_t private_slot_bytes(
+    const XrSwapchainCreateInfo& info, std::size_t images) noexcept {
+    return static_cast<std::uint64_t>(info.width) * info.height *
+        std::max<std::uint32_t>(info.arraySize, 1U) * 4ULL * images;
+}
+
+// DCS Control (0034): starts making `generation`'s second synthetic slot, on
+// a thread of its own, once. The swapchain's call_mutex is held.
+void start_second_synthetic(
+    const std::shared_ptr<SwapchainState>& swapchain,
+    FrameGenerationSwapchainState& generation,
+    std::uint64_t reason) noexcept {
+    try {
+        if (generation.synthetic_slot_count >= kSyntheticSlotCountDeep) {
+            return;
+        }
+        if (!generation.lazy_slot) {
+            generation.lazy_slot = std::make_shared<LazySyntheticSlot>();
+        }
+        const std::shared_ptr<LazySyntheticSlot> slot = generation.lazy_slot;
+        std::scoped_lock lock(slot->mutex);
+        if (slot->started) {
+            return;
+        }
+        slot->started = true;
+        slot->started_at = std::chrono::steady_clock::now();
+        const XrSwapchainCreateInfo info = generation.private_info;
+        try {
+            slot->worker = std::thread([swapchain, slot, info]() noexcept {
+                CreatedPrivateSwapchain created;
+                XrResult refusal = XR_SUCCESS;
+                bool succeeded = false;
+                try {
+                    succeeded = create_private_swapchain(swapchain, info, &created, &refusal);
+                } catch (...) {
+                    succeeded = false;
+                }
+                try {
+                    std::scoped_lock done_lock(slot->mutex);
+                    slot->created = std::move(created);
+                    slot->succeeded = succeeded && slot->created.state.handle != XR_NULL_HANDLE;
+                    slot->refusal = refusal;
+                    slot->finished_at = std::chrono::steady_clock::now();
+                    slot->done = true;
+                } catch (...) {
+                }
+            });
+        } catch (...) {
+            // No thread: taken as a creation that failed.
+            slot->done = true;
+            slot->succeeded = false;
+            slot->refusal = XR_ERROR_RUNTIME_FAILURE;
+        }
+        xrfg::bridge_flight_logger().event(
+            xrfg::BridgeFlightOperation::synthetic_slot, 1,
+            handle_value(swapchain->handle), reason, 0);
+    } catch (...) {
+    }
+}
+
+// DCS Control (0034): takes a made second synthetic slot into the ring - the
+// synthesizer's destinations, then the ring itself - between two frames, so
+// that the next frame may use it. The swapchain's call_mutex is held. True
+// once the generation has both slots.
+[[nodiscard]] bool adopt_second_synthetic(
+    const std::shared_ptr<SwapchainState>& swapchain,
+    FrameGenerationSwapchainState& generation) noexcept {
+    try {
+        if (generation.synthetic_slot_count >= kSyntheticSlotCountDeep) {
+            return true;
+        }
+        const std::shared_ptr<LazySyntheticSlot> slot = generation.lazy_slot;
+        if (!slot) {
+            return false;
+        }
+        std::unique_lock lock(slot->mutex);
+        if (!slot->done || slot->adopted) {
+            return false;
+        }
+        std::thread worker = std::move(slot->worker);
+        lock.unlock();
+        // Done: the thread is returning.
+        if (worker.joinable()) {
+            worker.join();
+        }
+        lock.lock();
+        const std::shared_ptr<SessionState> session = swapchain->session;
+        const auto fail = [&](std::uint64_t detail, std::uint64_t which) {
+            if (slot->created.state.handle != XR_NULL_HANDLE && session && session->dispatch &&
+                session->dispatch->destroy_swapchain != nullptr) {
+                static_cast<void>(session->dispatch->destroy_swapchain(slot->created.state.handle));
+            }
+            slot->created.state.handle = XR_NULL_HANDLE;
+            slot->adopted = true;
+            if (session) {
+                session->second_synthetic_failed = true;
+            }
+            if (!slot->failure_logged) {
+                slot->failure_logged = true;
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::synthetic_slot, 3,
+                    handle_value(swapchain->handle), detail, which);
+            }
+            return false;
+        };
+        if (!slot->succeeded || !session) {
+            return fail(static_cast<std::uint64_t>(static_cast<std::int64_t>(slot->refusal)), 1);
+        }
+        const std::vector<ID3D12Resource*>& resources = slot->created.d3d12_resources;
+        if (resources.empty() || resources.size() != generation.synthetic_images_per_slot ||
+            !generation.synthesizer) {
+            return fail(resources.size(), 2);
+        }
+        HRESULT result = E_FAIL;
+        {
+            std::scoped_lock gpu_lock(session->gpu_mutex);
+            result = generation.synthesizer->add_synthetic_destinations(
+                std::span<ID3D12Resource* const>(resources.data(), resources.size()));
+        }
+        if (FAILED(result)) {
+            return fail(static_cast<std::uint32_t>(result), 3);
+        }
+        generation.synthetic[kSyntheticSlotCountShallow] = slot->created.state;
+        slot->created.state.handle = XR_NULL_HANDLE;
+        slot->adopted = true;
+        generation.synthetic_slot_count = kSyntheticSlotCountDeep;
+        const auto took = std::chrono::duration_cast<std::chrono::microseconds>(
+            slot->finished_at - slot->started_at);
+        xrfg::bridge_flight_logger().event(
+            xrfg::BridgeFlightOperation::synthetic_slot, 2,
+            handle_value(swapchain->handle),
+            static_cast<std::uint64_t>(std::max<std::int64_t>(took.count(), 0)),
+            private_slot_bytes(generation.private_info, resources.size()));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+// DCS Control (0034): whether a frame of three may come - every generation
+// of the session has its second synthetic slot, or the session makes none
+// lazily. Otherwise each missing one is started (`reason`: see
+// BridgeFlightOperation::synthetic_slot) and each made one taken in; false
+// until all are in, or for good once one failed. The first call latches
+// wanted: a swapchain that arms afterwards makes both slots at once. The
+// application's xrEndFrame thread, no swapchain lock held.
+[[nodiscard]] bool second_synthetic_ready(
+    const std::shared_ptr<SessionState>& state, std::uint64_t reason) noexcept {
+    if (!state->lazy_second_synthetic || state->second_synthetic_ready_all.load()) {
+        return true;
+    }
+    if (state->second_synthetic_failed.load()) {
+        return false;
+    }
+    state->second_synthetic_wanted = true;
+    bool all = true;
+    try {
+        for (const auto& swapchain : find_swapchains(state)) {
+            std::scoped_lock call_lock(swapchain->call_mutex);
+            std::shared_ptr<FrameGenerationSwapchainState> generation;
+            {
+                std::scoped_lock lock(swapchain->mutex);
+                generation = swapchain->frame_generation;
+            }
+            if (!generation || generation->synthetic_slot_count >= kSyntheticSlotCountDeep) {
+                continue;
+            }
+            start_second_synthetic(swapchain, *generation, reason);
+            if (!adopt_second_synthetic(swapchain, *generation)) {
+                all = false;
+            }
+        }
+    } catch (...) {
+        return false;
+    }
+    if (all && !state->second_synthetic_failed.load()) {
+        state->second_synthetic_ready_all = true;
+        return true;
+    }
+    return false;
+}
+
 // DCS Control (0032): a cadence step's level put in force - the next
 // xrWaitFrame takes it as its frame's cadence - with its records. The
 // display time the application is told needs no rebase for it: it follows
@@ -14288,6 +14581,31 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
         // DCS Control (0032): adaptive cadence leaves 1X at once and starts
         // over from 2.
         std::optional<xrfg::latency::CadenceStep> cadence_step;
+        // DCS Control (0034): the stall is the moment to make the ring's
+        // second synthetic slot (made lazily) unseen, when 3X looks near:
+        // the scene before it worked, at its p90, past the 3X -> 2X headroom
+        // bound of two periods (the band a heavier new scene crosses into 3X
+        // from).
+        bool heavy_for_two = false;
+        if (state->adaptive_active.load() && state->lazy_second_synthetic &&
+            !state->second_synthetic_wanted.load() && multiplier == 2) {
+            XrDuration period = 0;
+            {
+                std::scoped_lock lock(state->presenter_mutex);
+                period = state->presenter_display_period;
+            }
+            std::scoped_lock adaptive_lock(state->adaptive_mutex);
+            // The last three seconds before the stall.
+            const auto before = state->adaptive_controller.stats(
+                now_ns, gap + 3 * xrfg::latency::kSecond);
+            heavy_for_two = period > 0 && before.p90 > 0 &&
+                static_cast<double>(before.p90) >
+                    xrfg::latency::AdaptiveConfig{}.downshift_fraction * 2.0 *
+                        static_cast<double>(period);
+        }
+        if (heavy_for_two) {
+            static_cast<void>(second_synthetic_ready(state, 3));
+        }
         if (state->adaptive_active.load()) {
             std::scoped_lock adaptive_lock(state->adaptive_mutex);
             was_probing = state->adaptive_controller.probing();
@@ -14439,6 +14757,11 @@ void apply_live_frame_multiplier(
             // One decision per application frame; the next xrWaitFrame takes
             // it as its frame's own cadence.
             xrfg::latency::CadenceStep step{};
+            // DCS Control (0034): a frame of three only once the ring's
+            // second synthetic slot is in (made lazily: see
+            // SessionState::lazy_second_synthetic).
+            const bool three_ready = !state->lazy_second_synthetic ||
+                state->second_synthetic_ready_all.load();
             {
                 std::scoped_lock adaptive_lock(state->adaptive_mutex);
                 const std::uint32_t missed = state->adaptive_missed_slots.exchange(0);
@@ -14448,8 +14771,22 @@ void apply_live_frame_multiplier(
                 }
                 state->adaptive_controller.add_late_leaders(
                     now_ns, state->adaptive_late_leaders.exchange(0));
+                state->cadence_controller.set_three_allowed(three_ready);
                 step = state->cadence_controller.decide(
                     now_ns, static_cast<xrfg::latency::Nanoseconds>(period));
+            }
+            if (step.three_held) {
+                // Started (once), and taken in once made: the next decision
+                // may then be three.
+                static_cast<void>(second_synthetic_ready(state, 2));
+                if (!state->second_synthetic_hold_logged) {
+                    state->second_synthetic_hold_logged = true;
+                    xrfg::bridge_flight_logger().event(
+                        xrfg::BridgeFlightOperation::synthetic_slot, 4, 0, 3,
+                        state->second_synthetic_failed.load() ? 1U : 0U);
+                }
+            } else if (step.level == 3) {
+                state->second_synthetic_hold_logged = false;
             }
             apply_cadence_step(*state, step);
             // adaptive_throughput result=6, once a second; see
@@ -14635,6 +14972,23 @@ void apply_live_frame_multiplier(
                               state->throughput.adapter_load))
                         : 0U);
             }
+        }
+        // DCS Control (0034): 3X needs the ring's second synthetic slot, made
+        // only now if the session makes it lazily. Until it is in, the
+        // session stays at 2X: nothing changes and the next decision is
+        // taken as this one was (the controller decides the same again, a
+        // manual change is seen again).
+        if (target == 3 && current != 3) {
+            if (!second_synthetic_ready(state, 1)) {
+                if (!state->second_synthetic_hold_logged) {
+                    state->second_synthetic_hold_logged = true;
+                    xrfg::bridge_flight_logger().event(
+                        xrfg::BridgeFlightOperation::synthetic_slot, 4, 0, target,
+                        state->second_synthetic_failed.load() ? 1U : 0U);
+                }
+                return;
+            }
+            state->second_synthetic_hold_logged = false;
         }
         if (target == 0 || target == current) {
             if (reason == AdaptiveReason::manual) {

@@ -399,7 +399,9 @@ struct CockpitMaskParameters {
     UINT output_width{};
     UINT output_height{};
     UINT cell{};
-    UINT reserved{};
+    // DCS Control (0034): the focus band's half width in target pixels, as
+    // the bits of a float (flags bit 3).
+    UINT focus_band_bits{};
     UINT slice{};
     UINT flags{};
     UINT padding0{};
@@ -411,8 +413,19 @@ struct CockpitMaskParameters {
     std::array<float, 4> current_fov{};
     std::array<float, 4> previous_rect{};
     std::array<float, 4> previous_fov{};
+    // DCS Control (0034): each frame's focus inset of the eye.
+    std::array<float, 4> current_focus{};
+    std::array<float, 4> previous_focus{};
 };
-static_assert(sizeof(CockpitMaskParameters) == sizeof(UINT) * 36U);
+static_assert(sizeof(CockpitMaskParameters) == sizeof(UINT) * 44U);
+static_assert(sizeof(CockpitMaskParameters) <= sizeof(UINT) * 62U);
+// DCS Control (0034): cockpit_mask.hlsl's Flags bits 2 (the cockpit's
+// same-pixel rule off for the eye: head translation) and 3 (the focus band).
+constexpr UINT kCockpitMaskParallaxFlag = 4U;
+constexpr UINT kCockpitMaskFocusBandFlag = 8U;
+// DCS Control (0034): the target-view mask's format: the mask and the focus
+// band's confidence (cockpit_mask.hlsl).
+constexpr DXGI_FORMAT kCockpitMaskTargetFormat = DXGI_FORMAT_R8G8_UNORM;
 
 constexpr UINT kSynthesisConstantCount =
     static_cast<UINT>(sizeof(SynthesisParameters) / sizeof(UINT));
@@ -3177,7 +3190,7 @@ struct D3D12FrameSynthesizer::Impl {
         description = texture2d_description(
             (width + cockpit_mask_cell - 1U) / cockpit_mask_cell,
             (image_description.Height + cockpit_mask_cell - 1U) / cockpit_mask_cell,
-            DXGI_FORMAT_R8_UNORM,
+            kCockpitMaskTargetFormat, // DCS Control (0034)
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         description.DepthOrArraySize = static_cast<UINT16>(kMaxReprojectionViews);
         result = device->CreateCommittedResource(
@@ -3194,7 +3207,9 @@ struct D3D12FrameSynthesizer::Impl {
     // the constant-0 texture.
     void write_cockpit_mask_view(WorkSlot& slot, bool bound) noexcept {
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
-        view.Format = DXGI_FORMAT_R8_UNORM;
+        // DCS Control (0034): the constant-0 texture stays one channel (its
+        // second reads 0: no focus band).
+        view.Format = bound ? kCockpitMaskTargetFormat : DXGI_FORMAT_R8_UNORM;
         view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
         view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         view.Texture2DArray.MipLevels = 1;
@@ -3232,7 +3247,7 @@ struct D3D12FrameSynthesizer::Impl {
                 resource, &view, offset_cpu_handle(start, base + index, descriptor_increment));
         }
         D3D12_UNORDERED_ACCESS_VIEW_DESC target{};
-        target.Format = DXGI_FORMAT_R8_UNORM;
+        target.Format = kCockpitMaskTargetFormat; // DCS Control (0034)
         target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
         target.Texture2DArray.ArraySize = kMaxReprojectionViews;
         device->CreateUnorderedAccessView(
@@ -3315,6 +3330,58 @@ struct D3D12FrameSynthesizer::Impl {
                 parameters.previous_rect = {float(view.x), float(view.y), float(view.width), float(view.height)};
                 parameters.previous_fov = view.fov_tan;
                 previous_used = true;
+            }
+            // DCS Control (0034): this eye's head translation between the
+            // two real frames, as the cockpit's parallax on screen, and the
+            // moving focus edge; both judged once here, per eye and pair.
+            if ((parameters.flags & 2U) != 0U) {
+                const float parallax = cockpit_parallax_pixels(previous_source.views[index].pose,
+                    target_views[index].pose, mapping.target_tangents, mapping.target_rect[2],
+                    mapping.target_rect[3]);
+                const float limit = nvidia_options.cockpit_parallax_limit_pixels;
+                if (limit > 0.0F && !(parallax <= limit)) {
+                    parameters.flags |= kCockpitMaskParallaxFlag;
+                }
+                const D3D12CockpitFocusView* const current_focus =
+                    current_eye < 2U && current->focus[current_eye].valid ? &current->focus[current_eye]
+                                                                          : nullptr;
+                const D3D12CockpitFocusView* const previous_focus = previous_frame != nullptr &&
+                        previous_eye < 2U && previous_frame->focus[previous_eye].valid
+                    ? &previous_frame->focus[previous_eye]
+                    : nullptr;
+                bool band = false;
+                if (current_focus != nullptr && previous_focus != nullptr) {
+                    const float moved = focus_edge_motion_pixels(previous_focus->fov_tan,
+                        current_focus->fov_tan, mapping.target_to_source_rotation,
+                        mapping.target_tangents, mapping.target_rect[2], mapping.target_rect[3]);
+                    band = moved > kFocusEdgeMovedPixels;
+                    if (band) {
+                        const float band_pixels = kFocusBandFraction * mapping.target_rect[2];
+                        parameters.flags |= kCockpitMaskFocusBandFlag;
+                        std::memcpy(&parameters.focus_band_bits, &band_pixels, sizeof(float));
+                        parameters.current_focus = current_focus->fov_tan;
+                        parameters.previous_focus = previous_focus->fov_tan;
+                    }
+                }
+                if (current->counters) {
+                    CockpitMaskPairCounters& counters = *current->counters;
+                    counters.eyes.fetch_add(1U, std::memory_order_relaxed);
+                    if ((parameters.flags & kCockpitMaskParallaxFlag) != 0U) {
+                        counters.parallax_skips.fetch_add(1U, std::memory_order_relaxed);
+                    }
+                    if (band) {
+                        counters.focus_band_eyes.fetch_add(1U, std::memory_order_relaxed);
+                    }
+                    const float clamped = std::isfinite(parallax)
+                        ? std::min(parallax * 100.0F, 4.0e9F)
+                        : 4.0e9F;
+                    const auto centipixels = static_cast<std::uint32_t>(std::max(clamped, 0.0F));
+                    std::uint32_t seen = counters.parallax_max_centipixels.load(std::memory_order_relaxed);
+                    while (centipixels > seen &&
+                           !counters.parallax_max_centipixels.compare_exchange_weak(
+                               seen, centipixels, std::memory_order_relaxed)) {
+                    }
+                }
             }
             any = any || parameters.flags != 0U;
         }
@@ -4035,6 +4102,56 @@ struct D3D12FrameSynthesizer::Impl {
             }
         }
         return S_OK;
+    }
+
+    // DCS Control (0034): see D3D12FrameSynthesizer::add_synthetic_destinations.
+    // The render target views are made again for the longer list (they are
+    // read when a list is recorded, never later, so the old heap can go).
+    [[nodiscard]] HRESULT add_synthetic_destinations(
+        std::span<ID3D12Resource* const> images) noexcept {
+        if (device == nullptr || queue == nullptr || images.empty()) {
+            return E_INVALIDARG;
+        }
+        const auto known = [this](ID3D12Resource* resource) noexcept {
+            const auto same = [resource](const Destination& destination) noexcept {
+                return destination.resource.Get() == resource;
+            };
+            return std::any_of(current_destinations.begin(), current_destinations.end(), same) ||
+                std::any_of(synthetic_destinations.begin(), synthetic_destinations.end(), same);
+        };
+        for (std::size_t index = 0; index < images.size(); ++index) {
+            ID3D12Resource* const image = images[index];
+            if (image == nullptr || !same_adapter(device.Get(), image) ||
+                !copy_compatible(image_description, image->GetDesc()) ||
+                !compatible_view_format(image->GetDesc().Format, view_format) ||
+                (image->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) == 0 ||
+                known(image) ||
+                std::find(images.begin(), images.begin() + static_cast<std::ptrdiff_t>(index), image) !=
+                    images.begin() + static_cast<std::ptrdiff_t>(index)) {
+                return E_INVALIDARG;
+            }
+        }
+        try {
+            const std::size_t kept = synthetic_destinations.size();
+            const ComPtr<ID3D12DescriptorHeap> kept_heap = rtv_heap;
+            const UINT kept_base = current_rtv_base;
+            for (ID3D12Resource* image : images) {
+                Destination destination{};
+                destination.resource = image;
+                synthetic_destinations.push_back(std::move(destination));
+            }
+            rtv_heap.Reset();
+            const HRESULT result = create_rtv_heap(queue->GetDesc().NodeMask);
+            if (FAILED(result)) {
+                synthetic_destinations.resize(kept);
+                rtv_heap = kept_heap;
+                current_rtv_base = kept_base;
+                return result;
+            }
+            return S_OK;
+        } catch (...) {
+            return E_OUTOFMEMORY;
+        }
     }
 
     [[nodiscard]] HRESULT initialize(
@@ -7154,6 +7271,19 @@ HRESULT D3D12FrameSynthesizer::initialize(
         return S_OK;
     } catch (const std::bad_alloc&) {
         return E_OUTOFMEMORY;
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+HRESULT D3D12FrameSynthesizer::add_synthetic_destinations(
+    std::span<ID3D12Resource* const> synthetic_destination_images) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (!impl_) {
+            return E_UNEXPECTED;
+        }
+        return impl_->add_synthetic_destinations(synthetic_destination_images);
     } catch (...) {
         return E_FAIL;
     }

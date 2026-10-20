@@ -354,7 +354,29 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     session: a= the copy, b= the completed value, c= how long it waited
     //     in ms.
     //   result=6, the consumer could not be made (once): a= the HRESULT.
+    //   result=7 (DCS Control 0034), with result=3: what the synthesis did
+    //     with the masks over those 10 s, per eye of each pair that bound one.
+    //     a= eyes, b= of them with the same-pixel cockpit rule off for head
+    //     translation (the cockpit's parallax at 0.6 m over 0.5 px), c= of
+    //     them with the moving focus edge's band (0-15), the largest
+    //     parallax judged in 1/100 px (32-63).
     cockpit_mask,
+    // DCS Control (0034): the second synthetic slot of a session that made
+    // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second
+    // slot only once 3X, or adaptive cadence's frame of three, first needs
+    // it). a= the application swapchain, b and c as below.
+    //   result=1, wanted: its creation started on a thread of its own; b= why
+    //     (1 a switch to 3X, 2 adaptive cadence's frame of three, 3 a scene
+    //     change that looked heavy enough for 3X, 4 armed while wanted).
+    //   result=2, ready and taken into the ring, before any frame of three
+    //     uses it; b= the creation's time in us, c= the bytes its images take
+    //     (width x height x layers x 4 x images).
+    //   result=3, failed (the session stays at 2X shapes): b= the XrResult
+    //     or HRESULT, c= 1 creation refused, 2 an image count unlike the first
+    //     slot's, 3 the synthesizer refused the images.
+    //   result=4, a switch to 3X (or a frame of three) held at 2X for now:
+    //     the slot is not ready yet; b= the target. Once per wait.
+    synthetic_slot,
 };
 
 struct BridgeFlightToken {

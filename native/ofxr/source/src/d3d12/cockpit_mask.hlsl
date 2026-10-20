@@ -18,19 +18,34 @@
 //
 // Same root signature as frame_synthesis.hlsl: t0/t1 and u0 of the slot's
 // cockpit-mask descriptor block, and these constants in the 62 at b0.
+//
+// DCS Control (0034): the output is two channels (R8G8). x is the mask as
+// above, except that a cockpit texel is 0.875 instead of 1 for an eye whose
+// head translation leaves the cockpit moving on screen (Flags bit 2, judged
+// on the CPU: xrfg::cockpit_parallax_pixels): the composition's same-pixel
+// rule takes 1 only, everything else takes >= 0.75 as before. y is how much
+// the flow's confidence is lowered for the moving focus edge, 0 to 1 (Flags
+// bit 3, both frames' focus insets given and moved apart: within FocusBand
+// pixels of either frame's inset outline, 1 at the outline itself), and 0
+// everywhere without it.
 
 SamplerState LinearClamp : register(s0);
 Texture2D<float> PreviousMask : register(t0);
 Texture2D<float> CurrentMask : register(t1);
-RWTexture2DArray<float> TargetMask : register(u0);
+RWTexture2DArray<float2> TargetMask : register(u0);
 
 cbuffer CockpitMaskParameters : register(b0) {
     uint OutputWidth;
     uint OutputHeight;
     uint Cell;
-    uint Reserved;
+    // DCS Control (0034): the focus band's half width in target pixels
+    // (asfloat), with Flags bit 3.
+    uint FocusBandBits;
     uint Slice;
     // Bit 0: the previous frame's mask is bound; bit 1: the current one's.
+    // DCS Control (0034): bit 2, the cockpit's same-pixel rule is off for
+    // this eye (head translation); bit 3, the focus band (CurrentFocus and
+    // PreviousFocus).
     uint Flags;
     uint Padding0;
     uint Padding1;
@@ -43,6 +58,10 @@ cbuffer CockpitMaskParameters : register(b0) {
     float4 CurrentFov;
     float4 PreviousRect;
     float4 PreviousFov;
+    // DCS Control (0034): each frame's focus inset of this eye, its own
+    // left, right, up, down tangents.
+    float4 CurrentFocus;
+    float4 PreviousFocus;
 };
 
 float3 rotate_by_quaternion(float4 quaternion, float3 input_vector) {
@@ -94,6 +113,34 @@ float2 mask_around(Texture2D<float> mask, float4 rect, float4 fov, float2 tangen
     return result;
 }
 
+// DCS Control (0034): the distance in target pixels from `tangent` to the
+// outline of the inset `focus` (left, right, up, down tangents) of the frame
+// whose tangents those are, `pixels_per_tangent` apart per axis.
+float focus_outline_distance(float2 tangent, float4 focus, float2 pixels_per_tangent) {
+    float2 centre = float2(focus.x + focus.y, focus.z + focus.w) * 0.5;
+    float2 half_size = abs(float2(focus.y - focus.x, focus.z - focus.w)) * 0.5;
+    float2 q = (abs(tangent - centre) - half_size) * pixels_per_tangent;
+    // Outside: to the rectangle; inside: to its nearest side.
+    return length(max(q, 0.0)) + abs(min(max(q.x, q.y), 0.0));
+}
+
+// DCS Control (0034): 1 on either frame's focus outline, down to 0 at
+// FocusBandBits pixels from both (a smooth fall-off: no step the eye could
+// see in the confidence it lowers).
+float focus_band(float2 tangent) {
+    float width = asfloat(FocusBandBits);
+    float2 pixels_per_tangent = TargetRect.zw /
+        max(abs(float2(TargetTangents.y - TargetTangents.x, TargetTangents.z - TargetTangents.w)),
+            float2(1.0e-6, 1.0e-6));
+    float distance = focus_outline_distance(tangent, CurrentFocus, pixels_per_tangent);
+    float3 ray = rotate_by_quaternion(TargetToPrevious, float3(tangent, -1.0));
+    if (ray.z < -1.0e-5) {
+        distance = min(distance,
+            focus_outline_distance(ray.xy / -ray.z, PreviousFocus, pixels_per_tangent));
+    }
+    return width > 0.0 ? 1.0 - smoothstep(0.0, width, distance) : 0.0;
+}
+
 [numthreads(8, 8, 1)]
 void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID) {
     if (thread_id.x >= OutputWidth || thread_id.y >= OutputHeight) {
@@ -116,5 +163,12 @@ void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID) {
             value.x = mask_around(PreviousMask, PreviousRect, PreviousFov, ray.xy / -ray.z, false).x;
         }
     }
-    TargetMask[uint3(thread_id.xy, Slice)] = value.x > 0.0 ? 1.0 : (value.y > 0.0 ? 0.5 : 0.0);
+    // DCS Control (0034): a cockpit texel the same-pixel rule may not take.
+    float cockpit = (Flags & 4u) != 0u ? 0.875 : 1.0;
+    float band = 0.0;
+    [branch] if ((Flags & 8u) != 0u) {
+        band = focus_band(tangent);
+    }
+    TargetMask[uint3(thread_id.xy, Slice)] =
+        float2(value.x > 0.0 ? cockpit : (value.y > 0.0 ? 0.5 : 0.0), band);
 }

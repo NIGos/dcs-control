@@ -1362,6 +1362,9 @@ struct CadenceStep {
     // The 1X backoff in force (0: none), and when 1X may next be entered.
     Nanoseconds backoff{};
     Nanoseconds one_allowed_at{};
+    // DCS Control (0034): 2 -> 3 was due but 3 is not allowed yet (see
+    // CadenceController::set_three_allowed): the level stays 2.
+    bool three_held{};
 };
 
 class CadenceController {
@@ -1390,6 +1393,12 @@ public:
     CadenceStep scene_changed(Nanoseconds now) noexcept;
     // Cadence or generation stopped: 1X, if in force, is left; back to 2.
     CadenceStep stop(Nanoseconds now) noexcept;
+    // DCS Control (0034): whether a frame of three may be decided (the
+    // caller's second synthetic slot exists). While not, a 2 -> 3 that is
+    // due leaves the level at 2 and says so (CadenceStep::three_held), and
+    // nothing else of the decision changes; it is taken as soon as it is
+    // allowed and still due. Allowed by default.
+    void set_three_allowed(bool allowed) noexcept { three_allowed_ = allowed; }
 
     [[nodiscard]] std::uint32_t level() const noexcept { return level_; }
     [[nodiscard]] Nanoseconds backoff() const noexcept { return backoff_; }
@@ -1437,6 +1446,7 @@ private:
     Nanoseconds one_entered_at_{-1};
     Nanoseconds one_allowed_at_{};
     Nanoseconds backoff_{};
+    bool three_allowed_{true}; // DCS Control (0034)
 };
 
 // DCS Control (0032): the display time a frame of cadence `frames` is told,

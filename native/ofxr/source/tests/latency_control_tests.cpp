@@ -2061,6 +2061,32 @@ constexpr Nanoseconds kOneSynthesis = 2 * kMillisecond;
 // Over 95% of the period at 1X (10.6 ms), well inside two.
 constexpr Nanoseconds kOneHeavy = 12 * kMillisecond;
 
+// DCS Control (0034): no frame of three before the caller allows it (its
+// second synthetic slot is made lazily): a 2 -> 3 that is due holds the level
+// at 2 and says so, and is taken at the first decision once allowed.
+void cadence_three_allowed_tests() {
+    constexpr Nanoseconds kHeavy = 25 * kMillisecond; // over 95% of 22.2 ms
+    CadenceSim sim;
+    sim.controller.set_three_allowed(false);
+    bool held = false;
+    for (int index = 0; index < 60; ++index) {
+        const CadenceStep step = sim.frame(kHeavy, 20 * kMillisecond);
+        require(step.level == 2, "three not allowed: the level stays 2");
+        held = held || step.three_held;
+    }
+    require(held && sim.changes == 0, "three not allowed: held, and said so");
+    sim.controller.set_three_allowed(true);
+    const CadenceStep step = sim.frame(kHeavy, 20 * kMillisecond);
+    require(step.level == 3 && step.previous == 2 && !step.three_held,
+        "three allowed: taken at the first decision");
+    // Light: a frame of three that is not due is never held.
+    CadenceSim light;
+    light.controller.set_three_allowed(false);
+    for (int index = 0; index < 60; ++index) {
+        require(!light.frame(15 * kMillisecond, 14 * kMillisecond).three_held, "light: nothing held");
+    }
+}
+
 void cadence_choice_tests() {
     constexpr Nanoseconds kLight = 15 * kMillisecond;
     constexpr Nanoseconds kHeavy = 25 * kMillisecond; // over 95% of 22.2 ms
@@ -2530,6 +2556,7 @@ int main() {
         generation_stall_tests(); // DCS Control (0029)
         measured_interpolation_tests(); // DCS Control (0029)
         cadence_choice_tests(); // DCS Control (0032)
+        cadence_three_allowed_tests(); // DCS Control (0034)
         cadence_one_tests();
         cadence_one_exit_tests();
         cadence_backoff_tests();

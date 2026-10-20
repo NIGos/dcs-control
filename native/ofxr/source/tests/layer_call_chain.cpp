@@ -85,6 +85,14 @@ bool g_split_eye_mode = false;
 // expects the ring sizes the layer will actually ask for: one synthetic slot
 // per application swapchain shallow, two deep.
 bool g_deep_pipeline = false;
+// DCS Control (0034): the layer makes the synthetic ring's second slot only
+// when 3X first needs it (adaptive at the shallow depth, starting in 2X).
+bool g_lazy_second_synthetic = false;
+// DCS Control (0034): projection layers handed to the runtime that name the
+// second synthetic slot, and the synthetic creations when the session first
+// handed the application three periods (dcs-adaptive's upshift).
+std::atomic<std::uint32_t> g_synthetic_b_end_frames{0};
+std::uint32_t g_synthetic_creates_at_upshift = 0;
 // Frames the layer hands the runtime per application frame: 3 when the ini
 // beside the layer turns "3X Frame Gen" on, and the virtual period the
 // application is served follows it.
@@ -1102,6 +1110,10 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
                     }
                 }
                 const XrSwapchain handle = projection->views[view_index].subImage.swapchain;
+                // DCS Control (0034): the second synthetic slot shown.
+                if (handle == g_synthetic_swapchain_b && view_index == 0) {
+                    g_synthetic_b_end_frames.fetch_add(1, std::memory_order_relaxed);
+                }
                 const SubmittedTarget view_target =
                     is_application_swapchain(handle)
                         ? SubmittedTarget::original
@@ -2674,10 +2686,21 @@ int main(int argc, char** argv) {
             L"ofxr", L"late_frame_skip", 0, ini.wstring().c_str()) != 0;
         // Adaptive 2X/3X reserves 3X's ring from the start, on a binding 3X
         // covers - any but a D3D11 session left on the interop.
+        // DCS Control (0034): except at the shallow depth starting in 2X on a
+        // D3D12 binding (the D3D11 bridge's included), where the second
+        // synthetic slot is made only when 3X first needs it
+        // (`lazy_synthetic_slot`, on unless the ini says 0): one synthetic
+        // slot for a run that stays in 2X.
         if (GetPrivateProfileIntW(
                 L"ofxr", L"adaptive_frame_gen", 0, ini.wstring().c_str()) != 0 &&
             !(g_d3d11_interop_mode && !g_d3d11_bridge_mode)) {
-            g_deep_pipeline = true;
+            g_lazy_second_synthetic = !g_deep_pipeline && g_frames_per_application_frame == 2 &&
+                !g_vulkan_mode &&
+                GetPrivateProfileIntW(
+                    L"ofxr", L"lazy_synthetic_slot", 1, ini.wstring().c_str()) != 0;
+            if (!g_lazy_second_synthetic) {
+                g_deep_pipeline = true;
+            }
         }
     }
     if (argc == 4 && !g_split_eye_mode && !g_double_wide_mode &&
@@ -4501,6 +4524,10 @@ int main(int argc, char** argv) {
                 } else if (phase == 1 && multiplier == 3) {
                     adaptive_upshift_seen = true;
                     phase = 2;
+                    // DCS Control (0034): what existed when the application
+                    // was first handed 3X's period.
+                    g_synthetic_creates_at_upshift =
+                        g_synthetic_private_creates.load(std::memory_order_relaxed);
                 }
             }
             // Over 85% of two periods (17 ms at the fake's 10 ms), well
@@ -5160,18 +5187,31 @@ int main(int argc, char** argv) {
             // correction no frame is exact in any shape.
             const auto told_and_shown = collect_told_and_shown();
             const bool settled = settled_exact();
+            // DCS Control (0034): a session that made the second synthetic
+            // slot lazily had made it (one swapchain: two synthetic slots)
+            // before the application was first handed 3X's period, and 3X
+            // showed it.
+            const bool lazy_slot_valid = !g_adaptive_latency_mode || !g_lazy_second_synthetic ||
+                (g_synthetic_creates_at_upshift == 2U &&
+                    g_synthetic_private_creates.load(std::memory_order_relaxed) == 2U &&
+                    g_synthetic_b_end_frames.load(std::memory_order_relaxed) > 0U);
             valid = sequence_succeeded && teardown_succeeded &&
                 presenter_seen && violations == 0 && settled &&
                 settle_frames < kSettleBound &&
                 (!g_adaptive_latency_mode ||
                  (adaptive_downshift_seen && adaptive_upshift_seen &&
                   !adaptive_moved_after)) &&
+                lazy_slot_valid &&
                 g_waited_display_times.empty() && !g_begun_display_time;
             if (!valid) {
                 std::cerr << "DCS display-time validation failed: sequence="
                           << sequence_succeeded << " teardown="
                           << teardown_succeeded << " promoted="
-                          << presenter_seen << " downshift="
+                          << presenter_seen << " lazy-slot=" << lazy_slot_valid
+                          << " creates-at-upshift=" << g_synthetic_creates_at_upshift
+                          << " creates=" << g_synthetic_private_creates.load()
+                          << " second-slot-shown=" << g_synthetic_b_end_frames.load()
+                          << " downshift="
                           << adaptive_downshift_seen << " upshift="
                           << adaptive_upshift_seen << " moved-after="
                           << adaptive_moved_after << " real="
@@ -5186,7 +5226,11 @@ int main(int argc, char** argv) {
                 std::cerr << '\n';
                 return EXIT_FAILURE;
             }
-            std::cout << (g_adaptive_latency_mode
+            std::cout << (g_adaptive_latency_mode && g_lazy_second_synthetic
+                    ? "OpenXR DCS adaptive 2X/3X test passed (lazy second synthetic slot): "
+                      "2X -> 3X with the slot made before 3X's first frame, and real "
+                      "frames shown at the time the application was told"
+                    : g_adaptive_latency_mode
                     ? "OpenXR DCS adaptive 2X/3X test passed: 3X -> 2X -> 3X, "
                       "and real frames shown at the time the application was "
                       "told"
