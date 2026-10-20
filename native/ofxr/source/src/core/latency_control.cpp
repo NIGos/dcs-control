@@ -431,6 +431,46 @@ void AdaptiveFrameGenController::start(std::uint32_t mode, Nanoseconds now) noex
     probe_interval_ = config_.probe_interval;
     next_probe_at_ = now + probe_interval_;
     quiet_until_ = -1; // 0009
+    // DCS Control (0047): a start (a manual choice, a scene change) owes
+    // nothing to the switches before it.
+    backoff_level_ = 0;
+    backoff_at_ = now;
+    backoff_switch_at_ = -1;
+    backoff_switch_to_ = mode_;
+}
+
+std::uint32_t AdaptiveFrameGenController::backoff_cap() const noexcept {
+    // DCS Control (0047): 3 for 5 s doubled up to 40 s.
+    std::uint32_t cap = 0;
+    Nanoseconds hold = config_.min_dwell;
+    while (hold > 0 && hold < config_.max_hold && cap < 16) {
+        hold *= 2;
+        ++cap;
+    }
+    return cap;
+}
+
+std::uint32_t AdaptiveFrameGenController::backoff_level(Nanoseconds now) const noexcept {
+    // DCS Control (0047): one level off per backoff_decay since the last
+    // reversal (or the last decay step a switch took).
+    if (backoff_level_ == 0 || config_.backoff_decay <= 0 || now <= backoff_at_) {
+        return backoff_level_;
+    }
+    const Nanoseconds steps = (now - backoff_at_) / config_.backoff_decay;
+    return steps >= static_cast<Nanoseconds>(backoff_level_)
+        ? 0U
+        : backoff_level_ - static_cast<std::uint32_t>(steps);
+}
+
+Nanoseconds AdaptiveFrameGenController::hold(Nanoseconds now) const noexcept {
+    // DCS Control (0047): min_dwell doubled per level, at most max_hold
+    // (never below min_dwell).
+    Nanoseconds hold = config_.min_dwell;
+    const std::uint32_t level = backoff_level(now);
+    for (std::uint32_t i = 0; i < level && hold < config_.max_hold; ++i) {
+        hold *= 2;
+    }
+    return std::max(config_.min_dwell, std::min(hold, std::max(config_.max_hold, config_.min_dwell)));
 }
 
 void AdaptiveFrameGenController::scene_changed(Nanoseconds now) noexcept {
@@ -599,7 +639,9 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
         decision.threshold = static_cast<Nanoseconds>(
             config_.downshift_fraction * static_cast<double>(two_periods));
         decision.stats = stats(now, downshift_window_);
-        if (quiet || now - last_switch_ < config_.min_dwell ||
+        // DCS Control (0047): the back-off's hold (min_dwell at level 0);
+        // only this direction waits it out, 3X being the clean shape.
+        if (quiet || now - last_switch_ < hold(now) ||
             now - (last_switch_ + config_.settle) < downshift_window_ ||
             (quiet_until_ >= 0 && now - quiet_until_ < downshift_window_)) {
             return decision;
@@ -687,6 +729,28 @@ AdaptiveDecision AdaptiveFrameGenController::evaluate(
 void AdaptiveFrameGenController::switched(
     std::uint32_t to, Nanoseconds now, AdaptiveReason reason) noexcept {
     to = to > 2 ? 3U : 2U;
+    // DCS Control (0047): the back-off. The level decays first (whole
+    // backoff_decay steps; the part of a step still running carries over),
+    // then a return to 3X within reversal_window of the counted switch into
+    // 2X raises it and restarts the clean time. Probes are not counted.
+    if (to != mode_ && reason != AdaptiveReason::probe &&
+        reason != AdaptiveReason::probe_failed) {
+        const std::uint32_t decayed = backoff_level(now);
+        if (decayed != backoff_level_) {
+            backoff_at_ += static_cast<Nanoseconds>(backoff_level_ - decayed) *
+                config_.backoff_decay;
+            backoff_level_ = decayed;
+        }
+        if (to == 3 && backoff_switch_at_ >= 0 && backoff_switch_to_ == 2 &&
+            now - backoff_switch_at_ < config_.reversal_window) {
+            backoff_level_ = std::min(backoff_level_ + 1, backoff_cap());
+            backoff_at_ = now;
+        } else if (backoff_level_ == 0) {
+            backoff_at_ = now;
+        }
+        backoff_switch_at_ = now;
+        backoff_switch_to_ = to;
+    }
     if (to == 2 && mode_ > 2) {
         // DCS VR Control (0007): a probe is a trial, not a downshift the
         // headroom rule made: it leaves the headroom rule's flap record

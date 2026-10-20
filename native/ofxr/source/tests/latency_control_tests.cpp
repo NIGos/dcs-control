@@ -780,6 +780,189 @@ void adaptive_tests() {
 }
 
 // ---------------------------------------------------------------------------
+// DCS Control (0047): the reversal back-off.
+
+struct SwitchLog {
+    std::vector<Nanoseconds> at;
+    std::vector<std::uint32_t> to;
+    std::vector<AdaptiveDecision> decisions;
+};
+
+// Frames at the shape's paced rate, `work3` in 3X and `work2` in 2X, with a
+// missed slot every `late_gap2` in 2X (0: none); every switch is applied,
+// and the run ends after `max_switches` of them (0: no limit).
+SwitchLog drive_switches(AdaptiveFrameGenController& controller, Nanoseconds& now,
+    Nanoseconds seconds, Nanoseconds work3, Nanoseconds work2, Nanoseconds late_gap2,
+    std::size_t max_switches = 0) {
+    SwitchLog log{};
+    const Nanoseconds end = now + seconds;
+    Nanoseconds next_late = now;
+    while (now < end) {
+        const bool two = controller.mode() == 2;
+        now += kPeriod * controller.mode();
+        const Nanoseconds work = two ? work2 : work3;
+        controller.add_frame(now, work, work);
+        if (two && late_gap2 > 0 && now >= next_late) {
+            controller.add_late(now);
+            next_late = now + late_gap2;
+        }
+        const auto decision = controller.evaluate(now, kPeriod);
+        if (decision.target != 0 && decision.target != controller.mode()) {
+            log.at.push_back(now);
+            log.to.push_back(decision.target);
+            log.decisions.push_back(decision);
+            controller.switched(decision.target, now, decision.reason);
+            if (max_switches != 0 && log.at.size() >= max_switches) {
+                break;
+            }
+        }
+    }
+    return log;
+}
+
+// The soak's shape: 9 ms of work in either shape, and in 2X a missed slot
+// every 200 ms (about five episodes a second).
+constexpr Nanoseconds kSoakWork = 9 * kMillisecond;
+constexpr Nanoseconds kSoakLate = 200 * kMillisecond;
+
+void backoff_tests() {
+    const Nanoseconds start = 50 * kSecond;
+    const Nanoseconds slack = 200 * kMillisecond;
+    {
+        // The soak's ping-pong: every return to 3X is at min_dwell, and each
+        // quick one doubles the next 3X stay: 5, 10, 20, 40 s, then the
+        // flap-doubled downshift window's 49 s (48 + the settle).
+        AdaptiveFrameGenController controller;
+        controller.start(2, start);
+        Nanoseconds now = start;
+        const auto log = drive_switches(controller, now, 190 * kSecond, kSoakWork, kSoakWork,
+            kSoakLate);
+        require(log.at.size() >= 10, "the ping-pong still switches");
+        const Nanoseconds three_stays[] = {5 * kSecond, 10 * kSecond, 20 * kSecond,
+            40 * kSecond, 49 * kSecond};
+        Nanoseconds before = start;
+        std::size_t threes = 0;
+        for (std::size_t i = 0; i < log.at.size(); ++i) {
+            const Nanoseconds stay = log.at[i] - before;
+            if (log.to[i] == 3) {
+                require(log.decisions[i].reason == AdaptiveReason::late, "up on missed slots");
+                require(stay >= 5 * kSecond && stay <= 5 * kSecond + slack,
+                    "2X -> 3X at min_dwell at every level");
+            } else {
+                require(log.decisions[i].reason == AdaptiveReason::headroom, "down on headroom");
+                if (threes < 5) {
+                    require(stay >= three_stays[threes] && stay <= three_stays[threes] + slack,
+                        "3X stay " + std::to_string(threes) + " doubles");
+                }
+                ++threes;
+            }
+            before = log.at[i];
+        }
+        require(threes >= 5, "five 3X stays");
+        require(controller.backoff_level(now) == 3, "level 3 at most");
+        // Without the back-off (0046's controller: a hold that never grows)
+        // the same 190 s switch more, and 3X is left after 5 s at first.
+        AdaptiveConfig old_config{};
+        old_config.max_hold = old_config.min_dwell;
+        AdaptiveFrameGenController old_controller(old_config);
+        old_controller.start(2, start);
+        Nanoseconds old_now = start;
+        const auto old_log = drive_switches(old_controller, old_now, 190 * kSecond,
+            kSoakWork, kSoakWork, kSoakLate);
+        require(old_log.at.size() > log.at.size(), "the switches thin out");
+        require(old_log.at[3] - old_log.at[2] < 7 * kSecond + slack, "0046 left 3X within 7 s");
+    }
+    {
+        // At level 3, 2X -> 3X still takes min_dwell: on missed slots and on
+        // overload (24 ms, over two periods) alike.
+        for (int which = 0; which < 2; ++which) {
+            AdaptiveFrameGenController controller;
+            controller.start(2, start);
+            Nanoseconds now = start;
+            // Up 5, down 10, up 15, down 25, up 30, down 50, up 55 (level
+            // 3), down 95.
+            drive_switches(controller, now, 120 * kSecond, kSoakWork, kSoakWork, kSoakLate, 7);
+            const auto down = drive_switches(controller, now, 60 * kSecond, kSoakWork,
+                kSoakWork, 0, 1);
+            require(down.at.size() == 1 && controller.mode() == 2 &&
+                controller.backoff_level(now) == 3, "in 2X at level 3");
+            const auto up = which == 0
+                ? drive_switches(controller, now, 20 * kSecond, kSoakWork, kSoakWork, kSoakLate, 1)
+                : drive_switches(controller, now, 20 * kSecond, kSoakWork, 24 * kMillisecond, 0, 1);
+            require(up.at.size() == 1 && up.decisions[0].reason ==
+                (which == 0 ? AdaptiveReason::late : AdaptiveReason::slow), "with its reason");
+            require(up.at[0] - down.at[0] >= 5 * kSecond &&
+                up.at[0] - down.at[0] <= 5 * kSecond + slack, "at min_dwell");
+        }
+    }
+    {
+        // A sustained clean 2X never pays any hold: it stays, and when it
+        // does need 3X later it goes as soon as the evidence says so.
+        AdaptiveFrameGenController controller;
+        controller.start(2, start);
+        Nanoseconds now = start;
+        require(drive_switches(controller, now, 200 * kSecond, kSoakWork, kSoakWork, 0).at.empty(),
+            "clean 2X stays");
+        require(controller.backoff_level(now) == 0, "and owes nothing");
+        const Nanoseconds from = now;
+        const auto up = drive_switches(controller, now, 10 * kSecond, kSoakWork,
+            30 * kMillisecond, 0, 1);
+        require(up.at.size() == 1 && up.at[0] - from <= kSecond, "at once");
+    }
+    {
+        // The level decays: one off per clean minute since the last quick
+        // return to 3X; a return long after leaving it does not raise it.
+        AdaptiveFrameGenController controller;
+        controller.start(2, start);
+        Nanoseconds now = start;
+        const auto log = drive_switches(controller, now, 120 * kSecond, kSoakWork, kSoakWork,
+            kSoakLate, 7);
+        const Nanoseconds raised = log.at.at(6); // the return at 55 s: level 3
+        require(controller.backoff_level(raised) == 3, "level 3");
+        require(controller.backoff_level(raised + 59 * kSecond) == 3 &&
+            controller.hold(raised + 59 * kSecond) == 40 * kSecond, "a minute holds it");
+        require(controller.backoff_level(raised + 60 * kSecond) == 2 &&
+            controller.hold(raised + 60 * kSecond) == 20 * kSecond, "a clean minute halves the hold");
+        require(controller.backoff_level(raised + 120 * kSecond) == 1 &&
+            controller.hold(raised + 120 * kSecond) == 10 * kSecond, "two, a quarter");
+        require(controller.backoff_level(raised + 180 * kSecond) == 0 &&
+            controller.hold(raised + 180 * kSecond) == 5 * kSecond, "three, back to min_dwell");
+        // Down at 95 s; clean 2X until 150 s after the raise (level 1),
+        // then missed slots: the return is long after leaving 3X.
+        const auto calm = drive_switches(controller, now, raised + 150 * kSecond - now,
+            kSoakWork, kSoakWork, 0);
+        require(calm.at.size() == 1 && calm.to[0] == 2 && controller.backoff_level(now) == 1,
+            "down once, decayed to 1");
+        const auto up = drive_switches(controller, now, 20 * kSecond, kSoakWork, kSoakWork,
+            kSoakLate, 1);
+        require(up.at.size() == 1 && controller.backoff_level(up.at[0]) == 1, "not raised");
+        // 3X then holds level 1's 10 s, and a quick return raises it to 2.
+        const auto pair = drive_switches(controller, now, 40 * kSecond, kSoakWork, kSoakWork,
+            kSoakLate, 2);
+        require(pair.at.size() == 2 && pair.at[0] - up.at[0] >= 10 * kSecond &&
+            pair.at[0] - up.at[0] <= 10 * kSecond + slack, "level 1's 10 s in 3X");
+        require(pair.at[1] - pair.at[0] <= 5 * kSecond + slack &&
+            controller.backoff_level(pair.at[1]) == 2, "raised by the quick return");
+        // A start (a manual choice, a scene change) clears it.
+        controller.start(3, now);
+        require(controller.backoff_level(now) == 0 && controller.hold(now) == 5 * kSecond,
+            "start clears the back-off");
+    }
+    {
+        // Probes are trials with a back-off of their own: a failed one does
+        // not raise the level.
+        AdaptiveConfig config{};
+        config.probe = true;
+        AdaptiveFrameGenController controller(config);
+        controller.start(3, start);
+        const Nanoseconds at = start + 30 * kSecond;
+        controller.switched(2, at, AdaptiveReason::probe);
+        controller.switched(3, at + 2 * kSecond, AdaptiveReason::probe_failed);
+        require(controller.backoff_level(at + 2 * kSecond) == 0, "probes are not counted");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // DCS VR Control (0006): late submissions, the late-frame skip, and the
 // synthesis GPU split.
 
@@ -3158,6 +3341,7 @@ int main() {
         triple_slack_tests();
         display_time_tests();
         adaptive_tests();
+        backoff_tests(); // DCS Control (0047)
         late_submission_tests();
         late_skip_tests();
         gpu_split_tests();

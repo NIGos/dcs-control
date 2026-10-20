@@ -210,6 +210,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   13 adaptive cadence turned on (a=0, b= the multiplier, 2) or off
     //      (a= the multiplier, b=0); or, a=3 b=2, the switch into its 2X
     //      shape from 3X.
+    // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
+    // are the back-off level the switch left (3X holds 5 s doubled per
+    // level, at most 40 s, before it may leave; see AdaptiveConfig::
+    // reversal_window).
     adaptive_switch,
     // DCS VR Control. Once a second while the presenter runs: result= the
     // frame multiplier, plus 10 under adaptive control; a= the p90 over that

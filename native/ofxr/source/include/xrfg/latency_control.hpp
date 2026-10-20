@@ -538,6 +538,31 @@ struct AdaptiveConfig {
     // and the first probe comes scene_probe_delay after that.
     Nanoseconds scene_settle{2 * kSecond};
     Nanoseconds scene_probe_delay{4 * kSecond};
+
+    // DCS Control (0047): reversals back the controller off. A 66 minute
+    // soak over a steady sea (90 Hz) switched 118 times, 61 of them under
+    // 10 s after the one before, at exactly min_dwell (5 s) or settle plus
+    // the doubled downshift_window (7 s, 13 s). The work was never near a
+    // threshold - p90 5-10 ms in both shapes against 18.9 ms down and
+    // 22.2 ms up - and every upshift but five was `late`: first synthetics
+    // handed over late in bursts of 3-10 episodes a second in 2X, a signal
+    // 3X does not have, so 3X found headroom and went back as soon as the
+    // dwell let it, over and over. The work thresholds keep their 15% band;
+    // what changed is how long 3X holds. A return to 3X within
+    // reversal_window of leaving it (2X did not hold) raises the back-off
+    // level by one, and 3X then stays at least min_dwell doubled per level,
+    // at most max_hold (5, 10, 20, 40 s), before it may leave again (the
+    // flap-doubled downshift_window still applies beside it). Each
+    // backoff_decay (60 s) without such a return takes a level off (halves
+    // the hold, as the stall latch's re-arm delay decays in 0042). A probe
+    // and its failure are trials with a backoff of their own and are not
+    // counted. Only 3X -> 2X waits: 2X -> 3X keeps min_dwell at every level,
+    // so late first synthetics are never kept on screen longer than before;
+    // in a ping-pong the session sits in 3X (clean on the soak) and tries 2X
+    // less and less often.
+    Nanoseconds reversal_window{60 * kSecond};
+    Nanoseconds max_hold{40 * kSecond};
+    Nanoseconds backoff_decay{60 * kSecond};
 };
 
 enum class AdaptiveReason : std::uint32_t {
@@ -668,6 +693,12 @@ public:
     [[nodiscard]] Nanoseconds downshift_window() const noexcept {
         return downshift_window_;
     }
+    // DCS Control (0047): the back-off level at `now`, decayed by the clean
+    // time since the last quick return to 3X, and the hold it puts before
+    // 3X may leave (min_dwell at level 0); see
+    // AdaptiveConfig::reversal_window.
+    [[nodiscard]] std::uint32_t backoff_level(Nanoseconds now) const noexcept;
+    [[nodiscard]] Nanoseconds hold(Nanoseconds now) const noexcept;
     // Over (now - span, now], ignoring what fell within settle of a switch.
     [[nodiscard]] AdaptiveStats stats(
         Nanoseconds now, Nanoseconds span) const noexcept;
@@ -710,6 +741,14 @@ private:
     // DCS VR Control (0009): nothing is decided before this, and nothing
     // before it is counted (scene_changed()).
     Nanoseconds quiet_until_{-1};
+    // DCS Control (0047): the back-off. The level, the time its decay counts
+    // from, and the last counted switch (when, and to which mode).
+    std::uint32_t backoff_level_{};
+    Nanoseconds backoff_at_{};
+    Nanoseconds backoff_switch_at_{-1};
+    std::uint32_t backoff_switch_to_{};
+    // The highest level that still lengthens the hold.
+    [[nodiscard]] std::uint32_t backoff_cap() const noexcept;
     // Missed-slot episodes after `from`, up to `now`.
     [[nodiscard]] std::uint32_t late_episodes_since(
         Nanoseconds from, Nanoseconds now) const noexcept;

@@ -15269,6 +15269,8 @@ void apply_live_frame_multiplier(
         std::uint32_t target = 0;
         AdaptiveReason reason = AdaptiveReason::none;
         std::int64_t decided_p90_ns = -1;
+        // DCS Control (0047): for adaptive_switch's c, bits 32-39.
+        std::uint32_t backoff_level = 0;
         xrfg::latency::AdaptiveDecision probe_decision{}; // DCS VR Control (0007)
         bool adaptive = state->adaptive_active.load();
         bool adaptive_toggled = false;
@@ -15704,6 +15706,8 @@ void apply_live_frame_multiplier(
                 // DCS VR Control (0007): with the reason, so a probe is known.
                 state->adaptive_controller.switched(target, now_ns, reason);
             }
+            // DCS Control (0047): the back-off level this switch left.
+            backoff_level = state->adaptive_controller.backoff_level(now_ns);
             state->adaptive_missed_slots = 0;
             state->adaptive_late_leaders = 0;
         }
@@ -15714,14 +15718,18 @@ void apply_live_frame_multiplier(
             deep ? 1u : 0u,
             2);
         if (adaptive || adaptive_toggled) {
+            // DCS Control (0047): c= the p90 (bits 0-31) and the back-off
+            // level (32-39).
             xrfg::bridge_flight_logger().event(
                 xrfg::BridgeFlightOperation::adaptive_switch,
                 static_cast<std::int64_t>(reason),
                 current,
                 target,
-                decided_p90_ns > 0
-                    ? static_cast<std::uint64_t>(decided_p90_ns / 1000)
-                    : 0U);
+                (decided_p90_ns > 0
+                     ? std::min<std::uint64_t>(
+                           static_cast<std::uint64_t>(decided_p90_ns / 1000), 0xFFFFFFFFULL)
+                     : 0U) |
+                    (static_cast<std::uint64_t>(std::min<std::uint32_t>(backoff_level, 0xFFU)) << 32));
         }
         if (state->display_time_correction_enabled) {
             // result 0: rebased by a switch rather than measured.
