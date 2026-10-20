@@ -539,6 +539,9 @@ int main(int argc, char** argv) {
                 123456789055555ULL, 2, 0);
             on.timed_event(xrfg::BridgeFlightOperation::frame_hold, 7, 16000,
                 123456789177777ULL, 14000ULL | (1500ULL << 32), 500);
+            // DCS Control (0050): a timed step.
+            on.timed_event(xrfg::BridgeFlightOperation::slow_step, 1, 98765,
+                98, 0x303, 2);
             // The fence waits are timed while frame records are on.
             {
                 const std::int64_t before = xrfg::t_fence_wait_ns;
@@ -568,6 +571,8 @@ int main(int argc, char** argv) {
                     frames.find(" op=frame_gpu result=7 dur_us=15000 a=123456789055555 b=2 c=0\r\n") !=
                         std::string::npos &&
                     frames.find(" op=frame_hold result=7 dur_us=16000 a=123456789177777 b=6442450958000 c=500\r\n") !=
+                        std::string::npos &&
+                    frames.find(" op=slow_step result=1 dur_us=98765 a=98 b=771 c=2\r\n") !=
                         std::string::npos,
                 "frame records: a record is missing or malformed");
         }

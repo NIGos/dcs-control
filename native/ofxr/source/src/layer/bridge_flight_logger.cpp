@@ -129,6 +129,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "frame_gpu";
     case BridgeFlightOperation::frame_hold: // DCS Control (0048)
         return "frame_hold";
+    case BridgeFlightOperation::slow_step: // DCS Control (0050)
+        return "slow_step";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";

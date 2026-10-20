@@ -59,6 +59,13 @@ enum class BridgeFlightOperation : std::uint32_t {
     // microseconds, c its sequence. 403 and 404: the 3X deeper pipeline's
     // re-presented and given-back slots (a the slots in force, b the period
     // in microseconds, c the session's count).
+    // DCS Control (0050): 406, a 2X synthetic held (as 400 or 401) with the
+    // previous real frame re-presented from the late-frame skip's copy
+    // (`[ofxr] pipelined_deep_hold`): a pipelined presenter keeps no other,
+    // so without it the hold was 402/405. a its age in microseconds, b the
+    // display period in microseconds in bits 0-31 and, in bit 32, 1 when it
+    // was held because its output was not written yet (401's case), c its
+    // sequence.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
@@ -550,6 +557,35 @@ enum class BridgeFlightOperation : std::uint32_t {
     frame_slot,
     frame_gpu,
     frame_hold,
+    // DCS Control (0050): a step of the layer's own that can hold a frame
+    // call for a long time, timed (the holds of 55-136 ms in xrEndFrame seen
+    // right after DCS leaves its F10 map). dur_us= the step's time, us; a=
+    // the same in whole ms; b= the swapchain (results 1, 2, 5) or the
+    // session (3, 4, 6); c= as below.
+    //   result=1, frame generation armed for a swapchain on the frame path
+    //     (ensure_frame_generation: private swapchains, synthesizer,
+    //     optical flow), every time it runs; c= 0 armed, 1 declined, 2
+    //     handed to a thread of its own (`[ofxr] async_arm`, result=5).
+    //   result=2, a lazy swapchain's runtime swapchain made
+    //     (create_lazy_runtime_locked), every time; c= 0 made, 1 failed.
+    //   result=3, the drain and content lock before a frame passes through
+    //     (enter_presenter_exclusive), when it took 1 ms or more; c= 0
+    //     drained, 1 the bound ran out, 2 failed.
+    //   result=4, the presenter drain before a swapchain or space is made,
+    //     enumerated or destroyed (PresenterResourceLifetimeGuard), when it
+    //     took 1 ms or more; c= 0.
+    //   result=5, frame generation armed on a thread of its own
+    //     (`[ofxr] async_arm`) and taken in by a later frame: dur_us and a
+    //     the thread's time; c= 0 taken in, 1 the thread failed, 2 what it
+    //     made could not be taken in (the optical flow changed meanwhile and
+    //     the synthesizer could not follow): both then armed on the frame
+    //     path at once, as before (result=1), and so for the rest of that
+    //     swapchain's life.
+    //   result=6, an application frame's capture waited for a slot the
+    //     2X hold was re-presenting from the private image it is about to
+    //     write (`[ofxr] pipelined_deep_hold`); c= 0 it went out, 1 the
+    //     50 ms bound ran out.
+    slow_step,
 };
 
 struct BridgeFlightToken {

@@ -1893,6 +1893,20 @@ struct SessionState {
     // otherwise. Reset wherever presenter_last_frame is, for the same
     // reasons.
     std::shared_ptr<GeneratedFrameEndInfo> presenter_skip_repeat;
+    // DCS Control (0050): `[ofxr] pipelined_deep_hold` (see
+    // hold_repeat_locked) and `[ofxr] async_arm` (see ensure_frame_generation),
+    // fixed for the session.
+    bool pipelined_deep_hold{};
+    bool async_arm{};
+    // DCS Control (0050): the application frames whose capture into the
+    // private current images has begun, counted from 1 (the frame's own
+    // number is GeneratedFrameEndInfo::capture_epoch), and the number of the
+    // frame a hold is re-presenting from the late-frame skip's copy while the
+    // presenter has it in the runtime's xrEndFrame (0 none): a capture that
+    // would take that frame's private slot again waits for it to go out
+    // (begin_capture_epoch). Under presenter_mutex.
+    std::uint64_t capture_epoch{};
+    std::uint64_t hold_repeat_in_flight{};
     // First synthetics handed over late in 3X, for adaptive control's status
     // (AdaptiveStats::late_leaders); taken by the xrEndFrame thread.
     std::atomic<std::uint32_t> adaptive_late_leaders{0};
@@ -2432,6 +2446,9 @@ constexpr std::size_t kPrivateRingSlotMax = 2;
 // DCS Control (0034): a second synthetic slot being made on a thread of its
 // own (see SessionState::lazy_second_synthetic).
 struct LazySyntheticSlot;
+// DCS Control (0050): frame generation being armed on a thread of its own
+// (see arm_frame_generation_async).
+struct AsyncArmState;
 
 struct FrameGenerationSwapchainState {
     std::array<PrivateSwapchainState, kCurrentSlotCount> current{};
@@ -2647,6 +2664,11 @@ struct SwapchainState {
     // not retried every frame. Cleared whenever the history is rebuilt, which
     // is the point at which the images themselves changed.
     bool generation_declined{};
+    // DCS Control (0050): `[ofxr] async_arm`: the arming running on a thread
+    // of its own (under mutex), and, once one failed, arming on the frame
+    // path again for this swapchain (under call_mutex).
+    std::shared_ptr<AsyncArmState> async_arm;
+    bool async_arm_failed{};
     // DCS VR Control (0008): a lazy bridged swapchain (`[ofxr]
     // lazy_runtime_swapchains`). The application's handle names no runtime
     // swapchain: it is the layer's own (this state's address with the low
@@ -2974,9 +2996,13 @@ void drain_swapchain_gpu(const std::shared_ptr<SwapchainState>& state) noexcept 
 // and destroys what it made if the ring never took it. Defined below.
 void retire_lazy_synthetic_slot(
     const std::shared_ptr<Dispatch>& dispatch, LazySyntheticSlot& slot) noexcept;
+// DCS Control (0050): waits for an arming thread to end and destroys what it
+// made if no frame took it in. Defined below.
+void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept;
 
 void destroy_frame_generation_swapchains(
     const std::shared_ptr<SwapchainState>& state) noexcept {
+    retire_async_arm(state); // DCS Control (0050)
     try {
         std::shared_ptr<FrameGenerationSwapchainState> generation;
         {
@@ -3401,22 +3427,44 @@ void configure_smooth_cursor(
     return queue;
 }
 
+// DCS Control (0050): frame generation armed on a thread of its own (`[ofxr]
+// async_arm`, see arm_frame_generation_async). What the thread is given -
+// taken on the application's xrEndFrame thread when it starts, so it reads
+// nothing of the session's that the frame path may change meanwhile - and
+// what it leaves for that thread to apply when it takes the generation in:
+// the history it made (published then, with the generation), a fallback
+// from NVIDIA to FidelityFX, and the smooth cursor and the optical-flow
+// order, which queue work of their own and are set then, under gpu_mutex.
+struct AsyncArmInputs {
+    xrfg::D3D12OpticalFlowBackend backend{};
+    xrfg::D3D12NvidiaOpticalFlowOptions nvidia_options{};
+    std::size_t synthetic_slots{};
+    std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+    bool history_new{};
+    bool nvidia_fell_back{};
+    bool own_queue{};
+};
+
 template <typename Initialize>
 [[nodiscard]] HRESULT initialize_synthesis_with_fallback(
     SessionState& session,
     const SynthesisInitializeRecord& record,
-    Initialize&& initialize) {
-    xrfg::D3D12OpticalFlowBackend backend = session.optical_flow_backend;
-    if (backend == xrfg::D3D12OpticalFlowBackend::nvidia &&
+    Initialize&& initialize,
+    AsyncArmInputs* async = nullptr) { // DCS Control (0050)
+    xrfg::D3D12OpticalFlowBackend backend =
+        async != nullptr ? async->backend : session.optical_flow_backend;
+    if (async == nullptr && backend == xrfg::D3D12OpticalFlowBackend::nvidia &&
         session.nvidia_backend_unavailable) {
         backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
     }
+    const xrfg::D3D12NvidiaOpticalFlowOptions& nvidia_options =
+        async != nullptr ? async->nvidia_options : session.nvidia_options;
     const auto attempt = [&](xrfg::D3D12OpticalFlowBackend candidate) {
         const auto token = xrfg::bridge_flight_logger().begin(
             xrfg::BridgeFlightOperation::synthesis_initialize,
             handle_value(session.handle),
             (static_cast<std::uint64_t>(record.width) << 32) | record.height,
-            optical_flow_configuration_code(candidate, session.nvidia_options));
+            optical_flow_configuration_code(candidate, nvidia_options));
         const HRESULT result = initialize(candidate);
         xrfg::bridge_flight_logger().end(
             token,
@@ -3434,9 +3482,14 @@ template <typename Initialize>
             result,
             handle_value(session.handle),
             1,
-            optical_flow_configuration_code(backend, session.nvidia_options));
-        session.nvidia_backend_unavailable = true;
-        session.optical_flow_backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
+            optical_flow_configuration_code(backend, nvidia_options));
+        if (async != nullptr) {
+            // DCS Control (0050): applied when the generation is taken in.
+            async->nvidia_fell_back = true;
+        } else {
+            session.nvidia_backend_unavailable = true;
+            session.optical_flow_backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
+        }
         result = attempt(xrfg::D3D12OpticalFlowBackend::fidelity_fx);
     }
     return result;
@@ -3463,13 +3516,21 @@ template <typename Initialize>
 // arming frame passes through, and the next frame's release is the first
 // capture either way. Callers hold the swapchain's call_mutex and the
 // session's gpu_mutex. S_FALSE: already there; a failure leaves none.
+// DCS Control (0050): with `async` (a thread arming the swapchain, see
+// AsyncArmInputs), the history is made but not published: it goes into
+// async->history (history_new set), or the one published already does; the
+// caller's gpu_mutex is then not held (nothing here queues GPU work).
 [[nodiscard]] HRESULT ensure_swapchain_history(
-    const std::shared_ptr<SwapchainState>& state) noexcept {
+    const std::shared_ptr<SwapchainState>& state,
+    AsyncArmInputs* async = nullptr) noexcept {
     try {
         std::vector<ID3D12Resource*> resources;
         {
             std::scoped_lock lock(state->mutex);
             if (state->d3d12_history) {
+                if (async != nullptr) {
+                    async->history = state->d3d12_history;
+                }
                 return S_FALSE;
             }
             for (const auto& image : state->enumerated_d3d12_images) {
@@ -3539,7 +3600,11 @@ template <typename Initialize>
                 resources.size(),
                 0);
         }
-        {
+        if (async != nullptr) {
+            // DCS Control (0050): published with the generation.
+            async->history = std::move(history);
+            async->history_new = true;
+        } else {
             std::scoped_lock lock(state->mutex);
             state->d3d12_history = std::move(history);
             state->last_released_capture.reset();
@@ -3585,7 +3650,8 @@ void release_swapchain_history(
 create_d3d12_frame_generation_swapchains(
     const std::shared_ptr<SwapchainState>& state,
     SwapchainEligibilityReason* failure_reason,
-    std::uint64_t* failure_detail) {
+    std::uint64_t* failure_detail,
+    AsyncArmInputs* async = nullptr) { // DCS Control (0050)
     CreatedPrivateRing current;
     CreatedPrivateRing synthetic;
     if (failure_reason != nullptr) {
@@ -3597,7 +3663,7 @@ create_d3d12_frame_generation_swapchains(
     try {
         // DCS VR Control (0006): taken now, on first use; see
         // ensure_swapchain_history.
-        if (const HRESULT history_result = ensure_swapchain_history(state);
+        if (const HRESULT history_result = ensure_swapchain_history(state, async);
             FAILED(history_result) && history_result != E_INVALIDARG) {
             if (failure_reason != nullptr) {
                 *failure_reason =
@@ -3609,6 +3675,10 @@ create_d3d12_frame_generation_swapchains(
             }
             return nullptr;
         }
+        // DCS Control (0050): on an arming thread, the history it made (not
+        // published yet) or the one that was.
+        const std::shared_ptr<xrfg::D3D12SwapchainHistory> history =
+            async != nullptr ? async->history : state->d3d12_history;
         const auto& dispatch = state->session->dispatch;
         const bool is_color =
             (state->create_info.usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) != 0;
@@ -3626,7 +3696,7 @@ create_d3d12_frame_generation_swapchains(
             dispatch->enumerate_swapchain_images == nullptr ||
             state->session->d3d12_device == nullptr ||
             state->session->d3d12_queue == nullptr ||
-            !state->d3d12_history) {
+            !history) {
             if (failure_reason != nullptr) {
                 *failure_reason = protected_content
                     ? SwapchainEligibilityReason::protected_content
@@ -3669,7 +3739,8 @@ create_d3d12_frame_generation_swapchains(
         if (!create_private_ring(
                 state,
                 private_info,
-                synthetic_slot_count_for(*state->session),
+                async != nullptr ? async->synthetic_slots // DCS Control (0050)
+                                 : synthetic_slot_count_for(*state->session),
                 &synthetic,
                 &refusal)) {
             if (failure_reason != nullptr) {
@@ -3705,7 +3776,7 @@ create_d3d12_frame_generation_swapchains(
             : state->session->d3d12_synthesis_queue
                 ? state->session->d3d12_synthesis_queue.Get()
                 : state->session->d3d12_queue.Get(),
-            state->d3d12_history,
+            history, // DCS Control (0050)
             std::span<ID3D12Resource* const>(
                 current.d3d12_resources.data(),
                 current.d3d12_resources.size()),
@@ -3736,9 +3807,10 @@ create_d3d12_frame_generation_swapchains(
                 ? D3D12_RESOURCE_STATE_COMMON
                 : D3D12_RESOURCE_STATE_RENDER_TARGET,
             backend,
-            state->session->nvidia_options,
+            async != nullptr ? async->nvidia_options // DCS Control (0050)
+                             : state->session->nvidia_options,
             synthesis_gpu_timing_wanted());
-            });
+            }, async);
         if (FAILED(gpu_result)) {
             if (failure_reason != nullptr) {
                 *failure_reason =
@@ -3756,7 +3828,10 @@ create_d3d12_frame_generation_swapchains(
         adopt_current_ring(generation, current);
         adopt_synthetic_ring(generation, synthetic);
         generation->private_info = private_info; // DCS Control (0034)
-        if (state && state->session) {
+        if (async != nullptr) {
+            // DCS Control (0050): set when the generation is taken in.
+            async->own_queue = own_queue.Get() != nullptr;
+        } else if (state && state->session) {
             configure_smooth_cursor(*state->session, *synthesizer); // 0010
             // DCS Control (0038): at 2, the jobs of a queue of its own join
             // the session's optical-flow order.
@@ -4263,6 +4338,35 @@ create_vulkan_frame_generation_swapchains(
     }
 }
 
+// DCS Control (0050): a slow_step record (see bridge_flight_logger.hpp): the
+// step's time since `started`, written when it reached `minimum_ms`.
+void log_slow_step(
+    std::int64_t result,
+    std::chrono::steady_clock::time_point started,
+    std::uint64_t handle,
+    std::uint64_t outcome,
+    std::int64_t minimum_ms = 0) noexcept {
+    const std::int64_t took_us = std::max<std::int64_t>(
+        0,
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started).count());
+    if (took_us < minimum_ms * 1000) {
+        return;
+    }
+    xrfg::bridge_flight_logger().timed_event(
+        xrfg::BridgeFlightOperation::slow_step,
+        result,
+        static_cast<std::uint64_t>(took_us),
+        static_cast<std::uint64_t>(took_us / 1000),
+        handle,
+        outcome);
+}
+
+// DCS Control (0050): frame generation armed on a thread of its own (`[ofxr]
+// async_arm`); see ensure_frame_generation. Defined below.
+[[nodiscard]] std::optional<bool> arm_frame_generation_async(
+    const std::shared_ptr<SwapchainState>& state) noexcept;
+
 [[nodiscard]] bool ensure_frame_generation(
     const std::shared_ptr<SwapchainState>& state) noexcept {
     try {
@@ -4280,6 +4384,14 @@ create_vulkan_frame_generation_swapchains(
                 return true;
             }
         }
+        // DCS Control (0050): `[ofxr] async_arm`: on a thread of its own,
+        // the frames passing through until it is taken in; on here as before
+        // where it does not apply or the thread failed.
+        if (const std::optional<bool> async = arm_frame_generation_async(state)) {
+            return *async;
+        }
+        // DCS Control (0050): timed (slow_step result=1).
+        const auto arm_started = std::chrono::steady_clock::now();
         const std::uint64_t auxiliary =
             (static_cast<std::uint64_t>(state->enumerated_image_count) << 32) |
             state->create_info.arraySize;
@@ -4387,6 +4499,7 @@ create_vulkan_frame_generation_swapchains(
             log_swapchain_eligibility(state, reason, detail, auxiliary);
             // DCS VR Control (0006): nothing will capture into it now.
             release_swapchain_history(state);
+            log_slow_step(1, arm_started, handle_value(state->handle), 1); // 0050
             return !budget_refusal(reason);
         }
         {
@@ -4399,9 +4512,326 @@ create_vulkan_frame_generation_swapchains(
             SwapchainEligibilityReason::ready,
             state->enumerated_image_count,
             auxiliary);
+        log_slow_step(1, arm_started, handle_value(state->handle), 0); // 0050
         return true;
     } catch (...) {
         return true;
+    }
+}
+
+// DCS Control (0050): `[ofxr] async_arm`. Arming a swapchain - its private
+// swapchains (the runtime's xrCreateSwapchain, tens of milliseconds each),
+// its history and its synthesizer (pipelines, the optical-flow session) -
+// held the application's xrEndFrame for 55-136 ms right after DCS left its
+// F10 map. With the key it runs on a thread of its own, as 0034's second
+// synthetic slot does, and the frames pass through until a later xrEndFrame
+// takes the generation in (arm_frame_generation_async).
+//
+// Why it is safe off the frame path: the thread takes none of the layer's
+// locks but the swapchain's `mutex`, briefly (the history reads the
+// enumerated images and the bridge), so it can be joined from anywhere that
+// does not hold that one. It calls the runtime as 0034's thread does
+// (xrCreateSwapchain and xrEnumerateSwapchainImages on private swapchains
+// nothing else names yet). On the device it only creates objects - the
+// history's and the synthesizer's resources, pipelines, fences and its
+// optical-flow session - which D3D12 allows from any thread; nothing it does
+// queues GPU work (the smooth cursor's upload and the optical-flow order are
+// set when the generation is taken in, under gpu_mutex, as everything else
+// that queues work), so no queue sees work from it. What it reads of the
+// session's that the frame path may change - the backend, the optical-flow
+// options, the synthetic ring's size - is taken when it starts; a fallback
+// to FidelityFX and a change of options meanwhile are applied when the
+// generation is taken in. The history it makes is published only then, so no
+// capture runs into it before. Its result is never used once the swapchain
+// is torn down: destroy_frame_generation_swapchains (every swapchain and
+// session teardown, and the deeper pipeline's fallback) and the embedded
+// control's own arming retire it first: join, then destroy what it made.
+struct AsyncArmState {
+    std::mutex mutex;
+    std::thread worker;
+    bool done{};
+    AsyncArmInputs inputs;
+    std::shared_ptr<FrameGenerationSwapchainState> generation;
+    SwapchainEligibilityReason reason{SwapchainEligibilityReason::exception};
+    std::uint64_t detail{};
+    std::chrono::steady_clock::time_point started_at{};
+    std::chrono::steady_clock::time_point finished_at{};
+
+    AsyncArmState() = default;
+    AsyncArmState(const AsyncArmState&) = delete;
+    AsyncArmState& operator=(const AsyncArmState&) = delete;
+    // Normally joined (retire_async_arm, or the frame that takes it in).
+    // Otherwise (the last reference may be the thread's own) never joined
+    // from here, as LazySyntheticSlot.
+    ~AsyncArmState() {
+        if (worker.joinable()) {
+            worker.detach();
+        }
+    }
+};
+
+// A generation the arming thread made that no frame took in: its private
+// swapchains go back to the runtime. Nothing ever acquired them, and the
+// synthesizer queued no GPU work.
+void discard_async_generation(
+    const std::shared_ptr<SessionState>& session,
+    const std::shared_ptr<FrameGenerationSwapchainState>& generation) noexcept {
+    try {
+        if (!generation || !session || !session->dispatch ||
+            session->dispatch->destroy_swapchain == nullptr) {
+            return;
+        }
+        for (PrivateSwapchainState& image : generation->synthetic) {
+            if (image.handle != XR_NULL_HANDLE) {
+                static_cast<void>(session->dispatch->destroy_swapchain(image.handle));
+                image.handle = XR_NULL_HANDLE;
+            }
+        }
+        for (PrivateSwapchainState& image : generation->current) {
+            if (image.handle != XR_NULL_HANDLE) {
+                static_cast<void>(session->dispatch->destroy_swapchain(image.handle));
+                image.handle = XR_NULL_HANDLE;
+            }
+        }
+        generation->synthesizer.reset();
+    } catch (...) {
+    }
+}
+
+// Joins `arm`'s thread, unless it is this one.
+void join_async_arm(AsyncArmState& arm) noexcept {
+    try {
+        std::thread worker;
+        {
+            std::scoped_lock lock(arm.mutex);
+            worker = std::move(arm.worker);
+        }
+        if (worker.joinable()) {
+            if (worker.get_id() == std::this_thread::get_id()) {
+                worker.detach();
+            } else {
+                worker.join();
+            }
+        }
+    } catch (...) {
+    }
+}
+
+void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
+    try {
+        if (!state) {
+            return;
+        }
+        std::shared_ptr<AsyncArmState> arm;
+        {
+            std::scoped_lock lock(state->mutex);
+            arm = std::move(state->async_arm);
+        }
+        if (!arm) {
+            return;
+        }
+        join_async_arm(*arm);
+        std::shared_ptr<FrameGenerationSwapchainState> generation;
+        {
+            std::scoped_lock lock(arm->mutex);
+            generation = std::move(arm->generation);
+            arm->inputs.history.reset();
+        }
+        discard_async_generation(state->session, generation);
+    } catch (...) {
+    }
+}
+
+// Under `[ofxr] async_arm`, on a D3D12 session (the D3D11 bridge's included):
+// starts arming `state` on a thread of its own, or takes in what that thread
+// made. The swapchain's call_mutex is held (ensure_frame_generation).
+// nullopt: arm on the frame path as before (the key is off, another binding,
+// or the thread failed - the frame path then also handles a budget refusal
+// as it always has). true: arming is under way (the frame passes through) or
+// the generation was taken in.
+[[nodiscard]] std::optional<bool> arm_frame_generation_async(
+    const std::shared_ptr<SwapchainState>& state) noexcept {
+    try {
+        const std::shared_ptr<SessionState>& session = state->session;
+        if (!session->async_arm ||
+            session->graphics_binding != SessionGraphicsBinding::d3d12 ||
+            state->async_arm_failed) {
+            return std::nullopt;
+        }
+        std::shared_ptr<AsyncArmState> arm;
+        {
+            std::scoped_lock lock(state->mutex);
+            arm = state->async_arm;
+        }
+        if (!arm) {
+            arm = std::make_shared<AsyncArmState>();
+            // Taken here, on the thread that changes them.
+            arm->inputs.backend = session->optical_flow_backend;
+            if (arm->inputs.backend == xrfg::D3D12OpticalFlowBackend::nvidia &&
+                session->nvidia_backend_unavailable) {
+                arm->inputs.backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
+            }
+            arm->inputs.nvidia_options = session->nvidia_options;
+            arm->inputs.synthetic_slots = synthetic_slot_count_for(*session);
+            arm->started_at = std::chrono::steady_clock::now();
+            {
+                std::scoped_lock lock(state->mutex);
+                state->async_arm = arm;
+            }
+            try {
+                std::scoped_lock arm_lock(arm->mutex);
+                arm->worker = std::thread([state, arm]() noexcept {
+                    AsyncArmInputs inputs;
+                    {
+                        std::scoped_lock lock(arm->mutex);
+                        inputs = arm->inputs;
+                    }
+                    SwapchainEligibilityReason reason =
+                        SwapchainEligibilityReason::exception;
+                    std::uint64_t detail = 0;
+                    std::shared_ptr<FrameGenerationSwapchainState> generation;
+                    try {
+                        generation = create_d3d12_frame_generation_swapchains(
+                            state, &reason, &detail, &inputs);
+                    } catch (...) {
+                        generation.reset();
+                    }
+                    try {
+                        std::scoped_lock lock(arm->mutex);
+                        arm->inputs = std::move(inputs);
+                        arm->generation = std::move(generation);
+                        arm->reason = reason;
+                        arm->detail = detail;
+                        arm->finished_at = std::chrono::steady_clock::now();
+                        arm->done = true;
+                    } catch (...) {
+                    }
+                });
+            } catch (...) {
+                // No thread: armed on the frame path instead.
+                {
+                    std::scoped_lock lock(state->mutex);
+                    state->async_arm.reset();
+                }
+                state->async_arm_failed = true;
+                return std::nullopt;
+            }
+            log_slow_step(1, arm->started_at, handle_value(state->handle), 2);
+            return true;
+        }
+        {
+            std::scoped_lock lock(arm->mutex);
+            if (!arm->done) {
+                return true;
+            }
+        }
+        join_async_arm(*arm);
+        {
+            std::scoped_lock lock(state->mutex);
+            if (state->async_arm == arm) {
+                state->async_arm.reset();
+            }
+        }
+        std::shared_ptr<FrameGenerationSwapchainState> generation;
+        AsyncArmInputs inputs;
+        SwapchainEligibilityReason reason{};
+        std::uint64_t detail = 0;
+        std::chrono::steady_clock::duration took{};
+        {
+            std::scoped_lock lock(arm->mutex);
+            generation = std::move(arm->generation);
+            inputs = std::move(arm->inputs);
+            reason = arm->reason;
+            detail = arm->detail;
+            took = arm->finished_at - arm->started_at;
+        }
+        const auto log_taken = [&](std::uint64_t outcome) {
+            const std::int64_t took_us = std::max<std::int64_t>(
+                0, std::chrono::duration_cast<std::chrono::microseconds>(took).count());
+            xrfg::bridge_flight_logger().timed_event(
+                xrfg::BridgeFlightOperation::slow_step,
+                5,
+                static_cast<std::uint64_t>(took_us),
+                static_cast<std::uint64_t>(took_us / 1000),
+                handle_value(state->handle),
+                outcome);
+        };
+        if (!generation || !generation->synthesizer) {
+            // Armed on the frame path now, as before: the same attempt, and a
+            // budget refusal handled where it always was.
+            log_swapchain_eligibility(state, reason, detail, 0);
+            log_taken(1);
+            state->async_arm_failed = true;
+            return std::nullopt;
+        }
+        // A history made by the thread is the one its synthesizer reads; one
+        // published meanwhile by another path would leave captures going
+        // elsewhere (no path does while the thread runs, but never mixed).
+        bool taken = true;
+        if (inputs.history_new) {
+            std::scoped_lock lock(state->mutex);
+            taken = !state->d3d12_history;
+        }
+        if (taken) {
+            std::scoped_lock gpu_lock(session->gpu_mutex);
+            if (inputs.nvidia_fell_back) {
+                // As initialize_synthesis_with_fallback does on the frame path.
+                session->nvidia_backend_unavailable = true;
+                session->optical_flow_backend =
+                    xrfg::D3D12OpticalFlowBackend::fidelity_fx;
+            }
+            // The menu changed the optical flow meanwhile: as the embedded
+            // control does to a generation it already has.
+            const xrfg::D3D12OpticalFlowBackend made_with = inputs.nvidia_fell_back
+                ? xrfg::D3D12OpticalFlowBackend::fidelity_fx
+                : inputs.backend;
+            xrfg::D3D12OpticalFlowBackend wanted = session->optical_flow_backend;
+            if (wanted == xrfg::D3D12OpticalFlowBackend::nvidia &&
+                session->nvidia_backend_unavailable) {
+                wanted = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
+            }
+            if (wanted != made_with ||
+                inputs.nvidia_options.preset != session->nvidia_options.preset ||
+                inputs.nvidia_options.input_scale != session->nvidia_options.input_scale ||
+                inputs.nvidia_options.bidirectional !=
+                    session->nvidia_options.bidirectional) {
+                taken = SUCCEEDED(generation->synthesizer->reconfigure(
+                    wanted, session->nvidia_options));
+            }
+            if (taken) {
+                configure_smooth_cursor(*session, *generation->synthesizer); // 0010
+                if (inputs.own_queue && session->optical_flow_chain) {
+                    generation->synthesizer->set_optical_flow_chain(
+                        session->optical_flow_chain); // DCS Control (0038)
+                }
+            }
+        }
+        if (!taken) {
+            discard_async_generation(session, generation);
+            log_taken(2);
+            state->async_arm_failed = true;
+            return std::nullopt;
+        }
+        {
+            std::scoped_lock lock(state->mutex);
+            if (inputs.history_new) {
+                state->d3d12_history = std::move(inputs.history);
+                state->last_released_capture.reset();
+                state->last_released_motion_vectors.reset();
+            }
+            state->frame_generation = std::move(generation);
+        }
+        state->generation_eligible_pending = false;
+        log_swapchain_eligibility(
+            state,
+            SwapchainEligibilityReason::ready,
+            state->enumerated_image_count,
+            (static_cast<std::uint64_t>(state->enumerated_image_count) << 32) |
+                state->create_info.arraySize);
+        log_taken(0);
+        return true;
+    } catch (...) {
+        return std::nullopt;
     }
 }
 
@@ -5487,6 +5917,11 @@ XrResult layer_create_session_impl(
     // the private swapchain rings and the admission bounds.
     state->deep_pipeline =
         xrfg::implicit_layer::read_deep_pipeline(current_layer_directory());
+    // DCS Control (0050).
+    state->pipelined_deep_hold =
+        xrfg::implicit_layer::read_pipelined_deep_hold(current_layer_directory());
+    state->async_arm =
+        xrfg::implicit_layer::read_async_arm(current_layer_directory());
     const bool triple_requested =
         xrfg::implicit_layer::read_triple_frame_gen(current_layer_directory());
     // DCS VR Control: adaptive 2X/3X and the display time correction.
@@ -8051,6 +8486,8 @@ using OwnedCompositionLayer = std::variant<
 // Makes the runtime swapchain of a lazy one. lazy_mutex held.
 [[nodiscard]] bool create_lazy_runtime_locked(SwapchainState& state) noexcept {
     try {
+        // DCS Control (0050): timed (slow_step result=2).
+        const auto step_started = std::chrono::steady_clock::now();
         SessionState& session = *state.session;
         const auto& dispatch = session.dispatch;
         XrSwapchain handle = XR_NULL_HANDLE;
@@ -8092,6 +8529,7 @@ using OwnedCompositionLayer = std::variant<
                 handle_value(state.handle),
                 static_cast<std::uint64_t>(static_cast<std::int64_t>(result)),
                 state.lazy.creations);
+            log_slow_step(2, step_started, handle_value(state.handle), 1); // 0050
             return false;
         }
         state.lazy.runtime = handle;
@@ -8105,6 +8543,7 @@ using OwnedCompositionLayer = std::variant<
             handle_value(state.handle),
             handle_value(handle),
             state.lazy.creations);
+        log_slow_step(2, step_started, handle_value(state.handle), 0); // 0050
         return true;
     } catch (...) {
         return false;
@@ -8514,6 +8953,10 @@ struct GeneratedFrameEndInfo {
     // As on PresenterSubmission, kept here as well so a repeat of this frame
     // can make the same join.
     std::uint64_t app_release_value{};
+    // DCS Control (0050): the application frame whose capture wrote the
+    // private images this frame names (SessionState::capture_epoch), 0 not
+    // known.
+    std::uint64_t capture_epoch{};
 };
 
 // Whether every output a synthetic names has been written. A fence that
@@ -9015,6 +9458,43 @@ void report_triple_slot_missed(SessionState& state) noexcept {
 triple_depth_repeat_locked(const SessionState& state) noexcept {
     return state.presenter_last_frame ? state.presenter_last_frame
                                       : state.presenter_skip_repeat;
+}
+
+// DCS Control (0050): the frame the 2X deeper pipeline's hold re-presents
+// (xrfg::latency::deep_hold_repeat): the presenter's last frame, or, under
+// `[ofxr] pipelined_deep_hold`, at 2X with the deeper pipeline on a
+// pipelined presenter (which keeps no last frame: see the release of
+// presenter_last_frame after a submission), the late-frame skip's copy of
+// the last real frame - made of the layer's own projection layers only - as
+// long as no later frame's capture has begun writing the private slot it
+// names. Null: nothing to re-present. presenter_mutex held.
+[[nodiscard]] std::shared_ptr<GeneratedFrameEndInfo> hold_repeat_locked(
+    const SessionState& state) noexcept {
+    xrfg::latency::RepeatCandidate candidate{};
+    if (const auto& repeat = state.presenter_skip_repeat) {
+        candidate.present = true;
+        candidate.synthetic = repeat->synthetic;
+        candidate.composition_layers = repeat->composition_layers.size();
+        candidate.projections = repeat->projections.size();
+        candidate.layer_count = repeat->info.layerCount;
+        candidate.capture_epoch = repeat->capture_epoch;
+    }
+    switch (xrfg::latency::deep_hold_repeat(
+        state.presenter_last_frame != nullptr,
+        candidate,
+        state.pipelined_deep_hold,
+        state.deep_pipeline,
+        state.frames_per_application_frame.load(),
+        state.pipelined_presenter_mode,
+        state.capture_epoch,
+        kCurrentSlotCount)) {
+    case xrfg::latency::DeepHoldRepeat::last_frame:
+        return state.presenter_last_frame;
+    case xrfg::latency::DeepHoldRepeat::skip_repeat:
+        return state.presenter_skip_repeat;
+    default:
+        return nullptr;
+    }
 }
 
 [[nodiscard]] bool triple_depth_slot_due_locked(const SessionState& state) noexcept {
@@ -9883,6 +10363,8 @@ void continuous_presenter_main(
             std::int64_t held_age_ns = -1;
             std::uint64_t held_sequence = 0;
             std::int64_t held_reason = 0;
+            // DCS Control (0050): a 406 held for 401's reason.
+            bool held_not_written = false;
             // 3X release delay, recorded after the lock.
             TripleReleaseReport release_report{};
             // DCS VR Control: slots this cycle missed (adaptive 2X/3X), and a
@@ -10081,14 +10563,28 @@ void continuous_presenter_main(
                     // compositor keeps showing the previous image, reprojected,
                     // instead of black. What this gives up is the slot of
                     // depth the hold would have bought, for this frame only.
-                    const bool can_hold =
-                        state->presenter_last_frame != nullptr;
+                    // DCS Control (0050): or the late-frame skip's copy of
+                    // the last real frame, under `[ofxr]
+                    // pipelined_deep_hold` (hold_repeat_locked): recorded as
+                    // 406, and marked in flight until it has gone out, so no
+                    // capture takes its private slot meanwhile.
+                    const std::shared_ptr<GeneratedFrameEndInfo> hold_repeat =
+                        (too_young || not_written)
+                        ? hold_repeat_locked(*state)
+                        : nullptr;
+                    const bool can_hold = hold_repeat != nullptr;
                     if ((too_young || not_written) && can_hold) {
                         held_age_ns = std::chrono::duration_cast<
                             std::chrono::nanoseconds>(age).count();
                         held_sequence = front->sequence;
                         held_reason = too_young ? 400 : 401;
-                        repeated_frame = state->presenter_last_frame;
+                        if (hold_repeat != state->presenter_last_frame) {
+                            held_reason = 406;
+                            held_not_written = not_written;
+                            state->hold_repeat_in_flight =
+                                hold_repeat->capture_epoch;
+                        }
+                        repeated_frame = hold_repeat;
                         // A synthetic not written a period after it was
                         // queued is a slot the application missed.
                         missed_slots += not_written ? 1U : 0U;
@@ -10336,13 +10832,17 @@ void continuous_presenter_main(
                     static_cast<std::uint64_t>(depth_correction_after / 1000),
                     depth_correction_mode);
             }
+            // DCS Control (0050): 406, held with the late-frame skip's copy;
+            // b's bit 32 set for 401's reason.
             if (held_age_ns >= 0) {
                 xrfg::bridge_flight_logger().event(
                     xrfg::BridgeFlightOperation::presenter_transition,
                     held_reason,
                     static_cast<std::uint64_t>(held_age_ns / 1000),
-                    static_cast<std::uint64_t>(
-                        state->presenter_display_period / 1000),
+                    (static_cast<std::uint64_t>(
+                         state->presenter_display_period / 1000) &
+                     0xFFFFFFFFULL) |
+                        (held_not_written ? (1ULL << 32) : 0ULL),
                     held_sequence);
             }
             // DCS VR Control (0006): a dropped first synthetic still owns its
@@ -11373,6 +11873,9 @@ void continuous_presenter_main(
             !state->dispatch->steamvr_runtime;
         {
             std::scoped_lock lock(state->presenter_mutex);
+            // DCS Control (0050): a slot re-presented from the late-frame
+            // skip's copy has gone out (notified below).
+            state->hold_repeat_in_flight = 0;
             if (request) {
                 request->result = end_result;
                 request->completed = true;
@@ -11693,6 +12196,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
         state->presenter_submissions.clear();
         state->presenter_last_frame.reset();
         state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
+        state->hold_repeat_in_flight = 0; // DCS Control (0050)
         state->presenter_frame_state = XrFrameState{XR_TYPE_FRAME_STATE};
         if (!preserve_virtual_timeline) {
             state->last_virtual_display_time = 0;
@@ -11866,9 +12370,12 @@ void stop_continuous_presenter(
 // DCS Control (0040): true when the hold's bound ran out (the stall latch
 // tripped then, or had before), for the caller to branch on: the latch
 // itself may be re-armed (the session focused) before it reads it.
+// DCS Control (0050): `after_hand_over`, the frame's own submissions are
+// queued already (not at admission): see presenter_starved below.
 [[nodiscard]] bool wait_for_presenter_pair(
     const std::shared_ptr<SessionState>& state,
-    std::uint32_t frames = 0) noexcept {
+    std::uint32_t frames = 0,
+    bool after_hand_over = false) noexcept {
     try {
         ApplicationBlockedScope blocked; // DCS VR Control (0004)
         // The pair rate does not follow this number: the application enqueues
@@ -11893,9 +12400,19 @@ void stop_continuous_presenter(
             // when this is called at admission, is what it is waiting to do.
             // A pipelined application leaves it in that state after every
             // submission, and so does a swapchain teardown.
+            // DCS Control (0050): after the hand-over, what the 2X hold
+            // re-presents (hold_repeat_locked) counts as something to repeat,
+            // so a pipelined presenter whose hold engages does not release
+            // the application early. Never at admission: there the queue is
+            // empty because the application has not queued its frame yet, and
+            // a pipelined presenter does not re-present on an empty queue (it
+            // waits for a submission), so it would stop counting. After the
+            // hand-over it counts through the frame's own submissions and
+            // once more as it waits, which is the pair.
             const bool presenter_starved =
                 state->presenter_submissions.empty() &&
-                state->presenter_last_frame == nullptr;
+                (after_hand_over ? hold_repeat_locked(*state)
+                                 : state->presenter_last_frame) == nullptr;
             return state->presenter_frame_serial >=
                        state->application_served_serial +
                            kPresenterFramesPerPair ||
@@ -12095,6 +12612,60 @@ void stop_continuous_presenter(
     }
 }
 
+// DCS Control (0050): numbers the application frame whose capture into the
+// private current images is about to begin (SessionState::capture_epoch;
+// GeneratedFrameEndInfo::capture_epoch of its real frame), under `[ofxr]
+// pipelined_deep_hold`. The runtime binds whichever image of a swapchain was
+// released last when xrEndFrame runs, so a slot the 2X hold re-presents from
+// the late-frame skip's copy must go out before a later capture takes the
+// private swapchain that copy names (every kCurrentSlotCount-th frame): if
+// the presenter has such a slot in the runtime's xrEndFrame now, this waits
+// for it, bounded at 50 ms (slow_step result=6). The presenter checks the
+// count under the same lock before it chooses the copy (hold_repeat_locked),
+// so a capture that began first is never re-presented over. presenter_mutex
+// only, as wait_for_presenter_capacity just before it; the presenter takes
+// no lock the application holds here.
+[[nodiscard]] std::uint64_t begin_capture_epoch(
+    const std::shared_ptr<SessionState>& state) noexcept {
+    try {
+        std::unique_lock lock(state->presenter_mutex);
+        const std::uint64_t next = state->capture_epoch + 1;
+        const auto blocked_by_repeat = [&] {
+            return state->hold_repeat_in_flight != 0 &&
+                xrfg::latency::capture_slot_reused(
+                    state->hold_repeat_in_flight, next, kCurrentSlotCount) &&
+                !XR_FAILED(state->presenter_failure) &&
+                !state->presenter_stop_requested;
+        };
+        bool waited = false;
+        bool ran_out = false;
+        const auto started = std::chrono::steady_clock::now();
+        if (blocked_by_repeat()) {
+            waited = true;
+            ApplicationBlockedScope blocked; // DCS VR Control (0004)
+            ran_out = !state->presenter_condition.wait_for(
+                lock, std::chrono::milliseconds(50),
+                [&] { return !blocked_by_repeat(); });
+        }
+        state->capture_epoch = next;
+        lock.unlock();
+        if (waited) {
+            const auto took = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - started).count();
+            xrfg::bridge_flight_logger().timed_event(
+                xrfg::BridgeFlightOperation::slow_step,
+                6,
+                static_cast<std::uint64_t>(std::max<std::int64_t>(took, 0)),
+                static_cast<std::uint64_t>(std::max<std::int64_t>(took, 0) / 1000),
+                handle_value(state->handle),
+                ran_out ? 1U : 0U);
+        }
+        return next;
+    } catch (...) {
+        return 0;
+    }
+}
+
 // DCS Control (0029): with `fail_open`, bounded: past the bound it returns
 // XR_TIMEOUT_EXPIRED (a success code: nothing failed) with the stall latch
 // tripped, and the caller must not take the content lock or touch anything
@@ -12140,6 +12711,8 @@ PresenterResourceLifetimeGuard::PresenterResourceLifetimeGuard(
     const std::shared_ptr<SessionState>& state)
     : frame_lock(state->frame_call_mutex) {
     if (continuous_presenter_active(state)) {
+        // DCS Control (0050): timed (slow_step result=4, from 1 ms).
+        const auto drain_started = std::chrono::steady_clock::now();
         // The content lock must be acquired AFTER the drain: the presenter
         // needs it to complete the very submissions we are waiting for.
         static_cast<void>(wait_for_presenter_idle(state, false));
@@ -12151,9 +12724,17 @@ PresenterResourceLifetimeGuard::PresenterResourceLifetimeGuard(
         if (!lock_presenter_content_bounded(*state, content_lock)) {
             content_lock.lock();
         }
-        std::scoped_lock lock(state->presenter_mutex);
-        state->presenter_last_frame.reset();
-        state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
+        {
+            // DCS Control (0050): this also drops what the 2X hold
+            // re-presents under `[ofxr] pipelined_deep_hold` (the skip's
+            // copy): a hold still pending was let go by the drain above (the
+            // held synthetic is a submission it waited for), and none can
+            // start again before the content lock is released.
+            std::scoped_lock lock(state->presenter_mutex);
+            state->presenter_last_frame.reset();
+            state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
+        }
+        log_slow_step(4, drain_started, handle_value(state->handle), 0, 1); // 0050
     }
 }
 
@@ -14377,6 +14958,9 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     }
     const decltype(swapchains) none;
     for (const auto& chain : restart_needed ? none : swapchains) {
+        // DCS Control (0050): an arming thread's work is dropped; this arms
+        // below with the new configuration, as before.
+        retire_async_arm(chain);
         std::unique_lock lock(chain->mutex);
         // The same gates the enumeration path applies, and for the same reason.
         //
@@ -16343,19 +16927,28 @@ XrResult layer_end_frame_impl(
         if (!use_continuous_presenter || presenter_content_lock.owns_lock()) {
             return XR_SUCCESS;
         }
+        // DCS Control (0050): timed (slow_step result=3, from 1 ms).
+        const auto exclusive_started = std::chrono::steady_clock::now();
+        const auto timed = [&](XrResult outcome) {
+            log_slow_step(3, exclusive_started, handle_value(state->handle),
+                outcome == XR_SUCCESS ? 0U
+                    : outcome == XR_TIMEOUT_EXPIRED ? 1U : 2U,
+                1);
+            return outcome;
+        };
         // DCS Control (0029): bounded. XR_TIMEOUT_EXPIRED: the presenter
         // did not drain in time and the stall latch has tripped; the caller
         // takes nothing it would need the content lock for.
         const XrResult idle_result = wait_for_presenter_idle(state, true);
         if (idle_result != XR_SUCCESS) {
-            return idle_result;
+            return timed(idle_result);
         }
         // DCS Control (0040): and the content lock, bounded the same way:
         // XR_TIMEOUT_EXPIRED as the drain's.
         if (!lock_presenter_content_bounded(*state, presenter_content_lock)) {
-            return XR_TIMEOUT_EXPIRED;
+            return timed(XR_TIMEOUT_EXPIRED);
         }
-        return XR_SUCCESS;
+        return timed(XR_SUCCESS);
     };
 
     apply_scene_change(state); // DCS VR Control (0009)
@@ -16940,6 +17533,14 @@ XrResult layer_end_frame_impl(
                   cadence_frame,
                   metadata_pairable)) // DCS Control (0039)
             : std::nullopt;
+    // DCS Control (0050): this frame's number for the private slot its
+    // capture writes (begin_capture_epoch), under `[ofxr]
+    // pipelined_deep_hold` on the presenter path; 0 otherwise (its real frame
+    // is then never re-presented by the 2X hold).
+    const std::uint64_t frame_capture_epoch =
+        use_continuous_presenter && state->pipelined_deep_hold
+        ? begin_capture_epoch(state)
+        : 0;
     PreparedProjectionFrame prepared = prepare_projection_frame(
         current_snapshot,
         std::span<const ProjectionResourceMapping>(
@@ -17112,6 +17713,9 @@ XrResult layer_end_frame_impl(
         clear_generation_continuity(state);
     }
 
+    // DCS Control (0050): the frame whose capture wrote these images.
+    first_generated.capture_epoch = frame_capture_epoch;
+    current_generated.capture_epoch = frame_capture_epoch;
     std::shared_ptr<GeneratedFrameEndInfo> presenter_first_frame;
     first_generated.synthetic = pair_ready;
     first_generated.leads_frame = pair_ready;
@@ -17516,7 +18120,7 @@ XrResult layer_end_frame_impl(
     if (use_continuous_presenter && cadence_one && presenter_first_frame &&
         !pair_ready && XR_SUCCEEDED(result)) {
         frame_call_lock.unlock();
-        static_cast<void>(wait_for_presenter_pair(state, 1U));
+        static_cast<void>(wait_for_presenter_pair(state, 1U, true)); // 0050
         return result;
     }
 
@@ -17547,7 +18151,8 @@ XrResult layer_end_frame_impl(
         // cadence.
         frame_call_lock.unlock();
         if (!presenter_hold_at_admission(*state)) {
-            static_cast<void>(wait_for_presenter_pair(state, cadence_hold_frames));
+            static_cast<void>(
+                wait_for_presenter_pair(state, cadence_hold_frames, true)); // 0050
         }
         return result;
     }

@@ -407,6 +407,15 @@ bool read_fast_composition(const std::filesystem::path& module_directory) noexce
     return read_ofxr_switch(module_directory, L"fast_composition", false);
 }
 
+// DCS Control (0050).
+bool read_pipelined_deep_hold(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"pipelined_deep_hold", false);
+}
+
+bool read_async_arm(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"async_arm", false);
+}
+
 bool read_lazy_runtime_swapchains(
     const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"lazy_runtime_swapchains", true);

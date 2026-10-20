@@ -245,6 +245,22 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_fast_composition(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0050). `[ofxr] pipelined_deep_hold`: at 2X with the deeper
+// pipeline on a pipelined presenter (DCS: wait and end on two threads), the
+// deeper pipeline's hold re-presents the previous real frame from the
+// late-frame skip's copy (one made of the layer's own projection layers
+// only), so the hold engages and the queue keeps its extra slot. Off (0) by
+// default and when the key is missing. Read once per session.
+[[nodiscard]] bool read_pipelined_deep_hold(
+    const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0050). `[ofxr] async_arm`: frame generation for a swapchain a
+// projection layer names for the first time (a D3D12 session, the D3D11
+// bridge's included) is armed on a thread of its own; its frames pass
+// through until it is ready, instead of one long hold inside xrEndFrame. Off
+// (0) by default and when the key is missing. Read once per session.
+[[nodiscard]] bool read_async_arm(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0008). `[ofxr] lazy_runtime_swapchains`: a bridged D3D11
 // session's colour swapchains hold no runtime swapchain of their own while
 // nothing is shown from it - the application renders into the bridge's

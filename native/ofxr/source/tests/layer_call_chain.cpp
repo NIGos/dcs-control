@@ -318,6 +318,47 @@ int g_throughput_cpu_ms = 0;
 int g_throughput_gpu_ms = 0;
 std::mutex g_told_mutex;
 std::vector<std::pair<float, XrTime>> g_told_by_pose;
+// dcs-deep-hold (DCS Control, 0050): dcs-latency's shape at 2X with the
+// deeper pipeline and adaptive 2X/3X, and `pipelined_deep_hold` as the ini
+// beside the layer says: a steady application (12 ms of render), then the
+// same with 10 ms more every 50th frame (a few ms past its slack, as DCS's
+// +5 ms are past its ~2 ms), then the space the frames name is
+// destroyed right after a frame went in (a hold is then usually pending),
+// then the application's swapchain likewise. Nothing may name the space or
+// a swapchain once destroyed, no submission may be empty, and a real frame
+// the 2X hold re-presents must never name a private swapchain the layer has
+// acquired again since that frame first went down (a capture writing it).
+// The flight log is checked by layer_pipelined_deep_hold.cmake.
+bool g_deep_hold_mode = false;
+bool g_deep_hold_expected = false;
+std::atomic<bool> g_deep_hold_destroy_check{false};
+// dcs-async-arm (0050): dcs-latency's shape with every private swapchain's
+// creation taking g_slow_private_create_ms; with `async_arm=1` in the ini no
+// application xrEndFrame may take over 20 ms, and generation must start.
+bool g_async_arm_mode = false;
+bool g_async_arm_expected = false;
+int g_slow_private_create_ms = 0;
+double g_longest_end_frame_ms = 0.0;
+std::uint32_t g_longest_end_frame_at = 0;
+std::uint32_t g_end_frames_timed = 0;
+// The application frames timed: the first arming takes four private
+// swapchains, 320 ms at 80 ms each, and the frames passing through meanwhile
+// end at the application's own pace.
+constexpr std::uint32_t kArmingFrames = 60;
+// 0050: acquires of each private current swapchain, so a re-presented real
+// frame can be told from one whose private image a later capture took.
+std::mutex g_current_acquire_count_mutex;
+std::vector<std::pair<XrSwapchain, std::uint64_t>> g_current_acquire_counts;
+[[nodiscard]] std::uint64_t current_acquires(XrSwapchain swapchain, bool add) {
+    std::scoped_lock lock(g_current_acquire_count_mutex);
+    for (auto& [handle, count] : g_current_acquire_counts) {
+        if (handle == swapchain) {
+            return add ? ++count : count;
+        }
+    }
+    g_current_acquire_counts.emplace_back(swapchain, add ? 1U : 0U);
+    return add ? 1U : 0U;
+}
 bool g_flight_simulator_mode = false;
 bool g_destroy_pending_swapchain = false;
 bool g_destroy_pending_space = false;
@@ -414,6 +455,10 @@ struct EndFrameRecord {
     std::uint32_t quad_layer_count{};
     std::uint32_t quad_layer_index{
         std::numeric_limits<std::uint32_t>::max()};
+    // DCS Control (0050): the private current swapchain the first view
+    // names, and how often it had been acquired by then.
+    XrSwapchain current_named{XR_NULL_HANDLE};
+    std::uint64_t current_named_acquires{};
 };
 
 struct LocateViewsRecord {
@@ -1131,6 +1176,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
                 } else if (record.target != view_target) {
                     record.target = SubmittedTarget::mixed;
                 }
+                // DCS Control (0050).
+                if (view_index == 0 && recorded_views == 0 &&
+                    is_current_swapchain(handle)) {
+                    record.current_named = handle;
+                    record.current_named_acquires = current_acquires(handle, false);
+                }
                 if (recorded_views < record.poses.size()) {
                     record.poses[recorded_views] = projection->views[view_index].pose;
                     record.fovs[recorded_views] = projection->views[view_index].fov;
@@ -1178,8 +1229,15 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
         ++g_submission_after_destroy;
         return XR_ERROR_HANDLE_INVALID;
     }
-    if (g_destroy_pending_space && saw_projection &&
+    if ((g_destroy_pending_space || g_deep_hold_mode) && saw_projection && // 0050
         record.space != g_valid_composition_space.load(std::memory_order_acquire)) {
+        ++g_submission_after_destroy;
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    // DCS Control (0050): nothing with a projection after the application's
+    // swapchain went (its private swapchains go first).
+    if (g_deep_hold_destroy_check.load(std::memory_order_acquire) && saw_projection &&
+        g_swapchain_destroyed.load(std::memory_order_acquire)) {
         ++g_submission_after_destroy;
         return XR_ERROR_HANDLE_INVALID;
     }
@@ -1266,6 +1324,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
     XrSession,
     const XrSwapchainCreateInfo* create_info,
     XrSwapchain* swapchain) {
+    // DCS Control (0050): dcs-async-arm: a private swapchain (only the layer
+    // asks for a transfer destination) takes the runtime this long.
+    if (g_slow_private_create_ms > 0 && create_info != nullptr &&
+        (create_info->usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) != 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(g_slow_private_create_ms));
+    }
     // The depth swapchain sits outside the call numbering the private slots
     // are routed by.
     if (g_d3d11_bridge_mode && create_info != nullptr &&
@@ -1615,6 +1679,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
     const XrSwapchainImageAcquireInfo*,
     std::uint32_t* index) {
     if (is_current_swapchain(swapchain)) {
+        static_cast<void>(current_acquires(swapchain, true)); // DCS Control (0050)
         const std::uint32_t call =
             g_current_acquire_calls.fetch_add(1, std::memory_order_relaxed);
         *index = call % static_cast<std::uint32_t>(g_current_swapchain_images.size());
@@ -2579,7 +2644,7 @@ int main(int argc, char** argv) {
             "d3d11-bridge-fallback|dcs-late-skip|dcs-triple-deep|"
             "dcs-triple-deep-jitter|dcs-triple-deep-quad|dcs-triple-scenes|"
             "dcs-adaptive-scenes|dcs-presenter-stall|dcs-triple-shrink|"
-            "dcs-cadence]\n";
+            "dcs-cadence|dcs-deep-hold|dcs-async-arm]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2614,6 +2679,10 @@ int main(int argc, char** argv) {
             argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0;
         // DCS Control (0032).
         g_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence") == 0;
+        // DCS Control (0050).
+        g_deep_hold_mode = argc == 4 && std::strcmp(argv[3], "dcs-deep-hold") == 0;
+        g_async_arm_mode = argc == 4 && std::strcmp(argv[3], "dcs-async-arm") == 0;
+        g_slow_private_create_ms = g_async_arm_mode ? 80 : 0;
     }
     {
         const bool throughput_down =
@@ -2628,7 +2697,7 @@ int main(int argc, char** argv) {
     }
     g_display_latency_mode = g_adaptive_latency_mode || g_late_skip_mode ||
         g_triple_deep_mode || g_scenes_mode || g_presenter_stall_mode ||
-        g_cadence_mode ||
+        g_cadence_mode || g_deep_hold_mode || g_async_arm_mode || // 0050
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
     g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
@@ -2688,6 +2757,11 @@ int main(int argc, char** argv) {
         // DCS VR Control (0009): off unless the ini says 1, as the layer.
         g_late_skip_expected = GetPrivateProfileIntW(
             L"ofxr", L"late_frame_skip", 0, ini.wstring().c_str()) != 0;
+        // DCS Control (0050): off unless the ini says 1, as the layer.
+        g_deep_hold_expected = GetPrivateProfileIntW(
+            L"ofxr", L"pipelined_deep_hold", 0, ini.wstring().c_str()) != 0;
+        g_async_arm_expected = GetPrivateProfileIntW(
+            L"ofxr", L"async_arm", 0, ini.wstring().c_str()) != 0;
         // Adaptive 2X/3X reserves 3X's ring from the start, on a binding 3X
         // covers - any but a D3D11 session left on the interop.
         // DCS Control (0034): except at the shallow depth starting in 2X on a
@@ -3537,8 +3611,23 @@ int main(int argc, char** argv) {
         // xrEndFrame, and a parity rule breaks the moment the schedule shifts
         // by a frame.
         g_application_in_end_frame.store(true, std::memory_order_release);
+        const auto end_started = std::chrono::steady_clock::now(); // 0050
         const bool ended = XR_SUCCEEDED(end_frame(session, &frame_end_info));
         g_application_in_end_frame.store(false, std::memory_order_release);
+        // DCS Control (0050): dcs-async-arm's bound.
+        {
+            const double end_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - end_started).count();
+            // The arming and the frames that pass through while it runs:
+            // after them the once-per-pair hold, a deliberate wait of up to
+            // two periods, is inside xrEndFrame as well.
+            if (end_ms > g_longest_end_frame_ms &&
+                g_end_frames_timed < kArmingFrames) {
+                g_longest_end_frame_ms = end_ms;
+                g_longest_end_frame_at = g_end_frames_timed;
+            }
+            ++g_end_frames_timed;
+        }
         return ended;
     };
 
@@ -4327,7 +4416,8 @@ int main(int argc, char** argv) {
         // to reach its depth first, then until it has.
         const int kOverlappingFrames =
             (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode ||
-             g_scenes_mode || g_presenter_stall_mode || g_cadence_mode) ? 0
+             g_scenes_mode || g_presenter_stall_mode || g_cadence_mode ||
+             g_deep_hold_mode || g_async_arm_mode) ? 0 // 0050
             : g_display_latency_mode
                 ? (g_frames_per_application_frame > 2 ? 300 : 160)
                 : 8;
@@ -4339,7 +4429,8 @@ int main(int argc, char** argv) {
         int settle_frames = 0;
         if (g_display_latency_mode && !g_adaptive_latency_mode &&
             !g_late_skip_mode && !g_triple_deep_mode && !g_scenes_mode &&
-            !g_presenter_stall_mode && !g_cadence_mode) {
+            !g_presenter_stall_mode && !g_cadence_mode &&
+            !g_deep_hold_mode && !g_async_arm_mode) { // 0050
             settle_frames = run_until_settled(kSettleBound);
         }
         // dcs-triple-deep (0007): 14 s of a steady application, the last 8
@@ -4605,15 +4696,83 @@ int main(int argc, char** argv) {
             cadence_settle_frames = run_until_settled(kSettleBound);
             g_simulated_render_us = 0;
         }
-        sequence_succeeded = sequence_succeeded &&
-            XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) &&
-            capture_fresh_application_image() &&
-            submit_frame(pending.predictedDisplayTime) &&
-            wait_for_queue_idle();
+        // dcs-deep-hold (0050): steady, then 5 ms late every 50th frame,
+        // then the space and the swapchain destroyed right after a frame
+        // went in. The display times where the phases start go to stdout,
+        // for layer_pipelined_deep_hold.cmake to find in the flight log
+        // (projection_mapping's a).
+        std::size_t deep_hold_destroy_from = 0;
+        bool deep_hold_swapchain_destroyed = false;
+        if (g_deep_hold_mode) {
+            // The late frames go past the slack the steady ones leave by a
+            // few ms, as DCS's +5 ms do past its ~2 ms at 90 Hz. Here the
+            // steady frame leaves ~6.5 ms (a steady frame heavy enough to
+            // leave 2 ms has the test machine's GPU bracket near two
+            // periods, and adaptive control's work rule then moves 2X to 3X
+            // by itself), so they are 10 ms late.
+            constexpr int kSteadyUs = 12'000;
+            constexpr int kLateUs = 10'000;
+            g_simulated_render_us = kSteadyUs;
+            for (int index = 0; sequence_succeeded && index < 300; ++index) {
+                if (index == 150) {
+                    std::cout << "DEEP_HOLD_STEADY_FROM=" << pending.predictedDisplayTime << '\n';
+                }
+                sequence_succeeded = run_frame(true);
+            }
+            std::cout << "DEEP_HOLD_LATE_FROM=" << pending.predictedDisplayTime << '\n';
+            for (int index = 0; sequence_succeeded && index < 500; ++index) {
+                g_simulated_render_us = index % 50 == 25 ? kSteadyUs + kLateUs : kSteadyUs;
+                sequence_succeeded = run_frame(true);
+            }
+            g_simulated_render_us = kSteadyUs;
+            std::cout << "DEEP_HOLD_LATE_TO=" << pending.predictedDisplayTime << '\n';
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                deep_hold_destroy_from = g_end_records.size();
+            }
+            // The space: destroyed right after a frame went in, then the
+            // application goes on with another.
+            sequence_succeeded = sequence_succeeded && destroy_space &&
+                XR_SUCCEEDED(destroy_space(application_space));
+            application_space = fake_handle<XrSpace>(0x405);
+            projection.space = application_space;
+            g_valid_composition_space.store(application_space, std::memory_order_release);
+            for (int index = 0; sequence_succeeded && index < 60; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            // The swapchain: the same, and nothing after it.
+            g_swapchain_destroyed.store(false, std::memory_order_release);
+            g_deep_hold_destroy_check.store(true, std::memory_order_release);
+            deep_hold_swapchain_destroyed = sequence_succeeded &&
+                XR_SUCCEEDED(destroy_swapchain(swapchain));
+            sequence_succeeded = sequence_succeeded && deep_hold_swapchain_destroyed;
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            g_simulated_render_us = 0;
+        }
+        // dcs-async-arm (0050): long enough for generation to start after
+        // the slow arming, and to run for a while.
+        if (g_async_arm_mode) {
+            g_simulated_render_us = 12'000;
+            for (int index = 0; sequence_succeeded && index < 200; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            g_simulated_render_us = 0;
+            // The session's end submits no layers; checked up to here.
+            std::scoped_lock lock(g_end_records_mutex);
+            deep_hold_destroy_from = g_end_records.size();
+        }
+        if (!deep_hold_swapchain_destroyed) {
+            sequence_succeeded = sequence_succeeded &&
+                XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) &&
+                capture_fresh_application_image() &&
+                submit_frame(pending.predictedDisplayTime) &&
+                wait_for_queue_idle();
+        }
 
         const bool teardown_succeeded =
             XR_SUCCEEDED(end_session(session)) &&
-            XR_SUCCEEDED(destroy_swapchain(swapchain)) &&
+            (deep_hold_swapchain_destroyed ||
+             XR_SUCCEEDED(destroy_swapchain(swapchain))) &&
             XR_SUCCEEDED(destroy_session(session)) &&
             XR_SUCCEEDED(destroy_instance(instance));
         FreeLibrary(module);
@@ -4689,6 +4848,77 @@ int main(int argc, char** argv) {
                       << " ms, GPU " << g_throughput_gpu_ms << " ms per frame, "
                       << (adaptive_downshift_seen ? "3X -> 2X" : "held 3X") << " after "
                       << throughput_frames << " frames\n";
+            return EXIT_SUCCESS;
+        }
+        if (g_deep_hold_mode || g_async_arm_mode) {
+            // DCS Control (0050): from the presenter on, no submission
+            // empty (up to the swapchain's destruction, after which the
+            // shutdown may end frames with nothing); every real frame shown
+            // again in a row (the 2X hold's re-presented slot) still names a
+            // private image no capture has taken since.
+            std::size_t empty = 0;
+            std::size_t repeats = 0;
+            std::size_t repeat_overwritten = 0;
+            std::size_t first_empty = 0;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                const std::size_t until = deep_hold_destroy_from != 0
+                    ? deep_hold_destroy_from
+                    : g_end_records.size();
+                const EndFrameRecord* previous_current = nullptr;
+                for (std::size_t index = records_before_overlapping_frames;
+                     index < g_end_records.size(); ++index) {
+                    const EndFrameRecord& record = g_end_records[index];
+                    if (index < until && record.layer_count == 0) {
+                        if (empty == 0) {
+                            first_empty = index - records_before_overlapping_frames;
+                        }
+                        ++empty;
+                    }
+                    if (record.target != SubmittedTarget::current) {
+                        continue;
+                    }
+                    if (previous_current != nullptr &&
+                        previous_current->poses[0].position.x ==
+                            record.poses[0].position.x &&
+                        previous_current->current_named == record.current_named) {
+                        ++repeats;
+                        if (previous_current->current_named_acquires !=
+                            record.current_named_acquires) {
+                            ++repeat_overwritten;
+                        }
+                    } else {
+                        previous_current = &record;
+                    }
+                }
+            }
+            const bool arm_bound_kept = !g_async_arm_mode ||
+                (g_async_arm_expected ? g_longest_end_frame_ms <= 20.0
+                                      : g_longest_end_frame_ms >= 80.0);
+            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                violations == 0 && g_submission_after_destroy.load() == 0 &&
+                empty == 0 && repeat_overwritten == 0 && synthetic_total > 0 &&
+                arm_bound_kept &&
+                (!g_deep_hold_mode || !g_deep_hold_expected || repeats > 0);
+            std::ostringstream summary;
+            summary << "sequence=" << sequence_succeeded << " teardown=" << teardown_succeeded
+                    << " promoted=" << presenter_seen << " violations=" << violations
+                    << " after-destroy=" << g_submission_after_destroy.load()
+                    << " empty=" << empty << " (first " << first_empty << ")"
+                    << " repeats=" << repeats
+                    << " repeat-overwritten=" << repeat_overwritten
+                    << " synthetics=" << synthetic_total
+                    << " longest-end-frame-ms=" << g_longest_end_frame_ms
+                    << " (frame " << g_longest_end_frame_at << " of "
+                    << g_end_frames_timed << ")";
+            if (!valid) {
+                std::cerr << (g_deep_hold_mode ? "DCS deep hold" : "DCS async arm")
+                          << " validation failed: " << summary.str() << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << (g_deep_hold_mode ? "OpenXR DCS deep hold test passed: "
+                                           : "OpenXR DCS async arm test passed: ")
+                      << summary.str() << '\n';
             return EXIT_SUCCESS;
         }
         if (g_cadence_mode) {

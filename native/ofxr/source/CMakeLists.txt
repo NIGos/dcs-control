@@ -1184,6 +1184,34 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DFRAME_RECORDS=0"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_frame_records.cmake")
         set_tests_properties(xrfg_layer_frame_records_off PROPERTIES TIMEOUT 120)
+        # DCS Control (0050): the 2X deeper pipeline's hold on a pipelined
+        # presenter (pipelined_deep_hold on and off), and frame generation
+        # armed on a thread of its own while the runtime takes 80 ms per
+        # private swapchain (async_arm on and off).
+        foreach(deep_hold_case IN ITEMS pipelined_deep_hold pipelined_deep_hold_off
+                async_arm async_arm_off)
+            if(deep_hold_case MATCHES "^async_arm")
+                set(deep_hold_mode dcs-async-arm)
+            else()
+                set(deep_hold_mode dcs-deep-hold)
+            endif()
+            if(deep_hold_case MATCHES "_off$")
+                set(deep_hold_expect 0)
+            else()
+                set(deep_hold_expect 1)
+            endif()
+            add_test(
+                NAME xrfg_layer_${deep_hold_case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DHOLD_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_${deep_hold_case}.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${deep_hold_case}"
+                    "-DMODE=${deep_hold_mode}"
+                    "-DEXPECT=${deep_hold_expect}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_pipelined_deep_hold.cmake")
+            set_tests_properties(xrfg_layer_${deep_hold_case} PROPERTIES TIMEOUT 180)
+        endforeach()
         # DCS Control (0034): adaptive at the shallow depth, starting in 2X:
         # the synthetic ring's second slot is made only when 3X first needs
         # it, and 3X starts only once it is in (one synthetic slot while 2X
