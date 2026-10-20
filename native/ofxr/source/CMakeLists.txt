@@ -1126,6 +1126,30 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-frame-gen"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_frame_gen.cmake")
         set_tests_properties(xrfg_layer_adaptive_frame_gen PROPERTIES TIMEOUT 120)
+        # DCS Control (0048): the per-real-frame records, on (frame,
+        # frame_slot and frame_gpu with sane fields) and off (none).
+        add_test(
+            NAME xrfg_layer_frame_records
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DRECORDS_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_frame_records.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/frame-records"
+                "-DMODE=dcs-adaptive"
+                "-DFRAME_RECORDS=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_frame_records.cmake")
+        set_tests_properties(xrfg_layer_frame_records PROPERTIES TIMEOUT 120)
+        add_test(
+            NAME xrfg_layer_frame_records_off
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DRECORDS_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/frame-records-off"
+                "-DMODE=dcs-adaptive"
+                "-DFRAME_RECORDS=0"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_frame_records.cmake")
+        set_tests_properties(xrfg_layer_frame_records_off PROPERTIES TIMEOUT 120)
         # DCS Control (0034): adaptive at the shallow depth, starting in 2X:
         # the synthetic ring's second slot is made only when 3X first needs
         # it, and 3X starts only once it is in (one synthetic slot while 2X

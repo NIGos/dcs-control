@@ -1,4 +1,5 @@
 #include "xrfg/d3d11_d3d12_interop.hpp"
+#include "xrfg/bridge_flight_logger.hpp" // DCS Control (0048)
 
 #include <windows.h>
 #include <dxgi1_2.h>
@@ -767,6 +768,7 @@ struct D3D11D3D12SwapchainInterop::Impl {
         if (completed >= last_fence_value) {
             return S_OK;
         }
+        xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
         HRESULT result = d3d12_fence->SetEventOnCompletion(
             last_fence_value,
             fence_event);

@@ -121,6 +121,14 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "synthetic_slot";
     case BridgeFlightOperation::content_time: // DCS Control (0039)
         return "content_time";
+    case BridgeFlightOperation::frame: // DCS Control (0048)
+        return "frame";
+    case BridgeFlightOperation::frame_slot: // DCS Control (0048)
+        return "frame_slot";
+    case BridgeFlightOperation::frame_gpu: // DCS Control (0048)
+        return "frame_gpu";
+    case BridgeFlightOperation::frame_hold: // DCS Control (0048)
+        return "frame_hold";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";
@@ -569,6 +577,18 @@ void BridgeFlightLogger::initialize(
         }
         implementation->active = true;
         impl_ = std::move(implementation);
+        // DCS Control (0048): the per-real-frame records, with logging only.
+        frame_records_.store(
+            GetPrivateProfileIntW(
+                kConfigurationSection,
+                L"frame_records",
+                0,
+                config_path.c_str()) != 0,
+            std::memory_order_relaxed);
+        // And the fence waits' timing for the frame_hold record.
+        if (frame_records_.load(std::memory_order_relaxed)) {
+            g_frame_hold_timing.store(true, std::memory_order_relaxed);
+        }
         event(
             BridgeFlightOperation::logger,
             XRFG_IMPLEMENTATION_VERSION,
@@ -585,6 +605,8 @@ void BridgeFlightLogger::shutdown() noexcept {
         if (!impl_) {
             return;
         }
+        frame_records_.store(false, std::memory_order_relaxed); // 0048
+        g_frame_hold_timing.store(false, std::memory_order_relaxed);
         event(BridgeFlightOperation::logger, 0);
         // Exclusive, so this waits out any write still inside the shared
         // section before the handle it is writing through is closed.

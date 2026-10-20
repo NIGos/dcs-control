@@ -553,6 +553,9 @@ struct PresenterSubmission {
     // app_release_counter at the application's xrEndFrame for this frame;
     // see join_runtime_queue_to_application.
     std::uint64_t app_release_value{};
+    // DCS Control (0048): the frame record of the application frame that
+    // queued it (SessionState::frame_record_end), 0 none.
+    std::uint64_t frame_record{};
 };
 
 struct ProjectionLayerSnapshot {
@@ -775,6 +778,25 @@ struct JoinProbe {
         at.time_since_epoch()).count();
 }
 
+// DCS Control (0048): a span of QueryPerformanceCounter ticks in
+// microseconds, for the per-real-frame records (0 for a negative span).
+[[nodiscard]] std::uint64_t frame_record_microseconds(std::int64_t ticks) noexcept {
+    static const std::int64_t frequency = [] {
+        LARGE_INTEGER value{};
+        return QueryPerformanceFrequency(&value) ? value.QuadPart : 0;
+    }();
+    if (ticks <= 0 || frequency <= 0) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(
+        ticks / frequency * 1000000 + ticks % frequency * 1000000 / frequency);
+}
+
+[[nodiscard]] std::int64_t frame_record_counter() noexcept {
+    LARGE_INTEGER now{};
+    return QueryPerformanceCounter(&now) ? now.QuadPart : 0;
+}
+
 // DCS VR Control (0004): one application frame's first synthetic in 3X off
 // SteamVR - when it was written (the readiness probe) and when it was handed
 // to the runtime (the presenter) - for the release delay's slack test; see
@@ -843,6 +865,10 @@ struct ReadinessProbe {
         std::chrono::steady_clock::time_point released_at{};
         bool report_latency{};
         std::shared_ptr<LeadReadiness> lead;
+        // DCS Control (0048): the frame record this pair belongs to and its
+        // xrEndFrame entry (QPC), for the frame_gpu record; 0 none.
+        std::uint64_t frame_record{};
+        std::int64_t frame_record_qpc{};
     };
 
     ReadinessProbe(
@@ -943,6 +969,17 @@ private:
                         }
                     }
                 }
+                // DCS Control (0048): the frame_gpu record, complete or not.
+                if (item.frame_record != 0) {
+                    const std::int64_t done = frame_record_counter();
+                    xrfg::bridge_flight_logger().timed_event(
+                        xrfg::BridgeFlightOperation::frame_gpu,
+                        static_cast<std::int64_t>(item.frame_record),
+                        frame_record_microseconds(done - item.frame_record_qpc),
+                        static_cast<std::uint64_t>(done),
+                        item.fences.size(),
+                        complete ? 0U : 1U);
+                }
                 if (!complete) {
                     continue;
                 }
@@ -986,6 +1023,10 @@ private:
 // xrBeginFrame (see sample_application_throughput). DCS Control (0016):
 // comment brought up to date.
 thread_local std::int64_t t_application_blocked_ns = 0;
+// DCS Control (0048): the same holds, summed for good (never taken back),
+// for the frame_hold record's pacing share: the difference across one
+// xrEndFrame.
+thread_local std::int64_t t_frame_hold_pacing_ns = 0;
 
 // DCS VR Control (0007): and every such hold, on whichever application
 // thread, as an interval: a hold on the wait thread before the render thread
@@ -1002,8 +1043,10 @@ struct ApplicationBlockedScope {
     ApplicationBlockedScope& operator=(const ApplicationBlockedScope&) = delete;
     ~ApplicationBlockedScope() {
         const auto ended = std::chrono::steady_clock::now();
-        t_application_blocked_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+        const std::int64_t held = std::chrono::duration_cast<std::chrono::nanoseconds>(
             ended - started).count();
+        t_application_blocked_ns += held;
+        t_frame_hold_pacing_ns += held; // DCS Control (0048)
         try {
             std::scoped_lock lock(g_blocked_mutex);
             g_blocked_log.add(
@@ -1307,6 +1350,25 @@ struct SessionState {
     std::mutex mutex;
     std::mutex gpu_mutex;
     std::deque<PendingApplicationFrame> pending_frames;
+    // DCS Control (0048): the per-real-frame records (`[diagnostics]
+    // frame_records`). Each xrWaitFrame the layer returns leaves its display
+    // time, return (QPC) and adaptive cadence in a small ring, without a
+    // lock: xrEndFrame finds its own by the display time it submits (DCS
+    // keeps two waits in flight, so the latest is not always it). A slot is
+    // reused only 16 waits later, far beyond any frame still in flight.
+    struct FrameRecordWait {
+        std::atomic<XrTime> display_time{0};
+        std::atomic<std::int64_t> returned_qpc{0};
+        std::atomic<std::uint32_t> frames{0};
+    };
+    std::array<FrameRecordWait, 16> frame_record_waits{};
+    std::atomic<std::uint32_t> frame_record_wait_next{0};
+    // The frames counted so far and the last xrEndFrame entry (QPC); and the
+    // frame being ended now, which the submissions it queues carry.
+    std::atomic<std::uint64_t> frame_record_count{0};
+    std::atomic<std::int64_t> frame_record_last_qpc{0};
+    std::atomic<std::uint64_t> frame_record_end{0};
+    std::atomic<std::int64_t> frame_record_end_qpc{0};
     std::optional<ProjectionSnapshot> previous_projection;
     XrTime generation_resume_display_time{};
     std::chrono::steady_clock::time_point generation_resume_wall_time{};
@@ -6054,6 +6116,103 @@ template <typename Info>
     return info == nullptr || info->type == expected;
 }
 
+// DCS Control (0048): an xrWaitFrame the layer returned, for the frame
+// record of the frame that submits its display time. Only with
+// frame_records on.
+void note_frame_record_wait(
+    SessionState& state, XrTime display_time, std::uint32_t frames) noexcept {
+    const std::int64_t returned = frame_record_counter();
+    auto& slot = state.frame_record_waits[
+        state.frame_record_wait_next.fetch_add(1, std::memory_order_relaxed) %
+        state.frame_record_waits.size()];
+    // Unmatched while it is being rewritten.
+    slot.display_time.store(0, std::memory_order_relaxed);
+    slot.returned_qpc.store(returned, std::memory_order_relaxed);
+    slot.frames.store(frames, std::memory_order_relaxed);
+    slot.display_time.store(display_time, std::memory_order_release);
+}
+
+// DCS Control (0048): the frame record, at the application's xrEndFrame
+// entry; see BridgeFlightOperation::frame. Only with frame_records on.
+// Returns the frame index and the entry (QPC) for its frame_hold record.
+std::pair<std::uint64_t, std::int64_t> log_frame_record(
+    SessionState& state, const XrFrameEndInfo* end_info) noexcept {
+    const std::int64_t entered = frame_record_counter();
+    const std::uint64_t index =
+        state.frame_record_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    state.frame_record_end.store(index, std::memory_order_relaxed);
+    state.frame_record_end_qpc.store(entered, std::memory_order_relaxed);
+    const std::int64_t previous =
+        state.frame_record_last_qpc.exchange(entered, std::memory_order_relaxed);
+    std::uint64_t span_us = 0;
+    std::uint32_t cadence_frames = 0;
+    bool wait_found = false;
+    if (end_info != nullptr && end_info->displayTime != 0) {
+        for (const auto& slot : state.frame_record_waits) {
+            if (slot.display_time.load(std::memory_order_acquire) ==
+                end_info->displayTime) {
+                const std::int64_t returned =
+                    slot.returned_qpc.load(std::memory_order_relaxed);
+                cadence_frames = slot.frames.load(std::memory_order_relaxed);
+                span_us = frame_record_microseconds(entered - returned);
+                wait_found = returned != 0;
+                break;
+            }
+        }
+    }
+    const bool generation_off =
+        state.manual_control.stop_requested() || !state.menu_enabled.load();
+    std::uint64_t cadence = cadence_frames != 0
+        ? (cadence_frames & 0xFFU) | (1ULL << 8)
+        : (state.frames_per_application_frame.load() & 0xFFU);
+    cadence |= state.adaptive_active.load() ? (1ULL << 9) : 0;
+    cadence |= generation_off ? (1ULL << 10) : 0;
+    cadence |= wait_found ? (1ULL << 11) : 0;
+    xrfg::bridge_flight_logger().timed_event(
+        xrfg::BridgeFlightOperation::frame,
+        static_cast<std::int64_t>(index),
+        span_us,
+        static_cast<std::uint64_t>(entered),
+        previous != 0 ? frame_record_microseconds(entered - previous) : 0,
+        cadence);
+    return {index, entered};
+}
+
+// DCS Control (0048): the frame_hold record, written when the application's
+// xrEndFrame returns, by whichever path; see BridgeFlightOperation::
+// frame_hold. Made only with frame_records on.
+struct FrameHoldRecord {
+    std::uint64_t index{};
+    std::int64_t entered{};
+    std::int64_t pacing_ns{t_frame_hold_pacing_ns};
+    std::int64_t fence_ns{xrfg::t_fence_wait_ns};
+    FrameHoldRecord(std::uint64_t frame, std::int64_t entry) noexcept
+        : index(frame), entered(entry) {}
+    FrameHoldRecord(const FrameHoldRecord&) = delete;
+    FrameHoldRecord& operator=(const FrameHoldRecord&) = delete;
+    ~FrameHoldRecord() {
+        const std::int64_t exited = frame_record_counter();
+        const std::uint64_t total = frame_record_microseconds(exited - entered);
+        const std::uint64_t pacing = std::min<std::uint64_t>(
+            static_cast<std::uint64_t>(
+                std::max<std::int64_t>(0, t_frame_hold_pacing_ns - pacing_ns)) / 1000,
+            0xFFFFFFFFULL);
+        const std::uint64_t fence = std::min<std::uint64_t>(
+            static_cast<std::uint64_t>(
+                std::max<std::int64_t>(0, xrfg::t_fence_wait_ns - fence_ns)) / 1000,
+            0xFFFFFFFFULL);
+        const std::uint64_t rest =
+            total > pacing + fence ? total - pacing - fence : 0;
+        xrfg::bridge_flight_logger().timed_event(
+            xrfg::BridgeFlightOperation::frame_hold,
+            static_cast<std::int64_t>(index),
+            total,
+            static_cast<std::uint64_t>(exited),
+            pacing | (fence << 32),
+            rest);
+    }
+};
+
 XrResult layer_wait_frame_impl(
     XrSession session,
     const XrFrameWaitInfo* wait_info,
@@ -6431,6 +6590,12 @@ XrResult layer_wait_frame_impl(
         while (state->pending_frames.size() > kMaximumPendingFrameRecords) {
             state->pending_frames.pop_front();
         }
+    }
+    // DCS Control (0048): what the frame record of this frame needs.
+    if (XR_SUCCEEDED(result) && frame_state != nullptr &&
+        xrfg::bridge_flight_logger().frame_records()) {
+        note_frame_record_wait(
+            *state, frame_state->predictedDisplayTime, cadence_frames);
     }
     return result;
 }
@@ -9722,6 +9887,12 @@ void continuous_presenter_main(
             std::uint32_t missed_slots = 0;
             xrfg::latency::DisplayTimeStep display_time_step{};
             std::size_t display_time_mode = 0;
+            // DCS Control (0048): the real frame taken for this slot, for its
+            // frame_slot record after the lock: its frame record, the slot's
+            // display time less the one it was told, and the period.
+            std::uint64_t frame_slot_record = 0;
+            std::int64_t frame_slot_residual_ns = 0;
+            std::int64_t frame_slot_period_ns = 0;
             // DCS VR Control (0006): how long after its slot's wait this goes
             // out, less the pace's own hold; and the late-frame skip's part in
             // this slot, all decided under the lock and acted on after it.
@@ -10017,6 +10188,18 @@ void continuous_presenter_main(
                                        ? nullptr
                                        : &request->owned_frame->info)
                                 : request->borrowed_frame;
+                        // DCS Control (0048): the same residual, for the
+                        // frame_slot record, whatever the correction does.
+                        if (real_info != nullptr && request->frame_record != 0 &&
+                            real_info->displayTime > 0 &&
+                            frame_state.predictedDisplayTime > 0) {
+                            frame_slot_record = request->frame_record;
+                            frame_slot_residual_ns = static_cast<std::int64_t>(
+                                frame_state.predictedDisplayTime -
+                                real_info->displayTime);
+                            frame_slot_period_ns = static_cast<std::int64_t>(
+                                state->presenter_display_period);
+                        }
                         if (real_info != nullptr &&
                             state->display_time_correction_enabled &&
                             frame_state.shouldRender == XR_TRUE &&
@@ -10067,6 +10250,33 @@ void continuous_presenter_main(
             if (missed_slots != 0 && state->adaptive_active.load() &&
                 state->frames_per_application_frame == 2) {
                 state->adaptive_missed_slots.fetch_add(missed_slots);
+            }
+            // DCS Control (0048): the frame_slot record; see
+            // BridgeFlightOperation::frame_slot.
+            if (frame_slot_record != 0) {
+                const std::int64_t taken = frame_record_counter();
+                const std::int64_t residual = frame_slot_residual_ns;
+                const std::uint64_t size_us = std::min<std::uint64_t>(
+                    static_cast<std::uint64_t>(residual < 0 ? -residual : residual) / 1000,
+                    0xFFFFFFFFULL);
+                std::uint64_t periods_late = 0;
+                if (residual > 0 && frame_slot_period_ns > 0) {
+                    periods_late = std::min<std::uint64_t>(
+                        static_cast<std::uint64_t>(
+                            (residual + frame_slot_period_ns / 2) / frame_slot_period_ns),
+                        255);
+                }
+                xrfg::bridge_flight_logger().timed_event(
+                    xrfg::BridgeFlightOperation::frame_slot,
+                    static_cast<std::int64_t>(frame_slot_record),
+                    slot_timed
+                        ? static_cast<std::uint64_t>(
+                              std::max<std::int64_t>(0, wait_to_pop.count()) / 1000)
+                        : 0,
+                    size_us | (residual < 0 ? (1ULL << 32) : 0) | (periods_late << 40),
+                    static_cast<std::uint64_t>(
+                        std::max<std::int64_t>(0, frame_slot_period_ns) / 1000),
+                    static_cast<std::uint64_t>(taken));
             }
             if (display_time_step.changed) {
                 xrfg::bridge_flight_logger().event(
@@ -11965,6 +12175,9 @@ enqueue_presenter_submission(
         request->borrowed_frame = borrowed_frame;
         request->queued_at = std::chrono::steady_clock::now();
         request->app_release_value = state->app_end_frame_release_value;
+        // DCS Control (0048)
+        request->frame_record =
+            state->frame_record_end.load(std::memory_order_relaxed);
         if (request->owned_frame) {
             request->owned_frame->app_release_value =
                 request->app_release_value;
@@ -12093,6 +12306,9 @@ enqueue_presenter_submission(
         second->owned_frame = std::move(current);
         second->queued_at = queued_at;
         second->app_release_value = app_release_value;
+        // DCS Control (0048): the real frame's, for its frame_slot record.
+        second->frame_record =
+            state->frame_record_end.load(std::memory_order_relaxed);
         if (second->owned_frame) {
             second->owned_frame->app_release_value = app_release_value;
         }
@@ -16012,6 +16228,15 @@ XrResult layer_end_frame_impl(
     if (!state || state->dispatch->end_frame == nullptr) {
         return XR_ERROR_HANDLE_INVALID;
     }
+    // DCS Control (0048): the per-real-frame record, before anything here
+    // can hold the frame.
+    // Its frame_hold record is written when this call returns, by
+    // whichever path.
+    std::optional<FrameHoldRecord> frame_hold;
+    if (xrfg::bridge_flight_logger().frame_records()) {
+        const auto [index, entered] = log_frame_record(*state, end_info);
+        frame_hold.emplace(index, entered);
+    }
     // DCS VR Control (0009): a gap since the previous xrEndFrame long enough
     // to be a scene change; handled below, before this frame is queued.
     {
@@ -16991,7 +17216,17 @@ XrResult layer_end_frame_impl(
                     presenter_first_frame->lead_readiness = lead;
                     readiness.lead = std::move(lead);
                 }
-                if (!readiness.report_latency && !readiness.lead) {
+                // DCS Control (0048): the frame_gpu record, from the wait
+                // this thread already makes; a frame recorded is waited for
+                // on its own account as well.
+                if (xrfg::bridge_flight_logger().frame_records()) {
+                    readiness.frame_record =
+                        state->frame_record_end.load(std::memory_order_relaxed);
+                    readiness.frame_record_qpc =
+                        state->frame_record_end_qpc.load(std::memory_order_relaxed);
+                }
+                if (!readiness.report_latency && !readiness.lead &&
+                    readiness.frame_record == 0) {
                     readiness.fences.clear();
                 }
             }

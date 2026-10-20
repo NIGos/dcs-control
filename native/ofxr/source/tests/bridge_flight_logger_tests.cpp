@@ -106,6 +106,8 @@ int main(int argc, char** argv) {
         xrfg::BridgeFlightLogger enabled;
         enabled.initialize(enabled_directory);
         require(enabled.enabled(), "enabled INI did not start bridge logging");
+        // DCS Control (0048): off without frame_records.
+        require(!enabled.frame_records(), "frame records on without the key");
         const fs::path log_path = enabled.log_path();
         require(!log_path.empty() && log_path.parent_path() == enabled_directory,
             "bridge log was not created beside the DLL configuration");
@@ -486,6 +488,88 @@ int main(int argc, char** argv) {
             require(raced.size() >= 2 && raced.compare(raced.size() - 2, 2, "\r\n") == 0 &&
                         raced.rfind("a=0 b=0 c=2\r\n") == raced.size() - std::string("a=0 b=0 c=2\r\n").size(),
                 "wrap race: the failed wrap's last line is not the file's last");
+        }
+
+        // DCS Control (0048): `[diagnostics] frame_records` - off unless set,
+        // and only with logging on; the three records' names.
+        {
+            require(!disabled.frame_records(), "frame records: on without logging");
+            const fs::path off_directory = temporary.path / "frames-off";
+            fs::create_directories(off_directory);
+            write(
+                off_directory / "ofxr_bridge.ini",
+                "[diagnostics]\r\n"
+                "logging_enabled=1\r\n"
+                "frame_records=0\r\n");
+            xrfg::BridgeFlightLogger off;
+            off.initialize(off_directory);
+            require(off.enabled() && !off.frame_records(),
+                "frame records: on with frame_records=0");
+            off.shutdown();
+
+            const fs::path no_log_directory = temporary.path / "frames-no-log";
+            fs::create_directories(no_log_directory);
+            write(
+                no_log_directory / "ofxr_bridge.ini",
+                "[diagnostics]\r\n"
+                "logging_enabled=0\r\n"
+                "frame_records=1\r\n");
+            xrfg::BridgeFlightLogger no_log;
+            no_log.initialize(no_log_directory);
+            require(!no_log.enabled() && !no_log.frame_records(),
+                "frame records: on with logging off");
+
+            const fs::path on_directory = temporary.path / "frames-on";
+            fs::create_directories(on_directory);
+            write(
+                on_directory / "ofxr_bridge.ini",
+                "[diagnostics]\r\n"
+                "logging_enabled=1\r\n"
+                "frame_records=1\r\n");
+            xrfg::BridgeFlightLogger on;
+            on.initialize(on_directory);
+            require(on.enabled() && on.frame_records(),
+                "frame records: off with frame_records=1");
+            const fs::path on_path = on.log_path();
+            on.timed_event(xrfg::BridgeFlightOperation::frame, 7, 9000,
+                123456789012345ULL, 22222, 2ULL | (1ULL << 9) | (1ULL << 11));
+            on.timed_event(xrfg::BridgeFlightOperation::frame_slot, 7, 300,
+                1200ULL | (1ULL << 40), 11111, 123456789099999ULL);
+            on.timed_event(xrfg::BridgeFlightOperation::frame_gpu, 7, 15000,
+                123456789055555ULL, 2, 0);
+            on.timed_event(xrfg::BridgeFlightOperation::frame_hold, 7, 16000,
+                123456789177777ULL, 14000ULL | (1500ULL << 32), 500);
+            // The fence waits are timed while frame records are on.
+            {
+                const std::int64_t before = xrfg::t_fence_wait_ns;
+                {
+                    xrfg::FrameHoldFenceWait waiting;
+                    Sleep(2);
+                }
+                require(xrfg::t_fence_wait_ns - before >= 1000000,
+                    "frame records: a fence wait was not timed");
+            }
+            on.shutdown();
+            require(!on.frame_records(), "frame records: still on after shutdown");
+            {
+                const std::int64_t before = xrfg::t_fence_wait_ns;
+                {
+                    xrfg::FrameHoldFenceWait waiting;
+                    Sleep(2);
+                }
+                require(xrfg::t_fence_wait_ns == before,
+                    "frame records: a fence wait was timed with them off");
+            }
+            const std::string frames = read(on_path);
+            require(frames.find(" op=frame result=7 dur_us=9000 a=123456789012345 b=22222 c=2562\r\n") !=
+                        std::string::npos &&
+                    frames.find(" op=frame_slot result=7 dur_us=300 a=1099511628976 b=11111 c=123456789099999\r\n") !=
+                        std::string::npos &&
+                    frames.find(" op=frame_gpu result=7 dur_us=15000 a=123456789055555 b=2 c=0\r\n") !=
+                        std::string::npos &&
+                    frames.find(" op=frame_hold result=7 dur_us=16000 a=123456789177777 b=6442450958000 c=500\r\n") !=
+                        std::string::npos,
+                "frame records: a record is missing or malformed");
         }
 
         std::cout << "Bridge flight logger tests passed.\n";

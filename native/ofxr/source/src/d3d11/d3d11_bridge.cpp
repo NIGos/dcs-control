@@ -1,4 +1,5 @@
 #include "xrfg/d3d11_bridge.hpp"
+#include "xrfg/bridge_flight_logger.hpp" // DCS Control (0048)
 
 #include <array>
 #include <limits>
@@ -640,6 +641,7 @@ struct D3D11BridgeSwapchain::Impl {
         next_copy_list = (next_copy_list + 1) % kCopyListCount;
         if (copy.fence_value != 0 &&
             d3d12_fence->GetCompletedValue() < copy.fence_value) {
+            xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
             const HRESULT result = d3d12_fence->SetEventOnCompletion(
                 copy.fence_value, fence_event);
             if (FAILED(result)) {
@@ -1052,6 +1054,7 @@ struct D3D11BridgeSwapchain::Impl {
         // take_copy_list, so a stale signal can end a wait early. Idle only
         // once the fence says so (UINT64_MAX is a removed device), waiting
         // again within the same 2 s otherwise.
+        xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
         const auto deadline = GetTickCount64() + 2000;
         for (;;) {
             const HRESULT result =

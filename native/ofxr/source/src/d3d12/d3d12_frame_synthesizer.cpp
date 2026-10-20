@@ -5481,6 +5481,7 @@ struct D3D12FrameSynthesizer::Impl {
         if (fence_event == nullptr) {
             return E_UNEXPECTED;
         }
+        xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
         const ULONGLONG deadline = GetTickCount64() + kFenceWaitBoundMs;
         for (;;) {
             const HRESULT status = fence_status(input_fence, value);
@@ -5560,6 +5561,7 @@ struct D3D12FrameSynthesizer::Impl {
             last_submitted_fence_value,
             fence->GetCompletedValue());
 
+        xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
         HRESULT result = S_FALSE;
         const ULONGLONG deadline =
             GetTickCount64() + timeout_milliseconds;

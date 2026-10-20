@@ -366,6 +366,7 @@ struct D3D12SwapchainHistory::Impl {
         if (fence_event == nullptr) {
             return E_UNEXPECTED;
         }
+        xrfg::FrameHoldFenceWait frame_hold_fence; // DCS Control (0048)
         const ULONGLONG deadline = GetTickCount64() + kFenceWaitBoundMs;
         for (;;) {
             const HRESULT event_result = fence->SetEventOnCompletion(value, fence_event);

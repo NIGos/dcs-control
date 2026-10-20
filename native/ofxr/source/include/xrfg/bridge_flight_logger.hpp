@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -465,6 +467,66 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     (xrfg::CockpitSlotTimeLookup, 0-7) and source (8-15: 1 the motion
     //     block, 2 the depth block).
     content_time,
+    // DCS Control (0048): per-real-frame records, only with `[diagnostics]
+    // frame_records=1` (see BridgeFlightLogger::frame_records), to line DCS's
+    // own hitches up with the layer's hand-overs. All four carry the frame
+    // index in result: one count per session, from 1, taken at the
+    // application's xrEndFrame; frame_slot, frame_gpu and frame_hold name
+    // the frame record they belong to. QPC values are raw QueryPerformanceCounter
+    // counts, the clock DCS Control's engine module stamps its frames with
+    // (SlotTime poseQpc), so the two logs join on them directly.
+    //   frame, at the application's xrEndFrame entry (its thread):
+    //     dur_us= its xrWaitFrame's return (as the layer returned it, matched
+    //     by the display time it submits) to this entry, the application's
+    //     CPU frame as the layer sees it; 0 when that wait is not known.
+    //     a= the QPC at the entry.
+    //     b= the time since the previous xrEndFrame entry, us (0 the first).
+    //     c= the frame's cadence, presenter slots per application frame, in
+    //     bits 0-7: adaptive cadence's own (1X 1, 2, 3) where bit 8 is set,
+    //     else the frame multiplier (2 for 2X, 3 for 3X); bit 9 adaptive
+    //     2X/3X on; bit 10 generation off (menu or hotkey: the frame goes out
+    //     as it is, 1X); bit 11 its xrWaitFrame was found (dur_us is real).
+    //   frame_slot, when the presenter takes the frame for its slot (the
+    //     presenter thread; continuous presenter only, and so only real
+    //     frames the presenter hands over):
+    //     dur_us= how long after that slot's xrWaitFrame returned it was
+    //     taken (late past 2 ms, see submission_timing), 0 not timed.
+    //     a= the slot's predicted display time less the display time the
+    //     frame was told, the residual display_time_correction measures:
+    //     its size in us in bits 0-31, bit 32 set when negative (early);
+    //     bits 40-47 the periods late, that residual in whole display
+    //     periods rounded (0 on time or early): 1 or more is a frame that
+    //     landed that many refreshes after the time it was rendered for.
+    //     b= the display period, us.
+    //     c= the QPC when it was taken.
+    //   frame_gpu, when the frame's pair is written on the GPU (the fence the
+    //     presenter polls before it hands a first synthetic over, which
+    //     follows the copy of the application's frame), stamped by the thread
+    //     that already waits on it (the readiness probe: adaptive 2X/3X, or
+    //     3X off SteamVR; no wait is added, and frames without a pair have
+    //     no record):
+    //     dur_us= the frame's xrEndFrame entry to that completion, us.
+    //     a= the QPC at the completion (or when the wait gave up).
+    //     b= the fences waited (one per generated swapchain).
+    //     c= 0 complete, 1 not complete within the probe's 1 s or the device
+    //     removed (dur_us is then how long it was waited for).
+    //   frame_hold, when the application's xrEndFrame returns (its thread):
+    //     how long the layer held the application inside that call, split.
+    //     dur_us= the whole hold, exit less entry (the frame record's a).
+    //     a= the QPC at the exit.
+    //     b= pacing in bits 0-31, us: the presenter's holds on the
+    //     application (the once-per-frame hold with its release delay, the
+    //     capacity bound, waits for the presenter to drain or to take a
+    //     submission; the ApplicationBlockedScope holds); GPU in bits
+    //     32-63, us: CPU waits on fences (the layer's copies and synthesis,
+    //     the D3D11 bridge; see FrameHoldFenceWait).
+    //     c= the rest, us: the layer's own work, its locks, and the
+    //     runtime's xrEndFrame where the layer calls it on this thread
+    //     (inline, or a submission it waits for).
+    frame,
+    frame_slot,
+    frame_gpu,
+    frame_hold,
 };
 
 struct BridgeFlightToken {
@@ -490,6 +552,13 @@ public:
     // DCS Control (0046): a wrap is a rotation to <name>.prev<ext> first,
     // with a truncate as its fallback; this fails both.
     void test_fail_wraps() noexcept;
+
+    // DCS Control (0048): `[diagnostics] frame_records=1` with logging on:
+    // write the per-real-frame records (BridgeFlightOperation::frame). One
+    // relaxed load, so a caller can test it on every frame for nothing.
+    [[nodiscard]] bool frame_records() const noexcept {
+        return frame_records_.load(std::memory_order_relaxed);
+    }
 
     // Places a QueryPerformanceCounter value on this log's own timeline,
     // so a GPU timestamp calibrated to QPC can be compared directly with
@@ -531,6 +600,32 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    std::atomic<bool> frame_records_{false}; // DCS Control (0048)
+};
+
+// DCS Control (0048): how long the calling thread has waited on the CPU for a
+// GPU fence (the layer's copies and synthesis, the D3D11 bridge), in ns,
+// summed for good; the frame_hold record takes an xrEndFrame's share as the
+// difference across the call. Header-only, so every library in the layer
+// adds to the one count. Timed only with frame_records on (set by the
+// logger's initialize): otherwise a wait costs one relaxed load more.
+inline std::atomic<bool> g_frame_hold_timing{false};
+inline thread_local std::int64_t t_fence_wait_ns = 0;
+
+struct FrameHoldFenceWait {
+    bool timed{g_frame_hold_timing.load(std::memory_order_relaxed)};
+    std::chrono::steady_clock::time_point started{
+        timed ? std::chrono::steady_clock::now()
+              : std::chrono::steady_clock::time_point{}};
+    FrameHoldFenceWait() = default;
+    FrameHoldFenceWait(const FrameHoldFenceWait&) = delete;
+    FrameHoldFenceWait& operator=(const FrameHoldFenceWait&) = delete;
+    ~FrameHoldFenceWait() {
+        if (timed) {
+            t_fence_wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - started).count();
+        }
+    }
 };
 
 [[nodiscard]] BridgeFlightLogger& bridge_flight_logger() noexcept;
