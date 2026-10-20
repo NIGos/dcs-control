@@ -219,9 +219,94 @@ OcclusionScene occlusion_scene(UINT width, UINT height, int kind, int half_steps
     return scene;
 }
 
+// DCS Control (0031): a cockpit mask as DCS Control's engine module shares it
+// (xrfg::D3D12CockpitMaskFrame, R65 v1): `cockpit` (one byte per pixel, the
+// same for both eyes) max-filtered into blocks of `divisor` x `divisor`
+// pixels, one rect per eye side by side in an R8 atlas, each rect's edges the
+// tangents of `views`' fields of view (extended where the last block reaches
+// past the image), complete at once (its fence already signalled).
+std::shared_ptr<xrfg::D3D12CockpitMaskFrame> make_cockpit_mask_frame(D3D12WarpFixture& fixture,
+    UINT width, UINT height, const std::vector<std::uint8_t>& cockpit, UINT divisor,
+    const ReprojectionViews& views) {
+    const UINT mask_width = (width + divisor - 1U) / divisor;
+    const UINT mask_height = (height + divisor - 1U) / divisor;
+    const UINT atlas_width = mask_width * kEyeCount;
+    std::vector<std::uint8_t> atlas(static_cast<std::size_t>(atlas_width) * mask_height, 0);
+    for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) {
+            if (!cockpit.empty() && cockpit[static_cast<std::size_t>(y) * width + x] != 0) {
+                for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                    atlas[static_cast<std::size_t>(y / divisor) * atlas_width + eye * mask_width +
+                        x / divisor] = 255;
+                }
+            }
+        }
+    }
+    auto frame = std::make_shared<xrfg::D3D12CockpitMaskFrame>();
+    const D3D12_HEAP_PROPERTIES heap = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+    D3D12_RESOURCE_DESC description{};
+    description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    description.Width = atlas_width;
+    description.Height = mask_height;
+    description.DepthOrArraySize = 1;
+    description.MipLevels = 1;
+    description.Format = DXGI_FORMAT_R8_UNORM;
+    description.SampleDesc.Count = 1;
+    require_hresult(fixture.device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                        D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(frame->texture.GetAddressOf())),
+        "cockpit mask texture");
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+    UINT rows = 0;
+    UINT64 row_size = 0, total = 0;
+    fixture.device()->GetCopyableFootprints(&description, 0, 1, 0, &layout, &rows, &row_size, &total);
+    ComPtr<ID3D12Resource> upload =
+        create_buffer(fixture, D3D12_HEAP_TYPE_UPLOAD, total, D3D12_RESOURCE_STATE_GENERIC_READ);
+    std::uint8_t* mapped = nullptr;
+    require_hresult(upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped)), "cockpit mask upload");
+    for (UINT y = 0; y < rows; ++y) {
+        std::memcpy(mapped + layout.Offset + static_cast<std::size_t>(y) * layout.Footprint.RowPitch,
+            atlas.data() + static_cast<std::size_t>(y) * atlas_width, atlas_width);
+    }
+    upload->Unmap(0, nullptr);
+    fixture.execute_and_wait([&](ID3D12GraphicsCommandList* list) {
+        D3D12_TEXTURE_COPY_LOCATION destination{};
+        destination.pResource = frame->texture.Get();
+        destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_TEXTURE_COPY_LOCATION source{};
+        source.pResource = upload.Get();
+        source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        source.PlacedFootprint = layout;
+        list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    });
+    require_hresult(fixture.device()->CreateFence(1, D3D12_FENCE_FLAG_NONE,
+                        IID_PPV_ARGS(frame->ready_fence.GetAddressOf())),
+        "cockpit mask fence");
+    frame->ready_value = 1;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        const auto& fov = views[eye].fov;
+        const float left = std::tan(fov.angle_left), right = std::tan(fov.angle_right);
+        const float up = std::tan(fov.angle_up), down = std::tan(fov.angle_down);
+        auto& view = frame->views[eye];
+        view.valid = true;
+        view.x = eye * mask_width;
+        view.y = 0;
+        view.width = mask_width;
+        view.height = mask_height;
+        view.fov_tan = {left, left + (right - left) * float(mask_width * divisor) / float(width), up,
+            up - (up - down) * float(mask_height * divisor) / float(height)};
+    }
+    return frame;
+}
+
+// The pair (a, b) composed halfway. DCS Control (0031): with `cockpit_mask`
+// (a frame per capture: the same for both, the cockpit being still), and on
+// either engine.
 StereoPattern synthesize_nvidia_pair(D3D12WarpFixture& fixture, const StereoPattern& a,
     const StereoPattern& b, UINT width, UINT height,
-    const xrfg::D3D12NvidiaOpticalFlowOptions& options) {
+    const xrfg::D3D12NvidiaOpticalFlowOptions& options,
+    const std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2>& cockpit_mask = {},
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::nvidia,
+    bool cockpit_mask_session = true) {
     std::array<ComPtr<ID3D12Resource>, 2> sources{
         create_source_texture(fixture, width, height), create_source_texture(fixture, width, height)};
     auto current = create_source_texture(fixture, width, height);
@@ -233,19 +318,25 @@ StereoPattern synthesize_nvidia_pair(D3D12WarpFixture& fixture, const StereoPatt
     auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
     require_hresult(history->initialize(fixture.device(), fixture.queue(), input,
         D3D12_RESOURCE_STATE_RENDER_TARGET), "occlusion history");
+    // DCS Control (0031): [ofxr] cockpit_mask on: a pair without a mask still
+    // takes the composition as before.
+    xrfg::D3D12NvidiaOpticalFlowOptions session_options = options;
+    session_options.cockpit_mask = cockpit_mask_session;
     xrfg::D3D12FrameSynthesizer synth;
     require_hresult(synth.initialize(fixture.device(), fixture.queue(), history,
         current_out, synthetic_out, kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET,
-        xrfg::D3D12OpticalFlowBackend::nvidia, options), "occlusion initialize");
+        backend, session_options), "occlusion initialize");
     const auto views = make_reprojection_views();
     xrfg::D3D12HistoryCaptureTicket ca{}, cb{};
     xrfg::D3D12FrameSynthesisTicket output{};
     require_hresult(history->capture(0, &ca), "occlusion A");
     require_hresult(history->commit(ca), "occlusion commit A");
+    synth.set_cockpit_mask(cockpit_mask[0]); // DCS Control (0031)
     require_hresult(synth.submit_prime(ca, views, 0, &output), "occlusion prime");
     fixture.execute_and_wait([](ID3D12GraphicsCommandList*) {});
     require_hresult(history->capture(1, &cb), "occlusion B");
     require_hresult(history->commit(cb), "occlusion commit B");
+    synth.set_cockpit_mask(cockpit_mask[1]); // DCS Control (0031)
     require_hresult(synth.submit_pair(cb, views, views, 0, 0, &output), "occlusion pair");
     auto image = readback_pattern(fixture, synthetic.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     require_hresult(synth.wait_for_idle(), "occlusion drain");
@@ -272,6 +363,132 @@ double masked_mae(const StereoPattern& actual, const StereoPattern& expected, UI
         }
     }
     return count == 0 ? 0.0 : total / static_cast<double>(count);
+}
+
+// DCS Control (0031): the cockpit mask on the composition (WARP: FidelityFX;
+// on NVIDIA hardware as well, and the occlusion controls below). Thin, flat
+// cockpit bars (a canopy bow and a sill) still over a textured world that
+// moves further than they are wide, and a masked patch where the world moves
+// at low contrast (the frames agree there within the cockpit rule's test):
+// with the mask the cockpit pixels are the still frame itself and the patch
+// is the two frames at the very pixel (no residual motion after the rotation
+// pre-warp; without the mask it is composed along the flow), and the rest of
+// the image is no worse; a mask bound that covers nothing, or only the
+// previous frame's mask, leaves the composition byte for byte as without.
+void test_cockpit_mask_composition(D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
+    constexpr UINT width = 320, height = 240;
+    const auto cockpit_at = [](UINT x, UINT y) {
+        return (x >= 150 && x < 156) || (y >= 170 && y < 175);
+    };
+    const auto patch_at = [](UINT x, UINT y) { return x >= 60 && x < 124 && y >= 60 && y < 124; };
+    std::vector<std::uint8_t> cockpit(static_cast<std::size_t>(width) * height, 0);
+    std::vector<std::uint8_t> patch(cockpit.size(), 0), masked_area(cockpit.size(), 0), rest(cockpit.size(), 0);
+    const auto scene = [&](int half_steps) {
+        StereoPattern image;
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            auto& bytes = image[eye];
+            bytes.resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+            for (UINT y = 0; y < height; ++y) {
+                for (UINT x = 0; x < width; ++x) {
+                    const bool still = cockpit_at(x, y);
+                    auto texel = still ? std::array<std::uint8_t, 3>{200, 40, 40}
+                                       : occlusion_texture(double(x) - 12.0 * half_steps, double(y), 0);
+                    if (!still && patch_at(x, y)) {
+                        for (auto& c : texel) c = static_cast<std::uint8_t>(120 + (int(c) - 128) / 3);
+                    }
+                    const std::size_t i = (static_cast<std::size_t>(y) * width + x) * kBytesPerPixel;
+                    bytes[i] = texel[0];
+                    bytes[i + 1] = texel[1];
+                    bytes[i + 2] = texel[2];
+                    bytes[i + 3] = 255;
+                    const std::size_t at = static_cast<std::size_t>(y) * width + x;
+                    cockpit[at] = still ? 1 : 0;
+                    patch[at] = !still && patch_at(x, y) ? 1 : 0;
+                    masked_area[at] = cockpit[at] | patch[at];
+                    rest[at] = masked_area[at] ? 0 : 1;
+                }
+            }
+        }
+        return image;
+    };
+    const auto previous = scene(0);
+    const auto middle = scene(1);
+    const auto current = scene(2);
+    const ReprojectionViews views = make_reprojection_views();
+    const auto mask = make_cockpit_mask_frame(fixture, width, height, masked_area, 2, views);
+    const auto empty = make_cockpit_mask_frame(fixture, width, height, {}, 2, views);
+    const xrfg::D3D12NvidiaOpticalFlowOptions options{};
+    const auto run = [&](std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> frames) {
+        return synthesize_nvidia_pair(
+            fixture, previous, current, width, height, options, frames, backend);
+    };
+    // The largest difference from `expected` where `where` is set; and the
+    // two frames at the very pixel, halfway.
+    const auto worst_on = [&](const StereoPattern& image, const StereoPattern& expected,
+                              const std::vector<std::uint8_t>& where) {
+        int worst = 0;
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            for (UINT y = 32; y + 32 < height; ++y) {
+                for (UINT x = 32; x + 32 < width; ++x) {
+                    if (where[static_cast<std::size_t>(y) * width + x] == 0) continue;
+                    const std::size_t i = (static_cast<std::size_t>(y) * width + x) * kBytesPerPixel;
+                    for (UINT c = 0; c < 3; ++c) {
+                        worst = std::max(worst, std::abs(int(image[eye][i + c]) - int(expected[eye][i + c])));
+                    }
+                }
+            }
+        }
+        return worst;
+    };
+    const StereoPattern same_pixel = midpoint_pattern(previous, current);
+    // The patch's pixels whose two frames agree well within the rule's test
+    // (18 of its 21 levels): those the rule takes.
+    for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * width + x;
+            int difference = 0;
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                for (UINT c = 0; c < 3; ++c) {
+                    difference = std::max(difference,
+                        std::abs(int(previous[eye][at * kBytesPerPixel + c]) - int(current[eye][at * kBytesPerPixel + c])));
+                }
+            }
+            patch[at] = patch[at] != 0 && difference <= 18 ? 1 : 0;
+        }
+    }
+    const auto none = run({});
+    require(run({empty, empty}) == none, "cockpit mask: an empty mask changes the composition");
+    require(run({mask, nullptr}) == none, "cockpit mask: the previous frame's mask alone is used");
+    require(synthesize_nvidia_pair(fixture, previous, current, width, height, options, {mask, mask},
+                backend, false) == none,
+        "cockpit mask: a mask is used although [ofxr] cockpit_mask is off");
+    const int worst_none = worst_on(none, middle, cockpit);
+    const int patch_none = worst_on(none, same_pixel, patch);
+    const double mae_none = masked_mae(none, middle, width, height, rest);
+    const double still_none = masked_mae(none, middle, width, height, cockpit);
+    for (const auto& frames :
+        {std::array{mask, mask}, std::array{std::shared_ptr<xrfg::D3D12CockpitMaskFrame>{}, mask}}) {
+        const auto masked = run(frames);
+        const int worst = worst_on(masked, middle, cockpit);
+        const int patch_worst = worst_on(masked, same_pixel, patch);
+        const double mae_masked = masked_mae(masked, middle, width, height, rest);
+        std::cout << "cockpit mask composition ("
+                  << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX")
+                  << (frames[0] ? ", both frames" : ", current frame only") << "): cockpit worst " << worst
+                  << " mae " << masked_mae(masked, middle, width, height, cockpit) << " (without: worst "
+                  << worst_none << " mae " << still_none << "); patch from the same pixel worst "
+                  << patch_worst << " (without " << patch_none << "); the rest mae " << mae_masked
+                  << " (without " << mae_none << ")" << std::endl;
+        require(worst <= 1, "cockpit mask: masked pixels are not the still frame");
+        require(patch_worst <= 1,
+            "cockpit mask: a masked pixel is not composed from the same pixel of both frames");
+        // FidelityFX on WARP finds no motion in the patch either; the
+        // optical-flow engine does, so there the mask is what changes it.
+        require(backend != xrfg::D3D12OpticalFlowBackend::nvidia || patch_none > 2,
+            "cockpit mask: the patch is not composed along the flow without the mask");
+        require(mae_masked <= mae_none * 1.02 + 0.01, "cockpit mask: the rest of the image is worse");
+    }
 }
 
 // The moving-edge region: where the foreground covers a pixel at some of the
@@ -328,75 +545,165 @@ std::vector<std::uint8_t> occlusion_edge_mask(int kind, UINT width, UINT height)
 // hair worse); level 2 must be better at the edges of the moving objects it
 // is for. Its cost on the still canopy frame over a moving world is printed,
 // not required: it is why level 2 is not the default.
+// DCS Control (0031): and level 3 (level 2 outside the cockpit mask, level 1
+// elsewhere and without a mask), each level without a mask and with one: the
+// still canopy frame and HUD box (the scene a cockpit is) masked as the
+// engine module masks it (blocks of 8 px, about its periphery mask's texel
+// on a headset's eye image), the other scenes and the controls
+// with a mask bound that covers nothing (a cockpit out of view). Without a
+// mask, level 3 is level 1 exactly; an empty mask changes nothing at levels
+// 0-2, and level 3 with it is level 2; the masked cockpit scene is no worse
+// than unmasked at any level, and its cockpit pixels are the still frame.
 void run_nvidia_occlusion_controls() {
     D3D12WarpFixture fixture(true);
     constexpr UINT width = 1024, height = 768;
+    constexpr UINT kMaskDivisor = 8;
     const auto preset_name = [](xrfg::D3D12NvidiaPerformancePreset preset) {
         return preset == xrfg::D3D12NvidiaPerformancePreset::fast ? "fast" : "medium";
     };
+    const ReprojectionViews mask_views = make_reprojection_views();
+    const auto empty_mask = make_cockpit_mask_frame(fixture, width, height, {}, kMaskDivisor, mask_views);
     for (int kind = 0; kind < static_cast<int>(kOcclusionMotions.size()); ++kind) {
         const auto previous = occlusion_scene(width, height, kind, 0);
         const auto middle = occlusion_scene(width, height, kind, 1);
         const auto current = occlusion_scene(width, height, kind, 2);
         const auto edges = occlusion_edge_mask(kind, width, height);
         const std::string name = kOcclusionMotions[static_cast<std::size_t>(kind)].name;
+        // The cockpit: the still foreground of the canopy scene; elsewhere
+        // nothing (a mask is bound, but covers nothing).
+        const bool cockpit_scene = name == "still_frame_moving_world";
+        const auto mask = cockpit_scene
+            ? make_cockpit_mask_frame(fixture, width, height, previous.foreground, kMaskDivisor, mask_views)
+            : empty_mask;
+        // The world within 24 px of the cockpit, where its flow is unsure.
+        std::vector<std::uint8_t> beside(previous.foreground.size(), 0);
+        if (cockpit_scene) {
+            for (int y = 0; y < static_cast<int>(height); ++y) {
+                for (int x = 0; x < static_cast<int>(width); ++x) {
+                    if (previous.foreground[static_cast<std::size_t>(y) * width + x] != 0) continue;
+                    bool close = false;
+                    for (int d = -24; d <= 24 && !close; d += 2) {
+                        for (int e = -24; e <= 24 && !close; e += 2) {
+                            const int sx = x + d, sy = y + e;
+                            close = sx >= 0 && sy >= 0 && sx < static_cast<int>(width) &&
+                                sy < static_cast<int>(height) &&
+                                previous.foreground[static_cast<std::size_t>(sy) * width + sx] != 0;
+                        }
+                    }
+                    beside[static_cast<std::size_t>(y) * width + x] = close ? 1 : 0;
+                }
+            }
+        }
         for (auto preset : {xrfg::D3D12NvidiaPerformancePreset::medium,
                             xrfg::D3D12NvidiaPerformancePreset::fast}) {
             for (bool bidirectional : {false, true}) {
-                std::array<double, 3> mae{}, edge{};
-                for (std::uint32_t level = 0; level < 3; ++level) {
-                    xrfg::D3D12NvidiaOpticalFlowOptions options;
-                    options.preset = preset;
-                    options.bidirectional = bidirectional;
-                    options.occlusion_aware = level;
-                    const auto image = synthesize_nvidia_pair(
-                        fixture, previous.image, current.image, width, height, options);
-                    mae[level] = masked_mae(image, middle.image, width, height, {});
-                    edge[level] = masked_mae(image, middle.image, width, height, edges);
+                // [masked][level]
+                std::array<std::array<double, 4>, 2> mae{}, edge{}, still{}, beside_world{};
+                for (int masked = 0; masked < 2; ++masked) {
+                    for (std::uint32_t level = 0; level < 4; ++level) {
+                        xrfg::D3D12NvidiaOpticalFlowOptions options;
+                        options.preset = preset;
+                        options.bidirectional = bidirectional;
+                        options.occlusion_aware = level;
+                        std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> frames{};
+                        if (masked != 0) frames = {mask, mask};
+                        const auto image = synthesize_nvidia_pair(
+                            fixture, previous.image, current.image, width, height, options, frames);
+                        mae[masked][level] = masked_mae(image, middle.image, width, height, {});
+                        edge[masked][level] = masked_mae(image, middle.image, width, height, edges);
+                        if (cockpit_scene) {
+                            still[masked][level] =
+                                masked_mae(image, middle.image, width, height, previous.foreground);
+                            beside_world[masked][level] = masked_mae(image, middle.image, width, height, beside);
+                        }
+                    }
                 }
-                std::cout << "occlusion scene=" << name << " preset=" << preset_name(preset)
-                          << " bidirectional=" << bidirectional << " mae " << mae[0] << " / "
-                          << mae[1] << " / " << mae[2] << " edge_mae " << edge[0] << " / "
-                          << edge[1] << " / " << edge[2] << std::endl;
-                require(mae[1] <= mae[0] * 1.02 + 0.01 && edge[1] <= edge[0] * 1.02 + 0.05,
+                for (int masked = 0; masked < 2; ++masked) {
+                    std::cout << "occlusion scene=" << name << " preset=" << preset_name(preset)
+                              << " bidirectional=" << bidirectional
+                              << (masked ? (cockpit_scene ? " mask=cockpit" : " mask=empty") : " mask=none")
+                              << " L0-L3 mae " << mae[masked][0] << " / " << mae[masked][1] << " / "
+                              << mae[masked][2] << " / " << mae[masked][3] << " edge_mae " << edge[masked][0]
+                              << " / " << edge[masked][1] << " / " << edge[masked][2] << " / "
+                              << edge[masked][3];
+                    if (cockpit_scene) {
+                        std::cout << " cockpit_mae " << still[masked][0] << " / " << still[masked][1] << " / "
+                                  << still[masked][2] << " / " << still[masked][3] << " beside_mae "
+                                  << beside_world[masked][0] << " / " << beside_world[masked][1] << " / " << beside_world[masked][2]
+                                  << " / " << beside_world[masked][3];
+                    }
+                    std::cout << std::endl;
+                }
+                require(mae[0][1] <= mae[0][0] * 1.02 + 0.01 && edge[0][1] <= edge[0][0] * 1.02 + 0.05,
                     "moving-edge following is worse on " + name);
                 if (name == "object" || name == "thin_bar" || name == "both_moving") {
-                    require(edge[2] < edge[0] && mae[2] < mae[0],
+                    require(edge[0][2] < edge[0][0] && mae[0][2] < mae[0][0],
                         "the occlusion choice does not help on " + name);
+                }
+                require(mae[0][3] == mae[0][1] && edge[0][3] == edge[0][1],
+                    "level 3 without a mask is not level 1 on " + name);
+                if (!cockpit_scene) {
+                    for (std::uint32_t level = 0; level < 3; ++level) {
+                        require(mae[1][level] == mae[0][level],
+                            "an empty mask changes level " + std::to_string(level) + " on " + name);
+                    }
+                    require(mae[1][3] == mae[0][2], "level 3 with an empty mask is not level 2 on " + name);
+                } else {
+                    for (std::uint32_t level = 0; level < 4; ++level) {
+                        require(mae[1][level] <= mae[0][level] * 1.02 + 0.01,
+                            "the cockpit mask is worse at level " + std::to_string(level));
+                        require(still[1][level] <= 0.5,
+                            "masked cockpit pixels are not the still frame at level " + std::to_string(level));
+                    }
                 }
             }
         }
     }
     constexpr UINT control_width = 1342, control_height = 1464;
+    const auto control_empty_mask =
+        make_cockpit_mask_frame(fixture, control_width, control_height, {}, kMaskDivisor, mask_views);
     for (int kind = 0; kind < 4; ++kind) {
         const auto a = fast_control_pattern(control_width, control_height, 0, kind);
         const auto b = fast_control_pattern(control_width, control_height, 24, kind);
         const auto expected = fast_control_pattern(control_width, control_height, 12, kind);
         for (auto preset : {xrfg::D3D12NvidiaPerformancePreset::fast,
                             xrfg::D3D12NvidiaPerformancePreset::medium}) {
-            std::array<double, 3> mae{};
-            std::array<std::size_t, 3> changed{};
-            for (std::uint32_t level = 0; level < 3; ++level) {
-                xrfg::D3D12NvidiaOpticalFlowOptions options;
-                options.preset = preset;
-                options.occlusion_aware = level;
-                const auto image = synthesize_nvidia_pair(
-                    fixture, a, b, control_width, control_height, options);
-                mae[level] = masked_mae(image, expected, control_width, control_height, {});
-                for (UINT eye = 0; eye < 2; ++eye) for (UINT y = 32; y + 32 < control_height; ++y)
-                    for (UINT x = 32; x + 32 < control_width; ++x) {
-                        const auto i = (static_cast<std::size_t>(y) * control_width + x) * 4;
-                        if (a[eye][i] != b[eye][i] || b[eye][i] != expected[eye][i]) continue;
-                        changed[level] += std::abs(int(image[eye][i]) - int(expected[eye][i])) > 2;
-                    }
+            std::array<std::array<double, 4>, 2> mae{};
+            std::array<std::array<std::size_t, 4>, 2> changed{};
+            for (int masked = 0; masked < 2; ++masked) {
+                for (std::uint32_t level = 0; level < 4; ++level) {
+                    xrfg::D3D12NvidiaOpticalFlowOptions options;
+                    options.preset = preset;
+                    options.occlusion_aware = level;
+                    std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> frames{};
+                    if (masked != 0) frames = {control_empty_mask, control_empty_mask};
+                    const auto image = synthesize_nvidia_pair(
+                        fixture, a, b, control_width, control_height, options, frames);
+                    mae[masked][level] = masked_mae(image, expected, control_width, control_height, {});
+                    for (UINT eye = 0; eye < 2; ++eye) for (UINT y = 32; y + 32 < control_height; ++y)
+                        for (UINT x = 32; x + 32 < control_width; ++x) {
+                            const auto i = (static_cast<std::size_t>(y) * control_width + x) * 4;
+                            if (a[eye][i] != b[eye][i] || b[eye][i] != expected[eye][i]) continue;
+                            changed[masked][level] += std::abs(int(image[eye][i]) - int(expected[eye][i])) > 2;
+                        }
+                }
             }
-            std::cout << "control kind=" << kind << " preset=" << preset_name(preset) << " mae "
-                      << mae[0] << " / " << mae[1] << " / " << mae[2] << " stationary_changed "
-                      << changed[0] << " / " << changed[1] << " / " << changed[2] << std::endl;
-            require(mae[1] <= mae[0] * 1.02 + 0.01,
+            for (int masked = 0; masked < 2; ++masked) {
+                std::cout << "control kind=" << kind << " preset=" << preset_name(preset)
+                          << (masked ? " mask=empty" : " mask=none") << " L0-L3 mae " << mae[masked][0]
+                          << " / " << mae[masked][1] << " / " << mae[masked][2] << " / " << mae[masked][3]
+                          << " stationary_changed " << changed[masked][0] << " / " << changed[masked][1]
+                          << " / " << changed[masked][2] << " / " << changed[masked][3] << std::endl;
+            }
+            require(mae[0][1] <= mae[0][0] * 1.02 + 0.01,
                 "moving-edge following is worse on control kind " + std::to_string(kind));
+            require(mae[0][3] == mae[0][1],
+                "level 3 without a mask is not level 1 on control kind " + std::to_string(kind));
+            require(mae[1][0] == mae[0][0] && mae[1][1] == mae[0][1] && mae[1][2] == mae[0][2] &&
+                    mae[1][3] == mae[0][2],
+                "an empty mask changes control kind " + std::to_string(kind));
             if (preset == xrfg::D3D12NvidiaPerformancePreset::fast && kind == 0) {
-                require(changed[1] == 0 && changed[2] == 0,
+                require(changed[0][1] == 0 && changed[0][2] == 0,
                     "Fast must not invent motion in identical high-contrast captures");
             }
         }
@@ -409,8 +716,13 @@ void run_nvidia_occlusion_controls() {
 // rolling behind a still canopy frame and HUD box (a spatially varying
 // field: the fixed point runs over most of the image), and many textured
 // objects crossing a moving background (many occlusion edges).
-void bench_occlusion_composition(
-    D3D12WarpFixture& fixture, UINT width, UINT height, int scene, std::uint32_t level) {
+// DCS Control (0031): with `with_mask`, both at `level`, the second with a
+// cockpit mask bound (the roll's still frame bars, blocks of 8 px as the
+// engine module's periphery mask is to a headset's eye image; the objects'
+// scene a mask that covers nothing), two frames alternating so the previous
+// frame's mask is resampled too: the mask's own cost.
+void bench_occlusion_composition(D3D12WarpFixture& fixture, UINT width, UINT height, int scene,
+    std::uint32_t level, bool with_mask = false) {
     constexpr UINT kFrames = 3;
     constexpr int kPairs = 240;
     struct Pipeline {
@@ -480,7 +792,8 @@ void bench_occlusion_composition(
                     std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
                     D3D12_RESOURCE_STATE_RENDER_TARGET)), "occlusion bench: history");
         xrfg::D3D12NvidiaOpticalFlowOptions options{};
-        options.occlusion_aware = index == 1 ? level : 0U;
+        options.occlusion_aware = index == 1 || with_mask ? level : 0U;
+        options.cockpit_mask = with_mask; // DCS Control (0031)
         pipeline.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
         require(operation_succeeded(pipeline.synthesizer->initialize(fixture.device(), fixture.queue(),
                     pipeline.history,
@@ -490,13 +803,28 @@ void bench_occlusion_composition(
                     xrfg::D3D12OpticalFlowBackend::nvidia, options, true)), "occlusion bench: synthesizer");
     }
     const ReprojectionViews views = make_reprojection_views();
+    std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> masks{};
+    if (with_mask) {
+        std::vector<std::uint8_t> cockpit(static_cast<std::size_t>(width) * height, 0);
+        for (UINT y = 0; y < height && scene == 0; ++y) {
+            for (UINT x = 0; x < width; ++x) {
+                cockpit[static_cast<std::size_t>(y) * width + x] =
+                    (x >= width / 3 && x < width / 3 + 40) || (y >= height * 3 / 4 && y < height * 3 / 4 + 36);
+            }
+        }
+        for (auto& mask : masks) mask = make_cockpit_mask_frame(fixture, width, height, cockpit, 8, views);
+    }
     for (int frame = 0; frame <= kPairs; ++frame) {
         const UINT slot = static_cast<UINT>(frame) % kFrames;
-        for (Pipeline& pipeline : pipelines) {
+        for (UINT index = 0; index < pipelines.size(); ++index) {
+            Pipeline& pipeline = pipelines[index];
             xrfg::D3D12HistoryCaptureTicket capture{};
             xrfg::D3D12FrameSynthesisTicket ticket{};
             require(operation_succeeded(pipeline.history->capture(slot, &capture)) &&
                         operation_succeeded(pipeline.history->commit(capture)), "occlusion bench: capture");
+            if (with_mask && index == 1) {
+                pipeline.synthesizer->set_cockpit_mask(masks[static_cast<std::size_t>(frame) % 2U]);
+            }
             const HRESULT submitted = frame == 0
                 ? pipeline.synthesizer->submit_prime(capture, views, 0, &ticket)
                 : pipeline.synthesizer->submit_pair(capture, views, views, 0,
@@ -518,7 +846,8 @@ void bench_occlusion_composition(
         std::sort(values.begin(), values.end());
         return values[values.size() / 2];
     };
-    std::cout << "occlusion bench " << (scene == 0 ? "roll" : "objects") << " level " << level << ' '
+    std::cout << "occlusion bench " << (scene == 0 ? "roll" : "objects") << " level " << level
+              << (with_mask ? (scene == 0 ? " mask off/on (cockpit)" : " mask off/on (empty)") : "") << ' '
               << width << "x" << height
               << " x2 eyes: composition median off " << median(pipelines[0].composition) << " us, on "
               << median(pipelines[1].composition) << " us (" << pipelines[1].composition.size()

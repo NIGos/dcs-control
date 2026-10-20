@@ -35,6 +35,18 @@
 #include "cursor_region_vertex_shader.hpp"
 #include "cursor_search_shader.hpp"
 #include "cursor_verify_shader.hpp"
+// DCS Control (0031): the cockpit mask's resample (cockpit_mask.hlsl), and
+// the compositions with the mask compiled in.
+#include "cockpit_mask_resample_shader.hpp"
+#include "synthesize_midpoint_pixel_shader_masked.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked.hpp"
 
 #include <algorithm>
 #include <array>
@@ -88,10 +100,13 @@ constexpr UINT kMaxReprojectionViews = 2;
 // DCS VR Control (0008): the eighth, t7, is the visibility mask's vertices.
 // DCS VR Control (0010): the ninth and tenth, t8 and t9, the smooth cursor's
 // templates and its state (the gate's record the composition reads).
-constexpr UINT kSrvDescriptorCount = 10;
+// DCS Control (0031): the eleventh, t10, the cockpit mask resampled into the
+// target view (a constant-0 1x1 texture where none is bound).
+constexpr UINT kSrvDescriptorCount = 11;
 constexpr UINT kMaskSrvDescriptor = 7;
 constexpr UINT kCursorTemplateSrvDescriptor = 8;
 constexpr UINT kCursorStateSrvDescriptor = 9;
+constexpr UINT kCockpitMaskSrvDescriptor = 10;
 constexpr UINT kMaskVerticesPerView = D3D12FrameSynthesizer::kMaxMaskVertices;
 // DCS Control (0016): repeated as kMaskVerticesPerView in frame_synthesis.hlsl.
 static_assert(kMaskVerticesPerView == 3072U,
@@ -99,8 +114,11 @@ static_assert(kMaskVerticesPerView == 3072U,
 constexpr UINT kUavDescriptorCount = 3;
 constexpr UINT kDescriptorBlockSize =
     kSrvDescriptorCount + kUavDescriptorCount;
+// DCS Control (0031): one block more, after the views' blocks, for the cockpit
+// mask's resample (t0/t1 the two frames' masks, u0 the resampled mask).
+constexpr UINT kCockpitMaskBlock = kMaxReprojectionViews;
 constexpr UINT kDescriptorCount =
-    kDescriptorBlockSize * kMaxReprojectionViews;
+    kDescriptorBlockSize * (kMaxReprojectionViews + 1U);
 constexpr UINT kNvidiaTimestampCount = 5;
 constexpr UINT kNvidiaTimestampPackBegin = 0;
 constexpr UINT kNvidiaTimestampPackEnd = 1;
@@ -338,6 +356,32 @@ struct SynthesisParameters {
 // 0-7 survive the per-output fraction updates, which keep the low byte.
 constexpr UINT kSynthesisMovingEdgeFlag = 4U;
 constexpr UINT kSynthesisOcclusionChoiceFlag = 8U;
+// DCS Control (0031): bit 4, a cockpit mask is bound for this pair (t10); bit
+// 5, the occlusion choice only where it is bound and does not cover the pixel
+// ([ofxr] nvidia_occlusion_aware=3); bits 6-7, the mask's cell, 4 << n pixels.
+constexpr UINT kSynthesisCockpitMaskFlag = 16U;
+constexpr UINT kSynthesisOcclusionOutsideMaskFlag = 32U;
+constexpr UINT kSynthesisCockpitMaskCellShift = 6U;
+
+// DCS Control (0031): cockpit_mask.hlsl's constants, in the 62 at b0.
+struct CockpitMaskParameters {
+    UINT output_width{};
+    UINT output_height{};
+    UINT cell{};
+    UINT reserved{};
+    UINT slice{};
+    UINT flags{};
+    UINT padding0{};
+    UINT padding1{};
+    std::array<float, 4> target_rect{};
+    std::array<float, 4> target_tangents{};
+    std::array<float, 4> target_to_previous{};
+    std::array<float, 4> current_rect{};
+    std::array<float, 4> current_fov{};
+    std::array<float, 4> previous_rect{};
+    std::array<float, 4> previous_fov{};
+};
+static_assert(sizeof(CockpitMaskParameters) == sizeof(UINT) * 36U);
 
 constexpr UINT kSynthesisConstantCount =
     static_cast<UINT>(sizeof(SynthesisParameters) / sizeof(UINT));
@@ -1130,11 +1174,62 @@ struct D3D12FrameSynthesizer::Impl {
     // DCS Control (0030): read by the NVIDIA composition only.
     [[nodiscard]] UINT occlusion_aware_flag() const noexcept {
         return backend == D3D12OpticalFlowBackend::nvidia && nvidia_options.occlusion_aware != 0U
-            ? (nvidia_options.occlusion_aware >= 2U
+            ? (nvidia_options.occlusion_aware >= 3U
+                  ? kSynthesisMovingEdgeFlag | kSynthesisOcclusionChoiceFlag |
+                      kSynthesisOcclusionOutsideMaskFlag // DCS Control (0031)
+                  : nvidia_options.occlusion_aware >= 2U
                   ? kSynthesisMovingEdgeFlag | kSynthesisOcclusionChoiceFlag
                   : kSynthesisMovingEdgeFlag)
             : 0U;
     }
+    // DCS Control (0031): the cockpit mask (set_cockpit_mask). pending is the
+    // next submission's; previous_cockpit_mask the retained capture's; the
+    // pair_ ones are what the pair being recorded binds.
+    std::shared_ptr<D3D12CockpitMaskFrame> pending_cockpit_mask;
+    std::shared_ptr<D3D12CockpitMaskFrame> previous_cockpit_mask;
+    std::shared_ptr<D3D12CockpitMaskFrame> pair_mask_current;
+    std::shared_ptr<D3D12CockpitMaskFrame> pair_mask_previous;
+    bool pair_mask_bound{};
+    bool pair_mask_previous_bound{};
+    ComPtr<ID3D12Resource> cockpit_mask_zero;
+    ComPtr<ID3D12Resource> cockpit_mask_target;
+    ComPtr<ID3D12PipelineState> cockpit_mask_pipeline;
+    // The compositions that read the mask, each the counterpart of the one
+    // named (made only with nvidia_options.cockpit_mask).
+    ComPtr<ID3D12PipelineState> graphics_pipeline_masked;
+    ComPtr<ID3D12PipelineState> nvidia_graphics_pipeline_masked;
+    ComPtr<ID3D12PipelineState> nvidia_bidirectional_graphics_pipeline_masked;
+    ComPtr<ID3D12PipelineState> nvidia_triple_graphics_pipeline_masked;
+    ComPtr<ID3D12PipelineState> nvidia_triple_bidirectional_graphics_pipeline_masked;
+    // The masked counterpart of `pipeline`, or null where there is none.
+    [[nodiscard]] ID3D12PipelineState* masked_pipeline(
+        ID3D12PipelineState* pipeline) const noexcept {
+        const std::array<std::pair<ID3D12PipelineState*, ID3D12PipelineState*>, 5> pairs{{
+            {graphics_pipeline.Get(), graphics_pipeline_masked.Get()},
+            {nvidia_graphics_pipeline.Get(), nvidia_graphics_pipeline_masked.Get()},
+            {nvidia_bidirectional_graphics_pipeline.Get(),
+                nvidia_bidirectional_graphics_pipeline_masked.Get()},
+            {nvidia_triple_graphics_pipeline.Get(), nvidia_triple_graphics_pipeline_masked.Get()},
+            {nvidia_triple_bidirectional_graphics_pipeline.Get(),
+                nvidia_triple_bidirectional_graphics_pipeline_masked.Get()},
+        }};
+        for (const auto& [plain, masked] : pairs) {
+            if (pipeline != nullptr && plain == pipeline) {
+                return masked;
+            }
+        }
+        return nullptr;
+    }
+    // The composition for `pipeline`: its masked counterpart while the pair
+    // being recorded binds a mask (record_cockpit_mask binds one only when
+    // that counterpart exists), else itself.
+    [[nodiscard]] ID3D12PipelineState* composition_pipeline(
+        ID3D12PipelineState* pipeline) const noexcept {
+        ID3D12PipelineState* const masked = pair_mask_bound ? masked_pipeline(pipeline) : nullptr;
+        return masked != nullptr ? masked : pipeline;
+    }
+    UINT cockpit_mask_cell{4};
+    UINT cockpit_mask_cell_code{};
     bool synthesis_enabled{};
     bool completion_unknown{};
     bool ffx_context_created{};
@@ -1402,6 +1497,18 @@ struct D3D12FrameSynthesizer::Impl {
             return result;
         }
 
+        // DCS Control (0031).
+        compute_description.CS = {
+            g_xrfg_cockpit_mask_resample_shader,
+            sizeof(g_xrfg_cockpit_mask_resample_shader),
+        };
+        result = device->CreateComputePipelineState(
+            &compute_description,
+            IID_PPV_ARGS(cockpit_mask_pipeline.GetAddressOf()));
+        if (FAILED(result)) {
+            return result;
+        }
+
         D3D12_GRAPHICS_PIPELINE_STATE_DESC graphics_description{};
         graphics_description.pRootSignature = root_signature.Get();
         graphics_description.VS = {
@@ -1461,6 +1568,25 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(result)) {
             return result;
         }
+        // DCS Control (0031): the masked counterparts, made the same way.
+        const auto make_masked = [&](D3D12_SHADER_BYTECODE masked_shader,
+                                     ComPtr<ID3D12PipelineState>& masked) -> HRESULT {
+            if (!nvidia_options.cockpit_mask) {
+                return S_OK;
+            }
+            const D3D12_SHADER_BYTECODE plain = graphics_description.PS;
+            graphics_description.PS = masked_shader;
+            const HRESULT made = device->CreateGraphicsPipelineState(
+                &graphics_description, IID_PPV_ARGS(masked.ReleaseAndGetAddressOf()));
+            graphics_description.PS = plain;
+            return made;
+        };
+        result = make_masked({g_xrfg_synthesize_midpoint_pixel_shader_masked,
+                                 sizeof(g_xrfg_synthesize_midpoint_pixel_shader_masked)},
+            graphics_pipeline_masked);
+        if (FAILED(result)) {
+            return result;
+        }
 
         graphics_description.PS = {
             g_xrfg_game_motion_synthesize_midpoint_pixel_shader,
@@ -1489,6 +1615,16 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(result)) {
             return result;
         }
+        const bool fast_preset = nvidia_options.preset == D3D12NvidiaPerformancePreset::fast;
+        result = make_masked(fast_preset
+                ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked,
+                      sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked)}
+                : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked,
+                      sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked)},
+            nvidia_graphics_pipeline_masked);
+        if (FAILED(result)) {
+            return result;
+        }
 
         graphics_description.PS = {
             g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader,
@@ -1504,6 +1640,15 @@ struct D3D12FrameSynthesizer::Impl {
             &graphics_description,
             IID_PPV_ARGS(
                 nvidia_bidirectional_graphics_pipeline.GetAddressOf()));
+        if (FAILED(result)) {
+            return result;
+        }
+        result = make_masked(fast_preset
+                ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked,
+                      sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked)}
+                : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked,
+                      sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked)},
+            nvidia_bidirectional_graphics_pipeline_masked);
         if (FAILED(result)) {
             return result;
         }
@@ -1525,6 +1670,14 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(device->CreateGraphicsPipelineState(&graphics_description,
                 IID_PPV_ARGS(nvidia_triple_graphics_pipeline.GetAddressOf())))) {
             nvidia_triple_graphics_pipeline.Reset();
+        } else if (FAILED(make_masked(fast
+                           ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked,
+                                 sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked)}
+                           : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked,
+                                 sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked)},
+                       nvidia_triple_graphics_pipeline_masked))) {
+            // DCS Control (0031): a masked pair then takes two passes.
+            nvidia_triple_graphics_pipeline_masked.Reset();
         }
         graphics_description.PS = fast
             ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader,
@@ -1534,6 +1687,13 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(device->CreateGraphicsPipelineState(&graphics_description,
                 IID_PPV_ARGS(nvidia_triple_bidirectional_graphics_pipeline.GetAddressOf())))) {
             nvidia_triple_bidirectional_graphics_pipeline.Reset();
+        } else if (FAILED(make_masked(fast
+                           ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked,
+                                 sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked)}
+                           : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked,
+                                 sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked)},
+                       nvidia_triple_bidirectional_graphics_pipeline_masked))) {
+            nvidia_triple_bidirectional_graphics_pipeline_masked.Reset();
         }
         return S_OK;
     }
@@ -2844,6 +3004,253 @@ struct D3D12FrameSynthesizer::Impl {
     }
     // ---------------------------------------------------------------------
 
+    // DCS Control (0031): the cockpit mask's own textures: the constant-0
+    // one bound where no mask is, and the target-view mask the resample
+    // writes, one slice per view, one texel per cell x cell pixels (the cell
+    // the smallest power of two from 4 that keeps it within 512 texels, about
+    // the engine module's own mask texel on a headset's eye image).
+    [[nodiscard]] HRESULT create_cockpit_mask_resources(UINT node_mask) noexcept {
+        const D3D12_HEAP_PROPERTIES heap = default_heap_properties(node_mask);
+        D3D12_RESOURCE_DESC description = texture2d_description(
+            1, 1, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_NONE);
+        // A committed resource is created zeroed.
+        HRESULT result = device->CreateCommittedResource(
+            &heap, D3D12_HEAP_FLAG_NONE, &description, kShaderReadState, nullptr,
+            IID_PPV_ARGS(cockpit_mask_zero.GetAddressOf()));
+        if (FAILED(result)) {
+            return result;
+        }
+        const UINT width = static_cast<UINT>(image_description.Width);
+        cockpit_mask_cell = 4;
+        cockpit_mask_cell_code = 0;
+        while ((width + cockpit_mask_cell - 1U) / cockpit_mask_cell > 512U &&
+               cockpit_mask_cell_code < 3U) {
+            cockpit_mask_cell *= 2U;
+            ++cockpit_mask_cell_code;
+        }
+        description = texture2d_description(
+            (width + cockpit_mask_cell - 1U) / cockpit_mask_cell,
+            (image_description.Height + cockpit_mask_cell - 1U) / cockpit_mask_cell,
+            DXGI_FORMAT_R8_UNORM,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        description.DepthOrArraySize = static_cast<UINT16>(kMaxReprojectionViews);
+        result = device->CreateCommittedResource(
+            &heap, D3D12_HEAP_FLAG_NONE, &description, D3D12_RESOURCE_STATE_COMMON, nullptr,
+            IID_PPV_ARGS(cockpit_mask_target.GetAddressOf()));
+        if (SUCCEEDED(result)) {
+            cockpit_mask_zero->SetName(L"OFXR Cockpit Mask None");
+            cockpit_mask_target->SetName(L"OFXR Cockpit Mask Target");
+        }
+        return result;
+    }
+
+    // DCS Control (0031): t10 of every view block: the target-view mask, or
+    // the constant-0 texture.
+    void write_cockpit_mask_view(WorkSlot& slot, bool bound) noexcept {
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_R8_UNORM;
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Texture2DArray.MipLevels = 1;
+        view.Texture2DArray.ArraySize = bound ? kMaxReprojectionViews : 1U;
+        const D3D12_CPU_DESCRIPTOR_HANDLE start =
+            slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+        for (UINT block = 0; block < kMaxReprojectionViews; ++block) {
+            device->CreateShaderResourceView(
+                bound ? cockpit_mask_target.Get() : cockpit_mask_zero.Get(),
+                &view,
+                offset_cpu_handle(
+                    start,
+                    block * kDescriptorBlockSize + kCockpitMaskSrvDescriptor,
+                    descriptor_increment));
+        }
+    }
+
+    // DCS Control (0031): the resample's block: the two frames' masks (t0
+    // previous, t1 current), the target-view mask (u0), typed nulls besides.
+    void write_cockpit_mask_block(
+        WorkSlot& slot, ID3D12Resource* previous_mask, ID3D12Resource* current_mask) noexcept {
+        const D3D12_CPU_DESCRIPTOR_HANDLE start =
+            slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+        const UINT base = kCockpitMaskBlock * kDescriptorBlockSize;
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_R8_UNORM;
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Texture2D.MipLevels = 1;
+        for (UINT index = 0; index < kSrvDescriptorCount; ++index) {
+            ID3D12Resource* resource = index == 0 ? previous_mask
+                : index == 1                     ? current_mask
+                                                 : nullptr;
+            device->CreateShaderResourceView(
+                resource, &view, offset_cpu_handle(start, base + index, descriptor_increment));
+        }
+        D3D12_UNORDERED_ACCESS_VIEW_DESC target{};
+        target.Format = DXGI_FORMAT_R8_UNORM;
+        target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+        target.Texture2DArray.ArraySize = kMaxReprojectionViews;
+        device->CreateUnorderedAccessView(
+            cockpit_mask_target.Get(), nullptr, &target,
+            offset_cpu_handle(start, base + kSrvDescriptorCount, descriptor_increment));
+        D3D12_UNORDERED_ACCESS_VIEW_DESC null_target{};
+        null_target.Format = DXGI_FORMAT_R8_UNORM;
+        null_target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        for (UINT index = 1; index < kUavDescriptorCount; ++index) {
+            device->CreateUnorderedAccessView(
+                nullptr, nullptr, &null_target,
+                offset_cpu_handle(start, base + kSrvDescriptorCount + index, descriptor_increment));
+        }
+    }
+
+    // The eye of a frame's mask a view uses: its mask_view, or for a direct
+    // caller (no mask_view) the view's own index.
+    [[nodiscard]] static UINT cockpit_mask_eye(
+        const D3D12ReprojectionView& view, UINT view_index) noexcept {
+        return view.mask_view < 2U ? view.mask_view : (view_index < 2U ? view_index : 2U);
+    }
+
+    // DCS Control (0031): records the resample of pair_mask_current (and
+    // pair_mask_previous where it has the eye) into the target-view mask, on
+    // `list` before the composition, and binds it (t10). Returns the
+    // composition's flag bits, 0 where nothing was bound.
+    [[nodiscard]] UINT record_cockpit_mask(
+        ID3D12GraphicsCommandList* list,
+        WorkSlot& slot,
+        const RollingSource& previous_source,
+        std::span<const D3D12ReprojectionView> target_views) noexcept {
+        pair_mask_bound = false;
+        pair_mask_previous_bound = false;
+        D3D12CockpitMaskFrame* const current = pair_mask_current.get();
+        D3D12CockpitMaskFrame* const previous_frame = pair_mask_previous.get();
+        // DCS Control (0031): only where the masked composition exists
+        // ([ofxr] cockpit_mask made it).
+        ID3D12PipelineState* const plain = backend == D3D12OpticalFlowBackend::nvidia
+            ? (nvidia_options.bidirectional ? nvidia_bidirectional_graphics_pipeline.Get()
+                                            : nvidia_graphics_pipeline.Get())
+            : graphics_pipeline.Get();
+        if (current == nullptr || current->texture == nullptr || current->ready_fence == nullptr ||
+            cockpit_mask_target == nullptr || cockpit_mask_pipeline == nullptr ||
+            masked_pipeline(plain) == nullptr) {
+            write_cockpit_mask_view(slot, false);
+            return 0;
+        }
+        std::array<CockpitMaskParameters, kMaxReprojectionViews> views{};
+        bool any = false;
+        bool previous_used = false;
+        const UINT width = static_cast<UINT>(image_description.Width);
+        for (UINT index = 0; index < static_cast<UINT>(target_views.size()); ++index) {
+            CockpitMaskParameters& parameters = views[index];
+            const CameraMapping mapping = make_camera_mapping(
+                previous_source.views[index], target_views[index], width, image_description.Height);
+            parameters.cell = cockpit_mask_cell;
+            parameters.slice = index;
+            parameters.target_rect = mapping.target_rect;
+            parameters.target_tangents = mapping.target_tangents;
+            parameters.target_to_previous = mapping.target_to_source_rotation;
+            parameters.output_width =
+                (static_cast<UINT>(mapping.target_rect[2]) + cockpit_mask_cell - 1U) / cockpit_mask_cell;
+            parameters.output_height =
+                (static_cast<UINT>(mapping.target_rect[3]) + cockpit_mask_cell - 1U) / cockpit_mask_cell;
+            const UINT current_eye = cockpit_mask_eye(target_views[index], index);
+            if (current_eye < 2U && current->views[current_eye].valid) {
+                const D3D12CockpitMaskView& view = current->views[current_eye];
+                parameters.flags |= 2U;
+                parameters.current_rect = {float(view.x), float(view.y), float(view.width), float(view.height)};
+                parameters.current_fov = view.fov_tan;
+            }
+            const UINT previous_eye = cockpit_mask_eye(previous_source.views[index], index);
+            // Only with the current frame's own: a frame without its mask is
+            // not given another frame's.
+            if ((parameters.flags & 2U) != 0U && previous_frame != nullptr && previous_frame != current &&
+                previous_frame->texture != nullptr && previous_frame->ready_fence != nullptr &&
+                previous_eye < 2U && previous_frame->views[previous_eye].valid) {
+                const D3D12CockpitMaskView& view = previous_frame->views[previous_eye];
+                parameters.flags |= 1U;
+                parameters.previous_rect = {float(view.x), float(view.y), float(view.width), float(view.height)};
+                parameters.previous_fov = view.fov_tan;
+                previous_used = true;
+            }
+            any = any || parameters.flags != 0U;
+        }
+        if (!any) {
+            write_cockpit_mask_view(slot, false);
+            return 0;
+        }
+        ID3D12Resource* const current_texture = current->texture.Get();
+        ID3D12Resource* const previous_texture =
+            previous_used ? previous_frame->texture.Get() : current_texture;
+        write_cockpit_mask_block(slot, previous_texture, current_texture);
+        write_cockpit_mask_view(slot, true);
+
+        std::array<D3D12_RESOURCE_BARRIER, 3> before{};
+        UINT before_count = 0;
+        before[before_count++] = transition_barrier(
+            cockpit_mask_target.Get(), D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        before[before_count++] = transition_barrier(
+            current_texture, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (previous_texture != current_texture) {
+            before[before_count++] = transition_barrier(
+                previous_texture, D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        list->ResourceBarrier(before_count, before.data());
+        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetComputeRootSignature(root_signature.Get());
+        list->SetPipelineState(cockpit_mask_pipeline.Get());
+        const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
+            slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart(),
+            kCockpitMaskBlock * kDescriptorBlockSize,
+            descriptor_increment);
+        list->SetComputeRootDescriptorTable(0, block);
+        list->SetComputeRootDescriptorTable(
+            1, offset_gpu_handle(block, kSrvDescriptorCount, descriptor_increment));
+        for (UINT index = 0; index < static_cast<UINT>(target_views.size()); ++index) {
+            const CockpitMaskParameters& parameters = views[index];
+            if (parameters.output_width == 0 || parameters.output_height == 0) {
+                continue;
+            }
+            // A view without a mask of its own is written all 0, so nothing
+            // left over from an earlier pair stays in its slice.
+            list->SetComputeRoot32BitConstants(
+                2, static_cast<UINT>(sizeof(CockpitMaskParameters) / sizeof(UINT)), &parameters, 0);
+            list->Dispatch(
+                (parameters.output_width + 7U) / 8U, (parameters.output_height + 7U) / 8U, 1);
+        }
+        std::array<D3D12_RESOURCE_BARRIER, 3> after{};
+        UINT after_count = 0;
+        after[after_count++] = transition_barrier(
+            cockpit_mask_target.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        after[after_count++] = transition_barrier(
+            current_texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_COMMON);
+        if (previous_texture != current_texture) {
+            after[after_count++] = transition_barrier(
+                previous_texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_COMMON);
+        }
+        list->ResourceBarrier(after_count, after.data());
+        pair_mask_bound = true;
+        pair_mask_previous_bound = previous_used;
+        return kSynthesisCockpitMaskFlag |
+            (cockpit_mask_cell_code << kSynthesisCockpitMaskCellShift);
+    }
+
+    // DCS Control (0031): after the composition: the target-view mask back
+    // to COMMON, where the next pair's resample takes it from.
+    void finish_cockpit_mask(ID3D12GraphicsCommandList* list) noexcept {
+        if (!pair_mask_bound) {
+            return;
+        }
+        const D3D12_RESOURCE_BARRIER barrier = transition_barrier(
+            cockpit_mask_target.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_COMMON);
+        list->ResourceBarrier(1, &barrier);
+    }
+
     [[nodiscard]] HRESULT create_work_slots(UINT node_mask) noexcept {
 
         descriptor_increment = device->GetDescriptorHandleIncrementSize(
@@ -2977,6 +3384,9 @@ struct D3D12FrameSynthesizer::Impl {
             }
             const D3D12_CPU_DESCRIPTOR_HANDLE cpu_start =
                 slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+            // DCS Control (0031): no cockpit mask until a pair binds one.
+            write_cockpit_mask_view(slot, false);
+            write_cockpit_mask_block(slot, nullptr, nullptr);
 
             // DCS VR Control (0008): the visibility mask's vertices, the
             // same view in every block.
@@ -3481,6 +3891,10 @@ struct D3D12FrameSynthesizer::Impl {
             nvidia_timestamp_heap.Reset();
         }
         result = create_cursor_buffers(node_mask);
+        if (FAILED(result)) {
+            return result;
+        }
+        result = create_cockpit_mask_resources(node_mask); // DCS Control (0031)
         if (FAILED(result)) {
             return result;
         }
@@ -4736,13 +5150,17 @@ struct D3D12FrameSynthesizer::Impl {
         synthesis->ResourceBarrier(
             before_synthesis_count,
             before_synthesis.data());
+        // DCS Control (0031): the cockpit mask, resampled into the target
+        // views (counted in the composition's time).
+        parameters.synthesis_flags |= record_cockpit_mask(
+            synthesis, slot, previous_source, target_views);
 
         synthesis->SetDescriptorHeaps(1, heaps);
         synthesis->SetGraphicsRootSignature(root_signature.Get());
-        synthesis->SetPipelineState(
+        synthesis->SetPipelineState(composition_pipeline( // DCS Control (0031)
             nvidia_options.bidirectional
                 ? nvidia_bidirectional_graphics_pipeline.Get()
-                : nvidia_graphics_pipeline.Get());
+                : nvidia_graphics_pipeline.Get()));
 
         dred_marker(synthesis, "OFXR NVIDIA composition draw");
         synthesis->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -4752,9 +5170,13 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS VR Control (0008): each target view's visibility mask.
         const auto view_masks = write_view_masks(slot, target_views);
         // DCS VR Control (0011): 3X composes both synthetics in one pass.
-        ID3D12PipelineState* const triple_pipeline = nvidia_options.bidirectional
+        // DCS Control (0031): with a mask, its masked counterpart, or two
+        // passes where that could not be made.
+        ID3D12PipelineState* const triple_plain = nvidia_options.bidirectional
             ? nvidia_triple_bidirectional_graphics_pipeline.Get()
             : nvidia_triple_graphics_pipeline.Get();
+        ID3D12PipelineState* const triple_pipeline =
+            pair_mask_bound ? masked_pipeline(triple_plain) : triple_plain;
         if (synthetic_output_count() == 2U && triple_pipeline != nullptr) {
             synthesis->SetPipelineState(triple_pipeline);
             const UINT first_rtvs[2] = {
@@ -4868,14 +5290,15 @@ struct D3D12FrameSynthesizer::Impl {
                     image_description.Height);
                 draw_view(synthesis, view_masks[view_index]);
                 draw_cursor_region(synthesis, slot,
-                    nvidia_options.bidirectional
+                    composition_pipeline(nvidia_options.bidirectional
                         ? nvidia_bidirectional_graphics_pipeline.Get()
-                        : nvidia_graphics_pipeline.Get()); // 0010
+                        : nvidia_graphics_pipeline.Get())); // 0010, 0031
                 clear_synthetic_marker(synthesis, rtv, target_views[view_index],
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
         }
 
+        finish_cockpit_mask(synthesis); // DCS Control (0031)
         std::array<D3D12_RESOURCE_BARRIER,
                    3U + 4U * kMaxReprojectionViews> before_current_copy{};
         UINT before_current_copy_count = 0;
@@ -5162,6 +5585,9 @@ struct D3D12FrameSynthesizer::Impl {
             record_cursor_detection(
                 slot.command_list.Get(), slot, previous_source, target_views);
         }
+        // DCS Control (0031): the cockpit mask, resampled into the target views.
+        parameters.synthesis_flags |= record_cockpit_mask(
+            slot.command_list.Get(), slot, previous_source, target_views);
 
         slot.command_list->SetDescriptorHeaps(1, heaps);
         slot.command_list->SetGraphicsRootSignature(root_signature.Get());
@@ -5172,7 +5598,8 @@ struct D3D12FrameSynthesizer::Impl {
                 gpu_start,
                 kSrvDescriptorCount,
                 descriptor_increment));
-        slot.command_list->SetPipelineState(graphics_pipeline.Get());
+        slot.command_list->SetPipelineState(
+            composition_pipeline(graphics_pipeline.Get())); // DCS Control (0031)
         dred_marker(slot.command_list.Get(), "OFXR FidelityFX composition draw");
         slot.command_list->IASetPrimitiveTopology(
             D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -5217,12 +5644,13 @@ struct D3D12FrameSynthesizer::Impl {
                     image_description.Height);
                 draw_view(slot.command_list.Get(), view_masks[view_index]);
                 draw_cursor_region(slot.command_list.Get(), slot,
-                    graphics_pipeline.Get()); // 0010
+                    composition_pipeline(graphics_pipeline.Get())); // 0010, 0031
                 clear_synthetic_marker(slot.command_list.Get(), rtv, target_views[view_index],
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
         }
 
+        finish_cockpit_mask(slot.command_list.Get()); // DCS Control (0031)
         const std::array<D3D12_RESOURCE_BARRIER, 1> before_current_copy{
             transition_barrier(
                 previous_resource,
@@ -5796,6 +6224,9 @@ struct D3D12FrameSynthesizer::Impl {
         std::uint32_t current_destination_index,
         D3D12FrameSynthesisTicket* output_ticket,
         std::shared_ptr<const DlssMotionVectorSet> motion_vectors) noexcept {
+        // DCS Control (0031): consumed by this submission whatever happens.
+        std::shared_ptr<D3D12CockpitMaskFrame> prime_mask = std::move(pending_cockpit_mask);
+        pending_cockpit_mask.reset();
         if (output_ticket == nullptr) {
             return E_POINTER;
         }
@@ -5875,6 +6306,8 @@ struct D3D12FrameSynthesizer::Impl {
         }
         next.last_use_fence_value = fence_value;
         previous = std::move(next);
+        // DCS Control (0031): this capture's mask, for the pair that follows.
+        previous_cockpit_mask = std::move(prime_mask);
         current_destinations[current_destination_index].fence_value = fence_value;
         next_work_slot = (work_slot_index + 1U) %
             static_cast<std::uint32_t>(work_slots.size());
@@ -5911,6 +6344,9 @@ struct D3D12FrameSynthesizer::Impl {
         };
         synthetic_fraction = usable_fraction(interpolation_fraction);
         extra_synthetic_destination.reset();
+        // DCS Control (0031): consumed by this submission whatever happens.
+        std::shared_ptr<D3D12CockpitMaskFrame> current_mask = std::move(pending_cockpit_mask);
+        pending_cockpit_mask.reset();
         if (output_ticket == nullptr) {
             return E_POINTER;
         }
@@ -6128,6 +6564,11 @@ struct D3D12FrameSynthesizer::Impl {
         plan_cursor(previous.ticket.serial, previous.view_count);
         const std::uint64_t cursor_previous_serial = previous.ticket.serial;
         bool used_game_motion = false;
+        // DCS Control (0031): what record_pair's resample binds.
+        pair_mask_current = current_mask;
+        pair_mask_previous = previous_cockpit_mask;
+        pair_mask_bound = false;
+        pair_mask_previous_bound = false;
         result = record_pair(
             slot,
             previous,
@@ -6139,6 +6580,8 @@ struct D3D12FrameSynthesizer::Impl {
             &used_game_motion);
         if (FAILED(result)) {
             synthesis_enabled = false;
+            pair_mask_current.reset(); // DCS Control (0031)
+            pair_mask_previous.reset();
             finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
             cancel_next();
             return result;
@@ -6156,6 +6599,24 @@ struct D3D12FrameSynthesizer::Impl {
             finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
             cancel_next();
             return result;
+        }
+        // DCS Control (0031): the masks' copies, on the GPU (the consumer's
+        // copy queue waits for the producer's fence in turn).
+        const bool mask_bound = pair_mask_bound;
+        const bool previous_mask_bound = pair_mask_previous_bound;
+        pair_mask_current.reset();
+        pair_mask_previous.reset();
+        if (mask_bound) {
+            result = queue->Wait(current_mask->ready_fence.Get(), current_mask->ready_value);
+            if (SUCCEEDED(result) && previous_mask_bound) {
+                result = queue->Wait(previous_cockpit_mask->ready_fence.Get(),
+                    previous_cockpit_mask->ready_value);
+            }
+            if (FAILED(result)) {
+                finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
+                cancel_next();
+                return result;
+            }
         }
 
         std::uint64_t fence_value = 0;
@@ -6189,6 +6650,15 @@ struct D3D12FrameSynthesizer::Impl {
 
         const std::uint64_t previous_serial = previous.ticket.serial;
         previous = std::move(next);
+        // DCS Control (0031): the masks this pair read stay unwritten until
+        // it completes; the current one is the next pair's previous.
+        if (mask_bound) {
+            current_mask->note_reader(fence.Get(), fence_value);
+            if (previous_mask_bound) {
+                previous_cockpit_mask->note_reader(fence.Get(), fence_value);
+            }
+        }
+        previous_cockpit_mask = std::move(current_mask);
         current_destinations[current_destination_index].fence_value = fence_value;
         synthetic_destinations[synthetic_destination_index].fence_value = fence_value;
         if (extra_synthetic_destination) {
@@ -6213,6 +6683,7 @@ struct D3D12FrameSynthesizer::Impl {
             synthesis_enabled = false;
             return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
         }
+        previous_cockpit_mask.reset(); // DCS Control (0031)
         if (!previous.active()) return S_OK;
         if (previous.last_use_fence_value == 0 || fence == nullptr) {
             synthesis_enabled = false;
@@ -6458,6 +6929,18 @@ HRESULT D3D12FrameSynthesizer::set_visibility_mask(
                                 : impl_->set_visibility_mask(view, tangent_xy);
     } catch (...) {
         return E_FAIL;
+    }
+}
+
+// DCS Control (0031).
+void D3D12FrameSynthesizer::set_cockpit_mask(
+    std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->pending_cockpit_mask = std::move(frame);
+        }
+    } catch (...) {
     }
 }
 

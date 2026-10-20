@@ -5286,9 +5286,19 @@ int main() {
         }
         if (GetEnvironmentVariableA("XRFG_TEST_OCCLUSION_BENCH", nullptr, 0)) {
             D3D12WarpFixture bench_fixture(true);
-            for (std::uint32_t level = 1; level <= 2; ++level) {
+            // DCS Control (0031): and level 3, and the cockpit mask's own
+            // cost (each level without and with a mask).
+            for (std::uint32_t level = 1; level <= 3; ++level) {
                 bench_occlusion_composition(bench_fixture, 5424, 5356, 0, level);
                 bench_occlusion_composition(bench_fixture, 5424, 5356, 1, level);
+            }
+            // At a headset's eye image as well (the resample's grid is the
+            // same size at both: it is bounded to 512 texels across).
+            for (std::uint32_t level : {1U, 3U}) {
+                bench_occlusion_composition(bench_fixture, 5424, 5356, 0, level, true);
+                bench_occlusion_composition(bench_fixture, 5424, 5356, 1, level, true);
+                bench_occlusion_composition(bench_fixture, 2712, 2678, 0, level, true);
+                bench_occlusion_composition(bench_fixture, 2712, 2678, 1, level, true);
             }
             bench_fixture.require_no_debug_errors();
             return 0;
@@ -5330,6 +5340,7 @@ int main() {
         test_rolling_frame_synthesizer(fixture);
         test_in_place_history_matches_copies(fixture); // DCS VR Control (0008)
         test_visibility_mask_draws_only_the_visible_area(fixture); // 0008
+        test_cockpit_mask_composition(fixture); // DCS Control (0031)
         test_synthesis_on_a_dedicated_queue(fixture);
         test_double_wide_single_slice_views(fixture);
         test_stereo_motion_synthesis_beats_same_pixel_blend(fixture);
@@ -5388,7 +5399,7 @@ int main() {
                 static_cast<DWORD>(bidirectional.size()));
             nvidia_options.bidirectional = bidirectional_length == 1 &&
                 bidirectional[0] == '1';
-            // DCS Control (0030): XRFG_TEST_NVIDIA_OCCLUSION=1 or 2 runs
+            // DCS Control (0030): XRFG_TEST_NVIDIA_OCCLUSION=1 or 2 (0031: or 3) runs
             // this suite at that nvidia_occlusion_aware level.
             std::array<char, 8> occlusion{};
             const DWORD occlusion_length = GetEnvironmentVariableA(
@@ -5396,7 +5407,7 @@ int main() {
                 occlusion.data(),
                 static_cast<DWORD>(occlusion.size()));
             nvidia_options.occlusion_aware = occlusion_length == 1 && occlusion[0] >= '0' &&
-                    occlusion[0] <= '2' ? static_cast<std::uint32_t>(occlusion[0] - '0') : 0U;
+                    occlusion[0] <= '3' ? static_cast<std::uint32_t>(occlusion[0] - '0') : 0U;
             D3D12WarpFixture nvidia_fixture(true);
             // DCS VR Control (0008): the in-place history on the optical-flow
             // engine too (first: nothing below depends on it).
@@ -5404,6 +5415,9 @@ int main() {
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
             test_visibility_mask_draws_only_the_visible_area(
+                nvidia_fixture,
+                xrfg::D3D12OpticalFlowBackend::nvidia);
+            test_cockpit_mask_composition( // DCS Control (0031)
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
             test_stereo_motion_synthesis_beats_same_pixel_blend(

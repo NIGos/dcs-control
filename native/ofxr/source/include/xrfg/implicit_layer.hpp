@@ -153,7 +153,15 @@ struct ConfiguredNvidiaOptions {
 // composition's moving-edge handling, 0 (default), 1 or 2
 // (D3D12NvidiaOpticalFlowOptions::occlusion_aware); anything else is 0. Read
 // once per session.
+// DCS Control (0031): and 3, level 2 outside the cockpit mask, level 1
+// elsewhere and without a mask.
 [[nodiscard]] std::uint32_t read_nvidia_occlusion_aware(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS Control (0031). `[ofxr] cockpit_mask`: read DCS Control's cockpit mask
+// (xrfg::CockpitMaskConsumer) and hand each frame's to the synthesis. Off
+// (0) by default and when the key is missing. Read once per session.
+[[nodiscard]] bool read_cockpit_mask(
     const std::filesystem::path& module_directory) noexcept;
 
 // DCS VR Control (0008). `[ofxr] lazy_runtime_swapchains`: a bridged D3D11

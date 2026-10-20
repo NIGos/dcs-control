@@ -114,6 +114,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "smooth_cursor";
     case BridgeFlightOperation::vram_status: // DCS VR Control (0011)
         return "vram_status";
+    case BridgeFlightOperation::cockpit_mask: // DCS Control (0031)
+        return "cockpit_mask";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";

@@ -20,6 +20,11 @@ StructuredBuffer<float2> MaskVertices : register(t7);
 // gate's record for this pair (CursorRegionVS, CursorCompositePS).
 StructuredBuffer<uint> CursorTemplates : register(t8);
 ByteAddressBuffer CursorState : register(t9);
+// DCS Control (0031): the cockpit mask of this pair, resampled into the target
+// view (cockpit_mask.hlsl): one texel per cell of the view's rectangle, slice
+// ViewIndex, 1 where either real frame's mask covers it. Read only when
+// SynthesisFlags bit 4 is set; a constant-0 1x1 texture otherwise.
+Texture2DArray<float> CockpitMask : register(t10);
 RWTexture2D<float4> PackedColor : register(u0);
 // The NVIDIA pack is compiled twice: once for BGRA8 inputs, and once with
 // XRFG_NVIDIA_LUMA_INPUT for R8 inputs, which the engine takes as grayscale
@@ -728,6 +733,20 @@ float2 flow_point(float2 pixel, uint slice, uint view_index, float value_scale) 
         max(flow_input_scale(), float2(1.0e-6, 1.0e-6));
 }
 
+// DCS Control (0031): flow_point and the cost of its cell.
+float2 cockpit_flow_point(float2 pixel, float value_scale, out float cost) {
+    float2 scaled = flow_input_coordinate(pixel);
+    float2 packed_coordinate = float2(scaled.x, scaled.y + float(Slice * PackedEyeStride));
+    FlowGridBounds bounds = flow_grid_bounds(PreviousMappings[ViewIndex].TargetRect, Slice);
+    int2 grid = clamp(
+        int2(round((packed_coordinate + 0.5) / float(FlowBlockSize) - 0.5)),
+        bounds.minimum,
+        bounds.maximum);
+    cost = float(FlowAuxiliary.Load(int3(grid, 0)) & 0xffU);
+    return float2(BackwardFlow.Load(int3(grid, 0))) * value_scale /
+        max(flow_input_scale(), float2(1.0e-6, 1.0e-6));
+}
+
 // How alike two samples are, 1 for the same colour, 0 for unlike or missing.
 float sample_match(CameraSample a, CameraSample b) {
     return a.valid >= 0.5 && b.valid >= 0.5
@@ -875,6 +894,78 @@ float4 occlusion_aware_midpoint(
         result = saturate(lerp(composed, occlusion, edge));
     }
     return result;
+}
+
+// DCS Control (0031): the cockpit mask (D3D12FrameSynthesizer::set_cockpit_mask).
+// Bit 4: bound for this pair. Bit 5 ([ofxr] nvidia_occlusion_aware=3): the
+// occlusion choice only where it is bound and leaves the pixel to the world.
+// Bits 6-7: its cell, 4 << n pixels.
+// Compiled in only for the compositions built with XRFG_COCKPIT_MASK=1, which
+// D3D12FrameSynthesizer uses for a pair that binds a mask: the others are the
+// compositions as before (the code below folds away).
+#ifndef XRFG_COCKPIT_MASK
+#define XRFG_COCKPIT_MASK 0
+#endif
+bool cockpit_mask_bound() {
+    return XRFG_COCKPIT_MASK != 0 && (SynthesisFlags & 16u) != 0u;
+}
+
+bool occlusion_choice_outside_mask_only() {
+    return (SynthesisFlags & 32u) != 0u;
+}
+
+// The mask at target pixel `pixel` of this view (cockpit_mask.hlsl): 1 the
+// cockpit, 0.5 within three mask texels of it, 0 elsewhere (outside the
+// view's rectangle as well: a load out of range reads 0).
+float cockpit_mask_at(float2 pixel) {
+    float cell = float(4u << ((SynthesisFlags >> 6) & 3u));
+    float2 relative = pixel - PreviousMappings[ViewIndex].TargetRect.xy + 0.5;
+    int2 texel = int2(floor(relative / cell));
+    return CockpitMask.Load(int4(texel, int(ViewIndex), 0));
+}
+
+bool cockpit_masked(float2 pixel) {
+    return cockpit_mask_at(pixel) >= 0.75;
+}
+
+// Where the flow at a world pixel cannot be trusted next to the cockpit (the
+// engine matched a block that holds both, or the vector's ends land in the
+// mask), a vector of the world nearby: from cells two and four away in eight
+// directions, one measured in the world whose own ends both stay in the
+// world, the best matched. False when there is none.
+bool cockpit_world_vector(
+    float2 pixel, float2 original, float value_scale, out float2 replacement) {
+    static const float2 directions[8] = {
+        float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
+        float2(0.7071, 0.7071), float2(-0.7071, 0.7071),
+        float2(0.7071, -0.7071), float2(-0.7071, -0.7071)};
+    float fraction = synthesis_fraction();
+    float cell = float(FlowBlockSize) / max(flow_input_scale().x, 1.0e-6);
+    float best_cost = 1.0e9;
+    replacement = original;
+    bool found = false;
+    [unroll] for (uint ring = 0; ring < 2; ++ring) {
+        float radius = cell * (ring == 0 ? 2.0 : 4.0);
+        [unroll] for (uint i = 0; i < 8; ++i) {
+            float2 probe = pixel + directions[i] * radius;
+            [branch] if (!cockpit_masked(probe)) {
+                float cost;
+                float2 candidate = cockpit_flow_point(probe, value_scale, cost);
+                bool ends_in_world =
+                    !cockpit_masked(pixel + candidate * fraction) &&
+                    !cockpit_masked(pixel - candidate * (1.0 - fraction));
+                if (ends_in_world && cost < best_cost) {
+                    best_cost = cost;
+                    replacement = candidate;
+                    found = true;
+                }
+            }
+        }
+        if (found) {
+            break;
+        }
+    }
+    return found;
 }
 
 // DCS VR Control (0010): smooth mouse cursor. DCS draws its VR cursor as a
@@ -1087,7 +1178,30 @@ float4 synthesize_midpoint(
             bool preserve_stationary = validate_fast && repeated_capture_flag() == 0 &&
                 current_fallback.valid >= 0.5 &&
                 fast_stationary_patch(pixel, Slice, current_fallback.color);
-            if (preserve_stationary) {
+            // DCS Control (0031): cockpit, which moves with the head: after
+            // the rotation that maps the previous frame into this camera it
+            // has no motion left, so both frames at this very pixel - where
+            // they agree there. The mask is conservative (its blocks, the
+            // union of both frames, a texel of margin): a masked pixel whose
+            // frames disagree (the world beside the cockpit, a display whose
+            // content changes) takes the flow below as without a mask.
+            // One read of the mask per pixel; 0 (away from the cockpit, and
+            // without a mask) skips everything below that concerns it.
+            float cockpit_code = cockpit_mask_bound() && !use_game_motion_pipeline &&
+                    repeated_capture_flag() == 0
+                ? cockpit_mask_at(pixel) : 0.0;
+            bool cockpit_pixel = false;
+            CameraSample cockpit_previous = (CameraSample)0;
+            [branch] if (!preserve_stationary && cockpit_code >= 0.75) {
+                cockpit_previous = sample_previous_target(pixel, Slice, ViewIndex);
+                cockpit_pixel = sample_match(cockpit_previous, current_fallback) >= 0.5;
+            }
+            if (cockpit_pixel) {
+                output_color = saturate(lerp(
+                    cockpit_previous.color,
+                    current_fallback.color,
+                    synthesis_fraction()));
+            } else if (preserve_stationary) {
                 output_color = saturate(lerp(
                     sample_previous_target(pixel, Slice, ViewIndex).color,
                     current_fallback.color,
@@ -1103,6 +1217,8 @@ float4 synthesize_midpoint(
                     !use_game_motion_pipeline && moving_edge_flag() &&
                     repeated_capture_flag() == 0;
                 float2 edge_backward = float2(0.0, 0.0);
+                uint cockpit_side = 0u; // DCS Control (0031)
+                bool cockpit_override = false;
                 if (use_game_motion_pipeline) {
                     // A B-to-A vector is attached to its B endpoint. Sampling
                     // it once at the desired midpoint is exact only for a
@@ -1182,6 +1298,33 @@ float4 synthesize_midpoint(
                             residual_backward,
                             smoothstep(0.5, 2.0, fixed_point_residual));
                     }
+                    // DCS Control (0031): at a world pixel next to the
+                    // cockpit, or whose vector's ends land in it: a world
+                    // vector from nearby, or else the frame whose end is in
+                    // the world alone (the other end sees cockpit there).
+                    [branch] if (cockpit_code >= 0.25 && input_pose_compensated) {
+                        float t = synthesis_fraction();
+                        float reach = flow_cell_pixels();
+                        bool previous_in_mask = cockpit_masked(pixel + residual_backward * t);
+                        bool current_in_mask =
+                            cockpit_masked(pixel - residual_backward * (1.0 - t));
+                        bool beside_mask = cockpit_code >= 0.75 ||
+                            cockpit_masked(pixel + float2(reach, 0.0)) ||
+                            cockpit_masked(pixel - float2(reach, 0.0)) ||
+                            cockpit_masked(pixel + float2(0.0, reach)) ||
+                            cockpit_masked(pixel - float2(0.0, reach));
+                        [branch] if (previous_in_mask || current_in_mask || beside_mask) {
+                            float2 replacement;
+                            if (cockpit_world_vector(
+                                    pixel, residual_backward, flow_value_scale, replacement)) {
+                                residual_backward = replacement;
+                                cockpit_override = true;
+                            } else if (previous_in_mask != current_in_mask) {
+                                cockpit_side = previous_in_mask ? 1u : 2u;
+                                cockpit_override = true;
+                            }
+                        }
+                    }
                     edge_backward = residual_backward;
                     previous_sample = sample_previous_target(
                         pixel + residual_backward * synthesis_fraction(), Slice, ViewIndex);
@@ -1189,6 +1332,13 @@ float4 synthesize_midpoint(
                         pixel - residual_backward * (1.0 - synthesis_fraction()),
                         Slice,
                         ViewIndex);
+                    // 1: the previous end is cockpit, the current frame alone;
+                    // 2: the other way round.
+                    if (cockpit_side == 1u) {
+                        previous_sample = current_sample;
+                    } else if (cockpit_side == 2u) {
+                        current_sample = previous_sample;
+                    }
                 }
                 if (endpoints_valid) {
                     if (previous_sample.valid >= 0.5 && current_sample.valid >= 0.5) {
@@ -1208,7 +1358,10 @@ float4 synthesize_midpoint(
                         float consistency_confidence = 1.0;
                         float cost_confidence = 1.0;
                         float fast_confidence = 1.0;
-                        if (repeated_capture_flag() == 0) {
+                        // DCS Control (0031): a vector chosen beside the
+                        // cockpit is judged by its samples alone; the
+                        // checks below measure the vector it replaced.
+                        if (repeated_capture_flag() == 0 && !cockpit_override) {
                             if (validate_fast) {
                                 fast_confidence = fast_endpoint_confidence(
                                     pixel, raw_backward, Slice, input_pose_compensated);
@@ -1263,7 +1416,13 @@ float4 synthesize_midpoint(
                         // DCS Control (0030): where the frames disagree at a
                         // moving edge, the frame that shows the pixel instead
                         // of the cross-fade (occlusion_aware_midpoint).
+                        // DCS Control (0031): level 3 only where a mask is
+                        // bound and leaves the pixel to the world, and never
+                        // where one frame was chosen beside the cockpit.
                         [branch] if (moving_edge_mode && occlusion_choice_flag() &&
+                            (!occlusion_choice_outside_mask_only() ||
+                                (cockpit_mask_bound() && cockpit_code < 0.75)) &&
+                            cockpit_side == 0u &&
                             disagreement > 8.0 / 255.0) {
                             output_color = occlusion_aware_midpoint(
                                 pixel,

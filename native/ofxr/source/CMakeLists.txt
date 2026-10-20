@@ -166,6 +166,38 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     set(XRFG_CURSOR_CAPTURE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_capture_shader.hpp")
     set(XRFG_CURSOR_REGION_VERTEX_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_region_vertex_shader.hpp")
     set(XRFG_CURSOR_COMPOSITE_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_composite_pixel_shader.hpp")
+    # DCS Control (0031): the cockpit mask's resample, and the compositions
+    # with the mask compiled in (XRFG_COCKPIT_MASK=1), used only for a pair
+    # that binds one: without a mask the composition runs the shaders above,
+    # as before 0031.
+    set(XRFG_COCKPIT_MASK_RESAMPLE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cockpit_mask_resample_shader.hpp")
+    set(XRFG_COCKPIT_MASK_VARIANTS
+        SynthesizeMidpointPS synthesize_midpoint_pixel_shader
+        SynthesizeNvidiaMidpointPS nvidia_synthesize_midpoint_pixel_shader
+        SynthesizeNvidiaBidirectionalMidpointPS nvidia_bidirectional_synthesize_midpoint_pixel_shader
+        SynthesizeNvidiaFastMidpointPS nvidia_fast_synthesize_midpoint_pixel_shader
+        SynthesizeNvidiaFastBidirectionalMidpointPS nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader
+        SynthesizeNvidiaTripleMidpointPS nvidia_triple_synthesize_midpoint_pixel_shader
+        SynthesizeNvidiaTripleBidirectionalMidpointPS nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader
+        SynthesizeNvidiaTripleFastMidpointPS nvidia_triple_fast_synthesize_midpoint_pixel_shader
+        SynthesizeNvidiaTripleFastBidirectionalMidpointPS nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader)
+    set(XRFG_COCKPIT_MASK_HEADERS)
+    set(XRFG_COCKPIT_MASK_COMMANDS)
+    list(LENGTH XRFG_COCKPIT_MASK_VARIANTS XRFG_COCKPIT_MASK_VARIANT_LENGTH)
+    math(EXPR XRFG_COCKPIT_MASK_VARIANT_LAST "${XRFG_COCKPIT_MASK_VARIANT_LENGTH} - 1")
+    foreach(XRFG_INDEX RANGE 0 ${XRFG_COCKPIT_MASK_VARIANT_LAST} 2)
+        math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
+        list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
+        list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
+        set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}_masked.hpp")
+        list(APPEND XRFG_COCKPIT_MASK_HEADERS "${XRFG_HEADER}")
+        list(APPEND XRFG_COCKPIT_MASK_COMMANDS
+            COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
+                /D XRFG_COCKPIT_MASK=1
+                /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}_masked
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
+    endforeach()
     add_custom_command(
         OUTPUT
             "${XRFG_PACK_INPUT_HEADER}"
@@ -191,6 +223,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${XRFG_CURSOR_CAPTURE_HEADER}"
             "${XRFG_CURSOR_REGION_VERTEX_HEADER}"
             "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
+            "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
+            ${XRFG_COCKPIT_MASK_HEADERS}
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E PackFlowInput
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
@@ -285,9 +319,15 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}" /Vn g_xrfg_cursor_composite_pixel_shader
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CockpitMaskResampleCS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}" /Vn g_xrfg_cockpit_mask_resample_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
+        ${XRFG_COCKPIT_MASK_COMMANDS}
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
         VERBATIM)
 
     add_library(xrfg_d3d12_history STATIC
@@ -298,6 +338,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         src/d3d12/d3d12_history.cpp
         src/d3d12/d3d12_frame_synthesizer.cpp
         src/d3d12/smooth_cursor_templates.cpp
+        src/d3d12/cockpit_mask.cpp
         src/common/dlss_motion_vectors.cpp
         "${XRFG_PACK_INPUT_HEADER}"
         "${XRFG_GAME_MOTION_SYNTHESIZE_PIXEL_HEADER}"
@@ -321,7 +362,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_CURSOR_GATE_HEADER}"
         "${XRFG_CURSOR_CAPTURE_HEADER}"
         "${XRFG_CURSOR_REGION_VERTEX_HEADER}"
-        "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}")
+        "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
+        "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
+        ${XRFG_COCKPIT_MASK_HEADERS})
     target_include_directories(xrfg_d3d12_history
         PUBLIC include "${XRFG_VULKAN_INCLUDE_DIR}"
         PRIVATE
@@ -1196,6 +1239,27 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 WIN32_LEAN_AND_MEAN)
         endif()
         add_test(NAME xrfg_d3d12_history_tests COMMAND xrfg_d3d12_history_tests)
+
+        # DCS Control (0031): the cockpit mask consumer against a fake producer
+        # (shared atlases and fences with NT handles, as DCS Control's engine
+        # module makes them), and `[ofxr] cockpit_mask`. The masked composition
+        # is tested with the synthesis (xrfg_d3d12_history_tests).
+        add_executable(xrfg_cockpit_mask_tests tests/cockpit_mask_tests.cpp)
+        target_include_directories(xrfg_cockpit_mask_tests PRIVATE include)
+        target_link_libraries(xrfg_cockpit_mask_tests PRIVATE
+            xrfg_d3d12_history
+            xrfg_implicit_layer
+            d3d12
+            dxgi)
+        target_compile_features(xrfg_cockpit_mask_tests PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(xrfg_cockpit_mask_tests PRIVATE
+                /W4 /permissive- /EHsc)
+            target_compile_definitions(xrfg_cockpit_mask_tests PRIVATE
+                NOMINMAX
+                WIN32_LEAN_AND_MEAN)
+        endif()
+        add_test(NAME xrfg_cockpit_mask_tests COMMAND xrfg_cockpit_mask_tests)
 
         add_executable(xrfg_vertical_fov_tests tests/vertical_fov_tests.cpp)
         target_include_directories(xrfg_vertical_fov_tests PRIVATE include)

@@ -304,6 +304,28 @@ enum class BridgeFlightOperation : std::uint32_t {
     // (32-63), 0 where not known; c= 1 while the application owns the
     // foreground window (Windows budgets a background process lower).
     vram_status,
+    // DCS Control (0031). The cockpit mask from DCS Control's engine module
+    // (`[ofxr] cockpit_mask`, xrfg::CockpitMaskConsumer).
+    //   result=1, when whether masks arrive changes (at most once a second):
+    //     a= now 0 no block (the export is off, or not DCS), 1 a block that
+    //     is not usable (inactive, stale heartbeat, other adapter or
+    //     process), 2 usable but frames find no slot of their own
+    //     (displayTime does not pair), 3 frames get their masks; b= the last
+    //     lookup's reason (xrfg::CockpitMaskLookup); c= the generation.
+    //   result=2, the producer's textures opened (a new generation): a= the
+    //     generation, b= the atlas width (0-31) and height (32-63), c= the
+    //     header flags (0-7), 0x100 when the release fence is signalled.
+    //   result=3, every 10 s while a block exists: a= frames with a mask, b=
+    //     lookups, c= misses: no slot (0-15), stale (16-31), other (32-47),
+    //     the last lookup's reason (48-63).
+    //   result=4, a handle did not open (once per generation): a= the
+    //     HRESULT, b= which (0-2 a slot's texture, 3 the fence), c= the
+    //     generation.
+    //   result=5, a copy of a mask never completed and masks are off for the
+    //     session: a= the copy, b= the completed value, c= how long it waited
+    //     in ms.
+    //   result=6, the consumer could not be made (once): a= the HRESULT.
+    cockpit_mask,
 };
 
 struct BridgeFlightToken {

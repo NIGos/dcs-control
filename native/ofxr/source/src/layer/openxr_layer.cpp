@@ -1716,6 +1716,13 @@ struct SessionState {
     std::uint32_t generation_stall_cleared{};
     // `[ofxr] diag_vram`. Fixed for the session.
     bool diag_vram{};
+    // DCS Control (0031): `[ofxr] cockpit_mask`, fixed for the session, and
+    // its consumer, made on first use on the synthesis device (once; null if
+    // that failed). Under cockpit_mask_mutex.
+    bool cockpit_mask_enabled{};
+    std::mutex cockpit_mask_mutex;
+    std::shared_ptr<xrfg::CockpitMaskConsumer> cockpit_mask;
+    bool cockpit_mask_tried{};
     // DCS VR Control (0011): when vram_status was last logged.
     std::uint64_t vram_logged_ms{};
     // When the application's thread last entered xrBeginFrame, for the
@@ -5101,7 +5108,9 @@ XrResult layer_create_session_impl(
         static_cast<xrfg::D3D12NvidiaInputScale>(initial_control.desired.scale),
         initial_control.desired.backward,
         // DCS Control (0030): fixed for the session.
-        xrfg::implicit_layer::read_nvidia_occlusion_aware(current_layer_directory())};
+        xrfg::implicit_layer::read_nvidia_occlusion_aware(current_layer_directory()),
+        // DCS Control (0031): fixed for the session.
+        xrfg::implicit_layer::read_cockpit_mask(current_layer_directory())};
     // One display period of extra depth, bought with one display period of
     // latency: every synthetic is held until it is a period old, so synthesis
     // gets a period to finish instead of the gap the game leaves. On by
@@ -5129,6 +5138,8 @@ XrResult layer_create_session_impl(
     // DCS VR Control (0007).
     state->diag_vram =
         xrfg::implicit_layer::read_diag_vram(current_layer_directory());
+    // DCS Control (0031).
+    state->cockpit_mask_enabled = state->nvidia_options.cockpit_mask;
     {
         xrfg::latency::AdaptiveConfig adaptive_config{};
         adaptive_config.probe =
@@ -12128,6 +12139,41 @@ struct PreparedProjectionFrame {
     bool anchor_is_current{};
 };
 
+// DCS Control (0031): the cockpit mask of the frame the application submits
+// with `display_time` (its XrFrameEndInfo::displayTime), or null: the export
+// is off, nothing pairs, or the consumer could not be made. Never blocks.
+[[nodiscard]] std::shared_ptr<xrfg::D3D12CockpitMaskFrame> acquire_cockpit_mask(
+    SessionState& session, XrTime display_time) noexcept {
+    if (!session.cockpit_mask_enabled || display_time <= 0) {
+        return nullptr;
+    }
+    std::shared_ptr<xrfg::CockpitMaskConsumer> consumer;
+    try {
+        std::scoped_lock lock(session.cockpit_mask_mutex);
+        if (!session.cockpit_mask && !session.cockpit_mask_tried && session.d3d12_device) {
+            session.cockpit_mask_tried = true;
+            auto created = std::make_shared<xrfg::CockpitMaskConsumer>();
+            const HRESULT result = created->initialize(
+                session.d3d12_device.Get(),
+                [](std::int64_t code, std::uint64_t a, std::uint64_t b, std::uint64_t c) {
+                    xrfg::bridge_flight_logger().event(
+                        xrfg::BridgeFlightOperation::cockpit_mask, code, a, b, c);
+                });
+            if (SUCCEEDED(result)) {
+                session.cockpit_mask = std::move(created);
+            } else {
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::cockpit_mask, 6,
+                    static_cast<std::uint32_t>(result), 0, 0);
+            }
+        }
+        consumer = session.cockpit_mask;
+    } catch (...) {
+        return nullptr;
+    }
+    return consumer ? consumer->acquire(static_cast<std::int64_t>(display_time)) : nullptr;
+}
+
 [[nodiscard]] PreparedGeneration prepare_frame_generation(
     XrSwapchain application_swapchain,
     bool request_pair,
@@ -12135,7 +12181,10 @@ struct PreparedProjectionFrame {
     float interpolation_fraction,
     // Where a second synthetic belongs, for a session that makes one.
     std::optional<float> extra_interpolation_fraction,
-    bool release_at_handover_requested) noexcept {
+    bool release_at_handover_requested,
+    // DCS Control (0031): the frame's XrFrameEndInfo::displayTime, which
+    // pairs it with its cockpit mask.
+    XrTime display_time) noexcept {
     PreparedGeneration output{};
     try {
         const auto state = find_swapchain(application_swapchain);
@@ -12292,6 +12341,10 @@ struct PreparedProjectionFrame {
         // consumer-queue join for the current image is not needed at all.
         const bool defer_current_copy = generation->interop == nullptr &&
             !state->session->deep_pipeline;
+        // DCS Control (0031): this frame's cockpit mask (a copy queued on a
+        // queue of its own; the synthesis waits for it on the GPU).
+        std::shared_ptr<xrfg::D3D12CockpitMaskFrame> cockpit_mask =
+            acquire_cockpit_mask(*state->session, display_time);
         xrfg::D3D12FrameSynthesisTicket ticket{};
         const auto debug_marker = request_pair && xrfg::bridge_flight_logger().enabled() &&
                 state->session->fps_overlay
@@ -12344,6 +12397,8 @@ struct PreparedProjectionFrame {
                 }
             }
             if (!generation->interop || SUCCEEDED(submit_result)) {
+                // DCS Control (0031): for this submission only.
+                generation->synthesizer->set_cockpit_mask(std::move(cockpit_mask));
                 submit_result = request_pair
                                     ? generation->synthesizer->submit_pair(
                                           *capture,
@@ -12667,7 +12722,8 @@ struct PreparedProjectionFrame {
                     reprojection_views->size()),
                 interpolation_fraction,
                 extra_interpolation_fraction,
-                release_at_handover);
+                release_at_handover,
+                snapshot.display_time); // DCS Control (0031)
             all_expected_kind =
                 all_expected_kind && generation.kind == expected_kind;
             all_anchor_current =
@@ -13150,7 +13206,8 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     const xrfg::D3D12NvidiaOpticalFlowOptions options{
         static_cast<xrfg::D3D12NvidiaPerformancePreset>(control.desired.preset),
         static_cast<xrfg::D3D12NvidiaInputScale>(control.desired.scale), control.desired.backward,
-        state->nvidia_options.occlusion_aware}; // DCS Control (0030): the session's
+        state->nvidia_options.occlusion_aware, // DCS Control (0030): the session's
+        state->nvidia_options.cockpit_mask}; // DCS Control (0031): the session's
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||

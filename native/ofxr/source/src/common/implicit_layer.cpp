@@ -315,10 +315,15 @@ std::uint32_t read_nvidia_occlusion_aware(
         const auto ini_path = module_directory / L"ofxr_bridge.ini";
         const UINT value = GetPrivateProfileIntW(
             L"ofxr", L"nvidia_occlusion_aware", 0, ini_path.c_str());
-        return value <= 2U ? value : 0U;
+        return value <= 3U ? value : 0U; // DCS Control (0031): and 3
     } catch (...) {
         return 0;
     }
+}
+
+// DCS Control (0031).
+bool read_cockpit_mask(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"cockpit_mask", false);
 }
 
 bool read_lazy_runtime_swapchains(

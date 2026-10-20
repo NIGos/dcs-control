@@ -1,5 +1,6 @@
 #pragma once
 
+#include "xrfg/cockpit_mask.hpp"
 #include "xrfg/d3d12_history.hpp"
 #include "xrfg/dlss_motion_vectors.hpp"
 #include "xrfg/fps_overlay_model.hpp"
@@ -188,7 +189,16 @@ struct D3D12NvidiaOpticalFlowOptions {
     // 2: that, and where the two frames still disagree there the frame that
     // shows the pixel (revealed: current; covered: previous) instead of the
     // cross-fade of both.
+    // DCS Control (0031): 3: level 2 only where a cockpit mask is bound and
+    // does not cover the pixel, level 1 everywhere else (and without a mask).
+    // With a mask bound, every level leaves the masked pixels to the cockpit
+    // rule (see set_cockpit_mask).
     std::uint32_t occlusion_aware{0};
+    // DCS Control (0031): [ofxr] cockpit_mask. The compositions that read a
+    // cockpit mask are made (with the others, at initialization) only with
+    // this; without it set_cockpit_mask is ignored and the composition is as
+    // before.
+    bool cockpit_mask{};
 };
 
 // A second synthetic produced from the same pair, for a session that hands
@@ -340,6 +350,19 @@ public:
         std::int32_t x, std::int32_t y, std::uint64_t milliseconds) noexcept;
     [[nodiscard]] HRESULT smooth_cursor_stats(
         D3D12SmoothCursorStats* stats) noexcept;
+    // DCS Control (0031): the cockpit mask of the frame the next submission
+    // captures (submit_prime or submit_pair; null: none), from
+    // CockpitMaskConsumer. A pair whose current frame has one composes the
+    // pixels that it or the previous frame's mask covers (resampled into the
+    // target view and widened by a mask texel) from the camera mapping alone,
+    // with no residual motion: the cockpit moves with the head. Elsewhere a
+    // flow vector whose ends land in the mask, or that was measured next to
+    // it, is replaced by a nearby vector of the world, or the frame whose end
+    // is in the world is used alone. The submission's queue waits on the GPU
+    // for the frame's copy; nothing waits on the CPU. Consumed by the next
+    // submission. Without one the composition is as before.
+    void set_cockpit_mask(std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept;
+
     // Caller excludes presenter use and new history captures. Keeps XR destinations.
     [[nodiscard]] HRESULT reconfigure(D3D12OpticalFlowBackend backend,
         D3D12NvidiaOpticalFlowOptions options) noexcept;
