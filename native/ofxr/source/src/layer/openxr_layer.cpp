@@ -1811,6 +1811,12 @@ struct SessionState {
     // next apply_scene_change.
     std::chrono::steady_clock::time_point scene_last_end_entry{};
     std::int64_t scene_change_gap_ns{-1};
+    // DCS Control (0045): the presenter's part of the last scene change,
+    // pending until the content lock is had (xrfg::latency::SceneReset), and
+    // whether adaptive control was probing when that change started it over.
+    // The xrEndFrame thread's own, as scene_change_gap_ns is.
+    xrfg::latency::SceneReset scene_reset;
+    bool scene_reset_was_probing{};
     std::uint32_t scene_changes{};
     // The last submission was a fresh real frame, so this slot is the one a
     // first synthetic takes in 3X.
@@ -7945,13 +7951,21 @@ using OwnedCompositionLayer = std::variant<
 // the swapchain directly goes down (catch_up_bridged_copies), or as a last
 // resort at the submission (resolve_lazy_handle). S_FALSE: a copy was queued
 // and its release marked; S_OK: nothing was pending.
+// DCS Control (0045): nothing pending, but a runtime swapchain none of whose
+// images has been released (a copy whose release failed: the application
+// released nothing newer since) is behind too: the image copied last goes
+// into a runtime image again (D3D11BridgeSwapchain::copy_last_to), or the
+// swapchain stayed out of every frame until the application released anew.
 [[nodiscard]] HRESULT catch_up_lazy(
     SwapchainState& state,
     xrfg::D3D11BridgeSwapchain& bridge) noexcept {
     try {
         std::scoped_lock lazy_lock(state.lazy_mutex);
         state.lazy.last_used = std::chrono::steady_clock::now();
-        if (!bridge.has_pending_copy()) {
+        const bool pending = bridge.has_pending_copy();
+        if (!pending &&
+            (state.lazy.runtime == XR_NULL_HANDLE || state.lazy.released_any ||
+             !bridge.has_last_copy())) {
             return S_OK;
         }
         if (state.lazy.runtime == XR_NULL_HANDLE &&
@@ -7992,7 +8006,9 @@ using OwnedCompositionLayer = std::variant<
             // Whatever the runtime queued on the binding queue to keep the
             // image safe to write holds the copy too.
             carry_reacquire_to_application(&session);
-            copied = bridge.copy_pending_to(state.lazy.runtime_images[index].Get());
+            copied = pending
+                ? bridge.copy_pending_to(state.lazy.runtime_images[index].Get())
+                : bridge.copy_last_to(state.lazy.runtime_images[index].Get());
             if (copied == S_FALSE) {
                 mark_application_release(&session);
             }
@@ -8077,8 +8093,12 @@ struct LazyTranslation {
     bool behind = false;
     {
         std::scoped_lock lazy_lock(swapchain_state->lazy_mutex);
+        // DCS Control (0045): never released, with an image to copy again,
+        // is behind too (catch_up_lazy).
         behind = swapchain_state->lazy.runtime == XR_NULL_HANDLE ||
-            (bridge && bridge->has_pending_copy());
+            (bridge && (bridge->has_pending_copy() ||
+                        (!swapchain_state->lazy.released_any &&
+                         bridge->has_last_copy())));
     }
     if (behind && bridge && !presenter_thread) {
         const HRESULT caught_up = catch_up_lazy(*swapchain_state, *bridge);
@@ -15039,6 +15059,64 @@ void apply_cadence_step(
     log_cadence_event(step);
 }
 
+// DCS Control (0045): apply_scene_change's adaptive part, once per gap (see
+// xrfg::latency::SceneReset): the controllers start over, the cadence steps,
+// and the presenter's part is made pending with the gap and what adaptive
+// control was doing. DCS Control (0042): before the content lock, which
+// needs none of it, so a lock that runs out cannot leave them deciding on
+// the old scene's samples.
+void restart_scene_controllers(
+    const std::shared_ptr<SessionState>& state, std::int64_t gap) {
+    // First: an exception below still leaves the presenter's part to do.
+    state->scene_reset.begin(gap);
+    state->scene_reset_was_probing = false;
+    const auto now_ns = steady_nanoseconds(std::chrono::steady_clock::now());
+    bool was_probing = false;
+    // DCS Control (0032): adaptive cadence leaves 1X at once and starts
+    // over from 2.
+    std::optional<xrfg::latency::CadenceStep> cadence_step;
+    // DCS Control (0034): the stall is the moment to make the ring's
+    // second synthetic slot (made lazily) unseen, when 3X looks near:
+    // the scene before it worked, at its p90, past the 3X -> 2X headroom
+    // bound of two periods (the band a heavier new scene crosses into 3X
+    // from).
+    bool heavy_for_two = false;
+    if (state->adaptive_active.load() && state->lazy_second_synthetic &&
+        !state->second_synthetic_wanted.load() &&
+        state->frames_per_application_frame.load() == 2) {
+        XrDuration period = 0;
+        {
+            std::scoped_lock lock(state->presenter_mutex);
+            period = state->presenter_display_period;
+        }
+        std::scoped_lock adaptive_lock(state->adaptive_mutex);
+        // The last three seconds before the stall.
+        const auto before = state->adaptive_controller.stats(
+            now_ns, gap + 3 * xrfg::latency::kSecond);
+        heavy_for_two = period > 0 && before.p90 > 0 &&
+            static_cast<double>(before.p90) >
+                xrfg::latency::AdaptiveConfig{}.downshift_fraction * 2.0 *
+                    static_cast<double>(period);
+    }
+    if (heavy_for_two) {
+        static_cast<void>(second_synthetic_ready(state, 3));
+    }
+    if (state->adaptive_active.load()) {
+        std::scoped_lock adaptive_lock(state->adaptive_mutex);
+        was_probing = state->adaptive_controller.probing();
+        state->adaptive_controller.scene_changed(now_ns);
+        state->adaptive_missed_slots = 0;
+        state->adaptive_late_leaders = 0;
+        if (state->cadence_running.load()) {
+            cadence_step = state->cadence_controller.scene_changed(now_ns);
+        }
+    }
+    if (cadence_step) {
+        apply_cadence_step(*state, *cadence_step);
+    }
+    state->scene_reset_was_probing = was_probing;
+}
+
 // Follows the tray's "3X Frame Gen" switch while the session runs. Called at
 // the top of the application's xrEndFrame, under frame_call_mutex, before
 // this frame is prepared.
@@ -15084,75 +15162,46 @@ void apply_cadence_step(
 // change leaves 1X and starts its told time from the presenter again.
 void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
     try {
-        const std::int64_t gap = std::exchange(state->scene_change_gap_ns, -1);
-        if (gap < 0) {
+        const std::int64_t new_gap = std::exchange(state->scene_change_gap_ns, -1);
+        // DCS Control (0045): the adaptive controllers start over once per
+        // gap, at its first attempt, on that attempt's samples; a retry only
+        // takes the content lock for the presenter's part (SceneReset).
+        if (new_gap >= 0) {
+            restart_scene_controllers(state, new_gap);
+        }
+        if (!state->scene_reset.pending) {
             return;
         }
-        const auto now_ns = steady_nanoseconds(std::chrono::steady_clock::now());
+        const std::int64_t gap = state->scene_reset.gap;
+        const bool was_probing = state->scene_reset_was_probing;
         std::uint32_t multiplier = 0;
         std::uint32_t slots_before = 0;
         bool skip_was_on = false;
-        bool was_probing = false;
         bool stall_rearmed = false; // DCS Control (0029)
         xrfg::latency::Nanoseconds correction = 0;
-        // DCS Control (0042): the adaptive controllers start over before the
-        // content lock, which needs none of it, so a lock that runs out
-        // cannot leave them deciding on the old scene's samples.
-        // DCS Control (0032): adaptive cadence leaves 1X at once and starts
-        // over from 2.
-        std::optional<xrfg::latency::CadenceStep> cadence_step;
-        // DCS Control (0034): the stall is the moment to make the ring's
-        // second synthetic slot (made lazily) unseen, when 3X looks near:
-        // the scene before it worked, at its p90, past the 3X -> 2X headroom
-        // bound of two periods (the band a heavier new scene crosses into 3X
-        // from).
-        bool heavy_for_two = false;
-        if (state->adaptive_active.load() && state->lazy_second_synthetic &&
-            !state->second_synthetic_wanted.load() &&
-            state->frames_per_application_frame.load() == 2) {
-            XrDuration period = 0;
-            {
-                std::scoped_lock lock(state->presenter_mutex);
-                period = state->presenter_display_period;
-            }
-            std::scoped_lock adaptive_lock(state->adaptive_mutex);
-            // The last three seconds before the stall.
-            const auto before = state->adaptive_controller.stats(
-                now_ns, gap + 3 * xrfg::latency::kSecond);
-            heavy_for_two = period > 0 && before.p90 > 0 &&
-                static_cast<double>(before.p90) >
-                    xrfg::latency::AdaptiveConfig{}.downshift_fraction * 2.0 *
-                        static_cast<double>(period);
-        }
-        if (heavy_for_two) {
-            static_cast<void>(second_synthetic_ready(state, 3));
-        }
-        if (state->adaptive_active.load()) {
-            std::scoped_lock adaptive_lock(state->adaptive_mutex);
-            was_probing = state->adaptive_controller.probing();
-            state->adaptive_controller.scene_changed(now_ns);
-            state->adaptive_missed_slots = 0;
-            state->adaptive_late_leaders = 0;
-            if (state->cadence_running.load()) {
-                cadence_step = state->cadence_controller.scene_changed(now_ns);
-            }
-        }
-        if (cadence_step) {
-            apply_cadence_step(*state, *cadence_step);
-        }
         // DCS Control (0040): bounded. A presenter wedged in the runtime's
         // xrEndFrame holds the content lock: the reset is skipped (the
         // latch has tripped, so nothing is generated meanwhile; the stall
         // re-arms in flight or at the next scene change).
-        std::unique_lock<std::timed_mutex> content_lock;
-        if (!lock_presenter_content_bounded(*state, content_lock)) {
-            // DCS Control (0042): and kept for the next frame, unless a newer
-            // gap has come meanwhile.
-            if (state->scene_change_gap_ns < 0) {
-                state->scene_change_gap_ns = gap;
-            }
+        // DCS Control (0045): and kept for the next frame (0042), which only
+        // tries the lock: no wait at all on a retry or while the latch has
+        // tripped, so a wedged presenter costs the application's thread
+        // nothing per frame.
+        bool stalled = false;
+        {
+            std::scoped_lock lock(state->presenter_mutex);
+            stalled = state->generation_stall.stalled;
+        }
+        std::unique_lock<std::timed_mutex> content_lock(
+            state->presenter_content_mutex, std::defer_lock);
+        const bool locked = state->scene_reset.zero_wait(stalled)
+            ? content_lock.try_lock()
+            : lock_presenter_content_bounded(*state, content_lock);
+        if (!locked) {
+            state->scene_reset.missed();
             return;
         }
+        state->scene_reset.done();
         ++state->scene_changes;
         {
             std::scoped_lock lock(state->presenter_mutex);

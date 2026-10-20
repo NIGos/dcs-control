@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -151,6 +152,13 @@ struct OpenXrFpsOverlay::Impl {
     std::uint64_t periphery_moved_ms{};
     std::uint64_t next_status_open_ms{};
     RuntimeGate runtime_gate; // DCS Control (0042)
+    // DCS Control (0045): end_frame calls inside the runtime's xrEndFrame
+    // (downstream_end) now. The runtime-entry gate passes everything through
+    // in a bridged D3D11 session (DCS: the session's D3D11 device went to the
+    // bridge), so the presenter's xrEndFrame and an upload's swapchain calls
+    // could overlap; an upload skips its next runtime call while this is set
+    // (never waits: the presenter takes the overlay's lock around it).
+    std::atomic<std::uint32_t> presenting{};
 
     ~Impl() {
         // Only teardown waits for this overlay's last upload. No global queue
@@ -319,10 +327,18 @@ struct OpenXrFpsOverlay::Impl {
         return uploaded;
     }
 
+    // DCS Control (0045): see `presenting`.
+    bool runtime_presenting() const noexcept {
+        return presenting.load(std::memory_order_acquire) != 0;
+    }
+
     // Uploads one image of `surface`. A failure disables only that surface.
     bool upload_gated(Surface& surface, const std::vector<std::uint32_t>& pixels) {
         if (surface.failed || !surface.ready) return false;
         if (pixels.size() != static_cast<std::size_t>(surface.width) * surface.height) return false;
+        // DCS Control (0045): checked before each runtime call; a skipped
+        // step keeps what is done (acquired, waited) for the next refresh.
+        if (runtime_presenting()) return false;
         if (!surface.acquired) {
             XrSwapchainImageAcquireInfo info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
             if (XR_FAILED(acquire(surface.swapchain, &info, &surface.index))) { surface.failed = true; return false; }
@@ -331,6 +347,7 @@ struct OpenXrFpsOverlay::Impl {
         }
         if (surface.index >= surface.images.size()) { surface.failed = true; return false; }
         if (!surface.waited) {
+            if (runtime_presenting()) return false; // DCS Control (0045)
             XrSwapchainImageWaitInfo info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
             info.timeout = 0;
             const auto result = wait(surface.swapchain, &info);
@@ -343,6 +360,7 @@ struct OpenXrFpsOverlay::Impl {
         const auto completed = fence12 ? fence12->GetCompletedValue() : fence11->GetCompletedValue();
         if (completed == UINT64_MAX) { surface.failed = true; return false; }
         if (completed < image.fence_value) return false;
+        if (runtime_presenting()) return false; // DCS Control (0045): copy and release
         const auto width = surface.width, height = surface.height;
         HRESULT result = S_OK;
         const auto value = next_fence++;
@@ -709,7 +727,10 @@ XrResult OpenXrFpsOverlay::end_frame(
         submitted = &composed;
     }
     lock.unlock();
+    // DCS Control (0045): uploads stay out of the runtime meanwhile.
+    impl.presenting.fetch_add(1, std::memory_order_acq_rel);
     const auto result = downstream_end(session, submitted);
+    impl.presenting.fetch_sub(1, std::memory_order_acq_rel);
     if (result == XR_SUCCESS && nonempty) {
         lock.lock();
         impl.counter.submitted(now_ns(), synthetic, new_content);

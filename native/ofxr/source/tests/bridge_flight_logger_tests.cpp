@@ -8,6 +8,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -364,6 +366,43 @@ int main(int argc, char** argv) {
                         wrapped.find("a=7 b=8 c=9") == std::string::npos,
                 "wrap: the failed wrap's last line is missing, or logging went on");
             require(wrapped.size() <= 1024 * 1024 + 512, "wrap: the file grew past the cap");
+        }
+
+        // DCS Control (0045): several writers past the cap at a failed wrap:
+        // the last line goes in the first reservation's place past the cap,
+        // whichever writer writes it, so the file has no run of zero bytes.
+        for (int round = 0; round < 4; ++round) {
+            const fs::path race_directory = temporary.path / ("wrap-race-" + std::to_string(round));
+            fs::create_directories(race_directory);
+            write(
+                race_directory / "ofxr_bridge.ini",
+                "[diagnostics]\r\n"
+                "logging_enabled=1\r\n"
+                "max_file_mb=1\r\n");
+            xrfg::BridgeFlightLogger racing;
+            racing.initialize(race_directory);
+            require(racing.enabled(), "wrap race: logging did not start");
+            const fs::path race_path = racing.log_path();
+            racing.test_fail_wraps();
+            std::vector<std::thread> writers;
+            for (int writer = 0; writer < 8; ++writer) {
+                writers.emplace_back([&racing, writer] {
+                    for (int index = 0; index < 20000 && racing.enabled(); ++index) {
+                        racing.event(xrfg::BridgeFlightOperation::synthesis_pair, index, writer, 5, 6);
+                    }
+                });
+            }
+            for (auto& writer : writers) {
+                writer.join();
+            }
+            require(!racing.enabled(), "wrap race: a failed wrap did not stop logging");
+            racing.shutdown();
+            const std::string raced = read(race_path);
+            require(raced.find('\0') == std::string::npos,
+                "wrap race: the file has zero bytes");
+            require(raced.size() >= 2 && raced.compare(raced.size() - 2, 2, "\r\n") == 0 &&
+                        raced.rfind("a=0 b=0 c=2\r\n") == raced.size() - std::string("a=0 b=0 c=2\r\n").size(),
+                "wrap race: the failed wrap's last line is not the file's last");
         }
 
         std::cout << "Bridge flight logger tests passed.\n";

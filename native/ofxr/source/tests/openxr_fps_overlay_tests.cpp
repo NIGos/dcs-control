@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -44,6 +45,11 @@ std::vector<ComPtr<ID3D11Texture2D>> textures11;
 unsigned created{}, destroyed{}, space_created{}, space_destroyed{}, acquires{}, waits{}, releases{}, ends{};
 unsigned acquired_index{}, last_released{}, width{}, height{};
 bool timeout_next = true, fail_end{}, unsupported{}, d3d11{};
+// DCS Control (0045): an upload made while the runtime's xrEndFrame runs (as
+// the presenter's does, on its own thread), from inside the fake one.
+xrfg::OpenXrFpsOverlay* upload_inside_end{};
+const XrFrameEndInfo* upload_inside_end_info{};
+bool upload_inside_end_skipped{};
 const XrCompositionLayerBaseHeader* expected_layer{};
 const void* expected_next{};
 unsigned expected_count{1}, observed_count{};
@@ -112,6 +118,12 @@ XrResult XRAPI_CALL release(XrSwapchain, const XrSwapchainImageReleaseInfo*) {
 }
 XrResult XRAPI_CALL end(XrSession, const XrFrameEndInfo* info) {
     ++ends;
+    if (auto* const overlay = std::exchange(upload_inside_end, nullptr)) {
+        const unsigned before[]{acquires, waits, releases};
+        overlay->application_frame(upload_inside_end_info);
+        upload_inside_end_skipped =
+            acquires == before[0] && waits == before[1] && releases == before[2];
+    }
     observed_count = info->layerCount;
     check(info->next == expected_next, "lost frame next chain");
     if (info->layerCount) check(info->layers[0] == expected_layer, "mutated original projection");
@@ -309,6 +321,20 @@ int main(int argc, char** argv) {
                 std::swap(view.fov.angleUp, view.fov.angleDown);
             }
             view.fov = saved_fov;
+            // DCS Control (0045): a refresh due while the runtime's xrEndFrame
+            // runs makes no swapchain call; the next refresh uploads.
+            std::this_thread::sleep_for(std::chrono::milliseconds(260));
+            upload_inside_end = &overlay;
+            upload_inside_end_info = &info;
+            upload_inside_end_skipped = false;
+            check(overlay.end_frame(&info, false) == XR_SUCCESS && upload_inside_end == nullptr &&
+                      upload_inside_end_skipped,
+                  "an upload made swapchain calls inside the runtime's xrEndFrame");
+            const unsigned releases_after_skip = releases;
+            std::this_thread::sleep_for(std::chrono::milliseconds(260));
+            overlay.application_frame(&info);
+            check(releases == releases_after_skip + 1, "the refresh after a skipped upload did not upload");
+            check(overlay.end_frame(&info, false) == XR_SUCCESS && observed_count == 2, "overlay lost after a skipped upload");
             write_position(ini, L"upper_right");
             std::this_thread::sleep_for(std::chrono::milliseconds(260));
             overlay.application_frame(&info);

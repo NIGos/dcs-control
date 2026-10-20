@@ -194,6 +194,13 @@ public:
     // layer's queue, handing it over first if its release did not. S_FALSE
     // when a copy was queued, S_OK when nothing was pending.
     [[nodiscard]] HRESULT copy_pending_to(ID3D12Resource* runtime_image) noexcept;
+    // DCS Control (0045): virtual: the image copy_pending_to copied last,
+    // into `runtime_image` again (acquired and waited, as there), while the
+    // application has not written it since - for a runtime image the layer
+    // could not release after that copy, when nothing newer is pending.
+    // S_FALSE when a copy was queued, S_OK when there is none to copy.
+    [[nodiscard]] HRESULT copy_last_to(ID3D12Resource* runtime_image) noexcept;
+    [[nodiscard]] bool has_last_copy() const noexcept;
     // Every copy into a runtime image has completed on the GPU (true when
     // there has been none). Does not wait.
     [[nodiscard]] bool copies_complete() const noexcept;

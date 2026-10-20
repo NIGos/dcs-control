@@ -143,6 +143,10 @@ struct D3D11BridgeSwapchain::Impl {
     // The fence value of the last copy into a runtime image.
     std::uint64_t last_copy_signalled{};
     std::uint32_t test_copy_failures{}; // DCS Control (0042): tests only
+    // DCS Control (0045): virtual mode, the shared texture copy_pending_to
+    // copied last, while the application has not written it again (cleared
+    // at its before_write and its release); copy_last_to copies it again.
+    std::uint32_t last_copied_index{kNoStaleIndex};
     // `skipping` is the one make_virtual starts in.
     bool initial_skip{};
     // note_external_read: per shared texture, the last read on another queue.
@@ -373,6 +377,7 @@ struct D3D11BridgeSwapchain::Impl {
         initial_skip = true;
         stale_index = kNoStaleIndex;
         stale_handed_over = false;
+        last_copied_index = kNoStaleIndex; // DCS Control (0045)
         return S_OK;
     }
 
@@ -729,6 +734,9 @@ struct D3D11BridgeSwapchain::Impl {
             return S_OK;
         }
         released_since_frame = true;
+        if (index == last_copied_index) { // DCS Control (0045)
+            last_copied_index = kNoStaleIndex;
+        }
         if (skipping) {
             // Nothing downstream reads the runtime's image of a swapchain no
             // frame names; it is brought up to date if a frame ever does.
@@ -874,7 +882,22 @@ struct D3D11BridgeSwapchain::Impl {
         }
         stale_index = kNoStaleIndex;
         stale_handed_over = false;
+        last_copied_index = index; // DCS Control (0045)
         return S_FALSE;
+    }
+
+    // DCS Control (0045): see D3D11BridgeSwapchain::copy_last_to. Handed
+    // over already (copy_pending_to's copy was behind its hand-over), and
+    // unwritten since, so only the copy is queued.
+    [[nodiscard]] HRESULT copy_last_to(ID3D12Resource* runtime_image) noexcept {
+        if (!enabled || !virtual_mode || runtime_image == nullptr) {
+            return E_INVALIDARG;
+        }
+        if (last_copied_index == kNoStaleIndex) {
+            return S_OK;
+        }
+        const HRESULT result = copy_shared_to(last_copied_index, runtime_image);
+        return FAILED(result) ? result : S_FALSE;
     }
 
     [[nodiscard]] HRESULT copy_shared_to(
@@ -978,6 +1001,9 @@ struct D3D11BridgeSwapchain::Impl {
     [[nodiscard]] HRESULT before_write(std::uint32_t index) noexcept {
         if (!enabled || index >= image_total()) {
             return E_INVALIDARG;
+        }
+        if (index == last_copied_index) { // DCS Control (0045)
+            last_copied_index = kNoStaleIndex;
         }
         // DCS VR Control (0008): a read on another queue still running.
         if (index < external_reads.size() && external_reads[index].fence) {
@@ -1266,6 +1292,26 @@ HRESULT D3D11BridgeSwapchain::copy_pending_to(ID3D12Resource* runtime_image) noe
         return impl_->copy_pending_to(runtime_image);
     } catch (...) {
         return E_FAIL;
+    }
+}
+
+// DCS Control (0045).
+HRESULT D3D11BridgeSwapchain::copy_last_to(ID3D12Resource* runtime_image) noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->copy_last_to(runtime_image);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+bool D3D11BridgeSwapchain::has_last_copy() const noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        return impl_->virtual_mode &&
+            impl_->last_copied_index != Impl::kNoStaleIndex;
+    } catch (...) {
+        return false;
     }
 }
 

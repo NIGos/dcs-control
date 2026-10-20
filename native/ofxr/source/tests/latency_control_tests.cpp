@@ -1156,6 +1156,27 @@ void scene_change_tests() {
         require(scene_change_gap(kSecond) && scene_change_gap(25 * kSecond), "a second or more is a scene");
     }
     {
+        // DCS Control (0045): the locked part of a scene change is retried
+        // without waiting, its gap kept; a newer gap starts it over.
+        SceneReset reset;
+        require(!reset.pending && reset.gap < 0, "nothing pending at first");
+        reset.missed();
+        require(!reset.pending && !reset.retrying, "a miss with nothing pending keeps nothing");
+        reset.begin(22 * kSecond);
+        require(reset.pending && !reset.zero_wait(false) && reset.zero_wait(true),
+            "a first attempt waits, bounded, unless the latch has tripped");
+        reset.missed();
+        require(reset.pending && reset.gap == 22 * kSecond && reset.zero_wait(false),
+            "a retry keeps the first attempt's gap and never waits");
+        reset.missed();
+        require(reset.pending && reset.zero_wait(false), "nor at the next frame");
+        reset.begin(3 * kSecond);
+        require(reset.pending && reset.gap == 3 * kSecond && !reset.zero_wait(false),
+            "a newer gap replaces it and waits again");
+        reset.done();
+        require(!reset.pending && !reset.retrying && reset.gap < 0, "done");
+    }
+    {
         // Light mission: 3X reads 20 ms of work a frame (the headroom rule's
         // 18.9 ms keeps it there), and two probes fail on missed slots - the
         // interval backs off to 80 s, as it had at the heavy mission's load.

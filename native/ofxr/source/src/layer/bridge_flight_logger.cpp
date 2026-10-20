@@ -283,6 +283,22 @@ struct BridgeFlightLogger::Impl {
     std::uint64_t header_maximum_mb{};
     // DCS Control (0042): tests only (BridgeFlightLogger::test_fail_wraps).
     std::atomic<bool> test_fail_wrap{};
+    // DCS Control (0045): the lowest reservation past the cap since the last
+    // wrap, kept under the shared lock before it is released, so whoever
+    // takes the exclusive lock sees every one made. A failed wrap writes its
+    // last line there: the reservations past the cap are never written, and
+    // a line at a later one left the bytes before it zero.
+    static constexpr std::uint64_t kNoReservation =
+        std::numeric_limits<std::uint64_t>::max();
+    std::atomic<std::uint64_t> first_over_cap{kNoReservation};
+
+    void note_over_cap(std::uint64_t at) noexcept {
+        std::uint64_t seen = first_over_cap.load(std::memory_order_relaxed);
+        while (at < seen &&
+               !first_over_cap.compare_exchange_weak(
+                   seen, at, std::memory_order_relaxed, std::memory_order_relaxed)) {
+        }
+    }
 
     [[nodiscard]] int format_line(
         std::array<char, 384>& line,
@@ -401,6 +417,7 @@ struct BridgeFlightLogger::Impl {
             // wrapped while this one was waiting for the lock, in which case
             // its reservation already stands and this one only needs a fresh
             // slot at the new base.
+            note_over_cap(at); // DCS Control (0045)
             ReleaseSRWLockShared(&wrap_lock);
             AcquireSRWLockExclusive(&wrap_lock);
             // DCS Control (0042): logging stopped by a failed wrap while this
@@ -418,12 +435,20 @@ struct BridgeFlightLogger::Impl {
                     // cap cannot hold: logging stops here, with a last line
                     // in this record's place saying so (c = 2). Every later
                     // reservation lies past it and is dropped.
-                    write_logger_record(static_cast<std::int64_t>(GetLastError()), 0, 0, 2, at);
+                    // DCS Control (0045): in the first reservation's place
+                    // past the cap, whichever writer gets here.
+                    const DWORD error = GetLastError();
+                    const std::uint64_t first =
+                        first_over_cap.load(std::memory_order_relaxed);
+                    write_logger_record(static_cast<std::int64_t>(error), 0, 0, 2,
+                        first < at ? first : at);
                     active.store(false, std::memory_order_relaxed);
                     ReleaseSRWLockExclusive(&wrap_lock);
                     return;
                 }
                 write_offset.store(0, std::memory_order_relaxed);
+                // DCS Control (0045): every reservation before it is void.
+                first_over_cap.store(kNoReservation, std::memory_order_relaxed);
                 // DCS Control (0042): the header again, so a wrapped file
                 // still says what wrote it and how.
                 write_logger_record(

@@ -765,6 +765,16 @@ void test_virtual(const Devices& devices) {
                bridge.copy_pending_to(fixture.runtime[2].Get()) == S_OK,
         "virtual: nothing pending after the copy");
     expect(bridge.copies_complete(), "virtual: the copy completed");
+    // DCS Control (0045): the image copied last goes into another runtime
+    // image again (one the layer could not release after that copy), until
+    // the application writes it again.
+    expect(bridge.has_last_copy() &&
+               bridge.copy_last_to(fixture.runtime[2].Get()) == S_FALSE,
+        "virtual: the last copy made again");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "virtual: idle after the copy again");
+    expect(runtime_red(devices, fixture.runtime[2].Get()) == 31,
+        "virtual: the copy again holds the last release's content");
+    expect(!bridge.has_pending_copy(), "virtual: a copy again leaves nothing pending");
 
     // Releases hand over (S_OK: the layer may capture) and copy nothing,
     // whatever the deferral is set to.
@@ -777,6 +787,10 @@ void test_virtual(const Devices& devices) {
         expect(SUCCEEDED(bridge.frame_ended(true)), "virtual: named frame");
     }
     expect(bridge.catch_up() == S_OK, "virtual: catch_up is not the layer's way here");
+    // DCS Control (0045): image 3, copied last, has been written since.
+    expect(!bridge.has_last_copy() &&
+               bridge.copy_last_to(fixture.runtime[2].Get()) == S_OK,
+        "virtual: no copy again of an image written since");
     expect(SUCCEEDED(bridge.wait_for_idle()), "virtual: idle after releases");
     expect(runtime_red(devices, fixture.runtime[2].Get()) != 43,
         "virtual: no release reached a runtime image by itself");
