@@ -12,6 +12,10 @@
 //
 // Anything missing, stale or failed is "no mask for this frame": the
 // composition as before. Nothing here waits on the CPU for the GPU.
+//
+// DCS Control (0035): with [ofxr] cockpit_depth, also the cockpit depth
+// companion (xrfg/dcsvr_cockpit_depth.h), copied with the mask (see
+// D3D12CockpitDepthView); a frame without it is a frame with its mask alone.
 
 #include "xrfg/pose.hpp"
 
@@ -161,7 +165,75 @@ struct CockpitMaskPairCounters {
     std::atomic<std::uint64_t> parallax_skips{};  // ... the same-pixel rule off (head translation)
     std::atomic<std::uint64_t> focus_band_eyes{}; // ... the moving focus edge's band applied
     std::atomic<std::uint32_t> parallax_max_centipixels{}; // the largest parallax judged, 1/100 px
+    // DCS Control (0035): the cockpit depth (cockpit_mask result=8). Pairs
+    // that bound it for at least one eye, and, counted on the GPU by the
+    // resample (one per cell of the target-view mask, as pixels: cells times
+    // the cell's area), the masked cockpit pixels both real frames' depth
+    // reprojects (composed by the 6DoF reprojection unless the two frames
+    // disagree there) and those without (0031/0034 as before).
+    std::atomic<std::uint64_t> depth_pairs{};
+    std::atomic<std::uint64_t> depth_pixels{};
+    std::atomic<std::uint64_t> depth_fallback_pixels{};
 };
+
+// DCS Control (0035): the cockpit depth (R68 Stage 1, contract
+// xrfg/dcsvr_cockpit_depth.h). DCS Control's engine module writes, beside
+// each frame's cockpit mask and on the same grid, the cockpit's linear depth
+// (metres along the view axis; the nearest cockpit texel of each mask texel,
+// 0 where it has none) and the camera DCS drew that frame's cockpit from.
+// The cockpit is rigid and still in tracking space, so with the depth of both
+// real frames a cockpit pixel's position at any instant between them is a
+// closed-form function of the two cameras: the synthesis reprojects the
+// masked pixels in 6DoF (frame_synthesis.hlsl, XRFG_COCKPIT_DEPTH) instead of
+// 0034's same-pixel rule and parallax gate, which remain the fallback. One
+// eye's depth view of a frame: the cockpit camera's orientation and centre
+// (DCS's own submitted pose, its dual-camera shift taken off; tracking space
+// of the frame's XrSpace) and DLSS's jitter (render texels; for the record
+// only: the rect's tangents come from DCS's jittered projection, so the depth
+// texels are already where the jittered render put them).
+struct D3D12CockpitDepthView {
+    bool valid{};
+    Quaternion orientation{};
+    Vec3 cockpit_position{};
+    bool jitter_known{};
+    std::array<float, 2> jitter_px{};
+};
+
+namespace cockpit_mask_detail {
+[[nodiscard]] inline bool finite(const Vec3& v) noexcept {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+}  // namespace cockpit_mask_detail
+
+// DCS Control (0035): the cockpit camera's move from `previous` to `current`
+// (both frames' depth views of one eye), in the current camera's own frame
+// (OpenXR axes: x right, y up, z back), metres. The synthetic's target camera
+// at instant t has the current orientation and the centre
+// lerp(previous, current, t) (R68 answer 2), so a frame's camera sits
+// (1 - t) * delta (current) or -t * delta (previous) from it. False where
+// either view is unusable.
+[[nodiscard]] inline bool cockpit_camera_delta(const D3D12CockpitDepthView& previous,
+    const D3D12CockpitDepthView& current, Vec3& delta) noexcept {
+    delta = {};
+    if (!previous.valid || !current.valid || !cockpit_mask_detail::finite(previous.cockpit_position) ||
+        !cockpit_mask_detail::finite(current.cockpit_position)) {
+        return false;
+    }
+    const Quaternion& o = current.orientation;
+    const float length_squared = o.x * o.x + o.y * o.y + o.z * o.z + o.w * o.w;
+    if (!(length_squared > 1.0e-6F) || !std::isfinite(length_squared)) {
+        return false;
+    }
+    const Quaternion q = cockpit_mask_detail::unit(o);
+    const Quaternion inverse{-q.x, -q.y, -q.z, q.w};
+    const Vec3 moved{current.cockpit_position.x - previous.cockpit_position.x,
+        current.cockpit_position.y - previous.cockpit_position.y,
+        current.cockpit_position.z - previous.cockpit_position.z};
+    delta = cockpit_mask_detail::rotate(inverse, moved);
+    // More than a metre between two real frames is not a head.
+    return cockpit_mask_detail::finite(delta) &&
+        delta.x * delta.x + delta.y * delta.y + delta.z * delta.z < 1.0F;
+}
 
 // DCS Control (0034): one eye's focus inset in a frame (the producer's focus
 // view of that eye, 2 + eye), by its tangents: left, right, up, down.
@@ -204,6 +276,18 @@ public:
     // nowhere).
     std::array<D3D12CockpitFocusView, 2> focus{};
     std::shared_ptr<CockpitMaskPairCounters> counters;
+    // DCS Control (0035): the frame's cockpit depth, with [ofxr]
+    // cockpit_depth: an R16G16_FLOAT texture laid out as `texture` (the same
+    // rects; x the nearest cockpit depth of the texel in metres, 0 none; y the
+    // farthest depth), copied with it and complete with it (ready_fence), and
+    // per eye the camera the cockpit was drawn from. `depth` false: none for
+    // this frame (depth_texture may still hold an older frame's).
+    Microsoft::WRL::ComPtr<ID3D12Resource> depth_texture;
+    bool depth{};
+    std::array<D3D12CockpitDepthView, 2> depth_views{};
+    // The XrSpace DCS submitted the poses in: two frames' cameras compare
+    // only within one.
+    std::uint64_t depth_space{};
 
     // A submission that reads the texture completes at `value` of `fence`.
     void note_reader(ID3D12Fence* fence, std::uint64_t value) noexcept;
@@ -236,6 +320,26 @@ enum class CockpitMaskLookup : std::uint32_t {
     disabled = 15,        // not initialized
 };
 
+// DCS Control (0035): why the last frame with a mask got its depth or not.
+// Anything but `paired` is that frame without depth: the mask alone, as 0034.
+// Values are logged.
+enum class CockpitDepthLookup : std::uint32_t {
+    none = 0,
+    paired = 1,            // the frame's depth, copied with its mask
+    off = 2,               // [ofxr] cockpit_depth is not on
+    no_block = 3,          // no depth block (the export is off), or not yet looked for
+    header_busy = 4,       // the writer held the seqlock through every attempt
+    header_unusable = 5,   // inactive, other version, process or adapter, other atlas
+    idle = 6,              // the producer idles (a heartbeat not fresh)
+    fence_mismatch = 7,    // not the mask's fence (one fence covers both)
+    generation_mismatch = 8, // made apart from the mask's textures
+    unpaired = 9,          // no depth slot of this frame's index, seq and generation
+    late_commit = 10,      // committed without DCS's poses
+    no_view = 11,          // no eye with a usable, posed view on the mask's grid
+    open_failed = 12,      // a shared handle did not open on this device
+    no_texture = 13,       // the private copy could not be made
+};
+
 // Whether a mask is coming, as the flight log reports changes of it.
 enum class CockpitMaskPresence : std::uint32_t {
     absent = 0,   // no block
@@ -257,6 +361,12 @@ struct CockpitMaskConsumerStats {
     CockpitMaskLookup last{CockpitMaskLookup::none};
     CockpitMaskPresence presence{CockpitMaskPresence::absent};
     std::uint32_t generation{};
+    // DCS Control (0035): the depth companion.
+    std::uint64_t depth_paired{};
+    std::uint64_t depth_misses{};
+    std::uint64_t depth_generations_opened{};
+    std::uint64_t depth_heartbeats_stored{};
+    CockpitDepthLookup depth_last{CockpitDepthLookup::none};
 };
 
 struct CockpitMaskConsumerOptions {
@@ -281,6 +391,11 @@ struct CockpitMaskConsumerOptions {
     // The reader heartbeat's store interval (the producer idles after 2 s
     // without one).
     std::uint32_t heartbeat_store_milliseconds{250};
+    // DCS Control (0035): [ofxr] cockpit_depth. Also read the cockpit depth
+    // companion (Local\DcsVrCockpitDepth_v1, the same suffix), opened only
+    // once the mask's block is, and store its reader heartbeat beside the
+    // mask's (the producer writes depth only while both are fresh).
+    bool cockpit_depth{false};
 };
 
 class CockpitMaskConsumer final {

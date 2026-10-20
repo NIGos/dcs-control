@@ -235,6 +235,52 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
         endforeach()
     endforeach()
+    # DCS Control (0035): the compositions with the cockpit depth compiled in
+    # as well (XRFG_COCKPIT_DEPTH=1), plain and with the still-tile path, and
+    # the depth's resample, used only with [ofxr] cockpit_depth for a pair
+    # whose frames carry depth: every other pair runs the shaders above,
+    # byte for byte as before 0035. Their own command, so the build compiles
+    # them beside the others.
+    set(XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cockpit_mask_resample_depth_shader.hpp")
+    set(XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}")
+    set(XRFG_COCKPIT_DEPTH_COMMANDS
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CockpitMaskResampleCS
+            /D XRFG_COCKPIT_DEPTH=1
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}" /Vn g_xrfg_cockpit_mask_resample_depth_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl")
+    foreach(XRFG_INDEX RANGE 0 ${XRFG_COCKPIT_MASK_VARIANT_LAST} 2)
+        math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
+        list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
+        list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
+        set(XRFG_SUFFIXES "_masked_depth")
+        if(NOT XRFG_ENTRY STREQUAL "SynthesizeMidpointPS")
+            list(APPEND XRFG_SUFFIXES "_masked_depth_fast")
+        endif()
+        foreach(XRFG_SUFFIX ${XRFG_SUFFIXES})
+            if(XRFG_SUFFIX STREQUAL "_masked_depth_fast")
+                set(XRFG_FAST 1)
+            else()
+                set(XRFG_FAST 0)
+            endif()
+            set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}${XRFG_SUFFIX}.hpp")
+            list(APPEND XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_HEADER}")
+            list(APPEND XRFG_COCKPIT_DEPTH_COMMANDS
+                COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
+                    /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1 /D XRFG_FAST_COMPOSITION=${XRFG_FAST}
+                    /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                    /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}${XRFG_SUFFIX}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
+        endforeach()
+    endforeach()
+    add_custom_command(
+        OUTPUT ${XRFG_COCKPIT_DEPTH_HEADERS}
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+        ${XRFG_COCKPIT_DEPTH_COMMANDS}
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
+        VERBATIM)
     foreach(XRFG_ENTRY_NAME ClassifyStillTilesCS:fast_composition_classify DecideStillTilesCS:fast_composition_decide)
         string(REPLACE ":" ";" XRFG_ENTRY_PAIR "${XRFG_ENTRY_NAME}")
         list(GET XRFG_ENTRY_PAIR 0 XRFG_ENTRY)
@@ -417,7 +463,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
         "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
         ${XRFG_COCKPIT_MASK_HEADERS}
-        ${XRFG_FAST_COMPOSITION_HEADERS})
+        ${XRFG_FAST_COMPOSITION_HEADERS}
+        ${XRFG_COCKPIT_DEPTH_HEADERS})
     target_include_directories(xrfg_d3d12_history
         PUBLIC include "${XRFG_VULKAN_INCLUDE_DIR}"
         PRIVATE

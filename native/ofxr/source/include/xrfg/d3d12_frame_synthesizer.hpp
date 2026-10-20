@@ -214,6 +214,13 @@ struct D3D12NvidiaOpticalFlowOptions {
     // mask's same-pixel rule off: its masked pixels take the flow. 0: the
     // rule as 0031 had it, whatever the head did.
     float cockpit_parallax_limit_pixels{kCockpitParallaxLimitPixels};
+    // DCS Control (0035): [ofxr] cockpit_depth (with cockpit_mask). The
+    // compositions that read the cockpit depth (and its resample) are made
+    // only with this; a pair whose two masks carry the depth of an eye
+    // composes that eye's masked pixels by their 6DoF reprojection between
+    // the two real frames' cockpit cameras, 0034's rules where it cannot.
+    // Without it, or without depth, the composition is exactly as before.
+    bool cockpit_depth{};
 };
 
 // A second synthetic produced from the same pair, for a session that hands
@@ -376,6 +383,11 @@ public:
     // is in the world is used alone. The submission's queue waits on the GPU
     // for the frame's copy; nothing waits on the CPU. Consumed by the next
     // submission. Without one the composition is as before.
+    // DCS Control (0035): with [ofxr] cockpit_depth, a pair whose two frames
+    // carry the cockpit depth of an eye (D3D12CockpitMaskFrame::depth, the
+    // cameras in one XrSpace) composes that eye's masked pixels inside cockpit
+    // surfaces by their 6DoF reprojection (frame_synthesis.hlsl,
+    // XRFG_COCKPIT_DEPTH); every other pixel as above.
     void set_cockpit_mask(std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept;
 
     // DCS Control (0034): more synthetic destination images, after the ones

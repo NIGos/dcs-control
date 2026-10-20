@@ -76,6 +76,10 @@
 //    the old writer's header writes copy the whole block and reset the field to 0 at every commit; harmless, the old
 //    writer produces masks regardless.
 //
+// Depth companion (R69, v1 additive). With [Perception] CockpitDepthExport=1 the same pass also writes the cockpit
+// depth into Local\DcsVrCockpitDepth_v1 (dcsvr_cockpit_depth.h): same slot index, same seq (maskSeq), same commit, the
+// same fence. A mask slot whose depth was written carries slot_flags::depth (16); a v1 reader ignores the bit.
+//
 // Self-contained: <atomic>, <cstddef>, <cstdint>, <cstring>. #pragma pack(8), little-endian. The name takes the optional
 // suffix of the environment variable DCSVR_PERCEPTION_SHM_SUFFIX (as the Perception blocks; tests use it).
 #pragma once
@@ -182,6 +186,8 @@ constexpr std::uint32_t valid = 1u;          // committed, at least one view val
 constexpr std::uint32_t display_time = 2u;   // displayTime is DCS's xrEndFrame displayTime of this frame (pairable)
 constexpr std::uint32_t late_commit = 4u;    // committed at the next frame's first pass (no xrEndFrame hook): not pairable
 constexpr std::uint32_t partial = 8u;        // a configured view is missing in this frame
+constexpr std::uint32_t depth = 16u;         // R69 (v1, additive): the companion block Local\DcsVrCockpitDepth_v1
+                                             // (dcsvr_cockpit_depth.h) holds this slot's depth, same index and seq
 }  // namespace slot_flags
 namespace view_flags {
 constexpr std::uint32_t valid = 1u;          // the rect holds this frame's mask of the view

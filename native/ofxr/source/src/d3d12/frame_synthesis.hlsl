@@ -28,7 +28,17 @@ ByteAddressBuffer CursorState : register(t9);
 // rule may take, 0.875 the cockpit it may not: head translation), y how much
 // the flow's confidence is lowered for the moving focus edge (0: none; a
 // one-channel texture reads 0 there).
+// DCS Control (0035): with XRFG_COCKPIT_DEPTH=1, four channels for a pair
+// that binds the cockpit depth: z and w the current and the previous frame's
+// cockpit depth along this view's axis per cell (cockpit_mask.hlsl).
+#ifndef XRFG_COCKPIT_DEPTH
+#define XRFG_COCKPIT_DEPTH 0
+#endif
+#if XRFG_COCKPIT_DEPTH
+Texture2DArray<float4> CockpitMask : register(t10);
+#else
 Texture2DArray<float2> CockpitMask : register(t10);
+#endif
 RWTexture2D<float4> PackedColor : register(u0);
 // The NVIDIA pack is compiled twice: once for BGRA8 inputs, and once with
 // XRFG_NVIDIA_LUMA_INPUT for R8 inputs, which the engine takes as grayscale
@@ -930,7 +940,7 @@ float2 cockpit_mask_texel(float2 pixel) {
     float cell = float(4u << ((SynthesisFlags >> 6) & 3u));
     float2 relative = pixel - PreviousMappings[ViewIndex].TargetRect.xy + 0.5;
     int2 texel = int2(floor(relative / cell));
-    return CockpitMask.Load(int4(texel, int(ViewIndex), 0));
+    return CockpitMask.Load(int4(texel, int(ViewIndex), 0)).xy;
 }
 
 float cockpit_mask_at(float2 pixel) {
@@ -980,6 +990,95 @@ bool cockpit_world_vector(
     }
     return found;
 }
+
+#if XRFG_COCKPIT_DEPTH
+// DCS Control (0035): the cockpit depth (R68 Stage 1; xrfg::D3D12CockpitMaskFrame
+// depth). The cockpit is rigid and still in tracking space. The synthetic at
+// instant t is drawn in the current (B) frame's orientation from the centre
+// lerp(A, B, t) of the two frames' cockpit cameras, so B's camera sits at
+// (1 - t) * delta from it and A's at -t * delta (A's image is already mapped
+// into B's orientation: its samples are taken in rotation-mapped target
+// coordinates), delta = B - A in B's frame (GameMotionRect.xyz, per view; w 1
+// where the view has depth). A cockpit point at depth z behind a frame's
+// tangent s lies at z * (s, -1) + D from the target camera (D the frame's
+// offset) and shows at target tangent p when s = p - (D.xy + p * D.z) / z.
+// The resample (cockpit_mask.hlsl) solved that fixed point per cell and keeps
+// each frame's 1 / z of the solution (z: current frame, w: previous; positive
+// on a cockpit surface, negative at its edge, 0 none): 1 / z is affine across
+// a plane in the target image, so its bilinear value is the solution at every
+// pixel of a flat surface, and the pixel needs no iteration. Both frames'
+// samples where both have a solution and agree (0031's test of two samples);
+// one frame's alone where only it has one (the other frame shows something
+// else there: a part moved, or out of its view); never at a cockpit edge
+// (cockpit_inverse_depth): no cockpit stretched into a hole. Elsewhere 0034's
+// composition, as before.
+bool cockpit_depth_bound() {
+    return cockpit_mask_bound() && GameMotionRect.w > 0.5;
+}
+
+// A frame's inverse depth at a target pixel from its four cells (`weight`
+// its place among them): bilinear where all four hold a cockpit surface's
+// solution, else 0. Never the edge: within a mask texel of it the cells may
+// hold the cockpit's move for a pixel of the world beside it, which the two
+// frames' agreement cannot tell from the cockpit where the world is smooth.
+float cockpit_inverse_depth(float4 cells, float2 weight) {
+    float4 weights = float4((1.0 - weight.x) * weight.y, weight.x * weight.y,
+        weight.x * (1.0 - weight.y), (1.0 - weight.x) * (1.0 - weight.y));
+    return all(cells > 0.0) ? dot(cells, weights) : 0.0;
+}
+
+// The four cells around target pixel `pixel`: where to gather them, and the
+// pixel's place among them.
+float3 cockpit_depth_cells(float2 pixel, out float2 weight) {
+    float4 rect = PreviousMappings[ViewIndex].TargetRect;
+    float cell = float(4u << ((SynthesisFlags >> 6) & 3u));
+    float2 cells = max(ceil(rect.zw / cell), float2(2.0, 2.0));
+    float2 position = (pixel - rect.xy + 0.5) / cell - 0.5;
+    float2 base = floor(position);
+    weight = position - base;
+    float width, height, slices;
+    CockpitMask.GetDimensions(width, height, slices);
+    return float3(clamp(base + 1.0, float2(1.0, 1.0), cells - 1.0) / float2(width, height), float(ViewIndex));
+}
+
+// The cockpit at `pixel` from both frames' depth (`color`), or false.
+bool cockpit_depth_compose(float2 pixel, out float4 color) {
+    color = float4(0.0, 0.0, 0.0, 1.0);
+    float4 rect = PreviousMappings[ViewIndex].TargetRect;
+    float4 tangents = PreviousMappings[ViewIndex].TargetTangents;
+    float2 weight;
+    float3 at = cockpit_depth_cells(pixel, weight);
+    float inverse_current = cockpit_inverse_depth(CockpitMask.GatherBlue(LinearClamp, at), weight);
+    float inverse_previous = cockpit_inverse_depth(CockpitMask.GatherAlpha(LinearClamp, at), weight);
+    // Pixels per unit of tangent, and this pixel's tangent.
+    float2 span = float2(tangents.y - tangents.x, tangents.w - tangents.z);
+    float2 scale = rect.zw / span;
+    float2 tangent = tangents.xz + (pixel - rect.xy + 0.5) / scale;
+    float t = synthesis_fraction();
+    // Each frame's displacement in pixels: -(D.xy + p * D.z) / z.
+    float2 move = -(GameMotionRect.xy + tangent * GameMotionRect.z) * scale;
+    CameraSample current = (CameraSample)0;
+    CameraSample previous = (CameraSample)0;
+    [branch] if (inverse_current > 0.0) {
+        current = sample_current_target(pixel + move * ((1.0 - t) * inverse_current), Slice, ViewIndex);
+    }
+    [branch] if (inverse_previous > 0.0) {
+        previous = sample_previous_target(pixel - move * (t * inverse_previous), Slice, ViewIndex);
+    }
+    bool done = false;
+    if (current.valid >= 0.5 && previous.valid >= 0.5) {
+        color = lerp(previous.color, current.color, t);
+        done = sample_match(previous, current) >= 0.5;
+    } else if (current.valid >= 0.5) {
+        color = current.color;
+        done = true;
+    } else if (previous.valid >= 0.5) {
+        color = previous.color;
+        done = true;
+    }
+    return done;
+}
+#endif
 
 // DCS VR Control (0010): smooth mouse cursor. DCS draws its VR cursor as a
 // small view-locked sprite after DLSS. Flow cannot carry a sprite that moves
@@ -1341,6 +1440,55 @@ bool still_tile_pixel(FullscreenVertex input, out float4 previous_color, out flo
 #else
 #define XRFG_STILL_TILE_RETURN(input)
 #define XRFG_STILL_TILE_RETURN_TRIPLE(input)
+#endif
+
+// DCS Control (0035): the cockpit depth's pixels, ahead of the composition: a
+// masked pixel of a view with depth whose 6DoF reprojection holds
+// (cockpit_depth_compose) is that and nothing more; every other pixel is
+// composed exactly as without depth. Up front, with nothing else live, so the
+// composition below keeps its registers. Under the same conditions as the
+// composition's cockpit rule: inside the image, a pair that advances (no
+// repeated capture, no scene change); where the previous frame does not cover
+// the pixel, the current frame's alone (on a cockpit surface).
+#if XRFG_COCKPIT_DEPTH
+bool cockpit_depth_pixel(FullscreenVertex input, bool check_scene_change, out float4 color) {
+    color = float4(0.0, 0.0, 0.0, 1.0);
+    bool done = false;
+    uint2 integer_pixel = uint2(input.position.xy);
+    [branch] if (cockpit_depth_bound() && repeated_capture_flag() == 0 && integer_pixel.x < Width &&
+        integer_pixel.y < Height && Slice < ArraySize &&
+        !(check_scene_change && (FlowAuxiliary.Load(int3(1, 0, 0)) & 0x0fU) != 0)) {
+        float2 pixel = float2(integer_pixel);
+        [branch] if (cockpit_mask_at(pixel) >= 0.75) {
+            done = cockpit_depth_compose(pixel, color);
+            color = saturate(color);
+        }
+    }
+    return done;
+}
+#define XRFG_COCKPIT_DEPTH_RETURN(input, check_scene_change) \
+    { \
+        float4 depth_color; \
+        [branch] if (cockpit_depth_pixel(input, check_scene_change, depth_color)) { \
+            return depth_color; \
+        } \
+    }
+// Both synthetics of the 3X pass from depth, or neither.
+#define XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) \
+    { \
+        TripleOutputs depth_output; \
+        [branch] if (cockpit_depth_pixel(input, false, depth_output.first)) { \
+            g_synthesis_fraction = second_synthesis_fraction(); \
+            bool second = cockpit_depth_pixel(input, false, depth_output.second); \
+            g_synthesis_fraction = -1.0; \
+            [branch] if (second) { \
+                return depth_output; \
+            } \
+        } \
+    }
+#else
+#define XRFG_COCKPIT_DEPTH_RETURN(input, check_scene_change)
+#define XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input)
 #endif
 
 float4 synthesize_midpoint(
@@ -1735,6 +1883,7 @@ float4 CursorCompositePS(FullscreenVertex input) : SV_Target {
 }
 
 float4 SynthesizeMidpointPS(FullscreenVertex input) : SV_Target {
+    XRFG_COCKPIT_DEPTH_RETURN(input, true) // DCS Control (0035)
     return synthesize_midpoint(input, 1.0, false, false, false, false, false);
 }
 
@@ -1746,23 +1895,27 @@ float4 SynthesizeGameMotionMidpointPS(FullscreenVertex input) : SV_Target {
 // previous input the pack warped into the current camera (PackNvidiaFlowInput).
 float4 SynthesizeNvidiaMidpointPS(FullscreenVertex input) : SV_Target {
     XRFG_STILL_TILE_RETURN(input) // DCS Control (0033)
+    XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     return synthesize_midpoint(input, 1.0 / 32.0, true, false, false, false, true);
 }
 
 float4 SynthesizeNvidiaBidirectionalMidpointPS(
     FullscreenVertex input) : SV_Target {
     XRFG_STILL_TILE_RETURN(input) // DCS Control (0033)
+    XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     return synthesize_midpoint(input, 1.0 / 32.0, true, true, false, false, true);
 }
 
 float4 SynthesizeNvidiaFastMidpointPS(FullscreenVertex input) : SV_Target {
     XRFG_STILL_TILE_RETURN(input) // DCS Control (0033)
+    XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     return synthesize_midpoint(input, 1.0 / 32.0, true, false, true, false, true);
 }
 
 float4 SynthesizeNvidiaFastBidirectionalMidpointPS(
     FullscreenVertex input) : SV_Target {
     XRFG_STILL_TILE_RETURN(input) // DCS Control (0033)
+    XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     return synthesize_midpoint(input, 1.0 / 32.0, true, true, true, false, true);
 }
 
@@ -1785,6 +1938,7 @@ float second_synthesis_fraction() {
 
 TripleOutputs SynthesizeNvidiaTripleMidpointPS(FullscreenVertex input) {
     XRFG_STILL_TILE_RETURN_TRIPLE(input) // DCS Control (0033)
+    XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     output.first = synthesize_midpoint(input, 1.0 / 32.0, true, false, false, false, true);
     g_synthesis_fraction = second_synthesis_fraction();
@@ -1794,6 +1948,7 @@ TripleOutputs SynthesizeNvidiaTripleMidpointPS(FullscreenVertex input) {
 
 TripleOutputs SynthesizeNvidiaTripleBidirectionalMidpointPS(FullscreenVertex input) {
     XRFG_STILL_TILE_RETURN_TRIPLE(input) // DCS Control (0033)
+    XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     output.first = synthesize_midpoint(input, 1.0 / 32.0, true, true, false, false, true);
     g_synthesis_fraction = second_synthesis_fraction();
@@ -1803,6 +1958,7 @@ TripleOutputs SynthesizeNvidiaTripleBidirectionalMidpointPS(FullscreenVertex inp
 
 TripleOutputs SynthesizeNvidiaTripleFastMidpointPS(FullscreenVertex input) {
     XRFG_STILL_TILE_RETURN_TRIPLE(input) // DCS Control (0033)
+    XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     output.first = synthesize_midpoint(input, 1.0 / 32.0, true, false, true, false, true);
     g_synthesis_fraction = second_synthesis_fraction();
@@ -1812,6 +1968,7 @@ TripleOutputs SynthesizeNvidiaTripleFastMidpointPS(FullscreenVertex input) {
 
 TripleOutputs SynthesizeNvidiaTripleFastBidirectionalMidpointPS(FullscreenVertex input) {
     XRFG_STILL_TILE_RETURN_TRIPLE(input) // DCS Control (0033)
+    XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     output.first = synthesize_midpoint(input, 1.0 / 32.0, true, true, true, false, true);
     g_synthesis_fraction = second_synthesis_fraction();

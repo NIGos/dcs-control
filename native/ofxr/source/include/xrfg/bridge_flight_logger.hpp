@@ -360,6 +360,19 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     translation (the cockpit's parallax at 0.6 m over 0.5 px), c= of
     //     them with the moving focus edge's band (0-15), the largest
     //     parallax judged in 1/100 px (32-63).
+    //   result=8 (DCS Control 0035), with result=7 under [ofxr]
+    //     cockpit_depth: the cockpit depth over those 10 s. a= masked
+    //     pixels both real frames' depth reprojects (a solution on a cockpit
+    //     surface in each: the 6DoF reprojection composes them unless the two
+    //     frames disagree there), b= masked pixels without (0034's
+    //     composition: edges, moving parts, no depth), both counted per cell
+    //     of the target-view mask on the GPU; c= pairs that bound depth (0-23),
+    //     frames the consumer gave depth (24-47), the last frame's depth
+    //     lookup (48-55, xrfg::CockpitDepthLookup).
+    //   result=9 (0035), a depth handle did not open (once per generation):
+    //     a= the HRESULT, b= which slot, c= the generation.
+    //   result=10 (0035), the depth textures opened: a= the generation, b=
+    //     the atlas width (0-31) and height (32-63), c= the header flags.
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second

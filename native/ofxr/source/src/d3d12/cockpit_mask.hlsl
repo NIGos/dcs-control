@@ -29,10 +29,51 @@
 // pixels of either frame's inset outline, 1 at the outline itself), and 0
 // everywhere without it.
 
+//
+// DCS Control (0035): compiled again with XRFG_COCKPIT_DEPTH=1 for a pair
+// whose two frames carry the cockpit depth (xrfg::D3D12CockpitMaskFrame's
+// depth_texture, R16G16_FLOAT on the mask's grid: x the nearest cockpit depth
+// of the texel in metres, 0 none). The output is then four channels
+// (R16G16B16A16_FLOAT): x and y as above (y stored as the R8 target would hold
+// it), z and w per frame (current, previous; Flags bits 4 and 5, set together
+// per eye) the inverse depth, along the TARGET view's axis, of the cockpit
+// point that frame shows at this cell's direction at the synthetic's instant:
+// the 6DoF reprojection's fixed point, solved here once per cell (see
+// solve_cell) so the composition needs no iteration. The cockpit is rigid and
+// still in tracking space; the synthetic at instant t is drawn in the current
+// frame's orientation from lerp(A, B, t) of the two frames' cockpit cameras,
+// so the current camera sits at (1 - t) * delta from it and the previous one
+// at -t * delta (DepthDelta: xyz delta = B - A in the current camera's frame,
+// w t). A cockpit point at depth z behind tangent s of a frame (in the target
+// orientation: the previous frame through the rotation its mask uses; a
+// depth d along its own axis is d / -ray.z along the target's) lies at
+// z * (s, -1) + D from the target camera, D the frame's offset, and shows at
+// tangent (z * s + D.xy) / (z - D.z): the frame's tangent for target tangent
+// p is s = p - (D.xy + p * D.z) / z, z its depth at s itself. Positive: on a
+// cockpit surface (the four source texels the cockpit at about one depth);
+// negative: at its edge (the nearest of them); 0: no cockpit, or no fixed
+// point. The source tangents are the mask's own (fovTan, DCS's jittered
+// projection): a depth texel is found where the jittered render drew it, so
+// DLSS's jitter needs no correction of its own. Counted per cell (u2,
+// cumulative): masked cells with both frames' solution on a cockpit surface
+// (word 0), masked cells without (word 1). Without the define the shader is
+// 0034's.
+
+#ifndef XRFG_COCKPIT_DEPTH
+#define XRFG_COCKPIT_DEPTH 0
+#endif
+
 SamplerState LinearClamp : register(s0);
 Texture2D<float> PreviousMask : register(t0);
 Texture2D<float> CurrentMask : register(t1);
+#if XRFG_COCKPIT_DEPTH
+Texture2D<float2> PreviousDepth : register(t2);
+Texture2D<float2> CurrentDepth : register(t3);
+RWTexture2DArray<float4> TargetMask : register(u0);
+RWByteAddressBuffer DepthCounters : register(u2);
+#else
 RWTexture2DArray<float2> TargetMask : register(u0);
+#endif
 
 cbuffer CockpitMaskParameters : register(b0) {
     uint OutputWidth;
@@ -46,6 +87,8 @@ cbuffer CockpitMaskParameters : register(b0) {
     // DCS Control (0034): bit 2, the cockpit's same-pixel rule is off for
     // this eye (head translation); bit 3, the focus band (CurrentFocus and
     // PreviousFocus).
+    // DCS Control (0035): bits 4 and 5, both frames' cockpit depth (t2 the
+    // previous frame's, t3 the current one's; XRFG_COCKPIT_DEPTH only).
     uint Flags;
     uint Padding0;
     uint Padding1;
@@ -62,6 +105,10 @@ cbuffer CockpitMaskParameters : register(b0) {
     // left, right, up, down tangents.
     float4 CurrentFocus;
     float4 PreviousFocus;
+    // DCS Control (0035): xyz the cockpit camera's move from the previous
+    // frame to the current one in the current camera's frame (metres), w the
+    // synthetic's instant (XRFG_COCKPIT_DEPTH only).
+    float4 DepthDelta;
 };
 
 float3 rotate_by_quaternion(float4 quaternion, float3 input_vector) {
@@ -141,16 +188,88 @@ float focus_band(float2 tangent) {
     return width > 0.0 ? 1.0 - smoothstep(0.0, width, distance) : 0.0;
 }
 
-[numthreads(8, 8, 1)]
-void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID) {
-    if (thread_id.x >= OutputWidth || thread_id.y >= OutputHeight) {
-        return;
+#if XRFG_COCKPIT_DEPTH
+// DCS Control (0035): the four depths `z` (Gather order: x (-, +), y (+, +), z (+, -), w (-, -))
+// at `weight` within them: bilinear where all four are the cockpit at about
+// one depth (positive), else the nearest one that is (negative), else 0.
+float blend_depth(float4 z, float2 weight) {
+    float4 candidates = float4(
+        z.x > 0.0 ? z.x : 1.0e9, z.y > 0.0 ? z.y : 1.0e9, z.z > 0.0 ? z.z : 1.0e9, z.w > 0.0 ? z.w : 1.0e9);
+    float nearest = min(min(candidates.x, candidates.y), min(candidates.z, candidates.w));
+    float farthest = max(max(z.x, z.y), max(z.z, z.w));
+    float4 weights = float4((1.0 - weight.x) * weight.y, weight.x * weight.y,
+        weight.x * (1.0 - weight.y), (1.0 - weight.x) * (1.0 - weight.y));
+    float result = nearest < 1.0e8 ? -nearest : 0.0;
+    if (all(z > 0.0) && farthest <= nearest * 1.1) {
+        result = dot(z, weights);
     }
+    return result;
+}
+
+// DCS Control (0035): the cockpit depth of a frame at `tangent` (see above).
+float depth_around(Texture2D<float2> depth, float4 rect, float4 fov, float2 tangent) {
+    float left = fov.x, right = fov.y, up = fov.z, down = fov.w;
+    float result = 0.0;
+    bool usable = right > left && up > down && rect.z >= 2.0 && rect.w >= 2.0;
+    float2 fraction = usable
+        ? float2((tangent.x - left) / (right - left), (up - tangent.y) / (up - down))
+        : float2(-1.0, -1.0);
+    // Texel centres at whole numbers, from the rect's corner.
+    float2 position = fraction * rect.zw - 0.5;
+    if (usable && all(position >= -1.0) && all(position <= rect.zw)) {
+        float2 base = floor(position);
+        float width, height;
+        depth.GetDimensions(width, height);
+        // The corner the four texels share, kept inside the rect (never the
+        // next view's rect in the atlas).
+        float2 corner = clamp(rect.xy + base + 1.0, rect.xy + 1.0, rect.xy + rect.zw - 1.0);
+        result = blend_depth(depth.GatherRed(LinearClamp, corner / float2(width, height)), position - base);
+    }
+    return result;
+}
+
+// The fixed point of one frame (`previous_frame`: through the rotation, its
+// depth along the target's axis) for target tangent `tangent`, its camera at
+// `offset` from the target's: the signed inverse depth (see above), 0 none.
+float solve_cell(float2 tangent, float3 offset, bool previous_frame) {
+    float2 source = tangent;
+    float depth = 0.0;
+    float moved = 1.0e9;
+    bool settled = true;
+    // Half a target pixel, in tangent.
+    float tolerance = 0.5 * abs(TargetTangents.y - TargetTangents.x) / max(TargetRect.z, 1.0);
+    [unroll] for (uint step = 0; step < 4; ++step) {
+        float z = 0.0;
+        if (previous_frame) {
+            float3 ray = rotate_by_quaternion(TargetToPrevious, float3(source, -1.0));
+            z = ray.z < -1.0e-5
+                ? depth_around(PreviousDepth, PreviousRect, PreviousFov, ray.xy / -ray.z) / -ray.z
+                : 0.0;
+        } else {
+            z = depth_around(CurrentDepth, CurrentRect, CurrentFov, source);
+        }
+        settled = settled && z != 0.0;
+        depth = z;
+        float magnitude = max(abs(z), 1.0e-3);
+        float2 next = tangent - (offset.xy + tangent * offset.z) / magnitude;
+        moved = length(next - source);
+        source = settled ? next : source;
+    }
+    return settled && moved <= tolerance ? 1.0 / depth : 0.0;
+}
+
+groupshared uint g_depth_cells;
+groupshared uint g_fallback_cells;
+#endif
+
+// The resampled mask of the cell `cell` of this view: x the mask, y the focus
+// band; `tangent` its direction.
+float2 resample_cell(uint2 cell, out float2 tangent) {
     // The centre of the cell, in the target's pixel coordinates (a pixel's
     // own coordinate is its centre, as in frame_synthesis.hlsl).
-    float2 pixel = TargetRect.xy + (float2(thread_id.xy) + 0.5) * float(Cell) - 0.5;
+    float2 pixel = TargetRect.xy + (float2(cell) + 0.5) * float(Cell) - 0.5;
     float2 uv = (pixel - TargetRect.xy + 0.5) / max(TargetRect.zw, float2(1.0, 1.0));
-    float2 tangent = float2(
+    tangent = float2(
         lerp(TargetTangents.x, TargetTangents.y, uv.x),
         lerp(TargetTangents.z, TargetTangents.w, uv.y));
     float2 value = float2(0.0, 0.0);
@@ -169,6 +288,58 @@ void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID) {
     [branch] if ((Flags & 8u) != 0u) {
         band = focus_band(tangent);
     }
-    TargetMask[uint3(thread_id.xy, Slice)] =
-        float2(value.x > 0.0 ? cockpit : (value.y > 0.0 ? 0.5 : 0.0), band);
+    return float2(value.x > 0.0 ? cockpit : (value.y > 0.0 ? 0.5 : 0.0), band);
 }
+
+#if XRFG_COCKPIT_DEPTH
+[numthreads(8, 8, 1)]
+void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
+    if (group_index == 0u) {
+        g_depth_cells = 0u;
+        g_fallback_cells = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (thread_id.x < OutputWidth && thread_id.y < OutputHeight) {
+        float2 tangent;
+        float2 mask = resample_cell(thread_id.xy, tangent);
+        float current_depth = 0.0;
+        float previous_depth = 0.0;
+        bool depth = (Flags & 48u) == 48u;
+        // Only where the composition reads it: the masked cells and the
+        // cells next to them (whose texels its bilinear reads reach).
+        [branch] if (depth && mask.x > 0.0) {
+            float t = DepthDelta.w;
+            current_depth = solve_cell(tangent, (1.0 - t) * DepthDelta.xyz, false);
+            previous_depth = solve_cell(tangent, -t * DepthDelta.xyz, true);
+        }
+        // The band as the R8 target holds it: the same composition as 0034.
+        TargetMask[uint3(thread_id.xy, Slice)] = float4(
+            mask.x, round(saturate(mask.y) * 255.0) / 255.0, current_depth, previous_depth);
+        if (depth && mask.x >= 0.75) {
+            if (current_depth > 0.0 && previous_depth > 0.0) {
+                InterlockedAdd(g_depth_cells, 1u);
+            } else {
+                InterlockedAdd(g_fallback_cells, 1u);
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (group_index == 0u) {
+        if (g_depth_cells != 0u) {
+            DepthCounters.InterlockedAdd(0u, g_depth_cells);
+        }
+        if (g_fallback_cells != 0u) {
+            DepthCounters.InterlockedAdd(4u, g_fallback_cells);
+        }
+    }
+}
+#else
+[numthreads(8, 8, 1)]
+void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID) {
+    if (thread_id.x >= OutputWidth || thread_id.y >= OutputHeight) {
+        return;
+    }
+    float2 tangent;
+    TargetMask[uint3(thread_id.xy, Slice)] = resample_cell(thread_id.xy, tangent);
+}
+#endif

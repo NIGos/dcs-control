@@ -6,8 +6,12 @@
 // the release fence, staleness, generation and adapter changes, the copy
 // stall, and the reader heartbeat (stored while consuming, stopped on a stall
 // and at the end).
+// DCS Control (0035): and the cockpit depth companion beside it (the same
+// fence handle): pairing by slot, seq and generation, the late commit, the
+// idle and other-fence headers, both heartbeats, and [ofxr] cockpit_depth.
 
 #include "xrfg/cockpit_mask.hpp"
+#include "xrfg/dcsvr_cockpit_depth.h"
 #include "xrfg/dcsvr_cockpit_mask.h"
 #include "xrfg/implicit_layer.hpp"
 
@@ -34,6 +38,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 namespace cm = dcsvr_cockpit_mask;
+namespace cd = dcsvr_cockpit_depth;
 
 void require(bool condition, const std::string& message) {
     if (!condition) {
@@ -100,12 +105,14 @@ public:
 
     // Uploads `bytes` (kAtlasWidth x kAtlasHeight) into an R8 texture in COMMON,
     // or reads one back.
-    void upload(ID3D12Resource* texture, const std::vector<std::uint8_t>& bytes) {
-        transfer(texture, const_cast<std::vector<std::uint8_t>*>(&bytes), true);
+    // DCS Control (0035): `texel_bytes` per texel (4 for the depth's
+    // R16G16_FLOAT).
+    void upload(ID3D12Resource* texture, const std::vector<std::uint8_t>& bytes, UINT texel_bytes = 1) {
+        transfer(texture, const_cast<std::vector<std::uint8_t>*>(&bytes), true, kAtlasWidth * texel_bytes);
     }
-    std::vector<std::uint8_t> readback(ID3D12Resource* texture) {
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(kAtlasWidth) * kAtlasHeight);
-        transfer(texture, &bytes, false);
+    std::vector<std::uint8_t> readback(ID3D12Resource* texture, UINT texel_bytes = 1) {
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(kAtlasWidth) * kAtlasHeight * texel_bytes);
+        transfer(texture, &bytes, false, kAtlasWidth * texel_bytes);
         return bytes;
     }
 
@@ -116,7 +123,7 @@ public:
     HANDLE event{};
 
 private:
-    void transfer(ID3D12Resource* texture, std::vector<std::uint8_t>* bytes, bool to_texture) {
+    void transfer(ID3D12Resource* texture, std::vector<std::uint8_t>* bytes, bool to_texture, UINT row_bytes) {
         const D3D12_RESOURCE_DESC description = texture->GetDesc();
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
         UINT rows = 0;
@@ -142,7 +149,7 @@ private:
             require_hresult(staging->Map(0, nullptr, reinterpret_cast<void**>(&mapped)), "Map(upload)");
             for (UINT y = 0; y < rows; ++y) {
                 std::memcpy(mapped + layout.Offset + static_cast<std::size_t>(y) * layout.Footprint.RowPitch,
-                    bytes->data() + static_cast<std::size_t>(y) * kAtlasWidth, kAtlasWidth);
+                    bytes->data() + static_cast<std::size_t>(y) * row_bytes, row_bytes);
             }
             staging->Unmap(0, nullptr);
         }
@@ -176,8 +183,8 @@ private:
             std::uint8_t* mapped = nullptr;
             require_hresult(staging->Map(0, nullptr, reinterpret_cast<void**>(&mapped)), "Map(readback)");
             for (UINT y = 0; y < rows; ++y) {
-                std::memcpy(bytes->data() + static_cast<std::size_t>(y) * kAtlasWidth,
-                    mapped + layout.Offset + static_cast<std::size_t>(y) * layout.Footprint.RowPitch, kAtlasWidth);
+                std::memcpy(bytes->data() + static_cast<std::size_t>(y) * row_bytes,
+                    mapped + layout.Offset + static_cast<std::size_t>(y) * layout.Footprint.RowPitch, row_bytes);
             }
             staging->Unmap(0, nullptr);
         }
@@ -374,6 +381,156 @@ private:
     std::uint64_t mask_seq_{};
     int next_slot_{};
 };
+
+// DCS Control (0035): the depth companion as the engine module shares it:
+// its own block and R16G16_FLOAT slot atlases (NT handles of this process),
+// the mask producer's fence handle (one fence), committed into the slot the
+// mask producer just used, with its seq and generation.
+class FakeDepthProducer final {
+public:
+    FakeDepthProducer(Gpu& gpu, const std::wstring& suffix, const FakeProducer& mask) : gpu_(gpu) {
+        const std::wstring name = std::wstring(cd::block_name) + suffix;
+        mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, name.c_str());
+        require(mapping_ != nullptr, "depth producer: CreateFileMappingW");
+        block_ = static_cast<cd::Header*>(MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, 4096));
+        require(block_ != nullptr, "depth producer: MapViewOfFile");
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC description{};
+        description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        description.Width = kAtlasWidth;
+        description.Height = kAtlasHeight;
+        description.DepthOrArraySize = 1;
+        description.MipLevels = 1;
+        description.Format = DXGI_FORMAT_R16G16_FLOAT;
+        description.SampleDesc.Count = 1;
+        for (int index = 0; index < cd::slot_count; ++index) {
+            require_hresult(gpu_.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &description,
+                                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(textures_[index].GetAddressOf())),
+                "depth producer: slot texture");
+            require_hresult(gpu_.device->CreateSharedHandle(
+                                textures_[index].Get(), nullptr, GENERIC_ALL, nullptr, &handles_[index]),
+                "depth producer: texture handle");
+        }
+        header_.magic = cd::block_magic;
+        header_.version = cd::block_version;
+        header_.structSize = sizeof(cd::Header);
+        header_.flags = cd::header_flags::active | cd::header_flags::fence | cd::header_flags::reader_heartbeat |
+            cd::header_flags::shares_mask_fence;
+        header_.generation = mask.header_.generation;
+        header_.slotCount = cd::slot_count;
+        header_.format = cd::format_r16g16_float;
+        header_.atlasW = kAtlasWidth;
+        header_.atlasH = kAtlasHeight;
+        header_.ownerPid = GetCurrentProcessId();
+        header_.adapterLuid = mask.header_.adapterLuid;
+        for (int index = 0; index < cd::slot_count; ++index) {
+            header_.textureHandle[index] = reinterpret_cast<std::uintptr_t>(handles_[index]);
+        }
+        header_.fenceHandle = mask.header_.fenceHandle;
+        header_.qpcFrequency = qpc_frequency();
+        header_.revision = cd::contract_revision;
+        publish();
+    }
+    ~FakeDepthProducer() {
+        for (HANDLE handle : handles_) {
+            if (handle != nullptr) {
+                CloseHandle(handle);
+            }
+        }
+        if (block_ != nullptr) {
+            UnmapViewOfFile(block_);
+        }
+        if (mapping_ != nullptr) {
+            CloseHandle(mapping_);
+        }
+    }
+    FakeDepthProducer(const FakeDepthProducer&) = delete;
+    FakeDepthProducer& operator=(const FakeDepthProducer&) = delete;
+
+    // The depth of the mask producer's last commit (its slot, seq and
+    // display time), each eye posed: eye e at x = -0.03 + 0.06 e, turned 90
+    // degrees about y, the world camera 13 mm from the cockpit's along the
+    // eye's x (the dual camera); and the mask slot's depth bit set. Before
+    // the mask producer signals.
+    void commit(FakeProducer& mask,
+        std::uint32_t slot_flags = cd::slot_flags::valid | cd::slot_flags::display_time | cd::slot_flags::poses) {
+        const int slot = static_cast<int>(mask.header_.newestSlot);
+        const cm::MaskSlot& mask_slot = mask.header_.slot[slot];
+        pattern_.assign(static_cast<std::size_t>(kAtlasWidth) * kAtlasHeight * 4U, 0);
+        for (std::size_t texel = 0; texel < pattern_.size() / 4U; ++texel) {
+            // 0.5 m (half 0x3800) on every third texel, 65504 (0x7bff) behind.
+            const std::uint16_t nearest = texel % 3U == 0 ? 0x3800U : 0U;
+            const std::uint16_t farthest = 0x7bffU;
+            std::memcpy(&pattern_[texel * 4U], &nearest, 2);
+            std::memcpy(&pattern_[texel * 4U + 2U], &farthest, 2);
+        }
+        gpu_.upload(textures_[slot].Get(), pattern_, 4);
+        cd::DepthSlot& record = header_.slot[slot];
+        record = {};
+        record.seq = mask_slot.maskSeq;
+        record.engineFrame = mask_slot.engineFrame;
+        record.displayTime = mask_slot.displayTime;
+        record.qpcCommit = qpc_now();
+        record.flags = slot_flags;
+        record.viewMask = mask_slot.viewMask & 3U;
+        record.xrSpace = 0x1234;
+        const float half = std::sqrt(0.5F);
+        for (int view = 0; view < 2; ++view) {
+            cd::DepthView& entry = record.view[view];
+            const cm::MaskView& grid = mask_slot.view[view];
+            entry.flags = (record.viewMask & (1U << view)) != 0
+                ? cd::view_flags::valid | cd::view_flags::same_grid_as_mask | cd::view_flags::pose |
+                    cd::view_flags::jitter | cd::view_flags::dual_camera | cd::view_flags::boost
+                : 0U;
+            entry.x = grid.x;
+            entry.y = grid.y;
+            entry.w = grid.w;
+            entry.h = grid.h;
+            entry.srcW = grid.srcW;
+            entry.srcH = grid.srcH;
+            entry.divisor = grid.divisor;
+            std::memcpy(entry.fovTan, grid.fovTan, sizeof(entry.fovTan));
+            entry.boostShiftM = view == 0 ? -0.013F : 0.013F;
+            entry.worldMinusCockpitM[0] = entry.boostShiftM;
+            entry.jitterPx[0] = 0.25F;
+            entry.jitterPx[1] = -0.375F;
+            entry.poseOrientation[1] = half;
+            entry.poseOrientation[3] = half;
+            entry.posePosition[0] = -0.03F + 0.06F * static_cast<float>(view);
+            entry.posePosition[1] = 1.2F;
+            entry.xrFov[0] = -0.8F;
+            entry.xrFov[1] = 0.8F;
+            entry.xrFov[2] = 0.7F;
+            entry.xrFov[3] = -0.7F;
+        }
+        header_.newestSeq = record.seq;
+        header_.newestSlot = static_cast<std::uint32_t>(slot);
+        publish();
+        // The engine writes the depth header before the mask header.
+        mask.header_.slot[slot].flags |= cm::slot_flags::depth;
+        mask.publish();
+    }
+
+    void publish() {
+        header_.heartbeatQpc = qpc_now();
+        cd::seqlock_write(block_, header_);
+    }
+    std::uint64_t reader_heartbeat() const {
+        return cd::reader_heartbeat_of(block_).load(std::memory_order_acquire);
+    }
+
+    cd::Header header_{};
+    std::vector<std::uint8_t> pattern_;
+
+private:
+    Gpu& gpu_;
+    HANDLE mapping_{};
+    cd::Header* block_{};
+    std::array<ComPtr<ID3D12Resource>, cd::slot_count> textures_{};
+    std::array<HANDLE, cd::slot_count> handles_{};
+};
+
 
 std::wstring test_suffix(const wchar_t* name) {
     return std::wstring(L"_xrfg_test_") + name + L"_" + std::to_wstring(GetCurrentProcessId());
@@ -608,6 +765,177 @@ void test_focus_views_and_counters(Gpu& gpu) {
     std::cout << "cockpit mask: the focus insets' tangents and the pair counters\n";
 }
 
+// DCS Control (0035): the depth of a frame comes with its mask when both
+// producers committed it (same slot, seq, generation; one fence: the copy
+// waits once), with each eye's cockpit camera (DCS's pose less the dual
+// camera's shift) and jitter; anything else is that frame without depth, its
+// mask as before. Both reader heartbeats are stored, and cleared at the end.
+void test_depth_pairing_and_heartbeats(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"depth");
+    FakeProducer producer(gpu, suffix);
+    FakeDepthProducer depth(gpu, suffix, producer);
+    auto options = test_options(suffix);
+    options.cockpit_depth = true;
+    {
+        xrfg::CockpitMaskConsumer consumer;
+        std::vector<std::int64_t> logged;
+        require_hresult(consumer.initialize(gpu.device.Get(),
+                            [&logged](std::int64_t code, std::uint64_t, std::uint64_t, std::uint64_t) {
+                                logged.push_back(code);
+                            },
+                            options),
+            "consumer initialize");
+        std::uint64_t seq = producer.commit(6000, 255);
+        depth.commit(producer);
+        auto frame = consumer.acquire(6000);
+        require(frame != nullptr && frame->depth && frame->depth_texture != nullptr,
+            "depth: a paired frame carries its depth");
+        require(consumer.stats().depth_last == xrfg::CockpitDepthLookup::paired && consumer.stats().depth_paired == 1,
+            "depth: reported paired");
+        require(producer.reader_heartbeat() != 0 && depth.reader_heartbeat() != 0,
+            "depth: both reader heartbeats are stored");
+        require(frame->depth_space == 0x1234, "depth: the XrSpace of the poses");
+        // Eye 0: at x -0.03, turned 90 degrees about y (its +x is tracking
+        // -z), the world camera 13 mm from the cockpit's along its -x
+        // (tracking +z): the cockpit camera sits at z -0.013.
+        const xrfg::D3D12CockpitDepthView& left = frame->depth_views[0];
+        require(left.valid && std::abs(left.cockpit_position.x + 0.03F) < 1.0e-5F &&
+                std::abs(left.cockpit_position.y - 1.2F) < 1.0e-5F &&
+                std::abs(left.cockpit_position.z + 0.013F) < 1.0e-5F,
+            "depth: the cockpit camera is DCS's pose less the dual camera's shift");
+        require(left.jitter_known && left.jitter_px[0] == 0.25F && left.jitter_px[1] == -0.375F,
+            "depth: the jitter is carried");
+        // The cockpit camera's move from the left eye's camera to the right
+        // one's (tracking +0.06 x, +0.026 z), in the right camera's frame
+        // (turned 90 degrees about y: its +z is tracking +x, its +x tracking
+        // -z).
+        xrfg::Vec3 delta{};
+        require(xrfg::cockpit_camera_delta(frame->depth_views[0], frame->depth_views[1], delta) &&
+                std::abs(delta.x + 0.026F) < 1.0e-4F && std::abs(delta.z - 0.06F) < 1.0e-4F &&
+                std::abs(delta.y) < 1.0e-5F,
+            "depth: the camera move in the current camera's frame");
+        // One fence: the copy waits for the mask's seq, then holds both.
+        Sleep(50);
+        require(frame->ready_fence->GetCompletedValue() < frame->ready_value,
+            "depth: the copy waits for the shared fence");
+        producer.signal(seq);
+        gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+        require(gpu.readback(frame->depth_texture.Get(), 4) == depth.pattern_, "depth: the copy holds the slot");
+        require(gpu.readback(frame->texture.Get()) == producer.last_pattern_, "depth: the mask copy is unchanged");
+        gpu.wait(producer.release_fence_.Get(), seq);
+        frame.reset();
+
+        const auto expect_no_depth = [&](xrfg::CockpitDepthLookup reason, const char* what) {
+            require(consumer.stats().depth_last == reason, std::string("depth: ") + what + " is not reported");
+        };
+        // Another seq in the same slot: not this frame's depth.
+        seq = producer.commit(6100, 255);
+        depth.commit(producer);
+        depth.header_.slot[producer.header_.newestSlot].seq = seq + 7;
+        depth.publish();
+        auto unpaired = consumer.acquire(6100);
+        require(unpaired != nullptr && !unpaired->depth, "depth: another seq gives the mask alone");
+        expect_no_depth(xrfg::CockpitDepthLookup::unpaired, "a seq mismatch");
+        unpaired.reset(); // the ring holds six
+        producer.signal(seq);
+        // A late commit: no poses.
+        seq = producer.commit(6200, 255);
+        depth.commit(producer, cd::slot_flags::valid | cd::slot_flags::display_time | cd::slot_flags::late_commit);
+        auto late = consumer.acquire(6200);
+        require(late != nullptr && !late->depth, "depth: a late commit gives the mask alone");
+        expect_no_depth(xrfg::CockpitDepthLookup::late_commit, "a late commit");
+        late.reset(); // the ring holds six
+        producer.signal(seq);
+        // The mask slot without the depth bit.
+        seq = producer.commit(6300, 255);
+        depth.commit(producer);
+        producer.header_.slot[producer.header_.newestSlot].flags &= ~cm::slot_flags::depth;
+        producer.publish();
+        auto unflagged = consumer.acquire(6300);
+        require(unflagged != nullptr && !unflagged->depth, "depth: a mask slot without the depth bit");
+        expect_no_depth(xrfg::CockpitDepthLookup::unpaired, "a mask slot without the bit");
+        unflagged.reset(); // the ring holds six
+        producer.signal(seq);
+        // Another generation than the mask's.
+        seq = producer.commit(6400, 255);
+        depth.header_.generation += 1;
+        depth.commit(producer);
+        auto other_generation = consumer.acquire(6400);
+        require(other_generation != nullptr && !other_generation->depth, "depth: another generation");
+        expect_no_depth(xrfg::CockpitDepthLookup::generation_mismatch, "another generation");
+        depth.header_.generation -= 1;
+        other_generation.reset(); // the ring holds six
+        producer.signal(seq);
+        // Another fence than the mask's.
+        seq = producer.commit(6500, 255);
+        depth.header_.fenceHandle += 4;
+        depth.commit(producer);
+        auto other_fence = consumer.acquire(6500);
+        require(other_fence != nullptr && !other_fence->depth, "depth: another fence");
+        expect_no_depth(xrfg::CockpitDepthLookup::fence_mismatch, "another fence");
+        depth.header_.fenceHandle -= 4;
+        other_fence.reset(); // the ring holds six
+        producer.signal(seq);
+        // Idle (a heartbeat not fresh at the producer).
+        seq = producer.commit(6600, 255);
+        depth.header_.flags |= cd::header_flags::idle;
+        depth.commit(producer);
+        auto idle = consumer.acquire(6600);
+        require(idle != nullptr && !idle->depth, "depth: an idle producer");
+        expect_no_depth(xrfg::CockpitDepthLookup::idle, "an idle producer");
+        depth.header_.flags &= ~cd::header_flags::idle;
+        idle.reset(); // the ring holds six
+        producer.signal(seq);
+        // And paired again.
+        seq = producer.commit(6700, 255);
+        depth.commit(producer);
+        auto again = consumer.acquire(6700);
+        require(again != nullptr && again->depth, "depth: paired again");
+        producer.signal(seq);
+        gpu.wait(again->ready_fence.Get(), again->ready_value);
+        require(consumer.stats().depth_misses == 6 && consumer.stats().depth_generations_opened == 1,
+            "depth: the misses and the generation opened");
+        require(std::find(logged.begin(), logged.end(), 10) != logged.end(), "depth: the textures opened (result=10)");
+    }
+    require(producer.reader_heartbeat() == 0 && depth.reader_heartbeat() == 0,
+        "depth: both heartbeats are cleared when the consumer goes");
+
+    // [ofxr] cockpit_depth off: the depth block is not even opened.
+    {
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(), {}, test_options(suffix)), "consumer initialize");
+        const std::uint64_t seq = producer.commit(6800, 255);
+        depth.commit(producer);
+        auto frame = consumer.acquire(6800);
+        require(frame != nullptr && !frame->depth, "depth off: the mask alone");
+        require(consumer.stats().depth_last == xrfg::CockpitDepthLookup::off && depth.reader_heartbeat() == 0,
+            "depth off: no depth heartbeat");
+        producer.signal(seq);
+        gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+    }
+    std::cout << "cockpit depth: pairing (slot, seq, generation, fence), late commits, idle, both heartbeats\n";
+}
+
+// DCS Control (0035): with [ofxr] cockpit_depth but no depth block (the
+// export off), masks come as before.
+void test_depth_without_block(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"nodepth");
+    FakeProducer producer(gpu, suffix);
+    auto options = test_options(suffix);
+    options.cockpit_depth = true;
+    xrfg::CockpitMaskConsumer consumer;
+    require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+    const std::uint64_t seq = producer.commit(7000, 255);
+    producer.signal(seq);
+    auto frame = consumer.acquire(7000);
+    require(frame != nullptr && !frame->depth && consumer.stats().depth_last == xrfg::CockpitDepthLookup::no_block,
+        "no depth block: the mask alone");
+    gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+    require(gpu.readback(frame->texture.Get()) == producer.last_pattern_, "no depth block: the mask copy");
+    std::cout << "cockpit depth: no depth block, masks as before\n";
+}
+
+
 // DCS Control (0034): the cockpit's parallax between two real frames
 // (xrfg::cockpit_parallax_pixels) and the focus edge's move
 // (xrfg::focus_edge_motion_pixels).
@@ -687,6 +1015,12 @@ void test_ini() {
     const bool fast_missing = xrfg::implicit_layer::read_fast_composition(directory);
     // DCS Control (0034): and [ofxr] lazy_synthetic_slot, on unless 0.
     const bool lazy_missing = xrfg::implicit_layer::read_lazy_synthetic_slot(directory);
+    // DCS Control (0035): and [ofxr] cockpit_depth, off unless 1.
+    const bool depth_missing = xrfg::implicit_layer::read_cockpit_depth(directory);
+    write("[ofxr]\ncockpit_depth=1\n");
+    const bool depth_on = xrfg::implicit_layer::read_cockpit_depth(directory);
+    write("[ofxr]\ncockpit_depth=0\n");
+    const bool depth_off = xrfg::implicit_layer::read_cockpit_depth(directory);
     write("[ofxr]\ncockpit_mask=1\nnvidia_occlusion_aware=3\nfast_composition=1\n");
     const bool on = xrfg::implicit_layer::read_cockpit_mask(directory);
     const auto level = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
@@ -718,6 +1052,8 @@ void test_ini() {
     require(level == 3 && out_of_range == 0, "ini: nvidia_occlusion_aware takes 3");
     require(!fast_missing && fast_on && !fast_off && !xrfg::implicit_layer::read_fast_composition({}),
         "ini: fast_composition is 1 on, off otherwise");
+    require(!depth_missing && depth_on && !depth_off && !xrfg::implicit_layer::read_cockpit_depth({}),
+        "ini: cockpit_depth is 1 on, off otherwise"); // DCS Control (0035)
     std::cout << "cockpit mask: [ofxr] cockpit_mask and nvidia_occlusion_aware=3 read\n";
 }
 
@@ -732,6 +1068,8 @@ int main() {
         test_pairing_gpu_wait_release_and_heartbeat(gpu);
         test_heartbeat_is_throttled(gpu);
         test_focus_views_and_counters(gpu); // DCS Control (0034)
+        test_depth_pairing_and_heartbeats(gpu); // DCS Control (0035)
+        test_depth_without_block(gpu); // DCS Control (0035)
         test_stall_stops_the_heartbeat(gpu);
         std::cout << "cockpit mask consumer tests passed\n";
         return 0;

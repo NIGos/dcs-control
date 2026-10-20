@@ -5281,7 +5281,10 @@ XrResult layer_create_session_impl(
         // DCS Control (0033): fixed for the session.
         xrfg::implicit_layer::read_fast_composition(current_layer_directory()),
         // DCS Control (0034): fixed for the session.
-        xrfg::implicit_layer::read_cockpit_parallax_limit(current_layer_directory())};
+        xrfg::implicit_layer::read_cockpit_parallax_limit(current_layer_directory()),
+        // DCS Control (0035): fixed for the session (with cockpit_mask).
+        xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()) &&
+            xrfg::implicit_layer::read_cockpit_depth(current_layer_directory())};
     // One display period of extra depth, bought with one display period of
     // latency: every synthetic is held until it is a period old, so synthesis
     // gets a period to finish instead of the gap the game leaves. On by
@@ -12473,12 +12476,17 @@ struct PreparedProjectionFrame {
         if (!session.cockpit_mask && !session.cockpit_mask_tried && session.d3d12_device) {
             session.cockpit_mask_tried = true;
             auto created = std::make_shared<xrfg::CockpitMaskConsumer>();
+            // DCS Control (0035): and the depth companion with [ofxr]
+            // cockpit_depth.
+            xrfg::CockpitMaskConsumerOptions consumer_options{};
+            consumer_options.cockpit_depth = session.nvidia_options.cockpit_depth;
             const HRESULT result = created->initialize(
                 session.d3d12_device.Get(),
                 [](std::int64_t code, std::uint64_t a, std::uint64_t b, std::uint64_t c) {
                     xrfg::bridge_flight_logger().event(
                         xrfg::BridgeFlightOperation::cockpit_mask, code, a, b, c);
-                });
+                },
+                consumer_options);
             if (SUCCEEDED(result)) {
                 session.cockpit_mask = std::move(created);
             } else {
@@ -13572,7 +13580,8 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         state->nvidia_options.occlusion_aware, // DCS Control (0030): the session's
         state->nvidia_options.cockpit_mask, // DCS Control (0031): the session's
         state->nvidia_options.fast_composition, // DCS Control (0033): the session's
-        state->nvidia_options.cockpit_parallax_limit_pixels}; // DCS Control (0034): the session's
+        state->nvidia_options.cockpit_parallax_limit_pixels, // DCS Control (0034): the session's
+        state->nvidia_options.cockpit_depth}; // DCS Control (0035): the session's
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||

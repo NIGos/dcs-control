@@ -173,6 +173,13 @@ struct ConfiguredNvidiaOptions {
 // (0) by default and when the key is missing. Read once per session.
 [[nodiscard]] bool read_cockpit_mask(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0035). `[ofxr] cockpit_depth`: with cockpit_mask, also read the
+// cockpit depth DCS Control's engine module shares beside the mask
+// (Local\DcsVrCockpitDepth_v1) and compose the cockpit by its 6DoF
+// reprojection between the two real frames. Off (0) by default and when the
+// key is missing. Read once per session.
+[[nodiscard]] bool read_cockpit_depth(
+    const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0034). `[ofxr] lazy_synthetic_slot`: adaptive 2X/3X at the
 // shallow depth makes the synthetic ring's second slot (one more private
 // swapchain per application swapchain) only when 3X, or adaptive cadence's

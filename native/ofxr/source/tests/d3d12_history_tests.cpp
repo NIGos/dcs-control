@@ -5333,6 +5333,13 @@ int main() {
             std::cout << "D3D12 NVIDIA occlusion quality tests passed\n";
             return 0;
         }
+        // DCS Control (0035): the cockpit depth's GPU cost.
+        if (GetEnvironmentVariableA("XRFG_TEST_COCKPIT_DEPTH_BENCH", nullptr, 0)) {
+            D3D12WarpFixture bench_fixture(true);
+            bench_cockpit_depth_composition(bench_fixture, 5424, 5356);
+            bench_fixture.require_no_debug_errors();
+            return 0;
+        }
         if (GetEnvironmentVariableA("XRFG_TEST_OCCLUSION_BENCH", nullptr, 0)) {
             D3D12WarpFixture bench_fixture(true);
             // DCS Control (0031): and level 3, and the cockpit mask's own
@@ -5390,6 +5397,7 @@ int main() {
         test_in_place_history_matches_copies(fixture); // DCS VR Control (0008)
         test_visibility_mask_draws_only_the_visible_area(fixture); // 0008
         test_cockpit_mask_composition(fixture); // DCS Control (0031)
+        test_cockpit_depth_composition(fixture); // DCS Control (0035)
         test_focus_edge_band(fixture); // DCS Control (0034)
         test_synthesis_on_a_dedicated_queue(fixture);
         test_double_wide_single_slice_views(fixture);
@@ -5468,6 +5476,9 @@ int main() {
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
             test_cockpit_mask_composition( // DCS Control (0031)
+                nvidia_fixture,
+                xrfg::D3D12OpticalFlowBackend::nvidia);
+            test_cockpit_depth_composition( // DCS Control (0035)
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
             test_focus_edge_band( // DCS Control (0034)

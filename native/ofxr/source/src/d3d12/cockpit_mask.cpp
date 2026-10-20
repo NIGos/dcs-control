@@ -8,7 +8,17 @@
 // slot is free again as soon as the copy has run (and the release fence, when
 // the producer offers one, tells it exactly when).
 
+//
+// DCS Control (0035): with [ofxr] cockpit_depth the depth companion
+// (Local\DcsVrCockpitDepth_v1, R68 Stage 1) the same way: its block opened
+// once the mask's is, its reader heartbeat stored beside the mask's, its slot
+// paired with the mask slot already chosen (same index, seq and generation)
+// and copied on the same queue in the same list, after the same wait (one
+// fence covers both) and before the same release. Anything missing or failed
+// is that frame without depth: its mask alone.
+
 #include "xrfg/cockpit_mask.hpp"
+#include "xrfg/dcsvr_cockpit_depth.h"
 #include "xrfg/dcsvr_cockpit_mask.h"
 
 #include <windows.h>
@@ -24,6 +34,7 @@ namespace xrfg {
 
 using Microsoft::WRL::ComPtr;
 namespace cm = dcsvr_cockpit_mask;
+namespace cd = dcsvr_cockpit_depth; // DCS Control (0035)
 
 void D3D12CockpitMaskFrame::note_reader(ID3D12Fence* fence, std::uint64_t value) noexcept {
     if (fence == nullptr || value == 0) {
@@ -79,6 +90,16 @@ constexpr std::uint64_t kStatsLogMilliseconds = 10000;
 // The reader heartbeat (R67): "masks wanted", the header's reader_heartbeat().
 void store_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
     cm::reader_heartbeat(static_cast<cm::Header*>(block), qpc);
+}
+
+// DCS Control (0035): "depth wanted", the depth header's own.
+void store_depth_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
+    cd::reader_heartbeat(static_cast<cd::Header*>(block), qpc);
+}
+
+[[nodiscard]] bool finite4(const float (&values)[4]) noexcept {
+    return std::isfinite(values[0]) && std::isfinite(values[1]) && std::isfinite(values[2]) &&
+        std::isfinite(values[3]);
 }
 
 }  // namespace
@@ -155,8 +176,41 @@ struct CockpitMaskConsumer::Impl {
         std::make_shared<CockpitMaskPairCounters>();
     mutable std::mutex mutex;
 
+    // DCS Control (0035): the depth companion, opened only with
+    // options.cockpit_depth and once the mask's block is.
+    struct DepthOpened {
+        std::uint32_t generation{};
+        std::array<ComPtr<ID3D12Resource>, cd::slot_count> textures{};
+        std::uint32_t atlas_width{};
+        std::uint32_t atlas_height{};
+        std::uint64_t last_use_copy_value{};
+    };
+    // What one frame's depth pairing found: the producer's slot texture to
+    // copy and the eyes' views, or why there is none.
+    struct DepthPairing {
+        CockpitDepthLookup result{CockpitDepthLookup::none};
+        ID3D12Resource* source{};
+        std::array<D3D12CockpitDepthView, 2> views{};
+        std::uint64_t space{};
+    };
+    std::wstring depth_name;
+    HANDLE depth_mapping{};
+    const cd::Header* depth_block{};
+    void* depth_writable_block{};
+    std::int64_t depth_last_heartbeat_qpc{};
+    std::uint64_t depth_next_open_ms{};
+    std::optional<DepthOpened> depth_opened;
+    std::vector<DepthOpened> depth_retired;
+    std::uint32_t depth_open_failure_logged_generation{};
+
     ~Impl() {
         stop_heartbeat();
+        if (depth_block != nullptr) { // DCS Control (0035)
+            UnmapViewOfFile(depth_block);
+        }
+        if (depth_mapping != nullptr) {
+            CloseHandle(depth_mapping);
+        }
         if (block != nullptr) {
             UnmapViewOfFile(block);
         }
@@ -201,6 +255,11 @@ struct CockpitMaskConsumer::Impl {
             ++stats.heartbeats_stopped;
         }
         last_heartbeat_qpc = 0;
+        // DCS Control (0035): and "no depth wanted".
+        if (depth_writable_block != nullptr && depth_last_heartbeat_qpc != 0) {
+            store_depth_reader_heartbeat(depth_writable_block, 0);
+        }
+        depth_last_heartbeat_qpc = 0;
     }
 
     // "Masks wanted", whatever the header says (the producer starts only
@@ -218,6 +277,236 @@ struct CockpitMaskConsumer::Impl {
         store_reader_heartbeat(writable_block, now);
         last_heartbeat_qpc = now;
         ++stats.heartbeats_stored;
+    }
+
+    // DCS Control (0035): "depth wanted", on the same terms as the mask's
+    // (the producer writes depth only while both are fresh).
+    void depth_heartbeat(std::int64_t now) noexcept {
+        if (depth_writable_block == nullptr) {
+            return;
+        }
+        const std::int64_t interval =
+            qpc_frequency * static_cast<std::int64_t>(options.heartbeat_store_milliseconds) / 1000;
+        if (depth_last_heartbeat_qpc != 0 && now - depth_last_heartbeat_qpc < interval) {
+            return;
+        }
+        store_depth_reader_heartbeat(depth_writable_block, now);
+        depth_last_heartbeat_qpc = now;
+        ++stats.depth_heartbeats_stored;
+    }
+
+    // DCS Control (0035): the depth block, looked for at most once a retry
+    // interval while missing (writable for the heartbeat; read-only if
+    // refused, when the producer stays idle).
+    [[nodiscard]] bool open_depth_block(std::uint64_t now_ms) noexcept {
+        if (depth_block != nullptr) {
+            return true;
+        }
+        if (depth_next_open_ms != 0 && now_ms < depth_next_open_ms) {
+            return false;
+        }
+        depth_next_open_ms = now_ms + options.retry_milliseconds;
+        bool writable = true;
+        depth_mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, depth_name.c_str());
+        if (depth_mapping == nullptr) {
+            writable = false;
+            depth_mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, depth_name.c_str());
+        }
+        if (depth_mapping == nullptr) {
+            return false;
+        }
+        void* view = MapViewOfFile(depth_mapping,
+            writable ? FILE_MAP_READ | FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, sizeof(cd::Header));
+        if (view == nullptr) {
+            CloseHandle(depth_mapping);
+            depth_mapping = nullptr;
+            return false;
+        }
+        depth_block = static_cast<const cd::Header*>(view);
+        depth_writable_block = writable ? view : nullptr;
+        depth_last_heartbeat_qpc = 0;
+        return true;
+    }
+
+    void retire_depth_opened() noexcept {
+        if (!depth_opened) {
+            return;
+        }
+        try {
+            depth_retired.push_back(std::move(*depth_opened));
+        } catch (...) {
+            static_cast<void>(drain(1000));
+        }
+        depth_opened.reset();
+    }
+
+    // DCS Control (0035): the depth textures of `header`'s generation (the
+    // handles are this process's, as the mask's).
+    [[nodiscard]] CockpitDepthLookup open_depth_handles(const cd::Header& header) noexcept {
+        DepthOpened next{};
+        next.generation = header.generation;
+        next.atlas_width = header.atlasW;
+        next.atlas_height = header.atlasH;
+        const auto failed = [&](HRESULT result, std::uint64_t which) {
+            if (depth_open_failure_logged_generation != header.generation) {
+                depth_open_failure_logged_generation = header.generation;
+                log(9, static_cast<std::uint32_t>(result), which, header.generation);
+            }
+            return CockpitDepthLookup::open_failed;
+        };
+        for (int index = 0; index < cd::slot_count; ++index) {
+            const HRESULT result = device->OpenSharedHandle(
+                reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(header.textureHandle[index])),
+                IID_PPV_ARGS(next.textures[index].GetAddressOf()));
+            if (FAILED(result)) {
+                return failed(result, static_cast<std::uint64_t>(index));
+            }
+            const D3D12_RESOURCE_DESC description = next.textures[index]->GetDesc();
+            if (description.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+                (description.Format != DXGI_FORMAT_R16G16_FLOAT &&
+                    description.Format != DXGI_FORMAT_R16G16_TYPELESS) ||
+                description.Width < header.atlasW || description.Height < header.atlasH ||
+                description.SampleDesc.Count != 1) {
+                return failed(E_INVALIDARG, static_cast<std::uint64_t>(index));
+            }
+        }
+        cd::Header again{};
+        if (!cd::seqlock_read(depth_block, again) || again.generation != header.generation) {
+            return CockpitDepthLookup::generation_mismatch;
+        }
+        retire_depth_opened();
+        depth_opened = std::move(next);
+        ++stats.depth_generations_opened;
+        log(10, header.generation,
+            static_cast<std::uint64_t>(header.atlasW) | (static_cast<std::uint64_t>(header.atlasH) << 32U),
+            header.flags);
+        return CockpitDepthLookup::paired;
+    }
+
+    // DCS Control (0035): the depth slot of the mask slot `slot` already
+    // chosen for `display_time` (mask header `mask`, its usable eyes
+    // `views`), or why there is none. Never waits.
+    [[nodiscard]] DepthPairing pair_depth(const cm::Header& mask, int slot, std::int64_t display_time,
+        const std::array<D3D12CockpitMaskView, 2>& views) noexcept {
+        DepthPairing pairing{};
+        if (!options.cockpit_depth) {
+            pairing.result = CockpitDepthLookup::off;
+            return pairing;
+        }
+        if (depth_block == nullptr) {
+            pairing.result = CockpitDepthLookup::no_block;
+            return pairing;
+        }
+        cd::Header header{};
+        if (!cd::seqlock_read(depth_block, header)) {
+            pairing.result = CockpitDepthLookup::header_busy;
+            return pairing;
+        }
+        if (!cd::header_usable(header, process_id) || header.adapterLuid != adapter_luid ||
+            header.atlasW != mask.atlasW || header.atlasH != mask.atlasH) {
+            retire_depth_opened();
+            pairing.result = CockpitDepthLookup::header_unusable;
+            return pairing;
+        }
+        if ((header.flags & cd::header_flags::idle) != 0) {
+            pairing.result = CockpitDepthLookup::idle;
+            return pairing;
+        }
+        // One fence: the mask's, whose single Wait the copy already takes.
+        if ((header.flags & cd::header_flags::fence) == 0 ||
+            (header.flags & cd::header_flags::shares_mask_fence) == 0 ||
+            header.fenceHandle != mask.fenceHandle) {
+            pairing.result = CockpitDepthLookup::fence_mismatch;
+            return pairing;
+        }
+        if (header.generation != mask.generation) {
+            pairing.result = CockpitDepthLookup::generation_mismatch;
+            return pairing;
+        }
+        const cm::MaskSlot& mask_slot = mask.slot[slot];
+        const int depth_slot = cd::find_slot(header, display_time);
+        if ((mask_slot.flags & cm::slot_flags::depth) == 0 ||
+            !cd::paired_with_mask(header, depth_slot, slot, mask_slot.maskSeq, mask.generation)) {
+            pairing.result = CockpitDepthLookup::unpaired;
+            return pairing;
+        }
+        const cd::DepthSlot& source = header.slot[depth_slot];
+        if ((source.flags & cd::slot_flags::late_commit) != 0 ||
+            (source.flags & cd::slot_flags::poses) == 0) {
+            pairing.result = CockpitDepthLookup::late_commit;
+            return pairing;
+        }
+        bool any = false;
+        for (int eye = 0; eye < 2; ++eye) {
+            if (!views[eye].valid || !cd::view_usable(header, depth_slot, eye)) {
+                continue;
+            }
+            const cd::DepthView& view = source.view[eye];
+            const D3D12CockpitMaskView& grid = views[eye];
+            // The mask's own grid (the producer's contract, checked).
+            if ((view.flags & cd::view_flags::same_grid_as_mask) == 0 ||
+                (view.flags & cd::view_flags::pose) == 0 || view.x != grid.x || view.y != grid.y ||
+                view.w != grid.width || view.h != grid.height) {
+                continue;
+            }
+            float centre[3]{};
+            if (!finite4(view.poseOrientation) || !cd::cockpit_camera_position(view, centre) ||
+                !std::isfinite(centre[0]) || !std::isfinite(centre[1]) || !std::isfinite(centre[2])) {
+                continue;
+            }
+            D3D12CockpitDepthView& out = pairing.views[eye];
+            out.valid = true;
+            out.orientation = {view.poseOrientation[0], view.poseOrientation[1], view.poseOrientation[2],
+                view.poseOrientation[3]};
+            out.cockpit_position = {centre[0], centre[1], centre[2]};
+            out.jitter_known = (view.flags & cd::view_flags::jitter) != 0 &&
+                std::isfinite(view.jitterPx[0]) && std::isfinite(view.jitterPx[1]);
+            out.jitter_px = out.jitter_known ? std::array<float, 2>{view.jitterPx[0], view.jitterPx[1]}
+                                             : std::array<float, 2>{};
+            any = true;
+        }
+        if (!any) {
+            pairing.result = CockpitDepthLookup::no_view;
+            return pairing;
+        }
+        if (!depth_opened || depth_opened->generation != header.generation) {
+            const CockpitDepthLookup opened_result = open_depth_handles(header);
+            if (opened_result != CockpitDepthLookup::paired) {
+                pairing.result = opened_result;
+                return pairing;
+            }
+        }
+        pairing.source = depth_opened->textures[static_cast<std::size_t>(depth_slot)].Get();
+        pairing.space = source.xrSpace;
+        pairing.result = CockpitDepthLookup::paired;
+        return pairing;
+    }
+
+    // DCS Control (0035): a ring entry's depth copy, made at first use.
+    [[nodiscard]] bool ensure_depth_texture(D3D12CockpitMaskFrame& frame, std::uint32_t width,
+        std::uint32_t height) noexcept {
+        if (frame.depth_texture) {
+            return true;
+        }
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC description{};
+        description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        description.Width = width;
+        description.Height = height;
+        description.DepthOrArraySize = 1;
+        description.MipLevels = 1;
+        description.Format = DXGI_FORMAT_R16G16_FLOAT;
+        description.SampleDesc.Count = 1;
+        description.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                D3D12_RESOURCE_STATE_COMMON, nullptr,
+                IID_PPV_ARGS(frame.depth_texture.GetAddressOf())))) {
+            frame.depth_texture.Reset();
+            return false;
+        }
+        frame.depth_texture->SetName(L"OFXR Cockpit Depth Copy");
+        return true;
     }
 
     void close_block() noexcept {
@@ -253,6 +542,10 @@ struct CockpitMaskConsumer::Impl {
             std::remove_if(retired.begin(), retired.end(),
                 [completed](const Opened& old) { return old.last_use_copy_value <= completed; }),
             retired.end());
+        depth_retired.erase( // DCS Control (0035)
+            std::remove_if(depth_retired.begin(), depth_retired.end(),
+                [completed](const DepthOpened& old) { return old.last_use_copy_value <= completed; }),
+            depth_retired.end());
     }
 
     // The copy queue never finished a copy (the producer's fence not
@@ -475,6 +768,11 @@ struct CockpitMaskConsumer::Impl {
             return state;
         }
         heartbeat(now);
+        // DCS Control (0035): the depth block once the mask's is there, and
+        // its heartbeat beside the mask's.
+        if (options.cockpit_depth && open_depth_block(now_ms)) {
+            depth_heartbeat(now);
+        }
         last_block_ms = now_ms;
         cm::Header header{};
         if (!cm::seqlock_read(block, header)) {
@@ -555,6 +853,13 @@ struct CockpitMaskConsumer::Impl {
             signal_release(header.newestMaskSeq);
             return CockpitMaskLookup::ring_busy;
         }
+        // DCS Control (0035): this frame's depth, if it has any to pair.
+        DepthPairing depth = pair_depth(header, slot, display_time, views);
+        if (depth.result == CockpitDepthLookup::paired &&
+            !ensure_depth_texture(*entry->frame, opened->atlas_width, opened->atlas_height)) {
+            depth.result = CockpitDepthLookup::no_texture;
+        }
+        const bool with_depth = depth.result == CockpitDepthLookup::paired;
         if (FAILED(entry->allocator->Reset()) ||
             FAILED(entry->list->Reset(entry->allocator.Get(), nullptr))) {
             return CockpitMaskLookup::copy_failed;
@@ -569,6 +874,13 @@ struct CockpitMaskConsumer::Impl {
         origin.SubresourceIndex = 0;
         const D3D12_BOX box{left, top, 0, right, bottom, 1};
         entry->list->CopyTextureRegion(&destination, left, top, 0, &origin, &box);
+        if (with_depth) {
+            // DCS Control (0035): the same rects of the depth slot (the same
+            // grid), in the same list: the one wait below covers both.
+            destination.pResource = entry->frame->depth_texture.Get();
+            origin.pResource = depth.source;
+            entry->list->CopyTextureRegion(&destination, left, top, 0, &origin, &box);
+        }
         if (FAILED(entry->list->Close())) {
             return CockpitMaskLookup::copy_failed;
         }
@@ -592,6 +904,9 @@ struct CockpitMaskConsumer::Impl {
         last_copy_value = copy_value;
         last_copy_qpc = now;
         opened->last_use_copy_value = copy_value;
+        if (with_depth && depth_opened) { // DCS Control (0035)
+            depth_opened->last_use_copy_value = copy_value;
+        }
 
         D3D12CockpitMaskFrame& frame = *entry->frame;
         frame.clear_readers();
@@ -600,6 +915,16 @@ struct CockpitMaskConsumer::Impl {
         frame.views = views;
         frame.focus = focus; // DCS Control (0034)
         frame.counters = pair_counters;
+        // DCS Control (0035): the depth, or none for this frame.
+        frame.depth = with_depth;
+        frame.depth_views = with_depth ? depth.views : std::array<D3D12CockpitDepthView, 2>{};
+        frame.depth_space = with_depth ? depth.space : 0U;
+        stats.depth_last = depth.result;
+        if (with_depth) {
+            ++stats.depth_paired;
+        } else if (depth.result != CockpitDepthLookup::off) {
+            ++stats.depth_misses;
+        }
         frame.display_time = display_time;
         frame.mask_seq = source.maskSeq;
         last_frame = entry->frame;
@@ -666,6 +991,19 @@ struct CockpitMaskConsumer::Impl {
                     const std::uint64_t largest =
                         pair_counters->parallax_max_centipixels.exchange(0);
                     log(7, eyes, skips, saturate16(band) | (std::min<std::uint64_t>(largest, 0xffffffffULL) << 32U));
+                    // DCS Control (0035): and the cockpit depth's share.
+                    if (options.cockpit_depth) {
+                        const std::uint64_t pixels = pair_counters->depth_pixels.exchange(0);
+                        const std::uint64_t fallbacks = pair_counters->depth_fallback_pixels.exchange(0);
+                        const std::uint64_t pairs = pair_counters->depth_pairs.exchange(0);
+                        const auto saturate24 = [](std::uint64_t value) {
+                            return std::min<std::uint64_t>(value, 0xffffffU);
+                        };
+                        log(8, pixels, fallbacks,
+                            saturate24(pairs) |
+                                (saturate24(stats.depth_paired - stats_at_log.depth_paired) << 24U) |
+                                (static_cast<std::uint64_t>(stats.depth_last) << 48U));
+                    }
                 }
             }
             last_stats_log_ms = now_ms;
@@ -720,6 +1058,8 @@ HRESULT CockpitMaskConsumer::initialize(
         } else {
             impl->name += impl->options.suffix;
         }
+        // DCS Control (0035): the depth companion's name, the same suffix.
+        impl->depth_name = cd::block_name + impl->name.substr(std::wstring(cm::block_name).size());
         D3D12_COMMAND_QUEUE_DESC queue_description{};
         queue_description.Type = D3D12_COMMAND_LIST_TYPE_COPY;
         HRESULT result = device->CreateCommandQueue(

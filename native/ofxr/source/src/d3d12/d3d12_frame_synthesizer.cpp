@@ -67,6 +67,27 @@
 #include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_fast.hpp"
 #include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_fast.hpp"
 #include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_fast.hpp"
+// DCS Control (0035): the cockpit depth's resample and the compositions with
+// the depth compiled in (XRFG_COCKPIT_DEPTH=1), plain and with the still-tile
+// path.
+#include "cockpit_mask_resample_depth_shader.hpp"
+#include "synthesize_midpoint_pixel_shader_masked_depth.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
 
 #include <algorithm>
 #include <array>
@@ -416,8 +437,12 @@ struct CockpitMaskParameters {
     // DCS Control (0034): each frame's focus inset of the eye.
     std::array<float, 4> current_focus{};
     std::array<float, 4> previous_focus{};
+    // DCS Control (0035): the cockpit camera's move between the two frames
+    // (current camera's frame, metres) and the instant the resample solves
+    // the 6DoF reprojection for.
+    std::array<float, 4> depth_delta{};
 };
-static_assert(sizeof(CockpitMaskParameters) == sizeof(UINT) * 44U);
+static_assert(sizeof(CockpitMaskParameters) == sizeof(UINT) * 48U);
 static_assert(sizeof(CockpitMaskParameters) <= sizeof(UINT) * 62U);
 // DCS Control (0034): cockpit_mask.hlsl's Flags bits 2 (the cockpit's
 // same-pixel rule off for the eye: head translation) and 3 (the focus band).
@@ -426,6 +451,18 @@ constexpr UINT kCockpitMaskFocusBandFlag = 8U;
 // DCS Control (0034): the target-view mask's format: the mask and the focus
 // band's confidence (cockpit_mask.hlsl).
 constexpr DXGI_FORMAT kCockpitMaskTargetFormat = DXGI_FORMAT_R8G8_UNORM;
+// DCS Control (0035): cockpit_mask.hlsl's Flags bits 4 and 5 (the current and
+// the previous frame's depth of the eye, set together); the target-view mask
+// a pair with depth writes instead (x and y as kCockpitMaskTargetFormat's, z
+// and w the current and previous frame's cockpit depth along the target
+// view's axis in metres: negative at a cockpit edge, 0 none); the source
+// depth's format; the resample's counters (cumulative cells: masked with both
+// frames' depth, masked without), copied per work slot to a readback region.
+constexpr UINT kCockpitMaskDepthFlags = 48U;
+constexpr DXGI_FORMAT kCockpitDepthTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr DXGI_FORMAT kCockpitDepthSourceFormat = DXGI_FORMAT_R16G16_FLOAT;
+constexpr UINT kCockpitDepthCounterBytes = 16;
+constexpr UINT kCockpitDepthReadbackStride = 64;
 
 constexpr UINT kSynthesisConstantCount =
     static_cast<UINT>(sizeof(SynthesisParameters) / sizeof(UINT));
@@ -1068,6 +1105,12 @@ struct D3D12FrameSynthesizer::Impl {
         // Nonzero while this slot's copy of the cursor counters waits to be
         // read: the order it was submitted in.
         std::uint64_t cursor_order{};
+        // DCS Control (0035): nonzero while this slot's copy of the cockpit
+        // depth's counters waits to be read (the order its pair was
+        // recorded in), where to add them, and the cell's area in pixels.
+        std::uint64_t depth_order{};
+        std::shared_ptr<CockpitMaskPairCounters> depth_sink;
+        std::uint64_t depth_cell_area{};
         std::uint64_t fence_value{};
         UINT timing_query_base{};
         bool timing_pending{};
@@ -1264,11 +1307,66 @@ struct D3D12FrameSynthesizer::Impl {
         }
         return nullptr;
     }
+    // DCS Control (0035): the compositions that read the cockpit depth, each
+    // the counterpart of the one named (made only with
+    // nvidia_options.cockpit_depth); the depth's resample; the target-view
+    // mask with depth; the resample's counters and their readback; and what
+    // the pair being recorded binds (pair_depth_bound: the depth target, with
+    // per view the cockpit camera's move, x y z, and 1 where the view has
+    // depth, which the composition reads at GameMotionRect: a field only the
+    // game-motion composition reads otherwise).
+    ComPtr<ID3D12PipelineState> graphics_pipeline_depth;
+    ComPtr<ID3D12PipelineState> nvidia_graphics_pipeline_depth;
+    ComPtr<ID3D12PipelineState> nvidia_bidirectional_graphics_pipeline_depth;
+    ComPtr<ID3D12PipelineState> nvidia_triple_graphics_pipeline_depth;
+    ComPtr<ID3D12PipelineState> nvidia_triple_bidirectional_graphics_pipeline_depth;
+    ComPtr<ID3D12PipelineState> cockpit_mask_depth_pipeline;
+    ComPtr<ID3D12Resource> cockpit_depth_target;
+    ComPtr<ID3D12Resource> cockpit_depth_counters;
+    ComPtr<ID3D12Resource> cockpit_depth_readback;
+    bool pair_depth_bound{};
+    std::array<std::array<float, 4>, kMaxReprojectionViews> pair_depth_constants{};
+    std::uint64_t cockpit_depth_next_order{1};
+    std::uint64_t cockpit_depth_harvested_order{};
+    std::array<std::uint32_t, 2> cockpit_depth_harvested{};
+    [[nodiscard]] ID3D12PipelineState* depth_pipeline(ID3D12PipelineState* pipeline) const noexcept {
+        const std::array<std::pair<ID3D12PipelineState*, ID3D12PipelineState*>, 5> pairs{{
+            {graphics_pipeline.Get(), graphics_pipeline_depth.Get()},
+            {nvidia_graphics_pipeline.Get(), nvidia_graphics_pipeline_depth.Get()},
+            {nvidia_bidirectional_graphics_pipeline.Get(),
+                nvidia_bidirectional_graphics_pipeline_depth.Get()},
+            {nvidia_triple_graphics_pipeline.Get(), nvidia_triple_graphics_pipeline_depth.Get()},
+            {nvidia_triple_bidirectional_graphics_pipeline.Get(),
+                nvidia_triple_bidirectional_graphics_pipeline_depth.Get()},
+        }};
+        for (const auto& [plain, depth] : pairs) {
+            if (pipeline != nullptr && plain == pipeline) {
+                return depth;
+            }
+        }
+        return nullptr;
+    }
+    // The target-view mask the pair being recorded binds (t10).
+    [[nodiscard]] ID3D12Resource* bound_cockpit_mask_target() const noexcept {
+        return pair_depth_bound ? cockpit_depth_target.Get() : cockpit_mask_target.Get();
+    }
+    // The composition constants' per-view part of the depth (GameMotionRect),
+    // for the view about to be drawn; nothing without depth.
+    void apply_cockpit_depth(SynthesisParameters& parameters, UINT view_index) const noexcept {
+        if (pair_depth_bound && view_index < kMaxReprojectionViews) {
+            parameters.game_motion_rect = pair_depth_constants[view_index];
+        }
+    }
     // The composition for `pipeline`: its masked counterpart while the pair
     // being recorded binds a mask (record_cockpit_mask binds one only when
     // that counterpart exists), else itself.
+    // DCS Control (0035): its depth counterpart while the pair binds depth.
     [[nodiscard]] ID3D12PipelineState* composition_pipeline(
         ID3D12PipelineState* pipeline) const noexcept {
+        ID3D12PipelineState* const depth = pair_depth_bound ? depth_pipeline(pipeline) : nullptr;
+        if (depth != nullptr) {
+            return depth;
+        }
         ID3D12PipelineState* const masked = pair_mask_bound ? masked_pipeline(pipeline) : nullptr;
         return masked != nullptr ? masked : pipeline;
     }
@@ -1483,7 +1581,16 @@ struct D3D12FrameSynthesizer::Impl {
         if (!fast_composition_enabled()) {
             return shader;
         }
-        const std::array<std::pair<const void*, D3D12_SHADER_BYTECODE>, 16> variants{{
+        const std::array<std::pair<const void*, D3D12_SHADER_BYTECODE>, 24> variants{{
+            // DCS Control (0035): the depth compositions'.
+            {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
+            {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
+            {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
+            {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
+            {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
+            {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
+            {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
+            {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
             {g_xrfg_nvidia_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_fast)}},
             {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_fast)}},
             {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_fast)}},
@@ -1619,6 +1726,18 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(result)) {
             return result;
         }
+        // DCS Control (0035): the depth's resample (where it cannot be made,
+        // no pair binds depth).
+        if (nvidia_options.cockpit_mask && nvidia_options.cockpit_depth) {
+            compute_description.CS = {
+                g_xrfg_cockpit_mask_resample_depth_shader,
+                sizeof(g_xrfg_cockpit_mask_resample_depth_shader),
+            };
+            if (FAILED(device->CreateComputePipelineState(
+                    &compute_description, IID_PPV_ARGS(cockpit_mask_depth_pipeline.GetAddressOf())))) {
+                cockpit_mask_depth_pipeline.Reset();
+            }
+        }
         // DCS Control (0033): the still tiles' classification and decision.
         if (fast_composition_enabled()) {
             compute_description.CS = {
@@ -1721,8 +1840,13 @@ struct D3D12FrameSynthesizer::Impl {
             graphics_description.PS = plain;
         };
         // DCS Control (0031): the masked counterparts, made the same way.
+        // DCS Control (0035): and with [ofxr] cockpit_depth their depth
+        // counterparts (one that cannot be made leaves its pairs to the
+        // masked composition).
         const auto make_masked = [&](D3D12_SHADER_BYTECODE masked_shader,
-                                     ComPtr<ID3D12PipelineState>& masked) -> HRESULT {
+                                     ComPtr<ID3D12PipelineState>& masked,
+                                     D3D12_SHADER_BYTECODE depth_shader,
+                                     ComPtr<ID3D12PipelineState>& depth) -> HRESULT {
             if (!nvidia_options.cockpit_mask) {
                 return S_OK;
             }
@@ -1732,13 +1856,25 @@ struct D3D12FrameSynthesizer::Impl {
                 &graphics_description, IID_PPV_ARGS(masked.ReleaseAndGetAddressOf()));
             if (SUCCEEDED(made)) {
                 make_still(masked.Get()); // DCS Control (0033)
+                if (nvidia_options.cockpit_depth) { // DCS Control (0035)
+                    graphics_description.PS = depth_shader;
+                    if (SUCCEEDED(device->CreateGraphicsPipelineState(
+                            &graphics_description, IID_PPV_ARGS(depth.ReleaseAndGetAddressOf())))) {
+                        make_still(depth.Get());
+                    } else {
+                        depth.Reset();
+                    }
+                }
             }
             graphics_description.PS = plain;
             return made;
         };
         result = make_masked({g_xrfg_synthesize_midpoint_pixel_shader_masked,
                                  sizeof(g_xrfg_synthesize_midpoint_pixel_shader_masked)},
-            graphics_pipeline_masked);
+            graphics_pipeline_masked,
+            {g_xrfg_synthesize_midpoint_pixel_shader_masked_depth,
+                sizeof(g_xrfg_synthesize_midpoint_pixel_shader_masked_depth)},
+            graphics_pipeline_depth);
         if (FAILED(result)) {
             return result;
         }
@@ -1777,7 +1913,13 @@ struct D3D12FrameSynthesizer::Impl {
                       sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked)}
                 : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked,
                       sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked)},
-            nvidia_graphics_pipeline_masked);
+            nvidia_graphics_pipeline_masked,
+            fast_preset
+                ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth,
+                      sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth)}
+                : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth,
+                      sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth)},
+            nvidia_graphics_pipeline_depth);
         if (FAILED(result)) {
             return result;
         }
@@ -1805,7 +1947,13 @@ struct D3D12FrameSynthesizer::Impl {
                       sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked)}
                 : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked,
                       sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked)},
-            nvidia_bidirectional_graphics_pipeline_masked);
+            nvidia_bidirectional_graphics_pipeline_masked,
+            fast_preset
+                ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth,
+                      sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth)}
+                : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth,
+                      sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth)},
+            nvidia_bidirectional_graphics_pipeline_depth);
         if (FAILED(result)) {
             return result;
         }
@@ -1832,9 +1980,16 @@ struct D3D12FrameSynthesizer::Impl {
                                  sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked)}
                            : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked,
                                  sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked)},
-                       nvidia_triple_graphics_pipeline_masked))) {
+                       nvidia_triple_graphics_pipeline_masked,
+                       fast
+                           ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth,
+                                 sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth)}
+                           : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth,
+                                 sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth)},
+                       nvidia_triple_graphics_pipeline_depth))) {
             // DCS Control (0031): a masked pair then takes two passes.
             nvidia_triple_graphics_pipeline_masked.Reset();
+            nvidia_triple_graphics_pipeline_depth.Reset(); // DCS Control (0035)
         }
         make_still(nvidia_triple_graphics_pipeline.Get()); // DCS Control (0033)
         graphics_description.PS = fast
@@ -1850,8 +2005,15 @@ struct D3D12FrameSynthesizer::Impl {
                                  sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked)}
                            : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked,
                                  sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked)},
-                       nvidia_triple_bidirectional_graphics_pipeline_masked))) {
+                       nvidia_triple_bidirectional_graphics_pipeline_masked,
+                       fast
+                           ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth,
+                                 sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth)}
+                           : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth,
+                                 sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth)},
+                       nvidia_triple_bidirectional_graphics_pipeline_depth))) {
             nvidia_triple_bidirectional_graphics_pipeline_masked.Reset();
+            nvidia_triple_bidirectional_graphics_pipeline_depth.Reset(); // DCS Control (0035)
         }
         make_still(nvidia_triple_bidirectional_graphics_pipeline.Get()); // DCS Control (0033)
         return S_OK;
@@ -3200,16 +3362,45 @@ struct D3D12FrameSynthesizer::Impl {
             cockpit_mask_zero->SetName(L"OFXR Cockpit Mask None");
             cockpit_mask_target->SetName(L"OFXR Cockpit Mask Target");
         }
+        // DCS Control (0035): with [ofxr] cockpit_depth, the target-view mask
+        // with depth (the same grid), the resample's counters (created
+        // zeroed) and their readback, one region per work slot. Where they
+        // cannot be made no pair binds depth.
+        if (SUCCEEDED(result) && nvidia_options.cockpit_mask && nvidia_options.cockpit_depth) {
+            description.Format = kCockpitDepthTargetFormat;
+            const D3D12_RESOURCE_DESC counters =
+                buffer_description(kCockpitDepthCounterBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            D3D12_HEAP_PROPERTIES readback_heap = heap;
+            readback_heap.Type = D3D12_HEAP_TYPE_READBACK;
+            const D3D12_RESOURCE_DESC readback = buffer_description(
+                static_cast<UINT64>(work_slots.size()) * kCockpitDepthReadbackStride, D3D12_RESOURCE_FLAG_NONE);
+            if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                    D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(cockpit_depth_target.GetAddressOf()))) ||
+                FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &counters,
+                    D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(cockpit_depth_counters.GetAddressOf()))) ||
+                FAILED(device->CreateCommittedResource(&readback_heap, D3D12_HEAP_FLAG_NONE, &readback,
+                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                    IID_PPV_ARGS(cockpit_depth_readback.GetAddressOf())))) {
+                cockpit_depth_target.Reset();
+                cockpit_depth_counters.Reset();
+                cockpit_depth_readback.Reset();
+            } else {
+                cockpit_depth_target->SetName(L"OFXR Cockpit Mask Target With Depth");
+                cockpit_depth_counters->SetName(L"OFXR Cockpit Depth Counters");
+            }
+        }
         return result;
     }
 
     // DCS Control (0031): t10 of every view block: the target-view mask, or
     // the constant-0 texture.
-    void write_cockpit_mask_view(WorkSlot& slot, bool bound) noexcept {
+    // DCS Control (0035): `depth`: the target-view mask with depth.
+    void write_cockpit_mask_view(WorkSlot& slot, bool bound, bool depth = false) noexcept {
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
         // DCS Control (0034): the constant-0 texture stays one channel (its
         // second reads 0: no focus band).
-        view.Format = bound ? kCockpitMaskTargetFormat : DXGI_FORMAT_R8_UNORM;
+        view.Format = bound ? (depth ? kCockpitDepthTargetFormat : kCockpitMaskTargetFormat)
+                            : DXGI_FORMAT_R8_UNORM;
         view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
         view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         view.Texture2DArray.MipLevels = 1;
@@ -3218,7 +3409,8 @@ struct D3D12FrameSynthesizer::Impl {
             slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
         for (UINT block = 0; block < kMaxReprojectionViews; ++block) {
             device->CreateShaderResourceView(
-                bound ? cockpit_mask_target.Get() : cockpit_mask_zero.Get(),
+                bound ? (depth ? cockpit_depth_target.Get() : cockpit_mask_target.Get())
+                      : cockpit_mask_zero.Get(),
                 &view,
                 offset_cpu_handle(
                     start,
@@ -3229,8 +3421,12 @@ struct D3D12FrameSynthesizer::Impl {
 
     // DCS Control (0031): the resample's block: the two frames' masks (t0
     // previous, t1 current), the target-view mask (u0), typed nulls besides.
-    void write_cockpit_mask_block(
-        WorkSlot& slot, ID3D12Resource* previous_mask, ID3D12Resource* current_mask) noexcept {
+    // DCS Control (0035): with depth, also t2/t3 the two frames' depth, u0
+    // the target-view mask with depth and u2 the counters.
+    void write_cockpit_mask_block(WorkSlot& slot, ID3D12Resource* previous_mask,
+        ID3D12Resource* current_mask, ID3D12Resource* previous_depth = nullptr,
+        ID3D12Resource* current_depth = nullptr) noexcept {
+        const bool depth = current_depth != nullptr && previous_depth != nullptr;
         const D3D12_CPU_DESCRIPTOR_HANDLE start =
             slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
         const UINT base = kCockpitMaskBlock * kDescriptorBlockSize;
@@ -3242,21 +3438,38 @@ struct D3D12FrameSynthesizer::Impl {
         for (UINT index = 0; index < kSrvDescriptorCount; ++index) {
             ID3D12Resource* resource = index == 0 ? previous_mask
                 : index == 1                     ? current_mask
+                : !depth                         ? nullptr
+                : index == 2                     ? previous_depth
+                : index == 3                     ? current_depth
                                                  : nullptr;
+            D3D12_SHADER_RESOURCE_VIEW_DESC typed = view;
+            if (depth && (index == 2 || index == 3)) {
+                typed.Format = kCockpitDepthSourceFormat;
+            }
             device->CreateShaderResourceView(
-                resource, &view, offset_cpu_handle(start, base + index, descriptor_increment));
+                resource, &typed, offset_cpu_handle(start, base + index, descriptor_increment));
         }
         D3D12_UNORDERED_ACCESS_VIEW_DESC target{};
-        target.Format = kCockpitMaskTargetFormat; // DCS Control (0034)
+        target.Format = depth ? kCockpitDepthTargetFormat : kCockpitMaskTargetFormat; // 0034, 0035
         target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
         target.Texture2DArray.ArraySize = kMaxReprojectionViews;
         device->CreateUnorderedAccessView(
-            cockpit_mask_target.Get(), nullptr, &target,
+            depth ? cockpit_depth_target.Get() : cockpit_mask_target.Get(), nullptr, &target,
             offset_cpu_handle(start, base + kSrvDescriptorCount, descriptor_increment));
         D3D12_UNORDERED_ACCESS_VIEW_DESC null_target{};
         null_target.Format = DXGI_FORMAT_R8_UNORM;
         null_target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         for (UINT index = 1; index < kUavDescriptorCount; ++index) {
+            if (depth && index == 2) {
+                D3D12_UNORDERED_ACCESS_VIEW_DESC counters{};
+                counters.Format = DXGI_FORMAT_R32_TYPELESS;
+                counters.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+                counters.Buffer.NumElements = kCockpitDepthCounterBytes / 4U;
+                counters.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+                device->CreateUnorderedAccessView(cockpit_depth_counters.Get(), nullptr, &counters,
+                    offset_cpu_handle(start, base + kSrvDescriptorCount + index, descriptor_increment));
+                continue;
+            }
             device->CreateUnorderedAccessView(
                 nullptr, nullptr, &null_target,
                 offset_cpu_handle(start, base + kSrvDescriptorCount + index, descriptor_increment));
@@ -3281,6 +3494,8 @@ struct D3D12FrameSynthesizer::Impl {
         std::span<const D3D12ReprojectionView> target_views) noexcept {
         pair_mask_bound = false;
         pair_mask_previous_bound = false;
+        pair_depth_bound = false; // DCS Control (0035)
+        pair_depth_constants = {};
         D3D12CockpitMaskFrame* const current = pair_mask_current.get();
         D3D12CockpitMaskFrame* const previous_frame = pair_mask_previous.get();
         // DCS Control (0031): only where the masked composition exists
@@ -3295,6 +3510,17 @@ struct D3D12FrameSynthesizer::Impl {
             write_cockpit_mask_view(slot, false);
             return 0;
         }
+        // DCS Control (0035): depth only where its composition and resample
+        // exist ([ofxr] cockpit_depth made them), for a pair whose two frames
+        // both carry it, from cameras in one XrSpace.
+        const bool depth_possible = nvidia_options.cockpit_depth && cockpit_depth_target != nullptr &&
+            cockpit_depth_counters != nullptr && cockpit_depth_readback != nullptr &&
+            cockpit_mask_depth_pipeline != nullptr && depth_pipeline(plain) != nullptr &&
+            previous_frame != nullptr && previous_frame != current && current->depth &&
+            previous_frame->depth && current->depth_texture != nullptr &&
+            previous_frame->depth_texture != nullptr && current->depth_space != 0 &&
+            current->depth_space == previous_frame->depth_space;
+        bool any_depth = false;
         std::array<CockpitMaskParameters, kMaxReprojectionViews> views{};
         bool any = false;
         bool previous_used = false;
@@ -3383,6 +3609,26 @@ struct D3D12FrameSynthesizer::Impl {
                     }
                 }
             }
+            // DCS Control (0035): this eye's depth: both frames' (the mask of
+            // each frame bound as well) and the cockpit camera's move between
+            // them, in the current camera's frame.
+            Vec3 delta{};
+            if (depth_possible && (parameters.flags & 3U) == 3U && current_eye < 2U && previous_eye < 2U &&
+                cockpit_camera_delta(previous_frame->depth_views[previous_eye], current->depth_views[current_eye],
+                    delta)) {
+                parameters.flags |= kCockpitMaskDepthFlags;
+                pair_depth_constants[index] = {delta.x, delta.y, delta.z, 1.0F};
+                // The instant: the outputs' middle (3X: between its two;
+                // the solution moves little with it, and each output's own
+                // instant scales the move per pixel).
+                float instant = 0.0F;
+                const UINT outputs = std::max(synthetic_output_count(), 1U);
+                for (UINT output = 0; output < outputs; ++output) {
+                    instant += synthetic_output_fraction(output);
+                }
+                parameters.depth_delta = {delta.x, delta.y, delta.z, instant / static_cast<float>(outputs)};
+                any_depth = true;
+            }
             any = any || parameters.flags != 0U;
         }
         if (!any) {
@@ -3392,13 +3638,19 @@ struct D3D12FrameSynthesizer::Impl {
         ID3D12Resource* const current_texture = current->texture.Get();
         ID3D12Resource* const previous_texture =
             previous_used ? previous_frame->texture.Get() : current_texture;
-        write_cockpit_mask_block(slot, previous_texture, current_texture);
-        write_cockpit_mask_view(slot, true);
+        // DCS Control (0035): with depth, both frames' depth as well, into
+        // the target-view mask with depth (an eye without depth gets its mask
+        // there and depth 0).
+        ID3D12Resource* const current_depth = any_depth ? current->depth_texture.Get() : nullptr;
+        ID3D12Resource* const previous_depth = any_depth ? previous_frame->depth_texture.Get() : nullptr;
+        ID3D12Resource* const target = any_depth ? cockpit_depth_target.Get() : cockpit_mask_target.Get();
+        write_cockpit_mask_block(slot, previous_texture, current_texture, previous_depth, current_depth);
+        write_cockpit_mask_view(slot, true, any_depth);
 
-        std::array<D3D12_RESOURCE_BARRIER, 3> before{};
+        std::array<D3D12_RESOURCE_BARRIER, 6> before{};
         UINT before_count = 0;
         before[before_count++] = transition_barrier(
-            cockpit_mask_target.Get(), D3D12_RESOURCE_STATE_COMMON,
+            target, D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         before[before_count++] = transition_barrier(
             current_texture, D3D12_RESOURCE_STATE_COMMON,
@@ -3408,11 +3660,19 @@ struct D3D12FrameSynthesizer::Impl {
                 previous_texture, D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
+        if (any_depth) {
+            before[before_count++] = transition_barrier(
+                current_depth, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            before[before_count++] = transition_barrier(
+                previous_depth, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            before[before_count++] = transition_barrier(cockpit_depth_counters.Get(),
+                D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
         list->ResourceBarrier(before_count, before.data());
         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
         list->SetDescriptorHeaps(1, heaps);
         list->SetComputeRootSignature(root_signature.Get());
-        list->SetPipelineState(cockpit_mask_pipeline.Get());
+        list->SetPipelineState(any_depth ? cockpit_mask_depth_pipeline.Get() : cockpit_mask_pipeline.Get());
         const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
             slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart(),
             kCockpitMaskBlock * kDescriptorBlockSize,
@@ -3432,10 +3692,10 @@ struct D3D12FrameSynthesizer::Impl {
             list->Dispatch(
                 (parameters.output_width + 7U) / 8U, (parameters.output_height + 7U) / 8U, 1);
         }
-        std::array<D3D12_RESOURCE_BARRIER, 3> after{};
+        std::array<D3D12_RESOURCE_BARRIER, 6> after{};
         UINT after_count = 0;
         after[after_count++] = transition_barrier(
-            cockpit_mask_target.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         after[after_count++] = transition_barrier(
             current_texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -3445,11 +3705,76 @@ struct D3D12FrameSynthesizer::Impl {
                 previous_texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                 D3D12_RESOURCE_STATE_COMMON);
         }
+        if (any_depth) {
+            after[after_count++] = transition_barrier(
+                current_depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+            after[after_count++] = transition_barrier(
+                previous_depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+            after[after_count++] = transition_barrier(cockpit_depth_counters.Get(),
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        }
         list->ResourceBarrier(after_count, after.data());
+        if (any_depth) {
+            // DCS Control (0035): the counters (cumulative) to this slot's
+            // readback region, read once the slot's work has completed.
+            const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+            list->CopyBufferRegion(cockpit_depth_readback.Get(),
+                static_cast<UINT64>(slot_index) * kCockpitDepthReadbackStride, cockpit_depth_counters.Get(), 0,
+                kCockpitDepthCounterBytes);
+            const D3D12_RESOURCE_BARRIER counters_back = transition_barrier(cockpit_depth_counters.Get(),
+                D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+            list->ResourceBarrier(1, &counters_back);
+            slot.depth_order = cockpit_depth_next_order++;
+            slot.depth_sink = current->counters;
+            slot.depth_cell_area = static_cast<std::uint64_t>(cockpit_mask_cell) * cockpit_mask_cell;
+            if (current->counters) {
+                current->counters->depth_pairs.fetch_add(1U, std::memory_order_relaxed);
+            }
+        }
         pair_mask_bound = true;
         pair_mask_previous_bound = previous_used;
+        pair_depth_bound = any_depth; // DCS Control (0035)
         return kSynthesisCockpitMaskFlag |
             (cockpit_mask_cell_code << kSynthesisCockpitMaskCellShift);
+    }
+
+    // DCS Control (0035): the cockpit depth's counters of a slot whose work
+    // has completed, added (as pixels) to where its pair's mask counts.
+    // Cumulative on the GPU: each read is taken against the newest one read
+    // before, so a slot read late adds nothing twice.
+    void harvest_cockpit_depth(WorkSlot& slot) noexcept {
+        if (slot.depth_order == 0 || cockpit_depth_readback == nullptr ||
+            fence_status(fence.Get(), slot.fence_value) != S_OK) {
+            return;
+        }
+        const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+        const SIZE_T begin = static_cast<SIZE_T>(slot_index) * kCockpitDepthReadbackStride;
+        const D3D12_RANGE read_range{begin, begin + 2U * sizeof(std::uint32_t)};
+        void* mapped = nullptr;
+        if (SUCCEEDED(cockpit_depth_readback->Map(0, &read_range, &mapped)) && mapped != nullptr) {
+            std::array<std::uint32_t, 2> values{};
+            std::memcpy(values.data(), static_cast<const std::byte*>(mapped) + begin, sizeof(values));
+            const D3D12_RANGE no_write{0, 0};
+            cockpit_depth_readback->Unmap(0, &no_write);
+            if (slot.depth_order > cockpit_depth_harvested_order) {
+                const std::uint32_t pixels = values[0] - cockpit_depth_harvested[0];
+                const std::uint32_t fallbacks = values[1] - cockpit_depth_harvested[1];
+                // A region this slot's work never wrote reads as older
+                // counts: nothing to add then.
+                if (pixels < 0x80000000U && fallbacks < 0x80000000U) {
+                    cockpit_depth_harvested = values;
+                    cockpit_depth_harvested_order = slot.depth_order;
+                    if (slot.depth_sink) {
+                        slot.depth_sink->depth_pixels.fetch_add(
+                            pixels * slot.depth_cell_area, std::memory_order_relaxed);
+                        slot.depth_sink->depth_fallback_pixels.fetch_add(
+                            fallbacks * slot.depth_cell_area, std::memory_order_relaxed);
+                    }
+                }
+            }
+        }
+        slot.depth_order = 0;
+        slot.depth_sink.reset();
     }
 
     // DCS Control (0031): after the composition: the target-view mask back
@@ -3459,7 +3784,7 @@ struct D3D12FrameSynthesizer::Impl {
             return;
         }
         const D3D12_RESOURCE_BARRIER barrier = transition_barrier(
-            cockpit_mask_target.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            bound_cockpit_mask_target(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, // 0035
             D3D12_RESOURCE_STATE_COMMON);
         list->ResourceBarrier(1, &barrier);
     }
@@ -3586,10 +3911,11 @@ struct D3D12FrameSynthesizer::Impl {
                 flow, kShaderReadState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         }
         if (pair_mask_bound) {
+            ID3D12Resource* const mask_target = bound_cockpit_mask_target(); // DCS Control (0035)
             before[count] = transition_barrier(
-                cockpit_mask_target.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kShaderReadState);
+                mask_target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kShaderReadState);
             after[count++] = transition_barrier(
-                cockpit_mask_target.Get(), kShaderReadState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                mask_target, kShaderReadState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         }
         list->ResourceBarrier(count, before.data());
         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
@@ -4728,6 +5054,7 @@ struct D3D12FrameSynthesizer::Impl {
                 fence_status(fence.Get(), work_slots[index].fence_value);
             if (status == S_OK) {
                 harvest_cursor_stats(work_slots[index]); // DCS VR Control (0010)
+                harvest_cockpit_depth(work_slots[index]); // DCS Control (0035)
                 const HRESULT timing_result =
                     harvest_nvidia_gpu_timing(work_slots[index]);
                 if (FAILED(timing_result)) {
@@ -5659,8 +5986,13 @@ struct D3D12FrameSynthesizer::Impl {
         ID3D12PipelineState* const triple_plain = nvidia_options.bidirectional
             ? nvidia_triple_bidirectional_graphics_pipeline.Get()
             : nvidia_triple_graphics_pipeline.Get();
-        ID3D12PipelineState* const triple_pipeline =
-            pair_mask_bound ? masked_pipeline(triple_plain) : triple_plain;
+        // DCS Control (0035): with depth its depth counterpart, or the masked
+        // one where that could not be made (it reads the mask alone).
+        ID3D12PipelineState* const triple_depth =
+            pair_depth_bound && pair_mask_bound ? depth_pipeline(triple_plain) : nullptr;
+        ID3D12PipelineState* const triple_pipeline = triple_depth != nullptr ? triple_depth
+            : pair_mask_bound                                                ? masked_pipeline(triple_plain)
+                                                                             : triple_plain;
         if (synthetic_output_count() == 2U && triple_pipeline != nullptr) {
             synthesis->SetPipelineState(triple_pipeline);
             const UINT first_rtvs[2] = {
@@ -5706,6 +6038,7 @@ struct D3D12FrameSynthesizer::Impl {
                     parameters.synthesis_flags = view_masks[view_index].second != 0
                         ? (parameters.synthesis_flags | 2U)
                         : (parameters.synthesis_flags & ~2U);
+                    apply_cockpit_depth(parameters, view_index); // DCS Control (0035)
                     synthesis->SetGraphicsRoot32BitConstants(
                         2,
                         kSynthesisConstantCount,
@@ -5747,6 +6080,7 @@ struct D3D12FrameSynthesizer::Impl {
                 parameters.synthesis_flags = view_masks[view_index].second != 0
                     ? (parameters.synthesis_flags | 2U)
                     : (parameters.synthesis_flags & ~2U);
+                apply_cockpit_depth(parameters, view_index); // DCS Control (0035)
                 const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
                     gpu_start,
                     slice * kDescriptorBlockSize,
@@ -6117,6 +6451,7 @@ struct D3D12FrameSynthesizer::Impl {
                 parameters.synthesis_flags = view_masks[view_index].second != 0
                     ? (parameters.synthesis_flags | 2U)
                     : (parameters.synthesis_flags & ~2U);
+                apply_cockpit_depth(parameters, view_index); // DCS Control (0035)
                 slot.command_list->SetGraphicsRoot32BitConstants(
                     2,
                     kSynthesisConstantCount,
@@ -7059,6 +7394,7 @@ struct D3D12FrameSynthesizer::Impl {
         pair_mask_previous = previous_cockpit_mask;
         pair_mask_bound = false;
         pair_mask_previous_bound = false;
+        pair_depth_bound = false; // DCS Control (0035)
         result = record_pair(
             slot,
             previous,
@@ -7216,6 +7552,17 @@ struct D3D12FrameSynthesizer::Impl {
         result = history->wait_for_idle();
         if (FAILED(result)) {
             synthesis_enabled = false;
+        }
+        // DCS Control (0035): everything has completed: every slot's depth
+        // counters can be read, in the order they were recorded.
+        std::array<WorkSlot*, kWorkSlotCount> ordered{};
+        for (std::size_t index = 0; index < work_slots.size(); ++index) {
+            ordered[index] = &work_slots[index];
+        }
+        std::sort(ordered.begin(), ordered.end(),
+            [](const WorkSlot* a, const WorkSlot* b) { return a->depth_order < b->depth_order; });
+        for (WorkSlot* slot : ordered) {
+            harvest_cockpit_depth(*slot);
         }
         return result;
     }
