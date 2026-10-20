@@ -3,11 +3,17 @@
 #include "xrfg/latency_control.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <iostream>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -1664,6 +1670,349 @@ void gpu_split_tests() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// DCS Control (0029): the deeper pipeline gives slots back.
+
+// One window of first synthetics, each with `slack` (the one at `late_at`
+// a missed slot); a slot asked for is taken at once, a give-back applied
+// when `drop_safe`.
+struct DepthFeed {
+    TripleDepth& depth;
+    bool drop_safe{true};
+    std::uint32_t given{};
+    std::uint32_t taken{};
+
+    void window(Nanoseconds slack, std::uint32_t late_at = TripleDepth::kWindow) {
+        for (std::uint32_t i = 0; i < TripleDepth::kWindow; ++i) {
+            const Nanoseconds sample = i == late_at ? -kPeriod : slack;
+            depth.observe_leader(
+                triple_depth_leader_late(sample, kPeriod),
+                triple_depth_leader_spare(sample, kPeriod));
+            if (depth.pending && depth.take(true, true, true)) {
+                ++taken;
+            }
+            if (depth.shrink_pending && depth.give_back(drop_safe)) {
+                ++given;
+            }
+        }
+    }
+};
+
+void triple_depth_shrink_tests() {
+    {
+        require(triple_depth_leader_spare(kPeriod / 2 + 1, kPeriod), "past half a period: spare");
+        require(!triple_depth_leader_spare(kPeriod / 2, kPeriod), "half a period: not spare");
+        require(!triple_depth_leader_spare(2 * kMillisecond, kPeriod), "2 ms: not spare");
+        require(!triple_depth_leader_spare(-kPeriod, kPeriod), "late: not spare");
+        require(!triple_depth_leader_spare(kPeriod, kPeriod, true), "handed over late: not spare");
+        require(!triple_depth_leader_spare(kPeriod, 0), "no period: nothing judged");
+        require(TripleDepth::kBaseSlots == 1, "the arm's slot is the base");
+    }
+    {
+        // Grow from one slot to three on a heavy stretch, then the frames
+        // come back on time with room: nothing is given back within the dwell
+        // after the last grow, then one slot once it has passed with
+        // kShrinkWindows clean windows, the next after as many again, and
+        // never below the base.
+        TripleDepth depth;
+        depth.arm(true, 3);
+        require(depth.take(true, true, true) && depth.slots == 1, "the base slot");
+        DepthFeed feed{depth};
+        feed.window(-12 * kMillisecond);
+        feed.window(-12 * kMillisecond);
+        require(depth.slots == 3 && feed.taken == 2, "heavy: three slots");
+        require(depth.dwell == TripleDepth::kDwellWindows, "a grow starts the dwell");
+        const Nanoseconds roomy = 8 * kMillisecond; // more than half a period
+        for (std::uint32_t w = 1; w < TripleDepth::kDwellWindows; ++w) {
+            feed.window(roomy);
+            require(feed.given == 0 && !depth.shrink_pending,
+                "within the dwell nothing is given back (window " + std::to_string(w) + ")");
+        }
+        feed.window(roomy);
+        require(feed.given == 1 && depth.slots == 2 && depth.given_back == 1,
+            "past the dwell, after three clean windows: one slot back");
+        for (std::uint32_t w = 1; w < TripleDepth::kShrinkWindows; ++w) {
+            feed.window(roomy);
+        }
+        require(feed.given == 1 && depth.slots == 2, "not before kShrinkWindows more");
+        feed.window(roomy);
+        require(feed.given == 2 && depth.slots == 1, "then the next");
+        for (std::uint32_t w = 0; w < 20; ++w) {
+            feed.window(roomy);
+        }
+        require(feed.given == 2 && depth.slots == 1 && !depth.shrink_pending,
+            "never below the base slot");
+        require(depth.inserted == 3, "grows counted");
+    }
+    {
+        // Any late first synthetic in a window - or one without room -
+        // keeps every slot: one late every other window never gives back.
+        TripleDepth depth;
+        depth.arm(true, 3);
+        require(depth.take(true, true, true), "first slot");
+        DepthFeed feed{depth};
+        feed.window(-12 * kMillisecond);
+        feed.window(-12 * kMillisecond);
+        require(depth.slots == 3, "three slots");
+        for (std::uint32_t w = 0; w < 4 * TripleDepth::kDwellWindows; ++w) {
+            feed.window(8 * kMillisecond, w % 2 == 0 ? 7U : TripleDepth::kWindow);
+        }
+        require(feed.given == 0 && depth.slots == 3, "a late window resets the count");
+        for (std::uint32_t w = 0; w < 4 * TripleDepth::kDwellWindows; ++w) {
+            // On time but under half a period of room: a period less would
+            // make it late.
+            feed.window(3 * kMillisecond);
+        }
+        require(feed.given == 0 && depth.slots == 3, "no room: nothing given back");
+        // A give-back pending is not applied while the presenter cannot drop
+        // safely, and a late first synthetic cancels it.
+        feed.drop_safe = false;
+        for (std::uint32_t w = 0; w < TripleDepth::kShrinkWindows; ++w) {
+            feed.window(8 * kMillisecond);
+        }
+        require(depth.shrink_pending && depth.slots == 3, "pending until a safe slot");
+        require(!depth.give_back(false), "not dropped without a written pair");
+        depth.observe_leader(true, false);
+        require(!depth.shrink_pending, "a late first synthetic cancels it");
+        depth.arm(true, 3);
+        require(!depth.shrink_pending && depth.dwell == 0 && depth.slots == 0, "arm starts over");
+    }
+    {
+        // The dwell: a slot taken soon after one was given back doubles it,
+        // up to the maximum; a long calm stretch brings it back.
+        TripleDepth depth;
+        depth.arm(true, 3);
+        require(depth.take(true, true, true), "first slot");
+        DepthFeed feed{depth};
+        feed.window(-kPeriod);
+        require(depth.slots == 2 && depth.dwell == TripleDepth::kDwellWindows, "base dwell");
+        for (std::uint32_t w = 0; w < TripleDepth::kDwellWindows; ++w) {
+            feed.window(8 * kMillisecond);
+        }
+        require(feed.given == 1 && depth.slots == 1, "given back");
+        feed.window(-kPeriod);
+        require(depth.slots == 2 && depth.dwell == 2 * TripleDepth::kDwellWindows,
+            "a grow right after a give-back doubles the dwell");
+        std::uint32_t windows = 0;
+        while (feed.given == 1 && windows < 200) {
+            feed.window(8 * kMillisecond);
+            ++windows;
+        }
+        require(windows == 2 * TripleDepth::kDwellWindows,
+            "the doubled dwell is held: " + std::to_string(windows));
+        for (int flap = 0; flap < 6; ++flap) {
+            feed.window(-kPeriod);
+            int guard = 0;
+            while (depth.slots > 1 && guard++ < 1000) {
+                feed.window(8 * kMillisecond);
+            }
+        }
+        require(depth.dwell_length == TripleDepth::kMaxDwellWindows, "up to the maximum");
+        for (std::uint32_t w = 0; w < TripleDepth::kFlapWindows; ++w) {
+            feed.window(8 * kMillisecond);
+        }
+        feed.window(-kPeriod);
+        require(depth.dwell == TripleDepth::kDwellWindows, "a calm stretch resets it");
+    }
+    {
+        // SteamVR's yes/no lateness carries no room: nothing is given back.
+        TripleDepth depth;
+        depth.arm(true, 3);
+        require(depth.take(true, true, true), "first slot");
+        for (std::uint32_t i = 0; i < 2 * TripleDepth::kWindow; ++i) {
+            depth.observe_leader(true);
+            if (depth.pending) {
+                require(depth.take(true, true, true), "taken");
+            }
+        }
+        for (std::uint32_t i = 0; i < 40 * TripleDepth::kWindow; ++i) {
+            depth.observe_leader(false);
+        }
+        require(!depth.shrink_pending && depth.slots == 3, "no room measured, nothing given");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DCS Control (0029): bounded waits on the presenter, failing open.
+
+// A fake runtime whose frame comes only after `stall` (or when released):
+// the presenter it would wake is stuck until then, and the application's
+// wait has to give up within its bound.
+struct StalledRuntime {
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool frame_done{};
+    std::atomic<bool> release{false};
+    std::thread thread;
+    explicit StalledRuntime(std::chrono::milliseconds stall)
+        : thread([this, stall] {
+              const auto until = std::chrono::steady_clock::now() + stall;
+              while (!release.load() && std::chrono::steady_clock::now() < until) {
+                  std::this_thread::sleep_for(std::chrono::milliseconds(1));
+              }
+              {
+                  std::scoped_lock lock(mutex);
+                  frame_done = true;
+              }
+              condition.notify_all();
+          }) {}
+    StalledRuntime(const StalledRuntime&) = delete;
+    StalledRuntime& operator=(const StalledRuntime&) = delete;
+    ~StalledRuntime() {
+        release = true;
+        thread.join();
+    }
+};
+
+Nanoseconds steady_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void generation_stall_tests() {
+    {
+        GenerationStall stall;
+        require(stall.wait_bound() == GenerationStall::kWaitBound, "500 ms while armed");
+        stall.rearm(10 * kSecond);
+        require(stall.timed_out(11 * kSecond) == StallVerdict::keep_waiting,
+            "within the quiet period after a re-arm: keep waiting");
+        require(!stall.stalled, "not tripped in the quiet");
+        require(stall.timed_out(12 * kSecond) == StallVerdict::tripped && stall.trips == 1,
+            "past the quiet: tripped, once");
+        require(stall.timed_out(13 * kSecond) == StallVerdict::stalled && stall.trips == 1,
+            "then failing open, not logged again");
+        require(stall.wait_bound() == GenerationStall::kStalledWaitBound,
+            "a shorter bound once stalled");
+        stall.rearm(20 * kSecond);
+        require(!stall.stalled && stall.wait_bound() == GenerationStall::kWaitBound, "re-armed");
+        require(stall.timed_out(21 * kSecond) == StallVerdict::keep_waiting, "a new quiet period");
+        require(stall.timed_out(23 * kSecond) == StallVerdict::tripped && stall.trips == 2,
+            "trips again");
+        require(GenerationStall::kQuiet == AdaptiveConfig{}.scene_settle,
+            "the quiet is the scene settle");
+    }
+    {
+        // Stalled for good: the wait gives up after its bound and trips once.
+        StalledRuntime runtime(std::chrono::seconds(30));
+        GenerationStall stall; // never re-armed: no quiet period
+        bool tripped = false;
+        const auto on_timeout = [&] {
+            const auto verdict = stall.timed_out(steady_now_ns());
+            tripped = tripped || verdict == StallVerdict::tripped;
+            return verdict == StallVerdict::keep_waiting;
+        };
+        const auto started = std::chrono::steady_clock::now();
+        std::unique_lock lock(runtime.mutex);
+        const bool done = wait_bounded(
+            runtime.condition, lock, [&] { return runtime.frame_done; },
+            [] { return 40 * kMillisecond; }, on_timeout);
+        const auto waited = std::chrono::steady_clock::now() - started;
+        require(!done && tripped && stall.stalled, "a stalled runtime trips the latch");
+        require(waited < std::chrono::seconds(2), "and the wait is bounded");
+        // Stalled again, already tripped: gives up again, silently.
+        tripped = false;
+        const bool again = wait_bounded(
+            runtime.condition, lock, [&] { return runtime.frame_done; },
+            [] { return 20 * kMillisecond; }, on_timeout);
+        require(!again && !tripped && stall.trips == 1,
+            "fails open again without a second trip");
+    }
+    {
+        // A stall shorter than the quiet period (a mission's first frames):
+        // the wait keeps waiting through it and nothing trips.
+        StalledRuntime runtime(std::chrono::milliseconds(150));
+        GenerationStall stall;
+        stall.rearm(steady_now_ns());
+        bool tripped = false;
+        std::unique_lock lock(runtime.mutex);
+        const bool done = wait_bounded(
+            runtime.condition, lock, [&] { return runtime.frame_done; },
+            [] { return 30 * kMillisecond; },
+            [&] {
+                const auto verdict = stall.timed_out(steady_now_ns());
+                tripped = tripped || verdict == StallVerdict::tripped;
+                return verdict == StallVerdict::keep_waiting;
+            });
+        require(done && !tripped && !stall.stalled, "the quiet period rides out a load");
+    }
+    {
+        // A healthy runtime: the predicate holds within the bound.
+        StalledRuntime runtime(std::chrono::milliseconds(5));
+        bool timed_out = false;
+        std::unique_lock lock(runtime.mutex);
+        const bool done = wait_bounded(
+            runtime.condition, lock, [&] { return runtime.frame_done; },
+            [] { return 2 * kSecond; },
+            [&] {
+                timed_out = true;
+                return false;
+            });
+        require(done && !timed_out, "a healthy wait never times out");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DCS Control (0029): interpolation positions from measured release times.
+
+void measured_interpolation_tests() {
+    const Nanoseconds start = 50 * kSecond;
+    const auto at = [&](double periods) {
+        return start + static_cast<Nanoseconds>(periods * static_cast<double>(kPeriod));
+    };
+    const auto near = [](std::optional<float> value, double expected) {
+        return value.has_value() && *value > expected - 0.002 && *value < expected + 0.002;
+    };
+    // The regular cadence, and jitter within a quarter period: the fixed
+    // answer stands.
+    require(!measured_interpolation_fraction(at(0), at(3), kPeriod, 3, 0), "3X on cadence");
+    require(!measured_interpolation_fraction(at(0), at(3.2), kPeriod, 3, 1), "3X jitter");
+    require(!measured_interpolation_fraction(at(0), at(1.8), kPeriod, 2, 0), "2X jitter");
+    // A late frame: four periods between releases in 3X. The first synthetic
+    // goes out two periods before its real frame: half way; the second three
+    // quarters.
+    require(near(measured_interpolation_fraction(at(0), at(4), kPeriod, 3, 0), 0.5),
+        "late: first at 1/2");
+    require(near(measured_interpolation_fraction(at(0), at(4), kPeriod, 3, 1), 0.75),
+        "late: second at 3/4");
+    // The frame after it, early: 2.5 periods.
+    require(near(measured_interpolation_fraction(at(4), at(6.5), kPeriod, 3, 0), 0.2),
+        "early: first at 0.2");
+    require(near(measured_interpolation_fraction(at(4), at(6.5), kPeriod, 3, 1), 0.6),
+        "early: second at 0.6");
+    // 2X, three periods: the synthetic one period before its frame.
+    require(near(measured_interpolation_fraction(at(0), at(3), kPeriod, 2, 0), 2.0 / 3.0),
+        "2X late");
+    // An irregular sequence: every answer within [0, 1], the first synthetic
+    // before the second, and each the measured formula's.
+    const std::vector<double> releases{0, 3, 4.6, 8.1, 11.0, 15.4, 17.9, 21.3, 25.0, 27.2};
+    std::size_t measured = 0;
+    for (std::size_t i = 1; i < releases.size(); ++i) {
+        const auto first = measured_interpolation_fraction(
+            at(releases[i - 1]), at(releases[i]), kPeriod, 3, 0);
+        const auto second = measured_interpolation_fraction(
+            at(releases[i - 1]), at(releases[i]), kPeriod, 3, 1);
+        require(first.has_value() == second.has_value(), "both or neither");
+        if (first) {
+            ++measured;
+            const double interval = releases[i] - releases[i - 1];
+            require(*first >= 0.0F && *first <= 1.0F && *second >= 0.0F && *second <= 1.0F,
+                "clamped to [0, 1]");
+            require(*first < *second, "the first before the second");
+            require(near(first, 1.0 - 2.0 / interval) && near(second, 1.0 - 1.0 / interval),
+                "the measured interval's position");
+        }
+    }
+    require(measured >= 5, "irregular intervals are measured: " + std::to_string(measured));
+    // Missing or implausible: nothing, and the caller keeps its own answer.
+    require(!measured_interpolation_fraction(0, at(4), kPeriod, 3, 0), "no previous release");
+    require(!measured_interpolation_fraction(at(4), at(4), kPeriod, 3, 0), "no interval");
+    require(!measured_interpolation_fraction(at(4), at(0), kPeriod, 3, 0), "out of order");
+    require(!measured_interpolation_fraction(at(0), at(2), kPeriod, 3, 0), "too short to hold two");
+    require(!measured_interpolation_fraction(at(0), at(6.5), kPeriod, 3, 0), "past twice the cadence");
+    require(!measured_interpolation_fraction(at(0), at(4), 0, 3, 0), "no period");
+    require(!measured_interpolation_fraction(at(0), at(4), kPeriod, 3, 2), "no third synthetic");
+}
+
 } // namespace
 
 int main() {
@@ -1680,6 +2029,9 @@ int main() {
         gpu_busy_tests();
         triple_depth_tests();
         scene_change_tests(); // 0009
+        triple_depth_shrink_tests(); // DCS Control (0029)
+        generation_stall_tests(); // DCS Control (0029)
+        measured_interpolation_tests(); // DCS Control (0029)
         std::cout << "Latency control tests passed\n";
         return 0;
     } catch (const std::exception& error) {

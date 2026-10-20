@@ -109,6 +109,8 @@ struct D3D12SwapchainHistory::Impl {
     std::vector<ComPtr<ID3D12Resource>> source_images;
     ComPtr<ID3D12Fence> producer_fence;
     HANDLE fence_event{};
+    // DCS Control (0029): a bounded fence wait ran out (logged once).
+    bool fence_wait_timeout_logged{};
     // kSlotCount slots of their own, or (in place) one per source.
     std::vector<HistorySlot> slots;
     D3D12_RESOURCE_STATES release_state{};
@@ -345,6 +347,15 @@ struct D3D12SwapchainHistory::Impl {
         return completed >= value ? S_OK : S_FALSE;
     }
 
+    // DCS Control (0029): bounded, as the synthesizer's: past
+    // kFenceWaitBoundMs this fails with ERROR_TIMEOUT and wait_for_idle turns
+    // capture off, as for any fence failure. The event can carry a wake from
+    // an earlier wait that ran out, so a wake re-checks the fence and waits
+    // again within the same bound. Logged once per history:
+    // presenter_transition result=953, a= the value waited for, b= the
+    // fence's completed value, c= the bound in ms.
+    static constexpr DWORD kFenceWaitBoundMs = 2000;
+
     [[nodiscard]] HRESULT wait_for_fence(
         ID3D12Fence* fence,
         std::uint64_t value) noexcept {
@@ -355,15 +366,37 @@ struct D3D12SwapchainHistory::Impl {
         if (fence_event == nullptr) {
             return E_UNEXPECTED;
         }
-        const HRESULT event_result = fence->SetEventOnCompletion(value, fence_event);
-        if (FAILED(event_result)) {
-            return event_result;
+        const ULONGLONG deadline = GetTickCount64() + kFenceWaitBoundMs;
+        for (;;) {
+            const HRESULT event_result = fence->SetEventOnCompletion(value, fence_event);
+            if (FAILED(event_result)) {
+                return event_result;
+            }
+            const ULONGLONG now = GetTickCount64();
+            const DWORD wait_result = now >= deadline
+                ? WAIT_TIMEOUT
+                : WaitForSingleObject(fence_event, static_cast<DWORD>(deadline - now));
+            if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_TIMEOUT) {
+                const DWORD error = GetLastError();
+                return HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error);
+            }
+            const HRESULT now_status = fence_status(fence, value);
+            if (now_status != S_FALSE) {
+                return now_status == S_OK ? S_OK : E_FAIL;
+            }
+            if (wait_result == WAIT_TIMEOUT) {
+                if (!fence_wait_timeout_logged) {
+                    fence_wait_timeout_logged = true;
+                    bridge_flight_logger().event(
+                        BridgeFlightOperation::presenter_transition,
+                        953,
+                        value,
+                        fence->GetCompletedValue(),
+                        kFenceWaitBoundMs);
+                }
+                return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            }
         }
-        if (WaitForSingleObject(fence_event, INFINITE) != WAIT_OBJECT_0) {
-            const DWORD error = GetLastError();
-            return HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error);
-        }
-        return fence_status(fence, value) == S_OK ? S_OK : E_FAIL;
     }
 
     [[nodiscard]] HRESULT prepare_slot_for_capture(HistorySlot& slot) noexcept {

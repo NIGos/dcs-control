@@ -1064,6 +1064,8 @@ struct D3D12FrameSynthesizer::Impl {
     std::uint64_t qpc_frequency{};
     ComPtr<ID3D12Resource> nvidia_timestamp_readback;
     HANDLE fence_event{};
+    // DCS Control (0029): a bounded fence wait ran out (logged once).
+    bool fence_wait_timeout_logged{};
     RollingSource previous;
     RollingSource untracked_source;
     D3D12_RESOURCE_DESC image_description{};
@@ -3647,12 +3649,22 @@ struct D3D12FrameSynthesizer::Impl {
         return S_FALSE;
     }
 
+    // DCS Control (0029): bounded. A fence that never signals - a deferred
+    // copy nobody flushed, a queue waiting on a value nobody signals - held
+    // the caller (the application's thread, a drain before a swapchain goes)
+    // for good. Past kFenceWaitBoundMs this fails with ERROR_TIMEOUT, which
+    // the callers treat as any fence failure: synthesis turns off. Logged
+    // once per synthesizer: presenter_transition result=952, a= the value
+    // waited for, b= the fence's completed value, c= the bound in ms.
+    static constexpr DWORD kFenceWaitBoundMs = 2000;
+
     [[nodiscard]] HRESULT wait_for_fence(
         ID3D12Fence* input_fence,
         std::uint64_t value) noexcept {
         if (fence_event == nullptr) {
             return E_UNEXPECTED;
         }
+        const ULONGLONG deadline = GetTickCount64() + kFenceWaitBoundMs;
         for (;;) {
             const HRESULT status = fence_status(input_fence, value);
             if (status != S_FALSE) {
@@ -3662,7 +3674,28 @@ struct D3D12FrameSynthesizer::Impl {
             if (FAILED(result)) {
                 return result;
             }
-            if (WaitForSingleObject(fence_event, INFINITE) != WAIT_OBJECT_0) {
+            const ULONGLONG now = GetTickCount64();
+            const DWORD wait_result = now >= deadline
+                ? WAIT_TIMEOUT
+                : WaitForSingleObject(
+                      fence_event, static_cast<DWORD>(deadline - now));
+            if (wait_result == WAIT_TIMEOUT) {
+                const HRESULT last = fence_status(input_fence, value);
+                if (last != S_FALSE) {
+                    return last;
+                }
+                if (!fence_wait_timeout_logged) {
+                    fence_wait_timeout_logged = true;
+                    bridge_flight_logger().event(
+                        BridgeFlightOperation::presenter_transition,
+                        952,
+                        value,
+                        input_fence->GetCompletedValue(),
+                        kFenceWaitBoundMs);
+                }
+                return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            }
+            if (wait_result != WAIT_OBJECT_0) {
                 const DWORD error = GetLastError();
                 return HRESULT_FROM_WIN32(
                     error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error);

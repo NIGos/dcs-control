@@ -12,6 +12,10 @@
 #     submissions (the fake runs about 100 slots a second);
 #   - adaptive: no adaptive switch within the scene's two-second settle,
 #     whatever the new scene's first frames did.
+# DCS Control (0029): CASE shrink runs dcs-triple-shrink - the same heavy
+# phase with no load after it - and checks that the depth the heavy phase
+# took was given back a slot at a time (404, a >= 1 after a third slot) with
+# no scene change, and that the light tail is as fresh as the triple case's.
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN SCENES_INI WORK_DIR CASE)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -33,6 +37,8 @@ file(RENAME "${WORK_DIR}/${scenes_ini_name}" "${WORK_DIR}/ofxr_bridge.ini")
 
 if(CASE STREQUAL "adaptive")
     set(mode dcs-adaptive-scenes)
+elseif(CASE STREQUAL "shrink")
+    set(mode dcs-triple-shrink)
 else()
     set(mode dcs-triple-scenes)
 endif()
@@ -65,6 +71,37 @@ if(NOT skip_entered EQUAL -1)
     message(FATAL_ERROR "The late-frame skip turned on with late_frame_skip at its default")
 endif()
 
+# DCS Control (0029): CASE shrink, no load: the depth comes back by itself.
+if(CASE STREQUAL "shrink")
+    string(REGEX MATCH "ms=[0-9]+\\.[0-9]+ tid=[0-9]+ phase=I op=presenter_transition result=403 dur_us=0 a=3 " third_slot "${contents}")
+    if(third_slot STREQUAL "")
+        message(FATAL_ERROR "The heavy phase never took a third depth slot")
+    endif()
+    string(FIND "${contents}" "${third_slot}" third_slot_at)
+    string(SUBSTRING "${contents}" ${third_slot_at} -1 after_third)
+    string(REGEX MATCHALL "op=presenter_transition result=404 dur_us=0 a=[0-9]+ b=[0-9]+ c=[0-9]+" given_back "${after_third}")
+    list(LENGTH given_back given_back_count)
+    if(given_back_count EQUAL 0)
+        message(FATAL_ERROR "No depth slot was given back in the light stretch after the heavy phase")
+    endif()
+    foreach(record IN LISTS given_back)
+        string(REGEX REPLACE "^.* a=([0-9]+) .*$" "\\1" slots_left "${record}")
+        if(slots_left LESS 1)
+            message(FATAL_ERROR "A slot was given back below the base: ${record}")
+        endif()
+    endforeach()
+    string(FIND "${contents}" "op=scene_change" any_scene)
+    if(NOT any_scene EQUAL -1)
+        message(FATAL_ERROR "A scene change in a run without a load")
+    endif()
+    string(FIND "${contents}" "op=presenter_transition result=950 " any_stall)
+    if(NOT any_stall EQUAL -1)
+        message(FATAL_ERROR "A presenter wait ran out in a run without a stall")
+    endif()
+    set(scene "(none) ${given_back_count} slots given back: ${given_back}")
+endif()
+
+if(NOT CASE STREQUAL "shrink") # DCS Control (0029): the load's checks
 # The stall itself, from the application's own xrEndFrame calls: where the
 # behaviour is judged, whether or not the layer saw a scene change.
 string(REGEX MATCHALL "ms=[0-9]+\\.[0-9]+ tid=[0-9]+ phase=B op=app_end_frame" end_frames "${contents}")
@@ -145,6 +182,8 @@ if(rearmed_at EQUAL -1)
     message(FATAL_ERROR "No depth slot was taken again after the scene change")
 endif()
 
+endif() # NOT shrink
+
 # The last STEADY_SECONDS whole seconds before the teardown's.
 string(REGEX MATCHALL "ms=[0-9]+\\.[0-9]+ tid=[0-9]+ phase=I op=submission_timing result=1 dur_us=0 a=[0-9]+ b=[0-9]+" tallies "${contents}")
 list(LENGTH tallies tally_count)
@@ -171,4 +210,8 @@ foreach(index RANGE ${first} ${last})
         message(FATAL_ERROR "Not every slot fresh in the light scene after the load:${summary}")
     endif()
 endforeach()
+if(CASE STREQUAL "shrink")
+    message(STATUS "3X deep, no load: ${scene};${summary}")
+    return()
+endif()
 message(STATUS "Scene change (3X deep): ${scene}; third slot in the heavy phase, depth re-armed after the load;${summary}")

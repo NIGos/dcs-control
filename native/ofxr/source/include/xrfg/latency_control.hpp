@@ -22,12 +22,20 @@
 //   TripleDepth                (0007) the 3X deeper pipeline's one-slot shift
 //   SceneChange                (0009) a stall of the application (a mission
 //                              load) that starts every adaptive state over
+//   GenerationStall            (DCS Control 0029) the bound on the
+//                              application's waits for the presenter, and
+//                              the latch that fails generation open
+//   measured_interpolation_fraction
+//                              (DCS Control 0029) a synthetic's position
+//                              from measured release times after a late frame
 //
 // All times are nanoseconds on one monotonic timeline the caller chooses.
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace xrfg::latency {
 
@@ -876,6 +884,20 @@ private:
 // Slots are given back only by a new shape: a switch, a new presenter, or a
 // scene change (the application stalling drains the queue).
 //
+// DCS Control (0029): and one at a time once the depth is more than it needs.
+// One late episode could add up to four periods (44 ms at 90 Hz) for the rest
+// of a mission. After kShrinkWindows windows in a row in which every first
+// synthetic was written more than half a period before its hand-over
+// (triple_depth_leader_spare) and none was late or missed, one slot is given
+// back: the presenter drops one queued first synthetic at its own slot (its
+// second synthetic, already written, takes that slot), the reverse of the
+// re-presented slot that took it. Never below kBaseSlots, the slot the arm
+// takes. Not within the dwell after a slot was taken (kDwellWindows windows,
+// doubled up to kMaxDwellWindows when a slot is taken within kFlapWindows of
+// one given back), so it cannot oscillate. Off SteamVR only: there a first
+// synthetic's slack is measured; SteamVR's yes/no lateness says nothing
+// about room to spare.
+//
 // It is not done by holding every first synthetic until it is a period old
 // (2X's deeper pipeline): under a pipelined application there is no frame to
 // hold with, and a hold for age would add a slot every time the application
@@ -892,6 +914,12 @@ struct TripleDepth {
     static constexpr std::uint32_t kGrowLate = 3;
     static constexpr std::uint32_t kGrowWindows = 2;
     static constexpr std::uint32_t kGrowLateFast = 10;
+    // DCS Control (0029): giving slots back.
+    static constexpr std::uint32_t kBaseSlots = 1;
+    static constexpr std::uint32_t kShrinkWindows = 3;
+    static constexpr std::uint32_t kDwellWindows = 10;
+    static constexpr std::uint32_t kMaxDwellWindows = 80;
+    static constexpr std::uint32_t kFlapWindows = 30;
 
     bool active{};               // 3X with the deeper pipeline in force
     bool pending{};              // a slot is wanted
@@ -900,6 +928,14 @@ struct TripleDepth {
     std::uint32_t window{};
     std::uint32_t window_late{};
     std::uint32_t late_windows{}; // in a row
+    // DCS Control (0029).
+    bool shrink_pending{};             // a slot is to be given back
+    std::uint32_t given_back{};        // over the session, for the log
+    std::uint32_t window_spare{};
+    std::uint32_t spare_windows{};     // in a row
+    std::uint32_t dwell{};             // windows before one may be given back
+    std::uint32_t dwell_length{kDwellWindows};
+    std::uint32_t since_given_back{kFlapWindows}; // windows, saturating
 
     void arm(bool deep_pipeline, std::uint32_t frames_per_application_frame) noexcept {
         active = deep_pipeline && frames_per_application_frame > 2;
@@ -908,28 +944,61 @@ struct TripleDepth {
         window = 0;
         window_late = 0;
         late_windows = 0;
+        // DCS Control (0029): a new shape keeps no record of the old one's.
+        shrink_pending = false;
+        window_spare = 0;
+        spare_windows = 0;
+        dwell = 0;
+        dwell_length = kDwellWindows;
+        since_given_back = kFlapWindows;
     }
     // One first synthetic's slot (not a re-presented one of this): whether
     // it was late. Returns true when this asks for one more slot.
-    bool observe_leader(bool late) noexcept {
-        if (!active || pending || slots >= kMaxSlots) {
+    // DCS Control (0029): and whether it had more than half a period to
+    // spare (triple_depth_leader_spare); enough windows of nothing but those
+    // set shrink_pending. A late one cancels a give-back still pending.
+    // Counted at kMaxSlots as well, where only a give-back can follow.
+    bool observe_leader(bool late, bool spare = false) noexcept {
+        if (!active || pending) {
             return false;
         }
         ++window;
         window_late += late ? 1U : 0U;
+        window_spare += spare && !late ? 1U : 0U;
+        if (late) {
+            shrink_pending = false;
+        }
         if (window < kWindow) {
             return false;
         }
+        const bool all_spare = window_late == 0 && window_spare >= window;
         late_windows = window_late >= kGrowLate ? late_windows + 1 : 0;
         const bool fast = window_late >= kGrowLateFast; // 0009
         window = 0;
         window_late = 0;
-        const bool grow = fast || late_windows >= kGrowWindows;
+        window_spare = 0;
+        const bool grow =
+            slots < kMaxSlots && (fast || late_windows >= kGrowWindows);
         if (grow) {
             late_windows = 0;
+            spare_windows = 0;
+            shrink_pending = false;
+            pending = true;
+            return true;
         }
-        pending = grow;
-        return grow;
+        if (since_given_back < kFlapWindows) {
+            ++since_given_back;
+        }
+        if (dwell > 0) {
+            --dwell;
+        }
+        spare_windows = all_spare ? spare_windows + 1 : 0;
+        if (!shrink_pending && dwell == 0 && slots > kBaseSlots &&
+            spare_windows >= kShrinkWindows) {
+            shrink_pending = true;
+            spare_windows = 0;
+        }
+        return false;
     }
     // At a slot after a real frame (gen1_slot): whether this slot is the one
     // re-presented. `leader_or_empty`: the front of the queue is a first
@@ -945,6 +1014,37 @@ struct TripleDepth {
         window = 0;
         window_late = 0;
         late_windows = 0;
+        // DCS Control (0029): the dwell after any grow; doubled when this
+        // slot came back soon after one was given back.
+        window_spare = 0;
+        spare_windows = 0;
+        shrink_pending = false;
+        dwell_length = since_given_back < kFlapWindows
+            ? (dwell_length * 2 < kMaxDwellWindows ? dwell_length * 2
+                                                   : kMaxDwellWindows)
+            : kDwellWindows;
+        dwell = dwell_length;
+        return true;
+    }
+    // DCS Control (0029): at a first synthetic's slot with a give-back
+    // pending: whether one slot is given back now. `can_drop`: the frame
+    // waiting is a first synthetic, written, with its second synthetic
+    // queued and written behind it (the caller drops the first). Never
+    // below kBaseSlots.
+    [[nodiscard]] bool give_back(bool can_drop) noexcept {
+        if (!shrink_pending || !can_drop || !active || pending ||
+            slots <= kBaseSlots) {
+            return false;
+        }
+        shrink_pending = false;
+        --slots;
+        ++given_back;
+        window = 0;
+        window_late = 0;
+        window_spare = 0;
+        late_windows = 0;
+        spare_windows = 0;
+        since_given_back = 0;
         return true;
     }
     // DCS VR Control (0009): every slot it can take is taken and none is
@@ -989,6 +1089,16 @@ inline constexpr Nanoseconds kSceneChangeGap = 1 * kSecond;
     return handed_late || (period > 0 && slack < -(period / 2));
 }
 
+// DCS Control (0029): whether a first synthetic had room to spare for the
+// deeper pipeline to give a slot back: handed over on time and written more
+// than half a period before its hand-over. With one period less it would
+// still be written within half a period of its hand-over, which
+// triple_depth_leader_late counts as on time.
+[[nodiscard]] constexpr bool triple_depth_leader_spare(
+    Nanoseconds slack, Nanoseconds period, bool handed_late = false) noexcept {
+    return !handed_late && period > 0 && slack > period / 2;
+}
+
 // The release delay's slack sample in 3X with the deeper pipeline: a period
 // of the measured slack is the depth itself and is not given back as delay,
 // so the tuner keeps that period in hand (it raises only past a period plus
@@ -1000,6 +1110,131 @@ inline constexpr Nanoseconds kSceneChangeGap = 1 * kSecond;
 [[nodiscard]] constexpr Nanoseconds triple_slack_for_tuner(
     Nanoseconds slack, Nanoseconds period, bool deep_pipeline) noexcept {
     return deep_pipeline && period > 0 ? slack - period : slack;
+}
+
+// ---------------------------------------------------------------------------
+// DCS Control (0029): the application's waits for the presenter, bounded.
+//
+// The application's xrEndFrame waits on the presenter thread four ways: for
+// room in its queue (capacity), for it to drain (idle), for a submission to
+// reach the runtime, and for the once-per-pair hold. None had a bound: a
+// presenter stalled in a runtime call, or behind a fence that never
+// signalled, froze the game with it. Each wait now runs kWaitBound at a time.
+// The first time one runs out the latch trips (logged once by the caller),
+// and from then on generation fails open: the application's frames pass
+// through without synthesis, as with the tray's off switch, and a wait that
+// runs out again - kStalledWaitBound, shorter, so the game keeps a usable
+// rate while the presenter is gone - lets the application go on without
+// it. The latch is re-armed by a scene change, a new presenter or the
+// runtime focusing the session again, each of which opens a quiet period of
+// kQuiet (adaptive control's scene settle) in which a wait that runs out
+// keeps waiting instead: a mission's first frames, or a presenter's first,
+// may take that long.
+enum class StallVerdict : std::uint32_t {
+    keep_waiting = 0,
+    tripped = 1,  // the latch tripped now: the caller logs it, once
+    stalled = 2,  // tripped before: fail open again, silently
+};
+
+struct GenerationStall {
+    static constexpr Nanoseconds kWaitBound = 500 * kMillisecond;
+    static constexpr Nanoseconds kStalledWaitBound = 250 * kMillisecond;
+    static constexpr Nanoseconds kQuiet = 2 * kSecond;
+
+    bool stalled{};
+    std::uint32_t trips{};
+    Nanoseconds quiet_until{-1};
+
+    [[nodiscard]] Nanoseconds wait_bound() const noexcept {
+        return stalled ? kStalledWaitBound : kWaitBound;
+    }
+    // A bounded wait ran out at `now`.
+    [[nodiscard]] StallVerdict timed_out(Nanoseconds now) noexcept {
+        if (stalled) {
+            return StallVerdict::stalled;
+        }
+        if (now < quiet_until) {
+            return StallVerdict::keep_waiting;
+        }
+        stalled = true;
+        ++trips;
+        return StallVerdict::tripped;
+    }
+    void rearm(Nanoseconds now) noexcept {
+        stalled = false;
+        quiet_until = now + kQuiet;
+    }
+};
+
+// Waits on `condition` (held through `lock`) until `predicate` holds, at
+// most bound() at a time. When a bound runs out, on_timeout() says whether
+// to keep waiting. True when the predicate held, false when given up.
+template <typename Condition, typename Lock, typename Predicate,
+          typename Bound, typename OnTimeout>
+[[nodiscard]] bool wait_bounded(
+    Condition& condition,
+    Lock& lock,
+    Predicate predicate,
+    Bound bound,
+    OnTimeout on_timeout) {
+    for (;;) {
+        if (condition.wait_for(
+                lock, std::chrono::nanoseconds(bound()), predicate)) {
+            return true;
+        }
+        if (!on_timeout()) {
+            return predicate();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DCS Control (0029): where a synthetic belongs, from measured times.
+//
+// The layer places synthetic `index` (of frames - 1, counted from the first
+// shown; it goes out frames - 1 - index display periods before its real
+// frame) at 1 - (frames - 1 - index) * period / interval of the way from the
+// previous application frame to the current one. The interval it had was
+// the difference of the display times the application was told - virtual
+// times, whole periods apart, so the fraction was always a third, two thirds
+// or a half. After a late application frame the content of the two frames is
+// further apart than that: this takes the interval from when the application
+// was released for each of them (its frame starts there), measured.
+//
+// Only off the regular cadence: within kRegularBand of frames periods the
+// fixed answer stands (the measured one would only add the release's
+// jitter). Nothing when either release is missing, out of order, or the
+// interval implausible - no longer than the synthetics need, or more than
+// twice the cadence - and the caller keeps its own answer. Clamped to [0, 1].
+inline constexpr Nanoseconds kRegularBandDivisor = 4; // a quarter period
+
+[[nodiscard]] inline std::optional<float> measured_interpolation_fraction(
+    Nanoseconds previous_release,
+    Nanoseconds current_release,
+    Nanoseconds period,
+    std::uint32_t frames,
+    std::uint32_t index) noexcept {
+    if (period <= 0 || frames < 2 || index + 1 >= frames ||
+        previous_release <= 0 || current_release <= previous_release) {
+        return std::nullopt;
+    }
+    const Nanoseconds interval = current_release - previous_release;
+    const Nanoseconds cadence = period * static_cast<Nanoseconds>(frames);
+    if (interval <= period * static_cast<Nanoseconds>(frames - 1) ||
+        interval > cadence * 2) {
+        return std::nullopt;
+    }
+    const Nanoseconds off = interval > cadence ? interval - cadence
+                                               : cadence - interval;
+    if (off <= period / kRegularBandDivisor) {
+        return std::nullopt;
+    }
+    const Nanoseconds before =
+        period * static_cast<Nanoseconds>(frames - 1 - index);
+    const double fraction = 1.0 -
+        static_cast<double>(before) / static_cast<double>(interval);
+    return static_cast<float>(
+        fraction < 0.0 ? 0.0 : (fraction > 1.0 ? 1.0 : fraction));
 }
 
 } // namespace xrfg::latency

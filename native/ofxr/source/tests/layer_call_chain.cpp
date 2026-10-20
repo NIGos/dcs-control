@@ -250,7 +250,24 @@ int g_simulated_render_us = 0;
 // second of every mission start): no switch in the scene's settle.
 bool g_scenes_mode = false;
 bool g_scenes_adaptive = false;
+// dcs-triple-shrink (DCS Control, 0029): dcs-triple-scenes without the
+// mission load - the heavy mission's depth is not given back by a scene
+// change - and a light stretch long enough for the deeper pipeline to give
+// slots back one by one. The light tail must still show every slot fresh
+// and nothing out of order; layer_triple_shrink.cmake checks the 404s.
+bool g_scenes_shrink = false;
 int g_late_gpu_ms = 0;
+// dcs-presenter-stall (DCS Control, 0029): dcs-triple-deep's shape, then the
+// runtime's xrWaitFrame on the presenter thread stalls once for
+// kPresenterStallMs - a runtime that stops answering. The application's
+// frame calls must keep returning within the layer's bound (a frame never
+// takes a second), the layer must fail open (the flight log's result=950,
+// checked by layer_call_chain_depth.cmake), and once the runtime answers
+// again the application's frames must reach it passed through: its own
+// swapchain, no synthetic.
+bool g_presenter_stall_mode = false;
+std::atomic<int> g_presenter_stall_ms{0};
+constexpr int kPresenterStallMs = 2500;
 // dcs-throughput-down / dcs-throughput-gpu (DCS VR Control, 0004):
 // dcs-adaptive's shape, starting in 3X, with the application's CPU and GPU
 // time per frame set apart - CPU by a sleep from the frame's start, GPU by a
@@ -896,6 +913,15 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
             std::this_thread::sleep_for(std::chrono::milliseconds(7));
         } else if (GetCurrentThreadId() != g_test_application_thread_id) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    // DCS Control (0029): dcs-presenter-stall's one stall.
+    if (g_presenter_stall_mode &&
+        GetCurrentThreadId() != g_test_application_thread_id &&
+        GetCurrentThreadId() !=
+            g_application_wait_thread_id.load(std::memory_order_acquire)) {
+        if (const int stall = g_presenter_stall_ms.exchange(0); stall > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(stall));
         }
     }
     if (g_display_latency_mode &&
@@ -2524,7 +2550,7 @@ int main(int argc, char** argv) {
             "d3d11-bridge-acquire-ahead|d3d11-bridge-unsubmitted|"
             "d3d11-bridge-fallback|dcs-late-skip|dcs-triple-deep|"
             "dcs-triple-deep-jitter|dcs-triple-deep-quad|dcs-triple-scenes|"
-            "dcs-adaptive-scenes]\n";
+            "dcs-adaptive-scenes|dcs-presenter-stall|dcs-triple-shrink]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2550,8 +2576,13 @@ int main(int argc, char** argv) {
         // DCS VR Control (0009).
         g_scenes_adaptive =
             argc == 4 && std::strcmp(argv[3], "dcs-adaptive-scenes") == 0;
-        g_scenes_mode = g_scenes_adaptive ||
+        g_scenes_shrink =
+            argc == 4 && std::strcmp(argv[3], "dcs-triple-shrink") == 0;
+        g_scenes_mode = g_scenes_adaptive || g_scenes_shrink ||
             (argc == 4 && std::strcmp(argv[3], "dcs-triple-scenes") == 0);
+        // DCS Control (0029).
+        g_presenter_stall_mode =
+            argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0;
     }
     {
         const bool throughput_down =
@@ -2565,7 +2596,7 @@ int main(int argc, char** argv) {
         g_adaptive_latency_mode = g_adaptive_latency_mode || g_throughput_mode;
     }
     g_display_latency_mode = g_adaptive_latency_mode || g_late_skip_mode ||
-        g_triple_deep_mode || g_scenes_mode ||
+        g_triple_deep_mode || g_scenes_mode || g_presenter_stall_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
     g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
@@ -4253,7 +4284,7 @@ int main(int argc, char** argv) {
         // to reach its depth first, then until it has.
         const int kOverlappingFrames =
             (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode ||
-             g_scenes_mode) ? 0
+             g_scenes_mode || g_presenter_stall_mode) ? 0
             : g_display_latency_mode
                 ? (g_frames_per_application_frame > 2 ? 300 : 160)
                 : 8;
@@ -4264,7 +4295,8 @@ int main(int argc, char** argv) {
         constexpr int kSettleBound = 400;
         int settle_frames = 0;
         if (g_display_latency_mode && !g_adaptive_latency_mode &&
-            !g_late_skip_mode && !g_triple_deep_mode && !g_scenes_mode) {
+            !g_late_skip_mode && !g_triple_deep_mode && !g_scenes_mode &&
+            !g_presenter_stall_mode) {
             settle_frames = run_until_settled(kSettleBound);
         }
         // dcs-triple-deep (0007): 14 s of a steady application, the last 8
@@ -4318,7 +4350,10 @@ int main(int argc, char** argv) {
             scene_marks[1] = scene_mark();
             // The mission load: the application stops calling frame
             // functions for a second and a half.
-            precise_sleep(std::chrono::milliseconds(1500));
+            // DCS Control (0029): not in dcs-triple-shrink.
+            if (!g_scenes_shrink) {
+                precise_sleep(std::chrono::milliseconds(1500));
+            }
             scene_marks[2] = scene_mark();
             if (g_scenes_adaptive) {
                 // The new scene's first frames.
@@ -4328,13 +4363,57 @@ int main(int argc, char** argv) {
                 }
             }
             g_simulated_render_us = light_us;
-            for (int index = 0; sequence_succeeded && index < 330; ++index) {
+            for (int index = 0; sequence_succeeded &&
+                 index < (g_scenes_shrink ? 1000 : 330); ++index) {
                 sequence_succeeded = run_frame(true);
             }
             scene_marks[3] = scene_mark();
             g_simulated_render_us = 0;
             g_gpu_simulator.reset();
             sequence_succeeded = sequence_succeeded && wait_for_queue_idle();
+        }
+        // dcs-presenter-stall (0029): generating, past the session's quiet
+        // period; then the runtime stalls the presenter while the
+        // application keeps running frames; then the runtime is back.
+        std::size_t stall_from = 0;
+        std::size_t stall_recovered_from = 0;
+        double stall_longest_frame_ms = 0.0;
+        int stall_frames = 0;
+        std::size_t synthetic_before_stall = 0;
+        if (g_presenter_stall_mode) {
+            g_simulated_render_us = 13'000;
+            for (int index = 0; sequence_succeeded && index < 200; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                stall_from = g_end_records.size();
+                for (const EndFrameRecord& record : g_end_records) {
+                    synthetic_before_stall +=
+                        record.target == SubmittedTarget::synthetic ? 1U : 0U;
+                }
+            }
+            g_presenter_stall_ms = kPresenterStallMs;
+            const auto stall_until = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(kPresenterStallMs + 1000);
+            while (sequence_succeeded &&
+                   std::chrono::steady_clock::now() < stall_until) {
+                const auto frame_started = std::chrono::steady_clock::now();
+                sequence_succeeded = run_frame(true);
+                stall_longest_frame_ms = std::max(
+                    stall_longest_frame_ms,
+                    std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - frame_started).count());
+                ++stall_frames;
+            }
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                stall_recovered_from = g_end_records.size();
+            }
+            for (int index = 0; sequence_succeeded && index < 120; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            g_simulated_render_us = 0;
         }
         // dcs-late-skip (0006): where each phase starts in the records.
         std::size_t late_skip_heavy_from = 0;
@@ -4615,8 +4694,57 @@ int main(int argc, char** argv) {
                 return EXIT_FAILURE;
             }
             std::cout << "OpenXR DCS scenes test passed ("
-                      << (g_scenes_adaptive ? "adaptive" : "3X deep") << "):"
+                      << (g_scenes_adaptive ? "adaptive"
+                          : g_scenes_shrink ? "3X deep, no load" : "3X deep") << "):"
                       << summary.str() << " final multiplier " << multiplier << '\n';
+            return EXIT_SUCCESS;
+        }
+        if (g_presenter_stall_mode) {
+            // 0029: the stall never held a frame call for long; the
+            // application kept making frames through it; and after it its
+            // frames reached the runtime passed through, its own swapchain
+            // and no synthetic (the last few submissions are the teardown's).
+            std::vector<EndFrameRecord> records;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                records = g_end_records;
+            }
+            std::size_t original_after = 0;
+            std::size_t synthetic_after_stall = 0;
+            const std::size_t tail_from = stall_recovered_from + 30;
+            for (std::size_t index = tail_from;
+                 index + 6 < records.size(); ++index) {
+                original_after +=
+                    records[index].target == SubmittedTarget::original ? 1U : 0U;
+                synthetic_after_stall +=
+                    records[index].target == SubmittedTarget::synthetic ? 1U : 0U;
+            }
+            const bool stall_valid = sequence_succeeded && teardown_succeeded &&
+                presenter_seen && violations == 0 &&
+                synthetic_before_stall >= 100 &&
+                stall_longest_frame_ms < 1500.0 && stall_frames >= 4 &&
+                original_after >= 60 && synthetic_after_stall == 0 &&
+                g_waited_display_times.empty() && !g_begun_display_time;
+            if (!stall_valid) {
+                std::cerr << "DCS presenter stall validation failed: sequence="
+                          << sequence_succeeded << " teardown=" << teardown_succeeded
+                          << " promoted=" << presenter_seen
+                          << " violations=" << violations
+                          << " synthetic-before=" << synthetic_before_stall
+                          << " longest-frame-ms=" << stall_longest_frame_ms
+                          << " stall-frames=" << stall_frames
+                          << " original-after=" << original_after
+                          << " synthetic-after=" << synthetic_after_stall
+                          << " records=" << records.size()
+                          << " marks=" << stall_from << '/' << stall_recovered_from
+                          << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << "OpenXR DCS presenter stall test passed: "
+                      << stall_frames << " frames through a " << kPresenterStallMs
+                      << " ms runtime stall, longest " << stall_longest_frame_ms
+                      << " ms; " << original_after
+                      << " passed through after it, no synthetic\n";
             return EXIT_SUCCESS;
         }
         if (g_triple_deep_mode) {

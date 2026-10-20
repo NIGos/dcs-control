@@ -1100,6 +1100,36 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_scene_change.cmake")
             set_tests_properties(xrfg_layer_scene_change_${scene_case} PROPERTIES TIMEOUT 150)
         endforeach()
+        # DCS Control (0029): the heavy phase of the scene change scenario
+        # with no load after it: the depth it took is given back a slot at a
+        # time while the light tail stays fresh. Named for the pacing tests'
+        # pass (a real-timing scenario).
+        add_test(
+            NAME xrfg_layer_triple_deep_shrink
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DSCENES_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_scenes_triple.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/triple-deep-shrink"
+                "-DCASE=shrink"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_scene_change.cmake")
+        set_tests_properties(xrfg_layer_triple_deep_shrink PROPERTIES TIMEOUT 200)
+        # DCS Control (0029): the runtime stalls the presenter for 2.5 s in
+        # 3X with the deeper pipeline: the application's frame calls stay
+        # bounded, generation fails open once (result=950) and the frames
+        # pass through after it.
+        add_test(
+            NAME xrfg_layer_presenter_stall
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_scenes_triple.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/presenter-stall"
+                "-DMODE=dcs-presenter-stall"
+                "-DEXPECT_FLIGHT=op=presenter_transition result=950 "
+                "-DEXPECT_FLIGHT_COUNT=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_presenter_stall PROPERTIES TIMEOUT 120)
 
         # NVIDIA optical flow cannot initialise on the fake runtime's WARP
         # device, so an ini asking for it exercises the layer's fallback to

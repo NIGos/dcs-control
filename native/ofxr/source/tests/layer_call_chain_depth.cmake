@@ -65,3 +65,28 @@ if(NOT call_chain_result EQUAL 0)
         "Call chain '${MODE}' at the other pipeline depth failed (${call_chain_result}):\n"
         "${call_chain_output}\n${call_chain_error}")
 endif()
+
+# DCS Control (0029): with EXPECT_FLIGHT, the flight log (logging_enabled=1 in
+# PIPELINE_INI) must hold that text EXPECT_FLIGHT_COUNT times (at least once
+# without a count).
+if(DEFINED EXPECT_FLIGHT)
+    file(GLOB flight_logs "${WORK_DIR}/ofxr-bridge-flight-*.log")
+    list(LENGTH flight_logs flight_log_count)
+    if(NOT flight_log_count EQUAL 1)
+        message(FATAL_ERROR "Expected one OFXR flight log, found ${flight_log_count}")
+    endif()
+    list(GET flight_logs 0 flight_log)
+    file(STRINGS "${flight_log}" expected_lines REGEX "${EXPECT_FLIGHT}")
+    list(LENGTH expected_lines expected_count)
+    if(DEFINED EXPECT_FLIGHT_COUNT)
+        if(NOT expected_count EQUAL EXPECT_FLIGHT_COUNT)
+            message(FATAL_ERROR
+                "Flight log: '${EXPECT_FLIGHT}' ${expected_count} times, expected ${EXPECT_FLIGHT_COUNT}:\n"
+                "${expected_lines}")
+        endif()
+    elseif(expected_count EQUAL 0)
+        message(FATAL_ERROR "Flight log: no '${EXPECT_FLIGHT}'")
+    endif()
+    message(STATUS "Flight log: '${EXPECT_FLIGHT}' ${expected_count} times")
+    message(STATUS "${call_chain_output}")
+endif()
