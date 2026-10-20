@@ -304,6 +304,11 @@ struct CockpitMaskPairCounters {
     std::atomic<std::uint64_t> hud_from_previous{};
     std::atomic<std::uint64_t> hud_from_current{};
     std::atomic<std::uint32_t> hud_fallback_reason{};
+    // DCS Control (0054): synthetic views re-composed with coverage alpha
+    // (both frames of the pair with it valid, the view not latched), and
+    // views latched additive (HudAlphaLatch: cockpit_mask result=23).
+    std::atomic<std::uint64_t> hud_alpha_readds{};
+    std::atomic<std::uint64_t> hud_alpha_latched{};
 };
 
 // DCS Control (0049): why the synthesis left a pair's symbology alone
@@ -354,6 +359,8 @@ struct D3D12HudSymbology {
     // emission_flags::alpha_valid: E.a is the symbols' coverage.
     bool alpha_valid{};
     std::uint32_t emission_flags{};
+    // DCS Control (0054): the symbology block's generation (HudAlphaLatch).
+    std::uint32_t generation{};
     // Whether eye `eye` (0, 1) has symbology to take out this frame: a known
     // focus layout and its periphery or its focus view present.
     [[nodiscard]] bool eye_present(std::uint32_t eye) const noexcept {
@@ -724,6 +731,13 @@ struct CockpitMaskConsumerStats {
     std::uint64_t hud_generations_opened{};
     std::uint64_t hud_heartbeats_stored{};
     CockpitHudLookup hud_last{CockpitHudLookup::none};
+    // DCS Control (0054): the frames' private symbology copies (an emission
+    // and a class copy each): in existence now (on frames or spare), made and
+    // freed so far, and taken over from a ring entry nobody held any more.
+    std::uint64_t hud_copies{};
+    std::uint64_t hud_copies_made{};
+    std::uint64_t hud_copies_freed{};
+    std::uint64_t hud_copies_reused{};
 };
 
 struct CockpitMaskConsumerOptions {

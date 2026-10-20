@@ -1732,6 +1732,37 @@ struct D3D12FrameSynthesizer::Impl {
         UINT next_call{};
     };
     HudPair hud_pair{};
+    // DCS Control (0054): the coverage alpha per eye, pair-wide and latched
+    // (HudAlphaLatch); this synthesizer's number in the allocation record
+    // (result=22, from 1; 0 until it needs one) and its HUD bytes.
+    HudAlphaLatch hud_alpha_latch;
+    std::uint32_t hud_owner{};
+    std::uint64_t hud_bytes{};
+    [[nodiscard]] std::uint32_t hud_allocation_owner() noexcept {
+        if (hud_owner == 0) {
+            static std::atomic<std::uint32_t> next_owner{1};
+            hud_owner = std::max<std::uint32_t>(next_owner.fetch_add(1, std::memory_order_relaxed) % 256U, 1U);
+        }
+        return hud_owner;
+    }
+    void log_hud_allocation(HudAllocationKind kind, const D3D12_RESOURCE_DESC& description, std::uint32_t count,
+        D3D12_HEAP_TYPE heap_type = D3D12_HEAP_TYPE_DEFAULT) noexcept {
+        HudAllocation allocation{};
+        allocation.kind = kind;
+        allocation.format = description.Format;
+        allocation.width = static_cast<std::uint32_t>(std::min<UINT64>(description.Width, 0xffffffffULL));
+        allocation.height = description.Height;
+        allocation.array_size = description.DepthOrArraySize;
+        allocation.count = count;
+        allocation.owner = hud_allocation_owner();
+        const D3D12_RESOURCE_ALLOCATION_INFO info = device->GetResourceAllocationInfo(0, 1, &description);
+        allocation.bytes = info.SizeInBytes != UINT64_MAX ? info.SizeInBytes : 0U;
+        if (heap_type == D3D12_HEAP_TYPE_DEFAULT) {
+            hud_bytes += allocation.bytes;
+        }
+        const HudAllocationRecord record = hud_allocation_record(allocation, hud_bytes);
+        bridge_flight_logger().event(BridgeFlightOperation::cockpit_mask, 22, record.a, record.b, record.c);
+    }
     [[nodiscard]] bool hud_enabled() const noexcept {
         return nvidia_options.hud_symbology && nvidia_options.cockpit_mask;
     }
@@ -4828,6 +4859,15 @@ struct D3D12FrameSynthesizer::Impl {
             }
             clean.texture->SetName(L"OFXR HUD Symbology Clean Frame");
             clean.serial = 0;
+            // DCS Control (0054): logged once, when made (result=22). Two per
+            // synthesizer (one per swapchain: per eye under Quad Views), the
+            // frames' own size: the pack, the flow and the composition read
+            // them whole in place of the real frames, so no window would do,
+            // and they are not shared between synthesizers (their pairs'
+            // passes may interleave on one queue, or run on queues of their
+            // own under parallel_eye_synthesis).
+            log_hud_allocation(HudAllocationKind::clean_copy, description,
+                static_cast<std::uint32_t>(&clean - hud_clean.data()) + 1U);
         }
         return true;
     }
@@ -4988,6 +5028,30 @@ struct D3D12FrameSynthesizer::Impl {
         const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
         const UINT width = static_cast<UINT>(image_description.Width);
         const UINT view_count = static_cast<UINT>(target_views.size());
+        // DCS Control (0054): coverage alpha only where both frames of the
+        // pair have it for the eye, and not after it fell from valid to
+        // invalid in this symbology generation (HudAlphaLatch: once per pair
+        // and eye, before the outputs; the latch logged once, result=23).
+        std::array<bool, HudAlphaLatch::kViews> alpha{};
+        for (UINT index = 0; index < view_count && index < current_source.view_count; ++index) {
+            const UINT eye = cockpit_mask_eye(current_source.views[index], index);
+            if (eye >= HudAlphaLatch::kViews || !current->hud_symbology.eye_present(eye) ||
+                !previous_frame->hud_symbology.eye_present(eye)) {
+                continue;
+            }
+            const HudAlphaLatch::Decision decision = hud_alpha_latch.decide(current->hud_symbology.generation, eye,
+                previous_frame->hud_symbology.alpha_valid, current->hud_symbology.alpha_valid);
+            alpha[eye] = decision.alpha;
+            if (decision.latched_now) {
+                bridge_flight_logger().event(BridgeFlightOperation::cockpit_mask, 23,
+                    current->hud_symbology.generation,
+                    static_cast<std::uint64_t>(eye) | (static_cast<std::uint64_t>(hud_allocation_owner()) << 8U),
+                    current->mask_seq);
+                if (current->counters) {
+                    current->counters->hud_alpha_latched.fetch_add(1U, std::memory_order_relaxed);
+                }
+            }
+        }
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             const bool from_current = hud_readd_from_current(synthetic_output_fraction(output));
             const D3D12CockpitMaskFrame& frame = from_current ? *current : *previous_frame;
@@ -5020,13 +5084,18 @@ struct D3D12FrameSynthesizer::Impl {
                 rotation.target_to_source = mapping.target_to_source_rotation;
                 rotation.target_tangents = mapping.target_tangents;
                 rotation.source_tangents = mapping.source_tangents;
+                // DCS Control (0054): the pair's decision, not the frame's own flag.
+                const bool with_alpha = eye < alpha.size() && alpha[eye];
                 const bool recorded = hud_passes->record_readd(list, slot_index, hud_pair.next_call++, destination,
                     srgb, slice, HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
                     hud_eye_input(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
-                    clean, rotation, frame.hud_symbology.alpha_valid);
+                    clean, rotation, with_alpha);
                 if (recorded && current->counters) {
                     (from_current ? current->counters->hud_from_current : current->counters->hud_from_previous)
                         .fetch_add(1U, std::memory_order_relaxed);
+                    if (with_alpha) { // DCS Control (0054)
+                        current->counters->hud_alpha_readds.fetch_add(1U, std::memory_order_relaxed);
+                    }
                 }
                 if (recorded && output < hud_capture_outcome.readds.size()) { // DCS Control (0053)
                     ++hud_capture_outcome.readds[output];
@@ -5262,6 +5331,8 @@ struct D3D12FrameSynthesizer::Impl {
             }
             hud_capture_readback->SetName(L"OFXR HUD Capture Readback");
             hud_capture_readback_size = total;
+            log_hud_allocation(HudAllocationKind::capture_readback, description, 1U, // DCS Control (0054)
+                D3D12_HEAP_TYPE_READBACK);
         }
         // Claim the sets (k is the eye's set number of N).
         std::array<std::uint32_t, 2> k{};

@@ -464,6 +464,27 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     symbology (0-23), the current frame's (24-47), the last fallback
     //     reason (48-55: 0 none, 1 no sRGB view of the images, 2 the passes
     //     or a clean copy could not be made, 3 the DLSS motion-vector path).
+    //     DCS Control (0054): views in b with reason 0 are fallbacks too:
+    //     reason 0 means one frame of the pair had no symbology for that view
+    //     (not present, overflowed, no layout or not paired), so the pair was
+    //     composed as before; b is 0 only when every pair was cleaned.
+    //   result=22 (DCS Control 0054), a HUD symbology GPU allocation, logged
+    //     once when it is made (xrfg::HudAllocationRecord): a= the kind
+    //     (0-7: 1 a synthesizer's clean copy of a real frame, 2 the
+    //     consumer's private copy of a frame's emission atlas, 3 of its class
+    //     atlas, 4 a producer emission atlas opened, 5 a producer class atlas
+    //     opened (imports: their size counts in the process's dedicated
+    //     usage), 6 0053's capture read-back (a readback heap)), the DXGI
+    //     format (8-15), how many of the kind the owner holds with it
+    //     (16-31), the array size (32-47), the owner (48-55: 0 the consumer,
+    //     n the n-th synthesizer); b= width (0-31), height (32-63); c= its
+    //     size in bytes (0-39, GetResourceAllocationInfo) and the owner's
+    //     HUD bytes with it in MiB (40-63).
+    //   result=23 (DCS Control 0054), a view's coverage alpha latched off
+    //     (xrfg::HudAlphaLatch): its alpha_valid went from valid to invalid
+    //     within a symbology generation, so its re-adds stay additive until
+    //     the generation changes. a= the generation; b= the eye (0-7) and
+    //     the owner synthesizer (8-15); c= the current frame's mask seq.
     //   result=21 (DCS Control 0053), developer only (`[diagnostics]
     //     hud_capture=N`): one HUD capture set read back, its files
     //     hud-<pid>-<eye>-<a>-k<k>of<N>-sym<s>-{synth,prev,cur}.bmp and

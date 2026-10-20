@@ -674,8 +674,10 @@ struct HudSymbolModel {
     std::vector<std::uint8_t> pixel_class;
 };
 
+// DCS Control (0054): `class_of` (x, y) instead of (x + y) % 4 when given.
 HudScene hud_symbol_scene(UINT width, UINT height, std::array<UINT, 4> window,
-    const std::function<std::array<std::uint8_t, 3>(UINT, UINT)>& background, HudSymbolModel& model) {
+    const std::function<std::array<std::uint8_t, 3>(UINT, UINT)>& background, HudSymbolModel& model,
+    const std::function<std::uint8_t(UINT, UINT)>& class_of = {}) {
     HudScene scene;
     scene.width = width;
     scene.height = height;
@@ -694,7 +696,8 @@ HudScene hud_symbol_scene(UINT width, UINT height, std::array<UINT, 4> window,
             const auto c = background(x, y);
             std::array<float, 3> f{hud_decode(c[0]), hud_decode(c[1]), hud_decode(c[2])};
             const bool in = x >= window[0] && x < window[0] + window[2] && y >= window[1] && y < window[1] + window[3];
-            const std::uint8_t klass = in ? static_cast<std::uint8_t>((x + y) % 4U) : 0U;
+            const std::uint8_t klass =
+                in ? (class_of ? class_of(x, y) : static_cast<std::uint8_t>((x + y) % 4U)) : 0U;
             if (klass != 0) {
                 // A HUD symbol: bright, mostly green, partly covering.
                 const float a = 0.3F + 0.7F * random.next();
@@ -1752,7 +1755,434 @@ void test_hud_capture(Gpu& gpu) {
                  "window from a header-only block (no texture, no heartbeat); the square without a block\n";
 }
 
+// DCS Control (0054): the coverage alpha, pair-wide and latched
+// (HudAlphaLatch). One texel's synthetic per pair, as the re-add composes it
+// (dcsvr_symbology::recomposite with the decision's a, else the additive
+// W' + E): with the latch it changes once per generation, by the composite's
+// own a (C - W'); without it (0049: each frame's own flag) at every flip.
+void test_hud_alpha_latch() {
+    {
+        xrfg::HudAlphaLatch latch;
+        // Pair-wide: one frame of the pair without a valid alpha, additive.
+        require(!latch.decide(1, 0, false, true).alpha && !latch.latched(0),
+            "hud alpha: invalid then valid is additive, not a fall");
+        require(latch.decide(1, 0, true, true).alpha, "hud alpha: both frames valid composes with coverage");
+        const auto fall = latch.decide(1, 0, true, false);
+        require(!fall.alpha && fall.latched_now && latch.latched(0), "hud alpha: valid then invalid latches the view");
+        require(!latch.decide(1, 0, false, true).alpha && !latch.decide(1, 0, true, true).alpha &&
+                !latch.decide(1, 0, true, true).latched_now,
+            "hud alpha: latched, additive for the rest of the generation (logged once)");
+        require(latch.decide(1, 1, true, true).alpha && !latch.latched(1), "hud alpha: the other eye is not latched");
+        require(latch.decide(2, 0, true, true).alpha && !latch.latched(0) && latch.generation() == 2,
+            "hud alpha: a new generation starts over");
+        // A fall seen across pairs (the last pair's newer frame valid, this
+        // pair's older one invalid: a skipped frame).
+        static_cast<void>(latch.decide(2, 1, true, true));
+        require(latch.decide(2, 1, false, false).latched_now, "hud alpha: a fall between pairs latches too");
+        require(!latch.decide(2, 7, false, false).alpha && !latch.decide(2, 8, true, true).alpha,
+            "hud alpha: views past kViews are additive");
+    }
+    // The flicker of R96: alpha_valid per frame, generation 3 then 4.
+    const std::vector<bool> valid{true, true, true, false, true, false, true, true, false, true, true, true};
+    const std::vector<std::uint32_t> generation{3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4};
+    const csy::Rgb world{0.30F, 0.42F, 0.25F};     // W', the synthetic's world under the symbol
+    const csy::Rgb clean{0.10F, 0.15F, 0.08F};     // C, the clean frame at the symbol's source
+    const csy::Rgb emission{0.40F, 0.55F, 0.12F};  // E
+    const float coverage = 0.8F;
+    const auto composite = [&](bool alpha) {
+        return alpha ? csy::recomposite(world, emission, coverage, clean)
+                     : csy::Rgb{world.r + emission.r, world.g + emission.g, world.b + emission.b};
+    };
+    const float step = coverage * std::max({std::abs(clean.r - world.r), std::abs(clean.g - world.g),
+                                      std::abs(clean.b - world.b)});
+    xrfg::HudAlphaLatch latch;
+    int changes = 0, changes_0049 = 0, latches = 0;
+    float largest = 0.0F;
+    csy::Rgb last{}, last_0049{};
+    for (std::size_t frame = 1; frame < valid.size(); ++frame) {
+        const auto decision = latch.decide(generation[frame], 0, valid[frame - 1], valid[frame]);
+        latches += decision.latched_now ? 1 : 0;
+        const csy::Rgb out = composite(decision.alpha);
+        const csy::Rgb out_0049 = composite(valid[frame]); // 0049: the re-added frame's own flag
+        if (frame > 1) {
+            const float jump = std::max({std::abs(out.r - last.r), std::abs(out.g - last.g), std::abs(out.b - last.b)});
+            largest = std::max(largest, jump);
+            changes += jump > 0.0F ? 1 : 0;
+            changes_0049 += (out_0049.r != last_0049.r || out_0049.g != last_0049.g || out_0049.b != last_0049.b) ? 1 : 0;
+        }
+        last = out;
+        last_0049 = out_0049;
+    }
+    std::cout << "hud alpha: R96-like flicker over 11 pairs, 2 generations: the synthetic changes " << changes
+              << " time(s) with the latch (0049: " << changes_0049 << "), the largest step " << largest
+              << " = a |C - W'| " << step << "\n";
+    // Generation 3: alpha, then the fall latches (one step); generation 4:
+    // alpha again (one step back).
+    require(latches == 1 && changes == 2 && changes_0049 >= 6, "hud alpha: one change per generation, not per flip");
+    require(std::abs(largest - step) < 1.0e-5F, "hud alpha: no step beyond the composite difference");
+}
+
+// DCS Control (0054): a run of pairs through one synthesizer (FidelityFX,
+// still frames), the frames' alpha_valid and generation as given; per pair
+// the current frame's re-adds with coverage and the latches.
+struct HudAlphaPair {
+    std::uint64_t alpha_readds{};
+    std::uint64_t latched{};
+    std::uint64_t views{};
+};
+
+std::vector<HudAlphaPair> hud_alpha_run(Gpu& gpu, const HudScene& scene, const std::vector<std::uint8_t>& frame_bytes,
+    const std::vector<bool>& valid, const std::vector<std::uint32_t>& generation) {
+    const DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    const auto image = [&] {
+        return hud_texture(gpu, kHudSynthWidth, kHudSynthHeight, format, 2, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            D3D12_HEAP_FLAG_NONE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    };
+    std::array<ComPtr<ID3D12Resource>, 2> sources{image(), image()};
+    auto current = image();
+    auto synthetic = image();
+    hud_upload(gpu, sources[0].Get(), frame_bytes, kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    hud_upload(gpu, sources[1].Get(), frame_bytes, kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    std::array<ID3D12Resource*, 2> input{sources[0].Get(), sources[1].Get()};
+    std::array<ID3D12Resource*, 1> current_out{current.Get()};
+    std::array<ID3D12Resource*, 1> synthetic_out{synthetic.Get()};
+    auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+    require_hresult(history->initialize(gpu.device.Get(), gpu.queue.Get(), input, D3D12_RESOURCE_STATE_RENDER_TARGET),
+        "hud alpha run: history");
+    xrfg::D3D12NvidiaOpticalFlowOptions flow{};
+    flow.cockpit_mask = true;
+    flow.hud_symbology = true;
+    std::vector<HudAlphaPair> pairs;
+    xrfg::D3D12FrameSynthesizer synth;
+    require_hresult(synth.initialize(gpu.device.Get(), gpu.queue.Get(), history, current_out, synthetic_out, format,
+                        D3D12_RESOURCE_STATE_RENDER_TARGET, xrfg::D3D12OpticalFlowBackend::fidelity_fx, flow),
+        "hud alpha run: initialize");
+    const auto views = hud_synthesis_views();
+    const auto mask_frame = [&](std::size_t number) {
+        auto frame = hud_synthesis_frame(gpu, scene, true, static_cast<std::uint64_t>(number) + 1U, valid[number]);
+        frame->hud_symbology.generation = generation[number];
+        frame->display_time = 7000 + static_cast<std::int64_t>(number);
+        return frame;
+    };
+    xrfg::D3D12HistoryCaptureTicket ticket{};
+    xrfg::D3D12FrameSynthesisTicket output{};
+    require_hresult(history->capture(0, &ticket), "hud alpha run: capture 0");
+    require_hresult(history->commit(ticket), "hud alpha run: commit 0");
+    synth.set_cockpit_mask(mask_frame(0));
+    require_hresult(synth.submit_prime(ticket, views, 0, &output), "hud alpha run: prime");
+    hud_run(gpu, [](ID3D12GraphicsCommandList*) {});
+    for (std::size_t number = 1; number < valid.size(); ++number) {
+        require_hresult(history->capture(static_cast<std::uint32_t>(number % 2), &ticket), "hud alpha run: capture");
+        require_hresult(history->commit(ticket), "hud alpha run: commit");
+        auto frame = mask_frame(number);
+        synth.set_cockpit_mask(frame);
+        require_hresult(
+            synth.submit_pair(ticket, views, views, 0, 0, &output, std::nullopt, {}, false, 0.5F, std::nullopt),
+            "hud alpha run: pair");
+        hud_run(gpu, [](ID3D12GraphicsCommandList*) {});
+        HudAlphaPair pair;
+        pair.alpha_readds = frame->counters->hud_alpha_readds.load();
+        pair.latched = frame->counters->hud_alpha_latched.load();
+        pair.views = frame->counters->hud_views.load();
+        pairs.push_back(pair);
+    }
+    require_hresult(synth.wait_for_idle(), "hud alpha run: idle");
+    return pairs;
+}
+
+void test_hud_alpha_synthesis(Gpu& gpu) {
+    // The scene of test_hud_synthesis: a green cross (class 1, coverage 0.85)
+    // over a smooth world; still, and moved 8 px.
+    const auto scene_at = [](int world_shift) {
+        HudScene scene;
+        scene.width = kHudSynthWidth;
+        scene.height = kHudSynthHeight;
+        scene.atlas_width = kHudSynthWidth;
+        scene.atlas_height = kHudSynthHeight;
+        scene.frame.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight * 4U, 255);
+        scene.emission.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight * 8U, 0);
+        scene.classes.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight, 0);
+        for (UINT y = 0; y < kHudSynthHeight; ++y) {
+            for (UINT x = 0; x < kHudSynthWidth; ++x) {
+                const std::size_t at = static_cast<std::size_t>(y) * kHudSynthWidth + x;
+                const double wx = static_cast<double>(x) - world_shift;
+                std::array<float, 3> f{};
+                for (int ch = 0; ch < 3; ++ch) {
+                    const double value = 0.5 + 0.35 * std::sin(wx * 0.21 + ch) * std::cos(y * 0.17 + 0.5 * ch);
+                    f[ch] = hud_decode(static_cast<std::uint8_t>(std::clamp(value * 255.0, 0.0, 255.0)));
+                }
+                const bool symbol = ((x >= 60 && x < 64) && y >= 30 && y < 66) || ((y >= 46 && y < 50) && x >= 44 && x < 84);
+                if (symbol) {
+                    std::array<float, 4> e{};
+                    const std::array<float, 3> green{0.1F, 0.9F, 0.15F};
+                    for (int ch = 0; ch < 3; ++ch) {
+                        const float mixed = 0.15F * f[ch] + 0.85F * green[ch];
+                        e[ch] = mixed - f[ch];
+                        f[ch] = mixed;
+                    }
+                    e[3] = 0.85F;
+                    for (int ch = 0; ch < 4; ++ch) {
+                        const std::uint16_t half = hud_half(e[ch]);
+                        std::memcpy(&scene.emission[at * 8U + ch * 2U], &half, 2);
+                    }
+                    scene.classes[at] = 1;
+                }
+                for (int ch = 0; ch < 3; ++ch) {
+                    scene.frame[at * 4U + ch] = hud_encode(f[ch]);
+                }
+            }
+        }
+        return scene;
+    };
+    const auto stereo = [](const std::vector<std::uint8_t>& eye) {
+        std::vector<std::uint8_t> both(eye);
+        both.insert(both.end(), eye.begin(), eye.end());
+        return both;
+    };
+    const HudScene still = scene_at(0);
+    const HudScene moved = scene_at(8);
+    const auto frame_a = stereo(still.frame);
+    const auto frame_b = stereo(moved.frame);
+    // Pair-wide: with the world moving under the symbol the coverage
+    // composite differs from the additive one; a pair with one frame's alpha
+    // invalid (either one) is the additive pair, bit for bit.
+    const auto pair = [&](bool previous_alpha, bool current_alpha) {
+        return hud_synthesize(gpu, frame_a, frame_b, true,
+            {hud_synthesis_frame(gpu, still, true, 1, previous_alpha),
+                hud_synthesis_frame(gpu, moved, true, 2, current_alpha)})
+            .synthetic;
+    };
+    const auto additive = pair(false, false);
+    const auto both = pair(true, true);
+    require(both != additive, "hud alpha: the coverage composite differs from the additive one (moving world)");
+    require(pair(true, false) == additive && pair(false, true) == additive,
+        "hud alpha: a pair with one frame's alpha invalid is composed additively");
+    std::cout << "hud alpha: one frame of the pair without alpha_valid gives the additive pair bit for bit; both "
+                 "valid differ by up to "
+              << hud_max_difference(both, additive) << " code(s) (the composite difference)\n";
+    // The latch over a run of pairs: generation 7 valid, valid, valid, a
+    // fall, back valid twice; generation 8 valid twice.
+    const std::vector<bool> valid{true, true, true, false, true, true, true, true};
+    const std::vector<std::uint32_t> generation{7, 7, 7, 7, 7, 7, 8, 8};
+    const auto pairs = hud_alpha_run(gpu, still, frame_a, valid, generation);
+    require(pairs.size() == 7, "hud alpha run: seven pairs");
+    const std::array<std::uint64_t, 7> alpha_expected{2, 2, 0, 0, 0, 2, 2};
+    const std::array<std::uint64_t, 7> latch_expected{0, 0, 2, 0, 0, 0, 0};
+    for (std::size_t index = 0; index < pairs.size(); ++index) {
+        require(pairs[index].views == 2,
+            "hud alpha run: pair " + std::to_string(index + 1) + " cleaned both views");
+        require(pairs[index].alpha_readds == alpha_expected[index] && pairs[index].latched == latch_expected[index],
+            "hud alpha run: pair " + std::to_string(index + 1) + " composed " +
+                std::to_string(pairs[index].alpha_readds) + " view(s) with coverage, latched " +
+                std::to_string(pairs[index].latched) + " (expected " + std::to_string(alpha_expected[index]) + ", " +
+                std::to_string(latch_expected[index]) + ")");
+    }
+    std::cout << "hud alpha run: coverage on both eyes until the fall, additive (latched once per eye) for the rest "
+                 "of generation 7 even with both frames valid again, coverage again in generation 8\n";
+}
+
+// DCS Control (0054): a view with collimated symbology only (the producer
+// dropping the helmet class on overflow, HUD-only, instead of present = 0):
+// 0049 reads the class plane per texel, so it is a view like any other. The
+// removal takes out class 1 and nothing else, the re-add gives the frame
+// back, with and without coverage; and nothing in 0049's view checks needs a
+// helmet class (emission_flags without class_head_locked).
+void test_hud_class1_only(Gpu& gpu) {
+    xrfg::D3D12HudSymbologyPasses passes;
+    require_hresult(passes.initialize(gpu.device.Get(), 1), "hud passes initialize");
+    constexpr UINT width = 64, height = 48;
+    HudSymbolModel model;
+    const HudScene scene = hud_symbol_scene(width, height, {8, 6, 40, 30}, hud_noise_background, model,
+        [](UINT x, UINT y) { return static_cast<std::uint8_t>((x * 3U + y) % 5U < 2U ? 1U : 0U); });
+    std::size_t collimated = 0;
+    for (const std::uint8_t klass : model.pixel_class) {
+        require(klass == 0 || klass == 1, "hud class 1 only: the scene has no other class");
+        collimated += klass == 1 ? 1U : 0U;
+    }
+    require(collimated > 400, "hud class 1 only: symbols in the window");
+    HudTextures t = hud_textures(gpu, scene);
+    hud_record_removal(gpu, passes, scene, t);
+    const auto clean = hud_readback(gpu, t.clean.Get(), width * 4U);
+    float worst_linear = 0.0F;
+    for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * width + x;
+            if (model.pixel_class[at] == 1) {
+                const auto c = hud_noise_background(x, y);
+                for (int ch = 0; ch < 3; ++ch) {
+                    worst_linear = std::max(worst_linear, std::abs(hud_decode(clean[at * 4U + ch]) - hud_decode(c[ch])));
+                }
+            } else {
+                require(std::memcmp(&clean[at * 4U], &scene.frame[at * 4U], 4) == 0,
+                    "hud class 1 only: a pixel without symbology changed");
+            }
+        }
+    }
+    require(worst_linear < 0.006F, "hud class 1 only: the background under the symbols");
+    for (const bool alpha : {false, true}) {
+        hud_upload(gpu, t.destination.Get(), clean, width * 4U);
+        hud_record_readd(gpu, passes, scene, t, xrfg::HudRotation{}, alpha);
+        const int worst = hud_max_difference(hud_readback(gpu, t.destination.Get(), width * 4U), scene.frame);
+        require(worst <= 1, "hud class 1 only: removal then re-add does not give the frame back within a code");
+    }
+    xrfg::D3D12HudSymbology symbology{};
+    symbology.emission_flags = csy::emission_flags::hdr_overlay | csy::emission_flags::class_collimated |
+        csy::emission_flags::common_excluded;
+    symbology.views[0] = scene.eye.periphery;
+    symbology.eyes[0].layout = true;
+    symbology.eyes[0].focus_rect = scene.eye.focus_rect;
+    require(symbology.eye_present(0) && !symbology.eye_present(1),
+        "hud class 1 only: the view is present without a helmet class");
+    std::cout << "hud symbology: a class-1-only view (HUD only, no helmet class) cleaned and re-added within a code, "
+                 "worst linear "
+              << worst_linear << "\n";
+}
+
+// DCS Control (0054): the allocation record (cockpit_mask result=22). The
+// consumer against the fake producer, frames held as a synthesizer holds
+// them (its pair: the previous and the current), the records captured: the
+// private copies made are the frames held at once, not the ring's six; a
+// retired generation frees them. Then the totals at a 2 x 2700^2 stereo,
+// four-view config (Quad Views' periphery and focus per eye, the producer's
+// default atlas 2560 x 1024), before (0049) and after, from the records.
+void test_hud_allocations(Gpu& gpu) {
+    {
+        xrfg::HudAllocation allocation{};
+        allocation.kind = xrfg::HudAllocationKind::symbology_class_copy;
+        allocation.format = DXGI_FORMAT_R8_UINT;
+        allocation.width = 2560;
+        allocation.height = 1024;
+        allocation.array_size = 1;
+        allocation.count = 3;
+        allocation.owner = 2;
+        allocation.bytes = 2621440;
+        std::uint64_t total = 0;
+        const auto back =
+            xrfg::hud_allocation_from_record(xrfg::hud_allocation_record(allocation, 200ULL << 20U), &total);
+        require(back.kind == allocation.kind && back.format == allocation.format && back.width == 2560 &&
+                back.height == 1024 && back.array_size == 1 && back.count == 3 && back.owner == 2 &&
+                back.bytes == 2621440 && total == 200,
+            "hud allocations: the record round-trips");
+    }
+    struct Logged {
+        std::uint64_t a, b, c;
+    };
+    std::vector<Logged> records;
+    xrfg::CockpitMaskConsumerStats after_run{};
+    {
+        const std::wstring suffix = test_suffix(L"hudalloc");
+        FakeProducer producer(gpu, suffix);
+        FakeSymbologyProducer hud(gpu, suffix, producer);
+        auto options = test_options(suffix);
+        options.hud_symbology = true;
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(),
+                            [&records](std::int64_t code, std::uint64_t a, std::uint64_t b, std::uint64_t c) {
+                                if (code == 22) {
+                                    records.push_back({a, b, c});
+                                }
+                            },
+                            options),
+            "hud allocations: consumer initialize");
+        std::vector<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>> held;
+        for (std::int64_t time = 14000; time < 14000 + 20; ++time) {
+            const std::uint64_t seq = producer.commit(time, 255);
+            hud.commit(producer);
+            auto frame = consumer.acquire(time);
+            require(frame != nullptr && frame->hud, "hud allocations: every frame paired with its symbology");
+            producer.signal(seq);
+            gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+            Sleep(2); // the copy queue's done signal, just behind the copy (an entry is free after it)
+            held.push_back(std::move(frame));
+            if (held.size() > 2) {
+                held.erase(held.begin());
+            }
+        }
+        after_run = consumer.stats();
+        // The generation retired (export off with another generation): the
+        // copies nobody holds are freed, the held ones as their entries go.
+        held.clear();
+        hud.header_.flags &= ~csy::header_flags::active;
+        hud.header_.generation += 1;
+        hud.publish();
+        for (std::int64_t time = 14100; time < 14100 + 8; ++time) {
+            const std::uint64_t seq = producer.commit(time, 255);
+            auto frame = consumer.acquire(time);
+            require(frame != nullptr && !frame->hud, "hud allocations: no symbology once retired");
+            producer.signal(seq);
+            gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+        }
+        require(consumer.stats().hud_copies == 0 && consumer.stats().hud_copies_freed == after_run.hud_copies_made,
+            "hud allocations: a retired generation frees the private copies");
+    }
+    std::size_t emission_copies = 0, class_copies = 0, imports = 0;
+    for (const Logged& logged : records) {
+        const auto allocation = xrfg::hud_allocation_from_record({logged.a, logged.b, logged.c});
+        emission_copies += allocation.kind == xrfg::HudAllocationKind::symbology_copy ? 1U : 0U;
+        class_copies += allocation.kind == xrfg::HudAllocationKind::symbology_class_copy ? 1U : 0U;
+        imports += allocation.kind == xrfg::HudAllocationKind::producer_atlas ||
+                allocation.kind == xrfg::HudAllocationKind::producer_class_atlas
+            ? 1U
+            : 0U;
+        require(allocation.width == kHudAtlasWidth && allocation.height == kHudAtlasHeight,
+            "hud allocations: every record at the producer's atlas size");
+    }
+    std::cout << "hud allocations: 20 frames, two held at a time: " << after_run.hud_copies_made
+              << " private copies made, " << after_run.hud_copies_reused << " taken over (0049: one per ring entry, "
+              << 6 << ")\n";
+    // Three: the two held and the one being copied (a fourth only if the copy
+    // queue's done signal lagged behind the frame's own fence).
+    require(after_run.hud_copies_made >= 3 && after_run.hud_copies_made <= 4 &&
+            emission_copies == after_run.hud_copies_made && class_copies == after_run.hud_copies_made &&
+            imports == 2,
+        "hud allocations: the private copies are the frames held at once, each logged once; the imports");
+
+    // The config's totals, from the records the code writes (each kind's
+    // record built as the code builds it, sizes from the device).
+    constexpr std::uint32_t eye_side = 2700;
+    constexpr std::uint32_t synthesizers = 2; // Quad Views: a swapchain per eye
+    constexpr std::uint32_t ring_size = 6;    // CockpitMaskConsumerOptions::ring_size
+    const std::uint32_t copies_after = static_cast<std::uint32_t>(after_run.hud_copies_made);
+    ID3D12Device* device = gpu.device.Get();
+    const auto record_total = [&](xrfg::HudAllocationKind kind, DXGI_FORMAT format, std::uint32_t w,
+                                  std::uint32_t h, std::uint32_t count, D3D12_RESOURCE_FLAGS flags) {
+        xrfg::HudAllocation allocation{};
+        allocation.kind = kind;
+        allocation.format = format;
+        allocation.width = w;
+        allocation.height = h;
+        allocation.count = count;
+        allocation.bytes = xrfg::hud_texture_bytes(device, w, h, 1U, format, flags);
+        const auto back = xrfg::hud_allocation_from_record(xrfg::hud_allocation_record(allocation, 0));
+        return back.bytes * back.count;
+    };
+    const auto mb = [](std::uint64_t bytes) {
+        const std::uint64_t tenths = (bytes + 50000U) / 100000U;
+        return std::to_string(tenths / 10U) + "." + std::to_string(tenths % 10U);
+    };
+    const std::uint64_t clean = record_total(xrfg::HudAllocationKind::clean_copy, DXGI_FORMAT_R8G8B8A8_TYPELESS,
+        eye_side, eye_side, 2U * synthesizers, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    const auto copies = [&](std::uint32_t count) {
+        return record_total(xrfg::HudAllocationKind::symbology_copy, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                   csy::default_atlas_w, csy::default_atlas_h, count, D3D12_RESOURCE_FLAG_NONE) +
+            record_total(xrfg::HudAllocationKind::symbology_class_copy, DXGI_FORMAT_R8_UINT, csy::default_atlas_w,
+                csy::default_atlas_h, count, D3D12_RESOURCE_FLAG_NONE);
+    };
+    const std::uint64_t imported = copies(csy::slot_count);
+    const std::uint64_t before = clean + copies(ring_size);
+    const std::uint64_t after = clean + copies(copies_after);
+    std::cout << "hud allocations at 2 x 2700^2 stereo, 4 views (atlas 2560 x 1024): clean copies " << mb(clean)
+              << " MB (2 per synthesizer x " << synthesizers << "), private copies " << mb(copies(ring_size))
+              << " MB before (ring " << ring_size << ") -> " << mb(copies(copies_after)) << " MB after ("
+              << copies_after << " held), OFXR total " << mb(before) << " -> " << mb(after)
+              << " MB; plus the producer atlases' imports " << mb(imported)
+              << " MB counted in dedicated usage per generation opened\n";
+    require(after < before && before - after == copies(ring_size - copies_after),
+        "hud allocations: the private copies are the frames held, not the ring's");
+}
+
 void test_hud_symbology(Gpu& gpu) {
+    test_hud_alpha_latch(); // DCS Control (0054)
     test_hud_nearest_frame();
     test_hud_pairing_and_copies(gpu);
     test_hud_held_set(gpu);
@@ -1763,4 +2193,7 @@ void test_hud_symbology(Gpu& gpu) {
     test_hud_mask_overlay_dilation(gpu);
     test_hud_synthesis(gpu);
     test_hud_capture(gpu); // DCS Control (0053)
+    test_hud_alpha_synthesis(gpu); // DCS Control (0054)
+    test_hud_class1_only(gpu);
+    test_hud_allocations(gpu);
 }

@@ -46,6 +46,7 @@
 #include "xrfg/dcsvr_cockpit_mask.h"
 #include "xrfg/dcsvr_motion.h" // DCS Control (0036)
 #include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
+#include "xrfg/hud_symbology.hpp" // DCS Control (0054): the allocation record
 
 #include <windows.h>
 
@@ -329,6 +330,10 @@ struct CockpitMaskConsumer::Impl {
     std::optional<HudOpened> hud_opened;
     std::vector<HudOpened> hud_retired;
     std::uint32_t hud_open_failure_logged_generation{};
+    // DCS Control (0054): the bytes of the frames' private symbology copies
+    // and of the producer atlases opened (result=22's owner total).
+    std::uint64_t hud_copy_bytes{};
+    std::uint64_t hud_import_bytes{};
 
     ~Impl() {
         stop_heartbeat();
@@ -808,6 +813,49 @@ struct CockpitMaskConsumer::Impl {
             static_cast<void>(drain(1000));
         }
         hud_opened.reset();
+        // DCS Control (0054): the generation retired: the private copies no
+        // frame holds go with it (a held one goes when its entry is taken
+        // over without symbology: see lookup), and the imports' bytes.
+        hud_import_bytes = 0;
+        free_idle_hud_copies();
+    }
+
+    // DCS Control (0054): a ring entry nobody holds any more: no frame
+    // handed out, its copy complete, its readers done (free_entry's rule; a
+    // fence read, never a wait).
+    [[nodiscard]] bool entry_idle(RingEntry& entry, std::uint64_t completed) noexcept {
+        return entry.frame && entry.frame.use_count() == 1 && entry.copy_value <= completed &&
+            entry.frame->readers_complete();
+    }
+
+    // DCS Control (0054): one frame's private symbology copy freed.
+    void free_hud_copy(D3D12CockpitMaskFrame& frame) noexcept {
+        if (!frame.hud_texture && !frame.hud_class_texture) {
+            return;
+        }
+        for (ID3D12Resource* texture : {frame.hud_texture.Get(), frame.hud_class_texture.Get()}) {
+            if (texture != nullptr) {
+                const D3D12_RESOURCE_DESC description = texture->GetDesc();
+                const std::uint64_t bytes = hud_texture_bytes(device.Get(),
+                    static_cast<std::uint32_t>(description.Width), description.Height, 1U, description.Format);
+                hud_copy_bytes -= std::min(hud_copy_bytes, bytes);
+            }
+        }
+        frame.hud_texture.Reset();
+        frame.hud_class_texture.Reset();
+        frame.hud = false;
+        frame.hud_symbology = {};
+        stats.hud_copies -= std::min<std::uint64_t>(stats.hud_copies, 1U);
+        ++stats.hud_copies_freed;
+    }
+
+    void free_idle_hud_copies() noexcept {
+        const std::uint64_t completed = completed_copies();
+        for (RingEntry& entry : ring) {
+            if (entry_idle(entry, completed)) {
+                free_hud_copy(*entry.frame);
+            }
+        }
     }
 
     // DCS Control (0049): the emission and class textures of `header`'s
@@ -867,6 +915,26 @@ struct CockpitMaskConsumer::Impl {
         retire_hud_opened();
         hud_opened = std::move(next);
         ++stats.hud_generations_opened;
+        // DCS Control (0054): the imports, in the allocation record
+        // (result=22): an import's size counts in the process's dedicated
+        // usage (0044's xrfg_cockpit_mask_import_bench), each generation again.
+        for (const bool class_atlas : {false, true}) {
+            const auto& textures = class_atlas ? hud_opened->class_textures : hud_opened->textures;
+            const D3D12_RESOURCE_DESC description = textures[0]->GetDesc();
+            HudAllocation allocation{};
+            allocation.kind = class_atlas ? HudAllocationKind::producer_class_atlas : HudAllocationKind::producer_atlas;
+            allocation.format = description.Format;
+            allocation.width = static_cast<std::uint32_t>(description.Width);
+            allocation.height = description.Height;
+            allocation.array_size = description.DepthOrArraySize;
+            allocation.count = static_cast<std::uint32_t>(csy::slot_count);
+            allocation.owner = kHudAllocationOwnerConsumer;
+            allocation.bytes = hud_texture_bytes(device.Get(), allocation.width, allocation.height,
+                allocation.array_size, description.Format);
+            hud_import_bytes += allocation.bytes * csy::slot_count;
+            const HudAllocationRecord record = hud_allocation_record(allocation, hud_copy_bytes + hud_import_bytes);
+            log(22, record.a, record.b, record.c);
+        }
         log(17, header.generation,
             static_cast<std::uint64_t>(header.atlasW) | (static_cast<std::uint64_t>(header.atlasH) << 32U),
             static_cast<std::uint64_t>(header.flags) | (static_cast<std::uint64_t>(header.emissionFlags) << 32U));
@@ -940,6 +1008,7 @@ struct CockpitMaskConsumer::Impl {
         out.focus_shape = std::isfinite(shape) ? std::clamp(shape, 0.0F, 16.0F) : 0.0F;
         out.alpha_valid = (header.emissionFlags & csy::emission_flags::alpha_valid) != 0;
         out.emission_flags = header.emissionFlags;
+        out.generation = header.generation; // DCS Control (0054): HudAlphaLatch
         if (csy::layout_usable(header, hud_slot)) {
             for (int eye = 0; eye < csy::eye_count; ++eye) {
                 const csy::EyeFocus& focus = source.focus.eye[eye];
@@ -1014,16 +1083,46 @@ struct CockpitMaskConsumer::Impl {
 
     // DCS Control (0049): a ring entry's symbology copies, made at first use
     // (again when the producer's atlas changes size).
+    // DCS Control (0054): the copies are the frames', not the ring's: a frame
+    // that needs one takes over the copy of an entry nobody holds any more
+    // before a new one is made, so the copies in existence are the frames
+    // held at once (the synthesizers' pair, the GPU's readers, the one being
+    // copied), not the ring's six. Each one is the producer's atlas size
+    // (its capacity windows packed, no unused texel) and is logged when made
+    // (result=22).
     [[nodiscard]] bool ensure_hud_textures(
         D3D12CockpitMaskFrame& frame, std::uint32_t width, std::uint32_t height) noexcept {
-        const auto make = [&](ComPtr<ID3D12Resource>& texture, DXGI_FORMAT format, const wchar_t* label) {
-            if (texture) {
-                const D3D12_RESOURCE_DESC current = texture->GetDesc();
-                if (current.Width == width && current.Height == height) {
-                    return true;
-                }
-                texture.Reset();
+        const auto fits = [&](const D3D12CockpitMaskFrame& holder) {
+            if (!holder.hud_texture || !holder.hud_class_texture) {
+                return false;
             }
+            const D3D12_RESOURCE_DESC emission = holder.hud_texture->GetDesc();
+            const D3D12_RESOURCE_DESC classes = holder.hud_class_texture->GetDesc();
+            return emission.Width == width && emission.Height == height && classes.Width == width &&
+                classes.Height == height;
+        };
+        if (fits(frame)) {
+            return true;
+        }
+        free_hud_copy(frame);
+        const std::uint64_t completed = completed_copies();
+        for (RingEntry& other : ring) {
+            if (!other.frame || other.frame.get() == &frame || !other.frame->hud_texture ||
+                !entry_idle(other, completed)) {
+                continue;
+            }
+            if (!fits(*other.frame)) {
+                free_hud_copy(*other.frame);
+                continue;
+            }
+            frame.hud_texture = std::move(other.frame->hud_texture);
+            frame.hud_class_texture = std::move(other.frame->hud_class_texture);
+            other.frame->hud = false;
+            other.frame->hud_symbology = {};
+            ++stats.hud_copies_reused;
+            return true;
+        }
+        const auto make = [&](ComPtr<ID3D12Resource>& texture, DXGI_FORMAT format, const wchar_t* label) {
             D3D12_HEAP_PROPERTIES heap{};
             heap.Type = D3D12_HEAP_TYPE_DEFAULT;
             D3D12_RESOURCE_DESC description{};
@@ -1041,10 +1140,34 @@ struct CockpitMaskConsumer::Impl {
                 return false;
             }
             texture->SetName(label);
+            // DCS Control (0054): logged once, when made (result=22).
+            HudAllocation allocation{};
+            allocation.kind = format == DXGI_FORMAT_R8_UINT ? HudAllocationKind::symbology_class_copy
+                                                            : HudAllocationKind::symbology_copy;
+            allocation.format = format;
+            allocation.width = width;
+            allocation.height = height;
+            allocation.count = static_cast<std::uint32_t>(stats.hud_copies + 1U);
+            allocation.owner = kHudAllocationOwnerConsumer;
+            allocation.bytes = hud_texture_bytes(device.Get(), width, height, 1U, format);
+            hud_copy_bytes += allocation.bytes;
+            const HudAllocationRecord record = hud_allocation_record(allocation, hud_copy_bytes + hud_import_bytes);
+            log(22, record.a, record.b, record.c);
             return true;
         };
-        return make(frame.hud_texture, DXGI_FORMAT_R16G16B16A16_FLOAT, L"OFXR HUD Symbology Copy") &&
-            make(frame.hud_class_texture, DXGI_FORMAT_R8_UINT, L"OFXR HUD Symbology Class Copy");
+        if (!make(frame.hud_texture, DXGI_FORMAT_R16G16B16A16_FLOAT, L"OFXR HUD Symbology Copy") ||
+            !make(frame.hud_class_texture, DXGI_FORMAT_R8_UINT, L"OFXR HUD Symbology Class Copy")) {
+            // DCS Control (0054): never half a copy.
+            if (frame.hud_texture) {
+                hud_copy_bytes -= std::min(hud_copy_bytes,
+                    hud_texture_bytes(device.Get(), width, height, 1U, DXGI_FORMAT_R16G16B16A16_FLOAT));
+                frame.hud_texture.Reset();
+            }
+            return false;
+        }
+        ++stats.hud_copies;
+        ++stats.hud_copies_made;
+        return true;
     }
 
     // DCS Control (0049): a frame's symbology pairing, by reason.
@@ -1578,6 +1701,10 @@ struct CockpitMaskConsumer::Impl {
     }
 
     [[nodiscard]] bool create_entry(RingEntry& entry, std::uint32_t width, std::uint32_t height) noexcept {
+        // DCS Control (0054): the frame it replaces gives its copy back.
+        if (entry.frame) {
+            free_hud_copy(*entry.frame);
+        }
         try {
             auto frame = std::make_shared<D3D12CockpitMaskFrame>();
             D3D12_HEAP_PROPERTIES heap{};
@@ -1777,6 +1904,12 @@ struct CockpitMaskConsumer::Impl {
             hud.result = CockpitHudLookup::no_texture;
         }
         const bool with_hud = hud.result == CockpitHudLookup::paired;
+        // DCS Control (0054): an entry taken over without symbology while no
+        // generation is opened gives its copy back (a copy held when the
+        // generation retired goes here).
+        if (!with_hud && !hud_opened) {
+            free_hud_copy(*entry->frame);
+        }
         // DCS Control (0041): a copy that fails before it is queued releases
         // the slots as a frame without one does (release_unused); one that
         // fails after it releases its own slot behind it.
@@ -2166,6 +2299,9 @@ struct CockpitMaskConsumer::Impl {
                     // DCS Control (0049): the HUD symbology: what the frames
                     // carried (result=19) and what the synthesis did with it
                     // (result=20).
+                    // DCS Control (0054): result=20's b counts fallbacks with
+                    // their reason; reason 0 means one frame of the pair had
+                    // no symbology for that view (composed as before).
                     if (options.hud_symbology) {
                         const auto saturate24 = [](std::uint64_t value) {
                             return std::min<std::uint64_t>(value, 0xffffffU);
