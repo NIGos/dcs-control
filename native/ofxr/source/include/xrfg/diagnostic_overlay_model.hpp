@@ -131,6 +131,8 @@ struct EngineStatus {
 };
 inline constexpr std::uint64_t kEngineRunning = 1ULL << 0;
 inline constexpr std::uint64_t kEngineOn = 1ULL << 1;
+// DCS Control (0028): Perception only (engine optimizations off by design): no engine line.
+inline constexpr std::uint64_t kEnginePerceptionOnly = 1ULL << 38;
 inline constexpr std::uint64_t kEngineLatched = 1ULL << 2;
 // DCS Control (0025): DcsQvCull.dll's DcsQvCull_DualCameraStatus() (cockpit true
 // IPD, the dual camera): bit 0 configured, bit 1 patched in the last frame, bit
@@ -146,6 +148,8 @@ inline constexpr std::uint64_t kDualCameraOn = 1ULL << 1;
 inline constexpr std::uint64_t kDualCameraPaused = 1ULL << 2;
 inline constexpr std::uint64_t kDualCameraWaiting = 1ULL << 3;
 inline constexpr std::uint64_t kDualCameraObserve = 1ULL << 4;
+// DCS Control (0028): an external view (F2, F10) has no cockpit to correct.
+inline constexpr std::uint64_t kDualCameraNoCockpit = 1ULL << 5;
 
 // DCS Control (0015): what the pupil shift layer's PupilShift_Status() export
 // reports (XR_APILAYER_DCSVR_pupil_shift.dll). Bit 0 running, bit 1

@@ -72,6 +72,8 @@ int main() {
             require(engine(kEngineRunning | (13ULL << 8), C::grey) == "Engine Opt.: OFF (Alt+Shift+F11)", "engine off in flight");
             require(engine(kEngineRunning | kEngineOn | kEngineLatched | (12ULL << 8) | (1ULL << 16), C::amber) == "Engine Opt.: ON, 1 turned off", "engine latched");
             require(engine(0, C::grey) == "Engine Opt.: starting", "engine not ready");
+            // 0028: Perception only (bit 38): the engine optimizations are off by design, so no line.
+            require(engine(kEngineRunning | kEnginePerceptionOnly, C{}).empty(), "perception only: no engine line");
             // 0014: all, some or none of the optimizations switched on in the ini.
             const auto count = [](std::uint64_t active, std::uint64_t latched, std::uint64_t configured) {
                 return kEngineRunning | kEngineOn | (active << 8) | (latched << 16) | (configured << 24) | (latched ? kEngineLatched : 0);
@@ -191,6 +193,9 @@ int main() {
                 require(format_pupil_line(d, color) == "Depth boost: x1.30 far, no dual camera" && color == C::amber, "boosting without the dual camera");
                 d.dual_camera = {true, kDualCameraConfigured | kDualCameraWaiting};
                 require(format_pupil_line(d, color) == "Depth boost: x1.30 far" && color == C::green, "waiting for Depth boost's scale");
+                // 0028: an external view (F2, F10) has no cockpit to correct: no warning.
+                d.dual_camera = {true, kDualCameraConfigured | kDualCameraNoCockpit};
+                require(format_pupil_line(d, color) == "Depth boost: x1.30 far" && color == C::green, "external view: no dual camera warning");
                 const auto lines = format_diagnostic_lines(d);
                 for (const auto& line : lines) require(line.text.rfind("Dual camera", 0) != 0, "no separate line");
                 // 0027: with Pupil shift too, the warning still fits the panel.

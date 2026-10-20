@@ -149,7 +149,7 @@ std::string format_vram_line(const VramStatus& vram, DiagnosticColor& color) {
 
 std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& color) {
     const auto& e = in.engine;
-    if (!e.known) return {};
+    if (!e.known || (e.bits & kEnginePerceptionOnly)) return {};
     if (!(e.bits & kEngineRunning)) { color = DiagnosticColor::grey; return "Engine Opt.: starting"; }
     if (!(e.bits & kEngineOn)) {
         color = DiagnosticColor::grey;
@@ -214,7 +214,7 @@ std::string depth_part(const DiagnosticInputs& in, DiagnosticColor& color, bool 
     // DCS Control (0026): the engine's dual camera keeps the cockpit at the true eye distance.
     if (const auto& d = in.dual_camera; d.known && (d.bits & kDualCameraConfigured)) {
         if (d.bits & kDualCameraOn) text += " (dual camera)";
-        else if (!(d.bits & (kDualCameraPaused | kDualCameraWaiting | kDualCameraObserve)) && percent > 0U) {
+        else if (!(d.bits & (kDualCameraPaused | kDualCameraWaiting | kDualCameraObserve | kDualCameraNoCockpit)) && percent > 0U) {
             color = DiagnosticColor::amber;
             text += ", no dual camera";
         }
