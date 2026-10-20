@@ -2250,17 +2250,33 @@ void hud_observe_record(const xrfg::HudAllocationRecord& record) {
     hud_observed_records().push_back(record);
 }
 
+// DCS Control (0056): and the result=24 records (the restores).
+std::vector<xrfg::HudRestoreRecord>& hud_observed_restores() {
+    static std::vector<xrfg::HudRestoreRecord> records;
+    return records;
+}
+
+void hud_observe_restore(const xrfg::HudRestoreFields& fields) {
+    hud_observed_restores().push_back(xrfg::hud_restore_from_fields(fields));
+}
+
 struct HudRunResult {
     std::vector<std::vector<std::uint8_t>> synthetic;
     std::vector<std::vector<std::uint8_t>> extra;
     std::vector<std::vector<std::uint8_t>> current;
     std::array<std::vector<std::uint8_t>, 2> sources;
     std::vector<xrfg::HudAllocation> allocations;
+    // DCS Control (0056): the result=24 records, and how many had been
+    // logged when each pair's submission returned.
+    std::vector<xrfg::HudRestoreRecord> restores;
+    std::vector<std::size_t> restores_after_pair;
 };
 
+// DCS Control (0056): `drop_restore`, the pairs' copy-back left out (the
+// tests' hook): the history keeps the frames without their HUD.
 HudRunResult hud_synthesize_run(Gpu& gpu, const std::array<std::vector<std::uint8_t>, 2>& images,
     const std::vector<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>>& masks, bool full_copies, bool in_place_history,
-    bool triple) {
+    bool triple, bool drop_restore = false) {
     const DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     // In place, the history is the sources themselves, resting in COMMON (as
     // the D3D11 bridge's shared textures); else copied from RENDER_TARGET.
@@ -2291,6 +2307,9 @@ HudRunResult hud_synthesize_run(Gpu& gpu, const std::array<std::vector<std::uint
     options.hud_full_clean_copies = full_copies;
     hud_observed_records().clear();
     xrfg::set_hud_allocation_observer(&hud_observe_record);
+    hud_observed_restores().clear(); // DCS Control (0056)
+    xrfg::set_hud_restore_observer(&hud_observe_restore);
+    xrfg::set_hud_restore_drop_for_tests(drop_restore);
     HudRunResult result;
     {
         xrfg::D3D12FrameSynthesizer synth;
@@ -2316,6 +2335,7 @@ HudRunResult hud_synthesize_run(Gpu& gpu, const std::array<std::vector<std::uint
             require_hresult(synth.submit_pair(ticket, views, views, 0, 0, &output, std::nullopt, {}, false,
                                 triple ? 1.0F / 3.0F : 0.5F, extra_synthetic),
                 "hud run: pair");
+            result.restores_after_pair.push_back(hud_observed_restores().size()); // DCS Control (0056)
             hud_run(gpu, [](ID3D12GraphicsCommandList*) {});
             result.synthetic.push_back(
                 hud_readback(gpu, synthetic.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET));
@@ -2329,6 +2349,9 @@ HudRunResult hud_synthesize_run(Gpu& gpu, const std::array<std::vector<std::uint
         require_hresult(synth.wait_for_idle(), "hud run: idle");
     }
     xrfg::set_hud_allocation_observer(nullptr);
+    xrfg::set_hud_restore_observer(nullptr); // DCS Control (0056)
+    xrfg::set_hud_restore_drop_for_tests(false);
+    result.restores = hud_observed_restores();
     for (const xrfg::HudAllocationRecord& record : hud_observed_records()) {
         result.allocations.push_back(xrfg::hud_allocation_from_record(record));
     }
@@ -2336,6 +2359,49 @@ HudRunResult hud_synthesize_run(Gpu& gpu, const std::array<std::vector<std::uint
         result.sources[index] = hud_readback(gpu, sources[index].Get(), kHudSynthWidth * 4U, source_state);
     }
     return result;
+}
+
+// DCS Control (0056): a run's result=24 records: the summaries' sums (pairs
+// in place, restored after the pair, none by the NVIDIA list, `lost`, pairs
+// with full copies), and one path record, the one expected.
+void hud_check_restore_records(const HudRunResult& run, const std::string& what, std::uint64_t pairs,
+    std::uint64_t restored, std::uint64_t full_copy_pairs, xrfg::HudCleanPathReason reason, std::uint64_t lost = 0) {
+    xrfg::HudRestoreCounts sum{};
+    std::size_t summaries = 0, paths = 0;
+    for (const xrfg::HudRestoreRecord& record : run.restores) {
+        require(record.owner != 0, what + "a record without its owner synthesizer");
+        if (record.kind == xrfg::HudRestoreRecordKind::summary) {
+            ++summaries;
+            sum.pairs += record.counts.pairs;
+            sum.restored += record.counts.restored;
+            sum.failure_restored += record.counts.failure_restored;
+            sum.lost += record.counts.lost;
+            sum.full_copy_pairs += record.counts.full_copy_pairs;
+        } else if (record.kind == xrfg::HudRestoreRecordKind::path) {
+            ++paths;
+            const xrfg::HudCleanPath path =
+                reason == xrfg::HudCleanPathReason::none ? xrfg::HudCleanPath::in_place : xrfg::HudCleanPath::full_copies;
+            require(record.path == path && record.reason == reason,
+                what + "the path record (path " + std::to_string(static_cast<std::uint32_t>(record.path)) +
+                    ", reason " + std::to_string(static_cast<std::uint32_t>(record.reason)) + ")");
+        }
+    }
+    require(summaries >= 1 && paths == 1,
+        what + "a summary and one path record (" + std::to_string(summaries) + ", " + std::to_string(paths) + ")");
+    require(sum.pairs == pairs && sum.restored == restored && sum.failure_restored == 0 && sum.lost == lost &&
+            sum.full_copy_pairs == full_copy_pairs,
+        what + "the summary's counts (pairs " + std::to_string(sum.pairs) + ", restored " +
+            std::to_string(sum.restored) + ", failure " + std::to_string(sum.failure_restored) + ", lost " +
+            std::to_string(sum.lost) + ", full copies " + std::to_string(sum.full_copy_pairs) + ")");
+    // The fields round-trip (saturated widths aside).
+    xrfg::HudRestoreRecord summary{};
+    summary.kind = xrfg::HudRestoreRecordKind::summary;
+    summary.owner = 3;
+    summary.counts = {7, 6, 1, 1, 9, 10};
+    const xrfg::HudRestoreRecord back = xrfg::hud_restore_from_fields(xrfg::hud_restore_fields(summary));
+    require(back.owner == 3 && back.counts.pairs == 7 && back.counts.restored == 6 && back.counts.failure_restored == 1 &&
+            back.counts.lost == 1 && back.counts.full_copy_pairs == 9 && back.counts.seconds == 10,
+        what + "result=24's fields do not round-trip");
 }
 
 void test_hud_in_place(Gpu& gpu) {
@@ -2462,7 +2528,47 @@ void test_hud_in_place(Gpu& gpu) {
             what + "result=22: 0049's two clean copies, or two window backups in place (" + std::to_string(full_clean) +
                 ", " + std::to_string(full_windows) + ", " + std::to_string(place_clean) + ", " +
                 std::to_string(place_windows) + ")");
+        // DCS Control (0056): result=24. Pairs cleaned: all five, or with
+        // the gap the three whose two frames carry symbology.
+        const std::uint64_t cleaned = c.gap ? 3U : 5U;
+        hud_check_restore_records(full, what + "result=24 (0049's copies): ", 0, 0, cleaned,
+            xrfg::HudCleanPathReason::full_copies_asked);
+        hud_check_restore_records(in_place, what + "result=24 (in place): ", cleaned, cleaned, 0,
+            xrfg::HudCleanPathReason::none);
+        hud_check_restore_records(shared, what + "result=24 (in place, shared): ", cleaned, cleaned, 0,
+            xrfg::HudCleanPathReason::none);
     }
+    // DCS Control (0056): a pair whose copy-back is not in its list (the
+    // tests' hook): each loss logged at once (record 2, with that pair's
+    // submission), counted in the summary, and the history left without its
+    // HUD (which is why it must be loud).
+    {
+        const HudRunResult dropped = hud_synthesize_run(gpu, images, masks(false, false), false, true, false, true);
+        const std::string what = "hud in place (copy-back dropped): ";
+        std::uint64_t lost = 0;
+        for (const xrfg::HudRestoreRecord& record : dropped.restores) {
+            if (record.kind != xrfg::HudRestoreRecordKind::lost) {
+                continue;
+            }
+            ++lost;
+            require(record.loss == xrfg::HudRestoreLoss::not_recorded && record.losses == lost &&
+                    record.previous_views == 2 && record.current_views == 2 && record.owner != 0,
+                what + "record 2's fields (reason " + std::to_string(static_cast<std::uint32_t>(record.loss)) +
+                    ", loss " + std::to_string(record.losses) + ", views " + std::to_string(record.previous_views) +
+                    "/" + std::to_string(record.current_views) + ")");
+        }
+        require(lost == 5, what + "a record 2 per pair (" + std::to_string(lost) + ")");
+        // At once: the first pair's loss is in the log when its submission returns.
+        require(!dropped.restores_after_pair.empty() && dropped.restores_after_pair[0] >= 2 &&
+                dropped.restores[dropped.restores_after_pair[0] - 1U].kind == xrfg::HudRestoreRecordKind::lost,
+            what + "the loss logged with the pair, not only in the summary");
+        hud_check_restore_records(dropped, what, 5, 0, 0, xrfg::HudCleanPathReason::none, 5);
+        require(dropped.sources[0] != images[0] || dropped.sources[1] != images[1],
+            what + "the history kept its HUD without the copy-back (the hook did nothing)");
+    }
+    std::cout << "hud restore log (result=24): in place 5 pairs -> 5 restored, 0049's copies 5 full-copy pairs, "
+                 "a path record each; copy-back dropped -> 5 losses logged at once, history left HUD-less; "
+                 "NVIDIA failure restore untestable on WARP\n";
     std::cout << "hud in place: 2X additive, 2X coverage, 3X and a gap over 5 pairs each: synthetics, 3X second "
                  "synthetics and the real frames' copies bit-identical to 0049's clean copies (private history and "
                  "in place), the sources their originals afterwards; two "

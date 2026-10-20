@@ -502,6 +502,32 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     0049 cleaned and re-added this pair (44), the synthetic's k of the
     //     cadence (48-51) and the cadence (52-55); c= the region in eye
     //     pixels: x (0-15), y (16-31), width (32-47), height (48-63).
+    //   result=24 (DCS Control 0056), the HUD removal in place's restores
+    //     (0055: the symbology taken out of the history itself, the original
+    //     pixels put back from the window backups), per synthesizer
+    //     (xrfg::HudRestoreRecord). a= the record (0-7, below), the owner
+    //     synthesizer (8-15, as result=22's).
+    //     Record 1, every 10 s while any pair cleaned the HUD, and when the
+    //     synthesizer goes idle (torn down): b= pairs with the removal in
+    //     place that reached the GPU (0-23), restored after the pair (24-47),
+    //     restored by the NVIDIA restore list after a pair that failed after
+    //     its pack (48-63); c= restores lost (0-15, each logged at once as
+    //     record 2), pairs cleaned with 0049's full-size copies instead
+    //     (16-39), the seconds counted (40-55).
+    //     Record 2, at once, every time: a removal in place reached the GPU
+    //     and its restore could not be recorded or executed, so the history
+    //     may keep frames without their HUD (the displayed copies and later
+    //     pairs can show it missing). b= why (0-7: 1 the pair's list holds no
+    //     copy-back for a cleaned frame (its frame or backup missing), 2 the
+    //     NVIDIA pair failed after its pack and its restore list was gone, 3
+    //     the pair failed after its pack with no restore list recorded), the
+    //     losses this session (8-39); c= the work slot (0-7), the views
+    //     cleaned in the previous frame (8-15) and in the current (16-23).
+    //     Record 3, once per path and reason: the clean path a pair took. b=
+    //     1 in place, 2 0049/0054's full-size clean copies; c= why the copies
+    //     (0 in place; 1 [ofxr] hud_full_clean_copies, 2 the previous frame's
+    //     history cannot be drawn into (no render-target flag), 3 the
+    //     current one's).
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second
