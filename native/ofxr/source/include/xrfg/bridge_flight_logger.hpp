@@ -373,6 +373,28 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     a= the HRESULT, b= which slot, c= the generation.
     //   result=10 (0035), the depth textures opened: a= the generation, b=
     //     the atlas width (0-31) and height (32-63), c= the header flags.
+    //   result=11 (DCS Control 0036), with result=7 under [ofxr] dcs_motion:
+    //     DCS's motion vectors over those 10 s. a= pixels composed along an
+    //     MV, b= pixels whose MV failed the colour check and took the optical
+    //     flow (both sampled on the GPU at one pixel in 256 and scaled back);
+    //     c= pairs that bound MVs (0-23), frames the consumer gave MVs
+    //     (24-47), the last frame's motion lookup (48-55,
+    //     xrfg::CockpitMotionLookup).
+    //   result=12 (0036), with result=11: what had no MVs, by reason. a=
+    //     frames with slot_flags::reset or no previous frame (0-15), pairs
+    //     whose previous capture is not the frame the MVs point to
+    //     (prevDisplayTime, 16-31), late commits (32-47), frames with no
+    //     usable view (48-63); b= frames with unproven MVs (neither
+    //     jitter_free nor includes_jitter, or not sky_is_infinity, 0-15),
+    //     frames with one eye's MVs only (partial, 16-31), frames with no
+    //     motion slot of their own (F10, 32-47), other misses (48-63); c=
+    //     pairs whose MVs were held off because over a fifth of the pixels
+    //     had fallen back to the flow just before (0-15), the motion
+    //     generations opened (32-63).
+    //   result=13 (0036), the motion textures opened: a= the generation, b=
+    //     the MV atlas width (0-31) and height (32-63), c= the header flags.
+    //   result=14 (0036), a motion handle did not open (once per
+    //     generation): a= the HRESULT, b= which slot, c= the generation.
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second

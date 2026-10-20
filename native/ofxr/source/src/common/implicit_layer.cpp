@@ -337,6 +337,11 @@ bool read_cockpit_depth(const std::filesystem::path& module_directory) noexcept 
     return read_ofxr_switch(module_directory, L"cockpit_depth", false);
 }
 
+// DCS Control (0036).
+bool read_dcs_motion(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"dcs_motion", false);
+}
+
 // DCS Control (0034).
 bool read_lazy_synthetic_slot(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"lazy_synthetic_slot", true);

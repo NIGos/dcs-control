@@ -281,6 +281,64 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
         VERBATIM)
+    # DCS Control (0036): the NVIDIA compositions with DCS's motion vectors
+    # compiled in as well (XRFG_DCS_MOTION=1, always with the mask: masked or
+    # with depth, plain or with the still-tile path), and the MVs' resample
+    # and scatter (dcs_motion.hlsl), used only with [ofxr] dcs_motion for a
+    # pair whose current frame carries proven MVs: every other pair runs the
+    # shaders above, byte for byte as before 0036. One command per suffix, so
+    # the build compiles them side by side.
+    set(XRFG_DCS_MOTION_RESAMPLE_HEADER "${XRFG_GENERATED_SHADER_DIR}/dcs_motion_resample_shader.hpp")
+    set(XRFG_DCS_MOTION_SCATTER_HEADER "${XRFG_GENERATED_SHADER_DIR}/dcs_motion_scatter_shader.hpp")
+    add_custom_command(
+        OUTPUT "${XRFG_DCS_MOTION_RESAMPLE_HEADER}" "${XRFG_DCS_MOTION_SCATTER_HEADER}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E DcsMotionResampleCS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_DCS_MOTION_RESAMPLE_HEADER}" /Vn g_xrfg_dcs_motion_resample_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/dcs_motion.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E DcsMotionScatterCS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_DCS_MOTION_SCATTER_HEADER}" /Vn g_xrfg_dcs_motion_scatter_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/dcs_motion.hlsl"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/dcs_motion.hlsl"
+        VERBATIM)
+    set(XRFG_DCS_MOTION_HEADERS "${XRFG_DCS_MOTION_RESAMPLE_HEADER}" "${XRFG_DCS_MOTION_SCATTER_HEADER}")
+    foreach(XRFG_SUFFIX _masked_motion _masked_motion_fast _masked_depth_motion _masked_depth_motion_fast)
+        if(XRFG_SUFFIX MATCHES "_depth_")
+            set(XRFG_DEPTH 1)
+        else()
+            set(XRFG_DEPTH 0)
+        endif()
+        if(XRFG_SUFFIX MATCHES "_fast$")
+            set(XRFG_FAST 1)
+        else()
+            set(XRFG_FAST 0)
+        endif()
+        set(XRFG_SUFFIX_HEADERS)
+        set(XRFG_SUFFIX_COMMANDS)
+        foreach(XRFG_INDEX RANGE 0 ${XRFG_FAST_COMPOSITION_VARIANT_LAST} 2)
+            math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
+            list(GET XRFG_FAST_COMPOSITION_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
+            list(GET XRFG_FAST_COMPOSITION_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
+            set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}${XRFG_SUFFIX}.hpp")
+            list(APPEND XRFG_SUFFIX_HEADERS "${XRFG_HEADER}")
+            list(APPEND XRFG_SUFFIX_COMMANDS
+                COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
+                    /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=${XRFG_DEPTH}
+                    /D XRFG_FAST_COMPOSITION=${XRFG_FAST} /D XRFG_DCS_MOTION=1
+                    /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                    /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}${XRFG_SUFFIX}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
+        endforeach()
+        add_custom_command(
+            OUTPUT ${XRFG_SUFFIX_HEADERS}
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+            ${XRFG_SUFFIX_COMMANDS}
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+            VERBATIM)
+        list(APPEND XRFG_DCS_MOTION_HEADERS ${XRFG_SUFFIX_HEADERS})
+    endforeach()
     foreach(XRFG_ENTRY_NAME ClassifyStillTilesCS:fast_composition_classify DecideStillTilesCS:fast_composition_decide)
         string(REPLACE ":" ";" XRFG_ENTRY_PAIR "${XRFG_ENTRY_NAME}")
         list(GET XRFG_ENTRY_PAIR 0 XRFG_ENTRY)
@@ -464,7 +522,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
         ${XRFG_COCKPIT_MASK_HEADERS}
         ${XRFG_FAST_COMPOSITION_HEADERS}
-        ${XRFG_COCKPIT_DEPTH_HEADERS})
+        ${XRFG_COCKPIT_DEPTH_HEADERS}
+        ${XRFG_DCS_MOTION_HEADERS}) # DCS Control (0036)
     target_include_directories(xrfg_d3d12_history
         PUBLIC include "${XRFG_VULKAN_INCLUDE_DIR}"
         PRIVATE
@@ -1380,6 +1439,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_fast_composition COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_fast_composition PROPERTIES
             ENVIRONMENT "XRFG_TEST_FAST_COMPOSITION=1" TIMEOUT 600)
+        # DCS Control (0036): DCS's motion vectors against the true middle
+        # frame (thin wires over a rolling world, an occlusion, transparent
+        # overlays without MVs, the sky), against the flow alone and the MVs
+        # without checks, on NVIDIA hardware; it passes as skipped without one.
+        add_test(NAME xrfg_d3d12_dcs_motion COMMAND xrfg_d3d12_history_tests)
+        set_tests_properties(xrfg_d3d12_dcs_motion PROPERTIES
+            ENVIRONMENT "XRFG_TEST_DCS_MOTION=1" TIMEOUT 600)
 
         # DCS Control (0031): the cockpit mask consumer against a fake producer
         # (shared atlases and fences with NT handles, as DCS Control's engine

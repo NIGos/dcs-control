@@ -5333,6 +5333,24 @@ int main() {
             std::cout << "D3D12 NVIDIA occlusion quality tests passed\n";
             return 0;
         }
+        // DCS Control (0036): DCS's motion vectors against the true middle
+        // frame on the optical-flow engine (passes as skipped without one),
+        // and their GPU cost at a headset's resolution.
+        if (GetEnvironmentVariableA("XRFG_TEST_DCS_MOTION", nullptr, 0)) {
+            if (!nvidia_hardware_present()) {
+                std::cout << "D3D12 DCS motion tests skipped: no NVIDIA hardware adapter\n";
+                return 0;
+            }
+            run_dcs_motion_fixtures();
+            std::cout << "D3D12 DCS motion tests passed\n";
+            return 0;
+        }
+        if (GetEnvironmentVariableA("XRFG_TEST_DCS_MOTION_BENCH", nullptr, 0)) {
+            D3D12WarpFixture bench_fixture(true);
+            bench_dcs_motion_composition(bench_fixture, 5424, 5356);
+            bench_fixture.require_no_debug_errors();
+            return 0;
+        }
         // DCS Control (0035): the cockpit depth's GPU cost.
         if (GetEnvironmentVariableA("XRFG_TEST_COCKPIT_DEPTH_BENCH", nullptr, 0)) {
             D3D12WarpFixture bench_fixture(true);

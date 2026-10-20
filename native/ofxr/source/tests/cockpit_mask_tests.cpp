@@ -9,10 +9,16 @@
 // DCS Control (0035): and the cockpit depth companion beside it (the same
 // fence handle): pairing by slot, seq and generation, the late commit, the
 // idle and other-fence headers, both heartbeats, and [ofxr] cockpit_depth.
+// DCS Control (0036): and DCS's motion vectors (Local\DcsVrMotion_v1, one
+// fence for all three blocks): pairing by slot, seq and generation, the MV and
+// class copies, the true-motion offset of both jitter flags, reset, prevSeq 0,
+// late commits, unproven flags, partial slots, NaN jitter, the F10 frame
+// without a motion slot, the third heartbeat, and [ofxr] dcs_motion.
 
 #include "xrfg/cockpit_mask.hpp"
 #include "xrfg/dcsvr_cockpit_depth.h"
 #include "xrfg/dcsvr_cockpit_mask.h"
+#include "xrfg/dcsvr_motion.h" // DCS Control (0036)
 #include "xrfg/implicit_layer.hpp"
 
 #include <windows.h>
@@ -27,8 +33,10 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -39,6 +47,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 namespace cm = dcsvr_cockpit_mask;
 namespace cd = dcsvr_cockpit_depth;
+namespace cmv = dcsvr_motion; // DCS Control (0036)
 
 void require(bool condition, const std::string& message) {
     if (!condition) {
@@ -113,6 +122,16 @@ public:
     std::vector<std::uint8_t> readback(ID3D12Resource* texture, UINT texel_bytes = 1) {
         std::vector<std::uint8_t> bytes(static_cast<std::size_t>(kAtlasWidth) * kAtlasHeight * texel_bytes);
         transfer(texture, &bytes, false, kAtlasWidth * texel_bytes);
+        return bytes;
+    }
+    // DCS Control (0036): the same for a texture of `width` texels a row
+    // (the MV atlas has its own size).
+    void upload_rows(ID3D12Resource* texture, const std::vector<std::uint8_t>& bytes, UINT row_bytes) {
+        transfer(texture, const_cast<std::vector<std::uint8_t>*>(&bytes), true, row_bytes);
+    }
+    std::vector<std::uint8_t> readback_rows(ID3D12Resource* texture, UINT row_bytes, UINT rows) {
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(row_bytes) * rows);
+        transfer(texture, &bytes, false, row_bytes);
         return bytes;
     }
 
@@ -531,6 +550,165 @@ private:
     std::array<HANDLE, cd::slot_count> handles_{};
 };
 
+// DCS Control (0036): DCS's motion vectors as the engine module shares them:
+// their own block, R16G16_FLOAT MV atlases and R8_UINT class atlases of their
+// own size (the render resolution's grid, not the mask's), the mask
+// producer's fence handle, committed into the slot the mask producer just
+// used, with its seq and generation.
+constexpr UINT kMotionAtlasWidth = 32;
+constexpr UINT kMotionAtlasHeight = 16;
+constexpr UINT kMotionViewWidth = 16;
+
+class FakeMotionProducer final {
+public:
+    FakeMotionProducer(Gpu& gpu, const std::wstring& suffix, const FakeProducer& mask) : gpu_(gpu) {
+        const std::wstring name = std::wstring(cmv::block_name) + suffix;
+        mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, name.c_str());
+        require(mapping_ != nullptr, "motion producer: CreateFileMappingW");
+        block_ = static_cast<cmv::Header*>(MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, 4096));
+        require(block_ != nullptr, "motion producer: MapViewOfFile");
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC description{};
+        description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        description.Width = kMotionAtlasWidth;
+        description.Height = kMotionAtlasHeight;
+        description.DepthOrArraySize = 1;
+        description.MipLevels = 1;
+        description.SampleDesc.Count = 1;
+        for (int index = 0; index < cmv::slot_count; ++index) {
+            description.Format = DXGI_FORMAT_R16G16_FLOAT;
+            require_hresult(gpu_.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &description,
+                                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(textures_[index].GetAddressOf())),
+                "motion producer: MV atlas");
+            require_hresult(gpu_.device->CreateSharedHandle(
+                                textures_[index].Get(), nullptr, GENERIC_ALL, nullptr, &handles_[index]),
+                "motion producer: MV handle");
+            description.Format = DXGI_FORMAT_R8_UINT;
+            require_hresult(gpu_.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &description,
+                                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(classes_[index].GetAddressOf())),
+                "motion producer: class atlas");
+            require_hresult(gpu_.device->CreateSharedHandle(
+                                classes_[index].Get(), nullptr, GENERIC_ALL, nullptr, &class_handles_[index]),
+                "motion producer: class handle");
+        }
+        header_.magic = cmv::block_magic;
+        header_.version = cmv::block_version;
+        header_.structSize = sizeof(cmv::Header);
+        header_.flags = cmv::header_flags::active | cmv::header_flags::fence | cmv::header_flags::reader_heartbeat |
+            cmv::header_flags::shares_mask_fence | cmv::header_flags::class_atlas;
+        header_.generation = mask.header_.generation;
+        header_.slotCount = cmv::slot_count;
+        header_.format = cmv::format_r16g16_float;
+        header_.atlasW = kMotionAtlasWidth;
+        header_.atlasH = kMotionAtlasHeight;
+        header_.ownerPid = GetCurrentProcessId();
+        header_.adapterLuid = mask.header_.adapterLuid;
+        for (int index = 0; index < cmv::slot_count; ++index) {
+            header_.textureHandle[index] = reinterpret_cast<std::uintptr_t>(handles_[index]);
+            header_.classTextureHandle[index] = reinterpret_cast<std::uintptr_t>(class_handles_[index]);
+        }
+        header_.classFormat = cmv::format_r8_uint;
+        header_.fenceHandle = mask.header_.fenceHandle;
+        header_.qpcFrequency = qpc_frequency();
+        header_.revision = cmv::contract_revision;
+        publish();
+    }
+    ~FakeMotionProducer() {
+        for (HANDLE handle : handles_) {
+            if (handle != nullptr) {
+                CloseHandle(handle);
+            }
+        }
+        for (HANDLE handle : class_handles_) {
+            if (handle != nullptr) {
+                CloseHandle(handle);
+            }
+        }
+        if (block_ != nullptr) {
+            UnmapViewOfFile(block_);
+        }
+        if (mapping_ != nullptr) {
+            CloseHandle(mapping_);
+        }
+    }
+    FakeMotionProducer(const FakeMotionProducer&) = delete;
+    FakeMotionProducer& operator=(const FakeMotionProducer&) = delete;
+
+    static constexpr std::uint32_t kProven = cmv::slot_flags::valid | cmv::slot_flags::display_time |
+        cmv::slot_flags::jitter_free | cmv::slot_flags::sky_is_infinity;
+
+    // The MVs of the mask producer's last commit (its slot, seq and display
+    // time), pointing at `previous_display_time`, both eyes side by side;
+    // before the mask producer signals.
+    void commit(FakeProducer& mask, std::int64_t previous_display_time, std::uint32_t slot_flags = kProven,
+        std::uint32_t view_mask = 3U) {
+        const int slot = static_cast<int>(mask.header_.newestSlot);
+        const cm::MaskSlot& mask_slot = mask.header_.slot[slot];
+        pattern_.assign(static_cast<std::size_t>(kMotionAtlasWidth) * kMotionAtlasHeight * 4U, 0);
+        classes_pattern_.assign(static_cast<std::size_t>(kMotionAtlasWidth) * kMotionAtlasHeight, 0);
+        for (std::size_t texel = 0; texel < classes_pattern_.size(); ++texel) {
+            // Half floats from the seq and the texel: something to compare.
+            const std::uint16_t x = static_cast<std::uint16_t>(0x3c00U + ((texel + mask_slot.maskSeq) & 0x3ffU));
+            const std::uint16_t y = static_cast<std::uint16_t>(0xbc00U + (texel & 0x3ffU));
+            std::memcpy(&pattern_[texel * 4U], &x, 2);
+            std::memcpy(&pattern_[texel * 4U + 2U], &y, 2);
+            classes_pattern_[texel] = static_cast<std::uint8_t>((texel % 5U) | (texel % 7U == 0U ? 0x80U : 0U));
+        }
+        gpu_.upload_rows(textures_[slot].Get(), pattern_, kMotionAtlasWidth * 4U);
+        gpu_.upload_rows(classes_[slot].Get(), classes_pattern_, kMotionAtlasWidth);
+        cmv::MotionSlot& record = header_.slot[slot];
+        record = {};
+        record.seq = mask_slot.maskSeq;
+        record.engineFrame = mask_slot.engineFrame;
+        record.displayTime = mask_slot.displayTime;
+        record.qpcCommit = qpc_now();
+        // The previous committed seq (any but 0: the first commit has none).
+        record.prevSeq = mask_slot.maskSeq + 0x10000U;
+        record.prevDisplayTime = previous_display_time;
+        record.flags = slot_flags;
+        record.viewMask = view_mask;
+        for (int view = 0; view < cmv::max_views; ++view) {
+            cmv::MotionView& entry = record.view[view];
+            entry.flags = (view_mask & (1U << view)) != 0 ? cmv::view_flags::valid : 0U;
+            entry.x = static_cast<std::uint32_t>(view) * kMotionViewWidth;
+            entry.y = 0;
+            entry.w = kMotionViewWidth;
+            entry.h = kMotionAtlasHeight;
+            entry.srcW = kMotionViewWidth;
+            entry.srcH = kMotionAtlasHeight;
+            std::memcpy(entry.fovTan, mask_slot.view[view].fovTan, sizeof(entry.fovTan));
+            entry.jitterCurPx[0] = 0.25F;
+            entry.jitterCurPx[1] = -0.375F;
+            entry.jitterPrevPx[0] = -0.1F;
+            entry.jitterPrevPx[1] = 0.2F;
+        }
+        header_.newestSeq = record.seq;
+        header_.newestSlot = static_cast<std::uint32_t>(slot);
+        publish();
+    }
+
+    void publish() {
+        header_.heartbeatQpc = qpc_now();
+        cmv::seqlock_write(block_, header_);
+    }
+    std::uint64_t reader_heartbeat() const {
+        return cmv::reader_heartbeat_of(block_).load(std::memory_order_acquire);
+    }
+
+    cmv::Header header_{};
+    std::vector<std::uint8_t> pattern_;
+    std::vector<std::uint8_t> classes_pattern_;
+
+private:
+    Gpu& gpu_;
+    HANDLE mapping_{};
+    cmv::Header* block_{};
+    std::array<ComPtr<ID3D12Resource>, cmv::slot_count> textures_{};
+    std::array<ComPtr<ID3D12Resource>, cmv::slot_count> classes_{};
+    std::array<HANDLE, cmv::slot_count> handles_{};
+    std::array<HANDLE, cmv::slot_count> class_handles_{};
+};
 
 std::wstring test_suffix(const wchar_t* name) {
     return std::wstring(L"_xrfg_test_") + name + L"_" + std::to_wstring(GetCurrentProcessId());
@@ -935,6 +1113,196 @@ void test_depth_without_block(Gpu& gpu) {
     std::cout << "cockpit depth: no depth block, masks as before\n";
 }
 
+// DCS Control (0036): a frame's MVs come with its mask when the motion block
+// committed them in the mask's slot (same seq and generation; one fence: the
+// copy waits once and holds all), proven (jitter_free or includes_jitter, and
+// sky_is_infinity), not reset and not late; per eye only where the view is
+// valid and its jitter known. Anything else is the frame without MVs, its
+// mask as before, counted by reason. The heartbeat is stored in the motion
+// block as well, and cleared at the end; without [ofxr] dcs_motion the block
+// is not even opened.
+void test_motion_pairing_and_heartbeats(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"motion");
+    FakeProducer producer(gpu, suffix);
+    FakeMotionProducer motion(gpu, suffix, producer);
+    auto options = test_options(suffix);
+    options.dcs_motion = true;
+    {
+        xrfg::CockpitMaskConsumer consumer;
+        std::vector<std::int64_t> logged;
+        require_hresult(consumer.initialize(gpu.device.Get(),
+                            [&logged](std::int64_t code, std::uint64_t, std::uint64_t, std::uint64_t) {
+                                logged.push_back(code);
+                            },
+                            options),
+            "consumer initialize");
+        std::uint64_t seq = producer.commit(8000, 255);
+        motion.commit(producer, 7990);
+        auto frame = consumer.acquire(8000);
+        require(frame != nullptr && frame->motion && frame->motion_texture != nullptr && frame->motion_class &&
+                frame->motion_class_texture != nullptr,
+            std::string("motion: a paired frame carries its MVs and classes, last ") +
+                std::to_string(static_cast<int>(consumer.stats().motion_last)));
+        require(consumer.stats().motion_last == xrfg::CockpitMotionLookup::paired && consumer.stats().motion_paired == 1,
+            "motion: reported paired");
+        require(frame->motion_previous_display_time == 7990, "motion: the frame the MVs point at (prevDisplayTime)");
+        require(producer.reader_heartbeat() != 0 && motion.reader_heartbeat() != 0,
+            "motion: the mask's and the motion block's heartbeats are stored");
+        const xrfg::D3D12DcsMotionView& right = frame->motion_views[1];
+        require(frame->motion_views[0].valid && right.valid && right.x == kMotionViewWidth && right.y == 0 &&
+                right.width == kMotionViewWidth && right.height == kMotionAtlasHeight && right.fov_tan[2] == 0.8F,
+            "motion: both eyes' rects (the MV grid's own) and tangents");
+        require(right.offset_px[0] == 0.0F && right.offset_px[1] == 0.0F,
+            "motion: DCS's jitter-free MVs are the true motion as they are");
+        // One fence: the copy waits for the mask's seq, then holds all.
+        Sleep(50);
+        require(frame->ready_fence->GetCompletedValue() < frame->ready_value,
+            "motion: the copy waits for the shared fence");
+        producer.signal(seq);
+        gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+        require(gpu.readback_rows(frame->motion_texture.Get(), kMotionAtlasWidth * 4U, kMotionAtlasHeight) ==
+                motion.pattern_,
+            "motion: the MV copy holds the slot");
+        require(gpu.readback_rows(frame->motion_class_texture.Get(), kMotionAtlasWidth, kMotionAtlasHeight) ==
+                motion.classes_pattern_,
+            "motion: the class copy holds the slot");
+        require(gpu.readback(frame->texture.Get()) == producer.last_pattern_, "motion: the mask copy is unchanged");
+        gpu.wait(producer.release_fence_.Get(), seq);
+        frame.reset();
+
+        // The cases without MVs: the mask alone, counted by reason.
+        const auto expect_none = [&](std::int64_t time, std::int64_t previous, std::uint32_t flags,
+                                     std::uint32_t view_mask, xrfg::CockpitMotionLookup reason, const char* what,
+                                     const std::function<void()>& tamper) {
+            const std::uint64_t value = producer.commit(time, 255);
+            motion.commit(producer, previous, flags, view_mask);
+            tamper();
+            auto none = consumer.acquire(time);
+            require(none != nullptr && !none->motion, std::string("motion: ") + what + " gives the mask alone");
+            require(consumer.stats().motion_last == reason, std::string("motion: ") + what + " is not reported");
+            producer.signal(value);
+            gpu.wait(none->ready_fence.Get(), none->ready_value);
+        };
+        const auto nothing = [] {};
+        const std::uint32_t proven = FakeMotionProducer::kProven;
+        expect_none(8100, 8000, proven | cmv::slot_flags::reset, 3U, xrfg::CockpitMotionLookup::reset, "a reset",
+            nothing);
+        expect_none(8200, 8100, proven | cmv::slot_flags::late_commit, 3U, xrfg::CockpitMotionLookup::late_commit,
+            "a late commit", nothing);
+        expect_none(8300, 8200, proven & ~cmv::slot_flags::jitter_free, 3U, xrfg::CockpitMotionLookup::unproven,
+            "neither jitter flag (flags clear)", nothing);
+        expect_none(8400, 8300, proven & ~cmv::slot_flags::sky_is_infinity, 3U, xrfg::CockpitMotionLookup::unproven,
+            "no sky_is_infinity", nothing);
+        expect_none(8500, 0, proven, 3U, xrfg::CockpitMotionLookup::reset, "no previous frame", nothing);
+        expect_none(8600, 8500, proven, 0U, xrfg::CockpitMotionLookup::no_view, "no valid view", nothing);
+        expect_none(8700, 8600, proven, 3U, xrfg::CockpitMotionLookup::no_view, "jitter unknown in both eyes", [&] {
+            for (auto& view : motion.header_.slot[motion.header_.newestSlot].view) {
+                view.jitterPrevPx[0] = std::numeric_limits<float>::quiet_NaN();
+            }
+            motion.publish();
+        });
+        expect_none(8800, 8700, proven, 3U, xrfg::CockpitMotionLookup::unpaired, "another seq", [&] {
+            motion.header_.slot[motion.header_.newestSlot].seq += 7;
+            motion.publish();
+        });
+        expect_none(8900, 8800, proven, 3U, xrfg::CockpitMotionLookup::fence_mismatch, "another fence", [&] {
+            motion.header_.fenceHandle += 4;
+            motion.publish();
+            motion.header_.fenceHandle -= 4;
+        });
+        expect_none(9000, 8900, proven, 3U, xrfg::CockpitMotionLookup::generation_mismatch, "another generation", [&] {
+            motion.header_.generation += 1;
+            motion.publish();
+            motion.header_.generation -= 1;
+        });
+        // F10: DCS draws no MVs, so the mask slot has no motion slot.
+        {
+            motion.publish(); // the header goes on (its generation as the mask's)
+            const std::uint64_t value = producer.commit(9100, 255);
+            auto none = consumer.acquire(9100);
+            require(none != nullptr && !none->motion &&
+                    consumer.stats().motion_last == xrfg::CockpitMotionLookup::unpaired,
+                "motion: a frame without a motion slot (F10) gives the mask alone");
+            producer.signal(value);
+            gpu.wait(none->ready_fence.Get(), none->ready_value);
+        }
+
+        // Partial: one eye's MVs; the other eye's jitter unknown.
+        seq = producer.commit(9200, 255);
+        motion.commit(producer, 9100, FakeMotionProducer::kProven | cmv::slot_flags::partial, 1U);
+        auto left = consumer.acquire(9200);
+        require(left != nullptr && left->motion && left->motion_views[0].valid && !left->motion_views[1].valid,
+            "motion: a partial slot gives the valid eye's MVs alone");
+        producer.signal(seq);
+        gpu.wait(left->ready_fence.Get(), left->ready_value);
+        left.reset();
+        seq = producer.commit(9300, 255);
+        motion.commit(producer, 9200);
+        motion.header_.slot[motion.header_.newestSlot].view[1].jitterCurPx[1] =
+            std::numeric_limits<float>::quiet_NaN();
+        motion.publish();
+        auto one = consumer.acquire(9300);
+        require(one != nullptr && one->motion && one->motion_views[0].valid && !one->motion_views[1].valid,
+            "motion: an eye with its jitter unknown is not used");
+        producer.signal(seq);
+        gpu.wait(one->ready_fence.Get(), one->ready_value);
+        one.reset();
+        // includes_jitter instead of jitter_free: the true motion is
+        // mv - (jitterPrev - jitterCur).
+        seq = producer.commit(9400, 255);
+        motion.commit(producer, 9300,
+            (FakeMotionProducer::kProven & ~cmv::slot_flags::jitter_free) | cmv::slot_flags::includes_jitter);
+        auto jittered = consumer.acquire(9400);
+        require(jittered != nullptr && jittered->motion &&
+                std::abs(jittered->motion_views[0].offset_px[0] - 0.35F) < 1.0e-6F &&
+                std::abs(jittered->motion_views[0].offset_px[1] + 0.575F) < 1.0e-6F,
+            "motion: with includes_jitter the jitter delta is taken off");
+        producer.signal(seq);
+        gpu.wait(jittered->ready_fence.Get(), jittered->ready_value);
+        jittered.reset();
+        const auto stats = consumer.stats();
+        require(stats.motion_paired == 4 && stats.motion_resets == 2 && stats.motion_late == 1 &&
+                stats.motion_unproven == 2 && stats.motion_no_view == 2 && stats.motion_unpaired == 2 &&
+                stats.motion_partial == 2 && stats.motion_other == 2 && stats.motion_generations_opened == 1,
+            "motion: the frames counted by reason");
+        require(std::find(logged.begin(), logged.end(), 13) != logged.end(), "motion: the textures opened (result=13)");
+    }
+    require(producer.reader_heartbeat() == 0 && motion.reader_heartbeat() == 0,
+        "motion: both heartbeats are cleared when the consumer goes");
+
+    // [ofxr] dcs_motion off: the motion block is not even opened.
+    {
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(), {}, test_options(suffix)), "consumer initialize");
+        const std::uint64_t seq = producer.commit(9500, 255);
+        motion.commit(producer, 9400);
+        auto frame = consumer.acquire(9500);
+        require(frame != nullptr && !frame->motion, "motion off: the mask alone");
+        require(consumer.stats().motion_last == xrfg::CockpitMotionLookup::off && motion.reader_heartbeat() == 0,
+            "motion off: no motion heartbeat");
+        producer.signal(seq);
+        gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+    }
+    // With it but no motion block (the export off): masks as before.
+    {
+        const std::wstring lone = test_suffix(L"nomotion");
+        FakeProducer alone(gpu, lone);
+        auto lone_options = test_options(lone);
+        lone_options.dcs_motion = true;
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(), {}, lone_options), "consumer initialize");
+        const std::uint64_t seq = alone.commit(9600, 255);
+        alone.signal(seq);
+        auto frame = consumer.acquire(9600);
+        require(frame != nullptr && !frame->motion &&
+                consumer.stats().motion_last == xrfg::CockpitMotionLookup::no_block,
+            "no motion block: the mask alone");
+        gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+        require(gpu.readback(frame->texture.Get()) == alone.last_pattern_, "no motion block: the mask copy");
+    }
+    std::cout << "dcs motion: pairing (slot, seq, generation, fence), copies, jitter flags, reset, late, unproven, "
+                 "partial, NaN jitter, F10, heartbeats, [ofxr] dcs_motion\n";
+}
 
 // DCS Control (0034): the cockpit's parallax between two real frames
 // (xrfg::cockpit_parallax_pixels) and the focus edge's move
@@ -1021,6 +1389,12 @@ void test_ini() {
     const bool depth_on = xrfg::implicit_layer::read_cockpit_depth(directory);
     write("[ofxr]\ncockpit_depth=0\n");
     const bool depth_off = xrfg::implicit_layer::read_cockpit_depth(directory);
+    // DCS Control (0036): and [ofxr] dcs_motion, off unless 1.
+    const bool motion_missing = xrfg::implicit_layer::read_dcs_motion(directory);
+    write("[ofxr]\ndcs_motion=1\n");
+    const bool motion_on = xrfg::implicit_layer::read_dcs_motion(directory);
+    write("[ofxr]\ndcs_motion=0\n");
+    const bool motion_off = xrfg::implicit_layer::read_dcs_motion(directory);
     write("[ofxr]\ncockpit_mask=1\nnvidia_occlusion_aware=3\nfast_composition=1\n");
     const bool on = xrfg::implicit_layer::read_cockpit_mask(directory);
     const auto level = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
@@ -1054,6 +1428,8 @@ void test_ini() {
         "ini: fast_composition is 1 on, off otherwise");
     require(!depth_missing && depth_on && !depth_off && !xrfg::implicit_layer::read_cockpit_depth({}),
         "ini: cockpit_depth is 1 on, off otherwise"); // DCS Control (0035)
+    require(!motion_missing && motion_on && !motion_off && !xrfg::implicit_layer::read_dcs_motion({}),
+        "ini: dcs_motion is 1 on, off otherwise"); // DCS Control (0036)
     std::cout << "cockpit mask: [ofxr] cockpit_mask and nvidia_occlusion_aware=3 read\n";
 }
 
@@ -1070,6 +1446,7 @@ int main() {
         test_focus_views_and_counters(gpu); // DCS Control (0034)
         test_depth_pairing_and_heartbeats(gpu); // DCS Control (0035)
         test_depth_without_block(gpu); // DCS Control (0035)
+        test_motion_pairing_and_heartbeats(gpu); // DCS Control (0036)
         test_stall_stops_the_heartbeat(gpu);
         std::cout << "cockpit mask consumer tests passed\n";
         return 0;

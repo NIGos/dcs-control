@@ -16,6 +16,11 @@
 // DCS Control (0035): with [ofxr] cockpit_depth, also the cockpit depth
 // companion (xrfg/dcsvr_cockpit_depth.h), copied with the mask (see
 // D3D12CockpitDepthView); a frame without it is a frame with its mask alone.
+//
+// DCS Control (0036): with [ofxr] dcs_motion, also DCS's own motion vectors
+// (xrfg/dcsvr_motion.h, R70 Stage 2), copied with the mask after the same
+// fence wait (D3D12DcsMotionView); a frame without them composes its world by
+// the optical flow, as before.
 
 #include "xrfg/pose.hpp"
 
@@ -174,6 +179,39 @@ struct CockpitMaskPairCounters {
     std::atomic<std::uint64_t> depth_pairs{};
     std::atomic<std::uint64_t> depth_pixels{};
     std::atomic<std::uint64_t> depth_fallback_pixels{};
+    // DCS Control (0036): DCS's motion vectors (cockpit_mask result=11 and
+    // 12). Pairs that bound them for at least one eye; pairs whose current
+    // frame had them but whose previous capture is not the frame they point
+    // to (prevDisplayTime), so flow; and, counted on the GPU by the
+    // composition on one pixel in 256 (scaled back to pixels), the pixels
+    // composed along the MV and those whose colour check fell back to flow.
+    std::atomic<std::uint64_t> motion_pairs{};
+    std::atomic<std::uint64_t> motion_previous_mismatch{};
+    // Pairs with MVs the synthesis composed by the flow alone because the
+    // MVs had fallen back on over a fifth of the pixels just before.
+    std::atomic<std::uint64_t> motion_backoff_pairs{};
+    std::atomic<std::uint64_t> motion_pixels{};
+    std::atomic<std::uint64_t> motion_fallback_pixels{};
+};
+
+// DCS Control (0036): one eye's DCS motion vectors in a frame (R70 Stage 2,
+// contract xrfg/dcsvr_motion.h, revision 2): the rect in the frame's motion
+// copy (render texels: the MV atlas's own grid, not the mask's), the tangents
+// of its edges (DCS's jittered projection, as the mask's) and the offset that
+// makes a raw MV the true motion (dcsvr_motion::true_motion: 0 for DCS's
+// jitter-free MVs, -(jitterPrev - jitterCur) with includes_jitter). A raw MV
+// is in render pixels, +x right, +y down, B to A (the previous position = the
+// current one + MV), ownship and head motion included.
+struct D3D12DcsMotionView {
+    bool valid{};
+    std::uint32_t x{};
+    std::uint32_t y{};
+    std::uint32_t width{};
+    std::uint32_t height{};
+    std::array<float, 4> fov_tan{};
+    std::array<float, 2> offset_px{};
+    // The class atlas's bits 0-2 are not known for this view (no stencil).
+    bool no_stencil{};
 };
 
 // DCS Control (0035): the cockpit depth (R68 Stage 1, contract
@@ -288,6 +326,20 @@ public:
     // The XrSpace DCS submitted the poses in: two frames' cameras compare
     // only within one.
     std::uint64_t depth_space{};
+    // DCS Control (0036): with [ofxr] dcs_motion, the frame's own motion
+    // vectors (B to A): an R16G16_FLOAT copy of the MV atlas and, when the
+    // producer shares one, an R8_UINT copy of the class atlas on the same
+    // grid, copied with the mask and complete with it (ready_fence). `motion`
+    // false: none for this frame (the textures may hold an older frame's).
+    // Usable for a pair only when its previous capture is the frame they
+    // point to: motion_previous_display_time == that capture's display_time.
+    Microsoft::WRL::ComPtr<ID3D12Resource> motion_texture;
+    Microsoft::WRL::ComPtr<ID3D12Resource> motion_class_texture;
+    bool motion{};
+    bool motion_class{};
+    std::array<D3D12DcsMotionView, 2> motion_views{};
+    std::int64_t motion_previous_display_time{};
+    std::uint32_t motion_slot_flags{};
 
     // A submission that reads the texture completes at `value` of `fence`.
     void note_reader(ID3D12Fence* fence, std::uint64_t value) noexcept;
@@ -340,6 +392,28 @@ enum class CockpitDepthLookup : std::uint32_t {
     no_texture = 13,       // the private copy could not be made
 };
 
+// DCS Control (0036): why the last frame with a mask got its motion vectors
+// or not. Anything but `paired` is that frame without them: flow, as before.
+// Values are logged.
+enum class CockpitMotionLookup : std::uint32_t {
+    none = 0,
+    paired = 1,              // the frame's MVs, copied with its mask
+    off = 2,                 // [ofxr] dcs_motion is not on
+    no_block = 3,            // no motion block (the export is off), or not yet looked for
+    header_busy = 4,         // the writer held the seqlock through every attempt
+    header_unusable = 5,     // inactive, other version, process or adapter, other format
+    idle = 6,                // the producer idles (a heartbeat not fresh)
+    fence_mismatch = 7,      // not the mask's fence (one fence covers all three)
+    generation_mismatch = 8, // made apart from the mask's textures
+    unpaired = 9,            // no motion slot of this frame's index, seq and generation (F10: none)
+    late_commit = 10,        // committed without xrEndFrame's hook
+    reset = 11,              // slot_flags::reset, or no previous frame (prevSeq / prevDisplayTime 0)
+    unproven = 12,           // neither jitter_free nor includes_jitter, or not sky_is_infinity
+    no_view = 13,            // no eye with a usable view (jitter unknown, bad rect or tangents)
+    open_failed = 14,        // a shared handle did not open on this device
+    no_texture = 15,         // the private copy could not be made
+};
+
 // Whether a mask is coming, as the flight log reports changes of it.
 enum class CockpitMaskPresence : std::uint32_t {
     absent = 0,   // no block
@@ -367,6 +441,19 @@ struct CockpitMaskConsumerStats {
     std::uint64_t depth_generations_opened{};
     std::uint64_t depth_heartbeats_stored{};
     CockpitDepthLookup depth_last{CockpitDepthLookup::none};
+    // DCS Control (0036): the motion vectors. Frames given them, and the
+    // frames without them by reason (the 10 s log's resets by reason).
+    std::uint64_t motion_paired{};
+    std::uint64_t motion_partial{};
+    std::uint64_t motion_resets{};
+    std::uint64_t motion_late{};
+    std::uint64_t motion_unproven{};
+    std::uint64_t motion_no_view{};
+    std::uint64_t motion_unpaired{};
+    std::uint64_t motion_other{};
+    std::uint64_t motion_generations_opened{};
+    std::uint64_t motion_heartbeats_stored{};
+    CockpitMotionLookup motion_last{CockpitMotionLookup::none};
 };
 
 struct CockpitMaskConsumerOptions {
@@ -396,6 +483,11 @@ struct CockpitMaskConsumerOptions {
     // once the mask's block is, and store its reader heartbeat beside the
     // mask's (the producer writes depth only while both are fresh).
     bool cockpit_depth{false};
+    // DCS Control (0036): [ofxr] dcs_motion. Also read DCS's motion vectors
+    // (Local\DcsVrMotion_v1, the same suffix), opened only once the mask's
+    // block is, with a reader heartbeat of its own (the producer copies MVs
+    // only while it and the mask's are fresh).
+    bool dcs_motion{false};
 };
 
 class CockpitMaskConsumer final {

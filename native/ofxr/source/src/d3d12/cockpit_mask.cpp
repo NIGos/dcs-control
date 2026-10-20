@@ -16,10 +16,20 @@
 // and copied on the same queue in the same list, after the same wait (one
 // fence covers both) and before the same release. Anything missing or failed
 // is that frame without depth: its mask alone.
+//
+// DCS Control (0036): with [ofxr] dcs_motion DCS's motion vectors
+// (Local\DcsVrMotion_v1, R70 Stage 2, revision 2) the same way: the block
+// opened once the mask's is, its own reader heartbeat stored beside the
+// mask's, its slot paired with the mask slot (same index, seq, generation and
+// fence), its MV and class rects copied in the same list after the same wait
+// and before the same release. Only slots whose MVs are proven (jitter_free or
+// includes_jitter, and sky_is_infinity), not reset and not late are handed on;
+// anything else is that frame without MVs: the optical flow, as before.
 
 #include "xrfg/cockpit_mask.hpp"
 #include "xrfg/dcsvr_cockpit_depth.h"
 #include "xrfg/dcsvr_cockpit_mask.h"
+#include "xrfg/dcsvr_motion.h" // DCS Control (0036)
 
 #include <windows.h>
 
@@ -35,6 +45,7 @@ namespace xrfg {
 using Microsoft::WRL::ComPtr;
 namespace cm = dcsvr_cockpit_mask;
 namespace cd = dcsvr_cockpit_depth; // DCS Control (0035)
+namespace cmv = dcsvr_motion; // DCS Control (0036)
 
 void D3D12CockpitMaskFrame::note_reader(ID3D12Fence* fence, std::uint64_t value) noexcept {
     if (fence == nullptr || value == 0) {
@@ -95,6 +106,11 @@ void store_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
 // DCS Control (0035): "depth wanted", the depth header's own.
 void store_depth_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
     cd::reader_heartbeat(static_cast<cd::Header*>(block), qpc);
+}
+
+// DCS Control (0036): "motion vectors wanted", the motion header's own.
+void store_motion_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
+    cmv::reader_heartbeat(static_cast<cmv::Header*>(block), qpc);
 }
 
 [[nodiscard]] bool finite4(const float (&values)[4]) noexcept {
@@ -203,8 +219,46 @@ struct CockpitMaskConsumer::Impl {
     std::vector<DepthOpened> depth_retired;
     std::uint32_t depth_open_failure_logged_generation{};
 
+    // DCS Control (0036): the motion block, opened only with
+    // options.dcs_motion and once the mask's block is.
+    struct MotionOpened {
+        std::uint32_t generation{};
+        std::array<ComPtr<ID3D12Resource>, cmv::slot_count> textures{};
+        std::array<ComPtr<ID3D12Resource>, cmv::slot_count> class_textures{};
+        bool with_class{};
+        std::uint32_t atlas_width{};
+        std::uint32_t atlas_height{};
+        std::uint64_t last_use_copy_value{};
+    };
+    // What one frame's motion pairing found.
+    struct MotionPairing {
+        CockpitMotionLookup result{CockpitMotionLookup::none};
+        ID3D12Resource* source{};
+        ID3D12Resource* class_source{};
+        std::array<D3D12DcsMotionView, 2> views{};
+        std::int64_t previous_display_time{};
+        std::uint32_t slot_flags{};
+        bool partial{};
+        D3D12_BOX box{};
+    };
+    std::wstring motion_name;
+    HANDLE motion_mapping{};
+    const cmv::Header* motion_block{};
+    void* motion_writable_block{};
+    std::int64_t motion_last_heartbeat_qpc{};
+    std::uint64_t motion_next_open_ms{};
+    std::optional<MotionOpened> motion_opened;
+    std::vector<MotionOpened> motion_retired;
+    std::uint32_t motion_open_failure_logged_generation{};
+
     ~Impl() {
         stop_heartbeat();
+        if (motion_block != nullptr) { // DCS Control (0036)
+            UnmapViewOfFile(motion_block);
+        }
+        if (motion_mapping != nullptr) {
+            CloseHandle(motion_mapping);
+        }
         if (depth_block != nullptr) { // DCS Control (0035)
             UnmapViewOfFile(depth_block);
         }
@@ -260,6 +314,11 @@ struct CockpitMaskConsumer::Impl {
             store_depth_reader_heartbeat(depth_writable_block, 0);
         }
         depth_last_heartbeat_qpc = 0;
+        // DCS Control (0036): and "no motion vectors wanted".
+        if (motion_writable_block != nullptr && motion_last_heartbeat_qpc != 0) {
+            store_motion_reader_heartbeat(motion_writable_block, 0);
+        }
+        motion_last_heartbeat_qpc = 0;
     }
 
     // "Masks wanted", whatever the header says (the producer starts only
@@ -293,6 +352,289 @@ struct CockpitMaskConsumer::Impl {
         store_depth_reader_heartbeat(depth_writable_block, now);
         depth_last_heartbeat_qpc = now;
         ++stats.depth_heartbeats_stored;
+    }
+
+    // DCS Control (0036): "motion vectors wanted", on the same terms.
+    void motion_heartbeat(std::int64_t now) noexcept {
+        if (motion_writable_block == nullptr) {
+            return;
+        }
+        const std::int64_t interval =
+            qpc_frequency * static_cast<std::int64_t>(options.heartbeat_store_milliseconds) / 1000;
+        if (motion_last_heartbeat_qpc != 0 && now - motion_last_heartbeat_qpc < interval) {
+            return;
+        }
+        store_motion_reader_heartbeat(motion_writable_block, now);
+        motion_last_heartbeat_qpc = now;
+        ++stats.motion_heartbeats_stored;
+    }
+
+    // DCS Control (0036): the motion block, as the depth's.
+    [[nodiscard]] bool open_motion_block(std::uint64_t now_ms) noexcept {
+        if (motion_block != nullptr) {
+            return true;
+        }
+        if (motion_next_open_ms != 0 && now_ms < motion_next_open_ms) {
+            return false;
+        }
+        motion_next_open_ms = now_ms + options.retry_milliseconds;
+        bool writable = true;
+        motion_mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, motion_name.c_str());
+        if (motion_mapping == nullptr) {
+            writable = false;
+            motion_mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, motion_name.c_str());
+        }
+        if (motion_mapping == nullptr) {
+            return false;
+        }
+        void* view = MapViewOfFile(motion_mapping,
+            writable ? FILE_MAP_READ | FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, sizeof(cmv::Header));
+        if (view == nullptr) {
+            CloseHandle(motion_mapping);
+            motion_mapping = nullptr;
+            return false;
+        }
+        motion_block = static_cast<const cmv::Header*>(view);
+        motion_writable_block = writable ? view : nullptr;
+        motion_last_heartbeat_qpc = 0;
+        return true;
+    }
+
+    void retire_motion_opened() noexcept {
+        if (!motion_opened) {
+            return;
+        }
+        try {
+            motion_retired.push_back(std::move(*motion_opened));
+        } catch (...) {
+            static_cast<void>(drain(1000));
+        }
+        motion_opened.reset();
+    }
+
+    // DCS Control (0036): the MV (and class) textures of `header`'s
+    // generation.
+    [[nodiscard]] CockpitMotionLookup open_motion_handles(const cmv::Header& header) noexcept {
+        MotionOpened next{};
+        next.generation = header.generation;
+        next.atlas_width = header.atlasW;
+        next.atlas_height = header.atlasH;
+        next.with_class = (header.flags & cmv::header_flags::class_atlas) != 0 &&
+            header.classFormat == cmv::format_r8_uint;
+        const auto failed = [&](HRESULT result, std::uint64_t which) {
+            if (motion_open_failure_logged_generation != header.generation) {
+                motion_open_failure_logged_generation = header.generation;
+                log(14, static_cast<std::uint32_t>(result), which, header.generation);
+            }
+            return CockpitMotionLookup::open_failed;
+        };
+        const auto open = [&](std::uint64_t handle, ComPtr<ID3D12Resource>& texture, bool class_atlas) {
+            HRESULT result = device->OpenSharedHandle(
+                reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(handle)),
+                IID_PPV_ARGS(texture.GetAddressOf()));
+            if (FAILED(result)) {
+                return result;
+            }
+            const D3D12_RESOURCE_DESC description = texture->GetDesc();
+            const bool format_ok = class_atlas
+                ? (description.Format == DXGI_FORMAT_R8_UINT || description.Format == DXGI_FORMAT_R8_TYPELESS)
+                : (description.Format == DXGI_FORMAT_R16G16_FLOAT ||
+                      description.Format == DXGI_FORMAT_R16G16_TYPELESS);
+            return description.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && format_ok &&
+                    description.Width >= header.atlasW && description.Height >= header.atlasH &&
+                    description.SampleDesc.Count == 1
+                ? S_OK
+                : E_INVALIDARG;
+        };
+        for (int index = 0; index < cmv::slot_count; ++index) {
+            const HRESULT result = open(header.textureHandle[index], next.textures[index], false);
+            if (FAILED(result)) {
+                return failed(result, static_cast<std::uint64_t>(index));
+            }
+            // Optional: without it the composition treats every texel as a
+            // surface of unknown class.
+            if (next.with_class && (header.classTextureHandle[index] == 0 ||
+                                       FAILED(open(header.classTextureHandle[index],
+                                           next.class_textures[index], true)))) {
+                next.with_class = false;
+            }
+        }
+        if (!next.with_class) {
+            for (auto& texture : next.class_textures) {
+                texture.Reset();
+            }
+        }
+        cmv::Header again{};
+        if (!cmv::seqlock_read(motion_block, again) || again.generation != header.generation) {
+            return CockpitMotionLookup::generation_mismatch;
+        }
+        retire_motion_opened();
+        motion_opened = std::move(next);
+        ++stats.motion_generations_opened;
+        log(13, header.generation,
+            static_cast<std::uint64_t>(header.atlasW) | (static_cast<std::uint64_t>(header.atlasH) << 32U),
+            header.flags);
+        return CockpitMotionLookup::paired;
+    }
+
+    // DCS Control (0036): the motion slot of the mask slot `slot` already
+    // chosen for `display_time` (mask header `mask`), or why there is none.
+    // Never waits. The previous capture's check (prevDisplayTime) is the
+    // synthesizer's, which knows the pair.
+    [[nodiscard]] MotionPairing pair_motion(
+        const cm::Header& mask, int slot, std::int64_t display_time) noexcept {
+        MotionPairing pairing{};
+        if (!options.dcs_motion) {
+            pairing.result = CockpitMotionLookup::off;
+            return pairing;
+        }
+        if (motion_block == nullptr) {
+            pairing.result = CockpitMotionLookup::no_block;
+            return pairing;
+        }
+        cmv::Header header{};
+        if (!cmv::seqlock_read(motion_block, header)) {
+            pairing.result = CockpitMotionLookup::header_busy;
+            return pairing;
+        }
+        if (!cmv::header_usable(header, process_id) || header.adapterLuid != adapter_luid) {
+            retire_motion_opened();
+            pairing.result = CockpitMotionLookup::header_unusable;
+            return pairing;
+        }
+        if ((header.flags & cmv::header_flags::idle) != 0) {
+            pairing.result = CockpitMotionLookup::idle;
+            return pairing;
+        }
+        // One fence: the mask's, whose single Wait the copy already takes.
+        if ((header.flags & cmv::header_flags::fence) == 0 ||
+            (header.flags & cmv::header_flags::shares_mask_fence) == 0 ||
+            header.fenceHandle != mask.fenceHandle) {
+            pairing.result = CockpitMotionLookup::fence_mismatch;
+            return pairing;
+        }
+        if (header.generation != mask.generation) {
+            pairing.result = CockpitMotionLookup::generation_mismatch;
+            return pairing;
+        }
+        const int motion_slot = cmv::find_slot(header, display_time);
+        if (!cmv::paired_with_mask(header, motion_slot, slot, mask.slot[slot].maskSeq, mask.generation)) {
+            pairing.result = CockpitMotionLookup::unpaired;
+            return pairing;
+        }
+        const cmv::MotionSlot& source = header.slot[motion_slot];
+        if ((source.flags & cmv::slot_flags::late_commit) != 0) {
+            pairing.result = CockpitMotionLookup::late_commit;
+            return pairing;
+        }
+        if ((source.flags & cmv::slot_flags::reset) != 0 || source.prevSeq == 0 || source.prevDisplayTime == 0) {
+            pairing.result = CockpitMotionLookup::reset;
+            return pairing;
+        }
+        // Proven MVs only (R70 T1 / T2): the contract's helper says whether
+        // the flags make a raw MV the true motion at all.
+        const float zero[2]{0.0F, 0.0F};
+        float probe[2]{};
+        if (!cmv::true_motion(source.flags, source.view[0], zero, probe) ||
+            (source.flags & cmv::slot_flags::sky_is_infinity) == 0) {
+            pairing.result = CockpitMotionLookup::unproven;
+            return pairing;
+        }
+        UINT left = std::numeric_limits<UINT>::max(), top = std::numeric_limits<UINT>::max();
+        UINT right = 0, bottom = 0;
+        bool any = false;
+        for (int eye = 0; eye < 2; ++eye) {
+            if (!cmv::view_usable(header, motion_slot, eye)) {
+                continue;
+            }
+            const cmv::MotionView& view = source.view[eye];
+            // NaN means unknown: that view is not used (the producer resets
+            // the slot as well).
+            if (!finite4(view.fovTan) || !(view.fovTan[1] > view.fovTan[0]) ||
+                !(view.fovTan[2] > view.fovTan[3]) || view.w < 2 || view.h < 2 ||
+                !std::isfinite(view.jitterCurPx[0]) || !std::isfinite(view.jitterCurPx[1]) ||
+                !std::isfinite(view.jitterPrevPx[0]) || !std::isfinite(view.jitterPrevPx[1])) {
+                continue;
+            }
+            // What a raw MV takes to be the true motion: the helper is
+            // mv + a constant per view, its value at mv = 0.
+            float offset[2]{};
+            if (!cmv::true_motion(source.flags, view, zero, offset) || !std::isfinite(offset[0]) ||
+                !std::isfinite(offset[1])) {
+                continue;
+            }
+            D3D12DcsMotionView& out = pairing.views[eye];
+            out.valid = true;
+            out.x = view.x;
+            out.y = view.y;
+            out.width = view.w;
+            out.height = view.h;
+            out.fov_tan = {view.fovTan[0], view.fovTan[1], view.fovTan[2], view.fovTan[3]};
+            out.offset_px = {offset[0], offset[1]};
+            out.no_stencil = (view.flags & cmv::view_flags::no_stencil) != 0;
+            left = std::min(left, view.x);
+            top = std::min(top, view.y);
+            right = std::max(right, view.x + view.w);
+            bottom = std::max(bottom, view.y + view.h);
+            any = true;
+        }
+        if (!any) {
+            pairing.result = CockpitMotionLookup::no_view;
+            return pairing;
+        }
+        if (!motion_opened || motion_opened->generation != header.generation) {
+            const CockpitMotionLookup opened_result = open_motion_handles(header);
+            if (opened_result != CockpitMotionLookup::paired) {
+                pairing.result = opened_result;
+                return pairing;
+            }
+        }
+        pairing.source = motion_opened->textures[static_cast<std::size_t>(motion_slot)].Get();
+        pairing.class_source = motion_opened->with_class
+            ? motion_opened->class_textures[static_cast<std::size_t>(motion_slot)].Get()
+            : nullptr;
+        pairing.previous_display_time = source.prevDisplayTime;
+        pairing.slot_flags = source.flags;
+        pairing.partial = (source.flags & cmv::slot_flags::partial) != 0 ||
+            !(pairing.views[0].valid && pairing.views[1].valid);
+        pairing.box = {left, top, 0, right, bottom, 1};
+        pairing.result = CockpitMotionLookup::paired;
+        return pairing;
+    }
+
+    // DCS Control (0036): a ring entry's motion copies, made at first use
+    // (again when the producer's atlas changes size).
+    [[nodiscard]] bool ensure_motion_textures(
+        D3D12CockpitMaskFrame& frame, std::uint32_t width, std::uint32_t height, bool with_class) noexcept {
+        const auto make = [&](ComPtr<ID3D12Resource>& texture, DXGI_FORMAT format, const wchar_t* label) {
+            if (texture) {
+                const D3D12_RESOURCE_DESC current = texture->GetDesc();
+                if (current.Width == width && current.Height == height) {
+                    return true;
+                }
+                texture.Reset();
+            }
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC description{};
+            description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            description.Width = width;
+            description.Height = height;
+            description.DepthOrArraySize = 1;
+            description.MipLevels = 1;
+            description.Format = format;
+            description.SampleDesc.Count = 1;
+            description.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+            if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                    D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(texture.GetAddressOf())))) {
+                texture.Reset();
+                return false;
+            }
+            texture->SetName(label);
+            return true;
+        };
+        return make(frame.motion_texture, DXGI_FORMAT_R16G16_FLOAT, L"OFXR DCS Motion Copy") &&
+            (!with_class || make(frame.motion_class_texture, DXGI_FORMAT_R8_UINT, L"OFXR DCS Motion Class Copy"));
     }
 
     // DCS Control (0035): the depth block, looked for at most once a retry
@@ -546,6 +888,10 @@ struct CockpitMaskConsumer::Impl {
             std::remove_if(depth_retired.begin(), depth_retired.end(),
                 [completed](const DepthOpened& old) { return old.last_use_copy_value <= completed; }),
             depth_retired.end());
+        motion_retired.erase( // DCS Control (0036)
+            std::remove_if(motion_retired.begin(), motion_retired.end(),
+                [completed](const MotionOpened& old) { return old.last_use_copy_value <= completed; }),
+            motion_retired.end());
     }
 
     // The copy queue never finished a copy (the producer's fence not
@@ -773,6 +1119,10 @@ struct CockpitMaskConsumer::Impl {
         if (options.cockpit_depth && open_depth_block(now_ms)) {
             depth_heartbeat(now);
         }
+        // DCS Control (0036): and the motion block's.
+        if (options.dcs_motion && open_motion_block(now_ms)) {
+            motion_heartbeat(now);
+        }
         last_block_ms = now_ms;
         cm::Header header{};
         if (!cm::seqlock_read(block, header)) {
@@ -860,6 +1210,14 @@ struct CockpitMaskConsumer::Impl {
             depth.result = CockpitDepthLookup::no_texture;
         }
         const bool with_depth = depth.result == CockpitDepthLookup::paired;
+        // DCS Control (0036): this frame's motion vectors, if it has any.
+        MotionPairing motion = pair_motion(header, slot, display_time);
+        if (motion.result == CockpitMotionLookup::paired &&
+            !ensure_motion_textures(*entry->frame, motion_opened->atlas_width, motion_opened->atlas_height,
+                motion.class_source != nullptr)) {
+            motion.result = CockpitMotionLookup::no_texture;
+        }
+        const bool with_motion = motion.result == CockpitMotionLookup::paired;
         if (FAILED(entry->allocator->Reset()) ||
             FAILED(entry->list->Reset(entry->allocator.Get(), nullptr))) {
             return CockpitMaskLookup::copy_failed;
@@ -880,6 +1238,20 @@ struct CockpitMaskConsumer::Impl {
             destination.pResource = entry->frame->depth_texture.Get();
             origin.pResource = depth.source;
             entry->list->CopyTextureRegion(&destination, left, top, 0, &origin, &box);
+        }
+        if (with_motion) {
+            // DCS Control (0036): the MV rects (their own grid), and the
+            // class rects on it, in the same list: the one wait covers all.
+            destination.pResource = entry->frame->motion_texture.Get();
+            origin.pResource = motion.source;
+            entry->list->CopyTextureRegion(
+                &destination, motion.box.left, motion.box.top, 0, &origin, &motion.box);
+            if (motion.class_source != nullptr) {
+                destination.pResource = entry->frame->motion_class_texture.Get();
+                origin.pResource = motion.class_source;
+                entry->list->CopyTextureRegion(
+                    &destination, motion.box.left, motion.box.top, 0, &origin, &motion.box);
+            }
         }
         if (FAILED(entry->list->Close())) {
             return CockpitMaskLookup::copy_failed;
@@ -907,6 +1279,9 @@ struct CockpitMaskConsumer::Impl {
         if (with_depth && depth_opened) { // DCS Control (0035)
             depth_opened->last_use_copy_value = copy_value;
         }
+        if (with_motion && motion_opened) { // DCS Control (0036)
+            motion_opened->last_use_copy_value = copy_value;
+        }
 
         D3D12CockpitMaskFrame& frame = *entry->frame;
         frame.clear_readers();
@@ -925,6 +1300,13 @@ struct CockpitMaskConsumer::Impl {
         } else if (depth.result != CockpitDepthLookup::off) {
             ++stats.depth_misses;
         }
+        // DCS Control (0036): the motion vectors, or none for this frame.
+        frame.motion = with_motion;
+        frame.motion_class = with_motion && motion.class_source != nullptr;
+        frame.motion_views = with_motion ? motion.views : std::array<D3D12DcsMotionView, 2>{};
+        frame.motion_previous_display_time = with_motion ? motion.previous_display_time : 0;
+        frame.motion_slot_flags = with_motion ? motion.slot_flags : 0U;
+        account_motion(motion);
         frame.display_time = display_time;
         frame.mask_seq = source.maskSeq;
         last_frame = entry->frame;
@@ -932,6 +1314,38 @@ struct CockpitMaskConsumer::Impl {
         last_paired_ms = now_ms;
         *output = entry->frame;
         return CockpitMaskLookup::paired;
+    }
+
+    // DCS Control (0036): a frame's motion pairing, by reason.
+    void account_motion(const MotionPairing& motion) noexcept {
+        stats.motion_last = motion.result;
+        switch (motion.result) {
+        case CockpitMotionLookup::paired:
+            ++stats.motion_paired;
+            stats.motion_partial += motion.partial ? 1U : 0U;
+            break;
+        case CockpitMotionLookup::off:
+        case CockpitMotionLookup::no_block:
+            break;
+        case CockpitMotionLookup::reset:
+            ++stats.motion_resets;
+            break;
+        case CockpitMotionLookup::late_commit:
+            ++stats.motion_late;
+            break;
+        case CockpitMotionLookup::unproven:
+            ++stats.motion_unproven;
+            break;
+        case CockpitMotionLookup::no_view:
+            ++stats.motion_no_view;
+            break;
+        case CockpitMotionLookup::unpaired:
+            ++stats.motion_unpaired;
+            break;
+        default:
+            ++stats.motion_other;
+            break;
+        }
     }
 
     void account(CockpitMaskLookup result) noexcept {
@@ -1004,6 +1418,34 @@ struct CockpitMaskConsumer::Impl {
                                 (saturate24(stats.depth_paired - stats_at_log.depth_paired) << 24U) |
                                 (static_cast<std::uint64_t>(stats.depth_last) << 48U));
                     }
+                    // DCS Control (0036): and the motion vectors' share
+                    // (result=11), and the frames and pairs without them by
+                    // reason (result=12).
+                    if (options.dcs_motion) {
+                        const std::uint64_t pixels = pair_counters->motion_pixels.exchange(0);
+                        const std::uint64_t fallbacks = pair_counters->motion_fallback_pixels.exchange(0);
+                        const std::uint64_t pairs = pair_counters->motion_pairs.exchange(0);
+                        const std::uint64_t mismatches = pair_counters->motion_previous_mismatch.exchange(0);
+                        const std::uint64_t backoffs = pair_counters->motion_backoff_pairs.exchange(0);
+                        const auto saturate24 = [](std::uint64_t value) {
+                            return std::min<std::uint64_t>(value, 0xffffffU);
+                        };
+                        log(11, pixels, fallbacks,
+                            saturate24(pairs) |
+                                (saturate24(stats.motion_paired - stats_at_log.motion_paired) << 24U) |
+                                (static_cast<std::uint64_t>(stats.motion_last) << 48U));
+                        log(12,
+                            saturate16(stats.motion_resets - stats_at_log.motion_resets) |
+                                (saturate16(mismatches) << 16U) |
+                                (saturate16(stats.motion_late - stats_at_log.motion_late) << 32U) |
+                                (saturate16(stats.motion_no_view - stats_at_log.motion_no_view) << 48U),
+                            saturate16(stats.motion_unproven - stats_at_log.motion_unproven) |
+                                (saturate16(stats.motion_partial - stats_at_log.motion_partial) << 16U) |
+                                (saturate16(stats.motion_unpaired - stats_at_log.motion_unpaired) << 32U) |
+                                (saturate16(stats.motion_other - stats_at_log.motion_other) << 48U),
+                            saturate16(backoffs) |
+                                (std::min<std::uint64_t>(stats.motion_generations_opened, 0xffffffffULL) << 32U));
+                    }
                 }
             }
             last_stats_log_ms = now_ms;
@@ -1060,6 +1502,8 @@ HRESULT CockpitMaskConsumer::initialize(
         }
         // DCS Control (0035): the depth companion's name, the same suffix.
         impl->depth_name = cd::block_name + impl->name.substr(std::wstring(cm::block_name).size());
+        // DCS Control (0036): and the motion block's.
+        impl->motion_name = cmv::block_name + impl->name.substr(std::wstring(cm::block_name).size());
         D3D12_COMMAND_QUEUE_DESC queue_description{};
         queue_description.Type = D3D12_COMMAND_LIST_TYPE_COPY;
         HRESULT result = device->CreateCommandQueue(

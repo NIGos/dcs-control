@@ -221,6 +221,14 @@ struct D3D12NvidiaOpticalFlowOptions {
     // the two real frames' cockpit cameras, 0034's rules where it cannot.
     // Without it, or without depth, the composition is exactly as before.
     bool cockpit_depth{};
+    // DCS Control (0036): [ofxr] dcs_motion (with cockpit_mask, NVIDIA
+    // backend). The compositions that read DCS's motion vectors (and their
+    // resample) are made only with this; a pair whose current frame carries
+    // proven MVs pointing at the pair's previous capture composes the world's
+    // G-buffer surfaces along them where both frames agree at the MV's ends,
+    // the optical flow elsewhere. Without it, or without MVs, the composition
+    // is exactly as before.
+    bool dcs_motion{};
 };
 
 // A second synthetic produced from the same pair, for a session that hands
@@ -388,6 +396,11 @@ public:
     // cameras in one XrSpace) composes that eye's masked pixels inside cockpit
     // surfaces by their 6DoF reprojection (frame_synthesis.hlsl,
     // XRFG_COCKPIT_DEPTH); every other pixel as above.
+    // DCS Control (0036): with [ofxr] dcs_motion, a pair whose current frame
+    // carries DCS's motion vectors (D3D12CockpitMaskFrame::motion) that point
+    // at the previous frame (motion_previous_display_time == its
+    // display_time) composes the world along them (frame_synthesis.hlsl,
+    // XRFG_DCS_MOTION); every pixel they do not hold for, as above.
     void set_cockpit_mask(std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept;
 
     // DCS Control (0034): more synthetic destination images, after the ones

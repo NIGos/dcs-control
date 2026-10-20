@@ -1950,3 +1950,495 @@ void bench_synthetic_copy(D3D12WarpFixture& fixture, UINT width, UINT height) {
     std::cout << "synthetic copy bench " << width << "x" << height << " x2 eyes: median "
               << times[times.size() / 2] << " us per synthetic" << std::endl;
 }
+
+// DCS Control (0036): DCS's motion vectors on the composition, against the true
+// middle frame. Every scene is drawn exactly at the previous capture (s = 0),
+// the current one (s = 1) and halfway (the truth), from layers that move
+// rigidly (a roll about the image centre and a translation, both linear in s);
+// the opaque layers are what DCS's G-buffer holds: the current frame's MVs (at
+// the render resolution, `divisor` output pixels a texel: the front opaque
+// layer's motion from the current frame to the previous one at the texel's
+// centre, in render pixels) and its class (DCS's stencil composition, bit 7
+// the sky). The transparent layers (smoke, a HUD) have no MVs, as the
+// particles, glass and HUD DCS draws after the G-buffer. Each scene is composed
+// three ways: the optical flow alone ([ofxr] dcs_motion off: the composition
+// as before), the MVs without any check (XRFG_TEST_DCS_MOTION_ONLY), and the
+// MVs with their checks and the flow behind them (the shipping composition).
+struct DcsMotionLayer {
+    int texture;      // occlusion_texture's layer
+    double scale;     // texture coordinates per pixel
+    double roll;      // radians at s = 1, about the image centre
+    double dx, dy;    // pixels at s = 1
+    int shape;
+    std::uint8_t klass;
+    double alpha;     // 1 opaque; below, a transparent overlay without MVs
+    bool opaque;      // in the G-buffer (has MVs and a class)
+    std::array<double, 3> tint;
+};
+
+struct DcsMotionScene {
+    std::vector<DcsMotionLayer> layers; // front first
+    UINT divisor{2};
+};
+
+// Coverage of layer shape `shape` at texture point (u, v) of an image `w` x `h`.
+double dcs_motion_cover(int shape, double u, double v, double w, double h) {
+    switch (shape) {
+    case 1: { // power lines (two, slightly sloped) and three pylons
+        const double line1 = h * 0.30 + 0.05 * (u - w * 0.5);
+        const double line2 = h * 0.52 - 0.03 * (u - w * 0.5);
+        const double pylon = std::fmod(u + 1000.0, 180.0);
+        return std::abs(v - line1) < 1.1 || std::abs(v - line2) < 0.9 ||
+                (pylon >= 70.0 && pylon < 74.0 && v > h * 0.28 && v < h * 0.85)
+            ? 1.0 : 0.0;
+    }
+    case 2: // an aircraft-sized box
+        return u >= w * 0.3 && u < w * 0.3 + 120.0 && v >= h / 3.0 && v < h / 3.0 + 100.0 ? 1.0 : 0.0;
+    case 3: { // a smoke puff: soft
+        const double r = std::hypot(u - w * 0.55, v - h * 0.5) / 80.0;
+        return r < 1.0 ? (1.0 - r * r) : 0.0;
+    }
+    case 4: { // HUD symbology: a box outline and a cross, 2 px strokes
+        const bool box = u >= w * 0.18 && u < w * 0.45 && v >= h * 0.18 && v < h * 0.36 &&
+            (u < w * 0.18 + 2.0 || u >= w * 0.45 - 2.0 || v < h * 0.18 + 2.0 || v >= h * 0.36 - 2.0);
+        const bool cross = (std::abs(u - w * 0.7) < 1.0 && std::abs(v - h * 0.7) < 24.0) ||
+            (std::abs(v - h * 0.7) < 1.0 && std::abs(u - w * 0.7) < 24.0);
+        return box || cross ? 1.0 : 0.0;
+    }
+    case 5: // terrain below a horizon
+        return v > h * 0.62 + 0.1 * (u - w * 0.5) ? 1.0 : 0.0;
+    default:
+        return 1.0;
+    }
+}
+
+std::array<double, 2> dcs_motion_texture_point(const DcsMotionLayer& layer, double x, double y, double s,
+    double w, double h) {
+    const double a = -layer.roll * s;
+    const double px = x - w * 0.5 - layer.dx * s;
+    const double py = y - h * 0.5 - layer.dy * s;
+    return {std::cos(a) * px - std::sin(a) * py + w * 0.5, std::sin(a) * px + std::cos(a) * py + h * 0.5};
+}
+
+std::array<double, 3> dcs_motion_layer_colour(const DcsMotionLayer& layer, double u, double v) {
+    const auto texel = occlusion_texture(u * layer.scale, v * layer.scale, layer.texture);
+    return {texel[0] * layer.tint[0], texel[1] * layer.tint[1], texel[2] * layer.tint[2]};
+}
+
+// The image at instant s (both eyes alike), and per pixel which layer is in
+// front (opaque or not), for the error regions.
+struct DcsMotionFrame {
+    StereoPattern image;
+    std::vector<std::int8_t> front;
+};
+
+DcsMotionFrame dcs_motion_frame(const DcsMotionScene& scene, UINT width, UINT height, double s) {
+    DcsMotionFrame frame;
+    frame.front.assign(static_cast<std::size_t>(width) * height, -1);
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+    const double w = width, h = height;
+    for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) {
+            const double cx = x + 0.5, cy = y + 0.5;
+            std::array<double, 3> colour{0.0, 0.0, 0.0};
+            std::size_t base = scene.layers.size();
+            for (std::size_t index = 0; index < scene.layers.size(); ++index) {
+                const DcsMotionLayer& layer = scene.layers[index];
+                if (!layer.opaque) continue;
+                const auto uv = dcs_motion_texture_point(layer, cx, cy, s, w, h);
+                if (dcs_motion_cover(layer.shape, uv[0], uv[1], w, h) > 0.5) {
+                    colour = dcs_motion_layer_colour(layer, uv[0], uv[1]);
+                    base = index;
+                    break;
+                }
+            }
+            std::int8_t front = static_cast<std::int8_t>(base);
+            for (std::size_t index = base; index-- > 0;) {
+                const DcsMotionLayer& layer = scene.layers[index];
+                if (layer.opaque) continue;
+                const auto uv = dcs_motion_texture_point(layer, cx, cy, s, w, h);
+                const double cover = dcs_motion_cover(layer.shape, uv[0], uv[1], w, h) * layer.alpha;
+                if (cover > 0.0) {
+                    const auto overlay = dcs_motion_layer_colour(layer, uv[0], uv[1]);
+                    for (int c = 0; c < 3; ++c) colour[c] += (overlay[c] - colour[c]) * cover;
+                    front = static_cast<std::int8_t>(index);
+                }
+            }
+            frame.front[static_cast<std::size_t>(y) * width + x] = front;
+            const std::size_t i = (static_cast<std::size_t>(y) * width + x) * kBytesPerPixel;
+            for (int c = 0; c < 3; ++c) {
+                bytes[i + c] = static_cast<std::uint8_t>(std::clamp(colour[c], 0.0, 255.0) + 0.5);
+            }
+            bytes[i + 3] = 255;
+        }
+    }
+    for (UINT eye = 0; eye < kEyeCount; ++eye) frame.image[eye] = bytes;
+    return frame;
+}
+
+std::uint16_t dcs_motion_half(float value) {
+    return value < 0.0F ? static_cast<std::uint16_t>(0x8000U | depth_test_half(-value)) : depth_test_half(value);
+}
+
+// Where texture point (u, v) of `layer` is drawn at instant s.
+std::array<double, 2> dcs_motion_screen_point(const DcsMotionLayer& layer, double u, double v, double s,
+    double w, double h) {
+    const double a = layer.roll * s;
+    const double px = u - w * 0.5, py = v - h * 0.5;
+    return {std::cos(a) * px - std::sin(a) * py + w * 0.5 + layer.dx * s,
+        std::sin(a) * px + std::cos(a) * py + h * 0.5 + layer.dy * s};
+}
+
+// The current frame's mask frame (no cockpit) with its MVs and classes as the
+// consumer hands them on: both eyes side by side at the render resolution,
+// pointing at `previous_display_time`. The current frame is the scene at
+// instant `from`, the previous one at `to`.
+std::shared_ptr<xrfg::D3D12CockpitMaskFrame> make_dcs_motion_frame(D3D12WarpFixture& fixture,
+    const DcsMotionScene& scene, UINT width, UINT height, const ReprojectionViews& views, std::int64_t display_time,
+    std::int64_t previous_display_time, bool with_motion,
+    const std::shared_ptr<xrfg::CockpitMaskPairCounters>& counters = {}, double from = 1.0, double to = 0.0) {
+    auto frame = make_cockpit_mask_frame(fixture, width, height, {}, 8, views);
+    frame->display_time = display_time;
+    frame->counters = counters;
+    if (!with_motion) {
+        return frame;
+    }
+    const UINT d = scene.divisor;
+    const UINT rw = width / d, rh = height / d;
+    std::vector<std::uint8_t> motion(static_cast<std::size_t>(rw) * kEyeCount * rh * 4U, 0);
+    std::vector<std::uint8_t> classes(static_cast<std::size_t>(rw) * kEyeCount * rh, 0);
+    const double w = width, h = height;
+    for (UINT j = 0; j < rh; ++j) {
+        for (UINT i = 0; i < rw; ++i) {
+            const double x = (i + 0.5) * d, y = (j + 0.5) * d;
+            float mx = 0.0F, my = 0.0F;
+            std::uint8_t klass = 7;
+            for (const DcsMotionLayer& layer : scene.layers) {
+                if (!layer.opaque) continue;
+                const auto uv = dcs_motion_texture_point(layer, x, y, from, w, h);
+                if (dcs_motion_cover(layer.shape, uv[0], uv[1], w, h) > 0.5) {
+                    const auto then = dcs_motion_screen_point(layer, uv[0], uv[1], to, w, h);
+                    mx = static_cast<float>((then[0] - x) / d);
+                    my = static_cast<float>((then[1] - y) / d);
+                    klass = layer.klass;
+                    break;
+                }
+            }
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                const std::size_t texel = static_cast<std::size_t>(j) * rw * kEyeCount + eye * rw + i;
+                const std::uint16_t hx = dcs_motion_half(mx), hy = dcs_motion_half(my);
+                std::memcpy(&motion[texel * 4U], &hx, 2);
+                std::memcpy(&motion[texel * 4U + 2U], &hy, 2);
+                classes[texel] = klass;
+            }
+        }
+    }
+    frame->motion_texture =
+        upload_depth_test_texture(fixture, rw * kEyeCount, rh, DXGI_FORMAT_R16G16_FLOAT, 4, motion);
+    frame->motion_class_texture = upload_depth_test_texture(fixture, rw * kEyeCount, rh, DXGI_FORMAT_R8_UINT, 1, classes);
+    frame->motion = true;
+    frame->motion_class = true;
+    frame->motion_previous_display_time = previous_display_time;
+    frame->motion_slot_flags = 0x80U | 0x40U | 0x3U;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        const auto& fov = views[eye].fov;
+        auto& view = frame->motion_views[eye];
+        view.valid = true;
+        view.x = eye * rw;
+        view.y = 0;
+        view.width = rw;
+        view.height = rh;
+        view.fov_tan = {std::tan(fov.angle_left), std::tan(fov.angle_right), std::tan(fov.angle_up),
+            std::tan(fov.angle_down)};
+    }
+    return frame;
+}
+
+struct DcsMotionEnvironment {
+    DcsMotionEnvironment(const char* only, const char* sky) {
+        SetEnvironmentVariableA("XRFG_TEST_DCS_MOTION_ONLY", only);
+        SetEnvironmentVariableA("XRFG_TEST_DCS_MOTION_SKY", sky);
+    }
+    ~DcsMotionEnvironment() {
+        SetEnvironmentVariableA("XRFG_TEST_DCS_MOTION_ONLY", nullptr);
+        SetEnvironmentVariableA("XRFG_TEST_DCS_MOTION_SKY", nullptr);
+    }
+};
+
+void run_dcs_motion_scene(D3D12WarpFixture& fixture, const char* name, const DcsMotionScene& scene,
+    const std::vector<std::pair<const char*, std::function<bool(UINT, UINT)>>>& regions,
+    const std::function<void(const std::vector<std::array<DepthTestError, 3>>&)>& judge,
+    const char* sky = nullptr) {
+    constexpr UINT width = 640, height = 480;
+    const ReprojectionViews views = make_reprojection_views();
+    const DcsMotionFrame a = dcs_motion_frame(scene, width, height, 0.0);
+    const DcsMotionFrame b = dcs_motion_frame(scene, width, height, 1.0);
+    const DcsMotionFrame truth = dcs_motion_frame(scene, width, height, 0.5);
+    xrfg::D3D12NvidiaOpticalFlowOptions options{};
+    auto counters = std::make_shared<xrfg::CockpitMaskPairCounters>();
+    const auto run = [&](bool session, std::int64_t points_at, bool with_motion, const char* only) {
+        DcsMotionEnvironment environment(only, sky);
+        xrfg::D3D12NvidiaOpticalFlowOptions session_options = options;
+        session_options.dcs_motion = session;
+        const auto previous = make_dcs_motion_frame(fixture, scene, width, height, views, 1000, 0, false, counters);
+        const auto current =
+            make_dcs_motion_frame(fixture, scene, width, height, views, 2000, points_at, with_motion, counters);
+        return synthesize_nvidia_pair(fixture, a.image, b.image, width, height, session_options, {previous, current});
+    };
+    const StereoPattern flow = run(false, 1000, true, nullptr);
+    // Without MVs that hold for the pair: the composition as before, byte for byte.
+    require(run(true, 999, true, nullptr) == flow,
+        std::string("dcs motion ") + name + ": MVs pointing at another frame are used");
+    require(run(true, 1000, false, nullptr) == flow,
+        std::string("dcs motion ") + name + ": a frame without MVs does not compose as before");
+    require(counters->motion_pairs.load() == 0 && counters->motion_previous_mismatch.load() == 1,
+        std::string("dcs motion ") + name + ": the pairs without MVs are not counted");
+    const StereoPattern only = run(true, 1000, true, "1");
+    const StereoPattern mixed = run(true, 1000, true, nullptr);
+    require(counters->motion_pairs.load() == 2, std::string("dcs motion ") + name + ": the MV pairs are not counted");
+    // [ofxr] fast_composition with the MVs: the same image (a still tile is
+    // one the MVs do not move either).
+    {
+        SetEnvironmentVariableW(L"XRFG_TEST_STILL_TILES_ANY", L"1");
+        options.fast_composition = true;
+        const StereoPattern fast = run(true, 1000, true, nullptr);
+        options.fast_composition = false;
+        SetEnvironmentVariableW(L"XRFG_TEST_STILL_TILES_ANY", nullptr);
+        require(fast == mixed, std::string("dcs motion ") + name + ": fast_composition changes the MV composition");
+    }
+    std::vector<std::array<DepthTestError, 3>> errors;
+    for (const auto& [label, where] : regions) {
+        const auto at = [&](UINT, UINT x, UINT y) { return where(x, y); };
+        errors.push_back({depth_test_error(flow, truth.image, width, height, at),
+            depth_test_error(only, truth.image, width, height, at),
+            depth_test_error(mixed, truth.image, width, height, at)});
+        const auto& e = errors.back();
+        std::cout << "dcs motion " << name << " / " << label << " (" << e[0].pixels << " px): flow mae "
+                  << e[0].mae << " p99 " << e[0].p99 << "; MV mae " << e[1].mae << " p99 " << e[1].p99
+                  << "; mixed mae " << e[2].mae << " p99 " << e[2].p99 << std::endl;
+    }
+    std::cout << "dcs motion " << name << ": counted " << counters->motion_pixels.load() << " px along MVs, "
+              << counters->motion_fallback_pixels.load() << " px back to the flow" << std::endl;
+    judge(errors);
+    // Silence an unused warning when a scene has no use for the frames' fronts.
+    static_cast<void>(a.front.size() + b.front.size());
+}
+
+void run_dcs_motion_fixtures() {
+    D3D12WarpFixture fixture(true);
+    constexpr UINT width = 640, height = 480;
+    const double pi = 3.14159265358979;
+    // Regions on the true middle frame (`truth`), dilated by `grow` pixels.
+    const auto region = [&](const DcsMotionScene& scene, std::function<bool(std::int8_t)> of, int grow) {
+        const DcsMotionFrame truth = dcs_motion_frame(scene, width, height, 0.5);
+        auto mask = std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(width) * height, 0);
+        for (int y = 0; y < int(height); ++y) {
+            for (int x = 0; x < int(width); ++x) {
+                if (!of(truth.front[static_cast<std::size_t>(y) * width + x])) continue;
+                for (int dy = -grow; dy <= grow; ++dy) {
+                    for (int dx = -grow; dx <= grow; ++dx) {
+                        const int sx = std::clamp(x + dx, 0, int(width) - 1), sy = std::clamp(y + dy, 0, int(height) - 1);
+                        (*mask)[static_cast<std::size_t>(sy) * width + sx] = 1;
+                    }
+                }
+            }
+        }
+        return std::function<bool(UINT, UINT)>(
+            [mask](UINT x, UINT y) { return (*mask)[static_cast<std::size_t>(y) * width + x] != 0; });
+    };
+    const auto everywhere = std::function<bool(UINT, UINT)>([](UINT, UINT) { return true; });
+    const auto outside = [](std::function<bool(UINT, UINT)> inner) {
+        return std::function<bool(UINT, UINT)>([inner](UINT x, UINT y) { return !inner(x, y); });
+    };
+
+    // 1. Thin geometry over a rolling world: power lines and pylons nearer
+    // than the terrain (parallax), the whole view rolling 2 degrees a pair.
+    {
+        DcsMotionScene scene;
+        const double roll = 2.0 * pi / 180.0;
+        scene.layers = {
+            {1, 1.0, roll, 18.0, -4.0, 1, 1, 1.0, true, {0.35, 0.35, 0.35}},
+            {0, 1.0, roll, 0.0, 6.0, 0, 0, 1.0, true, {1.0, 1.0, 1.0}},
+        };
+        const auto thin = region(scene, [](std::int8_t f) { return f == 0; }, 2);
+        run_dcs_motion_scene(fixture, "thin wires, rolling world", scene,
+            {{"wires", thin}, {"rest", outside(thin)}, {"all", everywhere}},
+            [](const std::vector<std::array<DepthTestError, 3>>& e) {
+                require(e[0][2].mae < e[0][0].mae, "dcs motion: the wires are not closer to the truth than the flow's");
+                require(e[1][2].mae <= e[1][0].mae * 1.05 + 0.5, "dcs motion: the world beside the wires is worse");
+            });
+    }
+    // 2. Occlusion: a textured object passing 24 px over a still background.
+    {
+        DcsMotionScene scene;
+        scene.layers = {
+            {1, 1.0, 0.0, 24.0, 0.0, 2, 1, 1.0, true, {1.0, 1.0, 1.0}},
+            {0, 1.0, 0.0, 0.0, 0.0, 0, 0, 1.0, true, {1.0, 1.0, 1.0}},
+        };
+        const auto edges = region(scene, [](std::int8_t f) { return f == 0; }, 30);
+        run_dcs_motion_scene(fixture, "occlusion", scene,
+            {{"object and its edges", edges}, {"rest", outside(edges)}, {"all", everywhere}},
+            [](const std::vector<std::array<DepthTestError, 3>>& e) {
+                require(e[0][2].mae <= e[0][0].mae * 1.05 + 0.5, "dcs motion: the occlusion is worse than the flow's");
+                require(e[1][2].mae <= e[1][0].mae * 1.05 + 0.5, "dcs motion: the background is worse");
+            });
+    }
+    // 3. Transparent overlays without MVs over a moving textured surface: a
+    // smoke puff drifting the other way, and still HUD symbology.
+    {
+        DcsMotionScene scene;
+        scene.layers = {
+            {2, 1.0, 0.0, 0.0, 0.0, 4, 0, 1.0, false, {0.3, 1.1, 0.3}},
+            {1, 0.5, 0.0, -10.0, 0.0, 3, 0, 0.6, false, {1.2, 1.2, 1.2}},
+            {0, 1.0, 0.0, 12.0, 5.0, 0, 0, 1.0, true, {1.0, 1.0, 1.0}},
+        };
+        const auto hud = region(scene, [](std::int8_t f) { return f == 0; }, 1);
+        const auto smoke = region(scene, [](std::int8_t f) { return f == 1; }, 0);
+        run_dcs_motion_scene(fixture, "transparent overlays", scene,
+            {{"HUD", hud}, {"smoke", smoke}, {"all", everywhere}},
+            [](const std::vector<std::array<DepthTestError, 3>>& e) {
+                // The colour checks fall back where the MVs are not the content's.
+                require(e[0][2].mae < e[0][1].mae, "dcs motion: the HUD takes the MVs of the surface below");
+                require(e[0][2].mae <= e[0][0].mae * 1.1 + 1.0, "dcs motion: the HUD is worse than the flow's");
+                require(e[1][2].mae <= e[1][1].mae + 0.5, "dcs motion: the smoke is worse than the MVs' alone");
+            });
+    }
+    // 4. Sky: the view rolling 3 degrees a pair, clouds at infinity (the sky
+    // bit, its MVs the camera's motion at infinity) above far terrain. Once
+    // with the sky's MVs, once with its flow.
+    for (const char* sky : {"1", "0"}) {
+        DcsMotionScene scene;
+        const double roll = 3.0 * pi / 180.0;
+        scene.layers = {
+            {0, 1.0, roll, 0.0, 0.0, 5, 0, 1.0, true, {1.0, 1.0, 1.0}},
+            {3, 0.35, roll, 0.0, 0.0, 0, 0x80, 1.0, true, {0.6, 0.75, 1.1}},
+        };
+        const auto sky_region = region(scene, [](std::int8_t f) { return f == 1; }, 0);
+        run_dcs_motion_scene(fixture, sky[0] == '1' ? "sky (its MVs)" : "sky (its flow)", scene,
+            {{"sky", sky_region}, {"terrain", outside(sky_region)}, {"all", everywhere}},
+            [](const std::vector<std::array<DepthTestError, 3>>& e) {
+                require(e[2][2].mae <= e[2][0].mae * 1.05 + 0.5, "dcs motion: the sky scene is worse than the flow's");
+            },
+            sky);
+    }
+    fixture.require_no_debug_errors();
+}
+
+// DCS Control (0036): the MVs' GPU cost on hardware at a headset's eye image
+// (XRFG_TEST_DCS_MOTION_BENCH). Two synthesizers on the same frames,
+// interleaved pair by pair: the masks without MVs and the masks with them; the
+// thin-wire scene's world rolling. The composition's time includes the
+// resample and the scatter, as the layer logs it.
+void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT height) {
+    constexpr UINT kFrames = 4;
+    constexpr int kPairs = 240;
+    const double pi = 3.14159265358979;
+    DcsMotionScene scene;
+    scene.divisor = 9; // DCS's periphery render texel on a 5424 px eye image
+    scene.layers = {
+        {1, 1.0, 1.0 * pi / 180.0, 18.0, -4.0, 1, 1, 1.0, true, {0.35, 0.35, 0.35}},
+        {0, 0.25, 1.0 * pi / 180.0, 0.0, 6.0, 0, 0, 1.0, true, {1.0, 1.0, 1.0}},
+    };
+    const ReprojectionViews views = make_reprojection_views();
+    const DcsMotionFrame a = dcs_motion_frame(scene, width, height, 0.0);
+    const DcsMotionFrame b = dcs_motion_frame(scene, width, height, 1.0);
+    // Frames A, B, A, B...: every pair has the same motion either way; the
+    // MVs of B point at A and those of A at B.
+    struct Pipeline {
+        std::array<ComPtr<ID3D12Resource>, kFrames> sources{};
+        std::array<ComPtr<ID3D12Resource>, 2> currents{};
+        std::array<ComPtr<ID3D12Resource>, 1> synthetics{};
+        std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+        std::unique_ptr<xrfg::D3D12FrameSynthesizer> synthesizer;
+        std::vector<std::uint64_t> composition;
+    };
+    auto counters = std::make_shared<xrfg::CockpitMaskPairCounters>();
+    std::array<Pipeline, 2> pipelines{};
+    for (UINT index = 0; index < pipelines.size(); ++index) {
+        Pipeline& pipeline = pipelines[index];
+        for (UINT frame = 0; frame < kFrames; ++frame) {
+            pipeline.sources[frame] = create_source_texture(fixture, width, height);
+            upload_pattern(fixture, pipeline.sources[frame].Get(), frame % 2U == 0U ? a.image : b.image);
+        }
+        for (auto& c : pipeline.currents) c = create_source_texture(fixture, width, height);
+        for (auto& s : pipeline.synthetics) s = create_source_texture(fixture, width, height);
+        std::array<ID3D12Resource*, kFrames> source_pointers{};
+        for (UINT i = 0; i < kFrames; ++i) source_pointers[i] = pipeline.sources[i].Get();
+        std::array<ID3D12Resource*, 2> current_pointers{pipeline.currents[0].Get(), pipeline.currents[1].Get()};
+        std::array<ID3D12Resource*, 1> synthetic_pointers{pipeline.synthetics[0].Get()};
+        pipeline.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require(operation_succeeded(pipeline.history->initialize(fixture.device(), fixture.queue(),
+                    std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET)), "motion bench: history");
+        xrfg::D3D12NvidiaOpticalFlowOptions options{};
+        options.cockpit_mask = true;
+        options.dcs_motion = index == 1;
+        pipeline.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
+        require(operation_succeeded(pipeline.synthesizer->initialize(fixture.device(), fixture.queue(),
+                    pipeline.history,
+                    std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                    std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                    kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    xrfg::D3D12OpticalFlowBackend::nvidia, options, true)), "motion bench: synthesizer");
+    }
+    // Two mask frames with MVs, A's pointing at B's display time and B's at
+    // A's, made afresh per pair (their display times advance).
+    const auto with_mvs_b = make_dcs_motion_frame(fixture, scene, width, height, views, 0, 0, true, counters);
+    const auto with_mvs_a =
+        make_dcs_motion_frame(fixture, scene, width, height, views, 0, 0, true, counters, 0.0, 1.0);
+    for (int frame = 0; frame <= kPairs; ++frame) {
+        const UINT slot = static_cast<UINT>(frame) % kFrames;
+        for (UINT index = 0; index < pipelines.size(); ++index) {
+            Pipeline& pipeline = pipelines[index];
+            xrfg::D3D12HistoryCaptureTicket capture{};
+            xrfg::D3D12FrameSynthesisTicket ticket{};
+            require(operation_succeeded(pipeline.history->capture(slot, &capture)) &&
+                        operation_succeeded(pipeline.history->commit(capture)), "motion bench: capture");
+            // The frame's mask (copied: frames are shared by the two
+            // synthesizers and must not be mutated under a pair in flight).
+            auto mask = std::make_shared<xrfg::D3D12CockpitMaskFrame>();
+            const auto& source = slot % 2U == 0U ? with_mvs_a : with_mvs_b;
+            mask->texture = source->texture;
+            mask->ready_fence = source->ready_fence;
+            mask->ready_value = source->ready_value;
+            mask->views = source->views;
+            mask->counters = counters;
+            mask->motion_texture = source->motion_texture;
+            mask->motion_class_texture = source->motion_class_texture;
+            mask->motion = frame > 0;
+            mask->motion_class = true;
+            mask->motion_views = source->motion_views;
+            mask->display_time = 1000 + frame;
+            mask->motion_previous_display_time = 999 + frame;
+            pipeline.synthesizer->set_cockpit_mask(mask);
+            const HRESULT submitted = frame == 0
+                ? pipeline.synthesizer->submit_prime(capture, views, 0, &ticket)
+                : pipeline.synthesizer->submit_pair(capture, views, views, 0,
+                      static_cast<std::uint32_t>(frame % 2), &ticket, std::nullopt, {}, false, 0.5F);
+            require(operation_succeeded(submitted), "motion bench: submission");
+            require_frame_start_gate(*pipeline.synthesizer, "motion bench: frame-start gate");
+            xrfg::D3D12NvidiaGpuTiming timing{};
+            while (pipeline.synthesizer->consume_nvidia_gpu_timing(&timing) == S_OK) {
+                if (timing.previous_serial == 0) continue;
+                pipeline.composition.push_back(timing.composition_microseconds);
+            }
+        }
+    }
+    require(operation_succeeded(pipelines[0].synthesizer->wait_for_idle()) &&
+                operation_succeeded(pipelines[1].synthesizer->wait_for_idle()), "motion bench: idle");
+    const auto median = [](std::vector<std::uint64_t> values) -> std::uint64_t {
+        if (values.empty()) return 0;
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    const std::uint64_t masked = median(pipelines[0].composition);
+    const std::uint64_t motion = median(pipelines[1].composition);
+    const double pixels = 2.0 * width * height * double(std::max<std::uint64_t>(1, counters->motion_pairs.load()));
+    std::cout << "dcs motion bench " << width << "x" << height << " x2: composition median " << masked
+              << " us without MVs, " << motion << " us with them (" << (std::int64_t(motion) - std::int64_t(masked))
+              << " us; " << pipelines[0].composition.size() << "/" << pipelines[1].composition.size()
+              << " pairs timed); MV pairs " << counters->motion_pairs.load() << ", "
+              << int(100.0 * double(counters->motion_pixels.load()) / pixels + 0.5) << " % of the pixels along MVs, "
+              << int(100.0 * double(counters->motion_fallback_pixels.load()) / pixels + 0.5) << " % back to the flow"
+              << std::endl;
+}

@@ -88,6 +88,43 @@
 #include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
 #include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
 #include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast.hpp"
+// DCS Control (0036): DCS's motion vectors' resample and scatter, and the
+// NVIDIA compositions with them compiled in (XRFG_DCS_MOTION=1), masked or
+// with depth, plain or with the still-tile path.
+#include "dcs_motion_resample_shader.hpp"
+#include "dcs_motion_scatter_shader.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_motion.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast.hpp"
 
 #include <algorithm>
 #include <array>
@@ -97,6 +134,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -143,7 +181,13 @@ constexpr UINT kMaxReprojectionViews = 2;
 // templates and its state (the gate's record the composition reads).
 // DCS Control (0031): the eleventh, t10, the cockpit mask resampled into the
 // target view (a constant-0 1x1 texture where none is bound).
-constexpr UINT kSrvDescriptorCount = 11;
+// DCS Control (0036): the twelfth and thirteenth, t11 and t12, DCS's motion
+// vectors resampled into the target view and their scatter (bound once at
+// creation with [ofxr] dcs_motion; read only by the compositions that have
+// them compiled in).
+constexpr UINT kSrvDescriptorCount = 13;
+constexpr UINT kDcsMotionSrvDescriptor = 11;
+constexpr UINT kDcsMotionScatterSrvDescriptor = 12;
 constexpr UINT kMaskSrvDescriptor = 7;
 constexpr UINT kCursorTemplateSrvDescriptor = 8;
 constexpr UINT kCursorStateSrvDescriptor = 9;
@@ -168,6 +212,11 @@ constexpr UINT kDescriptorCount =
 constexpr UINT kStillTileSize = 16;
 constexpr UINT kStillTilesBlock = kMaxReprojectionViews + 1U;
 constexpr UINT kStillTilesSrvDescriptor = 6;
+// DCS Control (0036): with [ofxr] dcs_motion, one block more after the still
+// tiles' (whose place it keeps): the MVs' resample and scatter (t0 the MV
+// copy, t1 the class copy, t2 the resampled motion; u0 the resampled motion,
+// u1 the scatter).
+constexpr UINT kDcsMotionBlock = kMaxReprojectionViews + 2U;
 // Per view a uint count from byte 0 and a uint64 predicate from byte 64.
 constexpr UINT kStillPredicateBytes = 128;
 constexpr UINT kStillPredicateOffset = 64;
@@ -463,6 +512,55 @@ constexpr DXGI_FORMAT kCockpitDepthTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT
 constexpr DXGI_FORMAT kCockpitDepthSourceFormat = DXGI_FORMAT_R16G16_FLOAT;
 constexpr UINT kCockpitDepthCounterBytes = 16;
 constexpr UINT kCockpitDepthReadbackStride = 64;
+
+// DCS Control (0036): dcs_motion.hlsl's constants, in the 62 at b0.
+struct DcsMotionParameters {
+    UINT output_width{};
+    UINT output_height{};
+    UINT cell{};
+    UINT slice{};
+    // Bit 0 the class copy is bound, bit 1 its composition bits are unknown.
+    UINT flags{};
+    UINT outputs{};
+    float fraction0{};
+    float fraction1{};
+    std::array<float, 4> target_rect{};
+    std::array<float, 4> target_tangents{};
+    std::array<float, 4> target_to_previous{};
+    std::array<float, 4> source_rect{};
+    std::array<float, 4> source_fov{};
+    std::array<float, 4> offset{};
+};
+static_assert(sizeof(DcsMotionParameters) == sizeof(UINT) * 32U);
+// The composition's UseGameMotion bits (frame_synthesis.hlsl, XRFG_DCS_MOTION;
+// the game-motion composition alone reads that field otherwise): bound for the
+// view, the sky's MVs used, a test's MVs without checks, count this output,
+// the cell (4 << n pixels, bits 4-5), the output (two passes, bit 8).
+constexpr UINT kDcsMotionBoundBit = 1U;
+constexpr UINT kDcsMotionSkyBit = 2U;
+constexpr UINT kDcsMotionOnlyBit = 4U;
+constexpr UINT kDcsMotionCountBit = 8U;
+constexpr UINT kDcsMotionCellShift = 4U;
+constexpr UINT kDcsMotionOutputBit = 256U;
+// The resampled motion (xy residual, z class, w surface), the scatter (a key
+// per cell and output), and the composition's counters: 16 buckets of two
+// uints (pixels along an MV, pixels back to the flow), one pixel in 256,
+// copied per work slot to a readback region.
+constexpr DXGI_FORMAT kDcsMotionTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr DXGI_FORMAT kDcsMotionScatterFormat = DXGI_FORMAT_R32_UINT;
+constexpr UINT kDcsMotionCounterBuckets = 16;
+constexpr UINT kDcsMotionCounterBytes = kDcsMotionCounterBuckets * 8U;
+constexpr UINT kDcsMotionSampledPixels = 256;
+// The sky's MVs (the camera's motion at infinity, R70 T2) instead of its flow
+// (the fixtures: a little closer to the true middle frame, and no worse).
+constexpr bool kDcsMotionSkyDefault = true;
+// The MVs' backoff. A pixel whose MV fails the colour check is composed by
+// both the MVs and the flow (about 1.7 times the flow's cost): where more
+// than a fifth of the sampled pixels of kDcsMotionWindowPairs pairs fell
+// back (thick smoke or cloud, a scene the MVs do not describe), the next
+// kDcsMotionBackoffPairs pairs take the flow alone, as before 0036.
+constexpr std::uint64_t kDcsMotionWindowPairs = 32;
+constexpr std::uint64_t kDcsMotionBackoffPairs = 96;
 
 constexpr UINT kSynthesisConstantCount =
     static_cast<UINT>(sizeof(SynthesisParameters) / sizeof(UINT));
@@ -1111,6 +1209,9 @@ struct D3D12FrameSynthesizer::Impl {
         std::uint64_t depth_order{};
         std::shared_ptr<CockpitMaskPairCounters> depth_sink;
         std::uint64_t depth_cell_area{};
+        // DCS Control (0036): the same for the MVs' counters.
+        std::uint64_t motion_order{};
+        std::shared_ptr<CockpitMaskPairCounters> motion_sink;
         std::uint64_t fence_value{};
         UINT timing_query_base{};
         bool timing_pending{};
@@ -1346,6 +1447,73 @@ struct D3D12FrameSynthesizer::Impl {
         }
         return nullptr;
     }
+    // DCS Control (0036): DCS's motion vectors. The compositions that read
+    // them (made only with dcs_motion_enabled()), each the counterpart of the
+    // plain NVIDIA composition named, without and with depth; the resample
+    // and scatter; the resampled motion, the scatter and the counters; and
+    // what the pair being recorded binds (per view the UseGameMotion bits).
+    ComPtr<ID3D12PipelineState> nvidia_graphics_pipeline_motion;
+    ComPtr<ID3D12PipelineState> nvidia_graphics_pipeline_depth_motion;
+    ComPtr<ID3D12PipelineState> nvidia_bidirectional_graphics_pipeline_motion;
+    ComPtr<ID3D12PipelineState> nvidia_bidirectional_graphics_pipeline_depth_motion;
+    ComPtr<ID3D12PipelineState> nvidia_triple_graphics_pipeline_motion;
+    ComPtr<ID3D12PipelineState> nvidia_triple_graphics_pipeline_depth_motion;
+    ComPtr<ID3D12PipelineState> nvidia_triple_bidirectional_graphics_pipeline_motion;
+    ComPtr<ID3D12PipelineState> nvidia_triple_bidirectional_graphics_pipeline_depth_motion;
+    ComPtr<ID3D12PipelineState> dcs_motion_resample_pipeline;
+    ComPtr<ID3D12PipelineState> dcs_motion_scatter_pipeline;
+    ComPtr<ID3D12Resource> dcs_motion_target;
+    ComPtr<ID3D12Resource> dcs_motion_scatter;
+    ComPtr<ID3D12Resource> dcs_motion_counters;
+    ComPtr<ID3D12Resource> dcs_motion_readback;
+    UINT dcs_motion_cell{4};
+    UINT dcs_motion_cell_code{};
+    UINT dcs_motion_test_bits{};
+    bool pair_motion_bound{};
+    std::array<UINT, kMaxReprojectionViews> pair_motion_bits{};
+    std::uint64_t dcs_motion_next_order{1};
+    std::uint64_t dcs_motion_harvested_order{};
+    std::array<std::uint32_t, 2> dcs_motion_harvested{};
+    // The backoff's window (sampled pixels along MVs and back to the flow,
+    // pairs) and the pairs it still holds the MVs off for.
+    std::uint64_t dcs_motion_window_pixels{};
+    std::uint64_t dcs_motion_window_fallbacks{};
+    std::uint64_t dcs_motion_window_pairs{};
+    std::uint64_t dcs_motion_backoff_left{};
+    [[nodiscard]] bool dcs_motion_enabled() const noexcept {
+        return nvidia_options.dcs_motion && nvidia_options.cockpit_mask &&
+            backend == D3D12OpticalFlowBackend::nvidia;
+    }
+    // The MV counterpart of the plain NVIDIA composition `pipeline` (with
+    // depth or without), or null.
+    [[nodiscard]] ID3D12PipelineState* motion_pipeline(ID3D12PipelineState* pipeline, bool depth) const noexcept {
+        const std::array<std::tuple<ID3D12PipelineState*, ID3D12PipelineState*, ID3D12PipelineState*>, 4> sets{{
+            {nvidia_graphics_pipeline.Get(), nvidia_graphics_pipeline_motion.Get(),
+                nvidia_graphics_pipeline_depth_motion.Get()},
+            {nvidia_bidirectional_graphics_pipeline.Get(), nvidia_bidirectional_graphics_pipeline_motion.Get(),
+                nvidia_bidirectional_graphics_pipeline_depth_motion.Get()},
+            {nvidia_triple_graphics_pipeline.Get(), nvidia_triple_graphics_pipeline_motion.Get(),
+                nvidia_triple_graphics_pipeline_depth_motion.Get()},
+            {nvidia_triple_bidirectional_graphics_pipeline.Get(),
+                nvidia_triple_bidirectional_graphics_pipeline_motion.Get(),
+                nvidia_triple_bidirectional_graphics_pipeline_depth_motion.Get()},
+        }};
+        for (const auto& [plain, masked, with_depth] : sets) {
+            if (pipeline != nullptr && plain == pipeline) {
+                return depth ? with_depth : masked;
+            }
+        }
+        return nullptr;
+    }
+    // The composition constants' per-view part of the MVs (UseGameMotion),
+    // for the view and output about to be drawn; nothing without them.
+    void apply_dcs_motion(SynthesisParameters& parameters, UINT view_index, UINT output) const noexcept {
+        if (pair_motion_bound && view_index < kMaxReprojectionViews) {
+            const UINT bits = pair_motion_bits[view_index];
+            parameters.use_game_motion = bits == 0U ? 0U
+                : bits | (output != 0U ? kDcsMotionOutputBit : kDcsMotionCountBit);
+        }
+    }
     // The target-view mask the pair being recorded binds (t10).
     [[nodiscard]] ID3D12Resource* bound_cockpit_mask_target() const noexcept {
         return pair_depth_bound ? cockpit_depth_target.Get() : cockpit_mask_target.Get();
@@ -1363,6 +1531,13 @@ struct D3D12FrameSynthesizer::Impl {
     // DCS Control (0035): its depth counterpart while the pair binds depth.
     [[nodiscard]] ID3D12PipelineState* composition_pipeline(
         ID3D12PipelineState* pipeline) const noexcept {
+        // DCS Control (0036): its MV counterpart while the pair binds MVs
+        // (record_dcs_motion binds them only when that exists).
+        ID3D12PipelineState* const motion =
+            pair_motion_bound ? motion_pipeline(pipeline, pair_depth_bound) : nullptr;
+        if (motion != nullptr) {
+            return motion;
+        }
         ID3D12PipelineState* const depth = pair_depth_bound ? depth_pipeline(pipeline) : nullptr;
         if (depth != nullptr) {
             return depth;
@@ -1581,7 +1756,24 @@ struct D3D12FrameSynthesizer::Impl {
         if (!fast_composition_enabled()) {
             return shader;
         }
-        const std::array<std::pair<const void*, D3D12_SHADER_BYTECODE>, 24> variants{{
+        const std::array<std::pair<const void*, D3D12_SHADER_BYTECODE>, 40> variants{{
+            // DCS Control (0036): the MV compositions'.
+            {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
+            {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
+            {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
+            {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
+            {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
+            {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
+            {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
+            {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
+            {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
+            {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
+            {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
+            {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
+            {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
+            {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
+            {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_fast)}},
+            {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, {g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_fast)}},
             // DCS Control (0035): the depth compositions'.
             {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
             {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth, {g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_fast)}},
@@ -1738,6 +1930,22 @@ struct D3D12FrameSynthesizer::Impl {
                 cockpit_mask_depth_pipeline.Reset();
             }
         }
+        // DCS Control (0036): the MVs' resample and scatter (where they
+        // cannot be made, no pair binds MVs).
+        if (dcs_motion_enabled()) {
+            compute_description.CS = {
+                g_xrfg_dcs_motion_resample_shader, sizeof(g_xrfg_dcs_motion_resample_shader)};
+            if (FAILED(device->CreateComputePipelineState(
+                    &compute_description, IID_PPV_ARGS(dcs_motion_resample_pipeline.GetAddressOf())))) {
+                dcs_motion_resample_pipeline.Reset();
+            }
+            compute_description.CS = {
+                g_xrfg_dcs_motion_scatter_shader, sizeof(g_xrfg_dcs_motion_scatter_shader)};
+            if (FAILED(device->CreateComputePipelineState(
+                    &compute_description, IID_PPV_ARGS(dcs_motion_scatter_pipeline.GetAddressOf())))) {
+                dcs_motion_scatter_pipeline.Reset();
+            }
+        }
         // DCS Control (0033): the still tiles' classification and decision.
         if (fast_composition_enabled()) {
             compute_description.CS = {
@@ -1843,24 +2051,45 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0035): and with [ofxr] cockpit_depth their depth
         // counterparts (one that cannot be made leaves its pairs to the
         // masked composition).
+        // DCS Control (0036): and with [ofxr] dcs_motion (NVIDIA) their MV
+        // counterparts, masked and with depth (one that cannot be made leaves
+        // its pairs to the flow).
         const auto make_masked = [&](D3D12_SHADER_BYTECODE masked_shader,
                                      ComPtr<ID3D12PipelineState>& masked,
                                      D3D12_SHADER_BYTECODE depth_shader,
-                                     ComPtr<ID3D12PipelineState>& depth) -> HRESULT {
+                                     ComPtr<ID3D12PipelineState>& depth,
+                                     D3D12_SHADER_BYTECODE masked_motion_shader = {},
+                                     ComPtr<ID3D12PipelineState>* masked_motion = nullptr,
+                                     D3D12_SHADER_BYTECODE depth_motion_shader = {},
+                                     ComPtr<ID3D12PipelineState>* depth_motion = nullptr) -> HRESULT {
             if (!nvidia_options.cockpit_mask) {
                 return S_OK;
             }
             const D3D12_SHADER_BYTECODE plain = graphics_description.PS;
+            const auto make_motion = [&](D3D12_SHADER_BYTECODE shader, ComPtr<ID3D12PipelineState>* motion) {
+                if (!dcs_motion_enabled() || motion == nullptr || shader.pShaderBytecode == nullptr) {
+                    return;
+                }
+                graphics_description.PS = shader;
+                if (SUCCEEDED(device->CreateGraphicsPipelineState(
+                        &graphics_description, IID_PPV_ARGS(motion->ReleaseAndGetAddressOf())))) {
+                    make_still(motion->Get());
+                } else {
+                    motion->Reset();
+                }
+            };
             graphics_description.PS = masked_shader;
             const HRESULT made = device->CreateGraphicsPipelineState(
                 &graphics_description, IID_PPV_ARGS(masked.ReleaseAndGetAddressOf()));
             if (SUCCEEDED(made)) {
                 make_still(masked.Get()); // DCS Control (0033)
+                make_motion(masked_motion_shader, masked_motion); // DCS Control (0036)
                 if (nvidia_options.cockpit_depth) { // DCS Control (0035)
                     graphics_description.PS = depth_shader;
                     if (SUCCEEDED(device->CreateGraphicsPipelineState(
                             &graphics_description, IID_PPV_ARGS(depth.ReleaseAndGetAddressOf())))) {
                         make_still(depth.Get());
+                        make_motion(depth_motion_shader, depth_motion); // DCS Control (0036)
                     } else {
                         depth.Reset();
                     }
@@ -1919,7 +2148,11 @@ struct D3D12FrameSynthesizer::Impl {
                       sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth)}
                 : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth,
                       sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth)},
-            nvidia_graphics_pipeline_depth);
+            nvidia_graphics_pipeline_depth,
+            fast_preset ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion)} : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion)},
+            &nvidia_graphics_pipeline_motion,
+            fast_preset ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion, sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion)} : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion, sizeof(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion)},
+            &nvidia_graphics_pipeline_depth_motion);
         if (FAILED(result)) {
             return result;
         }
@@ -1953,7 +2186,11 @@ struct D3D12FrameSynthesizer::Impl {
                       sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth)}
                 : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth,
                       sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth)},
-            nvidia_bidirectional_graphics_pipeline_depth);
+            nvidia_bidirectional_graphics_pipeline_depth,
+            fast_preset ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion)} : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion)},
+            &nvidia_bidirectional_graphics_pipeline_motion,
+            fast_preset ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion)} : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, sizeof(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion)},
+            &nvidia_bidirectional_graphics_pipeline_depth_motion);
         if (FAILED(result)) {
             return result;
         }
@@ -1986,10 +2223,16 @@ struct D3D12FrameSynthesizer::Impl {
                                  sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth)}
                            : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth,
                                  sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth)},
-                       nvidia_triple_graphics_pipeline_depth))) {
+                       nvidia_triple_graphics_pipeline_depth,
+            fast ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion)} : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion)},
+            &nvidia_triple_graphics_pipeline_motion,
+            fast ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion, sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion)} : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion, sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion)},
+            &nvidia_triple_graphics_pipeline_depth_motion))) {
             // DCS Control (0031): a masked pair then takes two passes.
             nvidia_triple_graphics_pipeline_masked.Reset();
             nvidia_triple_graphics_pipeline_depth.Reset(); // DCS Control (0035)
+            nvidia_triple_graphics_pipeline_motion.Reset(); // DCS Control (0036)
+            nvidia_triple_graphics_pipeline_depth_motion.Reset();
         }
         make_still(nvidia_triple_graphics_pipeline.Get()); // DCS Control (0033)
         graphics_description.PS = fast
@@ -2011,9 +2254,15 @@ struct D3D12FrameSynthesizer::Impl {
                                  sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth)}
                            : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth,
                                  sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth)},
-                       nvidia_triple_bidirectional_graphics_pipeline_depth))) {
+                       nvidia_triple_bidirectional_graphics_pipeline_depth,
+            fast ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion)} : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion)},
+            &nvidia_triple_bidirectional_graphics_pipeline_motion,
+            fast ? D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion)} : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion, sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion)},
+            &nvidia_triple_bidirectional_graphics_pipeline_depth_motion))) {
             nvidia_triple_bidirectional_graphics_pipeline_masked.Reset();
             nvidia_triple_bidirectional_graphics_pipeline_depth.Reset(); // DCS Control (0035)
+            nvidia_triple_bidirectional_graphics_pipeline_motion.Reset(); // DCS Control (0036)
+            nvidia_triple_bidirectional_graphics_pipeline_depth_motion.Reset();
         }
         make_still(nvidia_triple_bidirectional_graphics_pipeline.Get()); // DCS Control (0033)
         return S_OK;
@@ -3789,6 +4038,370 @@ struct D3D12FrameSynthesizer::Impl {
         list->ResourceBarrier(1, &barrier);
     }
 
+    // DCS Control (0036): DCS's motion vectors' own resources, with
+    // dcs_motion_enabled(): the resampled motion (three slices per view: the
+    // current frame's field and each output's fixed point; one texel
+    // per cell x cell pixels: the cell the smallest power of two from 4 that
+    // keeps it within 1024 texels, about DCS's render texel on a headset's
+    // eye image), the scatter (a slice per view and output), the counters
+    // (created zeroed) and their readback, one region per work slot. Where
+    // they cannot be made no pair binds MVs.
+    [[nodiscard]] HRESULT create_dcs_motion_resources(UINT node_mask) noexcept {
+        if (!dcs_motion_enabled()) {
+            return S_OK;
+        }
+        const UINT width = static_cast<UINT>(image_description.Width);
+        dcs_motion_cell = 4;
+        dcs_motion_cell_code = 0;
+        while ((width + dcs_motion_cell - 1U) / dcs_motion_cell > 1024U && dcs_motion_cell_code < 3U) {
+            dcs_motion_cell *= 2U;
+            ++dcs_motion_cell_code;
+        }
+        // Tests only: the sky's MVs on (1) or off (0), and the MVs without
+        // any check (XRFG_TEST_DCS_MOTION_ONLY), to measure what each gives.
+        std::array<char, 4> sky{};
+        const DWORD sky_length = GetEnvironmentVariableA(
+            "XRFG_TEST_DCS_MOTION_SKY", sky.data(), static_cast<DWORD>(sky.size()));
+        const bool sky_mvs = sky_length == 1 ? sky[0] == '1' : kDcsMotionSkyDefault;
+        dcs_motion_test_bits = (sky_mvs ? kDcsMotionSkyBit : 0U) |
+            (GetEnvironmentVariableW(L"XRFG_TEST_DCS_MOTION_ONLY", nullptr, 0) != 0 ? kDcsMotionOnlyBit : 0U);
+        const D3D12_HEAP_PROPERTIES heap = default_heap_properties(node_mask);
+        D3D12_RESOURCE_DESC description = texture2d_description(
+            (width + dcs_motion_cell - 1U) / dcs_motion_cell,
+            (image_description.Height + dcs_motion_cell - 1U) / dcs_motion_cell,
+            kDcsMotionTargetFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        description.DepthOrArraySize = static_cast<UINT16>(kMaxReprojectionViews * 3U);
+        D3D12_RESOURCE_DESC scatter = description;
+        scatter.Format = kDcsMotionScatterFormat;
+        scatter.DepthOrArraySize = static_cast<UINT16>(kMaxReprojectionViews * 2U);
+        const D3D12_RESOURCE_DESC counters =
+            buffer_description(kDcsMotionCounterBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        D3D12_HEAP_PROPERTIES readback_heap = heap;
+        readback_heap.Type = D3D12_HEAP_TYPE_READBACK;
+        const D3D12_RESOURCE_DESC readback = buffer_description(
+            static_cast<UINT64>(work_slots.size()) * kDcsMotionCounterBytes, D3D12_RESOURCE_FLAG_NONE);
+        if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(dcs_motion_target.GetAddressOf()))) ||
+            FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &scatter,
+                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(dcs_motion_scatter.GetAddressOf()))) ||
+            FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &counters,
+                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(dcs_motion_counters.GetAddressOf()))) ||
+            FAILED(device->CreateCommittedResource(&readback_heap, D3D12_HEAP_FLAG_NONE, &readback,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(dcs_motion_readback.GetAddressOf())))) {
+            dcs_motion_target.Reset();
+            dcs_motion_scatter.Reset();
+            dcs_motion_counters.Reset();
+            dcs_motion_readback.Reset();
+            return S_OK;
+        }
+        dcs_motion_target->SetName(L"OFXR DCS Motion Target");
+        dcs_motion_scatter->SetName(L"OFXR DCS Motion Scatter");
+        dcs_motion_counters->SetName(L"OFXR DCS Motion Counters");
+        return S_OK;
+    }
+
+    // DCS Control (0036): t11, t12 and u0 of every view block, written once:
+    // the resampled motion, the scatter and the counters (null without
+    // them; only the MV compositions read them).
+    void write_dcs_motion_views(WorkSlot& slot) noexcept {
+        const bool made = dcs_motion_target != nullptr && dcs_motion_scatter != nullptr &&
+            dcs_motion_counters != nullptr;
+        const D3D12_CPU_DESCRIPTOR_HANDLE start = slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Texture2DArray.MipLevels = 1;
+        for (UINT block = 0; block < kMaxReprojectionViews; ++block) {
+            const UINT base = block * kDescriptorBlockSize;
+            view.Format = kDcsMotionTargetFormat;
+            view.Texture2DArray.ArraySize = kMaxReprojectionViews * 3U;
+            device->CreateShaderResourceView(made ? dcs_motion_target.Get() : nullptr, &view,
+                offset_cpu_handle(start, base + kDcsMotionSrvDescriptor, descriptor_increment));
+            view.Format = kDcsMotionScatterFormat;
+            view.Texture2DArray.ArraySize = kMaxReprojectionViews * 2U;
+            device->CreateShaderResourceView(made ? dcs_motion_scatter.Get() : nullptr, &view,
+                offset_cpu_handle(start, base + kDcsMotionScatterSrvDescriptor, descriptor_increment));
+            if (made) {
+                D3D12_UNORDERED_ACCESS_VIEW_DESC counters{};
+                counters.Format = DXGI_FORMAT_R32_TYPELESS;
+                counters.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+                counters.Buffer.NumElements = kDcsMotionCounterBytes / 4U;
+                counters.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+                device->CreateUnorderedAccessView(dcs_motion_counters.Get(), nullptr, &counters,
+                    offset_cpu_handle(start, base + kSrvDescriptorCount, descriptor_increment));
+            }
+        }
+    }
+
+    // DCS Control (0036): records the resample and the scatter of the
+    // current frame's MVs into the target views, on `list` after the cockpit
+    // mask's resample, for a pair that bound a mask whose current frame
+    // carries MVs pointing at the previous capture (its display time), where
+    // the composition about to draw has its MV counterpart; sets
+    // pair_motion_bound and each view's UseGameMotion bits.
+    void record_dcs_motion(
+        ID3D12GraphicsCommandList* list,
+        WorkSlot& slot,
+        const RollingSource& previous_source,
+        std::span<const D3D12ReprojectionView> target_views) noexcept {
+        pair_motion_bound = false;
+        pair_motion_bits = {};
+        D3D12CockpitMaskFrame* const current = pair_mask_current.get();
+        D3D12CockpitMaskFrame* const previous_frame = pair_mask_previous.get();
+        ID3D12PipelineState* const plain = nvidia_options.bidirectional
+            ? nvidia_bidirectional_graphics_pipeline.Get()
+            : nvidia_graphics_pipeline.Get();
+        if (!dcs_motion_enabled() || !pair_mask_bound || current == nullptr || !current->motion ||
+            current->motion_texture == nullptr || dcs_motion_target == nullptr ||
+            dcs_motion_resample_pipeline == nullptr || dcs_motion_scatter_pipeline == nullptr ||
+            motion_pipeline(plain, pair_depth_bound) == nullptr) {
+            return;
+        }
+        // The MVs point at the frame DCS drew before this one: only a pair
+        // whose previous capture is that frame may use them.
+        if (previous_frame == nullptr || previous_frame == current ||
+            previous_frame->display_time != current->motion_previous_display_time) {
+            if (current->counters) {
+                current->counters->motion_previous_mismatch.fetch_add(1U, std::memory_order_relaxed);
+            }
+            return;
+        }
+        // Backing off (the MVs fell back too often lately): the flow alone.
+        if (dcs_motion_backoff_left != 0) {
+            --dcs_motion_backoff_left;
+            if (current->counters) {
+                current->counters->motion_backoff_pairs.fetch_add(1U, std::memory_order_relaxed);
+            }
+            return;
+        }
+        const UINT outputs = std::clamp(synthetic_output_count(), 1U, 2U);
+        std::array<DcsMotionParameters, kMaxReprojectionViews> views{};
+        bool any = false;
+        const UINT width = static_cast<UINT>(image_description.Width);
+        for (UINT index = 0; index < static_cast<UINT>(target_views.size()) && index < kMaxReprojectionViews;
+             ++index) {
+            const UINT eye = cockpit_mask_eye(target_views[index], index);
+            if (eye >= 2U || !current->motion_views[eye].valid) {
+                continue;
+            }
+            const D3D12DcsMotionView& motion = current->motion_views[eye];
+            const CameraMapping mapping = make_camera_mapping(
+                previous_source.views[index], target_views[index], width, image_description.Height);
+            DcsMotionParameters& parameters = views[index];
+            parameters.cell = dcs_motion_cell;
+            parameters.slice = index;
+            parameters.output_width =
+                (static_cast<UINT>(mapping.target_rect[2]) + dcs_motion_cell - 1U) / dcs_motion_cell;
+            parameters.output_height =
+                (static_cast<UINT>(mapping.target_rect[3]) + dcs_motion_cell - 1U) / dcs_motion_cell;
+            parameters.flags = (current->motion_class && current->motion_class_texture != nullptr ? 1U : 0U) |
+                (motion.no_stencil ? 2U : 0U);
+            parameters.outputs = outputs;
+            parameters.fraction0 = synthetic_output_fraction(0);
+            parameters.fraction1 = outputs > 1U ? synthetic_output_fraction(1) : parameters.fraction0;
+            parameters.target_rect = mapping.target_rect;
+            parameters.target_tangents = mapping.target_tangents;
+            parameters.target_to_previous = mapping.target_to_source_rotation;
+            parameters.source_rect = {float(motion.x), float(motion.y), float(motion.width), float(motion.height)};
+            parameters.source_fov = motion.fov_tan;
+            parameters.offset = {motion.offset_px[0], motion.offset_px[1], 0.0F, 0.0F};
+            if (parameters.output_width == 0 || parameters.output_height == 0) {
+                continue;
+            }
+            pair_motion_bits[index] = kDcsMotionBoundBit | dcs_motion_test_bits |
+                (dcs_motion_cell_code << kDcsMotionCellShift);
+            any = true;
+        }
+        if (!any) {
+            pair_motion_bits = {};
+            return;
+        }
+        ID3D12Resource* const source = current->motion_texture.Get();
+        ID3D12Resource* const classes = (views[0].flags & 1U) != 0U || (views[1].flags & 1U) != 0U
+            ? current->motion_class_texture.Get()
+            : nullptr;
+        // The block: t0 the MVs, t1 the classes, t2 the resampled motion;
+        // u0 the resampled motion, u1 the scatter; typed nulls besides.
+        const D3D12_CPU_DESCRIPTOR_HANDLE start = slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+        const UINT base = kDcsMotionBlock * kDescriptorBlockSize;
+        for (UINT index = 0; index < kSrvDescriptorCount; ++index) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+            view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            view.Texture2D.MipLevels = 1;
+            view.Format = DXGI_FORMAT_R8_UNORM;
+            ID3D12Resource* resource = nullptr;
+            if (index == 0) {
+                resource = source;
+                view.Format = DXGI_FORMAT_R16G16_FLOAT;
+            } else if (index == 1) {
+                resource = classes;
+                view.Format = DXGI_FORMAT_R8_UINT;
+            } else if (index == 2) {
+                resource = dcs_motion_target.Get();
+                view.Format = kDcsMotionTargetFormat;
+                view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                view.Texture2DArray.MipLevels = 1;
+                view.Texture2DArray.ArraySize = kMaxReprojectionViews * 3U;
+            }
+            device->CreateShaderResourceView(resource, &view, offset_cpu_handle(start, base + index, descriptor_increment));
+        }
+        D3D12_UNORDERED_ACCESS_VIEW_DESC target{};
+        target.Format = kDcsMotionTargetFormat;
+        target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+        target.Texture2DArray.ArraySize = kMaxReprojectionViews * 3U;
+        device->CreateUnorderedAccessView(dcs_motion_target.Get(), nullptr, &target,
+            offset_cpu_handle(start, base + kSrvDescriptorCount, descriptor_increment));
+        target.Format = kDcsMotionScatterFormat;
+        target.Texture2DArray.ArraySize = kMaxReprojectionViews * 2U;
+        device->CreateUnorderedAccessView(dcs_motion_scatter.Get(), nullptr, &target,
+            offset_cpu_handle(start, base + kSrvDescriptorCount + 1U, descriptor_increment));
+        D3D12_UNORDERED_ACCESS_VIEW_DESC null_target{};
+        null_target.Format = DXGI_FORMAT_R8_UNORM;
+        null_target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        device->CreateUnorderedAccessView(nullptr, nullptr, &null_target,
+            offset_cpu_handle(start, base + kSrvDescriptorCount + 2U, descriptor_increment));
+
+        std::array<D3D12_RESOURCE_BARRIER, 4> before{};
+        UINT before_count = 0;
+        before[before_count++] = transition_barrier(
+            source, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (classes != nullptr) {
+            before[before_count++] = transition_barrier(
+                classes, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        before[before_count++] = transition_barrier(
+            dcs_motion_target.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        before[before_count++] = transition_barrier(
+            dcs_motion_scatter.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(before_count, before.data());
+        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetComputeRootSignature(root_signature.Get());
+        const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
+            slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart(), base, descriptor_increment);
+        list->SetComputeRootDescriptorTable(0, block);
+        list->SetComputeRootDescriptorTable(1, offset_gpu_handle(block, kSrvDescriptorCount, descriptor_increment));
+        list->SetPipelineState(dcs_motion_resample_pipeline.Get());
+        for (UINT index = 0; index < kMaxReprojectionViews; ++index) {
+            if (pair_motion_bits[index] == 0U) {
+                continue;
+            }
+            list->SetComputeRoot32BitConstants(
+                2, static_cast<UINT>(sizeof(DcsMotionParameters) / sizeof(UINT)), &views[index], 0);
+            list->Dispatch((views[index].output_width + 7U) / 8U, (views[index].output_height + 7U) / 8U, 1);
+        }
+        // The resampled motion is read by the scatter, the scatter cleared.
+        const std::array<D3D12_RESOURCE_BARRIER, 2> resampled{
+            transition_barrier(dcs_motion_target.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kShaderReadState),
+            uav_barrier(dcs_motion_scatter.Get()),
+        };
+        list->ResourceBarrier(static_cast<UINT>(resampled.size()), resampled.data());
+        list->SetPipelineState(dcs_motion_scatter_pipeline.Get());
+        for (UINT index = 0; index < kMaxReprojectionViews; ++index) {
+            if (pair_motion_bits[index] == 0U) {
+                continue;
+            }
+            list->SetComputeRoot32BitConstants(
+                2, static_cast<UINT>(sizeof(DcsMotionParameters) / sizeof(UINT)), &views[index], 0);
+            list->Dispatch((views[index].output_width + 7U) / 8U, (views[index].output_height + 7U) / 8U, 1);
+        }
+        std::array<D3D12_RESOURCE_BARRIER, 4> after{};
+        UINT after_count = 0;
+        after[after_count++] = transition_barrier(
+            source, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        if (classes != nullptr) {
+            after[after_count++] = transition_barrier(
+                classes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        }
+        after[after_count++] = transition_barrier(
+            dcs_motion_scatter.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        after[after_count++] = transition_barrier(
+            dcs_motion_counters.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(after_count, after.data());
+        pair_motion_bound = true;
+        if (current->counters) {
+            current->counters->motion_pairs.fetch_add(1U, std::memory_order_relaxed);
+        }
+        slot.motion_sink = current->counters;
+    }
+
+    // DCS Control (0036): after the composition: the MVs' targets back to
+    // COMMON, and the counters (cumulative) to this slot's readback region,
+    // read once the slot's work has completed.
+    void finish_dcs_motion(ID3D12GraphicsCommandList* list, WorkSlot& slot) noexcept {
+        if (!pair_motion_bound) {
+            return;
+        }
+        const std::array<D3D12_RESOURCE_BARRIER, 3> barriers{
+            transition_barrier(dcs_motion_target.Get(), kShaderReadState, D3D12_RESOURCE_STATE_COMMON),
+            transition_barrier(
+                dcs_motion_scatter.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
+            transition_barrier(
+                dcs_motion_counters.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+        };
+        list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+        const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+        list->CopyBufferRegion(dcs_motion_readback.Get(), static_cast<UINT64>(slot_index) * kDcsMotionCounterBytes,
+            dcs_motion_counters.Get(), 0, kDcsMotionCounterBytes);
+        const D3D12_RESOURCE_BARRIER back = transition_barrier(
+            dcs_motion_counters.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+        list->ResourceBarrier(1, &back);
+        slot.motion_order = dcs_motion_next_order++;
+        pair_motion_bound = false;
+    }
+
+    // DCS Control (0036): the MVs' counters of a slot whose work has
+    // completed, added (as pixels) to where its pair's mask counts, as the
+    // cockpit depth's.
+    void harvest_dcs_motion(WorkSlot& slot) noexcept {
+        if (slot.motion_order == 0 || dcs_motion_readback == nullptr ||
+            fence_status(fence.Get(), slot.fence_value) != S_OK) {
+            return;
+        }
+        const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+        const SIZE_T begin = static_cast<SIZE_T>(slot_index) * kDcsMotionCounterBytes;
+        const D3D12_RANGE read_range{begin, begin + kDcsMotionCounterBytes};
+        void* mapped = nullptr;
+        if (SUCCEEDED(dcs_motion_readback->Map(0, &read_range, &mapped)) && mapped != nullptr) {
+            std::array<std::uint32_t, kDcsMotionCounterBuckets * 2U> words{};
+            std::memcpy(words.data(), static_cast<const std::byte*>(mapped) + begin, sizeof(words));
+            const D3D12_RANGE no_write{0, 0};
+            dcs_motion_readback->Unmap(0, &no_write);
+            std::array<std::uint32_t, 2> values{};
+            for (UINT bucket = 0; bucket < kDcsMotionCounterBuckets; ++bucket) {
+                values[0] += words[bucket * 2U];
+                values[1] += words[bucket * 2U + 1U];
+            }
+            if (slot.motion_order > dcs_motion_harvested_order) {
+                const std::uint32_t pixels = values[0] - dcs_motion_harvested[0];
+                const std::uint32_t fallbacks = values[1] - dcs_motion_harvested[1];
+                if (pixels < 0x80000000U && fallbacks < 0x80000000U) {
+                    dcs_motion_harvested = values;
+                    dcs_motion_harvested_order = slot.motion_order;
+                    dcs_motion_window_pixels += pixels;
+                    dcs_motion_window_fallbacks += fallbacks;
+                    if (++dcs_motion_window_pairs >= kDcsMotionWindowPairs) {
+                        if (dcs_motion_window_fallbacks * 5U > dcs_motion_window_pixels + dcs_motion_window_fallbacks) {
+                            dcs_motion_backoff_left = kDcsMotionBackoffPairs;
+                        }
+                        dcs_motion_window_pixels = 0;
+                        dcs_motion_window_fallbacks = 0;
+                        dcs_motion_window_pairs = 0;
+                    }
+                    if (slot.motion_sink) {
+                        slot.motion_sink->motion_pixels.fetch_add(
+                            std::uint64_t(pixels) * kDcsMotionSampledPixels, std::memory_order_relaxed);
+                        slot.motion_sink->motion_fallback_pixels.fetch_add(
+                            std::uint64_t(fallbacks) * kDcsMotionSampledPixels, std::memory_order_relaxed);
+                    }
+                }
+            }
+        }
+        slot.motion_order = 0;
+        slot.motion_sink.reset();
+    }
+
     // DCS Control (0033): the still tiles' flags, one byte per kStillTileSize
     // pixels of the image, a slice per view. Only with fast_composition.
     [[nodiscard]] HRESULT create_still_tiles(UINT node_mask) noexcept {
@@ -4126,7 +4739,8 @@ struct D3D12FrameSynthesizer::Impl {
             D3D12_DESCRIPTOR_HEAP_DESC descriptor_description{};
             descriptor_description.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
             descriptor_description.NumDescriptors = kDescriptorCount +
-                (fast_composition_enabled() ? kDescriptorBlockSize : 0U); // DCS Control (0033)
+                (fast_composition_enabled() || dcs_motion_enabled() ? kDescriptorBlockSize : 0U) + // 0033
+                (dcs_motion_enabled() ? kDescriptorBlockSize : 0U); // DCS Control (0036)
             descriptor_description.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             descriptor_description.NodeMask = node_mask;
             result = device->CreateDescriptorHeap(
@@ -4361,6 +4975,8 @@ struct D3D12FrameSynthesizer::Impl {
                         block * kDescriptorBlockSize + 6U,
                         descriptor_increment));
             }
+            // DCS Control (0036): DCS's motion vectors' views (nulls without).
+            write_dcs_motion_views(slot);
         }
         return S_OK;
     }
@@ -4702,6 +5318,10 @@ struct D3D12FrameSynthesizer::Impl {
             return result;
         }
         result = create_still_tiles(node_mask); // DCS Control (0033)
+        if (FAILED(result)) {
+            return result;
+        }
+        result = create_dcs_motion_resources(node_mask); // DCS Control (0036)
         if (FAILED(result)) {
             return result;
         }
@@ -5055,6 +5675,7 @@ struct D3D12FrameSynthesizer::Impl {
             if (status == S_OK) {
                 harvest_cursor_stats(work_slots[index]); // DCS VR Control (0010)
                 harvest_cockpit_depth(work_slots[index]); // DCS Control (0035)
+                harvest_dcs_motion(work_slots[index]); // DCS Control (0036)
                 const HRESULT timing_result =
                     harvest_nvidia_gpu_timing(work_slots[index]);
                 if (FAILED(timing_result)) {
@@ -5962,6 +6583,9 @@ struct D3D12FrameSynthesizer::Impl {
         // views (counted in the composition's time).
         parameters.synthesis_flags |= record_cockpit_mask(
             synthesis, slot, previous_source, target_views);
+        // DCS Control (0036): DCS's motion vectors, resampled into the target
+        // views (counted in the composition's time as well).
+        record_dcs_motion(synthesis, slot, previous_source, target_views);
         // DCS Control (0033): the still tiles (counted in the composition's
         // time as well).
         record_still_tiles(synthesis, slot, parameters, target_views);
@@ -5990,7 +6614,11 @@ struct D3D12FrameSynthesizer::Impl {
         // one where that could not be made (it reads the mask alone).
         ID3D12PipelineState* const triple_depth =
             pair_depth_bound && pair_mask_bound ? depth_pipeline(triple_plain) : nullptr;
-        ID3D12PipelineState* const triple_pipeline = triple_depth != nullptr ? triple_depth
+        // DCS Control (0036): with MVs their counterpart, where it exists.
+        ID3D12PipelineState* const triple_motion =
+            pair_motion_bound ? motion_pipeline(triple_plain, pair_depth_bound) : nullptr;
+        ID3D12PipelineState* const triple_pipeline = triple_motion != nullptr ? triple_motion
+            : triple_depth != nullptr                                        ? triple_depth
             : pair_mask_bound                                                ? masked_pipeline(triple_plain)
                                                                              : triple_plain;
         if (synthetic_output_count() == 2U && triple_pipeline != nullptr) {
@@ -6039,6 +6667,7 @@ struct D3D12FrameSynthesizer::Impl {
                         ? (parameters.synthesis_flags | 2U)
                         : (parameters.synthesis_flags & ~2U);
                     apply_cockpit_depth(parameters, view_index); // DCS Control (0035)
+                    apply_dcs_motion(parameters, view_index, 0U); // DCS Control (0036)
                     synthesis->SetGraphicsRoot32BitConstants(
                         2,
                         kSynthesisConstantCount,
@@ -6081,6 +6710,9 @@ struct D3D12FrameSynthesizer::Impl {
                     ? (parameters.synthesis_flags | 2U)
                     : (parameters.synthesis_flags & ~2U);
                 apply_cockpit_depth(parameters, view_index); // DCS Control (0035)
+                // DCS Control (0036): the MVs' bits; without the single-pass
+                // 3X composition, two passes: the second does not count.
+                apply_dcs_motion(parameters, view_index, output);
                 const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
                     gpu_start,
                     slice * kDescriptorBlockSize,
@@ -6122,6 +6754,7 @@ struct D3D12FrameSynthesizer::Impl {
         }
 
         finish_cockpit_mask(synthesis); // DCS Control (0031)
+        finish_dcs_motion(synthesis, slot); // DCS Control (0036)
         finish_still_tiles(synthesis); // DCS Control (0033)
         std::array<D3D12_RESOURCE_BARRIER,
                    3U + 4U * kMaxReprojectionViews> before_current_copy{};
@@ -7395,6 +8028,7 @@ struct D3D12FrameSynthesizer::Impl {
         pair_mask_bound = false;
         pair_mask_previous_bound = false;
         pair_depth_bound = false; // DCS Control (0035)
+        pair_motion_bound = false; // DCS Control (0036)
         result = record_pair(
             slot,
             previous,
@@ -7563,6 +8197,12 @@ struct D3D12FrameSynthesizer::Impl {
             [](const WorkSlot* a, const WorkSlot* b) { return a->depth_order < b->depth_order; });
         for (WorkSlot* slot : ordered) {
             harvest_cockpit_depth(*slot);
+        }
+        // DCS Control (0036): and the MVs' counters.
+        std::sort(ordered.begin(), ordered.end(),
+            [](const WorkSlot* a, const WorkSlot* b) { return a->motion_order < b->motion_order; });
+        for (WorkSlot* slot : ordered) {
+            harvest_dcs_motion(*slot);
         }
         return result;
     }
