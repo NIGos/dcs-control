@@ -9,6 +9,11 @@
 namespace xrfg {
 
 enum class BridgeFlightOperation : std::uint32_t {
+    // DCS Control (0051): besides the header (result= the version, a= the
+    // cap in MB, b= flush_each_event, c= the process id), the close record
+    // (result 0) and a failed wrap's last line (result= the error, c=2):
+    // result 0, a= lines dropped because the writer thread's buffer was
+    // full (the disk held it up), b 0, c=3, written once it caught up.
     logger,
     negotiation,
     instance_create,
@@ -611,6 +616,22 @@ public:
     // DCS Control (0046): a wrap is a rotation to <name>.prev<ext> first,
     // with a truncate as its fallback; this fails both.
     void test_fail_wraps() noexcept;
+
+    // DCS Control (0051): tests only. The writer thread's counters: lines
+    // dropped by a full buffer, lines in the buffer, WriteFile calls, and
+    // those made on a thread other than the writer (all of them with
+    // flush_each_event=1, none otherwise).
+    struct TestCounters {
+        std::uint64_t dropped{};
+        std::uint64_t queued{};
+        std::uint64_t file_writes{};
+        std::uint64_t caller_file_writes{};
+    };
+    [[nodiscard]] TestCounters test_counters() const noexcept;
+    // Holds the writer thread as a stalled disk would (until false).
+    void test_pause_writer(bool paused) noexcept;
+    // Waits until every line logged before the call is in the file.
+    void test_flush() noexcept;
 
     // DCS Control (0048): `[diagnostics] frame_records=1` with logging on:
     // write the per-real-frame records (BridgeFlightOperation::frame). One

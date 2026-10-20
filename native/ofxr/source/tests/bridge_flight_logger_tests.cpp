@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -53,15 +54,73 @@ struct TempDirectory {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2) {
+    if (argc == 2 || argc == 3) {
         xrfg::BridgeFlightLogger child;
         child.initialize(argv[1]);
         child.event(xrfg::BridgeFlightOperation::application_wait_frame, 6, 11, 22, 33);
+        // DCS Control (0051): the writer thread writes within 100 ms; a
+        // synchronous log (flush_each_event=1, the third argument) at once.
+        if (argc == 2) {
+            Sleep(300);
+        }
         TerminateProcess(GetCurrentProcess(), 73);
         return 1;
     }
     try {
         TempDirectory temporary;
+
+        // A child that logs one event and is terminated; true when the event
+        // is in its log.
+        const auto child_event_persisted = [](const fs::path& directory, bool synchronous) {
+            wchar_t exe[32768]{};
+            GetModuleFileNameW(nullptr, exe, 32768);
+            std::wstring command = L"\"" + std::wstring(exe) + L"\" \"" + directory.wstring() + L"\"";
+            if (synchronous) {
+                command += L" sync";
+            }
+            STARTUPINFOW startup{sizeof(startup)};
+            PROCESS_INFORMATION process{};
+            require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0,
+                nullptr, nullptr, &startup, &process) != FALSE, "child launch failed");
+            const DWORD wait = WaitForSingleObject(process.hProcess, 10000);
+            if (wait != WAIT_OBJECT_0) TerminateProcess(process.hProcess, 74);
+            DWORD code{};
+            GetExitCodeProcess(process.hProcess, &code);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            require(wait == WAIT_OBJECT_0 && code == 73, "child did not terminate as expected");
+            bool persisted = false;
+            for (const auto& item : fs::directory_iterator(directory)) {
+                if (item.path().extension() == ".log") {
+                    persisted |= read(item.path()).find(
+                        "op=app_wait_frame result=6 dur_us=0 a=11 b=22 c=33") != std::string::npos;
+                }
+            }
+            return persisted;
+        };
+        // A logger's directory with this ini.
+        const auto logger_directory = [&temporary](const char* name, const std::string& ini) {
+            const fs::path directory = temporary.path / name;
+            fs::create_directories(directory);
+            write(directory / "ofxr_bridge.ini", "[diagnostics]\r\nlogging_enabled=1\r\n" + ini);
+            return directory;
+        };
+        // The lines of a log.
+        const auto lines_of = [](const std::string& text) {
+            std::vector<std::string> lines;
+            std::size_t start = 0;
+            for (auto end = text.find("\r\n"); end != std::string::npos;
+                 start = end + 2, end = text.find("\r\n", start)) {
+                lines.push_back(text.substr(start, end - start));
+            }
+            return lines;
+        };
+        // A field's value in a line ("seq=", " a=", ...).
+        const auto field = [](const std::string& line, const std::string& key) {
+            const auto at = line.find(key);
+            require(at != std::string::npos, "a log line lacks a field");
+            return std::stoull(line.substr(at + key.size(), 24));
+        };
 
         xrfg::BridgeFlightLogger disabled;
         disabled.initialize(temporary.path / "disabled");
@@ -80,28 +139,13 @@ int main(int argc, char** argv) {
             "max_file_mb=1\r\n"
             "flush_each_event=0\r\n");
 
-        wchar_t exe[32768]{};
-        GetModuleFileNameW(nullptr, exe, 32768);
-        std::wstring command = L"\"" + std::wstring(exe) + L"\" \"" + enabled_directory.wstring() + L"\"";
-        STARTUPINFOW startup{sizeof(startup)};
-        PROCESS_INFORMATION process{};
-        require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0,
-            nullptr, nullptr, &startup, &process) != FALSE, "child launch failed");
-        const DWORD wait = WaitForSingleObject(process.hProcess, 10000);
-        if (wait != WAIT_OBJECT_0) TerminateProcess(process.hProcess, 74);
-        DWORD code{};
-        GetExitCodeProcess(process.hProcess, &code);
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-        require(wait == WAIT_OBJECT_0 && code == 73, "child did not terminate as expected");
-        bool persisted = false;
-        for (const auto& item : fs::directory_iterator(enabled_directory)) {
-            if (item.path().extension() == ".log") {
-                persisted |= read(item.path()).find(
-                    "op=app_wait_frame result=6 dur_us=0 a=11 b=22 c=33") != std::string::npos;
-            }
-        }
-        require(persisted, "last recorder event lost after forced termination");
+        // DCS Control (0051): a terminated process loses at most the writer
+        // thread's last 100 ms; with flush_each_event=1 nothing.
+        require(child_event_persisted(enabled_directory, false),
+            "last recorder event lost after forced termination");
+        require(child_event_persisted(
+                    logger_directory("sync-child", "flush_each_event=1\r\n"), true),
+            "synchronous log: event lost after forced termination");
 
         xrfg::BridgeFlightLogger enabled;
         enabled.initialize(enabled_directory);
@@ -344,15 +388,23 @@ int main(int argc, char** argv) {
             wrapping.initialize(wrap_directory);
             require(wrapping.enabled(), "wrap: logging did not start");
             const fs::path wrap_path = wrapping.log_path();
+            // DCS Control (0051): the writer thread wraps, so the test waits
+            // for it (test_flush) wherever it reads what a wrap did.
             for (int index = 0; index < 20000; ++index) {
                 wrapping.event(xrfg::BridgeFlightOperation::synthesis_pair, index, 1, 2, 3);
+                if (index % 1000 == 999) wrapping.test_flush();
             }
+            wrapping.test_flush();
             require(wrapping.enabled(), "wrap: a wrap that worked stopped logging");
             wrapping.test_fail_wraps();
             for (int index = 0; index < 20000 && wrapping.enabled(); ++index) {
                 wrapping.event(xrfg::BridgeFlightOperation::synthesis_pair, index, 4, 5, 6);
+                if (index % 1000 == 999) wrapping.test_flush();
             }
+            wrapping.test_flush();
             require(!wrapping.enabled(), "wrap: a failed wrap did not stop logging");
+            require(wrapping.test_counters().caller_file_writes == 0,
+                "wrap: a caller wrote the file");
             wrapping.event(xrfg::BridgeFlightOperation::synthesis_pair, 1, 7, 8, 9);
             wrapping.shutdown();
             const std::string wrapped = read(wrap_path);
@@ -391,11 +443,14 @@ int main(int argc, char** argv) {
             int written = 0;
             for (; written < 40000 && !fs::exists(previous_path); ++written) {
                 rotating.event(xrfg::BridgeFlightOperation::synthesis_pair, written, 1, 2, 3);
+                if (written % 100 == 99) rotating.test_flush(); // DCS Control (0051)
             }
             require(fs::exists(previous_path), "rotate: the cap did not rotate the log");
             for (int extra = 0; extra < 100; ++extra, ++written) {
                 rotating.event(xrfg::BridgeFlightOperation::synthesis_pair, written, 1, 2, 3);
             }
+            rotating.test_flush();
+            require(rotating.test_counters().dropped == 0, "rotate: lines were dropped");
             require(rotating.enabled(), "rotate: a rotation stopped logging");
             const std::string header_tail =
                 " dur_us=0 a=1 b=0 c=" + std::to_string(GetCurrentProcessId()) + "\r\n";
@@ -440,7 +495,9 @@ int main(int argc, char** argv) {
             require(holder != INVALID_HANDLE_VALUE, "rotate: could not hold the .prev file");
             for (int index = 0; index < 20000; ++index) {
                 rotating.event(xrfg::BridgeFlightOperation::synthesis_pair, index, 4, 5, 6);
+                if (index % 1000 == 999) rotating.test_flush(); // DCS Control (0051)
             }
+            rotating.test_flush();
             CloseHandle(holder);
             require(rotating.enabled(), "rotate: a held .prev file stopped logging");
             rotating.shutdown();
@@ -480,6 +537,7 @@ int main(int argc, char** argv) {
             for (auto& writer : writers) {
                 writer.join();
             }
+            racing.test_flush(); // DCS Control (0051)
             require(!racing.enabled(), "wrap race: a failed wrap did not stop logging");
             racing.shutdown();
             const std::string raced = read(race_path);
@@ -575,6 +633,206 @@ int main(int argc, char** argv) {
                     frames.find(" op=slow_step result=1 dur_us=98765 a=98 b=771 c=2\r\n") !=
                         std::string::npos,
                 "frame records: a record is missing or malformed");
+        }
+
+        // DCS Control (0051): max_file_mb is taken up to 2048.
+        for (const auto& [asked, kept] : {std::pair{1024, 1024}, std::pair{4096, 2048}}) {
+            const fs::path directory = logger_directory(
+                asked == 1024 ? "cap-1024" : "cap-4096",
+                "max_file_mb=" + std::to_string(asked) + "\r\n");
+            xrfg::BridgeFlightLogger capped;
+            capped.initialize(directory);
+            const fs::path capped_path = capped.log_path();
+            capped.shutdown();
+            const auto lines = lines_of(read(capped_path));
+            require(!lines.empty() && lines.front().find(" op=logger ") != std::string::npos &&
+                        field(lines.front(), " a=") == static_cast<unsigned long long>(kept),
+                "max_file_mb: the cap was not taken up to 2048");
+        }
+
+        // QueryPerformanceCounter ticks to microseconds.
+        LARGE_INTEGER frequency{};
+        QueryPerformanceFrequency(&frequency);
+        const auto now_ticks = [] {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            return now.QuadPart;
+        };
+        const auto microseconds = [&frequency](long long ticks) {
+            return static_cast<double>(ticks) * 1e6 / static_cast<double>(frequency.QuadPart);
+        };
+        const auto percentile = [](std::vector<long long> values, double share) {
+            std::sort(values.begin(), values.end());
+            return values.empty() ? 0ll
+                : values[std::min(values.size() - 1, static_cast<std::size_t>(share * values.size()))];
+        };
+
+        // DCS Control (0051): 8 threads x 50,000 lines through the writer
+        // thread: every sequence number exactly once, each thread's lines in
+        // the order it logged them, no zero bytes.
+        {
+            const fs::path directory = logger_directory("stress", "max_file_mb=256\r\n");
+            xrfg::BridgeFlightLogger stress;
+            stress.initialize(directory);
+            require(stress.enabled(), "stress: logging did not start");
+            const fs::path stress_path = stress.log_path();
+            constexpr int kThreads = 8;
+            constexpr int kLines = 50000;
+            std::vector<std::thread> writers;
+            for (int writer = 0; writer < kThreads; ++writer) {
+                writers.emplace_back([&stress, writer] {
+                    for (int index = 0; index < kLines; ++index) {
+                        // Kept below the ring's 16,384 so no line is dropped:
+                        // what this checks is that none is lost or doubled.
+                        while (stress.test_counters().queued > 8192) {
+                            std::this_thread::yield();
+                        }
+                        stress.event(xrfg::BridgeFlightOperation::synthesis_pair, index, writer, 0, 0);
+                    }
+                });
+            }
+            for (auto& writer : writers) {
+                writer.join();
+            }
+            const auto counters = stress.test_counters();
+            require(counters.dropped == 0, "stress: lines were dropped");
+            require(counters.caller_file_writes == 0, "stress: a caller wrote the file");
+            stress.shutdown();
+            const std::string text = read(stress_path);
+            require(text.find('\0') == std::string::npos, "stress: the file has zero bytes");
+            const auto lines = lines_of(text);
+            require(lines.size() == static_cast<std::size_t>(kThreads) * kLines + 2,
+                "stress: the line count is wrong");
+            std::vector<unsigned char> seen(lines.size() + 1);
+            std::array<long long, kThreads> last{};
+            last.fill(-1);
+            for (const auto& line : lines) {
+                const auto sequence = field(line, "seq=");
+                require(sequence >= 1 && sequence <= lines.size() && seen[sequence] == 0,
+                    "stress: a sequence number is missing or doubled");
+                seen[sequence] = 1;
+                if (line.find(" op=synthesis_pair ") != std::string::npos) {
+                    const auto writer = field(line, " a=");
+                    const auto index = static_cast<long long>(field(line, " result="));
+                    require(writer < kThreads && index == last[writer] + 1,
+                        "stress: a thread's lines are out of order");
+                    last[writer] = index;
+                }
+            }
+            std::cout << "stress: " << lines.size() << " lines, " << counters.file_writes
+                      << " WriteFile calls\n";
+        }
+
+        // DCS Control (0051): a writer held up (as by a stalled disk): the
+        // callers never wait, a full ring drops lines, and the count is
+        // written once the writer catches up.
+        {
+            const fs::path directory = logger_directory("backpressure", "");
+            xrfg::BridgeFlightLogger stalled;
+            stalled.initialize(directory);
+            const fs::path stalled_path = stalled.log_path();
+            stalled.test_flush();
+            stalled.test_pause_writer(true);
+            constexpr int kLines = 40000;
+            std::vector<long long> costs;
+            costs.reserve(kLines);
+            for (int index = 0; index < kLines; ++index) {
+                const long long start = now_ticks();
+                stalled.event(xrfg::BridgeFlightOperation::synthesis_pair, index, 1, 2, 3);
+                costs.push_back(now_ticks() - start);
+            }
+            const auto counters = stalled.test_counters();
+            const double worst = microseconds(*std::max_element(costs.begin(), costs.end()));
+            const double p999 = microseconds(percentile(costs, 0.999));
+            std::cout << "backpressure: dropped " << counters.dropped << " of " << kLines
+                      << ", caller p99.9 " << p999 << " us, max " << worst << " us\n";
+            require(counters.dropped > 0 && counters.dropped + counters.queued == kLines,
+                "backpressure: a full ring did not drop and count lines");
+            require(p999 < 1000.0, "backpressure: a caller waited on the stalled writer");
+            stalled.test_pause_writer(false);
+            stalled.test_flush();
+            stalled.shutdown();
+            const std::string text = read(stalled_path);
+            require(text.find('\0') == std::string::npos, "backpressure: the file has zero bytes");
+            const std::string record =
+                " a=" + std::to_string(counters.dropped) + " b=0 c=3\r\n";
+            require(text.find(record) != std::string::npos &&
+                        text.find(record) == text.rfind(record) &&
+                        text.find(" op=logger result=0 dur_us=0" + record) != std::string::npos,
+                "backpressure: the dropped-lines record is missing");
+            std::size_t kept = 0;
+            for (const auto& line : lines_of(text)) {
+                kept += line.find(" op=synthesis_pair ") != std::string::npos ? 1 : 0;
+            }
+            require(kept == kLines - counters.dropped, "backpressure: kept lines miscounted");
+        }
+
+        // DCS Control (0051): what a call costs its caller. No WriteFile on
+        // the caller's thread, and p99 under 20 us, with 4 threads logging;
+        // flush_each_event=1 writes on the caller's thread, for comparison.
+        {
+            const fs::path directory = logger_directory("cost", "max_file_mb=256\r\n");
+            xrfg::BridgeFlightLogger costly;
+            costly.initialize(directory);
+            constexpr int kThreads = 4;
+            constexpr int kLines = 50000;
+            std::vector<std::vector<long long>> costs(kThreads);
+            std::vector<std::thread> writers;
+            for (int writer = 0; writer < kThreads; ++writer) {
+                writers.emplace_back([&, writer] {
+                    auto& mine = costs[static_cast<std::size_t>(writer)];
+                    mine.reserve(kLines);
+                    for (int index = 0; index < kLines; ++index) {
+                        while (costly.test_counters().queued > 8192) {
+                            std::this_thread::yield();
+                        }
+                        const long long start = now_ticks();
+                        costly.event(xrfg::BridgeFlightOperation::frame, index, writer, 2, 3);
+                        mine.push_back(now_ticks() - start);
+                    }
+                });
+            }
+            for (auto& writer : writers) {
+                writer.join();
+            }
+            std::vector<long long> all;
+            for (const auto& mine : costs) {
+                all.insert(all.end(), mine.begin(), mine.end());
+            }
+            costly.test_flush();
+            const auto counters = costly.test_counters();
+            costly.shutdown();
+            const double p50 = microseconds(percentile(all, 0.5));
+            const double p99 = microseconds(percentile(all, 0.99));
+            std::cout << "caller cost (async, " << kThreads << " threads): p50 " << p50
+                      << " us, p99 " << p99 << " us, max "
+                      << microseconds(*std::max_element(all.begin(), all.end()))
+                      << " us; WriteFile " << counters.file_writes << " (callers "
+                      << counters.caller_file_writes << ") for " << all.size() << " lines\n";
+            require(counters.caller_file_writes == 0 && counters.file_writes > 0,
+                "caller cost: a caller wrote the file");
+            require(p99 < 20.0, "caller cost: p99 over 20 us");
+
+            const fs::path sync_directory =
+                logger_directory("cost-sync", "flush_each_event=1\r\n");
+            xrfg::BridgeFlightLogger synchronous;
+            synchronous.initialize(sync_directory);
+            const fs::path sync_path = synchronous.log_path();
+            std::vector<long long> sync_costs;
+            for (int index = 0; index < 2000; ++index) {
+                const long long start = now_ticks();
+                synchronous.event(xrfg::BridgeFlightOperation::frame, index, 9, 2, 3);
+                sync_costs.push_back(now_ticks() - start);
+            }
+            const auto sync_counters = synchronous.test_counters();
+            require(sync_counters.caller_file_writes >= 2001 &&
+                        read(sync_path).find(" op=frame result=1999 dur_us=0 a=9 b=2 c=3\r\n") !=
+                            std::string::npos,
+                "flush_each_event=1: lines were not written on the caller's thread");
+            synchronous.shutdown();
+            std::cout << "caller cost (flush_each_event=1): p50 "
+                      << microseconds(percentile(sync_costs, 0.5)) << " us, p99 "
+                      << microseconds(percentile(sync_costs, 0.99)) << " us\n";
         }
 
         std::cout << "Bridge flight logger tests passed.\n";
