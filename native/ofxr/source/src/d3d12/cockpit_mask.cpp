@@ -334,6 +334,9 @@ struct CockpitMaskConsumer::Impl {
             store_motion_reader_heartbeat(motion_writable_block, 0);
         }
         motion_last_heartbeat_qpc = 0;
+        // DCS Control (0043): no lookup may follow (a stall, the end): the
+        // retired sets whose copies completed go now.
+        drop_retired();
     }
 
     // "Masks wanted", whatever the header says (the producer starts only
@@ -925,8 +928,21 @@ struct CockpitMaskConsumer::Impl {
         last_release_value = 0;
     }
 
+    // DCS Control (0043): the mask's set and its companions' together: a
+    // header no longer usable (inactive, gone, another adapter) frees the
+    // depth and motion textures as well, instead of keeping them until the
+    // next pair_depth / pair_motion (none while the export is off). Each is
+    // kept until the copies that read it complete (drop_retired).
+    void retire_all_opened() noexcept {
+        retire_opened();
+        retire_depth_opened();
+        retire_motion_opened();
+    }
+
     void drop_retired() noexcept {
         const std::uint64_t completed = completed_copies();
+        // DCS Control (0043): counted (stats().sets_dropped).
+        const std::size_t before = retired.size() + depth_retired.size() + motion_retired.size();
         retired.erase(
             std::remove_if(retired.begin(), retired.end(),
                 [completed](const Opened& old) { return old.last_use_copy_value <= completed; }),
@@ -939,6 +955,7 @@ struct CockpitMaskConsumer::Impl {
             std::remove_if(motion_retired.begin(), motion_retired.end(),
                 [completed](const MotionOpened& old) { return old.last_use_copy_value <= completed; }),
             motion_retired.end());
+        stats.sets_dropped += before - (retired.size() + depth_retired.size() + motion_retired.size());
     }
 
     [[nodiscard]] double milliseconds_since(std::int64_t now, std::int64_t then) const noexcept {
@@ -1241,11 +1258,11 @@ struct CockpitMaskConsumer::Impl {
         }
         if (!cm::header_usable(header, process_id) ||
             (header.flags & cm::header_flags::fence) == 0 || header.fenceHandle == 0) {
-            retire_opened();
+            retire_all_opened(); // DCS Control (0043)
             return CockpitMaskLookup::header_unusable;
         }
         if (header.adapterLuid != adapter_luid) {
-            retire_opened();
+            retire_all_opened(); // DCS Control (0043)
             return CockpitMaskLookup::adapter_mismatch;
         }
         last_header_generation = header.generation; // DCS Control (0041)
@@ -1840,6 +1857,18 @@ CockpitSlotTime CockpitMaskConsumer::slot_time(std::int64_t display_time) noexce
     }
 }
 
+// DCS Control (0043).
+void CockpitMaskConsumer::drop_idle() noexcept {
+    if (impl_ == nullptr) {
+        return;
+    }
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        impl_->drop_retired();
+    } catch (...) {
+    }
+}
+
 CockpitMaskConsumerStats CockpitMaskConsumer::stats() const noexcept {
     if (impl_ == nullptr) {
         CockpitMaskConsumerStats none{};
@@ -1848,7 +1877,13 @@ CockpitMaskConsumerStats CockpitMaskConsumer::stats() const noexcept {
     }
     try {
         std::scoped_lock lock(impl_->mutex);
-        return impl_->stats;
+        CockpitMaskConsumerStats out = impl_->stats;
+        // DCS Control (0043): the sets held now.
+        out.sets_opened = (impl_->opened ? 1U : 0U) + (impl_->depth_opened ? 1U : 0U) +
+            (impl_->motion_opened ? 1U : 0U);
+        out.sets_retired = static_cast<std::uint32_t>(
+            impl_->retired.size() + impl_->depth_retired.size() + impl_->motion_retired.size());
+        return out;
     } catch (...) {
         return {};
     }

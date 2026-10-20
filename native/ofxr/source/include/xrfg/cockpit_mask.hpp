@@ -600,6 +600,12 @@ struct CockpitMaskConsumerStats {
     std::uint64_t motion_generations_opened{};
     std::uint64_t motion_heartbeats_stored{};
     CockpitMotionLookup motion_last{CockpitMotionLookup::none};
+    // DCS Control (0043): the producer's opened sets (mask, depth, motion)
+    // held now, those retired but kept until the copies that read them
+    // complete, and the retired sets dropped since the start.
+    std::uint32_t sets_opened{};
+    std::uint32_t sets_retired{};
+    std::uint64_t sets_dropped{};
 };
 
 struct CockpitMaskConsumerOptions {
@@ -691,6 +697,13 @@ public:
     // paired. Header reads alone: no copy, no wait, no heartbeat; the blocks
     // are the ones acquire() opened.
     [[nodiscard]] CockpitSlotTime slot_time(std::int64_t display_time) noexcept;
+
+    // DCS Control (0043): drops the retired sets (the producer's textures of
+    // a generation or header no longer used) whose copies have completed.
+    // A fence read alone: never waits. Called on every xrEndFrame, frame
+    // generation on or off: acquire() drops them too, but runs only while
+    // generation does.
+    void drop_idle() noexcept;
 
     [[nodiscard]] CockpitMaskConsumerStats stats() const noexcept;
 

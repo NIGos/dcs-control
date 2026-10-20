@@ -12865,6 +12865,23 @@ struct PreparedProjectionFrame {
     return consumer ? consumer->slot_time(static_cast<std::int64_t>(display_time)) : none;
 }
 
+// DCS Control (0043): the cockpit mask consumer's retired sets (mask, depth,
+// motion) whose copies completed, dropped on every xrEndFrame once a consumer
+// exists, frame generation on or off (acquire_cockpit_mask runs only while
+// it is on). A fence read: never waits.
+void drop_idle_cockpit_mask(SessionState& session) noexcept {
+    std::shared_ptr<xrfg::CockpitMaskConsumer> consumer;
+    try {
+        std::scoped_lock lock(session.cockpit_mask_mutex);
+        consumer = session.cockpit_mask;
+    } catch (...) {
+        return;
+    }
+    if (consumer) {
+        consumer->drop_idle();
+    }
+}
+
 [[nodiscard]] PreparedGeneration prepare_frame_generation(
     XrSwapchain application_swapchain,
     bool request_pair,
@@ -15951,6 +15968,8 @@ XrResult layer_end_frame_impl(
         }
         state->scene_last_end_entry = entered;
     }
+    // DCS Control (0043): before any pass-through return below.
+    drop_idle_cockpit_mask(*state);
     // DCS VR Control (0004): the frame's throughput evidence, before the
     // layer queues anything of its own on the application's context; and
     // the next frame's GPU bracket opened when this call returns.
