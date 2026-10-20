@@ -43,6 +43,20 @@ enum class BridgeFlightOperation : std::uint32_t {
     d3d11_publish,
     runtime_identity,
     presenter_submission,
+    // The presenter's holds and slots (openxr_layer.cpp). result=400 a 2X
+    // synthetic held for the deeper pipeline's depth (younger than a display
+    // period); 401 one held because its output was not written yet; 402 a
+    // synthetic too young to go that was handed over anyway, there being no
+    // previous frame to repeat (DCS: its pipelined presenter never keeps
+    // one) - written or not, the depth hold was not available; 405 (DCS
+    // Control 0038) one a period old or more and still not written at its
+    // hand-over, handed over anyway for the same reason (before 0038 this
+    // was counted in 402): the runtime waits for it on the GPU, and it is
+    // late only if it is still unwritten at the next slot. For 400-402 and
+    // 405, a is its age in microseconds, b the display period in
+    // microseconds, c its sequence. 403 and 404: the 3X deeper pipeline's
+    // re-presented and given-back slots (a the slots in force, b the period
+    // in microseconds, c the session's count).
     presenter_transition,
     nvidia_gpu_stages,
     nvidia_gpu_total,

@@ -1395,6 +1395,16 @@ void test_ini() {
     const bool motion_on = xrfg::implicit_layer::read_dcs_motion(directory);
     write("[ofxr]\ndcs_motion=0\n");
     const bool motion_off = xrfg::implicit_layer::read_dcs_motion(directory);
+    // DCS Control (0038): and [ofxr] parallel_eye_synthesis, 0 unless 1 or 2.
+    const std::uint32_t parallel_missing = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
+    write("[ofxr]\nparallel_eye_synthesis=1\n");
+    const std::uint32_t parallel_on = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
+    write("[ofxr]\nparallel_eye_synthesis=2\n");
+    const std::uint32_t parallel_chained = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
+    write("[ofxr]\nparallel_eye_synthesis=3\n");
+    const std::uint32_t parallel_bad = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
+    write("[ofxr]\nparallel_eye_synthesis=0\n");
+    const std::uint32_t parallel_off = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
     write("[ofxr]\ncockpit_mask=1\nnvidia_occlusion_aware=3\nfast_composition=1\n");
     const bool on = xrfg::implicit_layer::read_cockpit_mask(directory);
     const auto level = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
@@ -1430,6 +1440,9 @@ void test_ini() {
         "ini: cockpit_depth is 1 on, off otherwise"); // DCS Control (0035)
     require(!motion_missing && motion_on && !motion_off && !xrfg::implicit_layer::read_dcs_motion({}),
         "ini: dcs_motion is 1 on, off otherwise"); // DCS Control (0036)
+    require(parallel_missing == 0 && parallel_on == 1 && parallel_chained == 2 && parallel_bad == 0 &&
+            parallel_off == 0 && xrfg::implicit_layer::read_parallel_eye_synthesis({}) == 0,
+        "ini: parallel_eye_synthesis is 1 or 2, 0 otherwise"); // DCS Control (0038)
     std::cout << "cockpit mask: [ofxr] cockpit_mask and nvidia_occlusion_aware=3 read\n";
 }
 

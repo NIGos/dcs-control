@@ -1424,6 +1424,14 @@ struct SessionState {
     // holds only this. Null when the application binds D3D11, where
     // d3d12_queue is already the layer's own bridge queue.
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> d3d12_synthesis_queue;
+    // DCS Control (0038): `[ofxr] parallel_eye_synthesis` (0, 1 or 2), set
+    // only where there is a d3d12_synthesis_queue: each application
+    // swapchain's synthesizer then gets a queue of its own like it
+    // (own_synthesis_queue). At 2 their NVIDIA optical-flow jobs keep one
+    // order through optical_flow_chain (null otherwise). 0: every
+    // synthesizer shares d3d12_synthesis_queue, as before.
+    std::uint32_t parallel_eye_synthesis{};
+    std::shared_ptr<xrfg::D3D12OpticalFlowChain> optical_flow_chain;
     // The queue the runtime is handed at session creation, in place of the
     // application's, on a native D3D12 session. Null where that could not be
     // arranged, and then d3d12_queue is what the runtime has.
@@ -3235,6 +3243,34 @@ void configure_smooth_cursor(
     }
 }
 
+// DCS Control (0038): under `[ofxr] parallel_eye_synthesis`, a synthesis
+// queue for one application swapchain alone, made like the session's
+// d3d12_synthesis_queue. DCS renders one swapchain per eye, and on one shared
+// queue the second eye's pack waited behind the first eye's whole synthesis,
+// the composition's wait for its optical flow included, so its flow could not
+// start before the first eye's had finished. On queues of their own both
+// eyes' flows go to the engine as soon as their packs are done, and the first
+// eye's composition runs beside the second's flow. Measured on an RTX 5090
+// (two 4800x4800 eyes, flow at 2400x2400), the pair is written about 0.9 ms
+// (2X) to 1.3 ms (3X) sooner at the median. At 2 the flows keep one order
+// (D3D12OpticalFlowChain) and that gain is gone: it is there for comparison.
+// Null - the shared queue - when off or where the queue cannot be made.
+[[nodiscard]] Microsoft::WRL::ComPtr<ID3D12CommandQueue> own_synthesis_queue(
+    SessionState& session) noexcept {
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
+    if (session.parallel_eye_synthesis == 0 || !session.d3d12_synthesis_queue ||
+        !session.d3d12_device) {
+        return queue;
+    }
+    const D3D12_COMMAND_QUEUE_DESC description =
+        session.d3d12_synthesis_queue->GetDesc();
+    if (FAILED(session.d3d12_device->CreateCommandQueue(
+            &description, IID_PPV_ARGS(queue.GetAddressOf())))) {
+        queue.Reset();
+    }
+    return queue;
+}
+
 template <typename Initialize>
 [[nodiscard]] HRESULT initialize_synthesis_with_fallback(
     SessionState& session,
@@ -3526,12 +3562,17 @@ create_d3d12_frame_generation_swapchains(
             current.d3d12_resources.size(),
             synthetic.d3d12_resources.size(),
             state->create_info.arraySize};
+        // DCS Control (0038): under parallel_eye_synthesis, a queue of this
+        // swapchain's own (the synthesizer holds it); null: the shared one.
+        const Microsoft::WRL::ComPtr<ID3D12CommandQueue> own_queue =
+            own_synthesis_queue(*state->session);
         const HRESULT gpu_result = initialize_synthesis_with_fallback(
             *state->session, initialize_record,
             [&](xrfg::D3D12OpticalFlowBackend backend) {
         return synthesizer->initialize(
             state->session->d3d12_device.Get(),
-            state->session->d3d12_synthesis_queue
+            own_queue ? own_queue.Get()
+            : state->session->d3d12_synthesis_queue
                 ? state->session->d3d12_synthesis_queue.Get()
                 : state->session->d3d12_queue.Get(),
             state->d3d12_history,
@@ -3587,6 +3628,12 @@ create_d3d12_frame_generation_swapchains(
         generation->private_info = private_info; // DCS Control (0034)
         if (state && state->session) {
             configure_smooth_cursor(*state->session, *synthesizer); // 0010
+            // DCS Control (0038): at 2, the jobs of a queue of its own join
+            // the session's optical-flow order.
+            if (own_queue && state->session->optical_flow_chain) {
+                synthesizer->set_optical_flow_chain(
+                    state->session->optical_flow_chain);
+            }
         }
         generation->synthesizer = std::move(synthesizer);
         if (failure_reason != nullptr) {
@@ -5521,6 +5568,9 @@ XrResult layer_create_session_impl(
     // DCS Control (0037).
     state->content_time_fraction =
         xrfg::implicit_layer::read_content_time_fraction(current_layer_directory());
+    // DCS Control (0038): taken up with the synthesis queue below.
+    const std::uint32_t parallel_eye_synthesis =
+        xrfg::implicit_layer::read_parallel_eye_synthesis(current_layer_directory());
     const bool cadence_requested =
         state->cadence_configured && adaptive_requested && triple_binding;
     if (triple_requested && triple_binding && !cadence_requested) {
@@ -5728,6 +5778,17 @@ XrResult layer_create_session_impl(
             state->d3d12_synthesis_queue.Reset();
         } else {
             state->graphics_binding_capabilities |= 8ULL;
+            // DCS Control (0038): capability 256, a queue per swapchain;
+            // 512 as well with the optical-flow jobs one at a time.
+            if (parallel_eye_synthesis != 0) {
+                state->parallel_eye_synthesis = parallel_eye_synthesis;
+                state->graphics_binding_capabilities |= 256ULL;
+            }
+            if (parallel_eye_synthesis == 2) {
+                state->optical_flow_chain =
+                    std::make_shared<xrfg::D3D12OpticalFlowChain>();
+                state->graphics_binding_capabilities |= 512ULL;
+            }
         }
     }
     xrfg::bridge_flight_logger().event(
@@ -9708,10 +9769,13 @@ void continuous_presenter_main(
                     } else {
                         if (too_young || not_written) {
                             // Recorded below as 402: would have held.
+                            // DCS Control (0038): 402 for one too young
+                            // (would have held for depth, 400), 405 for one
+                            // not written (would have held for it, 401).
                             held_age_ns = std::chrono::duration_cast<
                                 std::chrono::nanoseconds>(age).count();
                             held_sequence = front->sequence;
-                            held_reason = 402;
+                            held_reason = too_young ? 402 : 405;
                         }
                         request = front;
                         state->presenter_submissions.pop_front();
@@ -9866,6 +9930,10 @@ void continuous_presenter_main(
             // of those, handed over anyway because there was no frame to
             // repeat. a is its age in microseconds, b the display period in
             // microseconds, c its sequence.
+            // DCS Control (0038): 402 is now the first of those only (too
+            // young: younger than a display period, written or not); 405 the
+            // second (a period old or more and still not written), handed
+            // over anyway. Same a, b, c.
             log_triple_release(release_report);
             // DCS VR Control (0007): result=403, a slot the 3X deeper
             // pipeline re-presented to deepen itself. a= the slots now in

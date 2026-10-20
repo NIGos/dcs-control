@@ -347,6 +347,22 @@ bool read_content_time_fraction(const std::filesystem::path& module_directory) n
     return read_ofxr_switch(module_directory, L"content_time_fraction", false);
 }
 
+// DCS Control (0038).
+std::uint32_t read_parallel_eye_synthesis(
+    const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return 0;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        const UINT value = GetPrivateProfileIntW(
+            L"ofxr", L"parallel_eye_synthesis", 0, ini_path.c_str());
+        return value <= 2U ? value : 0U;
+    } catch (...) {
+        return 0;
+    }
+}
+
 // DCS Control (0034).
 bool read_lazy_synthetic_slot(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"lazy_synthetic_slot", true);

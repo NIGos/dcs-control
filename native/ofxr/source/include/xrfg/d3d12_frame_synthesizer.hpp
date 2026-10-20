@@ -242,6 +242,28 @@ struct D3D12ExtraSynthetic {
     float interpolation_fraction{0.5F};
 };
 
+// DCS Control (0038): under `[ofxr] parallel_eye_synthesis=2`, the order in
+// which several synthesizers (one per application swapchain: DCS has one per
+// eye), each on a queue of its own, hand their NVIDIA optical-flow jobs to the
+// engine, shared between them. Each job waits for the one handed over before
+// it (whichever synthesizer it came from), so the engine never has two jobs
+// in flight, as when they all shared one queue. The last job's output fence
+// point, under mutex.
+struct D3D12OpticalFlowChain {
+    D3D12OpticalFlowChain() noexcept = default;
+    D3D12OpticalFlowChain(const D3D12OpticalFlowChain&) = delete;
+    D3D12OpticalFlowChain& operator=(const D3D12OpticalFlowChain&) = delete;
+    ~D3D12OpticalFlowChain() {
+        if (fence != nullptr) {
+            fence->Release();
+        }
+    }
+
+    std::mutex mutex;
+    ID3D12Fence* fence{}; // AddRef'd; null until the first job
+    std::uint64_t value{};
+};
+
 // Owns a rolling exclusive history lease. Each resource supports at most two
 // bounded projection views. They ordinarily map one-to-one to at most two
 // array slices, while a single slice may also contain two non-overlapping
@@ -402,6 +424,12 @@ public:
     // display_time) composes the world along them (frame_synthesis.hlsl,
     // XRFG_DCS_MOTION); every pixel they do not hold for, as above.
     void set_cockpit_mask(std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept;
+
+    // DCS Control (0038): the optical-flow order this synthesizer's NVIDIA
+    // jobs join (null: none, the default - its jobs wait only for its own).
+    // Set before the first submission; kept across reconfigure. Changes no
+    // pixel: only when the engine starts a job.
+    void set_optical_flow_chain(std::shared_ptr<D3D12OpticalFlowChain> chain) noexcept;
 
     // DCS Control (0034): more synthetic destination images, after the ones
     // initialize took (a second synthetic slot made when it is first needed):

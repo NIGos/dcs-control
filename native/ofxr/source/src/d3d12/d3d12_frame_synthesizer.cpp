@@ -1374,6 +1374,8 @@ struct D3D12FrameSynthesizer::Impl {
     // next submission's; previous_cockpit_mask the retained capture's; the
     // pair_ ones are what the pair being recorded binds.
     std::shared_ptr<D3D12CockpitMaskFrame> pending_cockpit_mask;
+    // DCS Control (0038): set_optical_flow_chain (null: none).
+    std::shared_ptr<D3D12OpticalFlowChain> optical_flow_chain;
     std::shared_ptr<D3D12CockpitMaskFrame> previous_cockpit_mask;
     std::shared_ptr<D3D12CockpitMaskFrame> pair_mask_current;
     std::shared_ptr<D3D12CockpitMaskFrame> pair_mask_previous;
@@ -7560,11 +7562,29 @@ struct D3D12FrameSynthesizer::Impl {
 
         std::uint64_t preceding_eye_value = 0;
         std::uint64_t eye0_fence_value = 0;
+        // DCS Control (0038): with an optical-flow chain, the first job waits
+        // for the last job any synthesizer in it handed the engine; held for
+        // the whole loop, so the chain's order is the order of the executes.
+        std::unique_lock<std::mutex> chain_lock;
+        if (optical_flow_chain) {
+            chain_lock = std::unique_lock<std::mutex>(optical_flow_chain->mutex);
+        }
+        const auto advance_chain = [this](std::uint64_t value) noexcept {
+            if (!optical_flow_chain) return;
+            if (optical_flow_chain->fence != nvidia_fence.Get()) {
+                if (optical_flow_chain->fence != nullptr) {
+                    optical_flow_chain->fence->Release();
+                }
+                optical_flow_chain->fence = nvidia_fence.Get();
+                optical_flow_chain->fence->AddRef();
+            }
+            optical_flow_chain->value = value;
+        };
         for (UINT eye_index = 0;
              eye_index < image_description.DepthOrArraySize;
              ++eye_index) {
             NvidiaEyeResources& eye = slot.nvidia_eyes[eye_index];
-            std::array<NV_OF_FENCE_POINT, 2> input_fence_points{};
+            std::array<NV_OF_FENCE_POINT, 3> input_fence_points{};
             input_fence_points[0].fence = fence.Get();
             input_fence_points[0].value = pack_ready_value;
             UINT input_fence_count = 1;
@@ -7573,6 +7593,17 @@ struct D3D12FrameSynthesizer::Impl {
                     nvidia_fence.Get();
                 input_fence_points[input_fence_count].value =
                     preceding_eye_value;
+                ++input_fence_count;
+            } else if (optical_flow_chain &&
+                       optical_flow_chain->fence != nullptr &&
+                       optical_flow_chain->fence != nvidia_fence.Get() &&
+                       optical_flow_chain->value != 0) {
+                // DCS Control (0038): another synthesizer's job, last in the
+                // chain (this one's own are ordered by the queue wait above).
+                input_fence_points[input_fence_count].fence =
+                    optical_flow_chain->fence;
+                input_fence_points[input_fence_count].value =
+                    optical_flow_chain->value;
                 ++input_fence_count;
             }
 
@@ -7604,6 +7635,7 @@ struct D3D12FrameSynthesizer::Impl {
                 return result;
             }
             preceding_eye_value = next_nvidia_fence_value;
+            advance_chain(next_nvidia_fence_value); // DCS Control (0038)
             if (eye_index == 0) {
                 eye0_fence_value = next_nvidia_fence_value;
                 if (marker_list) {
@@ -7621,6 +7653,9 @@ struct D3D12FrameSynthesizer::Impl {
             }
             last_nvidia_fence_value = next_nvidia_fence_value;
             ++next_nvidia_fence_value;
+        }
+        if (chain_lock.owns_lock()) {
+            chain_lock.unlock(); // DCS Control (0038)
         }
         result = queue->Wait(nvidia_fence.Get(), last_nvidia_fence_value);
         if (FAILED(result)) {
@@ -8291,6 +8326,7 @@ HRESULT D3D12FrameSynthesizer::reconfigure(D3D12OpticalFlowBackend backend,
             impl_->history, current, synthetic, impl_->view_format, impl_->release_state,
             backend, options, impl_->nvidia_gpu_timing_enabled);
         if (FAILED(result)) return result;
+        candidate->optical_flow_chain = impl_->optical_flow_chain; // DCS Control (0038)
         impl_ = std::move(candidate);
         return S_OK;
     } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
@@ -8429,6 +8465,18 @@ void D3D12FrameSynthesizer::set_cockpit_mask(
         std::scoped_lock lock(mutex_);
         if (impl_ != nullptr) {
             impl_->pending_cockpit_mask = std::move(frame);
+        }
+    } catch (...) {
+    }
+}
+
+// DCS Control (0038).
+void D3D12FrameSynthesizer::set_optical_flow_chain(
+    std::shared_ptr<D3D12OpticalFlowChain> chain) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->optical_flow_chain = std::move(chain);
         }
     } catch (...) {
     }

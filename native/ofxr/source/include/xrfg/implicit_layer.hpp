@@ -194,6 +194,17 @@ struct ConfiguredNvidiaOptions {
 // default and when the key is missing. Read once per session.
 [[nodiscard]] bool read_content_time_fraction(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0038). `[ofxr] parallel_eye_synthesis`: where synthesis runs
+// on a queue of the layer's own (a D3D12 session, or a D3D11 one through the
+// bridge), each application swapchain's synthesizer gets a queue of its own,
+// so one eye's synthesis stops waiting behind the other's, with the same
+// pixels. 1: the eyes' NVIDIA optical-flow jobs may run on the engine at the
+// same time; 2: they keep one order between them
+// (xrfg::D3D12OpticalFlowChain), one job at a time as on one queue. 0 (off),
+// the default, when the key is missing and for anything else. Read once per
+// session.
+[[nodiscard]] std::uint32_t read_parallel_eye_synthesis(
+    const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0034). `[ofxr] lazy_synthetic_slot`: adaptive 2X/3X at the
 // shallow depth makes the synthetic ring's second slot (one more private
 // swapchain per application swapchain) only when 3X, or adaptive cadence's

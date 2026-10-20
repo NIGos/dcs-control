@@ -1446,6 +1446,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_dcs_motion COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_dcs_motion PROPERTIES
             ENVIRONMENT "XRFG_TEST_DCS_MOTION=1" TIMEOUT 600)
+        # DCS Control (0038): [ofxr] parallel_eye_synthesis (a synthesis queue
+        # per eye swapchain; at 2 the optical-flow jobs in one chain) against
+        # the shared queue, every byte of every output, then back to back; on
+        # NVIDIA hardware, it passes as skipped without one.
+        add_test(NAME xrfg_d3d12_parallel_eye_synthesis COMMAND xrfg_d3d12_history_tests)
+        set_tests_properties(xrfg_d3d12_parallel_eye_synthesis PROPERTIES
+            ENVIRONMENT "XRFG_TEST_PARALLEL_EYES=1" TIMEOUT 600)
 
         # DCS Control (0031): the cockpit mask consumer against a fake producer
         # (shared atlases and fences with NT handles, as DCS Control's engine
