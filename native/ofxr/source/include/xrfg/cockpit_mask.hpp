@@ -606,6 +606,9 @@ struct CockpitMaskConsumerStats {
     std::uint32_t sets_opened{};
     std::uint32_t sets_retired{};
     std::uint64_t sets_dropped{};
+    // DCS Control (0044): acquires that found the export off with the
+    // generation opened: the sets kept, nothing copied.
+    std::uint64_t inactive_kept{};
 };
 
 struct CockpitMaskConsumerOptions {

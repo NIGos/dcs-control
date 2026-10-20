@@ -1476,6 +1476,27 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         endif()
         add_test(NAME xrfg_cockpit_mask_tests COMMAND xrfg_cockpit_mask_tests)
 
+        # DCS Control (0044): the producer's generations reinstalled over and
+        # over (a D3D11 producer, the D3D12 reader, a hardware adapter), the
+        # process's dedicated video memory per generation. Run by hand, not by
+        # ctest: xrfg_cockpit_mask_import_bench consumer|idle|raw12|none.
+        add_executable(xrfg_cockpit_mask_import_bench tests/cockpit_mask_import_bench.cpp)
+        target_include_directories(xrfg_cockpit_mask_import_bench PRIVATE include)
+        target_link_libraries(xrfg_cockpit_mask_import_bench PRIVATE
+            xrfg_d3d12_history
+            d3d11
+            d3d12
+            dxgi
+            pdh)
+        target_compile_features(xrfg_cockpit_mask_import_bench PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(xrfg_cockpit_mask_import_bench PRIVATE
+                /W4 /permissive- /EHsc)
+            target_compile_definitions(xrfg_cockpit_mask_import_bench PRIVATE
+                NOMINMAX
+                WIN32_LEAN_AND_MEAN)
+        endif()
+
         add_executable(xrfg_vertical_fov_tests tests/vertical_fov_tests.cpp)
         target_include_directories(xrfg_vertical_fov_tests PRIVATE include)
         target_link_libraries(xrfg_vertical_fov_tests PRIVATE xrfg_d3d12_history d3d12 dxgi)

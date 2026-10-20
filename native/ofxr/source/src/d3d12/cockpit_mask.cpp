@@ -123,6 +123,22 @@ void store_motion_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
         std::isfinite(values[3]);
 }
 
+// DCS Control (0044): the export off (header_flags::active clear) with the
+// generation the reader opened, in its process and on its adapter: the
+// producer keeps its textures, fences and NT handles while off and
+// republishes the same generation when on again, so the opened set is kept
+// (nothing paired or copied while off) and never imported again. Every
+// import of a shared NT handle (D3D11 or D3D12 reader, the same allocation or
+// a new one) adds its size to the process's "Dedicated Usage" for good, even
+// once released (xrfg_cockpit_mask_import_bench); the memory itself is freed.
+template <typename Header>
+[[nodiscard]] bool inactive_same_generation(const Header& header, std::uint32_t magic, std::uint32_t version,
+    std::uint32_t active, std::uint32_t generation, DWORD process_id, std::uint64_t adapter_luid) noexcept {
+    return header.magic == magic && header.version == version && (header.flags & active) == 0 &&
+        header.generation != 0 && header.generation == generation && header.ownerPid == process_id &&
+        header.adapterLuid == adapter_luid;
+}
+
 }  // namespace
 
 struct CockpitMaskConsumer::Impl {
@@ -521,7 +537,13 @@ struct CockpitMaskConsumer::Impl {
             return pairing;
         }
         if (!cmv::header_usable(header, process_id) || header.adapterLuid != adapter_luid) {
-            retire_motion_opened();
+            // DCS Control (0044): kept while the export is off with the same
+            // generation.
+            if (!motion_opened ||
+                !inactive_same_generation(header, cmv::block_magic, cmv::block_version, cmv::header_flags::active,
+                    motion_opened->generation, process_id, adapter_luid)) {
+                retire_motion_opened();
+            }
             pairing.result = CockpitMotionLookup::header_unusable;
             return pairing;
         }
@@ -784,7 +806,13 @@ struct CockpitMaskConsumer::Impl {
         }
         if (!cd::header_usable(header, process_id) || header.adapterLuid != adapter_luid ||
             header.atlasW != mask.atlasW || header.atlasH != mask.atlasH) {
-            retire_depth_opened();
+            // DCS Control (0044): kept while the export is off with the same
+            // generation.
+            if (!depth_opened ||
+                !inactive_same_generation(header, cd::block_magic, cd::block_version, cd::header_flags::active,
+                    depth_opened->generation, process_id, adapter_luid)) {
+                retire_depth_opened();
+            }
             pairing.result = CockpitDepthLookup::header_unusable;
             return pairing;
         }
@@ -1258,6 +1286,17 @@ struct CockpitMaskConsumer::Impl {
         }
         if (!cm::header_usable(header, process_id) ||
             (header.flags & cm::header_flags::fence) == 0 || header.fenceHandle == 0) {
+            // DCS Control (0044): the export off with the generation opened:
+            // every set kept (the depth's and the motion's too), nothing
+            // paired or copied; the slots already held go back as on a frame
+            // without a copy (the release fence is kept open).
+            if (opened &&
+                inactive_same_generation(header, cm::block_magic, cm::block_version, cm::header_flags::active,
+                    opened->generation, process_id, adapter_luid)) {
+                ++stats.inactive_kept;
+                release_unused(header.generation, header.newestMaskSeq);
+                return CockpitMaskLookup::header_unusable;
+            }
             retire_all_opened(); // DCS Control (0043)
             return CockpitMaskLookup::header_unusable;
         }

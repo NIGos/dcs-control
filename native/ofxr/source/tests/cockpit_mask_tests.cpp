@@ -1968,7 +1968,12 @@ void test_ini() {
 // the export is off), each kept while a copy may still read it, and dropped
 // once the copies complete even without another acquire (drop_idle, called
 // on every xrEndFrame, generation on or off).
-void test_unusable_header_retires_all_sets(Gpu& gpu) {
+// DCS Control (0044): but the export off with the same generation (the
+// producer keeps its textures, fences and handles while off) keeps all three
+// sets opened, with nothing paired or copied, and on again they pair without
+// being imported again (every import grows the process's dedicated usage for
+// good); a generation change or another adapter retires them.
+void test_inactive_header_keeps_sets(Gpu& gpu) {
     const std::wstring suffix = test_suffix(L"retireall");
     FakeProducer producer(gpu, suffix);
     FakeDepthProducer depth(gpu, suffix, producer);
@@ -1978,64 +1983,114 @@ void test_unusable_header_retires_all_sets(Gpu& gpu) {
     options.dcs_motion = true;
     xrfg::CockpitMaskConsumer consumer;
     require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
-    std::uint64_t seq = producer.commit(9000, 255);
-    depth.commit(producer);
-    motion.commit(producer, 8990);
+    const auto commit = [&](std::int64_t time) {
+        const std::uint64_t value = producer.commit(time, 255);
+        depth.commit(producer);
+        motion.commit(producer, time - 10);
+        return value;
+    };
+    const auto set_active = [&](bool active) {
+        if (active) {
+            producer.header_.flags |= cm::header_flags::active;
+            depth.header_.flags |= cd::header_flags::active;
+            motion.header_.flags |= cmv::header_flags::active;
+        } else {
+            producer.header_.flags &= ~cm::header_flags::active;
+            depth.header_.flags &= ~cd::header_flags::active;
+            motion.header_.flags &= ~cmv::header_flags::active;
+        }
+    };
+    const auto drop_all = [&](const char* step) {
+        const ULONGLONG deadline = GetTickCount64() + 10000;
+        xrfg::CockpitMaskConsumerStats now = consumer.stats();
+        while (now.sets_retired != 0 && GetTickCount64() <= deadline) {
+            Sleep(5);
+            consumer.drop_idle();
+            now = consumer.stats();
+        }
+        require(now.sets_retired == 0, std::string(step) + ": the retired sets dropped once their copies completed");
+        return now;
+    };
+    std::uint64_t seq = commit(9000);
     auto frame = consumer.acquire(9000);
-    require(frame != nullptr && frame->depth && frame->motion, "retire all: mask, depth and motion paired");
+    require(frame != nullptr && frame->depth && frame->motion, "inactive keeps: mask, depth and motion paired");
     require(consumer.stats().sets_opened == 3 && consumer.stats().sets_retired == 0,
-        "retire all: three sets opened");
+        "inactive keeps: three sets opened");
     // The copy waits for the producer's fence: still outstanding.
     Sleep(50);
-    require(frame->ready_fence->GetCompletedValue() < frame->ready_value, "retire all: the copy is outstanding");
+    require(frame->ready_fence->GetCompletedValue() < frame->ready_value, "inactive keeps: the copy is outstanding");
 
-    // The export goes off: the header inactive.
-    producer.header_.flags &= ~cm::header_flags::active;
-    producer.publish();
+    // The export goes off, the same generation; a slot that matches a frame
+    // is still in the headers: nothing paired, nothing copied.
+    set_active(false);
+    commit(9100);
+    xrfg::CockpitMaskConsumerStats before = consumer.stats();
     require(consumer.acquire(9100) == nullptr && consumer.stats().last == xrfg::CockpitMaskLookup::header_unusable,
-        "retire all: an inactive header");
+        "inactive keeps: an inactive header gives no mask");
     xrfg::CockpitMaskConsumerStats stats = consumer.stats();
-    require(stats.sets_opened == 0 && stats.sets_retired == 3,
-        "retire all: the depth and motion sets retired with the mask's (opened " +
-            std::to_string(stats.sets_opened) + ", retired " + std::to_string(stats.sets_retired) + ")");
-    // Idle (no acquire): kept while the copy may still read them.
+    require(stats.sets_opened == 3 && stats.sets_retired == 0 && stats.inactive_kept == before.inactive_kept + 1,
+        "inactive keeps: the three sets stay opened (opened " + std::to_string(stats.sets_opened) + ", retired " +
+            std::to_string(stats.sets_retired) + ")");
+    require(stats.paired == before.paired && stats.depth_paired == before.depth_paired &&
+            stats.motion_paired == before.motion_paired,
+        "inactive keeps: nothing copied from an inactive block");
     consumer.drop_idle();
-    require(consumer.stats().sets_retired == 3 && consumer.stats().sets_dropped == 0,
-        "retire all: nothing dropped while the copy is outstanding");
+    require(consumer.stats().sets_opened == 3 && consumer.stats().sets_dropped == 0,
+        "inactive keeps: drop_idle keeps the opened sets");
 
+    // On again, the same generation: paired without another import.
+    set_active(true);
     producer.signal(seq);
     gpu.wait(frame->ready_fence.Get(), frame->ready_value);
     frame.reset();
-    // done_fence follows the copy fence on the copy queue: dropped by
-    // drop_idle alone once it lands.
-    const ULONGLONG deadline = GetTickCount64() + 10000;
-    while (true) {
-        consumer.drop_idle();
-        stats = consumer.stats();
-        if (stats.sets_retired == 0 || GetTickCount64() > deadline) {
-            break;
-        }
-        Sleep(5);
-    }
-    require(stats.sets_retired == 0 && stats.sets_dropped == 3,
-        "retire all: the three sets dropped once their copies completed, without an acquire (dropped " +
-            std::to_string(stats.sets_dropped) + ")");
-
-    // Active again: all three opened afresh, and paired.
-    producer.header_.flags |= cm::header_flags::active;
-    seq = producer.commit(9200, 255);
-    depth.commit(producer);
-    motion.commit(producer, 9100);
+    seq = commit(9200);
     auto again = consumer.acquire(9200);
-    require(again != nullptr && again->depth && again->motion && consumer.stats().sets_opened == 3,
-        "retire all: paired again once active");
+    require(again != nullptr && again->depth && again->motion, "inactive keeps: paired again once active");
     stats = consumer.stats();
-    require(stats.generations_opened == 2 && stats.depth_generations_opened == 2 &&
-            stats.motion_generations_opened == 2,
-        "retire all: each set opened again");
+    require(stats.generations_opened == 1 && stats.depth_generations_opened == 1 &&
+            stats.motion_generations_opened == 1 && stats.sets_opened == 3,
+        "inactive keeps: no set imported again for the same generation");
     producer.signal(seq);
     gpu.wait(again->ready_fence.Get(), again->ready_value);
-    std::cout << "cockpit mask: an unusable header retires the mask, depth and motion sets, dropped once copied\n";
+    again.reset();
+
+    // Off, then on with a new generation: the old sets retired, kept while a
+    // copy may still read them, dropped without another acquire.
+    set_active(false);
+    producer.publish();
+    require(consumer.acquire(9250) == nullptr && consumer.stats().sets_opened == 3,
+        "inactive keeps: off again, still kept");
+    producer.make_resources();
+    depth.header_.generation = motion.header_.generation = producer.header_.generation;
+    depth.header_.fenceHandle = motion.header_.fenceHandle = producer.header_.fenceHandle;
+    set_active(true);
+    seq = commit(9300);
+    auto fresh = consumer.acquire(9300);
+    require(fresh != nullptr && fresh->depth && fresh->motion, "inactive keeps: the new generation paired");
+    stats = consumer.stats();
+    require(stats.generations_opened == 2 && stats.depth_generations_opened == 2 &&
+            stats.motion_generations_opened == 2 && stats.sets_opened == 3,
+        "inactive keeps: a generation change imports every set again");
+    const std::uint64_t dropped = stats.sets_dropped;
+    stats = drop_all("generation change");
+    require(stats.sets_dropped == dropped + 3,
+        "inactive keeps: the old generation's three sets dropped (dropped " +
+            std::to_string(stats.sets_dropped - dropped) + ")");
+
+    // Another adapter retires all three at once (DCS Control (0043)).
+    producer.header_.adapterLuid ^= 1U;
+    producer.publish();
+    require(consumer.acquire(9400) == nullptr &&
+            consumer.stats().last == xrfg::CockpitMaskLookup::adapter_mismatch,
+        "inactive keeps: another adapter");
+    stats = consumer.stats();
+    require(stats.sets_opened == 0 && stats.sets_retired == 3,
+        "inactive keeps: another adapter retires the three sets");
+    producer.signal(seq);
+    gpu.wait(fresh->ready_fence.Get(), fresh->ready_value);
+    fresh.reset();
+    drop_all("another adapter");
+    std::cout << "cockpit mask: the export off with the same generation keeps the sets, a new one drops them\n";
 }
 
 }  // namespace
@@ -2061,7 +2116,7 @@ int main() {
         test_copy_failures_release(gpu); // DCS Control (0041)
         test_inactive_header_at_open(gpu); // DCS Control (0041)
         test_wrapped_rects(gpu); // DCS Control (0040)
-        test_unusable_header_retires_all_sets(gpu); // DCS Control (0043)
+        test_inactive_header_keeps_sets(gpu); // DCS Control (0043), (0044)
         std::cout << "cockpit mask consumer tests passed\n";
         return 0;
     } catch (const std::exception& error) {
