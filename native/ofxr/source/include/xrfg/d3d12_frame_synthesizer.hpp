@@ -182,6 +182,13 @@ struct D3D12NvidiaOpticalFlowOptions {
     D3D12OpticalFlowInputScale input_scale{
         D3D12OpticalFlowInputScale::half};
     bool bidirectional{};
+    // DCS Control (0030): [ofxr] nvidia_occlusion_aware. 0: the composition
+    // as before. 1: at a moving edge each flow vector is followed to the
+    // pixel it belongs to (two fixed-point steps where the field changes).
+    // 2: that, and where the two frames still disagree there the frame that
+    // shows the pixel (revealed: current; covered: previous) instead of the
+    // cross-fade of both.
+    std::uint32_t occlusion_aware{0};
 };
 
 // A second synthetic produced from the same pair, for a session that hands

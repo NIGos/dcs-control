@@ -149,6 +149,13 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_diag_vram(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0030). `[ofxr] nvidia_occlusion_aware`: the NVIDIA
+// composition's moving-edge handling, 0 (default), 1 or 2
+// (D3D12NvidiaOpticalFlowOptions::occlusion_aware); anything else is 0. Read
+// once per session.
+[[nodiscard]] std::uint32_t read_nvidia_occlusion_aware(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0008). `[ofxr] lazy_runtime_swapchains`: a bridged D3D11
 // session's colour swapchains hold no runtime swapchain of their own while
 // nothing is shown from it - the application renders into the bridge's

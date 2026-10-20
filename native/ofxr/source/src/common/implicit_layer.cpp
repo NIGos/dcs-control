@@ -305,6 +305,22 @@ bool read_diag_vram(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"diag_vram", false);
 }
 
+// DCS Control (0030).
+std::uint32_t read_nvidia_occlusion_aware(
+    const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return 0;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        const UINT value = GetPrivateProfileIntW(
+            L"ofxr", L"nvidia_occlusion_aware", 0, ini_path.c_str());
+        return value <= 2U ? value : 0U;
+    } catch (...) {
+        return 0;
+    }
+}
+
 bool read_lazy_runtime_swapchains(
     const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"lazy_runtime_swapchains", true);

@@ -432,12 +432,17 @@ FlowGridBounds flow_grid_bounds(
     return bounds;
 }
 
-float2 flow_for_pixel(
+// DCS Control (0030): flow_for_pixel, plus how far apart the four flow
+// vectors it interpolates are (the largest per-axis range, in full-resolution
+// pixels): how quickly the field changes here, which says whether following
+// the vector to its own endpoint (flow_fixed_point) can move the sample.
+float2 flow_for_pixel_spread(
     float2 pixel,
     uint slice,
     uint view_index,
     float value_scale,
-    bool use_nvidia_input_scale) {
+    bool use_nvidia_input_scale,
+    out float spread) {
     // The stride is zero where the backend packs eyes separately, so this
     // is the scaled coordinate on that path and the scaled coordinate plus
     // the eye offset on the stacked one.
@@ -480,8 +485,30 @@ float2 flow_for_pixel(
     float2 result = lerp(top, bottom, fraction.y) * value_scale;
     // Flow measured on a reduced input has proportionally smaller vectors.
     result /= max(flow_input_scale(), float2(1.0e-6, 1.0e-6));
+    {
+        float2 a = load_backward_flow_clamped(top_left, bounds.minimum, bounds.maximum);
+        float2 b = load_backward_flow_clamped(
+            int2(bottom_right.x, top_left.y), bounds.minimum, bounds.maximum);
+        float2 c = load_backward_flow_clamped(
+            int2(top_left.x, bottom_right.y), bounds.minimum, bounds.maximum);
+        float2 d = load_backward_flow_clamped(bottom_right, bounds.minimum, bounds.maximum);
+        float2 range = (max(max(a, b), max(c, d)) - min(min(a, b), min(c, d))) *
+            value_scale / max(flow_input_scale(), float2(1.0e-6, 1.0e-6));
+        spread = max(range.x, range.y);
+    }
     float magnitude = length(result);
     return magnitude > 512.0 ? result * (512.0 / magnitude) : result;
+}
+
+float2 flow_for_pixel(
+    float2 pixel,
+    uint slice,
+    uint view_index,
+    float value_scale,
+    bool use_nvidia_input_scale) {
+    float unused_spread;
+    return flow_for_pixel_spread(
+        pixel, slice, view_index, value_scale, use_nvidia_input_scale, unused_spread);
 }
 
 float2 forward_flow_for_pixel(
@@ -666,6 +693,188 @@ bool fast_stationary_patch(float2 pixel, uint slice, float4 current) {
         }
     }
     return stationary;
+}
+
+// DCS Control (0030): moving edges on the NVIDIA path, SynthesisFlags bit 2
+// ([ofxr] nvidia_occlusion_aware=1 or 2). The flow is a current-to-previous
+// vector attached to the CURRENT pixel, so the pixel c that lands on the
+// output pixel p at instant t solves c = p - (1 - t) * flow(c): reading the
+// flow at p itself is exact only where the field is constant, and at a moving
+// edge it puts halos (1 - t) * |flow| wide around the object.
+bool moving_edge_flag() {
+    return (SynthesisFlags & 4u) != 0u;
+}
+
+// DCS Control (0030): SynthesisFlags bit 3 ([ofxr] nvidia_occlusion_aware=2)
+// adds the occlusion choice on top of bit 2: where the two frames still
+// disagree at a moving edge the pixel is being covered or revealed, and the
+// cross-fade at the same pixel shows both frames' content at half strength
+// there (a double image); occlusion_aware_midpoint takes the frame that
+// shows the pixel instead.
+bool occlusion_choice_flag() {
+    return (SynthesisFlags & 8u) != 0u;
+}
+
+// The flow cell under a pixel, without interpolation: a neighbour probe.
+float2 flow_point(float2 pixel, uint slice, uint view_index, float value_scale) {
+    float2 scaled = flow_input_coordinate(pixel);
+    float2 packed_coordinate = float2(scaled.x, scaled.y + float(slice * PackedEyeStride));
+    FlowGridBounds bounds = flow_grid_bounds(PreviousMappings[view_index].TargetRect, slice);
+    int2 cell = clamp(
+        int2(round((packed_coordinate + 0.5) / float(FlowBlockSize) - 0.5)),
+        bounds.minimum,
+        bounds.maximum);
+    return float2(BackwardFlow.Load(int3(cell, 0))) * value_scale /
+        max(flow_input_scale(), float2(1.0e-6, 1.0e-6));
+}
+
+// How alike two samples are, 1 for the same colour, 0 for unlike or missing.
+float sample_match(CameraSample a, CameraSample b) {
+    return a.valid >= 0.5 && b.valid >= 0.5
+        ? saturate(1.0 - rgb_error(a.color, b.color) * 6.0) : 0.0;
+}
+
+// One flow cell in full-resolution pixels.
+float flow_cell_pixels() {
+    return float(FlowBlockSize) / max(flow_input_scale().x, 1.0e-6);
+}
+
+// Two fixed-point steps of c = p - (1 - t) * flow(c), from `start`, as the
+// game-motion branch does. residual: how much the last step still moved the
+// vector (near zero where it converged; at an occlusion, or where the field is
+// noise, it does not, and the caller keeps the vector at the pixel there).
+float2 flow_fixed_point(
+    float2 pixel,
+    float2 start,
+    float fraction,
+    float value_scale,
+    bool use_nvidia_cost,
+    out float residual) {
+    float2 backward = start;
+    residual = 0.0;
+    [unroll] for (uint iteration = 0; iteration < 2; ++iteration) {
+        float2 next = flow_for_pixel(
+            pixel - (1.0 - fraction) * backward, Slice, ViewIndex, value_scale, use_nvidia_cost);
+        residual = length(next - backward);
+        backward = next;
+    }
+    return backward;
+}
+
+// Where the flow midpoint fails, which frame actually shows this pixel.
+// Two candidate motions: A, the one the midpoint used, and B, the most
+// different vector within a few cells (the other side of a moving edge). A
+// motion is "consistent" when the current frame shows content with that
+// motion at its current endpoint (it is its own fixed point).
+//  - A consistent and both endpoints agree: the midpoint stands (A first,
+//    so wherever the old path was right this changes nothing).
+//  - else B consistent and agreeing: the object whose path crosses this
+//    pixel at this instant though the flow here belongs to what is behind.
+//  - else revealed (the previous endpoint is confirmed taken by the other
+//    motion): the current frame's sample alone; covered (the current
+//    endpoint is confirmed taken by the other motion): the previous frame's.
+//  - else the old composition.
+// All of it as weights, faded in by how clearly there are two motions and
+// how strongly the frames disagree, so nothing switches hard from frame to
+// frame. With the bidirectional flow its cycle check is part of flow_trust.
+float4 occlusion_aware_midpoint(
+    float2 pixel,
+    float2 backward,
+    CameraSample previous_a,
+    CameraSample current_a,
+    float disagreement_a,
+    float flow_trust,
+    float4 composed,
+    float value_scale,
+    bool use_nvidia_cost) {
+    float fraction = synthesis_fraction();
+    float cell = flow_cell_pixels();
+    float2 current_a_at = pixel - (1.0 - fraction) * backward;
+    float residual_a = length(flow_for_pixel(
+        current_a_at, Slice, ViewIndex, value_scale, use_nvidia_cost) - backward);
+    static const float2 directions[4] = {
+        float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0)};
+    float2 other = backward;
+    float split = 0.0;
+    [unroll] for (uint ring = 0; ring < 2; ++ring) {
+        float radius = cell * (ring == 0 ? 2.0 : 5.0);
+        [unroll] for (uint i = 0; i < 4; ++i) {
+            float2 probe = flow_point(pixel + directions[i] * radius, Slice, ViewIndex, value_scale);
+            float distance_to_a = length(probe - backward);
+            if (distance_to_a > split) {
+                split = distance_to_a;
+                other = probe;
+            }
+        }
+    }
+    float edge = smoothstep(1.0, 3.0, max(split, residual_a)) *
+        smoothstep(8.0 / 255.0, 16.0 / 255.0, disagreement_a);
+    float4 result = composed;
+    [branch] if (edge > 0.0) {
+        float consistent_a = current_a.valid >= 0.5
+            ? 1.0 - smoothstep(0.5, 2.0, residual_a) : 0.0;
+        float agree_a = previous_a.valid >= 0.5 && current_a.valid >= 0.5
+            ? saturate(1.0 - disagreement_a * 6.0) : 0.0;
+        float2 current_b_at = pixel - (1.0 - fraction) * other;
+        float residual_b = length(flow_for_pixel(
+            current_b_at, Slice, ViewIndex, value_scale, use_nvidia_cost) - other);
+        CameraSample previous_b = sample_previous_target(
+            pixel + fraction * other, Slice, ViewIndex);
+        CameraSample current_b = sample_current_target(current_b_at, Slice, ViewIndex);
+        float consistent_b = current_b.valid >= 0.5
+            ? 1.0 - smoothstep(0.5, 2.0, residual_b) : 0.0;
+        float agree_b = previous_b.valid >= 0.5 && current_b.valid >= 0.5
+            ? saturate(1.0 - rgb_error(previous_b.color, current_b.color) * 6.0) : 0.0;
+
+        float weight_a = consistent_a * agree_a * flow_trust;
+        float weight_b = consistent_b * agree_b * (1.0 - weight_a);
+        float remaining = saturate(1.0 - weight_a - weight_b);
+
+        // Only where something is left to explain and the flow is trusted
+        // at all: the four confirmations are most of this branch's cost.
+        float4 single = composed;
+        float certainty = 0.0;
+        [branch] if (remaining * flow_trust > 0.01) {
+            // Which frame shows it, confirmed rather than assumed: a candidate's
+            // previous endpoint is "taken" when the other motion carries what is
+            // there to the current frame (the occluder that hid it), and its
+            // current endpoint is taken when the other motion brings it there
+            // from the previous frame (the occluder that now hides it).
+            float2 previous_a_at = pixel + fraction * backward;
+            float2 previous_b_at = pixel + fraction * other;
+            float taken_previous_a = sample_match(previous_a,
+                sample_current_target(previous_a_at - other, Slice, ViewIndex));
+            float taken_previous_b = sample_match(previous_b,
+                sample_current_target(previous_b_at - backward, Slice, ViewIndex));
+            float taken_current_a = sample_match(current_a,
+                sample_previous_target(current_a_at + other, Slice, ViewIndex));
+            float taken_current_b = sample_match(current_b,
+                sample_previous_target(current_b_at + backward, Slice, ViewIndex));
+            // Revealed: the current endpoint is this motion's own, the previous
+            // one was behind the occluder: the current frame alone.
+            float revealed_a = consistent_a * taken_previous_a * (1.0 - agree_a);
+            float revealed_b = consistent_b * taken_previous_b * (1.0 - agree_b);
+            // Covered: the current endpoint is the occluder's, the previous one
+            // is not: the previous frame alone.
+            float covered_a = taken_current_a * (1.0 - taken_previous_a) * (1.0 - agree_a) *
+                (previous_a.valid >= 0.5 ? 1.0 : 0.0);
+            float covered_b = taken_current_b * (1.0 - taken_previous_b) * (1.0 - agree_b) *
+                (previous_b.valid >= 0.5 ? 1.0 : 0.0);
+            float explained = revealed_a + revealed_b + covered_a + covered_b;
+            single = (revealed_a * current_a.color + revealed_b * current_b.color +
+                covered_a * previous_a.color + covered_b * previous_b.color) / max(explained, 1.0e-4);
+            // Only as far as the flow here is trusted at all (its cost, and the
+            // cycle and endpoint checks where they run): a vector the engine
+            // could not match says nothing about which frame shows the pixel.
+            certainty = saturate(explained) * flow_trust;
+        }
+
+        float4 occlusion = weight_a * lerp(previous_a.color, current_a.color, fraction) +
+            weight_b * lerp(previous_b.color, current_b.color, fraction) +
+            remaining * lerp(composed, single, certainty);
+        result = saturate(lerp(composed, occlusion, edge));
+    }
+    return result;
 }
 
 // DCS VR Control (0010): smooth mouse cursor. DCS draws its VR cursor as a
@@ -888,6 +1097,12 @@ float4 synthesize_midpoint(
                 CameraSample previous_sample = (CameraSample)0;
                 CameraSample current_sample = (CameraSample)0;
                 bool endpoints_valid = true;
+                // DCS Control (0030): the NVIDIA flow (pose-compensated) with
+                // the moving-edge handling switched on, on an advancing pair.
+                bool moving_edge_mode = input_pose_compensated && use_nvidia_cost &&
+                    !use_game_motion_pipeline && moving_edge_flag() &&
+                    repeated_capture_flag() == 0;
+                float2 edge_backward = float2(0.0, 0.0);
                 if (use_game_motion_pipeline) {
                     // A B-to-A vector is attached to its B endpoint. Sampling
                     // it once at the desired midpoint is exact only for a
@@ -930,17 +1145,44 @@ float4 synthesize_midpoint(
                             current_endpoint, Slice, ViewIndex);
                     }
                 } else {
+                    float flow_spread = 0.0;
                     raw_backward = repeated_capture_flag() != 0
                         ? float2(0.0, 0.0)
-                        : flow_for_pixel(
+                        : flow_for_pixel_spread(
                             pixel,
                             Slice,
                             ViewIndex,
                             flow_value_scale,
-                            use_nvidia_cost);
+                            use_nvidia_cost,
+                            flow_spread);
                     float2 residual_backward = input_pose_compensated
                         ? raw_backward
                         : raw_backward - (previous_coverage.coordinate - pixel);
+                    // DCS Control (0030): follow the vector to the pixel it
+                    // belongs to where that can move the sample by more than
+                    // a quarter of a pixel: (1 - t) * |flow| times how fast the
+                    // field changes per pixel. A uniform field skips this and
+                    // is composed exactly as before.
+                    [branch] if (moving_edge_mode &&
+                        (1.0 - synthesis_fraction()) * length(residual_backward) * flow_spread >
+                            0.25 * flow_cell_pixels()) {
+                        float fixed_point_residual;
+                        float2 fixed_point = flow_fixed_point(
+                            pixel,
+                            residual_backward,
+                            synthesis_fraction(),
+                            flow_value_scale,
+                            use_nvidia_cost,
+                            fixed_point_residual);
+                        // Where it did not converge (an occlusion, or a
+                        // field that is noise there) the vector at the
+                        // pixel, as before.
+                        residual_backward = lerp(
+                            fixed_point,
+                            residual_backward,
+                            smoothstep(0.5, 2.0, fixed_point_residual));
+                    }
+                    edge_backward = residual_backward;
                     previous_sample = sample_previous_target(
                         pixel + residual_backward * synthesis_fraction(), Slice, ViewIndex);
                     current_sample = sample_current_target(
@@ -965,10 +1207,12 @@ float4 synthesize_midpoint(
                     if (use_nvidia_cost) {
                         float consistency_confidence = 1.0;
                         float cost_confidence = 1.0;
+                        float fast_confidence = 1.0;
                         if (repeated_capture_flag() == 0) {
                             if (validate_fast) {
-                                confidence *= fast_endpoint_confidence(
+                                fast_confidence = fast_endpoint_confidence(
                                     pixel, raw_backward, Slice, input_pose_compensated);
+                                confidence *= fast_confidence;
                             }
                             if (use_nvidia_bidirectional) {
                                 float2 previous_coordinate = pixel + raw_backward;
@@ -1016,6 +1260,22 @@ float4 synthesize_midpoint(
                             stable_midpoint,
                             flow_midpoint,
                             confidence));
+                        // DCS Control (0030): where the frames disagree at a
+                        // moving edge, the frame that shows the pixel instead
+                        // of the cross-fade (occlusion_aware_midpoint).
+                        [branch] if (moving_edge_mode && occlusion_choice_flag() &&
+                            disagreement > 8.0 / 255.0) {
+                            output_color = occlusion_aware_midpoint(
+                                pixel,
+                                edge_backward,
+                                previous_sample,
+                                current_sample,
+                                disagreement,
+                                fast_confidence * consistency_confidence * cost_confidence,
+                                output_color,
+                                flow_value_scale,
+                                use_nvidia_cost);
+                        }
                     } else {
                         output_color = saturate(lerp(
                             stable_midpoint,

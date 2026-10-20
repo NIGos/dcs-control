@@ -333,6 +333,12 @@ struct SynthesisParameters {
     return packed << 8U;
 }
 
+// DCS Control (0030): SynthesisFlags bits 2 and 3, the NVIDIA composition's
+// moving-edge following and occlusion choice (frame_synthesis.hlsl). Bits
+// 0-7 survive the per-output fraction updates, which keep the low byte.
+constexpr UINT kSynthesisMovingEdgeFlag = 4U;
+constexpr UINT kSynthesisOcclusionChoiceFlag = 8U;
+
 constexpr UINT kSynthesisConstantCount =
     static_cast<UINT>(sizeof(SynthesisParameters) / sizeof(UINT));
 static_assert(sizeof(CameraMapping) == sizeof(float) * 20U);
@@ -1121,6 +1127,14 @@ struct D3D12FrameSynthesizer::Impl {
     std::uint32_t next_timing_slot{};
     D3D12OpticalFlowBackend backend{D3D12OpticalFlowBackend::fidelity_fx};
     D3D12NvidiaOpticalFlowOptions nvidia_options{};
+    // DCS Control (0030): read by the NVIDIA composition only.
+    [[nodiscard]] UINT occlusion_aware_flag() const noexcept {
+        return backend == D3D12OpticalFlowBackend::nvidia && nvidia_options.occlusion_aware != 0U
+            ? (nvidia_options.occlusion_aware >= 2U
+                  ? kSynthesisMovingEdgeFlag | kSynthesisOcclusionChoiceFlag
+                  : kSynthesisMovingEdgeFlag)
+            : 0U;
+    }
     bool synthesis_enabled{};
     bool completion_unknown{};
     bool ffx_context_created{};
@@ -4137,7 +4151,8 @@ struct D3D12FrameSynthesizer::Impl {
         slot.command_list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
         SynthesisParameters parameters{};
-        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction);
+        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
+            occlusion_aware_flag(); // DCS Control (0030)
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -4370,7 +4385,8 @@ struct D3D12FrameSynthesizer::Impl {
         slot.command_list->SetPipelineState(pack_pipeline.Get());
 
         SynthesisParameters parameters{};
-        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction);
+        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
+            occlusion_aware_flag(); // DCS Control (0030)
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -4535,7 +4551,8 @@ struct D3D12FrameSynthesizer::Impl {
                 : nvidia_pack_pipeline.Get());
 
         SynthesisParameters parameters{};
-        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction);
+        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
+            occlusion_aware_flag(); // DCS Control (0030)
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -5076,7 +5093,8 @@ struct D3D12FrameSynthesizer::Impl {
         slot.command_list->SetPipelineState(pack_pipeline.Get());
 
         SynthesisParameters parameters{};
-        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction);
+        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
+            occlusion_aware_flag(); // DCS Control (0030)
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -5370,7 +5388,8 @@ struct D3D12FrameSynthesizer::Impl {
             D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
         SynthesisParameters parameters{};
-        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction);
+        parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
+            occlusion_aware_flag(); // DCS Control (0030)
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;

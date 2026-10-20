@@ -5277,6 +5277,22 @@ int main() {
             run_nvidia_fast_controls();
             return 0;
         }
+        // DCS Control (0030): the occlusion handling against the true
+        // in-between frame, and its GPU cost at a headset's resolution.
+        if (GetEnvironmentVariableA("XRFG_TEST_NVIDIA_OCCLUSION_QUALITY", nullptr, 0)) {
+            run_nvidia_occlusion_controls();
+            std::cout << "D3D12 NVIDIA occlusion quality tests passed\n";
+            return 0;
+        }
+        if (GetEnvironmentVariableA("XRFG_TEST_OCCLUSION_BENCH", nullptr, 0)) {
+            D3D12WarpFixture bench_fixture(true);
+            for (std::uint32_t level = 1; level <= 2; ++level) {
+                bench_occlusion_composition(bench_fixture, 5424, 5356, 0, level);
+                bench_occlusion_composition(bench_fixture, 5424, 5356, 1, level);
+            }
+            bench_fixture.require_no_debug_errors();
+            return 0;
+        }
         // DCS VR Control (0010): the smooth cursor on the optical-flow engine
         // alone, and its GPU cost on hardware.
         if (GetEnvironmentVariableA("XRFG_TEST_NVIDIA_CURSOR", nullptr, 0)) {
@@ -5372,6 +5388,15 @@ int main() {
                 static_cast<DWORD>(bidirectional.size()));
             nvidia_options.bidirectional = bidirectional_length == 1 &&
                 bidirectional[0] == '1';
+            // DCS Control (0030): XRFG_TEST_NVIDIA_OCCLUSION=1 or 2 runs
+            // this suite at that nvidia_occlusion_aware level.
+            std::array<char, 8> occlusion{};
+            const DWORD occlusion_length = GetEnvironmentVariableA(
+                "XRFG_TEST_NVIDIA_OCCLUSION",
+                occlusion.data(),
+                static_cast<DWORD>(occlusion.size()));
+            nvidia_options.occlusion_aware = occlusion_length == 1 && occlusion[0] >= '0' &&
+                    occlusion[0] <= '2' ? static_cast<std::uint32_t>(occlusion[0] - '0') : 0U;
             D3D12WarpFixture nvidia_fixture(true);
             // DCS VR Control (0008): the in-place history on the optical-flow
             // engine too (first: nothing below depends on it).

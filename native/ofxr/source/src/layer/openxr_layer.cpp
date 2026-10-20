@@ -5099,7 +5099,9 @@ XrResult layer_create_session_impl(
     state->nvidia_options = {
         static_cast<xrfg::D3D12NvidiaPerformancePreset>(initial_control.desired.preset),
         static_cast<xrfg::D3D12NvidiaInputScale>(initial_control.desired.scale),
-        initial_control.desired.backward};
+        initial_control.desired.backward,
+        // DCS Control (0030): fixed for the session.
+        xrfg::implicit_layer::read_nvidia_occlusion_aware(current_layer_directory())};
     // One display period of extra depth, bought with one display period of
     // latency: every synthetic is held until it is a period old, so synthesis
     // gets a period to finish instead of the gap the game leaves. On by
@@ -13147,7 +13149,8 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     }
     const xrfg::D3D12NvidiaOpticalFlowOptions options{
         static_cast<xrfg::D3D12NvidiaPerformancePreset>(control.desired.preset),
-        static_cast<xrfg::D3D12NvidiaInputScale>(control.desired.scale), control.desired.backward};
+        static_cast<xrfg::D3D12NvidiaInputScale>(control.desired.scale), control.desired.backward,
+        state->nvidia_options.occlusion_aware}; // DCS Control (0030): the session's
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||
