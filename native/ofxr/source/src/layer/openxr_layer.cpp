@@ -621,6 +621,14 @@ enum class SessionGraphicsBinding : std::int64_t {
 struct PendingApplicationFrame {
     XrTime display_time{};
     XrDuration display_period{};
+    // DCS Control (0032): under adaptive cadence (`cadence`), the frame's
+    // own cadence - its synthetics plus one, 1 at 1X - fixed at its
+    // xrWaitFrame, and the interval it was told since the frame before, in
+    // whole periods (more than its cadence: a lost slot carried, a late
+    // frame). 0 otherwise.
+    std::uint32_t frames{};
+    std::uint32_t told_periods{};
+    bool cadence{};
 };
 
 enum class GenerationQuarantineReason : std::int64_t {
@@ -1004,6 +1012,9 @@ struct ApplicationThroughput {
     // The layer's own GPU time per frame, averaged over the last frames:
     // synthesis and copy timings are harvested in bursts.
     std::array<std::int64_t, 8> layer_ring{};
+    // DCS Control (0032): of it, synthesis alone (what 1X frees), averaged
+    // the same way.
+    std::array<std::int64_t, 8> synthesis_ring{};
     // DCS VR Control (0006): the optical-flow engine waits, averaged the same
     // way; logged, never judged.
     std::array<std::int64_t, 8> optical_flow_ring{};
@@ -1766,6 +1777,47 @@ struct SessionState {
     // First synthetics handed over late in 3X, for adaptive control's status
     // (AdaptiveStats::late_leaders); taken by the xrEndFrame thread.
     std::atomic<std::uint32_t> adaptive_late_leaders{0};
+    // DCS Control (0032): adaptive cadence (`[ofxr] adaptive_cadence`, read
+    // once per session; see xrfg::latency::CadenceController). It runs while
+    // adaptive control does (cadence_running, written by the xrEndFrame
+    // thread): the session keeps 2X's shape, the controller (under
+    // adaptive_mutex) decides after each application frame the cadence the
+    // next one gets (cadence_hold: 1, 2 or 3), and the next xrWaitFrame
+    // takes it as that frame's own (PendingApplicationFrame::frames): its
+    // synthetics plus one, the periods it is handed and told, and the
+    // presenter frames the once-per-frame hold keeps it.
+    bool cadence_configured{};
+    std::atomic<bool> cadence_running{false};
+    std::atomic<std::uint32_t> cadence_hold{2};
+    xrfg::latency::CadenceController cadence_controller;
+    // The hold of the application's last release, which its display time
+    // counts from while that hold lasts (presenter_mutex). Outside adaptive
+    // cadence, frames_per_application_frame.
+    std::uint32_t application_release_frames{2};
+    // The display time the last frame was told, without the correction
+    // (presenter_mutex; 0: none, the next is anchored on the presenter's
+    // estimate), and the slots gained since - one per slot the presenter
+    // lost (the runtime skipped it, or the previous frame went out again),
+    // less what a frame queued short of its cadence - which the next frame's
+    // told time carries (see xrfg::latency::cadence_told_time).
+    XrTime cadence_told_base{};
+    std::atomic<std::int64_t> cadence_slip{0};
+    // The submissions the last application frame queued, for the admission
+    // bound (xrfg::latency::cadence_admission_bound). xrEndFrame thread.
+    std::uint32_t cadence_previous_frames{};
+    // Once a second, adaptive_throughput result=6: frames ended by their
+    // cadence (index 0: told more periods than that, 1-3: 1X, 2, 3) and
+    // changes of the controller's cadence (the xrEndFrame thread), and
+    // slots missed at 1X (the presenter's, from the runtime's predicted
+    // display times).
+    std::array<std::uint32_t, 4> cadence_frames_second{};
+    std::uint32_t cadence_changes_second{};
+    std::atomic<std::uint32_t> cadence_missed_second{0};
+    std::chrono::steady_clock::time_point cadence_status_at{};
+    // DCS Control (0032): synthesis's own GPU time, which layer_gpu_ns adds
+    // to the D3D11 bridge's copies: what 1X frees. Taken by the xrEndFrame
+    // thread.
+    std::atomic<std::int64_t> layer_synthesis_gpu_ns{0};
     // Declared after everything its thread reports into, so it is destroyed
     // (and its thread joined) before them.
     std::unique_ptr<ReadinessProbe> readiness_probe;
@@ -2247,10 +2299,13 @@ struct FrameGenerationSwapchainState {
 // that wait made a live DCS flight's synthesis read 7.4 ms for 1.5 ms of
 // shader work - pushing adaptive control towards 3X. The waits go into
 // layer_optical_flow_ns, logged beside it (adaptive_throughput result=3).
+// DCS Control (0032): and into layer_synthesis_gpu_ns, where given, the same
+// shader work again, kept apart from the D3D11 bridge's copies.
 void log_completed_nvidia_gpu_timings(
     std::atomic<std::int64_t>* layer_gpu_ns,
     std::atomic<std::int64_t>* layer_optical_flow_ns,
-    const std::shared_ptr<xrfg::D3D12FrameSynthesizer>& synthesizer) noexcept {
+    const std::shared_ptr<xrfg::D3D12FrameSynthesizer>& synthesizer,
+    std::atomic<std::int64_t>* layer_synthesis_gpu_ns = nullptr) noexcept {
     if (!synthesizer) {
         return;
     }
@@ -2281,6 +2336,9 @@ void log_completed_nvidia_gpu_timings(
             timing.total_microseconds);
         if (layer_gpu_ns != nullptr) {
             layer_gpu_ns->fetch_add(split.shader);
+        }
+        if (layer_synthesis_gpu_ns != nullptr) {
+            layer_synthesis_gpu_ns->fetch_add(split.shader);
         }
         if (layer_optical_flow_ns != nullptr) {
             layer_optical_flow_ns->fetch_add(split.optical_flow_wait);
@@ -4100,6 +4158,15 @@ create_vulkan_frame_generation_swapchains(
         }
         session->triple_switchable = false;
         // Adaptive needs the ring this just gave up.
+        // DCS Control (0032): and so does adaptive cadence (its frames of 3).
+        if (session->cadence_running.exchange(false)) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::adaptive_switch,
+                static_cast<std::int64_t>(xrfg::latency::AdaptiveReason::cadence),
+                2,
+                0,
+                0);
+        }
         if (session->adaptive_active.exchange(false)) {
             xrfg::bridge_flight_logger().event(
                 xrfg::BridgeFlightOperation::adaptive_switch,
@@ -5323,7 +5390,13 @@ XrResult layer_create_session_impl(
     // Vulkan session never takes a presenter and stays at 3X's shallow depth.
     state->triple_deep_supported =
         state->graphics_binding == SessionGraphicsBinding::d3d12;
-    if (triple_requested && triple_binding) {
+    // DCS Control (0032): adaptive cadence keeps 2X's shape, whatever
+    // triple_frame_gen says: each frame gets its own synthetics instead.
+    state->cadence_configured =
+        xrfg::implicit_layer::read_adaptive_cadence(current_layer_directory());
+    const bool cadence_requested =
+        state->cadence_configured && adaptive_requested && triple_binding;
+    if (triple_requested && triple_binding && !cadence_requested) {
         state->frames_per_application_frame = 3;
         state->deep_pipeline =
             state->deep_pipeline_configured && state->triple_deep_supported;
@@ -5355,6 +5428,19 @@ XrResult layer_create_session_impl(
             0,
             state->frames_per_application_frame,
             0);
+        // DCS Control (0032): and adaptive cadence with it.
+        if (cadence_requested) {
+            state->cadence_controller.start(
+                steady_nanoseconds(std::chrono::steady_clock::now()));
+            state->cadence_hold = 2;
+            state->cadence_running = true;
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::adaptive_switch,
+                static_cast<std::int64_t>(xrfg::latency::AdaptiveReason::cadence),
+                0,
+                state->frames_per_application_frame,
+                0);
+        }
     }
     state->display_time_corrector.mode = xrfg::latency::display_time_mode(
         state->frames_per_application_frame, state->deep_pipeline);
@@ -5723,6 +5809,10 @@ XrResult layer_wait_frame_impl(
     const bool use_continuous_presenter = continuous_presenter_active(state);
     bool use_provisional_pipelined_wait = false;
     bool forwarded_application_wait = false;
+    // DCS Control (0032): this frame's cadence under adaptive cadence (see
+    // PendingApplicationFrame::frames); 0 outside it.
+    std::uint32_t cadence_frames = 0;
+    std::uint32_t cadence_told_periods = 0;
     if (!use_continuous_presenter && state->application_frame_in_progress) {
         if (!state->application_frame_has_overlapping_wait) {
             state->application_frame_has_overlapping_wait = true;
@@ -5782,8 +5872,25 @@ XrResult layer_wait_frame_impl(
             state->presenter_stop_requested) {
             return XR_ERROR_SESSION_NOT_RUNNING;
         }
-        const XrDuration virtual_period = (state->manual_control.stop_requested() || !state->menu_enabled)
+        const bool generation_off =
+            state->manual_control.stop_requested() || !state->menu_enabled;
+        // DCS Control (0032): adaptive cadence. The frame's own cadence is
+        // the controller's decision as it stands now (cadence_hold, 1, 2 or
+        // 3): it is handed that many periods - of the display's own, the
+        // smallest reported - and told a time that many later than the frame
+        // before (below). Re-anchored whenever it starts again.
+        const bool cadence = !generation_off && state->cadence_running.load();
+        const std::uint32_t cadence_level = cadence ? state->cadence_hold.load() : 0;
+        const XrDuration cadence_period = state->presenter_display_period > 0
+            ? state->presenter_display_period
+            : state->presenter_frame_state.predictedDisplayPeriod;
+        if (!cadence) {
+            state->cadence_told_base = 0;
+        }
+        const XrDuration virtual_period = generation_off
             ? state->presenter_frame_state.predictedDisplayPeriod
+            : cadence
+            ? virtual_display_period(cadence_period, cadence_level)
             : virtual_display_period(
                 state->presenter_frame_state.predictedDisplayPeriod,
                 state->frames_per_application_frame);
@@ -5812,11 +5919,16 @@ XrResult layer_wait_frame_impl(
         // that is still this pair's; see application_release_display_time.
         XrTime presenter_anchor =
             state->presenter_frame_state.predictedDisplayTime;
-        if (state->display_time_correction_enabled &&
+        // DCS Control (0032): for as long as that release's own hold lasts,
+        // which under adaptive cadence is 1, 2 or 3 frames - with or without
+        // the correction there: it is the estimate adaptive cadence's told
+        // time is anchored on.
+        if ((state->display_time_correction_enabled || cadence) &&
             state->application_release_display_time != 0 &&
             state->presenter_frame_serial >= state->application_release_serial &&
             state->presenter_frame_serial - state->application_release_serial <
-                state->frames_per_application_frame) {
+                (cadence ? state->application_release_frames
+                         : state->frames_per_application_frame.load())) {
             presenter_anchor = state->application_release_display_time;
         }
         const XrTime anchor = add_display_duration(
@@ -5842,13 +5954,36 @@ XrResult layer_wait_frame_impl(
         // comes back.
         const XrTime ceiling = add_display_duration(anchor, virtual_period);
         XrTime virtual_time = anchor;
-        if (state->last_virtual_display_time != 0 &&
+        if (cadence) {
+            // DCS Control (0032): the display time the frame before was told
+            // (without the correction) plus this frame's periods, plus the
+            // slots the presenter lost since and less what a frame queued
+            // short of its cadence (cadence_slip): the queue is first in,
+            // first out, so the frame's real frame lands exactly there,
+            // whatever the mix of cadences. The estimate - the prediction at
+            // the release plus its periods - where there is no frame before,
+            // or the two drifted more than two periods apart (see
+            // xrfg::latency::cadence_told_time). Not the guard and the
+            // ceiling below: the drift bound is its own; the floor stands.
+            cadence_frames = cadence_level;
+            const XrTime estimate =
+                add_display_duration(presenter_anchor, virtual_period);
+            const XrTime base = static_cast<XrTime>(xrfg::latency::cadence_told_time(
+                static_cast<xrfg::latency::Nanoseconds>(state->cadence_told_base),
+                cadence_frames,
+                state->cadence_slip.exchange(0),
+                static_cast<xrfg::latency::Nanoseconds>(estimate),
+                static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
+            state->cadence_told_base = base;
+            virtual_time = add_display_duration(base, display_time_correction);
+        }
+        if (!cadence && state->last_virtual_display_time != 0 &&
             virtual_time <= state->last_virtual_display_time) {
             virtual_time = add_display_duration(
                 state->last_virtual_display_time,
                 virtual_period);
         }
-        if (virtual_time > ceiling) {
+        if (!cadence && virtual_time > ceiling) {
             xrfg::bridge_flight_logger().event(
                 xrfg::BridgeFlightOperation::virtual_clock_clamp,
                 0,
@@ -5875,6 +6010,17 @@ XrResult layer_wait_frame_impl(
         if (state->last_virtual_display_time != 0 &&
             virtual_time <= state->last_virtual_display_time) {
             virtual_time = state->last_virtual_display_time + 1;
+        }
+        // DCS Control (0032): the interval told, in whole periods, for the
+        // second's record (more than the cadence: a late frame).
+        if (cadence) {
+            cadence_told_periods = state->last_virtual_display_time != 0 &&
+                    cadence_period > 0
+                ? static_cast<std::uint32_t>(std::min<XrDuration>(
+                      (virtual_time - state->last_virtual_display_time +
+                       cadence_period / 2) / cadence_period,
+                      255))
+                : cadence_frames;
         }
         state->last_virtual_display_time = virtual_time;
         frame_state->predictedDisplayTime = virtual_time;
@@ -6000,6 +6146,9 @@ XrResult layer_wait_frame_impl(
         state->pending_frames.push_back({
             frame_state->predictedDisplayTime,
             frame_state->predictedDisplayPeriod,
+            cadence_frames, // DCS Control (0032)
+            cadence_told_periods,
+            cadence_frames != 0,
         });
         constexpr std::size_t kMaximumPendingFrameRecords = 32;
         while (state->pending_frames.size() > kMaximumPendingFrameRecords) {
@@ -8941,9 +9090,33 @@ void continuous_presenter_main(
         // application, at a time this thread does not know.
         const auto wait_returned = std::chrono::steady_clock::now();
         const bool slot_timed = !adopted_frame_state.has_value();
+        // DCS Control (0032): scanouts the runtime skipped, under adaptive
+        // cadence; recorded after the lock.
+        std::uint32_t cadence_skipped = 0;
 
         {
             std::scoped_lock lock(state->presenter_mutex);
+            // DCS Control (0032): a slot the runtime went past - its
+            // predicted display time advancing by more than a period, judged
+            // on the display's own - puts every frame still to go out a slot
+            // later (cadence_slip). And at 1X the application's frame is the
+            // only one a slot gets, so it is a missed slot: with a late
+            // hand-over (below), the miss signal a full rate has.
+            if (state->presenter_last_predicted_valid &&
+                state->presenter_display_period > 0 &&
+                state->cadence_running.load(std::memory_order_relaxed) &&
+                frame_state.predictedDisplayTime >
+                    state->presenter_last_predicted_display) {
+                const XrDuration period = state->presenter_display_period;
+                const XrDuration advance = frame_state.predictedDisplayTime -
+                    state->presenter_last_predicted_display;
+                if (advance < period * 8) {
+                    const XrDuration slots = (advance + period / 2) / period;
+                    cadence_skipped = slots > 1
+                        ? static_cast<std::uint32_t>(slots - 1)
+                        : 0U;
+                }
+            }
             state->presenter_frame_state = frame_state;
             state->presenter_frame_state.next = nullptr;
             state->presenter_frame_state_valid = true;
@@ -9038,6 +9211,14 @@ void continuous_presenter_main(
             }
         }
         state->presenter_condition.notify_all();
+        if (cadence_skipped != 0) {
+            state->cadence_slip.fetch_add(cadence_skipped);
+            if (state->adaptive_active.load() &&
+                state->cadence_hold.load(std::memory_order_relaxed) == 1) {
+                state->adaptive_missed_slots.fetch_add(cadence_skipped);
+                state->cadence_missed_second.fetch_add(cadence_skipped);
+            }
+        }
 
         // A successful runtime wait supplies the virtual application timing,
         // but do not begin a frame until there is valid composition to submit.
@@ -10606,6 +10787,12 @@ void continuous_presenter_main(
                         !request->owned_frame->skip_led
                     ? SubmissionKind::gen1
                     : SubmissionKind::gen2;
+        // DCS Control (0032): a slot with nothing fresh in it (the previous
+        // frame again) puts every frame still to go out a slot later.
+        if (!request && XR_SUCCEEDED(end_result) &&
+            state->cadence_running.load(std::memory_order_relaxed)) {
+            state->cadence_slip.fetch_add(1);
+        }
         const std::int64_t wait_to_submit = std::max<std::int64_t>(
             0,
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -10719,7 +10906,12 @@ void continuous_presenter_main(
                 wait_to_submit <= xrfg::latency::AdaptiveConfig{}.stall) {
                 if (state->frames_per_application_frame == 2 && request) {
                     // 2X: a slot that went out late is a slot missed.
+                    // DCS Control (0032): adaptive cadence's 1X as well.
                     state->adaptive_missed_slots.fetch_add(1);
+                    if (state->cadence_running.load(std::memory_order_relaxed) &&
+                        state->cadence_hold.load(std::memory_order_relaxed) == 1) {
+                        state->cadence_missed_second.fetch_add(1);
+                    }
                 } else if (submission_kind == SubmissionKind::gen1) {
                     state->adaptive_late_leaders.fetch_add(1);
                 }
@@ -10881,6 +11073,10 @@ void reset_triple_state_locked(SessionState& state) noexcept {
         state->application_served_serial = 0;
         state->application_release_display_time = 0;
         state->application_release_serial = 0;
+        // DCS Control (0032): a new presenter's slots start again from its
+        // own prediction.
+        state->cadence_told_base = 0;
+        state->cadence_slip = 0;
         // A schedule left over from a previous presenter would stall the first
         // submission of this one.
         // A display time from a previous presenter says nothing about this
@@ -11021,8 +11217,12 @@ void stop_continuous_presenter(
 // It is called after the pair is handed over, except in the deeper pipeline on
 // a D3D11 session, where it is called at admission, before the pair's
 // synthesis is queued; see presenter_hold_at_admission.
+// DCS Control (0032): `frames`, where given, is the frame's own cadence
+// under adaptive cadence (1, 2 or 3 presenter frames); 0 is the multiplier,
+// as before.
 void wait_for_presenter_pair(
-    const std::shared_ptr<SessionState>& state) noexcept {
+    const std::shared_ptr<SessionState>& state,
+    std::uint32_t frames = 0) noexcept {
     try {
         ApplicationBlockedScope blocked; // DCS VR Control (0004)
         // The pair rate does not follow this number: the application enqueues
@@ -11030,8 +11230,12 @@ void wait_for_presenter_pair(
         // three with 3X - so all it sets is the phase at which the
         // application renders. The depth is not set here either - the
         // presenter enforces it where it pops a submission.
-        const std::uint64_t kPresenterFramesPerPair =
-            state->frames_per_application_frame;
+        // DCS Control (0032): under adaptive cadence it is the frame's own
+        // cadence, so what it queued is what the presenter takes before the
+        // next release.
+        const std::uint64_t kPresenterFramesPerPair = frames != 0
+            ? frames
+            : state->frames_per_application_frame.load();
         const auto entered = std::chrono::steady_clock::now();
         std::unique_lock lock(state->presenter_mutex);
         // DCS Control (0029): bounded; past the bound the application goes
@@ -11083,6 +11287,9 @@ void wait_for_presenter_pair(
             state->application_release_display_time =
                 state->presenter_frame_state.predictedDisplayTime;
             state->application_release_serial = reached;
+            // DCS Control (0032): and how long this hold lasts.
+            state->application_release_frames =
+                static_cast<std::uint32_t>(kPresenterFramesPerPair);
         }
         // Keep the application's completion off the pop boundary; see
         // application_completion_phase. The step is decided here, under the
@@ -11090,7 +11297,10 @@ void wait_for_presenter_pair(
         std::chrono::nanoseconds release_offset{0};
         std::int64_t steer_phase_us = -1;
         std::int64_t steer_step_us = 0;
-        if (state->frames_per_application_frame > 2) {
+        if (kPresenterFramesPerPair == 1) {
+            // DCS Control (0032): adaptive cadence's 1X. The application
+            // has one period for its frame; any delay is taken from it.
+        } else if (state->frames_per_application_frame > 2) {
             // 3X is steered on synthesis readiness instead, on every
             // runtime: see triple_release.
             release_offset =
@@ -12366,7 +12576,8 @@ struct PreparedProjectionFrame {
             log_completed_nvidia_gpu_timings(
                 &state->session->layer_gpu_ns,
                 &state->session->layer_optical_flow_ns,
-                generation->synthesizer);
+                generation->synthesizer,
+                &state->session->layer_synthesis_gpu_ns); // DCS Control (0032)
             if (generation->interop) {
                 submit_result =
                     generation->interop->prepare_synthesis();
@@ -12648,12 +12859,18 @@ struct PreparedProjectionFrame {
 // the application was released for each frame, measured
 // (xrfg::latency::measured_interpolation_fraction); on it, or with no such
 // measurement, the answer is as before.
+// DCS Control (0032): `own_cadence` - a frame of adaptive cadence, whose
+// cadence `frames` is its own: off the measured interval, the fixed answer
+// k / frames. Its told interval also carries the slots the presenter lost
+// before it, which fall between earlier frames, not between this one and
+// the one before.
 [[nodiscard]] float synthetic_interpolation_fraction(
     const std::shared_ptr<SessionState>& state,
     const std::optional<ProjectionSnapshot>& previous_snapshot,
     const ProjectionSnapshot& current_snapshot,
     std::uint32_t frames = 2,
-    std::uint32_t index = 0) noexcept {
+    std::uint32_t index = 0,
+    bool own_cadence = false) noexcept {
     const float kFixedMidpoint =
         static_cast<float>(index + 1) / static_cast<float>(frames);
     const XrDuration periods_before_current =
@@ -12673,6 +12890,9 @@ struct PreparedProjectionFrame {
             frames,
             index)) {
         return *measured;
+    }
+    if (own_cadence) {
+        return kFixedMidpoint;
     }
     const XrTime interval =
         current_snapshot.display_time - previous_snapshot->display_time;
@@ -12751,6 +12971,39 @@ struct PreparedProjectionFrame {
     } catch (...) {
         output.reason = GenerationPrepareReason::exception;
         return output;
+    }
+}
+
+// DCS Control (0032): the same lookup as latest_pending_application_period
+// below (see there for why it is made this way), returning the whole record:
+// the frame's cadence with its period.
+[[nodiscard]] std::optional<PendingApplicationFrame> latest_pending_application_frame(
+    const std::shared_ptr<SessionState>& state,
+    XrTime display_time,
+    bool consume_in_submission_order) noexcept {
+    try {
+        std::scoped_lock lock(state->mutex);
+        if (consume_in_submission_order) {
+            return state->pending_frames.empty()
+                ? std::nullopt
+                : std::optional<PendingApplicationFrame>{
+                      state->pending_frames.front()};
+        }
+        if (state->pending_frames.size() == 1) {
+            return state->pending_frames.front();
+        }
+        const auto frame = std::find_if(
+            state->pending_frames.begin(),
+            state->pending_frames.end(),
+            [display_time](const PendingApplicationFrame& candidate) {
+                return candidate.display_time == display_time;
+            });
+        if (frame == state->pending_frames.end()) {
+            return std::nullopt;
+        }
+        return *frame;
+    } catch (...) {
+        return std::nullopt;
     }
 }
 
@@ -13884,6 +14137,61 @@ void reclaim_lazy_runtimes(const std::shared_ptr<SessionState>& state) noexcept 
     }
 }
 
+// DCS Control (0032): a move into or out of 1X, as adaptive_switch (the
+// reasons are xrfg::latency::AdaptiveReason 8-12): a= the level before, b=
+// after, c= the reason's figure. Never under a lock.
+void log_cadence_event(const xrfg::latency::CadenceStep& step) noexcept {
+    using xrfg::latency::AdaptiveReason;
+    using xrfg::latency::CadenceEvent;
+    AdaptiveReason reason = AdaptiveReason::none;
+    std::uint64_t figure = 0;
+    const auto us = [](xrfg::latency::Nanoseconds ns) {
+        return ns > 0 ? static_cast<std::uint64_t>(ns / 1000) : 0U;
+    };
+    switch (step.event) {
+    case CadenceEvent::one_entered:
+        reason = AdaptiveReason::one_entered;
+        figure = us(step.predicted_gpu_one);
+        break;
+    case CadenceEvent::one_left_late:
+        reason = AdaptiveReason::one_left_late;
+        figure = step.late_episodes;
+        break;
+    case CadenceEvent::one_left_slow:
+        reason = AdaptiveReason::one_left_slow;
+        figure = us(step.predicted);
+        break;
+    case CadenceEvent::one_left_scene:
+        reason = AdaptiveReason::one_left_scene;
+        break;
+    case CadenceEvent::one_left_stopped:
+        reason = AdaptiveReason::one_left_stopped;
+        break;
+    default:
+        return;
+    }
+    xrfg::bridge_flight_logger().event(
+        xrfg::BridgeFlightOperation::adaptive_switch,
+        static_cast<std::int64_t>(reason),
+        step.previous,
+        step.level,
+        figure);
+}
+
+// DCS Control (0032): a cadence step's level put in force - the next
+// xrWaitFrame takes it as its frame's cadence - with its records. The
+// display time the application is told needs no rebase for it: it follows
+// what is queued, whatever the level (see SessionState::cadence_told_base).
+// The xrEndFrame thread, no lock held.
+void apply_cadence_step(
+    SessionState& state, const xrfg::latency::CadenceStep& step) noexcept {
+    state.cadence_hold = step.level;
+    if (step.level != step.previous) {
+        ++state.cadence_changes_second;
+    }
+    log_cadence_event(step);
+}
+
 // Follows the tray's "3X Frame Gen" switch while the session runs. Called at
 // the top of the application's xrEndFrame, under frame_call_mutex, before
 // this frame is prepared.
@@ -13923,6 +14231,10 @@ void reclaim_lazy_runtimes(const std::shared_ptr<SessionState>& state) noexcept 
 //     flap record, decides nothing for the scene's settle, and then decides
 //     at once (AdaptiveFrameGenController::scene_changed).
 // The mode itself is left as it is: the new scene's own evidence moves it.
+// DCS Control (0032): adaptive cadence keeps 2X's shape. It is switched into
+// once (from 3X, the way a manual change is) and then decides frame by frame
+// (xrfg::latency::CadenceController), with no switch of multiplier; a scene
+// change leaves 1X and starts its told time from the presenter again.
 void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
     try {
         const std::int64_t gap = std::exchange(state->scene_change_gap_ns, -1);
@@ -13959,6 +14271,10 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
             xrfg::latency::restart_display_time_learning(
                 state->display_time_corrector);
             correction = state->display_time_corrector.correction;
+            // DCS Control (0032): the stall drained the queue; adaptive
+            // cadence's told time starts again from the presenter's estimate.
+            state->cadence_told_base = 0;
+            state->cadence_slip = 0;
             // DCS Control (0029): and the stall latch is re-armed, the new
             // scene's first frames in its quiet period.
             stall_rearmed = rearm_generation_stall_locked(*state);
@@ -13966,12 +14282,21 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
         if (stall_rearmed) {
             log_generation_stall_rearmed(1);
         }
+        // DCS Control (0032): adaptive cadence leaves 1X at once and starts
+        // over from 2.
+        std::optional<xrfg::latency::CadenceStep> cadence_step;
         if (state->adaptive_active.load()) {
             std::scoped_lock adaptive_lock(state->adaptive_mutex);
             was_probing = state->adaptive_controller.probing();
             state->adaptive_controller.scene_changed(now_ns);
             state->adaptive_missed_slots = 0;
             state->adaptive_late_leaders = 0;
+            if (state->cadence_running.load()) {
+                cadence_step = state->cadence_controller.scene_changed(now_ns);
+            }
+        }
+        if (cadence_step) {
+            apply_cadence_step(*state, *cadence_step);
         }
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::scene_change,
@@ -14045,9 +14370,18 @@ void apply_live_frame_multiplier(
                     adaptive ? 0U : current,
                     adaptive ? current : 0U,
                     0);
-            } else if (!adaptive || ini_triple != state->adaptive_ini_triple) {
+            } else if (!adaptive) {
                 target = ini_target;
                 reason = AdaptiveReason::manual;
+            } else if (ini_triple != state->adaptive_ini_triple) {
+                if (state->cadence_configured) {
+                    // DCS Control (0032): adaptive cadence keeps 2X's shape
+                    // whatever triple_frame_gen says; the value is only taken.
+                    state->adaptive_ini_triple = ini_triple;
+                } else {
+                    target = ini_target;
+                    reason = AdaptiveReason::manual;
+                }
             }
         }
         XrDuration period = 0;
@@ -14059,7 +14393,102 @@ void apply_live_frame_multiplier(
             std::scoped_lock lock(state->mutex);
             period = state->minimum_runtime_display_period;
         }
-        if (adaptive && target == 0) {
+        // DCS Control (0032): adaptive cadence runs while adaptive control
+        // does, in 2X's shape: started here once the session is in it (from
+        // 3X, by a switch below), stopped when adaptive control is.
+        const bool cadence_wanted = adaptive && state->cadence_configured;
+        if (!cadence_wanted && state->cadence_running.load()) {
+            xrfg::latency::CadenceStep step{};
+            {
+                std::scoped_lock adaptive_lock(state->adaptive_mutex);
+                step = state->cadence_controller.stop(now_ns);
+            }
+            state->cadence_running = false;
+            apply_cadence_step(*state, step);
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::adaptive_switch,
+                static_cast<std::int64_t>(AdaptiveReason::cadence),
+                current,
+                0,
+                0);
+        }
+        if (cadence_wanted && !state->cadence_running.load() && target == 0) {
+            if (current == 2) {
+                {
+                    std::scoped_lock adaptive_lock(state->adaptive_mutex);
+                    state->cadence_controller.start(now_ns);
+                }
+                state->cadence_hold = 2;
+                state->cadence_running = true;
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_switch,
+                    static_cast<std::int64_t>(AdaptiveReason::cadence),
+                    0,
+                    current,
+                    0);
+            } else {
+                target = 2;
+                reason = AdaptiveReason::cadence;
+            }
+        }
+        const bool cadence = state->cadence_running.load();
+        if (cadence && target == 0) {
+            // One decision per application frame; the next xrWaitFrame takes
+            // it as its frame's own cadence.
+            xrfg::latency::CadenceStep step{};
+            {
+                std::scoped_lock adaptive_lock(state->adaptive_mutex);
+                const std::uint32_t missed = state->adaptive_missed_slots.exchange(0);
+                if (missed != 0) {
+                    state->adaptive_controller.add_late(now_ns, missed);
+                    state->cadence_controller.add_late(now_ns, missed);
+                }
+                state->adaptive_controller.add_late_leaders(
+                    now_ns, state->adaptive_late_leaders.exchange(0));
+                step = state->cadence_controller.decide(
+                    now_ns, static_cast<xrfg::latency::Nanoseconds>(period));
+            }
+            apply_cadence_step(*state, step);
+            // adaptive_throughput result=6, once a second; see
+            // bridge_flight_logger.hpp.
+            if (period > 0 && now >= state->cadence_status_at) {
+                const bool first = state->cadence_status_at ==
+                    std::chrono::steady_clock::time_point{};
+                state->cadence_status_at = now + std::chrono::seconds(1);
+                const auto& frames = state->cadence_frames_second;
+                const auto field = [](std::uint64_t value) {
+                    return std::min<std::uint64_t>(value, 0xFFFFU);
+                };
+                const auto us = [](xrfg::latency::Nanoseconds ns) {
+                    return ns > 0
+                        ? std::min<std::uint64_t>(
+                              static_cast<std::uint64_t>(ns / 1000), 0xFFFFFFFFULL)
+                        : 0U;
+                };
+                const auto seconds = [](xrfg::latency::Nanoseconds ns) {
+                    return ns > 0 ? static_cast<std::uint64_t>(
+                                        ns / xrfg::latency::kSecond)
+                                  : 0U;
+                };
+                if (!first) {
+                    xrfg::bridge_flight_logger().event(
+                        xrfg::BridgeFlightOperation::adaptive_throughput,
+                        6,
+                        field(frames[1]) | (field(frames[2]) << 16) |
+                            (field(frames[3]) << 32) | (field(frames[0]) << 48),
+                        us(step.predicted) | (us(step.predicted_gpu_one) << 32),
+                        field(state->cadence_changes_second) |
+                            (field(seconds(step.backoff)) << 16) |
+                            (field(seconds(step.one_allowed_at - now_ns)) << 32) |
+                            (field(state->cadence_missed_second.exchange(0)) << 48));
+                } else {
+                    state->cadence_missed_second = 0;
+                }
+                state->cadence_frames_second = {};
+                state->cadence_changes_second = 0;
+            }
+        }
+        if (adaptive && target == 0 && !cadence) {
             std::scoped_lock adaptive_lock(state->adaptive_mutex);
             const std::uint32_t missed = state->adaptive_missed_slots.exchange(0);
             if (missed != 0) {
@@ -14137,9 +14566,13 @@ void apply_live_frame_multiplier(
                     ? state->display_time_corrector.correction
                     : 0;
             }
+            // DCS Control (0032): at adaptive cadence's 1X the multiplier
+            // is 1 (result 11).
+            const std::uint32_t shown_multiplier =
+                cadence && state->cadence_hold.load() == 1 ? 1U : current;
             xrfg::bridge_flight_logger().event(
                 xrfg::BridgeFlightOperation::latency_status,
-                static_cast<std::int64_t>(current) + (adaptive ? 10 : 0),
+                static_cast<std::int64_t>(shown_multiplier) + (adaptive ? 10 : 0),
                 stats.p90 > 0 ? static_cast<std::uint64_t>(stats.p90 / 1000) : 0U,
                 std::min<std::uint64_t>(stats.samples, 0xFFFFU) |
                     (std::min<std::uint64_t>(stats.late, 0xFFFFU) << 16) |
@@ -14276,11 +14709,22 @@ void apply_live_frame_multiplier(
             // The once-per-frame hold counts from here in the new shape.
             state->application_served_serial = state->presenter_frame_serial;
             state->application_release_display_time = 0;
+            // DCS Control (0032): and adaptive cadence's told time.
+            state->cadence_told_base = 0;
+            state->cadence_slip = 0;
         }
         clear_generation_continuity(state);
         if (adaptive) {
             std::scoped_lock adaptive_lock(state->adaptive_mutex);
-            if (reason == AdaptiveReason::manual) {
+            // DCS Control (0032): into adaptive cadence's 2X shape, which
+            // starts over as a manual choice does - and cadence with it.
+            if (reason == AdaptiveReason::cadence && target == 2) {
+                state->cadence_controller.start(now_ns);
+                state->cadence_hold = 2;
+                state->cadence_running = true;
+            }
+            if (reason == AdaptiveReason::manual ||
+                reason == AdaptiveReason::cadence) {
                 state->adaptive_controller.start(target, now_ns);
             } else {
                 // DCS VR Control (0007): with the reason, so a probe is known.
@@ -14477,15 +14921,22 @@ void sample_application_throughput(
     throughput.layer_ring[throughput.layer_next] = state.layer_gpu_ns.exchange(0);
     throughput.optical_flow_ring[throughput.layer_next] =
         state.layer_optical_flow_ns.exchange(0);
+    // DCS Control (0032).
+    throughput.synthesis_ring[throughput.layer_next] =
+        state.layer_synthesis_gpu_ns.exchange(0);
     throughput.layer_next = (throughput.layer_next + 1) % throughput.layer_ring.size();
     throughput.layer_filled =
         std::min(throughput.layer_filled + 1, throughput.layer_ring.size());
     std::int64_t layer_sum = 0;
     std::int64_t optical_flow_sum = 0;
+    std::int64_t synthesis_sum = 0;
     for (std::size_t index = 0; index < throughput.layer_filled; ++index) {
         layer_sum += throughput.layer_ring[index];
         optical_flow_sum += throughput.optical_flow_ring[index];
+        synthesis_sum += throughput.synthesis_ring[index];
     }
+    const std::int64_t synthesis_per_frame =
+        synthesis_sum / static_cast<std::int64_t>(throughput.layer_filled);
     const std::int64_t layer_per_frame =
         layer_sum / static_cast<std::int64_t>(throughput.layer_filled);
     const std::int64_t optical_flow_per_frame =
@@ -14537,6 +14988,10 @@ void sample_application_throughput(
             state.adaptive_controller.add_frame(at, cpu, gpu);
             if (projected_load >= 0.0) {
                 state.adaptive_controller.set_projected_gpu_load(at, projected_load);
+            }
+            // DCS Control (0032): the same evidence, with synthesis's part.
+            if (state.cadence_running.load()) {
+                state.cadence_controller.add_frame(at, cpu, gpu, synthesis_per_frame);
             }
         } catch (...) {
         }
@@ -14763,8 +15218,37 @@ XrResult layer_end_frame_impl(
             state->steamvr_presenter_start_requested = false;
             return wait_for_presenter_idle(state, false);
         };
+    // DCS Control (0032): under adaptive cadence, the frame's own cadence,
+    // fixed at its xrWaitFrame (PendingApplicationFrame::frames): it makes
+    // that many submissions less one synthetics, at k / N, and is held that
+    // many presenter frames once it is queued. At 1X it is shown unchanged -
+    // a prime, its frame alone - and nothing is synthesized. What it queues
+    // short of its cadence (a prime, a pass-through, a refusal), the next
+    // frame's told time gives back (cadence_slip).
+    const std::optional<PendingApplicationFrame> cadence_record =
+        use_continuous_presenter && state->cadence_running.load() &&
+                end_info != nullptr
+        ? latest_pending_application_frame(
+              state, end_info->displayTime, consume_in_submission_order)
+        : std::nullopt;
+    const bool cadence_frame =
+        cadence_record && cadence_record->cadence && cadence_record->frames != 0;
+    const bool cadence_one = cadence_frame && cadence_record->frames == 1;
+    // Its hold; 0 (the multiplier's, as before) for a frame told without one.
+    const std::uint32_t cadence_hold_frames =
+        cadence_frame ? cadence_record->frames : 0U;
+    const auto note_cadence_queued = [&](std::uint32_t queued) {
+        if (cadence_frame) {
+            state->cadence_slip.fetch_sub(
+                static_cast<std::int64_t>(cadence_record->frames) -
+                static_cast<std::int64_t>(queued));
+        }
+    };
     const auto bypass_generation =
         [&](GenerationPrepareReason reason) -> XrResult {
+            // DCS Control (0032): nothing of this frame's names a private
+            // image (the next one's admission bound under adaptive cadence).
+            state->cadence_previous_frames = 0;
             const XrResult exclusive_result = enter_presenter_exclusive();
             if (XR_FAILED(exclusive_result)) {
                 return exclusive_result;
@@ -14787,6 +15271,7 @@ XrResult layer_end_frame_impl(
                         end_info->displayTime,
                         consume_in_submission_order);
                 }
+                note_cadence_queued(0); // DCS Control (0032)
                 return XR_SUCCESS;
             }
             // DCS VR Control (0006): the application's own composition goes
@@ -14834,6 +15319,9 @@ XrResult layer_end_frame_impl(
                     end_info->displayTime,
                     consume_in_submission_order);
             }
+            // DCS Control (0032): the application's own frame, alone.
+            note_cadence_queued(
+                XR_SUCCEEDED(end_result) && !borrowed_wait_ran_out ? 1U : 0U);
             if (XR_SUCCEEDED(end_result) && !use_continuous_presenter) {
                 const XrResult start_result =
                     start_requested_pipelined_presenter(nullptr);
@@ -15015,8 +15503,10 @@ XrResult layer_end_frame_impl(
             *previous_snapshot,
             current_snapshot,
             !state->deep_pipeline);
+    // DCS Control (0032): never at adaptive cadence's 1X.
     const bool metadata_pairable =
-        latest_application_frame && previous_snapshot && snapshots_compatible;
+        latest_application_frame && previous_snapshot && snapshots_compatible &&
+        !cadence_one;
     if (previous_snapshot && !snapshots_compatible) {
         if (!projection_resource_layout_compatible(
                 *previous_snapshot,
@@ -15056,10 +15546,18 @@ XrResult layer_end_frame_impl(
     // application arrives while its previous frame's second synthetic is
     // going out, and by then only that frame's real one is outstanding - so
     // the two synthetic slots are free, as they are shallow.
+    // DCS Control (0032): under adaptive cadence the bound follows the
+    // frame's own cadence and the previous frame's submissions; see
+    // xrfg::latency::cadence_admission_bound.
     if (use_continuous_presenter) {
         const XrResult capacity_result = wait_for_presenter_capacity(
             state,
-            state->deep_pipeline && state->frames_per_application_frame <= 2
+            cadence_frame
+                ? xrfg::latency::cadence_admission_bound(
+                      metadata_pairable ? cadence_record->frames : 1U,
+                      state->cadence_previous_frames,
+                      state->deep_pipeline)
+                : state->deep_pipeline && state->frames_per_application_frame <= 2
                 ? 2
                 : 1);
         if (XR_FAILED(capacity_result)) {
@@ -15077,7 +15575,7 @@ XrResult layer_end_frame_impl(
             // the hand-over; a prime costs the presenter one frame, not two.
             // It returns without an error on a presenter failure; the enqueue
             // below is what refuses the frame.
-            wait_for_presenter_pair(state);
+            wait_for_presenter_pair(state, cadence_hold_frames); // 0032
             // DCS Control (0029): the hold ran out: pass the frame through.
             if (state->generation_stalled.load()) {
                 return bypass_stalled();
@@ -15093,7 +15591,11 @@ XrResult layer_end_frame_impl(
     // application's frame interval it changes every frame rather than being a
     // constant offset nobody would see. Alternating early and late is what
     // reads as judder.
-    const std::uint32_t frames_per_frame = state->frames_per_application_frame;
+    // DCS Control (0032): the frame's own cadence under adaptive cadence (2
+    // or 3; a 1X frame primes and makes none).
+    const std::uint32_t frames_per_frame = cadence_frame
+        ? std::max<std::uint32_t>(2U, cadence_record->frames)
+        : state->frames_per_application_frame.load();
     // DCS VR Control (0006): while the 3X late-frame skip is on, the frame's
     // first synthetic is not made - its slot re-presents the previous real
     // frame - and its one synthetic is the second, at the second's instant.
@@ -15116,7 +15618,8 @@ XrResult layer_end_frame_impl(
         previous_snapshot,
         current_snapshot,
         frames_per_frame,
-        skip_led_frame ? 1 : 0);
+        skip_led_frame ? 1 : 0,
+        cadence_frame); // DCS Control (0032)
     // 3X: the second synthetic, a period after the first and a period before
     // the real frame.
     const std::optional<float> extra_interpolation_fraction =
@@ -15126,7 +15629,8 @@ XrResult layer_end_frame_impl(
                   previous_snapshot,
                   current_snapshot,
                   frames_per_frame,
-                  1))
+                  1,
+                  cadence_frame))
             : std::nullopt;
     PreparedProjectionFrame prepared = prepare_projection_frame(
         current_snapshot,
@@ -15373,6 +15877,8 @@ XrResult layer_end_frame_impl(
         submitted_end_info ? submitted_end_info->layerCount : 0);
     const auto first_end_started = std::chrono::steady_clock::now();
     XrResult result = XR_SUCCESS;
+    // DCS Control (0032): what this frame queued for the presenter.
+    std::uint32_t cadence_queued = 0;
     if (use_continuous_presenter) {
         if (pair_ready) {
             // DCS VR Control: adaptive 2X/3X times this frame by its first
@@ -15421,6 +15927,9 @@ XrResult layer_end_frame_impl(
                 presenter_first_frame,
                 presenter_extra_frame,
                 presenter_current_frame);
+            if (XR_SUCCEEDED(result)) {
+                cadence_queued = presenter_extra_frame ? 3U : 2U; // 0032
+            }
             if (XR_SUCCEEDED(result) && !readiness.fences.empty()) {
                 state->readiness_probe->submit(std::move(readiness));
             }
@@ -15459,11 +15968,11 @@ XrResult layer_end_frame_impl(
                 // while the rate stays at two retirements per application
                 // frame and the log still reads a clean 45/s.
                 // With 3X the whole frame is three submissions.
+                // DCS Control (0032): the frame's own, under adaptive
+                // cadence.
                 result = wait_for_presenter_capacity(
                     state,
-                    state->deep_pipeline
-                        ? 3
-                        : state->frames_per_application_frame.load());
+                    state->deep_pipeline ? 3 : frames_per_frame);
             }
         } else if (presenter_first_frame) {
             catch_up_bridged_copies(state, &presenter_first_frame->info, false); // 0006
@@ -15471,6 +15980,7 @@ XrResult layer_end_frame_impl(
                 state,
                 presenter_first_frame,
                 nullptr);
+            cadence_queued = request->owned_frame ? 1U : 0U; // 0032
             if (!request->owned_frame) {
                 // Refused: the presenter never saw this frame.
                 run_private_releases(
@@ -15479,7 +15989,9 @@ XrResult layer_end_frame_impl(
             if (presenter_content_lock.owns_lock()) {
                 presenter_content_lock.unlock();
             }
-            if (state->deep_pipeline) {
+            // DCS Control (0032): and at adaptive cadence's 1X, whose hold
+            // (below) paces the application instead.
+            if (state->deep_pipeline || cadence_one) {
                 // Enqueue and return, exactly as a pair does. Waiting here
                 // blocks the application until the presenter has submitted
                 // this frame, which behind a deeper queue is most of the
@@ -15499,7 +16011,10 @@ XrResult layer_end_frame_impl(
             // DCS VR Control (0006): the application's own composition.
             catch_up_bridged_copies(state, nullptr, true, end_info);
             result = submit_borrowed_to_presenter();
+            cadence_queued =
+                XR_SUCCEEDED(result) && !borrowed_wait_ran_out ? 1U : 0U; // 0032
         }
+        note_cadence_queued(cadence_queued); // DCS Control (0032)
     } else {
         // DCS VR Control (0006): the application's own composition, or a
         // generated frame whose other layers may name a deferred swapchain.
@@ -15551,6 +16066,23 @@ XrResult layer_end_frame_impl(
     }
     if (pair_ready) {
         state->generation_steady_state_established = true;
+    }
+    // DCS Control (0032): what this frame queued, for the next frame's
+    // admission bound under adaptive cadence, and its cadence for the
+    // second's record (adaptive_throughput result=6).
+    if (use_continuous_presenter) {
+        state->cadence_previous_frames = pair_ready
+            ? (presenter_extra_frame ? 3U : 2U)
+            : presenter_first_frame ? 1U : 0U;
+        if (cadence_frame && (pair_ready || presenter_first_frame)) {
+            // Late: told more periods than its cadence, a lost slot carried.
+            const std::size_t index =
+                cadence_record->told_periods > cadence_record->frames ? 0U
+                : !pair_ready                                ? 1U
+                : presenter_extra_frame                      ? 3U
+                                                             : 2U;
+            ++state->cadence_frames_second[index];
+        }
     }
     // DCS VR Control (0006): this frame went to the runtime rewritten onto
     // the private swapchains, or it did not; the next releases copy into the
@@ -15656,6 +16188,15 @@ XrResult layer_end_frame_impl(
         return XR_FAILED(start_result) ? start_result : result;
     }
 
+    // DCS Control (0032): adaptive cadence's 1X. The frame went out alone and
+    // is held as a pair is (below), for its own cadence: one presenter frame.
+    if (use_continuous_presenter && cadence_one && presenter_first_frame &&
+        !pair_ready && XR_SUCCEEDED(result)) {
+        frame_call_lock.unlock();
+        wait_for_presenter_pair(state, 1U);
+        return result;
+    }
+
     if (!pair_ready) {
         return result;
     }
@@ -15679,9 +16220,11 @@ XrResult layer_end_frame_impl(
         // thread must not be shut out of xrWaitFrame while this waits.
         //
         // Unless this frame was already held at admission.
+        // DCS Control (0032): under adaptive cadence, for the frame's own
+        // cadence.
         frame_call_lock.unlock();
         if (!presenter_hold_at_admission(*state)) {
-            wait_for_presenter_pair(state);
+            wait_for_presenter_pair(state, cadence_hold_frames);
         }
         return result;
     }

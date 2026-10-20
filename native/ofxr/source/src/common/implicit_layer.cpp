@@ -297,6 +297,11 @@ bool read_adaptive_probe(const std::filesystem::path& module_directory) noexcept
     return read_ofxr_switch(module_directory, L"adaptive_probe", true);
 }
 
+// DCS Control (0032): off unless set to 1.
+bool read_adaptive_cadence(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"adaptive_cadence", false);
+}
+
 bool read_own_binding_queue(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"own_binding_queue", true);
 }

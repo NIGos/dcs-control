@@ -179,6 +179,20 @@ enum class BridgeFlightOperation : std::uint32_t {
     // turned on (a=0) or off (b=0). a= the multiplier before, b= after, c= the
     // p90 in microseconds that decided it (0004: of max(CPU, GPU) per
     // application frame, see adaptive_throughput; 0 when not measured).
+    // 6 (0007) a probe of 2X, 7 (0007) the probe failed.
+    // DCS Control (0032), adaptive cadence (`[ofxr] adaptive_cadence`), where
+    // a and b are cadence levels (1 = 1X, 2 = the 2/3 cadence):
+    //   8  2 -> 1X: a=2 b=1, c= the p90 GPU time at 1X (GPU less synthesis)
+    //      that let it in, us
+    //   9  1X -> 2 on missed slots: a=1 b=2, c= the missed-slot episodes in
+    //      the last second
+    //   10 1X -> 2 on work: a=1 b=2, c= the p90 of max(CPU, GPU) over the
+    //      last half second, us (over 95% of the period)
+    //   11 1X -> 2 on a scene change: a=1 b=2 c=0
+    //   12 1X -> 2 because adaptive cadence stopped: a=1 b=2 c=0
+    //   13 adaptive cadence turned on (a=0, b= the multiplier, 2) or off
+    //      (a= the multiplier, b=0); or, a=3 b=2, the switch into its 2X
+    //      shape from 3X.
     adaptive_switch,
     // DCS VR Control. Once a second while the presenter runs: result= the
     // frame multiplier, plus 10 under adaptive control; a= the p90 over that
@@ -186,11 +200,15 @@ enum class BridgeFlightOperation : std::uint32_t {
     // application frame (see adaptive_throughput), in microseconds, 0
     // without samples; b= judged frames in bits 0-15, missed slots in bits
     // 16-31; c= the display time correction in microseconds.
+    // DCS Control (0032): under adaptive cadence the multiplier is 2 (its
+    // shape; the frames' own cadences are in adaptive_throughput result=6),
+    // and 1 at 1X: result 11.
     latency_status,
     // DCS VR Control. The display time the application is told moved: result=
     // the median residual that moved it, real presentation minus told, in
     // microseconds (signed); a= the correction before, b= after, both in
-    // microseconds; c= the shape (0 2X, 1 2X deep, 2 3X).
+    // microseconds; c= the shape (0 2X, 1 2X deep, 2 3X; 3-6 3X with 1-4
+    // deeper-pipeline slots; DCS Control 0032: 7 adaptive cadence's 1X).
     display_time_correction,
     // DCS VR Control (0004). Once a second under adaptive control, beside
     // latency_status, over the same second; all times p90s in microseconds,
@@ -226,6 +244,17 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     latest scheduler sample: a= this process's busiest engine, b= the
     //     adapter's busiest engine (every process), c= the adapter's load
     //     projected to 2X (see projected_gpu_load_at_double_rate).
+    //   result=6 (DCS Control 0032), once a second under adaptive cadence
+    //     (xrfg::latency::CadenceController), over that second: a=
+    //     application frames queued by their own cadence, 16 bits each: 1X
+    //     (bits 0-15), 2 (16-31), 3 (32-47), and late - told more periods
+    //     after the frame before than its cadence, a slot the presenter lost
+    //     carried (48-63); b= the controller's prediction at the last frame,
+    //     p90 of max(CPU, GPU) in us (bits 0-31), and the p90 GPU time at 1X
+    //     (GPU less synthesis), us (32-63); c= changes of the controller's
+    //     cadence (bits 0-15), the 1X backoff in force in seconds (16-31),
+    //     seconds until 1X may next be entered (32-47), and slots missed at
+    //     1X - scanouts the runtime skipped and late hand-overs (48-63).
     adaptive_throughput,
     // DCS VR Control (0006). The presenter's submissions timed from the
     // return of the runtime's xrWaitFrame for their slot to the call into the

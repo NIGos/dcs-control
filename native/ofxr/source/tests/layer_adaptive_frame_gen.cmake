@@ -64,3 +64,13 @@ string(REGEX MATCH "op=adaptive_switch result=[23] dur_us=0 a=2 b=3 c=[0-9]+" up
 if(upshift STREQUAL "")
     message(FATAL_ERROR "No 2X -> 3X adaptive switch for a slow or late application")
 endif()
+# DCS Control (0032): without `adaptive_cadence=1` (no key, or 0) adaptive
+# cadence never runs: whole-mode 2X/3X as before.
+string(REGEX MATCH "op=adaptive_switch result=(8|9|1[0-3]) " cadence "${contents}")
+if(NOT cadence STREQUAL "")
+    message(FATAL_ERROR "Adaptive cadence ran without adaptive_cadence=1: ${cadence}")
+endif()
+string(FIND "${contents}" "op=adaptive_throughput result=6 " cadence_status)
+if(NOT cadence_status EQUAL -1)
+    message(FATAL_ERROR "An adaptive cadence record without adaptive_cadence=1")
+endif()

@@ -967,6 +967,28 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-frame-gen"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_frame_gen.cmake")
         set_tests_properties(xrfg_layer_adaptive_frame_gen PROPERTIES TIMEOUT 120)
+        # DCS Control (0032): the same with `adaptive_cadence=0` written out:
+        # whole-mode 2X/3X exactly as with no key.
+        add_test(
+            NAME xrfg_layer_adaptive_frame_gen_cadence_off
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DADAPTIVE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive_cadence_off.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-frame-gen-cadence-off"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_frame_gen.cmake")
+        set_tests_properties(xrfg_layer_adaptive_frame_gen_cadence_off PROPERTIES TIMEOUT 120)
+        # DCS Control (0032): adaptive cadence - each application frame's own
+        # synthetics, alternating one and two, in 2X's shape.
+        add_test(
+            NAME xrfg_layer_adaptive_cadence
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive_cadence.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-cadence"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_cadence.cmake")
+        set_tests_properties(xrfg_layer_adaptive_cadence PROPERTIES TIMEOUT 120)
         # DCS VR Control (0004): adaptive control judges throughput, not
         # pipeline latency. An application whose frames take far longer end to
         # end than either its CPU or its GPU needs per frame goes to 2X; one

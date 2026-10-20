@@ -136,6 +136,16 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_adaptive_probe(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0032). `[ofxr] adaptive_cadence`: under adaptive_frame_gen=1,
+// the session keeps 2X's shape and each application frame gets the
+// synthetics its own interval needs - one or two - instead of one
+// multiplier for seconds at a time, and an application with room to spare
+// at the full rate is shown unchanged (1X); see
+// xrfg::latency::CadenceController. Off unless set to 1. Read once per
+// session.
+[[nodiscard]] bool read_adaptive_cadence(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0007). `[ofxr] own_binding_queue`: a D3D11 session the
 // bridge took over hands every runtime a queue of the layer's own, as it
 // always did on SteamVR, so a submission waits on the GPU only for what it

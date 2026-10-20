@@ -268,6 +268,18 @@ int g_late_gpu_ms = 0;
 bool g_presenter_stall_mode = false;
 std::atomic<int> g_presenter_stall_ms{0};
 constexpr int kPresenterStallMs = 2500;
+// dcs-cadence (DCS Control, 0032): dcs-latency's shape under adaptive cadence
+// (`adaptive_frame_gen=1`, `adaptive_cadence=1` in the ini beside the layer):
+// a frame that holds two periods (9 ms of render), then stretches of one
+// that needs three (24 ms) and of the light one again, alternating. The
+// session must stay in 2X's shape while every application frame gets the
+// synthetics its own interval needs: between two real frames shown, as many
+// synthetics as display periods less one between the times they were told,
+// one or two, both many times over; real frames shown at the time they were
+// told through the changes; nothing re-presented, nothing out of order.
+// Then light long enough for 1X - its frames shown alone, no synthetic - and
+// heavy until it leaves. layer_adaptive_cadence.cmake checks the flight log.
+bool g_cadence_mode = false;
 // dcs-throughput-down / dcs-throughput-gpu (DCS VR Control, 0004):
 // dcs-adaptive's shape, starting in 3X, with the application's CPU and GPU
 // time per frame set apart - CPU by a sleep from the frame's start, GPU by a
@@ -2550,7 +2562,8 @@ int main(int argc, char** argv) {
             "d3d11-bridge-acquire-ahead|d3d11-bridge-unsubmitted|"
             "d3d11-bridge-fallback|dcs-late-skip|dcs-triple-deep|"
             "dcs-triple-deep-jitter|dcs-triple-deep-quad|dcs-triple-scenes|"
-            "dcs-adaptive-scenes|dcs-presenter-stall|dcs-triple-shrink]\n";
+            "dcs-adaptive-scenes|dcs-presenter-stall|dcs-triple-shrink|"
+            "dcs-cadence]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2583,6 +2596,8 @@ int main(int argc, char** argv) {
         // DCS Control (0029).
         g_presenter_stall_mode =
             argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0;
+        // DCS Control (0032).
+        g_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence") == 0;
     }
     {
         const bool throughput_down =
@@ -2597,6 +2612,7 @@ int main(int argc, char** argv) {
     }
     g_display_latency_mode = g_adaptive_latency_mode || g_late_skip_mode ||
         g_triple_deep_mode || g_scenes_mode || g_presenter_stall_mode ||
+        g_cadence_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
     g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
@@ -4284,7 +4300,7 @@ int main(int argc, char** argv) {
         // to reach its depth first, then until it has.
         const int kOverlappingFrames =
             (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode ||
-             g_scenes_mode || g_presenter_stall_mode) ? 0
+             g_scenes_mode || g_presenter_stall_mode || g_cadence_mode) ? 0
             : g_display_latency_mode
                 ? (g_frames_per_application_frame > 2 ? 300 : 160)
                 : 8;
@@ -4296,7 +4312,7 @@ int main(int argc, char** argv) {
         int settle_frames = 0;
         if (g_display_latency_mode && !g_adaptive_latency_mode &&
             !g_late_skip_mode && !g_triple_deep_mode && !g_scenes_mode &&
-            !g_presenter_stall_mode) {
+            !g_presenter_stall_mode && !g_cadence_mode) {
             settle_frames = run_until_settled(kSettleBound);
         }
         // dcs-triple-deep (0007): 14 s of a steady application, the last 8
@@ -4498,6 +4514,64 @@ int main(int argc, char** argv) {
                 kFakeDisplayPeriod * 3;
             g_simulated_render_ms = 0;
         }
+        // dcs-cadence (0032): light (two periods), then heavy and light in
+        // turn, then light until the told time has settled. Where the
+        // alternation starts and ends in the records, and the cadences the
+        // application was handed (its predictedDisplayPeriod).
+        std::size_t cadence_from = 0;
+        std::size_t cadence_to = 0;
+        std::array<std::uint32_t, 4> cadence_handed{};
+        int cadence_settle_frames = 0;
+        bool cadence_one_seen = false;
+        bool cadence_one_left = false;
+        if (g_cadence_mode) {
+            constexpr int kLightUs = 0;
+            constexpr int kHeavyUs = 24'000;
+            const auto cadence_frame = [&](int render_us) {
+                g_simulated_render_us = render_us;
+                sequence_succeeded = sequence_succeeded && run_frame(true);
+                const XrDuration handed = pending.predictedDisplayPeriod / kFakeDisplayPeriod;
+                if (handed >= 1 && handed <= 3) {
+                    ++cadence_handed[static_cast<std::size_t>(handed)];
+                }
+            };
+            for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                cadence_frame(kLightUs);
+            }
+            cadence_from = scene_mark();
+            for (int stretch = 0; sequence_succeeded && stretch < 6; ++stretch) {
+                for (int index = 0; sequence_succeeded && index < 50; ++index) {
+                    cadence_frame(stretch % 2 == 0 ? kHeavyUs : kLightUs);
+                }
+            }
+            // 1X: light for its five clean seconds (twelve at most), two
+            // seconds in it, then heavy until it leaves.
+            const auto one_until =
+                std::chrono::steady_clock::now() + std::chrono::seconds(12);
+            while (sequence_succeeded &&
+                   pending.predictedDisplayPeriod != kFakeDisplayPeriod &&
+                   std::chrono::steady_clock::now() < one_until) {
+                cadence_frame(kLightUs);
+            }
+            cadence_one_seen = pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+            const auto one_held =
+                std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (sequence_succeeded && cadence_one_seen &&
+                   std::chrono::steady_clock::now() < one_held) {
+                cadence_frame(kLightUs);
+            }
+            for (int index = 0; sequence_succeeded && cadence_one_seen && index < 300 &&
+                 pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+                 ++index) {
+                cadence_frame(kHeavyUs);
+            }
+            cadence_one_left = cadence_one_seen &&
+                pending.predictedDisplayPeriod != kFakeDisplayPeriod;
+            cadence_to = scene_mark();
+            g_simulated_render_us = kLightUs;
+            cadence_settle_frames = run_until_settled(kSettleBound);
+            g_simulated_render_us = 0;
+        }
         sequence_succeeded = sequence_succeeded &&
             XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) &&
             capture_fresh_application_image() &&
@@ -4582,6 +4656,139 @@ int main(int argc, char** argv) {
                       << " ms, GPU " << g_throughput_gpu_ms << " ms per frame, "
                       << (adaptive_downshift_seen ? "3X -> 2X" : "held 3X") << " after "
                       << throughput_frames << " frames\n";
+            return EXIT_SUCCESS;
+        }
+        if (g_cadence_mode) {
+            // 0032: over the alternation, between every two real frames
+            // shown, as many synthetics as display periods less one between
+            // the times they were told - one and two, each many times over,
+            // changing back and forth - and no real frame re-presented, no
+            // slot empty, nothing out of order; the told time exact at the
+            // end, and on nearly every real frame through the changes.
+            std::vector<EndFrameRecord> records;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                records = g_end_records;
+            }
+            std::vector<std::pair<float, XrTime>> told;
+            {
+                std::scoped_lock lock(g_told_mutex);
+                told = g_told_by_pose;
+            }
+            const auto told_for = [&](float pose_x) -> XrTime {
+                for (const auto& [pose, time] : told) {
+                    if (pose == pose_x) {
+                        return time;
+                    }
+                }
+                return -1;
+            };
+            std::size_t unordered = 0;
+            XrTime last_told = 0;
+            for (const EndFrameRecord& record : records) {
+                if (record.layer_count == 0 ||
+                    (record.target != SubmittedTarget::current &&
+                     record.target != SubmittedTarget::synthetic)) {
+                    continue;
+                }
+                const XrTime time = told_for(record.poses[0].position.x);
+                if (time >= 0) {
+                    unordered += time < last_told ? 1U : 0U;
+                    last_told = std::max(last_told, time);
+                }
+            }
+            std::size_t repeats = 0;
+            std::size_t empty = 0;
+            std::size_t pairs = 0;
+            std::size_t mismatched = 0;
+            std::size_t told_off = 0;
+            std::array<std::size_t, 4> by_synthetics{};
+            std::size_t cadence_changes = 0;
+            std::uint32_t previous_synthetics = 0;
+            XrTime previous_real_told = -1;
+            std::uint32_t synthetics = 0;
+            std::ostringstream mismatches;
+            const std::size_t end = std::min(cadence_to, records.size());
+            for (std::size_t index = cadence_from; index < end; ++index) {
+                const EndFrameRecord& record = records[index];
+                if (record.layer_count == 0) {
+                    ++empty;
+                    continue;
+                }
+                if (record.target == SubmittedTarget::synthetic) {
+                    ++synthetics;
+                    continue;
+                }
+                if (record.target != SubmittedTarget::current) {
+                    continue;
+                }
+                if (index > 0 && records[index - 1].target == SubmittedTarget::current &&
+                    records[index - 1].poses[0].position.x == record.poses[0].position.x) {
+                    ++repeats;
+                    continue;
+                }
+                const XrTime time = told_for(record.poses[0].position.x);
+                told_off += time != record.display_time ? 1U : 0U;
+                if (previous_real_told >= 0 && time > previous_real_told) {
+                    const XrDuration periods = (time - previous_real_told) / kFakeDisplayPeriod;
+                    ++pairs;
+                    if (periods < 1 || static_cast<XrDuration>(synthetics) != periods - 1) {
+                        ++mismatched;
+                        if (mismatched <= 8) {
+                            mismatches << ' ' << periods << '/' << synthetics;
+                        }
+                    } else {
+                        ++by_synthetics[std::min<std::size_t>(synthetics, 3)];
+                        cadence_changes += previous_synthetics != 0 &&
+                                previous_synthetics != synthetics
+                            ? 1U
+                            : 0U;
+                        previous_synthetics = synthetics;
+                    }
+                }
+                previous_real_told = time;
+                synthetics = 0;
+            }
+            const XrDuration multiplier =
+                pending.predictedDisplayPeriod / kFakeDisplayPeriod;
+            const bool settled = settled_exact();
+            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                violations == 0 && unordered == 0 && repeats == 0 && empty == 0 &&
+                pairs >= 150 && mismatched == 0 && by_synthetics[1] >= 40 &&
+                by_synthetics[2] >= 40 && cadence_changes >= 5 &&
+                // 1X: entered, its frames shown alone, and left again.
+                cadence_one_seen && cadence_one_left && by_synthetics[0] >= 30 &&
+                cadence_handed[1] >= 30 &&
+                told_off * 10 <= pairs && settled &&
+                cadence_settle_frames < kSettleBound && multiplier == 2 &&
+                cadence_handed[2] >= 40 && cadence_handed[3] >= 40 &&
+                g_waited_display_times.empty() && !g_begun_display_time;
+            std::ostringstream summary;
+            summary << "pairs " << pairs << " with none (1X) " << by_synthetics[0]
+                    << ", one synthetic " << by_synthetics[1]
+                    << ", two " << by_synthetics[2] << ", changes " << cadence_changes
+                    << ", mismatched " << mismatched << ", told off " << told_off
+                    << ", repeats " << repeats << ", empty " << empty
+                    << ", handed 1/2/3 " << cadence_handed[1] << '/' << cadence_handed[2]
+                    << '/' << cadence_handed[3] << ", 1X entered " << cadence_one_seen
+                    << " left " << cadence_one_left
+                    << ", settled after " << cadence_settle_frames;
+            if (!valid) {
+                std::cerr << "DCS cadence validation failed: sequence="
+                          << sequence_succeeded << " teardown=" << teardown_succeeded
+                          << " promoted=" << presenter_seen
+                          << " violations=" << violations
+                          << " unordered=" << unordered
+                          << " settled=" << settled
+                          << " multiplier=" << multiplier
+                          << " records=" << records.size()
+                          << " marks=" << cadence_from << '/' << cadence_to << "; "
+                          << summary.str() << "; first mismatches (periods/synthetics):"
+                          << mismatches.str() << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << "OpenXR DCS adaptive cadence test passed: " << summary.str()
+                      << '\n';
             return EXIT_SUCCESS;
         }
         if (g_scenes_mode) {
