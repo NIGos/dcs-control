@@ -45,7 +45,9 @@
 #include <functional>
 #include <fstream>
 #include <iostream>
+#include <iterator> // DCS Control (0053)
 #include <limits>
+#include <map> // DCS Control (0053)
 #include <memory>
 #include <stdexcept>
 #include <string>

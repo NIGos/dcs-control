@@ -25,6 +25,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string> // DCS Control (0053)
 
 namespace xrfg {
 
@@ -124,6 +125,70 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+};
+
+// DCS Control (0053): `[diagnostics] hud_capture=N`, a developer's diagnostic
+// (D3D12HudCaptureOptions): the region of a stereo eye image a HUD capture
+// reads back, and where it came from. It is 0049's own: the eye's symbology
+// windows (periphery 1:1, focus through focus_rect) as hud_pass_rect maps
+// them without a rotation (2 pixels around), the union over the frames that
+// carry it; read from the frame's symbology (hud_symbology on) or, without
+// it, from the block's header alone (HudSymbologyWindowReader: no texture
+// opened, no heartbeat stored); with no block a centred square.
+enum class HudCaptureSource : std::uint32_t {
+    pair = 0,         // the pair's own frames' symbology (0049, hud_symbology on)
+    block_frame = 1,  // the block's slot of the current frame (read only)
+    block_newest = 2, // the block's newest slot with a layout (none of this frame)
+    fallback = 3,     // no block: a centred kHudCaptureFallbackSide square
+};
+inline constexpr std::uint32_t kHudCaptureFallbackSide = 1024;
+
+// Eye `eye`'s region in its eye image (width x height, eye pixels from its
+// top left); false where that eye has nothing present (or no focus layout).
+[[nodiscard]] bool hud_capture_eye_region(const D3D12HudSymbology& symbology, std::uint32_t eye,
+    std::uint32_t width, std::uint32_t height, HudImageRect& region) noexcept;
+// The fallback: a centred side x side square, clamped to the image.
+[[nodiscard]] HudImageRect hud_capture_fallback_region(
+    std::uint32_t width, std::uint32_t height, std::uint32_t side = kHudCaptureFallbackSide) noexcept;
+// The smallest rectangle holding both (an empty one is ignored).
+[[nodiscard]] HudImageRect hud_capture_union(const HudImageRect& a, const HudImageRect& b) noexcept;
+// The symbology of slot `slot` of a symbology header (dcsvr_symbology::Header,
+// read with its seqlock): the views present by consumer rule 1 and 0049's own
+// checks, the eyes' focus rects; nothing else is read. False: no view and no
+// eye usable.
+[[nodiscard]] bool hud_symbology_from_header(const void* header, int slot, D3D12HudSymbology& symbology) noexcept;
+// Local\DcsVrSymbology_v1 with the suffix in DCSVR_PERCEPTION_SHM_SUFFIX (as
+// CockpitMaskConsumer's suffix_from_environment).
+[[nodiscard]] std::wstring hud_symbology_block_name_from_environment();
+
+// DCS Control (0053): the symbology block's windows, read only: the mapping
+// opened FILE_MAP_READ (looked for at most once a second while missing), the
+// header copied with the same seqlock read 0049 uses, never a heartbeat.
+class HudSymbologyWindowReader final {
+public:
+    explicit HudSymbologyWindowReader(std::wstring name) noexcept;
+    ~HudSymbologyWindowReader();
+    HudSymbologyWindowReader(const HudSymbologyWindowReader&) = delete;
+    HudSymbologyWindowReader& operator=(const HudSymbologyWindowReader&) = delete;
+
+    struct Result {
+        // false: no block, a header that is not this process's active one,
+        // or no slot with a focus layout; the caller falls back.
+        bool block{};
+        HudCaptureSource source{HudCaptureSource::fallback};
+        std::uint64_t seq{};
+        std::uint32_t generation{};
+        D3D12HudSymbology symbology{};
+    };
+    // The slot of `display_time` (XrTime; 0 unknown), else the newest slot
+    // with a focus layout.
+    [[nodiscard]] Result read(std::int64_t display_time) noexcept;
+
+private:
+    std::wstring name_;
+    void* mapping_{};
+    const void* view_{};
+    std::uint64_t next_open_ms_{};
 };
 
 }  // namespace xrfg

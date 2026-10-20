@@ -748,6 +748,16 @@ void BridgeFlightLogger::initialize(
         if (frame_records_.load(std::memory_order_relaxed)) {
             g_frame_hold_timing.store(true, std::memory_order_relaxed);
         }
+        // DCS Control (0053): the developer's HUD captures, with logging only.
+        hud_capture_.store(
+            std::min<UINT>(
+                GetPrivateProfileIntW(
+                    kConfigurationSection,
+                    L"hud_capture",
+                    0,
+                    config_path.c_str()),
+                10000U),
+            std::memory_order_relaxed);
         event(
             BridgeFlightOperation::logger,
             XRFG_IMPLEMENTATION_VERSION,
@@ -765,6 +775,7 @@ void BridgeFlightLogger::shutdown() noexcept {
             return;
         }
         frame_records_.store(false, std::memory_order_relaxed); // 0048
+        hud_capture_.store(0, std::memory_order_relaxed); // 0053
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
         event(BridgeFlightOperation::logger, 0);
         Impl& impl = *impl_;

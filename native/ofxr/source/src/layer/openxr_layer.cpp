@@ -3361,12 +3361,33 @@ struct SynthesisInitializeRecord {
     std::uint32_t array_size{};
 };
 
+// DCS Control (0053): `[diagnostics] hud_capture=N` (a developer key, with the
+// flight log on): a new synthesizer's HUD captures go next to the log, N per
+// eye for the whole process (one budget shared by every synthesizer).
+void configure_hud_capture(xrfg::D3D12FrameSynthesizer& synthesizer) noexcept {
+    const std::uint32_t limit = xrfg::bridge_flight_logger().hud_capture();
+    if (limit == 0) {
+        return;
+    }
+    try {
+        static const auto budget = std::make_shared<xrfg::D3D12HudCaptureBudget>();
+        xrfg::D3D12HudCaptureOptions options{};
+        options.directory = xrfg::bridge_flight_logger().log_path().parent_path();
+        options.limit = limit;
+        options.budget = budget;
+        static_cast<void>(synthesizer.set_hud_capture(options));
+    } catch (...) {
+    }
+}
+
 // DCS VR Control (0010): turns the smooth cursor on for a new synthesizer when
 // the ini asks for it, with the game's own cursor images (loaded once a
 // session; see load_dcs_cursor_templates). Logged as smooth_cursor result=2.
+// DCS Control (0053): every new synthesizer passes here: its HUD captures too.
 void configure_smooth_cursor(
     SessionState& session,
     xrfg::D3D12FrameSynthesizer& synthesizer) noexcept {
+    configure_hud_capture(synthesizer); // DCS Control (0053)
     if (!session.smooth_cursor) {
         return;
     }

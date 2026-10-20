@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string> // DCS Control (0053)
 #include <vector>
 
 namespace xrfg {
@@ -123,6 +124,38 @@ struct D3D12SmoothCursorOptions {
     std::filesystem::path capture_directory;
     std::uint32_t capture_limit{8};
     std::uint32_t capture_interval_ms{5000};
+};
+
+// DCS Control (0053): `[diagnostics] hud_capture=N`, a developer's diagnostic
+// for measuring HUD smear (hud_symbology on against off). Shared by every
+// synthesizer of the process (both eyes, recreated swapchains): how many
+// sets each eye has taken and when its last one was.
+struct D3D12HudCaptureBudget {
+    std::mutex mutex;
+    std::array<std::uint32_t, 2> taken{};
+    std::array<std::uint64_t, 2> last_milliseconds{};
+};
+
+// DCS Control (0053): with limit != 0, the first `limit` synthesized outputs
+// per eye that have a HUD window, at most one per eye every interval_ms, are
+// read back with the same region of their two real frames (as the synthesis
+// gets them, before any HUD removal) and written to `directory` as 24-bit
+// BMPs of the bytes as stored:
+// hud-<pid>-<eye>-<displayTimeNs>-k<k>of<N>-sym<0|1>-<synth|prev|cur>.bmp
+// (k the set's number for that eye, N = limit, sym = hud_symbology; a format
+// that is not 8-bit RGBA / BGRA is written as .raw) and -info.txt; one
+// cockpit_mask result=21 flight-log record per set. The region: 0049's
+// windows of the eye (xrfg/hud_symbology.hpp), from the pair's symbology or
+// the block's header read alone (block_name; empty: the environment's), else
+// a centred 1024 square. The copies ride the pair's own list into one
+// readback buffer, mapped once its fence passed; the files are written on a
+// thread of their own. limit 0: nothing at all.
+struct D3D12HudCaptureOptions {
+    std::filesystem::path directory;
+    std::uint32_t limit{};
+    std::uint32_t interval_ms{500};
+    std::wstring block_name;
+    std::shared_ptr<D3D12HudCaptureBudget> budget;
 };
 
 // Running totals since set_smooth_cursor. The GPU counts are as of the latest
@@ -417,6 +450,10 @@ public:
         std::int32_t x, std::int32_t y, std::uint64_t milliseconds) noexcept;
     [[nodiscard]] HRESULT smooth_cursor_stats(
         D3D12SmoothCursorStats* stats) noexcept;
+    // DCS Control (0053): the HUD captures (D3D12HudCaptureOptions); any
+    // time, from the next pair on. A limit of 0 turns them off.
+    [[nodiscard]] HRESULT set_hud_capture(
+        const D3D12HudCaptureOptions& options) noexcept;
     // DCS Control (0031): the cockpit mask of the frame the next submission
     // captures (submit_prime or submit_pair; null: none), from
     // CockpitMaskConsumer. A pair whose current frame has one composes the

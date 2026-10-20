@@ -563,6 +563,8 @@ int main(int argc, char** argv) {
             off.initialize(off_directory);
             require(off.enabled() && !off.frame_records(),
                 "frame records: on with frame_records=0");
+            // DCS Control (0053): no hud_capture key, no HUD captures.
+            require(off.hud_capture() == 0, "hud capture: on without the key");
             off.shutdown();
 
             const fs::path no_log_directory = temporary.path / "frames-no-log";
@@ -571,11 +573,13 @@ int main(int argc, char** argv) {
                 no_log_directory / "ofxr_bridge.ini",
                 "[diagnostics]\r\n"
                 "logging_enabled=0\r\n"
-                "frame_records=1\r\n");
+                "frame_records=1\r\n"
+                "hud_capture=3\r\n"); // DCS Control (0053)
             xrfg::BridgeFlightLogger no_log;
             no_log.initialize(no_log_directory);
             require(!no_log.enabled() && !no_log.frame_records(),
                 "frame records: on with logging off");
+            require(no_log.hud_capture() == 0, "hud capture: on with logging off");
 
             const fs::path on_directory = temporary.path / "frames-on";
             fs::create_directories(on_directory);
@@ -583,11 +587,13 @@ int main(int argc, char** argv) {
                 on_directory / "ofxr_bridge.ini",
                 "[diagnostics]\r\n"
                 "logging_enabled=1\r\n"
-                "frame_records=1\r\n");
+                "frame_records=1\r\n"
+                "hud_capture=3\r\n"); // DCS Control (0053)
             xrfg::BridgeFlightLogger on;
             on.initialize(on_directory);
             require(on.enabled() && on.frame_records(),
                 "frame records: off with frame_records=1");
+            require(on.hud_capture() == 3, "hud capture: not 3 with hud_capture=3");
             const fs::path on_path = on.log_path();
             on.timed_event(xrfg::BridgeFlightOperation::frame, 7, 9000,
                 123456789012345ULL, 22222, 2ULL | (1ULL << 9) | (1ULL << 11));

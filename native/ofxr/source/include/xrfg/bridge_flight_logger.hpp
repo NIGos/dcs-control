@@ -464,6 +464,17 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     symbology (0-23), the current frame's (24-47), the last fallback
     //     reason (48-55: 0 none, 1 no sRGB view of the images, 2 the passes
     //     or a clean copy could not be made, 3 the DLSS motion-vector path).
+    //   result=21 (DCS Control 0053), developer only (`[diagnostics]
+    //     hud_capture=N`): one HUD capture set read back, its files
+    //     hud-<pid>-<eye>-<a>-k<k>of<N>-sym<s>-{synth,prev,cur}.bmp and
+    //     -info.txt next to this log (pid: the logger record's). a= the
+    //     current real frame's display time (XrTime ns, 0 unknown); b= the
+    //     eye (0-7), k (8-23), N (24-39), s = hud_symbology (40), the
+    //     region's source (41-43: 0 the pair's own symbology, 1 the block's
+    //     slot of this frame, 2 its newest slot, 3 the centred 1024 square),
+    //     0049 cleaned and re-added this pair (44), the synthetic's k of the
+    //     cadence (48-51) and the cadence (52-55); c= the region in eye
+    //     pixels: x (0-15), y (16-31), width (32-47), height (48-63).
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second
@@ -639,6 +650,12 @@ public:
     [[nodiscard]] bool frame_records() const noexcept {
         return frame_records_.load(std::memory_order_relaxed);
     }
+    // DCS Control (0053): `[diagnostics] hud_capture=N` with logging on, a
+    // developer key (the app never writes it): how many HUD capture sets
+    // per eye to write next to the log (D3D12HudCaptureOptions); 0 none.
+    [[nodiscard]] std::uint32_t hud_capture() const noexcept {
+        return hud_capture_.load(std::memory_order_relaxed);
+    }
 
     // Places a QueryPerformanceCounter value on this log's own timeline,
     // so a GPU timestamp calibrated to QPC can be compared directly with
@@ -681,6 +698,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     std::atomic<bool> frame_records_{false}; // DCS Control (0048)
+    std::atomic<std::uint32_t> hud_capture_{0}; // DCS Control (0053)
 };
 
 // DCS Control (0048): how long the calling thread has waited on the CPU for a

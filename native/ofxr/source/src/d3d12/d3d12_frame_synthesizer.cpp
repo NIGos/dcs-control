@@ -1143,6 +1143,148 @@ void clear_synthetic_marker(ID3D12GraphicsCommandList* commands,
     };
 }
 
+// DCS Control (0053): the HUD capture's formats. The bytes of a texel as
+// stored (0: not captured).
+[[nodiscard]] UINT hud_capture_bytes_per_pixel(DXGI_FORMAT format) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8X8_UNORM:
+    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+    case DXGI_FORMAT_R11G11B10_FLOAT:
+        return 4;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_UNORM:
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+// The channel order of an 8-bit RGBA / BGRA texel (a 24-bit BMP of its
+// bytes): 1 R G B A, 2 B G R A; 0 another format (written as .raw).
+[[nodiscard]] int hud_capture_bmp_order(DXGI_FORMAT format) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        return 1;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8X8_UNORM:
+    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+        return 2;
+    default:
+        return 0;
+    }
+}
+
+[[nodiscard]] std::string hud_capture_format_name(DXGI_FORMAT format) {
+    const char* name = nullptr;
+    switch (format) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: name = "R8G8B8A8_TYPELESS"; break;
+    case DXGI_FORMAT_R8G8B8A8_UNORM: name = "R8G8B8A8_UNORM"; break;
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: name = "R8G8B8A8_UNORM_SRGB"; break;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: name = "B8G8R8A8_TYPELESS"; break;
+    case DXGI_FORMAT_B8G8R8A8_UNORM: name = "B8G8R8A8_UNORM"; break;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: name = "B8G8R8A8_UNORM_SRGB"; break;
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS: name = "B8G8R8X8_TYPELESS"; break;
+    case DXGI_FORMAT_B8G8R8X8_UNORM: name = "B8G8R8X8_UNORM"; break;
+    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB: name = "B8G8R8X8_UNORM_SRGB"; break;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS: name = "R10G10B10A2_TYPELESS"; break;
+    case DXGI_FORMAT_R10G10B10A2_UNORM: name = "R10G10B10A2_UNORM"; break;
+    case DXGI_FORMAT_R11G11B10_FLOAT: name = "R11G11B10_FLOAT"; break;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: name = "R16G16B16A16_TYPELESS"; break;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: name = "R16G16B16A16_FLOAT"; break;
+    case DXGI_FORMAT_R16G16B16A16_UNORM: name = "R16G16B16A16_UNORM"; break;
+    default: break;
+    }
+    return std::string("DXGI_FORMAT_") + (name != nullptr ? name : "UNKNOWN") + " (" +
+        std::to_string(static_cast<unsigned>(format)) + ")";
+}
+
+// What the stored bytes are, from the format the swapchain is viewed in.
+[[nodiscard]] const char* hud_capture_encoding(DXGI_FORMAT view_format) noexcept {
+    switch (view_format) {
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+        return "srgb8, as stored in the swapchain";
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8X8_UNORM:
+        return "unorm8 without sRGB (the bytes as the game wrote them), as stored in the swapchain";
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        return "float16 RGBA (linear), as stored in the swapchain, written raw (.raw, 8 bytes a pixel)";
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+        return "unorm10 packed R10G10B10A2, as stored in the swapchain, written raw (.raw, 4 bytes a pixel)";
+    case DXGI_FORMAT_R11G11B10_FLOAT:
+        return "float11/11/10 packed, as stored in the swapchain, written raw (.raw, 4 bytes a pixel)";
+    default:
+        return "as stored in the swapchain, written raw (.raw)";
+    }
+}
+
+[[nodiscard]] bool hud_capture_write_file(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) noexcept {
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    const BOOL ok = WriteFile(handle, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    CloseHandle(handle);
+    return ok != FALSE && written == bytes.size();
+}
+
+// One image of a HUD capture set, `width` x `height` texels `row_pitch` apart
+// at `pixels`: a 24-bit bottom-up BMP of its bytes (the R, G and B bytes as
+// stored, alpha dropped; no conversion), or for another format its rows as
+// stored (.raw, top-down, tightly packed).
+[[nodiscard]] std::vector<std::uint8_t> hud_capture_image_file(const std::uint8_t* pixels, UINT width, UINT height,
+    UINT row_pitch, UINT bytes_per_pixel, int order) {
+    std::vector<std::uint8_t> file;
+    if (order == 0) {
+        const std::size_t row = static_cast<std::size_t>(width) * bytes_per_pixel;
+        file.resize(row * height);
+        for (UINT y = 0; y < height; ++y) {
+            std::memcpy(file.data() + row * y, pixels + static_cast<std::size_t>(row_pitch) * y, row);
+        }
+        return file;
+    }
+    const UINT row = (width * 3U + 3U) & ~3U;
+    file.assign(54U + static_cast<std::size_t>(row) * height, 0U);
+    const auto put32 = [&](std::size_t at, std::uint32_t value) {
+        for (int b = 0; b < 4; ++b) file[at + b] = static_cast<std::uint8_t>(value >> (8 * b));
+    };
+    file[0] = 'B'; file[1] = 'M';
+    put32(2, static_cast<std::uint32_t>(file.size())); put32(10, 54); put32(14, 40);
+    put32(18, width); put32(22, height);
+    file[26] = 1; file[28] = 24;
+    put32(34, row * height);
+    for (UINT y = 0; y < height; ++y) {
+        std::uint8_t* out = file.data() + 54 + static_cast<std::size_t>(height - 1U - y) * row;
+        const std::uint8_t* in = pixels + static_cast<std::size_t>(row_pitch) * y;
+        for (UINT x = 0; x < width; ++x) {
+            const std::uint8_t* texel = in + static_cast<std::size_t>(x) * 4U;
+            // BMP stores B, G, R.
+            out[x * 3U] = order == 1 ? texel[2] : texel[0];
+            out[x * 3U + 1U] = texel[1];
+            out[x * 3U + 2U] = order == 1 ? texel[0] : texel[2];
+        }
+    }
+    return file;
+}
+
 }  // namespace
 
 struct D3D12FrameSynthesizer::Impl {
@@ -1677,9 +1819,56 @@ struct D3D12FrameSynthesizer::Impl {
     D3D12SmoothCursorStats cursor_logged{};
     std::uint64_t cursor_log_milliseconds{};
 
+    // DCS Control (0053): the HUD captures (set_hud_capture). Each set is one
+    // eye's region of the synthetic and of its two real frames, in one
+    // readback buffer at `offset`s (rows `row_pitch` apart); recorded into a
+    // pair's list (recorded), pending until that pair's fence passes, then
+    // read and written by a thread of its own (hud_capture_writing until it
+    // is done; nothing is recorded meanwhile).
+    struct HudCaptureImage {
+        UINT64 offset{};
+        UINT row_pitch{};
+        DXGI_FORMAT format{DXGI_FORMAT_UNKNOWN};
+        UINT bytes_per_pixel{};
+    };
+    struct HudCaptureSet {
+        std::string stem;
+        std::string info;
+        UINT width{};
+        UINT height{};
+        std::array<HudCaptureImage, 3> images{}; // synth, prev, cur
+        std::uint64_t log_a{};
+        std::uint64_t log_b{};
+        std::uint64_t log_c{};
+    };
+    enum class HudCaptureState { idle, recorded, pending };
+    D3D12HudCaptureOptions hud_capture_options;
+    bool hud_capture_on{};
+    std::unique_ptr<HudSymbologyWindowReader> hud_capture_reader;
+    ComPtr<ID3D12Resource> hud_capture_readback;
+    UINT64 hud_capture_readback_size{};
+    std::vector<HudCaptureSet> hud_capture_sets;
+    HudCaptureState hud_capture_state{HudCaptureState::idle};
+    std::uint64_t hud_capture_fence{};
+    std::thread hud_capture_thread;
+    std::atomic<bool> hud_capture_writing{false};
+    // What 0049 did with the pair being recorded (its code 20 outcome):
+    // views left as before (and the last reason), views cleaned, and the
+    // re-adds into each synthetic output.
+    struct HudCaptureOutcome {
+        bool fallback{};
+        std::uint32_t reason{};
+        UINT cleaned_views{};
+        std::array<UINT, 2> readds{};
+    };
+    HudCaptureOutcome hud_capture_outcome{};
+
     ~Impl() {
         if (cursor_capture_thread.joinable()) {
             cursor_capture_thread.join();
+        }
+        if (hud_capture_thread.joinable()) { // DCS Control (0053)
+            hud_capture_thread.join();
         }
         // Nothing outside this object waits on the synthesis queue. Its work
         // writes into the slot command allocators and reads the history
@@ -1699,6 +1888,13 @@ struct D3D12FrameSynthesizer::Impl {
             const std::uint64_t drain = next_acquire_fence_value++;
             if (SUCCEEDED(queue->Signal(acquire_fence.Get(), drain))) {
                 static_cast<void>(wait_for_fence(acquire_fence.Get(), drain));
+                // DCS Control (0053): the queue has drained: a pending HUD
+                // capture's copies ran (its fence may be a deferred copy's
+                // that nothing signals now).
+                write_hud_captures(true);
+                if (hud_capture_thread.joinable()) {
+                    hud_capture_thread.join();
+                }
             }
         }
         if (ffx_context_created) {
@@ -4580,6 +4776,11 @@ struct D3D12FrameSynthesizer::Impl {
     // DCS Control (0049): a pair's symbology fallback, counted where its
     // current frame's mask counts (cockpit_mask result=20).
     void count_hud_fallback(std::uint32_t reason, std::uint64_t views) noexcept {
+        // DCS Control (0053): and for the HUD capture's info file.
+        hud_capture_outcome.fallback = true;
+        if (reason != kHudFallbackNone) {
+            hud_capture_outcome.reason = reason;
+        }
         D3D12CockpitMaskFrame* const current = pair_mask_current.get();
         if (current == nullptr || !current->counters) {
             return;
@@ -4760,6 +4961,7 @@ struct D3D12FrameSynthesizer::Impl {
         hud_pair.next_call = D3D12HudSymbologyPasses::kCallsPerSlot / 2U;
         *previous_resource = hud_clean[previous_entry].texture.Get();
         *current_resource = hud_clean[current_entry].texture.Get();
+        hud_capture_outcome.cleaned_views = active_views; // DCS Control (0053)
         if (current->counters) {
             current->counters->hud_views.fetch_add(active_views, std::memory_order_relaxed);
         }
@@ -4826,6 +5028,9 @@ struct D3D12FrameSynthesizer::Impl {
                     (from_current ? current->counters->hud_from_current : current->counters->hud_from_previous)
                         .fetch_add(1U, std::memory_order_relaxed);
                 }
+                if (recorded && output < hud_capture_outcome.readds.size()) { // DCS Control (0053)
+                    ++hud_capture_outcome.readds[output];
+                }
             }
         }
     }
@@ -4841,6 +5046,431 @@ struct D3D12FrameSynthesizer::Impl {
             hud_clean[static_cast<std::size_t>(hud_pair.current_entry)].mask_seq = current_mask_seq;
         }
         hud_pair = {};
+    }
+
+    // DCS Control (0053): see D3D12HudCaptureOptions.
+    void set_hud_capture(const D3D12HudCaptureOptions& options) {
+        hud_capture_options = options;
+        if (!hud_capture_options.budget) {
+            hud_capture_options.budget = std::make_shared<D3D12HudCaptureBudget>();
+        }
+        if (hud_capture_options.block_name.empty()) {
+            hud_capture_options.block_name = hud_symbology_block_name_from_environment();
+        }
+        hud_capture_reader.reset();
+        hud_capture_on = hud_capture_options.limit != 0U && !hud_capture_options.directory.empty();
+    }
+
+    // DCS Control (0053): what 0049 did with this pair, for the info file.
+    [[nodiscard]] std::string hud_capture_outcome_text(UINT output) const {
+        if (!hud_enabled()) {
+            return "off (hud_symbology=0" + std::string(nvidia_options.cockpit_mask ? "" : ", cockpit_mask=0") +
+                "): nothing taken out or put back";
+        }
+        if (hud_capture_outcome.cleaned_views != 0U) {
+            const UINT readds = output < hud_capture_outcome.readds.size() ? hud_capture_outcome.readds[output] : 0U;
+            return "cleaned and re-added (code 20): " + std::to_string(hud_capture_outcome.cleaned_views) +
+                " view(s) taken out of both real frames, " + std::to_string(readds) +
+                " view(s) put back into this synthetic from the " +
+                (hud_readd_from_current(synthetic_output_fraction(output)) ? "current" : "previous") + " frame";
+        }
+        if (hud_capture_outcome.fallback) {
+            static constexpr const char* reasons[] = {"one frame of the pair without symbology there",
+                "no sRGB view of the images", "the passes or a clean copy could not be made",
+                "the DLSS motion-vector path"};
+            const std::uint32_t reason = hud_capture_outcome.reason < 4U ? hud_capture_outcome.reason : 0U;
+            return std::string("left as before (code 20 fallback): ") + reasons[reason];
+        }
+        return "not applied: neither real frame carried symbology";
+    }
+
+    // DCS Control (0053): the HUD capture of this pair, recorded on `list`
+    // after the composition and the re-add, where the pair's resources
+    // stand as the current copy expects them: the real previous frame in
+    // COMMON, the real current one in COMMON when 0049 made a clean copy of
+    // it (else still readable by the shaders), the synthetics in
+    // release_state. Each eye due a set gets its region of the synthetic
+    // (one output, alternating at 3X) and of the two real frames (the
+    // RollingSources: before any removal) copied into the readback buffer.
+    void record_hud_capture(ID3D12GraphicsCommandList* list, const RollingSource& previous_source,
+        const RollingSource& current_source, std::span<const D3D12ReprojectionView> target_views,
+        std::uint32_t synthetic_destination_index, bool current_cleaned) noexcept {
+        if (!hud_capture_on || hud_capture_state != HudCaptureState::idle ||
+            hud_capture_writing.load(std::memory_order_acquire)) {
+            return;
+        }
+        try {
+            record_hud_capture_sets(list, previous_source, current_source, target_views,
+                synthetic_destination_index, current_cleaned);
+        } catch (...) {
+            hud_capture_sets.clear();
+            hud_capture_state = HudCaptureState::idle;
+        }
+    }
+
+    void record_hud_capture_sets(ID3D12GraphicsCommandList* list, const RollingSource& previous_source,
+        const RollingSource& current_source, std::span<const D3D12ReprojectionView> target_views,
+        std::uint32_t synthetic_destination_index, bool current_cleaned) {
+        D3D12HudCaptureBudget& budget = *hud_capture_options.budget;
+        const std::uint64_t now = GetTickCount64();
+        const std::uint32_t limit = hud_capture_options.limit;
+        const auto due = [&](UINT eye) {
+            return budget.taken[eye] < limit &&
+                (budget.last_milliseconds[eye] == 0 ||
+                    now - budget.last_milliseconds[eye] >= hud_capture_options.interval_ms);
+        };
+        std::array<bool, 2> eye_due{};
+        std::array<std::uint32_t, 2> next_k{};
+        {
+            std::scoped_lock lock(budget.mutex);
+            for (UINT eye = 0; eye < 2U; ++eye) {
+                eye_due[eye] = due(eye);
+                next_k[eye] = budget.taken[eye] + 1U;
+            }
+        }
+        if (!eye_due[0] && !eye_due[1]) {
+            return;
+        }
+        const UINT width = static_cast<UINT>(image_description.Width);
+        const UINT height = image_description.Height;
+        const UINT array_size = image_description.DepthOrArraySize;
+        D3D12CockpitMaskFrame* const current = pair_mask_current.get();
+        D3D12CockpitMaskFrame* const previous_frame = pair_mask_previous.get();
+        const std::int64_t display_time = current != nullptr ? current->display_time : 0;
+        std::optional<HudSymbologyWindowReader::Result> block;
+        const UINT outputs = synthetic_output_count();
+        struct Planned {
+            UINT eye{};
+            UINT view{};
+            UINT output{};
+            HudImageRect region{};
+            HudCaptureSource source{};
+            std::uint64_t block_seq{};
+            std::array<ID3D12Resource*, 3> resources{};
+            std::array<UINT, 3> slices{};
+            std::array<D3D12ImageRect, 3> eye_rects{};
+        };
+        std::vector<Planned> planned;
+        std::array<bool, 2> eye_done{};
+        const UINT view_count = static_cast<UINT>(target_views.size());
+        for (UINT index = 0; index < view_count && index < previous_source.view_count &&
+             index < current_source.view_count; ++index) {
+            const UINT eye = cockpit_mask_eye(target_views[index], index);
+            if (eye >= 2U || !eye_due[eye] || eye_done[eye]) {
+                continue;
+            }
+            const D3D12ImageRect eye_rect = resolved_rect(target_views[index].image_rect, width, height);
+            Planned plan{};
+            plan.eye = eye;
+            plan.view = index;
+            // 0049's windows, from the pair's own symbology where it has it.
+            if (hud_enabled()) {
+                for (D3D12CockpitMaskFrame* frame : {previous_frame, current}) {
+                    HudImageRect region{};
+                    if (frame != nullptr && frame->hud &&
+                        hud_capture_eye_region(frame->hud_symbology, eye, eye_rect.width, eye_rect.height, region)) {
+                        plan.region = hud_capture_union(plan.region, region);
+                    }
+                }
+            }
+            if (plan.region.width != 0U) {
+                plan.source = HudCaptureSource::pair;
+            } else {
+                // Else the block's header alone (no texture, no heartbeat).
+                if (!block) {
+                    if (!hud_capture_reader) {
+                        hud_capture_reader = std::make_unique<HudSymbologyWindowReader>(hud_capture_options.block_name);
+                    }
+                    block = hud_capture_reader->read(display_time);
+                }
+                if (block->block) {
+                    if (!hud_capture_eye_region(block->symbology, eye, eye_rect.width, eye_rect.height, plan.region)) {
+                        continue; // no HUD window in this eye: not a capture
+                    }
+                    plan.source = block->source;
+                    plan.block_seq = block->seq;
+                } else {
+                    plan.region = hud_capture_fallback_region(eye_rect.width, eye_rect.height);
+                    plan.source = HudCaptureSource::fallback;
+                }
+            }
+            if (plan.region.width == 0U || plan.region.height == 0U) {
+                continue;
+            }
+            plan.output = outputs == 2U ? (next_k[eye] - 1U) % 2U : 0U;
+            const std::uint32_t destination_index =
+                synthetic_output_destination(plan.output, synthetic_destination_index);
+            if (destination_index >= synthetic_destinations.size()) {
+                continue;
+            }
+            plan.resources = {synthetic_destinations[destination_index].resource.Get(),
+                previous_source.resource.Get(), current_source.resource.Get()};
+            const std::array<const D3D12ReprojectionView*, 3> views{
+                &target_views[index], &previous_source.views[index], &current_source.views[index]};
+            bool usable = true;
+            for (std::size_t role = 0; role < 3U; ++role) {
+                plan.slices[role] = resolved_array_slice(*views[role], index, view_count, array_size);
+                plan.eye_rects[role] = resolved_rect(views[role]->image_rect, width, height);
+                usable = usable && plan.resources[role] != nullptr &&
+                    plan.slices[role] != std::numeric_limits<UINT>::max() &&
+                    hud_capture_bytes_per_pixel(plan.resources[role]->GetDesc().Format) != 0U &&
+                    std::uint64_t(plan.region.x) + plan.region.width <= plan.eye_rects[role].width &&
+                    std::uint64_t(plan.region.y) + plan.region.height <= plan.eye_rects[role].height;
+            }
+            if (!usable) {
+                continue;
+            }
+            eye_done[eye] = true;
+            planned.push_back(plan);
+        }
+        if (planned.empty()) {
+            return;
+        }
+        // The readback layout: every image's rows 256-byte aligned, each
+        // image 512-byte aligned.
+        std::vector<HudCaptureSet> sets;
+        UINT64 total = 0;
+        for (const Planned& plan : planned) {
+            HudCaptureSet set{};
+            set.width = plan.region.width;
+            set.height = plan.region.height;
+            for (std::size_t role = 0; role < 3U; ++role) {
+                HudCaptureImage& image = set.images[role];
+                image.format = plan.resources[role]->GetDesc().Format;
+                image.bytes_per_pixel = hud_capture_bytes_per_pixel(image.format);
+                image.row_pitch = (set.width * image.bytes_per_pixel + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1U) &
+                    ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1U);
+                total = (total + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1U) &
+                    ~static_cast<UINT64>(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1U);
+                image.offset = total;
+                total += static_cast<UINT64>(image.row_pitch) * set.height;
+            }
+            sets.push_back(std::move(set));
+        }
+        if (!hud_capture_readback || hud_capture_readback_size < total) {
+            hud_capture_readback.Reset();
+            hud_capture_readback_size = 0;
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_READBACK;
+            heap.CreationNodeMask = queue->GetDesc().NodeMask == 0 ? 1U : queue->GetDesc().NodeMask;
+            heap.VisibleNodeMask = heap.CreationNodeMask;
+            const D3D12_RESOURCE_DESC description = buffer_description(total, D3D12_RESOURCE_FLAG_NONE);
+            if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(hud_capture_readback.GetAddressOf())))) {
+                hud_capture_readback.Reset();
+                return;
+            }
+            hud_capture_readback->SetName(L"OFXR HUD Capture Readback");
+            hud_capture_readback_size = total;
+        }
+        // Claim the sets (k is the eye's set number of N).
+        std::array<std::uint32_t, 2> k{};
+        {
+            std::scoped_lock lock(budget.mutex);
+            for (const Planned& plan : planned) {
+                if (!due(plan.eye)) {
+                    return;
+                }
+            }
+            for (const Planned& plan : planned) {
+                k[plan.eye] = ++budget.taken[plan.eye];
+                budget.last_milliseconds[plan.eye] = now;
+            }
+        }
+        // The resources' states as the current copy expects them here, to
+        // copy sources and back. A destination named twice is moved once.
+        std::vector<D3D12_RESOURCE_BARRIER> to_copy;
+        const auto add_state = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES state) {
+            for (const D3D12_RESOURCE_BARRIER& barrier : to_copy) {
+                if (barrier.Transition.pResource == resource) {
+                    return;
+                }
+            }
+            to_copy.push_back(transition_barrier(resource, state, D3D12_RESOURCE_STATE_COPY_SOURCE));
+        };
+        for (const Planned& plan : planned) {
+            add_state(plan.resources[0], release_state);
+            add_state(plan.resources[1], D3D12_RESOURCE_STATE_COMMON);
+            add_state(plan.resources[2], current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState);
+        }
+        std::vector<D3D12_RESOURCE_BARRIER> back(to_copy);
+        for (D3D12_RESOURCE_BARRIER& barrier : back) {
+            std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        }
+        dred_marker(list, "OFXR HUD capture");
+        list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+        static constexpr const char* roles[] = {"synth", "prev", "cur"};
+        static constexpr const char* sources[] = {"the pair's own symbology (0049, hud_symbology on)",
+            "the symbology block's slot of this frame (header read only)",
+            "the symbology block's newest slot (none of this frame; header read only)",
+            "no symbology block: a centred 1024 square"};
+        const bool symbology = hud_enabled();
+        for (std::size_t index = 0; index < planned.size(); ++index) {
+            const Planned& plan = planned[index];
+            HudCaptureSet& set = sets[index];
+            for (std::size_t role = 0; role < 3U; ++role) {
+                const HudCaptureImage& image = set.images[role];
+                D3D12_TEXTURE_COPY_LOCATION source{};
+                source.pResource = plan.resources[role];
+                source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                source.SubresourceIndex = plan.slices[role];
+                D3D12_TEXTURE_COPY_LOCATION destination{};
+                destination.pResource = hud_capture_readback.Get();
+                destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                destination.PlacedFootprint.Offset = image.offset;
+                destination.PlacedFootprint.Footprint = {image.format, set.width, set.height, 1, image.row_pitch};
+                const D3D12ImageRect& rect = plan.eye_rects[role];
+                const D3D12_BOX box{rect.offset_x + plan.region.x, rect.offset_y + plan.region.y, 0,
+                    rect.offset_x + plan.region.x + set.width, rect.offset_y + plan.region.y + set.height, 1};
+                list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
+            }
+            const std::uint32_t k_value = k[plan.eye];
+            const UINT cadence = outputs + 1U;
+            const bool cleaned = hud_capture_outcome.cleaned_views != 0U;
+            set.stem = "hud-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(plan.eye) + "-" +
+                std::to_string(display_time) + "-k" + std::to_string(k_value) + "of" + std::to_string(limit) +
+                "-sym" + (symbology ? "1" : "0");
+            char fraction[32]{};
+            std::snprintf(fraction, sizeof(fraction), "%.4f", synthetic_output_fraction(plan.output));
+            std::string info;
+            info += "stem: " + set.stem + "\n";
+            info += "display_time_ns: " + std::to_string(display_time) +
+                " (the current real frame's XrTime; 0 unknown)\n";
+            info += "k/N: " + std::to_string(k_value) + "/" + std::to_string(limit) +
+                " (this eye's capture set k of hud_capture=N)\n";
+            info += "cadence: " + std::to_string(cadence) + "X; this synthetic is " + std::to_string(plan.output + 1U) +
+                " of the pair's " + std::to_string(outputs) + ", at fraction " + fraction +
+                " between prev (0) and cur (1)\n";
+            info += std::string("hud_symbology: ") + (symbology ? "1" : "0") + " (cockpit_mask " +
+                (nvidia_options.cockpit_mask ? "1" : "0") + ")\n";
+            info += "eye: " + std::to_string(plan.eye) + " (view " + std::to_string(plan.view) + ")\n";
+            info += "region: x=" + std::to_string(plan.region.x) + " y=" + std::to_string(plan.region.y) +
+                " w=" + std::to_string(set.width) + " h=" + std::to_string(set.height) +
+                " (eye pixels, from the eye image's top left)\n";
+            info += "eye_image: " + std::to_string(plan.eye_rects[0].width) + "x" +
+                std::to_string(plan.eye_rects[0].height) + " at " + std::to_string(plan.eye_rects[0].offset_x) + "," +
+                std::to_string(plan.eye_rects[0].offset_y) + ", array slice " + std::to_string(plan.slices[0]) +
+                " of the swapchain image\n";
+            info += std::string("region_source: ") + sources[static_cast<std::uint32_t>(plan.source)];
+            if (plan.source == HudCaptureSource::block_frame || plan.source == HudCaptureSource::block_newest) {
+                info += ", slot seq " + std::to_string(plan.block_seq);
+            }
+            info += "\n";
+            info += "swapchain_format: " + hud_capture_format_name(image_description.Format) + ", viewed as " +
+                hud_capture_format_name(view_format) + "\n";
+            for (std::size_t role = 0; role < 3U; ++role) {
+                info += std::string("format_") + roles[role] + ": " +
+                    hud_capture_format_name(set.images[role].format) + "\n";
+            }
+            info += std::string("encoding: ") + hud_capture_encoding(view_format) + "\n";
+            info += std::string("file: ") +
+                (hud_capture_bmp_order(set.images[0].format) != 0
+                        ? "24-bit BMP, bottom-up; each pixel's stored R, G, B bytes (alpha dropped), not converted"
+                        : ".raw, top-down rows of the stored texels, tightly packed") +
+                "\n";
+            info += "hud_0049: " + hud_capture_outcome_text(plan.output) + "\n";
+            set.info = std::move(info);
+            set.log_a = static_cast<std::uint64_t>(display_time);
+            set.log_b = static_cast<std::uint64_t>(plan.eye & 0xffU) |
+                (static_cast<std::uint64_t>(k_value & 0xffffU) << 8U) |
+                (static_cast<std::uint64_t>(limit & 0xffffU) << 24U) |
+                (static_cast<std::uint64_t>(symbology ? 1U : 0U) << 40U) |
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(plan.source) & 7U) << 41U) |
+                (static_cast<std::uint64_t>(cleaned ? 1U : 0U) << 44U) |
+                (static_cast<std::uint64_t>((plan.output + 1U) & 0xfU) << 48U) |
+                (static_cast<std::uint64_t>(cadence & 0xfU) << 52U);
+            set.log_c = static_cast<std::uint64_t>(plan.region.x & 0xffffU) |
+                (static_cast<std::uint64_t>(plan.region.y & 0xffffU) << 16U) |
+                (static_cast<std::uint64_t>(set.width & 0xffffU) << 32U) |
+                (static_cast<std::uint64_t>(set.height & 0xffffU) << 48U);
+        }
+        list->ResourceBarrier(static_cast<UINT>(back.size()), back.data());
+        hud_capture_sets = std::move(sets);
+        hud_capture_state = HudCaptureState::recorded;
+    }
+
+    // DCS Control (0053): after the pair's submission: its capture waits for
+    // `fence_value`, or is dropped with a submission that failed.
+    void commit_hud_capture(bool submitted, std::uint64_t fence_value) noexcept {
+        if (hud_capture_state != HudCaptureState::recorded) {
+            return;
+        }
+        if (submitted && fence_value != 0) {
+            hud_capture_state = HudCaptureState::pending;
+            hud_capture_fence = fence_value;
+        } else {
+            hud_capture_sets.clear();
+            hud_capture_state = HudCaptureState::idle;
+        }
+    }
+
+    // DCS Control (0053): a capture recorded into a pair that never got
+    // submitted (an error path) is dropped before the next one records.
+    void drop_unsubmitted_hud_capture() noexcept {
+        if (hud_capture_state == HudCaptureState::recorded) {
+            hud_capture_sets.clear();
+            hud_capture_state = HudCaptureState::idle;
+        }
+    }
+
+    // DCS Control (0053): the pending capture, once its fence passed (`ready`:
+    // the caller knows it did): a flight-log record per set here, the
+    // readback mapped and the files written on a thread of its own. Nothing
+    // waits.
+    void write_hud_captures(bool ready) noexcept {
+        if (hud_capture_state != HudCaptureState::pending || !hud_capture_readback) {
+            return;
+        }
+        if (!ready && fence_status(fence.Get(), hud_capture_fence) != S_OK) {
+            return;
+        }
+        if (hud_capture_thread.joinable()) {
+            if (hud_capture_writing.load(std::memory_order_acquire)) {
+                return;
+            }
+            hud_capture_thread.join();
+        }
+        hud_capture_state = HudCaptureState::idle;
+        try {
+            auto sets = std::make_shared<std::vector<HudCaptureSet>>(std::move(hud_capture_sets));
+            hud_capture_sets.clear();
+            for (const HudCaptureSet& set : *sets) {
+                bridge_flight_logger().event(
+                    BridgeFlightOperation::cockpit_mask, 21, set.log_a, set.log_b, set.log_c);
+            }
+            hud_capture_writing.store(true, std::memory_order_release);
+            hud_capture_thread = std::thread(
+                [this, sets, readback = hud_capture_readback, size = hud_capture_readback_size,
+                    directory = hud_capture_options.directory] {
+                    void* mapped = nullptr;
+                    const D3D12_RANGE read_range{0, static_cast<SIZE_T>(size)};
+                    if (SUCCEEDED(readback->Map(0, &read_range, &mapped)) && mapped != nullptr) {
+                        static constexpr const wchar_t* roles[] = {L"-synth", L"-prev", L"-cur"};
+                        try {
+                            for (const HudCaptureSet& set : *sets) {
+                                const std::wstring stem(set.stem.begin(), set.stem.end());
+                                for (std::size_t role = 0; role < 3U; ++role) {
+                                    const HudCaptureImage& image = set.images[role];
+                                    const int order = hud_capture_bmp_order(image.format);
+                                    static_cast<void>(hud_capture_write_file(
+                                        directory / (stem + roles[role] + (order != 0 ? L".bmp" : L".raw")),
+                                        hud_capture_image_file(static_cast<const std::uint8_t*>(mapped) + image.offset,
+                                            set.width, set.height, image.row_pitch, image.bytes_per_pixel, order)));
+                                }
+                                static_cast<void>(hud_capture_write_file(directory / (stem + L"-info.txt"),
+                                    std::vector<std::uint8_t>(set.info.begin(), set.info.end())));
+                            }
+                        } catch (...) {
+                        }
+                        const D3D12_RANGE no_write{0, 0};
+                        readback->Unmap(0, &no_write);
+                    }
+                    hud_capture_writing.store(false, std::memory_order_release);
+                });
+        } catch (...) {
+            hud_capture_sets.clear();
+            hud_capture_writing.store(false, std::memory_order_release);
+        }
     }
 
     // DCS Control (0033): view `view_index`'s composition with `pipeline`.
@@ -7065,6 +7695,9 @@ struct D3D12FrameSynthesizer::Impl {
         synthesis->ResourceBarrier(
             before_current_copy_count,
             before_current_copy.data());
+        // DCS Control (0053): the developer's HUD capture, now and then.
+        record_hud_capture(synthesis, previous_source, current_source, target_views,
+            synthetic_destination_index, current_cleaned);
         if (nvidia_gpu_timing_enabled && nvidia_timestamp_heap) {
             // Last mark of the pair's synthesis, before the current copy
             // that is submitted separately. The span therefore covers
@@ -7182,6 +7815,7 @@ struct D3D12FrameSynthesizer::Impl {
         if (used_game_motion == nullptr) return E_POINTER;
         *used_game_motion = false;
         hud_pair = {}; // DCS Control (0049)
+        hud_capture_outcome = {}; // DCS Control (0053)
         if (valid_game_motion_pair(previous_source, current_source)) {
             const HRESULT result = record_game_motion_pair(slot, previous_source,
                 current_source, target_views, synthetic_destination_index,
@@ -7409,6 +8043,9 @@ struct D3D12FrameSynthesizer::Impl {
         slot.command_list->ResourceBarrier(
             current_cleaned ? 2U : 1U,
             before_current_copy.data());
+        // DCS Control (0053): the developer's HUD capture, now and then.
+        record_hud_capture(slot.command_list.Get(), previous_source, current_source, target_views,
+            synthetic_destination_index, current_cleaned);
         if (nvidia_gpu_timing_enabled && nvidia_timestamp_heap) {
             // Last mark of the pair's synthesis, before the current copy
             // that is submitted separately. The span therefore covers
@@ -8124,6 +8761,9 @@ struct D3D12FrameSynthesizer::Impl {
         const auto usable_fraction = [](float fraction) noexcept {
             return fraction > 0.05F && fraction < 0.95F ? fraction : 0.5F;
         };
+        // DCS Control (0053): a HUD capture whose pair has completed goes to
+        // its writer (nothing pending: one comparison).
+        write_hud_captures(false);
         synthetic_fraction = usable_fraction(interpolation_fraction);
         extra_synthetic_destination.reset();
         // DCS Control (0031): consumed by this submission whatever happens.
@@ -8353,6 +8993,7 @@ struct D3D12FrameSynthesizer::Impl {
         pair_mask_previous_bound = false;
         pair_depth_bound = false; // DCS Control (0035)
         pair_motion_bound = false; // DCS Control (0036)
+        drop_unsubmitted_hud_capture(); // DCS Control (0053)
         result = record_pair(
             slot,
             previous,
@@ -8435,6 +9076,7 @@ struct D3D12FrameSynthesizer::Impl {
                            slot, work_slot_index, &next, &fence_value,
                            defer_current_copy);
         finish_cursor_pair(slot, cursor_previous_serial, current.serial, SUCCEEDED(result));
+        commit_hud_capture(SUCCEEDED(result), fence_value); // DCS Control (0053)
         log_smooth_cursor();
         if (FAILED(result)) {
             if (next.active()) {
@@ -8582,6 +9224,8 @@ struct D3D12FrameSynthesizer::Impl {
         for (WorkSlot* slot : ordered) {
             harvest_dcs_motion(*slot);
         }
+        // DCS Control (0053): and a pending HUD capture is written.
+        write_hud_captures(false);
         return result;
     }
 };
@@ -8848,6 +9492,21 @@ HRESULT D3D12FrameSynthesizer::set_smooth_cursor(
             return E_UNEXPECTED;
         }
         return impl_->set_smooth_cursor(options);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+// DCS Control (0053).
+HRESULT D3D12FrameSynthesizer::set_hud_capture(
+    const D3D12HudCaptureOptions& options) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ == nullptr) {
+            return E_UNEXPECTED;
+        }
+        impl_->set_hud_capture(options);
+        return S_OK;
     } catch (...) {
         return E_FAIL;
     }
