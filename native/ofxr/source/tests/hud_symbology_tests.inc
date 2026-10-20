@@ -1533,8 +1533,10 @@ std::map<std::string, std::uintmax_t> hud_capture_files(const std::filesystem::p
 // the periphery window (32, 24, 64, 48) when `key` is on; HUD captures as
 // `options` say (interval 0). The files are written when the synthesizer
 // goes.
+// DCS Control (0055): `display_base` 0: every frame with display time 0 (a
+// mission loading).
 void hud_capture_run(Gpu& gpu, bool key, const xrfg::D3D12HudCaptureOptions& options, int pairs,
-    const std::vector<std::uint8_t>& frame_bytes, const HudScene& scene) {
+    const std::vector<std::uint8_t>& frame_bytes, const HudScene& scene, std::int64_t display_base = 5000) {
     const DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     const auto image = [&] {
         return hud_texture(gpu, kHudSynthWidth, kHudSynthHeight, format, 2, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
@@ -1564,7 +1566,7 @@ void hud_capture_run(Gpu& gpu, bool key, const xrfg::D3D12HudCaptureOptions& opt
         const auto views = hud_synthesis_views();
         const auto mask_frame = [&](int number) {
             auto frame = hud_synthesis_frame(gpu, scene, key, static_cast<std::uint64_t>(number) + 1U);
-            frame->display_time = 5000 + number;
+            frame->display_time = display_base != 0 ? display_base + number : 0; // DCS Control (0055)
             return frame;
         };
         xrfg::D3D12HistoryCaptureTicket ticket{};
@@ -1630,6 +1632,20 @@ void test_hud_capture(Gpu& gpu) {
     scene.atlas_height = kHudSynthHeight;
     scene.emission.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight * 8U, 0);
     scene.classes.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight, 0);
+    // DCS Control (0055): symbology in the window (classes 1 and 2), so the
+    // pairs take it out of the history in place: the prev and cur BMPs must
+    // still be the true originals.
+    for (UINT y = 30; y < 66; ++y) {
+        for (UINT x = 40; x < 88; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kHudSynthWidth + x;
+            const std::array<float, 4> e{0.3F, -0.2F, 0.1F, 0.5F};
+            for (int ch = 0; ch < 4; ++ch) {
+                const std::uint16_t half = hud_half(e[ch]);
+                std::memcpy(&scene.emission[at * 8U + ch * 2U], &half, 2);
+            }
+            scene.classes[at] = static_cast<std::uint8_t>(x < 64 ? 1 : 2);
+        }
+    }
     std::vector<std::uint8_t> eye_bytes(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight * 4U);
     for (std::size_t at = 0; at < eye_bytes.size(); ++at) {
         eye_bytes[at] = static_cast<std::uint8_t>((at * 37U + at / 512U) % 251U);
@@ -1723,6 +1739,30 @@ void test_hud_capture(Gpu& gpu) {
                 static_cast<std::uint8_t>(cur[at + 2U]) == eye_bytes[texel];
         }
         require(same, "hud capture: the cur BMP is not the stored bytes of the region");
+        // DCS Control (0055): every row of every set's prev and cur, over the
+        // symbology the pairs took out in place: the true originals.
+        std::size_t compared = 0;
+        for (const auto& entry : files) {
+            const std::string& name = entry.first;
+            const bool real = name.find("-prev.bmp") != std::string::npos || name.find("-cur.bmp") != std::string::npos;
+            if (!real) {
+                continue;
+            }
+            const std::string bmp = hud_capture_read_text(on.directory / name);
+            bool original = bmp.size() == bmp_size(68, 52);
+            for (std::uint32_t y = 0; original && y < 52U; ++y) {
+                for (std::uint32_t x = 0; original && x < 68U; ++x) {
+                    const std::size_t texel = ((static_cast<std::size_t>(22U + y)) * kHudSynthWidth + 30U + x) * 4U;
+                    const std::size_t at = 54U + row * (51U - y) + x * 3U;
+                    original = static_cast<std::uint8_t>(bmp[at]) == eye_bytes[texel + 2U] &&
+                        static_cast<std::uint8_t>(bmp[at + 1U]) == eye_bytes[texel + 1U] &&
+                        static_cast<std::uint8_t>(bmp[at + 2U]) == eye_bytes[texel];
+                }
+            }
+            require(original, "hud capture: " + name + " is not the true original (the removal in place leaked)");
+            ++compared;
+        }
+        require(compared == 8, "hud capture: four sets' prev and cur compared");
     }
     // hud_capture=0: nothing at all.
     const auto zero = options_for("zero", 0, block_name);
@@ -1747,12 +1787,27 @@ void test_hud_capture(Gpu& gpu) {
         }
     }
     // No block: the centred square, clamped to the 128 x 96 eye.
-    const auto fallback = options_for("fallback", 2, block_name + L"-none");
+    // DCS Control (0055): once no block was found for fallback_after_ms (0
+    // here: at once).
+    auto fallback = options_for("fallback", 2, block_name + L"-none");
+    fallback.fallback_after_ms = 0;
     hud_capture_run(gpu, false, fallback, 6, frame_bytes, scene);
     check_sets(fallback.directory, "sym0", kHudSynthWidth, kHudSynthHeight, "a centred 1024 square", "no block");
+    // DCS Control (0055): no block for less than 10 s (the default): nothing,
+    // the session may still be loading.
+    const auto waiting = options_for("waiting", 2, block_name + L"-none");
+    hud_capture_run(gpu, false, waiting, 6, frame_bytes, scene);
+    require(hud_capture_files(waiting.directory).empty(), "hud capture: the square before 10 s without a block");
+    // DCS Control (0055): display time 0 (a mission loading): nothing, with
+    // the pair's own symbology or a block alike.
+    const auto loading = options_for("loading", 2, block_name + L"-none");
+    hud_capture_run(gpu, true, loading, 6, frame_bytes, scene, 0);
+    require(hud_capture_files(loading.directory).empty(), "hud capture: a set taken with display time 0");
     fs::remove_all(root);
     std::cout << "hud capture: hud_capture=2 writes 2 sets per eye (3 BMPs and info), 0 nothing; the OFF arm's "
-                 "window from a header-only block (no texture, no heartbeat); the square without a block\n";
+                 "window from a header-only block (no texture, no heartbeat); the square without a block (after "
+                 "fallback_after_ms, none before); none at display time 0; prev and cur the true originals with the "
+                 "symbology taken out in place\n";
 }
 
 // DCS Control (0054): the coverage alpha, pair-wide and latched
@@ -2181,6 +2236,313 @@ void test_hud_allocations(Gpu& gpu) {
         "hud allocations: the private copies are the frames held, not the ring's");
 }
 
+// DCS Control (0055): the removal in place against 0049's full-size clean
+// copies. A run of pairs through the synthesizer (FidelityFX on WARP): the
+// frames alternate between two images (source 0 and 1), each frame with its
+// own symbology; per pair the synthetic(s) and the real frame's copy, and at
+// the end the sources themselves; the result=22 records the run logged.
+std::vector<xrfg::HudAllocationRecord>& hud_observed_records() {
+    static std::vector<xrfg::HudAllocationRecord> records;
+    return records;
+}
+
+void hud_observe_record(const xrfg::HudAllocationRecord& record) {
+    hud_observed_records().push_back(record);
+}
+
+struct HudRunResult {
+    std::vector<std::vector<std::uint8_t>> synthetic;
+    std::vector<std::vector<std::uint8_t>> extra;
+    std::vector<std::vector<std::uint8_t>> current;
+    std::array<std::vector<std::uint8_t>, 2> sources;
+    std::vector<xrfg::HudAllocation> allocations;
+};
+
+HudRunResult hud_synthesize_run(Gpu& gpu, const std::array<std::vector<std::uint8_t>, 2>& images,
+    const std::vector<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>>& masks, bool full_copies, bool in_place_history,
+    bool triple) {
+    const DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    // In place, the history is the sources themselves, resting in COMMON (as
+    // the D3D11 bridge's shared textures); else copied from RENDER_TARGET.
+    const D3D12_RESOURCE_STATES source_state =
+        in_place_history ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_RENDER_TARGET;
+    const auto image = [&](D3D12_RESOURCE_STATES state) {
+        return hud_texture(gpu, kHudSynthWidth, kHudSynthHeight, format, 2, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            D3D12_HEAP_FLAG_NONE, state);
+    };
+    std::array<ComPtr<ID3D12Resource>, 2> sources{image(source_state), image(source_state)};
+    auto current = image(D3D12_RESOURCE_STATE_RENDER_TARGET);
+    auto synthetic = image(D3D12_RESOURCE_STATE_RENDER_TARGET);
+    auto extra = image(D3D12_RESOURCE_STATE_RENDER_TARGET);
+    for (std::size_t index = 0; index < 2; ++index) {
+        hud_upload(gpu, sources[index].Get(), images[index], kHudSynthWidth * 4U, source_state);
+    }
+    std::array<ID3D12Resource*, 2> input{sources[0].Get(), sources[1].Get()};
+    std::array<ID3D12Resource*, 1> current_out{current.Get()};
+    std::array<ID3D12Resource*, 2> synthetic_out{synthetic.Get(), extra.Get()};
+    auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+    require_hresult(in_place_history
+                        ? history->initialize_in_place(gpu.device.Get(), gpu.queue.Get(), input, source_state)
+                        : history->initialize(gpu.device.Get(), gpu.queue.Get(), input, source_state),
+        "hud run: history");
+    xrfg::D3D12NvidiaOpticalFlowOptions options{};
+    options.cockpit_mask = true;
+    options.hud_symbology = true;
+    options.hud_full_clean_copies = full_copies;
+    hud_observed_records().clear();
+    xrfg::set_hud_allocation_observer(&hud_observe_record);
+    HudRunResult result;
+    {
+        xrfg::D3D12FrameSynthesizer synth;
+        require_hresult(synth.initialize(gpu.device.Get(), gpu.queue.Get(), history, current_out, synthetic_out,
+                            format, D3D12_RESOURCE_STATE_RENDER_TARGET, xrfg::D3D12OpticalFlowBackend::fidelity_fx,
+                            options),
+            "hud run: initialize");
+        const auto views = hud_synthesis_views();
+        xrfg::D3D12HistoryCaptureTicket ticket{};
+        xrfg::D3D12FrameSynthesisTicket output{};
+        require_hresult(history->capture(0, &ticket), "hud run: capture 0");
+        require_hresult(history->commit(ticket), "hud run: commit 0");
+        synth.set_cockpit_mask(masks[0]);
+        require_hresult(synth.submit_prime(ticket, views, 0, &output), "hud run: prime");
+        hud_run(gpu, [](ID3D12GraphicsCommandList*) {});
+        const std::optional<xrfg::D3D12ExtraSynthetic> extra_synthetic = triple
+            ? std::optional<xrfg::D3D12ExtraSynthetic>(xrfg::D3D12ExtraSynthetic{1, 2.0F / 3.0F})
+            : std::nullopt;
+        for (std::size_t number = 1; number < masks.size(); ++number) {
+            require_hresult(history->capture(static_cast<std::uint32_t>(number % 2U), &ticket), "hud run: capture");
+            require_hresult(history->commit(ticket), "hud run: commit");
+            synth.set_cockpit_mask(masks[number]);
+            require_hresult(synth.submit_pair(ticket, views, views, 0, 0, &output, std::nullopt, {}, false,
+                                triple ? 1.0F / 3.0F : 0.5F, extra_synthetic),
+                "hud run: pair");
+            hud_run(gpu, [](ID3D12GraphicsCommandList*) {});
+            result.synthetic.push_back(
+                hud_readback(gpu, synthetic.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET));
+            if (triple) {
+                result.extra.push_back(
+                    hud_readback(gpu, extra.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET));
+            }
+            result.current.push_back(
+                hud_readback(gpu, current.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET));
+        }
+        require_hresult(synth.wait_for_idle(), "hud run: idle");
+    }
+    xrfg::set_hud_allocation_observer(nullptr);
+    for (const xrfg::HudAllocationRecord& record : hud_observed_records()) {
+        result.allocations.push_back(xrfg::hud_allocation_from_record(record));
+    }
+    for (std::size_t index = 0; index < 2; ++index) {
+        result.sources[index] = hud_readback(gpu, sources[index].Get(), kHudSynthWidth * 4U, source_state);
+    }
+    return result;
+}
+
+void test_hud_in_place(Gpu& gpu) {
+    // The scene of test_hud_synthesis: a green cross (class 1, coverage 0.85)
+    // over a smooth world, moved by `shift`; and a helmet bar (class 2).
+    const auto scene_at = [](int shift) {
+        HudScene scene;
+        scene.width = kHudSynthWidth;
+        scene.height = kHudSynthHeight;
+        scene.atlas_width = kHudSynthWidth;
+        scene.atlas_height = kHudSynthHeight;
+        scene.frame.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight * 4U, 255);
+        scene.emission.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight * 8U, 0);
+        scene.classes.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight, 0);
+        for (UINT y = 0; y < kHudSynthHeight; ++y) {
+            for (UINT x = 0; x < kHudSynthWidth; ++x) {
+                const std::size_t at = static_cast<std::size_t>(y) * kHudSynthWidth + x;
+                const double wx = static_cast<double>(x) - shift;
+                std::array<float, 3> f{};
+                for (int ch = 0; ch < 3; ++ch) {
+                    const double value = 0.5 + 0.35 * std::sin(wx * 0.21 + ch) * std::cos(y * 0.17 + 0.5 * ch);
+                    f[ch] = hud_decode(static_cast<std::uint8_t>(std::clamp(value * 255.0, 0.0, 255.0)));
+                }
+                const bool cross = ((x >= 60 && x < 64) && y >= 30 && y < 66) || ((y >= 46 && y < 50) && x >= 44 && x < 84);
+                const bool helmet = y >= 68 && y < 71 && x >= 36 && x < 92;
+                if (cross || helmet) {
+                    std::array<float, 4> e{};
+                    const std::array<float, 3> colour = cross ? std::array<float, 3>{0.1F, 0.9F, 0.15F}
+                                                              : std::array<float, 3>{0.9F, 0.6F, 0.1F};
+                    for (int ch = 0; ch < 3; ++ch) {
+                        const float mixed = 0.15F * f[ch] + 0.85F * colour[ch];
+                        e[ch] = mixed - f[ch];
+                        f[ch] = mixed;
+                    }
+                    e[3] = 0.85F;
+                    for (int ch = 0; ch < 4; ++ch) {
+                        const std::uint16_t half = hud_half(e[ch]);
+                        std::memcpy(&scene.emission[at * 8U + ch * 2U], &half, 2);
+                    }
+                    scene.classes[at] = cross ? 1 : 2;
+                }
+                for (int ch = 0; ch < 3; ++ch) {
+                    scene.frame[at * 4U + ch] = hud_encode(f[ch]);
+                }
+            }
+        }
+        return scene;
+    };
+    const auto stereo = [](const std::vector<std::uint8_t>& eye) {
+        std::vector<std::uint8_t> both(eye);
+        both.insert(both.end(), eye.begin(), eye.end());
+        return both;
+    };
+    const HudScene still = scene_at(0);
+    const HudScene moved = scene_at(8);
+    const std::array<std::vector<std::uint8_t>, 2> images{stereo(still.frame), stereo(moved.frame)};
+    // Six frames alternating between the two images (pairs A-B, B-A, ...),
+    // each with its own symbology; `alpha`: coverage valid; `gap`: frame 3
+    // without symbology (its pairs composed as before, the next pair cleans
+    // both frames anew).
+    const auto masks = [&](bool alpha, bool gap) {
+        std::vector<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>> list;
+        for (std::uint64_t number = 0; number < 6; ++number) {
+            list.push_back(hud_synthesis_frame(
+                gpu, number % 2U == 0U ? still : moved, !(gap && number == 3U), number + 1U, alpha));
+        }
+        return list;
+    };
+    struct Case {
+        const char* name;
+        bool alpha;
+        bool gap;
+        bool triple;
+    };
+    const std::array<Case, 4> cases{Case{"2X additive", false, false, false}, Case{"2X coverage", true, false, false},
+        Case{"3X additive", false, false, true}, Case{"2X with a frame without symbology", false, true, false}};
+    std::uint64_t window_bytes = 0;
+    for (const Case& c : cases) {
+        // Each run gets masks of its own (the counters, the latch's frames).
+        const HudRunResult full = hud_synthesize_run(gpu, images, masks(c.alpha, c.gap), true, false, c.triple);
+        const HudRunResult in_place = hud_synthesize_run(gpu, images, masks(c.alpha, c.gap), false, false, c.triple);
+        const HudRunResult shared = hud_synthesize_run(gpu, images, masks(c.alpha, c.gap), false, true, c.triple);
+        const std::string what = std::string("hud in place (") + c.name + "): ";
+        require(full.synthetic.size() == 5 && in_place.synthetic.size() == 5 && shared.synthetic.size() == 5,
+            what + "five pairs");
+        for (std::size_t pair = 0; pair < full.synthetic.size(); ++pair) {
+            const std::string at = what + "pair " + std::to_string(pair + 1) + ": ";
+            require(in_place.synthetic[pair] == full.synthetic[pair] && shared.synthetic[pair] == full.synthetic[pair],
+                at + "the synthetic is not bit-identical to 0049's clean copies");
+            if (c.triple) {
+                require(in_place.extra[pair] == full.extra[pair] && shared.extra[pair] == full.extra[pair],
+                    at + "the 3X second synthetic is not bit-identical to 0049's clean copies");
+            }
+            // The real frame's displayed copy: the frame itself, untouched.
+            const std::vector<std::uint8_t>& frame = images[(pair + 1U) % 2U];
+            require(full.current[pair] == frame && in_place.current[pair] == frame && shared.current[pair] == frame,
+                at + "the real frame's copy changed");
+        }
+        // The frames the pairs held, after them: the true originals.
+        for (std::size_t index = 0; index < 2; ++index) {
+            require(in_place.sources[index] == images[index] && shared.sources[index] == images[index],
+                what + "a source frame is not its original after the run");
+        }
+        // result=22: in place, two window backups and no clean copy; 0049's
+        // run, its two full-size clean copies.
+        std::size_t full_clean = 0, full_windows = 0, place_clean = 0, place_windows = 0;
+        for (const xrfg::HudAllocation& allocation : full.allocations) {
+            full_clean += allocation.kind == xrfg::HudAllocationKind::clean_copy ? 1U : 0U;
+            full_windows += allocation.kind == xrfg::HudAllocationKind::clean_window ? 1U : 0U;
+        }
+        for (const xrfg::HudAllocation& allocation : in_place.allocations) {
+            place_clean += allocation.kind == xrfg::HudAllocationKind::clean_copy ? 1U : 0U;
+            if (allocation.kind == xrfg::HudAllocationKind::clean_window) {
+                ++place_windows;
+                // The pass rectangle (30, 22)-(98, 74), 68 x 52, rounded to 64.
+                require(allocation.width == 128 && allocation.height == 64 && allocation.array_size == 2 &&
+                        allocation.format == DXGI_FORMAT_R8G8B8A8_TYPELESS,
+                    what + "a window backup's size (" + std::to_string(allocation.width) + " x " +
+                        std::to_string(allocation.height) + " x " + std::to_string(allocation.array_size) + ")");
+                window_bytes = allocation.bytes;
+            }
+        }
+        require(full_clean == 2 && full_windows == 0 && place_clean == 0 && place_windows == 2,
+            what + "result=22: 0049's two clean copies, or two window backups in place (" + std::to_string(full_clean) +
+                ", " + std::to_string(full_windows) + ", " + std::to_string(place_clean) + ", " +
+                std::to_string(place_windows) + ")");
+    }
+    std::cout << "hud in place: 2X additive, 2X coverage, 3X and a gap over 5 pairs each: synthetics, 3X second "
+                 "synthetics and the real frames' copies bit-identical to 0049's clean copies (private history and "
+                 "in place), the sources their originals afterwards; two "
+              << window_bytes << "-byte window backups instead of two full-size clean copies\n";
+}
+
+// DCS Control (0055): the clean copies' VRAM at the live config (R98: Pimax,
+// 2 x 5424 x 5356, a swapchain per eye), before (0049: two full-size clean
+// copies per synthesizer) and after (two window backups), from the result=22
+// records the code writes, sizes from the device. The windows: the focus
+// view's 1024^2 (focus 3000^2 at the eye's centre third) and the periphery's
+// 512^2 (periphery at half the eye's resolution), centred.
+void test_hud_clean_window_vram(Gpu& gpu) {
+    require(xrfg::hud_clean_window_side(68, 128) == 128 && xrfg::hud_clean_window_side(64, 128) == 64 &&
+            xrfg::hud_clean_window_side(1029, 5424) == 1088 && xrfg::hud_clean_window_side(5420, 5424) == 5424,
+        "hud window side: rounded up to 64, at most the image");
+    {
+        std::uint64_t since = 0;
+        require(!xrfg::hud_capture_fallback_allowed(false, since, 1000, 10000) && since == 1000 &&
+                !xrfg::hud_capture_fallback_allowed(false, since, 10999, 10000) &&
+                xrfg::hud_capture_fallback_allowed(false, since, 11000, 10000) &&
+                !xrfg::hud_capture_fallback_allowed(true, since, 99000, 10000),
+            "hud capture: the square only after 10 s without a block, never once one was seen");
+    }
+    constexpr std::uint32_t eye_width = 5424;
+    constexpr std::uint32_t eye_height = 5356;
+    constexpr std::uint32_t synthesizers = 2;
+    xrfg::D3D12HudSymbology symbology{};
+    xrfg::D3D12HudSymbologyView& periphery = symbology.views[0];
+    periphery.present = true;
+    periphery.out_width = eye_width / 2U;
+    periphery.out_height = eye_height / 2U;
+    periphery.window_width = 512;
+    periphery.window_height = 512;
+    periphery.window_x = (periphery.out_width - 512U) / 2U;
+    periphery.window_y = (periphery.out_height - 512U) / 2U;
+    xrfg::D3D12HudSymbologyView& focus = symbology.views[2];
+    focus.present = true;
+    focus.out_width = 3000;
+    focus.out_height = 3000;
+    focus.window_width = 1024;
+    focus.window_height = 1024;
+    focus.window_x = (3000U - 1024U) / 2U;
+    focus.window_y = (3000U - 1024U) / 2U;
+    symbology.eyes[0].layout = true;
+    symbology.eyes[0].focus_rect = {1.0F / 3.0F, 1.0F / 3.0F, 2.0F / 3.0F, 2.0F / 3.0F};
+    const D3D12_RECT box = xrfg::hud_pass_rect(xrfg::hud_eye_input(symbology, 0), {0, 0, eye_width, eye_height});
+    const std::uint32_t box_width = static_cast<std::uint32_t>(box.right - box.left);
+    const std::uint32_t box_height = static_cast<std::uint32_t>(box.bottom - box.top);
+    ID3D12Device* device = gpu.device.Get();
+    const auto record_bytes = [&](xrfg::HudAllocationKind kind, std::uint32_t w, std::uint32_t h,
+                                  D3D12_RESOURCE_FLAGS flags) {
+        xrfg::HudAllocation allocation{};
+        allocation.kind = kind;
+        allocation.format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        allocation.width = w;
+        allocation.height = h;
+        allocation.count = 1;
+        allocation.bytes = xrfg::hud_texture_bytes(device, w, h, 1U, DXGI_FORMAT_R8G8B8A8_TYPELESS, flags);
+        return xrfg::hud_allocation_from_record(xrfg::hud_allocation_record(allocation, 0)).bytes;
+    };
+    const std::uint64_t before = 2U * synthesizers *
+        record_bytes(xrfg::HudAllocationKind::clean_copy, eye_width, eye_height, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    const std::uint32_t side_w = xrfg::hud_clean_window_side(box_width, eye_width);
+    const std::uint32_t side_h = xrfg::hud_clean_window_side(box_height, eye_height);
+    const std::uint64_t after =
+        2U * synthesizers * record_bytes(xrfg::HudAllocationKind::clean_window, side_w, side_h, D3D12_RESOURCE_FLAG_NONE);
+    const auto mib = [](std::uint64_t bytes) {
+        const std::uint64_t tenths = (bytes * 10U + (1U << 19U)) >> 20U;
+        return std::to_string(tenths / 10U) + "." + std::to_string(tenths % 10U);
+    };
+    std::cout << "hud clean copies at 2 x 5424 x 5356 (focus 1024^2, periphery 512^2): pass rectangle " << box_width
+              << " x " << box_height << ", 4 full-size clean copies " << mib(before) << " MiB (0049) -> 4 window backups "
+              << side_w << " x " << side_h << " " << mib(after) << " MiB (0055)\n";
+    require(box_width >= 1024 && box_width < 1100 && box_height >= 1024 && box_height < 1100,
+        "hud clean window: the pass rectangle of the typical windows");
+    require(before > (440ULL << 20U) && after <= (50ULL << 20U),
+        "hud clean window: the clean-copy part at most 50 MiB (" + mib(after) + " MiB)");
+}
+
 void test_hud_symbology(Gpu& gpu) {
     test_hud_alpha_latch(); // DCS Control (0054)
     test_hud_nearest_frame();
@@ -2196,4 +2558,6 @@ void test_hud_symbology(Gpu& gpu) {
     test_hud_alpha_synthesis(gpu); // DCS Control (0054)
     test_hud_class1_only(gpu);
     test_hud_allocations(gpu);
+    test_hud_in_place(gpu); // DCS Control (0055)
+    test_hud_clean_window_vram(gpu);
 }

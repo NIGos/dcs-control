@@ -27,7 +27,12 @@
 // copy at the symbol's source pixel), out = B * (1 - a) + S, one draw with
 // dual-source blending (ONE, INV_SRC1_ALPHA). Never a cross-fade of two frames.
 //
-// Root signature: t0-t2 (a table), these 40 constants at b0.
+// Root signature: t0-t2 (a table), these 44 constants at b0.
+//
+// DCS Control (0055): the removal in place. HudRemovePS reads P at the pixel
+// minus SourceOffset in slice SourceSlice of Image: a window-sized backup of
+// the frame's original pixels, while the frame itself is the render target
+// (the image's own pixel and slice for 0049's full-size clean copy).
 
 Texture2DArray<float4> Image : register(t0);
 Texture2D<float4> Emission : register(t1);
@@ -55,6 +60,11 @@ cbuffer HudParameters : register(b0) {
     // 3 the negative part (HudReaddPS), 4 coverage valid.
     uint Flags;
     uint Slice;
+    // DCS Control (0055): where Image holds the image's pixel (0, 0), and its
+    // slice (HudRemovePS only).
+    int2 SourceOffset;
+    uint SourceSlice;
+    uint SourcePadding;
 };
 
 struct HudVertex {
@@ -172,7 +182,8 @@ float4 HudRemovePS(HudVertex input) : SV_Target {
     if (all(delta.rgb == 0.0)) {
         discard;
     }
-    const float4 frame = Image.Load(int4(int2(input.position.xy), int(Slice), 0));
+    // DCS Control (0055): from the backup of the window (or the frame itself).
+    const float4 frame = Image.Load(int4(int2(input.position.xy) - SourceOffset, int(SourceSlice), 0));
     return float4(saturate(frame.rgb - delta.rgb), frame.a);
 }
 

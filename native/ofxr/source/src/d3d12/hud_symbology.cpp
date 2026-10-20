@@ -13,6 +13,7 @@
 #include "hud_remove_pixel_shader.hpp"
 
 #include <algorithm>
+#include <atomic> // DCS Control (0055)
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -26,7 +27,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-// hud_symbology.hlsl's HudParameters, 40 constants at b0.
+// hud_symbology.hlsl's HudParameters, 44 constants at b0 (DCS Control (0055): 40 before).
 struct HudConstants {
     std::array<float, 4> eye_rect{};
     std::array<std::uint32_t, 4> periphery_atlas{};
@@ -41,8 +42,13 @@ struct HudConstants {
     float focus_shape{};
     std::uint32_t flags{};
     std::uint32_t slice{};
+    // DCS Control (0055): where the source holds the image's pixel (0, 0),
+    // and its slice (HudRemovePS; the image's own: 0, 0 and `slice`).
+    std::array<std::int32_t, 2> source_offset{};
+    std::uint32_t source_slice{};
+    std::uint32_t source_padding{};
 };
-static_assert(sizeof(HudConstants) == 40U * 4U, "HudParameters is 40 constants");
+static_assert(sizeof(HudConstants) == 44U * 4U, "HudParameters is 44 constants"); // DCS Control (0055)
 constexpr UINT kHudConstantCount = sizeof(HudConstants) / 4U;
 constexpr std::uint32_t kFlagPeriphery = 1U;
 constexpr std::uint32_t kFlagFocus = 2U;
@@ -148,6 +154,7 @@ struct UvBox {
     constants.focus_smoothing = eye.focus_smoothing;
     constants.focus_shape = eye.focus_shape;
     constants.slice = slice;
+    constants.source_slice = slice; // DCS Control (0055)
     return constants;
 }
 
@@ -449,7 +456,8 @@ HRESULT D3D12HudSymbologyPasses::initialize(ID3D12Device* device, std::uint32_t 
 
 bool D3D12HudSymbologyPasses::record_removal(ID3D12GraphicsCommandList* list, std::uint32_t slot,
     std::uint32_t call, ID3D12Resource* source, ID3D12Resource* clean, DXGI_FORMAT srgb_format, std::uint32_t slice,
-    const HudImageRect& image, const HudEyeInput& eye, ID3D12Resource* emission, ID3D12Resource* classes) noexcept {
+    const HudImageRect& image, const HudEyeInput& eye, ID3D12Resource* emission, ID3D12Resource* classes,
+    std::int32_t source_x, std::int32_t source_y, std::uint32_t source_slice) noexcept {
     if (impl_ == nullptr || list == nullptr || source == nullptr) {
         return false;
     }
@@ -463,7 +471,12 @@ bool D3D12HudSymbologyPasses::record_removal(ID3D12GraphicsCommandList* list, st
         !impl_->bind(list, slot, call, source, srgb_format, emission, classes, clean, slice, image, scissor, &rtv)) {
         return false;
     }
-    const HudConstants constants = eye_constants(eye, image, slice);
+    HudConstants constants = eye_constants(eye, image, slice);
+    // DCS Control (0055): the original pixels from a backup of the window.
+    constants.source_offset = {source_x, source_y};
+    if (source_slice != kHudSourceSameSlice) {
+        constants.source_slice = source_slice;
+    }
     list->SetPipelineState(pipelines->remove.Get());
     list->SetGraphicsRoot32BitConstants(1, kHudConstantCount, &constants, 0);
     list->DrawInstanced(3, 1, 0, 0);
@@ -791,6 +804,40 @@ std::uint64_t hud_texture_bytes(ID3D12Device* device, std::uint32_t width, std::
     const std::uint64_t raw = texel * width * height * std::max<std::uint32_t>(array_size, 1U);
     constexpr std::uint64_t kAlignment = 64U * 1024U;
     return (raw + kAlignment - 1U) / kAlignment * kAlignment;
+}
+
+// DCS Control (0055) ---------------------------------------------------------
+
+bool hud_capture_fallback_allowed(
+    bool block_seen, std::uint64_t& waiting_since_ms, std::uint64_t now_ms, std::uint32_t after_ms) noexcept {
+    if (block_seen) {
+        return false;
+    }
+    if (waiting_since_ms == 0) {
+        waiting_since_ms = std::max<std::uint64_t>(now_ms, 1U);
+    }
+    return now_ms >= waiting_since_ms && now_ms - waiting_since_ms >= after_ms;
+}
+
+std::uint32_t hud_clean_window_side(std::uint32_t needed, std::uint32_t limit) noexcept {
+    const std::uint64_t rounded = (static_cast<std::uint64_t>(needed) + kHudCleanWindowGranularity - 1U) /
+        kHudCleanWindowGranularity * kHudCleanWindowGranularity;
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(std::max<std::uint64_t>(rounded, 1U),
+        std::max<std::uint32_t>(limit, needed)));
+}
+
+namespace {
+std::atomic<HudAllocationObserver> g_hud_allocation_observer{nullptr};
+}  // namespace
+
+void set_hud_allocation_observer(HudAllocationObserver observer) noexcept {
+    g_hud_allocation_observer.store(observer, std::memory_order_release);
+}
+
+void notify_hud_allocation(const HudAllocationRecord& record) noexcept {
+    if (const HudAllocationObserver observer = g_hud_allocation_observer.load(std::memory_order_acquire)) {
+        observer(record);
+    }
 }
 
 }  // namespace xrfg

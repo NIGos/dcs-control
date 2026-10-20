@@ -134,6 +134,11 @@ struct D3D12HudCaptureBudget {
     std::mutex mutex;
     std::array<std::uint32_t, 2> taken{};
     std::array<std::uint64_t, 2> last_milliseconds{};
+    // DCS Control (0055): a symbology block (or a pair's own symbology) seen
+    // by any synthesizer, and when a capture first found none (the centred
+    // square waits for D3D12HudCaptureOptions::fallback_after_ms after it).
+    bool block_seen{};
+    std::uint64_t block_wait_since_milliseconds{};
 };
 
 // DCS Control (0053): with limit != 0, the first `limit` synthesized outputs
@@ -150,12 +155,16 @@ struct D3D12HudCaptureBudget {
 // a centred 1024 square. The copies ride the pair's own list into one
 // readback buffer, mapped once its fence passed; the files are written on a
 // thread of their own. limit 0: nothing at all.
+// DCS Control (0055): a pair whose current frame has no mask frame or
+// display time 0 (loading) is not captured, nor one with no window while no
+// block was ever seen; the square only after fallback_after_ms without one.
 struct D3D12HudCaptureOptions {
     std::filesystem::path directory;
     std::uint32_t limit{};
     std::uint32_t interval_ms{500};
     std::wstring block_name;
     std::shared_ptr<D3D12HudCaptureBudget> budget;
+    std::uint32_t fallback_after_ms{10000}; // DCS Control (0055): kHudCaptureFallbackAfterMs
 };
 
 // Running totals since set_smooth_cursor. The GPU counts are as of the latest
@@ -269,7 +278,13 @@ struct D3D12NvidiaOpticalFlowOptions {
     // reads the real frame) and the nearest frame's put back into each
     // synthetic (xrfg/hud_symbology.hpp). Any other pair, and every pair
     // without it, is composed exactly as before.
+    // DCS Control (0055): the symbology is taken out of the history in place,
+    // inside the windows, and put back once the pair's compositions are done
+    // (a window-sized backup; the same outputs, bit for bit).
     bool hud_symbology{};
+    // DCS Control (0055): 0049's full-size clean copies instead of the
+    // removal in place (no ini key: the tests' bit-identity comparison).
+    bool hud_full_clean_copies{};
 };
 
 // A second synthetic produced from the same pair, for a session that hands

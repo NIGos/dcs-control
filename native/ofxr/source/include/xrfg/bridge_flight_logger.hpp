@@ -480,6 +480,12 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     n the n-th synthesizer); b= width (0-31), height (32-63); c= its
     //     size in bytes (0-39, GetResourceAllocationInfo) and the owner's
     //     HUD bytes with it in MiB (40-63).
+    //     DCS Control (0055): kind 7, a synthesizer's window-sized backup of
+    //     a real frame's pixels under its pass rectangles (the removal in
+    //     place: count 1 the previous frame's, 2 the current one's; array
+    //     size the views), logged again, larger, when the windows outgrow
+    //     it (the owner's total then counts the new one instead). Kind 1
+    //     appears only where the history cannot be drawn into.
     //   result=23 (DCS Control 0054), a view's coverage alpha latched off
     //     (xrfg::HudAlphaLatch): its alpha_valid went from valid to invalid
     //     within a symbology generation, so its re-adds stay additive until

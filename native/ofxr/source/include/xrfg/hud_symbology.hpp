@@ -17,6 +17,37 @@
 //    it was.
 // The real frames themselves (the current output's copy) are never changed.
 // These are the passes that do it, and the math they share with the tests.
+//
+// DCS Control (0055): the removal is done in place. The pack, the flow and
+// the composition read the real frames' history (D3D12SwapchainHistory: the
+// synthesizer's private copies, or with history_in_place the game's shared
+// textures, which no one else reads or writes while the pair holds them), so
+// the pair takes P - D out of the history itself, inside each view's
+// hud_pass_rect only, after copying the original pixels of that rectangle
+// into a window-sized backup (two per synthesizer: the previous and the
+// current frame). The removal reads P from the backup (SourceOffset). Once
+// the compositions and the re-adds are recorded, the backup is copied back:
+// the 0053 capture and the current output's copy read the true originals,
+// and the history is bit for bit what it was before the pair. Inside the
+// pair the history is exactly what 0049's full-size clean copy held, so every
+// output is unchanged; outside the rectangles nothing is touched at all. If
+// the NVIDIA pair fails after its pack ran, a restore list of its own puts
+// the pixels back (no CPU wait). 0049's clean copies remain only where the
+// history cannot be a render target, and for the tests' comparison
+// (D3D12NvidiaOpticalFlowOptions::hud_full_clean_copies).
+//
+// DCS Control (0055), reading the live data (cockpit_mask result=20, the
+// re-add): the layer submits every synthetic with the CURRENT real frame's
+// views (submit_pair's target views are the current frame's source views,
+// pose and FOV), and the runtime's own reprojection carries it to the head
+// pose at its display time. So the composition targets the current frame's
+// camera: its camera mapping from the current frame is the identity, from
+// the previous frame the previous-to-current head rotation. The re-add from
+// the current frame (k/N >= 0.5) therefore puts the symbology back exactly
+// where it was, rotation or not, and under pure head yaw (the world at
+// infinity, a still cockpit, no translation) the composed world equals the
+// current frame as well: synthetic == current frame, by design. The head
+// rotation to the synthetic's display time is the runtime's, not 0049's.
 
 #include "xrfg/cockpit_mask.hpp"
 
@@ -108,10 +139,16 @@ public:
     // P - D (P `source`'s slice `slice`, D the eye's composed delta of
     // classes 1 and 2) into slice `slice` of `clean`, which already holds a
     // copy of `source`; only where D is not 0, only over hud_pass_rect.
+    // DCS Control (0055): `source_x` / `source_y` / `source_slice`: where the
+    // source holds the image's pixel (0, 0) and the slice it is in, for a
+    // window-sized backup of the pixels (the removal in place: `clean` is the
+    // frame itself); kHudSourceSameSlice: `slice`.
+    static constexpr std::uint32_t kHudSourceSameSlice = 0xffffffffU;
     [[nodiscard]] bool record_removal(ID3D12GraphicsCommandList* list, std::uint32_t slot, std::uint32_t call,
         ID3D12Resource* source, ID3D12Resource* clean, DXGI_FORMAT srgb_format, std::uint32_t slice,
-        const HudImageRect& image, const HudEyeInput& eye, ID3D12Resource* emission,
-        ID3D12Resource* classes) noexcept;
+        const HudImageRect& image, const HudEyeInput& eye, ID3D12Resource* emission, ID3D12Resource* classes,
+        std::int32_t source_x = 0, std::int32_t source_y = 0,
+        std::uint32_t source_slice = kHudSourceSameSlice) noexcept;
 
     // The frame's symbology into slice `slice` of `destination` (the
     // synthetic): class 1 through `rotation` (when enabled), class 2 where it
@@ -142,6 +179,18 @@ enum class HudCaptureSource : std::uint32_t {
     fallback = 3,     // no block: a centred kHudCaptureFallbackSide square
 };
 inline constexpr std::uint32_t kHudCaptureFallbackSide = 1024;
+// DCS Control (0055): the first live sets were taken while the mission was
+// loading (a centred square, display time 0). A pair whose current frame has
+// no mask frame or display time 0 is never captured; the square is used only
+// once no block was found for kHudCaptureFallbackAfterMs since the session's
+// first capture wanted one (D3D12HudCaptureOptions::fallback_after_ms), and
+// never once a block was seen (it is then skipped while the block is away).
+inline constexpr std::uint32_t kHudCaptureFallbackAfterMs = 10000;
+// Whether a capture with no window of its own may use the square: `block_seen`
+// the session has seen a block, `waiting_since_ms` when it first wanted one
+// (0: not yet; set to `now_ms` here).
+[[nodiscard]] bool hud_capture_fallback_allowed(
+    bool block_seen, std::uint64_t& waiting_since_ms, std::uint64_t now_ms, std::uint32_t after_ms) noexcept;
 
 // Eye `eye`'s region in its eye image (width x height, eye pixels from its
 // top left); false where that eye has nothing present (or no focus layout).
@@ -236,7 +285,20 @@ enum class HudAllocationKind : std::uint32_t {
     producer_atlas = 4,       // a producer's emission atlas opened (an NT handle import, its size counted)
     producer_class_atlas = 5, // a producer's class atlas opened
     capture_readback = 6,     // 0053's developer capture read-back (a readback heap: not dedicated VRAM)
+    // DCS Control (0055): the removal in place: a synthesizer's window-sized
+    // backup of a real frame's original pixels under its views' pass
+    // rectangles (two per synthesizer, an array slice per view); made again,
+    // larger, when the windows outgrow it (each logged; the owner's total
+    // counts the live ones). clean_copy then appears only where the history
+    // cannot be a render target.
+    clean_window = 7,
 };
+
+// DCS Control (0055): a backup's side for a pass rectangle of `needed`
+// pixels: rounded up to kHudCleanWindowGranularity, at most `limit` (the
+// image's), so a window that moves a little does not make it again.
+inline constexpr std::uint32_t kHudCleanWindowGranularity = 64;
+[[nodiscard]] std::uint32_t hud_clean_window_side(std::uint32_t needed, std::uint32_t limit) noexcept;
 
 // Who holds an allocation: the consumer (the session's), or synthesizer n
 // (one per swapchain, numbered from 1 in the order they first make one).
@@ -271,5 +333,11 @@ struct HudAllocationRecord {
 // else bytes per texel x texels, rounded up to 64 KiB.
 [[nodiscard]] std::uint64_t hud_texture_bytes(ID3D12Device* device, std::uint32_t width, std::uint32_t height,
     std::uint32_t array_size, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) noexcept;
+
+// DCS Control (0055): for the tests, every result=22 record a synthesizer
+// logs is also handed to this function (null: none, the default).
+using HudAllocationObserver = void (*)(const HudAllocationRecord& record);
+void set_hud_allocation_observer(HudAllocationObserver observer) noexcept;
+void notify_hud_allocation(const HudAllocationRecord& record) noexcept;
 
 }  // namespace xrfg
