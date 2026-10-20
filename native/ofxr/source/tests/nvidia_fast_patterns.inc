@@ -854,3 +854,444 @@ void bench_occlusion_composition(D3D12WarpFixture& fixture, UINT width, UINT hei
               << " pairs); whole pair median off " << median(pipelines[0].total) << " us, on "
               << median(pipelines[1].total) << " us" << std::endl;
 }
+
+// DCS Control (0033): [ofxr] fast_composition. The pair (a, b) composed with
+// `options` (and its masks, the previous capture seen from `previous_views`),
+// 2X halfway or with `triple` 3X at a third and two thirds: one image per
+// synthetic.
+std::vector<StereoPattern> synthesize_fast_composition_pair(D3D12WarpFixture& fixture,
+    const StereoPattern& a, const StereoPattern& b, UINT width, UINT height,
+    const xrfg::D3D12NvidiaOpticalFlowOptions& options,
+    const std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2>& cockpit_mask, bool triple,
+    const ReprojectionViews& previous_views) {
+    std::array<ComPtr<ID3D12Resource>, 2> sources{
+        create_source_texture(fixture, width, height), create_source_texture(fixture, width, height)};
+    auto current = create_source_texture(fixture, width, height);
+    std::array<ComPtr<ID3D12Resource>, 2> synthetics{
+        create_source_texture(fixture, width, height), create_source_texture(fixture, width, height)};
+    std::array<ID3D12Resource*, 2> input{sources[0].Get(), sources[1].Get()};
+    std::array<ID3D12Resource*, 1> current_out{current.Get()};
+    std::array<ID3D12Resource*, 2> synthetic_out{synthetics[0].Get(), synthetics[1].Get()};
+    upload_pattern(fixture, sources[0].Get(), a);
+    upload_pattern(fixture, sources[1].Get(), b);
+    auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+    require_hresult(history->initialize(fixture.device(), fixture.queue(), input,
+        D3D12_RESOURCE_STATE_RENDER_TARGET), "fast composition history");
+    xrfg::D3D12FrameSynthesizer synth;
+    require_hresult(synth.initialize(fixture.device(), fixture.queue(), history, current_out,
+        std::span<ID3D12Resource* const>(synthetic_out.data(), triple ? 2U : 1U), kFormat,
+        D3D12_RESOURCE_STATE_RENDER_TARGET, xrfg::D3D12OpticalFlowBackend::nvidia, options),
+        "fast composition initialize");
+    const auto views = make_reprojection_views();
+    xrfg::D3D12HistoryCaptureTicket ca{}, cb{};
+    xrfg::D3D12FrameSynthesisTicket output{};
+    require_hresult(history->capture(0, &ca), "fast composition A");
+    require_hresult(history->commit(ca), "fast composition commit A");
+    synth.set_cockpit_mask(cockpit_mask[0]);
+    require_hresult(synth.submit_prime(ca, previous_views, 0, &output), "fast composition prime");
+    fixture.execute_and_wait([](ID3D12GraphicsCommandList*) {});
+    require_hresult(history->capture(1, &cb), "fast composition B");
+    require_hresult(history->commit(cb), "fast composition commit B");
+    synth.set_cockpit_mask(cockpit_mask[1]);
+    require_hresult(triple
+            ? synth.submit_pair(cb, views, views, 0, 0, &output, std::nullopt, {}, false, 1.0F / 3.0F,
+                  xrfg::D3D12ExtraSynthetic{1, 2.0F / 3.0F})
+            : synth.submit_pair(cb, views, views, 0, 0, &output),
+        "fast composition pair");
+    std::vector<StereoPattern> images;
+    for (UINT index = 0; index < (triple ? 2U : 1U); ++index) {
+        images.push_back(readback_pattern(fixture, synthetics[index].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET));
+    }
+    require_hresult(synth.wait_for_idle(), "fast composition drain");
+    fixture.require_no_debug_errors();
+    return images;
+}
+
+// DCS Control (0033): the scenes the fast composition is compared on.
+struct FastCompositionScene {
+    std::string name;
+    StereoPattern previous;
+    StereoPattern current;
+    // The cockpit the mask covers (one byte a pixel, both eyes).
+    std::vector<std::uint8_t> cockpit;
+    // The previous capture's head yaw (radians) against the current one's.
+    float previous_yaw{};
+};
+
+// A world turning `degrees` about the image's centre behind still bars (a
+// canopy bow and a sill), as bench_occlusion_composition's roll; from row
+// `still_from` down the world does not turn.
+StereoPattern fast_composition_roll(UINT width, UINT height, double degrees, std::vector<std::uint8_t>* bars,
+    UINT still_from = 0xffffffffU) {
+    StereoPattern image;
+    const double cx = width * 0.5, cy = height * 0.5;
+    const double angle = degrees * 3.14159265358979 / 180.0;
+    const double ca = std::cos(angle), sa = std::sin(angle);
+    if (bars != nullptr) bars->assign(static_cast<std::size_t>(width) * height, 0);
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        auto& bytes = image[eye];
+        bytes.resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+        for (UINT y = 0; y < height; ++y) {
+            for (UINT x = 0; x < width; ++x) {
+                const bool bar = (x >= width / 3 && x < width / 3 + 24) ||
+                    (y >= height * 3 / 4 && y < height * 3 / 4 + 20);
+                const double dx = x - cx, dy = y - cy;
+                const auto texel = bar ? occlusion_texture(x, y, 1)
+                    : y >= still_from ? occlusion_texture(x, y, 0)
+                                      : occlusion_texture(cx + ca * dx - sa * dy, cy + sa * dx + ca * dy, 0);
+                const std::size_t i = (static_cast<std::size_t>(y) * width + x) * kBytesPerPixel;
+                bytes[i] = texel[0];
+                bytes[i + 1] = texel[1];
+                bytes[i + 2] = texel[2];
+                bytes[i + 3] = 255;
+                if (bars != nullptr && eye == 0) (*bars)[static_cast<std::size_t>(y) * width + x] = bar ? 1 : 0;
+            }
+        }
+    }
+    return image;
+}
+
+// A still cockpit (a textured panel over the lower third, a canopy bow) over
+// a still world, with one object (`object_shift` px to the right of its
+// start) crossing it: most of the image has no motion at all.
+StereoPattern fast_composition_cockpit(UINT width, UINT height, int object_shift, std::vector<std::uint8_t>* panel) {
+    StereoPattern image;
+    if (panel != nullptr) panel->assign(static_cast<std::size_t>(width) * height, 0);
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        auto& bytes = image[eye];
+        bytes.resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+        for (UINT y = 0; y < height; ++y) {
+            for (UINT x = 0; x < width; ++x) {
+                const bool cockpit = y >= height * 2 / 3 || (x >= width / 4 && x < width / 4 + width / 40);
+                const int ox = static_cast<int>(x) - object_shift;
+                const bool object = !cockpit && ox >= static_cast<int>(width / 2) &&
+                    ox < static_cast<int>(width / 2 + width / 18) && y >= height / 5 && y < height / 5 + height / 26;
+                const auto texel = cockpit ? occlusion_texture(x, y, 1)
+                    : object ? occlusion_texture(ox, y, 1) : occlusion_texture(x, y, 0);
+                const std::size_t i = (static_cast<std::size_t>(y) * width + x) * kBytesPerPixel;
+                bytes[i] = texel[0];
+                bytes[i + 1] = texel[1];
+                bytes[i + 2] = texel[2];
+                bytes[i + 3] = 255;
+                if (panel != nullptr && eye == 0) (*panel)[static_cast<std::size_t>(y) * width + x] = cockpit ? 1 : 0;
+            }
+        }
+    }
+    return image;
+}
+
+// XRFG_TEST_FAST_COMPOSITION=1 (the xrfg_d3d12_fast_composition test; skipped
+// without NVIDIA hardware): every scene composed with [ofxr] fast_composition
+// off and on, at each nvidia_occlusion_aware level, with and without a cockpit
+// mask, with and without the bidirectional flow, on both presets (Fast reads
+// the stationary and endpoint checks), and 3X at a third and two thirds:
+// every channel of every pixel the same within 1/255, and the largest
+// difference printed. A view with a single still tile is drawn with the
+// still-tile composition here (XRFG_TEST_STILL_TILES_ANY), so its path is
+// compared wherever any tile qualifies, not only from an eighth of them.
+void run_fast_composition_equivalence() {
+    SetEnvironmentVariableW(L"XRFG_TEST_STILL_TILES_ANY", L"1");
+    D3D12WarpFixture fixture(true);
+    constexpr UINT width = 1024, height = 768;
+    constexpr UINT kMaskDivisor = 8;
+    const ReprojectionViews mask_views = make_reprojection_views();
+    std::vector<FastCompositionScene> scenes;
+    const auto canopy = occlusion_scene(width, height, 2, 0).foreground;
+    {
+        FastCompositionScene scene{"static", occlusion_scene(width, height, 0, 0).image, {}, canopy};
+        scene.current = scene.previous;
+        scenes.push_back(std::move(scene));
+    }
+    {
+        FastCompositionScene scene{"head_turn", occlusion_scene(width, height, 2, 0).image, {}, canopy, 0.02F};
+        scene.current = scene.previous;
+        scenes.push_back(std::move(scene));
+    }
+    {
+        std::vector<std::uint8_t> bars;
+        auto previous = fast_composition_roll(width, height, 0.0, &bars);
+        scenes.push_back({"rolling_world", std::move(previous), fast_composition_roll(width, height, 1.0, nullptr), bars});
+    }
+    for (int kind : {0, 3, 4}) {
+        const auto previous = occlusion_scene(width, height, kind, 0);
+        scenes.push_back({std::string("moving_") + kOcclusionMotions[static_cast<std::size_t>(kind)].name,
+            previous.image, occlusion_scene(width, height, kind, 2).image, canopy});
+    }
+    {
+        const auto previous = occlusion_scene(width, height, 2, 0);
+        scenes.push_back({"cockpit_mask", previous.image, occlusion_scene(width, height, 2, 2).image,
+            previous.foreground});
+    }
+    {
+        std::vector<std::uint8_t> panel;
+        auto previous = fast_composition_cockpit(width, height, 0, &panel);
+        scenes.push_back({"still_cockpit", std::move(previous), fast_composition_cockpit(width, height, 20, nullptr), panel});
+    }
+    {
+        // Static HUD strokes over a moving background, and sparse moving
+        // objects over a still dark area (fast_control_pattern's kinds 1, 2).
+        std::vector<std::uint8_t> hud(static_cast<std::size_t>(width) * height, 0);
+        for (UINT y = height / 3; y < height * 2 / 3; ++y)
+            for (UINT x = width / 6 + 1; x < width * 5 / 6; ++x) hud[static_cast<std::size_t>(y) * width + x] = 1;
+        scenes.push_back({"hud_lines", fast_control_pattern(width, height, 0, 1),
+            fast_control_pattern(width, height, 24, 1), hud});
+        scenes.push_back({"sparse_objects", fast_control_pattern(width, height, 0, 2),
+            fast_control_pattern(width, height, 24, 2), canopy});
+    }
+    const auto preset_name = [](xrfg::D3D12NvidiaPerformancePreset preset) {
+        return preset == xrfg::D3D12NvidiaPerformancePreset::fast ? "fast" : "medium";
+    };
+    int worst_overall = 0;
+    std::size_t compared = 0;
+    for (const FastCompositionScene& scene : scenes) {
+        const auto mask = make_cockpit_mask_frame(fixture, width, height, scene.cockpit, kMaskDivisor, mask_views);
+        const ReprojectionViews previous_views = make_reprojection_views(scene.previous_yaw);
+        int worst_scene = 0;
+        std::size_t differing_scene = 0;
+        int combinations = 0;
+        for (auto preset : {xrfg::D3D12NvidiaPerformancePreset::medium, xrfg::D3D12NvidiaPerformancePreset::fast}) {
+            for (bool bidirectional : {false, true}) {
+                for (std::uint32_t level = 0; level < 4; ++level) {
+                    for (int masked = 0; masked < 2; ++masked) {
+                        for (bool triple : {false, true}) {
+                            // 3X on the defaults' shape (Medium, one-way) only.
+                            if (triple && (preset != xrfg::D3D12NvidiaPerformancePreset::medium || bidirectional)) {
+                                continue;
+                            }
+                            xrfg::D3D12NvidiaOpticalFlowOptions options;
+                            options.preset = preset;
+                            options.bidirectional = bidirectional;
+                            options.occlusion_aware = level;
+                            options.cockpit_mask = true;
+                            std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> frames{};
+                            if (masked != 0) frames = {mask, mask};
+                            const auto before = synthesize_fast_composition_pair(fixture, scene.previous,
+                                scene.current, width, height, options, frames, triple, previous_views);
+                            options.fast_composition = true;
+                            const auto after = synthesize_fast_composition_pair(fixture, scene.previous,
+                                scene.current, width, height, options, frames, triple, previous_views);
+                            int worst = 0;
+                            std::size_t differing = 0;
+                            for (std::size_t output = 0; output < before.size(); ++output) {
+                                for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                                    const auto& x = before[output][eye];
+                                    const auto& y = after[output][eye];
+                                    require(x.size() == y.size(), "fast composition: image sizes differ");
+                                    for (std::size_t i = 0; i < x.size(); ++i) {
+                                        const int difference = std::abs(int(x[i]) - int(y[i]));
+                                        worst = std::max(worst, difference);
+                                        differing += difference != 0 ? 1U : 0U;
+                                    }
+                                    compared += x.size();
+                                }
+                            }
+                            if (worst != 0) {
+                                std::cout << "fast composition scene=" << scene.name << " preset="
+                                          << preset_name(preset) << " bidirectional=" << bidirectional
+                                          << " level=" << level << " mask=" << masked << (triple ? " 3X" : " 2X")
+                                          << ": max difference " << worst << ", " << differing << " channels differ"
+                                          << std::endl;
+                            }
+                            require(worst <= 1, "fast composition differs by more than 1/255 on " + scene.name);
+                            worst_scene = std::max(worst_scene, worst);
+                            differing_scene += differing;
+                            ++combinations;
+                        }
+                    }
+                }
+            }
+        }
+        std::cout << "fast composition scene=" << scene.name << ": " << combinations
+                  << " combinations, max difference " << worst_scene << ", " << differing_scene
+                  << " channels differ" << std::endl;
+        worst_overall = std::max(worst_overall, worst_scene);
+    }
+    SetEnvironmentVariableW(L"XRFG_TEST_STILL_TILES_ANY", nullptr);
+    // And as shipped (from an eighth of a view's tiles still), at the app's
+    // defaults: the still cockpit, and the rolling world (no view still
+    // enough: the composition without the path).
+    for (std::size_t index : {std::size_t{0}, std::size_t{2}, std::size_t{7}}) {
+        const FastCompositionScene& scene = scenes[index];
+        const auto mask = make_cockpit_mask_frame(fixture, width, height, scene.cockpit, kMaskDivisor, mask_views);
+        for (int masked = 0; masked < 2; ++masked) {
+            xrfg::D3D12NvidiaOpticalFlowOptions options;
+            options.occlusion_aware = 1;
+            options.cockpit_mask = true;
+            std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> frames{};
+            if (masked != 0) frames = {mask, mask};
+            const ReprojectionViews previous_views = make_reprojection_views(scene.previous_yaw);
+            const auto before = synthesize_fast_composition_pair(fixture, scene.previous, scene.current, width,
+                height, options, frames, false, previous_views);
+            options.fast_composition = true;
+            const auto after = synthesize_fast_composition_pair(fixture, scene.previous, scene.current, width,
+                height, options, frames, false, previous_views);
+            int worst = 0;
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                for (std::size_t i = 0; i < before[0][eye].size(); ++i) {
+                    worst = std::max(worst, std::abs(int(before[0][eye][i]) - int(after[0][eye][i])));
+                }
+                compared += before[0][eye].size();
+            }
+            require(worst <= 1, "fast composition (as shipped) differs by more than 1/255 on " + scene.name);
+            worst_overall = std::max(worst_overall, worst);
+        }
+    }
+    std::cout << "fast composition equivalence: " << compared << " channels compared, max difference "
+              << worst_overall << "/255" << std::endl;
+}
+
+// XRFG_TEST_FAST_COMPOSITION_BENCH=1 on NVIDIA hardware: the composition's
+// GPU time per pair (the synthesis queue, the graphics engine) with [ofxr]
+// fast_composition off and on, driven alternately so both see the same
+// clocks, at the app's defaults (Medium, one-way, level 1, the cockpit mask
+// with `with_mask`). Scene 0: a still cockpit over a still world with one
+// object crossing (mostly no motion); scene 1: the world rolling behind still
+// bars (motion nearly everywhere); scenes 2 and 3: that with the lowest
+// quarter, or the lowest eighth and a half, of the world still. `triple`: 3X
+// in one pass.
+void bench_fast_composition(D3D12WarpFixture& fixture, UINT width, UINT height, int scene, bool with_mask,
+    bool triple = false) {
+    constexpr UINT kFrames = 3;
+    constexpr int kPairs = 240;
+    struct Pipeline {
+        std::array<ComPtr<ID3D12Resource>, kFrames> sources{};
+        std::array<ComPtr<ID3D12Resource>, 2> currents{};
+        std::array<ComPtr<ID3D12Resource>, 2> synthetics{};
+        std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+        std::unique_ptr<xrfg::D3D12FrameSynthesizer> synthesizer;
+        std::vector<std::uint64_t> composition;
+        std::vector<std::uint64_t> total;
+    };
+    std::array<StereoPattern, kFrames> frames{};
+    std::vector<std::uint8_t> cockpit;
+    for (UINT frame = 0; frame < kFrames; ++frame) {
+        frames[frame] = scene == 0
+            ? fast_composition_cockpit(width, height, static_cast<int>(frame) * 20, frame == 0 ? &cockpit : nullptr)
+            : fast_composition_roll(width, height, 0.4 * frame, frame == 0 ? &cockpit : nullptr,
+                  scene == 2 ? height * 3U / 4U : scene == 3 ? height * 13U / 16U : 0xffffffffU);
+    }
+    std::array<Pipeline, 2> pipelines{};
+    for (UINT index = 0; index < pipelines.size(); ++index) {
+        Pipeline& pipeline = pipelines[index];
+        for (UINT frame = 0; frame < kFrames; ++frame) {
+            pipeline.sources[frame] = create_source_texture(fixture, width, height);
+            upload_pattern(fixture, pipeline.sources[frame].Get(), frames[frame]);
+        }
+        for (auto& c : pipeline.currents) c = create_source_texture(fixture, width, height);
+        for (auto& s : pipeline.synthetics) s = create_source_texture(fixture, width, height);
+        std::array<ID3D12Resource*, kFrames> source_pointers{};
+        for (UINT i = 0; i < kFrames; ++i) source_pointers[i] = pipeline.sources[i].Get();
+        std::array<ID3D12Resource*, 2> current_pointers{pipeline.currents[0].Get(), pipeline.currents[1].Get()};
+        std::array<ID3D12Resource*, 2> synthetic_pointers{pipeline.synthetics[0].Get(), pipeline.synthetics[1].Get()};
+        pipeline.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require(operation_succeeded(pipeline.history->initialize(fixture.device(), fixture.queue(),
+                    std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET)), "fast composition bench: history");
+        xrfg::D3D12NvidiaOpticalFlowOptions options{};
+        options.occlusion_aware = 1;
+        options.cockpit_mask = with_mask;
+        options.fast_composition = index == 1;
+        pipeline.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
+        require(operation_succeeded(pipeline.synthesizer->initialize(fixture.device(), fixture.queue(),
+                    pipeline.history,
+                    std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                    std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                    kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    xrfg::D3D12OpticalFlowBackend::nvidia, options, true)), "fast composition bench: synthesizer");
+    }
+    const ReprojectionViews views = make_reprojection_views();
+    std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> masks{};
+    if (with_mask) {
+        for (auto& mask : masks) mask = make_cockpit_mask_frame(fixture, width, height, cockpit, 8, views);
+    }
+    for (int frame = 0; frame <= kPairs; ++frame) {
+        const UINT slot = static_cast<UINT>(frame) % kFrames;
+        for (Pipeline& pipeline : pipelines) {
+            xrfg::D3D12HistoryCaptureTicket capture{};
+            xrfg::D3D12FrameSynthesisTicket ticket{};
+            require(operation_succeeded(pipeline.history->capture(slot, &capture)) &&
+                        operation_succeeded(pipeline.history->commit(capture)), "fast composition bench: capture");
+            if (with_mask) pipeline.synthesizer->set_cockpit_mask(masks[static_cast<std::size_t>(frame) % 2U]);
+            const HRESULT submitted = frame == 0
+                ? pipeline.synthesizer->submit_prime(capture, views, 0, &ticket)
+                : triple
+                ? pipeline.synthesizer->submit_pair(capture, views, views, 0, 1, &ticket, std::nullopt, {}, false,
+                      1.0F / 3.0F, xrfg::D3D12ExtraSynthetic{1, 2.0F / 3.0F})
+                : pipeline.synthesizer->submit_pair(capture, views, views, 0,
+                      static_cast<std::uint32_t>(frame % 2), &ticket, std::nullopt, {}, false, 0.5F);
+            require(operation_succeeded(submitted), "fast composition bench: submission");
+            require_frame_start_gate(*pipeline.synthesizer, "fast composition bench: frame-start gate");
+            xrfg::D3D12NvidiaGpuTiming timing{};
+            while (pipeline.synthesizer->consume_nvidia_gpu_timing(&timing) == S_OK) {
+                if (timing.previous_serial == 0) continue;
+                pipeline.composition.push_back(timing.composition_microseconds);
+                pipeline.total.push_back(timing.total_microseconds);
+            }
+        }
+    }
+    require(operation_succeeded(pipelines[0].synthesizer->wait_for_idle()) &&
+                operation_succeeded(pipelines[1].synthesizer->wait_for_idle()), "fast composition bench: idle");
+    const auto median = [](std::vector<std::uint64_t> values) -> std::uint64_t {
+        if (values.empty()) return 0;
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    std::cout << "fast composition bench "
+              << (scene == 0 ? "still_cockpit" : scene == 1 ? "rolling_world"
+                  : scene == 2 ? "rolling_world_quarter_still" : "rolling_world_3/16_still")
+              << (with_mask ? " mask" : " no-mask") << (triple ? " 3X" : " 2X") << ' ' << width << "x" << height
+              << " x2 eyes: composition median off " << median(pipelines[0].composition) << " us, on "
+              << median(pipelines[1].composition) << " us (" << pipelines[1].composition.size()
+              << " pairs); whole pair median off " << median(pipelines[0].total) << " us, on "
+              << median(pipelines[1].total) << " us" << std::endl;
+}
+
+// DCS Control (0033): the GPU time of one full copy of a synthetic (both eyes,
+// RGBA8) on the graphics queue: what composing on an async compute queue
+// would add, since the runtime's sRGB swapchain images take no unordered
+// access and the composition would have to write an intermediate and copy it.
+// (At 2712 x 2678 both images fit in a large GPU's L2 cache here, which a
+// game's frame would not leave them.)
+void bench_synthetic_copy(D3D12WarpFixture& fixture, UINT width, UINT height) {
+    // Textured content (an image the hardware cannot compress away).
+    auto source = create_source_texture(fixture, width, height);
+    upload_pattern(fixture, source.Get(), fast_composition_roll(width, height, 0.0, nullptr));
+    auto destination = create_source_texture(fixture, width, height);
+    D3D12_QUERY_HEAP_DESC heap_description{};
+    heap_description.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    heap_description.Count = 2;
+    ComPtr<ID3D12QueryHeap> heap;
+    require_hresult(fixture.device()->CreateQueryHeap(&heap_description, IID_PPV_ARGS(heap.GetAddressOf())),
+        "copy bench query heap");
+    auto readback = create_buffer(fixture, D3D12_HEAP_TYPE_READBACK, 16, D3D12_RESOURCE_STATE_COPY_DEST);
+    UINT64 frequency = 0;
+    require_hresult(fixture.queue()->GetTimestampFrequency(&frequency), "copy bench frequency");
+    std::vector<std::uint64_t> times;
+    for (int run = 0; run < 60; ++run) {
+        fixture.execute_and_wait([&](ID3D12GraphicsCommandList* list) {
+            const std::array<D3D12_RESOURCE_BARRIER, 2> before{
+                transition_barrier(source.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE),
+                transition_barrier(destination.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_COPY_DEST)};
+            const std::array<D3D12_RESOURCE_BARRIER, 2> after{
+                transition_barrier(source.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET),
+                transition_barrier(destination.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET)};
+            list->ResourceBarrier(2, before.data());
+            list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+            list->CopyResource(destination.Get(), source.Get());
+            list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+            list->ResourceBarrier(2, after.data());
+            list->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, readback.Get(), 0);
+        });
+        std::uint64_t* mapped = nullptr;
+        require_hresult(readback->Map(0, nullptr, reinterpret_cast<void**>(&mapped)), "copy bench map");
+        times.push_back((mapped[1] - mapped[0]) * 1000000ULL / frequency);
+        readback->Unmap(0, nullptr);
+    }
+    std::sort(times.begin(), times.end());
+    std::cout << "synthetic copy bench " << width << "x" << height << " x2 eyes: median "
+              << times[times.size() / 2] << " us per synthetic" << std::endl;
+}

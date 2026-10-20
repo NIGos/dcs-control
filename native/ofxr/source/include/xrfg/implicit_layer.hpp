@@ -174,6 +174,13 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_cockpit_mask(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0033). `[ofxr] fast_composition`: the NVIDIA composition
+// composes still tiles directly, to the same image
+// (D3D12NvidiaOpticalFlowOptions::fast_composition). Off (0) by default and
+// when the key is missing. Read once per session.
+[[nodiscard]] bool read_fast_composition(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0008). `[ofxr] lazy_runtime_swapchains`: a bridged D3D11
 // session's colour swapchains hold no runtime swapchain of their own while
 // nothing is shown from it - the application renders into the bridge's

@@ -331,6 +331,11 @@ bool read_cockpit_mask(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"cockpit_mask", false);
 }
 
+// DCS Control (0033).
+bool read_fast_composition(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"fast_composition", false);
+}
+
 bool read_lazy_runtime_swapchains(
     const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"lazy_runtime_swapchains", true);

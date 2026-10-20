@@ -199,6 +199,15 @@ struct D3D12NvidiaOpticalFlowOptions {
     // this; without it set_cockpit_mask is ignored and the composition is as
     // before.
     bool cockpit_mask{};
+    // DCS Control (0033): [ofxr] fast_composition. On the NVIDIA backend a
+    // pass before the composition finds the still tiles of each view (16 x 16
+    // pixels with exactly zero flow left after the head-rotation warp, away
+    // from the cockpit mask), and a view with at least an eighth of its tiles
+    // still is drawn by a counterpart of its composition that gives their
+    // pixels the value the full composition comes to there directly: the
+    // same image for less GPU time. Without it the composition is exactly as
+    // before.
+    bool fast_composition{};
 };
 
 // A second synthetic produced from the same pair, for a session that hands

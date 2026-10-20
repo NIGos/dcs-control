@@ -577,17 +577,23 @@ void test_ini() {
     };
     write("[ofxr]\nbackend=nvidia\n");
     const bool missing = xrfg::implicit_layer::read_cockpit_mask(directory);
-    write("[ofxr]\ncockpit_mask=1\nnvidia_occlusion_aware=3\n");
+    // DCS Control (0033): and [ofxr] fast_composition, off unless 1.
+    const bool fast_missing = xrfg::implicit_layer::read_fast_composition(directory);
+    write("[ofxr]\ncockpit_mask=1\nnvidia_occlusion_aware=3\nfast_composition=1\n");
     const bool on = xrfg::implicit_layer::read_cockpit_mask(directory);
     const auto level = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
-    write("[ofxr]\ncockpit_mask=0\nnvidia_occlusion_aware=4\n");
+    const bool fast_on = xrfg::implicit_layer::read_fast_composition(directory);
+    write("[ofxr]\ncockpit_mask=0\nnvidia_occlusion_aware=4\nfast_composition=0\n");
     const bool off = xrfg::implicit_layer::read_cockpit_mask(directory);
     const auto out_of_range = xrfg::implicit_layer::read_nvidia_occlusion_aware(directory);
+    const bool fast_off = xrfg::implicit_layer::read_fast_composition(directory);
     std::error_code ignored;
     std::filesystem::remove_all(directory, ignored);
     require(!missing && on && !off && !xrfg::implicit_layer::read_cockpit_mask({}),
         "ini: cockpit_mask is 1 on, off otherwise");
     require(level == 3 && out_of_range == 0, "ini: nvidia_occlusion_aware takes 3");
+    require(!fast_missing && fast_on && !fast_off && !xrfg::implicit_layer::read_fast_composition({}),
+        "ini: fast_composition is 1 on, off otherwise");
     std::cout << "cockpit mask: [ofxr] cockpit_mask and nvidia_occlusion_aware=3 read\n";
 }
 

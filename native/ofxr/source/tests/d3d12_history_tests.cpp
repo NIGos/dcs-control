@@ -5262,6 +5262,27 @@ void bench_smooth_cursor(D3D12WarpFixture& fixture, UINT width, UINT height) {
               << stats.jump << " busy " << stats.busy << '\n';
 }
 
+// DCS Control (0033): whether a hardware NVIDIA adapter is present (the
+// fast composition's tests need the optical-flow engine).
+bool nvidia_hardware_present() {
+    ComPtr<IDXGIFactory6> factory;
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf())))) {
+        return false;
+    }
+    for (UINT index = 0;; ++index) {
+        ComPtr<IDXGIAdapter1> candidate;
+        if (FAILED(factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                IID_PPV_ARGS(candidate.GetAddressOf())))) {
+            return false;
+        }
+        DXGI_ADAPTER_DESC1 description{};
+        if (SUCCEEDED(candidate->GetDesc1(&description)) && description.VendorId == 0x10deU &&
+            (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
+            return true;
+        }
+    }
+}
+
 int main() {
     const bool trace_test = std::getenv("XRFG_TEST_GPU_TRACE") != nullptr;
     const auto trace_dir = std::filesystem::temp_directory_path() /
@@ -5273,6 +5294,34 @@ int main() {
         xrfg::bridge_flight_logger().initialize(trace_dir);
     }
     try {
+        // DCS Control (0033): [ofxr] fast_composition against the composition
+        // as before, and its GPU time at a headset's resolution.
+        if (GetEnvironmentVariableA("XRFG_TEST_FAST_COMPOSITION", nullptr, 0)) {
+            if (!nvidia_hardware_present()) {
+                std::cout << "D3D12 fast composition tests skipped: no NVIDIA hardware adapter\n";
+                return 0;
+            }
+            run_fast_composition_equivalence();
+            std::cout << "D3D12 fast composition tests passed\n";
+            return 0;
+        }
+        if (GetEnvironmentVariableA("XRFG_TEST_FAST_COMPOSITION_BENCH", nullptr, 0)) {
+            D3D12WarpFixture bench_fixture(true);
+            for (UINT size : {2712U, 5424U}) {
+                const UINT height = size == 2712U ? 2678U : 5356U;
+                for (int scene : {0, 1, 2, 3}) {
+                    bench_fast_composition(bench_fixture, size, height, scene, false);
+                    bench_fast_composition(bench_fixture, size, height, scene, true);
+                }
+            }
+            for (int scene : {0, 1, 2, 3}) {
+                bench_fast_composition(bench_fixture, 5424, 5356, scene, true, true);
+            }
+            bench_synthetic_copy(bench_fixture, 2712, 2678);
+            bench_synthetic_copy(bench_fixture, 5424, 5356);
+            bench_fixture.require_no_debug_errors();
+            return 0;
+        }
         if (GetEnvironmentVariableA("XRFG_TEST_NVIDIA_QUALITY", nullptr, 0)) {
             run_nvidia_fast_controls();
             return 0;
