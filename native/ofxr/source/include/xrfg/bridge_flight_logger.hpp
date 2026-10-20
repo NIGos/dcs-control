@@ -483,6 +483,8 @@ public:
     [[nodiscard]] std::filesystem::path log_path() const;
     // DCS Control (0042): tests only. Every later wrap fails as a file that
     // cannot be cut back would: logging stops at the cap with a last line.
+    // DCS Control (0046): a wrap is a rotation to <name>.prev<ext> first,
+    // with a truncate as its fallback; this fails both.
     void test_fail_wraps() noexcept;
 
     // Places a QueryPerformanceCounter value on this log's own timeline,
