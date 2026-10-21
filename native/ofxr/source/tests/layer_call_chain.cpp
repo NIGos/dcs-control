@@ -340,9 +340,26 @@ std::atomic<std::int64_t> g_last_end_entered_ns{0};
 // at 1X, then the application stops submitting for 400 ms (as DCS does while
 // it closes, R112: ~240 slots re-presented, 407, in its last 3 s) and the
 // session ends. The presenter must submit nothing to the runtime from two
-// periods (plus 3 ms) after the application's last xrEndFrame returned;
+// periods (0061: max(two periods, 150 ms)) plus 3 ms after the application's
+// last xrEndFrame returned;
 // layer_adaptive_cadence_59.cmake checks the deadline stood down (408).
 bool g_cadence_idle_mode = false;
+// DCS Control (0061): the same shape, at 1X a second, then:
+//   dcs-cadence-reidle  idle 1.2 s (a scene change: 1X left), light frames
+//                       until 1X is entered again, a second there, idle
+//                       400 ms: layer_adaptive_cadence_59.cmake checks one
+//                       408 per idle (0060 re-armed it never: none the
+//                       second time, as at R113's session close).
+//   dcs-cadence-pause   R113's 95 ms stall outside xrEndFrame, then a
+//                       second more: the deadline re-presents every slot
+//                       (407, no gap over 25 ms), no 408 for it, 1X kept.
+//   dcs-cadence-close   the session ended right after a frame at 1X: 408
+//                       (the teardown's, c=2) within 150 ms of it.
+// The idle limit is max(two periods, 150 ms) (0061).
+bool g_cadence_reidle_mode = false;
+bool g_cadence_pause_mode = false;
+bool g_cadence_close_mode = false;
+bool g_cadence_61_mode = false; // any of the three
 // 0060: when the application's xrEndFrame last returned (steady_clock, ns).
 std::atomic<std::int64_t> g_last_end_returned_ns{0};
 // dcs-throughput-down / dcs-throughput-gpu (DCS VR Control, 0004):
@@ -2734,7 +2751,8 @@ int main(int argc, char** argv) {
             "dcs-triple-deep-jitter|dcs-triple-deep-quad|dcs-triple-scenes|"
             "dcs-adaptive-scenes|dcs-presenter-stall|dcs-triple-shrink|"
             "dcs-cadence|dcs-deep-hold|dcs-async-arm|dcs-cadence-exit|"
-            "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle]\n";
+            "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
+            "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2777,16 +2795,22 @@ int main(int argc, char** argv) {
             argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall") == 0;
         // DCS Control (0060).
         g_cadence_idle_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-idle") == 0;
-        g_fixed_display_grid =
-            g_cadence_jitter_mode || g_cadence_stall_mode || g_cadence_idle_mode;
+        // DCS Control (0061).
+        g_cadence_reidle_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-reidle") == 0;
+        g_cadence_pause_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-pause") == 0;
+        g_cadence_close_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-close") == 0;
+        g_cadence_61_mode =
+            g_cadence_reidle_mode || g_cadence_pause_mode || g_cadence_close_mode;
+        g_fixed_display_grid = g_cadence_jitter_mode || g_cadence_stall_mode ||
+            g_cadence_idle_mode || g_cadence_61_mode;
         if (g_cadence_stall_mode) {
             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "150");
         } else if (g_cadence_exit_mode) {
             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "60");
         }
         // dcs-cadence-stall is dcs-cadence-jitter's shape from here on.
-        g_cadence_jitter_shape =
-            g_cadence_jitter_mode || g_cadence_stall_mode || g_cadence_idle_mode; // 0060
+        g_cadence_jitter_shape = g_cadence_jitter_mode || g_cadence_stall_mode ||
+            g_cadence_idle_mode || g_cadence_61_mode; // 0060, 0061
         // DCS Control (0050).
         g_deep_hold_mode = argc == 4 && std::strcmp(argv[3], "dcs-deep-hold") == 0;
         g_async_arm_mode = argc == 4 && std::strcmp(argv[3], "dcs-async-arm") == 0;
@@ -5016,8 +5040,10 @@ int main(int argc, char** argv) {
             const std::int64_t last_return =
                 g_last_end_returned_ns.load(std::memory_order_acquire);
             precise_sleep(std::chrono::milliseconds(400));
+            // DCS Control (0061): idle past max(two periods, 150 ms).
             const auto cutoff = std::chrono::steady_clock::time_point(
-                std::chrono::nanoseconds(last_return + 2 * kFakeDisplayPeriod + 3'000'000));
+                std::chrono::nanoseconds(last_return +
+                    std::max<std::int64_t>(2 * kFakeDisplayPeriod, 150'000'000) + 3'000'000));
             const auto from = std::chrono::steady_clock::time_point(
                 std::chrono::nanoseconds(last_return));
             std::scoped_lock lock(g_presenter_end_mutex);
@@ -5029,6 +5055,74 @@ int main(int argc, char** argv) {
                     ++c60_before_cutoff;
                 }
             }
+        }
+        // DCS Control (0061): see g_cadence_61_mode.
+        bool c61_at_one = false;
+        bool c61_left = false;
+        bool c61_reentered = false;
+        bool c61_one_kept = false;
+        double c61_pause_gap_ms = 0.0;
+        std::size_t c61_pause_slots = 0;
+        if (g_cadence_61_mode && c59_one_seen) {
+            const auto run_for = [&](std::chrono::milliseconds span) {
+                const auto until = std::chrono::steady_clock::now() + span;
+                while (sequence_succeeded && std::chrono::steady_clock::now() < until) {
+                    sequence_succeeded = run_frame(true);
+                }
+            };
+            // The pause two seconds in: past 1X's first second (nothing judged)
+            // with its half-second work window full, as a stall in flight is -
+            // the stalled frame alone is not its p90 then.
+            run_for(std::chrono::seconds(g_cadence_pause_mode ? 2 : 1));
+            c61_at_one = pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+            if (g_cadence_reidle_mode) {
+                // Idle past the scene-change gap: 1X is left at the next frame.
+                precise_sleep(std::chrono::milliseconds(1200));
+                for (int index = 0; sequence_succeeded && index < 300 &&
+                     pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+                     ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+                c61_left = pending.predictedDisplayPeriod == kFakeDisplayPeriod * 2;
+                // 1X again: one_spacing (15 s) after it was left, at most.
+                const auto one_until =
+                    std::chrono::steady_clock::now() + std::chrono::seconds(22);
+                while (sequence_succeeded &&
+                       pending.predictedDisplayPeriod != kFakeDisplayPeriod &&
+                       std::chrono::steady_clock::now() < one_until) {
+                    sequence_succeeded = run_frame(true);
+                }
+                c61_reentered =
+                    c61_left && pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+                if (c61_reentered) {
+                    run_for(std::chrono::seconds(1));
+                    precise_sleep(std::chrono::milliseconds(400));
+                }
+            } else if (g_cadence_pause_mode) {
+                // R113's stall: 95 ms with no xrEndFrame in progress.
+                std::size_t presenter_from = 0;
+                {
+                    std::scoped_lock lock(g_presenter_end_mutex);
+                    presenter_from = g_presenter_end_times.size();
+                }
+                const auto pause_from = std::chrono::steady_clock::now();
+                precise_sleep(std::chrono::milliseconds(95));
+                const auto pause_to = std::chrono::steady_clock::now();
+                run_for(std::chrono::seconds(1));
+                c61_one_kept = pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+                std::scoped_lock lock(g_presenter_end_mutex);
+                for (std::size_t index = presenter_from; index < g_presenter_end_times.size();
+                     ++index) {
+                    const auto at = g_presenter_end_times[index];
+                    c61_pause_slots += at > pause_from && at <= pause_to ? 1U : 0U;
+                    if (index > presenter_from) {
+                        c61_pause_gap_ms = std::max(c61_pause_gap_ms,
+                            std::chrono::duration<double, std::milli>(
+                                at - g_presenter_end_times[index - 1]).count());
+                    }
+                }
+            }
+            // dcs-cadence-close: the session ends from here (below).
         }
         const std::size_t c59_to_mark = scene_mark();
         g_cadence_time_ends = false;
@@ -5363,9 +5457,29 @@ int main(int argc, char** argv) {
                     c60_after_cutoff == 0 && g_cadence_longest_end_ms < 50.0;
                 summary << "1X entered " << c59_one_seen << " held to the idle "
                         << c60_idle_at_one << "; presenter submissions after the last "
-                        << "xrEndFrame: " << c60_before_cutoff << " within two periods, "
+                        << "xrEndFrame: " << c60_before_cutoff << " within the idle limit, " // 0061
                         << c60_after_cutoff << " after (last at " << c60_last_after_ms
                         << " ms), empty " << empty << ", longest xrEndFrame "
+                        << g_cadence_longest_end_ms << " ms";
+            } else if (g_cadence_61_mode) {
+                // DCS Control (0061): see g_cadence_61_mode; the 408 records
+                // are checked in layer_adaptive_cadence_59.cmake.
+                valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                    violations == 0 && empty == 0 && c59_one_seen && c61_at_one &&
+                    g_cadence_longest_end_ms < 50.0 &&
+                    (!g_cadence_reidle_mode || c61_reentered) &&
+                    (!g_cadence_pause_mode ||
+                        (c61_one_kept && c61_pause_gap_ms < 25.0 && c61_pause_slots >= 6));
+                summary << "1X entered " << c59_one_seen << " held a second " << c61_at_one;
+                if (g_cadence_reidle_mode) {
+                    summary << "; left on the long idle " << c61_left << ", entered again "
+                            << c61_reentered;
+                } else if (g_cadence_pause_mode) {
+                    summary << "; over the 95 ms stall " << c61_pause_slots
+                            << " slots submitted, longest gap " << c61_pause_gap_ms
+                            << " ms, 1X kept " << c61_one_kept;
+                }
+                summary << ", empty " << empty << ", longest xrEndFrame "
                         << g_cadence_longest_end_ms << " ms";
             } else {
                 valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
@@ -5389,6 +5503,9 @@ int main(int argc, char** argv) {
             std::cout << (g_cadence_exit_mode     ? "OpenXR DCS cadence exit test passed: "
                           : g_cadence_jitter_mode ? "OpenXR DCS cadence jitter test passed: "
                           : g_cadence_idle_mode   ? "OpenXR DCS cadence idle test passed: " // 0060
+                          : g_cadence_reidle_mode ? "OpenXR DCS cadence re-idle test passed: " // 0061
+                          : g_cadence_pause_mode  ? "OpenXR DCS cadence pause test passed: "
+                          : g_cadence_close_mode  ? "OpenXR DCS cadence close test passed: "
                                                   : "OpenXR DCS cadence stall test passed: ")
                       << summary.str() << '\n';
             return EXIT_SUCCESS;

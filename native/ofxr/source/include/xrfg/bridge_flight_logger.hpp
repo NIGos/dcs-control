@@ -87,6 +87,13 @@ enum class BridgeFlightOperation : std::uint32_t {
     // presenter's wait returns: a frame or the teardown): a how long since
     // the application's last xrEndFrame activity (us), b the display period
     // (us), c 1 the session was stopping, else 0.
+    // DCS Control (0061): idle is past max(two periods, 150 ms) (R113: a
+    // 95 ms stall outside xrEndFrame stood the deadline down at two periods
+    // and 1X was left); STOPPING, LOSS_PENDING and EXITING still at once. The
+    // record re-arms on every entry to 1X and whenever the deadline arms
+    // (0060's never re-armed: one 408 a session, none at its close). And 408
+    // with c=2 when the session's teardown comes at 1X before the
+    // application counted idle (it closed within the limit), once as well.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
@@ -228,7 +235,8 @@ enum class BridgeFlightOperation : std::uint32_t {
     // application frame, see adaptive_throughput; 0 when not measured).
     // 6 (0007) a probe of 2X, 7 (0007) the probe failed.
     // DCS Control (0032), adaptive cadence (`[ofxr] adaptive_cadence`), where
-    // a and b are cadence levels (1 = 1X, 2 = the 2/3 cadence):
+    // a and b are cadence levels (1 = 1X, 2 = the 2/3 cadence; 0061: 14's
+    // and 15's a, 1, 2 or 3):
     //   8  2 -> 1X: a=2 b=1, c= the p90 GPU time at 1X (GPU less synthesis)
     //      that let it in, us
     //   9  1X -> 2 on missed slots: a=1 b=2, c= the missed-slot episodes in
@@ -252,6 +260,21 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      doubled per back-off level up to 16 s; c's bits 48-55 are that
     //      back-off level, bits 56-63 the 2/3 runs its hold has dropped this
     //      session (both at most 255).
+    //      DCS Control (0061): one offset per cadence level, none on top of
+    //      another: a= the level the frame was told at, 1 1X, 2 or 3 (each
+    //      with its own offset, confirmation, hysteresis and back-off; 1X
+    //      has no hold), c's offset that level's own, bits 48-55 its own
+    //      back-off level. R113: 2 and 3 land a different number of periods
+    //      from their told time, and the offset 0059 shared between them
+    //      moved 3 <-> 6 periods on every change of cadence.
+    //   15 (DCS Control 0061) a resync move the level's hysteresis blocked
+    //      (CadenceTimeResync::observe: a run against the level's last move
+    //      inside its hold), at most one record per level per second of told
+    //      time: a= the level (2 or 3), b= the periods of the blocked move
+    //      (signed 32-bit, two's complement: later is positive - its
+    //      direction and size), c= the level's back-off level bits 0-7, the
+    //      moves its hold blocked since its last record (this one included)
+    //      bits 8-23, the hold in force in ms bits 24-39.
     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
     // are the back-off level the switch left (3X holds 5 s doubled per
     // level, at most 40 s, before it may leave; see AdaptiveConfig::

@@ -2958,18 +2958,19 @@ void cadence_resync_tests() {
                 "resync: nine frames do not move the 2/3 cadence");
         }
         // The tenth does; 1X follows the common part.
+        // DCS Control (0061): 1X and 3, not learnt yet, are told 2's.
         const Nanoseconds last_told = told + 3 * kP;
         require(resync.observe(2, told += kP, 2 * kP - 200'000, kP, last_told) == 2,
             "resync: ten frames two periods late move it two later");
         require(resync.periods_for(2) == 2 && resync.periods_for(3) == 2 &&
                     resync.periods_for(1) == 2 && resync.moves == 1,
-            "resync: the common part moves every level");
+            "resync: levels not learnt yet are told 2's");
         // Frames told before the move are not judged.
         for (int index = 0; index < 5; ++index) {
             require(resync.observe(2, last_told - index, 2 * kP, kP, last_told + kP) == 0,
                 "resync: frames told before the move are settled");
         }
-        require(resync.streak == 0, "resync: settled frames start no run");
+        require(resync.streak[1] == 0, "resync: settled frames start no run"); // 0061
         // A frame on time breaks a run.
         told = last_told;
         require(resync.observe(1, told += kP, -kP, kP, told) == 0 &&
@@ -2980,18 +2981,22 @@ void cadence_resync_tests() {
             "resync: a frame on time breaks the run");
         require(resync.observe(1, told += kP, -kP, kP, told) == -1,
             "resync: 1X one period early moves its own part");
+        // DCS Control (0061): 1X's own offset, learnt from 2's (2) and moved
+        // one earlier, whole.
         require(resync.periods_for(1) == 1 && resync.periods_for(2) == 2 &&
-                    resync.offset[0] == -1,
-            "resync: 1X's part leaves 2's alone");
-        // Levels do not mix in one run.
+                    resync.offset[0] == 1,
+            "resync: 1X's offset leaves 2's alone");
+        // Levels do not mix in one run (0061: each keeps its own, which a
+        // frame of another level does not break).
         require(resync.observe(1, told += kP, kP, kP, told) == 0 &&
                     resync.observe(2, told += kP, kP, kP, told) == 0 &&
                     resync.observe(1, told += kP, kP, kP, told) == 0 &&
-                    resync.streak == 1,
+                    resync.streak[0] == 2 && resync.streak[1] == 1,
             "resync: a run is one level's");
         // A lost slot settles what was told so far.
         resync.settle(told);
-        require(resync.observe(2, told, kP, kP, told) == 0 && resync.streak == 0,
+        require(resync.observe(2, told, kP, kP, told) == 0 && resync.streak[1] == 0 &&
+                    resync.streak[0] == 0,
             "resync: settle");
         // Outside adaptive cadence (frames 0) nothing.
         require(resync.observe(0, told + kP, 5 * kP, kP, told + kP) == 0,
@@ -3124,13 +3129,16 @@ void cadence_resync_hysteresis_tests() {
                 std::to_string(runs_of_three) + ")");
         require(moved_at.empty() && resync.moves == 0,
             "resync hunting: no move on bursts (" + std::to_string(resync.moves) + ")");
+        // DCS Control (0061): 2 and 3 each move once (0060: the shared
+        // offset once).
         shift = 1;
-        for (int count = 0; count < 40; ++count) {
+        for (int count = 0; count < 60; ++count) {
             frame(0, index++);
         }
-        require(moved_at.size() == 1 && moved_at[0].second == 1 && resync.moves == 1 &&
-                    resync.periods_for(2) == 1,
-            "resync hunting: a real shift moves it once (" +
+        require(moved_at.size() == 2 && moved_at[0].second == 1 && moved_at[1].second == 1 &&
+                    resync.moves == 2 && resync.periods_for(2) == 1 &&
+                    resync.periods_for(3) == 1,
+            "resync hunting: a real shift moves each level once (" +
                 std::to_string(resync.moves) + ")");
         for (std::size_t at = 1; at < moved_at.size(); ++at) {
             require(moved_at[at].second * moved_at[at - 1].second > 0 ||
@@ -3145,68 +3153,192 @@ void cadence_resync_hysteresis_tests() {
         // frame's own (so the next frame is judged).
         CadenceTimeResync resync{};
         Nanoseconds told = 1'000'000'000;
+        // DCS Control (0061): and the blocked moves to record (result=15).
+        std::vector<CadenceTimeResync::BlockedMove> blocked;
         const auto feed = [&](std::uint32_t frames, std::uint32_t count, std::int64_t off) {
             std::int64_t moved = 0;
             for (std::uint32_t index = 0; index < count; ++index) {
                 told += frames * kP;
                 moved += resync.observe(frames, told, off * kP, kP, told);
+                if (resync.blocked.periods != 0) {
+                    blocked.push_back(resync.blocked);
+                }
             }
             return moved;
         };
         const std::uint32_t n = CadenceTimeResync::kConfirmCadence;
-        require(feed(2, n - 1, 2) == 0 && feed(2, 1, 2) == 2 && resync.backoff == 0,
-            "hysteresis: ten frames move the 2/3 cadence");
+        require(feed(2, n - 1, 2) == 0 && feed(2, 1, 2) == 2 && resync.backoff[1] == 0,
+            "hysteresis: ten frames move the 2 cadence");
         const Nanoseconds first_move = told;
-        // Same direction: no hold.
-        require(feed(3, n, 1) == 1 && resync.moves == 2, "hysteresis: the same way is not held");
-        // Against it within 2 s: held, however long it lasts.
-        require(feed(2, 3 * n, -2) == 0 && resync.held >= 3 && resync.periods_for(2) == 3,
+        // Same direction: no hold. DCS Control (0061): 3's own first move,
+        // from 2's offset it was told by; 2's stays.
+        require(feed(3, n, 1) == 1 && resync.moves == 2 && resync.periods_for(3) == 3 &&
+                    resync.periods_for(2) == 2,
+            "hysteresis: the same way is not held");
+        // Against 2's last move within 2 s: held, however long it lasts.
+        require(feed(2, 3 * n, -2) == 0 && resync.held >= 3 && resync.periods_for(2) == 2,
             "hysteresis: an opposite move within 2 s is held");
-        // 1X's part is not held, and confirms on three.
-        require(feed(1, 3, -1) == -1 && resync.offset[0] == -1,
+        // DCS Control (0061): recorded once a second at most: the first.
+        require(blocked.size() == 1 && blocked[0].level == 1 && blocked[0].periods == -2 &&
+                    blocked[0].count == 1 && blocked[0].backoff == 0 &&
+                    blocked[0].hold == CadenceTimeResync::kReverseHold,
+            "hysteresis: the blocked move recorded, rate-limited (" +
+                std::to_string(blocked.size()) + ")");
+        // 1X is not held, and confirms on three (0061: from 2's offset, 2).
+        require(feed(1, 3, -1) == -1 && resync.offset[0] == 1,
             "hysteresis: 1X moves on three frames, unheld");
         // Past the hold: it moves, and the reversal raises the back-off.
         told = std::max(told, first_move + CadenceTimeResync::kReverseHold);
-        // (the last move was the same-way one, a little after first_move)
         told += 2 * kSecond;
-        require(feed(2, n, -2) == -2 && resync.backoff == 1 &&
-                    resync.reverse_hold(told) == 2 * CadenceTimeResync::kReverseHold,
+        require(feed(2, n, -2) == -2 && resync.backoff[1] == 1 &&
+                    resync.reverse_hold(1, told) == 2 * CadenceTimeResync::kReverseHold,
             "hysteresis: after the hold it moves, back-off 1 (4 s)");
         const Nanoseconds second_move = told;
         // Back again 3 s later: held (4 s now).
         told += 3 * kSecond;
         require(feed(2, n, 2) == 0, "hysteresis: the back-off lengthens the hold");
+        // DCS Control (0061): recorded, with the two blocked unrecorded before.
+        require(blocked.size() == 2 && blocked[1].level == 1 && blocked[1].periods == 2 &&
+                    blocked[1].count == 3 && blocked[1].backoff == 1 &&
+                    blocked[1].hold == 2 * CadenceTimeResync::kReverseHold,
+            "hysteresis: the second record counts the blocks since the first");
         told = second_move + 4 * kSecond;
-        require(feed(2, n, 2) == 2 && resync.backoff == 2,
+        require(feed(2, n, 2) == 2 && resync.backoff[1] == 2,
             "hysteresis: past 4 s it moves, back-off 2 (8 s)");
         // Capped at 16 s; one level off per minute without a reversal.
-        require(resync.reverse_hold(told) == 4 * CadenceTimeResync::kReverseHold,
+        require(resync.reverse_hold(1, told) == 4 * CadenceTimeResync::kReverseHold,
             "hysteresis: 8 s at level 2");
-        require(resync.backoff_level(told + 61 * kSecond) == 1 &&
-                    resync.backoff_level(told + 121 * kSecond) == 0 &&
-                    resync.reverse_hold(told + 121 * kSecond) == CadenceTimeResync::kReverseHold,
+        require(resync.backoff_level(1, told + 61 * kSecond) == 1 &&
+                    resync.backoff_level(1, told + 121 * kSecond) == 0 &&
+                    resync.reverse_hold(1, told + 121 * kSecond) == CadenceTimeResync::kReverseHold,
             "hysteresis: the back-off decays a level a minute");
+        // DCS Control (0061): 3's back-off is its own.
+        require(resync.backoff[2] == 0 &&
+                    resync.reverse_hold(2, told) == CadenceTimeResync::kReverseHold,
+            "hysteresis: each level has its own back-off");
         CadenceTimeResync capped{};
-        capped.backoff = 9;
-        capped.backoff_at = told;
-        require(capped.reverse_hold(told) == CadenceTimeResync::kMaxReverseHold,
+        capped.backoff[1] = 9;
+        capped.backoff_at[1] = told;
+        require(capped.reverse_hold(1, told) == CadenceTimeResync::kMaxReverseHold,
             "hysteresis: capped at 16 s");
         resync.reset();
-        require(resync.backoff == 0 && resync.last_move_sign == 0 && resync.held == 0,
+        require(resync.backoff[1] == 0 && resync.last_move_sign[1] == 0 && resync.held == 0 &&
+                    !resync.learnt[0] && !resync.learnt[1] && !resync.learnt[2],
             "hysteresis: reset");
     }
     {
         // The 1X deadline's idle test.
+        // DCS Control (0061): past max(two periods, 150 ms).
         constexpr Nanoseconds kPeriod = 11'111'111;
         require(!cadence_application_idle(false, 0, 5 * kSecond, kPeriod),
             "idle: no frame yet is not idle");
-        require(!cadence_application_idle(false, kSecond, kSecond + 2 * kPeriod, kPeriod),
-            "idle: two periods is not idle yet");
-        require(cadence_application_idle(false, kSecond, kSecond + 2 * kPeriod + 1, kPeriod),
-            "idle: past two periods");
+        require(!cadence_application_idle(false, kSecond, kSecond + 2 * kPeriod + 1, kPeriod),
+            "idle: past two periods is not idle yet (0061)");
+        require(!cadence_application_idle(false, kSecond, kSecond + 95 * kMillisecond, kPeriod),
+            "idle: R113's 95 ms stall is not idle (0061)");
+        require(!cadence_application_idle(false, kSecond, kSecond + 150 * kMillisecond, kPeriod),
+            "idle: 150 ms is not idle yet (0061)");
+        require(cadence_application_idle(false, kSecond, kSecond + 150 * kMillisecond + 1, kPeriod),
+            "idle: past 150 ms (0061)");
+        require(cadence_idle_limit(100 * kMillisecond) == 200 * kMillisecond &&
+                    cadence_idle_limit(kPeriod) == kCadenceIdleMinimum,
+            "idle: two periods where they are longer (0061)");
+        require(cadence_application_idle(false, kSecond, kSecond + 1, kPeriod, true) &&
+                    cadence_application_idle(true, kSecond, kSecond + 1, kPeriod, true),
+            "idle: the session stopping is idle at once (0061)");
         require(!cadence_application_idle(true, kSecond, kSecond + 50 * kPeriod, kPeriod),
             "idle: a frame held inside xrEndFrame is not idle");
         require(!cadence_application_idle(false, kSecond, 2 * kSecond, 0), "idle: no period");
+    }
+}
+
+// DCS Control (0061): R113's mixed scene - the cadence alternating 2 and 3
+// with each 20 s view change - with a 2 frame shown three periods after the
+// time it is told before any resync and a 3 frame six (its synthetics queued
+// in front of it), a quarter period of jitter, each frame observed two frames
+// after it was told. `shared` is 0059/0060's model, the one offset 2 and 3
+// shared (a 3 frame judged and told as a 2: the same confirmation, hysteresis
+// and back-off as 0060's common part). That moves it 3 <-> 6 on every change
+// of cadence, as R113's offset did; one offset per level moves each once and
+// never again.
+void cadence_resync_per_level_tests() {
+    constexpr Nanoseconds kP = 11'111'111;
+    constexpr int kPhases = 8;
+    struct Outcome {
+        std::array<int, kPhases> moves{};
+        std::array<int, kPhases> off{};
+        std::array<std::int64_t, kPhases> offset_at_end{};
+    };
+    const auto run = [&](bool shared) {
+        CadenceTimeResync resync{};
+        Outcome outcome{};
+        struct Told { std::uint32_t frames; Nanoseconds told; std::int64_t periods; };
+        std::vector<Told> in_flight;
+        std::uint32_t lcg = 0x5EED0061U;
+        const auto draw = [&](int low, int high) {
+            lcg = lcg * 1664525U + 1013904223U;
+            return low + static_cast<int>((lcg >> 8) % static_cast<std::uint32_t>(high - low + 1));
+        };
+        const auto as_told = [&](std::uint32_t frames) {
+            return shared && frames == 3 ? 2U : frames;
+        };
+        const auto lands = [](std::uint32_t frames) -> std::int64_t {
+            return frames == 3 ? 6 : 3;
+        };
+        Nanoseconds told = 1'000'000'000;
+        for (int phase = 0; phase < kPhases; ++phase) {
+            const std::uint32_t frames = phase % 2 == 0 ? 2U : 3U;
+            const Nanoseconds phase_end = told + 20 * kSecond;
+            while (told < phase_end) {
+                told += frames * kP;
+                in_flight.push_back({frames, told, resync.periods_for(as_told(frames))});
+                if (in_flight.size() <= 2) {
+                    continue;
+                }
+                const Told shown = in_flight.front();
+                in_flight.erase(in_flight.begin());
+                const Nanoseconds jitter = (draw(0, 2) - 1) * kP / 4;
+                const Nanoseconds residual = (lands(shown.frames) - shown.periods) * kP + jitter;
+                outcome.off[phase] += residual_periods(residual, kP) != 0 ? 1 : 0;
+                outcome.moves[phase] +=
+                    resync.observe(as_told(shown.frames), shown.told, residual, kP, told) != 0
+                        ? 1
+                        : 0;
+            }
+            outcome.offset_at_end[phase] = resync.periods_for(as_told(frames));
+        }
+        return outcome;
+    };
+    const auto describe = [](const Outcome& outcome) {
+        std::string text;
+        for (int phase = 0; phase < kPhases; ++phase) {
+            text += " [" + std::to_string(outcome.moves[phase]) + " moves, " +
+                std::to_string(outcome.off[phase]) + " off, offset " +
+                std::to_string(outcome.offset_at_end[phase]) + "]";
+        }
+        return text;
+    };
+    const Outcome shared = run(true);
+    const Outcome per_level = run(false);
+    std::cout << "cadence resync, 2/3 alternating every 20 s: shared offset (0060)"
+              << describe(shared) << "; per level (0061)" << describe(per_level) << '\n';
+    // The hypothesis: one shared offset moves on every change of cadence,
+    // 3 <-> 6, and frames are shown off before each move.
+    for (int phase = 1; phase < kPhases; ++phase) {
+        require(shared.moves[phase] >= 1 && shared.off[phase] >= CadenceTimeResync::kConfirmCadence &&
+                    shared.offset_at_end[phase] == (phase % 2 == 0 ? 3 : 6),
+            "per level: the shared offset moves on every switch (phase " +
+                std::to_string(phase) + ":" + describe(shared) + ")");
+    }
+    // One offset per level: 2 learnt in the first phase, 3 in the second,
+    // nothing after.
+    require(per_level.moves[0] == 1 && per_level.moves[1] == 1,
+        "per level: each level learns once (" + describe(per_level) + ")");
+    for (int phase = 2; phase < kPhases; ++phase) {
+        require(per_level.moves[phase] == 0 && per_level.off[phase] == 0 &&
+                    per_level.offset_at_end[phase] == (phase % 2 == 0 ? 3 : 6),
+            "per level: no move and no frame off once both have learnt (phase " +
+                std::to_string(phase) + ":" + describe(per_level) + ")");
     }
 }
 
@@ -3217,6 +3349,7 @@ int main() {
         residual_period_tests(); // DCS Control (0059)
         cadence_resync_tests(); // DCS Control (0059)
         cadence_resync_hysteresis_tests(); // DCS Control (0060)
+        cadence_resync_per_level_tests(); // DCS Control (0061)
         triple_release_tests();
         triple_slack_tests();
         display_time_tests();

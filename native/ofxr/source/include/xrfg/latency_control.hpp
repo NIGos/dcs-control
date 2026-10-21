@@ -1699,14 +1699,32 @@ inline constexpr Nanoseconds kResidualThresholdQuarters = 3; // 0.75 period
 // teardown wakes it. A frame held inside xrEndFrame (a slow prime: R110's
 // 210 ms) is not idle: the deadline keeps the slots then. `last_activity` 0:
 // no frame yet, not idle.
+//
+// DCS Control (0061): idle past max(kCadenceIdlePeriods periods,
+// kCadenceIdleMinimum), not two periods alone. R113: a 95 ms DCS stall
+// outside xrEndFrame at 1X passed the two periods (22 ms at 90 Hz), the
+// deadline stood down (408), the presenter waited for the late frame and 1X
+// was left on the slots it missed. The deadline keeps re-presenting (407)
+// through such a stall now. `session_ending` (the runtime's STOPPING,
+// LOSS_PENDING or EXITING seen for the session) is idle at once, as before.
 inline constexpr Nanoseconds kCadenceIdlePeriods = 2;
+inline constexpr Nanoseconds kCadenceIdleMinimum = 150 * kMillisecond; // 0061
+[[nodiscard]] constexpr Nanoseconds cadence_idle_limit(Nanoseconds period) noexcept {
+    return kCadenceIdlePeriods * period > kCadenceIdleMinimum
+        ? kCadenceIdlePeriods * period
+        : kCadenceIdleMinimum;
+}
 [[nodiscard]] constexpr bool cadence_application_idle(
     bool inside_end_frame,
     Nanoseconds last_activity,
     Nanoseconds now,
-    Nanoseconds period) noexcept {
+    Nanoseconds period,
+    bool session_ending = false) noexcept {
+    if (session_ending) {
+        return true; // DCS Control (0061): moved here from the layer.
+    }
     return !inside_end_frame && last_activity != 0 && period > 0 &&
-        now - last_activity > kCadenceIdlePeriods * period;
+        now - last_activity > cadence_idle_limit(period);
 }
 
 // DCS Control (0059): adaptive cadence's told time, resynchronised on where
@@ -1749,72 +1767,132 @@ inline constexpr Nanoseconds kCadenceIdlePeriods = 2;
 // off. The clock is the told display time. 1X's part keeps kConfirm and no
 // hold: its resync is what makes its entries and exits clean (R112: 43 late
 // slots per exit down to 2).
+//
+// DCS Control (0061): one offset per cadence level - 1X, 2 and 3 - each
+// whole, none on top of another. R113 (DCS, mixed scene, cadence 2 and 3
+// alternating with each 20 s view change): the 2/3 offset went 3 <-> 6
+// periods every 20-40 s, each move up after 16-71 late slots. A 3 frame lands
+// a different number of periods from its told time than a 2 frame, so the
+// shared offset 0059 kept for them was right for one and three periods off
+// for the other, and every change of cadence moved it back (0060's
+// hysteresis only delayed that). Now each level confirms its own runs
+// (kConfirm at 1X, kConfirmCadence at 2 and 3; a frame of another level
+// between them breaks none), has its own hysteresis and back-off at 2 and 3
+// (as 0060's, none at 1X) and its own settling after its move; a level
+// entered again is told its own last offset at once, as 1X's was. A level
+// not yet learnt (no frame of it judged since the reset) is told the offset
+// of the level judged last, so a 1X or 3 never visited starts where 2 is, as
+// before; its first judged frame makes that its own.
 struct CadenceTimeResync {
     static constexpr std::uint32_t kConfirm = 3;
     static constexpr std::uint32_t kConfirmCadence = 10; // 0060
     static constexpr std::int64_t kMaxPeriods = 8;
-    // DCS Control (0060): the common part's hysteresis.
+    // DCS Control (0060): the 2/3 cadence's hysteresis (0061: per level).
     static constexpr Nanoseconds kReverseHold = 2 * kSecond;
     static constexpr Nanoseconds kMaxReverseHold = 16 * kSecond;
     static constexpr Nanoseconds kReversalWindow = 30 * kSecond;
     static constexpr Nanoseconds kBackoffDecay = 60 * kSecond;
-    std::array<std::int64_t, 2> offset{};
-    std::int64_t candidate{};
-    std::size_t candidate_level{};
-    std::uint32_t streak{};
-    Nanoseconds settle_until{};
+    // DCS Control (0061): the levels (1X, 2, 3), and at most one record of the
+    // moves a level's hold blocked (adaptive_switch result=15) per
+    // kBlockedRecordInterval of told time.
+    static constexpr std::size_t kLevels = 3;
+    static constexpr Nanoseconds kBlockedRecordInterval = kSecond;
+    using PerLevel64 = std::array<std::int64_t, kLevels>;
+    using PerLevel32 = std::array<std::uint32_t, kLevels>;
+    // DCS Control (0061): per level, indexed by level_index.
+    PerLevel64 offset{};
+    std::array<bool, kLevels> learnt{};
+    PerLevel64 candidate{};
+    PerLevel32 streak{};
+    std::array<Nanoseconds, kLevels> settle_until{};
+    // DCS Control (0061): the level judged last (kLevels: none yet).
+    std::size_t last_level{kLevels};
     std::uint32_t moves{};
-    // DCS Control (0060): the common part's last move (told time, sign; 0
-    // none), its back-off level and when that level's decay counts from, and
-    // the runs dropped by the hold.
-    Nanoseconds last_move_at{};
-    std::int64_t last_move_sign{};
-    std::uint32_t backoff{};
-    Nanoseconds backoff_at{};
+    // DCS Control (0060): a level's last move (told time, sign; 0 none), its
+    // back-off level and when that level's decay counts from (0061: per
+    // level), and the runs dropped by the holds.
+    std::array<Nanoseconds, kLevels> last_move_at{};
+    PerLevel64 last_move_sign{};
+    PerLevel32 backoff{};
+    std::array<Nanoseconds, kLevels> backoff_at{};
     std::uint32_t held{};
+    // DCS Control (0061): a move the hold blocked, to be recorded
+    // (adaptive_switch result=15): set by observe() when one is due (periods
+    // 0: none this call). `count` the moves the level's hold blocked since its
+    // last record, this one included; `backoff` its back-off level; `hold`
+    // the hold in force.
+    struct BlockedMove {
+        std::size_t level{};
+        std::int64_t periods{};
+        std::uint32_t count{};
+        std::uint32_t backoff{};
+        Nanoseconds hold{};
+    };
+    BlockedMove blocked{};
+    PerLevel32 blocked_since{};
+    std::array<Nanoseconds, kLevels> blocked_recorded_at{};
 
     // DCS Control (0060): the confirmation a level needs.
     [[nodiscard]] static constexpr std::uint32_t confirm_for(
         std::size_t level) noexcept {
         return level == 0 ? kConfirm : kConfirmCadence;
     }
-    // DCS Control (0060): the common part's back-off level at `now` (decayed),
-    // and the hold it puts on a move opposite to the last.
-    [[nodiscard]] std::uint32_t backoff_level(Nanoseconds now) const noexcept {
-        if (backoff == 0 || now <= backoff_at) {
-            return backoff;
+    // DCS Control (0060): a level's back-off level at `now` (decayed), and the
+    // hold it puts on a move opposite to the last (0061: per level).
+    [[nodiscard]] std::uint32_t backoff_level(
+        std::size_t level, Nanoseconds now) const noexcept {
+        if (level >= kLevels) {
+            return 0;
         }
-        const Nanoseconds steps = (now - backoff_at) / kBackoffDecay;
-        return steps >= static_cast<Nanoseconds>(backoff)
+        if (backoff[level] == 0 || now <= backoff_at[level]) {
+            return backoff[level];
+        }
+        const Nanoseconds steps = (now - backoff_at[level]) / kBackoffDecay;
+        return steps >= static_cast<Nanoseconds>(backoff[level])
             ? 0U
-            : backoff - static_cast<std::uint32_t>(steps);
+            : backoff[level] - static_cast<std::uint32_t>(steps);
     }
-    [[nodiscard]] Nanoseconds reverse_hold(Nanoseconds now) const noexcept {
+    [[nodiscard]] Nanoseconds reverse_hold(
+        std::size_t level, Nanoseconds now) const noexcept {
         Nanoseconds hold = kReverseHold;
-        const std::uint32_t level = backoff_level(now);
-        for (std::uint32_t i = 0; i < level && hold < kMaxReverseHold; ++i) {
+        const std::uint32_t steps = backoff_level(level, now);
+        for (std::uint32_t i = 0; i < steps && hold < kMaxReverseHold; ++i) {
             hold *= 2;
         }
         return hold < kMaxReverseHold ? hold : kMaxReverseHold;
     }
 
+    // DCS Control (0061): 0 1X, 1 the 2 cadence, 2 the 3 cadence.
     [[nodiscard]] static constexpr std::size_t level_index(
         std::uint32_t frames) noexcept {
-        return frames <= 1 ? 0U : 1U;
+        return frames <= 1 ? 0U : frames == 2 ? 1U : 2U;
     }
     // The whole offset a frame of cadence `frames` is told, in periods.
+    // DCS Control (0061): its level's own, or, not learnt yet, the offset of
+    // the level judged last.
     [[nodiscard]] std::int64_t periods_for(std::uint32_t frames) const noexcept {
-        return offset[1] + (level_index(frames) == 0 ? offset[0] : 0);
+        const std::size_t level = level_index(frames);
+        if (learnt[level]) {
+            return offset[level];
+        }
+        return last_level < kLevels && learnt[last_level] ? offset[last_level] : 0;
     }
     [[nodiscard]] Nanoseconds offset_for(
         std::uint32_t frames, Nanoseconds period) const noexcept {
         return periods_for(frames) * period;
     }
     void reset() noexcept { *this = CadenceTimeResync{}; }
-    // Frames told up to `last_told` are not judged.
+    // Frames told up to `last_told` are not judged (0061: of every level).
     void settle(Nanoseconds last_told) noexcept {
-        settle_until = last_told > settle_until ? last_told : settle_until;
-        streak = 0;
+        for (std::size_t level = 0; level < kLevels; ++level) {
+            settle_level(level, last_told);
+        }
+    }
+    // DCS Control (0061): one level's (its own move).
+    void settle_level(std::size_t level, Nanoseconds last_told) noexcept {
+        settle_until[level] =
+            last_told > settle_until[level] ? last_told : settle_until[level];
+        streak[level] = 0;
     }
     // A real frame of cadence `frames`, told `told`, shown `residual` after
     // it; `last_told` the latest display time told so far. Returns the

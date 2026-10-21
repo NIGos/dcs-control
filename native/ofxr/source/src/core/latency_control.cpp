@@ -1258,38 +1258,60 @@ std::int64_t CadenceTimeResync::observe(
     Nanoseconds residual,
     Nanoseconds period,
     Nanoseconds last_told) noexcept {
-    if (frames == 0 || period <= 0 || told <= settle_until) {
+    blocked = BlockedMove{}; // DCS Control (0061)
+    if (frames == 0 || period <= 0) {
         return 0;
     }
+    // DCS Control (0061): everything below is the frame's level's own.
     const std::size_t level = level_index(frames);
+    if (told <= settle_until[level]) {
+        return 0;
+    }
+    // DCS Control (0061): a level judged for the first time takes the offset
+    // it was told by (another level's, periods_for) as its own.
+    if (!learnt[level]) {
+        offset[level] = periods_for(frames);
+        learnt[level] = true;
+    }
+    last_level = level;
     const std::int64_t periods = residual_periods(residual, period);
     if (periods == 0) {
-        streak = 0;
+        streak[level] = 0;
         return 0;
     }
-    if (streak != 0 && candidate == periods && candidate_level == level) {
-        ++streak;
+    if (streak[level] != 0 && candidate[level] == periods) {
+        ++streak[level];
     } else {
-        candidate = periods;
-        candidate_level = level;
-        streak = 1;
+        candidate[level] = periods;
+        streak[level] = 1;
     }
-    // DCS Control (0060): 2/3's common part confirms over kConfirmCadence.
-    if (streak < confirm_for(level)) {
+    // DCS Control (0060): 2 and 3 confirm over kConfirmCadence.
+    if (streak[level] < confirm_for(level)) {
         return 0;
     }
-    // DCS Control (0060): the common part's hysteresis. A run against its
-    // last move inside the hold is dropped and has to confirm again after it.
+    // DCS Control (0060): the hysteresis (2 and 3, 0061: each its own). A run
+    // against the level's last move inside the hold is dropped and has to
+    // confirm again after it.
     const std::int64_t sign = periods > 0 ? 1 : -1;
-    const bool reverses = level == 1 && last_move_sign == -sign;
-    if (reverses && told - last_move_at < reverse_hold(told)) {
+    const bool reverses = level != 0 && last_move_sign[level] == -sign;
+    if (reverses && told - last_move_at[level] < reverse_hold(level, told)) {
         ++held;
-        streak = 0;
+        streak[level] = 0;
+        // DCS Control (0061): recorded (adaptive_switch result=15), at most
+        // one per level per kBlockedRecordInterval.
+        ++blocked_since[level];
+        if (blocked_recorded_at[level] == 0 ||
+            told - blocked_recorded_at[level] >= kBlockedRecordInterval) {
+            blocked = BlockedMove{level, periods, blocked_since[level],
+                backoff_level(level, told), reverse_hold(level, told)};
+            blocked_since[level] = 0;
+            blocked_recorded_at[level] = told;
+        }
         return 0;
     }
     // Shown later than told: told later from here (and the reverse). The
-    // level's own part moves; its whole offset stays within kMaxPeriods.
-    const std::int64_t whole = periods_for(frames);
+    // level's offset stays within kMaxPeriods.
+    const std::int64_t whole = offset[level];
     const std::int64_t moved = std::clamp<std::int64_t>(
         whole + periods, -kMaxPeriods, kMaxPeriods) - whole;
     offset[level] += moved;
@@ -1298,24 +1320,27 @@ std::int64_t CadenceTimeResync::observe(
         // DCS Control (0060): the back-off decays (whole kBackoffDecay steps,
         // the running one carried over), then a reversal within
         // kReversalWindow raises it, as 0047's does for 3X.
-        if (level == 1) {
-            const std::uint32_t decayed = backoff_level(told);
-            if (decayed != backoff) {
-                backoff_at += static_cast<Nanoseconds>(backoff - decayed) * kBackoffDecay;
-                backoff = decayed;
+        if (level != 0) {
+            const std::uint32_t decayed = backoff_level(level, told);
+            if (decayed != backoff[level]) {
+                backoff_at[level] +=
+                    static_cast<Nanoseconds>(backoff[level] - decayed) * kBackoffDecay;
+                backoff[level] = decayed;
             }
-            if (reverses && told - last_move_at < kReversalWindow) {
+            if (reverses && told - last_move_at[level] < kReversalWindow) {
                 // 2 s doubled up to 16 s: level 3 at most.
-                backoff = std::min<std::uint32_t>(backoff + 1, 3U);
-                backoff_at = told;
-            } else if (backoff == 0) {
-                backoff_at = told;
+                backoff[level] = std::min<std::uint32_t>(backoff[level] + 1, 3U);
+                backoff_at[level] = told;
+            } else if (backoff[level] == 0) {
+                backoff_at[level] = told;
             }
-            last_move_at = told;
-            last_move_sign = moved > 0 ? 1 : -1;
+            last_move_at[level] = told;
+            last_move_sign[level] = moved > 0 ? 1 : -1;
         }
     }
-    settle(last_told);
+    // DCS Control (0061): only this level's frames told so far land off by
+    // the move.
+    settle_level(level, last_told);
     return moved;
 }
 

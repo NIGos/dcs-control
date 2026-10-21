@@ -1950,6 +1950,9 @@ struct SessionState {
     std::atomic<std::int64_t> application_end_activity_ns{0};
     std::atomic<bool> application_session_ending{false};
     bool cadence_one_idle_logged{};
+    // DCS Control (0061): the cadence level the presenter saw last, so the
+    // 408 record re-arms on every entry to 1X (presenter_mutex).
+    std::uint32_t cadence_one_idle_level{};
     // The submissions the last application frame queued, for the admission
     // bound (xrfg::latency::cadence_admission_bound). xrEndFrame thread.
     std::uint32_t cadence_previous_frames{};
@@ -9543,16 +9546,16 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
 // xrfg::latency::cadence_application_idle), or the runtime is stopping its
 // session: the 1X deadline stands down and the presenter waits as it did
 // before 0059, for a frame or the teardown. presenter_mutex held.
+// DCS Control (0061): idle past max(two periods, 150 ms); the session
+// stopping still at once (both in cadence_application_idle).
 [[nodiscard]] bool cadence_application_idle_now(const SessionState& state) noexcept {
-    if (state.application_session_ending.load(std::memory_order_relaxed)) {
-        return true;
-    }
     return xrfg::latency::cadence_application_idle(
         state.application_end_frames_inside.load(std::memory_order_acquire) != 0,
         state.application_end_activity_ns.load(std::memory_order_acquire),
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count(),
-        static_cast<xrfg::latency::Nanoseconds>(state.presenter_display_period));
+        static_cast<xrfg::latency::Nanoseconds>(state.presenter_display_period),
+        state.application_session_ending.load(std::memory_order_relaxed));
 }
 
 [[nodiscard]] bool cadence_one_deadline_armed_locked(const SessionState& state) noexcept {
@@ -10091,11 +10094,41 @@ void continuous_presenter_main(
         xrfg::BridgeFlightOperation::presenter_transition, 960,
         GetCurrentThreadId(), 0, 0);
     for (;;) {
+        // DCS Control (0061): a teardown that came while this thread was past
+        // its slot's wait, at 1X: 408 c=2 (as after the wait below), recorded
+        // after the lock.
+        bool stop_one_stood_down = false;
+        std::int64_t stop_activity_ns = 0;
         {
             std::scoped_lock lock(state->presenter_mutex);
             if (state->presenter_stop_requested) {
-                break;
+                if (!state->cadence_one_idle_logged &&
+                    state->cadence_running.load(std::memory_order_relaxed) &&
+                    state->cadence_hold.load(std::memory_order_relaxed) == 1 &&
+                    hold_repeat_locked(*state) != nullptr) {
+                    state->cadence_one_idle_logged = true;
+                    stop_one_stood_down = true;
+                    stop_activity_ns =
+                        state->application_end_activity_ns.load(std::memory_order_acquire);
+                }
+                if (!stop_one_stood_down) {
+                    break;
+                }
             }
+        }
+        if (stop_one_stood_down) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::presenter_transition,
+                408,
+                stop_activity_ns != 0
+                    ? static_cast<std::uint64_t>(std::max<std::int64_t>(0,
+                          std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                                  .count() - stop_activity_ns) / 1000)
+                    : 0U,
+                static_cast<std::uint64_t>(state->presenter_display_period / 1000),
+                2);
+            break;
         }
 
 
@@ -10303,6 +10336,7 @@ void continuous_presenter_main(
         bool one_idle_stood_down = false;
         std::uint64_t one_idle_us = 0;
         bool one_idle_ending = false;
+        bool one_idle_teardown = false; // DCS Control (0061)
         {
             std::unique_lock lock(state->presenter_mutex);
             const auto composition_ready = [&] {
@@ -10313,7 +10347,33 @@ void continuous_presenter_main(
                        late_skip_slot_due_locked(*state) ||
                        triple_depth_slot_due_locked(*state); // 0007
             };
+            // DCS Control (0061): the 408 record re-arms on every entry to
+            // 1X, and whenever the deadline arms (below). 0060 re-armed it
+            // only on a deadline found armed after this wait, which a wait
+            // that ends with a frame or past its deadline never leaves: one
+            // 408 per session, none at its close (R113).
+            {
+                const std::uint32_t seen_level =
+                    state->cadence_running.load(std::memory_order_relaxed)
+                        ? state->cadence_hold.load(std::memory_order_relaxed)
+                        : 0U;
+                if (seen_level == 1 && state->cadence_one_idle_level != 1) {
+                    state->cadence_one_idle_logged = false;
+                }
+                state->cadence_one_idle_level = seen_level;
+            }
+            const auto idle_since_us = [&]() -> std::uint64_t {
+                const std::int64_t activity_ns =
+                    state->application_end_activity_ns.load(std::memory_order_acquire);
+                return activity_ns != 0
+                    ? static_cast<std::uint64_t>(std::max<std::int64_t>(0,
+                          std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                                  .count() - activity_ns) / 1000)
+                    : 0U;
+            };
             if (!composition_ready() && cadence_one_deadline_armed_locked(*state)) {
+                state->cadence_one_idle_logged = false; // DCS Control (0061)
                 const auto deadline = wait_returned + std::chrono::nanoseconds(
                     xrfg::latency::cadence_one_deadline(
                         static_cast<xrfg::latency::Nanoseconds>(
@@ -10378,20 +10438,29 @@ void continuous_presenter_main(
                            cadence_application_idle_now(*state)) {
                     state->cadence_one_idle_logged = true;
                     one_idle_stood_down = true;
-                    const std::int64_t activity_ns =
-                        state->application_end_activity_ns.load(std::memory_order_acquire);
-                    one_idle_us = activity_ns != 0
-                        ? static_cast<std::uint64_t>(std::max<std::int64_t>(0,
-                              std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                  std::chrono::steady_clock::now().time_since_epoch())
-                                      .count() - activity_ns) / 1000)
-                        : 0U;
+                    one_idle_us = idle_since_us(); // DCS Control (0061): shared
                     one_idle_ending =
                         state->application_session_ending.load(std::memory_order_relaxed);
                 }
             }
             if (!one_deadline_passed) {
                 state->presenter_condition.wait(lock, composition_ready);
+            }
+            // DCS Control (0061): the session's teardown ended this slot's
+            // wait at 1X before the application counted idle (it closed
+            // within the idle limit, the deadline still armed): the deadline
+            // stands down for it, recorded once as well (408, c=2).
+            if (!one_idle_stood_down && !state->cadence_one_idle_logged &&
+                state->presenter_stop_requested &&
+                state->cadence_running.load(std::memory_order_relaxed) &&
+                state->cadence_hold.load(std::memory_order_relaxed) == 1 &&
+                hold_repeat_locked(*state) != nullptr) {
+                state->cadence_one_idle_logged = true;
+                one_idle_stood_down = true;
+                one_idle_teardown = true;
+                one_idle_us = idle_since_us();
+                one_idle_ending =
+                    state->application_session_ending.load(std::memory_order_relaxed);
             }
         }
         // DCS Control (0060): presenter_transition 408, recorded when the
@@ -10402,7 +10471,8 @@ void continuous_presenter_main(
                 408,
                 one_idle_us,
                 static_cast<std::uint64_t>(state->presenter_display_period / 1000),
-                one_idle_ending ? 1U : 0U);
+                // DCS Control (0061): 2 the teardown.
+                one_idle_teardown ? 2U : one_idle_ending ? 1U : 0U);
         }
 
         XrFrameBeginInfo begin_info{XR_TYPE_FRAME_BEGIN_INFO};
@@ -10560,6 +10630,9 @@ void continuous_presenter_main(
             // runs its hold dropped so far.
             std::uint32_t resync_backoff = 0;
             std::uint32_t resync_held = 0;
+            // DCS Control (0061): a move a level's hold blocked (periods 0:
+            // none), for adaptive_switch result=15.
+            xrfg::latency::CadenceTimeResync::BlockedMove resync_blocked{};
             // DCS VR Control (0006): how long after its slot's wait this goes
             // out, less the pace's own hold; and the late-frame skip's part in
             // this slot, all decided under the lock and acted on after it.
@@ -10904,14 +10977,22 @@ void continuous_presenter_main(
                                     state->presenter_display_period),
                                 static_cast<xrfg::latency::Nanoseconds>(
                                     state->last_virtual_display_time));
+                            // DCS Control (0061): the level is the frame's
+                            // cadence (1, 2 or 3), each with its own offset
+                            // and back-off.
+                            const std::size_t resync_index =
+                                xrfg::latency::CadenceTimeResync::level_index(frames);
                             if (resync_moved != 0) {
-                                resync_level = frames <= 1 ? 1U : 2U;
+                                resync_level = static_cast<std::uint32_t>(resync_index + 1);
                                 resync_offset =
                                     state->cadence_resync.periods_for(frames);
                                 resync_moves = state->cadence_resync.moves;
-                                resync_backoff = state->cadence_resync.backoff; // 0060
+                                resync_backoff = state->cadence_resync.backoff[resync_index]; // 0060
                                 resync_held = state->cadence_resync.held;
                             }
+                            // DCS Control (0061): a move the level's hold
+                            // blocked, recorded after the lock (result=15).
+                            resync_blocked = state->cadence_resync.blocked;
                         }
                         if (real_info != nullptr &&
                             state->display_time_correction_enabled &&
@@ -11011,6 +11092,21 @@ void continuous_presenter_main(
                         // DCS Control (0060): bits 48-55 and 56-63.
                         (static_cast<std::uint64_t>(std::min<std::uint32_t>(resync_backoff, 0xFFU)) << 48) |
                         (static_cast<std::uint64_t>(std::min<std::uint32_t>(resync_held, 0xFFU)) << 56));
+            }
+            // DCS Control (0061): adaptive_switch result=15, a move a level's
+            // hysteresis blocked (rate-limited in CadenceTimeResync::observe);
+            // see bridge_flight_logger.hpp.
+            if (resync_blocked.periods != 0) {
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_switch,
+                    15,
+                    static_cast<std::uint64_t>(resync_blocked.level + 1),
+                    static_cast<std::uint64_t>(static_cast<std::uint32_t>(
+                        static_cast<std::int32_t>(resync_blocked.periods))),
+                    static_cast<std::uint64_t>(std::min<std::uint32_t>(resync_blocked.backoff, 0xFFU)) |
+                        (static_cast<std::uint64_t>(std::min<std::uint32_t>(resync_blocked.count, 0xFFFFU)) << 8) |
+                        (static_cast<std::uint64_t>(std::min<xrfg::latency::Nanoseconds>(
+                             resync_blocked.hold / xrfg::latency::kMillisecond, 0xFFFF)) << 24));
             }
             // DCS Control (0048): the frame_slot record; see
             // BridgeFlightOperation::frame_slot.

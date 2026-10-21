@@ -1201,7 +1201,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # names have "adaptive" in them (build-ofxr-djules75.ps1).
         # DCS Control (0060): and an application gone idle at 1X (no slot
         # re-presented after two periods).
-        foreach(cadence_case IN ITEMS exit jitter stall idle)
+        # DCS Control (0061): an idle again after re-entering 1X (one 408
+        # each), a 95 ms stall at 1X (re-presented, no 408) and a close at 1X
+        # (the teardown's 408).
+        foreach(cadence_case IN ITEMS exit jitter stall idle reidle pause close)
             add_test(
                 NAME xrfg_layer_adaptive_cadence_${cadence_case}
                 COMMAND "${CMAKE_COMMAND}"
