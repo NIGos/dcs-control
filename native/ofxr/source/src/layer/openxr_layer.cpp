@@ -639,6 +639,9 @@ struct PendingApplicationFrame {
     std::uint32_t told_periods{};
     bool cadence{};
     // DCS Control (0057): 0037's wait_returned_ns is gone with its key.
+    // DCS Control (0063): the resync offset it was told with, in periods
+    // (CadenceTimeResync::periods_for at its xrWaitFrame), for observe.
+    std::int64_t resync_periods{};
 };
 
 enum class GenerationQuarantineReason : std::int64_t {
@@ -2000,6 +2003,9 @@ struct SessionState {
     // the next frame later still. That spiral throttled the presenter to
     // 3.7 Hz and froze the session.
     XrDuration presenter_display_period{};
+    // DCS Control (0063): a longer period that persists (the headset's
+    // refresh rate lowered mid-session) replaces it; presenter_mutex.
+    xrfg::latency::DisplayPeriodRise presenter_period_rise;
     XrFrameState presenter_frame_state{XR_TYPE_FRAME_STATE};
     XrTime last_virtual_display_time{};
     XrResult presenter_failure{XR_SUCCESS};
@@ -6686,6 +6692,7 @@ XrResult layer_wait_frame_impl(
     // PendingApplicationFrame::frames); 0 outside it.
     std::uint32_t cadence_frames = 0;
     std::uint32_t cadence_told_periods = 0;
+    std::int64_t cadence_resync_periods = 0; // DCS Control (0063)
     if (!use_continuous_presenter && state->application_frame_in_progress) {
         if (!state->application_frame_has_overlapping_wait) {
             state->application_frame_has_overlapping_wait = true;
@@ -6866,6 +6873,8 @@ XrResult layer_wait_frame_impl(
                 static_cast<XrDuration>(state->cadence_resync.offset_for(
                     cadence_frames,
                     static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
+            // DCS Control (0063): carried with the frame to its observe.
+            cadence_resync_periods = state->cadence_resync.periods_for(cadence_frames);
             virtual_time = told_offset >= 0
                 ? add_display_duration(base, told_offset)
                 : base > -told_offset ? base + told_offset : 1;
@@ -7042,6 +7051,7 @@ XrResult layer_wait_frame_impl(
             cadence_frames, // DCS Control (0032)
             cadence_told_periods,
             cadence_frames != 0,
+            cadence_resync_periods, // DCS Control (0063)
         });
         constexpr std::size_t kMaximumPendingFrameRecords = 32;
         while (state->pending_frames.size() > kMaximumPendingFrameRecords) {
@@ -8979,6 +8989,9 @@ struct GeneratedFrameEndInfo {
     // DCS Control (0059): its application frame's own cadence under adaptive
     // cadence (1X 1, 2 or 3), 0 outside it.
     std::uint32_t cadence_frames{};
+    // DCS Control (0063): the resync offset its application frame was told
+    // with (PendingApplicationFrame::resync_periods).
+    std::int64_t cadence_resync_periods{};
 };
 
 // Whether every output a synthetic names has been written. A fence that
@@ -10185,6 +10198,11 @@ void continuous_presenter_main(
         // DCS Control (0032): scanouts the runtime skipped, under adaptive
         // cadence; recorded after the lock.
         std::uint32_t cadence_skipped = 0;
+        // DCS Control (0063): a display period replaced by a longer one,
+        // recorded after the lock (presenter_transition 409).
+        XrDuration period_rise_from = 0;
+        XrDuration period_rise_to = 0;
+        bool period_rise_measured = false;
 
         {
             std::scoped_lock lock(state->presenter_mutex);
@@ -10299,17 +10317,52 @@ void continuous_presenter_main(
             // reports a throttled period as if it were the display's. The
             // grid paced to 27.8 ms on a 72 Hz headset that way, and the
             // presenter, running at 36, kept the throttle going.
+            std::optional<xrfg::latency::Nanoseconds> credible_scanout; // 0063
             if (state->steamvr_delivery) {
                 if (const auto scanout = state->steamvr_delivery->display_period();
                     scanout && scanout->count() >= kShortestCredibleDisplayPeriod &&
-                    scanout->count() <= kLongestCredibleDisplayPeriod &&
-                    (state->presenter_display_period == 0 ||
-                     scanout->count() < state->presenter_display_period)) {
-                    state->presenter_display_period = scanout->count();
+                    scanout->count() <= kLongestCredibleDisplayPeriod) {
+                    credible_scanout = scanout->count();
+                    if (state->presenter_display_period == 0 ||
+                        scanout->count() < state->presenter_display_period) {
+                        state->presenter_display_period = scanout->count();
+                    }
                 }
+            }
+            // DCS Control (0063): a longer period reported for ~90 waits in a
+            // row (and measured, where SteamVR measures the scanout) is the
+            // headset's refresh rate lowered: taken, and adaptive cadence's
+            // told time and resync start over on it, as at a cadence start.
+            // Applies with adaptive cadence off too (the presenter's pace).
+            if (frame_state.predictedDisplayPeriod >= kShortestCredibleDisplayPeriod &&
+                frame_state.predictedDisplayPeriod <= kLongestCredibleDisplayPeriod) {
+                if (const auto risen = state->presenter_period_rise.observe(
+                        static_cast<xrfg::latency::Nanoseconds>(state->presenter_display_period),
+                        static_cast<xrfg::latency::Nanoseconds>(frame_state.predictedDisplayPeriod),
+                        credible_scanout)) {
+                    period_rise_from = state->presenter_display_period;
+                    period_rise_to = static_cast<XrDuration>(*risen);
+                    period_rise_measured = credible_scanout.has_value();
+                    state->presenter_display_period = period_rise_to;
+                    state->cadence_told_base = 0;
+                    state->cadence_resync.reset();
+                }
+            } else {
+                state->presenter_period_rise = {};
             }
         }
         state->presenter_condition.notify_all();
+        // DCS Control (0063): presenter_transition 409, the display period
+        // replaced by a longer one (DisplayPeriodRise): a the old (us), b the
+        // new (us), c 1 when SteamVR's scanout measurement agreed, else 0.
+        if (period_rise_to != 0) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::presenter_transition,
+                409,
+                static_cast<std::uint64_t>(period_rise_from / 1000),
+                static_cast<std::uint64_t>(period_rise_to / 1000),
+                period_rise_measured ? 1U : 0U);
+        }
         if (cadence_skipped != 0) {
             state->cadence_slip.fetch_add(cadence_skipped);
             if (state->adaptive_active.load() &&
@@ -10976,7 +11029,9 @@ void continuous_presenter_main(
                                 static_cast<xrfg::latency::Nanoseconds>(
                                     state->presenter_display_period),
                                 static_cast<xrfg::latency::Nanoseconds>(
-                                    state->last_virtual_display_time));
+                                    state->last_virtual_display_time),
+                                // DCS Control (0063): the offset it was told with.
+                                request->owned_frame->cadence_resync_periods);
                             // DCS Control (0061): the level is the frame's
                             // cadence (1, 2 or 3), each with its own offset
                             // and back-off.
@@ -11080,20 +11135,15 @@ void continuous_presenter_main(
             // DCS Control (0059): adaptive_switch result=14, adaptive
             // cadence's told time resynchronised; see bridge_flight_logger.hpp.
             if (resync_moved != 0) {
-                const auto signed_field = [](std::int64_t value) {
-                    return static_cast<std::uint64_t>(
-                        static_cast<std::uint32_t>(static_cast<std::int32_t>(value)));
-                };
                 xrfg::bridge_flight_logger().event(
                     xrfg::BridgeFlightOperation::adaptive_switch,
                     14,
                     resync_level,
-                    signed_field(resync_moved),
-                    signed_field(resync_offset) |
-                        (static_cast<std::uint64_t>(resync_moves & 0xFFFFU) << 32) |
-                        // DCS Control (0060): bits 48-55 and 56-63.
-                        (static_cast<std::uint64_t>(std::min<std::uint32_t>(resync_backoff, 0xFFU)) << 48) |
-                        (static_cast<std::uint64_t>(std::min<std::uint32_t>(resync_held, 0xFFU)) << 56));
+                    xrfg::latency::resync_record_signed(resync_moved),
+                    // DCS Control (0063): packed by resync_record_c, the
+                    // move count saturating at 0xFFFF (it wrapped before).
+                    xrfg::latency::resync_record_c(
+                        resync_offset, resync_moves, resync_backoff, resync_held));
             }
             // DCS Control (0061): adaptive_switch result=15, a move a level's
             // hysteresis blocked (rate-limited in CadenceTimeResync::observe);
@@ -12626,6 +12676,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
         state->presenter_last_predicted_valid = false;
         state->presenter_schedule_valid = false;
         state->presenter_display_period = 0;
+        state->presenter_period_rise = {}; // DCS Control (0063)
         // DCS VR Control (0006): the late-frame skip starts over off.
         // DCS Control (0016): and the rest of the 3X state with it, as at a
         // scene change - the previous presenter's release delay, leader due
@@ -13020,8 +13071,14 @@ void stop_continuous_presenter(
 // so a capture that began first is never re-presented over. presenter_mutex
 // only, as wait_for_presenter_capacity just before it; the presenter takes
 // no lock the application holds here.
+// DCS Control (0063): a wait that ran out sets `*pass_through` and returns 0
+// without taking an epoch: the caller passes the frame through instead of
+// capturing into the slot the presenter is re-presenting
+// (xrfg::latency::capture_epoch_step). slow_step result=6 c=2 then (c=1, a
+// capture after the bound ran out, no longer happens).
 [[nodiscard]] std::uint64_t begin_capture_epoch(
-    const std::shared_ptr<SessionState>& state) noexcept {
+    const std::shared_ptr<SessionState>& state,
+    bool* pass_through) noexcept {
     try {
         std::unique_lock lock(state->presenter_mutex);
         const std::uint64_t next = state->capture_epoch + 1;
@@ -13042,7 +13099,9 @@ void stop_continuous_presenter(
                 lock, std::chrono::milliseconds(50),
                 [&] { return !blocked_by_repeat(); });
         }
-        state->capture_epoch = next;
+        // DCS Control (0063): no capture into the re-presented slot.
+        const auto step = xrfg::latency::capture_epoch_step(state->capture_epoch, ran_out);
+        state->capture_epoch = step.epoch;
         lock.unlock();
         if (waited) {
             const auto took = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -13053,7 +13112,13 @@ void stop_continuous_presenter(
                 static_cast<std::uint64_t>(std::max<std::int64_t>(took, 0)),
                 static_cast<std::uint64_t>(std::max<std::int64_t>(took, 0) / 1000),
                 handle_value(state->handle),
-                ran_out ? 1U : 0U);
+                step.capture ? 0U : 2U);
+        }
+        if (!step.capture) {
+            if (pass_through != nullptr) {
+                *pass_through = true;
+            }
+            return 0;
         }
         return next;
     } catch (...) {
@@ -17799,10 +17864,17 @@ XrResult layer_end_frame_impl(
     // capture writes (begin_capture_epoch), under `[ofxr]
     // pipelined_deep_hold` on the presenter path; 0 otherwise (its real frame
     // is then never re-presented by the 2X hold).
+    // DCS Control (0063): a wait for the re-presented slot that ran out
+    // passes the frame through (nothing is prepared yet), as a capacity
+    // wait that ran out does.
+    bool capture_epoch_pass_through = false;
     const std::uint64_t frame_capture_epoch =
         use_continuous_presenter && state->pipelined_deep_hold
-        ? begin_capture_epoch(state)
+        ? begin_capture_epoch(state, &capture_epoch_pass_through)
         : 0;
+    if (capture_epoch_pass_through) {
+        return bypass_stalled(false);
+    }
     PreparedProjectionFrame prepared = prepare_projection_frame(
         current_snapshot,
         std::span<const ProjectionResourceMapping>(
@@ -17981,6 +18053,11 @@ XrResult layer_end_frame_impl(
     // DCS Control (0059): and its own cadence, for the presenter.
     first_generated.cadence_frames = cadence_hold_frames;
     current_generated.cadence_frames = cadence_hold_frames;
+    // DCS Control (0063): and the resync offset it was told with.
+    first_generated.cadence_resync_periods =
+        cadence_frame ? cadence_record->resync_periods : 0;
+    current_generated.cadence_resync_periods =
+        first_generated.cadence_resync_periods;
     std::shared_ptr<GeneratedFrameEndInfo> presenter_first_frame;
     first_generated.synthetic = pair_ready;
     first_generated.leads_frame = pair_ready;
@@ -18501,6 +18578,9 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_create_api_layer_instance(
     const XrInstanceCreateInfo* create_info,
     const XrApiLayerCreateInfo* layer_info,
     XrInstance* instance) {
+    // DCS Control (0063): the flight log's writer thread again if an earlier
+    // last xrDestroyInstance stopped it and the layer stayed loaded.
+    xrfg::bridge_flight_logger().resume_writer();
     const auto token = xrfg::bridge_flight_logger().begin(
         xrfg::BridgeFlightOperation::instance_create);
     const XrResult result = guard_c_api_boundary([&] {
@@ -18526,6 +18606,19 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_destroy_instance(XrInstance instance) {
         xrfg::BridgeFlightOperation::instance_destroy,
         result,
         handle_value(instance));
+    // DCS Control (0063): the last instance gone, the loader unloads the
+    // layer next (under the loader lock). The flight log's writer thread is
+    // stopped and joined here, outside that lock, so no thread of the log
+    // runs in the module when it is unmapped; the log goes on synchronously
+    // and the static destructor only closes the file.
+    bool no_instance_left = false;
+    {
+        std::scoped_lock lock(g_state_mutex);
+        no_instance_left = g_instances.empty();
+    }
+    if (no_instance_left) {
+        xrfg::bridge_flight_logger().stop_writer();
+    }
     return result;
 }
 

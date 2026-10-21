@@ -354,6 +354,10 @@ enum class HudRestoreLoss : std::uint32_t {
     not_recorded = 1,    // the pair's list holds no copy-back for a cleaned frame
     list_missing = 2,    // NVIDIA: failed after the pack, its restore list gone
     no_restore_list = 3, // failed after the pack, no restore list recorded
+    // DCS Control (0063): the pair's copy-back could not be recorded after
+    // its removal, so the pair was not submitted at all (a hard error, the
+    // frame passes through): the history kept its HUD. Not counted as lost.
+    pair_dropped = 4,
 };
 enum class HudCleanPath : std::uint32_t {
     in_place = 1,

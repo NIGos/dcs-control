@@ -2270,6 +2270,7 @@ struct HudRunResult {
     // logged when each pair's submission returned.
     std::vector<xrfg::HudRestoreRecord> restores;
     std::vector<std::size_t> restores_after_pair;
+    std::vector<HRESULT> pair_results; // DCS Control (0063)
 };
 
 // DCS Control (0056): `drop_restore`, the pairs' copy-back left out (the
@@ -2332,9 +2333,16 @@ HudRunResult hud_synthesize_run(Gpu& gpu, const std::array<std::vector<std::uint
             require_hresult(history->capture(static_cast<std::uint32_t>(number % 2U), &ticket), "hud run: capture");
             require_hresult(history->commit(ticket), "hud run: commit");
             synth.set_cockpit_mask(masks[number]);
-            require_hresult(synth.submit_pair(ticket, views, views, 0, 0, &output, std::nullopt, {}, false,
-                                triple ? 1.0F / 3.0F : 0.5F, extra_synthetic),
-                "hud run: pair");
+            const HRESULT pair_result = synth.submit_pair(ticket, views, views, 0, 0, &output, std::nullopt, {},
+                false, triple ? 1.0F / 3.0F : 0.5F, extra_synthetic);
+            // DCS Control (0063): with the copy-back dropped the pair fails
+            // (E_ABORT) and the run ends there.
+            result.pair_results.push_back(pair_result);
+            if (drop_restore && FAILED(pair_result)) {
+                result.restores_after_pair.push_back(hud_observed_restores().size());
+                break;
+            }
+            require_hresult(pair_result, "hud run: pair");
             result.restores_after_pair.push_back(hud_observed_restores().size()); // DCS Control (0056)
             hud_run(gpu, [](ID3D12GraphicsCommandList*) {});
             result.synthetic.push_back(
@@ -2346,7 +2354,10 @@ HudRunResult hud_synthesize_run(Gpu& gpu, const std::array<std::vector<std::uint
             result.current.push_back(
                 hud_readback(gpu, current.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET));
         }
-        require_hresult(synth.wait_for_idle(), "hud run: idle");
+        const HRESULT idle = synth.wait_for_idle();
+        if (!drop_restore) {
+            require_hresult(idle, "hud run: idle");
+        }
     }
     xrfg::set_hud_allocation_observer(nullptr);
     xrfg::set_hud_restore_observer(nullptr); // DCS Control (0056)
@@ -2539,36 +2550,44 @@ void test_hud_in_place(Gpu& gpu) {
             xrfg::HudCleanPathReason::none);
     }
     // DCS Control (0056): a pair whose copy-back is not in its list (the
-    // tests' hook): each loss logged at once (record 2, with that pair's
-    // submission), counted in the summary, and the history left without its
-    // HUD (which is why it must be loud).
+    // tests' hook).
+    // DCS Control (0063): the restore invariant. Before 0063 each such pair
+    // was submitted and logged lost (record 2 reason 1), the history left
+    // without its HUD. Now the pair is not submitted at all: its submission
+    // fails (E_ABORT, a hard error: the frame passes through), record 2 with
+    // reason 4 (pair_dropped) says so at once, nothing is counted lost, and
+    // the history keeps its HUD (the sources are their originals).
     {
         const HudRunResult dropped = hud_synthesize_run(gpu, images, masks(false, false), false, true, false, true);
         const std::string what = "hud in place (copy-back dropped): ";
-        std::uint64_t lost = 0;
+        require(dropped.pair_results.size() == 1 && dropped.pair_results[0] == E_ABORT,
+            what + "the first pair was submitted without its copy-back");
+        std::uint64_t dropped_pairs = 0;
         for (const xrfg::HudRestoreRecord& record : dropped.restores) {
             if (record.kind != xrfg::HudRestoreRecordKind::lost) {
                 continue;
             }
-            ++lost;
-            require(record.loss == xrfg::HudRestoreLoss::not_recorded && record.losses == lost &&
+            ++dropped_pairs;
+            require(record.loss == xrfg::HudRestoreLoss::pair_dropped && record.losses == 0 &&
                     record.previous_views == 2 && record.current_views == 2 && record.owner != 0,
                 what + "record 2's fields (reason " + std::to_string(static_cast<std::uint32_t>(record.loss)) +
                     ", loss " + std::to_string(record.losses) + ", views " + std::to_string(record.previous_views) +
                     "/" + std::to_string(record.current_views) + ")");
         }
-        require(lost == 5, what + "a record 2 per pair (" + std::to_string(lost) + ")");
-        // At once: the first pair's loss is in the log when its submission returns.
-        require(!dropped.restores_after_pair.empty() && dropped.restores_after_pair[0] >= 2 &&
+        require(dropped_pairs == 1, what + "one record 2 (pair dropped) (" + std::to_string(dropped_pairs) + ")");
+        require(!dropped.restores_after_pair.empty() && dropped.restores_after_pair[0] >= 1 &&
                 dropped.restores[dropped.restores_after_pair[0] - 1U].kind == xrfg::HudRestoreRecordKind::lost,
-            what + "the loss logged with the pair, not only in the summary");
-        hud_check_restore_records(dropped, what, 5, 0, 0, xrfg::HudCleanPathReason::none, 5);
-        require(dropped.sources[0] != images[0] || dropped.sources[1] != images[1],
-            what + "the history kept its HUD without the copy-back (the hook did nothing)");
+            what + "the dropped pair logged with its submission");
+        for (const xrfg::HudRestoreRecord& record : dropped.restores) {
+            require(record.kind != xrfg::HudRestoreRecordKind::summary || record.counts.lost == 0,
+                what + "a dropped pair counted as lost");
+        }
+        require(dropped.sources[0] == images[0] && dropped.sources[1] == images[1],
+            what + "the history lost its HUD (a pair went out without its copy-back)");
     }
     std::cout << "hud restore log (result=24): in place 5 pairs -> 5 restored, 0049's copies 5 full-copy pairs, "
-                 "a path record each; copy-back dropped -> 5 losses logged at once, history left HUD-less; "
-                 "NVIDIA failure restore untestable on WARP\n";
+                 "a path record each; copy-back dropped -> pair not submitted (E_ABORT, record 2 reason 4), "
+                 "history keeps its HUD; NVIDIA failure restore untestable on WARP\n";
     std::cout << "hud in place: 2X additive, 2X coverage, 3X and a gap over 5 pairs each: synthetics, 3X second "
                  "synthetics and the real frames' copies bit-identical to 0049's clean copies (private history and "
                  "in place), the sources their originals afterwards; two "

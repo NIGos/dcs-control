@@ -259,6 +259,13 @@ constexpr ULONGLONG kFlushIntervalMs = 100;
 constexpr DWORD kPollMs = 10;
 constexpr DWORD kShutdownWaitMs = 2000;
 constexpr ULONGLONG kShutdownDrainMs = 1500;
+// DCS Control (0063): how a drain treats a slot claimed but not yet
+// published. `pass` ends the pass there (its caller is between two
+// instructions); `stopping` waits for it until the deadline (the callers
+// still run); `abandon` skips it at once and counts it: at unload or exit
+// no thread is left to publish it, so waiting would only spin under the
+// loader lock.
+enum class DrainMode { pass, stopping, abandon };
 } // namespace
 
 struct BridgeFlightLogger::Impl {
@@ -295,11 +302,29 @@ struct BridgeFlightLogger::Impl {
     char dequeue_padding[64]{};
     std::atomic<std::uint64_t> dequeue_position{0};
     char dropped_padding[64]{};
+    // DCS Control (0063): lines a full ring dropped, and apart from them
+    // lines too long for a slot (none today: the longest is 225 bytes of
+    // 244), so a count in the c=3 record says which it was.
     std::atomic<std::uint64_t> dropped{0};
+    std::atomic<std::uint64_t> oversized{0};
+    // DCS Control (0063): slots an unload or exit drain found claimed and
+    // never published (their caller's thread was gone), skipped.
+    std::uint64_t abandoned{};
     // The writer thread; null in the synchronous mode.
+    // DCS Control (0063): and null again once stop_writer has joined it.
+    // The thread holds a reference on this module (taken before it starts,
+    // given back by FreeLibraryAndExitThread), so a FreeLibrary that comes
+    // while it still runs leaves the code mapped until it has left it.
     HANDLE thread{};
     HANDLE wake{};
-    HANDLE done{};
+    HMODULE writer_module{};
+    // DCS Control (0063): the writer thread takes the lines (the ring) or
+    // the callers write them (synchronous). Atomic: stop_writer and
+    // resume_writer switch it while the callers log.
+    std::atomic<bool> ring_mode{};
+    // DCS Control (0063): a stop_writer whose join timed out: the writer is
+    // left to finish on its own, and logging is off.
+    bool writer_abandoned{};
     std::atomic<DWORD> writer_thread_id{0};
     std::atomic<bool> stop{};
     std::atomic<bool> flush_requested{};
@@ -308,6 +333,9 @@ struct BridgeFlightLogger::Impl {
     std::atomic<std::uint64_t> file_writes{0};
     std::atomic<std::uint64_t> caller_file_writes{0};
     // The synchronous mode's callers take turns on the file under this.
+    // DCS Control (0063): the writer thread drains under it too (alone on
+    // it in the ring mode, so it costs nothing), which lets the mode switch
+    // while lines are logged: whoever holds it is the file's side.
     SRWLOCK file_lock = SRWLOCK_INIT;
     // The file's side: the writer thread's alone (or, in the synchronous
     // mode, the caller's holding file_lock). write_offset is where the next
@@ -317,9 +345,10 @@ struct BridgeFlightLogger::Impl {
     std::uint64_t write_offset{0};
     bool stopped_at_cap{};
     std::uint64_t dropped_reported{};
+    std::uint64_t oversized_reported{}; // DCS Control (0063)
 
     [[nodiscard]] bool asynchronous() const noexcept {
-        return thread != nullptr;
+        return ring_mode.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] int format_line(
@@ -412,9 +441,9 @@ struct BridgeFlightLogger::Impl {
             }
         }
         append(data, length);
-        if (!asynchronous()) {
-            flush_staging();
-        }
+        // DCS Control (0063): the synchronous caller flushes after it
+        // (write), not stage: the writer's last drain may run after the
+        // switch to the synchronous mode and still gathers its lines.
     }
 
     // DCS Control (0042): a logger record of the file's side (the header
@@ -449,6 +478,13 @@ struct BridgeFlightLogger::Impl {
     // cannot be made; the caller then cuts the file back as before 0046.
     // DCS Control (0051): on the file's side, so no write is in flight on
     // the old handle.
+    // DCS Control (0063): the fresh file is made first, under
+    // <name>.next<ext>, and only then is the log renamed over .prev and the
+    // fresh file renamed to the log's name. Before, the log replaced .prev
+    // first and a fresh file that could not be made then left the log moved
+    // back but the older .prev gone. A fresh file that cannot be made now
+    // changes nothing. Should the last rename fail (the name was freed a
+    // moment before), the fresh file is written under the .next name.
     [[nodiscard]] bool rotate() noexcept {
         try {
             if (path.empty()) {
@@ -457,12 +493,12 @@ struct BridgeFlightLogger::Impl {
             std::filesystem::path previous = path;
             previous.replace_filename(
                 path.stem().native() + L".prev" + path.extension().native());
-            if (!MoveFileExW(path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                return false;
-            }
+            std::filesystem::path next = path;
+            next.replace_filename(
+                path.stem().native() + L".next" + path.extension().native());
             // The same flags as create_log_file.
             HANDLE fresh = CreateFileW(
-                path.c_str(),
+                next.c_str(),
                 GENERIC_WRITE,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 nullptr,
@@ -470,14 +506,16 @@ struct BridgeFlightLogger::Impl {
                 FILE_ATTRIBUTE_NORMAL,
                 nullptr);
             if (fresh == INVALID_HANDLE_VALUE) {
+                return false;
+            }
+            if (!MoveFileExW(path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                 const DWORD error = GetLastError();
-                // Back under its own name, so the fallback cuts the live
-                // log rather than leaving it named .prev. Should that fail
-                // too, the old handle still writes, into the .prev name.
-                static_cast<void>(MoveFileExW(previous.c_str(), path.c_str(), 0));
+                CloseHandle(fresh);
+                static_cast<void>(DeleteFileW(next.c_str()));
                 SetLastError(error);
                 return false;
             }
+            static_cast<void>(MoveFileExW(next.c_str(), path.c_str(), 0));
             CloseHandle(file);
             file = fresh;
             return true;
@@ -519,7 +557,7 @@ struct BridgeFlightLogger::Impl {
     // full ring drops the line and counts it.
     void enqueue(const char* data, int length) noexcept {
         if (static_cast<std::uint32_t>(length) > kSlotBytes) {
-            dropped.fetch_add(1, std::memory_order_relaxed);
+            oversized.fetch_add(1, std::memory_order_relaxed); // DCS Control (0063)
             return;
         }
         std::uint64_t position = enqueue_position.load(std::memory_order_relaxed);
@@ -550,27 +588,50 @@ struct BridgeFlightLogger::Impl {
     // pass (its caller is between two instructions), except when stopping,
     // which waits for it until `deadline`. Then, caught up, the count of
     // lines a full ring dropped since the last one.
-    void drain(bool stopping, ULONGLONG deadline) noexcept {
+    // DCS Control (0063): under file_lock (or at unload/exit, alone). Every
+    // pass is bounded by `deadline`, published slots included, and `mode`
+    // says what an unpublished slot does (DrainMode).
+    void drain(DrainMode mode, ULONGLONG deadline) noexcept {
+        if (!slots) {
+            return;
+        }
         std::uint64_t position = dequeue_position.load(std::memory_order_relaxed);
+        std::uint64_t skipped = 0;
         for (;;) {
+            if (position == enqueue_position.load(std::memory_order_acquire) ||
+                GetTickCount64() >= deadline) {
+                break;
+            }
             Slot& slot = slots[position & (kSlotCount - 1)];
             if (slot.sequence.load(std::memory_order_acquire) != position + 1) {
-                if (stopping &&
-                    position != enqueue_position.load(std::memory_order_acquire) &&
-                    GetTickCount64() < deadline) {
+                if (mode == DrainMode::stopping) {
                     SwitchToThread();
                     continue;
                 }
-                break;
+                if (mode == DrainMode::pass) {
+                    break;
+                }
+                // abandon: its caller is gone; the slot is left as it is.
+                ++skipped;
+                dequeue_position.store(++position, std::memory_order_release);
+                continue;
             }
             stage(slot.data, slot.length);
             slot.sequence.store(position + kSlotCount, std::memory_order_release);
             dequeue_position.store(++position, std::memory_order_release);
         }
+        // DCS Control (0063): c=3 a= ring-full drops, b= over-length lines.
         const std::uint64_t lost = dropped.load(std::memory_order_relaxed);
-        if (lost != dropped_reported) {
-            logger_record(0, lost - dropped_reported, 0, 3, true);
+        const std::uint64_t long_lines = oversized.load(std::memory_order_relaxed);
+        if (lost != dropped_reported || long_lines != oversized_reported) {
+            logger_record(0, lost - dropped_reported, long_lines - oversized_reported, 3, true);
             dropped_reported = lost;
+            oversized_reported = long_lines;
+        }
+        // DCS Control (0063): c=4 a= slots abandoned unpublished.
+        if (skipped != 0) {
+            abandoned += skipped;
+            logger_record(0, skipped, 0, 4, true);
         }
         flush_staging();
     }
@@ -590,7 +651,12 @@ struct BridgeFlightLogger::Impl {
                 dequeue_position.load(std::memory_order_relaxed);
             if (stopping || requested || pending >= kFlushSlots ||
                 now - last_write >= kFlushIntervalMs) {
-                drain(stopping, now + kShutdownDrainMs);
+                // DCS Control (0063): under file_lock, as the synchronous
+                // callers write after a switch.
+                AcquireSRWLockExclusive(&file_lock);
+                drain(stopping ? DrainMode::stopping : DrainMode::pass,
+                    now + kShutdownDrainMs);
+                ReleaseSRWLockExclusive(&file_lock);
                 last_write = now;
                 flushed_through.store(
                     dequeue_position.load(std::memory_order_relaxed),
@@ -607,36 +673,81 @@ struct BridgeFlightLogger::Impl {
         self->writer_thread_id.store(GetCurrentThreadId(), std::memory_order_relaxed);
         static_cast<void>(SetThreadDescription(GetCurrentThread(), L"OFXR flight log writer"));
         self->writer_loop();
-        // Shutdown waits on this, not on the thread: a thread's exit needs
-        // the loader lock, which a static destructor at unload holds.
-        SetEvent(self->done);
-        return 0;
+        // DCS Control (0063): the module reference start_writer took for
+        // this thread, given back from kernel32 so no code of this module
+        // runs after it. stop_writer waits on the thread handle, outside the
+        // loader lock (the last xrDestroyInstance); the static destructor
+        // never waits on this thread.
+        FreeLibraryAndExitThread(self->writer_module, 0);
     }
 
     // DCS Control (0051): the writer thread and its ring, or false (with
     // nothing left over) for the synchronous mode.
+    // DCS Control (0063): again after stop_writer (resume_writer), with the
+    // ring kept: its positions go on where they were.
     [[nodiscard]] bool start_writer() noexcept {
-        try {
-            slots = std::make_unique<Slot[]>(static_cast<std::size_t>(kSlotCount));
-        } catch (...) {
-            return false;
+        if (!slots) {
+            try {
+                slots = std::make_unique<Slot[]>(static_cast<std::size_t>(kSlotCount));
+            } catch (...) {
+                return false;
+            }
+            for (std::uint64_t index = 0; index < kSlotCount; ++index) {
+                slots[index].sequence.store(index, std::memory_order_relaxed);
+            }
         }
-        for (std::uint64_t index = 0; index < kSlotCount; ++index) {
-            slots[index].sequence.store(index, std::memory_order_relaxed);
+        if (wake == nullptr) {
+            wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         }
-        wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (wake != nullptr && done != nullptr) {
+        stop.store(false, std::memory_order_relaxed);
+        // DCS Control (0063): the module stays loaded while the thread
+        // runs; the thread gives this reference back as it ends.
+        HMODULE module = nullptr;
+        if (wake != nullptr &&
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                reinterpret_cast<LPCWSTR>(&Impl::writer_main),
+                &module)) {
+            writer_module = module;
             thread = CreateThread(nullptr, 0, &Impl::writer_main, this, 0, nullptr);
+            if (thread == nullptr) {
+                FreeLibrary(module);
+                writer_module = nullptr;
+            }
         }
         if (thread == nullptr) {
-            if (wake != nullptr) CloseHandle(wake);
-            if (done != nullptr) CloseHandle(done);
-            wake = done = nullptr;
-            slots.reset();
             return false;
         }
+        ring_mode.store(true, std::memory_order_release);
         return true;
+    }
+
+    // DCS Control (0063): the writer thread stopped and joined (its handle,
+    // at most kShutdownWaitMs): the explicit teardown, never the static
+    // destructor. New lines go to the file on the callers' threads from
+    // here; whatever the writer left in the ring is written first. A join
+    // that times out (a disk holding the writer) leaves the writer to
+    // finish on its own, keeping this module loaded, and turns logging off
+    // so no caller waits behind it.
+    void stop_writer() noexcept {
+        if (thread == nullptr) {
+            return;
+        }
+        ring_mode.store(false, std::memory_order_release);
+        stop.store(true, std::memory_order_release);
+        SetEvent(wake);
+        if (WaitForSingleObject(thread, kShutdownWaitMs) != WAIT_OBJECT_0) {
+            writer_abandoned = true;
+            active.store(false, std::memory_order_relaxed);
+            return;
+        }
+        CloseHandle(thread);
+        thread = nullptr;
+        writer_module = nullptr;
+        writer_thread_id.store(0, std::memory_order_relaxed);
+        AcquireSRWLockExclusive(&file_lock);
+        drain(DrainMode::stopping, GetTickCount64() + kShutdownDrainMs);
+        ReleaseSRWLockExclusive(&file_lock);
     }
 
     void write(
@@ -668,16 +779,90 @@ struct BridgeFlightLogger::Impl {
         // caller's thread, one caller at a time.
         AcquireSRWLockExclusive(&file_lock);
         if (active.load(std::memory_order_relaxed)) {
+            // DCS Control (0063): after stop_writer, a line a caller put in
+            // the ring as the mode switched goes first (no wait for one
+            // still being published: a later caller or the close takes it).
+            if (slots && dequeue_position.load(std::memory_order_relaxed) !=
+                    enqueue_position.load(std::memory_order_acquire)) {
+                drain(DrainMode::pass, GetTickCount64() + kShutdownDrainMs);
+            }
             stage(line.data(), static_cast<std::size_t>(length));
+            flush_staging(); // DCS Control (0063): as stage did before
         }
         ReleaseSRWLockExclusive(&file_lock);
+    }
+
+    // DCS Control (0063): the file flushed and closed, with the close
+    // record, by whoever holds the file's side. Later lines find the file
+    // closed (stage) and are not written.
+    void close_file(DrainMode mode) noexcept {
+        drain(mode, GetTickCount64() + kShutdownDrainMs);
+        if (file == INVALID_HANDLE_VALUE) {
+            return;
+        }
+        logger_record(0, 0, 0, 0, true);
+        flush_staging();
+        static_cast<void>(FlushFileBuffers(file));
+        CloseHandle(file);
+        file = INVALID_HANDLE_VALUE;
     }
 };
 
 BridgeFlightLogger::BridgeFlightLogger() noexcept = default;
 
+// DCS Control (0063): the static destructor of the layer's logger (at a
+// FreeLibrary unload or at process exit, under the loader lock) or a test's
+// logger going out of scope. It never waits on the writer thread:
+// - joined (stop_writer at the last xrDestroyInstance, or shutdown) or never
+//   started: the file is closed (if shutdown has not) and the Impl freed;
+// - ended without a join: at process exit Windows ends every other thread
+//   before the DLLs' detach, or the writer itself runs this (its
+//   FreeLibraryAndExitThread gave back the module's last reference). The
+//   ring is drained on this thread without waiting for a slot that will
+//   never be published (DrainMode::abandon), the file closed, and the Impl
+//   left allocated (its owner may have been ended inside it);
+// - still running (a timed-out stop_writer it is still finishing): left
+//   alone, file and Impl included.
+// The file's lock is only tried: a thread ended at exit may have held it.
 BridgeFlightLogger::~BridgeFlightLogger() {
-    shutdown();
+    try {
+        if (!impl_) {
+            return;
+        }
+        frame_records_.store(false, std::memory_order_relaxed);
+        hud_capture_.store(0, std::memory_order_relaxed);
+        g_frame_hold_timing.store(false, std::memory_order_relaxed);
+        Impl& impl = *impl_;
+        if (impl.thread == nullptr) {
+            impl.active.store(false, std::memory_order_relaxed);
+            if (impl.file != INVALID_HANDLE_VALUE &&
+                TryAcquireSRWLockExclusive(&impl.file_lock)) {
+                impl.close_file(DrainMode::abandon);
+                ReleaseSRWLockExclusive(&impl.file_lock);
+            }
+            if (impl.wake != nullptr) {
+                CloseHandle(impl.wake);
+                impl.wake = nullptr;
+            }
+            impl_.reset();
+            return;
+        }
+        const bool own_thread = impl.writer_thread_id.load(std::memory_order_relaxed) ==
+            GetCurrentThreadId();
+        if (!own_thread && WaitForSingleObject(impl.thread, 0) != WAIT_OBJECT_0) {
+            static_cast<void>(impl_.release());
+            return;
+        }
+        impl.active.store(false, std::memory_order_relaxed);
+        impl.ring_mode.store(false, std::memory_order_release);
+        if (impl.file != INVALID_HANDLE_VALUE &&
+            TryAcquireSRWLockExclusive(&impl.file_lock)) {
+            impl.close_file(DrainMode::abandon);
+            ReleaseSRWLockExclusive(&impl.file_lock);
+        }
+        static_cast<void>(impl_.release());
+    } catch (...) {
+    }
 }
 
 void BridgeFlightLogger::initialize(
@@ -769,6 +954,14 @@ void BridgeFlightLogger::initialize(
     }
 }
 
+// DCS Control (0063): the explicit end of the log, outside the loader lock:
+// the writer joined (stop_writer), the ring drained, the close record
+// written, the file flushed and closed. The Impl stays allocated: a caller
+// that passed enabled() just before may still be in write(); it fills a
+// ring slot (harmless) or finds the file closed under file_lock, and never
+// writes after the close. Before 0063 shutdown freed the Impl under such a
+// caller, and at a DLL unload waited, under the loader lock, for a writer
+// thread whose exit needed that lock.
 void BridgeFlightLogger::shutdown() noexcept {
     try {
         if (!impl_) {
@@ -777,45 +970,44 @@ void BridgeFlightLogger::shutdown() noexcept {
         frame_records_.store(false, std::memory_order_relaxed); // 0048
         hud_capture_.store(0, std::memory_order_relaxed); // 0053
         g_frame_hold_timing.store(false, std::memory_order_relaxed);
-        event(BridgeFlightOperation::logger, 0);
         Impl& impl = *impl_;
-        impl.active = false;
-        if (impl.asynchronous()) {
-            // DCS Control (0051): the writer drains the ring and stops, in
-            // at most kShutdownWaitMs. At process exit it is gone already
-            // (every other thread ends before the static destructors run),
-            // so this thread drains the ring itself; the writer's staged
-            // lines are still in its buffer, at the offset they belong at.
-            if (WaitForSingleObject(impl.thread, 0) == WAIT_OBJECT_0) {
-                impl.drain(true, GetTickCount64() + kShutdownDrainMs);
-            } else {
-                impl.stop.store(true, std::memory_order_release);
-                SetEvent(impl.wake);
-                if (WaitForSingleObject(impl.done, kShutdownWaitMs) != WAIT_OBJECT_0) {
-                    // The disk is holding the writer: it keeps the Impl
-                    // (leaked) rather than have it freed under it.
-                    static_cast<void>(impl_.release());
-                    return;
-                }
-            }
-            CloseHandle(impl.thread);
-            CloseHandle(impl.wake);
-            CloseHandle(impl.done);
-            impl.thread = impl.wake = impl.done = nullptr;
-        } else {
-            // Waits out a write in progress on another thread.
-            AcquireSRWLockExclusive(&impl.file_lock);
-            ReleaseSRWLockExclusive(&impl.file_lock);
+        impl.stop_writer();
+        if (impl.thread != nullptr) {
+            // The join timed out: the writer still owns the file.
+            return;
         }
-        if (impl.file != INVALID_HANDLE_VALUE) {
-            static_cast<void>(FlushFileBuffers(impl.file));
-            CloseHandle(impl.file);
-            impl.file = INVALID_HANDLE_VALUE;
-        }
-        impl_.reset();
+        AcquireSRWLockExclusive(&impl.file_lock);
+        impl.active.store(false, std::memory_order_relaxed);
+        impl.close_file(DrainMode::stopping);
+        ReleaseSRWLockExclusive(&impl.file_lock);
     } catch (...) {
-        impl_.reset();
     }
+}
+
+// DCS Control (0063): the layer's last xrDestroyInstance, outside the
+// loader lock, before the loader unloads the layer: the writer thread
+// stopped and joined, logging goes on synchronously (the file stays open
+// for the static destructor to close).
+void BridgeFlightLogger::stop_writer() noexcept {
+    if (impl_) {
+        impl_->stop_writer();
+    }
+}
+
+// DCS Control (0063): a later xrCreateInstance in a process that kept the
+// layer loaded: the writer thread again, unless flush_each_event asks for
+// synchronous writes or logging has stopped.
+void BridgeFlightLogger::resume_writer() noexcept {
+    if (!impl_ || impl_->flush_each_event || impl_->thread != nullptr ||
+        impl_->writer_abandoned || !impl_->active.load(std::memory_order_relaxed)) {
+        return;
+    }
+    static_cast<void>(impl_->start_writer());
+}
+
+bool BridgeFlightLogger::test_writer_running() const noexcept {
+    return impl_ && impl_->thread != nullptr &&
+        WaitForSingleObject(impl_->thread, 0) == WAIT_TIMEOUT;
 }
 
 bool BridgeFlightLogger::enabled() const noexcept {
@@ -835,6 +1027,7 @@ BridgeFlightLogger::TestCounters BridgeFlightLogger::test_counters() const noexc
     }
     TestCounters counters;
     counters.dropped = impl_->dropped.load(std::memory_order_relaxed);
+    counters.oversized = impl_->oversized.load(std::memory_order_relaxed); // 0063
     counters.queued = impl_->enqueue_position.load(std::memory_order_relaxed) -
         impl_->dequeue_position.load(std::memory_order_relaxed);
     counters.file_writes = impl_->file_writes.load(std::memory_order_relaxed);

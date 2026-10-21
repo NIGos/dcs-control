@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -839,6 +840,129 @@ int main(int argc, char** argv) {
             std::cout << "caller cost (flush_each_event=1): p50 "
                       << microseconds(percentile(sync_costs, 0.5)) << " us, p99 "
                       << microseconds(percentile(sync_costs, 0.99)) << " us\n";
+        }
+
+        // DCS Control (0063): shutdown while 4 threads keep logging: no
+        // crash (the Impl is not freed under them), the close record is the
+        // file's last line, and nothing is written after it.
+        {
+            const fs::path directory = logger_directory("shutdown-race", "max_file_mb=256\r\n");
+            xrfg::BridgeFlightLogger closing;
+            closing.initialize(directory);
+            require(closing.enabled(), "shutdown race: logging did not start");
+            const fs::path closing_path = closing.log_path();
+            std::atomic<bool> running{true};
+            std::atomic<long long> logged_after{0};
+            std::vector<std::thread> writers;
+            for (int writer = 0; writer < 4; ++writer) {
+                writers.emplace_back([&, writer] {
+                    for (int index = 0; running.load(); ++index) {
+                        const bool was_on = closing.enabled();
+                        closing.event(xrfg::BridgeFlightOperation::synthesis_pair, index, writer, 7, 7);
+                        if (!was_on) {
+                            logged_after.fetch_add(1);
+                        }
+                    }
+                });
+            }
+            Sleep(100);
+            closing.shutdown();
+            require(!closing.enabled(), "shutdown race: still enabled after shutdown");
+            const std::string closed = read(closing_path);
+            while (logged_after.load() < 10000) {
+                Sleep(1);
+            }
+            running = false;
+            for (auto& writer : writers) {
+                writer.join();
+            }
+            require(read(closing_path) == closed, "shutdown race: a line was written after the close");
+            const std::string close_tail = " op=logger result=0 dur_us=0 a=0 b=0 c=0\r\n";
+            require(closed.find('\0') == std::string::npos &&
+                        closed.size() > close_tail.size() &&
+                        closed.compare(closed.size() - close_tail.size(), close_tail.size(), close_tail) == 0,
+                "shutdown race: the close record is not the file's last line");
+        }
+
+        // DCS Control (0063): the explicit teardown (the last
+        // xrDestroyInstance) joins the writer thread; logging goes on on the
+        // callers' threads, a resume starts the writer again, and the
+        // destructor closes the file with no thread to wait for.
+        {
+            const fs::path directory = logger_directory("teardown", "");
+            fs::path teardown_path;
+            {
+                xrfg::BridgeFlightLogger teardown;
+                teardown.initialize(directory);
+                teardown_path = teardown.log_path();
+                require(teardown.test_writer_running(), "teardown: no writer thread");
+                teardown.event(xrfg::BridgeFlightOperation::synthesis_pair, 1, 11, 0, 0);
+                teardown.stop_writer();
+                require(!teardown.test_writer_running(), "teardown: the writer thread was not joined");
+                require(read(teardown_path).find(" a=11 b=0 c=0\r\n") != std::string::npos,
+                    "teardown: a line in the ring was lost at the join");
+                const auto before = teardown.test_counters().caller_file_writes;
+                teardown.event(xrfg::BridgeFlightOperation::synthesis_pair, 2, 12, 0, 0);
+                require(teardown.enabled() &&
+                            teardown.test_counters().caller_file_writes > before &&
+                            read(teardown_path).find(" a=12 b=0 c=0\r\n") != std::string::npos,
+                    "teardown: logging did not go on on the caller's thread");
+                teardown.resume_writer();
+                require(teardown.test_writer_running(), "teardown: resume did not start the writer");
+                const auto synchronous_writes = teardown.test_counters().caller_file_writes;
+                teardown.event(xrfg::BridgeFlightOperation::synthesis_pair, 3, 13, 0, 0);
+                teardown.test_flush();
+                require(read(teardown_path).find(" a=13 b=0 c=0\r\n") != std::string::npos &&
+                            teardown.test_counters().caller_file_writes == synchronous_writes,
+                    "teardown: the resumed writer did not take the lines");
+                teardown.stop_writer();
+                require(!teardown.test_writer_running(), "teardown: the second join failed");
+            }
+            const std::string text = read(teardown_path);
+            const std::string close_tail = " op=logger result=0 dur_us=0 a=0 b=0 c=0\r\n";
+            require(text.size() > close_tail.size() &&
+                        text.compare(text.size() - close_tail.size(), close_tail.size(), close_tail) == 0,
+                "teardown: the destructor did not close the log");
+            const auto a11 = text.find(" a=11 b=0 c=0\r\n");
+            const auto a12 = text.find(" a=12 b=0 c=0\r\n");
+            const auto a13 = text.find(" a=13 b=0 c=0\r\n");
+            require(a11 < a12 && a12 < a13, "teardown: lines out of order across the switches");
+        }
+
+        // DCS Control (0063): a wrap whose fresh file cannot be made (here a
+        // directory holds its .next name) keeps the older .prev and cuts the
+        // log back instead.
+        {
+            const fs::path directory = logger_directory("rotate-next", "max_file_mb=1\r\n");
+            xrfg::BridgeFlightLogger rotating;
+            rotating.initialize(directory);
+            const fs::path rotate_path = rotating.log_path();
+            const fs::path previous_path = rotate_path.parent_path() /
+                (rotate_path.stem().wstring() + L".prev" + rotate_path.extension().wstring());
+            const fs::path next_path = rotate_path.parent_path() /
+                (rotate_path.stem().wstring() + L".next" + rotate_path.extension().wstring());
+            for (int written = 0; written < 40000 && !fs::exists(previous_path); ++written) {
+                rotating.event(xrfg::BridgeFlightOperation::synthesis_pair, written, 1, 2, 3);
+                if (written % 100 == 99) rotating.test_flush();
+            }
+            rotating.test_flush();
+            require(fs::exists(previous_path) && !fs::exists(next_path),
+                "rotate next: the first rotation did not happen or left a .next file");
+            const std::string kept = read(previous_path);
+            fs::create_directory(next_path);
+            for (int index = 0; index < 20000; ++index) {
+                rotating.event(xrfg::BridgeFlightOperation::synthesis_pair, index, 4, 5, 6);
+                if (index % 1000 == 999) rotating.test_flush();
+            }
+            rotating.test_flush();
+            require(rotating.enabled(), "rotate next: logging stopped");
+            rotating.shutdown();
+            require(read(previous_path) == kept, "rotate next: the older .prev was lost");
+            const std::string cut = read(rotate_path);
+            require(cut.find(" a=4 b=5 c=6\r\n") != std::string::npos &&
+                        cut.find(" a=1 b=2 c=3\r\n") == std::string::npos &&
+                        cut.size() <= 1024 * 1024 + 512,
+                "rotate next: the log was not cut back");
         }
 
         std::cout << "Bridge flight logger tests passed.\n";

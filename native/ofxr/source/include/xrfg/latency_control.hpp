@@ -1948,12 +1948,99 @@ struct CadenceTimeResync {
     // A real frame of cadence `frames`, told `told`, shown `residual` after
     // it; `last_told` the latest display time told so far. Returns the
     // periods its level's offset moved (0: none).
+    // DCS Control (0063): `told_periods`, the offset the frame was told with
+    // (periods_for at its xrWaitFrame, carried to its xrEndFrame). A level
+    // not yet learnt learns that, and a move is judged from it: the frame
+    // shown `residual` off was told with it, not with whatever periods_for
+    // gives by the time it is shown (another level judged meanwhile changes
+    // what an unlearnt level would be told). Without it (tests before 0063),
+    // periods_for at the call, as before.
     std::int64_t observe(
         std::uint32_t frames,
         Nanoseconds told,
         Nanoseconds residual,
         Nanoseconds period,
-        Nanoseconds last_told) noexcept;
+        Nanoseconds last_told,
+        std::optional<std::int64_t> told_periods = std::nullopt) noexcept;
+    // DCS Control (0063): a level's hold, capped at kUnanimousHold when every
+    // judged frame of the level since hold_from was off by the same whole
+    // number of periods (unanimous_since[level] set): a persistent shift,
+    // not 0062's square wave, which puts frames on time between its phases.
+    static constexpr Nanoseconds kUnanimousHold = 30 * kSecond;
+    // DCS Control (0063): per level, the residual every judged frame since
+    // hold_from agreed on (0: none yet, or they disagreed, or one was on
+    // time), and whether that is still so.
+    PerLevel64 unanimous_periods{};
+    std::array<bool, kLevels> unanimous{};
+    [[nodiscard]] Nanoseconds effective_hold(
+        std::size_t level, Nanoseconds now) const noexcept {
+        const Nanoseconds hold = reverse_hold(level, now);
+        return level < kLevels && unanimous[level] && hold > kUnanimousHold
+            ? kUnanimousHold
+            : hold;
+    }
+};
+
+// DCS Control (0063): adaptive_switch result=14's fields. A signed value in
+// 32 bits, and c: the offset (bits 0-31, signed), the level's moves (32-47),
+// its back-off level (48-55) and the moves held (56-63), each saturating at
+// its field's largest value (the moves wrapped at 65,536 before 0063).
+[[nodiscard]] inline std::uint64_t resync_record_signed(std::int64_t value) noexcept {
+    return static_cast<std::uint64_t>(
+        static_cast<std::uint32_t>(static_cast<std::int32_t>(value)));
+}
+[[nodiscard]] inline std::uint64_t resync_record_c(
+    std::int64_t offset,
+    std::uint32_t moves,
+    std::uint32_t backoff,
+    std::uint32_t held) noexcept {
+    return resync_record_signed(offset) |
+        (static_cast<std::uint64_t>(std::min<std::uint32_t>(moves, 0xFFFFU)) << 32) |
+        (static_cast<std::uint64_t>(std::min<std::uint32_t>(backoff, 0xFFU)) << 48) |
+        (static_cast<std::uint64_t>(std::min<std::uint32_t>(held, 0xFFU)) << 56);
+}
+
+// DCS Control (0063): the display period the presenter paces on is the
+// smallest the runtime reports (a slow frame makes SteamVR report multiples),
+// which a drop of the headset's refresh rate mid-session (90 to 72 Hz) never
+// replaced: adaptive cadence's told times, 1X deadline, lost-slot counts and
+// resync then ran on the old period. This takes a longer one once it has
+// been reported for kWaits presenter waits in a row, each more than 5% above
+// the period in force and within 5% of the run's own (the throttle's
+// multiples jump about, a new refresh rate holds), and the headset's own
+// scanout measurement, where there is one, agrees. observe returns the period
+// to adopt (the smallest of the run), else nothing.
+struct DisplayPeriodRise {
+    static constexpr std::uint32_t kWaits = 90;
+    Nanoseconds candidate{};
+    std::uint32_t waits{};
+
+    [[nodiscard]] static constexpr bool above(Nanoseconds value, Nanoseconds base) noexcept {
+        return value * 100 > base * 105;
+    }
+    std::optional<Nanoseconds> observe(
+        Nanoseconds current,
+        Nanoseconds reported,
+        std::optional<Nanoseconds> scanout) noexcept {
+        if (current <= 0 || reported <= 0 || !above(reported, current) ||
+            (scanout && !above(*scanout, current))) {
+            waits = 0;
+            return std::nullopt;
+        }
+        const Nanoseconds seen = scanout && *scanout < reported ? *scanout : reported;
+        if (waits == 0 || above(seen, candidate) || above(candidate, seen)) {
+            candidate = seen;
+            waits = 1;
+        } else {
+            candidate = seen < candidate ? seen : candidate;
+            ++waits;
+        }
+        if (waits < kWaits) {
+            return std::nullopt;
+        }
+        waits = 0;
+        return candidate;
+    }
 };
 
 // DCS Control (0050): what the 2X deeper pipeline's hold re-presents for the
@@ -2001,6 +2088,23 @@ struct RepeatCandidate {
     std::uint64_t capture_epoch,
     std::uint64_t slots) noexcept {
     return frame_epoch == 0 || capture_epoch >= frame_epoch + slots;
+}
+
+// DCS Control (0063): an application frame's capture once its wait for a
+// re-presented slot is over (begin_capture_epoch). `still_blocked`: the slot
+// the hold re-presents is still in the runtime's xrEndFrame and this capture
+// would take its private image (the 50 ms bound ran out). Before 0063 the
+// capture went ahead regardless and wrote the image being re-presented; now
+// the frame passes through (no capture, epoch unchanged, so the next frame's
+// capture takes the same number and checks it again).
+struct CaptureEpochStep {
+    std::uint64_t epoch{};
+    bool capture{};
+};
+[[nodiscard]] constexpr CaptureEpochStep capture_epoch_step(
+    std::uint64_t capture_epoch, bool still_blocked) noexcept {
+    return still_blocked ? CaptureEpochStep{capture_epoch, false}
+                         : CaptureEpochStep{capture_epoch + 1, true};
 }
 
 [[nodiscard]] constexpr DeepHoldRepeat deep_hold_repeat(

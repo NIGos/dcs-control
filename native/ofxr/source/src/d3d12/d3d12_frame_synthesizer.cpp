@@ -4778,13 +4778,32 @@ struct D3D12FrameSynthesizer::Impl {
 
     // DCS Control (0056): the copy-back after the pair, into its own list
     // (noted for result=24; the tests can leave it out, record 2's reason 1).
-    void record_hud_restore_after_pair(ID3D12GraphicsCommandList* list, D3D12_RESOURCE_STATES previous_state,
-        D3D12_RESOURCE_STATES current_state) noexcept {
-        if (hud_restore_drop_for_tests()) {
-            hud_track.restore_recorded = false;
-            return;
+    // DCS Control (0063): false when the history was cleaned in place and
+    // the copy-back is not in the list: the caller must not submit the pair
+    // (record_pair fails with E_ABORT, a hard error: the frame passes
+    // through), so the history is never left without its HUD. The slot's
+    // NVIDIA restore list is no help here: it is made from the same frames
+    // and backups (a copy-back that cannot be recorded now could not be
+    // then; record_hud_removal_in_place now refuses a removal whose restore
+    // list is incomplete), and it puts both frames back from COMMON, where
+    // after the synthesis list the real frame rests in the shader-read state.
+    // Logged as record 2 with reason 4 (pair_dropped).
+    [[nodiscard]] bool record_hud_restore_after_pair(ID3D12GraphicsCommandList* list,
+        D3D12_RESOURCE_STATES previous_state, D3D12_RESOURCE_STATES current_state) noexcept {
+        hud_track.restore_recorded =
+            !hud_restore_drop_for_tests() && record_hud_restore(list, previous_state, current_state);
+        if (hud_track.restore_recorded || !hud_track.removed) {
+            return true;
         }
-        hud_track.restore_recorded = record_hud_restore(list, previous_state, current_state);
+        HudRestoreRecord record{};
+        record.kind = HudRestoreRecordKind::lost;
+        record.loss = HudRestoreLoss::pair_dropped;
+        record.losses = hud_restore_losses;
+        record.previous_views = hud_track.views[0];
+        record.current_views = hud_track.views[1];
+        log_hud_restore(record);
+        hud_track = {};
+        return false;
     }
 
     // DCS Control (0055): the symbology taken out of the pair's two frames in
@@ -4852,9 +4871,11 @@ struct D3D12FrameSynthesizer::Impl {
                 hud_pair.in_place = false;
                 return false;
             }
-            record_hud_restore(slot.hud_restore_command_list.Get(), D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_COMMON);
-            if (FAILED(slot.hud_restore_command_list->Close())) {
+            // DCS Control (0063): a restore list that could not put every
+            // cleaned frame back refuses the removal (0055 ignored it).
+            const bool complete = record_hud_restore(slot.hud_restore_command_list.Get(),
+                D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON);
+            if (FAILED(slot.hud_restore_command_list->Close()) || !complete) {
                 hud_pair.in_place = false;
                 return false;
             }
@@ -5528,7 +5549,11 @@ struct D3D12FrameSynthesizer::Impl {
                 D3D12_TEXTURE_COPY_LOCATION source{};
                 source.pResource = plan.resources[role];
                 source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-                source.SubresourceIndex = plan.slices[role];
+                // DCS Control (0063): an array slice's mip 0 is subresource
+                // slice x MipLevels (the slice alone named a mip of slice 0
+                // on a swapchain with mips).
+                source.SubresourceIndex =
+                    plan.slices[role] * std::max<UINT>(plan.resources[role]->GetDesc().MipLevels, 1U);
                 D3D12_TEXTURE_COPY_LOCATION destination{};
                 destination.pResource = hud_capture_readback.Get();
                 destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -7874,8 +7899,12 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0055): the removal in place undone (every composition
         // and re-add is above): the capture and the current copy below read
         // the true originals.
-        record_hud_restore_after_pair(synthesis, D3D12_RESOURCE_STATE_COMMON, // DCS Control (0056)
-            current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState);
+        // DCS Control (0063): no copy-back after a removal: the pair (its
+        // pack holds the removal) is not submitted.
+        if (!record_hud_restore_after_pair(synthesis, D3D12_RESOURCE_STATE_COMMON, // DCS Control (0056)
+                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState)) {
+            return E_ABORT;
+        }
         // DCS Control (0053): the developer's HUD capture, now and then.
         record_hud_capture(synthesis, previous_source, current_source, target_views,
             synthetic_destination_index, current_cleaned);
@@ -8227,8 +8256,12 @@ struct D3D12FrameSynthesizer::Impl {
             current_cleaned ? 2U : 1U,
             before_current_copy.data());
         // DCS Control (0055): the removal in place undone, as the NVIDIA path.
-        record_hud_restore_after_pair(slot.command_list.Get(), D3D12_RESOURCE_STATE_COMMON, // DCS Control (0056)
-            current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState);
+        // DCS Control (0063): no copy-back after a removal: the list holding
+        // both is not submitted.
+        if (!record_hud_restore_after_pair(slot.command_list.Get(), D3D12_RESOURCE_STATE_COMMON, // DCS Control (0056)
+                current_cleaned ? D3D12_RESOURCE_STATE_COMMON : kShaderReadState)) {
+            return E_ABORT;
+        }
         // DCS Control (0053): the developer's HUD capture, now and then.
         record_hud_capture(slot.command_list.Get(), previous_source, current_source, target_views,
             synthetic_destination_index, current_cleaned);

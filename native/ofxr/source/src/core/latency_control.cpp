@@ -1257,7 +1257,8 @@ std::int64_t CadenceTimeResync::observe(
     Nanoseconds told,
     Nanoseconds residual,
     Nanoseconds period,
-    Nanoseconds last_told) noexcept {
+    Nanoseconds last_told,
+    std::optional<std::int64_t> told_periods) noexcept {
     blocked = BlockedMove{}; // DCS Control (0061)
     if (frames == 0 || period <= 0) {
         return 0;
@@ -1267,16 +1268,20 @@ std::int64_t CadenceTimeResync::observe(
     if (told <= settle_until[level]) {
         return 0;
     }
+    // DCS Control (0063): the offset the frame was told with.
+    const std::int64_t told_with = told_periods ? *told_periods : periods_for(frames);
     // DCS Control (0061): a level judged for the first time takes the offset
     // it was told by (another level's, periods_for) as its own.
+    // DCS Control (0063): the one carried with the frame.
     if (!learnt[level]) {
-        offset[level] = periods_for(frames);
+        offset[level] = std::clamp<std::int64_t>(told_with, -kMaxPeriods, kMaxPeriods);
         learnt[level] = true;
     }
     last_level = level;
     const std::int64_t periods = residual_periods(residual, period);
     if (periods == 0) {
         streak[level] = 0;
+        unanimous[level] = false; // DCS Control (0063): a frame on time
         // DCS Control (0062): the level's offset confirmed (kConfirmCadence
         // frames on time in a row, and every one after them): its hold
         // counts from here, so a reversal has to persist the whole hold.
@@ -1287,11 +1292,22 @@ std::int64_t CadenceTimeResync::observe(
             }
             if (on_time[level] >= confirm_for(level) && told > hold_from[level]) {
                 hold_from[level] = told;
+                // DCS Control (0063): unanimity counts from the new hold_from.
+                unanimous[level] = true;
+                unanimous_periods[level] = 0;
             }
         }
         return 0;
     }
     on_time[level] = 0; // DCS Control (0062)
+    // DCS Control (0063): every judged frame since hold_from off by the same.
+    if (unanimous[level]) {
+        if (unanimous_periods[level] == 0) {
+            unanimous_periods[level] = periods;
+        } else if (unanimous_periods[level] != periods) {
+            unanimous[level] = false;
+        }
+    }
     if (streak[level] != 0 && candidate[level] == periods) {
         ++streak[level];
     } else {
@@ -1309,7 +1325,9 @@ std::int64_t CadenceTimeResync::observe(
     const bool reverses = level != 0 && last_move_sign[level] == -sign;
     // DCS Control (0062): the hold counts from hold_from (the last move, or
     // the level's last frame on time in a confirmed run, if later).
-    if (reverses && told - hold_from[level] < reverse_hold(level, told)) {
+    // DCS Control (0063): effective_hold, at most kUnanimousHold for a
+    // unanimous shift whatever the back-off level.
+    if (reverses && told - hold_from[level] < effective_hold(level, told)) {
         ++held;
         streak[level] = 0;
         // DCS Control (0061): recorded (adaptive_switch result=15), at most
@@ -1318,7 +1336,7 @@ std::int64_t CadenceTimeResync::observe(
         if (blocked_recorded_at[level] == 0 ||
             told - blocked_recorded_at[level] >= kBlockedRecordInterval) {
             blocked = BlockedMove{level, periods, blocked_since[level],
-                backoff_level(level, told), reverse_hold(level, told)};
+                backoff_level(level, told), effective_hold(level, told)};
             blocked_since[level] = 0;
             blocked_recorded_at[level] = told;
         }
@@ -1326,9 +1344,11 @@ std::int64_t CadenceTimeResync::observe(
     }
     // Shown later than told: told later from here (and the reverse). The
     // level's offset stays within kMaxPeriods.
+    // DCS Control (0063): from the offset the frame was told with; the same
+    // as the level's own but for a level's first judged frame.
     const std::int64_t whole = offset[level];
     const std::int64_t moved = std::clamp<std::int64_t>(
-        whole + periods, -kMaxPeriods, kMaxPeriods) - whole;
+        told_with + periods, -kMaxPeriods, kMaxPeriods) - whole;
     offset[level] += moved;
     if (moved != 0) {
         ++moves;
@@ -1357,6 +1377,9 @@ std::int64_t CadenceTimeResync::observe(
             // DCS Control (0062): a new hold from this move.
             hold_from[level] = told;
             on_time[level] = 0;
+            // DCS Control (0063): unanimity counts from it again.
+            unanimous[level] = true;
+            unanimous_periods[level] = 0;
         }
     }
     // DCS Control (0061): only this level's frames told so far land off by

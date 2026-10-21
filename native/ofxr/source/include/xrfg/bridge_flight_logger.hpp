@@ -14,6 +14,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     // (result 0) and a failed wrap's last line (result= the error, c=2):
     // result 0, a= lines dropped because the writer thread's buffer was
     // full (the disk held it up), b 0, c=3, written once it caught up.
+    // DCS Control (0063): c=3's b= lines too long for a buffer slot (none
+    // today; before 0063 they were counted in a). c=4: a= lines found
+    // claimed but never finished in the buffer at the DLL's unload or the
+    // process's exit (their thread was gone), skipped.
     logger,
     negotiation,
     instance_create,
@@ -101,6 +105,13 @@ enum class BridgeFlightOperation : std::uint32_t {
     // LOSS_PENDING, EXITING) came before that; c=2 only when the teardown
     // wakes a 1X wait whose deadline was still armed (the application closed
     // within the idle limit of its last frame).
+    // DCS Control (0063): 409, the display period the presenter paces on
+    // replaced by a longer one: the runtime reported it (and SteamVR's
+    // scanout measurement, where there is one, agreed) for 90 waits in a row,
+    // more than 5% above the old (the headset's refresh rate lowered
+    // mid-session; xrfg::latency::DisplayPeriodRise). Adaptive cadence's
+    // told time and resync start over on it. a the old period (us), b the
+    // new (us), c 1 when the scanout measurement was there, else 0.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
@@ -282,6 +293,12 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      time in a run of ten, whichever is later: a reversal has to
     //      persist the whole hold (R114: 3's offset moved +1, -1, +1, -2 with
     //      a load swapped every 20 s).
+    //      DCS Control (0063): bits 32-47 stay at 65535 past it (they
+    //      wrapped). A shift every judged frame of the level since the
+    //      hold's start agrees on (the same whole periods off, none on time)
+    //      is held 30 s at most, whatever the back-off level. A level's first
+    //      judged frame learns, and every move is judged from, the offset
+    //      the frame was told with at its xrWaitFrame.
     //   15 (DCS Control 0061) a resync move the level's hysteresis blocked
     //      (CadenceTimeResync::observe: a run against the level's last move
     //      inside its hold), at most one record per level per second of told
@@ -712,6 +729,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     2X hold was re-presenting from the private image it is about to
     //     write (`[ofxr] pipelined_deep_hold`); c= 0 it went out, 1 the
     //     50 ms bound ran out.
+    //     DCS Control (0063): c=2 instead of 1: the bound ran out and the
+    //     frame passed through, with no capture into the image the slot
+    //     re-presents (before 0063 the capture went ahead and wrote it).
     //   result=7 (DCS Control 0059), an application frame's synthesis
     //     submission (synthesis_pair or synthesis_prime) that took 20 ms or
     //     more, split in whole ms, 16 bits each: c= waiting for the session's
@@ -736,7 +756,21 @@ public:
     BridgeFlightLogger& operator=(const BridgeFlightLogger&) = delete;
 
     void initialize(const std::filesystem::path& module_directory) noexcept;
+    // DCS Control (0063): the explicit end of the log, never under the
+    // loader lock: the writer thread joined, the file closed. The Impl
+    // stays allocated until the destructor, so a caller still logging is
+    // safe; nothing is written after the close.
     void shutdown() noexcept;
+    // DCS Control (0063): the layer's last xrDestroyInstance: the writer
+    // thread stopped and joined (by its handle, at most 2 s) before the
+    // loader unloads the layer; logging goes on on the callers' threads,
+    // and the destructor closes the file without waiting on any thread.
+    void stop_writer() noexcept;
+    // DCS Control (0063): an xrCreateInstance after stop_writer, the layer
+    // still loaded: the writer thread again.
+    void resume_writer() noexcept;
+    // DCS Control (0063): tests only. The writer thread exists and runs.
+    [[nodiscard]] bool test_writer_running() const noexcept;
 
     [[nodiscard]] bool enabled() const noexcept;
     [[nodiscard]] std::filesystem::path log_path() const;
@@ -750,8 +784,11 @@ public:
     // dropped by a full buffer, lines in the buffer, WriteFile calls, and
     // those made on a thread other than the writer (all of them with
     // flush_each_event=1, none otherwise).
+    // DCS Control (0063): `dropped` counts only the full buffer's drops;
+    // `oversized` the lines too long for a buffer slot (none today).
     struct TestCounters {
         std::uint64_t dropped{};
+        std::uint64_t oversized{};
         std::uint64_t queued{};
         std::uint64_t file_writes{};
         std::uint64_t caller_file_writes{};
