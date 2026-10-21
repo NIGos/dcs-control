@@ -292,6 +292,50 @@ constexpr int kPresenterStallMs = 2500;
 // Then light long enough for 1X - its frames shown alone, no synthetic - and
 // heavy until it leaves. layer_adaptive_cadence.cmake checks the flight log.
 bool g_cadence_mode = false;
+// dcs-cadence-exit (DCS Control, 0059): dcs-cadence's shape under `[ofxr]
+// pipelined_deep_hold` as well (DCS's R110 run): light until 1X, two seconds
+// in it, then left on missed slots as R110's exits were - two primes held
+// 60 ms 150 ms apart (XRFG_TEST_SLOW_PRIME), the load unchanged - and a
+// second at 2. Every real frame told at 1X past its first ten (to the held
+// primes), and every one told after the exit, must be shown at its told time
+// (within 0.75 of a period: two at most are not, one period late each - the
+// slot the deeper pipeline takes, once or twice); a synthetic within the first two application frames of 2; at
+// most two slots re-presented; no other application xrEndFrame over 50 ms
+// from 1X on. Before 0059 the stretch at 1X was shown 3 periods early until
+// the display time correction learned it, and the exit 3 periods late until
+// it learned 2 again (R110: 43-44 frames).
+bool g_cadence_exit_mode = false;
+// dcs-cadence-jitter (DCS Control, 0059): the same ini, the fake display on a
+// fixed vsync grid (g_fixed_display_grid), and an application paced by its
+// own limiter at the display's rate, as R110's DCS at 90 fps: light until 1X,
+// then light frames that vary frame to frame, handed over 1.75-2.75 ms after
+// their slot's wait returned - past the 2 ms line the 1X miss count had, and
+// shown in their slots, as DCS's were. layer_adaptive_cadence_59.cmake reads
+// the flight log: no slot missed at 1X and 1X not left on missed slots.
+bool g_cadence_jitter_mode = false;
+// dcs-cadence-stall (DCS Control, 0059): the same, a second into 1X one prime
+// held 150 ms inside the synthesizer (XRFG_TEST_SLOW_PRIME, set below before
+// the layer loads; R110 held one 210 ms in the driver): the presenter must
+// keep a submission in every slot meanwhile (presenter_transition 407), no
+// other application xrEndFrame may take 50 ms.
+bool g_cadence_stall_mode = false;
+bool g_cadence_jitter_shape = false; // either of the two
+// 0059: the fake display's vsync on a fixed grid: a wait returns at the next
+// grid point after it is called, its predicted display time advanced by the
+// grid points passed since the last (a slot the runtime skipped).
+bool g_fixed_display_grid = false;
+std::atomic<std::int64_t> g_grid_origin_ns{0};
+// 0059: the application's own limiter: its xrBeginFrame not before this
+// (steady_clock, ns; 0 none).
+std::atomic<std::int64_t> g_begin_not_before_ns{0};
+// 0059: when the presenter's submissions reached the fake (steady_clock).
+std::mutex g_presenter_end_mutex;
+std::vector<std::chrono::steady_clock::time_point> g_presenter_end_times;
+// 0059: the application's longest xrEndFrame while g_cadence_time_ends.
+std::atomic<bool> g_cadence_time_ends{false};
+double g_cadence_longest_end_ms = 0.0;
+// 0059: when the application last entered xrEndFrame (steady_clock, ns).
+std::atomic<std::int64_t> g_last_end_entered_ns{0};
 // dcs-throughput-down / dcs-throughput-gpu (DCS VR Control, 0004):
 // dcs-adaptive's shape, starting in 3X, with the application's CPU and GPU
 // time per frame set apart - CPU by a sleep from the frame's start, GPU by a
@@ -748,12 +792,15 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_session(XrSession) {
 // of a kFakeDisplayPeriod grid, so the wall clock and the display times the
 // fake hands out advance together and a release delay means what it would on
 // a headset. A high-resolution timer: a sleep rounds up to the system tick.
-void pace_like_a_display() {
+// DCS Control (0059): returns the grid points passed since the last wait (1
+// but on g_fixed_display_grid, where a late call skips them).
+std::int64_t pace_like_a_display() {
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
     static std::mutex pace_mutex;
     static std::chrono::steady_clock::time_point next_tick{};
+    static std::int64_t last_tick_index = 0; // 0059
     static HANDLE timer = [] {
         HANDLE created = CreateWaitableTimerExW(
             nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -763,14 +810,35 @@ void pace_like_a_display() {
             : CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
     }();
     std::chrono::steady_clock::time_point target{};
+    std::int64_t advanced = 1;
     {
         std::scoped_lock lock(pace_mutex);
         const auto now = std::chrono::steady_clock::now();
-        if (next_tick < now) {
-            next_tick = now;
+        if (g_fixed_display_grid) {
+            // DCS Control (0059): the next grid point after now.
+            std::int64_t origin = g_grid_origin_ns.load(std::memory_order_acquire);
+            if (origin == 0) {
+                origin = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    now.time_since_epoch()).count();
+                g_grid_origin_ns.store(origin, std::memory_order_release);
+            }
+            const std::int64_t since =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    now.time_since_epoch()).count() - origin;
+            const std::int64_t index = since / kFakeDisplayPeriod + 1;
+            advanced = last_tick_index != 0 && index > last_tick_index
+                ? index - last_tick_index
+                : 1;
+            last_tick_index = std::max(last_tick_index, index);
+            target = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(
+                origin + last_tick_index * kFakeDisplayPeriod));
+        } else {
+            if (next_tick < now) {
+                next_tick = now;
+            }
+            next_tick += std::chrono::nanoseconds(kFakeDisplayPeriod);
+            target = next_tick;
         }
-        next_tick += std::chrono::nanoseconds(kFakeDisplayPeriod);
-        target = next_tick;
     }
     const auto remaining = target - std::chrono::steady_clock::now();
     if (timer != nullptr && remaining > std::chrono::nanoseconds::zero()) {
@@ -781,6 +849,7 @@ void pace_like_a_display() {
             WaitForSingleObject(timer, INFINITE);
         }
     }
+    return advanced;
 }
 
 void precise_sleep(std::chrono::nanoseconds duration);
@@ -993,9 +1062,10 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
             std::this_thread::sleep_for(std::chrono::milliseconds(stall));
         }
     }
+    std::int64_t grid_points = 1; // DCS Control (0059)
     if (g_display_latency_mode &&
         GetCurrentThreadId() != g_test_application_thread_id) {
-        pace_like_a_display();
+        grid_points = pace_like_a_display();
     }
     if (g_flight_simulator_mode &&
         GetCurrentThreadId() != g_test_application_thread_id) {
@@ -1017,6 +1087,11 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
             stream << "[XRFG-FAKE] downstream wait frame failed\n";
         }
         return XR_ERROR_RUNTIME_FAILURE;
+    }
+    // DCS Control (0059): a skipped grid point is a slot the display went
+    // past (fixed grid only; 1 otherwise).
+    if (g_fixed_display_grid && grid_points > 1) {
+        g_next_display_time += kFakeDisplayPeriod * (grid_points - 1);
     }
     frame_state->predictedDisplayTime = g_next_display_time;
     frame_state->predictedDisplayPeriod = kFakeDisplayPeriod;
@@ -1249,6 +1324,11 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     {
         std::scoped_lock lock(g_end_records_mutex);
         g_end_records.push_back(record);
+    }
+    // DCS Control (0059): the presenter's submissions, timed.
+    if (g_cadence_jitter_shape && GetCurrentThreadId() != g_test_application_thread_id) {
+        std::scoped_lock lock(g_presenter_end_mutex);
+        g_presenter_end_times.push_back(std::chrono::steady_clock::now());
     }
     if (end_info->displayTime == g_block_atomic_end_time.load(std::memory_order_acquire) &&
         g_block_atomic_end.exchange(false, std::memory_order_acq_rel)) {
@@ -2644,7 +2724,8 @@ int main(int argc, char** argv) {
             "d3d11-bridge-fallback|dcs-late-skip|dcs-triple-deep|"
             "dcs-triple-deep-jitter|dcs-triple-deep-quad|dcs-triple-scenes|"
             "dcs-adaptive-scenes|dcs-presenter-stall|dcs-triple-shrink|"
-            "dcs-cadence|dcs-deep-hold|dcs-async-arm]\n";
+            "dcs-cadence|dcs-deep-hold|dcs-async-arm|dcs-cadence-exit|"
+            "dcs-cadence-jitter|dcs-cadence-stall]\n";
         return EXIT_FAILURE;
     }
     g_dcs_d3d11_mode = argc == 4 && std::strcmp(argv[3], "dcs-d3d11") == 0;
@@ -2679,6 +2760,20 @@ int main(int argc, char** argv) {
             argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0;
         // DCS Control (0032).
         g_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence") == 0;
+        // DCS Control (0059).
+        g_cadence_exit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-exit") == 0;
+        g_cadence_jitter_mode =
+            argc == 4 && std::strcmp(argv[3], "dcs-cadence-jitter") == 0;
+        g_cadence_stall_mode =
+            argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall") == 0;
+        g_fixed_display_grid = g_cadence_jitter_mode || g_cadence_stall_mode;
+        if (g_cadence_stall_mode) {
+            SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "150");
+        } else if (g_cadence_exit_mode) {
+            SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "60");
+        }
+        // dcs-cadence-stall is dcs-cadence-jitter's shape from here on.
+        g_cadence_jitter_shape = g_cadence_jitter_mode || g_cadence_stall_mode;
         // DCS Control (0050).
         g_deep_hold_mode = argc == 4 && std::strcmp(argv[3], "dcs-deep-hold") == 0;
         g_async_arm_mode = argc == 4 && std::strcmp(argv[3], "dcs-async-arm") == 0;
@@ -2698,6 +2793,7 @@ int main(int argc, char** argv) {
     g_display_latency_mode = g_adaptive_latency_mode || g_late_skip_mode ||
         g_triple_deep_mode || g_scenes_mode || g_presenter_stall_mode ||
         g_cadence_mode || g_deep_hold_mode || g_async_arm_mode || // 0050
+        g_cadence_exit_mode || g_cadence_jitter_shape || // 0059
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
     g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
@@ -3612,6 +3708,8 @@ int main(int argc, char** argv) {
         // by a frame.
         g_application_in_end_frame.store(true, std::memory_order_release);
         const auto end_started = std::chrono::steady_clock::now(); // 0050
+        g_last_end_entered_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            end_started.time_since_epoch()).count(); // DCS Control (0059)
         const bool ended = XR_SUCCEEDED(end_frame(session, &frame_end_info));
         g_application_in_end_frame.store(false, std::memory_order_release);
         // DCS Control (0050): dcs-async-arm's bound.
@@ -3627,6 +3725,10 @@ int main(int argc, char** argv) {
                 g_longest_end_frame_at = g_end_frames_timed;
             }
             ++g_end_frames_timed;
+            // DCS Control (0059): dcs-cadence-exit's and -jitter's bound.
+            if (g_cadence_time_ends.load(std::memory_order_relaxed)) {
+                g_cadence_longest_end_ms = std::max(g_cadence_longest_end_ms, end_ms);
+            }
         }
         return ended;
     };
@@ -4218,7 +4320,9 @@ int main(int argc, char** argv) {
         // has to begin that frame instead of waiting for its own.
         bool sequence_succeeded = true;
         bool presenter_seen = false;
-        if (g_throughput_mode) {
+        // DCS Control (0059): and dcs-cadence-jitter, whose frames at 1X
+        // have no room for a thread made per frame (5 ms of loader lock).
+        if (g_throughput_mode || g_cadence_jitter_shape) {
             g_persistent_wait_thread = std::make_unique<PersistentWaitThread>();
         }
         XrFrameState pending{XR_TYPE_FRAME_STATE};
@@ -4253,15 +4357,30 @@ int main(int argc, char** argv) {
                 // of 20-100 ms a frame - the test application's own
                 // throughput, which these scenarios set.
                 PersistentWaitThread::Run wait_thread(
-                    g_throughput_mode ? g_persistent_wait_thread.get() : nullptr,
+                    g_throughput_mode || g_cadence_jitter_shape // 0059
+                        ? g_persistent_wait_thread.get()
+                        : nullptr,
                     wait_next);
                 while (!wait_started.load(std::memory_order_acquire)) {
                     std::this_thread::yield();
                 }
-                if (g_display_latency_mode) {
+                if (g_cadence_jitter_shape) {
+                    // DCS Control (0059): its limiter instead (below).
+                } else if (g_display_latency_mode) {
                     precise_sleep(std::chrono::milliseconds(2));
                 } else {
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                // DCS Control (0059): the application's own limiter, here
+                // where DCS's wait thread is parked in the layer's xrWaitFrame
+                // (until this xrBeginFrame), so its time is not the frame's
+                // work.
+                if (const std::int64_t not_before =
+                        g_begin_not_before_ns.load(std::memory_order_acquire);
+                    not_before != 0) {
+                    precise_sleep(std::chrono::steady_clock::time_point(
+                                      std::chrono::nanoseconds(not_before)) -
+                        std::chrono::steady_clock::now());
                 }
                 const auto ms_since = [](std::chrono::steady_clock::time_point& mark) {
                     const auto now = std::chrono::steady_clock::now();
@@ -4417,7 +4536,8 @@ int main(int argc, char** argv) {
         const int kOverlappingFrames =
             (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode ||
              g_scenes_mode || g_presenter_stall_mode || g_cadence_mode ||
-             g_deep_hold_mode || g_async_arm_mode) ? 0 // 0050
+             g_deep_hold_mode || g_async_arm_mode || // 0050
+             g_cadence_exit_mode || g_cadence_jitter_shape) ? 0 // 0059
             : g_display_latency_mode
                 ? (g_frames_per_application_frame > 2 ? 300 : 160)
                 : 8;
@@ -4430,7 +4550,8 @@ int main(int argc, char** argv) {
         if (g_display_latency_mode && !g_adaptive_latency_mode &&
             !g_late_skip_mode && !g_triple_deep_mode && !g_scenes_mode &&
             !g_presenter_stall_mode && !g_cadence_mode &&
-            !g_deep_hold_mode && !g_async_arm_mode) { // 0050
+            !g_deep_hold_mode && !g_async_arm_mode && // 0050
+            !g_cadence_exit_mode && !g_cadence_jitter_shape) { // 0059
             settle_frames = run_until_settled(kSettleBound);
         }
         // dcs-triple-deep (0007): 14 s of a steady application, the last 8
@@ -4696,6 +4817,179 @@ int main(int argc, char** argv) {
             cadence_settle_frames = run_until_settled(kSettleBound);
             g_simulated_render_us = 0;
         }
+        // dcs-cadence-exit / dcs-cadence-jitter (DCS Control, 0059): light
+        // until 1X (twelve seconds at most), then the mode's own stretch.
+        bool c59_one_seen = false;
+        bool c59_one_held = true;
+        bool c59_limited_held = false;
+        bool c59_left = false;
+        XrTime c59_one_told_from = 0;
+        XrTime c59_one_told_to = 0;
+        XrTime c59_exit_told = 0;
+        std::size_t c59_exit_mark = 0;
+        int c59_limited_frames = 0;
+        double c59_presenter_gap_ms = 0.0;
+        double c59_stall_end_ms = 0.0;
+        std::size_t c59_from_mark = 0;
+        if (g_cadence_exit_mode || g_cadence_jitter_shape) {
+            g_simulated_render_us = 0;
+            // In 2X's shape first (the session starts inline, at one period).
+            for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            const auto one_until =
+                std::chrono::steady_clock::now() + std::chrono::seconds(12);
+            while (sequence_succeeded &&
+                   pending.predictedDisplayPeriod != kFakeDisplayPeriod &&
+                   std::chrono::steady_clock::now() < one_until) {
+                sequence_succeeded = run_frame(true);
+            }
+            c59_one_seen = pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+            c59_from_mark = scene_mark();
+            g_cadence_time_ends = true;
+        }
+        if (g_cadence_exit_mode && c59_one_seen) {
+            // Two seconds at 1X; real frames from its tenth are judged.
+            int one_frames = 0;
+            const auto one_held =
+                std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (sequence_succeeded && std::chrono::steady_clock::now() < one_held) {
+                sequence_succeeded = run_frame(true);
+                if (++one_frames == 10) {
+                    c59_one_told_from = pending.predictedDisplayTime;
+                }
+                c59_one_held = c59_one_held &&
+                    pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+            }
+            c59_one_told_to = pending.predictedDisplayTime;
+            // Left on missed slots, as R110's exits were, the application's
+            // load unchanged: two primes held 60 ms (XRFG_TEST_SLOW_PRIME),
+            // 150 ms apart - two episodes - until 1X is left; then a second
+            // at 2.
+            if (HANDLE event = CreateEventW(nullptr, FALSE, FALSE,
+                    (L"XRFG_TEST_SLOW_PRIME_" + std::to_wstring(GetCurrentProcessId())).c_str());
+                event != nullptr) {
+                g_cadence_time_ends = false; // the held primes' own
+                for (int index = 0; sequence_succeeded && index < 300 &&
+                     pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+                     ++index) {
+                    if (index == 0 || index == 15) {
+                        SetEvent(event);
+                    }
+                    sequence_succeeded = run_frame(true);
+                }
+                g_cadence_time_ends = true;
+                CloseHandle(event);
+            }
+            c59_left = pending.predictedDisplayPeriod == kFakeDisplayPeriod * 2;
+            c59_exit_told = pending.predictedDisplayTime;
+            c59_exit_mark = scene_mark();
+            for (int index = 0; sequence_succeeded && index < 100; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+        }
+        if (g_cadence_jitter_mode && c59_one_seen) {
+            // The application's own limiter at the display's rate, from the
+            // moment 1X is entered: each frame's xrEndFrame entered 0.75-1.75
+            // ms after a grid point (its hand-over a millisecond later: the
+            // layer's capture on WARP), its render 0.5-2 ms, both varying
+            // frame to frame; the time it takes between xrBeginFrame and
+            // xrEndFrame beyond the render is learned as it goes. For a
+            // second and a half: the fake measures the application's GPU by
+            // its bracket alone, which runs from one release to the next
+            // xrEndFrame and so takes in the limiter's wait - work enough to
+            // leave 1X once its first second (nothing judged) is over, which
+            // is all this needs.
+            std::uint32_t lcg = 0x5EED0059U;
+            const auto draw = [&](int low, int high) {
+                lcg = lcg * 1664525U + 1013904223U;
+                return low + static_cast<int>((lcg >> 8) %
+                    static_cast<std::uint32_t>(high - low + 1));
+            };
+            std::int64_t overhead_ns = 1'000'000;
+            std::int64_t last_index = 0;
+            const auto limited_until =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+            while (sequence_succeeded && std::chrono::steady_clock::now() < limited_until) {
+                const int render_us = draw(500, 2'000);
+                const std::int64_t offset_ns = draw(750, 1'750) * 1000LL;
+                const std::int64_t origin = g_grid_origin_ns.load(std::memory_order_acquire);
+                const std::int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                // The grid point after the last one, as a limiter at the
+                // display's rate keeps it; a later one only where the frame
+                // cannot be there (a frame the application missed).
+                // The first frame comes a grid point later than the hold
+                // would have it: the presenter has a slot with nothing
+                // queued, as DCS's after a long frame, and from then on every
+                // frame reaches its slot after the slot's wait returned.
+                const std::int64_t earliest_end = now_ns + render_us * 1000LL - offset_ns;
+                const std::int64_t index = std::max(last_index + 1,
+                    (earliest_end - origin + kFakeDisplayPeriod - 1) / kFakeDisplayPeriod +
+                        (last_index == 0 ? 1 : 0));
+                last_index = index;
+                const std::int64_t end_target = origin + index * kFakeDisplayPeriod + offset_ns;
+                g_begin_not_before_ns = end_target - render_us * 1000LL - overhead_ns;
+                g_simulated_render_us = render_us;
+                sequence_succeeded = sequence_succeeded && run_frame(true);
+                const std::int64_t error =
+                    g_last_end_entered_ns.load(std::memory_order_acquire) - end_target;
+                overhead_ns = std::clamp<std::int64_t>(overhead_ns + error / 2, 0, 4'000'000);
+                ++c59_limited_frames;
+            }
+            g_begin_not_before_ns = 0;
+            g_simulated_render_us = 0;
+        }
+        if (g_cadence_stall_mode && c59_one_seen) {
+            // A second at 1X, then R110's 210 ms: one prime held 150 ms
+            // inside the synthesizer (XRFG_TEST_SLOW_PRIME), then a second
+            // more. The presenter's submissions are timed throughout.
+            const auto one_until =
+                std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (sequence_succeeded && std::chrono::steady_clock::now() < one_until) {
+                sequence_succeeded = run_frame(true);
+            }
+            c59_limited_held = pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+            std::size_t presenter_from = 0;
+            {
+                std::scoped_lock lock(g_presenter_end_mutex);
+                presenter_from = g_presenter_end_times.size();
+            }
+            if (HANDLE event = CreateEventW(nullptr, FALSE, FALSE,
+                    (L"XRFG_TEST_SLOW_PRIME_" + std::to_wstring(GetCurrentProcessId())).c_str());
+                event != nullptr) {
+                SetEvent(event);
+                const double longest_before = g_cadence_longest_end_ms;
+                g_cadence_longest_end_ms = 0.0;
+                for (int index = 0; sequence_succeeded && index < 2; ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+                c59_stall_end_ms = g_cadence_longest_end_ms;
+                g_cadence_longest_end_ms = longest_before;
+                CloseHandle(event);
+            }
+            const auto after_until =
+                std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (sequence_succeeded && std::chrono::steady_clock::now() < after_until) {
+                sequence_succeeded = run_frame(true);
+            }
+            {
+                std::scoped_lock lock(g_presenter_end_mutex);
+                for (std::size_t index = presenter_from + 1;
+                     index < g_presenter_end_times.size(); ++index) {
+                    c59_presenter_gap_ms = std::max(c59_presenter_gap_ms,
+                        std::chrono::duration<double, std::milli>(
+                            g_presenter_end_times[index] -
+                            g_presenter_end_times[index - 1]).count());
+                }
+            }
+        }
+        const std::size_t c59_to_mark = scene_mark();
+        g_cadence_time_ends = false;
+        if (g_cadence_jitter_shape) {
+            sequence_succeeded = sequence_succeeded && wait_for_queue_idle();
+            g_persistent_wait_thread.reset();
+        }
         // dcs-deep-hold (0050): steady, then 5 ms late every 50th frame,
         // then the space and the swapchain destroyed right after a frame
         // went in. The display times where the phases start go to stdout,
@@ -4918,6 +5212,126 @@ int main(int argc, char** argv) {
             }
             std::cout << (g_deep_hold_mode ? "OpenXR DCS deep hold test passed: "
                                            : "OpenXR DCS async arm test passed: ")
+                      << summary.str() << '\n';
+            return EXIT_SUCCESS;
+        }
+        if (g_cadence_exit_mode || g_cadence_jitter_shape) {
+            // DCS Control (0059): see g_cadence_exit_mode,
+            // g_cadence_jitter_mode and g_cadence_stall_mode. The flight log
+            // is checked by layer_adaptive_cadence_59.cmake.
+            std::vector<EndFrameRecord> records;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                records = g_end_records;
+            }
+            std::vector<std::pair<float, XrTime>> told;
+            {
+                std::scoped_lock lock(g_told_mutex);
+                told = g_told_by_pose;
+            }
+            const auto told_for = [&](float pose_x) -> XrTime {
+                for (const auto& [pose, time] : told) {
+                    if (pose == pose_x) {
+                        return time;
+                    }
+                }
+                return -1;
+            };
+            std::size_t one_judged = 0;
+            std::size_t one_off = 0;
+            std::size_t exit_judged = 0;
+            std::size_t exit_off = 0;
+            std::size_t exit_repeats = 0;
+            std::size_t exit_synthetics = 0;
+            std::size_t exit_reals = 0;
+            std::size_t empty = 0;
+            float previous_pose = std::numeric_limits<float>::quiet_NaN();
+            std::ostringstream exit_residuals;
+            for (std::size_t index = records_before_overlapping_frames;
+                 index < records.size(); ++index) {
+                const EndFrameRecord& record = records[index];
+                // From 1X on, in the stretches the mode runs.
+                empty += record.layer_count == 0 && index >= c59_from_mark &&
+                        index < c59_to_mark
+                    ? 1U
+                    : 0U;
+                const bool after_exit = c59_exit_mark != 0 && index >= c59_exit_mark;
+                if (record.target == SubmittedTarget::synthetic) {
+                    exit_synthetics += after_exit && exit_reals < 2 ? 1U : 0U;
+                    continue;
+                }
+                if (record.target != SubmittedTarget::current) {
+                    continue;
+                }
+                if (record.poses[0].position.x == previous_pose) {
+                    exit_repeats += after_exit && index < c59_exit_mark + 40 ? 1U : 0U;
+                    continue;
+                }
+                previous_pose = record.poses[0].position.x;
+                const XrTime time = told_for(record.poses[0].position.x);
+                if (time < 0) {
+                    continue;
+                }
+                const XrDuration residual = record.display_time - time;
+                const bool off = (residual < 0 ? -residual : residual) * 4 >=
+                    kFakeDisplayPeriod * 3;
+                if (c59_one_told_from != 0 && time >= c59_one_told_from &&
+                    time < c59_one_told_to) {
+                    ++one_judged;
+                    one_off += off ? 1U : 0U;
+                }
+                if (c59_exit_told != 0 && time >= c59_exit_told) {
+                    ++exit_judged;
+                    exit_off += off ? 1U : 0U;
+                    if (++exit_reals <= 12) {
+                        exit_residuals << ' ' << residual / 100'000;
+                    }
+                }
+            }
+            std::ostringstream summary;
+            if (g_cadence_exit_mode) {
+                valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                    violations == 0 && empty == 0 && c59_one_seen && c59_one_held &&
+                    c59_left && one_judged >= 100 && one_off == 0 &&
+                    exit_judged >= 60 && exit_off <= 2 && exit_synthetics >= 1 &&
+                    exit_repeats <= 2 && g_cadence_longest_end_ms < 50.0;
+                summary << "1X entered " << c59_one_seen << " held " << c59_one_held
+                        << " left " << c59_left << "; at 1X " << one_off << " of "
+                        << one_judged << " real frames off their told time; after the exit "
+                        << exit_off << " of " << exit_judged << " (first residuals, 0.1 ms:"
+                        << exit_residuals.str() << "), synthetics before its second real frame "
+                        << exit_synthetics << ", re-presented " << exit_repeats
+                        << ", empty " << empty << ", longest xrEndFrame from 1X on "
+                        << g_cadence_longest_end_ms << " ms";
+            } else if (g_cadence_jitter_mode) {
+                valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                    violations == 0 && empty == 0 && c59_one_seen &&
+                    c59_limited_frames >= 100 && g_cadence_longest_end_ms < 50.0;
+                summary << "1X entered " << c59_one_seen << ", " << c59_limited_frames
+                        << " frames at the limiter, empty " << empty
+                        << ", longest xrEndFrame from 1X on " << g_cadence_longest_end_ms << " ms";
+            } else {
+                valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                    violations == 0 && empty == 0 && c59_one_seen && c59_limited_held &&
+                    c59_stall_end_ms >= 140.0 && c59_presenter_gap_ms < 25.0 &&
+                    g_cadence_longest_end_ms < 50.0;
+                summary << "1X entered " << c59_one_seen << " held to the stall "
+                        << c59_limited_held << ", the stalled prime's xrEndFrame "
+                        << c59_stall_end_ms << " ms, longest gap between the presenter's "
+                        << "submissions from it " << c59_presenter_gap_ms << " ms, empty "
+                        << empty << ", longest xrEndFrame otherwise "
+                        << g_cadence_longest_end_ms << " ms";
+            }
+            if (!valid) {
+                std::cerr << "DCS cadence (0059) validation failed: sequence="
+                          << sequence_succeeded << " teardown=" << teardown_succeeded
+                          << " promoted=" << presenter_seen << " violations=" << violations
+                          << "; " << summary.str() << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << (g_cadence_exit_mode     ? "OpenXR DCS cadence exit test passed: "
+                          : g_cadence_jitter_mode ? "OpenXR DCS cadence jitter test passed: "
+                                                  : "OpenXR DCS cadence stall test passed: ")
                       << summary.str() << '\n';
             return EXIT_SUCCESS;
         }

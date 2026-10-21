@@ -5147,6 +5147,168 @@ void bench_triple_composition(D3D12WarpFixture& fixture, UINT width, UINT height
               << median(pipelines[0].total) << " us, two passes " << median(pipelines[1].total) << " us" << std::endl;
 }
 
+// DCS Control (0059): XRFG_TEST_WARM_ONE_BENCH=1 on NVIDIA hardware: what
+// adaptive cadence's 1X costs the GPU to keep synthesis warm. Every 1X frame
+// is captured into the history (what the first pair after an exit pairs
+// with) and primed - the copy into the private current image the presenter
+// shows, which re-primes the synthesizer with that frame - while the optical
+// flow and the synthesis do not run. Timed on the queue per frame, capture
+// and prime apart, against a 2X frame's capture and pair; both eyes in one
+// image.
+void bench_warm_one(D3D12WarpFixture& fixture, UINT width, UINT height) {
+    constexpr UINT kFrames = 3;
+    constexpr int kTimed = 200;
+    std::array<ComPtr<ID3D12Resource>, kFrames> sources{};
+    std::array<ComPtr<ID3D12Resource>, 2> currents{};
+    std::array<ComPtr<ID3D12Resource>, 2> synthetics{};
+    for (UINT frame = 0; frame < kFrames; ++frame) {
+        sources[frame] = create_source_texture(fixture, width, height);
+        StereoPattern image;
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            image[eye].resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+            for (std::size_t index = 0; index < image[eye].size(); ++index) {
+                // A texture that moves a little every frame.
+                image[eye][index] = static_cast<std::uint8_t>(
+                    (index / kBytesPerPixel + frame * 9U + eye * 31U) * 2654435761U >> 24);
+            }
+        }
+        upload_pattern(fixture, sources[frame].Get(), image);
+    }
+    for (auto& current : currents) current = create_source_texture(fixture, width, height);
+    for (auto& synthetic : synthetics) synthetic = create_source_texture(fixture, width, height);
+    std::array<ID3D12Resource*, kFrames> source_pointers{};
+    for (UINT index = 0; index < kFrames; ++index) source_pointers[index] = sources[index].Get();
+    std::array<ID3D12Resource*, 2> current_pointers{currents[0].Get(), currents[1].Get()};
+    std::array<ID3D12Resource*, 2> synthetic_pointers{synthetics[0].Get(), synthetics[1].Get()};
+    auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+    require(operation_succeeded(history->initialize(fixture.device(), fixture.queue(),
+                std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                D3D12_RESOURCE_STATE_RENDER_TARGET)), "warm 1X bench: history");
+    xrfg::D3D12FrameSynthesizer synthesizer;
+    require(operation_succeeded(synthesizer.initialize(fixture.device(), fixture.queue(), history,
+                std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                xrfg::D3D12OpticalFlowBackend::nvidia, {}, true)), "warm 1X bench: synthesizer");
+    // Three timestamps per frame - before the capture, between it and the
+    // prime or pair, after - each in a list of its own on the same queue,
+    // which waits on a gate until the whole frame is queued.
+    ID3D12Device* device = fixture.device();
+    ID3D12CommandQueue* queue = fixture.queue();
+    D3D12_QUERY_HEAP_DESC heap_description{};
+    heap_description.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    heap_description.Count = 3;
+    ComPtr<ID3D12QueryHeap> heap;
+    require_hresult(device->CreateQueryHeap(&heap_description, IID_PPV_ARGS(heap.GetAddressOf())),
+        "warm 1X bench: query heap");
+    D3D12_HEAP_PROPERTIES readback_heap = heap_properties(D3D12_HEAP_TYPE_READBACK);
+    D3D12_RESOURCE_DESC readback_description{};
+    readback_description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    readback_description.Width = 3 * sizeof(std::uint64_t);
+    readback_description.Height = 1;
+    readback_description.DepthOrArraySize = 1;
+    readback_description.MipLevels = 1;
+    readback_description.SampleDesc.Count = 1;
+    readback_description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> readback;
+    require_hresult(device->CreateCommittedResource(&readback_heap, D3D12_HEAP_FLAG_NONE,
+                        &readback_description, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                        IID_PPV_ARGS(readback.GetAddressOf())), "warm 1X bench: readback");
+    std::array<ComPtr<ID3D12CommandAllocator>, 3> allocators{};
+    std::array<ComPtr<ID3D12GraphicsCommandList>, 3> lists{};
+    for (UINT index = 0; index < 3; ++index) {
+        require_hresult(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                            IID_PPV_ARGS(allocators[index].GetAddressOf())), "warm 1X bench: allocator");
+        require_hresult(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                            allocators[index].Get(), nullptr, IID_PPV_ARGS(lists[index].GetAddressOf())),
+            "warm 1X bench: list");
+        require_hresult(lists[index]->Close(), "warm 1X bench: close");
+    }
+    ComPtr<ID3D12Fence> gate;
+    ComPtr<ID3D12Fence> done;
+    require_hresult(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(gate.GetAddressOf())),
+        "warm 1X bench: gate");
+    require_hresult(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(done.GetAddressOf())),
+        "warm 1X bench: done");
+    std::uint64_t fence_value = 0;
+    std::uint64_t frequency = 0;
+    require_hresult(queue->GetTimestampFrequency(&frequency), "warm 1X bench: frequency");
+    const auto stamp = [&](UINT index, bool resolve) {
+        require_hresult(allocators[index]->Reset(), "warm 1X bench: reset");
+        require_hresult(lists[index]->Reset(allocators[index].Get(), nullptr), "warm 1X bench: reset list");
+        lists[index]->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, index);
+        if (resolve) {
+            lists[index]->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3,
+                readback.Get(), 0);
+        }
+        require_hresult(lists[index]->Close(), "warm 1X bench: close");
+        ID3D12CommandList* executed[] = {lists[index].Get()};
+        queue->ExecuteCommandLists(1, executed);
+    };
+    const ReprojectionViews views = make_reprojection_views();
+    std::vector<double> one_capture, one_prime, two_capture, two_pair;
+    for (int frame = 0; frame < 2 * kTimed + 1; ++frame) {
+        // The first kTimed frames at 1X: each primes (the continuity is
+        // cleared first, as the layer's 1X frames are); then one prime and
+        // kTimed pairs at 2X.
+        const bool one = frame < kTimed;
+        const bool pair = frame > kTimed;
+        const UINT slot = static_cast<UINT>(frame) % kFrames;
+        ++fence_value;
+        require_hresult(queue->Wait(gate.Get(), fence_value), "warm 1X bench: gate wait");
+        stamp(0, false);
+        xrfg::D3D12HistoryCaptureTicket capture{};
+        xrfg::D3D12FrameSynthesisTicket ticket{};
+        require(operation_succeeded(history->capture(slot, &capture)) &&
+                    operation_succeeded(history->commit(capture)), "warm 1X bench: capture");
+        stamp(1, false);
+        if (!pair) {
+            static_cast<void>(synthesizer.retire_previous());
+        }
+        const HRESULT submitted = pair
+            ? synthesizer.submit_pair(capture, views, views, 0, static_cast<UINT>(frame) % 2U,
+                  &ticket, std::nullopt, {}, false, 0.5F, std::nullopt)
+            : synthesizer.submit_prime(capture, views, static_cast<UINT>(frame) % 2U, &ticket);
+        require(operation_succeeded(submitted), "warm 1X bench: submission");
+        stamp(2, true);
+        require_hresult(queue->Signal(done.Get(), fence_value), "warm 1X bench: signal");
+        require_hresult(gate->Signal(fence_value), "warm 1X bench: open the gate");
+        fixture.wait_for_fence(done.Get(), fence_value);
+        require_frame_start_gate(synthesizer, "warm 1X bench: frame-start gate");
+        std::uint64_t* mapped = nullptr;
+        const D3D12_RANGE read{0, 3 * sizeof(std::uint64_t)};
+        require_hresult(readback->Map(0, &read, reinterpret_cast<void**>(&mapped)), "warm 1X bench: map");
+        const auto us = [&](std::uint64_t from, std::uint64_t to) {
+            return static_cast<double>(to - from) * 1e6 / static_cast<double>(frequency);
+        };
+        const double capture_us = us(mapped[0], mapped[1]);
+        const double submission_us = us(mapped[1], mapped[2]);
+        const D3D12_RANGE written{0, 0};
+        readback->Unmap(0, &written);
+        // The first frames of each warm up.
+        if (one && frame >= 8) {
+            one_capture.push_back(capture_us);
+            one_prime.push_back(submission_us);
+        } else if (pair && frame >= kTimed + 9) {
+            two_capture.push_back(capture_us);
+            two_pair.push_back(submission_us);
+        }
+        xrfg::D3D12NvidiaGpuTiming timing{};
+        while (synthesizer.consume_nvidia_gpu_timing(&timing) == S_OK) {
+        }
+    }
+    require(operation_succeeded(synthesizer.wait_for_idle()), "warm 1X bench: idle");
+    const auto median = [](std::vector<double> values) {
+        if (values.empty()) return 0.0;
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    std::cout << "warm 1X bench " << width << "x" << height << " x2 eyes, median per frame: 1X capture "
+              << median(one_capture) << " us + prime " << median(one_prime) << " us; 2X capture "
+              << median(two_capture) << " us + pair " << median(two_pair) << " us ("
+              << one_prime.size() << "/" << two_pair.size() << " frames)" << std::endl;
+}
+
 // XRFG_TEST_CURSOR_BENCH=1 on NVIDIA hardware: the detection's and the
 // composition's GPU time at a headset's resolution, the cursor moving every
 // frame (one acquisition, then tracking), against the feature off.
@@ -5650,7 +5812,7 @@ int main() {
         // The benches (ctest label bench) run on the optical-flow engine.
         for (const char* bench : {"XRFG_TEST_PARALLEL_EYES_BENCH", "XRFG_TEST_DCS_MOTION_BENCH",
                  "XRFG_TEST_COCKPIT_DEPTH_BENCH", "XRFG_TEST_OCCLUSION_BENCH", "XRFG_TEST_TRIPLE_BENCH",
-                 "XRFG_TEST_CURSOR_BENCH"}) {
+                 "XRFG_TEST_CURSOR_BENCH", "XRFG_TEST_WARM_ONE_BENCH"}) { // 0059
             if (GetEnvironmentVariableA(bench, nullptr, 0) && !nvidia_hardware_present()) {
                 std::cout << bench << " skipped: no NVIDIA hardware adapter\n";
                 return kSkipped;
@@ -5741,6 +5903,14 @@ int main() {
             D3D12WarpFixture bench_fixture(true);
             bench_triple_composition(bench_fixture, 2712, 2678);
             bench_triple_composition(bench_fixture, 5424, 5356);
+            bench_fixture.require_no_debug_errors();
+            return 0;
+        }
+        // DCS Control (0059): adaptive cadence's warm 1X.
+        if (GetEnvironmentVariableA("XRFG_TEST_WARM_ONE_BENCH", nullptr, 0)) {
+            D3D12WarpFixture bench_fixture(true);
+            bench_warm_one(bench_fixture, 2712, 2678);
+            bench_warm_one(bench_fixture, 3200, 3200);
             bench_fixture.require_no_debug_errors();
             return 0;
         }

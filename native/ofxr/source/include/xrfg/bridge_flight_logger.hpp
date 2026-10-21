@@ -71,6 +71,13 @@ enum class BridgeFlightOperation : std::uint32_t {
     // display period in microseconds in bits 0-31 and, in bit 32, 1 when it
     // was held because its output was not written yet (401's case), c its
     // sequence.
+    // DCS Control (0059): 407, a slot of adaptive cadence's 1X whose
+    // application frame had not come by its deadline (half a period after
+    // the slot's wait; xrfg::latency::cadence_one_deadline), re-presenting
+    // the last real frame from the late-frame skip's copy (`[ofxr]
+    // pipelined_deep_hold`); the frame takes the next slot. A missed slot at
+    // 1X. a how long after the slot's wait it went (us), b the display
+    // period (us), c the capture epoch of the frame re-presented.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
@@ -224,6 +231,13 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   13 adaptive cadence turned on (a=0, b= the multiplier, 2) or off
     //      (a= the multiplier, b=0); or, a=3 b=2, the switch into its 2X
     //      shape from 3X.
+    //   14 (DCS Control 0059) the told time of a level resynchronised on
+    //      where its real frames were shown (xrfg::latency::
+    //      CadenceTimeResync): a= the level (1 1X, 2 the 2/3 cadence), b= the
+    //      periods it moved, c= the whole offset the level's frames are told
+    //      now, in periods, bits 0-31, and the session's moves, bits 32-47
+    //      (1X's offset is 2's plus a part of its own); b and c's offset are
+    //      signed 32-bit (two's complement): later is positive.
     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
     // are the back-off level the switch left (3X holds 5 s doubled per
     // level, at most 40 s, before it may leave; see AdaptiveConfig::
@@ -290,6 +304,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     cadence (bits 0-15), the 1X backoff in force in seconds (16-31),
     //     seconds until 1X may next be entered (32-47), and slots missed at
     //     1X - scanouts the runtime skipped and late hand-overs (48-63).
+    //     DCS Control (0059): a 1X hand-over is late from half a period
+    //     after its slot's wait (it was 2 ms), and a 1X slot re-presented at
+    //     that deadline (presenter_transition 407) is one missed as well.
     adaptive_throughput,
     // DCS VR Control (0006). The presenter's submissions timed from the
     // return of the runtime's xrWaitFrame for their slot to the call into the
@@ -579,6 +596,11 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     bits 40-47 the periods late, that residual in whole display
     //     periods rounded (0 on time or early): 1 or more is a frame that
     //     landed that many refreshes after the time it was rendered for.
+    //     DCS Control (0059): rounded half down from 0.75 of a period
+    //     (xrfg::latency::residual_periods): under 0.75 is 0, 0.75 to 1.5
+    //     is 1, and so on; 0048 rounded half up, so a residual of exactly
+    //     half a period (5.6 ms at 90 Hz: a frame in its own slot, the grid
+    //     half a period off) read 1.
     //     b= the display period, us.
     //     c= the QPC when it was taken.
     //   frame_gpu, when the frame's pair is written on the GPU (the fence the
@@ -612,7 +634,7 @@ enum class BridgeFlightOperation : std::uint32_t {
     // DCS Control (0050): a step of the layer's own that can hold a frame
     // call for a long time, timed (the holds of 55-136 ms in xrEndFrame seen
     // right after DCS leaves its F10 map). dur_us= the step's time, us; a=
-    // the same in whole ms; b= the swapchain (results 1, 2, 5) or the
+    // the same in whole ms; b= the swapchain (results 1, 2, 5, 7) or the
     // session (3, 4, 6); c= as below.
     //   result=1, frame generation armed for a swapchain on the frame path
     //     (ensure_frame_generation: private swapchains, synthesizer,
@@ -637,6 +659,13 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     2X hold was re-presenting from the private image it is about to
     //     write (`[ofxr] pipelined_deep_hold`); c= 0 it went out, 1 the
     //     50 ms bound ran out.
+    //   result=7 (DCS Control 0059), an application frame's synthesis
+    //     submission (synthesis_pair or synthesis_prime) that took 20 ms or
+    //     more, split in whole ms, 16 bits each: c= waiting for the session's
+    //     GPU lock (bits 0-15), the D3D11 interop's preparation (16-31), the
+    //     synthesizer's submission (32-47), the interop's publish (48-63).
+    //     R110 held one prime 210 ms at 1X with no layer wait in it (frame_hold
+    //     pacing 1 us, fence waits 0).
     slow_step,
 };
 

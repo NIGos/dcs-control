@@ -521,6 +521,17 @@ private:
 
     mutable std::mutex mutex_;
     std::unique_ptr<Impl> impl_;
+    // DCS Control (0059): what synchronize_consumer_queue needs - the Impl's
+    // completion fence and synthesis queue - under a lock of its own, taken
+    // after mutex_ wherever both are held (initialize, reconfigure: the Impl
+    // is replaced with it held) and alone by synchronize_consumer_queue. The
+    // presenter joins its queue there while the application thread may be
+    // inside a submission, which holds mutex_ for as long as the driver
+    // takes: R110 (DCS, 1X) held one 210 ms, and the presenter, behind it,
+    // missed every slot meanwhile.
+    mutable std::mutex consumer_mutex_;
+    ID3D12Fence* consumer_fence_{};
+    ID3D12CommandQueue* consumer_queue_{};
 };
 
 }  // namespace xrfg

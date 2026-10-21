@@ -89,6 +89,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib> // DCS Control (0059)
 #include <cstring>
 #include <limits>
 #include <new>
@@ -9446,7 +9447,11 @@ HRESULT D3D12FrameSynthesizer::initialize(
         if (FAILED(result)) {
             return result;
         }
+        // DCS Control (0059): with what synchronize_consumer_queue uses.
+        std::scoped_lock consumer_lock(consumer_mutex_);
         impl_ = std::move(candidate);
+        consumer_fence_ = impl_->fence.Get();
+        consumer_queue_ = impl_->queue.Get();
         return S_OK;
     } catch (const std::bad_alloc&) {
         return E_OUTOFMEMORY;
@@ -9483,7 +9488,12 @@ HRESULT D3D12FrameSynthesizer::reconfigure(D3D12OpticalFlowBackend backend,
             impl_->history, current, synthetic, impl_->view_format, impl_->release_state,
             backend, options, impl_->nvidia_gpu_timing_enabled);
         if (FAILED(result)) return result;
+        // DCS Control (0059): the old Impl goes with consumer_mutex_ held,
+        // so no join is still using its fence or queue.
+        std::scoped_lock consumer_lock(consumer_mutex_);
         impl_ = std::move(candidate);
+        consumer_fence_ = impl_->fence.Get();
+        consumer_queue_ = impl_->queue.Get();
         return S_OK;
     } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
       catch (...) { return E_FAIL; }
@@ -9497,6 +9507,28 @@ HRESULT D3D12FrameSynthesizer::submit_prime(
     std::shared_ptr<const DlssMotionVectorSet> motion_vectors) noexcept {
     try {
         std::scoped_lock lock(mutex_);
+        // DCS Control (0059): tests only. XRFG_TEST_SLOW_PRIME=<ms>, read
+        // once: each time the test signals the auto-reset event
+        // XRFG_TEST_SLOW_PRIME_<pid>, the next prime holds this lock <ms>
+        // first, as a driver call held one 210 ms in R110 (DCS at 1X).
+        // layer_call_chain's dcs-cadence-jitter checks the presenter keeps
+        // its slots meanwhile. Unset: one comparison.
+        static const std::pair<DWORD, HANDLE> slow_prime = [] {
+            char text[32]{};
+            if (GetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", text, sizeof(text)) == 0) {
+                return std::pair<DWORD, HANDLE>{0, nullptr};
+            }
+            const DWORD milliseconds =
+                static_cast<DWORD>(std::strtoul(text, nullptr, 10));
+            const std::wstring name =
+                L"XRFG_TEST_SLOW_PRIME_" + std::to_wstring(GetCurrentProcessId());
+            return std::pair<DWORD, HANDLE>{
+                milliseconds, CreateEventW(nullptr, FALSE, FALSE, name.c_str())};
+        }();
+        if (slow_prime.first != 0 && slow_prime.second != nullptr &&
+            WaitForSingleObject(slow_prime.second, 0) == WAIT_OBJECT_0) {
+            Sleep(slow_prime.first);
+        }
         if (impl_ == nullptr) {
             if (ticket != nullptr) {
                 *ticket = {};
@@ -9771,8 +9803,11 @@ HRESULT D3D12FrameSynthesizer::synchronize_consumer_queue(
     ID3D12CommandQueue* queue,
     const D3D12FrameSynthesisTicket& ticket) noexcept {
     try {
-        std::scoped_lock lock(mutex_);
-        if (impl_ == nullptr || queue == nullptr) {
+        // DCS Control (0059): consumer_mutex_ alone, never mutex_: a
+        // submission on the application thread holds that for as long as
+        // the driver takes, and this is the presenter's.
+        std::scoped_lock lock(consumer_mutex_);
+        if (consumer_queue_ == nullptr || queue == nullptr) {
             return E_INVALIDARG;
         }
         // The synthetic's value, never the pair's, and it only matters while
@@ -9792,15 +9827,15 @@ HRESULT D3D12FrameSynthesizer::synchronize_consumer_queue(
         const std::uint64_t value = ticket.synthetic_fence_value != 0
             ? ticket.synthetic_fence_value
             : ticket.fence_value;
-        if (value == 0 || impl_->fence == nullptr) {
+        if (value == 0 || consumer_fence_ == nullptr) {
             return E_UNEXPECTED;
         }
         // Same queue on both sides means the submission is already ordered;
         // the wait would be redundant rather than wrong.
-        if (queue == impl_->queue.Get()) {
+        if (queue == consumer_queue_) {
             return S_FALSE;
         }
-        return queue->Wait(impl_->fence.Get(), value);
+        return queue->Wait(consumer_fence_, value);
     } catch (...) {
         return E_FAIL;
     }

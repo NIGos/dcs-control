@@ -1171,6 +1171,13 @@ struct SessionState {
         if (presenter_pace_timer != nullptr) {
             CloseHandle(presenter_pace_timer);
         }
+        // DCS Control (0059).
+        if (presenter_one_timer != nullptr) {
+            CloseHandle(presenter_one_timer);
+        }
+        if (presenter_frame_event != nullptr) {
+            CloseHandle(presenter_frame_event);
+        }
         if (application_release_timer != nullptr) {
             CloseHandle(application_release_timer);
         }
@@ -1927,6 +1934,10 @@ struct SessionState {
     // told time carries (see xrfg::latency::cadence_told_time).
     XrTime cadence_told_base{};
     std::atomic<std::int64_t> cadence_slip{0};
+    // DCS Control (0059): the told time's offset per level, resynchronised
+    // on where real frames are shown (presenter_mutex; see
+    // xrfg::latency::CadenceTimeResync). Starts over with the told time.
+    xrfg::latency::CadenceTimeResync cadence_resync;
     // The submissions the last application frame queued, for the admission
     // bound (xrfg::latency::cadence_admission_bound). xrEndFrame thread.
     std::uint32_t cadence_previous_frames{};
@@ -1958,6 +1969,14 @@ struct SessionState {
     // millisecond without changing the process-wide timer period, which a
     // layer has no business doing to its host.
     HANDLE presenter_pace_timer{};
+    // DCS Control (0059): the 1X deadline's wait (cadence_one_deadline_armed_
+    // locked), on the presenter thread: a high-resolution timer for the
+    // deadline and an auto-reset event every queued submission sets, waited
+    // for together - a condition variable's timeout is the 15.6 ms system
+    // tick, three times the 5.6 ms deadline at 90 Hz. Made the first time a
+    // deadline is armed, under presenter_mutex (the event is set under it).
+    HANDLE presenter_one_timer{};
+    HANDLE presenter_frame_event{};
     // The smallest display period the runtime has reported, which is the one
     // the hardware actually scans at. Not the latest reported value: SteamVR
     // returns a multiple of the true period when it considers the caller
@@ -6725,6 +6744,7 @@ XrResult layer_wait_frame_impl(
             : state->presenter_frame_state.predictedDisplayPeriod;
         if (!cadence) {
             state->cadence_told_base = 0;
+            state->cadence_resync.reset(); // DCS Control (0059)
         }
         const XrDuration virtual_period = generation_off
             ? state->presenter_frame_state.predictedDisplayPeriod
@@ -6807,14 +6827,33 @@ XrResult layer_wait_frame_impl(
             cadence_frames = cadence_level;
             const XrTime estimate =
                 add_display_duration(presenter_anchor, virtual_period);
+            const std::int64_t slip = state->cadence_slip.exchange(0);
+            // DCS Control (0059): the frames told before this one land off by
+            // what the presenter lost or gained since, as designed: the
+            // resync does not judge them.
+            if (slip != 0) {
+                state->cadence_resync.settle(static_cast<xrfg::latency::Nanoseconds>(
+                    state->last_virtual_display_time));
+            }
             const XrTime base = static_cast<XrTime>(xrfg::latency::cadence_told_time(
                 static_cast<xrfg::latency::Nanoseconds>(state->cadence_told_base),
                 cadence_frames,
-                state->cadence_slip.exchange(0),
+                slip,
                 static_cast<xrfg::latency::Nanoseconds>(estimate),
                 static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
             state->cadence_told_base = base;
-            virtual_time = add_display_duration(base, display_time_correction);
+            // DCS Control (0059): plus this level's resynchronised offset
+            // (xrfg::latency::CadenceTimeResync), outside the base: the
+            // base's own drift bound is against the presenter's estimate.
+            // Signed: 1X's offset is negative (add_display_duration ignores
+            // one); the floor below keeps the told time advancing.
+            const XrDuration told_offset = display_time_correction +
+                static_cast<XrDuration>(state->cadence_resync.offset_for(
+                    cadence_frames,
+                    static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
+            virtual_time = told_offset >= 0
+                ? add_display_duration(base, told_offset)
+                : base > -told_offset ? base + told_offset : 1;
         }
         if (!cadence && state->last_virtual_display_time != 0 &&
             virtual_time <= state->last_virtual_display_time) {
@@ -8922,6 +8961,9 @@ struct GeneratedFrameEndInfo {
     // private images this frame names (SessionState::capture_epoch), 0 not
     // known.
     std::uint64_t capture_epoch{};
+    // DCS Control (0059): its application frame's own cadence under adaptive
+    // cadence (1X 1, 2 or 3), 0 outside it.
+    std::uint32_t cadence_frames{};
 };
 
 // Whether every output a synthetic names has been written. A fence that
@@ -9460,6 +9502,27 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
     default:
         return nullptr;
     }
+}
+
+// DCS Control (0059): at adaptive cadence's 1X, a slot whose application
+// frame has not come is not waited for past its deadline
+// (xrfg::latency::cadence_one_deadline) when the 2X hold has a real frame to
+// re-present instead (hold_repeat_locked: `[ofxr] pipelined_deep_hold`, a
+// pipelined presenter with the late-frame skip's copy): the slot re-presents
+// it (407) and the frame takes the next one. Before, the presenter waited for
+// the frame however late it was: an application a few ms behind its slot
+// (DCS at its own 90 fps limiter after one long frame) stayed behind it for
+// good, every hand-over late, until the runtime dropped a slot. Nothing
+// queued, nothing the presenter keeps. presenter_mutex held.
+[[nodiscard]] bool cadence_one_deadline_armed_locked(const SessionState& state) noexcept {
+    return state.cadence_running.load(std::memory_order_relaxed) &&
+        state.cadence_hold.load(std::memory_order_relaxed) == 1 &&
+        state.presenter_last_frame == nullptr &&
+        state.presenter_submissions.empty() &&
+        state.presenter_display_period > 0 &&
+        !state.presenter_stop_requested &&
+        XR_SUCCEEDED(state.presenter_failure) &&
+        hold_repeat_locked(state) != nullptr;
 }
 
 [[nodiscard]] bool triple_depth_slot_due_locked(const SessionState& state) noexcept {
@@ -10077,6 +10140,13 @@ void continuous_presenter_main(
                         ? static_cast<std::uint32_t>(slots - 1)
                         : 0U;
                 }
+                // DCS Control (0059): every frame told so far lands that
+                // much later, as designed: not judged by the resync.
+                if (cadence_skipped != 0) {
+                    state->cadence_resync.settle(
+                        static_cast<xrfg::latency::Nanoseconds>(
+                            state->last_virtual_display_time));
+                }
             }
             state->presenter_frame_state = frame_state;
             state->presenter_frame_state.next = nullptr;
@@ -10189,16 +10259,77 @@ void continuous_presenter_main(
         //
         // DCS VR Control (0006): nor a slot the late-frame skip re-presents,
         // which is not to wait for the application at all.
+        // DCS Control (0059): at adaptive cadence's 1X, bounded where the
+        // slot can re-present the last real frame instead
+        // (cadence_one_deadline_armed_locked).
+        bool one_deadline_passed = false;
         {
             std::unique_lock lock(state->presenter_mutex);
-            state->presenter_condition.wait(lock, [&] {
+            const auto composition_ready = [&] {
                 return state->presenter_stop_requested ||
                        XR_FAILED(state->presenter_failure) ||
                        state->presenter_last_frame != nullptr ||
                        !state->presenter_submissions.empty() ||
                        late_skip_slot_due_locked(*state) ||
                        triple_depth_slot_due_locked(*state); // 0007
-            });
+            };
+            if (!composition_ready() && cadence_one_deadline_armed_locked(*state)) {
+                const auto deadline = wait_returned + std::chrono::nanoseconds(
+                    xrfg::latency::cadence_one_deadline(
+                        static_cast<xrfg::latency::Nanoseconds>(
+                            state->presenter_display_period)));
+                if (state->presenter_one_timer == nullptr) {
+                    state->presenter_one_timer = CreateWaitableTimerExW(
+                        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                        TIMER_ALL_ACCESS);
+                }
+                if (state->presenter_frame_event == nullptr) {
+                    state->presenter_frame_event =
+                        CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                }
+                LARGE_INTEGER due{};
+                due.QuadPart = -std::max<LONGLONG>(1,
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        deadline - std::chrono::steady_clock::now()).count() / 100);
+                if (state->presenter_one_timer != nullptr &&
+                    state->presenter_frame_event != nullptr &&
+                    SetWaitableTimer(state->presenter_one_timer, &due, 0,
+                        nullptr, nullptr, FALSE)) {
+                    // Whichever comes first: a submission (the event, set
+                    // under this lock, so none is lost between the test and
+                    // the wait) or the deadline. Anything else the
+                    // condition says (a stop, a failure) waits at most until
+                    // the deadline.
+                    const HANDLE handles[2] = {
+                        state->presenter_frame_event, state->presenter_one_timer};
+                    // Bounded on its own as well, a little past the deadline.
+                    const DWORD bound_ms = static_cast<DWORD>(std::max<std::int64_t>(0,
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            deadline - std::chrono::steady_clock::now()).count()) + 2);
+                    while (!composition_ready()) {
+                        lock.unlock();
+                        const DWORD woke = WaitForMultipleObjects(
+                            2, handles, FALSE, bound_ms);
+                        lock.lock();
+                        // The event: a submission, or one set before this
+                        // wait (tested again). Anything else is the deadline.
+                        if (woke != WAIT_OBJECT_0) {
+                            break;
+                        }
+                    }
+                    static_cast<void>(CancelWaitableTimer(state->presenter_one_timer));
+                    one_deadline_passed = !composition_ready() &&
+                        cadence_one_deadline_armed_locked(*state);
+                } else {
+                    one_deadline_passed =
+                        !state->presenter_condition.wait_until(
+                            lock, deadline, composition_ready) &&
+                        cadence_one_deadline_armed_locked(*state);
+                }
+            }
+            if (!one_deadline_passed) {
+                state->presenter_condition.wait(lock, composition_ready);
+            }
         }
 
         XrFrameBeginInfo begin_info{XR_TYPE_FRAME_BEGIN_INFO};
@@ -10343,6 +10474,15 @@ void continuous_presenter_main(
             std::uint64_t frame_slot_record = 0;
             std::int64_t frame_slot_residual_ns = 0;
             std::int64_t frame_slot_period_ns = 0;
+            // DCS Control (0059): a 1X slot re-presented at its deadline
+            // (407), and a move of adaptive cadence's told-time offset, both
+            // recorded after the lock.
+            bool one_repeat = false;
+            std::uint64_t one_repeat_epoch = 0;
+            std::int64_t resync_moved = 0;
+            std::uint32_t resync_level = 0;
+            std::int64_t resync_offset = 0;
+            std::uint32_t resync_moves = 0;
             // DCS VR Control (0006): how long after its slot's wait this goes
             // out, less the pace's own hold; and the late-frame skip's part in
             // this slot, all decided under the lock and acted on after it.
@@ -10664,6 +10804,36 @@ void continuous_presenter_main(
                             frame_slot_period_ns = static_cast<std::int64_t>(
                                 state->presenter_display_period);
                         }
+                        // DCS Control (0059): adaptive cadence's told time,
+                        // resynchronised on where its real frames land
+                        // (xrfg::latency::CadenceTimeResync).
+                        if (real_info != nullptr && request->owned_frame &&
+                            request->owned_frame->cadence_frames != 0 &&
+                            state->cadence_running.load(std::memory_order_relaxed) &&
+                            frame_state.shouldRender == XR_TRUE &&
+                            real_info->displayTime > 0 &&
+                            frame_state.predictedDisplayTime > 0 &&
+                            state->presenter_display_period > 0) {
+                            const std::uint32_t frames =
+                                request->owned_frame->cadence_frames;
+                            resync_moved = state->cadence_resync.observe(
+                                frames,
+                                static_cast<xrfg::latency::Nanoseconds>(
+                                    real_info->displayTime),
+                                static_cast<xrfg::latency::Nanoseconds>(
+                                    frame_state.predictedDisplayTime -
+                                    real_info->displayTime),
+                                static_cast<xrfg::latency::Nanoseconds>(
+                                    state->presenter_display_period),
+                                static_cast<xrfg::latency::Nanoseconds>(
+                                    state->last_virtual_display_time));
+                            if (resync_moved != 0) {
+                                resync_level = frames <= 1 ? 1U : 2U;
+                                resync_offset =
+                                    state->cadence_resync.periods_for(frames);
+                                resync_moves = state->cadence_resync.moves;
+                            }
+                        }
                         if (real_info != nullptr &&
                             state->display_time_correction_enabled &&
                             frame_state.shouldRender == XR_TRUE &&
@@ -10683,6 +10853,18 @@ void continuous_presenter_main(
                     }
                 } else if (!state->presenter_stop_requested) {
                     repeated_frame = state->presenter_last_frame;
+                    // DCS Control (0059): adaptive cadence's 1X past its
+                    // deadline: the last real frame again (the 2X hold's
+                    // copy, marked in flight as 406 marks it), and the
+                    // application's frame takes the next slot.
+                    if (repeated_frame == nullptr && one_deadline_passed) {
+                        if (auto repeat = hold_repeat_locked(*state)) {
+                            one_repeat = true;
+                            one_repeat_epoch = repeat->capture_epoch;
+                            state->hold_repeat_in_flight = repeat->capture_epoch;
+                            repeated_frame = std::move(repeat);
+                        }
+                    }
                     // The slot came with nothing queued: the application
                     // missed it. In 3X off SteamVR, judged as the first
                     // synthetic's when it was the one due.
@@ -10715,6 +10897,39 @@ void continuous_presenter_main(
                 state->frames_per_application_frame == 2) {
                 state->adaptive_missed_slots.fetch_add(missed_slots);
             }
+            // DCS Control (0059): a 1X slot re-presented at its deadline is
+            // one 1X missed (adaptive_throughput result=6), and recorded:
+            // presenter_transition 407, a= how long after the slot's wait it
+            // went (us), b= the display period (us), c= the capture epoch of
+            // the frame re-presented.
+            if (one_repeat) {
+                if (state->adaptive_active.load()) {
+                    state->cadence_missed_second.fetch_add(1);
+                }
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::presenter_transition,
+                    407,
+                    static_cast<std::uint64_t>(
+                        std::max<std::int64_t>(0, wait_to_pop.count()) / 1000),
+                    static_cast<std::uint64_t>(
+                        state->presenter_display_period / 1000),
+                    one_repeat_epoch);
+            }
+            // DCS Control (0059): adaptive_switch result=14, adaptive
+            // cadence's told time resynchronised; see bridge_flight_logger.hpp.
+            if (resync_moved != 0) {
+                const auto signed_field = [](std::int64_t value) {
+                    return static_cast<std::uint64_t>(
+                        static_cast<std::uint32_t>(static_cast<std::int32_t>(value)));
+                };
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::adaptive_switch,
+                    14,
+                    resync_level,
+                    signed_field(resync_moved),
+                    signed_field(resync_offset) |
+                        (static_cast<std::uint64_t>(resync_moves & 0xFFFFU) << 32));
+            }
             // DCS Control (0048): the frame_slot record; see
             // BridgeFlightOperation::frame_slot.
             if (frame_slot_record != 0) {
@@ -10723,11 +10938,14 @@ void continuous_presenter_main(
                 const std::uint64_t size_us = std::min<std::uint64_t>(
                     static_cast<std::uint64_t>(residual < 0 ? -residual : residual) / 1000,
                     0xFFFFFFFFULL);
+                // DCS Control (0059): whole periods with a threshold of 0.75
+                // and a half rounded down (xrfg::latency::residual_periods),
+                // not rounded half up: half a period is not one late.
                 std::uint64_t periods_late = 0;
                 if (residual > 0 && frame_slot_period_ns > 0) {
                     periods_late = std::min<std::uint64_t>(
-                        static_cast<std::uint64_t>(
-                            (residual + frame_slot_period_ns / 2) / frame_slot_period_ns),
+                        static_cast<std::uint64_t>(xrfg::latency::residual_periods(
+                            residual, frame_slot_period_ns)),
                         255);
                 }
                 xrfg::bridge_flight_logger().timed_event(
@@ -11841,6 +12059,14 @@ void continuous_presenter_main(
             // DCS Control (0050): a slot re-presented from the late-frame
             // skip's copy has gone out (notified below).
             state->hold_repeat_in_flight = 0;
+            // DCS Control (0059): the slot lost above (cadence_slip): every
+            // frame told so far lands a slot later, as designed, and is not
+            // judged by the resync.
+            if (!request && XR_SUCCEEDED(end_result) &&
+                state->cadence_running.load(std::memory_order_relaxed)) {
+                state->cadence_resync.settle(static_cast<xrfg::latency::Nanoseconds>(
+                    state->last_virtual_display_time));
+            }
             if (request) {
                 request->result = end_result;
                 request->completed = true;
@@ -11940,7 +12166,26 @@ void continuous_presenter_main(
             // a rate (see AdaptiveConfig::stall).
             if (submitted_late && state->adaptive_active.load() &&
                 wait_to_submit <= xrfg::latency::AdaptiveConfig{}.stall) {
-                if (state->frames_per_application_frame == 2 && request) {
+                // DCS Control (0059): a frame of adaptive cadence's 1X (its
+                // own cadence; the controller's where it carries none) only
+                // past cadence_one_deadline: R110's hand-overs 2-5.6 ms late
+                // were shown in their slot, and counted missed they took 1X
+                // down at 6-8 ms of work.
+                const std::uint32_t request_cadence =
+                    request && request->owned_frame
+                    ? request->owned_frame->cadence_frames
+                    : 0U;
+                const bool cadence_one_frame =
+                    state->cadence_running.load(std::memory_order_relaxed) &&
+                    (request_cadence != 0
+                         ? request_cadence == 1
+                         : state->cadence_hold.load(std::memory_order_relaxed) == 1);
+                const bool one_within_deadline = cadence_one_frame &&
+                    wait_to_submit < xrfg::latency::cadence_one_deadline(
+                        static_cast<xrfg::latency::Nanoseconds>(
+                            state->presenter_display_period));
+                if (state->frames_per_application_frame == 2 && request &&
+                    !one_within_deadline) {
                     // 2X: a slot that went out late is a slot missed.
                     // DCS Control (0032): adaptive cadence's 1X as well.
                     state->adaptive_missed_slots.fetch_add(1);
@@ -11948,6 +12193,8 @@ void continuous_presenter_main(
                         state->cadence_hold.load(std::memory_order_relaxed) == 1) {
                         state->cadence_missed_second.fetch_add(1);
                     }
+                } else if (one_within_deadline) {
+                    // DCS Control (0059): shown in its slot; not a miss.
                 } else if (submission_kind == SubmissionKind::gen1) {
                     state->adaptive_late_leaders.fetch_add(1);
                 }
@@ -12189,6 +12436,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
         // own prediction.
         state->cadence_told_base = 0;
         state->cadence_slip = 0;
+        state->cadence_resync.reset(); // DCS Control (0059)
         // A schedule left over from a previous presenter would stall the first
         // submission of this one.
         // A display time from a previous presenter says nothing about this
@@ -12733,6 +12981,10 @@ enqueue_presenter_submission(
         }
         state->presenter_submissions.push_back(request);
         ++state->outstanding_presenter_submissions;
+        // DCS Control (0059): a presenter waiting for a 1X deadline.
+        if (state->presenter_frame_event != nullptr) {
+            SetEvent(state->presenter_frame_event);
+        }
     }
     state->presenter_condition.notify_all();
     return request;
@@ -12863,6 +13115,10 @@ enqueue_presenter_submission(
         }
         state->presenter_submissions.push_back(std::move(second));
         ++state->outstanding_presenter_submissions;
+        // DCS Control (0059): a presenter waiting for a 1X deadline.
+        if (state->presenter_frame_event != nullptr) {
+            SetEvent(state->presenter_frame_event);
+        }
         state->presenter_condition.notify_all();
         return XR_SUCCESS;
     } catch (...) {
@@ -13839,8 +14095,16 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
             (static_cast<std::uint64_t>(
                  synthetic_destination_index) << 32) |
                 current_destination_index);
+        // DCS Control (0059): where a slow submission's time went (slow_step
+        // result=7): the GPU lock, the D3D11 interop's preparation, the
+        // synthesizer's submission, the interop's publish.
+        const auto synthesis_entered = std::chrono::steady_clock::now();
+        auto synthesis_locked = synthesis_entered;
+        auto synthesis_prepared = synthesis_entered;
+        auto synthesis_submitted = synthesis_entered;
         {
             std::scoped_lock gpu_lock(state->session->gpu_mutex);
+            synthesis_locked = std::chrono::steady_clock::now(); // 0059
             log_completed_nvidia_gpu_timings(
                 &state->session->layer_gpu_ns,
                 &state->session->layer_optical_flow_ns,
@@ -13850,6 +14114,7 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                 submit_result =
                     generation->interop->prepare_synthesis();
             }
+            synthesis_prepared = std::chrono::steady_clock::now(); // 0059
             // DCS VR Control (0008): the visibility masks, when they changed.
             if (const std::uint32_t mask_version =
                     refresh_visibility_masks(*state->session);
@@ -13907,6 +14172,7 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                                           &ticket,
                                           motion_vectors);
             }
+            synthesis_submitted = std::chrono::steady_clock::now(); // 0059
             if (SUCCEEDED(submit_result) && generation->interop) {
                 const auto publish_token = xrfg::bridge_flight_logger().begin(
                     xrfg::BridgeFlightOperation::d3d11_publish,
@@ -13946,6 +14212,27 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
             ticket.previous_serial,
             ticket.current_serial,
             ticket.fence_value);
+        // DCS Control (0059): slow_step result=7, from 20 ms; see
+        // bridge_flight_logger.hpp.
+        {
+            const auto synthesis_left = std::chrono::steady_clock::now();
+            const auto ms = [](std::chrono::steady_clock::duration span) {
+                return std::min<std::uint64_t>(
+                    static_cast<std::uint64_t>(std::max<std::int64_t>(0,
+                        std::chrono::duration_cast<std::chrono::milliseconds>(span).count())),
+                    0xFFFFU);
+            };
+            if (synthesis_left - synthesis_entered >= std::chrono::milliseconds(20)) {
+                log_slow_step(
+                    7,
+                    synthesis_entered,
+                    handle_value(application_swapchain),
+                    ms(synthesis_locked - synthesis_entered) |
+                        (ms(synthesis_prepared - synthesis_locked) << 16) |
+                        (ms(synthesis_submitted - synthesis_prepared) << 32) |
+                        (ms(synthesis_left - synthesis_submitted) << 48));
+            }
+        }
 
         // The runtime orders its use of these swapchain images against the
         // binding queue (runtime_queue): a release marks "complete as of
@@ -15854,6 +16141,7 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
             // cadence's told time starts again from the presenter's estimate.
             state->cadence_told_base = 0;
             state->cadence_slip = 0;
+            state->cadence_resync.reset(); // DCS Control (0059)
             // DCS Control (0029): and the stall latch is re-armed, the new
             // scene's first frames in its quiet period.
             stall_rearmed = rearm_generation_stall_locked(*state);
@@ -16314,6 +16602,7 @@ void apply_live_frame_multiplier(
             // DCS Control (0032): and adaptive cadence's told time.
             state->cadence_told_base = 0;
             state->cadence_slip = 0;
+            state->cadence_resync.reset(); // DCS Control (0059)
         }
         clear_generation_continuity(state);
         if (adaptive) {
@@ -17487,6 +17776,9 @@ XrResult layer_end_frame_impl(
     // DCS Control (0050): the frame whose capture wrote these images.
     first_generated.capture_epoch = frame_capture_epoch;
     current_generated.capture_epoch = frame_capture_epoch;
+    // DCS Control (0059): and its own cadence, for the presenter.
+    first_generated.cadence_frames = cadence_hold_frames;
+    current_generated.cadence_frames = cadence_hold_frames;
     std::shared_ptr<GeneratedFrameEndInfo> presenter_first_frame;
     first_generated.synthetic = pair_ready;
     first_generated.leads_frame = pair_ready;

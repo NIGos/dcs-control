@@ -1194,6 +1194,24 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-cadence"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_cadence.cmake")
         set_tests_properties(xrfg_layer_adaptive_cadence PROPERTIES TIMEOUT 120)
+        # DCS Control (0059): adaptive cadence under pipelined_deep_hold - the
+        # exit from 1X (told time and synthetic), a light application handed
+        # over a few ms after its slot (no slot missed at 1X), and a prime
+        # held 150 ms (the presenter keeps its slots). Pacing tests: their
+        # names have "adaptive" in them (build-ofxr-djules75.ps1).
+        foreach(cadence_case IN ITEMS exit jitter stall)
+            add_test(
+                NAME xrfg_layer_adaptive_cadence_${cadence_case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive_cadence_deep_hold.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-cadence-${cadence_case}"
+                    "-DMODE=dcs-cadence-${cadence_case}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_cadence_59.cmake")
+            set_tests_properties(xrfg_layer_adaptive_cadence_${cadence_case}
+                PROPERTIES TIMEOUT 120)
+        endforeach()
         # DCS VR Control (0004): adaptive control judges throughput, not
         # pipeline latency. An application whose frames take far longer end to
         # end than either its CPU or its GPU needs per frame goes to 2X; one
@@ -1486,7 +1504,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # DCS Control (0057): the benches (GPU times printed, nothing
         # required), labelled bench: `ctest -L bench` runs them, a build
         # leaves them out (-LE bench). Skipped without NVIDIA hardware.
-        foreach(XRFG_BENCH PARALLEL_EYES DCS_MOTION COCKPIT_DEPTH OCCLUSION TRIPLE CURSOR)
+        # DCS Control (0059): and WARM_ONE, adaptive cadence's 1X.
+        foreach(XRFG_BENCH PARALLEL_EYES DCS_MOTION COCKPIT_DEPTH OCCLUSION TRIPLE CURSOR WARM_ONE)
             string(TOLOWER "${XRFG_BENCH}" XRFG_BENCH_NAME)
             add_test(NAME xrfg_d3d12_bench_${XRFG_BENCH_NAME} COMMAND xrfg_d3d12_history_tests)
             set_tests_properties(xrfg_d3d12_bench_${XRFG_BENCH_NAME} PROPERTIES
