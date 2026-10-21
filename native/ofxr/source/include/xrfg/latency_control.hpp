@@ -1783,15 +1783,49 @@ inline constexpr Nanoseconds kCadenceIdleMinimum = 150 * kMillisecond; // 0061
 // not yet learnt (no frame of it judged since the reset) is told the offset
 // of the level judged last, so a 1X or 3 never visited starts where 2 is, as
 // before; its first judged frame makes that its own.
+//
+// DCS Control (0062): the 2 and 3 levels' hold is longer, and counts from the
+// level's offset last confirmed, not only from its last move. R114 (DCS, mixed
+// scene, its load swapped every 20 s): 3's landing went between 4 and 5
+// periods with the load, and its offset moved +1, -1, +1, -2 in one mission
+// start - 0061's 2 s hold (16 s at most) let every phase of the square wave
+// through, and a hold from the move alone lets the opposite phase through
+// once it has run (the phase lasts 20 s, from 20 s after the move). Now the
+// hold is 30 s, doubled per back-off level up to 120 s (the reversal window
+// and the decay 240 s, so the back-off can still rise and fall), and while
+// the level's frames are on time at its offset (a run of kConfirmCadence, and
+// every frame after it) the hold counts from the latest of them
+// (CadenceResyncHysteresis::confirm_restarts_hold): a reversal has to
+// persist the whole hold on its own, which a 20 s load phase does not. A
+// genuine shift against the last move, every frame off from then on, moves
+// once the hold since its start has run (30 s at back-off 0); one the same
+// way as the last move is not held. 1X has no hold, as before.
+struct CadenceResyncHysteresis {
+    Nanoseconds reverse_hold;
+    Nanoseconds max_reverse_hold;
+    Nanoseconds reversal_window;
+    Nanoseconds backoff_decay;
+    std::uint32_t max_backoff;
+    bool confirm_restarts_hold;
+};
+// DCS Control (0062): the hold in force, and 0060/0061's (for tests).
+inline constexpr CadenceResyncHysteresis kCadenceResyncHysteresis{
+    30 * kSecond, 120 * kSecond, 240 * kSecond, 240 * kSecond, 2, true};
+inline constexpr CadenceResyncHysteresis kCadenceResyncHysteresis0061{
+    2 * kSecond, 16 * kSecond, 30 * kSecond, 60 * kSecond, 3, false};
+
 struct CadenceTimeResync {
     static constexpr std::uint32_t kConfirm = 3;
     static constexpr std::uint32_t kConfirmCadence = 10; // 0060
     static constexpr std::int64_t kMaxPeriods = 8;
-    // DCS Control (0060): the 2/3 cadence's hysteresis (0061: per level).
-    static constexpr Nanoseconds kReverseHold = 2 * kSecond;
-    static constexpr Nanoseconds kMaxReverseHold = 16 * kSecond;
-    static constexpr Nanoseconds kReversalWindow = 30 * kSecond;
-    static constexpr Nanoseconds kBackoffDecay = 60 * kSecond;
+    // DCS Control (0060): the 2/3 cadence's hysteresis (0061: per level;
+    // 0062: kCadenceResyncHysteresis's, 30 s doubled up to 120 s).
+    static constexpr Nanoseconds kReverseHold = kCadenceResyncHysteresis.reverse_hold;
+    static constexpr Nanoseconds kMaxReverseHold = kCadenceResyncHysteresis.max_reverse_hold;
+    static constexpr Nanoseconds kReversalWindow = kCadenceResyncHysteresis.reversal_window;
+    static constexpr Nanoseconds kBackoffDecay = kCadenceResyncHysteresis.backoff_decay;
+    // DCS Control (0062): the hysteresis this instance uses (tests set 0061's).
+    CadenceResyncHysteresis hysteresis{kCadenceResyncHysteresis};
     // DCS Control (0061): the levels (1X, 2, 3), and at most one record of the
     // moves a level's hold blocked (adaptive_switch result=15) per
     // kBlockedRecordInterval of told time.
@@ -1808,6 +1842,15 @@ struct CadenceTimeResync {
     // DCS Control (0061): the level judged last (kLevels: none yet).
     std::size_t last_level{kLevels};
     std::uint32_t moves{};
+    // DCS Control (0062): the moves per level (adaptive_switch result=14's c
+    // bits 32-47 are the frame's level's).
+    PerLevel32 level_moves{};
+    // DCS Control (0062): where a level's hold counts from (its last move, or
+    // its last frame on time in a confirmed run, if later), its frames on time
+    // in a row (at most kConfirmCadence), and the runs on time that confirmed.
+    std::array<Nanoseconds, kLevels> hold_from{};
+    PerLevel32 on_time{};
+    std::uint32_t hold_restarts{};
     // DCS Control (0060): a level's last move (told time, sign; 0 none), its
     // back-off level and when that level's decay counts from (0061: per
     // level), and the runs dropped by the holds.
@@ -1847,19 +1890,22 @@ struct CadenceTimeResync {
         if (backoff[level] == 0 || now <= backoff_at[level]) {
             return backoff[level];
         }
-        const Nanoseconds steps = (now - backoff_at[level]) / kBackoffDecay;
+        // DCS Control (0062): the instance's hysteresis, not the constants.
+        const Nanoseconds steps = (now - backoff_at[level]) / hysteresis.backoff_decay;
         return steps >= static_cast<Nanoseconds>(backoff[level])
             ? 0U
             : backoff[level] - static_cast<std::uint32_t>(steps);
     }
     [[nodiscard]] Nanoseconds reverse_hold(
         std::size_t level, Nanoseconds now) const noexcept {
-        Nanoseconds hold = kReverseHold;
+        // DCS Control (0062): the instance's hysteresis.
+        const Nanoseconds max_hold = hysteresis.max_reverse_hold;
+        Nanoseconds hold = hysteresis.reverse_hold;
         const std::uint32_t steps = backoff_level(level, now);
-        for (std::uint32_t i = 0; i < steps && hold < kMaxReverseHold; ++i) {
+        for (std::uint32_t i = 0; i < steps && hold < max_hold; ++i) {
             hold *= 2;
         }
-        return hold < kMaxReverseHold ? hold : kMaxReverseHold;
+        return hold < max_hold ? hold : max_hold;
     }
 
     // DCS Control (0061): 0 1X, 1 the 2 cadence, 2 the 3 cadence.
@@ -1881,7 +1927,12 @@ struct CadenceTimeResync {
         std::uint32_t frames, Nanoseconds period) const noexcept {
         return periods_for(frames) * period;
     }
-    void reset() noexcept { *this = CadenceTimeResync{}; }
+    // DCS Control (0062): keeps the hysteresis it was given.
+    void reset() noexcept {
+        const CadenceResyncHysteresis kept = hysteresis;
+        *this = CadenceTimeResync{};
+        hysteresis = kept;
+    }
     // Frames told up to `last_told` are not judged (0061: of every level).
     void settle(Nanoseconds last_told) noexcept {
         for (std::size_t level = 0; level < kLevels; ++level) {

@@ -94,6 +94,13 @@ enum class BridgeFlightOperation : std::uint32_t {
     // (0060's never re-armed: one 408 a session, none at its close). And 408
     // with c=2 when the session's teardown comes at 1X before the
     // application counted idle (it closed within the limit), once as well.
+    // DCS Control (0062): c=0 is the normal DCS exit. DCS takes ~3 s between
+    // its last frame and destroying the session, so the 150 ms rule stands
+    // the deadline down first (408 c=0, a ~150 ms or more) and the teardown
+    // finds it already recorded. c=1 when the runtime's STOPPING (or
+    // LOSS_PENDING, EXITING) came before that; c=2 only when the teardown
+    // wakes a 1X wait whose deadline was still armed (the application closed
+    // within the idle limit of its last frame).
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
@@ -267,6 +274,14 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      back-off level. R113: 2 and 3 land a different number of periods
     //      from their told time, and the offset 0059 shared between them
     //      moved 3 <-> 6 periods on every change of cadence.
+    //      DCS Control (0062): c's bits 32-47 are the moves of the record's
+    //      level (a) this session, not the session's (at most 65535; each
+    //      level counts its own). The hold at 2 and 3 is 30 s, doubled per
+    //      back-off level up to 120 s (back-off 2 at most, a level off per
+    //      240 s), counted from the level's last move or its last frame on
+    //      time in a run of ten, whichever is later: a reversal has to
+    //      persist the whole hold (R114: 3's offset moved +1, -1, +1, -2 with
+    //      a load swapped every 20 s).
     //   15 (DCS Control 0061) a resync move the level's hysteresis blocked
     //      (CadenceTimeResync::observe: a run against the level's last move
     //      inside its hold), at most one record per level per second of told
@@ -275,6 +290,7 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      direction and size), c= the level's back-off level bits 0-7, the
     //      moves its hold blocked since its last record (this one included)
     //      bits 8-23, the hold in force in ms bits 24-39.
+    //      DCS Control (0062): the hold in ms is bits 24-47 (up to 120000).
     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
     // are the back-off level the switch left (3X holds 5 s doubled per
     // level, at most 40 s, before it may leave; see AdaptiveConfig::

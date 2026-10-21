@@ -10986,7 +10986,9 @@ void continuous_presenter_main(
                                 resync_level = static_cast<std::uint32_t>(resync_index + 1);
                                 resync_offset =
                                     state->cadence_resync.periods_for(frames);
-                                resync_moves = state->cadence_resync.moves;
+                                // DCS Control (0062): the level's own moves.
+                                resync_moves =
+                                    state->cadence_resync.level_moves[resync_index];
                                 resync_backoff = state->cadence_resync.backoff[resync_index]; // 0060
                                 resync_held = state->cadence_resync.held;
                             }
@@ -11105,8 +11107,10 @@ void continuous_presenter_main(
                         static_cast<std::int32_t>(resync_blocked.periods))),
                     static_cast<std::uint64_t>(std::min<std::uint32_t>(resync_blocked.backoff, 0xFFU)) |
                         (static_cast<std::uint64_t>(std::min<std::uint32_t>(resync_blocked.count, 0xFFFFU)) << 8) |
+                        // DCS Control (0062): the hold in ms, bits 24-47
+                        // (0061's 16 bits stopped at 65 s; it reaches 120).
                         (static_cast<std::uint64_t>(std::min<xrfg::latency::Nanoseconds>(
-                             resync_blocked.hold / xrfg::latency::kMillisecond, 0xFFFF)) << 24));
+                             resync_blocked.hold / xrfg::latency::kMillisecond, 0xFFFFFF)) << 24));
             }
             // DCS Control (0048): the frame_slot record; see
             // BridgeFlightOperation::frame_slot.

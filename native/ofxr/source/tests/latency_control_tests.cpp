@@ -3151,7 +3151,12 @@ void cadence_resync_hysteresis_tests() {
         // The hold and its back-off, frame by frame (the clock is the told
         // time). Each run: `count` 2-frames, `off` periods off, last_told the
         // frame's own (so the next frame is judged).
+        // DCS Control (0062): with 0060/0061's hysteresis (2 s doubled up to
+        // 16 s, no restart); 0062's own is cadence_resync_level_hold_tests'.
+        constexpr CadenceResyncHysteresis k61 = kCadenceResyncHysteresis0061;
+        constexpr Nanoseconds k61Hold = k61.reverse_hold;
         CadenceTimeResync resync{};
+        resync.hysteresis = k61;
         Nanoseconds told = 1'000'000'000;
         // DCS Control (0061): and the blocked moves to record (result=15).
         std::vector<CadenceTimeResync::BlockedMove> blocked;
@@ -3181,17 +3186,17 @@ void cadence_resync_hysteresis_tests() {
         // DCS Control (0061): recorded once a second at most: the first.
         require(blocked.size() == 1 && blocked[0].level == 1 && blocked[0].periods == -2 &&
                     blocked[0].count == 1 && blocked[0].backoff == 0 &&
-                    blocked[0].hold == CadenceTimeResync::kReverseHold,
+                    blocked[0].hold == k61Hold,
             "hysteresis: the blocked move recorded, rate-limited (" +
                 std::to_string(blocked.size()) + ")");
         // 1X is not held, and confirms on three (0061: from 2's offset, 2).
         require(feed(1, 3, -1) == -1 && resync.offset[0] == 1,
             "hysteresis: 1X moves on three frames, unheld");
         // Past the hold: it moves, and the reversal raises the back-off.
-        told = std::max(told, first_move + CadenceTimeResync::kReverseHold);
+        told = std::max(told, first_move + k61Hold);
         told += 2 * kSecond;
         require(feed(2, n, -2) == -2 && resync.backoff[1] == 1 &&
-                    resync.reverse_hold(1, told) == 2 * CadenceTimeResync::kReverseHold,
+                    resync.reverse_hold(1, told) == 2 * k61Hold,
             "hysteresis: after the hold it moves, back-off 1 (4 s)");
         const Nanoseconds second_move = told;
         // Back again 3 s later: held (4 s now).
@@ -3200,31 +3205,35 @@ void cadence_resync_hysteresis_tests() {
         // DCS Control (0061): recorded, with the two blocked unrecorded before.
         require(blocked.size() == 2 && blocked[1].level == 1 && blocked[1].periods == 2 &&
                     blocked[1].count == 3 && blocked[1].backoff == 1 &&
-                    blocked[1].hold == 2 * CadenceTimeResync::kReverseHold,
+                    blocked[1].hold == 2 * k61Hold,
             "hysteresis: the second record counts the blocks since the first");
         told = second_move + 4 * kSecond;
         require(feed(2, n, 2) == 2 && resync.backoff[1] == 2,
             "hysteresis: past 4 s it moves, back-off 2 (8 s)");
         // Capped at 16 s; one level off per minute without a reversal.
-        require(resync.reverse_hold(1, told) == 4 * CadenceTimeResync::kReverseHold,
+        require(resync.reverse_hold(1, told) == 4 * k61Hold,
             "hysteresis: 8 s at level 2");
         require(resync.backoff_level(1, told + 61 * kSecond) == 1 &&
                     resync.backoff_level(1, told + 121 * kSecond) == 0 &&
-                    resync.reverse_hold(1, told + 121 * kSecond) == CadenceTimeResync::kReverseHold,
+                    resync.reverse_hold(1, told + 121 * kSecond) == k61Hold,
             "hysteresis: the back-off decays a level a minute");
         // DCS Control (0061): 3's back-off is its own.
         require(resync.backoff[2] == 0 &&
-                    resync.reverse_hold(2, told) == CadenceTimeResync::kReverseHold,
+                    resync.reverse_hold(2, told) == k61Hold,
             "hysteresis: each level has its own back-off");
         CadenceTimeResync capped{};
+        capped.hysteresis = k61; // DCS Control (0062)
         capped.backoff[1] = 9;
         capped.backoff_at[1] = told;
-        require(capped.reverse_hold(1, told) == CadenceTimeResync::kMaxReverseHold,
+        require(capped.reverse_hold(1, told) == k61.max_reverse_hold,
             "hysteresis: capped at 16 s");
+        // DCS Control (0062): no restart with 0061's hysteresis.
+        require(resync.hold_restarts == 0, "hysteresis: 0061's never restarts the hold");
         resync.reset();
         require(resync.backoff[1] == 0 && resync.last_move_sign[1] == 0 && resync.held == 0 &&
-                    !resync.learnt[0] && !resync.learnt[1] && !resync.learnt[2],
-            "hysteresis: reset");
+                    !resync.learnt[0] && !resync.learnt[1] && !resync.learnt[2] &&
+                    resync.level_moves[1] == 0 && resync.hysteresis.reverse_hold == k61Hold,
+            "hysteresis: reset (0062: keeps its hysteresis)");
     }
     {
         // The 1X deadline's idle test.
@@ -3271,6 +3280,11 @@ void cadence_resync_per_level_tests() {
     };
     const auto run = [&](bool shared) {
         CadenceTimeResync resync{};
+        // DCS Control (0062): the shared model with 0060's hysteresis, as
+        // 0061 compared it.
+        if (shared) {
+            resync.hysteresis = kCadenceResyncHysteresis0061;
+        }
         Outcome outcome{};
         struct Told { std::uint32_t frames; Nanoseconds told; std::int64_t periods; };
         std::vector<Told> in_flight;
@@ -3342,6 +3356,162 @@ void cadence_resync_per_level_tests() {
     }
 }
 
+// DCS Control (0062): R114 - a load swapped every 20 s (a square wave), and
+// the level's landing with it: 3 between 4 and 5 periods after its told time
+// (2 between 3 and 5), a quarter period of jitter, each frame observed two
+// frames after it was told. 0061's hysteresis (2 s doubled up to 16 s) moved
+// the offset on every phase; 0062's (30 s up to 120 s, counted from the
+// level's last frame on time in a confirmed run) moves it in the first two
+// phases only (the first settle: from 0 to the one landing, then the other,
+// the same way), then never. A genuine persistent shift still moves.
+void cadence_resync_level_hold_tests() {
+    constexpr Nanoseconds kP = 11'111'111;
+    constexpr Nanoseconds kStart = 1'000'000'000;
+    constexpr Nanoseconds kPhase = 20 * kSecond;
+    constexpr int kPhases = 10;
+    struct Sim {
+        CadenceTimeResync resync{};
+        std::uint32_t frames{};
+        Nanoseconds told{kStart};
+        std::uint32_t lcg{0x5EED0062U};
+        std::vector<std::pair<Nanoseconds, std::int64_t>> in_flight;
+        std::vector<std::pair<Nanoseconds, std::int64_t>> moved_at;
+    };
+    // The level's frames up to `until`, each landing `lands(told)` periods
+    // after its told time before any resync.
+    const auto run = [&](Sim& sim, Nanoseconds until, const auto& lands) {
+        while (sim.told < until) {
+            sim.told += sim.frames * kP;
+            sim.in_flight.emplace_back(sim.told, sim.resync.periods_for(sim.frames));
+            if (sim.in_flight.size() <= 2) {
+                continue;
+            }
+            const auto shown = sim.in_flight.front();
+            sim.in_flight.erase(sim.in_flight.begin());
+            sim.lcg = sim.lcg * 1664525U + 1013904223U;
+            const Nanoseconds jitter =
+                (static_cast<Nanoseconds>((sim.lcg >> 8) % 3U) - 1) * kP / 4;
+            const Nanoseconds residual = (lands(shown.first) - shown.second) * kP + jitter;
+            const std::int64_t moved =
+                sim.resync.observe(sim.frames, shown.first, residual, kP, sim.told);
+            if (moved != 0) {
+                sim.moved_at.emplace_back(shown.first, moved);
+            }
+        }
+    };
+    const auto square = [&](Sim& sim, std::int64_t low, std::int64_t high) {
+        run(sim, kStart + kPhases * kPhase, [&](Nanoseconds at) {
+            return ((at - kStart) / kPhase) % 2 == 0 ? low : high;
+        });
+    };
+    const auto after = [](const Sim& sim, Nanoseconds from) {
+        int count = 0;
+        for (const auto& move : sim.moved_at) {
+            count += move.first >= from ? 1 : 0;
+        }
+        return count;
+    };
+    const auto describe = [](const Sim& sim) {
+        std::string text;
+        for (const auto& move : sim.moved_at) {
+            text += " " + std::to_string((move.first - kStart) / kMillisecond) + "ms:" +
+                std::to_string(move.second);
+        }
+        return text;
+    };
+    const Nanoseconds settled = kStart + 2 * kPhase;
+    for (const std::uint32_t frames : {3U, 2U}) {
+        const std::size_t level = CadenceTimeResync::level_index(frames);
+        const std::int64_t low = frames == 3 ? 4 : 3;
+        const std::int64_t high = 5;
+        const std::string name = "level " + std::to_string(frames) + ": ";
+        Sim old_hold{};
+        old_hold.frames = frames;
+        old_hold.resync.hysteresis = kCadenceResyncHysteresis0061;
+        square(old_hold, low, high);
+        Sim hold{};
+        hold.frames = frames;
+        square(hold, low, high);
+        std::cout << "cadence resync, " << name << "20 s square wave " << low << "/" << high
+                  << ": 0061 moves" << describe(old_hold) << "; 0062 moves" << describe(hold)
+                  << " (hold restarts " << hold.resync.hold_restarts << ")\n";
+        require(after(old_hold, settled) >= 4,
+            name + "0061's hysteresis follows the square wave (" + describe(old_hold) + ")");
+        require(hold.moved_at.size() == 2 && after(hold, settled) == 0 &&
+                    hold.resync.periods_for(frames) == high &&
+                    hold.resync.level_moves[level] == 2 && hold.resync.hold_restarts >= 3,
+            name + "0062: no move after the first settle (" + describe(hold) + ")");
+
+        // A genuine persistent shift against the last move (5 -> low for
+        // good): held the hold from its start (30 s), then one move, and
+        // none after.
+        Sim shift = hold;
+        const Nanoseconds shift_at = shift.told;
+        run(shift, shift_at + 90 * kSecond, [&](Nanoseconds) { return low; });
+        const int shift_moves = after(shift, shift_at);
+        const Nanoseconds delay =
+            shift_moves > 0 ? shift.moved_at.back().first - shift_at : -1;
+        std::cout << "cadence resync, " << name << "persistent shift to " << low
+                  << " moved after " << delay / kMillisecond << " ms\n";
+        require(shift_moves == 1 && shift.moved_at.back().second == low - high &&
+                    delay <= CadenceTimeResync::kReverseHold + kSecond &&
+                    shift.resync.periods_for(frames) == low &&
+                    shift.resync.level_moves[level] == 3,
+            name + "0062: a persistent shift moves once, within the hold (" +
+                describe(shift) + ")");
+        // The same way as the last move (5 -> 6): unheld, under a second.
+        Sim onward = hold;
+        const Nanoseconds onward_at = onward.told;
+        run(onward, onward_at + 10 * kSecond, [&](Nanoseconds) { return high + 1; });
+        require(after(onward, onward_at) == 1 && onward.moved_at.back().second == 1 &&
+                    onward.moved_at.back().first - onward_at < kSecond,
+            name + "0062: a shift the same way moves at once (" + describe(onward) + ")");
+    }
+    {
+        // 0062's hold shape: 30 s doubled per back-off level up to 120 s, a
+        // level off per 240 s.
+        CadenceTimeResync resync{};
+        const Nanoseconds at = 500 * kSecond;
+        resync.backoff[2] = 1;
+        resync.backoff_at[2] = at;
+        require(resync.reverse_hold(2, at) == 60 * kSecond &&
+                    resync.reverse_hold(1, at) == 30 * kSecond,
+            "level hold: 60 s at back-off 1, 30 s at 0");
+        resync.backoff[2] = 2;
+        require(resync.reverse_hold(2, at) == 120 * kSecond &&
+                    resync.backoff_level(2, at + 239 * kSecond) == 2 &&
+                    resync.backoff_level(2, at + 240 * kSecond) == 1 &&
+                    resync.backoff_level(2, at + 480 * kSecond) == 0,
+            "level hold: 120 s at back-off 2, a level off per 240 s");
+        resync.backoff[2] = 9;
+        require(resync.reverse_hold(2, at) == CadenceTimeResync::kMaxReverseHold &&
+                    CadenceTimeResync::kMaxReverseHold == 120 * kSecond,
+            "level hold: capped at 120 s");
+    }
+    {
+        // The moves per level (adaptive_switch result=14's c bits 32-47).
+        CadenceTimeResync resync{};
+        Nanoseconds told = kStart;
+        const auto feed = [&](std::uint32_t frames, std::uint32_t count, std::int64_t off) {
+            std::int64_t moved = 0;
+            for (std::uint32_t index = 0; index < count; ++index) {
+                told += frames * kP;
+                moved += resync.observe(frames, told, off * kP, kP, told);
+            }
+            return moved;
+        };
+        const std::uint32_t n = CadenceTimeResync::kConfirmCadence;
+        require(feed(2, n, 2) == 2 && feed(3, n, 1) == 1 && feed(3, n, 1) == 1 &&
+                    feed(1, CadenceTimeResync::kConfirm, -1) == -1,
+            "level moves: the moves");
+        require(resync.level_moves[0] == 1 && resync.level_moves[1] == 1 &&
+                    resync.level_moves[2] == 2 && resync.moves == 4,
+            "level moves: counted per level (" + std::to_string(resync.level_moves[0]) + "/" +
+                std::to_string(resync.level_moves[1]) + "/" +
+                std::to_string(resync.level_moves[2]) + ")");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3350,6 +3520,7 @@ int main() {
         cadence_resync_tests(); // DCS Control (0059)
         cadence_resync_hysteresis_tests(); // DCS Control (0060)
         cadence_resync_per_level_tests(); // DCS Control (0061)
+        cadence_resync_level_hold_tests(); // DCS Control (0062)
         triple_release_tests();
         triple_slack_tests();
         display_time_tests();

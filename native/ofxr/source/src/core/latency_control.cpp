@@ -1277,8 +1277,21 @@ std::int64_t CadenceTimeResync::observe(
     const std::int64_t periods = residual_periods(residual, period);
     if (periods == 0) {
         streak[level] = 0;
+        // DCS Control (0062): the level's offset confirmed (kConfirmCadence
+        // frames on time in a row, and every one after them): its hold
+        // counts from here, so a reversal has to persist the whole hold.
+        if (level != 0 && hysteresis.confirm_restarts_hold) {
+            if (on_time[level] < confirm_for(level) &&
+                ++on_time[level] == confirm_for(level)) {
+                ++hold_restarts;
+            }
+            if (on_time[level] >= confirm_for(level) && told > hold_from[level]) {
+                hold_from[level] = told;
+            }
+        }
         return 0;
     }
+    on_time[level] = 0; // DCS Control (0062)
     if (streak[level] != 0 && candidate[level] == periods) {
         ++streak[level];
     } else {
@@ -1294,7 +1307,9 @@ std::int64_t CadenceTimeResync::observe(
     // confirm again after it.
     const std::int64_t sign = periods > 0 ? 1 : -1;
     const bool reverses = level != 0 && last_move_sign[level] == -sign;
-    if (reverses && told - last_move_at[level] < reverse_hold(level, told)) {
+    // DCS Control (0062): the hold counts from hold_from (the last move, or
+    // the level's last frame on time in a confirmed run, if later).
+    if (reverses && told - hold_from[level] < reverse_hold(level, told)) {
         ++held;
         streak[level] = 0;
         // DCS Control (0061): recorded (adaptive_switch result=15), at most
@@ -1317,25 +1332,31 @@ std::int64_t CadenceTimeResync::observe(
     offset[level] += moved;
     if (moved != 0) {
         ++moves;
+        ++level_moves[level]; // DCS Control (0062)
         // DCS Control (0060): the back-off decays (whole kBackoffDecay steps,
         // the running one carried over), then a reversal within
         // kReversalWindow raises it, as 0047's does for 3X.
+        // DCS Control (0062): the instance's hysteresis (30 s doubled up to
+        // 120 s: level 2 at most; 0061's 2 s up to 16 s, level 3).
         if (level != 0) {
             const std::uint32_t decayed = backoff_level(level, told);
             if (decayed != backoff[level]) {
-                backoff_at[level] +=
-                    static_cast<Nanoseconds>(backoff[level] - decayed) * kBackoffDecay;
+                backoff_at[level] += static_cast<Nanoseconds>(backoff[level] - decayed) *
+                    hysteresis.backoff_decay;
                 backoff[level] = decayed;
             }
-            if (reverses && told - last_move_at[level] < kReversalWindow) {
-                // 2 s doubled up to 16 s: level 3 at most.
-                backoff[level] = std::min<std::uint32_t>(backoff[level] + 1, 3U);
+            if (reverses && told - last_move_at[level] < hysteresis.reversal_window) {
+                backoff[level] =
+                    std::min<std::uint32_t>(backoff[level] + 1, hysteresis.max_backoff);
                 backoff_at[level] = told;
             } else if (backoff[level] == 0) {
                 backoff_at[level] = told;
             }
             last_move_at[level] = told;
             last_move_sign[level] = moved > 0 ? 1 : -1;
+            // DCS Control (0062): a new hold from this move.
+            hold_from[level] = told;
+            on_time[level] = 0;
         }
     }
     // DCS Control (0061): only this level's frames told so far land off by
