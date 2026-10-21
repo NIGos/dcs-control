@@ -1274,7 +1274,17 @@ std::int64_t CadenceTimeResync::observe(
         candidate_level = level;
         streak = 1;
     }
-    if (streak < kConfirm) {
+    // DCS Control (0060): 2/3's common part confirms over kConfirmCadence.
+    if (streak < confirm_for(level)) {
+        return 0;
+    }
+    // DCS Control (0060): the common part's hysteresis. A run against its
+    // last move inside the hold is dropped and has to confirm again after it.
+    const std::int64_t sign = periods > 0 ? 1 : -1;
+    const bool reverses = level == 1 && last_move_sign == -sign;
+    if (reverses && told - last_move_at < reverse_hold(told)) {
+        ++held;
+        streak = 0;
         return 0;
     }
     // Shown later than told: told later from here (and the reverse). The
@@ -1285,6 +1295,25 @@ std::int64_t CadenceTimeResync::observe(
     offset[level] += moved;
     if (moved != 0) {
         ++moves;
+        // DCS Control (0060): the back-off decays (whole kBackoffDecay steps,
+        // the running one carried over), then a reversal within
+        // kReversalWindow raises it, as 0047's does for 3X.
+        if (level == 1) {
+            const std::uint32_t decayed = backoff_level(told);
+            if (decayed != backoff) {
+                backoff_at += static_cast<Nanoseconds>(backoff - decayed) * kBackoffDecay;
+                backoff = decayed;
+            }
+            if (reverses && told - last_move_at < kReversalWindow) {
+                // 2 s doubled up to 16 s: level 3 at most.
+                backoff = std::min<std::uint32_t>(backoff + 1, 3U);
+                backoff_at = told;
+            } else if (backoff == 0) {
+                backoff_at = told;
+            }
+            last_move_at = told;
+            last_move_sign = moved > 0 ? 1 : -1;
+        }
     }
     settle(last_told);
     return moved;

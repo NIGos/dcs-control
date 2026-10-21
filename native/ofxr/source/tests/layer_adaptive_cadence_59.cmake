@@ -10,6 +10,9 @@
 #           slot's wait, which the 2 ms line before 0059 counted missed.
 #   stall   the held prime's slots re-presented at their deadline (407), and
 #           the held submission timed (slow_step result=7).
+#   idle    (DCS Control 0060) the application idle at 1X: the deadline stood
+#           down (408); the call chain checks no submission went out from two
+#           periods after its last xrEndFrame.
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN CADENCE_INI WORK_DIR MODE)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -56,6 +59,10 @@ elseif(MODE STREQUAL "dcs-cadence-stall")
     list(APPEND expected
         "op=presenter_transition result=407 "
         "op=slow_step result=7 ")
+elseif(MODE STREQUAL "dcs-cadence-idle")
+    # DCS Control (0060): the 1X deadline stood down for the idle application.
+    list(APPEND expected
+        "op=presenter_transition result=408 ")
 endif()
 foreach(item IN LISTS expected)
     string(FIND "${contents}" "${item}" found)

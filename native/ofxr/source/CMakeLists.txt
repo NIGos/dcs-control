@@ -1199,7 +1199,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # over a few ms after its slot (no slot missed at 1X), and a prime
         # held 150 ms (the presenter keeps its slots). Pacing tests: their
         # names have "adaptive" in them (build-ofxr-djules75.ps1).
-        foreach(cadence_case IN ITEMS exit jitter stall)
+        # DCS Control (0060): and an application gone idle at 1X (no slot
+        # re-presented after two periods).
+        foreach(cadence_case IN ITEMS exit jitter stall idle)
             add_test(
                 NAME xrfg_layer_adaptive_cadence_${cadence_case}
                 COMMAND "${CMAKE_COMMAND}"

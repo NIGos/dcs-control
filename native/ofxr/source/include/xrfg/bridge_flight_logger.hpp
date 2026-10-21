@@ -78,6 +78,15 @@ enum class BridgeFlightOperation : std::uint32_t {
     // pipelined_deep_hold`); the frame takes the next slot. A missed slot at
     // 1X. a how long after the slot's wait it went (us), b the display
     // period (us), c the capture epoch of the frame re-presented.
+    // DCS Control (0060): no 407 once the application has gone idle - no
+    // xrEndFrame in progress and none entered or returned for over two
+    // periods, or the runtime's STOPPING, LOSS_PENDING or EXITING seen for
+    // the session (xrfg::latency::cadence_application_idle): R112 counted
+    // ~240 in the last 3 s of every DCS session. 408, the 1X deadline stood
+    // down for it, once until the deadline arms again (recorded when the
+    // presenter's wait returns: a frame or the teardown): a how long since
+    // the application's last xrEndFrame activity (us), b the display period
+    // (us), c 1 the session was stopping, else 0.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
@@ -238,6 +247,11 @@ enum class BridgeFlightOperation : std::uint32_t {
     //      now, in periods, bits 0-31, and the session's moves, bits 32-47
     //      (1X's offset is 2's plus a part of its own); b and c's offset are
     //      signed 32-bit (two's complement): later is positive.
+    //      DCS Control (0060): the 2/3 cadence confirms over ten real
+    //      frames (1X three) and holds a move against its last one 2 s,
+    //      doubled per back-off level up to 16 s; c's bits 48-55 are that
+    //      back-off level, bits 56-63 the 2/3 runs its hold has dropped this
+    //      session (both at most 255).
     // DCS Control (0047): for results 1-7, c's p90 is bits 0-31; bits 32-39
     // are the back-off level the switch left (3X holds 5 s doubled per
     // level, at most 40 s, before it may leave; see AdaptiveConfig::

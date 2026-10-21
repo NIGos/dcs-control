@@ -1690,6 +1690,25 @@ inline constexpr Nanoseconds kResidualThresholdQuarters = 3; // 0.75 period
     return period > 0 ? period / 2 : 0;
 }
 
+// DCS Control (0060): whether the application has gone idle for the 1X
+// deadline: not inside an xrEndFrame, and none entered or left for more than
+// kCadenceIdlePeriods display periods. R112: DCS stopped submitting while
+// closing and the deadline re-presented every slot of its last ~3 s (407,
+// ~240 per mission end), each counted a 1X slot missed. An idle application
+// gets the presenter's wait without a bound, as before 0059, and the session's
+// teardown wakes it. A frame held inside xrEndFrame (a slow prime: R110's
+// 210 ms) is not idle: the deadline keeps the slots then. `last_activity` 0:
+// no frame yet, not idle.
+inline constexpr Nanoseconds kCadenceIdlePeriods = 2;
+[[nodiscard]] constexpr bool cadence_application_idle(
+    bool inside_end_frame,
+    Nanoseconds last_activity,
+    Nanoseconds now,
+    Nanoseconds period) noexcept {
+    return !inside_end_frame && last_activity != 0 && period > 0 &&
+        now - last_activity > kCadenceIdlePeriods * period;
+}
+
 // DCS Control (0059): adaptive cadence's told time, resynchronised on where
 // its real frames are shown. The told time follows the frames' own cadences
 // and the slots the presenter lost (cadence_told_time), and the display time
@@ -1711,15 +1730,73 @@ inline constexpr Nanoseconds kResidualThresholdQuarters = 3; // 0.75 period
 // and lands off by that as designed. 1X's part is kept while 2 is in force,
 // so 1X comes back where it was shown last time, and the common part moves
 // both, so a 1X never visited starts where 2 is. Under presenter_mutex.
+//
+// DCS Control (0060): the common part (2 and 3) confirms over
+// kConfirmCadence real frames, not kConfirm, and a move against the last one
+// waits. R112 (DCS, Pimax 90 Hz, GPU bound at 2/3) moved it 15-17 times per
+// mission start, 13 times in 25 s alternating +3 and -2 periods: GPU spikes
+// put three frames in a row late by three periods, the move made the next
+// ones early, and so on - more hitches a minute with adaptive cadence on (36)
+// than off (17) in a mixed scene. Ten frames in a row the same whole number
+// of periods off, with no slot lost between them (a lost slot settles, which
+// starts the run again), is a shift, not a spike; every frame of the run
+// agreeing is stricter than their median would be. Then hysteresis, as 0047's
+// back-off for 3X: a move of the common part opposite to its last one waits
+// kReverseHold (2 s) after it, doubled per back-off level up to
+// kMaxReverseHold (16 s), and a run that comes sooner is dropped (it has to
+// confirm again after the hold); an opposite move within kReversalWindow of
+// the last raises the level, each kBackoffDecay without one takes a level
+// off. The clock is the told display time. 1X's part keeps kConfirm and no
+// hold: its resync is what makes its entries and exits clean (R112: 43 late
+// slots per exit down to 2).
 struct CadenceTimeResync {
     static constexpr std::uint32_t kConfirm = 3;
+    static constexpr std::uint32_t kConfirmCadence = 10; // 0060
     static constexpr std::int64_t kMaxPeriods = 8;
+    // DCS Control (0060): the common part's hysteresis.
+    static constexpr Nanoseconds kReverseHold = 2 * kSecond;
+    static constexpr Nanoseconds kMaxReverseHold = 16 * kSecond;
+    static constexpr Nanoseconds kReversalWindow = 30 * kSecond;
+    static constexpr Nanoseconds kBackoffDecay = 60 * kSecond;
     std::array<std::int64_t, 2> offset{};
     std::int64_t candidate{};
     std::size_t candidate_level{};
     std::uint32_t streak{};
     Nanoseconds settle_until{};
     std::uint32_t moves{};
+    // DCS Control (0060): the common part's last move (told time, sign; 0
+    // none), its back-off level and when that level's decay counts from, and
+    // the runs dropped by the hold.
+    Nanoseconds last_move_at{};
+    std::int64_t last_move_sign{};
+    std::uint32_t backoff{};
+    Nanoseconds backoff_at{};
+    std::uint32_t held{};
+
+    // DCS Control (0060): the confirmation a level needs.
+    [[nodiscard]] static constexpr std::uint32_t confirm_for(
+        std::size_t level) noexcept {
+        return level == 0 ? kConfirm : kConfirmCadence;
+    }
+    // DCS Control (0060): the common part's back-off level at `now` (decayed),
+    // and the hold it puts on a move opposite to the last.
+    [[nodiscard]] std::uint32_t backoff_level(Nanoseconds now) const noexcept {
+        if (backoff == 0 || now <= backoff_at) {
+            return backoff;
+        }
+        const Nanoseconds steps = (now - backoff_at) / kBackoffDecay;
+        return steps >= static_cast<Nanoseconds>(backoff)
+            ? 0U
+            : backoff - static_cast<std::uint32_t>(steps);
+    }
+    [[nodiscard]] Nanoseconds reverse_hold(Nanoseconds now) const noexcept {
+        Nanoseconds hold = kReverseHold;
+        const std::uint32_t level = backoff_level(now);
+        for (std::uint32_t i = 0; i < level && hold < kMaxReverseHold; ++i) {
+            hold *= 2;
+        }
+        return hold < kMaxReverseHold ? hold : kMaxReverseHold;
+    }
 
     [[nodiscard]] static constexpr std::size_t level_index(
         std::uint32_t frames) noexcept {
