@@ -18,6 +18,19 @@ enum class BridgeFlightOperation : std::uint32_t {
     // today; before 0063 they were counted in a). c=4: a= lines found
     // claimed but never finished in the buffer at the DLL's unload or the
     // process's exit (their thread was gone), skipped.
+    // DCS Control (0065): one close record per instance lifetime. The last
+    // xrDestroyInstance writes it (stop_writer), after the ring's lines and
+    // any c=3/c=4 counts, and flushes it to the disk: DCS's exit never
+    // reaches the static destructor, so a log closed only there had no
+    // close record. The file stays open: lines logged after it (DCS logging
+    // after the destroy) follow it, and the destructor or shutdown then
+    // writes another close record; when the teardown's is still the last
+    // line they add none. A new instance in the same process (resume_writer)
+    // first writes the reopen marker: result 0, a= the lifetime (2 for the
+    // second instance, and so on), b= the process id, c=5 (never a header's
+    // c: process ids are multiples of 4). So a log can hold several close
+    // records, each followed by a reopen marker but the last; the header
+    // is still the file's first line (and the first after a wrap).
     logger,
     negotiation,
     instance_create,
@@ -765,9 +778,13 @@ public:
     // thread stopped and joined (by its handle, at most 2 s) before the
     // loader unloads the layer; logging goes on on the callers' threads,
     // and the destructor closes the file without waiting on any thread.
+    // DCS Control (0065): then the close record (op=logger, see logger),
+    // flushed, with the file left open; in the synchronous mode too.
     void stop_writer() noexcept;
     // DCS Control (0063): an xrCreateInstance after stop_writer, the layer
     // still loaded: the writer thread again.
+    // DCS Control (0065): first the reopen marker (c=5), when stop_writer
+    // wrote a close record; in the synchronous mode too.
     void resume_writer() noexcept;
     // DCS Control (0063): tests only. The writer thread exists and runs.
     [[nodiscard]] bool test_writer_running() const noexcept;

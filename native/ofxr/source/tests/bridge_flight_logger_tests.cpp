@@ -55,6 +55,17 @@ struct TempDirectory {
 } // namespace
 
 int main(int argc, char** argv) {
+    // DCS Control (0065): a child that logs, tears down (the last
+    // xrDestroyInstance) and is terminated, as DCS's exit skips the static
+    // destructor.
+    if (argc == 3 && std::string(argv[2]) == "teardown") {
+        xrfg::BridgeFlightLogger child;
+        child.initialize(argv[1]);
+        child.event(xrfg::BridgeFlightOperation::application_wait_frame, 6, 11, 22, 33);
+        child.stop_writer();
+        TerminateProcess(GetCurrentProcess(), 73);
+        return 1;
+    }
     if (argc == 2 || argc == 3) {
         xrfg::BridgeFlightLogger child;
         child.initialize(argv[1]);
@@ -927,6 +938,116 @@ int main(int argc, char** argv) {
             const auto a12 = text.find(" a=12 b=0 c=0\r\n");
             const auto a13 = text.find(" a=13 b=0 c=0\r\n");
             require(a11 < a12 && a12 < a13, "teardown: lines out of order across the switches");
+        }
+
+        // DCS Control (0065): the close record at the explicit teardown, one
+        // per instance lifetime, with a reopen marker between; the
+        // destructor adds none after it; a process ended right after the
+        // teardown still has it as its last line. Both modes.
+        {
+            const std::string close_tail = " op=logger result=0 dur_us=0 a=0 b=0 c=0";
+            const auto ends_with_close = [&](const std::string& text) {
+                const auto lines = lines_of(text);
+                return text.find('\0') == std::string::npos && !lines.empty() &&
+                    lines.back().size() > close_tail.size() &&
+                    lines.back().compare(lines.back().size() - close_tail.size(),
+                        close_tail.size(), close_tail) == 0;
+            };
+            const auto count_of = [](const std::string& text, const std::string& what) {
+                std::size_t count = 0;
+                for (auto at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) {
+                    ++count;
+                }
+                return count;
+            };
+            const std::string reopen_marker = " op=logger result=0 dur_us=0 a=2 b=" +
+                std::to_string(GetCurrentProcessId()) + " c=5\r\n";
+            for (const bool synchronous : {false, true}) {
+                const fs::path directory = logger_directory(
+                    synchronous ? "close-teardown-sync" : "close-teardown",
+                    synchronous ? "flush_each_event=1\r\n" : "");
+                fs::path close_path;
+                std::string after_second;
+                {
+                    xrfg::BridgeFlightLogger lifetimes;
+                    lifetimes.initialize(directory);
+                    close_path = lifetimes.log_path();
+                    lifetimes.event(xrfg::BridgeFlightOperation::instance_destroy, 0, 21, 0, 0);
+                    lifetimes.stop_writer();
+                    const std::string first = read(close_path);
+                    const auto first_lines = lines_of(first);
+                    require(ends_with_close(first) && first_lines.size() >= 2 &&
+                                first_lines[first_lines.size() - 2].find(" a=21 b=0 c=0") != std::string::npos &&
+                                count_of(first, close_tail) == 1,
+                        "close at teardown: the close record is not the last line after the teardown");
+                    require(lifetimes.enabled(), "close at teardown: logging stopped at the teardown");
+                    // A new instance: the reopen marker, its lines, its own close.
+                    lifetimes.resume_writer();
+                    lifetimes.event(xrfg::BridgeFlightOperation::instance_create, 0, 22, 0, 0);
+                    lifetimes.stop_writer();
+                    after_second = read(close_path);
+                    const auto close1 = after_second.find(close_tail);
+                    const auto reopen = after_second.find(reopen_marker);
+                    const auto a22 = after_second.find(" a=22 b=0 c=0\r\n");
+                    const auto close2 = after_second.find(close_tail, close1 + 1);
+                    require(ends_with_close(after_second) &&
+                                count_of(after_second, close_tail) == 2 &&
+                                count_of(after_second, " c=5\r\n") == 1 &&
+                                close1 < reopen && reopen != std::string::npos &&
+                                reopen < a22 && a22 < close2 && close2 != std::string::npos,
+                        "close at teardown: two lifetimes did not give close, reopen, close");
+                    // A shutdown now adds nothing either.
+                    lifetimes.shutdown();
+                    require(read(close_path) == after_second,
+                        "close at teardown: shutdown wrote a second close record");
+                }
+                require(read(close_path) == after_second,
+                    "close at teardown: the destructor wrote after the explicit close");
+
+                // A line after the teardown: the destructor closes again.
+                const fs::path later_directory = logger_directory(
+                    synchronous ? "close-later-sync" : "close-later",
+                    synchronous ? "flush_each_event=1\r\n" : "");
+                fs::path later_path;
+                {
+                    xrfg::BridgeFlightLogger later;
+                    later.initialize(later_directory);
+                    later_path = later.log_path();
+                    later.stop_writer();
+                    later.event(xrfg::BridgeFlightOperation::session_destroy, 0, 23, 0, 0);
+                }
+                const std::string later_text = read(later_path);
+                require(ends_with_close(later_text) && count_of(later_text, close_tail) == 2 &&
+                            later_text.find(" a=23 b=0 c=0\r\n") < later_text.rfind(close_tail),
+                    "close at teardown: a line after the teardown was not followed by a close");
+            }
+            // Terminated right after the teardown (DCS's exit): still closed.
+            const fs::path directory = logger_directory("close-terminated", "");
+            wchar_t exe[32768]{};
+            GetModuleFileNameW(nullptr, exe, 32768);
+            std::wstring command = L"\"" + std::wstring(exe) + L"\" \"" +
+                directory.wstring() + L"\" teardown";
+            STARTUPINFOW startup{sizeof(startup)};
+            PROCESS_INFORMATION process{};
+            require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0,
+                nullptr, nullptr, &startup, &process) != FALSE, "close at teardown: child launch failed");
+            const DWORD wait = WaitForSingleObject(process.hProcess, 10000);
+            if (wait != WAIT_OBJECT_0) TerminateProcess(process.hProcess, 74);
+            DWORD code{};
+            GetExitCodeProcess(process.hProcess, &code);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            require(wait == WAIT_OBJECT_0 && code == 73, "close at teardown: child did not terminate as expected");
+            std::string terminated;
+            for (const auto& item : fs::directory_iterator(directory)) {
+                if (item.path().extension() == ".log") {
+                    terminated = read(item.path());
+                }
+            }
+            require(ends_with_close(terminated) &&
+                        terminated.find("op=app_wait_frame result=6 dur_us=0 a=11 b=22 c=33") !=
+                            std::string::npos,
+                "close at teardown: a process terminated after the teardown lost its close record");
         }
 
         // DCS Control (0063): a wrap whose fresh file cannot be made (here a

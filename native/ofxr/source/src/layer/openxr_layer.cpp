@@ -18611,6 +18611,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_destroy_instance(XrInstance instance) {
     // stopped and joined here, outside that lock, so no thread of the log
     // runs in the module when it is unmapped; the log goes on synchronously
     // and the static destructor only closes the file.
+    // DCS Control (0065): and the close record is written and flushed here,
+    // since DCS's exit never runs that destructor.
     bool no_instance_left = false;
     {
         std::scoped_lock lock(g_state_mutex);

@@ -346,6 +346,15 @@ struct BridgeFlightLogger::Impl {
     bool stopped_at_cap{};
     std::uint64_t dropped_reported{};
     std::uint64_t oversized_reported{}; // DCS Control (0063)
+    // DCS Control (0065): the file's side. `close_last`: the close record is
+    // the file's last line and nothing has been staged since (append clears
+    // it), so a later close (shutdown, the static destructor) adds no second
+    // one. `instance_closed`: the teardown wrote it, and the next instance's
+    // resume_writer writes the reopen marker first. `lifetime`: the instance
+    // lifetime the file is in, from 1 (the reopen marker's a).
+    bool close_last{};
+    bool instance_closed{};
+    std::uint64_t lifetime{1};
 
     [[nodiscard]] bool asynchronous() const noexcept {
         return ring_mode.load(std::memory_order_acquire);
@@ -420,6 +429,7 @@ struct BridgeFlightLogger::Impl {
     // DCS Control (0051): a line into the staging buffer, past the cap or
     // not; full at 64 KB, when it is written first.
     void append(const char* data, std::size_t length) noexcept {
+        close_last = false; // DCS Control (0065): a line after the close record
         if (staged + length > kFlushBytes) {
             flush_staging();
         }
@@ -800,11 +810,57 @@ struct BridgeFlightLogger::Impl {
         if (file == INVALID_HANDLE_VALUE) {
             return;
         }
-        logger_record(0, 0, 0, 0, true);
+        // DCS Control (0065): not again when the teardown's close record is
+        // still the last line (the drain above wrote nothing).
+        if (!close_last) {
+            logger_record(0, 0, 0, 0, true);
+        }
         flush_staging();
         static_cast<void>(FlushFileBuffers(file));
         CloseHandle(file);
         file = INVALID_HANDLE_VALUE;
+    }
+
+    // DCS Control (0065): the close record at the last xrDestroyInstance,
+    // under file_lock with the writer joined (or never started). DCS's exit
+    // does not reach the static destructor (a 45 min soak's log ended at
+    // instance_destroy phase E), so this is the close the log gets. The ring
+    // and the pending drop (c=3) and skip (c=4) counts first, then the
+    // record, flushed to the disk. The file stays open: later lines are
+    // written synchronously after it, and a new instance writes the reopen
+    // marker (reopen).
+    void close_at_teardown() noexcept {
+        drain(DrainMode::stopping, GetTickCount64() + kShutdownDrainMs);
+        if (file == INVALID_HANDLE_VALUE || stopped_at_cap) {
+            return;
+        }
+        logger_record(0, 0, 0, 0, true);
+        // Staged unless the cap stopped logging on the way (wrap's c=2 line,
+        // already flushed, is then the last one).
+        const bool staged_close = staged != 0 && !stopped_at_cap;
+        flush_staging();
+        static_cast<void>(FlushFileBuffers(file));
+        close_last = staged_close;
+        instance_closed = true;
+    }
+
+    // DCS Control (0065): a new instance after close_at_teardown, under
+    // file_lock: the reopen marker (op=logger result=0 a= the lifetime, from
+    // 2, b= the process id, c=5), so each lifetime's close record is told
+    // apart. c=5 is never a header's pid (Windows process ids are multiples
+    // of 4).
+    void reopen() noexcept {
+        if (!instance_closed) {
+            return;
+        }
+        instance_closed = false;
+        if (!active.load(std::memory_order_relaxed)) {
+            return;
+        }
+        drain(DrainMode::pass, GetTickCount64() + kShutdownDrainMs);
+        ++lifetime;
+        logger_record(0, lifetime, GetCurrentProcessId(), 5, true);
+        flush_staging();
     }
 };
 
@@ -824,6 +880,8 @@ BridgeFlightLogger::BridgeFlightLogger() noexcept = default;
 // - still running (a timed-out stop_writer it is still finishing): left
 //   alone, file and Impl included.
 // The file's lock is only tried: a thread ended at exit may have held it.
+// DCS Control (0065): the close record only when the teardown's is not the
+// file's last line already (close_file); DCS's exit may not run this at all.
 BridgeFlightLogger::~BridgeFlightLogger() {
     try {
         if (!impl_) {
@@ -988,16 +1046,37 @@ void BridgeFlightLogger::shutdown() noexcept {
 // loader lock, before the loader unloads the layer: the writer thread
 // stopped and joined, logging goes on synchronously (the file stays open
 // for the static destructor to close).
+// DCS Control (0065): then the close record, flushed (close_at_teardown),
+// in either mode; not when the join timed out (the writer still owns the
+// file) or logging has stopped.
 void BridgeFlightLogger::stop_writer() noexcept {
-    if (impl_) {
-        impl_->stop_writer();
+    if (!impl_) {
+        return;
     }
+    Impl& impl = *impl_;
+    impl.stop_writer();
+    if (impl.thread != nullptr) {
+        return;
+    }
+    AcquireSRWLockExclusive(&impl.file_lock);
+    if (impl.active.load(std::memory_order_relaxed)) {
+        impl.close_at_teardown();
+    }
+    ReleaseSRWLockExclusive(&impl.file_lock);
 }
 
 // DCS Control (0063): a later xrCreateInstance in a process that kept the
 // layer loaded: the writer thread again, unless flush_each_event asks for
 // synchronous writes or logging has stopped.
+// DCS Control (0065): after a teardown's close record, the reopen marker
+// first (synchronously, so it precedes the new instance's lines), in either
+// mode.
 void BridgeFlightLogger::resume_writer() noexcept {
+    if (impl_ && impl_->thread == nullptr) {
+        AcquireSRWLockExclusive(&impl_->file_lock);
+        impl_->reopen();
+        ReleaseSRWLockExclusive(&impl_->file_lock);
+    }
     if (!impl_ || impl_->flush_each_event || impl_->thread != nullptr ||
         impl_->writer_abandoned || !impl_->active.load(std::memory_order_relaxed)) {
         return;
