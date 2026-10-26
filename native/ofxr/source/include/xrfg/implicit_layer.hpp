@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -320,6 +321,36 @@ private:
     const std::filesystem::path& module_directory) noexcept;
 
 [[nodiscard]] ConfiguredNvidiaOptions read_nvidia_options(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS Control (0066): the [ofxr] keys a running session follows (the optical
+// flow: nvidia_preset, nvidia_input_scale, nvidia_bidirectional,
+// nvidia_occlusion_aware) and the ones it reads only at its start, from one
+// read of the section: a writer that replaces the file (DCS Control's
+// temporary-and-rename) is seen whole, never half old, half new. The values
+// mean what read_nvidia_options and read_nvidia_occlusion_aware make of the
+// same text. `found`: the file has an [ofxr] section; without one nothing
+// here is taken (a missing file is not a request for the defaults).
+// `start_only` holds the raw text of kOfxrStartOnlyKeys, in order (empty:
+// the key is missing), so a change of one can be logged and left for the
+// next launch.
+inline constexpr std::array<const wchar_t*, 17> kOfxrStartOnlyKeys{
+    L"enabled", L"backend", L"motion_vectors", L"d3d11_bridge",
+    L"deep_pipeline", L"pipelined_deep_hold", L"async_arm",
+    L"adaptive_cadence", L"hud_symbology", L"cockpit_mask", L"cockpit_depth",
+    L"dcs_motion", L"smooth_cursor", L"cursor_templates", L"diag_vram",
+    L"visibility_mask", L"parallel_eye_synthesis"};
+struct OfxrSectionValues {
+    bool found{};
+    ConfiguredNvidiaOptions nvidia{};
+    std::uint32_t occlusion_aware{};
+    std::array<std::wstring, kOfxrStartOnlyKeys.size()> start_only{};
+};
+// `section`: GetPrivateProfileSectionW's buffer (key=value lines, each ended
+// by a NUL). Comment lines (';', '#') are skipped; the first of a repeated
+// key counts, as GetPrivateProfileStringW takes it.
+[[nodiscard]] OfxrSectionValues parse_ofxr_section(std::wstring_view section);
+[[nodiscard]] OfxrSectionValues read_ofxr_section(
     const std::filesystem::path& module_directory) noexcept;
 
 [[nodiscard]] bool register_manifest(

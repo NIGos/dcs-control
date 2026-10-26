@@ -753,6 +753,28 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     R110 held one prime 210 ms at 1X with no layer wait in it (frame_hold
     //     pacing 1 us, fence waits 0).
     slow_step,
+    // DCS Control (0066): ofxr_bridge.ini changed while a session runs
+    // (embedded::LiveIniWatcher, its own thread, every 250 ms by the file's
+    // time and size). One record per change:
+    //   result=1, optical flow keys taken in live: a= the new values, b= the
+    //     old (embedded::live_flow_code: preset 0 slow, 1 medium, 2 fast in
+    //     bits 0-7; nvidia_input_scale in percent, 100, 75 or 50, in bits
+    //     8-15; nvidia_bidirectional bit 16; nvidia_occlusion_aware bits
+    //     24-31); c= the keys that changed in bits 0-7 (1 nvidia_preset, 2
+    //     nvidia_input_scale, 4 nvidia_bidirectional, 8
+    //     nvidia_occlusion_aware) and the control revision from bit 32. Each
+    //     session then rebuilds its synthesis on its next xrEndFrame
+    //     (apply_embedded_control): an embedded_configuration record with
+    //     a= that revision follows, its result the rebuild's.
+    //   result=2, start-only keys differ from what the session started with
+    //     (or are back to it, c=0): c= implicit_layer::kOfxrStartOnlyKeys,
+    //     bit i (1 enabled, 2 backend, 4 motion_vectors, 8 d3d11_bridge, 16
+    //     deep_pipeline, 32 pipelined_deep_hold, 64 async_arm, 128
+    //     adaptive_cadence, 256 hud_symbology, 512 cockpit_mask, 1024
+    //     cockpit_depth, 2048 dcs_motion, 4096 smooth_cursor, 8192
+    //     cursor_templates, 16384 diag_vram, 32768 visibility_mask, 65536
+    //     parallel_eye_synthesis). Not applied: they wait for the next launch.
+    live_settings,
 };
 
 struct BridgeFlightToken {

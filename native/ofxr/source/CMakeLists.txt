@@ -864,6 +864,16 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> d3d11 ${marker})
             set_tests_properties(xrfg_layer_marker_d3d11_${marker} PROPERTIES TIMEOUT 30)
         endforeach()
+        # DCS Control (0066): ofxr_bridge.ini's optical flow keys rewritten
+        # while generation runs (D3D12 on WARP, the D3D11 bridge, DCS's
+        # flight-simulator frame overlap): taken in on the watcher's thread,
+        # rebuilt by the frame thread, backend left for the next launch, the
+        # ini never written by the layer, one live_settings record each.
+        foreach(mode inline d3d11 flight)
+            add_test(NAME xrfg_live_flow_ini_${mode} COMMAND xrfg_layer_manual_disarm_tests
+                $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> ${mode} live-ini)
+            set_tests_properties(xrfg_live_flow_ini_${mode} PROPERTIES TIMEOUT 30)
+        endforeach()
         add_test(
             NAME xrfg_layer_call_chain
             COMMAND xrfg_layer_call_chain

@@ -1863,6 +1863,89 @@ void test_ini() {
     std::cout << "cockpit mask: [ofxr] cockpit_mask and nvidia_occlusion_aware=1 read\n";
 }
 
+// DCS Control (0066): the [ofxr] section in one read (the live watcher's)
+// gives what the per-key readers give for the same file, ANSI or UTF-16 with
+// a BOM (DCS Control's), comments and spacing included; a missing file or
+// section gives nothing to take in; start-only keys come back as their text.
+void test_live_ini_section() {
+    using xrfg::implicit_layer::ConfiguredNvidiaInputScale;
+    using xrfg::implicit_layer::ConfiguredNvidiaPerformancePreset;
+    const auto directory = std::filesystem::temp_directory_path() /
+        (L"ofxr-live-ini-" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::create_directories(directory);
+    const auto path = directory / L"ofxr_bridge.ini";
+    const auto write = [&](const char* text) { std::ofstream(path, std::ios::trunc) << text; };
+    const auto write_utf16 = [&](const wchar_t* text) {
+        std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+        stream.write("\xFF\xFE", 2);
+        stream.write(reinterpret_cast<const char*>(text),
+            static_cast<std::streamsize>(std::wcslen(text) * sizeof(wchar_t)));
+    };
+    const auto same_as_readers = [&](const char* what) {
+        const auto section = xrfg::implicit_layer::read_ofxr_section(directory);
+        const auto options = xrfg::implicit_layer::read_nvidia_options(directory);
+        require(section.found, what);
+        require(section.nvidia.preset == options.preset && section.nvidia.input_scale == options.input_scale &&
+                section.nvidia.bidirectional == options.bidirectional &&
+                section.occlusion_aware == xrfg::implicit_layer::read_nvidia_occlusion_aware(directory),
+            what);
+        return section;
+    };
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    require(!xrfg::implicit_layer::read_ofxr_section(directory).found, "live ini: a missing file gives nothing");
+    require(!xrfg::implicit_layer::read_ofxr_section({}).found, "live ini: no directory gives nothing");
+    write("[overlay]\nposition=off\n");
+    require(!xrfg::implicit_layer::read_ofxr_section(directory).found, "live ini: no [ofxr] section gives nothing");
+    // DCS Control's layout: comments between the keys, one naming another value.
+    write("[ofxr]\nenabled=1\n; nvidia_preset=slow nvidia_input_scale=100\nbackend=nvidia\nnvidia_preset=fast\n"
+          "nvidia_input_scale=75\nnvidia_bidirectional=1\nnvidia_occlusion_aware=0\nhud_symbology=1\n"
+          "[diagnostics]\nlogging_enabled=1\n");
+    auto section = same_as_readers("live ini: as the readers (fast, 75, bidirectional)");
+    require(section.nvidia.preset == ConfiguredNvidiaPerformancePreset::fast &&
+            section.nvidia.input_scale == ConfiguredNvidiaInputScale::three_quarter && section.nvidia.bidirectional &&
+            section.occlusion_aware == 0,
+        "live ini: fast, 75, bidirectional, occlusion 0");
+    require(section.start_only[0] == L"1" && section.start_only[1] == L"nvidia" && section.start_only[8] == L"1" &&
+            section.start_only[2].empty(),
+        "live ini: start-only keys as text, missing ones empty");
+    // Spacing, case, an unusable scale (full, as the reader), occlusion 1.
+    write("[OFXR]\n  NVIDIA_PRESET = Slow \nnvidia_input_scale = 60\nnvidia_bidirectional=0\nnvidia_occlusion_aware=1\n");
+    section = same_as_readers("live ini: as the readers (spacing, 60)");
+    require(section.nvidia.preset == ConfiguredNvidiaPerformancePreset::slow &&
+            section.nvidia.input_scale == ConfiguredNvidiaInputScale::full && section.occlusion_aware == 1,
+        "live ini: slow, an unusable scale is full, occlusion 1");
+    // Missing keys: the readers' defaults (medium, 50, one-way, 0); occlusion 2 is 0.
+    write("[ofxr]\nnvidia_occlusion_aware=2\nnvidia_input_scale=x\n");
+    section = same_as_readers("live ini: as the readers (defaults)");
+    require(section.nvidia.preset == ConfiguredNvidiaPerformancePreset::medium &&
+            section.nvidia.input_scale == ConfiguredNvidiaInputScale::full && !section.nvidia.bidirectional &&
+            section.occlusion_aware == 0,
+        "live ini: defaults; a text scale reads 0 (full), occlusion 2 reads 0");
+    write("[ofxr]\nenabled=1\n");
+    section = same_as_readers("live ini: as the readers (no flow keys)");
+    require(section.nvidia.input_scale == ConfiguredNvidiaInputScale::half, "live ini: a missing scale is 50");
+    // UTF-16 LE with a BOM, as DCS Control writes it.
+    write_utf16(L"[ofxr]\r\nbackend=fidelityfx\r\nnvidia_preset=medium\r\nnvidia_input_scale=50\r\n"
+                L"nvidia_bidirectional=1\r\nnvidia_occlusion_aware=1\r\ncursor_templates=C:\\DCS W\u00e9rld\\bin\r\n");
+    section = same_as_readers("live ini: as the readers (UTF-16)");
+    require(section.nvidia.input_scale == ConfiguredNvidiaInputScale::half && section.nvidia.bidirectional &&
+            section.occlusion_aware == 1 && section.start_only[1] == L"fidelityfx" &&
+            section.start_only[13] == L"C:\\DCS W\u00e9rld\\bin",
+        "live ini: UTF-16 values, a non-ASCII path kept");
+    // The parser alone: the first of a repeated key, quotes, '#' comments.
+    static constexpr wchar_t buffer[] = L"nvidia_preset=fast\0nvidia_preset=slow\0# nvidia_input_scale=75\0"
+                                        L"nvidia_input_scale=\"75\"\0backend='nvidia'\0=x\0novalue\0";
+    section = xrfg::implicit_layer::parse_ofxr_section(std::wstring_view(buffer, std::size(buffer) - 1));
+    require(section.found && section.nvidia.preset == ConfiguredNvidiaPerformancePreset::fast &&
+            section.start_only[1] == L"nvidia",
+        "live ini: the first repeated key, quotes stripped");
+    require(xrfg::implicit_layer::parse_ofxr_section(std::wstring_view(L"; x=1\0", 6)).found == false,
+        "live ini: comments alone are no section");
+    std::filesystem::remove_all(directory, ignored);
+    std::cout << "cockpit mask: [ofxr] read whole for the live keys, as the readers\n";
+}
+
 // DCS Control (0043): a mask header no longer usable retires the depth and
 // motion sets with the mask's (not kept until the next pairing, none while
 // the export is off), each kept while a copy may still read it, and dropped
@@ -2000,6 +2083,7 @@ void test_inactive_header_keeps_sets(Gpu& gpu) {
 int main() {
     try {
         test_ini();
+        test_live_ini_section(); // DCS Control (0066)
         test_parallax_and_focus_math(); // DCS Control (0034)
         test_rects_and_motion_backoff(); // DCS Control (0040)
         Gpu gpu;

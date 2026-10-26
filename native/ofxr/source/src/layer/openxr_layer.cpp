@@ -1170,6 +1170,7 @@ struct SessionState {
         // Its thread reports into adaptive_controller; stop it first.
         readiness_probe.reset();
         gpu_stats.reset(); // DCS VR Control (0007)
+        live_ini.reset(); // DCS Control (0066): its thread stopped and joined
         xrfg::embedded::detach(control_id);
         if (presenter_pace_timer != nullptr) {
             CloseHandle(presenter_pace_timer);
@@ -1192,6 +1193,9 @@ struct SessionState {
     std::shared_ptr<Dispatch> dispatch;
     xrfg::implicit_layer::ManualArmControl manual_control;
     std::uint64_t control_id{xrfg::embedded::attach()};
+    // DCS Control (0066): follows ofxr_bridge.ini's optical flow keys while
+    // the session runs (made at xrCreateSession, before the first snapshot).
+    std::unique_ptr<xrfg::embedded::LiveIniWatcher> live_ini;
     std::uint64_t control_revision{}; // frame_call_mutex
     bool control_reconfigure_required{};
     std::atomic<bool> menu_enabled{true};
@@ -4820,7 +4824,10 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
                 inputs.nvidia_options.preset != session->nvidia_options.preset ||
                 inputs.nvidia_options.input_scale != session->nvidia_options.input_scale ||
                 inputs.nvidia_options.bidirectional !=
-                    session->nvidia_options.bidirectional) {
+                    session->nvidia_options.bidirectional ||
+                // DCS Control (0066): and the live one.
+                inputs.nvidia_options.occlusion_aware !=
+                    session->nvidia_options.occlusion_aware) {
                 taken = SUCCEEDED(generation->synthesizer->reconfigure(
                     wanted, session->nvidia_options));
             }
@@ -5911,6 +5918,15 @@ XrResult layer_create_session_impl(
     }
 
     auto state = std::make_shared<SessionState>(dispatch);
+    // DCS Control (0066): the ini's optical flow keys as they are now (a
+    // later session in the same process included: the control's settings
+    // were read once, at the first), then followed on the watcher's thread.
+    // Made before the session reads the rest of the ini below, so a
+    // start-only key's baseline is the one this session starts with.
+    try {
+        state->live_ini = std::make_unique<xrfg::embedded::LiveIniWatcher>(current_layer_directory());
+    } catch (...) {
+    }
     const auto initial_control = xrfg::embedded::snapshot();
     state->optical_flow_backend = static_cast<xrfg::D3D12OpticalFlowBackend>(initial_control.desired.backend);
     state->nvidia_options = {
@@ -15285,7 +15301,10 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     const xrfg::D3D12NvidiaOpticalFlowOptions options{
         static_cast<xrfg::D3D12NvidiaPerformancePreset>(control.desired.preset),
         static_cast<xrfg::D3D12NvidiaInputScale>(control.desired.scale), control.desired.backward,
-        state->nvidia_options.occlusion_aware, // DCS Control (0030): the session's
+        // DCS Control (0030): the session's; DCS Control (0066): or the ini's,
+        // once taken in live (a shader flag only: the rebuild below takes it).
+        control.occlusion_aware >= 0 ? static_cast<std::uint32_t>(control.occlusion_aware)
+                                     : state->nvidia_options.occlusion_aware,
         state->nvidia_options.cockpit_mask, // DCS Control (0031): the session's
         state->nvidia_options.cockpit_parallax_limit_pixels, // DCS Control (0034): the session's
         state->nvidia_options.cockpit_depth, // DCS Control (0035): the session's
@@ -15294,7 +15313,8 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||
-        options.bidirectional != state->nvidia_options.bidirectional;
+        options.bidirectional != state->nvidia_options.bidirectional ||
+        options.occlusion_aware != state->nvidia_options.occlusion_aware; // DCS Control (0066)
     // Enumeration is excluded by frame_call_mutex, so newly created contexts
     // also see this tuple. A partial failure remains bypass, never mixed flow.
     state->optical_flow_backend = backend;

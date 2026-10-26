@@ -1,5 +1,7 @@
 #pragma once
 #include <cstdint>
+#include <filesystem>
+#include <memory>
 
 namespace xrfg::embedded {
 // CPU-only interface: no NGX/FFX structures cross the host/backend ABI boundary.
@@ -18,6 +20,11 @@ struct Snapshot {
     std::uint64_t revision{1};
     unsigned sessions{}, pending{}, bypass{}, ready{}, errors{};
     long last_error{};
+    // DCS Control (0066): `[ofxr] nvidia_occlusion_aware` as last taken in
+    // live (0 or 1); -1 while nothing has been, when each session keeps the
+    // value it read at its start. Not in Settings: the provider ABI's
+    // requests carry no such field, and one must not reset it.
+    std::int32_t occlusion_aware{-1};
 };
 Snapshot snapshot();
 bool request(Settings settings); // persists only owned keys; false means INI write failed
@@ -28,4 +35,54 @@ bool logging_setting();
 bool set_logging_setting(bool enabled); // next process: logger is initialized once
 int overlay_setting();
 bool set_overlay_setting(int position); // existing overlay polls its INI live
+
+// DCS Control (0066): the optical flow keys of ofxr_bridge.ini a running
+// session follows. DCS Control writes them while DCS runs (temporary file and
+// rename); adopt_live takes them in without writing the ini, bumps the
+// revision when one differs, and every session's apply_embedded_control then
+// rebuilds its synthesis on its own frame thread, as for a menu request.
+// Backend, enabled and motion_vectors are left as they are: start-only.
+struct LiveFlow {
+    int preset{1}; // as Settings::preset
+    int scale{2}; // as Settings::scale
+    bool backward{};
+    std::uint32_t occlusion_aware{}; // 0 or 1
+    bool operator==(const LiveFlow&) const = default;
+};
+// Bits of LiveAdoption::keys (and of the live_settings record's c).
+inline constexpr std::uint32_t kLivePreset = 1U;
+inline constexpr std::uint32_t kLiveScale = 2U;
+inline constexpr std::uint32_t kLiveBidirectional = 4U;
+inline constexpr std::uint32_t kLiveOcclusion = 8U;
+struct LiveAdoption {
+    std::uint32_t keys{}; // what differed; 0: nothing taken in
+    LiveFlow before{}, after{};
+    std::uint64_t revision{};
+};
+// `first`: the occlusion value only sets the baseline, no change (each session
+// already read the same file at its start).
+LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+// The live_settings record's a and b: preset (Settings::preset) in bits 0-7,
+// the input scale in percent (100, 75, 50) in bits 8-15, bidirectional in bit
+// 16, occlusion_aware in bits 24-31.
+[[nodiscard]] std::uint64_t live_flow_code(const LiveFlow& flow) noexcept;
+
+// DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
+// (on the xrCreateSession thread), then every 250 ms on a thread of its own:
+// only when the file's time or size changed, and then the [ofxr] section in
+// one read. Live keys go to adopt_live; a start-only key that differs from
+// what the session started with is logged (live_settings result=2) and left
+// for the next launch. No file IO on a frame or presenter thread. Destroyed
+// (thread stopped and joined, at most one poll) with the session, before the
+// layer can be unloaded, as GpuStatsSampler.
+class LiveIniWatcher final {
+public:
+    explicit LiveIniWatcher(std::filesystem::path module_directory);
+    ~LiveIniWatcher();
+    LiveIniWatcher(const LiveIniWatcher&) = delete;
+    LiveIniWatcher& operator=(const LiveIniWatcher&) = delete;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 }

@@ -1,9 +1,13 @@
 #include "xrfg/embedded_control.hpp"
+#include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/implicit_layer.hpp"
 #include <windows.h>
 #include <map>
 #include <mutex>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
 
 namespace xrfg::embedded {
 namespace {
@@ -19,8 +23,13 @@ const std::filesystem::path& ini() { static auto path = directory() / L"ofxr_bri
 struct Receipt { std::uint64_t revision{}; bool enabled{}; long error{}; };
 struct Control {
     std::mutex mutex;
+    // DCS Control (0066): held around a request's ini writes and a live read
+    // with its adoption, never by a frame thread (snapshot takes only mutex),
+    // so a live read never sees a request's writes half done.
+    std::mutex io_mutex;
     Settings settings;
     std::uint64_t revision{1}, next_id{1};
+    std::int32_t occlusion_aware{-1}; // DCS Control (0066): Snapshot::occlusion_aware
     std::map<std::uint64_t, Receipt> sessions;
     Control() {
         const auto options = implicit_layer::read_nvidia_options(directory());
@@ -43,6 +52,7 @@ constexpr const wchar_t* positions[]{L"off", L"upper_left", L"upper_right", L"lo
 Snapshot snapshot() {
     auto& c = control(); std::scoped_lock lock(c.mutex);
     Snapshot s; s.desired = c.settings; s.revision = c.revision;
+    s.occlusion_aware = c.occlusion_aware; // DCS Control (0066)
     s.sessions = static_cast<unsigned>(c.sessions.size());
     for (auto& [id, r] : c.sessions) {
         if (r.revision != c.revision) ++s.pending;
@@ -56,7 +66,9 @@ bool request(Settings s) {
     if (s.backend < 0 || s.backend > 1 || s.preset < 0 || s.preset > 2 ||
         s.scale < 0 || s.scale > 2 || s.motion_vectors < 0 || s.motion_vectors > 1 ||
         s.frame_generation != 0) return false;
-    auto& c = control(); std::scoped_lock lock(c.mutex);
+    auto& c = control();
+    std::scoped_lock io_lock(c.io_mutex); // DCS Control (0066)
+    std::scoped_lock lock(c.mutex);
     const auto old = c.settings;
     bool ok = true;
     // Do not rewrite diagnostics, comments, or unrelated configuration.
@@ -85,6 +97,140 @@ int overlay_setting() {
     return 2;
 }
 bool set_overlay_setting(int position) { return position >= 0 && position < 5 && write(L"overlay", L"position", positions[position]); }
+
+// DCS Control (0066).
+LiveAdoption adopt_live(const LiveFlow& flow, bool first) {
+    LiveAdoption result;
+    if (flow.preset < 0 || flow.preset > 2 || flow.scale < 0 || flow.scale > 2 || flow.occlusion_aware > 1U)
+        return result;
+    auto& c = control(); std::scoped_lock lock(c.mutex);
+    result.before = {c.settings.preset, c.settings.scale, c.settings.backward,
+        c.occlusion_aware >= 0 || !first ? static_cast<std::uint32_t>(std::max(c.occlusion_aware, 0))
+                                         : flow.occlusion_aware};
+    result.after = flow;
+    if (result.before.preset != flow.preset) result.keys |= kLivePreset;
+    if (result.before.scale != flow.scale) result.keys |= kLiveScale;
+    if (result.before.backward != flow.backward) result.keys |= kLiveBidirectional;
+    if (result.before.occlusion_aware != flow.occlusion_aware) result.keys |= kLiveOcclusion;
+    c.occlusion_aware = static_cast<std::int32_t>(flow.occlusion_aware);
+    if (result.keys != 0) {
+        c.settings.preset = flow.preset;
+        c.settings.scale = flow.scale;
+        c.settings.backward = flow.backward;
+        ++c.revision;
+    }
+    result.revision = c.revision;
+    return result;
+}
+
+std::uint64_t live_flow_code(const LiveFlow& flow) noexcept {
+    constexpr std::uint64_t percent[]{100, 75, 50};
+    return static_cast<std::uint64_t>(flow.preset & 0xFF) |
+        (flow.scale >= 0 && flow.scale <= 2 ? percent[flow.scale] << 8 : 0ULL) |
+        (flow.backward ? 1ULL << 16 : 0ULL) |
+        (static_cast<std::uint64_t>(flow.occlusion_aware & 0xFFU) << 24);
+}
+
+namespace {
+LiveFlow live_flow_of(const implicit_layer::OfxrSectionValues& values) noexcept {
+    return {static_cast<int>(values.nvidia.preset), static_cast<int>(values.nvidia.input_scale),
+        values.nvidia.bidirectional, values.occlusion_aware};
+}
+}
+
+struct LiveIniWatcher::Impl {
+    std::filesystem::path directory, ini;
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool stop{};
+    std::thread thread;
+    // The poll thread's own, after the constructor.
+    bool stamped{};
+    FILETIME last_write{};
+    std::uint64_t last_size{};
+    bool baseline_known{};
+    std::array<std::wstring, implicit_layer::kOfxrStartOnlyKeys.size()> baseline{};
+    std::uint32_t start_only_logged{};
+
+    void poll(bool first) noexcept {
+        try {
+            WIN32_FILE_ATTRIBUTE_DATA data{};
+            if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &data)) return;
+            const std::uint64_t size =
+                (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+            if (stamped && CompareFileTime(&data.ftLastWriteTime, &last_write) == 0 && size == last_size) return;
+            auto& c = control();
+            implicit_layer::OfxrSectionValues values;
+            LiveAdoption adoption;
+            {
+                std::scoped_lock io_lock(c.io_mutex);
+                values = implicit_layer::read_ofxr_section(directory);
+                // No section (a file being written in place): read again next time.
+                if (!values.found) return;
+                adoption = adopt_live(live_flow_of(values), first);
+            }
+            stamped = true;
+            last_write = data.ftLastWriteTime;
+            last_size = size;
+            if (adoption.keys != 0) {
+                // live_settings result=1 (bridge_flight_logger.hpp).
+                bridge_flight_logger().event(BridgeFlightOperation::live_settings, 1,
+                    live_flow_code(adoption.after), live_flow_code(adoption.before),
+                    static_cast<std::uint64_t>(adoption.keys) | (adoption.revision << 32));
+            }
+            if (!baseline_known) {
+                baseline = values.start_only;
+                baseline_known = true;
+                return;
+            }
+            std::uint32_t differing = 0;
+            for (std::size_t i = 0; i < baseline.size(); ++i) {
+                if (_wcsicmp(baseline[i].c_str(), values.start_only[i].c_str()) != 0) differing |= 1U << i;
+            }
+            if (differing != start_only_logged) {
+                // live_settings result=2 (bridge_flight_logger.hpp).
+                start_only_logged = differing;
+                bridge_flight_logger().event(BridgeFlightOperation::live_settings, 2, 0, 0, differing);
+            }
+        } catch (...) {
+        }
+    }
+
+    void run() noexcept {
+        std::unique_lock lock(mutex);
+        while (!wake.wait_for(lock, std::chrono::milliseconds(250), [this] { return stop; })) {
+            lock.unlock();
+            poll(false);
+            lock.lock();
+        }
+    }
+};
+
+LiveIniWatcher::LiveIniWatcher(std::filesystem::path module_directory) {
+    try {
+        if (module_directory.empty()) return;
+        auto impl = std::make_unique<Impl>();
+        impl->directory = std::move(module_directory);
+        impl->ini = impl->directory / L"ofxr_bridge.ini";
+        // The values as the session starts (and, in a later session of the
+        // same process, what changed since the first one).
+        impl->poll(true);
+        impl->thread = std::thread([raw = impl.get()] { raw->run(); });
+        impl_ = std::move(impl);
+    } catch (...) {
+        impl_.reset(); // no thread: the session keeps its start values
+    }
+}
+
+LiveIniWatcher::~LiveIniWatcher() {
+    if (!impl_) return;
+    {
+        std::scoped_lock lock(impl_->mutex);
+        impl_->stop = true;
+    }
+    impl_->wake.notify_all();
+    if (impl_->thread.joinable()) impl_->thread.join();
+}
 }
 
 // Private, versioned POD ABI for the combined-module host regression harness.

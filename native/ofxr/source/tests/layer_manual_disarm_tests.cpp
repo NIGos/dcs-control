@@ -2,6 +2,7 @@
 #include "layer_call_chain.cpp"
 #undef main
 #include "xrfg/implicit_layer.hpp"
+#include "xrfg/provider_api.hpp" // DCS Control (0066): the control snapshot
 #include <filesystem>
 
 // Read the runtime-facing D3D11 textures, after publication/retirement, not the
@@ -38,7 +39,11 @@ std::array<std::size_t, 2> marker_pixels(
 int main(int argc, char** argv) {
     if (argc != 3 && argc != 4) return 1;
     const std::string mode = argv[2];
-    const std::string marker_mode = argc == 4 ? argv[3] : "";
+    // DCS Control (0066): "live-ini" rewrites ofxr_bridge.ini's optical flow
+    // keys (and the start-only backend) while generation runs, then disarms
+    // as the other modes do.
+    const bool live_ini = argc == 4 && std::string(argv[3]) == "live-ini";
+    const std::string marker_mode = argc == 4 && !live_ini ? argv[3] : "";
     if (!marker_mode.empty() && (mode != "d3d11" ||
         (marker_mode != "on" && marker_mode != "off" && marker_mode != "hidden"))) return 1;
     g_flight_simulator_mode = mode == "flight";
@@ -73,7 +78,7 @@ int main(int argc, char** argv) {
         {
             std::ofstream ini(root / L"ofxr_bridge.ini");
             ini << "[ofxr]\nbackend=fidelityfx\ncontrol_event=" << ascii_control
-                << "\n[diagnostics]\nlogging_enabled=" << (marker_mode == "on" || marker_mode == "hidden" ? 1 : 0)
+                << "\n[diagnostics]\nlogging_enabled=" << (marker_mode == "on" || marker_mode == "hidden" || live_ini ? 1 : 0)
                 << "\n[overlay]\nposition=" << (!marker_mode.empty() && marker_mode != "hidden" ? "upper_right" : "off") << '\n';
         }
         require(g_d3d11_interop_mode ? initialize_d3d11() : initialize_d3d12(), "initialize GPU fixture");
@@ -217,6 +222,80 @@ int main(int argc, char** argv) {
         require(g_synthetic_release_calls.load() > 0, "generation active before Disarm");
         if (g_steamvr_presenter_mode || g_flight_simulator_mode)
             require(current.predictedDisplayPeriod == kFakeDisplayPeriod * 2, "presenter active before Disarm");
+        std::string live_ini_written; // DCS Control (0066)
+        if (live_ini) {
+            // As DCS Control writes it while DCS runs: a whole new file renamed
+            // over the old. The flow keys change, and backend (start-only),
+            // which must stay FidelityFX (WARP has no NVIDIA flow anyway).
+            using SnapshotFunction = int (*)(OFXR_ControlSnapshotV1*);
+            const auto control_snapshot =
+                reinterpret_cast<SnapshotFunction>(GetProcAddress(module, "OFXR_GetControlSnapshotV1"));
+            require(control_snapshot != nullptr, "control snapshot export");
+            OFXR_ControlSnapshotV1 before{};
+            require(control_snapshot(&before) != 0, "control snapshot before");
+            require(before.desired.preset == 1 && before.desired.scale == 2 && before.desired.backward == 0 &&
+                    before.desired.backend == 0 && before.revision == 1,
+                "live ini: the start values (medium, 50, one-way, FidelityFX)");
+            {
+                std::ostringstream text;
+                text << "[ofxr]\nbackend=nvidia\ncontrol_event=" << ascii_control
+                     << "\nnvidia_preset=fast\nnvidia_input_scale=75\nnvidia_bidirectional=1\n"
+                        "nvidia_occlusion_aware=1\n[diagnostics]\nlogging_enabled=1\n[overlay]\nposition=off\n";
+                live_ini_written = text.str();
+                const auto temporary = root / L"ofxr_bridge.ini.tmp";
+                { std::ofstream(temporary, std::ios::binary | std::ios::trunc) << live_ini_written; }
+                require(MoveFileExW(temporary.c_str(), (root / L"ofxr_bridge.ini").c_str(),
+                            MOVEFILE_REPLACE_EXISTING) != FALSE,
+                    "live ini: replace the ini");
+            }
+            const auto synthetic_before_live = g_synthetic_release_calls.load();
+            OFXR_ControlSnapshotV1 after{};
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            bool taken = false;
+            while (!taken && std::chrono::steady_clock::now() < deadline) {
+                XrFrameState frame{XR_TYPE_FRAME_STATE};
+                if (g_flight_simulator_mode) {
+                    require(XR_SUCCEEDED(begin(session, nullptr)), "live begin");
+                    capture();
+                    require(XR_SUCCEEDED(wait(session, nullptr, &frame)), "live overlapping wait");
+                    submit(current.predictedDisplayTime + kFakeDisplayPeriod);
+                    current = frame;
+                } else {
+                    require(XR_SUCCEEDED(begin(session, nullptr)), "live begin");
+                    capture(); submit(current.predictedDisplayTime);
+                    require(XR_SUCCEEDED(wait(session, nullptr, &current)), "live wait");
+                }
+                require(wait_for_queue_idle(), "live GPU retirement");
+                require(control_snapshot(&after) != 0, "control snapshot after");
+                // Taken in, and every session applied that revision.
+                taken = after.revision > before.revision && after.pending == 0;
+            }
+            require(taken, "live ini: the flow keys were taken in and applied within 5 s");
+            require(after.desired.preset == 2 && after.desired.scale == 1 && after.desired.backward == 1,
+                "live ini: fast, 75, bidirectional");
+            require(after.desired.backend == 0 && after.desired.enabled == 1, "live ini: backend is start-only");
+            require(after.errors == 0 && after.ready == 1, "live ini: the rebuild succeeded, generation on");
+            require(after.revision == before.revision + 1, "live ini: one revision for one change");
+            for (int i = 0; i < 6; ++i) {
+                if (g_flight_simulator_mode) {
+                    XrFrameState frame{XR_TYPE_FRAME_STATE};
+                    require(XR_SUCCEEDED(begin(session, nullptr)), "rebuilt begin");
+                    capture();
+                    require(XR_SUCCEEDED(wait(session, nullptr, &frame)), "rebuilt overlapping wait");
+                    submit(current.predictedDisplayTime + kFakeDisplayPeriod);
+                    current = frame;
+                } else {
+                    require(XR_SUCCEEDED(begin(session, nullptr)), "rebuilt begin");
+                    capture(); submit(current.predictedDisplayTime);
+                    require(XR_SUCCEEDED(wait(session, nullptr, &current)), "rebuilt wait");
+                }
+                require(wait_for_queue_idle(), "rebuilt GPU retirement");
+            }
+            require(g_synthetic_release_calls.load() > synthetic_before_live, "live ini: synthesis goes on after the rebuild");
+            std::ifstream read_back(root / L"ofxr_bridge.ini", std::ios::binary);
+            const std::string now((std::istreambuf_iterator<char>(read_back)), std::istreambuf_iterator<char>());
+            require(now == live_ini_written, "live ini: the layer did not write the ini");
+        }
 #ifdef XRFG_EMBEDDED_MENU_TEST
         using Request = int (*)(int, int, int, int, int);
         auto menu_request = reinterpret_cast<Request>(GetProcAddress(module, "OFXR_EmbeddedRequestV1"));
@@ -299,6 +378,35 @@ int main(int argc, char** argv) {
     if (instance && destroy_instance) destroy_instance(instance);
     if (module) FreeLibrary(module);
     if (signal) CloseHandle(signal);
+    if (live_ini && result == 0) {
+        // DCS Control (0066): one live_settings record per change (the flow
+        // keys: a= new, b= old, c= keys 15 and revision 2; then the
+        // start-only backend, c=2), and the rebuild's embedded_configuration
+        // for revision 2, in the log the teardown closed.
+        std::string log;
+        std::error_code listing;
+        for (const auto& entry : std::filesystem::directory_iterator(root, listing)) {
+            if (entry.path().filename().wstring().starts_with(L"ofxr-bridge-flight-")) {
+                std::ifstream stream(entry.path(), std::ios::binary);
+                log.append(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+            }
+        }
+        const auto count = [&](const std::string& needle) {
+            std::size_t found = 0;
+            for (auto at = log.find(needle); at != std::string::npos; at = log.find(needle, at + 1)) ++found;
+            return found;
+        };
+        const std::string flow = " op=live_settings result=1 dur_us=0 a=" +
+            std::to_string(2ULL | (75ULL << 8) | (1ULL << 16) | (1ULL << 24)) +
+            " b=" + std::to_string(1ULL | (50ULL << 8)) + " c=" + std::to_string(15ULL | (2ULL << 32)) + "\r\n";
+        if (count(flow) != 1 || count(" op=live_settings result=1 ") != 1 ||
+            count(" op=live_settings result=2 dur_us=0 a=0 b=0 c=2\r\n") != 1 ||
+            count(" op=live_settings result=2 ") != 1 ||
+            count(" op=embedded_configuration result=0 dur_us=0 a=2 ") != 1) {
+            std::cerr << mode << ": live ini: the flight log lacks the live_settings records\n" << log << '\n';
+            result = 1;
+        }
+    }
     std::error_code ignored;
     if (root.is_absolute() && root.filename().wstring().starts_with(L"ofxr-disarm-")) std::filesystem::remove_all(root, ignored);
     if (!result) std::cout << "Live Disarm: " << mode << " passed\n";
