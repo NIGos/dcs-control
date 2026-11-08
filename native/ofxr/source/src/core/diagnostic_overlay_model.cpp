@@ -114,7 +114,8 @@ std::string format_generation_line(const DiagnosticInputs& in, DiagnosticColor& 
     if (!g.enabled) { color = DiagnosticColor::grey; return "Framegen: off"; }
     if (g.budget_exhausted) { color = DiagnosticColor::red; return "Framegen: fallback (swapchain limit)"; }
     std::string text = std::string("Framegen: OFXR ") + (g.nvidia && !g.nvidia_unavailable ? "NVIDIA" : "FidelityFX") +
-        " " + std::to_string(std::clamp<std::uint32_t>(g.multiplier, 2U, 3U)) + "x";
+        // DCS Control (0067): 1x under adaptive cadence (DCS at the full rate, nothing generated).
+        " " + std::to_string(std::clamp<std::uint32_t>(g.multiplier, g.adaptive ? 1U : 2U, 3U)) + "x";
     if (g.adaptive) text += " auto";
     if (g.nvidia_unavailable) text += " (NVIDIA failed)";
     if (!in.generating) {

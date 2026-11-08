@@ -1971,6 +1971,11 @@ struct SessionState {
     std::array<std::uint32_t, 4> cadence_frames_second{};
     std::uint32_t cadence_changes_second{};
     std::atomic<std::uint32_t> cadence_missed_second{0};
+    // DCS Control (0067): the cadence most frames of the last second ended
+    // with (1-3; 0 none yet), for the in-headset panel: under adaptive
+    // cadence frames_per_application_frame stays the 2X shape, so the panel
+    // showed "2x" while frames went out at 3X.
+    std::atomic<std::uint32_t> cadence_shown{0};
     std::chrono::steady_clock::time_point cadence_status_at{};
     // DCS Control (0032): synthesis's own GPU time, which layer_gpu_ns adds
     // to the D3D11 bridge's copies: what 1X frees. Taken by the xrEndFrame
@@ -16624,6 +16629,18 @@ void apply_live_frame_multiplier(
                 } else {
                     state->cadence_missed_second = 0;
                 }
+                // DCS Control (0067): the second's prevailing cadence, for
+                // the panel (ties to the higher; none when no frame ended).
+                {
+                    std::uint32_t shown = 0, most = 0;
+                    for (std::uint32_t level = 1; level <= 3; ++level) {
+                        if (frames[level] != 0 && frames[level] >= most) {
+                            most = frames[level];
+                            shown = level;
+                        }
+                    }
+                    if (shown != 0) state->cadence_shown = shown;
+                }
                 state->cadence_frames_second = {};
                 state->cadence_changes_second = 0;
             }
@@ -17380,8 +17397,13 @@ XrResult layer_end_frame_impl(
         generation.nvidia_unavailable = state->nvidia_backend_unavailable;
         generation.budget_exhausted =
             state->generation_budget_exhausted.load(std::memory_order_acquire);
-        generation.multiplier = state->frames_per_application_frame.load();
-        generation.adaptive = state->adaptive_active.load();
+        // DCS Control (0067): under adaptive cadence, what the frames
+        // actually used over the last second (1X, 2 or 3).
+        const std::uint32_t cadence_shown = state->cadence_running.load()
+            ? state->cadence_shown.load() : 0U;
+        generation.multiplier = cadence_shown != 0
+            ? cadence_shown : state->frames_per_application_frame.load();
+        generation.adaptive = state->adaptive_active.load() || state->cadence_running.load();
         generation.restart_needed = state->generation_restart_needed.load();
         // DCS VR Control (0007): `[ofxr] diag_vram`.
         std::optional<xrfg::VramStatus> vram;
