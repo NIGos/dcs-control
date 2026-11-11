@@ -1498,6 +1498,12 @@ struct CadenceConfig {
     bool one_exit_slow{true};
     std::uint32_t one_exit_sparse_episodes{0};
     Nanoseconds one_exit_sparse_window{10 * kSecond};
+    // DCS Control (0071): the gap that makes two misses at 1X two episodes
+    // (late_episode_gap at 2 and 3), and how many attempts at 1X may fail in
+    // a row before it is not tried again until the scene changes (0: no
+    // limit). See CadencePreference.
+    Nanoseconds one_late_episode_gap{100 * kMillisecond};
+    std::uint32_t one_max_failed{0};
 };
 
 // DCS Control (0070): how readily adaptive cadence passes frames through
@@ -1520,9 +1526,28 @@ struct CadenceConfig {
 //   steady    0032 as it was: enter at 0.80 of the period, leave over 0.95
 //             or on 2 missed-slot episodes within a second.
 //   balanced  enter at 1.10 (the estimate's excess over a real 0.9 or so);
-//             leave on 2 episodes within a second or 3 within 10 s.
-//   rate      enter at 1.25 (what may hold at all); leave on 2 episodes
-//             within a second only.
+//             leave on 3 episodes within a second or 5 within 10 s.
+//   rate      enter at 1.25 (what may hold at all); leave on 3 episodes
+//             within a second or 10 within 10 s.
+//
+// DCS Control (0071), from the first flights of 0070 (same view, 150 s each):
+//   - Smoothness buffer off, balanced: 1X held 28 s, 4 s and 17 s at a clean
+//     90 (no application frame over 16 ms, 4.5 ms of each period spent
+//     waiting in xrEndFrame) and was left each time on one hiccup of the
+//     runtime's own - its xrWaitFrame taking two periods twice, 165-210 ms
+//     apart - which 0070 read as two episodes within a second. Each exit
+//     then cost 30 s and more of 2 (the failed attempt's backoff). The
+//     application without the layer has the same hiccups and nobody counts
+//     them. So at 1X under these two preferences misses within 250 ms are one
+//     episode (one_late_episode_gap), and the counts are the ones above: a
+//     hiccup or two stay, a run of misses leaves within a second.
+//   - Smoothness buffer on (`pipelined_deep_hold`): the application ran at
+//     87 a second at 1X, unheld (xrEndFrame 0.5 ms), drifted past the 1X
+//     deadline and had a slot re-presented (407) every 100-270 ms: 1X does
+//     not hold there, and it was tried again at 30, 60, 120 s for a second
+//     or two of repeats each. An attempt that fails is now final sooner:
+//     balanced gives up after 3 failed in a row, rate after 6, until the
+//     scene changes (one_max_failed); steady retries as before.
 enum class CadencePreference : std::uint32_t { steady = 0, balanced = 1, rate = 2 };
 
 [[nodiscard]] constexpr CadencePreference cadence_preference_from(
@@ -1538,10 +1563,17 @@ enum class CadencePreference : std::uint32_t { steady = 0, balanced = 1, rate = 
     if (preference == CadencePreference::balanced) {
         config.one_enter_fraction = 1.10;
         config.one_exit_slow = false;
-        config.one_exit_sparse_episodes = 3;
+        config.one_exit_episodes = 3;        // 0071
+        config.one_exit_sparse_episodes = 5; // 0071: was 3
+        config.one_late_episode_gap = 250 * kMillisecond;
+        config.one_max_failed = 3;
     } else if (preference == CadencePreference::rate) {
         config.one_enter_fraction = 1.25;
         config.one_exit_slow = false;
+        config.one_exit_episodes = 3;         // 0071
+        config.one_exit_sparse_episodes = 10; // 0071
+        config.one_late_episode_gap = 250 * kMillisecond;
+        config.one_max_failed = 6;
     }
     return config;
 }
@@ -1612,6 +1644,12 @@ public:
 
     [[nodiscard]] std::uint32_t level() const noexcept { return level_; }
     [[nodiscard]] Nanoseconds backoff() const noexcept { return backoff_; }
+    // DCS Control (0071): 1X failed one_max_failed times in a row and is
+    // not tried again until the scene changes.
+    [[nodiscard]] bool one_given_up() const noexcept {
+        return config_.one_max_failed != 0 &&
+            failed_in_row_ >= config_.one_max_failed;
+    }
     [[nodiscard]] Nanoseconds one_allowed_at() const noexcept {
         return one_allowed_at_;
     }
@@ -1656,6 +1694,8 @@ private:
     Nanoseconds one_entered_at_{-1};
     Nanoseconds one_allowed_at_{};
     Nanoseconds backoff_{};
+    // DCS Control (0071): attempts at 1X failed in a row (one_max_failed).
+    std::uint32_t failed_in_row_{};
     bool three_allowed_{true}; // DCS Control (0034)
 };
 

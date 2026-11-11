@@ -2777,45 +2777,127 @@ void cadence_preference_tests() {
             "rate: 1.2 periods is tried");
     }
     {
-        // Sparse misses at 1X - one every three seconds, never two within a
-        // second: balanced leaves at the third within ten seconds (a failed
-        // attempt: the backoff), rate stays.
+        // DCS Control (0071). At 1X: frames of 97% of the period until `at`,
+        // then a miss; and misses every `step` for `span`.
+        const auto run_to = [](CadenceSim& sim, Nanoseconds at) {
+            while (sim.now < at) {
+                sim.frame(10'800'000, 9'500'000, 0);
+            }
+        };
+        const auto miss_at = [&](CadenceSim& sim, Nanoseconds at) {
+            run_to(sim, at);
+            sim.controller.add_late(sim.now, 1);
+            sim.frame(10'800'000, 9'500'000, 0);
+        };
+        const auto enter = [](CadenceSim& sim) {
+            const Nanoseconds entered = sim.until(
+                CadenceEvent::one_entered, 30'000, kHoldCpu, kHoldGpu, kHoldSynthesis);
+            require(entered >= 0, "preference: entered");
+            return entered;
+        };
+        // The flown hiccup (Smoothness buffer off, 0070): the runtime's wait
+        // two periods long twice, 180 ms apart, and again five seconds on.
+        // One episode each under balanced and rate: 1X stays. Under steady
+        // (light frames: its own entry) they are two within a second: left.
         CadenceSim balanced(cadence_config_for(CadencePreference::balanced));
         CadenceSim rate(cadence_config_for(CadencePreference::rate));
         for (CadenceSim* sim : {&balanced, &rate}) {
-            const Nanoseconds entered = sim->until(
-                CadenceEvent::one_entered, 1000, kHoldCpu, kHoldGpu, kHoldSynthesis);
-            require(entered >= 0, "sparse: entered");
-            for (int miss = 0; miss < 3; ++miss) {
-                const Nanoseconds at = entered + (2 + 3 * miss) * kSecond;
-                while (sim->now < at) {
-                    sim->frame(10'800'000, 9'500'000, 0);
-                }
-                sim->controller.add_late(sim->now, 1);
-                sim->frame(10'800'000, 9'500'000, 0);
+            const Nanoseconds entered = enter(*sim);
+            for (int hiccup = 0; hiccup < 2; ++hiccup) {
+                miss_at(*sim, entered + (5 + 5 * hiccup) * kSecond);
+                miss_at(*sim, entered + (5 + 5 * hiccup) * kSecond + 180 * kMillisecond);
+            }
+            run_to(*sim, entered + 14 * kSecond);
+            require(sim->controller.level() == 1 && sim->events.size() == 1,
+                "balanced and rate: a hiccup of two misses 180 ms apart stays");
+        }
+        {
+            CadenceSim steady;
+            const Nanoseconds entered = enter_one(steady);
+            while (steady.now < entered + 5 * kSecond) {
+                steady.frame(kOneCpu, kOneGpu - kOneSynthesis, 0);
+            }
+            steady.controller.add_late(steady.now, 1);
+            steady.frame(kOneCpu, kOneGpu - kOneSynthesis, 0);
+            steady.controller.add_late(steady.now + 180 * kMillisecond, 1);
+            for (int index = 0; index < 60; ++index) {
+                steady.frame(kOneCpu, kOneGpu - kOneSynthesis, 0);
+            }
+            require(steady.controller.level() == 2 &&
+                    steady.events.back().event == CadenceEvent::one_left_late,
+                "steady: the same hiccup leaves, as before");
+        }
+        // One miss every 1.5 s from here: balanced leaves at the fifth within
+        // ten seconds; rate (ten) stays.
+        const Nanoseconds sparse_from = balanced.now + 12 * kSecond;
+        for (CadenceSim* sim : {&balanced, &rate}) {
+            for (int miss = 0; miss < 6 && sim->controller.level() == 1; ++miss) {
+                miss_at(*sim, sparse_from + miss * 1500 * kMillisecond);
             }
         }
         require(balanced.controller.level() == 2 &&
                 balanced.events.back().event == CadenceEvent::one_left_late &&
-                balanced.controller.backoff() == 30 * kSecond,
-            "balanced: three episodes in ten seconds leave, and back off");
+                balanced.now >= sparse_from + 6 * kSecond,
+            "balanced: five episodes in ten seconds leave, not four");
         require(rate.controller.level() == 1 && rate.events.size() == 1,
-            "rate: sparse misses stay");
-        // Two episodes within a second leave under rate as well.
-        rate.controller.add_late(rate.now, 1);
-        rate.frame(10'800'000, 9'500'000, 0);
-        rate.controller.add_late(rate.now + 300 * kMillisecond, 1);
-        for (int index = 0; index < 60; ++index) {
-            rate.frame(10'800'000, 9'500'000, 0);
+            "rate: a miss every 1.5 s stays");
+        // The flown run of misses (Smoothness buffer on, 0070): a slot
+        // re-presented every 120 ms. Both leave within a second.
+        for (CadenceSim* sim : {&balanced, &rate}) {
+            if (sim->controller.level() != 1) {
+                enter(*sim);
+            }
+            run_to(*sim, sim->now + 20 * kSecond);
+            const Nanoseconds from = sim->now;
+            for (int miss = 0; miss < 12 && sim->controller.level() == 1; ++miss) {
+                miss_at(*sim, from + miss * 120 * kMillisecond);
+            }
+            require(sim->controller.level() == 2 &&
+                    sim->events.back().event == CadenceEvent::one_left_late &&
+                    sim->now <= from + 1 * kSecond,
+                "balanced and rate: a run of misses leaves within a second");
         }
-        require(rate.controller.level() == 2 &&
-                rate.events.back().event == CadenceEvent::one_left_late,
-            "rate: two episodes in a second leave");
-        // Back at 2, as heavy as before: not tried again inside the backoff.
-        const Nanoseconds left = rate.events.back().one_allowed_at;
-        const Nanoseconds again = rate.until(
-            CadenceEvent::one_entered, 4000, kHoldCpu, kHoldGpu, kHoldSynthesis);
-        require(again >= left, "rate: the next attempt waits for the backoff");
+    }
+    {
+        // DCS Control (0071): an attempt that fails at once, three times in a
+        // row under balanced: 1X is not tried again in this scene, however
+        // light it stays; a scene change allows it again. Steady never gives up.
+        const auto fail = [](CadenceSim& sim) {
+            const Nanoseconds entered = sim.until(
+                CadenceEvent::one_entered, 40'000, kHoldCpu, kHoldGpu, kHoldSynthesis);
+            if (entered < 0) {
+                return false;
+            }
+            for (int miss = 0; miss < 30 && sim.controller.level() == 1; ++miss) {
+                const Nanoseconds at = entered + 1200 * kMillisecond + miss * 120 * kMillisecond;
+                while (sim.now < at) {
+                    sim.frame(10'800'000, 9'500'000, 0);
+                }
+                sim.controller.add_late(sim.now, 1);
+                sim.frame(10'800'000, 9'500'000, 0);
+            }
+            return sim.controller.level() == 2;
+        };
+        CadenceSim balanced(cadence_config_for(CadencePreference::balanced));
+        require(fail(balanced) && !balanced.controller.one_given_up() &&
+                balanced.controller.backoff() == 30 * kSecond,
+            "balanced: the first failed attempt backs off");
+        require(fail(balanced) && !balanced.controller.one_given_up() && fail(balanced) &&
+                balanced.controller.one_given_up(),
+            "balanced: three failed in a row give up");
+        require(balanced.until(CadenceEvent::one_entered, 40'000, kHoldCpu, kHoldGpu,
+                    kHoldSynthesis) < 0 && balanced.controller.level() == 2,
+            "balanced: given up, 1X is not tried again (fifteen minutes of 2)");
+        static_cast<void>(balanced.controller.scene_changed(balanced.now));
+        require(!balanced.controller.one_given_up() &&
+                balanced.until(CadenceEvent::one_entered, 40'000, kHoldCpu, kHoldGpu,
+                    kHoldSynthesis) >= 0,
+            "balanced: a new scene is tried again");
+        CadenceSim rate(cadence_config_for(CadencePreference::rate));
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            require(fail(rate) && !rate.controller.one_given_up(), "rate: five failures retry");
+        }
+        require(fail(rate) && rate.controller.one_given_up(), "rate: the sixth gives up");
     }
 }
 
