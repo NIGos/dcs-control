@@ -2899,6 +2899,32 @@ void cadence_preference_tests() {
         }
         require(fail(rate) && rate.controller.one_given_up(), "rate: the sixth gives up");
     }
+    {
+        // DCS Control (0072): the flown 2 after a failed 1X - 12.7 ms of
+        // work, a slot counted missed every 110 ms. Balanced and rate stay at
+        // 2 (3 has nothing to give 57% of two periods); steady goes to 3, as
+        // 0032 does; and with the work for it (17 ms, 77%) so do the others.
+        const auto missing = [](CadenceSim& sim, Nanoseconds cpu, Nanoseconds gpu) {
+            std::uint32_t threes = 0;
+            for (int index = 0; index < 450; ++index) {
+                if (index % 5 == 0) {
+                    sim.controller.add_late(sim.now, 1);
+                }
+                threes += sim.frame(cpu, gpu, kMillisecond).level == 3 ? 1U : 0U;
+            }
+            return threes;
+        };
+        CadenceSim steady(cadence_config_for(CadencePreference::steady));
+        CadenceSim balanced(cadence_config_for(CadencePreference::balanced));
+        CadenceSim rate(cadence_config_for(CadencePreference::rate));
+        require(missing(steady, 12'700'000, 12'000'000) > 0, "steady: misses at 2 go to 3");
+        require(missing(balanced, 12'700'000, 12'000'000) == 0 && balanced.changes == 0 &&
+                missing(rate, 12'700'000, 12'000'000) == 0 && rate.changes == 0,
+            "balanced and rate: misses at 2 with light work stay at 2");
+        require(missing(balanced, 17 * kMillisecond, 16 * kMillisecond) > 0 &&
+                missing(rate, 17 * kMillisecond, 16 * kMillisecond) > 0,
+            "balanced and rate: misses at 2 with the work for it go to 3");
+    }
 }
 
 void cadence_backoff_tests() {

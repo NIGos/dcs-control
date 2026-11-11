@@ -1180,7 +1180,12 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
         std::max(now - config_.late_window, level_since_), now);
     const bool enough = stats.judged_samples >= config_.min_samples;
     if (level_ == 2) {
-        const bool missed = step.late_episodes >= config_.up_late_episodes;
+        // DCS Control (0072): and, where the preference asks for it, only
+        // with the work to show for it (CadenceConfig::up_late_min_fraction).
+        const bool missed = step.late_episodes >= config_.up_late_episodes &&
+            (config_.up_late_min_fraction <= 0.0 ||
+             (enough &&
+              stats.judged > fraction_of(config_.up_late_min_fraction, two_periods)));
         if ((missed ||
                 (enough &&
                     stats.judged > fraction_of(config_.up_fraction, two_periods))) &&

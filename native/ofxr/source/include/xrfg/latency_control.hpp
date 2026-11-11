@@ -1504,6 +1504,17 @@ struct CadenceConfig {
     // limit). See CadencePreference.
     Nanoseconds one_late_episode_gap{100 * kMillisecond};
     std::uint32_t one_max_failed{0};
+    // DCS Control (0072): missed slots at 2 send it to 3 only while the p90
+    // work is over this fraction of two periods (0: always, as 0032).
+    // Flown with 0071 (static sea view, 12.7 ms of work, Smoothness buffer
+    // off): after a failed 1X the application's frames reached the presenter
+    // 3-5 ms after each slot's wait - its queue one slot short, the release
+    // on starvation - which the 2 ms line counts missed, 8-9 a second; that
+    // sent a view with 57% of two periods of work to 3, where the misses went
+    // on and 30 frames a second were rendered for the rest of the flight
+    // (2 held with none before the attempt). 3 gives time, which was not
+    // short: there it stays at 2. See CadencePreference.
+    double up_late_min_fraction{0.0};
 };
 
 // DCS Control (0070): how readily adaptive cadence passes frames through
@@ -1567,6 +1578,7 @@ enum class CadencePreference : std::uint32_t { steady = 0, balanced = 1, rate = 
         config.one_exit_sparse_episodes = 5; // 0071: was 3
         config.one_late_episode_gap = 250 * kMillisecond;
         config.one_max_failed = 3;
+        config.up_late_min_fraction = 0.70; // 0072
     } else if (preference == CadencePreference::rate) {
         config.one_enter_fraction = 1.25;
         config.one_exit_slow = false;
@@ -1574,6 +1586,7 @@ enum class CadencePreference : std::uint32_t { steady = 0, balanced = 1, rate = 
         config.one_exit_sparse_episodes = 10; // 0071
         config.one_late_episode_gap = 250 * kMillisecond;
         config.one_max_failed = 6;
+        config.up_late_min_fraction = 0.70; // 0072
     }
     return config;
 }
