@@ -77,6 +77,15 @@ int main() {
                 "Engine Opt.: warming up", "engine warming up");
             require(engine(kEngineRunning | kEngineWarming | (12ULL << 8), C::grey) ==
                 "Engine Opt.: OFF (Alt+Shift+F11)", "off in flight wins over warming up");
+            // 0069: the warm-up percent (bits 44-50) when bit 51 says it is valid; an older module sends neither.
+            require(engine(kEngineRunning | kEngineOn | kEngineWarming | kEngineWarmValid | (60ULL << kEngineWarmPercentShift), C::grey) ==
+                "Engine Opt.: warming up 60%", "warming up with a percent");
+            require(engine(kEngineRunning | kEngineOn | kEngineWarming | (60ULL << kEngineWarmPercentShift), C::grey) ==
+                "Engine Opt.: warming up", "a percent without the valid bit is ignored");
+            require(engine(kEngineRunning | kEngineOn | kEngineWarming | kEngineWarmValid, C::grey) ==
+                "Engine Opt.: warming up 0%", "warming up at 0%");
+            require(engine(kEngineRunning | kEngineOn | kEngineWarmValid | kEnginePrewarm | (40ULL << kEngineWarmPercentShift) | (17ULL << 8) | (17ULL << 24), C::green) ==
+                "Engine Opt.: all 17 on", "a menu prewarm alone keeps the counts line");
             // 0028: Perception only (bit 38): the engine optimizations are off by design, so no line.
             require(engine(kEngineRunning | kEnginePerceptionOnly, C{}).empty(), "perception only: no engine line");
             // 0014: all, some or none of the optimizations switched on in the ini.

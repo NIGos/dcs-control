@@ -141,6 +141,12 @@ inline constexpr std::uint64_t kEngineOn = 1ULL << 1;
 inline constexpr std::uint64_t kEnginePerceptionOnly = 1ULL << 38;
 inline constexpr std::uint64_t kEngineLatched = 1ULL << 2;
 inline constexpr std::uint64_t kEngineWarming = 1ULL << 3; // DCS Control (0042)
+// DCS Control (0069): warm-up progress. Bits 44-50 percent done (0-100), bit
+// 51 valid (the percent is meaningful), bit 52 cache prewarm running (main
+// menu). 0 from modules older than these fields: the line has no percent.
+inline constexpr int kEngineWarmPercentShift = 44;
+inline constexpr std::uint64_t kEngineWarmValid = 1ULL << 51;
+inline constexpr std::uint64_t kEnginePrewarm = 1ULL << 52;
 // DCS Control (0025): DcsQvCull.dll's DcsQvCull_DualCameraStatus() (cockpit true
 // IPD, the dual camera): bit 0 configured, bit 1 patched in the last frame, bit
 // 2 paused by its key, bit 3 waiting for Depth boost, bit 4 observe only, bits

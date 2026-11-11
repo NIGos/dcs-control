@@ -159,7 +159,13 @@ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& colo
         return key.empty() ? std::string("Engine Opt.: OFF") : "Engine Opt.: OFF (" + key + ")";
     }
     // DCS Control (0042): during warm-up the counts are not final yet.
-    if (e.bits & kEngineWarming) { color = DiagnosticColor::grey; return "Engine Opt.: warming up"; }
+    if (e.bits & kEngineWarming) {
+        color = DiagnosticColor::grey;
+        // DCS Control (0069): how far, when the module reports it.
+        const auto percent = static_cast<unsigned>((e.bits >> kEngineWarmPercentShift) & 0x7FU);
+        if ((e.bits & kEngineWarmValid) && percent <= 100U) return "Engine Opt.: warming up " + std::to_string(percent) + "%";
+        return "Engine Opt.: warming up";
+    }
     const auto active = static_cast<unsigned>((e.bits >> 8) & 0xFFU);
     const auto latched = static_cast<unsigned>((e.bits >> 16) & 0xFFU);
     // 0014: optimizations switched on in the ini; 0 from a module that does
