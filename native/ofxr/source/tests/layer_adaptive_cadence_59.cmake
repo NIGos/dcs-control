@@ -58,9 +58,23 @@ file(READ "${flight_log}" contents)
 
 set(expected "op=adaptive_switch result=8 dur_us=0 a=2 b=1 c=")
 if(MODE STREQUAL "dcs-cadence-exit")
+    # DCS Control (0073): left on missed slots (result=9) or on the work
+    # (result=10), whichever the controller reaches first. The first held
+    # prime gives one 60 ms frame and three or four 16 ms ones behind it (the
+    # slots re-presented, 407): where the test application's own frames are
+    # already close to the 10 ms period - WARP's queue wait is 5.8-6.5 ms of
+    # it on this machine since 2026-11-08 - those are the five samples that
+    # put the half-second p90 over 95% of the period (seen: 9922 us, 90 ms
+    # after the first prime) before the second prime, 150 ms on, makes the
+    # second episode. Both are 0032's exits from 1X, unchanged; what this
+    # scenario checks is the exit itself - the told times through it, in the
+    # call chain, and the slots re-presented meanwhile.
     list(APPEND expected
-        "op=adaptive_switch result=9 dur_us=0 a=1 b=2 c="
         "op=presenter_transition result=407 ")
+    if(NOT contents MATCHES "op=adaptive_switch result=(9|10) dur_us=0 a=1 b=2 c=")
+        message(FATAL_ERROR
+            "The flight log is missing: op=adaptive_switch result=9 or 10 dur_us=0 a=1 b=2 c=")
+    endif()
 elseif(MODE STREQUAL "dcs-cadence-stall")
     list(APPEND expected
         "op=presenter_transition result=407 "
@@ -105,11 +119,22 @@ if(MODE STREQUAL "dcs-cadence-jitter")
             endif()
         endif()
     endforeach()
-    if(judged EQUAL 0 OR NOT missed EQUAL 0)
-        message(FATAL_ERROR
-            "Slots missed at 1X: ${missed} over ${judged} records (expected none)")
+    # DCS Control (0073): less the grid points the test application itself
+    # skipped (the call chain reports them: its own frame ran over the 10 ms
+    # period - WARP's queue wait is 5.8-6.5 ms of it on this machine since
+    # 2026-11-08 - and it took the next point). Such a slot has no frame to
+    # show and the layer counts it missed, rightly. What 0059 fixed, and
+    # this checks, is a frame handed over 1.75-2.75 ms after its slot's wait
+    # counted missed: every hand-over would be, a hundred and more a run.
+    set(app_skipped 0)
+    if(call_chain_output MATCHES "application skipped ([0-9]+)")
+        set(app_skipped "${CMAKE_MATCH_1}")
     endif()
-    message(STATUS "1X: no slot missed over ${judged} records")
+    if(judged EQUAL 0 OR missed GREATER app_skipped)
+        message(FATAL_ERROR
+            "Slots missed at 1X: ${missed} over ${judged} records (expected none beyond the ${app_skipped} the test application skipped)")
+    endif()
+    message(STATUS "1X: ${missed} slot(s) missed over ${judged} records, ${app_skipped} skipped by the test application")
 endif()
 
 # DCS Control (0061): the 408 records - a= us since the application's last

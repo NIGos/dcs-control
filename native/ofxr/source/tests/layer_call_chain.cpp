@@ -320,6 +320,14 @@ bool g_cadence_jitter_mode = false;
 // other application xrEndFrame may take 50 ms.
 bool g_cadence_stall_mode = false;
 bool g_cadence_jitter_shape = false; // either of the two
+// DCS Control (0073): while these scenarios are at 1X the test application does
+// not wait for its queue after each frame, as DCS does not: on WARP that wait
+// is 5.8-6.5 ms of the 10 ms period on this machine (since 2026-11-08), which
+// put its "light" frames at the period - 1X left on the work before the
+// scenario's own exit (dcs-cadence-exit: "held 0"), or a grid point skipped
+// by the application itself (dcs-cadence-jitter). The queue is waited for
+// again once 1X is left.
+bool g_cadence_one_light = false;
 // 0059: the fake display's vsync on a fixed grid: a wait returns at the next
 // grid point after it is called, its predicted display time advanced by the
 // grid points passed since the last (a slot the runtime skipped).
@@ -4475,7 +4483,7 @@ int main(int argc, char** argv) {
                     ok = ok && XR_SUCCEEDED(next_wait_result) &&
                         capture_fresh_application_image() &&
                         submit_frame(pending.predictedDisplayTime) &&
-                        wait_for_queue_idle();
+                        (g_cadence_one_light || wait_for_queue_idle()); // 0073
                 }
             } else {
                 ok = XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) &&
@@ -4867,6 +4875,7 @@ int main(int argc, char** argv) {
         XrTime c59_exit_told = 0;
         std::size_t c59_exit_mark = 0;
         int c59_limited_frames = 0;
+        int c59_app_skipped = 0; // DCS Control (0073)
         double c59_presenter_gap_ms = 0.0;
         double c59_stall_end_ms = 0.0;
         std::size_t c59_from_mark = 0;
@@ -4884,6 +4893,7 @@ int main(int argc, char** argv) {
                 sequence_succeeded = run_frame(true);
             }
             c59_one_seen = pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+            g_cadence_one_light = c59_one_seen; // DCS Control (0073)
             c59_from_mark = scene_mark();
             g_cadence_time_ends = true;
         }
@@ -4921,6 +4931,7 @@ int main(int argc, char** argv) {
                 CloseHandle(event);
             }
             c59_left = pending.predictedDisplayPeriod == kFakeDisplayPeriod * 2;
+            g_cadence_one_light = false; // 0073: 2 again, as before
             c59_exit_told = pending.predictedDisplayTime;
             c59_exit_mark = scene_mark();
             for (int index = 0; sequence_succeeded && index < 100; ++index) {
@@ -4966,6 +4977,14 @@ int main(int argc, char** argv) {
                 const std::int64_t index = std::max(last_index + 1,
                     (earliest_end - origin + kFakeDisplayPeriod - 1) / kFakeDisplayPeriod +
                         (last_index == 0 ? 1 : 0));
+                // DCS Control (0073): a grid point the test application
+                // itself could not make (its own frame over the period: on
+                // WARP its queue wait alone is 5.8-6.5 ms of the 10): the
+                // slot is the application's miss, reported so the flight
+                // log's count is judged against it.
+                if (last_index != 0 && index > last_index + 1) {
+                    c59_app_skipped += static_cast<int>(index - last_index - 1);
+                }
                 last_index = index;
                 const std::int64_t end_target = origin + index * kFakeDisplayPeriod + offset_ns;
                 g_begin_not_before_ns = end_target - render_us * 1000LL - overhead_ns;
@@ -5448,7 +5467,8 @@ int main(int argc, char** argv) {
                     violations == 0 && empty == 0 && c59_one_seen &&
                     c59_limited_frames >= 100 && g_cadence_longest_end_ms < 50.0;
                 summary << "1X entered " << c59_one_seen << ", " << c59_limited_frames
-                        << " frames at the limiter, empty " << empty
+                        << " frames at the limiter (application skipped " // 0073
+                        << c59_app_skipped << "), empty " << empty
                         << ", longest xrEndFrame from 1X on " << g_cadence_longest_end_ms << " ms";
             } else if (g_cadence_idle_mode) {
                 // DCS Control (0060): see g_cadence_idle_mode.
