@@ -1923,6 +1923,9 @@ struct SessionState {
     // synthetics plus one, the periods it is handed and told, and the
     // presenter frames the once-per-frame hold keeps it.
     bool cadence_configured{};
+    // DCS Control (0070): `[ofxr] cadence_preference` (0 steady, 1 balanced,
+    // 2 rate), logged as c of adaptive_switch result=13 when cadence starts.
+    std::uint32_t cadence_preference{};
     // DCS Control (0057): 0037's content_time_fraction and 0039's
     // slot_content_time (and their latency windows, backoff and record) are
     // gone with their keys: synthetics are placed by the display times.
@@ -6174,6 +6177,13 @@ XrResult layer_create_session_impl(
     // triple_frame_gen says: each frame gets its own synthetics instead.
     state->cadence_configured =
         xrfg::implicit_layer::read_adaptive_cadence(current_layer_directory());
+    // DCS Control (0070): how readily it passes frames through; the
+    // controller keeps the configuration through every start().
+    state->cadence_preference =
+        xrfg::implicit_layer::read_cadence_preference(current_layer_directory());
+    state->cadence_controller = xrfg::latency::CadenceController(
+        xrfg::latency::cadence_config_for(
+            xrfg::latency::cadence_preference_from(state->cadence_preference)));
     // DCS Control (0038): taken up with the synthesis queue below.
     const std::uint32_t parallel_eye_synthesis =
         xrfg::implicit_layer::read_parallel_eye_synthesis(current_layer_directory());
@@ -6228,7 +6238,7 @@ XrResult layer_create_session_impl(
                 static_cast<std::int64_t>(xrfg::latency::AdaptiveReason::cadence),
                 0,
                 state->frames_per_application_frame,
-                0);
+                state->cadence_preference); // DCS Control (0070)
         }
     }
     state->display_time_corrector.mode = xrfg::latency::display_time_mode(
@@ -16551,7 +16561,7 @@ void apply_live_frame_multiplier(
                     static_cast<std::int64_t>(AdaptiveReason::cadence),
                     0,
                     current,
-                    0);
+                    state->cadence_preference); // DCS Control (0070)
             } else {
                 target = 2;
                 reason = AdaptiveReason::cadence;

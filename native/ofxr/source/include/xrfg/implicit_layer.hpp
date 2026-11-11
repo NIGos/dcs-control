@@ -147,6 +147,13 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_adaptive_cadence(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0070). `[ofxr] cadence_preference`: how readily adaptive
+// cadence passes frames through - 0 steady (0032's rule), 1 balanced, 2 rate;
+// see xrfg::latency::CadencePreference. 0 where absent or anything else. Read
+// once per session.
+[[nodiscard]] std::uint32_t read_cadence_preference(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0007). `[ofxr] own_binding_queue`: a D3D11 session the
 // bridge took over hands every runtime a queue of the layer's own, as it
 // always did on SteamVR, so a submission waits on the GPU only for what it

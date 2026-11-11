@@ -1140,9 +1140,17 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
             backoff_ = 0;
         }
         if (now >= one_entered_at_ + config_.one_grace) {
-            if (step.late_episodes >= config_.one_exit_episodes) {
+            // DCS Control (0070): the slower miss rule, and the p90 only
+            // where the preference judges by it (CadencePreference).
+            const bool sparse = config_.one_exit_sparse_episodes != 0 &&
+                late_episodes_between(
+                    std::max(now - config_.one_exit_sparse_window,
+                             one_entered_at_ + config_.one_grace),
+                    now) >= config_.one_exit_sparse_episodes;
+            if (step.late_episodes >= config_.one_exit_episodes || sparse) {
                 leave_one(now, CadenceEvent::one_left_late, step);
-            } else if (stats.judged_samples >= config_.min_samples &&
+            } else if (config_.one_exit_slow &&
+                       stats.judged_samples >= config_.min_samples &&
                        stats.judged > fraction_of(config_.one_exit_fraction, period)) {
                 leave_one(now, CadenceEvent::one_left_slow, step);
             }
