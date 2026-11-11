@@ -1320,6 +1320,7 @@ std::int64_t CadenceTimeResync::observe(
             if (on_time[level] < confirm_for(level) &&
                 ++on_time[level] == confirm_for(level)) {
                 ++hold_restarts;
+                rephase_until[level] = 0; // DCS Control (0074): in phase
             }
             if (on_time[level] >= confirm_for(level) && told > hold_from[level]) {
                 hold_from[level] = told;
@@ -1358,7 +1359,11 @@ std::int64_t CadenceTimeResync::observe(
     // the level's last frame on time in a confirmed run, if later).
     // DCS Control (0063): effective_hold, at most kUnanimousHold for a
     // unanimous shift whatever the back-off level.
-    if (reverses && told - hold_from[level] < effective_hold(level, told)) {
+    // DCS Control (0074): not the first confirmed move after a 1X was left
+    // (CadenceTimeResync::left_one).
+    const bool rephasing = level != 0 && told <= rephase_until[level];
+    if (reverses && !rephasing &&
+        told - hold_from[level] < effective_hold(level, told)) {
         ++held;
         streak[level] = 0;
         // DCS Control (0061): recorded (adaptive_switch result=15), at most
@@ -1396,7 +1401,13 @@ std::int64_t CadenceTimeResync::observe(
                     hysteresis.backoff_decay;
                 backoff[level] = decayed;
             }
-            if (reverses && told - last_move_at[level] < hysteresis.reversal_window) {
+            // DCS Control (0074): the transition's move is no reversal, and
+            // the one move its window allows.
+            if (rephasing) {
+                rephase_until[level] = 0;
+            }
+            if (reverses && !rephasing &&
+                told - last_move_at[level] < hysteresis.reversal_window) {
                 backoff[level] =
                     std::min<std::uint32_t>(backoff[level] + 1, hysteresis.max_backoff);
                 backoff_at[level] = told;

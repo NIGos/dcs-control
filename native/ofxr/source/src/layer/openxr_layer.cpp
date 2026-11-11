@@ -16251,6 +16251,18 @@ void apply_cadence_step(
     if (step.level != step.previous) {
         ++state.cadence_changes_second;
     }
+    // DCS Control (0074): 1X left: the frames of 2 (and 3) that follow may
+    // take the told-time move the transition needs past their level's hold
+    // (xrfg::latency::CadenceTimeResync::left_one). A scene change resets
+    // the resync itself.
+    if (step.previous == 1 && step.level != 1) {
+        try {
+            std::scoped_lock lock(state.presenter_mutex);
+            state.cadence_resync.left_one(
+                static_cast<xrfg::latency::Nanoseconds>(state.last_virtual_display_time));
+        } catch (...) {
+        }
+    }
     log_cadence_event(step);
 }
 
