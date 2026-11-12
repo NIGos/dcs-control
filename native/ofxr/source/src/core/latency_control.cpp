@@ -1010,6 +1010,8 @@ void CadenceController::start(Nanoseconds now) noexcept {
     one_allowed_at_ = now;
     backoff_ = 0;
     failed_in_row_ = 0; // DCS Control (0071)
+    late_gate_ = false; // DCS Control (0075)
+    last_late_at_ = -1;
 }
 
 void CadenceController::add_frame(
@@ -1032,6 +1034,7 @@ void CadenceController::add_late(Nanoseconds at, std::uint32_t count) noexcept {
     }
     // A miss ends the 1X entry test's clean stretch, episode or not.
     one_fit_since_ = -1;
+    last_late_at_ = at; // DCS Control (0075)
     if (late_count_ != 0) {
         const Nanoseconds episode =
             late_at_[(late_next_ + kLateEvents - 1) % kLateEvents];
@@ -1123,6 +1126,11 @@ void CadenceController::leave_one(
     run_three_ = 0;
     one_fit_since_ = -1;
     one_entered_at_ = -1;
+    // DCS Control (0075): what this 1X leaves behind at 2 is judged by
+    // 0072's rule until 2 has been clean for up_late_gate_clean.
+    late_gate_ = event == CadenceEvent::one_left_late ||
+        event == CadenceEvent::one_left_slow;
+    last_late_at_ = now;
     step.event = event;
 }
 
@@ -1182,8 +1190,15 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
     if (level_ == 2) {
         // DCS Control (0072): and, where the preference asks for it, only
         // with the work to show for it (CadenceConfig::up_late_min_fraction).
+        // DCS Control (0075): and only for what a failed 1X left behind:
+        // once 2 has gone up_late_gate_clean without a missed slot the rule
+        // is 0032's again.
+        if (late_gate_ && now - last_late_at_ >= config_.up_late_gate_clean) {
+            late_gate_ = false;
+        }
+        const bool gated = late_gate_ && config_.up_late_min_fraction > 0.0;
         const bool missed = step.late_episodes >= config_.up_late_episodes &&
-            (config_.up_late_min_fraction <= 0.0 ||
+            (!gated ||
              (enough &&
               stats.judged > fraction_of(config_.up_late_min_fraction, two_periods)));
         if ((missed ||
@@ -1218,9 +1233,14 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
         // 1X: from 2 only, on a clean stretch of one_enter_hold.
         const Nanoseconds one_limit =
             fraction_of(config_.one_enter_fraction, period);
+        // DCS Control (0075): the CPU's own limit where the preference
+        // gives one (CadenceConfig::one_enter_cpu_fraction).
+        const Nanoseconds cpu_limit = config_.one_enter_cpu_fraction > 0.0
+            ? fraction_of(config_.one_enter_cpu_fraction, period)
+            : one_limit;
         const bool fits = config_.one_enabled && enough &&
             stats.gpu_samples >= config_.min_samples &&
-            stats.cpu >= 0 && stats.cpu <= one_limit &&
+            stats.cpu >= 0 && stats.cpu <= cpu_limit &&
             stats.gpu_one >= 0 && stats.gpu_one <= one_limit &&
             late_episodes_between(now - config_.late_window, now) == 0;
         if (!fits) {
@@ -1228,8 +1248,24 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
         } else if (one_fit_since_ < 0) {
             one_fit_since_ = now;
         }
+        // DCS Control (0075): given up, and 2 has passed the entry test
+        // one_give_up_clean without a missed slot, or one_enter_hold with
+        // CPU and GPU at 0032's own entry fraction (the work dropped): one
+        // more attempt, now.
+        if (fits && one_given_up() && config_.one_give_up_clean > 0) {
+            const Nanoseconds plain =
+                fraction_of(CadenceConfig{}.one_enter_fraction, period);
+            const Nanoseconds clean = now - one_fit_since_;
+            if (clean >= config_.one_give_up_clean ||
+                (clean >= config_.one_enter_hold && stats.cpu <= plain &&
+                 stats.gpu_one <= plain)) {
+                failed_in_row_ = config_.one_max_failed - 1;
+                one_allowed_at_ = now;
+            }
+        }
         if (fits && now - one_fit_since_ >= config_.one_enter_hold &&
             now >= one_allowed_at_) {
+            late_gate_ = false; // DCS Control (0075)
             level_ = 1;
             level_since_ = now;
             one_entered_at_ = now;
@@ -1267,6 +1303,8 @@ CadenceStep CadenceController::scene_changed(Nanoseconds now) noexcept {
         one_allowed_at_ = now + std::max(config_.one_spacing, backoff_);
     }
     failed_in_row_ = 0;
+    late_gate_ = false; // DCS Control (0075)
+    last_late_at_ = -1;
     level_ = 2;
     level_since_ = now;
     run_three_ = 0;

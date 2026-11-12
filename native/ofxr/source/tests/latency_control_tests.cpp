@@ -2885,9 +2885,54 @@ void cadence_preference_tests() {
         require(fail(balanced) && !balanced.controller.one_given_up() && fail(balanced) &&
                 balanced.controller.one_given_up(),
             "balanced: three failed in a row give up");
-        require(balanced.until(CadenceEvent::one_entered, 40'000, kHoldCpu, kHoldGpu,
-                    kHoldSynthesis) < 0 && balanced.controller.level() == 2,
-            "balanced: given up, 1X is not tried again (fifteen minutes of 2)");
+        // DCS Control (0075): given up, 2 not clean (a missed slot every two
+        // seconds): not tried, ten minutes of it.
+        bool entered_unclean = false;
+        for (int index = 0; index < 27'000; ++index) {
+            if (index % 90 == 0) {
+                balanced.controller.add_late(balanced.now, 1);
+            }
+            entered_unclean = entered_unclean ||
+                balanced.frame(kHoldCpu, kHoldGpu, kHoldSynthesis).event ==
+                    CadenceEvent::one_entered;
+        }
+        require(!entered_unclean && balanced.controller.one_given_up() &&
+                balanced.controller.level() == 2,
+            "balanced: given up, 1X is not tried again while 2 misses slots");
+        // Clean from here: one more attempt after three minutes of it.
+        const Nanoseconds clean_from = balanced.now;
+        const Nanoseconds retried = balanced.until(
+            CadenceEvent::one_entered, 40'000, kHoldCpu, kHoldGpu, kHoldSynthesis);
+        require(retried >= clean_from + 175 * kSecond && // its clean second began before
+                retried <= clean_from + 190 * kSecond && !balanced.controller.one_given_up(),
+            "balanced: three clean minutes at 2 lift the give-up for one attempt");
+        // That attempt failing gives up again; the work dropping to 0032's
+        // own entry (80% of the period) lifts it within seconds.
+        for (int miss = 0; miss < 30 && balanced.controller.level() == 1; ++miss) {
+            const Nanoseconds at = retried + 1200 * kMillisecond + miss * 120 * kMillisecond;
+            while (balanced.now < at) {
+                balanced.frame(10'800'000, 9'500'000, 0);
+            }
+            balanced.controller.add_late(balanced.now, 1);
+            balanced.frame(10'800'000, 9'500'000, 0);
+        }
+        require(balanced.controller.level() == 2 && balanced.controller.one_given_up(),
+            "balanced: the lifted attempt failing gives up again");
+        const Nanoseconds dropped_from = balanced.now;
+        const Nanoseconds light = balanced.until(
+            CadenceEvent::one_entered, 4'000, kOneCpu, kOneGpu, kOneSynthesis);
+        require(light >= 0 && light <= dropped_from + 12 * kSecond,
+            "balanced: the work dropped to 80%: tried again within seconds");
+        // Given up once more (a third failed run), a scene change lifts it too.
+        for (int miss = 0; miss < 30 && balanced.controller.level() == 1; ++miss) {
+            const Nanoseconds at = light + 1200 * kMillisecond + miss * 120 * kMillisecond;
+            while (balanced.now < at) {
+                balanced.frame(10'800'000, 9'500'000, 0);
+            }
+            balanced.controller.add_late(balanced.now, 1);
+            balanced.frame(10'800'000, 9'500'000, 0);
+        }
+        require(balanced.controller.one_given_up(), "balanced: given up again");
         static_cast<void>(balanced.controller.scene_changed(balanced.now));
         require(!balanced.controller.one_given_up() &&
                 balanced.until(CadenceEvent::one_entered, 40'000, kHoldCpu, kHoldGpu,
@@ -2914,16 +2959,69 @@ void cadence_preference_tests() {
             }
             return threes;
         };
+        // DCS Control (0075): only what a failed 1X left behind is judged
+        // so. A session that never tried 1X goes to 3 on misses under every
+        // preference; after a failed 1X the misses that go on stay at 2 until
+        // 2 has been clean five seconds, and misses after that go to 3.
+        const auto fail_one = [](CadenceSim& sim) {
+            const Nanoseconds entered = sim.until(
+                CadenceEvent::one_entered, 40'000, kHoldCpu, kHoldGpu, kHoldSynthesis);
+            require(entered >= 0, "gate: entered");
+            for (int miss = 0; miss < 30 && sim.controller.level() == 1; ++miss) {
+                const Nanoseconds at = entered + 1200 * kMillisecond + miss * 120 * kMillisecond;
+                while (sim.now < at) {
+                    sim.frame(10'800'000, 9'500'000, 0);
+                }
+                sim.controller.add_late(sim.now, 1);
+                sim.frame(10'800'000, 9'500'000, 0);
+            }
+            require(sim.controller.level() == 2, "gate: 1X failed");
+        };
         CadenceSim steady(cadence_config_for(CadencePreference::steady));
-        CadenceSim balanced(cadence_config_for(CadencePreference::balanced));
-        CadenceSim rate(cadence_config_for(CadencePreference::rate));
         require(missing(steady, 12'700'000, 12'000'000) > 0, "steady: misses at 2 go to 3");
-        require(missing(balanced, 12'700'000, 12'000'000) == 0 && balanced.changes == 0 &&
-                missing(rate, 12'700'000, 12'000'000) == 0 && rate.changes == 0,
-            "balanced and rate: misses at 2 with light work stay at 2");
-        require(missing(balanced, 17 * kMillisecond, 16 * kMillisecond) > 0 &&
-                missing(rate, 17 * kMillisecond, 16 * kMillisecond) > 0,
-            "balanced and rate: misses at 2 with the work for it go to 3");
+        for (const CadencePreference preference :
+            {CadencePreference::balanced, CadencePreference::rate}) {
+            CadenceSim fresh(cadence_config_for(preference));
+            require(missing(fresh, 12'700'000, 12'000'000) > 0,
+                "balanced and rate: without a failed 1X, misses at 2 go to 3");
+            CadenceSim after(cadence_config_for(preference));
+            fail_one(after);
+            const std::uint32_t changes = after.changes;
+            require(missing(after, 12'700'000, 12'000'000) == 0 && after.changes == changes,
+                "balanced and rate: the misses a failed 1X leaves stay at 2");
+            for (int index = 0; index < 280; ++index) { // six seconds clean
+                after.frame(12'700'000, 12'000'000, kMillisecond);
+            }
+            require(after.controller.level() == 2 &&
+                    missing(after, 12'700'000, 12'000'000) > 0,
+                "balanced and rate: once 2 has been clean, misses go to 3 again");
+            CadenceSim heavy(cadence_config_for(preference));
+            fail_one(heavy);
+            require(missing(heavy, 17 * kMillisecond, 16 * kMillisecond) > 0,
+                "balanced and rate: after a failed 1X, misses with the work for it go to 3");
+        }
+    }
+    {
+        // DCS Control (0075): the CPU's own entry limit, 95% of the period:
+        // 11.5 ms of CPU with a GPU that fits is not tried (it could not
+        // hold), 10.4 ms is. Steady keeps its one limit for both.
+        for (const CadencePreference preference :
+            {CadencePreference::balanced, CadencePreference::rate}) {
+            CadenceSim over(cadence_config_for(preference));
+            for (int index = 0; index < 600; ++index) {
+                over.frame(11'500'000, 11 * kMillisecond, kMillisecond);
+            }
+            require(over.events.empty() && over.controller.level() == 2,
+                "balanced and rate: CPU over 95% of the period is not tried");
+            CadenceSim under(cadence_config_for(preference));
+            require(under.until(CadenceEvent::one_entered, 1000, 10'400'000,
+                        11 * kMillisecond, kMillisecond) >= 0,
+                "balanced and rate: CPU under 95% with the GPU in reach is tried");
+        }
+        const CadenceConfig steady = cadence_config_for(CadencePreference::steady);
+        require(steady.one_enter_cpu_fraction == 0.0 && steady.one_give_up_clean == 0 &&
+                steady.up_late_min_fraction == 0.0,
+            "steady: no CPU limit of its own, no give-up, no gate");
     }
 }
 

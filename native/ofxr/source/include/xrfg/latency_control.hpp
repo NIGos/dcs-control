@@ -1515,6 +1515,28 @@ struct CadenceConfig {
     // (2 held with none before the attempt). 3 gives time, which was not
     // short: there it stays at 2. See CadencePreference.
     double up_late_min_fraction{0.0};
+    // DCS Control (0075), from the review of 0070-0074:
+    //  - up_late_gate_clean: 0072's rule above holds only for the misses a
+    //    failed 1X leaves behind - from a 1X left on misses or on the work
+    //    until 2 has gone this long without a missed slot (or 1X is entered
+    //    again, or the scene changes). After that, and in a session that
+    //    never tried 1X, missed slots at 2 go to 3 as in 0032, whatever the
+    //    work: judder that is not the application's own reaches 3 again.
+    //  - one_enter_cpu_fraction: the CPU's own entry limit (0: the same as
+    //    one_enter_fraction). The estimate that reads high at 2 is the
+    //    GPU's - busy time per frame at half the rate; the CPU's is the
+    //    frame's interval less its holds and reads the same at either rate -
+    //    so 1.10 or 1.25 of the period there only lets in attempts that
+    //    cannot hold.
+    //  - one_give_up_clean: given up (one_max_failed), 1X is tried once more
+    //    when 2 has passed the entry test this long without a missed slot,
+    //    or for one_enter_hold with CPU and GPU at 0032's own 0.80 (the work
+    //    dropped); 0: only a scene change lifts it. A mission restarted
+    //    without the one-second gap a scene change needs no longer leaves
+    //    1X off for the session. That attempt failing gives up again.
+    Nanoseconds up_late_gate_clean{5 * kSecond};
+    double one_enter_cpu_fraction{0.0};
+    Nanoseconds one_give_up_clean{0};
 };
 
 // DCS Control (0070): how readily adaptive cadence passes frames through
@@ -1536,9 +1558,11 @@ struct CadenceConfig {
 //
 //   steady    0032 as it was: enter at 0.80 of the period, leave over 0.95
 //             or on 2 missed-slot episodes within a second.
-//   balanced  enter at 1.10 (the estimate's excess over a real 0.9 or so);
+//   balanced  enter at 1.10 of the period for the GPU (the estimate's excess
+//             over a real 0.9 or so) and 0.95 for the CPU (0075);
 //             leave on 3 episodes within a second or 5 within 10 s.
-//   rate      enter at 1.25 (what may hold at all); leave on 3 episodes
+//   rate      enter at 1.25 for the GPU (what may hold at all), 0.95 for the
+//             CPU (0075); leave on 3 episodes
 //             within a second or 10 within 10 s.
 //
 // DCS Control (0071), from the first flights of 0070 (same view, 150 s each):
@@ -1579,6 +1603,8 @@ enum class CadencePreference : std::uint32_t { steady = 0, balanced = 1, rate = 
         config.one_late_episode_gap = 250 * kMillisecond;
         config.one_max_failed = 3;
         config.up_late_min_fraction = 0.70; // 0072
+        config.one_enter_cpu_fraction = 0.95; // 0075
+        config.one_give_up_clean = 180 * kSecond; // 0075
     } else if (preference == CadencePreference::rate) {
         config.one_enter_fraction = 1.25;
         config.one_exit_slow = false;
@@ -1587,6 +1613,8 @@ enum class CadencePreference : std::uint32_t { steady = 0, balanced = 1, rate = 
         config.one_late_episode_gap = 250 * kMillisecond;
         config.one_max_failed = 6;
         config.up_late_min_fraction = 0.70; // 0072
+        config.one_enter_cpu_fraction = 0.95; // 0075
+        config.one_give_up_clean = 180 * kSecond; // 0075
     }
     return config;
 }
@@ -1709,6 +1737,10 @@ private:
     Nanoseconds backoff_{};
     // DCS Control (0071): attempts at 1X failed in a row (one_max_failed).
     std::uint32_t failed_in_row_{};
+    // DCS Control (0075): 0072's rule in force (a 1X failed and 2 has not
+    // been clean since), and the last missed slot fed (-1: none).
+    bool late_gate_{};
+    Nanoseconds last_late_at_{-1};
     bool three_allowed_{true}; // DCS Control (0034)
 };
 
@@ -2062,7 +2094,8 @@ struct CadenceTimeResync {
     // kRephaseWindow of told time after the exit, the first confirmed move
     // of 2 and of 3 (kConfirmCadence frames agreeing, as ever) is taken
     // whatever its direction and is not counted a reversal: it is the
-    // transition's, not the load's square wave 0060-0062 hold against. One
+    // transition's, not the load's square wave 0060-0062 hold against. Under
+    // every preference, steady included: the exit is the same there. One
     // move per level per exit; a level found on time (a confirmed run) ends
     // its window. Everything else of the hysteresis is as it was.
     static constexpr Nanoseconds kRephaseWindow = 10 * kSecond;

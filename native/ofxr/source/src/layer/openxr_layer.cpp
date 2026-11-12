@@ -16253,7 +16253,9 @@ void apply_cadence_step(
     }
     // DCS Control (0074): 1X left: the frames of 2 (and 3) that follow may
     // take the told-time move the transition needs past their level's hold
-    // (xrfg::latency::CadenceTimeResync::left_one). A scene change resets
+    // (xrfg::latency::CadenceTimeResync::left_one) - whatever the cadence
+    // preference, steady included, on purpose: a 1X exit leaves the same
+    // offset behind under each. A scene change resets
     // the resync itself.
     if (step.previous == 1 && step.level != 1) {
         try {
