@@ -557,9 +557,46 @@ struct OpenXrFpsOverlay::Impl {
         if ((!counter_on && !panel_on) || disabled || !info->layerCount || !info->layers) return;
         float left = -1, right = 1, down = -1, up = 1;
         std::uint32_t eye_width = 0;
+        // Foveated layers (`[ofxr] foveated_layers`, read with the position):
+        // two projection layers, a periphery layer and a narrow focus layer
+        // that follows the gaze. The minimum width and the FOV intersection
+        // over both would size the counter by the periphery's few pixels and
+        // place it inside the focus area. Only the projection layer whose
+        // views are widest (the mean of tan(right) - tan(left); the first of
+        // equals: the rule of openxr_layer.cpp's foveated_periphery_layer)
+        // sizes and bounds them. With one projection layer that is the layer
+        // itself. Off: every projection layer, as before.
+        const bool foveated_layers =
+            GetPrivateProfileIntW(L"ofxr", L"foveated_layers", 0, ini.c_str()) != 0;
+        std::uint32_t periphery_layer = info->layerCount;
+        if (foveated_layers) {
+            float widest_span = -1.0F;
+            for (std::uint32_t i = 0; i < info->layerCount; ++i) {
+                const auto* layer = info->layers[i];
+                if (!layer || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
+                const auto* projection = reinterpret_cast<const XrCompositionLayerProjection*>(layer);
+                if (!projection->views || projection->viewCount > 16) continue;
+                float span = 0.0F;
+                std::uint32_t counted = 0;
+                for (std::uint32_t v = 0; v < projection->viewCount; ++v) {
+                    const float view_left = std::tan(projection->views[v].fov.angleLeft);
+                    const float view_right = std::tan(projection->views[v].fov.angleRight);
+                    if (std::isfinite(view_left) && std::isfinite(view_right) && view_right > view_left) {
+                        span += view_right - view_left;
+                        ++counted;
+                    }
+                }
+                span = counted != 0 ? span / static_cast<float>(counted) : 0.0F;
+                if (span > widest_span) {
+                    widest_span = span;
+                    periphery_layer = i;
+                }
+            }
+        }
         for (std::uint32_t i = 0; i < info->layerCount; ++i) {
             const auto* layer = info->layers[i];
             if (!layer || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
+            if (foveated_layers && i != periphery_layer) continue;
             const auto* projection = reinterpret_cast<const XrCompositionLayerProjection*>(layer);
             if (!projection->views || projection->viewCount > 16) continue;
             // DCS Control (0077): a quad-views layer that reaches this layer

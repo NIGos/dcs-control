@@ -115,6 +115,9 @@ static const uint kModeAcquire = 2;
 static const uint kLearnBase = 128;     // per view: gain x, gain y, known, refusals (0042)
 static const uint kStereoBase = 144;    // learned vertical offset, known
 static const uint kCompositeBase = 160; // per view, 16
+// Foveated layers, round 4: per view, 16: the gate's record as tangents
+// (written only with Flags bit 3, read only by CursorImportCS).
+static const uint kAngularBase = 208;
 static const uint kStatsBase = 192;
 static const uint kStatPairs = 0;
 static const uint kStatDrawn = 1;
@@ -189,6 +192,50 @@ float3 rotate_by_quaternion(float4 quaternion, float3 input_vector) {
 // frame_synthesis.hlsl does.
 float signed_span(float span) {
     return span < 0.0 ? min(span, -1.0e-7) : max(span, 1.0e-7);
+}
+
+// Foveated layers, round 4 (`[ofxr] foveated_layers` with two projection
+// layers; Flags bit 3, set for the focus layer's detection and never
+// otherwise). The focus layer's field of view is a box that follows the gaze,
+// so the two frames of a pair have the same pose and different tangents: the
+// view-locked cursor keeps its tangent, not its pixel. Wherever a position of
+// one frame is needed in the other it goes through its tangent (below), and
+// the gate writes its record once more as tangents (kAngularBase) for the
+// periphery layer's synthesizer, which has no detection of its own and turns
+// those tangents into its own pixels (CursorImportCS). A position here is in
+// pixels from the texture's corner, a pixel covering [i, i + 1): a template
+// box's top-left corner is one. Mirrored by foveated_cursor_tangent /
+// foveated_cursor_position (xrfg/d3d12_frame_synthesizer.hpp).
+bool foveated_focus_flag() {
+    return (Flags & 8u) != 0u;
+}
+
+float2 cursor_tangent(float2 position, float4 rect, float4 tangents) {
+    float2 uv = (position - rect.xy) / rect.zw;
+    return float2(
+        lerp(tangents.x, tangents.y, uv.x),
+        lerp(tangents.z, tangents.w, uv.y));
+}
+
+float2 cursor_position(float2 tangent, float4 rect, float4 tangents) {
+    float2 uv = float2(
+        (tangent.x - tangents.x) / max(tangents.y - tangents.x, 1.0e-7),
+        (tangent.y - tangents.z) / signed_span(tangents.w - tangents.z));
+    return rect.xy + uv * rect.zw;
+}
+
+// A view-locked position of the previous frame (the mapping's source) in the
+// current frame's image (its target), and back.
+float2 view_locked_to_target(float2 position, CameraMapping mapping) {
+    return cursor_position(
+        cursor_tangent(position, mapping.SourceRect, mapping.SourceTangents),
+        mapping.TargetRect, mapping.TargetTangents);
+}
+
+float2 view_locked_to_source(float2 position, CameraMapping mapping) {
+    return cursor_position(
+        cursor_tangent(position, mapping.TargetRect, mapping.TargetTangents),
+        mapping.SourceRect, mapping.SourceTangents);
 }
 
 float2 target_to_source(float2 target, CameraMapping mapping, out bool valid) {
@@ -487,7 +534,17 @@ void CursorBeginCS() {
                 float4 other_rect = detecting_previous()
                     ? Mappings[view].TargetRect
                     : Mappings[view].SourceRect;
-                centre += rect.xy - other_rect.xy;
+                [branch] if (foveated_focus_flag()) {
+                    // Foveated layers, round 4: by the tangents (the field
+                    // of view moved with the gaze; see cursor_tangent).
+                    if (detecting_previous()) {
+                        centre = view_locked_to_source(centre, Mappings[view]);
+                    } else {
+                        centre = view_locked_to_target(centre, Mappings[view]);
+                    }
+                } else {
+                    centre += rect.xy - other_rect.xy;
+                }
                 float radius = 72.0;
                 uint learn = kLearnBase + view * 8u;
                 if ((Flags & 4u) != 0u && CursorState[learn + 2u] != 0u) {
@@ -853,6 +910,11 @@ void CursorGateCS() {
         // (they differ only for double-wide views).
         moved[v] = current[v].position -
             (previous[v].position - Mappings[v].SourceRect.xy + Mappings[v].TargetRect.xy);
+        // Foveated layers, round 4: the previous position in the current
+        // frame's image by its tangent (a gaze move is not a cursor move).
+        [branch] if (foveated_focus_flag() && v < views) {
+            moved[v] = current[v].position - view_locked_to_target(previous[v].position, Mappings[v]);
+        }
     }
     Detection weak = current[0];
     for (uint view = 0; view < views && reason == kReasonNone; ++view) {
@@ -958,6 +1020,43 @@ void CursorGateCS() {
         CursorState[record + 6u] = min(current[view3].template_index, kMaxTemplates - 1u);
         CursorState[record + 7u] = asuint(kScales[previous[view3].scale_index]);
         CursorState[record + 8u] = asuint(kScales[current[view3].scale_index]);
+    }
+    // Foveated layers, round 4: the same record as tangents, for the
+    // periphery layer (CursorImportCS): each frame's template box by its
+    // top-left and bottom-right corners on the z = -1 plane.
+    [branch] if (foveated_focus_flag()) {
+        for (uint view5 = 0; view5 < 2u; ++view5) {
+            uint angular = kAngularBase + view5 * 16u;
+            bool draw = reason == kReasonNone && view5 < views;
+            float2 previous_low = float2(0.0, 0.0);
+            float2 previous_high = float2(0.0, 0.0);
+            float2 current_low = float2(0.0, 0.0);
+            float2 current_high = float2(0.0, 0.0);
+            if (draw) {
+                CameraMapping mapping = Mappings[view5];
+                float previous_side = float(kTemplateSize) * kScales[previous[view5].scale_index];
+                float current_side = float(kTemplateSize) * kScales[current[view5].scale_index];
+                previous_low = cursor_tangent(
+                    previous[view5].position, mapping.SourceRect, mapping.SourceTangents);
+                previous_high = cursor_tangent(
+                    previous[view5].position + previous_side, mapping.SourceRect, mapping.SourceTangents);
+                current_low = cursor_tangent(
+                    current[view5].position, mapping.TargetRect, mapping.TargetTangents);
+                current_high = cursor_tangent(
+                    current[view5].position + current_side, mapping.TargetRect, mapping.TargetTangents);
+            }
+            CursorState[angular + 0u] = draw ? 1u : 0u;
+            CursorState[angular + 1u] = asuint(previous_low.x);
+            CursorState[angular + 2u] = asuint(previous_low.y);
+            CursorState[angular + 3u] = asuint(previous_high.x);
+            CursorState[angular + 4u] = asuint(previous_high.y);
+            CursorState[angular + 5u] = asuint(current_low.x);
+            CursorState[angular + 6u] = asuint(current_low.y);
+            CursorState[angular + 7u] = asuint(current_high.x);
+            CursorState[angular + 8u] = asuint(current_high.y);
+            CursorState[angular + 9u] = min(previous[view5].template_index, kMaxTemplates - 1u);
+            CursorState[angular + 10u] = min(current[view5].template_index, kMaxTemplates - 1u);
+        }
     }
     if (reason == kReasonNone) {
         CursorState[kStatsBase + kStatDrawn] += 1u;
@@ -1117,4 +1216,52 @@ void CursorCaptureCS(uint3 id : SV_DispatchThreadID) {
         float4 colour = CurrentFrame.Load(int4(pixel, int(slice), 0));
         CursorCandidates[base + 2u * kCaptureCrop * kCaptureCrop + id.y * kCaptureOverviewMax + id.x] = pack_capture(colour);
     }
+}
+
+// Foveated layers, round 4: the periphery layer's synthesizer runs no
+// detection (a 2-degree cursor is about 12 pixels of its image). It runs this
+// instead, one thread per view: the focus layer's gate record for the same
+// pair, as tangents (kAngularBase of the FOCUS synthesizer's state buffer,
+// bound here in the templates' place, t2), turned into this image's pixels by
+// this image's own tangents and rectangles and written where the gate writes
+// its record (kCompositeBase), which the composition's cursor pass reads. Both
+// layers of an eye share one pose, so the conversion is exact: the same
+// tangent, hence the same angle, on both layers; and one gate decides for
+// both. The scale is the box's width in this image's pixels over the
+// template's 32 texels (the two axes agree to a part in a thousand).
+// EntryIndex: the view written; TrackIndex: the view of the focus record.
+[numthreads(1, 1, 1)]
+void CursorImportCS() {
+    uint view = min(EntryIndex, 1u);
+    uint angular = kAngularBase + min(TrackIndex, 1u) * 16u;
+    CameraMapping mapping = Mappings[view];
+    bool draw = CursorTemplates[angular] != 0u;
+    float2 previous_low = cursor_position(
+        float2(asfloat(CursorTemplates[angular + 1u]), asfloat(CursorTemplates[angular + 2u])),
+        mapping.SourceRect, mapping.SourceTangents);
+    float2 previous_high = cursor_position(
+        float2(asfloat(CursorTemplates[angular + 3u]), asfloat(CursorTemplates[angular + 4u])),
+        mapping.SourceRect, mapping.SourceTangents);
+    float2 current_low = cursor_position(
+        float2(asfloat(CursorTemplates[angular + 5u]), asfloat(CursorTemplates[angular + 6u])),
+        mapping.TargetRect, mapping.TargetTangents);
+    float2 current_high = cursor_position(
+        float2(asfloat(CursorTemplates[angular + 7u]), asfloat(CursorTemplates[angular + 8u])),
+        mapping.TargetRect, mapping.TargetTangents);
+    float previous_scale = (previous_high.x - previous_low.x) / float(kTemplateSize);
+    float current_scale = (current_high.x - current_low.x) / float(kTemplateSize);
+    // (A comparison with a NaN is false: a record that does not convert is
+    // not drawn.)
+    draw = draw && previous_scale > 0.0 && previous_scale < 64.0 &&
+        current_scale > 0.0 && current_scale < 64.0;
+    uint record = kCompositeBase + view * 16u;
+    CursorState[record + 0u] = draw ? 1u : 0u;
+    CursorState[record + 1u] = draw ? asuint(previous_low.x) : 0u;
+    CursorState[record + 2u] = draw ? asuint(previous_low.y) : 0u;
+    CursorState[record + 3u] = draw ? asuint(current_low.x) : 0u;
+    CursorState[record + 4u] = draw ? asuint(current_low.y) : 0u;
+    CursorState[record + 5u] = min(CursorTemplates[angular + 9u], kMaxTemplates - 1u);
+    CursorState[record + 6u] = min(CursorTemplates[angular + 10u], kMaxTemplates - 1u);
+    CursorState[record + 7u] = draw ? asuint(previous_scale) : 0u;
+    CursorState[record + 8u] = draw ? asuint(current_scale) : 0u;
 }

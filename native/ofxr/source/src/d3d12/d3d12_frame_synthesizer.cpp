@@ -31,6 +31,7 @@
 #include "cursor_begin_shader.hpp"
 #include "cursor_composite_pixel_shader.hpp"
 #include "cursor_gate_shader.hpp"
+#include "cursor_import_shader.hpp" // foveated layers, round 4
 #include "cursor_capture_shader.hpp"
 #include "cursor_motion_shader.hpp"
 #include "cursor_region_vertex_shader.hpp"
@@ -87,6 +88,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib> // DCS Control (0059)
@@ -409,6 +411,27 @@ struct SynthesisParameters {
 // DCS Control (0057): bit 3 (the occlusion choice, nvidia_occlusion_aware=2)
 // and bit 5 (that outside the cockpit mask, =3) are gone.
 constexpr UINT kSynthesisMovingEdgeFlag = 4U;
+// Foveated layers (`[ofxr] foveated_layers`): bit 3 again, with a new
+// meaning: the synthetic's alpha is the current frame's at the very pixel
+// (frame_synthesis.hlsl, foveated_alpha). Every composition reads it, the 3X
+// pass and the cursor pass included.
+constexpr UINT kSynthesisFoveatedAlphaFlag = 8U;
+// Foveated layers (`[ofxr] foveated_uncovered_alpha`): bits 24-30, the width
+// in pixels of the ramp that takes a focus synthetic's alpha to 0 where the
+// previous focus image does not cover it (frame_synthesis.hlsl,
+// foveated_cover); 0 = off. Above the fraction's bits, so the per-output
+// fraction updates keep them as well as the low byte (kSynthesisKeptBits).
+constexpr UINT kSynthesisFoveatedUncoveredShift = 24U;
+constexpr UINT kSynthesisFoveatedUncoveredMax = 64U;
+// Round 6: bit 5 (free since 0057), `[ofxr] foveated_uncovered_exact`: the
+// ramp by the pixel's own cover alone. Bit 31, `[ofxr]
+// foveated_uncovered_fill`: the uncovered zone filled from the current frame
+// (frame_synthesis.hlsl, foveated_fill). Both only on a focus swapchain; both
+// kept by the fraction updates (bit 5 is in the low byte).
+constexpr UINT kSynthesisFoveatedExactFlag = 32U;
+constexpr UINT kSynthesisFoveatedFillFlag = 0x80000000U;
+constexpr UINT kSynthesisKeptBits =
+    0xFFU | (0x7FU << kSynthesisFoveatedUncoveredShift) | kSynthesisFoveatedFillFlag;
 // DCS Control (0031): bit 4, a cockpit mask is bound for this pair (t10);
 // bits 6-7, the mask's cell, 4 << n pixels.
 constexpr UINT kSynthesisCockpitMaskFlag = 16U;
@@ -566,6 +589,12 @@ static_assert(1U + 2U * 4U + kCursorConstantCount <= 64U);
 constexpr UINT kCursorFlagLinear = 1U;
 constexpr UINT kCursorFlagPrevious = 2U;
 constexpr UINT kCursorFlagMouseKnown = 4U;
+// Foveated layers, round 4 (smooth_cursor.hlsl, Flags bit 3): the views'
+// fields of view may differ between the two frames (the focus layer's box
+// follows the gaze), so the view-locked cursor's place in the other frame is
+// found by its tangents, and the gate also writes its record as tangents for
+// the periphery layer's synthesizer (CursorImportCS). Never set otherwise.
+constexpr UINT kCursorFlagFoveatedFocus = 8U;
 
 [[nodiscard]] bool srgb_view_format(DXGI_FORMAT format) noexcept {
     return format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
@@ -1283,6 +1312,14 @@ struct D3D12FrameSynthesizer::Impl {
         // the flow engine works. Recorded only for a pair that runs it.
         ComPtr<ID3D12CommandAllocator> cursor_allocator;
         ComPtr<ID3D12GraphicsCommandList> cursor_command_list;
+        // Foveated layers, round 4: the focus layer's cursor state buffers
+        // this slot's import read (kept alive until the slot is reused).
+        std::array<ComPtr<ID3D12Resource>, kMaxReprojectionViews> cursor_foreign;
+        // Foveated layers, round 7: the periphery layer's flow and cost
+        // textures this slot's composition reads, per view (kept alive until
+        // the slot's next pair), and whether their views are in its heap.
+        std::array<std::array<ComPtr<ID3D12Resource>, 2>, kMaxReprojectionViews> fill_foreign;
+        bool fill_views_written{};
         // DCS Control (0055): the HUD removal in place. The backups this
         // slot's pair used (kept alive until the slot is reused), and on the
         // NVIDIA path a list that only puts the history's pixels back,
@@ -1457,6 +1494,134 @@ struct D3D12FrameSynthesizer::Impl {
     std::uint32_t next_timing_slot{};
     D3D12OpticalFlowBackend backend{D3D12OpticalFlowBackend::fidelity_fx};
     D3D12NvidiaOpticalFlowOptions nvidia_options{};
+    // Foveated layers: every backend's composition (see
+    // kSynthesisFoveatedAlphaFlag), and whether this swapchain is the focus
+    // layer's (set_foveated_focus): no smooth cursor and no HUD symbology
+    // there, both of which model the composed image.
+    bool foveated_focus{};
+    [[nodiscard]] UINT foveated_alpha_flag() const noexcept {
+        if (!nvidia_options.foveated_layers) {
+            return 0U;
+        }
+        // foveated_uncovered_alpha: the ramp's width, on the focus layer's
+        // swapchains alone (the periphery layer is opaque and covers itself).
+        const UINT width = foveated_focus
+            ? (std::min)(static_cast<UINT>(nvidia_options.foveated_uncovered_alpha),
+                  kSynthesisFoveatedUncoveredMax)
+            : 0U;
+        // Round 6: the exact mask (with a width) and the fill, focus only.
+        const UINT exact = foveated_focus && width != 0U && nvidia_options.foveated_uncovered_exact
+            ? kSynthesisFoveatedExactFlag
+            : 0U;
+        const UINT fill = foveated_focus && nvidia_options.foveated_uncovered_fill != 0U
+            ? kSynthesisFoveatedFillFlag
+            : 0U;
+        return kSynthesisFoveatedAlphaFlag | (width << kSynthesisFoveatedUncoveredShift) | exact | fill;
+    }
+    [[nodiscard]] bool foveated_bypass() const noexcept {
+        return nvidia_options.foveated_layers && foveated_focus;
+    }
+    // Foveated layers, round 4 (set_foveated_link): the session's link, that
+    // the frame has a focus layer beside the periphery layer, and the frame's
+    // token. `foveated_linked`: the smooth cursor and the HUD symbology run
+    // per layer. Without the key, a link or two layers, false: as before.
+    std::shared_ptr<D3D12FoveatedLink> foveated_link;
+    bool foveated_two_layers{};
+    std::uint64_t foveated_frame_token{};
+    [[nodiscard]] bool foveated_linked() const noexcept {
+        return nvidia_options.foveated_layers && foveated_two_layers && foveated_link != nullptr;
+    }
+    [[nodiscard]] bool foveated_focus_layer() const noexcept {
+        return foveated_linked() && foveated_focus;
+    }
+    [[nodiscard]] bool foveated_periphery_layer() const noexcept {
+        return foveated_linked() && !foveated_focus;
+    }
+    // What plan_cursor and the HUD pair leave out: round 2d's bypass on a
+    // focus swapchain, unless the layers are linked.
+    [[nodiscard]] bool foveated_feature_bypass() const noexcept {
+        return foveated_bypass() && !foveated_linked();
+    }
+    // The frame each capture serial was submitted with (the last few): a
+    // pair is named by its two frames' tokens, which both layers share.
+    struct FoveatedToken {
+        std::uint64_t serial{};
+        std::uint64_t token{};
+    };
+    std::array<FoveatedToken, 4> foveated_tokens{};
+    std::uint32_t foveated_token_next{};
+    void note_foveated_token(std::uint64_t serial) noexcept {
+        if (!nvidia_options.foveated_layers || serial == 0) {
+            return;
+        }
+        for (FoveatedToken& entry : foveated_tokens) {
+            if (entry.serial == serial) {
+                entry.token = foveated_frame_token;
+                return;
+            }
+        }
+        foveated_tokens[foveated_token_next].serial = serial;
+        foveated_tokens[foveated_token_next].token = foveated_frame_token;
+        foveated_token_next =
+            (foveated_token_next + 1U) % static_cast<std::uint32_t>(foveated_tokens.size());
+    }
+    [[nodiscard]] std::uint64_t foveated_token_of(std::uint64_t serial) const noexcept {
+        if (serial == 0) {
+            return 0;
+        }
+        for (const FoveatedToken& entry : foveated_tokens) {
+            if (entry.serial == serial) {
+                return entry.token;
+            }
+        }
+        return 0;
+    }
+    // HUD symbology per layer (round 4): the eye's input and whether the eye
+    // has symbology, for this swapchain's layer. Not linked: exactly
+    // hud_eye_input / eye_present, the composed image's model.
+    [[nodiscard]] HudEyeInput hud_input_of(const D3D12HudSymbology& symbology, UINT eye) const noexcept {
+        return foveated_linked() ? hud_layer_eye_input(symbology, eye, foveated_focus)
+                                 : hud_eye_input(symbology, eye);
+    }
+    [[nodiscard]] bool hud_present_of(const D3D12HudSymbology& symbology, UINT eye) const noexcept {
+        return foveated_linked() ? hud_layer_eye_present(symbology, eye, foveated_focus)
+                                 : symbology.eye_present(eye);
+    }
+    // Foveated layers: the session's queued Waits (set_queue_wait_ledger);
+    // null: wait_once is queue->Wait.
+    std::shared_ptr<D3D12QueueWaitLedger> wait_ledger;
+    // queue->Wait(fence, value), unless this queue already has that Wait (or
+    // a later one of the same fence) queued, by the ledger.
+    [[nodiscard]] HRESULT wait_once(ID3D12Fence* wait_fence, std::uint64_t value) noexcept {
+        if (wait_ledger == nullptr) {
+            return queue->Wait(wait_fence, value);
+        }
+        if (wait_ledger->covered(queue.Get(), wait_fence, value)) {
+            return S_OK;
+        }
+        const HRESULT result = queue->Wait(wait_fence, value);
+        if (SUCCEEDED(result)) {
+            wait_ledger->note(queue.Get(), wait_fence, value);
+        }
+        return result;
+    }
+    // Foveated layers: the view of `frame`'s mask an eye of this swapchain
+    // reads: on the focus layer's swapchains the eye's focus view, where the
+    // frame carries its texels (the producer exported views 2 and 3 and the
+    // consumer imported them), otherwise the periphery view, which is mapped
+    // by its tangents as before. `from_focus`: which it was.
+    [[nodiscard]] const D3D12CockpitMaskView* cockpit_mask_view_of(
+        const D3D12CockpitMaskFrame& frame, UINT eye, bool* from_focus) const noexcept {
+        *from_focus = false;
+        if (eye >= 2U) {
+            return nullptr;
+        }
+        if (foveated_bypass() && frame.focus_views[eye].valid) {
+            *from_focus = true;
+            return &frame.focus_views[eye];
+        }
+        return frame.views[eye].valid ? &frame.views[eye] : nullptr;
+    }
     // DCS Control (0030): read by the NVIDIA composition only.
     [[nodiscard]] UINT occlusion_aware_flag() const noexcept {
         // DCS Control (0057): level 1 only (2 and 3 are gone).
@@ -1901,8 +2066,16 @@ struct D3D12FrameSynthesizer::Impl {
         UINT previous_entry{};
         UINT current_entry{1};
         std::array<float, 2> mouse_delta{};
+        // Foveated layers, round 4: on the periphery layer the pair runs no
+        // detection: it takes the focus layer's record of the same pair
+        // (one per view) and converts it (record_cursor_import).
+        bool follow{};
+        std::array<D3D12FoveatedLink::CursorRecord, kMaxReprojectionViews> sources{};
     };
     CursorPlan cursor_plan{};
+    // Foveated layers, round 4: CursorImportCS, made when first needed.
+    ComPtr<ID3D12PipelineState> cursor_import_pipeline;
+    bool cursor_import_failed{};
     D3D12SmoothCursorStats cursor_stats{};
     std::uint64_t cursor_stats_order{};
     std::uint64_t cursor_next_order{1};
@@ -3414,7 +3587,7 @@ struct D3D12FrameSynthesizer::Impl {
     // searched again.
     void plan_cursor(std::uint64_t previous_serial, UINT view_count) noexcept {
         cursor_plan = {};
-        if (!cursor_enabled || view_count == 0 || view_count > kMaxReprojectionViews) {
+        if (!cursor_enabled || foveated_feature_bypass() || view_count == 0 || view_count > kMaxReprojectionViews) {
             return;
         }
         const bool active = cursor_position_known && cursor_moved_milliseconds != 0 &&
@@ -3479,6 +3652,473 @@ struct D3D12FrameSynthesizer::Impl {
         cursor_plan = {};
     }
 
+    // Foveated layers, round 4: CursorImportCS (smooth_cursor.hlsl), on the
+    // detection's root signature; made the first time a periphery swapchain
+    // follows the focus layer's cursor, never otherwise.
+    [[nodiscard]] bool ensure_cursor_import_pipeline() noexcept {
+        if (cursor_import_pipeline != nullptr) {
+            return true;
+        }
+        if (cursor_import_failed || device == nullptr || queue == nullptr ||
+            cursor_root_signature == nullptr) {
+            return false;
+        }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
+        compute.pRootSignature = cursor_root_signature.Get();
+        compute.CS = {g_xrfg_cursor_import_shader, sizeof(g_xrfg_cursor_import_shader)};
+        compute.NodeMask = queue->GetDesc().NodeMask;
+        if (FAILED(device->CreateComputePipelineState(
+                &compute, IID_PPV_ARGS(cursor_import_pipeline.GetAddressOf())))) {
+            cursor_import_pipeline.Reset();
+            cursor_import_failed = true;
+            return false;
+        }
+        return true;
+    }
+
+    // Foveated layers, round 4, after plan_cursor: the frame of this capture
+    // is noted, and on the periphery layer's swapchains the plan is replaced:
+    // no detection there (a 2-degree cursor is about 12 pixels of a 1040-pixel
+    // periphery image, below what the templates' scales match). The pair
+    // follows the focus layer's record of the same two frames for every one
+    // of its views, or does nothing about the cursor at all - so the two
+    // layers never disagree about a pair.
+    void plan_foveated_cursor(const RollingSource& previous_source, std::uint64_t current_serial) noexcept {
+        const std::uint64_t previous_token = foveated_token_of(previous_source.ticket.serial);
+        note_foveated_token(current_serial);
+        // Round 7: a focus swapchain whose frame's periphery swapchain went
+        // first and followed no record runs no detection for this pair.
+        if (foveated_focus_layer()) {
+            const UINT views = std::min<UINT>(previous_source.view_count, kMaxReprojectionViews);
+            for (UINT view = 0; view < views; ++view) {
+                if (foveated_link->cursor_declined(
+                        cockpit_mask_eye(previous_source.views[view], view), foveated_frame_token)) {
+                    cursor_plan = {};
+                    cursor_capture_now = false;
+                    break;
+                }
+            }
+        }
+        if (!foveated_periphery_layer()) {
+            return;
+        }
+        cursor_plan = {};
+        cursor_capture_now = false;
+        // Round 7: until this pair is known to follow a record, it declined.
+        for (UINT view = 0; view < std::min<UINT>(previous_source.view_count, kMaxReprojectionViews); ++view) {
+            foveated_link->decline_cursor(
+                cockpit_mask_eye(previous_source.views[view], view), foveated_frame_token);
+        }
+        const UINT view_count = previous_source.view_count;
+        if (!cursor_enabled || view_count == 0 || view_count > kMaxReprojectionViews ||
+            !ensure_cursor_import_pipeline()) {
+            return;
+        }
+        CursorPlan plan{};
+        for (UINT view = 0; view < view_count; ++view) {
+            const UINT eye = cockpit_mask_eye(previous_source.views[view], view);
+            if (!foveated_link->cursor(eye, previous_token, foveated_frame_token, &plan.sources[view])) {
+                return;
+            }
+        }
+        plan.run = true;
+        plan.follow = true;
+        cursor_plan = plan;
+        // Round 7: it follows a record: not declined.
+        for (UINT view = 0; view < view_count; ++view) {
+            foveated_link->decline_cursor(cockpit_mask_eye(previous_source.views[view], view), 0);
+        }
+    }
+
+    // Foveated layers, round 4: the GPU waits of the linked cursor, queued
+    // with the pair's other waits. The periphery layer's pair waits for the
+    // focus layer's gate to have written the record it follows; the focus
+    // layer's detection waits for the periphery layer's last read of the
+    // buffer it is about to write. On one shared synthesis queue both are
+    // already in order; on queues of their own this is what orders them.
+    [[nodiscard]] HRESULT wait_foveated_cursor(const RollingSource& previous_source) noexcept {
+        if (!foveated_linked() || !cursor_plan.run) {
+            return S_OK;
+        }
+        const UINT view_count = std::min<UINT>(previous_source.view_count, kMaxReprojectionViews);
+        for (UINT view = 0; view < view_count; ++view) {
+            HRESULT result = S_OK;
+            if (cursor_plan.follow) {
+                result = wait_once(cursor_plan.sources[view].fence.Get(), cursor_plan.sources[view].fence_value);
+            } else if (foveated_focus) {
+                D3D12FoveatedLink::CursorReader reader{};
+                if (foveated_link->cursor_reader(cockpit_mask_eye(previous_source.views[view], view), &reader)) {
+                    result = wait_once(reader.fence.Get(), reader.fence_value);
+                }
+            }
+            if (FAILED(result)) {
+                return result;
+            }
+        }
+        return S_OK;
+    }
+
+    // Foveated layers, round 4, before finish_cursor_pair: what this pair
+    // leaves in the link. The focus layer: where its gate's record is and
+    // which pair it is of, or nothing when no detection ran (the periphery
+    // layer then does nothing either). The periphery layer: when its read of
+    // that record is done.
+    void publish_foveated_cursor(const WorkSlot& slot, const RollingSource& previous_source,
+        std::uint64_t current_serial, bool submitted) noexcept {
+        if (!foveated_linked()) {
+            return;
+        }
+        const UINT view_count = std::min<UINT>(previous_source.view_count, kMaxReprojectionViews);
+        const bool recorded = submitted && cursor_plan.run && slot.cursor_recorded;
+        for (UINT view = 0; view < view_count; ++view) {
+            const UINT eye = cockpit_mask_eye(previous_source.views[view], view);
+            if (foveated_focus) {
+                if (!recorded || cursor_plan.follow) {
+                    foveated_link->clear_cursor(eye);
+                    continue;
+                }
+                D3D12FoveatedLink::CursorRecord record{};
+                record.state = cursor_state;
+                record.view = view;
+                record.fence = fence;
+                record.fence_value = last_synthetic_fence_value;
+                record.previous_token = foveated_token_of(previous_source.ticket.serial);
+                record.current_token = foveated_token_of(current_serial);
+                foveated_link->publish_cursor(eye, record);
+            } else if (recorded && cursor_plan.follow) {
+                foveated_link->note_cursor_reader(eye, fence.Get(), last_synthetic_fence_value);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Foveated layers, round 7: `foveated_uncovered_fill = 2`, the periphery
+    // layer's flow for the focus layer's fill.
+    //  - A periphery swapchain's pair (linked, NVIDIA flow) leaves in the
+    //    link, per eye, its flow and cost textures and what maps a direction
+    //    to a flow texel (publish_foveated_flow).
+    //  - A focus swapchain's pair of the same two frames, submitted AFTER it,
+    //    binds them to its composition in the forward flow's slots (t4, t5:
+    //    null without nvidia_bidirectional) and gives the shader the map from
+    //    its own pixels to that flow's texels in GameMotionScale /
+    //    GameMotionJitterDelta (unused by the NVIDIA compositions).
+    //  - Order on the GPU: the focus pair waits for the periphery pair's
+    //    synthetic fence (the textures rest in COMMON again from there), the
+    //    periphery layer's next pair for the focus pair's (its read). On one
+    //    shared synthesis queue both are already in order.
+    // Without the key at 2, without a link, with nvidia_bidirectional, on
+    // FidelityFX: nothing here does anything.
+    struct FillPlan {
+        bool use{};
+        D3D12FoveatedLink::FlowRecord record;
+    };
+    std::array<FillPlan, kMaxReprojectionViews> fill_plan{};
+    // Per view of the pair being recorded: bound, and scale x, y, offset x, y.
+    std::array<bool, kMaxReprojectionViews> pair_fill_bound{};
+    std::array<std::array<float, 4>, kMaxReprojectionViews> pair_fill_map{};
+    // The periphery side: what record_nvidia_pair noted of its views.
+    struct FlowStash {
+        bool valid{};
+        UINT slice{};
+        std::array<float, 4> tangents{};
+        std::array<float, 4> rect{};
+    };
+    std::array<FlowStash, kMaxReprojectionViews> flow_stash{};
+    float flow_stash_ratio{};
+    UINT flow_stash_block{};
+
+    [[nodiscard]] bool foveated_fill_from_periphery() const noexcept {
+        return foveated_focus_layer() && nvidia_options.foveated_uncovered_fill >= 2U &&
+            backend == D3D12OpticalFlowBackend::nvidia && !nvidia_options.bidirectional;
+    }
+
+    // After plan_foveated_cursor: the periphery layer's flow of this pair,
+    // per view, where the link has it.
+    void plan_foveated_flow(const RollingSource& previous_source) noexcept {
+        fill_plan = {};
+        pair_fill_bound = {};
+        flow_stash = {};
+        if (!foveated_fill_from_periphery()) {
+            return;
+        }
+        const std::uint64_t previous_token = foveated_token_of(previous_source.ticket.serial);
+        const UINT view_count = std::min<UINT>(previous_source.view_count, kMaxReprojectionViews);
+        for (UINT view = 0; view < view_count; ++view) {
+            const UINT eye = cockpit_mask_eye(previous_source.views[view], view);
+            D3D12FoveatedLink::FlowRecord record{};
+            if (foveated_link->flow(eye, previous_token, foveated_frame_token, &record) &&
+                record.block_size != 0U && record.input_ratio > 0.0F) {
+                fill_plan[view].use = true;
+                fill_plan[view].record = std::move(record);
+            }
+        }
+    }
+
+    // In record_nvidia_pair, once the composition's own barriers are down.
+    // Periphery layer: its views are noted for publish_foveated_flow. Focus
+    // layer at fill = 2: per view the foreign flow and cost go into the
+    // view's descriptor block (nulls where there is none, as at creation)
+    // and into the shader-read state, and the map is worked out.
+    void begin_foveated_flow(
+        ID3D12GraphicsCommandList* list,
+        WorkSlot& slot,
+        const SynthesisParameters& parameters,
+        std::span<const D3D12ReprojectionView> target_views) noexcept {
+        if (!nvidia_options.foveated_layers || !foveated_linked()) {
+            return;
+        }
+        const UINT view_count = std::min<UINT>(static_cast<UINT>(target_views.size()), kMaxReprojectionViews);
+        if (foveated_periphery_layer()) {
+            flow_stash_ratio = parameters.width != 0U
+                ? std::min(1.0F, static_cast<float>(parameters.packed_width) / static_cast<float>(parameters.width))
+                : 0.0F;
+            flow_stash_block = parameters.flow_block_size;
+            for (UINT view = 0; view < view_count; ++view) {
+                flow_stash[view].valid = true;
+                flow_stash[view].slice = resolved_array_slice(
+                    target_views[view], view, target_views.size(), image_description.DepthOrArraySize);
+                flow_stash[view].tangents = parameters.previous_mappings[view].target_tangents;
+                flow_stash[view].rect = parameters.previous_mappings[view].target_rect;
+            }
+            return;
+        }
+        if (!foveated_fill_from_periphery() || slot.descriptor_heap == nullptr) {
+            return;
+        }
+        const D3D12_CPU_DESCRIPTOR_HANDLE cpu_start =
+            slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+        const UINT increment =
+            device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        D3D12_SHADER_RESOURCE_VIEW_DESC view_description{};
+        view_description.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view_description.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        view_description.Texture2D.MostDetailedMip = 0;
+        view_description.Texture2D.MipLevels = 1;
+        std::array<D3D12_RESOURCE_BARRIER, 2U * kMaxReprojectionViews> barriers{};
+        UINT barrier_count = 0;
+        for (UINT view = 0; view < view_count; ++view) {
+            const UINT slice = resolved_array_slice(
+                target_views[view], view, target_views.size(), image_description.DepthOrArraySize);
+            const FillPlan& plan = fill_plan[view];
+            const std::array<float, 4>& own = parameters.previous_mappings[view].target_tangents;
+            const std::array<float, 4>& own_rect = parameters.previous_mappings[view].target_rect;
+            const std::array<float, 4>& theirs = plan.record.tangents;
+            const std::array<float, 4>& theirs_rect = plan.record.rect;
+            bool use = plan.use && slice < kMaxReprojectionViews &&
+                plan.record.block_size == parameters.flow_block_size &&
+                own_rect[2] >= 1.0F && own_rect[3] >= 1.0F && theirs_rect[2] >= 1.0F && theirs_rect[3] >= 1.0F &&
+                std::abs(theirs[1] - theirs[0]) > 1.0e-6F && std::abs(theirs[3] - theirs[2]) > 1.0e-6F;
+            std::array<float, 4> map{};
+            if (use) {
+                // A pixel of this image -> its tangent -> the periphery
+                // image's pixel -> the flow's texel (frame_synthesis.hlsl,
+                // flow_input_coordinate and flow_for_pixel_spread):
+                // texel = (q + 0.5) * ratio / block - 0.5, q the periphery
+                // pixel; tangent = t0 + (t1 - t0) * (pixel - x + 0.5) / w.
+                const float to_texel = plan.record.input_ratio / static_cast<float>(plan.record.block_size);
+                const float step_x = (own[1] - own[0]) / (theirs[1] - theirs[0]) * theirs_rect[2] / own_rect[2];
+                const float step_y = (own[3] - own[2]) / (theirs[3] - theirs[2]) * theirs_rect[3] / own_rect[3];
+                const float first_x = theirs_rect[0] + (own[0] - theirs[0]) / (theirs[1] - theirs[0]) * theirs_rect[2] +
+                    step_x * (0.5F - own_rect[0]);
+                const float first_y = theirs_rect[1] + (own[2] - theirs[2]) / (theirs[3] - theirs[2]) * theirs_rect[3] +
+                    step_y * (0.5F - own_rect[1]);
+                map = {step_x * to_texel, step_y * to_texel, first_x * to_texel - 0.5F,
+                    first_y * to_texel - 0.5F};
+                use = std::isfinite(map[0]) && std::isfinite(map[1]) && std::isfinite(map[2]) &&
+                    std::isfinite(map[3]) && map[0] > 0.0F && map[1] > 0.0F;
+            }
+            if (slice < kMaxReprojectionViews) {
+                view_description.Format = DXGI_FORMAT_R16G16_SINT;
+                device->CreateShaderResourceView(use ? plan.record.flow.Get() : nullptr, &view_description,
+                    offset_cpu_handle(cpu_start, slice * kDescriptorBlockSize + 4U, increment));
+                view_description.Format = DXGI_FORMAT_R8_UINT;
+                device->CreateShaderResourceView(use ? plan.record.cost.Get() : nullptr, &view_description,
+                    offset_cpu_handle(cpu_start, slice * kDescriptorBlockSize + 5U, increment));
+            }
+            slot.fill_foreign[view] = {};
+            if (use) {
+                slot.fill_foreign[view] = {plan.record.flow, plan.record.cost};
+                barriers[barrier_count++] = transition_barrier(plan.record.flow.Get(),
+                    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                barriers[barrier_count++] = transition_barrier(plan.record.cost.Get(),
+                    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                pair_fill_bound[view] = true;
+                pair_fill_map[view] = map;
+            }
+        }
+        slot.fill_views_written = true;
+        if (barrier_count != 0U) {
+            list->ResourceBarrier(barrier_count, barriers.data());
+        }
+    }
+
+    // The foreign textures back to rest, after the pair's compositions.
+    void end_foveated_flow(ID3D12GraphicsCommandList* list, WorkSlot& slot) noexcept {
+        std::array<D3D12_RESOURCE_BARRIER, 2U * kMaxReprojectionViews> barriers{};
+        UINT barrier_count = 0;
+        for (UINT view = 0; view < kMaxReprojectionViews; ++view) {
+            if (!pair_fill_bound[view] || slot.fill_foreign[view][0] == nullptr ||
+                slot.fill_foreign[view][1] == nullptr) {
+                continue;
+            }
+            barriers[barrier_count++] = transition_barrier(slot.fill_foreign[view][0].Get(),
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+            barriers[barrier_count++] = transition_barrier(slot.fill_foreign[view][1].Get(),
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        }
+        if (barrier_count != 0U) {
+            list->ResourceBarrier(barrier_count, barriers.data());
+        }
+    }
+
+    // The composition constants' per-view part of the fill: the map, or
+    // zeros (not bound). Only on a focus swapchain at fill = 2; the
+    // constants are otherwise left as they are.
+    void apply_foveated_flow(SynthesisParameters& parameters, UINT view_index) const noexcept {
+        if (!foveated_fill_from_periphery() || view_index >= kMaxReprojectionViews) {
+            return;
+        }
+        const bool bound = pair_fill_bound[view_index];
+        parameters.game_motion_scale = bound
+            ? std::array<float, 2>{pair_fill_map[view_index][0], pair_fill_map[view_index][1]}
+            : std::array<float, 2>{};
+        parameters.game_motion_jitter_delta = bound
+            ? std::array<float, 2>{pair_fill_map[view_index][2], pair_fill_map[view_index][3]}
+            : std::array<float, 2>{};
+    }
+
+    // The GPU waits, with the pair's other waits.
+    [[nodiscard]] HRESULT wait_foveated_flow(const RollingSource& previous_source) noexcept {
+        if (!foveated_linked() || backend != D3D12OpticalFlowBackend::nvidia) {
+            return S_OK;
+        }
+        const UINT view_count = std::min<UINT>(previous_source.view_count, kMaxReprojectionViews);
+        for (UINT view = 0; view < view_count; ++view) {
+            HRESULT result = S_OK;
+            if (foveated_focus) {
+                if (pair_fill_bound[view]) {
+                    result = wait_once(fill_plan[view].record.fence.Get(), fill_plan[view].record.fence_value);
+                }
+            } else {
+                D3D12FoveatedLink::CursorReader reader{};
+                if (foveated_link->flow_reader(cockpit_mask_eye(previous_source.views[view], view), &reader)) {
+                    result = wait_once(reader.fence.Get(), reader.fence_value);
+                }
+            }
+            if (FAILED(result)) {
+                return result;
+            }
+        }
+        return S_OK;
+    }
+
+    // What this pair leaves in the link: the periphery layer its flow, the
+    // focus layer when its read of it is done.
+    void publish_foveated_flow(const WorkSlot& slot, const RollingSource& previous_source,
+        std::uint64_t current_serial, bool submitted) noexcept {
+        if (!foveated_linked() || backend != D3D12OpticalFlowBackend::nvidia) {
+            return;
+        }
+        const UINT view_count = std::min<UINT>(previous_source.view_count, kMaxReprojectionViews);
+        for (UINT view = 0; view < view_count; ++view) {
+            const UINT eye = cockpit_mask_eye(previous_source.views[view], view);
+            if (foveated_focus) {
+                if (submitted && pair_fill_bound[view]) {
+                    foveated_link->note_flow_reader(eye, fence.Get(), last_synthetic_fence_value);
+                }
+                continue;
+            }
+            const FlowStash& stash = flow_stash[view];
+            if (!submitted || !stash.valid || stash.slice >= kMaxReprojectionViews ||
+                flow_stash_block == 0U || !(flow_stash_ratio > 0.0F)) {
+                foveated_link->clear_flow(eye);
+                continue;
+            }
+            D3D12FoveatedLink::FlowRecord record{};
+            record.flow = slot.nvidia_eyes[stash.slice].flow;
+            record.cost = slot.nvidia_eyes[stash.slice].cost;
+            record.fence = fence;
+            record.fence_value = last_synthetic_fence_value;
+            record.previous_token = foveated_token_of(previous_source.ticket.serial);
+            record.current_token = foveated_token_of(current_serial);
+            record.tangents = stash.tangents;
+            record.rect = stash.rect;
+            record.input_ratio = flow_stash_ratio;
+            record.block_size = flow_stash_block;
+            foveated_link->publish_flow(eye, record);
+        }
+    }
+
+    // Foveated layers, round 4: the periphery layer's stand-in for the
+    // detection, at the same place in the same list: per view, the focus
+    // layer's record (its state buffer bound where the templates are, t2)
+    // converted by CursorImportCS into this image's pixels and written where
+    // the gate writes its record, so the cursor pass of the composition draws
+    // from it unchanged. Ends as record_cursor_detection does.
+    void record_cursor_import(
+        ID3D12GraphicsCommandList* list,
+        WorkSlot& slot,
+        const RollingSource& previous_source,
+        std::span<const D3D12ReprojectionView> target_views) noexcept {
+        const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetComputeRootSignature(cursor_root_signature.Get());
+        list->SetComputeRootDescriptorTable(
+            0, slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart());
+        list->SetComputeRootUnorderedAccessView(2, cursor_state->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(3, cursor_candidates->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(4, cursor_arguments->GetGPUVirtualAddress());
+        slot.cursor_timed = false;
+        CursorParameters parameters{};
+        parameters.width = static_cast<UINT>(image_description.Width);
+        parameters.height = image_description.Height;
+        parameters.template_count = cursor_template_count;
+        parameters.tiles_x = cursor_tiles_x;
+        parameters.tiles_y = cursor_tiles_y;
+        const UINT view_count = static_cast<UINT>(
+            std::min<std::size_t>(target_views.size(), kMaxReprojectionViews));
+        parameters.view_info = view_count;
+        for (UINT view = 0; view < view_count; ++view) {
+            const UINT slice = resolved_array_slice(
+                target_views[view], view, target_views.size(),
+                image_description.DepthOrArraySize);
+            parameters.view_info |= (slice & 0xffU) << (8U + 8U * view);
+            parameters.mappings[view] = make_camera_mapping(
+                previous_source.views[view], target_views[view],
+                static_cast<UINT>(image_description.Width), image_description.Height);
+        }
+        parameters.flags = srgb_view_format(view_format) ? kCursorFlagLinear : 0U;
+        dred_marker(list, "OFXR smooth cursor import");
+        list->SetPipelineState(cursor_import_pipeline.Get());
+        const D3D12_RESOURCE_BARRIER written = uav_barrier(cursor_state.Get());
+        for (UINT view = 0; view < view_count; ++view) {
+            slot.cursor_foreign[view] = cursor_plan.sources[view].state;
+            list->SetComputeRootShaderResourceView(
+                1, cursor_plan.sources[view].state->GetGPUVirtualAddress());
+            // The view written here, and the view of the focus layer's record.
+            parameters.entry_index = view;
+            parameters.track_index = cursor_plan.sources[view].view;
+            list->SetComputeRoot32BitConstants(5, kCursorConstantCount, &parameters, 0);
+            list->Dispatch(1, 1, 1);
+            list->ResourceBarrier(1, &written);
+        }
+        // As the detection: the counters to this slot's readback region (none
+        // are counted here), and the record readable by the composition.
+        const D3D12_RESOURCE_BARRIER to_copy = transition_barrier(
+            cursor_state.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &to_copy);
+        list->CopyBufferRegion(
+            cursor_stats_readback.Get(), static_cast<UINT64>(slot_index) * 64U,
+            cursor_state.Get(), static_cast<UINT64>(kCursorStatsBase) * sizeof(std::uint32_t),
+            static_cast<UINT64>(kCursorStatsWords) * sizeof(std::uint32_t));
+        const D3D12_RESOURCE_BARRIER to_read = transition_barrier(
+            cursor_state.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kShaderReadState);
+        list->ResourceBarrier(1, &to_read);
+        slot.cursor_recorded = true;
+    }
+
     // Finds the cursor in this pair's frames and writes the gate's record
     // (smooth_cursor.hlsl). Both frames must be in a shader-read state, with
     // their views in the slot's first descriptor block. Leaves the state
@@ -3489,6 +4129,12 @@ struct D3D12FrameSynthesizer::Impl {
         WorkSlot& slot,
         const RollingSource& previous_source,
         std::span<const D3D12ReprojectionView> target_views) noexcept {
+        // Foveated layers, round 4: the periphery layer follows the focus
+        // layer's detection instead of running its own.
+        if (cursor_plan.follow) {
+            record_cursor_import(list, slot, previous_source, target_views);
+            return;
+        }
         const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
         list->SetDescriptorHeaps(1, heaps);
@@ -3523,7 +4169,8 @@ struct D3D12FrameSynthesizer::Impl {
                 static_cast<UINT>(image_description.Width), image_description.Height);
         }
         const UINT base_flags = (srgb_view_format(view_format) ? kCursorFlagLinear : 0U) |
-            (cursor_plan.mouse_known ? kCursorFlagMouseKnown : 0U);
+            (cursor_plan.mouse_known ? kCursorFlagMouseKnown : 0U) |
+            (foveated_focus_layer() ? kCursorFlagFoveatedFocus : 0U); // foveated layers, round 4
         const std::array<D3D12_RESOURCE_BARRIER, 2> uav{
             uav_barrier(cursor_state.Get()), uav_barrier(cursor_candidates.Get())};
         // The dispatch sizes go from written (UAV) to read as arguments and
@@ -3981,8 +4628,15 @@ struct D3D12FrameSynthesizer::Impl {
             parameters.output_height =
                 (static_cast<UINT>(mapping.target_rect[3]) + cockpit_mask_cell - 1U) / cockpit_mask_cell;
             const UINT current_eye = cockpit_mask_eye(target_views[index], index);
-            if (current_eye < 2U && current->views[current_eye].valid) {
-                const D3D12CockpitMaskView& view = current->views[current_eye];
+            // Foveated layers: each frame's view by cockpit_mask_view_of (the
+            // periphery view, views[eye], unless this is a focus swapchain
+            // and the frame has the focus view's texels).
+            bool current_from_focus = false;
+            bool previous_from_focus = false;
+            if (const D3D12CockpitMaskView* const current_view =
+                    cockpit_mask_view_of(*current, current_eye, &current_from_focus);
+                current_view != nullptr) {
+                const D3D12CockpitMaskView& view = *current_view;
                 parameters.flags |= 2U;
                 parameters.current_rect = {float(view.x), float(view.y), float(view.width), float(view.height)};
                 parameters.current_fov = view.fov_tan;
@@ -3990,10 +4644,13 @@ struct D3D12FrameSynthesizer::Impl {
             const UINT previous_eye = cockpit_mask_eye(previous_source.views[index], index);
             // Only with the current frame's own: a frame without its mask is
             // not given another frame's.
-            if ((parameters.flags & 2U) != 0U && previous_frame != nullptr && previous_frame != current &&
-                previous_frame->texture != nullptr && previous_frame->ready_fence != nullptr &&
-                previous_eye < 2U && previous_frame->views[previous_eye].valid) {
-                const D3D12CockpitMaskView& view = previous_frame->views[previous_eye];
+            if (const D3D12CockpitMaskView* const previous_view =
+                    (parameters.flags & 2U) != 0U && previous_frame != nullptr && previous_frame != current &&
+                        previous_frame->texture != nullptr && previous_frame->ready_fence != nullptr
+                    ? cockpit_mask_view_of(*previous_frame, previous_eye, &previous_from_focus)
+                    : nullptr;
+                previous_view != nullptr) {
+                const D3D12CockpitMaskView& view = *previous_view;
                 parameters.flags |= 1U;
                 parameters.previous_rect = {float(view.x), float(view.y), float(view.width), float(view.height)};
                 parameters.previous_fov = view.fov_tan;
@@ -4018,7 +4675,8 @@ struct D3D12FrameSynthesizer::Impl {
                     ? &previous_frame->focus[previous_eye]
                     : nullptr;
                 bool band = false;
-                if (current_focus != nullptr && previous_focus != nullptr) {
+                // Foveated layers: no inset focus edge inside either layer's image.
+                if (current_focus != nullptr && previous_focus != nullptr && !nvidia_options.foveated_layers) {
                     const float moved = focus_edge_motion_pixels(previous_focus->fov_tan,
                         current_focus->fov_tan, mapping.target_to_source_rotation,
                         mapping.target_tangents, mapping.target_rect[2], mapping.target_rect[3]);
@@ -4055,8 +4713,16 @@ struct D3D12FrameSynthesizer::Impl {
             // each frame bound as well) and the cockpit camera's move between
             // them, in the current camera's frame.
             Vec3 delta{};
+            // Foveated layers: the depth lies on its mask view's grid, so a
+            // frame whose mask is read from the focus view gives the focus
+            // view's depth camera (invalid, hence no depth, where the frame
+            // has the focus mask without the focus depth).
             if (depth_possible && (parameters.flags & 3U) == 3U && current_eye < 2U && previous_eye < 2U &&
-                cockpit_camera_delta(previous_frame->depth_views[previous_eye], current->depth_views[current_eye],
+                cockpit_camera_delta(
+                    previous_from_focus ? previous_frame->focus_depth_views[previous_eye]
+                                        : previous_frame->depth_views[previous_eye],
+                    current_from_focus ? current->focus_depth_views[current_eye]
+                                       : current->depth_views[current_eye],
                     delta)) {
                 parameters.flags |= kCockpitMaskDepthFlags;
                 pair_depth_constants[index] = {delta.x, delta.y, delta.z, 1.0F};
@@ -4832,7 +5498,7 @@ struct D3D12FrameSynthesizer::Impl {
             frame.views = std::min<UINT>(source.view_count, kMaxReprojectionViews);
             for (UINT index = 0; index < frame.views; ++index) {
                 const UINT eye = cockpit_mask_eye(source.views[index], index);
-                if (!masks[role]->hud_symbology.eye_present(eye)) {
+                if (!hud_present_of(masks[role]->hud_symbology, eye)) {
                     continue;
                 }
                 const UINT slice = resolved_array_slice(
@@ -4841,7 +5507,7 @@ struct D3D12FrameSynthesizer::Impl {
                     return false;
                 }
                 const D3D12ImageRect rect = resolved_rect(source.views[index].image_rect, width, height);
-                const D3D12_RECT box = hud_pass_rect(hud_eye_input(masks[role]->hud_symbology, eye),
+                const D3D12_RECT box = hud_pass_rect(hud_input_of(masks[role]->hud_symbology, eye),
                     HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height});
                 if (box.right <= box.left || box.bottom <= box.top) {
                     continue;
@@ -4935,7 +5601,7 @@ struct D3D12FrameSynthesizer::Impl {
                 ok = ok &&
                     hud_passes->record_removal(list, slot_index, call++, backup, frame.frame, srgb,
                         frame.slices[index], HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
-                        hud_eye_input(mask.hud_symbology, eye), mask.hud_texture.Get(), mask.hud_class_texture.Get(),
+                        hud_input_of(mask.hud_symbology, eye), mask.hud_texture.Get(), mask.hud_class_texture.Get(),
                         box.left, box.top, index);
             }
             const std::array<D3D12_RESOURCE_BARRIER, 2> after_draw{
@@ -4986,7 +5652,7 @@ struct D3D12FrameSynthesizer::Impl {
         hud_pair = {};
         slot.hud_restore_recorded = false; // DCS Control (0055)
         hud_track = {}; // DCS Control (0056)
-        if (!hud_enabled()) {
+        if (!hud_enabled() || foveated_feature_bypass()) {
             return;
         }
         D3D12CockpitMaskFrame* const current = pair_mask_current.get();
@@ -5005,9 +5671,9 @@ struct D3D12FrameSynthesizer::Impl {
         // Every view: both frames with symbology for its eye, or neither.
         UINT active_views = 0;
         for (UINT index = 0; index < view_count; ++index) {
-            const bool now = current->hud_symbology.eye_present(cockpit_mask_eye(target_views[index], index));
+            const bool now = hud_present_of(current->hud_symbology, cockpit_mask_eye(target_views[index], index));
             const bool before =
-                previous_frame->hud_symbology.eye_present(cockpit_mask_eye(previous_source.views[index], index));
+                hud_present_of(previous_frame->hud_symbology, cockpit_mask_eye(previous_source.views[index], index));
             if (now != before) {
                 count_hud_fallback(kHudFallbackNone, view_count);
                 return;
@@ -5026,6 +5692,18 @@ struct D3D12FrameSynthesizer::Impl {
                 hud_srgb_viewable(destination.resource->GetDesc().Format, srgb);
         }
         if (!viewable) {
+            // Foveated layers, round 4: said to the other layer, which then
+            // leaves its symbology in too (below).
+            if (foveated_linked()) {
+                foveated_link->refuse_hud(foveated_focus);
+            }
+            count_hud_fallback(kHudFallbackFormat, view_count);
+            return;
+        }
+        // Foveated layers, round 4: the other layer cannot take its symbology
+        // out, so this one does not either: never a cleaned HUD on one layer
+        // beside a smeared one on the other.
+        if (foveated_linked() && foveated_link->hud_refused(!foveated_focus)) {
             count_hud_fallback(kHudFallbackFormat, view_count);
             return;
         }
@@ -5089,7 +5767,7 @@ struct D3D12FrameSynthesizer::Impl {
             bool ok = true;
             for (UINT index = 0; index < source.view_count; ++index) {
                 const UINT eye = cockpit_mask_eye(source.views[index], index);
-                if (!frame.hud_symbology.eye_present(eye)) {
+                if (!hud_present_of(frame.hud_symbology, eye)) {
                     continue;
                 }
                 const UINT slice = resolved_array_slice(
@@ -5099,7 +5777,7 @@ struct D3D12FrameSynthesizer::Impl {
                 ok = ok && slice != std::numeric_limits<UINT>::max() &&
                     hud_passes->record_removal(list, slot_index, call++, image, target, srgb, slice,
                         HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
-                        hud_eye_input(frame.hud_symbology, eye), frame.hud_texture.Get(),
+                        hud_input_of(frame.hud_symbology, eye), frame.hud_texture.Get(),
                         frame.hud_class_texture.Get());
             }
             const std::array<D3D12_RESOURCE_BARRIER, 2> after_draw{
@@ -5156,8 +5834,8 @@ struct D3D12FrameSynthesizer::Impl {
         std::array<bool, HudAlphaLatch::kViews> alpha{};
         for (UINT index = 0; index < view_count && index < current_source.view_count; ++index) {
             const UINT eye = cockpit_mask_eye(current_source.views[index], index);
-            if (eye >= HudAlphaLatch::kViews || !current->hud_symbology.eye_present(eye) ||
-                !previous_frame->hud_symbology.eye_present(eye)) {
+            if (eye >= HudAlphaLatch::kViews || !hud_present_of(current->hud_symbology, eye) ||
+                !hud_present_of(previous_frame->hud_symbology, eye)) {
                 continue;
             }
             const HudAlphaLatch::Decision decision = hud_alpha_latch.decide(current->hud_symbology.generation, eye,
@@ -5189,7 +5867,7 @@ struct D3D12FrameSynthesizer::Impl {
             ID3D12Resource* const destination = synthetic_destinations[destination_index].resource.Get();
             for (UINT index = 0; index < view_count && index < source.view_count; ++index) {
                 const UINT eye = cockpit_mask_eye(source.views[index], index);
-                if (!frame.hud_symbology.eye_present(eye) ||
+                if (!hud_present_of(frame.hud_symbology, eye) ||
                     hud_pair.next_call >= D3D12HudSymbologyPasses::kCallsPerSlot) {
                     continue;
                 }
@@ -5207,11 +5885,16 @@ struct D3D12FrameSynthesizer::Impl {
                 rotation.target_to_source = mapping.target_to_source_rotation;
                 rotation.target_tangents = mapping.target_tangents;
                 rotation.source_tangents = mapping.source_tangents;
+                // Foveated layers, round 4: the focus layer's field of view
+                // moves with the gaze between the two frames, so the helmet
+                // symbology of the previous frame (head-locked: the same
+                // tangent, not the same pixel) is found by its tangents.
+                rotation.helmet_by_tangents = foveated_focus_layer() && !from_current;
                 // DCS Control (0054): the pair's decision, not the frame's own flag.
                 const bool with_alpha = eye < alpha.size() && alpha[eye];
                 const bool recorded = hud_passes->record_readd(list, slot_index, hud_pair.next_call++, destination,
                     srgb, slice, HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
-                    hud_eye_input(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
+                    hud_input_of(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
                     clean, rotation, with_alpha);
                 if (recorded && current->counters) {
                     (from_current ? current->counters->hud_from_current : current->counters->hud_from_previous)
@@ -5276,7 +5959,7 @@ struct D3D12FrameSynthesizer::Impl {
 
     // DCS Control (0053): what 0049 did with this pair, for the info file.
     [[nodiscard]] std::string hud_capture_outcome_text(UINT output) const {
-        if (!hud_enabled()) {
+        if (!hud_enabled() || foveated_feature_bypass()) {
             return "off (hud_symbology=0" + std::string(nvidia_options.cockpit_mask ? "" : ", cockpit_mask=0") +
                 "): nothing taken out or put back";
         }
@@ -6369,10 +7052,42 @@ struct D3D12FrameSynthesizer::Impl {
             enable_nvidia_gpu_timing;
         const UINT node_mask = queue->GetDesc().NodeMask;
 
+        // Start-up stall (notes-r4, round 5), logging only
+        // (`logging_enabled`): each step's time, to tell what two
+        // synthesizers initialised side by side take turns on. One record
+        // per step: slow_step result=12, dur_us and a (ms) the step; b= the
+        // step (1 root signature and pipelines, 2 optical-flow resources, 3
+        // GPU timing and cursor buffers, 4 cockpit mask, 5 DCS motion, 6
+        // work slots, 7 render-target views); c= the image's width in bits
+        // 32-63 and height in bits 0-31.
+        const bool time_steps = bridge_flight_logger().enabled();
+        auto step_started = time_steps
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
+        const auto step_done = [&](std::uint64_t step) noexcept {
+            if (!time_steps) {
+                return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            const std::uint64_t took_us = static_cast<std::uint64_t>((std::max)(
+                std::chrono::duration_cast<std::chrono::microseconds>(now - step_started).count(),
+                std::chrono::microseconds::rep{0}));
+            bridge_flight_logger().timed_event(
+                BridgeFlightOperation::slow_step,
+                12,
+                took_us,
+                took_us / 1000U,
+                step,
+                (static_cast<std::uint64_t>(image_description.Width) << 32) |
+                    static_cast<std::uint64_t>(image_description.Height));
+            step_started = now;
+        };
+
         result = create_root_signature_and_pipelines(node_mask);
         if (FAILED(result)) {
             return result;
         }
+        step_done(1);
         result = device->CreateFence(
             0,
             D3D12_FENCE_FLAG_NONE,
@@ -6399,6 +7114,7 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(result)) {
             return result;
         }
+        step_done(2);
         result = create_nvidia_timing_resources(node_mask);
         if (FAILED(result)) {
             nvidia_gpu_timing_enabled = false;
@@ -6410,22 +7126,27 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(result)) {
             return result;
         }
+        step_done(3);
         result = create_cockpit_mask_resources(node_mask); // DCS Control (0031)
         if (FAILED(result)) {
             return result;
         }
+        step_done(4);
         result = create_dcs_motion_resources(node_mask); // DCS Control (0036)
         if (FAILED(result)) {
             return result;
         }
+        step_done(5);
         result = create_work_slots(node_mask);
         if (FAILED(result)) {
             return result;
         }
+        step_done(6);
         result = create_rtv_heap(node_mask);
         if (FAILED(result)) {
             return result;
         }
+        step_done(7);
         synthesis_enabled = true;
         return S_OK;
     }
@@ -7090,7 +7811,7 @@ struct D3D12FrameSynthesizer::Impl {
 
         SynthesisParameters parameters{};
         parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
-            occlusion_aware_flag(); // DCS Control (0030)
+            occlusion_aware_flag() | foveated_alpha_flag(); // DCS Control (0030); foveated layers
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -7106,7 +7827,7 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS VR Control (0008): each target view's visibility mask.
         const auto view_masks = write_view_masks(slot, target_views);
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
-            parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
+            parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
             const UINT first_rtv =
                 synthetic_output_destination(output, synthetic_destination_index) * image_description.DepthOrArraySize;
@@ -7324,7 +8045,7 @@ struct D3D12FrameSynthesizer::Impl {
 
         SynthesisParameters parameters{};
         parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
-            occlusion_aware_flag(); // DCS Control (0030)
+            occlusion_aware_flag() | foveated_alpha_flag(); // DCS Control (0030); foveated layers
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -7497,7 +8218,7 @@ struct D3D12FrameSynthesizer::Impl {
 
         SynthesisParameters parameters{};
         parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
-            occlusion_aware_flag(); // DCS Control (0030)
+            occlusion_aware_flag() | foveated_alpha_flag(); // DCS Control (0030); foveated layers
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -7681,6 +8402,9 @@ struct D3D12FrameSynthesizer::Impl {
         synthesis->ResourceBarrier(
             before_synthesis_count,
             before_synthesis.data());
+        // Foveated layers, round 7: the periphery layer's flow for the fill
+        // (nothing without foveated_layers and a link).
+        begin_foveated_flow(synthesis, slot, parameters, target_views);
         // DCS Control (0031): the cockpit mask, resampled into the target
         // views (counted in the composition's time).
         parameters.synthesis_flags |= record_cockpit_mask(
@@ -7760,12 +8484,13 @@ struct D3D12FrameSynthesizer::Impl {
                     static_cast<UINT>(image_description.Width),
                     image_description.Height);
                 for (UINT output = 0; output < 2U; ++output) {
-                    parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
+                    parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                         packed_synthesis_fraction(synthetic_output_fraction(output));
                     parameters.synthesis_flags = view_masks[view_index].second != 0
                         ? (parameters.synthesis_flags | 2U)
                         : (parameters.synthesis_flags & ~2U);
                     apply_cockpit_depth(parameters, view_index); // DCS Control (0035)
+                    apply_foveated_flow(parameters, view_index); // foveated layers, round 7
                     apply_dcs_motion(parameters, view_index, 0U); // DCS Control (0036)
                     synthesis->SetGraphicsRoot32BitConstants(
                         2,
@@ -7789,7 +8514,7 @@ struct D3D12FrameSynthesizer::Impl {
              !(synthetic_output_count() == 2U && triple_pipeline != nullptr) &&
              output < synthetic_output_count();
              ++output) {
-            parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
+            parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
             const UINT first_rtv =
                 synthetic_output_destination(output, synthetic_destination_index) *
@@ -7808,6 +8533,7 @@ struct D3D12FrameSynthesizer::Impl {
                     ? (parameters.synthesis_flags | 2U)
                     : (parameters.synthesis_flags & ~2U);
                 apply_cockpit_depth(parameters, view_index); // DCS Control (0035)
+                apply_foveated_flow(parameters, view_index); // foveated layers, round 7
                 // DCS Control (0036): the MVs' bits; without the single-pass
                 // 3X composition, two passes: the second does not count.
                 apply_dcs_motion(parameters, view_index, output);
@@ -7853,6 +8579,7 @@ struct D3D12FrameSynthesizer::Impl {
 
         finish_cockpit_mask(synthesis); // DCS Control (0031)
         finish_dcs_motion(synthesis, slot); // DCS Control (0036)
+        end_foveated_flow(synthesis, slot); // foveated layers, round 7
         std::array<D3D12_RESOURCE_BARRIER,
                    3U + 4U * kMaxReprojectionViews> before_current_copy{};
         UINT before_current_copy_count = 0;
@@ -8103,7 +8830,7 @@ struct D3D12FrameSynthesizer::Impl {
 
         SynthesisParameters parameters{};
         parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
-            occlusion_aware_flag(); // DCS Control (0030)
+            occlusion_aware_flag() | foveated_alpha_flag(); // DCS Control (0030); foveated layers
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -8195,7 +8922,7 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS VR Control (0008): each target view's visibility mask.
         const auto view_masks = write_view_masks(slot, target_views);
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
-            parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
+            parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
             const UINT first_rtv =
                 synthetic_output_destination(output, synthetic_destination_index) *
@@ -8422,7 +9149,7 @@ struct D3D12FrameSynthesizer::Impl {
 
         SynthesisParameters parameters{};
         parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
-            occlusion_aware_flag(); // DCS Control (0030)
+            occlusion_aware_flag() | foveated_alpha_flag(); // DCS Control (0030); foveated layers
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -8450,7 +9177,7 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS VR Control (0008): each target view's visibility mask.
         const auto view_masks = write_view_masks(slot, target_views);
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
-            parameters.synthesis_flags = (parameters.synthesis_flags & 0xFFU) |
+            parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
             const UINT first_rtv =
                 synthetic_output_destination(output, synthetic_destination_index) *
@@ -8905,7 +9632,7 @@ struct D3D12FrameSynthesizer::Impl {
             cancel_next();
             return result;
         }
-        result = queue->Wait(next.producer_fence.Get(), current.fence_value);
+        result = wait_once(next.producer_fence.Get(), current.fence_value); // foveated layers
         if (FAILED(result)) {
             cancel_next();
             return result;
@@ -8928,6 +9655,7 @@ struct D3D12FrameSynthesizer::Impl {
         next_work_slot = (work_slot_index + 1U) %
             static_cast<std::uint32_t>(work_slots.size());
         cursor_plan = {}; // DCS VR Control (0010)
+        note_foveated_token(current.serial); // foveated layers, round 4 (nothing without the key)
         finish_cursor_pair(slot, 0, current.serial, true);
 
         output_ticket->previous_serial = 0;
@@ -9127,6 +9855,7 @@ struct D3D12FrameSynthesizer::Impl {
                 previous.views.begin());
             previous.last_use_fence_value = fence_value;
             cursor_plan = {}; // DCS VR Control (0010)
+            note_foveated_token(current.serial); // foveated layers, round 4 (nothing without the key)
             finish_cursor_pair(slot, 0, current.serial, true);
             current_destinations[current_destination_index].fence_value = fence_value;
             synthetic_destinations[synthetic_destination_index].fence_value = fence_value;
@@ -9181,6 +9910,10 @@ struct D3D12FrameSynthesizer::Impl {
         }
         // DCS VR Control (0010).
         plan_cursor(previous.ticket.serial, previous.view_count);
+        if (nvidia_options.foveated_layers) { // foveated layers, round 4
+            plan_foveated_cursor(previous, current.serial);
+            plan_foveated_flow(previous); // round 7
+        }
         const std::uint64_t cursor_previous_serial = previous.ticket.serial;
         bool used_game_motion = false;
         // DCS Control (0031): what record_pair's resample binds.
@@ -9209,7 +9942,8 @@ struct D3D12FrameSynthesizer::Impl {
             cancel_next();
             return result;
         }
-        result = queue->Wait(
+        // Foveated layers: wait_once (the ledger; queue->Wait without one).
+        result = wait_once(
             previous.producer_fence.Get(),
             previous.ticket.fence_value);
         if (FAILED(result)) {
@@ -9217,7 +9951,7 @@ struct D3D12FrameSynthesizer::Impl {
             cancel_next();
             return result;
         }
-        result = queue->Wait(next.producer_fence.Get(), current.fence_value);
+        result = wait_once(next.producer_fence.Get(), current.fence_value);
         if (FAILED(result)) {
             finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
             cancel_next();
@@ -9236,9 +9970,9 @@ struct D3D12FrameSynthesizer::Impl {
         const bool hud_current_wait = hud_used && !mask_bound;
         const bool hud_previous_wait = hud_used && !previous_mask_bound;
         if (mask_bound) {
-            result = queue->Wait(current_mask->ready_fence.Get(), current_mask->ready_value);
+            result = wait_once(current_mask->ready_fence.Get(), current_mask->ready_value);
             if (SUCCEEDED(result) && previous_mask_bound) {
-                result = queue->Wait(previous_cockpit_mask->ready_fence.Get(),
+                result = wait_once(previous_cockpit_mask->ready_fence.Get(),
                     previous_cockpit_mask->ready_value);
             }
             if (FAILED(result)) {
@@ -9251,10 +9985,25 @@ struct D3D12FrameSynthesizer::Impl {
         if (hud_current_wait || hud_previous_wait) {
             result = S_OK;
             if (hud_current_wait) {
-                result = queue->Wait(current_mask->ready_fence.Get(), current_mask->ready_value);
+                result = wait_once(current_mask->ready_fence.Get(), current_mask->ready_value);
             }
             if (SUCCEEDED(result) && hud_previous_wait) {
-                result = queue->Wait(previous_cockpit_mask->ready_fence.Get(), previous_cockpit_mask->ready_value);
+                result = wait_once(previous_cockpit_mask->ready_fence.Get(), previous_cockpit_mask->ready_value);
+            }
+            if (FAILED(result)) {
+                hud_pair = {};
+                finish_cursor_pair(slot, cursor_previous_serial, current.serial, false);
+                cancel_next();
+                return result;
+            }
+        }
+
+        // Foveated layers, round 4: the linked cursor's waits (none unless
+        // the layers are linked and this pair runs the cursor).
+        if (nvidia_options.foveated_layers) {
+            result = wait_foveated_cursor(previous);
+            if (SUCCEEDED(result)) {
+                result = wait_foveated_flow(previous); // round 7
             }
             if (FAILED(result)) {
                 hud_pair = {};
@@ -9276,6 +10025,10 @@ struct D3D12FrameSynthesizer::Impl {
         // put back by the slot's restore list; DCS Control (0056): and every
         // pair's restore accounted for (result=24).
         account_hud_restore(slot, result);
+        if (nvidia_options.foveated_layers) { // foveated layers, round 4
+            publish_foveated_cursor(slot, previous, current.serial, SUCCEEDED(result));
+            publish_foveated_flow(slot, previous, current.serial, SUCCEEDED(result)); // round 7
+        }
         finish_cursor_pair(slot, cursor_previous_serial, current.serial, SUCCEEDED(result));
         commit_hud_capture(SUCCEEDED(result), fence_value); // DCS Control (0053)
         log_smooth_cursor();
@@ -9701,6 +10454,41 @@ void D3D12FrameSynthesizer::set_cockpit_mask(
         std::scoped_lock lock(mutex_);
         if (impl_ != nullptr) {
             impl_->pending_cockpit_mask = std::move(frame);
+        }
+    } catch (...) {
+    }
+}
+
+void D3D12FrameSynthesizer::set_foveated_focus(bool focus) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->foveated_focus = focus;
+        }
+    } catch (...) {
+    }
+}
+
+// Foveated layers, round 4.
+void D3D12FrameSynthesizer::set_foveated_link(std::shared_ptr<D3D12FoveatedLink> link, bool two_layers,
+    std::uint64_t frame_token) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->foveated_link = std::move(link);
+            impl_->foveated_two_layers = two_layers;
+            impl_->foveated_frame_token = frame_token;
+        }
+    } catch (...) {
+    }
+}
+
+void D3D12FrameSynthesizer::set_queue_wait_ledger(
+    std::shared_ptr<D3D12QueueWaitLedger> ledger) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->wait_ledger = std::move(ledger);
         }
     } catch (...) {
     }

@@ -132,6 +132,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "slow_step";
     case BridgeFlightOperation::live_settings: // DCS Control (0066)
         return "live_settings";
+    case BridgeFlightOperation::foveated_mode: // foveated frame generation
+        return "foveated_mode";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";

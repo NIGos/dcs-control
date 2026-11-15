@@ -167,13 +167,20 @@ if(MODE MATCHES "^dcs-cadence-(idle|reidle|pause|close)$")
             endif()
         endif()
     endforeach()
+    # The call chain submits one more frame after the idle and ends the session
+    # at once. Where the presenter's next slot begins before the teardown (about
+    # 1 ms apart on WARP), the deadline arms again and the teardown records its
+    # own 408 (c=2), as in dcs-cadence-close: allowed, as the last record.
+    set(trailing_teardown FALSE)
     if(MODE STREQUAL "dcs-cadence-idle")
         set(expected_idle 1)
         set(expected_teardown 0)
+        set(trailing_teardown TRUE)
     elseif(MODE STREQUAL "dcs-cadence-reidle")
         # One per idle: the second after 1X was entered again.
         set(expected_idle 2)
         set(expected_teardown 0)
+        set(trailing_teardown TRUE)
     elseif(MODE STREQUAL "dcs-cadence-pause")
         # None for the stall; the teardown's at the end (1X kept).
         set(expected_idle 0)
@@ -182,7 +189,12 @@ if(MODE MATCHES "^dcs-cadence-(idle|reidle|pause|close)$")
         set(expected_idle 0)
         set(expected_teardown 1)
     endif()
-    if(NOT idle_count EQUAL expected_idle OR NOT teardown_count EQUAL expected_teardown)
+    set(teardown_ok FALSE)
+    if(teardown_count EQUAL expected_teardown OR
+       (trailing_teardown AND teardown_count EQUAL 1 AND summary MATCHES " c=2$"))
+        set(teardown_ok TRUE)
+    endif()
+    if(NOT idle_count EQUAL expected_idle OR NOT teardown_ok)
         message(FATAL_ERROR
             "408 records: ${idle_count} idle (expected ${expected_idle}), ${teardown_count} "
             "teardown (expected ${expected_teardown}):${summary}")

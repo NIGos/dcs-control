@@ -80,6 +80,24 @@ struct HudEyeInput {
 
 [[nodiscard]] HudEyeInput hud_eye_input(const D3D12HudSymbology& symbology, std::uint32_t eye) noexcept;
 
+// Foveated layers, round 4 ([ofxr] foveated_layers with two projection
+// layers): the image is ONE of Quad Views' views, not their composition. The
+// periphery layer's image is the eye's periphery view (eye), the focus
+// layer's its focus view (2 + eye), each 1:1 over its own image; the edge
+// blend is the runtime's (the focus layer's alpha), so none is modelled: the
+// layer's view goes in HudEyeInput::periphery (the slot that is read 1:1 over
+// the image), the focus slot is absent and its rectangle lies outside the
+// image, where focus_weight is 0. Nothing in the passes or the shader changes
+// for it. `focus_layer`: the image is the focus layer's.
+[[nodiscard]] HudEyeInput hud_layer_eye_input(
+    const D3D12HudSymbology& symbology, std::uint32_t eye, bool focus_layer) noexcept;
+// Whether that layer's image of eye `eye` has symbology to take out: its own
+// view present (the focus layout is not needed: nothing is composed).
+[[nodiscard]] bool hud_layer_eye_present(
+    const D3D12HudSymbology& symbology, std::uint32_t eye, bool focus_layer) noexcept;
+// The focus rectangle hud_layer_eye_input gives: outside every image.
+inline constexpr std::array<float, 4> kHudLayerNoFocusRect{2.0F, 2.0F, 3.0F, 3.0F};
+
 // The eye image's rectangle in its texture, in pixels.
 struct HudImageRect {
     std::uint32_t x{};
@@ -98,6 +116,13 @@ struct HudRotation {
     std::array<float, 4> target_to_source{0.0F, 0.0F, 0.0F, 1.0F};
     std::array<float, 4> target_tangents{};
     std::array<float, 4> source_tangents{};
+    // Foveated layers, round 4 (false: as before, the helmet symbology at the
+    // same pixel): the helmet symbology, head-locked, is read where the
+    // target pixel's own tangent lies in the source frame's field of view
+    // (no rotation): for a focus layer whose field of view moved between the
+    // source frame and the target. Needs the tangents above; used with or
+    // without `enabled`.
+    bool helmet_by_tangents{};
 };
 
 // The shader's mapping on the CPU: the source frame's eye uv showing target

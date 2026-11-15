@@ -164,6 +164,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     set(XRFG_CURSOR_VERIFY_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_verify_shader.hpp")
     set(XRFG_CURSOR_GATE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_gate_shader.hpp")
     set(XRFG_CURSOR_CAPTURE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_capture_shader.hpp")
+    # Foveated layers, round 4: the periphery layer follows the focus layer's cursor (CursorImportCS).
+    set(XRFG_CURSOR_IMPORT_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_import_shader.hpp")
     set(XRFG_CURSOR_REGION_VERTEX_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_region_vertex_shader.hpp")
     set(XRFG_CURSOR_COMPOSITE_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_composite_pixel_shader.hpp")
     # DCS Control (0031): the cockpit mask's resample, and the compositions
@@ -357,6 +359,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${XRFG_CURSOR_VERIFY_HEADER}"
             "${XRFG_CURSOR_GATE_HEADER}"
             "${XRFG_CURSOR_CAPTURE_HEADER}"
+            "${XRFG_CURSOR_IMPORT_HEADER}"
             "${XRFG_CURSOR_REGION_VERTEX_HEADER}"
             "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
             "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
@@ -447,6 +450,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_CURSOR_CAPTURE_HEADER}" /Vn g_xrfg_cursor_capture_shader
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CursorImportCS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_CURSOR_IMPORT_HEADER}" /Vn g_xrfg_cursor_import_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T vs_5_1 /E CursorRegionVS
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_CURSOR_REGION_VERTEX_HEADER}" /Vn g_xrfg_cursor_region_vertex_shader
@@ -498,6 +505,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_CURSOR_VERIFY_HEADER}"
         "${XRFG_CURSOR_GATE_HEADER}"
         "${XRFG_CURSOR_CAPTURE_HEADER}"
+        "${XRFG_CURSOR_IMPORT_HEADER}"
         "${XRFG_CURSOR_REGION_VERTEX_HEADER}"
         "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
         "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
@@ -1169,6 +1177,106 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_pipelined_deep_hold.cmake")
             set_tests_properties(xrfg_layer_${deep_hold_case} PROPERTIES TIMEOUT 180)
         endforeach()
+        # Start-up stall (foveated round 5): `[ofxr] warm_private_images` on
+        # and off, on the scenario whose first frames pass through and prime
+        # (pacing tests: "async_arm" in their names puts them in that group)
+        # on the application's thread (generation armed on the frame path).
+        add_test(
+            NAME xrfg_layer_async_arm_warm_private_images
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DWARM_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_warm_private_images.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/warm-private-images"
+                "-DMODE=dcs-async-arm"
+                "-DEXPECT=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_warm_private_images.cmake")
+        set_tests_properties(xrfg_layer_async_arm_warm_private_images PROPERTIES TIMEOUT 180)
+        add_test(
+            NAME xrfg_layer_async_arm_warm_private_images_off
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DWARM_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_async_arm_off.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/warm-private-images-off"
+                "-DMODE=dcs-async-arm"
+                "-DEXPECT=0"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_warm_private_images.cmake")
+        set_tests_properties(xrfg_layer_async_arm_warm_private_images_off PROPERTIES TIMEOUT 180)
+        # Foveated frame generation: the two-layer shape (a periphery and a
+        # focus projection layer per frame, each on one swapchain of two
+        # slices) through the call chain's scenarios, with the Smoothness
+        # buffer on (deep_pipeline=1; pipelined_deep_hold=1 where the scenario
+        # has it): plain, the 2X hold, 3X, adaptive cadence between 2 and 3;
+        # and once with the buffer off. Each scenario's composed twin is the
+        # suite's own test of it where there is one (pipelined_deep_hold,
+        # adaptive_cadence, shallow_dcs) and is added here where there is
+        # none. Pacing tests: "deep_hold" in their names.
+        # Not here: the scenarios that hold 1X (two:dcs-cadence-pause,
+        # two:dcs-cadence-exit). On the WARP device an application with two
+        # swapchains measures 14.7 ms of work a frame against the fake
+        # runtime's 10 ms period, so adaptive cadence leaves 1X after its
+        # first second (adaptive_switch 10), with the foveated key off as
+        # well: the scenario cannot hold 1X in this shape on that device.
+        set(two_layer_cases
+            "off|dcs|ofxr_bridge_shallow_pipeline.ini|-"
+            "plain|dcs|ofxr_bridge_pipelined_deep_hold.ini|-"
+            "2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-"
+            "3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1"
+            "auto|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|-")
+        foreach(two_layer_case IN LISTS two_layer_cases)
+            string(REPLACE "|" ";" two_layer_fields "${two_layer_case}")
+            list(GET two_layer_fields 0 two_layer_name)
+            list(GET two_layer_fields 1 two_layer_mode)
+            list(GET two_layer_fields 2 two_layer_ini)
+            list(GET two_layer_fields 3 two_layer_extra)
+            if(two_layer_extra STREQUAL "-")
+                set(two_layer_extra "")
+            endif()
+            set(two_layer_variants 1)
+            if(two_layer_name MATCHES "^(plain|3x)$")
+                list(APPEND two_layer_variants 0)
+            endif()
+            foreach(two_layer_two IN LISTS two_layer_variants)
+                if(two_layer_two)
+                    set(two_layer_test xrfg_layer_two_layers_deep_hold_${two_layer_name})
+                else()
+                    set(two_layer_test xrfg_layer_two_layers_deep_hold_${two_layer_name}_twin)
+                endif()
+                add_test(
+                    NAME ${two_layer_test}
+                    COMMAND "${CMAKE_COMMAND}"
+                        "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                        "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                        "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${two_layer_ini}"
+                        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${two_layer_test}"
+                        "-DMODE=${two_layer_mode}"
+                        "-DTWO=${two_layer_two}"
+                        "-DEXTRA_KEYS=${two_layer_extra}"
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
+                set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 180)
+            endforeach()
+        endforeach()
+        # The 2X release offset's scenario (0081: an application whose frame
+        # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
+        # in the two-layer shape, where the tree has that patch: the flight
+        # that showed the stale offset was a two-layer one.
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_release_offset.cmake")
+            add_test(
+                NAME xrfg_layer_two_layers_deep_hold_release_offset
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/xrfg_layer_two_layers_deep_hold_release_offset"
+                    "-DSHAPE=12000:300/17000:20/3000:300/12000:600"
+                    "-DEXPECT=fixed"
+                    "-DTWO=1"
+                    "-DEXTRA_KEYS=adaptive_frame_gen=0"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_release_offset.cmake")
+            set_tests_properties(xrfg_layer_two_layers_deep_hold_release_offset
+                PROPERTIES TIMEOUT 180)
+        endif()
         # DCS Control (0034): adaptive at the shallow depth, starting in 2X:
         # the synthetic ring's second slot is made only when 3X first needs
         # it, and 3X starts only once it is in (one synthetic slot while 2X
@@ -1567,12 +1675,18 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # required), labelled bench: `ctest -L bench` runs them, a build
         # leaves them out (-LE bench). Skipped without NVIDIA hardware.
         # DCS Control (0059): and WARM_ONE, adaptive cadence's 1X.
-        foreach(XRFG_BENCH PARALLEL_EYES DCS_MOTION COCKPIT_DEPTH OCCLUSION TRIPLE CURSOR WARM_ONE)
+        foreach(XRFG_BENCH PARALLEL_EYES DCS_MOTION COCKPIT_DEPTH OCCLUSION TRIPLE CURSOR WARM_ONE FOVEATED)
             string(TOLOWER "${XRFG_BENCH}" XRFG_BENCH_NAME)
             add_test(NAME xrfg_d3d12_bench_${XRFG_BENCH_NAME} COMMAND xrfg_d3d12_history_tests)
             set_tests_properties(xrfg_d3d12_bench_${XRFG_BENCH_NAME} PROPERTIES
                 ENVIRONMENT "XRFG_TEST_${XRFG_BENCH}_BENCH=1" LABELS bench TIMEOUT 1800 SKIP_RETURN_CODE 77)
         endforeach()
+        # Foveated layers: the quality of generated frames per view against
+        # composed, each against the true frame between (CPU-rendered world;
+        # tests/foveated_quality.inc). Numbers printed, nothing required.
+        add_test(NAME xrfg_d3d12_bench_foveated_quality COMMAND xrfg_d3d12_history_tests)
+        set_tests_properties(xrfg_d3d12_bench_foveated_quality PROPERTIES
+            ENVIRONMENT "XRFG_TEST_FOVEATED_QUALITY=1" LABELS bench TIMEOUT 3600 SKIP_RETURN_CODE 77)
 
         # DCS Control (0031): the cockpit mask consumer against a fake producer
         # (shared atlases and fences with NT handles, as DCS Control's engine
@@ -1628,6 +1742,18 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             target_compile_definitions(xrfg_vertical_fov_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
         endif()
         add_test(NAME xrfg_vertical_fov_tests COMMAND xrfg_vertical_fov_tests)
+        # Foveated layers: the focus layers cases (a FOV that moved between A
+        # and B, the alpha edge) on the NVIDIA path. Skipped without NVIDIA hardware.
+        add_test(NAME xrfg_foveated_focus_tests COMMAND xrfg_vertical_fov_tests medium foveated)
+        set_tests_properties(xrfg_foveated_focus_tests PROPERTIES
+            LABELS foveated TIMEOUT 600 SKIP_RETURN_CODE 77)
+        # Foveated layers, round 4: the same cases, which now end with the
+        # smooth cursor on two layers (test_two_layer_cursor), on the fast
+        # preset too. The HUD symbology's two-layer tests and the link's are
+        # part of xrfg_cockpit_mask_tests (WARP, no hardware adapter).
+        add_test(NAME xrfg_foveated_focus_tests_fast COMMAND xrfg_vertical_fov_tests fast foveated)
+        set_tests_properties(xrfg_foveated_focus_tests_fast PROPERTIES
+            LABELS foveated TIMEOUT 600 SKIP_RETURN_CODE 77)
         add_executable(xrfg_synthetic_marker_tests tests/synthetic_marker_tests.cpp)
         target_include_directories(xrfg_synthetic_marker_tests PRIVATE include)
         target_link_libraries(xrfg_synthetic_marker_tests PRIVATE xrfg_d3d12_history d3d12 dxgi)

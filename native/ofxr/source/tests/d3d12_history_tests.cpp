@@ -18,16 +18,19 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <future>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -345,7 +348,15 @@ private:
     std::uint64_t next_fence_value_{1};
     bool debug_enabled_{};
     // DCS Control (0068): see require_no_debug_errors.
-    bool parallel_eyes_expected_{GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES", nullptr, 0) != 0};
+    // Foveated layers: the benches that draw the same way (run_eye_swapchains
+    // and run_layer_swapchains: destinations resting in COMMON on a synthesis
+    // queue) expect the same message. XRFG_TEST_PARALLEL_EYES_BENCH was left
+    // out, so on a PC with the debug layer installed that bench failed on it
+    // ("Resource state ... invalid for use as a render target", list 'OFXR
+    // NVIDIA Synthesis') at every size.
+    bool parallel_eyes_expected_{GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES", nullptr, 0) != 0 ||
+        GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES_BENCH", nullptr, 0) != 0 ||
+        GetEnvironmentVariableA("XRFG_TEST_FOVEATED_BENCH", nullptr, 0) != 0};
 };
 
 [[nodiscard]] D3D12_RESOURCE_DESC stereo_texture_description(
@@ -5812,6 +5823,328 @@ void bench_parallel_eye_synthesis() {
     fixture.require_no_debug_errors();
 }
 
+// Foveated layers: run_eye_swapchains for any number of projection layers.
+// Each layer is two application swapchains of one size (left eye, right eye;
+// one slice each, DCS's shape), each with its own history and synthesizer,
+// all on ONE shared synthesis queue, submitted the way the layer submits a
+// frame: every capture first, then each swapchain's pair in order (layer 0's
+// eyes, then layer 1's). Paced: every pair is waited for, then the GPU idles
+// 4 ms, as between DCS frames.
+struct LayerShape {
+    UINT width{};
+    UINT height{};
+    xrfg::D3D12NvidiaOpticalFlowOptions options{};
+};
+
+struct LayerSwapchainRun {
+    // Per timed pair. written: from the first swapchain's pack to the last
+    // swapchain's synthetics written (QPC, as run_eye_swapchains). The others
+    // are the synthesizers' own GPU intervals summed over every swapchain.
+    std::vector<double> written_us;
+    std::vector<double> composition_us;
+    std::vector<double> pack_us;
+    std::vector<double> flow_us;
+    std::vector<double> gpu_total_us;
+};
+
+LayerSwapchainRun run_layer_swapchains(D3D12WarpFixture& fixture, std::span<const LayerShape> layers,
+    int pairs, bool triple) {
+    constexpr UINT kFrames = 3;
+    std::vector<EyeSwapchain> swapchains(layers.size() * kEyeCount);
+    const ComPtr<ID3D12CommandQueue> shared = synthesis_queue(fixture);
+    for (std::size_t layer = 0; layer < layers.size(); ++layer) {
+        const UINT width = layers[layer].width;
+        const UINT height = layers[layer].height;
+        // The same scene in every layer, moving the same angle a frame: 12 px
+        // of a 5424 px image.
+        const UINT step = std::max(1U, (width * 12U + 2712U) / 5424U);
+        StereoPattern background;
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            background[eye].resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+            for (UINT y = 0; y < height; ++y) {
+                for (UINT x = 0; x < width; ++x) {
+                    const RgbaBytes texel =
+                        cursor_background_texel((x + 7U * y / 5U) % kCursorWidth, y % kCursorHeight, eye);
+                    std::copy(texel.begin(), texel.end(), background[eye].begin() +
+                        static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * width + x) * kBytesPerPixel));
+                }
+            }
+        }
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            for (auto& source : swapchains[layer * kEyeCount + eye].sources) {
+                source = create_single_slice_texture(fixture, width, height);
+            }
+        }
+        for (UINT frame = 0; frame < kFrames; ++frame) {
+            StereoPattern image = background;
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                std::rotate(image[eye].begin(), image[eye].begin() + frame * step * kBytesPerPixel,
+                    image[eye].end());
+            }
+            // Uploaded as a two-slice texture, each slice copied into its eye's own.
+            const ComPtr<ID3D12Resource> staging = create_source_texture(fixture, width, height);
+            upload_pattern(fixture, staging.Get(), image);
+            fixture.execute_and_wait([&](ID3D12GraphicsCommandList* list) {
+                const D3D12_RESOURCE_BARRIER to_source = transition_barrier(
+                    staging.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                list->ResourceBarrier(1, &to_source);
+                for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                    ID3D12Resource* const target = swapchains[layer * kEyeCount + eye].sources[frame].Get();
+                    const D3D12_RESOURCE_BARRIER to_dest = transition_barrier(
+                        target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);
+                    list->ResourceBarrier(1, &to_dest);
+                    D3D12_TEXTURE_COPY_LOCATION source{};
+                    source.pResource = staging.Get();
+                    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    source.SubresourceIndex = eye;
+                    D3D12_TEXTURE_COPY_LOCATION destination{};
+                    destination.pResource = target;
+                    destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    destination.SubresourceIndex = 0;
+                    list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+                    const D3D12_RESOURCE_BARRIER back = transition_barrier(
+                        target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    list->ResourceBarrier(1, &back);
+                }
+                const D3D12_RESOURCE_BARRIER restore = transition_barrier(
+                    staging.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                list->ResourceBarrier(1, &restore);
+            });
+        }
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            EyeSwapchain& swapchain = swapchains[layer * kEyeCount + eye];
+            // Private swapchains rest in COMMON on the synthesis queue.
+            for (auto& c : swapchain.currents) c = create_single_slice_texture(fixture, width, height);
+            for (auto& s : swapchain.synthetics) s = create_single_slice_texture(fixture, width, height);
+            fixture.execute_and_wait([&](ID3D12GraphicsCommandList* list) {
+                for (auto* set : {&swapchain.currents, &swapchain.synthetics}) {
+                    for (auto& texture : *set) {
+                        const D3D12_RESOURCE_BARRIER to_common = transition_barrier(
+                            texture.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+                        list->ResourceBarrier(1, &to_common);
+                    }
+                }
+            });
+            std::array<ID3D12Resource*, kFrames> source_pointers{};
+            for (UINT i = 0; i < kFrames; ++i) source_pointers[i] = swapchain.sources[i].Get();
+            std::array<ID3D12Resource*, 2> current_pointers{
+                swapchain.currents[0].Get(), swapchain.currents[1].Get()};
+            std::array<ID3D12Resource*, 2> synthetic_pointers{
+                swapchain.synthetics[0].Get(), swapchain.synthetics[1].Get()};
+            swapchain.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+            require(operation_succeeded(swapchain.history->initialize(fixture.device(), fixture.queue(),
+                        std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                        D3D12_RESOURCE_STATE_RENDER_TARGET)), "foveated bench: history");
+            swapchain.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
+            require(operation_succeeded(swapchain.synthesizer->initialize(fixture.device(), shared.Get(),
+                        swapchain.history,
+                        std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                        std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                        kFormat, D3D12_RESOURCE_STATE_COMMON,
+                        xrfg::D3D12OpticalFlowBackend::nvidia, layers[layer].options, true)),
+                "foveated bench: synthesizer " + std::to_string(width) + "x" + std::to_string(height));
+            // Every layer after the first is a focus layer to the synthesizer
+            // (read only with options.foveated_layers).
+            swapchain.synthesizer->set_foveated_focus(layer != 0);
+            require_hresult(swapchain.synthesizer->completion_fence(swapchain.completion.GetAddressOf()),
+                "foveated bench: completion fence");
+        }
+    }
+    const ReprojectionViews stereo = make_reprojection_views();
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    LayerSwapchainRun run;
+    const std::size_t count = swapchains.size();
+    for (int frame = 0; frame <= pairs; ++frame) {
+        const UINT slot = static_cast<UINT>(frame) % kFrames;
+        std::vector<xrfg::D3D12HistoryCaptureTicket> captures(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            HRESULT captured = E_FAIL;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            do {
+                captured = swapchains[index].history->capture(slot, &captures[index]);
+                if (captured == HRESULT_FROM_WIN32(ERROR_BUSY)) Sleep(0);
+            } while (captured == HRESULT_FROM_WIN32(ERROR_BUSY) &&
+                     std::chrono::steady_clock::now() < deadline);
+            require(operation_succeeded(captured) &&
+                        operation_succeeded(swapchains[index].history->commit(captures[index])),
+                "foveated bench: capture");
+        }
+        std::vector<xrfg::D3D12FrameSynthesisTicket> tickets(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            const std::span<const xrfg::D3D12ReprojectionView> view(stereo.data() + index % kEyeCount, 1);
+            HRESULT submitted = E_FAIL;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            do {
+                submitted = frame == 0
+                    ? swapchains[index].synthesizer->submit_prime(captures[index], view, 0, &tickets[index])
+                    : swapchains[index].synthesizer->submit_pair(captures[index], view, view, 0, 0,
+                          &tickets[index], std::nullopt, {}, false, triple ? 1.0F / 3.0F : 0.5F,
+                          triple ? std::optional<xrfg::D3D12ExtraSynthetic>(
+                                       xrfg::D3D12ExtraSynthetic{1, 2.0F / 3.0F})
+                                 : std::nullopt);
+                if (submitted == HRESULT_FROM_WIN32(ERROR_BUSY)) Sleep(0);
+            } while (submitted == HRESULT_FROM_WIN32(ERROR_BUSY) &&
+                     std::chrono::steady_clock::now() < deadline);
+            require(operation_succeeded(submitted), "foveated bench: submission at frame " +
+                std::to_string(frame) + " swapchain " + std::to_string(index) + " HRESULT " +
+                std::to_string(static_cast<std::int32_t>(submitted)));
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            ID3D12Fence* const fence = swapchains[index].completion.Get();
+            if (fence->GetCompletedValue() < tickets[index].fence_value) {
+                require_hresult(fence->SetEventOnCompletion(tickets[index].fence_value, event),
+                    "foveated bench: completion event");
+                require(WaitForSingleObject(event, 10000) == WAIT_OBJECT_0, "foveated bench: pair never completed");
+            }
+        }
+        if (frame > 0) {
+            bool timed = true;
+            std::uint64_t begin = std::numeric_limits<std::uint64_t>::max();
+            std::uint64_t end = 0;
+            std::uint64_t composition = 0, pack = 0, flow = 0, total = 0;
+            for (std::size_t index = 0; index < count; ++index) {
+                xrfg::D3D12NvidiaGpuTiming timing{};
+                xrfg::D3D12NvidiaGpuTiming matched{};
+                bool found = false;
+                // The record trails the completion fence: give it a moment.
+                for (int attempt = 0; attempt < 50 && !found; ++attempt) {
+                    while (swapchains[index].synthesizer->consume_nvidia_gpu_timing(&timing) == S_OK) {
+                        if (timing.current_serial == captures[index].serial) {
+                            matched = timing;
+                            found = true;
+                        }
+                    }
+                    if (!found) Sleep(1);
+                }
+                timed = timed && found && matched.gpu_begin_qpc != 0 && matched.gpu_end_qpc != 0;
+                begin = std::min(begin, matched.gpu_begin_qpc);
+                end = std::max(end, matched.gpu_end_qpc);
+                composition += matched.composition_microseconds;
+                pack += matched.pack_microseconds;
+                flow += matched.eye0_microseconds + matched.eye1_microseconds;
+                total += matched.total_microseconds;
+            }
+            if (timed && end >= begin) {
+                run.written_us.push_back(static_cast<double>(end - begin) * 1.0e6 /
+                    static_cast<double>(frequency.QuadPart));
+                run.composition_us.push_back(static_cast<double>(composition));
+                run.pack_us.push_back(static_cast<double>(pack));
+                run.flow_us.push_back(static_cast<double>(flow));
+                run.gpu_total_us.push_back(static_cast<double>(total));
+            }
+        }
+        Sleep(4); // an idle GPU before each pair, as between DCS frames
+    }
+    for (EyeSwapchain& swapchain : swapchains) {
+        require(operation_succeeded(swapchain.synthesizer->wait_for_idle()), "foveated bench: idle");
+    }
+    CloseHandle(event);
+    fixture.require_no_debug_errors();
+    return run;
+}
+
+// XRFG_TEST_FOVEATED_BENCH=1 on NVIDIA hardware: what a frame's generation
+// costs as one composed image per eye against two projection layers per eye,
+// on one shared synthesis queue, flow input at 50 %, at 2X and 3X, the
+// configurations alternated on the same clocks:
+//   composed        two 5424x5356 swapchains (today)
+//   layers          two 1040x1028 (periphery) + two 2028x2004 (focus)
+//   layers, P 100%  the same with the periphery's flow input at 100 %
+// The two-layer configurations run with foveated_layers on (the alpha read).
+// Sizes: XRFG_FOVEATED_BENCH_COMPOSED / _PERIPHERY / _FOCUS = <width>x<height>.
+// XRFG_FOVEATED_BENCH_ROUNDS (default 3), XRFG_FOVEATED_BENCH_PAIRS (40 a
+// round; the first 4 of each warm up).
+void bench_foveated_layers() {
+    D3D12WarpFixture fixture(true);
+    const auto size_from = [](const char* name, UINT default_width, UINT default_height) {
+        std::pair<UINT, UINT> size{default_width, default_height};
+        char text[32]{};
+        const DWORD length = GetEnvironmentVariableA(name, text, sizeof(text));
+        if (length > 0 && length < sizeof(text)) {
+            char* rest = nullptr;
+            const unsigned long width = std::strtoul(text, &rest, 10);
+            const unsigned long height = rest != nullptr && (*rest == 'x' || *rest == 'X')
+                ? std::strtoul(rest + 1, nullptr, 10) : 0UL;
+            require(width >= 64UL && height >= 64UL && width <= 16384UL && height <= 16384UL,
+                std::string(name) + " must be <width>x<height>, 64..16384");
+            size = {static_cast<UINT>(width), static_cast<UINT>(height)};
+        }
+        return size;
+    };
+    const auto count_from = [](const char* name, int fallback) {
+        char text[16]{};
+        const DWORD length = GetEnvironmentVariableA(name, text, sizeof(text));
+        const int value = length > 0 && length < sizeof(text) ? std::atoi(text) : fallback;
+        return value > 0 ? value : fallback;
+    };
+    const auto composed = size_from("XRFG_FOVEATED_BENCH_COMPOSED", 5424, 5356);
+    const auto periphery = size_from("XRFG_FOVEATED_BENCH_PERIPHERY", 1040, 1028);
+    const auto focus = size_from("XRFG_FOVEATED_BENCH_FOCUS", 2028, 2004);
+    const int rounds = count_from("XRFG_FOVEATED_BENCH_ROUNDS", 3);
+    const int pairs = std::max(count_from("XRFG_FOVEATED_BENCH_PAIRS", 40), 8);
+    xrfg::D3D12NvidiaOpticalFlowOptions half{};
+    half.input_scale = xrfg::D3D12NvidiaInputScale::half;
+    xrfg::D3D12NvidiaOpticalFlowOptions layer_half = half;
+    layer_half.foveated_layers = true;
+    xrfg::D3D12NvidiaOpticalFlowOptions layer_full = layer_half;
+    layer_full.input_scale = xrfg::D3D12NvidiaInputScale::full;
+    struct Configuration {
+        const char* name;
+        std::vector<LayerShape> layers;
+    };
+    const std::array<Configuration, 3> configurations{
+        Configuration{"composed", {LayerShape{composed.first, composed.second, half}}},
+        Configuration{"layers", {LayerShape{periphery.first, periphery.second, layer_half},
+                                    LayerShape{focus.first, focus.second, layer_half}}},
+        Configuration{"layers, P 100%", {LayerShape{periphery.first, periphery.second, layer_full},
+                                            LayerShape{focus.first, focus.second, layer_half}}}};
+    const auto percentile = [](std::vector<double> values, double p) {
+        if (values.empty()) return 0.0;
+        std::sort(values.begin(), values.end());
+        return values[static_cast<std::size_t>(p * static_cast<double>(values.size() - 1))];
+    };
+    for (bool triple : {false, true}) {
+        std::array<LayerSwapchainRun, 3> totals{};
+        for (int round = 0; round < rounds; ++round) {
+            for (std::size_t c = 0; c < configurations.size(); ++c) {
+                const LayerSwapchainRun run = run_layer_swapchains(fixture, configurations[c].layers, pairs, triple);
+                if (run.written_us.size() <= 4) continue; // the first pairs warm up
+                const auto append = [](std::vector<double>& to, const std::vector<double>& from) {
+                    to.insert(to.end(), from.begin() + 4, from.end());
+                };
+                append(totals[c].written_us, run.written_us);
+                append(totals[c].composition_us, run.composition_us);
+                append(totals[c].pack_us, run.pack_us);
+                append(totals[c].flow_us, run.flow_us);
+                append(totals[c].gpu_total_us, run.gpu_total_us);
+            }
+        }
+        for (std::size_t c = 0; c < configurations.size(); ++c) {
+            std::cout << "foveated bench " << (triple ? "3X " : "2X ") << configurations[c].name << " [";
+            for (std::size_t layer = 0; layer < configurations[c].layers.size(); ++layer) {
+                const LayerShape& shape = configurations[c].layers[layer];
+                std::cout << (layer != 0 ? " + " : "") << "2x " << shape.width << "x" << shape.height << " flow "
+                          << (shape.options.input_scale == xrfg::D3D12NvidiaInputScale::full ? "100%" : "50%");
+            }
+            const LayerSwapchainRun& t = totals[c];
+            std::cout << "], shared queue: written p10/p50/p90 us " << percentile(t.written_us, 0.1) << "/"
+                      << percentile(t.written_us, 0.5) << "/" << percentile(t.written_us, 0.9)
+                      << "; composition GPU (all swapchains) p10/p50/p90 us " << percentile(t.composition_us, 0.1)
+                      << "/" << percentile(t.composition_us, 0.5) << "/" << percentile(t.composition_us, 0.9)
+                      << "; p50 us pack " << percentile(t.pack_us, 0.5) << " flow (eye0+eye1) "
+                      << percentile(t.flow_us, 0.5) << " synthesizer total " << percentile(t.gpu_total_us, 0.5)
+                      << " (" << t.written_us.size() << " pairs)" << std::endl;
+        }
+    }
+    fixture.require_no_debug_errors();
+}
+
+// Foveated layers: the quality of generated frames per view against composed,
+// each against the true frame between (XRFG_TEST_FOVEATED_QUALITY=1).
+#include "foveated_quality.inc"
+
 // DCS Control (0033): whether a hardware NVIDIA adapter is present (the
 // NVIDIA-only tests need the optical-flow engine).
 bool nvidia_hardware_present() {
@@ -5852,7 +6185,8 @@ int main() {
         // The benches (ctest label bench) run on the optical-flow engine.
         for (const char* bench : {"XRFG_TEST_PARALLEL_EYES_BENCH", "XRFG_TEST_DCS_MOTION_BENCH",
                  "XRFG_TEST_COCKPIT_DEPTH_BENCH", "XRFG_TEST_OCCLUSION_BENCH", "XRFG_TEST_TRIPLE_BENCH",
-                 "XRFG_TEST_CURSOR_BENCH", "XRFG_TEST_WARM_ONE_BENCH"}) { // 0059
+                 "XRFG_TEST_CURSOR_BENCH", "XRFG_TEST_WARM_ONE_BENCH", // 0059
+                 "XRFG_TEST_FOVEATED_BENCH", "XRFG_TEST_FOVEATED_QUALITY"}) {
             if (GetEnvironmentVariableA(bench, nullptr, 0) && !nvidia_hardware_present()) {
                 std::cout << bench << " skipped: no NVIDIA hardware adapter\n";
                 return kSkipped;
@@ -5871,6 +6205,17 @@ int main() {
         }
         if (GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES_BENCH", nullptr, 0)) {
             bench_parallel_eye_synthesis();
+            return 0;
+        }
+        // Foveated layers: one composed image per eye against two layers.
+        if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_BENCH", nullptr, 0)) {
+            bench_foveated_layers();
+            return 0;
+        }
+        // Foveated layers: the generated frames' quality, both ways, against
+        // the true frame between (tests/foveated_quality.inc).
+        if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_QUALITY", nullptr, 0)) {
+            bench_foveated_quality();
             return 0;
         }
         if (GetEnvironmentVariableA("XRFG_TEST_NVIDIA_QUALITY", nullptr, 0)) {

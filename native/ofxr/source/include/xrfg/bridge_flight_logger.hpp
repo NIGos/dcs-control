@@ -773,6 +773,29 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     synthesizer's submission (32-47), the interop's publish (48-63).
     //     R110 held one prime 210 ms at 1X with no layer wait in it (frame_hold
     //     pacing 1 us, fence waits 0).
+    //   Foveated prototype (round 2): result=8, swapchains armed side by
+    //     side, the wait on the frame path.
+    //   Start-up stall (round 5):
+    //   result=9, `[ofxr] warm_private_images`: a frame took private images
+    //     to the runtime ahead of their use (add_private_warm_layers); b= the
+    //     projection layers added under the frame's own, c= the images
+    //     released.
+    //   result=10, a runtime xrEndFrame of 4 ms or more: dur_us and a (ms)
+    //     the call; b= the thread (0 the presenter's, 1 the application's)
+    //     in bits 0-7, the frame's layers in bits 8-15, the views its
+    //     projection layers name in bits 16-31, those on private swapchains
+    //     in bits 32-47; c= the private swapchains named whose image no frame
+    //     had named before.
+    //   result=11, one per private swapchain that call named: b= the
+    //     swapchain; c= the image's index in bits 0-15, the frames that had
+    //     named this image before in bits 16-31 (0: first use), the views
+    //     naming the swapchain in this frame in bits 32-39.
+    //   result=12, a step of a synthesizer's initialisation
+    //     (D3D12FrameSynthesizer::initialize): b= the step (1 root signature
+    //     and pipelines, 2 optical-flow resources, 3 GPU timing and cursor
+    //     buffers, 4 cockpit mask, 5 DCS motion, 6 work slots, 7
+    //     render-target views); c= the image's width in bits 32-63 and
+    //     height in bits 0-31.
     slow_step,
     // DCS Control (0066): ofxr_bridge.ini changed while a session runs
     // (embedded::LiveIniWatcher, its own thread, every 250 ms by the file's
@@ -796,6 +819,26 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     cursor_templates, 16384 diag_vram, 32768 visibility_mask, 65536
     //     parallel_eye_synthesis). Not applied: they wait for the next launch.
     live_settings,
+    // Foveated frame generation (`[ofxr] foveated_layers`): the session's
+    // state, one record each time it changes (the application's xrEndFrame).
+    //   result=1, "foveated mode active": a frame with two projection layers
+    //     or more went through frame generation, one synthesizer per layer.
+    //     a= the frame's projection layers in bits 0-7, its swapchains in
+    //     bits 8-15, the largest array size among them in bits 16-23, the
+    //     optical-flow backend in bits 24-31 (1 NVIDIA, 0 FidelityFX), and
+    //     the keys from bit 32: 1 foveated_uncovered_alpha, 2
+    //     foveated_uncovered_exact, 4 foveated_uncovered_fill at 1 or 2, 8
+    //     at 2, 16 warm_private_images, the ramp's width in bits 40-47.
+    //     b= a periphery swapchain's width in bits 32-63 and height in bits
+    //     0-31; c= the same of a focus swapchain.
+    //   result=2, "foveated mode not applied" although the key is on: a= the
+    //     reason, 1 the frame has a single projection layer (the application
+    //     submits the composed image: generation runs as without the key),
+    //     2 frame generation could not be armed for the frame's swapchains
+    //     (the runtime refused a private swapchain, or the session's budget:
+    //     the frame passes through); b= the frame's projection layers; c= its
+    //     swapchains.
+    foveated_mode,
 };
 
 struct BridgeFlightToken {

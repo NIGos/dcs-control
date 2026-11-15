@@ -374,6 +374,42 @@ bool read_hud_symbology(const std::filesystem::path& module_directory) noexcept 
     return read_ofxr_switch(module_directory, L"hud_symbology", false);
 }
 
+// Foveated layers.
+bool read_foveated_layers(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"foveated_layers", false);
+}
+
+std::uint32_t read_foveated_periphery_flow_scale(
+    const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return 0;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        const UINT value = GetPrivateProfileIntW(
+            L"ofxr", L"foveated_periphery_flow_scale", 0, ini_path.c_str());
+        return value == 50U || value == 75U || value == 100U ? value : 0U;
+    } catch (...) {
+        return 0;
+    }
+}
+
+std::uint32_t read_foveated_uncovered_alpha(
+    const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return 0;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        // A negative value reads as a large unsigned one: off, not 64.
+        const INT value = static_cast<INT>(GetPrivateProfileIntW(
+            L"ofxr", L"foveated_uncovered_alpha", 0, ini_path.c_str()));
+        return value <= 0 ? 0U : (value > 64 ? 64U : static_cast<std::uint32_t>(value));
+    } catch (...) {
+        return 0;
+    }
+}
+
 // DCS Control (0038).
 std::uint32_t read_parallel_eye_synthesis(
     const std::filesystem::path& module_directory) noexcept {
@@ -426,6 +462,28 @@ bool read_pipelined_deep_hold(const std::filesystem::path& module_directory) noe
 
 bool read_async_arm(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"async_arm", false);
+}
+
+bool read_warm_private_images(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"warm_private_images", false);
+}
+
+bool read_foveated_uncovered_exact(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"foveated_uncovered_exact", false);
+}
+
+std::uint32_t read_foveated_uncovered_fill(const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return 0;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        const INT value = static_cast<INT>(GetPrivateProfileIntW(
+            L"ofxr", L"foveated_uncovered_fill", 0, ini_path.c_str()));
+        return value <= 0 ? 0U : (value > 2 ? 2U : static_cast<std::uint32_t>(value));
+    } catch (...) {
+        return 0;
+    }
 }
 
 bool read_lazy_runtime_swapchains(

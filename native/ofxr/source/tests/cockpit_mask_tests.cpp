@@ -1348,6 +1348,251 @@ void test_focus_views_and_counters(Gpu& gpu) {
     std::cout << "cockpit mask: the focus insets' tangents and the pair counters\n";
 }
 
+// Foveated layers: with CockpitMaskConsumerOptions::focus_views the focus
+// views' own texels come with the frame (their rects and tangents, per eye),
+// beside the periphery views, which are unchanged; without the option, or
+// without the producer's views 2 and 3, none; never without a periphery
+// view. The depth of the periphery views is paired as before when the depth
+// producer has no focus views (focus_depth_views stay invalid).
+void test_focus_view_texels(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"focustexels");
+    FakeProducer producer(gpu, suffix);
+    FakeDepthProducer depth(gpu, suffix, producer);
+    auto options = test_options(suffix);
+    options.cockpit_depth = true;
+    {
+        xrfg::CockpitMaskConsumer plain;
+        require_hresult(plain.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+        const std::uint64_t seq = producer.commit(7000, 255, 15U);
+        depth.commit(producer);
+        producer.signal(seq);
+        const auto frame = plain.acquire(7000);
+        require(frame != nullptr && frame->focus[0].valid && frame->focus[1].valid &&
+                !frame->focus_views[0].valid && !frame->focus_views[1].valid &&
+                !frame->focus_depth_views[0].valid && !frame->focus_depth_views[1].valid,
+            "focus texels: none without the option");
+    }
+    options.focus_views = true;
+    xrfg::CockpitMaskConsumer consumer;
+    require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+    std::uint64_t seq = producer.commit(7001, 255, 15U);
+    depth.commit(producer);
+    producer.signal(seq);
+    const auto both = consumer.acquire(7001);
+    require(both != nullptr && both->views[0].valid && both->views[1].valid, "focus texels: the periphery views");
+    for (int eye = 0; eye < 2; ++eye) {
+        const cm::MaskView& source = producer.header_.slot[producer.header_.newestSlot].view[2 + eye];
+        const xrfg::D3D12CockpitMaskView& view = both->focus_views[static_cast<std::size_t>(eye)];
+        require(view.valid && view.x == source.x && view.y == source.y && view.width == source.w &&
+                view.height == source.h && view.fov_tan == producer.focus_tan_,
+            "focus texels: the focus view's rect and tangents");
+        require(both->views[static_cast<std::size_t>(eye)].fov_tan != view.fov_tan,
+            "focus texels: the periphery view keeps its own tangents");
+    }
+    require(both->depth && both->depth_views[0].valid && both->depth_views[1].valid &&
+            !both->focus_depth_views[0].valid && !both->focus_depth_views[1].valid,
+        "focus texels: the periphery depth as before, no focus depth without the producer's");
+    seq = producer.commit(7002, 255, 7U);
+    producer.signal(seq);
+    const auto left = consumer.acquire(7002);
+    require(left != nullptr && left->focus_views[0].valid && !left->focus_views[1].valid,
+        "focus texels: the left focus view alone");
+    seq = producer.commit(7003, 255, 3U);
+    producer.signal(seq);
+    const auto none = consumer.acquire(7003);
+    require(none != nullptr && !none->focus_views[0].valid && !none->focus_views[1].valid,
+        "focus texels: none without the focus views");
+    seq = producer.commit(7004, 255, 12U);
+    producer.signal(seq);
+    require(consumer.acquire(7004) == nullptr, "focus texels: no frame from focus views alone");
+    std::cout << "cockpit mask: the focus views' own texels (foveated layers)\n";
+}
+
+// Foveated layers: the ledger of queued Waits (D3D12QueueWaitLedger): a Wait
+// is covered by an earlier one of the same queue and fence at that value or
+// later, by nothing else; an entry keeps its queue and fence.
+void test_queue_wait_ledger(Gpu& gpu) {
+    ComPtr<ID3D12Fence> first;
+    ComPtr<ID3D12Fence> second;
+    require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(first.GetAddressOf())),
+        "ledger: fence");
+    require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(second.GetAddressOf())),
+        "ledger: fence");
+    D3D12_COMMAND_QUEUE_DESC description{};
+    description.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    ComPtr<ID3D12CommandQueue> other;
+    require_hresult(gpu.device->CreateCommandQueue(&description, IID_PPV_ARGS(other.GetAddressOf())),
+        "ledger: queue");
+    xrfg::D3D12QueueWaitLedger ledger;
+    require(!ledger.covered(gpu.queue.Get(), first.Get(), 1), "ledger: nothing noted, nothing covered");
+    require(!ledger.covered(nullptr, first.Get(), 1) && !ledger.covered(gpu.queue.Get(), nullptr, 1),
+        "ledger: no queue or no fence is never covered");
+    ledger.note(gpu.queue.Get(), first.Get(), 5);
+    require(ledger.covered(gpu.queue.Get(), first.Get(), 5) && ledger.covered(gpu.queue.Get(), first.Get(), 3),
+        "ledger: the value noted and every earlier one");
+    require(!ledger.covered(gpu.queue.Get(), first.Get(), 6), "ledger: not a later value");
+    require(!ledger.covered(gpu.queue.Get(), second.Get(), 1), "ledger: not another fence");
+    require(!ledger.covered(other.Get(), first.Get(), 1), "ledger: not another queue");
+    ledger.note(gpu.queue.Get(), first.Get(), 4);
+    require(ledger.covered(gpu.queue.Get(), first.Get(), 5), "ledger: an earlier value noted later takes nothing back");
+    ledger.note(other.Get(), first.Get(), 9);
+    require(ledger.covered(other.Get(), first.Get(), 9) && !ledger.covered(gpu.queue.Get(), first.Get(), 9),
+        "ledger: each queue has its own");
+    require(ledger.skipped() == 4, "ledger: the covered waits are counted");
+    // More pairs than it holds: the least recently used goes, and what is
+    // left is still never wrong (a forgotten wait is only queued again).
+    std::vector<ComPtr<ID3D12Fence>> many(20);
+    for (std::size_t index = 0; index < many.size(); ++index) {
+        require_hresult(gpu.device->CreateFence(
+                            0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(many[index].GetAddressOf())),
+            "ledger: fence");
+        ledger.note(gpu.queue.Get(), many[index].Get(), index + 1U);
+    }
+    require(!ledger.covered(gpu.queue.Get(), first.Get(), 1), "ledger: the oldest entry was dropped");
+    require(ledger.covered(gpu.queue.Get(), many.back().Get(), many.size()) &&
+            !ledger.covered(gpu.queue.Get(), many.back().Get(), many.size() + 1U),
+        "ledger: the newest entry holds");
+    std::cout << "cockpit mask: the ledger of queued waits (foveated layers)\n";
+}
+
+// Foveated layers, round 4: what the two layers' synthesizers tell each other
+// (D3D12FoveatedLink). A cursor record is found only by its eye and by the
+// very two frames it was made of; a record without a state buffer, a fence or
+// a frame is no record; readers and the HUD refusal are per eye / per layer.
+void test_foveated_link(Gpu& gpu) {
+    ComPtr<ID3D12Fence> first;
+    ComPtr<ID3D12Fence> second;
+    require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(first.GetAddressOf())),
+        "link: fence");
+    require_hresult(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(second.GetAddressOf())),
+        "link: fence");
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC description{};
+    description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    description.Width = 4096;
+    description.Height = 1;
+    description.DepthOrArraySize = 1;
+    description.MipLevels = 1;
+    description.SampleDesc.Count = 1;
+    description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> buffer;
+    require_hresult(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                        D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())),
+        "link: buffer");
+    xrfg::D3D12FoveatedLink link;
+    xrfg::D3D12FoveatedLink::CursorRecord found{};
+    require(!link.cursor(0, 10, 20, &found), "link: nothing published, nothing found");
+    xrfg::D3D12FoveatedLink::CursorRecord record{};
+    record.state = buffer;
+    record.view = 1;
+    record.fence = first;
+    record.fence_value = 7;
+    record.previous_token = 10;
+    record.current_token = 20;
+    link.publish_cursor(0, record);
+    require(link.cursor(0, 10, 20, &found) && found.state.Get() == buffer.Get() && found.view == 1 &&
+            found.fence.Get() == first.Get() && found.fence_value == 7,
+        "link: the record of the eye and the pair");
+    require(!link.cursor(0, 10, 21, &found) && !link.cursor(0, 11, 20, &found) && !link.cursor(0, 20, 10, &found),
+        "link: not another pair's record");
+    require(!link.cursor(1, 10, 20, &found) && !link.cursor(2, 10, 20, &found), "link: not another eye's record");
+    require(!link.cursor(0, 0, 20, &found) && !link.cursor(0, 10, 0, &found) && !link.cursor(0, 10, 20, nullptr),
+        "link: no frame, no record");
+    // Publishing something that is no record takes the eye's record away.
+    xrfg::D3D12FoveatedLink::CursorRecord no_state = record;
+    no_state.state.Reset();
+    link.publish_cursor(0, no_state);
+    require(!link.cursor(0, 10, 20, &found), "link: a record without a state buffer clears");
+    link.publish_cursor(0, record);
+    xrfg::D3D12FoveatedLink::CursorRecord no_frame = record;
+    no_frame.previous_token = 0;
+    link.publish_cursor(0, no_frame);
+    require(!link.cursor(0, 10, 20, &found), "link: a record without its previous frame clears");
+    link.publish_cursor(0, record);
+    xrfg::D3D12FoveatedLink::CursorRecord no_fence = record;
+    no_fence.fence.Reset();
+    link.publish_cursor(0, no_fence);
+    require(!link.cursor(0, 10, 20, &found), "link: a record without a fence clears");
+    link.publish_cursor(1, record);
+    link.publish_cursor(7, record); // no such eye: ignored
+    require(link.cursor(1, 10, 20, &found) && !link.cursor(0, 10, 20, &found), "link: each eye has its own");
+    link.clear_cursor(1);
+    require(!link.cursor(1, 10, 20, &found), "link: cleared");
+    // The periphery layer's reads.
+    xrfg::D3D12FoveatedLink::CursorReader reader{};
+    require(!link.cursor_reader(0, &reader), "link: no reader noted");
+    link.note_cursor_reader(0, second.Get(), 9);
+    link.note_cursor_reader(1, nullptr, 3); // no fence: ignored
+    require(link.cursor_reader(0, &reader) && reader.fence.Get() == second.Get() && reader.fence_value == 9,
+        "link: the eye's last reader");
+    require(!link.cursor_reader(1, &reader) && !link.cursor_reader(2, &reader) && !link.cursor_reader(0, nullptr),
+        "link: not another eye's reader");
+    // HUD symbology: who cannot take it out.
+    require(!link.hud_refused(false) && !link.hud_refused(true), "link: nothing refused");
+    link.refuse_hud(true);
+    require(link.hud_refused(true) && !link.hud_refused(false), "link: the focus layer's refusal is the focus layer's");
+    link.refuse_hud(false);
+    require(link.hud_refused(true) && link.hud_refused(false), "link: both refusals stand");
+    std::cout << "cockpit mask: the link between the two layers' synthesizers (foveated layers, round 4)\n";
+}
+
+// Foveated layers, round 4: the cursor's position between the two layers of
+// an eye and between two frames of a focus layer whose box moved
+// (foveated_cursor_tangent, foveated_cursor_position; smooth_cursor.hlsl
+// mirrors them). The shapes are the flown ones: a 1040 x 1028 periphery over
+// the eye's field of view, a 2028 x 2004 focus over 0.34 of it per axis.
+void test_foveated_cursor_positions() {
+    const std::array<float, 4> periphery_rect{0.0F, 0.0F, 1040.0F, 1028.0F};
+    const std::array<float, 4> periphery_tan{-1.0F, 1.0F, 0.75F, -0.75F};
+    const std::array<float, 4> focus_rect{0.0F, 0.0F, 2028.0F, 2004.0F};
+    const std::array<float, 4> focus_tan{-0.2F, 0.48F, 0.3F, -0.21F}; // 0.34 of 2 and of 1.5
+    const auto close_to = [](float value, double expected, double tolerance) {
+        return std::abs(static_cast<double>(value) - expected) <= tolerance;
+    };
+    // A focus position, its tangent, its periphery position, and back.
+    const std::array<float, 2> focus_position{1000.0F, 800.0F};
+    const auto tangent = xrfg::foveated_cursor_tangent(focus_position, focus_rect, focus_tan);
+    const double tangent_x = -0.2 + 0.68 * 1000.0 / 2028.0;
+    const double tangent_y = 0.3 - 0.51 * 800.0 / 2004.0;
+    require(close_to(tangent[0], tangent_x, 1.0e-5) && close_to(tangent[1], tangent_y, 1.0e-5),
+        "cursor positions: a focus pixel's tangent");
+    const auto periphery_position = xrfg::foveated_cursor_position(tangent, periphery_rect, periphery_tan);
+    require(close_to(periphery_position[0], (tangent_x + 1.0) / 2.0 * 1040.0, 1.0e-2) &&
+            close_to(periphery_position[1], (tangent_y - 0.75) / -1.5 * 1028.0, 1.0e-2),
+        "cursor positions: the same tangent in the periphery image");
+    const auto back = xrfg::foveated_cursor_position(
+        xrfg::foveated_cursor_tangent(periphery_position, periphery_rect, periphery_tan), focus_rect, focus_tan);
+    require(close_to(back[0], 1000.0, 2.0e-2) && close_to(back[1], 800.0, 2.0e-2), "cursor positions: and back");
+    // The template box: 70 focus pixels (the 2-degree spot, about 2.2 times
+    // its 32-texel image) are about 12 periphery pixels, a scale of 0.38.
+    const std::array<float, 2> focus_corner{1070.0F, 870.0F};
+    const auto periphery_corner = xrfg::foveated_cursor_position(
+        xrfg::foveated_cursor_tangent(focus_corner, focus_rect, focus_tan), periphery_rect, periphery_tan);
+    const double periphery_side = 70.0 * (0.68 / 2028.0) / (2.0 / 1040.0);
+    require(close_to(periphery_corner[0] - periphery_position[0], periphery_side, 1.0e-2) &&
+            close_to(periphery_corner[1] - periphery_position[1], 70.0 * (0.51 / 2004.0) / (1.5 / 1028.0), 1.0e-2),
+        "cursor positions: the box's size in periphery pixels");
+    require(periphery_side / 32.0 > 0.25 && periphery_side / 32.0 < 0.4,
+        "cursor positions: the periphery scale is below the templates' smallest (0.4) and above the composition's floor");
+    // An image rectangle that does not start at the texture's corner.
+    const std::array<float, 4> second_half{1040.0F, 16.0F, 1040.0F, 1028.0F};
+    const auto shifted = xrfg::foveated_cursor_position(tangent, second_half, periphery_tan);
+    require(close_to(shifted[0] - periphery_position[0], 1040.0, 1.0e-2) &&
+            close_to(shifted[1] - periphery_position[1], 16.0, 1.0e-2),
+        "cursor positions: the image rectangle's offset");
+    // A gaze move: the focus box 0.05 of a tangent further right and 0.02
+    // higher. The view-locked cursor keeps its tangent, so its pixel moves the
+    // other way by the box's shift in focus pixels.
+    const std::array<float, 4> moved_tan{-0.15F, 0.53F, 0.32F, -0.19F};
+    const auto moved = xrfg::foveated_cursor_position(tangent, focus_rect, moved_tan);
+    require(close_to(moved[0], 1000.0 - 0.05 / 0.68 * 2028.0, 2.0e-2) &&
+            close_to(moved[1], 800.0 + 0.02 / 0.51 * 2004.0, 2.0e-2),
+        "cursor positions: a gaze move is not a cursor move");
+    std::cout << "cockpit mask: the cursor's position between the layers and across a gaze move "
+                 "(foveated layers, round 4)\n";
+}
+
 // DCS Control (0035): the depth of a frame comes with its mask when both
 // producers committed it (same slot, seq, generation; one fence: the copy
 // waits once), with each eye's cockpit camera (DCS's pose less the dual
@@ -1787,6 +2032,34 @@ void test_ini() {
     };
     write("[ofxr]\nbackend=nvidia\n");
     const bool missing = xrfg::implicit_layer::read_cockpit_mask(directory);
+    // Foveated layers: [ofxr] foveated_periphery_flow_scale, 50, 75 or 100;
+    // anything else, and a missing key, is 0 (the session's scale).
+    const std::uint32_t periphery_scale_missing =
+        xrfg::implicit_layer::read_foveated_periphery_flow_scale(directory);
+    write("[ofxr]\nfoveated_periphery_flow_scale=100\n");
+    const std::uint32_t periphery_scale_full =
+        xrfg::implicit_layer::read_foveated_periphery_flow_scale(directory);
+    write("[ofxr]\nfoveated_periphery_flow_scale=75\n");
+    const std::uint32_t periphery_scale_three_quarter =
+        xrfg::implicit_layer::read_foveated_periphery_flow_scale(directory);
+    write("[ofxr]\nfoveated_periphery_flow_scale=60\n");
+    const std::uint32_t periphery_scale_other =
+        xrfg::implicit_layer::read_foveated_periphery_flow_scale(directory);
+    require(periphery_scale_missing == 0 && periphery_scale_full == 100 &&
+            periphery_scale_three_quarter == 75 && periphery_scale_other == 0,
+        "ini: foveated_periphery_flow_scale is 50, 75 or 100, otherwise the session's");
+    // Foveated layers: [ofxr] foveated_uncovered_alpha, a ramp width in
+    // pixels: 0 when missing or negative, at most 64.
+    const std::uint32_t uncovered_missing = xrfg::implicit_layer::read_foveated_uncovered_alpha(directory);
+    write("[ofxr]\nfoveated_uncovered_alpha=16\n");
+    const std::uint32_t uncovered_set = xrfg::implicit_layer::read_foveated_uncovered_alpha(directory);
+    write("[ofxr]\nfoveated_uncovered_alpha=500\n");
+    const std::uint32_t uncovered_large = xrfg::implicit_layer::read_foveated_uncovered_alpha(directory);
+    write("[ofxr]\nfoveated_uncovered_alpha=-3\n");
+    const std::uint32_t uncovered_negative = xrfg::implicit_layer::read_foveated_uncovered_alpha(directory);
+    require(uncovered_missing == 0 && uncovered_set == 16 && uncovered_large == 64 && uncovered_negative == 0,
+        "ini: foveated_uncovered_alpha is a width of 0..64 pixels, 0 when missing");
+    write("[ofxr]\nbackend=nvidia\n");
     // DCS Control (0034): and [ofxr] lazy_synthetic_slot, on unless 0.
     const bool lazy_missing = xrfg::implicit_layer::read_lazy_synthetic_slot(directory);
     // DCS Control (0035): and [ofxr] cockpit_depth, off unless 1.
@@ -2086,11 +2359,15 @@ int main() {
         test_live_ini_section(); // DCS Control (0066)
         test_parallax_and_focus_math(); // DCS Control (0034)
         test_rects_and_motion_backoff(); // DCS Control (0040)
+        test_foveated_cursor_positions(); // foveated layers, round 4
         Gpu gpu;
         test_missing_block_retries_once_a_second(gpu);
         test_pairing_gpu_wait_release_and_heartbeat(gpu);
         test_heartbeat_is_throttled(gpu);
         test_focus_views_and_counters(gpu); // DCS Control (0034)
+        test_focus_view_texels(gpu); // foveated layers
+        test_queue_wait_ledger(gpu); // foveated layers
+        test_foveated_link(gpu); // foveated layers, round 4
         test_depth_pairing_and_heartbeats(gpu); // DCS Control (0035)
         test_depth_without_block(gpu); // DCS Control (0035)
         test_motion_pairing_and_heartbeats(gpu); // DCS Control (0036)

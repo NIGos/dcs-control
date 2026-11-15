@@ -254,6 +254,7 @@ struct CockpitMaskConsumer::Impl {
         CockpitDepthLookup result{CockpitDepthLookup::none};
         ID3D12Resource* source{};
         std::array<D3D12CockpitDepthView, 2> views{};
+        std::array<D3D12CockpitDepthView, 2> focus_views{}; // foveated layers
         std::uint64_t space{};
     };
     std::wstring depth_name;
@@ -1274,8 +1275,12 @@ struct CockpitMaskConsumer::Impl {
     // DCS Control (0035): the depth slot of the mask slot `slot` already
     // chosen for `display_time` (mask header `mask`, its usable eyes
     // `views`), or why there is none. Never waits.
+    // Foveated layers: `focus_views` the mask's usable focus views (all
+    // invalid without CockpitMaskConsumerOptions::focus_views): their depth
+    // cameras go to DepthPairing::focus_views by the same rules.
     [[nodiscard]] DepthPairing pair_depth(const cm::Header& mask, int slot, std::int64_t display_time,
-        const std::array<D3D12CockpitMaskView, 2>& views) noexcept {
+        const std::array<D3D12CockpitMaskView, 2>& views,
+        const std::array<D3D12CockpitMaskView, 2>& focus_views = {}) noexcept {
         DepthPairing pairing{};
         if (!options.cockpit_depth) {
             pairing.result = CockpitDepthLookup::off;
@@ -1331,12 +1336,16 @@ struct CockpitMaskConsumer::Impl {
             return pairing;
         }
         bool any = false;
-        for (int eye = 0; eye < 2; ++eye) {
-            if (!views[eye].valid || !cd::view_usable(header, depth_slot, eye)) {
+        // Foveated layers: entries 2 and 3 are the focus views (the producer's
+        // views 2 and 3), never reached while focus_views holds none.
+        for (int entry = 0; entry < 4; ++entry) {
+            const int eye = entry % 2;
+            const bool focus_entry = entry >= 2;
+            const D3D12CockpitMaskView& grid = focus_entry ? focus_views[eye] : views[eye];
+            if (!grid.valid || !cd::view_usable(header, depth_slot, entry)) {
                 continue;
             }
-            const cd::DepthView& view = source.view[eye];
-            const D3D12CockpitMaskView& grid = views[eye];
+            const cd::DepthView& view = source.view[entry];
             // The mask's own grid (the producer's contract, checked).
             if ((view.flags & cd::view_flags::same_grid_as_mask) == 0 ||
                 (view.flags & cd::view_flags::pose) == 0 || view.x != grid.x || view.y != grid.y ||
@@ -1348,7 +1357,7 @@ struct CockpitMaskConsumer::Impl {
                 !std::isfinite(centre[0]) || !std::isfinite(centre[1]) || !std::isfinite(centre[2])) {
                 continue;
             }
-            D3D12CockpitDepthView& out = pairing.views[eye];
+            D3D12CockpitDepthView& out = focus_entry ? pairing.focus_views[eye] : pairing.views[eye];
             out.valid = true;
             out.orientation = {view.poseOrientation[0], view.poseOrientation[1], view.poseOrientation[2],
                 view.poseOrientation[3]};
@@ -1357,7 +1366,9 @@ struct CockpitMaskConsumer::Impl {
                 std::isfinite(view.jitterPx[0]) && std::isfinite(view.jitterPx[1]);
             out.jitter_px = out.jitter_known ? std::array<float, 2>{view.jitterPx[0], view.jitterPx[1]}
                                              : std::array<float, 2>{};
-            any = true;
+            // The periphery views decide whether the frame has depth, as
+            // before (the focus views' depth is an addition to it).
+            any = any || !focus_entry;
         }
         if (!any) {
             pairing.result = CockpitDepthLookup::no_view;
@@ -1871,6 +1882,29 @@ struct CockpitMaskConsumer::Impl {
             focus[eye].valid = true;
             focus[eye].fov_tan = {view.fovTan[0], view.fovTan[1], view.fovTan[2], view.fovTan[3]};
         }
+        // Foveated layers (options.focus_views): the focus views' texels too,
+        // where the producer exports them inside the atlas; the copy's box
+        // grows to hold their rects. Only beside a periphery view (below).
+        std::array<D3D12CockpitMaskView, 2> focus_views{};
+        if (options.focus_views && (views[0].valid || views[1].valid)) {
+            for (int eye = 0; eye < 2; ++eye) {
+                const cm::MaskView& view = source.view[2 + eye];
+                if (!focus[eye].valid ||
+                    !cockpit_rect_inside(view.x, view.y, view.w, view.h, opened->atlas_width, opened->atlas_height)) {
+                    continue;
+                }
+                focus_views[eye].valid = true;
+                focus_views[eye].x = view.x;
+                focus_views[eye].y = view.y;
+                focus_views[eye].width = view.w;
+                focus_views[eye].height = view.h;
+                focus_views[eye].fov_tan = focus[eye].fov_tan;
+                left = std::min(left, view.x);
+                top = std::min(top, view.y);
+                right = std::max(right, view.x + view.w);
+                bottom = std::max(bottom, view.y + view.h);
+            }
+        }
         if (!views[0].valid && !views[1].valid) {
             signal_release(header.newestMaskSeq);
             return CockpitMaskLookup::no_view;
@@ -1881,7 +1915,7 @@ struct CockpitMaskConsumer::Impl {
             return CockpitMaskLookup::ring_busy;
         }
         // DCS Control (0035): this frame's depth, if it has any to pair.
-        DepthPairing depth = pair_depth(header, slot, display_time, views);
+        DepthPairing depth = pair_depth(header, slot, display_time, views, focus_views);
         if (depth.result == CockpitDepthLookup::paired &&
             !ensure_depth_texture(*entry->frame, opened->atlas_width, opened->atlas_height)) {
             depth.result = CockpitDepthLookup::no_texture;
@@ -2016,10 +2050,12 @@ struct CockpitMaskConsumer::Impl {
         frame.ready_value = copy_value;
         frame.views = views;
         frame.focus = focus; // DCS Control (0034)
+        frame.focus_views = focus_views; // foveated layers
         frame.counters = pair_counters;
         // DCS Control (0035): the depth, or none for this frame.
         frame.depth = with_depth;
         frame.depth_views = with_depth ? depth.views : std::array<D3D12CockpitDepthView, 2>{};
+        frame.focus_depth_views = with_depth ? depth.focus_views : std::array<D3D12CockpitDepthView, 2>{};
         frame.depth_space = with_depth ? depth.space : 0U;
         stats.depth_last = depth.result;
         if (with_depth) {

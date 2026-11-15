@@ -55,6 +55,8 @@ constexpr std::uint32_t kFlagFocus = 2U;
 constexpr std::uint32_t kFlagRotate = 4U;
 constexpr std::uint32_t kFlagNegative = 8U;
 constexpr std::uint32_t kFlagAlpha = 16U;
+// Foveated layers, round 4: the helmet symbology by its tangents (HudRotation).
+constexpr std::uint32_t kFlagHelmetTangents = 32U;
 constexpr UINT kDescriptorsPerCall = 3;
 constexpr int kMarginPixels = 2;
 
@@ -173,6 +175,24 @@ HudEyeInput hud_eye_input(const D3D12HudSymbology& symbology, std::uint32_t eye)
     return input;
 }
 
+// Foveated layers, round 4.
+HudEyeInput hud_layer_eye_input(const D3D12HudSymbology& symbology, std::uint32_t eye, bool focus_layer) noexcept {
+    HudEyeInput input{};
+    if (eye >= 2U) {
+        return input;
+    }
+    input.periphery = symbology.views[focus_layer ? 2U + eye : eye];
+    input.focus = {};
+    input.focus_rect = kHudLayerNoFocusRect;
+    input.focus_smoothing = 0.0F;
+    input.focus_shape = 0.0F;
+    return input;
+}
+
+bool hud_layer_eye_present(const D3D12HudSymbology& symbology, std::uint32_t eye, bool focus_layer) noexcept {
+    return eye < 2U && symbology.views[focus_layer ? 2U + eye : eye].present;
+}
+
 bool hud_rotate_uv(const HudRotation& rotation, float u, float v, float& source_u, float& source_v) noexcept {
     return map_uv(rotation.target_to_source, rotation.target_tangents, rotation.source_tangents, u, v, source_u,
         source_v);
@@ -202,6 +222,20 @@ D3D12_RECT hud_pass_rect(const HudEyeInput& eye, const HudImageRect& image, cons
                 break;
             }
             box.add(u, v);
+        }
+    }
+    if (rotation != nullptr && rotation->helmet_by_tangents) {
+        // Foveated layers, round 4: where the helmet symbology lands when it
+        // is carried by its tangents alone (the source frame's field of view
+        // into the target's, no rotation).
+        const std::array<float, 4> identity{0.0F, 0.0F, 0.0F, 1.0F};
+        const UvBox source = windows_box(eye);
+        for (int corner = 0; corner < 4; ++corner) {
+            float u = 0.0F, v = 0.0F;
+            if (map_uv(identity, rotation->source_tangents, rotation->target_tangents,
+                    (corner & 1) != 0 ? source.u1 : source.u0, (corner & 2) != 0 ? source.v1 : source.v0, u, v)) {
+                box.add(u, v);
+            }
         }
     }
     const auto pixel = [](float uv, std::uint32_t offset, std::uint32_t extent, bool high) {
@@ -497,6 +531,13 @@ bool D3D12HudSymbologyPasses::record_readd(ID3D12GraphicsCommandList* list, std:
         rotation.source_tangents[2] != rotation.source_tangents[3];
     HudRotation used = rotation;
     used.enabled = rotate;
+    // Foveated layers, round 4 (false unless asked for): see HudRotation.
+    const bool helmet_by_tangents = rotation.helmet_by_tangents && finite4(rotation.target_tangents) &&
+        finite4(rotation.source_tangents) && rotation.target_tangents[1] != rotation.target_tangents[0] &&
+        rotation.target_tangents[2] != rotation.target_tangents[3] &&
+        rotation.source_tangents[1] != rotation.source_tangents[0] &&
+        rotation.source_tangents[2] != rotation.source_tangents[3];
+    used.helmet_by_tangents = helmet_by_tangents;
     const D3D12_RECT scissor = hud_pass_rect(eye, image, &used);
     if (scissor.right <= scissor.left || scissor.bottom <= scissor.top) {
         return true;
@@ -512,6 +553,11 @@ bool D3D12HudSymbologyPasses::record_readd(ID3D12GraphicsCommandList* list, std:
     if (rotate) {
         constants.flags |= kFlagRotate;
         constants.target_to_source = rotation.target_to_source;
+        constants.target_tangents = rotation.target_tangents;
+        constants.source_tangents = rotation.source_tangents;
+    }
+    if (helmet_by_tangents) { // foveated layers, round 4
+        constants.flags |= kFlagHelmetTangents;
         constants.target_tangents = rotation.target_tangents;
         constants.source_tangents = rotation.source_tangents;
     }

@@ -91,6 +91,99 @@ uint repeated_capture_flag() {
     return SynthesisFlags & 1u;
 }
 
+// Foveated layers (`[ofxr] foveated_layers`): SynthesisFlags bit 3. The image
+// is one projection layer of two (a periphery layer and a focus layer whose
+// alpha is the focus edge's fade). That fade is a fixed function of the
+// focus image's own pixels and the synthetic is in the current frame's (B's)
+// camera, so its alpha is B's at the very pixel: never the previous frame's
+// fade reprojected and blended like scene content. Colour is composed as
+// without the flag. Without the flag nothing below changes a value.
+bool foveated_alpha_flag() {
+    return (SynthesisFlags & 8u) != 0u;
+}
+
+// Foveated layers (`[ofxr] foveated_uncovered_alpha`): SynthesisFlags bits
+// 24-30, a ramp width in pixels, 0 = off; set only for the focus layer's
+// swapchains and only with bit 3. After a gaze move the previous focus image
+// (A) does not hold everything the current one (B) shows. A synthetic there
+// is B alone: not interpolated, and shown with B's alpha over a periphery
+// layer that IS interpolated, so in the fade the eye gets a held frame mixed
+// into a moving one. With the width set, the alpha is B's times how well A
+// covers the pixel: 0 where A has nothing to give, rising smoothly to 1 this
+// many pixels inside A's edge, so the runtime shows the periphery layer
+// there. "Covers" is asked twice: of the pixel's own direction (every path),
+// and of the place the flow vector reads A at (synthesize_midpoint's `cover`:
+// a pixel just inside A's edge whose content came from outside it is B alone
+// just the same). Colour is never touched; alpha only where the ramp is
+// below 1 (a factor of exactly 1 elsewhere).
+uint foveated_uncovered_width() {
+    return (SynthesisFlags >> 24) & 0x7fu;
+}
+
+// Round 6. SynthesisFlags bit 5 (`[ofxr] foveated_uncovered_exact`, with a
+// width): the alpha follows the pixel's own cover alone, i.e. the exact
+// geometry of the previous image carried through both head poses
+// (foveated_cover); the cover of the place the flow vector reads the previous
+// frame at is left out. That second cover follows vectors that are noise near
+// the previous image's edge once the head has turned (measured in round 5:
+// pixels up to 38 px inside the previous image losing alpha).
+bool foveated_exact_flag() {
+    return (SynthesisFlags & 32u) != 0u;
+}
+
+// Round 6. SynthesisFlags bit 31 (`[ofxr] foveated_uncovered_fill`): where
+// the previous focus image does not hold what the current one shows, the
+// synthetic is the CURRENT frame moved along a flow vector taken from inside
+// the previous image (foveated_fill, below): interpolated in time, at the
+// focus layer's own resolution, with the current frame's alpha. Set only for
+// the focus layer's swapchains and only with bit 3.
+bool foveated_fill_flag() {
+    return (SynthesisFlags & 0x80000000u) != 0u;
+}
+
+// How well the previous frame covers `target_coordinate` (a coordinate of
+// this view's image, as sample_previous_target takes it): 0 outside the
+// previous image, 1 from the ramp's width inside its edge on.
+float foveated_cover(float2 target_coordinate);
+
+// Round 5 (the same key): how much of `pixel` the pair's cockpit mask calls
+// cockpit, 0..1 (0 without a mask bound). The cockpit does not move with the
+// world: where the previous focus image has nothing to give, the current
+// frame alone IS the frame between (exact for a head that only turned), and
+// the periphery layer would show the same instrument at a fifth of the
+// resolution for the generated frame. So the ramp does not lower the alpha
+// there. Bilinear over the mask's cells, so the alpha has no block edge.
+// Defined after the cockpit mask's own functions.
+float foveated_cockpit_keep(float2 pixel);
+
+// `keep` (round 6): a floor under the ramp's factor, 0 for none: 1 where the
+// pixel was filled from the current frame (foveated_fill) and needs no
+// periphery layer under it.
+float4 foveated_alpha(float2 position, float4 color, float cover, float keep) {
+    [branch] if (foveated_alpha_flag()) {
+        uint2 at = uint2(position);
+        if (at.x < Width && at.y < Height && Slice < ArraySize) {
+            color.a = CurrentFrame.Load(int4(int2(at), int(Slice), 0)).a;
+            [branch] if (foveated_uncovered_width() != 0u) {
+                float covered = min(saturate(cover), foveated_cover(float2(at)));
+                [branch] if (covered < 1.0) {
+                    covered = max(covered, max(saturate(keep), foveated_cockpit_keep(float2(at))));
+                }
+                color.a *= covered;
+            }
+        }
+    }
+    return color;
+}
+
+float4 foveated_alpha(float2 position, float4 color, float cover) {
+    return foveated_alpha(position, color, cover, 0.0);
+}
+
+float4 foveated_alpha(float2 position, float4 color) {
+    return foveated_alpha(position, color, 1.0);
+}
+
 // An unset field decodes to 0.5, which is the fixed midpoint this shader
 // used before the layer began deriving it.
 // DCS VR Control (0011): the 3X single pass sets the second synthetic's
@@ -165,6 +258,22 @@ MappedCoordinate map_target_to_source(
             ? 1.0
             : 0.0;
     return output;
+}
+
+// Foveated layers (foveated_uncovered_alpha), declared above.
+float foveated_cover(float2 target_coordinate) {
+    CameraMapping mapping = PreviousMappings[ViewIndex];
+    MappedCoordinate mapped = map_target_to_source(target_coordinate, mapping);
+    float cover = 0.0;
+    if (mapped.valid >= 0.5) {
+        // Pixels inside the previous image's rectangle, by the same bounds
+        // map_target_to_source calls valid.
+        float2 low = mapped.coordinate - (mapping.SourceRect.xy - 0.5);
+        float2 high = mapping.SourceRect.xy + mapping.SourceRect.zw - 0.5 - mapped.coordinate;
+        float inside = min(min(low.x, low.y), min(high.x, high.y));
+        cover = smoothstep(0.0, float(max(foveated_uncovered_width(), 1u)), inside);
+    }
+    return cover;
 }
 
 MappedCoordinate map_source_to_target(
@@ -810,6 +919,182 @@ bool cockpit_masked(float2 pixel) {
     return cockpit_mask_at(pixel) >= 0.75;
 }
 
+// Foveated layers, round 5 (foveated_uncovered_alpha), declared above: the
+// part of `pixel` that is cockpit (the mask's 1 and 0.875, not the 0.5 band
+// around it), bilinear between the centres of the four nearest mask cells. A
+// load outside the mask reads 0. Without a mask bound for the pair, and in
+// the compositions built without XRFG_COCKPIT_MASK, 0.
+float foveated_cockpit_keep(float2 pixel) {
+    float keep = 0.0;
+    if (cockpit_mask_bound()) {
+        float cell = float(4u << ((SynthesisFlags >> 6) & 3u));
+        float2 at = (pixel - PreviousMappings[ViewIndex].TargetRect.xy + 0.5) / cell - 0.5;
+        float2 base = floor(at);
+        float2 weight = at - base;
+        int2 texel = int2(base);
+        int view = int(ViewIndex);
+        float k00 = CockpitMask.Load(int4(texel, view, 0)).x >= 0.75 ? 1.0 : 0.0;
+        float k10 = CockpitMask.Load(int4(texel + int2(1, 0), view, 0)).x >= 0.75 ? 1.0 : 0.0;
+        float k01 = CockpitMask.Load(int4(texel + int2(0, 1), view, 0)).x >= 0.75 ? 1.0 : 0.0;
+        float k11 = CockpitMask.Load(int4(texel + int2(1, 1), view, 0)).x >= 0.75 ? 1.0 : 0.0;
+        keep = lerp(lerp(k00, k10, weight.x), lerp(k01, k11, weight.x), weight.y);
+    }
+    return keep;
+}
+
+// Foveated layers, round 6 (`[ofxr] foveated_uncovered_fill`): FILL instead
+// of fade. After a gaze move the previous focus image (A) does not hold a
+// part of what the current one (B) shows. B itself is there, at full
+// resolution; what is missing is its motion. The flow measured where A does
+// cover B is this pair's own motion at this resolution, so the pixel takes
+// the vector of the nearest place far enough inside A for the flow to be
+// trusted (its "anchor": the pixel's place in A, clamped `margin` inside A's
+// rectangle and carried back into B), and the synthetic is B alone moved
+// along it: B sampled at pixel - vector * (1 - t), the current end of an
+// ordinary flow sample. One frame instead of two: interpolated in time,
+// sharp, nothing blended across. Exact for motion that is uniform between the
+// anchor and the pixel (the world sliding past: the common case in the air),
+// an extrapolation otherwise.
+//  - `margin` is six flow cells: the flow next to A's edge was matched
+//    against black (the pack has nothing of A there) and is noise.
+//  - Used for every pixel less than `margin` inside A, blended into the
+//    ordinary composition between margin / 2 and margin, so the ordinary
+//    composition never uses the noisy flow at A's edge either.
+//  - The anchor's vector is trusted where both frames agree at its ends
+//    (sample_match of at least a half); otherwise the pixel is B unmoved,
+//    as without the key, and `confidence` is 0.
+//  - Cockpit (the pair's mask): B unmoved, confident: it is still. A world
+//    pixel whose moved sample would come from the cockpit: B unmoved.
+//  - A moved sample from outside B's image: B unmoved (B's own border, where
+//    its alpha is 0).
+// Returns the weight of the ordinary composition at the pixel (1: the fill
+// has no say); `color` the filled colour, `confidence` 1 where the pixel
+// holds a frame at the synthetic's instant (moved, or cockpit) and 0 where
+// it is B held.
+// Round 7 (`[ofxr] foveated_uncovered_fill=2`): the PERIPHERY layer's flow of
+// the same pair, where the layer submitted the periphery swapchain first and
+// D3D12FrameSynthesizer bound it for this view: its flow at t4 and its cost
+// at t5 (the forward flow's slots, unused without nvidia_bidirectional), and
+// in GameMotionScale / GameMotionJitterDelta (unused on this path) the map
+// from a pixel of this image to a texel of that flow: texel = pixel * scale +
+// offset. Both layers of an eye have one pose, so the map is affine. A scale
+// of 0: not bound.
+// The periphery layer sees the uncovered directions in both frames: its
+// vector is the motion measured AT the pixel (an object moving on its own,
+// the border between cockpit and world), where the focus pair's own flow
+// (foveated_fill's anchor) is an extrapolation from elsewhere. It is coarse:
+// one vector per flow block of the periphery image, bilinear between them.
+bool foveated_periphery_flow_bound() {
+    return GameMotionScale.x > 0.0 && GameMotionScale.y > 0.0;
+}
+
+// The periphery layer's vector at `pixel` of this image, in pixels of this
+// image (backward, a residual in this camera, as the pair's own), and
+// `trust`: 1 less the cost the flow engine gave the nearest vector.
+float2 foveated_periphery_flow(float2 pixel, out float trust) {
+    uint flow_width = 1u;
+    uint flow_height = 1u;
+    ForwardFlow.GetDimensions(flow_width, flow_height);
+    float2 last = float2(float(flow_width) - 1.0, float(flow_height) - 1.0);
+    float2 texel = clamp(pixel * GameMotionScale + GameMotionJitterDelta, float2(0.0, 0.0), last);
+    int2 top_left = int2(floor(texel));
+    int2 bottom_right = min(top_left + int2(1, 1), int2(last));
+    float2 fraction = texel - float2(top_left);
+    float2 a = float2(ForwardFlow.Load(int3(top_left, 0)));
+    float2 b = float2(ForwardFlow.Load(int3(bottom_right.x, top_left.y, 0)));
+    float2 c = float2(ForwardFlow.Load(int3(top_left.x, bottom_right.y, 0)));
+    float2 d = float2(ForwardFlow.Load(int3(bottom_right, 0)));
+    float2 raw = lerp(lerp(a, b, fraction.x), lerp(c, d, fraction.x), fraction.y);
+    uint cost = ForwardAuxiliary.Load(int3(int2(floor(texel + 0.5)), 0));
+    trust = saturate(1.0 - float(cost) / 255.0);
+    // S10.5 units of the flow's input, to the periphery image's pixels, to
+    // this image's: 1 / 32 over (texels per pixel of this image x the block).
+    return raw * (1.0 / 32.0) / (GameMotionScale * float(FlowBlockSize));
+}
+
+float foveated_fill(
+    float2 pixel,
+    float value_scale,
+    bool use_nvidia_input_scale,
+    float4 current_color,
+    out float4 color,
+    out float confidence) {
+    color = current_color;
+    confidence = 0.0;
+    CameraMapping mapping = PreviousMappings[ViewIndex];
+    MappedCoordinate mapped = map_target_to_source(pixel, mapping);
+    float2 low_edge = mapping.SourceRect.xy - 0.5;
+    float2 high_edge = mapping.SourceRect.xy + mapping.SourceRect.zw - 0.5;
+    float2 low = mapped.coordinate - low_edge;
+    float2 high = high_edge - mapped.coordinate;
+    float inside = min(min(low.x, low.y), min(high.x, high.y));
+    if (mapped.valid < 0.5) {
+        inside = min(inside, -1.0);
+    }
+    float margin = 6.0 * flow_cell_pixels();
+    float ordinary = smoothstep(0.5 * margin, margin, inside);
+    [branch] if (ordinary < 1.0) {
+        bool cockpit = cockpit_mask_bound() && cockpit_masked(pixel);
+        // Round 7: the periphery layer's vector at the pixel, followed once to
+        // the pixel it belongs to. Taken where the flow engine trusted it and
+        // the moved sample is to be had; a moved sample that would come from
+        // the cockpit means the world there is hidden in B: B unmoved, no
+        // confidence (the ramp, where it is set, hands it to the periphery
+        // layer). Untrusted: the anchor's vector below, as with fill = 1.
+        bool settled = false;
+        [branch] if (!cockpit && foveated_periphery_flow_bound()) {
+            float t = synthesis_fraction();
+            float trust = 0.0;
+            float2 first = foveated_periphery_flow(pixel, trust);
+            float2 flow = foveated_periphery_flow(pixel - first * (1.0 - t), trust);
+            // Where the vector at the pixel and the vector at the place it
+            // points to differ, the pixel is at a border between two motions
+            // (an object's edge: what it uncovers is in neither of B's
+            // neighbours there, only in the periphery layer's frames): the
+            // moved sample is kept, with less confidence, so that the ramp,
+            // where it is set, shows the periphery layer in its place.
+            float steady = 1.0 - smoothstep(1.0, 4.0, length(flow - first));
+            float2 from = pixel - flow * (1.0 - t);
+            CameraSample moved = sample_current_target(from, Slice, ViewIndex);
+            bool onto_cockpit = cockpit_mask_bound() && cockpit_masked(from);
+            if (onto_cockpit) {
+                settled = true;
+            } else if (trust >= 0.5 && moved.valid >= 0.5) {
+                color = saturate(moved.color);
+                confidence = steady;
+                settled = true;
+            }
+        }
+        [branch] if (cockpit) {
+            confidence = 1.0;
+        } else if (!settled) {
+            float2 centre = 0.5 * (low_edge + high_edge);
+            float2 reach = max(0.5 * (high_edge - low_edge) - margin, float2(0.0, 0.0));
+            float2 anchor_source = clamp(mapped.coordinate, centre - reach, centre + reach);
+            MappedCoordinate anchor = map_source_to_target(anchor_source, mapping);
+            [branch] if (anchor.valid >= 0.5) {
+                float spread = 0.0;
+                float2 flow = flow_for_pixel_spread(
+                    anchor.coordinate, Slice, ViewIndex, value_scale, use_nvidia_input_scale, spread);
+                float t = synthesis_fraction();
+                CameraSample anchor_previous =
+                    sample_previous_target(anchor.coordinate + flow * t, Slice, ViewIndex);
+                CameraSample anchor_current =
+                    sample_current_target(anchor.coordinate - flow * (1.0 - t), Slice, ViewIndex);
+                float2 from = pixel - flow * (1.0 - t);
+                CameraSample moved = sample_current_target(from, Slice, ViewIndex);
+                bool onto_cockpit = cockpit_mask_bound() && cockpit_masked(from);
+                if (sample_match(anchor_previous, anchor_current) >= 0.5 &&
+                    moved.valid >= 0.5 && !onto_cockpit) {
+                    color = saturate(moved.color);
+                    confidence = 1.0;
+                }
+            }
+        }
+    }
+    return ordinary;
+}
+
 // Where the flow at a world pixel cannot be trusted next to the cockpit (the
 // engine matched a block that holds both, or the vector's ends land in the
 // mask), a vector of the world nearby: from cells two and four away in eight
@@ -1113,6 +1398,7 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
     { \
         float4 motion_color; \
         float motion_weight = dcs_motion_pixel(input.position.xy, dcs_motion_output(), dcs_motion_counting(), motion_color); \
+        motion_color = foveated_alpha(input.position.xy, motion_color); \
         [branch] if (motion_weight >= 0.999) { \
             return motion_color; \
         } \
@@ -1123,6 +1409,7 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
     { \
         float4 motion_color; \
         float motion_weight = dcs_motion_pixel(input.position.xy, output, count, motion_color); \
+        motion_color = foveated_alpha(input.position.xy, motion_color); \
         [branch] if (motion_weight >= 0.999) { \
             target = motion_color; \
         } else { \
@@ -1248,10 +1535,35 @@ void cursor_clean_pair(
 // scene behind a cockpit cursor is still.
 static const float kCursorRegionMargin = 24.0;
 
+// Foveated layers, round 4 (only with SynthesisFlags bit 3): the previous
+// frame's cursor position in the current frame's image by its tangent. A
+// focus layer's field of view moves with the gaze between the two frames, so
+// "the same image coordinates" no longer holds for a view-locked cursor; its
+// tangent does (smooth_cursor.hlsl, cursor_tangent / cursor_position). With
+// equal fields of view this is the same position.
+float2 cursor_previous_by_tangent(CursorComposite cursor) {
+    CameraMapping mapping = PreviousMappings[ViewIndex];
+    float2 uv = (cursor.previous.position - mapping.SourceRect.xy) /
+        max(mapping.SourceRect.zw, float2(1.0, 1.0));
+    float2 tangent = float2(
+        lerp(mapping.SourceTangents.x, mapping.SourceTangents.y, uv.x),
+        lerp(mapping.SourceTangents.z, mapping.SourceTangents.w, uv.y));
+    float width = max(mapping.TargetTangents.y - mapping.TargetTangents.x, 1.0e-7);
+    float height = mapping.TargetTangents.w - mapping.TargetTangents.z;
+    height = height < 0.0 ? min(height, -1.0e-7) : max(height, 1.0e-7);
+    float2 target_uv = float2(
+        (tangent.x - mapping.TargetTangents.x) / width,
+        (tangent.y - mapping.TargetTangents.z) / height);
+    return mapping.TargetRect.xy + target_uv * mapping.TargetRect.zw;
+}
+
 float4 cursor_region(CursorComposite cursor) {
     float2 previous_in_target = cursor.previous.position -
         PreviousMappings[ViewIndex].SourceRect.xy +
         PreviousMappings[ViewIndex].TargetRect.xy;
+    [branch] if (foveated_alpha_flag()) { // foveated layers, round 4
+        previous_in_target = cursor_previous_by_tangent(cursor);
+    }
     float2 low = min(previous_in_target, cursor.current.position) - kCursorRegionMargin;
     float2 high = max(
         previous_in_target + float(kCursorTemplateSize) * cursor.previous.scale,
@@ -1268,6 +1580,9 @@ float4 cursor_draw(CursorComposite cursor, float2 pixel, float4 colour) {
         float2 previous_in_target = cursor.previous.position -
             PreviousMappings[ViewIndex].SourceRect.xy +
             PreviousMappings[ViewIndex].TargetRect.xy;
+        [branch] if (foveated_alpha_flag()) { // foveated layers, round 4
+            previous_in_target = cursor_previous_by_tangent(cursor);
+        }
         float2 at = lerp(previous_in_target, cursor.current.position, synthesis_fraction());
         float2 source = pixel - round(at - cursor.current.position);
         float alpha = cursor_texel_alpha(
@@ -1334,7 +1649,7 @@ bool cockpit_depth_pixel(FullscreenVertex input, bool check_scene_change, out fl
         float2 pixel = float2(integer_pixel);
         [branch] if (cockpit_mask_at(pixel) >= 0.75) {
             done = cockpit_depth_compose(pixel, color);
-            color = saturate(color);
+            color = foveated_alpha(input.position.xy, saturate(color));
         }
     }
     return done;
@@ -1377,6 +1692,13 @@ float4 synthesize_midpoint(
     // flow still carries the pose term and it is subtracted here.
     bool input_pose_compensated) {
     float4 output_color = float4(0.0, 0.0, 0.0, 1.0);
+    // Foveated layers (foveated_uncovered_alpha): how well the previous
+    // frame covers the place this pixel's vector reads it at; 1 on every
+    // path that does not follow a vector. Read by foveated_alpha alone.
+    float foveated_endpoint_cover = 1.0;
+    // Round 6 (foveated_uncovered_fill): 1 where the pixel was filled and
+    // needs no periphery layer under it; a floor under the ramp's factor.
+    float foveated_fill_keep = 0.0;
     uint2 integer_pixel = uint2(input.position.xy);
     bool in_bounds = integer_pixel.x < Width && integer_pixel.y < Height &&
         Slice < ArraySize;
@@ -1596,6 +1918,13 @@ float4 synthesize_midpoint(
                         pixel - residual_backward * (1.0 - synthesis_fraction()),
                         Slice,
                         ViewIndex);
+                    // Foveated layers: the previous end's cover, unless the
+                    // cockpit rule below leaves the previous frame out.
+                    [branch] if (foveated_uncovered_width() != 0u && cockpit_side != 1u &&
+                        !foveated_exact_flag()) { // round 6: not with the exact mask
+                        foveated_endpoint_cover = foveated_cover(
+                            pixel + residual_backward * synthesis_fraction());
+                    }
                     // 1: the previous end is cockpit, the current frame alone;
                     // 2: the other way round.
                     if (cockpit_side == 1u) {
@@ -1693,8 +2022,26 @@ float4 synthesize_midpoint(
                 }
             }
         }
+        // Foveated layers, round 6 (foveated_uncovered_fill): where the
+        // previous focus image has nothing to give (and next to its edge),
+        // the current frame moved along a vector from inside it. On the
+        // NVIDIA flow of an advancing pair alone (its vectors are residuals
+        // in this camera).
+        [branch] if (foveated_fill_flag() && input_pose_compensated && use_nvidia_cost &&
+            !use_game_motion_pipeline && repeated_capture_flag() == 0) {
+            float4 fill_color;
+            float fill_confidence;
+            float ordinary = foveated_fill(
+                pixel, flow_value_scale, use_nvidia_cost, saturate(current_fallback.color),
+                fill_color, fill_confidence);
+            [branch] if (ordinary < 1.0) {
+                output_color = lerp(fill_color, output_color, ordinary);
+                foveated_fill_keep = max(ordinary, fill_confidence);
+            }
+        }
     }
-    return output_color;
+    return foveated_alpha(
+        input.position.xy, output_color, foveated_endpoint_cover, foveated_fill_keep);
 }
 
 // DCS VR Control (0010): the cursor pass. Two triangles over cursor_region in
@@ -1731,7 +2078,7 @@ float4 CursorCompositePS(FullscreenVertex input) : SV_Target {
             previous_colour, current_colour);
         output_color = saturate(lerp(previous_colour, current_colour, synthesis_fraction()));
     }
-    return cursor_draw(cursor, pixel, output_color);
+    return foveated_alpha(input.position.xy, cursor_draw(cursor, pixel, output_color));
 }
 
 float4 SynthesizeMidpointPS(FullscreenVertex input) : SV_Target {

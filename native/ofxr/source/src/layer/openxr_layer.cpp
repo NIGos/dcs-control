@@ -1860,6 +1860,31 @@ struct SessionState {
     // DCS VR Control (0010): `[ofxr] smooth_cursor` and the cursor images,
     // read once per session (on the first synthesizer that wants them).
     bool smooth_cursor{false};
+    // Foveated layers: `[ofxr] foveated_layers` (nvidia_options carries it to
+    // the synthesizers). Fixed for the session.
+    bool foveated_layers{false};
+    // Foveated layers: `[ofxr] foveated_periphery_flow_scale`, the optical
+    // flow's input scale on the periphery layer's swapchains (see
+    // swapchain_nvidia_options); none: the session's on every swapchain. And
+    // the Waits the session's synthesizers have queued (null without
+    // foveated_layers; xrfg::D3D12QueueWaitLedger). Both fixed for the session.
+    std::optional<xrfg::D3D12NvidiaInputScale> foveated_periphery_flow_scale;
+    std::shared_ptr<xrfg::D3D12QueueWaitLedger> foveated_wait_ledger;
+    // Foveated layers, round 4: what the two layers' synthesizers tell each
+    // other about the smooth cursor and the HUD symbology (null without
+    // foveated_layers; xrfg::D3D12FoveatedLink). Fixed for the session.
+    std::shared_ptr<xrfg::D3D12FoveatedLink> foveated_link;
+    // Foveated layers, round 7 (foveated_uncovered_fill = 2): the Windows
+    // cursor as the last frame saw it and when it last moved (ms, tick
+    // count), for foveated_cursor_moving. The application's xrEndFrame only.
+    long foveated_pointer_x{};
+    long foveated_pointer_y{};
+    std::uint64_t foveated_pointer_moved_ms{};
+    bool foveated_pointer_known{};
+    // The foveated mode's state as last written to the flight log
+    // (note_foveated_mode): 0 nothing yet, else result in bits 0-7 and the
+    // reason in bits 8-15. The application's xrEndFrame only.
+    std::uint32_t foveated_mode_logged{};
     std::filesystem::path cursor_templates_directory;
     std::mutex cursor_templates_mutex;
     std::optional<xrfg::CursorTemplateSet> cursor_templates;
@@ -1946,6 +1971,9 @@ struct SessionState {
     // fixed for the session.
     bool pipelined_deep_hold{};
     bool async_arm{};
+    // Start-up stall (round 5): `[ofxr] warm_private_images`, fixed for the
+    // session (see add_private_warm_layers).
+    bool warm_private_images{};
     // DCS Control (0050): the application frames whose capture into the
     // private current images has begun, counted from 1 (the frame's own
     // number is GeneratedFrameEndInfo::capture_epoch), and the number of the
@@ -2484,7 +2512,166 @@ struct PrivateSwapchainState {
     XrSwapchain handle{XR_NULL_HANDLE};
     PrivateOwnershipPhase phase{PrivateOwnershipPhase::idle};
     std::uint32_t acquired_index{};
+    // Start-up stall (round 5): how many of its images
+    // add_private_warm_layers has shown the runtime.
+    std::uint32_t warmed{};
 };
+
+// Start-up stall (round 5), logging only (`logging_enabled`): which image of
+// which private swapchain a runtime xrEndFrame named, and how often that
+// image had been named before. The runtime (Pimax) is slow the first time a
+// frame names an image; the flight log had no image index per submission.
+// A table by handle: the index last acquired (the image a layer naming the
+// swapchain shows: the one released last) and, per image, the frames that
+// named it. Its own lock, nothing else taken under it. Without logging no
+// function below does anything.
+struct PrivateImageLogEntry {
+    XrSwapchain handle{XR_NULL_HANDLE};
+    std::uint32_t last_index{};
+    std::array<std::uint16_t, 8> named{};
+};
+std::mutex g_private_image_log_mutex;
+std::vector<PrivateImageLogEntry> g_private_image_log;
+
+// A private swapchain was made (`fresh`: its handle may be an older one's
+// value again) or one of its images acquired.
+void note_private_image(XrSwapchain handle, std::uint32_t index, bool fresh) noexcept {
+    if (handle == XR_NULL_HANDLE || !xrfg::bridge_flight_logger().enabled()) {
+        return;
+    }
+    try {
+        std::scoped_lock lock(g_private_image_log_mutex);
+        for (PrivateImageLogEntry& entry : g_private_image_log) {
+            if (entry.handle == handle) {
+                entry.last_index = index;
+                if (fresh) {
+                    entry.named = {};
+                }
+                return;
+            }
+        }
+        if (g_private_image_log.size() < 128) {
+            PrivateImageLogEntry entry{};
+            entry.handle = handle;
+            entry.last_index = index;
+            g_private_image_log.push_back(entry);
+        }
+    } catch (...) {
+    }
+}
+
+// After a runtime xrEndFrame of `info` that took `took`. Every call counts
+// the images it named; one that took 4 ms or more is recorded:
+//   slow_step result=10: dur_us and a (ms) the call; b= the thread (0 the
+//     presenter's, 1 the application's) in bits 0-7, the frame's layers in
+//     bits 8-15, the views its projection layers name in bits 16-31, those
+//     of them on private swapchains in bits 32-47; c= the private swapchains
+//     named whose image no frame had named before.
+//   slow_step result=11, one per private swapchain named: dur_us and a the
+//     same call; b= the swapchain; c= the image's index in bits 0-15, the
+//     frames that had named this image before in bits 16-31 (0: first use),
+//     the views naming the swapchain in this frame in bits 32-39.
+void log_runtime_end_frame_images(
+    const XrFrameEndInfo* info,
+    std::chrono::steady_clock::duration took,
+    std::uint64_t thread) noexcept {
+    if (info == nullptr || !xrfg::bridge_flight_logger().enabled()) {
+        return;
+    }
+    try {
+        struct Named {
+            std::size_t entry{};
+            XrSwapchain handle{XR_NULL_HANDLE};
+            std::uint32_t index{};
+            std::uint32_t before{};
+            std::uint32_t views{};
+        };
+        std::array<Named, 16> named{};
+        std::size_t named_count = 0;
+        std::uint64_t views = 0;
+        std::uint64_t private_views = 0;
+        std::uint64_t first_uses = 0;
+        {
+            std::scoped_lock lock(g_private_image_log_mutex);
+            for (std::uint32_t layer_index = 0;
+                 info->layers != nullptr && layer_index < info->layerCount; ++layer_index) {
+                const XrCompositionLayerBaseHeader* const layer = info->layers[layer_index];
+                if (layer == nullptr || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+                    continue;
+                }
+                const auto* projection =
+                    reinterpret_cast<const XrCompositionLayerProjection*>(layer);
+                for (std::uint32_t view = 0;
+                     projection->views != nullptr && view < projection->viewCount; ++view) {
+                    ++views;
+                    const XrSwapchain handle = projection->views[view].subImage.swapchain;
+                    std::size_t entry = 0;
+                    while (entry < g_private_image_log.size() &&
+                           g_private_image_log[entry].handle != handle) {
+                        ++entry;
+                    }
+                    if (entry == g_private_image_log.size()) {
+                        continue;
+                    }
+                    ++private_views;
+                    std::size_t seen = 0;
+                    while (seen < named_count && named[seen].handle != handle) {
+                        ++seen;
+                    }
+                    if (seen < named_count) {
+                        ++named[seen].views;
+                        continue;
+                    }
+                    if (named_count == named.size()) {
+                        continue;
+                    }
+                    const PrivateImageLogEntry& logged = g_private_image_log[entry];
+                    Named& item = named[named_count++];
+                    item.entry = entry;
+                    item.handle = handle;
+                    item.index = logged.last_index;
+                    item.before = logged.named[(std::min)(
+                        static_cast<std::size_t>(logged.last_index), logged.named.size() - 1)];
+                    item.views = 1;
+                }
+            }
+            for (std::size_t index = 0; index < named_count; ++index) {
+                PrivateImageLogEntry& logged = g_private_image_log[named[index].entry];
+                std::uint16_t& count = logged.named[(std::min)(
+                    static_cast<std::size_t>(named[index].index), logged.named.size() - 1)];
+                if (count != (std::numeric_limits<std::uint16_t>::max)()) {
+                    ++count;
+                }
+                first_uses += named[index].before == 0 ? 1U : 0U;
+            }
+        }
+        const std::int64_t took_us = std::max<std::int64_t>(
+            0, std::chrono::duration_cast<std::chrono::microseconds>(took).count());
+        if (took_us < 4000) {
+            return;
+        }
+        xrfg::bridge_flight_logger().timed_event(
+            xrfg::BridgeFlightOperation::slow_step,
+            10,
+            static_cast<std::uint64_t>(took_us),
+            static_cast<std::uint64_t>(took_us / 1000),
+            (thread & 0xFFU) | ((static_cast<std::uint64_t>(info->layerCount) & 0xFFU) << 8) |
+                ((views & 0xFFFFU) << 16) | ((private_views & 0xFFFFU) << 32),
+            first_uses);
+        for (std::size_t index = 0; index < named_count; ++index) {
+            xrfg::bridge_flight_logger().timed_event(
+                xrfg::BridgeFlightOperation::slow_step,
+                11,
+                static_cast<std::uint64_t>(took_us),
+                static_cast<std::uint64_t>(took_us / 1000),
+                handle_value(named[index].handle),
+                (static_cast<std::uint64_t>(named[index].index) & 0xFFFFU) |
+                    (static_cast<std::uint64_t>(named[index].before) << 16) |
+                    ((static_cast<std::uint64_t>(named[index].views) & 0xFFU) << 32));
+        }
+    } catch (...) {
+    }
+}
 
 // Each output alternates between private swapchains so the application can
 // release frame N+1's output while the presenter still holds frame N's
@@ -2535,6 +2722,8 @@ struct FrameGenerationSwapchainState {
     // DCS VR Control (0008): the Dispatch::visibility_mask_version whose
     // masks the synthesizer has (0: none yet).
     std::uint32_t visibility_mask_version{};
+    // Foveated layers: the one log line about this swapchain's bypasses.
+    bool foveated_bypass_logged{};
     // DCS Control (0034): what the private swapchains were made with (the
     // second synthetic slot is made the same way, later), and that slot's
     // creation once started. Under the swapchain's call_mutex.
@@ -2738,6 +2927,12 @@ struct SwapchainState {
     // path again for this swapchain (under call_mutex).
     std::shared_ptr<AsyncArmState> async_arm;
     bool async_arm_failed{};
+    // Foveated layers: this swapchain carries views of the periphery layer
+    // (the widest of the frame's projection layers, when there are several),
+    // decided on the frame that arms it (ensure_projection_frame_generation)
+    // and kept: it picks the optical flow's input scale the synthesizer is
+    // made with (swapchain_nvidia_options).
+    std::atomic<bool> foveated_periphery{false};
     // DCS VR Control (0008): a lazy bridged swapchain (`[ofxr]
     // lazy_runtime_swapchains`). The application's handle names no runtime
     // swapchain: it is the layer's own (this state's address with the low
@@ -3155,6 +3350,7 @@ struct CreatedPrivateSwapchain {
         state->session->handle,
         &create_info,
         &handle);
+    note_private_image(handle, 0, true); // start-up stall (round 5): logging only
     if (XR_FAILED(result) || handle == XR_NULL_HANDLE) {
         // Which error the runtime gave separates a budget it will not exceed
         // from a create info it rejects outright, and only the first is worth
@@ -3526,6 +3722,20 @@ void configure_smooth_cursor(
 // from NVIDIA to FidelityFX, and the smooth cursor, which queues work of its
 // own and is set then, under gpu_mutex. DCS Control (0057): 0038's
 // optical-flow order (own_queue) is gone.
+// Foveated layers: the optical-flow options of one swapchain's synthesizer:
+// the session's, and on a swapchain of the periphery layer `[ofxr]
+// foveated_periphery_flow_scale` as the input scale, where the key is set.
+// Without `[ofxr] foveated_layers`: the session's, whatever the swapchain.
+[[nodiscard]] xrfg::D3D12NvidiaOpticalFlowOptions swapchain_nvidia_options(
+    const SessionState& session, const SwapchainState& swapchain) noexcept {
+    xrfg::D3D12NvidiaOpticalFlowOptions options = session.nvidia_options;
+    if (session.foveated_layers && session.foveated_periphery_flow_scale &&
+        swapchain.foveated_periphery.load(std::memory_order_relaxed)) {
+        options.input_scale = *session.foveated_periphery_flow_scale;
+    }
+    return options;
+}
+
 struct AsyncArmInputs {
     xrfg::D3D12OpticalFlowBackend backend{};
     xrfg::D3D12NvidiaOpticalFlowOptions nvidia_options{};
@@ -3540,7 +3750,10 @@ template <typename Initialize>
     SessionState& session,
     const SynthesisInitializeRecord& record,
     Initialize&& initialize,
-    AsyncArmInputs* async = nullptr) { // DCS Control (0050)
+    AsyncArmInputs* async = nullptr, // DCS Control (0050)
+    // Foveated layers: the swapchain's own options on the frame path
+    // (swapchain_nvidia_options); null: the session's.
+    const xrfg::D3D12NvidiaOpticalFlowOptions* swapchain_options = nullptr) {
     xrfg::D3D12OpticalFlowBackend backend =
         async != nullptr ? async->backend : session.optical_flow_backend;
     if (async == nullptr && backend == xrfg::D3D12OpticalFlowBackend::nvidia &&
@@ -3548,7 +3761,8 @@ template <typename Initialize>
         backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
     }
     const xrfg::D3D12NvidiaOpticalFlowOptions& nvidia_options =
-        async != nullptr ? async->nvidia_options : session.nvidia_options;
+        async != nullptr ? async->nvidia_options
+        : swapchain_options != nullptr ? *swapchain_options : session.nvidia_options;
     const auto attempt = [&](xrfg::D3D12OpticalFlowBackend candidate) {
         const auto token = xrfg::bridge_flight_logger().begin(
             xrfg::BridgeFlightOperation::synthesis_initialize,
@@ -3857,6 +4071,13 @@ create_d3d12_frame_generation_swapchains(
         // swapchain's own (the synthesizer holds it); null: the shared one.
         const Microsoft::WRL::ComPtr<ID3D12CommandQueue> own_queue =
             own_synthesis_queue(*state->session);
+        // Foveated layers: on the frame path, this swapchain's own options
+        // (an arming thread was given them when it started).
+        const std::optional<xrfg::D3D12NvidiaOpticalFlowOptions> own_options =
+            async == nullptr && state->session->foveated_layers
+                ? std::optional<xrfg::D3D12NvidiaOpticalFlowOptions>(
+                      swapchain_nvidia_options(*state->session, *state))
+                : std::nullopt;
         const HRESULT gpu_result = initialize_synthesis_with_fallback(
             *state->session, initialize_record,
             [&](xrfg::D3D12OpticalFlowBackend backend) {
@@ -3898,9 +4119,10 @@ create_d3d12_frame_generation_swapchains(
                 : D3D12_RESOURCE_STATE_RENDER_TARGET,
             backend,
             async != nullptr ? async->nvidia_options // DCS Control (0050)
-                             : state->session->nvidia_options,
+            : own_options ? *own_options // foveated layers
+                          : state->session->nvidia_options,
             synthesis_gpu_timing_wanted());
-            }, async);
+            }, async, own_options ? &*own_options : nullptr);
         if (FAILED(gpu_result)) {
             if (failure_reason != nullptr) {
                 *failure_reason =
@@ -4447,11 +4669,14 @@ void log_slow_step(
 
 // DCS Control (0050): frame generation armed on a thread of its own (`[ofxr]
 // async_arm`); see ensure_frame_generation. Defined below.
+// Foveated layers: `force`: as with the key, whatever it says (see
+// foveated_arm_in_parallel).
 [[nodiscard]] std::optional<bool> arm_frame_generation_async(
-    const std::shared_ptr<SwapchainState>& state) noexcept;
+    const std::shared_ptr<SwapchainState>& state, bool force = false) noexcept;
 
 [[nodiscard]] bool ensure_frame_generation(
-    const std::shared_ptr<SwapchainState>& state) noexcept {
+    const std::shared_ptr<SwapchainState>& state,
+    bool force_async = false) noexcept { // foveated layers
     try {
         if (!state || !state->session) {
             return true;
@@ -4470,7 +4695,8 @@ void log_slow_step(
         // DCS Control (0050): `[ofxr] async_arm`: on a thread of its own,
         // the frames passing through until it is taken in; on here as before
         // where it does not apply or the thread failed.
-        if (const std::optional<bool> async = arm_frame_generation_async(state)) {
+        if (const std::optional<bool> async =
+                arm_frame_generation_async(state, force_async)) {
             return *async;
         }
         // DCS Control (0050): timed (slow_step result=1).
@@ -4733,10 +4959,10 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
 // as it always has). true: arming is under way (the frame passes through) or
 // the generation was taken in.
 [[nodiscard]] std::optional<bool> arm_frame_generation_async(
-    const std::shared_ptr<SwapchainState>& state) noexcept {
+    const std::shared_ptr<SwapchainState>& state, bool force) noexcept {
     try {
         const std::shared_ptr<SessionState>& session = state->session;
-        if (!session->async_arm ||
+        if ((!session->async_arm && !force) ||
             session->graphics_binding != SessionGraphicsBinding::d3d12 ||
             state->async_arm_failed) {
             return std::nullopt;
@@ -4754,7 +4980,9 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
                 session->nvidia_backend_unavailable) {
                 arm->inputs.backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
             }
-            arm->inputs.nvidia_options = session->nvidia_options;
+            // Foveated layers: this swapchain's own (the session's without
+            // the key).
+            arm->inputs.nvidia_options = swapchain_nvidia_options(*session, *state);
             arm->inputs.synthetic_slots = synthetic_slot_count_for(*session);
             arm->started_at = std::chrono::steady_clock::now();
             {
@@ -4873,16 +5101,20 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
                 session->nvidia_backend_unavailable) {
                 wanted = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
             }
+            // Foveated layers: against this swapchain's own options (the
+            // session's without the key).
+            const xrfg::D3D12NvidiaOpticalFlowOptions wanted_options =
+                swapchain_nvidia_options(*session, *state);
             if (wanted != made_with ||
-                inputs.nvidia_options.preset != session->nvidia_options.preset ||
-                inputs.nvidia_options.input_scale != session->nvidia_options.input_scale ||
+                inputs.nvidia_options.preset != wanted_options.preset ||
+                inputs.nvidia_options.input_scale != wanted_options.input_scale ||
                 inputs.nvidia_options.bidirectional !=
-                    session->nvidia_options.bidirectional ||
+                    wanted_options.bidirectional ||
                 // DCS Control (0066): and the live one.
                 inputs.nvidia_options.occlusion_aware !=
-                    session->nvidia_options.occlusion_aware) {
+                    wanted_options.occlusion_aware) {
                 taken = SUCCEEDED(generation->synthesizer->reconfigure(
-                    wanted, session->nvidia_options));
+                    wanted, wanted_options));
             }
             if (taken) {
                 configure_smooth_cursor(*session, *generation->synthesizer); // 0010
@@ -4993,21 +5225,149 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
     }
 }
 
+// Foveated layers: defined with prepare_projection_frame, below.
+[[nodiscard]] std::size_t foveated_periphery_layer(const ProjectionSnapshot& snapshot) noexcept;
+
+// Foveated layers: which of the frame's swapchains carry the periphery layer,
+// noted on each swapchain that is still to be armed (the role picks the
+// optical flow's input scale its synthesizer is made with, see
+// swapchain_nvidia_options). Only with several projection layers: one
+// composed layer has no periphery of its own, and keeps the session's scale.
+void note_foveated_periphery_swapchains(
+    const ProjectionSnapshot& snapshot,
+    std::span<const ProjectionResourceMapping> mappings) noexcept {
+    try {
+        if (snapshot.layers.size() < 2) {
+            return;
+        }
+        const std::size_t periphery_layer = foveated_periphery_layer(snapshot);
+        for (const ProjectionResourceMapping& mapping : mappings) {
+            const auto swapchain = find_swapchain(mapping.application_swapchain);
+            if (!swapchain || mapping.views.empty()) {
+                continue;
+            }
+            std::scoped_lock call_lock(swapchain->call_mutex);
+            if (!swapchain->generation_eligible_pending) {
+                continue;
+            }
+            std::scoped_lock lock(swapchain->mutex);
+            // Not under an arming thread, which took its options already.
+            if (!swapchain->frame_generation && !swapchain->async_arm) {
+                swapchain->foveated_periphery.store(
+                    mapping.views.front().projection_index == periphery_layer,
+                    std::memory_order_relaxed);
+            }
+        }
+    } catch (...) {
+    }
+}
+
+// Foveated layers: how long the frame that starts arming several swapchains
+// at once waits for their threads (foveated_arm_in_parallel): about what
+// arming one composed eye pair on the frame path holds it for today (416 to
+// 431 ms in the live runs of 2026-11-15, two swapchains one after the other).
+constexpr std::chrono::milliseconds kFoveatedArmJoinLimit{400};
+
+// Foveated layers: `[ofxr] foveated_layers` without `[ofxr] async_arm`, on a
+// D3D12 session (the D3D11 bridge's included). Two projection layers on four
+// swapchains armed one after the other on the frame path held the
+// application's xrEndFrame for 789 to 803 ms (182 to 231 ms per swapchain),
+// against 416 to 431 ms for the two swapchains of the composed image. Here
+// every swapchain of the frame that is still to be armed gets 0050's arming
+// thread at once (the same thread and the same hand-over as `async_arm`: see
+// arm_frame_generation_async for why it is safe off the frame path), and
+// this frame, which has already passed through, waits for them: until all
+// are done, which is what one swapchain takes when nothing serialises them,
+// or kFoveatedArmJoinLimit. The caller's loop then takes in the ones that are
+// done; any still arming are taken in by later frames, which pass through
+// meanwhile exactly as under `async_arm` (so a first start with a cold shader
+// cache, 5.4 s in one swapchain's synthesizer on 2026-11-15, no longer holds
+// the frame either). A thread that fails arms its swapchain on the frame
+// path, as before. One record: slow_step result=8, a= the wait in ms, b= the
+// threads waited for, c= how many were still arming when the wait ended.
+void foveated_arm_in_parallel(
+    std::span<const ProjectionResourceMapping> mappings) noexcept {
+    try {
+        const auto started = std::chrono::steady_clock::now();
+        std::vector<std::shared_ptr<AsyncArmState>> arms;
+        bool started_any = false;
+        for (const ProjectionResourceMapping& mapping : mappings) {
+            const auto swapchain = find_swapchain(mapping.application_swapchain);
+            if (!swapchain || !swapchain->session) {
+                continue;
+            }
+            std::scoped_lock call_lock(swapchain->call_mutex);
+            if (!swapchain->generation_eligible_pending || swapchain->generation_declined ||
+                swapchain->async_arm_failed) {
+                continue;
+            }
+            bool idle = false;
+            {
+                std::scoped_lock lock(swapchain->mutex);
+                idle = !swapchain->frame_generation && !swapchain->async_arm;
+            }
+            if (idle) {
+                // Starts the thread (true), or could not (nullopt: this
+                // swapchain arms on the frame path in the caller's loop).
+                static_cast<void>(arm_frame_generation_async(swapchain, true));
+            }
+            std::scoped_lock lock(swapchain->mutex);
+            if (swapchain->async_arm) {
+                arms.push_back(swapchain->async_arm);
+                started_any = started_any || idle;
+            }
+        }
+        // A later frame, with threads from an earlier one still arming, does
+        // not wait again: it passes through and looks.
+        if (!started_any) {
+            return;
+        }
+        const auto deadline = started + kFoveatedArmJoinLimit;
+        std::size_t arming = 0;
+        for (;;) {
+            arming = 0;
+            for (const auto& arm : arms) {
+                std::scoped_lock lock(arm->mutex);
+                arming += arm->done ? 0U : 1U;
+            }
+            if (arming == 0 || std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        log_slow_step(8, started, arms.size(), arming);
+    } catch (...) {
+    }
+}
+
 // Spends the generation budget on the swapchains this frame actually submits
 // as projection views. Returns false once the runtime has refused one, meaning
 // the caller must release the session's budget and stop generating.
+// Foveated layers: `snapshot`, the frame's (null: not known), read only with
+// `[ofxr] foveated_layers`.
 [[nodiscard]] bool ensure_projection_frame_generation(
     const std::shared_ptr<SessionState>& session,
-    std::span<const ProjectionResourceMapping> mappings) noexcept {
+    std::span<const ProjectionResourceMapping> mappings,
+    const ProjectionSnapshot* snapshot = nullptr) noexcept {
     if (!session ||
         session->generation_budget_exhausted.load(std::memory_order_acquire)) {
         return true;
+    }
+    // Foveated layers: the periphery layer's swapchains named before they
+    // arm, and the frame's swapchains armed side by side.
+    const bool foveated_parallel = session->foveated_layers && !session->async_arm &&
+        session->graphics_binding == SessionGraphicsBinding::d3d12 && mappings.size() > 1;
+    if (session->foveated_layers && snapshot != nullptr) {
+        note_foveated_periphery_swapchains(*snapshot, mappings);
+    }
+    if (foveated_parallel) {
+        foveated_arm_in_parallel(mappings);
     }
     for (int attempt = 0; attempt < 2; ++attempt) {
         bool refused = false;
         for (const ProjectionResourceMapping& mapping : mappings) {
             const auto swapchain = find_swapchain(mapping.application_swapchain);
-            if (!swapchain || ensure_frame_generation(swapchain)) {
+            if (!swapchain || ensure_frame_generation(swapchain, foveated_parallel)) {
                 continue;
             }
             if (attempt == 0 &&
@@ -6011,6 +6371,9 @@ XrResult layer_create_session_impl(
         xrfg::implicit_layer::read_pipelined_deep_hold(current_layer_directory());
     state->async_arm =
         xrfg::implicit_layer::read_async_arm(current_layer_directory());
+    // Start-up stall (round 5).
+    state->warm_private_images =
+        xrfg::implicit_layer::read_warm_private_images(current_layer_directory());
     const bool triple_requested =
         xrfg::implicit_layer::read_triple_frame_gen(current_layer_directory());
     // DCS VR Control: adaptive 2X/3X and the display time correction.
@@ -6035,6 +6398,44 @@ XrResult layer_create_session_impl(
     // DCS Control (0049): fixed for the session (with cockpit_mask).
     state->nvidia_options.hud_symbology = state->nvidia_options.cockpit_mask &&
         xrfg::implicit_layer::read_hud_symbology(current_layer_directory());
+    // Foveated layers: fixed for the session.
+    state->foveated_layers =
+        xrfg::implicit_layer::read_foveated_layers(current_layer_directory());
+    state->nvidia_options.foveated_layers = state->foveated_layers;
+    if (state->foveated_layers) {
+        // Read by the focus layer's synthesizers alone (set_foveated_focus).
+        state->nvidia_options.foveated_uncovered_alpha =
+            xrfg::implicit_layer::read_foveated_uncovered_alpha(current_layer_directory());
+        // Round 6.
+        state->nvidia_options.foveated_uncovered_exact =
+            xrfg::implicit_layer::read_foveated_uncovered_exact(current_layer_directory());
+        state->nvidia_options.foveated_uncovered_fill =
+            xrfg::implicit_layer::read_foveated_uncovered_fill(current_layer_directory());
+        switch (xrfg::implicit_layer::read_foveated_periphery_flow_scale(
+                    current_layer_directory())) {
+        case 50U:
+            state->foveated_periphery_flow_scale = xrfg::D3D12NvidiaInputScale::half;
+            break;
+        case 75U:
+            state->foveated_periphery_flow_scale =
+                xrfg::D3D12NvidiaInputScale::three_quarter;
+            break;
+        case 100U:
+            state->foveated_periphery_flow_scale = xrfg::D3D12NvidiaInputScale::full;
+            break;
+        default:
+            break;
+        }
+        try {
+            state->foveated_wait_ledger =
+                std::make_shared<xrfg::D3D12QueueWaitLedger>();
+        } catch (...) {
+        }
+        try { // round 4
+            state->foveated_link = std::make_shared<xrfg::D3D12FoveatedLink>();
+        } catch (...) {
+        }
+    }
     {
         xrfg::latency::AdaptiveConfig adaptive_config{};
         adaptive_config.probe =
@@ -14355,6 +14756,7 @@ struct ProjectionResourceDestination {
         }
         image.acquired_index = acquired_index;
         image.phase = PrivateOwnershipPhase::acquired;
+        note_private_image(image.handle, acquired_index, false); // start-up stall (round 5): logging only
 
         XrSwapchainImageWaitInfo wait_info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
         wait_info.timeout = XR_INFINITE_DURATION;
@@ -14380,6 +14782,165 @@ struct ProjectionResourceDestination {
         return true;
     } catch (...) {
         return false;
+    }
+}
+
+// Start-up stall (notes-r4, round 5): `[ofxr] warm_private_images`. The
+// runtime pays for a private image the first time a frame names it (Pimax:
+// 8-10 ms per view named, 35 ms more for an array swapchain), on the
+// presenter's first frames. Here a frame that is about to go to the runtime
+// on the application's thread, without a pair and without the presenter,
+// takes with it one fresh image of every private swapchain it does not name
+// itself: acquired, waited, released unwritten, and named in projection
+// layers put UNDER the frame's own (the application's views with the private
+// swapchain in place of its own; the depth chain left off). Only when the
+// frame's bottom layer is a projection layer that does not blend by alpha,
+// which hides them. A private swapchain is done after as many frames as it
+// has images; one that is not idle, or that the frame names, is left alone.
+// Returns `submitted`, or `warm.info`. One record when layers were added:
+// slow_step result=9, b= the layers added, c= the images released.
+constexpr std::size_t kPrivateWarmLayerMax = 8;
+// With the frame's own layers; XR_MIN_COMPOSITION_LAYERS_SUPPORTED is 16 and
+// the overlays add their own after this.
+constexpr std::uint32_t kPrivateWarmFrameLayers = 12;
+
+struct PrivateWarmFrame {
+    XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO};
+    std::vector<const XrCompositionLayerBaseHeader*> layers;
+    std::array<XrCompositionLayerProjection, kPrivateWarmLayerMax> projections{};
+    std::array<std::vector<XrCompositionLayerProjectionView>, kPrivateWarmLayerMax> views;
+    std::size_t count{};
+};
+
+[[nodiscard]] const XrFrameEndInfo* add_private_warm_layers(
+    const std::shared_ptr<SessionState>& session,
+    const XrFrameEndInfo* submitted,
+    const ProjectionSnapshot& snapshot,
+    PrivateWarmFrame& warm) noexcept {
+    try {
+        if (!session || !session->warm_private_images || !session->dispatch ||
+            submitted == nullptr || submitted->layers == nullptr ||
+            submitted->layerCount == 0 ||
+            submitted->layerCount >= kPrivateWarmFrameLayers ||
+            snapshot.layers.empty()) {
+            return submitted;
+        }
+        const XrCompositionLayerBaseHeader* const bottom = submitted->layers[0];
+        if (bottom == nullptr ||
+            bottom->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION ||
+            (bottom->layerFlags &
+             XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) != 0) {
+            return submitted;
+        }
+        const auto started = std::chrono::steady_clock::now();
+        // What the frame names itself (a prime names a current slot).
+        std::vector<XrSwapchain> named;
+        for (std::uint32_t index = 0; index < submitted->layerCount; ++index) {
+            const XrCompositionLayerBaseHeader* const layer = submitted->layers[index];
+            if (layer == nullptr || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+                continue;
+            }
+            const auto* projection =
+                reinterpret_cast<const XrCompositionLayerProjection*>(layer);
+            for (std::uint32_t view = 0;
+                 projection->views != nullptr && view < projection->viewCount; ++view) {
+                named.push_back(projection->views[view].subImage.swapchain);
+            }
+        }
+        std::uint64_t released = 0;
+        // Roles: the current slots, then the synthetic slots.
+        for (std::size_t role = 0;
+             role < kCurrentSlotCount + kPrivateRingSlotMax; ++role) {
+            const bool current = role < kCurrentSlotCount;
+            const std::size_t slot = current ? role : role - kCurrentSlotCount;
+            // Released in this frame for this role: two views of one layer
+            // may share an array swapchain.
+            std::vector<XrSwapchain> touched;
+            for (const ProjectionLayerSnapshot& layer : snapshot.layers) {
+                if (warm.count == kPrivateWarmLayerMax ||
+                    submitted->layerCount + warm.count >= kPrivateWarmFrameLayers) {
+                    break;
+                }
+                std::vector<XrCompositionLayerProjectionView> views = layer.views;
+                bool usable = !views.empty();
+                for (XrCompositionLayerProjectionView& view : views) {
+                    usable = false;
+                    const auto swapchain = find_swapchain(view.subImage.swapchain);
+                    if (!swapchain) {
+                        break;
+                    }
+                    std::scoped_lock call_lock(swapchain->call_mutex);
+                    std::shared_ptr<FrameGenerationSwapchainState> generation;
+                    {
+                        std::scoped_lock lock(swapchain->mutex);
+                        generation = swapchain->frame_generation;
+                    }
+                    if (!generation ||
+                        (!current && slot >= generation->synthetic_slot_count)) {
+                        break;
+                    }
+                    PrivateSwapchainState& image =
+                        current ? generation->current[slot] : generation->synthetic[slot];
+                    if (image.handle == XR_NULL_HANDLE) {
+                        break;
+                    }
+                    if (std::find(touched.begin(), touched.end(), image.handle) ==
+                        touched.end()) {
+                        const std::uint32_t images = current
+                            ? generation->current_images_per_slot
+                            : generation->synthetic_images_per_slot;
+                        if (image.phase != PrivateOwnershipPhase::idle ||
+                            image.warmed >= images ||
+                            std::find(named.begin(), named.end(), image.handle) !=
+                                named.end()) {
+                            break;
+                        }
+                        if (!acquire_and_wait_private_image(
+                                session.get(), session->dispatch, image) ||
+                            !release_private_image(
+                                session.get(), session->dispatch, image)) {
+                            break;
+                        }
+                        ++image.warmed;
+                        ++released;
+                        touched.push_back(image.handle);
+                    }
+                    view.subImage.swapchain = image.handle;
+                    view.next = nullptr;
+                    usable = true;
+                }
+                if (!usable) {
+                    continue;
+                }
+                warm.views[warm.count] = std::move(views);
+                XrCompositionLayerProjection& projection = warm.projections[warm.count];
+                projection = XrCompositionLayerProjection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+                projection.space = layer.space;
+                projection.viewCount =
+                    static_cast<std::uint32_t>(warm.views[warm.count].size());
+                projection.views = warm.views[warm.count].data();
+                ++warm.count;
+            }
+        }
+        if (warm.count == 0) {
+            return submitted;
+        }
+        warm.layers.reserve(warm.count + submitted->layerCount);
+        for (std::size_t index = 0; index < warm.count; ++index) {
+            warm.layers.push_back(
+                reinterpret_cast<const XrCompositionLayerBaseHeader*>(
+                    &warm.projections[index]));
+        }
+        warm.layers.insert(
+            warm.layers.end(), submitted->layers,
+            submitted->layers + submitted->layerCount);
+        warm.info = *submitted;
+        warm.info.layerCount = static_cast<std::uint32_t>(warm.layers.size());
+        warm.info.layers = warm.layers.data();
+        log_slow_step(9, started, warm.count, released);
+        return &warm.info;
+    } catch (...) {
+        return submitted;
     }
 }
 
@@ -14500,6 +15061,9 @@ struct PreparedProjectionFrame {
             // DCS Control (0049): and the HUD symbology with [ofxr]
             // hud_symbology.
             consumer_options.hud_symbology = session.nvidia_options.hud_symbology;
+            // Foveated layers: and the focus views' own texels, for the
+            // focus layer's swapchains.
+            consumer_options.focus_views = session.foveated_layers;
             // The consumer is the session's: the session outlives it.
             SessionState* const owner = &session;
             const HRESULT result = created->initialize(
@@ -14572,7 +15136,20 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
     bool release_at_handover_requested,
     // DCS Control (0031): the frame's XrFrameEndInfo::displayTime, which
     // pairs it with its cockpit mask.
-    XrTime display_time) noexcept {
+    XrTime display_time,
+    // Foveated layers: this swapchain belongs to a projection layer other
+    // than the periphery layer (index periphery_layer among the frame's
+    // projection layers). Read only under `[ofxr] foveated_layers`.
+    bool foveated_focus = false,
+    std::size_t periphery_layer = 0,
+    // Foveated layers: the frame's cockpit mask, acquired once for all its
+    // swapchains (prepare_projection_frame); null: acquired here, per
+    // swapchain, as before.
+    const std::shared_ptr<xrfg::D3D12CockpitMaskFrame>* frame_cockpit_mask = nullptr,
+    // Foveated layers, round 4: the frame has two projection layers or more
+    // (a focus layer beside the periphery layer): the smooth cursor and the
+    // HUD symbology then run on both layers (set_foveated_link).
+    bool foveated_two_layers = false) noexcept {
     PreparedGeneration output{};
     try {
         const auto state = find_swapchain(application_swapchain);
@@ -14732,7 +15309,9 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
         // DCS Control (0031): this frame's cockpit mask (a copy queued on a
         // queue of its own; the synthesis waits for it on the GPU).
         std::shared_ptr<xrfg::D3D12CockpitMaskFrame> cockpit_mask =
-            acquire_cockpit_mask(*state->session, display_time);
+            frame_cockpit_mask != nullptr
+                ? *frame_cockpit_mask
+                : acquire_cockpit_mask(*state->session, display_time);
         xrfg::D3D12FrameSynthesisTicket ticket{};
         const auto debug_marker = request_pair && xrfg::bridge_flight_logger().enabled() &&
                 state->session->fps_overlay
@@ -14790,12 +15369,22 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
             // only while the game is in the foreground: a mouse used in
             // another window moves no cursor of the game's, and must not set
             // the detection off.
+            // Foveated layers: not for a swapchain of the focus layer, whose
+            // synthesizer leaves the cursor out (set_foveated_focus).
+            // Round 4: with two layers linked it is the other way round: the
+            // focus layer's synthesizer runs the detection (and needs the
+            // mouse), the periphery layer's follows it (and does not).
+            const bool foveated_linked = state->session->foveated_layers && foveated_two_layers &&
+                state->session->foveated_link != nullptr;
+            const bool cursor_sampled = state->session->smooth_cursor &&
+                (foveated_linked ? foveated_focus
+                                 : !(state->session->foveated_layers && foveated_focus));
             DWORD foreground_process = 0;
-            if (HWND foreground = state->session->smooth_cursor ? GetForegroundWindow() : nullptr;
+            if (HWND foreground = cursor_sampled ? GetForegroundWindow() : nullptr;
                 foreground != nullptr) {
                 GetWindowThreadProcessId(foreground, &foreground_process);
             }
-            if (state->session->smooth_cursor &&
+            if (cursor_sampled &&
                 foreground_process == GetCurrentProcessId()) {
                 POINT pointer{};
                 if (GetCursorPos(&pointer)) {
@@ -14804,6 +15393,40 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                 }
             }
             if (!generation->interop || SUCCEEDED(submit_result)) {
+                // Foveated layers: the smooth cursor and the HUD symbology
+                // model the composed image, so they are left out of every
+                // swapchain that is not the periphery layer's. Said once per
+                // swapchain (smooth_cursor result=5: a= the swapchain, b= what
+                // was on and is left out, 1 the cursor, 2 the HUD symbology,
+                // c= the periphery layer's index among the projection layers).
+                if (state->session->foveated_layers) {
+                    generation->synthesizer->set_foveated_focus(foveated_focus);
+                    // And the session's queued Waits: the same wait is not
+                    // queued again by each swapchain of the frame.
+                    generation->synthesizer->set_queue_wait_ledger(
+                        state->session->foveated_wait_ledger);
+                    // Round 4: the link between the two layers' synthesizers,
+                    // whether this frame has two layers, and the frame's name
+                    // (its display time; 1 for a display time of 0).
+                    generation->synthesizer->set_foveated_link(
+                        state->session->foveated_link,
+                        foveated_two_layers,
+                        display_time != 0 ? static_cast<std::uint64_t>(display_time) : 1U);
+                    if (foveated_focus && !generation->foveated_bypass_logged) {
+                        generation->foveated_bypass_logged = true;
+                        // Round 4: b bit 2 (value 4): the layers are linked,
+                        // so what bits 0-1 name is NOT left out: it runs on
+                        // both layers.
+                        xrfg::bridge_flight_logger().event(
+                            xrfg::BridgeFlightOperation::smooth_cursor,
+                            5,
+                            handle_value(application_swapchain),
+                            (state->session->smooth_cursor ? 1U : 0U) |
+                                (state->session->nvidia_options.hud_symbology ? 2U : 0U) |
+                                (foveated_linked ? 4U : 0U),
+                            static_cast<std::uint64_t>(periphery_layer));
+                    }
+                }
                 // DCS Control (0031): for this submission only.
                 generation->synthesizer->set_cockpit_mask(std::move(cockpit_mask));
                 submit_result = request_pair
@@ -15140,6 +15763,128 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
     return display_interpolation_fraction(
         state, previous_snapshot, current_snapshot, frames, index, own_cadence);
 }
+// Foveated layers: which of the frame's projection layers is the periphery
+// layer: the one whose views are widest (the mean of tan(right) - tan(left);
+// the first of equals). The focus layer's field of view is a part of it. One
+// projection layer is always the periphery layer.
+[[nodiscard]] std::size_t foveated_periphery_layer(const ProjectionSnapshot& snapshot) noexcept {
+    std::size_t widest = 0;
+    float widest_span = -1.0F;
+    for (std::size_t index = 0; index < snapshot.layers.size(); ++index) {
+        float span = 0.0F;
+        std::uint32_t counted = 0;
+        for (const XrCompositionLayerProjectionView& view : snapshot.layers[index].views) {
+            const float left = std::tan(view.fov.angleLeft);
+            const float right = std::tan(view.fov.angleRight);
+            if (std::isfinite(left) && std::isfinite(right) && right > left) {
+                span += right - left;
+                ++counted;
+            }
+        }
+        span = counted != 0 ? span / static_cast<float>(counted) : 0.0F;
+        if (span > widest_span) {
+            widest_span = span;
+            widest = index;
+        }
+    }
+    return widest;
+}
+
+// Foveated layers, round 7. With `[ofxr] foveated_uncovered_fill=2` the
+// focus layer's fill reads the periphery layer's flow of the same pair, so
+// the periphery layer's swapchains have to be submitted first; round 4's
+// smooth cursor wants the opposite (the periphery layer follows the focus
+// layer's detection). The cursor has the say: while the smooth cursor is on
+// and the game's cursor moved within the last half second, the focus layer
+// goes first as in round 4 (and that pair's fill uses the focus pair's own
+// flow); otherwise the periphery layer goes first. True: the cursor is in
+// play.
+// Foveated frame generation: the session's state in the flight log, one
+// record each time it changes (BridgeFlightOperation::foveated_mode; the
+// flight log is the layer's only log, written with `[diagnostics]
+// logging_enabled=1`). `mappings`: the frame's swapchains.
+//   " op=foveated_mode result=1 "  foveated mode active
+//   " op=foveated_mode result=2 "  foveated mode not applied (a= the reason)
+void note_foveated_mode(
+    SessionState& session,
+    std::uint32_t result,
+    std::uint32_t reason,
+    const ProjectionSnapshot& snapshot,
+    std::span<const ProjectionResourceMapping> mappings,
+    std::size_t periphery_layer) noexcept {
+    try {
+        if (!session.foveated_layers) {
+            return;
+        }
+        const std::uint32_t state = (result & 0xFFU) | ((reason & 0xFFU) << 8);
+        if (session.foveated_mode_logged == state) {
+            return;
+        }
+        session.foveated_mode_logged = state;
+        if (!xrfg::bridge_flight_logger().enabled()) {
+            return;
+        }
+        if (result != 1U) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::foveated_mode, 2, reason,
+                snapshot.layers.size(), mappings.size());
+            return;
+        }
+        std::uint64_t largest_array = 0;
+        std::uint64_t periphery_size = 0;
+        std::uint64_t focus_size = 0;
+        for (const ProjectionResourceMapping& mapping : mappings) {
+            const auto swapchain = find_swapchain(mapping.application_swapchain);
+            if (!swapchain) {
+                continue;
+            }
+            largest_array = std::max<std::uint64_t>(largest_array, swapchain->create_info.arraySize);
+            const std::uint64_t size = (static_cast<std::uint64_t>(swapchain->create_info.width) << 32) |
+                swapchain->create_info.height;
+            const bool focus = !mapping.views.empty() &&
+                mapping.views.front().projection_index != periphery_layer;
+            (focus ? focus_size : periphery_size) = size;
+        }
+        const xrfg::D3D12NvidiaOpticalFlowOptions& options = session.nvidia_options;
+        const std::uint64_t keys = (options.foveated_uncovered_alpha != 0U ? 1U : 0U) |
+            (options.foveated_uncovered_exact ? 2U : 0U) |
+            (options.foveated_uncovered_fill >= 1U ? 4U : 0U) |
+            (options.foveated_uncovered_fill >= 2U ? 8U : 0U) |
+            (session.warm_private_images ? 16U : 0U) |
+            (static_cast<std::uint64_t>(options.foveated_uncovered_alpha & 0xFFU) << 8);
+        xrfg::bridge_flight_logger().event(
+            xrfg::BridgeFlightOperation::foveated_mode, 1,
+            (snapshot.layers.size() & 0xFFU) | ((mappings.size() & 0xFFU) << 8) |
+                ((largest_array & 0xFFU) << 16) |
+                (session.optical_flow_backend == xrfg::D3D12OpticalFlowBackend::nvidia ? 1ULL << 24 : 0ULL) |
+                (keys << 32),
+            periphery_size, focus_size);
+    } catch (...) {
+    }
+}
+
+[[nodiscard]] bool foveated_cursor_moving(SessionState& session) noexcept {
+    if (!session.smooth_cursor) {
+        return false;
+    }
+    const std::uint64_t now = GetTickCount64();
+    DWORD foreground_process = 0;
+    if (const HWND foreground = GetForegroundWindow(); foreground != nullptr) {
+        GetWindowThreadProcessId(foreground, &foreground_process);
+    }
+    POINT pointer{};
+    if (foreground_process == GetCurrentProcessId() && GetCursorPos(&pointer)) {
+        if (!session.foveated_pointer_known || pointer.x != session.foveated_pointer_x ||
+            pointer.y != session.foveated_pointer_y) {
+            session.foveated_pointer_moved_ms = session.foveated_pointer_known ? now : 0;
+            session.foveated_pointer_x = pointer.x;
+            session.foveated_pointer_y = pointer.y;
+            session.foveated_pointer_known = true;
+        }
+    }
+    return session.foveated_pointer_moved_ms != 0 && now - session.foveated_pointer_moved_ms < 500;
+}
+
 [[nodiscard]] PreparedProjectionFrame prepare_projection_frame(
     const ProjectionSnapshot& snapshot,
     std::span<const ProjectionResourceMapping> mappings,
@@ -15159,6 +15904,53 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
         bool all_expected_kind = true;
         bool all_anchor_current = true;
         output.resources.reserve(mappings.size());
+        const std::size_t periphery_layer = foveated_periphery_layer(snapshot); // Foveated layers
+        // Foveated layers: the frame's cockpit mask once, for every swapchain
+        // of the frame (the consumer answered the second to fourth acquire of
+        // a frame with the same mask already; this leaves the calls out).
+        std::shared_ptr<xrfg::D3D12CockpitMaskFrame> frame_cockpit_mask;
+        bool frame_cockpit_mask_shared = false;
+        if (const auto first = find_swapchain(mappings.front().application_swapchain);
+            first && first->session && first->session->foveated_layers) {
+            frame_cockpit_mask = acquire_cockpit_mask(*first->session, snapshot.display_time);
+            frame_cockpit_mask_shared = true;
+        }
+        // Foveated layers, round 4: with the key and two projection layers or
+        // more, the focus layer's swapchains are submitted before the
+        // periphery layer's (the periphery layer's synthesizer follows the
+        // smooth cursor the focus layer's detected in the same pair, so that
+        // pair has to be queued first), each group in the frame's own order;
+        // `order` stays empty otherwise and the loop below walks the frame's
+        // own mappings as before (it is not changed: with two layers
+        // `mappings` names a reordered copy). The results are put back in the
+        // frame's order after it.
+        const bool foveated_two_layers = frame_cockpit_mask_shared && snapshot.layers.size() >= 2;
+        std::vector<std::size_t> order;
+        std::vector<ProjectionResourceMapping> focus_first;
+        if (foveated_two_layers) {
+            order.reserve(mappings.size());
+            focus_first.reserve(mappings.size());
+            // Round 7: at foveated_uncovered_fill = 2 the periphery layer's
+            // swapchains first, unless the cursor is in play (see
+            // foveated_cursor_moving).
+            bool periphery_first = false;
+            if (const auto first = find_swapchain(mappings.front().application_swapchain);
+                first && first->session &&
+                first->session->nvidia_options.foveated_uncovered_fill >= 2U) {
+                periphery_first = !foveated_cursor_moving(*first->session);
+            }
+            for (const bool focus_group : {!periphery_first, periphery_first}) {
+                for (std::size_t index = 0; index < mappings.size(); ++index) {
+                    const bool focus = !mappings[index].views.empty() &&
+                        mappings[index].views.front().projection_index != periphery_layer;
+                    if (focus == focus_group) {
+                        order.push_back(index);
+                        focus_first.push_back(mappings[index]);
+                    }
+                }
+            }
+            mappings = std::span<const ProjectionResourceMapping>(focus_first.data(), focus_first.size());
+        }
         for (const ProjectionResourceMapping& mapping : mappings) {
             const auto reprojection_views =
                 build_reprojection_views(snapshot, mapping);
@@ -15176,7 +15968,11 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                 interpolation_fraction,
                 extra_interpolation_fraction,
                 release_at_handover,
-                snapshot.display_time); // DCS Control (0031)
+                snapshot.display_time, // DCS Control (0031)
+                !mapping.views.empty() && mapping.views.front().projection_index != periphery_layer,
+                periphery_layer, // Foveated layers
+                frame_cockpit_mask_shared ? &frame_cockpit_mask : nullptr,
+                foveated_two_layers); // round 4
             all_expected_kind =
                 all_expected_kind && generation.kind == expected_kind;
             all_anchor_current =
@@ -15190,6 +15986,25 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                 mapping.application_swapchain,
                 generation,
             });
+        }
+        // Foveated layers, round 4: back in the frame's order (resource n is
+        // mapping n, as without the reordering).
+        if (!order.empty() && output.resources.size() == order.size()) {
+            std::vector<PreparedProjectionResource> in_frame_order(output.resources.size());
+            for (std::size_t step = 0; step < order.size(); ++step) {
+                in_frame_order[order[step]] = output.resources[step];
+            }
+            output.resources = std::move(in_frame_order);
+        }
+        // Foveated frame generation: the session's state, when it changes
+        // (nothing without the key). A frame every swapchain of which was
+        // prepared: active with two layers, not applied (reason 1) with one.
+        if (frame_cockpit_mask_shared && all_expected_kind) {
+            if (const auto first = find_swapchain(mappings.front().application_swapchain);
+                first && first->session) {
+                note_foveated_mode(*first->session, foveated_two_layers ? 1U : 2U,
+                    foveated_two_layers ? 0U : 1U, snapshot, mappings, periphery_layer);
+            }
         }
         output.kind = all_expected_kind
             ? expected_kind
@@ -15482,11 +16297,21 @@ struct InternalCycleResult {
         translate_lazy_swapchains(*state, &submitted, lazy_translation);
     join_runtime_queue_to_application(
         state.get(), state->app_end_frame_release_value);
+    // Start-up stall (round 5), logging only: which private images this
+    // call names (log_runtime_end_frame_images).
+    const bool log_end_images = xrfg::bridge_flight_logger().enabled();
+    const auto runtime_end_started = log_end_images
+        ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
     const XrResult end_result = with_runtime_entry(state, [&] {
         return state->fps_overlay
             ? state->fps_overlay->end_frame(downstream, synthetic)
             : state->dispatch->end_frame(state->handle, downstream);
     });
+    if (log_end_images) {
+        log_runtime_end_frame_images(
+            downstream, std::chrono::steady_clock::now() - runtime_end_started, 0);
+    }
     xrfg::bridge_flight_logger().end(
         end_token,
         xrfg::BridgeFlightOperation::internal_end_frame,
@@ -15700,7 +16525,12 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         state->nvidia_options.cockpit_parallax_limit_pixels, // DCS Control (0034): the session's
         state->nvidia_options.cockpit_depth, // DCS Control (0035): the session's
         state->nvidia_options.dcs_motion, // DCS Control (0036): the session's
-        state->nvidia_options.hud_symbology}; // DCS Control (0049): the session's
+        state->nvidia_options.hud_symbology, // DCS Control (0049): the session's
+        state->nvidia_options.hud_full_clean_copies, // (0055: never set by the layer)
+        state->nvidia_options.foveated_layers, // Foveated layers: the session's
+        state->nvidia_options.foveated_uncovered_alpha,
+        state->nvidia_options.foveated_uncovered_exact, // round 6: the session's
+        state->nvidia_options.foveated_uncovered_fill}; // (round 7: a number)
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||
@@ -15796,8 +16626,13 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         if (chain->frame_generation && chain->frame_generation->synthesizer) {
             auto& synthesis = chain->frame_generation->synthesizer;
             result = synthesis->wait_for_idle();
+            // Foveated layers: the periphery layer's swapchains keep their
+            // own flow scale (state->nvidia_options is `options` by now, so
+            // without the key this is `options`).
+            const xrfg::D3D12NvidiaOpticalFlowOptions chain_options =
+                state->foveated_layers ? swapchain_nvidia_options(*state, *chain) : options;
             if (SUCCEEDED(result) && changed) {
-                result = synthesis->reconfigure(backend, options);
+                result = synthesis->reconfigure(backend, chain_options);
                 if (FAILED(result) &&
                     backend == xrfg::D3D12OpticalFlowBackend::nvidia) {
                     // The menu switched to NVIDIA on a machine without it.
@@ -15811,7 +16646,7 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
                         optical_flow_configuration_code(backend, options));
                     state->nvidia_backend_unavailable = true;
                     backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
-                    result = synthesis->reconfigure(backend, options);
+                    result = synthesis->reconfigure(backend, chain_options);
                 }
             }
         }
@@ -17962,9 +18797,25 @@ XrResult layer_end_frame_impl(
             }
             // DCS VR Control (0008): see translate_lazy_swapchains.
             LazyTranslation lazy_translation;
+            // Start-up stall (round 5): `[ofxr] warm_private_images`, on a
+            // frame this thread hands to the runtime itself.
+            PrivateWarmFrame private_warm;
+            ProjectionSnapshot private_warm_snapshot;
+            const XrFrameEndInfo* const warmed_end_info =
+                !use_continuous_presenter && state->warm_private_images &&
+                        capture_projection_snapshot(end_info, &private_warm_snapshot)
+                    ? add_private_warm_layers(
+                          state, end_info, private_warm_snapshot, private_warm)
+                    : end_info;
             const XrFrameEndInfo* const downstream = use_continuous_presenter
                 ? end_info
-                : translate_lazy_swapchains(*state, end_info, lazy_translation);
+                : translate_lazy_swapchains(*state, warmed_end_info, lazy_translation);
+            // Logging only: which private images this call names.
+            const bool log_end_images =
+                !use_continuous_presenter && xrfg::bridge_flight_logger().enabled();
+            const auto runtime_end_started = log_end_images
+                ? std::chrono::steady_clock::now()
+                : std::chrono::steady_clock::time_point{};
             const XrResult end_result = use_continuous_presenter
                 ? submit_borrowed_to_presenter()
                 : with_runtime_entry(state, [&] {
@@ -17972,6 +18823,10 @@ XrResult layer_end_frame_impl(
                           ? state->fps_overlay->end_frame(downstream, false)
                           : state->dispatch->end_frame(session, downstream);
                   });
+            if (log_end_images) {
+                log_runtime_end_frame_images(
+                    downstream, std::chrono::steady_clock::now() - runtime_end_started, 1);
+            }
             xrfg::bridge_flight_logger().end(
                 end_token,
                 xrfg::BridgeFlightOperation::downstream_first_end_frame,
@@ -18127,7 +18982,16 @@ XrResult layer_end_frame_impl(
         }
         // The application's frame is already downstream; nothing this costs is
         // on its deadline any more.
-        if (!ensure_projection_frame_generation(state, projection_mappings)) {
+        if (!ensure_projection_frame_generation(
+                state, projection_mappings, &current_snapshot)) { // foveated layers: the snapshot
+            // Foveated frame generation: not applied (reason 2), when the
+            // frame has two layers (nothing without the key).
+            if (state->foveated_layers && current_snapshot.layers.size() >= 2) {
+                note_foveated_mode(*state, 2U, 2U, current_snapshot,
+                    std::span<const ProjectionResourceMapping>(
+                        projection_mappings.data(), projection_mappings.size()),
+                    0);
+            }
             // A refusal means the runtime has no swapchains left for the
             // application either. A queued submission names a private
             // swapchain, so the presenter must be idle and its content lock
@@ -18769,15 +19633,31 @@ XrResult layer_end_frame_impl(
             submitted_end_info);
         // DCS VR Control (0008): see translate_lazy_swapchains.
         LazyTranslation lazy_translation;
+        // Start-up stall (round 5): `[ofxr] warm_private_images`, on a frame
+        // without a pair (a prime, the application's own composition).
+        PrivateWarmFrame private_warm;
+        const XrFrameEndInfo* const warmed_end_info = pair_ready
+            ? submitted_end_info
+            : add_private_warm_layers(
+                  state, submitted_end_info, current_snapshot, private_warm);
         const XrFrameEndInfo* const downstream =
-            translate_lazy_swapchains(*state, submitted_end_info, lazy_translation);
+            translate_lazy_swapchains(*state, warmed_end_info, lazy_translation);
         join_runtime_queue_to_application(
             state.get(), state->app_end_frame_release_value);
+        // Logging only: which private images this call names.
+        const bool log_end_images = xrfg::bridge_flight_logger().enabled();
+        const auto runtime_end_started = log_end_images
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
         result = with_runtime_entry(state, [&] {
             return state->fps_overlay
                 ? state->fps_overlay->end_frame(downstream, pair_ready)
                 : state->dispatch->end_frame(session, downstream);
         });
+        if (log_end_images) {
+            log_runtime_end_frame_images(
+                downstream, std::chrono::steady_clock::now() - runtime_end_started, 1);
+        }
     }
     const auto first_end_elapsed =
         std::chrono::steady_clock::now() - first_end_started;

@@ -225,6 +225,54 @@ struct ConfiguredNvidiaOptions {
 // once per session.
 [[nodiscard]] bool read_hud_symbology(
     const std::filesystem::path& module_directory) noexcept;
+// Foveated layers. `[ofxr] foveated_layers`: the application above (Quad
+// Views) submits two projection layers per eye pair instead of one composed
+// image: an opaque periphery layer and a focus layer blended by its alpha
+// (unpremultiplied), whose field of view follows the gaze. With it the
+// generated frames take their alpha from the current real frame at the very
+// pixel, 0034's focus-edge band is not applied, the FPS counter and the
+// panel are placed by the projection layer with the widest field of view,
+// and the smooth cursor and the HUD symbology are left out of every
+// swapchain that is not that layer's. Off (0) by default and when the key is
+// missing: everything exactly as before. Read once per session.
+[[nodiscard]] bool read_foveated_layers(
+    const std::filesystem::path& module_directory) noexcept;
+// Foveated layers. `[ofxr] foveated_periphery_flow_scale` (with
+// foveated_layers): the optical flow's input scale, in percent, for the
+// swapchains of the periphery layer alone: 50, 75 or 100. The periphery image
+// is small (about a fifth of the composed image's side), so its flow at the
+// session's 50 % has one vector per 8 periphery pixels; 100 gives it one per
+// 4. The focus layer keeps the session's nvidia_input_scale. Returns 0 (the
+// session's scale for every swapchain, the default) when the key is missing
+// or holds anything else. Read once per session.
+[[nodiscard]] std::uint32_t read_foveated_periphery_flow_scale(
+    const std::filesystem::path& module_directory) noexcept;
+// Foveated layers. `[ofxr] foveated_uncovered_alpha` (with foveated_layers):
+// on the focus layer, a generated frame's alpha goes to 0 where the previous
+// focus image has no content for it (after a gaze move), over a ramp of this
+// many focus pixels inside the previous image's edge, so the periphery
+// layer's interpolated pixels show there instead of the current focus frame
+// alone. 0 (the default, and a missing key): off, exactly as before; values
+// above 64 read as 64. Read once per session.
+[[nodiscard]] std::uint32_t read_foveated_uncovered_alpha(
+    const std::filesystem::path& module_directory) noexcept;
+// Foveated layers, round 6 (with foveated_layers; both off (0) by default and
+// when missing; read once per session).
+// `[ofxr] foveated_uncovered_exact` (with foveated_uncovered_alpha): the
+// alpha ramp follows the exact geometry of the previous focus image alone,
+// not also the place the flow vector reads it at.
+// `[ofxr] foveated_uncovered_fill`: where the previous focus image has no
+// content, the generated frame is the current focus frame moved along the
+// pair's own flow from inside the previous image, at full resolution with
+// its own alpha, instead of a held frame (key off) or the periphery layer
+// (foveated_uncovered_alpha, which stays the fallback where it is set too).
+[[nodiscard]] bool read_foveated_uncovered_exact(
+    const std::filesystem::path& module_directory) noexcept;
+// Round 7: a number, 0 off, 1 the focus pair's own flow, 2 the periphery
+// layer's flow of the same pair (1's where that is not to be had); anything
+// above 2 reads as 2.
+[[nodiscard]] std::uint32_t read_foveated_uncovered_fill(
+    const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0057): `[ofxr] content_time_fraction` (0037) and
 // `slot_content_time` (0039) are gone; an old ini's keys are ignored.
 // DCS Control (0038). `[ofxr] parallel_eye_synthesis` (a developer key):
@@ -272,6 +320,15 @@ struct ConfiguredNvidiaOptions {
 // through until it is ready, instead of one long hold inside xrEndFrame. Off
 // (0) by default and when the key is missing. Read once per session.
 [[nodiscard]] bool read_async_arm(
+    const std::filesystem::path& module_directory) noexcept;
+// Start-up stall (notes-r4, round 5). `[ofxr] warm_private_images`: before
+// the presenter starts, every image of the private swapchains is named once
+// in a frame, in projection layers under the frame's own, so the runtime's
+// first-use cost (Pimax: 8-10 ms per view named, 35 ms more per array
+// swapchain) is paid at the briefing and on the first frames after a load
+// instead of on the first generated frames. Both modes. Off (0) by default
+// and when the key is missing. Read once per session.
+[[nodiscard]] bool read_warm_private_images(
     const std::filesystem::path& module_directory) noexcept;
 
 // DCS VR Control (0008). `[ofxr] lazy_runtime_swapchains`: a bridged D3D11

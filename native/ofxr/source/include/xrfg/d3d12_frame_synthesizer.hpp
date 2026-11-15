@@ -8,7 +8,9 @@
 
 #include <d3d12.h>
 
+#include <algorithm>
 #include <array>
+#include <atomic> // foveated layers, round 4 (D3D12FoveatedLink)
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -274,6 +276,406 @@ struct D3D12NvidiaOpticalFlowOptions {
     // DCS Control (0055): 0049's full-size clean copies instead of the
     // removal in place (no ini key: the tests' bit-identity comparison).
     bool hud_full_clean_copies{};
+    // Foveated layers: [ofxr] foveated_layers. The application (Quad Views)
+    // submits two projection layers per frame, a periphery layer and a focus
+    // layer blended by its alpha, each on swapchains of its own. With it: a
+    // synthetic's alpha is the current frame's at the very pixel instead of
+    // an interpolated one (the focus edge's fade is fixed in the focus
+    // image's pixels and the synthetic is in the current frame's camera);
+    // 0034's focus-edge confidence band is not applied (no inset edge inside
+    // either image); and a swapchain named the focus layer's
+    // (set_foveated_focus) gets no smooth cursor and no HUD symbology
+    // (round 4: unless the layer gave a link and said the frame has two
+    // layers, set_foveated_link: then both run on both layers).
+    // Without it everything is exactly as before.
+    bool foveated_layers{};
+    // Foveated layers: [ofxr] foveated_uncovered_alpha, a ramp width in
+    // pixels of the focus image (0 = off, at most 64). After a gaze move the
+    // previous focus image does not hold everything the current one shows,
+    // and a synthetic there is the current frame alone: not interpolated,
+    // beside a periphery layer that is. With it, on a swapchain named the
+    // focus layer's (set_foveated_focus) and only with foveated_layers, a
+    // synthetic's alpha goes to 0 where the previous focus image has nothing
+    // to give (the pixel's direction, or the place its flow vector reads the
+    // previous frame at, is outside it), rising to the current frame's alpha
+    // over this many pixels inside the previous image's edge, so the runtime
+    // shows the periphery layer's interpolated pixels there. Colour is never
+    // changed, and alpha only where that ramp is below 1.
+    // Round 5: where the pair's cockpit mask says cockpit, the alpha is left
+    // as the current frame's (the cockpit is still: the current frame alone
+    // is right there, at the focus layer's resolution). Not in the smooth
+    // cursor's redraw rectangle, whose shader is built without the mask.
+    std::uint32_t foveated_uncovered_alpha{};
+    // Round 6: [ofxr] foveated_uncovered_exact (with foveated_uncovered_alpha).
+    // The alpha follows the exact geometry alone (the previous image's
+    // rectangle carried through both head poses, per pixel); the cover of the
+    // place the flow vector reads the previous frame at is left out (it
+    // follows noisy vectors near the previous image's edge).
+    bool foveated_uncovered_exact{};
+    // Round 6: [ofxr] foveated_uncovered_fill. On a focus swapchain, where
+    // the previous focus image does not hold what the current one shows (and
+    // within six flow cells of its edge), a synthetic is the current frame
+    // moved along a flow vector taken from inside the previous image: sharp,
+    // interpolated in time, with the current frame's alpha. NVIDIA flow
+    // only. Where the vector cannot be trusted the pixel is the current
+    // frame unmoved, with foveated_uncovered_alpha's ramp if that is set too.
+    // Round 7: a number. 1: the vector is the focus pair's own flow from
+    // inside the previous image (round 6). 2: the PERIPHERY layer's flow of
+    // the same pair at the pixel itself, through the session's link (the
+    // periphery layer sees the uncovered directions in both frames, so
+    // objects that move on their own and the cockpit's border are in its
+    // flow), where the periphery swapchain of the frame was submitted first
+    // and its vector's cost is trusted; 1's vector otherwise. Not with
+    // nvidia_bidirectional (the flow rides in the forward flow's slot).
+    std::uint32_t foveated_uncovered_fill{};
+};
+
+// Foveated layers: the Waits a command queue already has queued, by fence.
+// Four swapchains of one frame are four submissions on one synthesis queue,
+// and each queued the same waits again: the frame's cockpit mask copy (one
+// fence value for all four), the previous frame's mask (waited for a frame
+// ago, as the current one) and the previous capture (waited for a pair ago,
+// as the current one). A queue runs in order, so a Wait for a fence at a
+// value is implied by an earlier Wait on the same queue for the same fence
+// at that value or a later one: those calls are left out. The entries hold
+// their queue and fence, so neither address can come back as another object
+// while it is listed. Given to a synthesizer by set_queue_wait_ledger (one
+// for the session's synthesizers); without one every Wait is queued as
+// before. Thread-safe.
+class D3D12QueueWaitLedger final {
+public:
+    // Whether `queue` has a Wait for `fence` at `value` or later noted here.
+    [[nodiscard]] bool covered(
+        ID3D12CommandQueue* queue, ID3D12Fence* fence, std::uint64_t value) noexcept {
+        if (queue == nullptr || fence == nullptr) {
+            return false;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            for (Entry& entry : entries_) {
+                if (entry.queue.Get() == queue && entry.fence.Get() == fence) {
+                    if (entry.value >= value) {
+                        entry.used = ++clock_;
+                        ++skipped_;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+        } catch (...) {
+        }
+        return false;
+    }
+    // A Wait for `fence` at `value` was queued on `queue` (it succeeded).
+    void note(ID3D12CommandQueue* queue, ID3D12Fence* fence, std::uint64_t value) noexcept {
+        if (queue == nullptr || fence == nullptr) {
+            return;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            Entry* oldest = &entries_[0];
+            for (Entry& entry : entries_) {
+                if (entry.queue.Get() == queue && entry.fence.Get() == fence) {
+                    entry.value = std::max(entry.value, value);
+                    entry.used = ++clock_;
+                    return;
+                }
+                if (entry.used < oldest->used) {
+                    oldest = &entry;
+                }
+            }
+            oldest->queue = queue;
+            oldest->fence = fence;
+            oldest->value = value;
+            oldest->used = ++clock_;
+        } catch (...) {
+        }
+    }
+    // How many Waits covered() answered for (they were not queued).
+    [[nodiscard]] std::uint64_t skipped() noexcept {
+        try {
+            std::scoped_lock lock(mutex_);
+            return skipped_;
+        } catch (...) {
+            return 0;
+        }
+    }
+
+private:
+    struct Entry {
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
+        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+        std::uint64_t value{};
+        std::uint64_t used{};
+    };
+    std::mutex mutex_;
+    std::array<Entry, 16> entries_{};
+    std::uint64_t clock_{};
+    std::uint64_t skipped_{};
+};
+
+// Foveated layers, round 4: the smooth cursor's positions between the two
+// layers. Both layers of an eye have the same pose, so each image is an affine
+// function of the tangent plane (z = -1): a position of one image (in pixels
+// from the texture's corner, a pixel covering [i, i + 1): the cursor box's
+// top-left corner is such a position) has a tangent, and that tangent has a
+// position in the other image. `rect` is the view's image rectangle (x, y,
+// width, height), `tangents` its field of view (left, right, up, down), as
+// the camera mapping carries them. smooth_cursor.hlsl (cursor_tangent,
+// cursor_position) mirrors these.
+[[nodiscard]] inline std::array<float, 2> foveated_cursor_tangent(
+    const std::array<float, 2>& position,
+    const std::array<float, 4>& rect,
+    const std::array<float, 4>& tangents) noexcept {
+    const float u = (position[0] - rect[0]) / rect[2];
+    const float v = (position[1] - rect[1]) / rect[3];
+    return {tangents[0] + (tangents[1] - tangents[0]) * u,
+        tangents[2] + (tangents[3] - tangents[2]) * v};
+}
+[[nodiscard]] inline std::array<float, 2> foveated_cursor_position(
+    const std::array<float, 2>& tangent,
+    const std::array<float, 4>& rect,
+    const std::array<float, 4>& tangents) noexcept {
+    const float u = (tangent[0] - tangents[0]) / (tangents[1] - tangents[0]);
+    const float v = (tangent[1] - tangents[2]) / (tangents[3] - tangents[2]);
+    return {rect[0] + u * rect[2], rect[1] + v * rect[3]};
+}
+
+// Foveated layers, round 4: what the synthesizers of a session's two layers
+// tell each other (one object per session, given to each synthesizer before
+// every submission by set_foveated_link). Thread-safe.
+//
+// Smooth cursor. The detection runs on the focus layer's images alone (their
+// pixel scale is the one the templates' scales were made for). After a pair
+// whose detection ran, the focus synthesizer publishes, per eye, where its
+// gate's record is (its cursor state buffer and the view's index in it), the
+// fence value at which that record is written, and which two frames the pair
+// was made of (the tokens the layer gave: one per application frame). The
+// periphery synthesizer of the same eye, submitted after it in the frame,
+// takes the record of the same two frames - or does nothing about the
+// cursor - converts it by angle into its own pixels on the GPU
+// (smooth_cursor.hlsl, CursorImportCS) and redraws from that: one detection,
+// one decision, one angular position for both layers. It publishes in turn
+// the fence value at which its read is done, which the focus synthesizer's
+// next detection waits for on the GPU before it writes the buffer again.
+//
+// HUD symbology. A layer whose images take no sRGB view cannot have its
+// symbology taken out; it says so here and the other layer then leaves its
+// own in as well, so the two layers never show a cleaned HUD beside a
+// smeared one.
+class D3D12FoveatedLink final {
+public:
+    struct CursorRecord {
+        Microsoft::WRL::ComPtr<ID3D12Resource> state;
+        std::uint32_t view{};
+        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+        std::uint64_t fence_value{};
+        std::uint64_t previous_token{};
+        std::uint64_t current_token{};
+    };
+    struct CursorReader {
+        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+        std::uint64_t fence_value{};
+    };
+
+    // The focus layer's record for `eye` (0, 1); a record without a state
+    // buffer or with a zero token is the same as clear_cursor.
+    void publish_cursor(std::uint32_t eye, const CursorRecord& record) noexcept {
+        if (eye >= kEyes) {
+            return;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            if (record.state == nullptr || record.fence == nullptr || record.previous_token == 0 ||
+                record.current_token == 0) {
+                cursor_[eye] = {};
+            } else {
+                cursor_[eye] = record;
+            }
+        } catch (...) {
+        }
+    }
+    void clear_cursor(std::uint32_t eye) noexcept {
+        if (eye >= kEyes) {
+            return;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            cursor_[eye] = {};
+        } catch (...) {
+        }
+    }
+    // The record of `eye` for the pair made of exactly these two frames;
+    // false (and *record untouched) for any other pair, or none.
+    [[nodiscard]] bool cursor(std::uint32_t eye, std::uint64_t previous_token,
+        std::uint64_t current_token, CursorRecord* record) noexcept {
+        if (eye >= kEyes || record == nullptr || previous_token == 0 || current_token == 0) {
+            return false;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            const CursorRecord& held = cursor_[eye];
+            if (held.state == nullptr || held.previous_token != previous_token ||
+                held.current_token != current_token) {
+                return false;
+            }
+            *record = held;
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+    // The periphery layer read `eye`'s record; the read is done at `value`.
+    void note_cursor_reader(std::uint32_t eye, ID3D12Fence* fence, std::uint64_t value) noexcept {
+        if (eye >= kEyes || fence == nullptr) {
+            return;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            reader_[eye].fence = fence;
+            reader_[eye].fence_value = value;
+        } catch (...) {
+        }
+    }
+    // The last read of `eye`'s record; false: none was noted.
+    [[nodiscard]] bool cursor_reader(std::uint32_t eye, CursorReader* reader) noexcept {
+        if (eye >= kEyes || reader == nullptr) {
+            return false;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            if (reader_[eye].fence == nullptr) {
+                return false;
+            }
+            *reader = reader_[eye];
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+    // Round 7 (foveated_uncovered_fill = 2): the periphery layer's optical
+    // flow of a pair, for the focus layer's fill. Per eye: the flow and cost
+    // textures of the pair (resting in COMMON once `fence` reached
+    // `fence_value`), the pair's two frames, and what maps a direction to a
+    // flow texel: the periphery view's tangents (left, right, up, down) and
+    // rectangle (x, y, width, height) in the synthetic's camera, the flow
+    // input's size as a part of the image's, and the flow's block size.
+    struct FlowRecord {
+        Microsoft::WRL::ComPtr<ID3D12Resource> flow;
+        Microsoft::WRL::ComPtr<ID3D12Resource> cost;
+        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+        std::uint64_t fence_value{};
+        std::uint64_t previous_token{};
+        std::uint64_t current_token{};
+        std::array<float, 4> tangents{};
+        std::array<float, 4> rect{};
+        float input_ratio{};
+        std::uint32_t block_size{};
+    };
+    void publish_flow(std::uint32_t eye, const FlowRecord& record) noexcept {
+        if (eye >= kEyes) {
+            return;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            if (record.flow == nullptr || record.cost == nullptr || record.fence == nullptr ||
+                record.previous_token == 0 || record.current_token == 0) {
+                flow_[eye] = {};
+            } else {
+                flow_[eye] = record;
+            }
+        } catch (...) {
+        }
+    }
+    void clear_flow(std::uint32_t eye) noexcept {
+        if (eye >= kEyes) {
+            return;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            flow_[eye] = {};
+        } catch (...) {
+        }
+    }
+    // The flow of `eye` for the pair made of exactly these two frames.
+    [[nodiscard]] bool flow(std::uint32_t eye, std::uint64_t previous_token,
+        std::uint64_t current_token, FlowRecord* record) noexcept {
+        if (eye >= kEyes || record == nullptr || previous_token == 0 || current_token == 0) {
+            return false;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            const FlowRecord& held = flow_[eye];
+            if (held.flow == nullptr || held.previous_token != previous_token ||
+                held.current_token != current_token) {
+                return false;
+            }
+            *record = held;
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+    // The focus layer read `eye`'s flow; the read is done at `value`. The
+    // periphery layer's next pair waits for it before it writes a flow.
+    void note_flow_reader(std::uint32_t eye, ID3D12Fence* fence, std::uint64_t value) noexcept {
+        if (eye >= kEyes || fence == nullptr) {
+            return;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            flow_reader_[eye].fence = fence;
+            flow_reader_[eye].fence_value = value;
+        } catch (...) {
+        }
+    }
+    [[nodiscard]] bool flow_reader(std::uint32_t eye, CursorReader* reader) noexcept {
+        if (eye >= kEyes || reader == nullptr) {
+            return false;
+        }
+        try {
+            std::scoped_lock lock(mutex_);
+            if (flow_reader_[eye].fence == nullptr) {
+                return false;
+            }
+            *reader = flow_reader_[eye];
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+    // Round 7: the periphery layer's swapchain of frame `token` was
+    // submitted without a cursor record to follow (it went first, or the
+    // focus layer ran no detection): the focus layer's swapchain of the same
+    // frame then runs no detection either, so the two layers never disagree
+    // about a pair whichever was submitted first.
+    void decline_cursor(std::uint32_t eye, std::uint64_t token) noexcept {
+        if (eye < kEyes) {
+            cursor_declined_[eye].store(token, std::memory_order_relaxed);
+        }
+    }
+    [[nodiscard]] bool cursor_declined(std::uint32_t eye, std::uint64_t token) const noexcept {
+        return eye < kEyes && token != 0 &&
+            cursor_declined_[eye].load(std::memory_order_relaxed) == token;
+    }
+    // HUD symbology: the focus layer (`focus`) or the periphery layer cannot
+    // take its symbology out (sticky for the session).
+    void refuse_hud(bool focus) noexcept {
+        hud_refused_[focus ? 1U : 0U].store(true, std::memory_order_relaxed);
+    }
+    [[nodiscard]] bool hud_refused(bool focus) const noexcept {
+        return hud_refused_[focus ? 1U : 0U].load(std::memory_order_relaxed);
+    }
+
+private:
+    static constexpr std::uint32_t kEyes = 2;
+    std::mutex mutex_;
+    std::array<CursorRecord, kEyes> cursor_{};
+    std::array<CursorReader, kEyes> reader_{};
+    std::array<FlowRecord, kEyes> flow_{};
+    std::array<CursorReader, kEyes> flow_reader_{};
+    std::array<std::atomic<std::uint64_t>, kEyes> cursor_declined_{};
+    std::array<std::atomic<bool>, 2> hud_refused_{};
 };
 
 // A second synthetic produced from the same pair, for a session that hands
@@ -465,6 +867,33 @@ public:
     // carry HUD symbology (D3D12CockpitMaskFrame::hud) for each of its views
     // composes clean frames and gets the nearest frame's symbology back.
     void set_cockpit_mask(std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept;
+    // Foveated layers: whether this swapchain belongs to a projection layer
+    // other than the periphery layer (the caller decides which that is).
+    // Read by the next submissions, and only with
+    // D3D12NvidiaOpticalFlowOptions::foveated_layers; survives reconfigure
+    // only if set again (the layer sets it before every submission).
+    void set_foveated_focus(bool focus) noexcept;
+    // Foveated layers: the session's ledger of queued Waits (see
+    // D3D12QueueWaitLedger), or null: every Wait queued as before. As
+    // set_foveated_focus, set again by the layer before every submission.
+    void set_queue_wait_ledger(std::shared_ptr<D3D12QueueWaitLedger> ledger) noexcept;
+    // Foveated layers, round 4: the session's link between its two layers'
+    // synthesizers (see D3D12FoveatedLink), whether this frame really has a
+    // focus layer beside the periphery layer (`two_layers`: two projection
+    // layers or more), and a value that names the application frame being
+    // submitted (the same for every swapchain of the frame, different from
+    // one frame to the next, never 0: its display time). With a link and
+    // two_layers, and only with D3D12NvidiaOpticalFlowOptions::
+    // foveated_layers: the smooth cursor is detected on the focus layer's
+    // swapchains and redrawn on both layers from that one detection, and the
+    // HUD symbology is taken out of and put back into each layer from its own
+    // view of the symbology (the periphery view on the periphery layer, the
+    // focus view on the focus layer; no edge blend: the runtime blends the
+    // layers). Without a link, or without two_layers, both are as before
+    // (off on a focus swapchain, the composed image's model elsewhere). As
+    // set_foveated_focus, set again by the layer before every submission.
+    void set_foveated_link(std::shared_ptr<D3D12FoveatedLink> link, bool two_layers,
+        std::uint64_t frame_token) noexcept;
 
     // DCS Control (0034): more synthetic destination images, after the ones
     // initialize took (a second synthetic slot made when it is first needed):

@@ -187,9 +187,23 @@ float4 HudRemovePS(HudVertex input) : SV_Target {
     return float4(saturate(frame.rgb - delta.rgb), frame.a);
 }
 
+// Foveated layers, round 4 (Flags bit 5; never set otherwise): the source
+// frame's uv whose tangent is the target uv's own, with no rotation. The
+// helmet symbology is head-locked: the same tangent in both frames, which is
+// the same pixel only while the image's field of view stays where it was. A
+// focus layer's field of view moves with the gaze.
+float2 same_tangent_uv(float2 uv) {
+    const float2 tangent = float2(
+        lerp(TargetTangents.x, TargetTangents.y, uv.x),
+        lerp(TargetTangents.z, TargetTangents.w, uv.y));
+    return float2((tangent.x - SourceTangents.x) / (SourceTangents.y - SourceTangents.x),
+        (SourceTangents.z - tangent.y) / (SourceTangents.z - SourceTangents.w));
+}
+
 // The collimated part (class 1, at `collimated_uv`) and the helmet part
-// (class 2, at the pixel itself).
-void readd_parts(float2 uv, out float4 collimated, out float2 collimated_uv, out float4 helmet) {
+// (class 2, at `helmet_uv`: the pixel itself, unless Flags bit 5).
+void readd_parts(float2 uv, out float4 collimated, out float2 collimated_uv, out float4 helmet,
+    out float2 helmet_uv) {
     collimated = float4(0.0, 0.0, 0.0, 0.0);
     collimated_uv = uv;
     // (HLSL's || evaluates both sides: the rotation only when asked for.)
@@ -200,7 +214,11 @@ void readd_parts(float2 uv, out float4 collimated, out float2 collimated_uv, out
     if (visible) {
         collimated = eye_emission(collimated_uv, 2u);
     }
-    helmet = eye_emission(uv, 4u);
+    helmet_uv = uv;
+    [branch] if ((Flags & 32u) != 0u) {
+        helmet_uv = same_tangent_uv(uv);
+    }
+    helmet = eye_emission(helmet_uv, 4u);
 }
 
 float4 HudReaddPS(HudVertex input) : SV_Target {
@@ -208,7 +226,8 @@ float4 HudReaddPS(HudVertex input) : SV_Target {
     float4 collimated;
     float2 collimated_uv;
     float4 helmet;
-    readd_parts(uv, collimated, collimated_uv, helmet);
+    float2 helmet_uv;
+    readd_parts(uv, collimated, collimated_uv, helmet, helmet_uv);
     const float3 delta = collimated.rgb + helmet.rgb;
     const float3 part = (Flags & 8u) != 0u ? max(-delta, 0.0) : max(delta, 0.0);
     if (all(part == 0.0)) {
@@ -234,7 +253,8 @@ HudAlphaOutput HudReaddAlphaPS(HudVertex input) {
     float4 collimated;
     float2 collimated_uv;
     float4 helmet;
-    readd_parts(uv, collimated, collimated_uv, helmet);
+    float2 helmet_uv;
+    readd_parts(uv, collimated, collimated_uv, helmet, helmet_uv);
     const float collimated_alpha = saturate(collimated.a);
     const float helmet_alpha = saturate(helmet.a);
     const float coverage = saturate(collimated_alpha + helmet_alpha);
@@ -242,7 +262,7 @@ HudAlphaOutput HudReaddAlphaPS(HudVertex input) {
         discard;
     }
     float3 symbol = max(collimated.rgb + collimated_alpha * clean_at(collimated_uv), 0.0);
-    symbol += max(helmet.rgb + helmet_alpha * clean_at(uv), 0.0);
+    symbol += max(helmet.rgb + helmet_alpha * clean_at(helmet_uv), 0.0);
     HudAlphaOutput output;
     output.colour = float4(symbol, 0.0);
     output.coverage = float4(0.0, 0.0, 0.0, coverage);

@@ -487,6 +487,15 @@ public:
     // per eye; and where the synthesis counts what it did with the mask (null:
     // nowhere).
     std::array<D3D12CockpitFocusView, 2> focus{};
+    // Foveated layers (CockpitMaskConsumerOptions::focus_views): the focus
+    // views' own masks in `texture` (the producer's views 2 left and 3 right,
+    // at the focus views' own resolution), per eye; none valid without the
+    // option or where the producer does not export them. A swapchain of the
+    // focus layer reads these instead of mapping the periphery view's texels
+    // by tangent. And their depth cameras (as depth_views; valid only with
+    // `depth` and the focus view's depth on the focus mask's grid).
+    std::array<D3D12CockpitMaskView, 2> focus_views{};
+    std::array<D3D12CockpitDepthView, 2> focus_depth_views{};
     std::shared_ptr<CockpitMaskPairCounters> counters;
     // DCS Control (0035): the frame's cockpit depth, with [ofxr]
     // cockpit_depth: an R16G16_FLOAT texture laid out as `texture` (the same
@@ -739,6 +748,12 @@ struct CockpitMaskConsumerOptions {
     // the mask's block is, with a reader heartbeat of its own (the producer
     // writes it only while it and the mask's are fresh).
     bool hud_symbology{false};
+    // Foveated layers ([ofxr] foveated_layers): also import the focus views'
+    // mask texels (the producer's views 2 and 3, where it exports them) and
+    // their depth: D3D12CockpitMaskFrame::focus_views, focus_depth_views. The
+    // one copy per frame covers their rects as well. Off: the periphery
+    // views' texels alone, exactly as before.
+    bool focus_views{false};
     // DCS Control (0041): tests only. Makes one step of every copy fail as
     // it would on a broken device (the list's Reset, its Close, the queue's
     // Wait, the copy fence's Signal after the copy is queued), and is called
