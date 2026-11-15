@@ -161,6 +161,14 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_own_binding_queue(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0078). `[ofxr] leader_lead`: at the shallow depth, off
+// SteamVR, on a runtime whose xrEndFrame is seen to wait for a first
+// synthetic's output and lose its slot, the application is released earlier
+// by what that output was late (xrfg::latency::LeaderLead). On unless set to
+// 0; nothing changes on a runtime that does not wait. Read once per session.
+[[nodiscard]] bool read_leader_lead(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0007). `[ofxr] diag_vram`: the diagnostic panel shows the
 // GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
 // session.

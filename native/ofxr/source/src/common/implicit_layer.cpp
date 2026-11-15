@@ -323,6 +323,11 @@ bool read_own_binding_queue(const std::filesystem::path& module_directory) noexc
     return read_ofxr_switch(module_directory, L"own_binding_queue", true);
 }
 
+// DCS Control (0078).
+bool read_leader_lead(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"leader_lead", true);
+}
+
 bool read_diag_vram(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"diag_vram", false);
 }

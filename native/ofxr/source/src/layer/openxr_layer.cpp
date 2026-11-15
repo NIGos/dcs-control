@@ -1763,6 +1763,29 @@ struct SessionState {
     // Off SteamVR: a real frame has gone out in 3X, so the next slot is due
     // a first synthetic and is judged.
     bool triple_leader_due{};
+    // DCS Control (0078): the first synthetic on a runtime whose xrEndFrame
+    // waits for its output (xrfg::latency::HandOverBlock, LeaderLead; GitHub
+    // #23). `leader_lead_enabled`: `[ofxr] leader_lead`, off SteamVR, read
+    // at the session's creation; it acts at the shallow depth in 2X's shape
+    // only (adaptive cadence's 2 and 3 included). The detector, the lead
+    // and the hand-overs waiting for their output's time are guarded by
+    // presenter_mutex; `leader_lead_armed` mirrors the detector's latch for
+    // the application's thread, which then gives each frame's first
+    // synthetic a LeadReadiness for the readiness probe to stamp. The three
+    // `leader_block_*` are the presenter thread's own: the hand-over it just
+    // made, judged when the runtime's next wait returns.
+    bool leader_lead_enabled{};
+    xrfg::latency::HandOverBlock hand_over_block;
+    xrfg::latency::LeaderLead leader_lead;
+    std::atomic<bool> leader_lead_armed{false};
+    struct LeaderHandOver {
+        std::shared_ptr<LeadReadiness> lead;
+        xrfg::latency::Nanoseconds handed_ns{};
+    };
+    std::deque<LeaderHandOver> leader_hand_overs;
+    bool leader_block_pending{};
+    bool leader_block_written{};
+    xrfg::latency::Nanoseconds leader_block_call{};
     // DCS VR Control: the display time the application is told under the
     // presenter, moved to name the scanout its real frame lands on; see
     // xrfg::latency::DisplayTimeCorrector. Fed by the presenter with every
@@ -6202,6 +6225,9 @@ XrResult layer_create_session_impl(
     state->two_slot_synthetic_ring =
         state->deep_pipeline || state->frames_per_application_frame > 2 ||
         (adaptive_requested && triple_binding);
+    // DCS Control (0078): see SessionState::leader_lead_enabled.
+    state->leader_lead_enabled = !dispatch->steamvr_runtime &&
+        xrfg::implicit_layer::read_leader_lead(current_layer_directory());
     // DCS Control (0034): adaptive at the shallow depth, starting in 2X, on a
     // D3D12 binding: the second slot waits for its first need.
     state->lazy_second_synthetic = state->two_slot_synthetic_ring &&
@@ -10234,9 +10260,62 @@ void continuous_presenter_main(
         XrDuration period_rise_from = 0;
         XrDuration period_rise_to = 0;
         bool period_rise_measured = false;
+        // DCS Control (0078): the runtime's latch changed (HandOverBlock),
+        // recorded after the lock (presenter_transition 410).
+        bool block_latch_changed = false;
+        bool block_latched = false;
+        std::uint32_t block_score = 0;
+        xrfg::latency::Nanoseconds block_call = 0;
 
         {
             std::scoped_lock lock(state->presenter_mutex);
+            // DCS Control (0078): the first synthetic handed over unwritten
+            // in the cycle before this one, judged now that the runtime's
+            // next wait says whether its slot was lost: its predicted
+            // display time more than a period on, as cadence_skipped below,
+            // with or without adaptive cadence.
+            if (state->leader_block_pending) {
+                state->leader_block_pending = false;
+                bool slot_lost = false;
+                if (state->presenter_last_predicted_valid &&
+                    state->presenter_display_period > 0 &&
+                    frame_state.predictedDisplayTime >
+                        state->presenter_last_predicted_display) {
+                    const XrDuration period = state->presenter_display_period;
+                    const XrDuration advance = frame_state.predictedDisplayTime -
+                        state->presenter_last_predicted_display;
+                    slot_lost = advance < period * 8 &&
+                        (advance + period / 2) / period > 1;
+                }
+                block_latch_changed = state->hand_over_block.observe(
+                    state->leader_block_written,
+                    state->leader_block_call,
+                    slot_lost);
+                block_latched = state->hand_over_block.latched;
+                block_score = state->hand_over_block.score;
+                block_call = state->leader_block_call;
+                state->leader_lead_armed.store(
+                    block_latched, std::memory_order_relaxed);
+                // And, armed, a slot lost behind a held first synthetic is
+                // a slot its frame missed, for adaptive control - in 2X's
+                // shape only, as every other missed slot (below). The rule
+                // of 0009 cannot see it on this runtime: it asks at the
+                // next slot whether the output is written yet, and here the
+                // next slot only comes once it is. A live flight (run 2a,
+                // 2026-11-15, the lead in force): 30 fps at cadence 3 with
+                // no slot lost, but at cadence 2, where the frame took 30 ms
+                // from its release to its output and the most the lead can
+                // give is about that, a slot was lost on a quarter of the
+                // frames while 165 of 177 seconds counted none missed, and
+                // cadence 2 was kept a third of the flight at 33-39 fps.
+                if (block_latched && slot_lost && state->leader_block_written &&
+                    state->leader_block_call >=
+                        xrfg::latency::HandOverBlock::kHeldCall &&
+                    state->adaptive_active.load() &&
+                    state->frames_per_application_frame == 2) {
+                    state->adaptive_missed_slots.fetch_add(1);
+                }
+            }
             // DCS Control (0032): a slot the runtime went past - its
             // predicted display time advancing by more than a period, judged
             // on the display's own - puts every frame still to go out a slot
@@ -10393,6 +10472,21 @@ void continuous_presenter_main(
                 static_cast<std::uint64_t>(period_rise_from / 1000),
                 static_cast<std::uint64_t>(period_rise_to / 1000),
                 period_rise_measured ? 1U : 0U);
+        }
+        // DCS Control (0078): presenter_transition 410, the runtime's
+        // xrEndFrame found to wait for a first synthetic's output and lose
+        // its slot (b=1; the lead arms), or to return before it is written
+        // after all (b=0; the lead goes back to zero). a the detector's
+        // score, c the call that decided it (us). See
+        // xrfg::latency::HandOverBlock.
+        if (block_latch_changed) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::presenter_transition,
+                410,
+                block_score,
+                block_latched ? 1U : 0U,
+                static_cast<std::uint64_t>(
+                    std::max<xrfg::latency::Nanoseconds>(0, block_call) / 1000));
         }
         if (cadence_skipped != 0) {
             state->cadence_slip.fetch_add(cadence_skipped);
@@ -10610,6 +10704,12 @@ void continuous_presenter_main(
         bool gen1_slot = false;
         bool skip_slot = false;
         bool skip_would_be_ready = false;
+        // DCS Control (0078): this cycle hands a first synthetic over
+        // unwritten where the lead may act (judged after the runtime's
+        // xrEndFrame and its next wait), and a window of the lead that
+        // closed, recorded after the lock (presenter_transition 411).
+        bool leader_handed_unwritten = false;
+        xrfg::latency::LeaderLead::Step lead_step{};
         // DCS VR Control (0007): this slot is the 3X deeper pipeline's one
         // re-presented slot.
         bool depth_slot = false;
@@ -10944,6 +11044,28 @@ void continuous_presenter_main(
                             request->owned_frame->leads_frame;
                         const bool leader_written = leader &&
                             synthetic_output_ready(*request->owned_frame);
+                        // DCS Control (0078): at the shallow depth in 2X's
+                        // shape, off SteamVR. Unwritten, what the runtime's
+                        // xrEndFrame does with it is evidence
+                        // (HandOverBlock); and once the lead is armed the
+                        // frame carries a LeadReadiness, whose time against
+                        // this hand-over is the lead's sample.
+                        if (leader && state->leader_lead_enabled &&
+                            !state->deep_pipeline &&
+                            state->frames_per_application_frame == 2) {
+                            leader_handed_unwritten = !leader_written;
+                            if (request->owned_frame->lead_readiness) {
+                                state->leader_hand_overs.push_back(
+                                    SessionState::LeaderHandOver{
+                                        request->owned_frame->lead_readiness,
+                                        steady_nanoseconds(pop_now)});
+                                // Never more than a few: one a frame, taken
+                                // off as its output's time arrives.
+                                while (state->leader_hand_overs.size() > 8) {
+                                    state->leader_hand_overs.pop_front();
+                                }
+                            }
+                        }
                         // A first synthetic handed over unwritten: the
                         // runtime may still see it in time, but it is the
                         // application's frame arriving late all the same.
@@ -11136,6 +11258,51 @@ void continuous_presenter_main(
                     !state->dispatch->steamvr_runtime) {
                     drain_triple_slack(*state, &release_report);
                 }
+                // DCS Control (0078): the first synthetics handed over whose
+                // output's time has arrived since (the readiness probe's
+                // thread stamps it), each one sample of the lead: written
+                // less handed over. One whose output never came (the probe
+                // gives a frame up after a second) is dropped.
+                if (state->leader_lead_enabled) {
+                    const bool armed = state->hand_over_block.latched &&
+                        !state->deep_pipeline &&
+                        state->frames_per_application_frame == 2;
+                    const auto period = static_cast<xrfg::latency::Nanoseconds>(
+                        state->presenter_display_period);
+                    const std::uint32_t most_frames =
+                        state->cadence_running.load(std::memory_order_relaxed)
+                            ? 3U
+                            : 2U;
+                    const xrfg::latency::Nanoseconds now_ns =
+                        steady_nanoseconds(pop_now);
+                    while (!state->leader_hand_overs.empty()) {
+                        const auto& handed = state->leader_hand_overs.front();
+                        const std::int64_t ready = handed.lead
+                            ? handed.lead->ready_ns.load()
+                            : -1;
+                        if (ready >= 0) {
+                            const auto step = state->leader_lead.observe(
+                                ready - handed.handed_ns,
+                                period,
+                                most_frames,
+                                armed);
+                            if (step.closed) {
+                                lead_step = step;
+                            }
+                        } else if (handed.lead &&
+                                   now_ns - handed.handed_ns <
+                                       xrfg::latency::kSecond) {
+                            break;
+                        }
+                        state->leader_hand_overs.pop_front();
+                    }
+                    // Disarmed (the runtime returned before the output was
+                    // written after all, or the shape changed) with a lead
+                    // still in force and no frame left to say so.
+                    if (!armed && state->leader_lead.lead != 0) {
+                        lead_step = state->leader_lead.observe(0, 0, 0, false);
+                    }
+                }
             }
             // Fed to adaptive control in 2X only. In 3X a missed slot is the
             // release delay probing its ceiling (see triple_release) far more
@@ -11242,6 +11409,20 @@ void continuous_presenter_main(
             // second (a period old or more and still not written), handed
             // over anyway. Same a, b, c.
             log_triple_release(release_report);
+            // DCS Control (0078): result=411, a window of the lead closed
+            // (thirty first synthetics): a= the lead now in force (us), b=
+            // the window's second-highest lateness, written less handed
+            // over (us, signed: two's complement), c= what it did
+            // (xrfg::latency::LeaderLead::Reason: 0 held, 1 raised, 2
+            // lowered, 3 a raise taken back, 4 disarmed).
+            if (lead_step.closed) {
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::presenter_transition,
+                    411,
+                    static_cast<std::uint64_t>(lead_step.lead / 1000),
+                    static_cast<std::uint64_t>(lead_step.high / 1000),
+                    static_cast<std::uint64_t>(lead_step.reason));
+            }
             // DCS VR Control (0007): result=403, a slot the 3X deeper
             // pipeline re-presented to deepen itself. a= the slots now in
             // force in this shape (1, then 2 at most), b= the display period
@@ -11583,6 +11764,20 @@ void continuous_presenter_main(
             });
             state->presenter_last_end_returned_at =
                 std::chrono::steady_clock::now();
+            // DCS Control (0078): a first synthetic went down unwritten.
+            // Whether the runtime kept the call until its output was
+            // written, and for how long, is judged with the next wait
+            // (HandOverBlock): this thread's own state, no lock.
+            if (leader_handed_unwritten && request && request->owned_frame &&
+                XR_SUCCEEDED(end_result)) {
+                state->leader_block_pending = true;
+                state->leader_block_written =
+                    synthetic_output_ready(*request->owned_frame);
+                state->leader_block_call = std::chrono::duration_cast<
+                    std::chrono::nanoseconds>(
+                        state->presenter_last_end_returned_at -
+                        downstream_end_started).count();
+            }
             // The synthetic has reached the runtime, so its current copy can
             // go to the queue now rather than ahead of it. It has a display
             // period before the current frame that reads it is submitted.
@@ -12650,6 +12845,12 @@ void reset_triple_state_locked(SessionState& state) noexcept {
     state.late_skip_active = false;
     state.presenter_skip_slot_consumed = false;
     state.unwritten_leader_ready.clear();
+    // DCS Control (0078): the hand-overs still waiting for their output's
+    // time and the window they were going into are the old scene's. The
+    // lead itself and the runtime's latch stay: the runtime is the same
+    // one, and the lead follows the new scene's lateness in a window.
+    state.leader_hand_overs.clear();
+    state.leader_lead.count = 0;
 }
 
 [[nodiscard]] bool start_continuous_presenter(
@@ -12868,6 +13069,31 @@ void stop_continuous_presenter(
             : state->frames_per_application_frame.load();
         const auto entered = std::chrono::steady_clock::now();
         std::unique_lock lock(state->presenter_mutex);
+        // DCS Control (0078): the lead (xrfg::latency::LeaderLead), where
+        // the runtime's xrEndFrame waits for a first synthetic's output: the
+        // release comes that much sooner - `lead.turns` presenter frames
+        // this hold does not wait for, then `lead.delay` instead of the
+        // release offset. Only the hold after the hand-over, at the shallow
+        // depth in 2X's shape (2X's own offset is what it is taken from),
+        // off SteamVR; zero everywhere else, and the hold is as it was.
+        // Taken once, here: the lead may step while this waits, and the
+        // next hold has it.
+        xrfg::latency::LeaderLeadRelease lead{};
+        bool lead_active = false;
+        if (after_hand_over && state->leader_lead_enabled &&
+            !state->deep_pipeline && kPresenterFramesPerPair >= 2 &&
+            state->frames_per_application_frame == 2 &&
+            !state->dispatch->steamvr_runtime &&
+            state->presenter_display_period > 0 &&
+            state->hand_over_block.latched && state->leader_lead.lead > 0) {
+            lead = xrfg::latency::leader_lead_release(
+                state->leader_lead.lead,
+                state->application_release_offset.count(),
+                static_cast<xrfg::latency::Nanoseconds>(
+                    state->presenter_display_period),
+                static_cast<std::uint32_t>(kPresenterFramesPerPair));
+            lead_active = true;
+        }
         // DCS Control (0029): bounded; past the bound the application goes
         // on (see xrfg::latency::GenerationStall).
         bool stall_tripped = false;
@@ -12890,7 +13116,8 @@ void stop_continuous_presenter(
                 state->presenter_submissions.empty() &&
                 (after_hand_over ? hold_repeat_locked(*state)
                                  : state->presenter_last_frame) == nullptr;
-            return state->presenter_frame_serial >=
+            // DCS Control (0078): `lead.turns` of them not waited for.
+            return state->presenter_frame_serial + lead.turns >=
                        state->application_served_serial +
                            kPresenterFramesPerPair ||
                    presenter_starved ||
@@ -12917,19 +13144,32 @@ void stop_continuous_presenter(
         // whatever it blocks on next, which is the frame-start synthesis
         // fence, and that one meters nothing.
         const std::uint64_t served = state->application_served_serial;
-        const std::uint64_t reached = state->presenter_frame_serial;
+        // DCS Control (0078): counted as if the presenter frames the lead
+        // did not wait for had gone by: the next hold then lasts the
+        // frame's own count again from this release, and a lead that
+        // steps moves one release by the difference, once.
+        const std::uint64_t reached = state->presenter_frame_serial + lead.turns;
         const std::uint64_t surplus =
             reached > served + kPresenterFramesPerPair
             ? reached - served - kPresenterFramesPerPair
             : 0;
         state->application_served_serial = reached;
         if (state->presenter_frame_state_valid) {
-            state->application_release_display_time =
-                state->presenter_frame_state.predictedDisplayTime;
-            state->application_release_serial = reached;
+            // DCS Control (0078): the frame lands where it would have
+            // without the lead (the queue is first in, first out), which is
+            // `lead.turns` periods further from this release: the anchor
+            // the told time's estimate is counted from moves with it, and
+            // stays this release's for as many presenter frames more.
+            state->application_release_display_time = lead.turns == 0
+                ? state->presenter_frame_state.predictedDisplayTime
+                : add_display_duration(
+                      state->presenter_frame_state.predictedDisplayTime,
+                      static_cast<XrDuration>(lead.turns) *
+                          state->presenter_display_period);
+            state->application_release_serial = state->presenter_frame_serial;
             // DCS Control (0032): and how long this hold lasts.
             state->application_release_frames =
-                static_cast<std::uint32_t>(kPresenterFramesPerPair);
+                static_cast<std::uint32_t>(kPresenterFramesPerPair) + lead.turns;
         }
         // Keep the application's completion off the pop boundary; see
         // application_completion_phase. The step is decided here, under the
@@ -12950,7 +13190,13 @@ void stop_continuous_presenter(
             const auto period = std::chrono::nanoseconds(
                 static_cast<std::int64_t>(state->presenter_display_period));
             auto& ring = state->application_completion_phase;
-            if (state->application_completion_samples >= ring.size()) {
+            // DCS Control (0078): not while the lead is in force. The
+            // application then completes with the real frame before its own
+            // still queued, so where that falls against the pop is no
+            // longer what decides its frame's slot, and a step here would
+            // move the very lateness the lead is steering on.
+            if (!lead_active &&
+                state->application_completion_samples >= ring.size()) {
                 auto sorted = ring;
                 std::sort(sorted.begin(), sorted.end());
                 const auto median = sorted[sorted.size() / 2];
@@ -12992,6 +13238,10 @@ void stop_continuous_presenter(
                 }
             }
             release_offset = state->application_release_offset;
+            // DCS Control (0078): what is left of it under the lead.
+            if (lead_active) {
+                release_offset = std::chrono::nanoseconds(lead.delay);
+            }
         }
         // Never record under presenter_mutex: the presenter thread takes it
         // every frame, and this path has deadlocked the layer twice.
@@ -18210,7 +18460,17 @@ XrResult layer_end_frame_impl(
             // the probe whether or not adaptive control is on.
             const bool triple_slack = state->frames_per_application_frame > 2 &&
                 !state->dispatch->steamvr_runtime;
-            if (triple_slack && !state->readiness_probe) {
+            // DCS Control (0078): and at the shallow depth in 2X's shape,
+            // once the runtime is seen to wait for a first synthetic's
+            // output (HandOverBlock), the lead needs the same moment. Only
+            // ready_ns is used: the presenter keeps the hand-over's own time
+            // (SessionState::leader_hand_overs), so nothing reaches the 3X
+            // slack sink.
+            const bool leader_lead = !triple_slack &&
+                state->leader_lead_enabled && !state->deep_pipeline &&
+                state->frames_per_application_frame == 2 &&
+                state->leader_lead_armed.load(std::memory_order_relaxed);
+            if ((triple_slack || leader_lead) && !state->readiness_probe) {
                 state->readiness_probe = std::make_unique<ReadinessProbe>(
                     state->adaptive_mutex, state->adaptive_controller,
                     state->triple_slack_sink);
@@ -18228,7 +18488,7 @@ XrResult layer_end_frame_impl(
                 readiness.released_at = state->application_released_at;
                 // DCS VR Control (0006): not for a frame made under the
                 // late-frame skip, whose synthetic is not the first.
-                if (triple_slack && !readiness.fences.empty() &&
+                if ((triple_slack || leader_lead) && !readiness.fences.empty() &&
                     !presenter_first_frame->skip_led) {
                     auto lead = std::make_shared<LeadReadiness>();
                     lead->epoch = state->triple_release_epoch.load();

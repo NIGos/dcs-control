@@ -4067,6 +4067,522 @@ void cadence_review_fixes_tests() {
     }
 }
 
+// DCS Control (0078): the first synthetic on a runtime whose xrEndFrame
+// waits for its output (GitHub #23). Numbers from the live flight of
+// 2026-11-15 at 90 Hz: cadence 3, the output written 13.5-16.7 ms after its
+// hand-over, the runtime's call returning 1.3 ms after that and its next
+// wait a period late; and the same runtime with two views, returning in
+// 0.3 ms before the output was written.
+void leader_lead_tests() {
+    using xrfg::latency::HandOverBlock;
+    using xrfg::latency::LeaderLead;
+    using xrfg::latency::leader_lead_release;
+    using xrfg::latency::kMillisecond;
+    using xrfg::latency::Nanoseconds;
+    const Nanoseconds period = 11'111'128;
+    {
+        // The runtime's own quad views: every hand-over held until written,
+        // every one a slot lost. Armed after kLatch of them, not before.
+        HandOverBlock block{};
+        for (std::uint32_t i = 0; i + 1 < HandOverBlock::kLatch; ++i) {
+            require(!block.observe(true, 16 * kMillisecond, true) && !block.latched,
+                "hand-over block: not armed before its count");
+        }
+        require(block.observe(true, 16 * kMillisecond, true) && block.latched,
+            "hand-over block: armed on held calls that lost their slots");
+        // A held call that kept its slot, or a short one, says nothing.
+        require(!block.observe(true, 5 * kMillisecond, false) && block.latched,
+            "hand-over block: a held call in its slot changes nothing");
+        // One hand-over returned unwritten takes kFreeStep back; the score
+        // is at kLatch + 0, so it disarms at once.
+        require(block.observe(false, 300'000, false) && !block.latched,
+            "hand-over block: a call returned before the output disarms it");
+    }
+    {
+        // The bundled Quad Views on the same runtime: 0.3 ms calls, the
+        // output written later, a slot lost now and then for other reasons.
+        HandOverBlock block{};
+        for (int i = 0; i < 10'000; ++i) {
+            const bool slot_lost = i % 400 == 0;
+            // One in fifty happens to be written by the time the call is back.
+            const bool written = i % 50 == 0;
+            require(!block.observe(written, 300'000, slot_lost) && !block.latched,
+                "hand-over block: a runtime that does not wait never arms");
+        }
+        // Nor a long call that lost its slot while the output was unwritten
+        // (a stall of the runtime's own).
+        for (int i = 0; i < 100; ++i) {
+            require(!block.observe(false, 20 * kMillisecond, true),
+                "hand-over block: a long call with the output unwritten is not a wait for it");
+        }
+        // Nor held calls that lose a slot now and then between free ones.
+        for (int i = 0; i < 1'000; ++i) {
+            block.observe(i % 4 == 0, 12 * kMillisecond, i % 4 == 0);
+            require(!block.latched, "hand-over block: mixed evidence does not arm");
+        }
+    }
+    {
+        // The release: no lead, the offset as it was.
+        auto release = leader_lead_release(0, 6'600'000, period, 3);
+        require(release.turns == 0 && release.delay == 6'600'000,
+            "lead release: no lead leaves the offset");
+        // A lead inside the offset shortens it.
+        release = leader_lead_release(4 * kMillisecond, 6'600'000, period, 3);
+        require(release.turns == 0 && release.delay == 2'600'000,
+            "lead release: a small lead is taken from the offset");
+        // The live case: 20 ms at cadence 3 with 6.6 ms of offset is two
+        // presenter frames less 8.8 ms.
+        release = leader_lead_release(20 * kMillisecond, 6'600'000, period, 3);
+        require(release.turns == 2 && release.delay == 2 * period - 13'400'000,
+            "lead release: carried into the presenter frames before");
+        // The same lead at cadence 2 has one presenter frame to take.
+        release = leader_lead_release(20 * kMillisecond, 6'600'000, period, 2);
+        require(release.turns == 1 && release.delay == 0,
+            "lead release: never the whole of the application frame");
+        // 1X has none, and a period not known yet changes nothing.
+        release = leader_lead_release(20 * kMillisecond, 6'600'000, period, 1);
+        require(release.turns == 0 && release.delay == 6'600'000,
+            "lead release: nothing at one presenter frame a frame");
+        release = leader_lead_release(20 * kMillisecond, 6'600'000, 0, 3);
+        require(release.turns == 0 && release.delay == 6'600'000,
+            "lead release: nothing without a period");
+        // The moment of the release moves by exactly the lead.
+        for (Nanoseconds lead = 0; lead <= 2 * period; lead += 137'000) {
+            const auto r = leader_lead_release(lead, 6'600'000, period, 3);
+            const Nanoseconds moved =
+                6'600'000 - (r.delay - static_cast<Nanoseconds>(r.turns) * period);
+            require(moved == lead && r.delay >= 0 && r.delay < period + 6'600'000,
+                "lead release: the release moves by the lead");
+        }
+    }
+    {
+        // Not armed: nothing, however late.
+        LeaderLead lead{};
+        for (int i = 0; i < 200; ++i) {
+            const auto step = lead.observe(15 * kMillisecond, period, 3, false);
+            require(!step.closed && lead.lead == 0, "lead: not armed, no lead");
+        }
+    }
+    {
+        // A simulated frame: its first synthetic is written `base` after its
+        // hand-over with no lead, less the lead (the release moves the whole
+        // frame), with the live flight's spread.
+        const auto run = [&](LeaderLead& lead, Nanoseconds base, int frames,
+                             std::uint32_t shape, Nanoseconds floor_lateness,
+                             int* raises, int* taken_back, Nanoseconds* worst_after) {
+            Nanoseconds applied = lead.lead;
+            int settle = 0;
+            for (int i = 0; i < frames; ++i) {
+                const Nanoseconds jitter = ((i * 7919) % 3200 - 1600) * 1000;
+                Nanoseconds lateness = base - applied + jitter;
+                if (lateness < floor_lateness) {
+                    lateness = floor_lateness + jitter;
+                }
+                const auto step = lead.observe(lateness, period, shape, true);
+                if (step.closed && step.reason == LeaderLead::Reason::raised && raises) {
+                    ++*raises;
+                }
+                if (step.closed && step.reason == LeaderLead::Reason::taken_back && taken_back) {
+                    ++*taken_back;
+                }
+                if (step.changed) {
+                    applied = lead.lead;
+                    settle = 2;
+                } else if (settle > 0) {
+                    --settle;
+                } else if (worst_after != nullptr && i > 120) {
+                    *worst_after = std::max(*worst_after, lateness);
+                }
+            }
+        };
+        // The live lock: 15 ms late at cadence 3. One window, one raise, and
+        // from then on written within 2.5 ms of its hand-over.
+        LeaderLead lead{};
+        int raises = 0;
+        int taken_back = 0;
+        Nanoseconds worst = -100 * kMillisecond;
+        run(lead, 15 * kMillisecond, 900, 3, -100 * kMillisecond, &raises, &taken_back, &worst);
+        require(raises == 1 && taken_back == 0, "lead: one raise settles the live case");
+        require(lead.lead >= 14 * kMillisecond && lead.lead <= 18 * kMillisecond,
+            "lead: about what the output was late");
+        require(worst <= LeaderLead::kRaiseAbove, "lead: written by its hand-over from then on");
+        // The scene gets lighter by 12 ms: the lead comes back down, in
+        // halves, and never below what keeps the output written in time.
+        const Nanoseconds before = lead.lead;
+        worst = -100 * kMillisecond;
+        run(lead, 3 * kMillisecond, 1'500, 3, -100 * kMillisecond, nullptr, nullptr, &worst);
+        require(lead.lead < before - 6 * kMillisecond && lead.lead >= 0,
+            "lead: given back when the scene is lighter");
+        require(worst <= LeaderLead::kRaiseAbove, "lead: never lowered into lateness");
+        // And all the way to zero when nothing is late any more.
+        run(lead, -20 * kMillisecond, 3'000, 3, -100 * kMillisecond, nullptr, nullptr, nullptr);
+        require(lead.lead == 0, "lead: back to zero with room to spare");
+    }
+    {
+        // Lateness the release does not move (the frame is bound by
+        // something else): the raise is taken back and not tried again for
+        // the hold, which doubles.
+        LeaderLead lead{};
+        int raises = 0;
+        int taken_back = 0;
+        for (int i = 0; i < 30 * 45; ++i) {
+            const auto step = lead.observe(9 * kMillisecond, period, 3, true);
+            if (step.closed && step.reason == LeaderLead::Reason::raised) {
+                ++raises;
+            }
+            if (step.closed && step.reason == LeaderLead::Reason::taken_back) {
+                ++taken_back;
+                require(lead.lead == 0, "lead: a raise that bought nothing is taken back");
+            }
+        }
+        // 45 windows less the settling frames: raise, take back, hold 10,
+        // raise, take back, hold 20: two raises, at most three.
+        require(raises >= 2 && raises <= 3 && taken_back >= 2 && taken_back == raises - (lead.raise_step > 0 ? 1 : 0),
+            "lead: raises that buy nothing back off");
+    }
+    {
+        // The ceiling: every presenter frame of the application frame but
+        // one. 30 ms late at cadence 2's shape cannot be led past a period.
+        LeaderLead lead{};
+        for (int i = 0; i < 300; ++i) {
+            lead.observe(30 * kMillisecond, period, 2, true);
+            require(lead.lead <= period, "lead: never past its ceiling");
+        }
+        require(LeaderLead::ceiling(period, 3) == 2 * period &&
+                LeaderLead::ceiling(period, 2) == period &&
+                LeaderLead::ceiling(period, 1) == 0,
+            "lead: the ceiling by shape");
+        // Disarmed: back to zero at once, reported once.
+        LeaderLead armed{};
+        for (int i = 0; i < 40; ++i) {
+            armed.observe(15 * kMillisecond, period, 3, true);
+        }
+        require(armed.lead > 0, "lead: raised before the disarm");
+        const auto off = armed.observe(0, 0, 0, false);
+        require(off.closed && off.changed && off.reason == LeaderLead::Reason::disarmed &&
+                armed.lead == 0,
+            "lead: disarmed, back to zero");
+        require(!armed.observe(0, 0, 0, false).closed, "lead: the disarm is reported once");
+    }
+    {
+        // One slow frame a window (a hitch) moves nothing: the judgment is
+        // on the second-highest.
+        LeaderLead lead{};
+        for (int i = 0; i < 600; ++i) {
+            lead.observe(i % 30 == 7 ? 25 * kMillisecond : -1 * kMillisecond, period, 3, true);
+        }
+        require(lead.lead == 0, "lead: one late frame a window raises nothing");
+    }
+}
+
+// DCS Control (0078): the loop closed, on a model of the layer's pacing in
+// 2X's shape at the shallow depth. Nothing here is the layer's code but the
+// three pieces under test (HandOverBlock, LeaderLead, leader_lead_release);
+// the rest restates, in steps of 50 us, what the live flight of 2026-11-15
+// measured and what openxr_layer.cpp does around them:
+//   the runtime    its wait returns on a grid of display periods, at the
+//                  next point after it is called; its xrEndFrame takes
+//                  0.3 ms, or - a runtime that waits - returns 1.3 ms after
+//                  the submission's output is written
+//   the presenter  one submission a wait, first in first out, 0.3 ms after
+//                  the wait returns, or when the application queues one
+//   the application  `cpu` from its release to its xrEndFrame; its rendering
+//                  is done on the GPU `gpu` later and synthesis `synth`
+//                  after that; admitted once only one submission is
+//                  outstanding; then held until the presenter has run its
+//                  frame's count since the last release, less the lead's
+//                  turns, plus the delay - or at once when the presenter has
+//                  nothing left queued (presenter_starved)
+// With the flight's numbers (90 Hz, cadence 3, 8 ms of CPU, 14.7 ms of
+// rendering, 7.2 ms of synthesis, a release offset of 6.6 ms) the model
+// without the lead reproduces the lock - four periods a frame, the first
+// synthetic written about 14 ms after its hand-over, a slot lost every
+// frame - which is what makes its answer with the lead worth having.
+struct LeadModelResult {
+    double early_periods{};   // mean periods per frame, 0.3-1.0 s
+    double late_periods{};    // mean periods per frame, the last 5 s
+    int late_lost{};          // slots lost in the last 5 s
+    double early_lateness_ms{}; // mean first-synthetic lateness, 0.3-1.0 s
+    double late_lateness_ms{};  // worst in the last 5 s
+    bool latched{};
+    bool ever_latched{};
+    xrfg::latency::Nanoseconds lead{};
+    int raises{};
+};
+
+LeadModelResult run_lead_model(
+    std::uint32_t frames,
+    xrfg::latency::Nanoseconds cpu,
+    xrfg::latency::Nanoseconds gpu,
+    xrfg::latency::Nanoseconds synth,
+    bool runtime_waits,
+    bool lead_enabled,
+    xrfg::latency::Nanoseconds lighter_after = 0,
+    xrfg::latency::Nanoseconds lighter_gpu = 0) {
+    using xrfg::latency::Nanoseconds;
+    using xrfg::latency::kMillisecond;
+    using xrfg::latency::kSecond;
+    const Nanoseconds period = 11'111'128;
+    const Nanoseconds offset = 6'600'000;
+    const Nanoseconds step_ns = 50'000;
+    const Nanoseconds total = 20 * kSecond;
+    struct Submission {
+        bool synthetic{};
+        bool leader{};
+        Nanoseconds written{};
+    };
+    std::deque<Submission> queue;
+    int in_flight = 0;
+    std::uint64_t serial = 0;
+    std::uint64_t served = 0;
+    xrfg::latency::HandOverBlock block{};
+    xrfg::latency::LeaderLead lead{};
+    LeadModelResult result{};
+
+    enum class Presenter { waiting, ready, ending } presenter = Presenter::ready;
+    Nanoseconds presenter_until = 0;
+    Nanoseconds ready_at = 0;
+    Nanoseconds wait_returned = 0;
+    Nanoseconds previous_wait_returned = -1;
+    Nanoseconds handed = 0;
+    Submission current{};
+    bool leader_unwritten = false;
+    bool evidence_pending = false;
+    bool evidence_written = false;
+    Nanoseconds evidence_call = 0;
+
+    enum class Application { cpu, admission, capacity, hold, delay } application = Application::cpu;
+    Nanoseconds application_until = cpu;
+    Nanoseconds gpu_free = 0;
+    Nanoseconds render_done = 0;
+    xrfg::latency::LeaderLeadRelease release{0, offset};
+    // The phase the flight ran in: the application is released while the
+    // real frame before its own is still queued (its xrEndFrame came 3.8 ms
+    // after that frame was taken, its first synthetic went out the slot
+    // after). The hold keeps whatever phase it is given - it counts
+    // presenter frames from the last release - so the model is put there
+    // once: a first real frame already queued (the prime), and one
+    // presenter frame the first hold does not wait for.
+    std::uint64_t phase_credit = 1;
+    queue.push_back(Submission{false, false, 0});
+
+    std::vector<Nanoseconds> real_pops;
+    std::vector<Nanoseconds> lost_at;
+    double early_lateness = 0.0;
+    int early_lateness_count = 0;
+    double late_lateness = -1.0e9;
+
+    for (Nanoseconds now = 0; now < total; now += step_ns) {
+        const Nanoseconds gpu_now = lighter_after != 0 && now >= lighter_after ? lighter_gpu : gpu;
+        // The presenter.
+        if (presenter == Presenter::waiting && now >= presenter_until) {
+            wait_returned = presenter_until;
+            ++serial;
+            const bool slot_lost = previous_wait_returned >= 0 &&
+                wait_returned - previous_wait_returned > period * 3 / 2;
+            if (slot_lost) {
+                lost_at.push_back(wait_returned);
+            }
+            if (evidence_pending) {
+                evidence_pending = false;
+                block.observe(evidence_written, evidence_call, slot_lost);
+                result.ever_latched = result.ever_latched || block.latched;
+            }
+            previous_wait_returned = wait_returned;
+            ready_at = wait_returned + 300'000;
+            presenter = Presenter::ready;
+        }
+        if (presenter == Presenter::ready && now >= ready_at && !queue.empty()) {
+            current = queue.front();
+            queue.pop_front();
+            in_flight = 1;
+            handed = now;
+            leader_unwritten = current.leader && current.written > now;
+            if (current.leader) {
+                const Nanoseconds lateness = current.written - handed;
+                if (now >= 300 * kMillisecond && now < kSecond) {
+                    early_lateness += static_cast<double>(lateness) / 1.0e6;
+                    ++early_lateness_count;
+                }
+                if (now >= total - 5 * kSecond) {
+                    late_lateness = std::max(late_lateness, static_cast<double>(lateness) / 1.0e6);
+                }
+                if (lead_enabled) {
+                    if (block.latched) {
+                        const auto step = lead.observe(lateness, period, frames, true);
+                        if (step.closed && step.reason == xrfg::latency::LeaderLead::Reason::raised) {
+                            ++result.raises;
+                        }
+                    } else if (lead.lead != 0) {
+                        static_cast<void>(lead.observe(0, 0, 0, false));
+                    }
+                }
+            }
+            if (!current.synthetic) {
+                real_pops.push_back(now);
+            }
+            presenter_until = runtime_waits
+                ? std::max(now, current.written) + 1'300'000
+                : now + 300'000;
+            presenter = Presenter::ending;
+        }
+        if (presenter == Presenter::ending && now >= presenter_until) {
+            in_flight = 0;
+            if (leader_unwritten) {
+                evidence_pending = true;
+                evidence_written = current.written <= now;
+                evidence_call = now - handed;
+            }
+            presenter_until = (now / period + 1) * period;
+            presenter = Presenter::waiting;
+        }
+        // The application.
+        const std::size_t outstanding = queue.size() + static_cast<std::size_t>(in_flight);
+        if (application == Application::cpu && now >= application_until) {
+            render_done = std::max(gpu_free, now) + gpu_now;
+            gpu_free = render_done;
+            application = Application::admission;
+        }
+        if (application == Application::admission && outstanding <= 1) {
+            const Nanoseconds written = std::max(render_done, now) + synth;
+            gpu_free = std::max(gpu_free, written);
+            queue.push_back(Submission{true, true, written});
+            if (frames >= 3) {
+                queue.push_back(Submission{true, false, written});
+            }
+            queue.push_back(Submission{false, false, 0});
+            application = Application::capacity;
+        } else if (application == Application::capacity &&
+                   queue.size() + static_cast<std::size_t>(in_flight) <= frames) {
+            release = lead_enabled && block.latched && lead.lead > 0
+                ? xrfg::latency::leader_lead_release(lead.lead, offset, period, frames)
+                : xrfg::latency::LeaderLeadRelease{0, offset};
+            application = Application::hold;
+        }
+        if (application == Application::hold &&
+            (serial + release.turns + phase_credit >= served + frames || queue.empty())) {
+            served = serial + release.turns;
+            phase_credit = 0;
+            application_until = now + release.delay;
+            application = Application::delay;
+        }
+        if (application == Application::delay && now >= application_until) {
+            application_until = now + cpu;
+            application = Application::cpu;
+        }
+    }
+    const auto mean_periods = [&](Nanoseconds from, Nanoseconds to) {
+        Nanoseconds first = -1;
+        Nanoseconds last = -1;
+        int count = 0;
+        for (const Nanoseconds at : real_pops) {
+            if (at < from || at >= to) {
+                continue;
+            }
+            if (first < 0) {
+                first = at;
+            }
+            last = at;
+            ++count;
+        }
+        return count > 1
+            ? static_cast<double>(last - first) / static_cast<double>(count - 1) /
+                  static_cast<double>(period)
+            : 0.0;
+    };
+    result.early_periods = mean_periods(300 * kMillisecond, kSecond);
+    result.late_periods = mean_periods(total - 5 * kSecond, total);
+    for (const Nanoseconds at : lost_at) {
+        result.late_lost += at >= total - 5 * kSecond ? 1 : 0;
+    }
+    result.early_lateness_ms = early_lateness_count != 0
+        ? early_lateness / early_lateness_count
+        : 0.0;
+    result.late_lateness_ms = late_lateness;
+    result.latched = block.latched;
+    result.lead = lead.lead;
+    return result;
+}
+
+void leader_lead_model_tests() {
+    using xrfg::latency::kMillisecond;
+    using xrfg::latency::kSecond;
+    const auto near = [](double value, double target, double tolerance) {
+        return std::abs(value - target) <= tolerance;
+    };
+    const auto describe = [](const LeadModelResult& r) {
+        return " (early " + std::to_string(r.early_periods) + " periods/frame, late " +
+            std::to_string(r.late_periods) + ", lost " + std::to_string(r.late_lost) +
+            ", early lateness " + std::to_string(r.early_lateness_ms) + " ms, late lateness " +
+            std::to_string(r.late_lateness_ms) + " ms, lead " +
+            std::to_string(static_cast<double>(r.lead) / 1.0e6) + " ms, raises " +
+            std::to_string(r.raises) + ")";
+    };
+    // The flight's lock, without the lead: four periods a frame for good,
+    // the first synthetic about 14 ms late, a slot lost every frame.
+    {
+        const auto r = run_lead_model(3, 8 * kMillisecond, 14'700'000, 7'200'000, true, false);
+        std::cout << "lead model, cadence 3, a runtime that waits, no lead:" << describe(r) << '\n';
+        require(near(r.early_periods, 4.0, 0.05) && near(r.late_periods, 4.0, 0.05),
+            "lead model: the lock is four periods a frame" + describe(r));
+        require(r.early_lateness_ms > 12.0 && r.early_lateness_ms < 17.0,
+            "lead model: the lock's lateness is the flight's" + describe(r));
+        require(r.late_lost > 100, "lead model: the lock loses a slot a frame" + describe(r));
+    }
+    // With it: the same first second, then three periods a frame, no slot
+    // lost, the first synthetic written by its hand-over.
+    {
+        const auto r = run_lead_model(3, 8 * kMillisecond, 14'700'000, 7'200'000, true, true);
+        std::cout << "lead model, cadence 3, a runtime that waits, with the lead:" << describe(r) << '\n';
+        require(near(r.early_periods, 4.0, 0.3),
+            "lead model: locked until the lead arms" + describe(r));
+        require(r.latched && r.lead > 10 * kMillisecond && r.lead <= 2 * 11'111'128,
+            "lead model: armed, a lead of about the lateness" + describe(r));
+        require(near(r.late_periods, 3.0, 0.02) && r.late_lost == 0,
+            "lead model: three periods a frame, no slot lost" + describe(r));
+        require(r.late_lateness_ms <= 2.6,
+            "lead model: written by its hand-over" + describe(r));
+        require(r.raises >= 1 && r.raises <= 3, "lead model: settles in a few steps" + describe(r));
+    }
+    // The same application on a runtime that does not wait (the bundled
+    // Quad Views): three periods a frame as it always was, never armed.
+    {
+        const auto with = run_lead_model(3, 8 * kMillisecond, 14'700'000, 7'200'000, false, true);
+        const auto without = run_lead_model(3, 8 * kMillisecond, 14'700'000, 7'200'000, false, false);
+        std::cout << "lead model, cadence 3, a runtime that does not wait:" << describe(with) << '\n';
+        require(!with.ever_latched && with.lead == 0,
+            "lead model: never armed on a runtime that does not wait" + describe(with));
+        require(with.late_periods == without.late_periods &&
+                with.early_periods == without.early_periods &&
+                with.late_lateness_ms == without.late_lateness_ms,
+            "lead model: nothing changes on a runtime that does not wait" + describe(with));
+        require(near(with.late_periods, 3.0, 0.02), "lead model: three periods there" + describe(with));
+    }
+    // Cadence 2 on the waiting runtime, a frame that fits two periods with
+    // room (12 ms of rendering): about every other slot lost without the
+    // lead - the fixed 2X flight's 36 fps was 2.5 periods a frame - and two
+    // periods a frame with it.
+    {
+        const auto without = run_lead_model(2, 7 * kMillisecond, 12 * kMillisecond, 7'200'000, true, false);
+        const auto with = run_lead_model(2, 7 * kMillisecond, 12 * kMillisecond, 7'200'000, true, true);
+        std::cout << "lead model, cadence 2, a runtime that waits, no lead:" << describe(without) << '\n';
+        std::cout << "lead model, cadence 2, a runtime that waits, with the lead:" << describe(with) << '\n';
+        require(without.late_periods > 2.4, "lead model: 2X loses slots without the lead" + describe(without));
+        require(near(with.late_periods, 2.0, 0.02) && with.late_lost == 0,
+            "lead model: 2X holds two periods a frame with it" + describe(with));
+    }
+    // The scene gets lighter (rendering 14.7 -> 3 ms after 8 s): the lead
+    // comes down and the frame stays at three periods with no slot lost.
+    {
+        const auto r = run_lead_model(3, 8 * kMillisecond, 14'700'000, 7'200'000, true, true,
+            8 * kSecond, 3 * kMillisecond);
+        std::cout << "lead model, cadence 3, lighter after 8 s:" << describe(r) << '\n';
+        require(r.lead < 9 * kMillisecond, "lead model: the lead comes down with the load" + describe(r));
+        require(near(r.late_periods, 3.0, 0.02) && r.late_lost == 0,
+            "lead model: and the cadence holds" + describe(r));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4102,6 +4618,8 @@ int main() {
         cadence_backoff_tests();
         cadence_frame_tests();
         deep_hold_repeat_tests(); // DCS Control (0050)
+        leader_lead_tests(); // DCS Control (0078)
+        leader_lead_model_tests(); // DCS Control (0078)
         std::cout << "Latency control tests passed\n";
         return 0;
     } catch (const std::exception& error) {

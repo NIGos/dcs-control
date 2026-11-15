@@ -77,4 +77,17 @@ string(REGEX MATCH "op=adaptive_switch result=[23] dur_us=0 a=2 b=3 c=[0-9]+" up
 if(upshift STREQUAL "")
     message(FATAL_ERROR "No 2X -> 3X adaptive switch for a slow or late application")
 endif()
+# DCS Control (0078): this is the shallow depth in 2X's shape with an
+# application that turns slow, on a runtime whose xrEndFrame returns at once
+# (the fake's): first synthetics go down unwritten, as designed, and the
+# lead for a runtime that waits for them must never arm (410) nor step (411).
+foreach(forbidden IN ITEMS
+        "op=presenter_transition result=410 "
+        "op=presenter_transition result=411 ")
+    string(FIND "${contents}" "${forbidden}" forbidden_at)
+    if(NOT forbidden_at EQUAL -1)
+        message(FATAL_ERROR
+            "The leader lead acted on a runtime that does not wait: ${forbidden}")
+    endif()
+endforeach()
 message(STATUS "Lazy second synthetic slot: ${wanted} / ${ready}")

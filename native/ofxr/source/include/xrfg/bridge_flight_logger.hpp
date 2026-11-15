@@ -125,6 +125,16 @@ enum class BridgeFlightOperation : std::uint32_t {
     // mid-session; xrfg::latency::DisplayPeriodRise). Adaptive cadence's
     // told time and resync start over on it. a the old period (us), b the
     // new (us), c 1 when the scanout measurement was there, else 0.
+    // DCS Control (0078): 410, the runtime's xrEndFrame found to wait for a
+    // first synthetic's output and lose the slot after it (b=1), or to
+    // return before the output is written after all (b=0): a the detector's
+    // score, c the call that decided it (us); xrfg::latency::HandOverBlock.
+    // 411, a window of thirty first synthetics judged for the lead of the
+    // application's release (xrfg::latency::LeaderLead), only while 410
+    // b=1 stands: a the lead now in force (us), b the window's
+    // second-highest lateness, written less handed over (us, signed: two's
+    // complement), c 0 held, 1 raised, 2 lowered, 3 a raise taken back, 4
+    // disarmed. `[ofxr] leader_lead=0` turns both off.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
