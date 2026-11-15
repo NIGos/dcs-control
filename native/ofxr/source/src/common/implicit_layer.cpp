@@ -328,6 +328,12 @@ bool read_leader_lead(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"leader_lead", true);
 }
 
+// DCS Control (0079).
+bool read_cadence_accountable(
+    const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"cadence_accountable", true);
+}
+
 bool read_diag_vram(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"diag_vram", false);
 }

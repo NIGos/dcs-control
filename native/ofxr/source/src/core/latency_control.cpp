@@ -1012,6 +1012,8 @@ void CadenceController::start(Nanoseconds now) noexcept {
     failed_in_row_ = 0; // DCS Control (0071)
     late_gate_ = false; // DCS Control (0075)
     last_late_at_ = -1;
+    three_on_misses_ = false; // DCS Control (0079)
+    miss_hold_ = false;
 }
 
 void CadenceController::add_frame(
@@ -1095,6 +1097,7 @@ void CadenceController::fill(CadenceStep& step) const noexcept {
     step.run_required = run_required_;
     step.backoff = backoff_;
     step.one_allowed_at = one_allowed_at_;
+    step.miss_hold = config_.three_accountable && miss_hold_; // DCS Control (0079)
 }
 
 void CadenceController::leave_one(
@@ -1197,7 +1200,12 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
             late_gate_ = false;
         }
         const bool gated = late_gate_ && config_.up_late_min_fraction > 0.0;
-        const bool missed = step.late_episodes >= config_.up_late_episodes &&
+        // DCS Control (0079): and not while 3 has shown that it does not
+        // cure them (CadenceConfig::three_accountable): only the work sends
+        // 2 to 3 then.
+        const bool miss_held = config_.three_accountable && miss_hold_;
+        const bool missed = !miss_held &&
+            step.late_episodes >= config_.up_late_episodes &&
             (!gated ||
              (enough &&
               stats.judged > fraction_of(config_.up_late_min_fraction, two_periods)));
@@ -1223,6 +1231,18 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
                     now - last_down_at_ < config_.flap_window
                 ? std::min(run_required_ * 2, config_.max_run_three)
                 : config_.min_run_three;
+            // DCS Control (0079): taken on missed slots alone, 3 answers
+            // for them (below); taken on the work, the hold on missed slots
+            // ends.
+            const bool over = enough &&
+                stats.judged > fraction_of(config_.up_fraction, two_periods);
+            three_on_misses_ = missed && !over;
+            if (over && miss_hold_) {
+                miss_hold_ = false;
+                if (config_.three_accountable) {
+                    step.event = CadenceEvent::miss_hold_lifted;
+                }
+            }
             level_ = 3;
             level_since_ = now;
             run_three_ = 0;
@@ -1280,12 +1300,38 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
     // 3.
     ++run_three_;
     one_fit_since_ = -1;
-    if (run_three_ >= run_required_ && enough &&
-        stats.judged <= fraction_of(config_.down_fraction, two_periods)) {
+    const bool light = enough &&
+        stats.judged <= fraction_of(config_.down_fraction, two_periods);
+    // DCS Control (0079): entered on missed slots alone, and the evidence
+    // that sent 2 here is there again at 3 (its own slots, from
+    // three_settle after the switch) while the work fits 2: 3 gives time,
+    // which was not short. Back to 2 now, whatever the run, with no longer
+    // run for the next time, and missed slots alone do not come back here
+    // (CadenceConfig::three_accountable).
+    if (config_.three_accountable && three_on_misses_ && light) {
+        const Nanoseconds judged_from = level_since_ + config_.three_settle;
+        const std::uint32_t at_three = late_episodes_between(
+            std::max(now - config_.late_window, judged_from), now);
+        if (at_three >= config_.up_late_episodes) {
+            level_ = 2;
+            level_since_ = now;
+            last_down_at_ = now;
+            run_three_ = 0;
+            run_required_ = config_.min_run_three;
+            three_on_misses_ = false;
+            miss_hold_ = true;
+            step.late_episodes = at_three;
+            step.event = CadenceEvent::three_left_no_gain;
+            fill(step);
+            return step;
+        }
+    }
+    if (run_three_ >= run_required_ && light) {
         level_ = 2;
         level_since_ = now;
         last_down_at_ = now;
         run_three_ = 0;
+        three_on_misses_ = false; // DCS Control (0079)
     }
     fill(step);
     return step;
@@ -1305,6 +1351,8 @@ CadenceStep CadenceController::scene_changed(Nanoseconds now) noexcept {
     failed_in_row_ = 0;
     late_gate_ = false; // DCS Control (0075)
     last_late_at_ = -1;
+    three_on_misses_ = false; // DCS Control (0079)
+    miss_hold_ = false;
     level_ = 2;
     level_since_ = now;
     run_three_ = 0;
@@ -1478,6 +1526,8 @@ CadenceStep CadenceController::stop(Nanoseconds now) noexcept {
     level_since_ = now;
     run_three_ = 0;
     one_fit_since_ = -1;
+    three_on_misses_ = false; // DCS Control (0079)
+    miss_hold_ = false;
     fill(step);
     return step;
 }

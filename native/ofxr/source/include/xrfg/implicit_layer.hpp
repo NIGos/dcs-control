@@ -169,6 +169,20 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_leader_lead(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0079). `[ofxr] cadence_accountable`: adaptive cadence at the
+// shallow depth, off SteamVR (GitHub #23). The application's release is
+// moved a slot earlier when first synthetics keep being handed over late
+// (xrfg::latency::ReleaseRephase); a first synthetic counts as a missed
+// slot only from half a period late (xrfg::latency::cadence_leader_missed);
+// and a cadence of 3 that misses as many slots as 2 did goes back to 2 and
+// is not taken on missed slots alone again
+// (xrfg::latency::CadenceConfig::three_accountable). On unless set to 0;
+// nothing changes at a fixed 2X or 3X or in the deeper pipeline, and none
+// of it acts while 0078's detector is armed (a runtime that holds
+// xrEndFrame: `leader_lead` is what answers there). Read once per session.
+[[nodiscard]] bool read_cadence_accountable(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0007). `[ofxr] diag_vram`: the diagnostic panel shows the
 // GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
 // session.

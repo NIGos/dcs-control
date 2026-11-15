@@ -135,6 +135,17 @@ enum class BridgeFlightOperation : std::uint32_t {
     // second-highest lateness, written less handed over (us, signed: two's
     // complement), c 0 held, 1 raised, 2 lowered, 3 a raise taken back, 4
     // disarmed. `[ofxr] leader_lead=0` turns both off.
+    // DCS Control (0079): 802, the application's hold waited one presenter
+    // frame less than its frame's cadence, once, to put the release a slot
+    // earlier (xrfg::latency::ReleaseRephase; adaptive cadence at the
+    // shallow depth): a the first synthetics handed over late in a row
+    // before it, b the frame's cadence, c the release offset in force (us).
+    // 803, the same hold where it was not waiting for a presenter frame
+    // any more (the application was behind its count): nothing moved.
+    // With it, adaptive_switch 16 (cadence 3 left for 2: it missed as many
+    // slots as 2 had; c their episodes at 3) and 17 (2 left for 3 on the
+    // work, which ends 16's hold on missed slots; c the p90 work, us).
+    // `[ofxr] cadence_accountable=0` turns all three off.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).

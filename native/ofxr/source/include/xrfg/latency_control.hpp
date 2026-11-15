@@ -582,6 +582,11 @@ enum class AdaptiveReason : std::uint32_t {
     one_left_scene = 11,  // 1X -> 2, a scene change; c= 0
     one_left_stopped = 12, // 1X -> 2, cadence or generation stopped; c= 0
     cadence = 13,         // cadence on (a=0) or off (b=0), or its 2X shape
+    // DCS Control (0079): CadenceConfig::three_accountable, the caller's
+    // records as above. 14 and 15 are the told time's resync records
+    // (0059, 0061), written by number.
+    three_no_gain = 16,    // 3 -> 2, 3 missed as many slots; c= their episodes at 3
+    miss_hold_lifted = 17, // 2 -> 3 on the work, missed slots count again; c= the p90, us
 };
 
 // DCS VR Control (0007): what a probe did; see AdaptiveConfig::probe.
@@ -1537,6 +1542,30 @@ struct CadenceConfig {
     Nanoseconds up_late_gate_clean{5 * kSecond};
     double one_enter_cpu_fraction{0.0};
     Nanoseconds one_give_up_clean{0};
+    // DCS Control (0079), GitHub #23: 3 answers for the missed slots that
+    // sent 2 there. A reporter's flights (bundled Quad Views, Smoothness
+    // buffer off, 14-17.6 ms of work against the 18.9 ms a return to 2
+    // asks): every first synthetic was handed over 3-6 ms late at 3 as it
+    // had been at 2 - the application's release was a slot off, which no
+    // cadence changes - so each return to 2 lasted 6-9 frames and doubled
+    // the next stay at 3 to 640 decisions: 30 frames a second for 21 s at a
+    // time, where a fixed 2X held 45. With this on (off here: the layer
+    // turns it on, `[ofxr] cadence_accountable`):
+    //  - a 3 entered on missed slots alone (the work under up_fraction) is
+    //    judged from three_settle after the switch: once up_late_episodes
+    //    missed-slot episodes are there again within late_window - the very
+    //    evidence that sent 2 up - and the work is at most down_fraction of
+    //    two periods, it goes back to 2 at once, whatever the run, and the
+    //    run a return needs starts over at min_run_three;
+    //  - from then on missed slots alone do not send 2 to 3: 3 has shown it
+    //    does not cure them and costs a third of the real frames. The work
+    //    over up_fraction still does, and that ends the hold (missed slots
+    //    count again after it); a scene change, a start and a stop end it
+    //    too.
+    // A 3 that does cure them (fewer episodes than sent it up) is kept and
+    // left by the run as before, doubling included.
+    bool three_accountable{false};
+    Nanoseconds three_settle{300 * kMillisecond};
 };
 
 // DCS Control (0070): how readily adaptive cadence passes frames through
@@ -1626,6 +1655,12 @@ enum class CadenceEvent : std::uint32_t {
     one_left_slow = 3,
     one_left_scene = 4,
     one_left_stopped = 5,
+    // DCS Control (0079): CadenceConfig::three_accountable. 3 left for 2
+    // because it missed as many slots as 2 had (late_episodes: its own, from
+    // three_settle on); and 2 left for 3 on the work while missed slots
+    // alone were not counted, which counts them again.
+    three_left_no_gain = 6,
+    miss_hold_lifted = 7,
 };
 
 struct CadenceStep {
@@ -1648,6 +1683,9 @@ struct CadenceStep {
     // DCS Control (0034): 2 -> 3 was due but 3 is not allowed yet (see
     // CadenceController::set_three_allowed): the level stays 2.
     bool three_held{};
+    // DCS Control (0079): missed slots alone do not send 2 to 3 for now
+    // (CadenceConfig::three_accountable).
+    bool miss_hold{};
 };
 
 class CadenceController {
@@ -1682,6 +1720,18 @@ public:
     // nothing else of the decision changes; it is taken as soon as it is
     // allowed and still due. Allowed by default.
     void set_three_allowed(bool allowed) noexcept { three_allowed_ = allowed; }
+    // DCS Control (0079): CadenceConfig::three_accountable, for a caller
+    // that learns it after the configuration is made. Turned off, a hold
+    // on missed slots in force is dropped.
+    void set_three_accountable(bool accountable) noexcept {
+        config_.three_accountable = accountable;
+        if (!accountable) {
+            miss_hold_ = false;
+        }
+    }
+    [[nodiscard]] bool miss_hold() const noexcept {
+        return config_.three_accountable && miss_hold_;
+    }
 
     [[nodiscard]] std::uint32_t level() const noexcept { return level_; }
     [[nodiscard]] Nanoseconds backoff() const noexcept { return backoff_; }
@@ -1742,6 +1792,10 @@ private:
     bool late_gate_{};
     Nanoseconds last_late_at_{-1};
     bool three_allowed_{true}; // DCS Control (0034)
+    // DCS Control (0079): the 3 in force was entered on missed slots alone;
+    // and missed slots alone do not send 2 to 3 (three_accountable).
+    bool three_on_misses_{};
+    bool miss_hold_{};
 };
 
 // DCS Control (0032): the display time a frame of cadence `frames` is told,
@@ -2515,5 +2569,87 @@ struct LeaderLeadRelease {
     }
     return LeaderLeadRelease{static_cast<std::uint32_t>(turns), turns * period - over};
 }
+
+// DCS Control (0079), GitHub #23: adaptive cadence at the shallow depth, off
+// SteamVR (`[ofxr] cadence_accountable`, on unless set to 0). Three parts:
+// CadenceConfig::three_accountable above, and the two below.
+//
+// Whether a frame's first synthetic handed over `wait_to_submit` after its
+// slot's wait is a missed slot for adaptive cadence. With `deadline` (the
+// key on, a frame of cadence 2 or 3): only from cadence_one_deadline on,
+// half a period, as 0059 has it for 1X and for the same reason - the
+// runtime shows a hand-over 2-5.6 ms after the wait in its slot. The same
+// reporter at a fixed 2X in the good phase: 11% of first synthetics past
+// the 2 ms line (p99 4.8 ms), two or more of them in 33 seconds of 36 - the
+// rule that sends 2 to 3 - and two past half a period in none. Without
+// `deadline`, the 2 ms line as before.
+[[nodiscard]] constexpr bool cadence_leader_missed(
+    Nanoseconds wait_to_submit,
+    Nanoseconds period,
+    bool deadline) noexcept {
+    if (!deadline || period <= 0) {
+        return submission_late(wait_to_submit);
+    }
+    return submission_late(wait_to_submit) &&
+        wait_to_submit >= cadence_one_deadline(period);
+}
+
+// The once-per-frame hold releases the application when the presenter has
+// run the frame's cadence in frames since the last release, and which slot
+// that count started from is whatever it was left at: by the start, by a
+// slot with nothing fresh in it, by a visit to 1X. Counted from the slot of
+// the frame's last-but-one submission the application's next frame is
+// queued before its first synthetic is due, whatever the release offset;
+// counted from the slot of its real frame, it arrives the release offset
+// and its own time later, which past a period is after the first
+// synthetic's slot has opened - the presenter waits there with nothing
+// queued and hands every first synthetic over late - and nothing moves the
+// count back: the release offset is steered modulo one period, and a
+// change of cadence keeps the count where it is (measured: 98-99% of first
+// synthetics late at 3, and every one of the 6-9 frames of each return to
+// 2).
+//
+// So when kStreak first synthetics in a row were handed over late, one
+// hold waits for one presenter frame less than the frame's cadence (and
+// counts the next from where it then is): the release is a slot earlier
+// from then on and the frame is queued ahead of its first synthetic's
+// slot, at 2 and at 3, and through a change between them. The frame lands
+// in the slots it would have; what is paid is the period of queue every
+// on-time session has. The release is then a period further from where
+// its frame lands, so the caller counts the told time's estimate from a
+// period later from then on (an application that waits a frame ahead had
+// the estimate two periods from the told time already, and a third
+// restarted it: told times repeated, 42 frames shown off their time in
+// the call chain's cadence scenario at the shallow depth). Where the hold
+// was not waiting anyway (an application too slow for its cadence is late
+// as well) it changes nothing, so it is not used again for
+// kFirstInterval, and for twice the wait before each time it is needed
+// again within twice that wait.
+struct ReleaseRephase {
+    static constexpr std::uint32_t kStreak = 8;
+    static constexpr Nanoseconds kFirstInterval = 5 * kSecond;
+    static constexpr Nanoseconds kMaxInterval = 80 * kSecond;
+
+    Nanoseconds interval{kFirstInterval};
+    Nanoseconds last{-1};
+    std::uint32_t uses{};
+
+    // Whether the hold entered at `now` waits one presenter frame less,
+    // `streak` first synthetics in a row having been handed over late.
+    [[nodiscard]] constexpr bool due(
+        std::uint32_t streak, Nanoseconds now) const noexcept {
+        return streak >= kStreak && (last < 0 || now - last >= interval);
+    }
+    // That hold released the application.
+    constexpr void used(Nanoseconds now) noexcept {
+        if (last >= 0 && now - last < 2 * interval) {
+            interval = interval * 2 > kMaxInterval ? kMaxInterval : interval * 2;
+        } else {
+            interval = kFirstInterval;
+        }
+        last = now;
+        ++uses;
+    }
+};
 
 } // namespace xrfg::latency

@@ -4583,6 +4583,517 @@ void leader_lead_model_tests() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// DCS Control (0079): adaptive cadence answering for its missed slots
+// (GitHub #23): CadenceConfig::three_accountable, cadence_leader_missed and
+// ReleaseRephase.
+
+constexpr Nanoseconds kAccountLight = 12 * kMillisecond;   // 54% of two periods
+constexpr Nanoseconds kAccountBetween = 20 * kMillisecond; // over 85%, under 95%
+constexpr Nanoseconds kAccountHeavy = 25 * kMillisecond;   // over 95% of 22.2 ms
+
+struct AccountableRun {
+    std::uint32_t final_level{};
+    std::uint32_t changes{};
+    // The second half of the run: frames, those of cadence 3, changes.
+    std::uint32_t frames_last{};
+    std::uint32_t three_last{};
+    std::uint32_t changes_last{};
+    std::uint32_t no_gain{};
+    std::uint32_t lifted{};
+    std::uint32_t max_run_required{};
+    bool miss_hold{};
+    // Each decision: the level, the run a return needs, the event.
+    std::vector<std::uint32_t> trace;
+};
+
+// CadenceSim over `duration` with the application's work (CPU and GPU the
+// same, too much for 1X) from `work(index, since the start)` and the slots
+// each frame missed from `missed(level, index, since the start)`.
+template <typename Work, typename Missed>
+AccountableRun run_accountable(
+    CadenceConfig config, Nanoseconds duration, Work work, Missed missed) {
+    CadenceSim sim(config);
+    AccountableRun run{};
+    const Nanoseconds end = sim.now + duration;
+    const Nanoseconds half = sim.now + duration / 2;
+    std::uint64_t index = 0;
+    while (sim.now < end) {
+        const std::uint32_t level = sim.controller.level();
+        // When this frame ends (CadenceSim::frame advances by the same).
+        const Nanoseconds at = sim.now + kPeriod * level;
+        const std::uint32_t count = missed(level, index, at - sim.started);
+        if (count != 0) {
+            sim.controller.add_late(at, count);
+        }
+        const Nanoseconds cost = work(index, at - sim.started);
+        const CadenceStep step = sim.frame(cost, cost);
+        run.max_run_required = std::max(run.max_run_required, step.run_required);
+        run.no_gain += step.event == CadenceEvent::three_left_no_gain ? 1U : 0U;
+        run.lifted += step.event == CadenceEvent::miss_hold_lifted ? 1U : 0U;
+        if (sim.now > half) {
+            ++run.frames_last;
+            run.three_last += step.level == 3 ? 1U : 0U;
+            run.changes_last += step.level != step.previous ? 1U : 0U;
+        }
+        run.trace.push_back(step.level * 100'000U + step.run_required * 10U +
+            static_cast<std::uint32_t>(step.event));
+        ++index;
+    }
+    run.final_level = sim.controller.level();
+    run.changes = sim.changes;
+    run.miss_hold = sim.controller.miss_hold();
+    return run;
+}
+
+std::string describe_accountable(const AccountableRun& run) {
+    return " (level " + std::to_string(run.final_level) + ", changes " +
+        std::to_string(run.changes) + ", in the second half " +
+        std::to_string(run.changes_last) + ", frames of 3 there " +
+        std::to_string(run.three_last) + " of " + std::to_string(run.frames_last) +
+        ", no-gain returns " + std::to_string(run.no_gain) + ", holds lifted " +
+        std::to_string(run.lifted) + ", longest run required " +
+        std::to_string(run.max_run_required) + ", hold " +
+        std::to_string(run.miss_hold ? 1 : 0) + ")";
+}
+
+void cadence_accountable_tests() {
+    const auto light = [](std::uint64_t, Nanoseconds) { return kAccountLight; };
+    const auto between = [](std::uint64_t, Nanoseconds) { return kAccountBetween; };
+    const auto heavy = [](std::uint64_t, Nanoseconds) { return kAccountHeavy; };
+    const auto none = [](std::uint32_t, std::uint64_t, Nanoseconds) { return 0U; };
+    const auto every = [](std::uint32_t, std::uint64_t, Nanoseconds) { return 1U; };
+    const auto at_two = [](std::uint32_t level, std::uint64_t, Nanoseconds) {
+        return level == 2 ? 1U : 0U;
+    };
+    require(!CadenceConfig{}.three_accountable &&
+            !cadence_config_for(CadencePreference::balanced).three_accountable &&
+            !cadence_config_for(CadencePreference::rate).three_accountable,
+        "accountable: off in every configuration until the caller turns it on");
+
+    for (const CadencePreference preference :
+         {CadencePreference::steady, CadencePreference::balanced, CadencePreference::rate}) {
+        const CadenceConfig off = cadence_config_for(preference);
+        CadenceConfig on = off;
+        on.three_accountable = true;
+        const std::string name = " [preference " +
+            std::to_string(static_cast<std::uint32_t>(preference)) + "]";
+
+        // (a) Light frames whose first synthetic misses its slot on every
+        // frame, at 3 as at 2 (the release a slot off): 3 is tried, found no
+        // better, left for 2 and not taken again.
+        {
+            const auto r = run_accountable(on, 120 * kSecond, light, every);
+            std::cout << "accountable, light, a missed slot every frame, on" << name << ":"
+                      << describe_accountable(r) << '\n';
+            require(r.final_level == 2 && r.miss_hold,
+                "accountable: back at 2 with the hold" + name + describe_accountable(r));
+            require(r.no_gain == 1,
+                "accountable: one no-gain return" + name + describe_accountable(r));
+            require(r.changes <= 6 && r.changes_last == 0 && r.three_last == 0,
+                "accountable: and 2 stays" + name + describe_accountable(r));
+            require(r.max_run_required <= 40,
+                "accountable: the run never grows long" + name + describe_accountable(r));
+        }
+        // (d) The same with the key off: the old behaviour, 3 for 640
+        // decisions at a time.
+        {
+            const auto r = run_accountable(off, 120 * kSecond, light, every);
+            std::cout << "accountable, light, a missed slot every frame, off" << name << ":"
+                      << describe_accountable(r) << '\n';
+            require(r.no_gain == 0 && r.lifted == 0 && !r.miss_hold,
+                "accountable off: no new event" + name + describe_accountable(r));
+            require(r.max_run_required == 640,
+                "accountable off: the run doubles to 640" + name + describe_accountable(r));
+            require(r.three_last * 10 >= r.frames_last * 9,
+                "accountable off: 3 nearly all the time" + name + describe_accountable(r));
+        }
+        // (c) Work that needs 3: taken and kept, with missed slots or
+        // without; and work between the two thresholds entered on missed
+        // slots is kept too (it does not fit 2).
+        {
+            const auto quiet = run_accountable(on, 60 * kSecond, heavy, none);
+            const auto missing = run_accountable(on, 60 * kSecond, heavy, every);
+            const auto middle = run_accountable(on, 60 * kSecond, between, every);
+            for (const AccountableRun* r : {&quiet, &missing, &middle}) {
+                require(r->final_level == 3 && r->three_last == r->frames_last &&
+                        r->changes == 1 && r->no_gain == 0 && !r->miss_hold,
+                    "accountable: heavy work goes to 3 and stays" + name +
+                        describe_accountable(*r));
+            }
+            // And decision for decision what the key off decides.
+            require(quiet.trace == run_accountable(off, 60 * kSecond, heavy, none).trace &&
+                    missing.trace == run_accountable(off, 60 * kSecond, heavy, every).trace &&
+                    middle.trace == run_accountable(off, 60 * kSecond, between, every).trace,
+                "accountable: heavy work is decided as before" + name);
+        }
+        // A 3 that cures the missed slots (none at 3) is kept by the run and
+        // its doubling exactly as before; and without missed slots nothing
+        // differs either.
+        {
+            const auto cured_on = run_accountable(on, 120 * kSecond, light, at_two);
+            const auto cured_off = run_accountable(off, 120 * kSecond, light, at_two);
+            require(cured_on.trace == cured_off.trace && cured_on.no_gain == 0 &&
+                    !cured_on.miss_hold && cured_on.max_run_required == 640,
+                "accountable: a 3 that cures the misses is as before" + name +
+                    describe_accountable(cured_on));
+            const auto healthy_on = run_accountable(on, 60 * kSecond, light, none);
+            const auto healthy_off = run_accountable(off, 60 * kSecond, light, none);
+            require(healthy_on.trace == healthy_off.trace && healthy_on.changes == 0 &&
+                    healthy_on.final_level == 2,
+                "accountable: a healthy 2 is as before" + name +
+                    describe_accountable(healthy_on));
+        }
+        // Light enough for 1X, no missed slots: 1X is entered and kept,
+        // decision for decision as with the key off.
+        {
+            CadenceSim with(on);
+            CadenceSim without(off);
+            for (int index = 0; index < 3000; ++index) {
+                const CadenceStep a = with.frame(kOneCpu, kOneGpu, kOneSynthesis);
+                const CadenceStep b = without.frame(kOneCpu, kOneGpu, kOneSynthesis);
+                require(a.level == b.level && a.event == b.event &&
+                        a.run_required == b.run_required && !a.miss_hold,
+                    "accountable: 1X is decided as before" + name);
+            }
+            require(with.controller.level() == 1, "accountable: and 1X is reached" + name);
+        }
+        // The hold ends when the work itself asks for 3 (over up_fraction),
+        // and missed slots count again after it: light and missing (held at
+        // 2), heavy for ten seconds (3, the hold lifted), light and missing
+        // again (3 once more, found no better again, 2 with the hold).
+        {
+            const auto rising = [](std::uint64_t, Nanoseconds at) {
+                return at >= 20 * kSecond && at < 30 * kSecond ? kAccountHeavy
+                                                               : kAccountLight;
+            };
+            const auto r = run_accountable(on, 60 * kSecond, rising, every);
+            std::cout << "accountable, light / heavy / light, a missed slot every frame"
+                      << name << ":" << describe_accountable(r) << '\n';
+            require(r.lifted == 1 && r.no_gain == 2,
+                "accountable: the work lifts the hold, once" + name + describe_accountable(r));
+            require(r.final_level == 2 && r.miss_hold && r.changes_last <= 6,
+                "accountable: and 2 is held again after it" + name + describe_accountable(r));
+        }
+        // Turned off by the caller (0078's detector armed: a runtime that
+        // holds xrEndFrame), nothing is judged: decision for decision the
+        // key off, a slot missed on every frame at 3 as at 2.
+        {
+            CadenceSim armed(on);
+            CadenceSim without(off);
+            armed.controller.set_three_accountable(false);
+            for (int index = 0; index < 3000; ++index) {
+                armed.controller.add_late(
+                    armed.now + kPeriod * armed.controller.level(), 1);
+                without.controller.add_late(
+                    without.now + kPeriod * without.controller.level(), 1);
+                const CadenceStep a = armed.frame(kAccountLight, kAccountLight);
+                const CadenceStep b = without.frame(kAccountLight, kAccountLight);
+                require(a.level == b.level && a.event == b.event &&
+                        a.run_required == b.run_required && !a.miss_hold,
+                    "accountable: turned off by the caller it is the key off" + name);
+            }
+            require(armed.controller.level() == 3,
+                "accountable: and 3 is kept as before" + name);
+        }
+        // A scene change ends the hold, and so does turning the key off.
+        {
+            CadenceSim sim(on);
+            for (int index = 0; index < 2000 && !sim.controller.miss_hold(); ++index) {
+                sim.controller.add_late(
+                    sim.now + kPeriod * sim.controller.level(), 1);
+                static_cast<void>(sim.frame(kAccountLight, kAccountLight));
+            }
+            require(sim.controller.miss_hold() && sim.controller.level() == 2,
+                "accountable: held" + name);
+            CadenceSim other = sim;
+            const CadenceStep scene = sim.controller.scene_changed(sim.now);
+            require(!scene.miss_hold && !sim.controller.miss_hold(),
+                "accountable: a scene change ends the hold" + name);
+            other.controller.set_three_accountable(false);
+            require(!other.controller.miss_hold(),
+                "accountable: the key off ends the hold" + name);
+        }
+    }
+
+    // What counts as a missed slot for a frame's first synthetic.
+    require(!cadence_leader_missed(1'900'000, kPeriod, true) &&
+            !cadence_leader_missed(2'300'000, kPeriod, true) &&
+            !cadence_leader_missed(5'000'000, kPeriod, true) &&
+            cadence_leader_missed(kPeriod / 2, kPeriod, true) &&
+            cadence_leader_missed(8'000'000, kPeriod, true),
+        "leader missed: from half a period on with the deadline");
+    require(!cadence_leader_missed(1'900'000, kPeriod, false) &&
+            cadence_leader_missed(2'300'000, kPeriod, false) &&
+            cadence_leader_missed(2'300'000, 0, true),
+        "leader missed: the 2 ms line without the deadline, or without a period");
+
+    // (b) The reporter's bundled Quad Views at 2: work between 14 and
+    // 17.6 ms a frame (p90 under the 18.9 ms a return to 2 asks), and five
+    // first synthetics a second handed over 2.3-5 ms after their slot's wait
+    // (the fixed 2X flight: 11% past 2 ms, p99 4.8 ms), the rest on time.
+    {
+        const auto work = [](std::uint64_t index, Nanoseconds) {
+            return 14 * kMillisecond + static_cast<Nanoseconds>(index % 10) * 400'000;
+        };
+        const auto hand_over = [](std::uint64_t index) -> Nanoseconds {
+            return index % 9 == 0
+                ? 2'300'000 + static_cast<Nanoseconds>((index / 9) % 4) * 900'000
+                : 200'000;
+        };
+        const auto with_deadline = [&](std::uint32_t, std::uint64_t index, Nanoseconds) {
+            return cadence_leader_missed(hand_over(index), kPeriod, true) ? 1U : 0U;
+        };
+        const auto two_ms_line = [&](std::uint32_t, std::uint64_t index, Nanoseconds) {
+            return cadence_leader_missed(hand_over(index), kPeriod, false) ? 1U : 0U;
+        };
+        CadenceConfig off = cadence_config_for(CadencePreference::balanced);
+        CadenceConfig on = off;
+        on.three_accountable = true;
+        const auto fixed = run_accountable(on, 60 * kSecond, work, with_deadline);
+        std::cout << "accountable, the reporter's 2X, the key on:" << describe_accountable(fixed) << '\n';
+        require(fixed.final_level == 2 && fixed.changes == 0 && !fixed.miss_hold,
+            "accountable: slightly late first synthetics leave 2 alone" +
+                describe_accountable(fixed));
+        // (d) The key off: the 2 ms line counts them, and 2 is left for 3.
+        const auto old = run_accountable(off, 60 * kSecond, work, two_ms_line);
+        std::cout << "accountable, the reporter's 2X, the key off:" << describe_accountable(old) << '\n';
+        require(old.changes > 0 && old.three_last * 2 > old.frames_last &&
+                old.max_run_required == 640,
+            "accountable off: slightly late first synthetics send 2 to 3" +
+                describe_accountable(old));
+        // The controller's part alone (the 2 ms line still counting, at 3
+        // as at 2): 3 is found no better and 2 is held.
+        const auto judged = run_accountable(on, 60 * kSecond, work, two_ms_line);
+        require(judged.final_level == 2 && judged.miss_hold && judged.three_last == 0,
+            "accountable: the 2 ms line alone ends at 2 as well" +
+                describe_accountable(judged));
+    }
+}
+
+// The once-per-frame hold and the presenter, in 50 us steps, with nothing of
+// the layer but ReleaseRephase and submission_late: the presenter takes one
+// submission per display period, counts a frame at each slot's wait and,
+// with nothing queued, waits in the slot for the next submission; the
+// application queues a frame's submissions (its first synthetic first, its
+// real frame last), is held until the presenter has counted the frame's
+// cadence since the last release, sleeps `offset` and works `work`.
+// `late_start`: the count starts on the slot of the real frame (what a slot
+// with nothing fresh in it or a visit to 1X leave behind); otherwise on the
+// slot before it.
+struct RephaseModelResult {
+    int frames{};
+    int rephases{};
+    // First synthetics handed over, and those late: the first second, the
+    // last five, and the frames of the cadence switched to.
+    int leaders_first{};
+    int late_first{};
+    int leaders_last{};
+    int late_last{};
+    int leaders_after{};
+    int late_after{};
+};
+
+RephaseModelResult run_rephase_model(
+    bool enabled,
+    std::uint32_t cadence,
+    Nanoseconds offset,
+    Nanoseconds work,
+    bool late_start,
+    Nanoseconds switch_at = 0,
+    std::uint32_t switch_cadence = 0) {
+    constexpr Nanoseconds kTick = 50'000;
+    constexpr Nanoseconds kTotal = 20 * kSecond;
+    struct Item {
+        bool leader{};
+        std::uint32_t cadence{};
+    };
+    RephaseModelResult result{};
+    std::deque<Item> queue;
+    std::uint64_t serial = late_start ? 0U : 1U;
+    std::uint64_t served = 0;
+    // The presenter: its next slot's wait returns at `slot_at`; `slot_open`
+    // is the wait of a slot still without its submission (-1: none open).
+    Nanoseconds slot_at = kPeriod;
+    Nanoseconds slot_open = -1;
+    // The application: 0 working until `app_at`, 1 held, 2 sleeping the
+    // release offset until `app_at`.
+    int app = 0;
+    Nanoseconds app_at = kMillisecond;
+    std::uint32_t frame_cadence = cadence;
+    std::uint64_t hold_frames = 0;
+    std::uint64_t shift = 0;
+    std::uint32_t streak = 0;
+    ReleaseRephase rephase;
+    for (Nanoseconds now = 0; now < kTotal; now += kTick) {
+        if (slot_open < 0 && now >= slot_at) {
+            ++serial;
+            slot_open = slot_at;
+        }
+        if (slot_open >= 0 && !queue.empty()) {
+            const Item item = queue.front();
+            queue.pop_front();
+            if (item.leader) {
+                const bool late = submission_late(now - slot_open);
+                streak = late ? streak + 1 : 0;
+                if (now < kSecond) {
+                    ++result.leaders_first;
+                    result.late_first += late ? 1 : 0;
+                }
+                if (now >= kTotal - 5 * kSecond) {
+                    ++result.leaders_last;
+                    result.late_last += late ? 1 : 0;
+                }
+                if (switch_at > 0 && item.cadence == switch_cadence) {
+                    ++result.leaders_after;
+                    result.late_after += late ? 1 : 0;
+                }
+            }
+            // The runtime's next wait returns at the next slot.
+            slot_at = (now / kPeriod + 1) * kPeriod;
+            slot_open = -1;
+        }
+        if (app == 0 && now >= app_at) {
+            queue.push_back(Item{true, frame_cadence});
+            for (std::uint32_t rest = 1; rest < frame_cadence; ++rest) {
+                queue.push_back(Item{false, frame_cadence});
+            }
+            hold_frames = frame_cadence;
+            shift = 0;
+            if (enabled && rephase.due(streak, now)) {
+                shift = 1;
+                rephase.used(now);
+                streak = 0;
+                ++result.rephases;
+            }
+            app = 1;
+            ++result.frames;
+        }
+        if (app == 1 && serial + shift >= served + hold_frames) {
+            // Not credited with the shift: the next hold is the frame's own
+            // count again.
+            served = serial;
+            app = 2;
+            app_at = now + offset;
+        }
+        if (app == 2 && now >= app_at) {
+            app = 0;
+            app_at = now + work;
+            frame_cadence = switch_at > 0 && now >= switch_at ? switch_cadence : cadence;
+        }
+    }
+    return result;
+}
+
+void release_rephase_tests() {
+    // The rule: eight late in a row, then not again for 5 s, and for twice
+    // the wait each time it is needed again within twice that wait.
+    {
+        ReleaseRephase rephase;
+        require(!rephase.due(0, 0) && !rephase.due(7, 0) && rephase.due(8, 0),
+            "rephase: due on eight late first synthetics in a row");
+        rephase.used(1 * kSecond);
+        require(rephase.interval == ReleaseRephase::kFirstInterval &&
+                !rephase.due(100, 5 * kSecond) && rephase.due(8, 6 * kSecond) &&
+                !rephase.due(7, 60 * kSecond),
+            "rephase: not again within the first interval");
+        rephase.used(6 * kSecond);
+        require(rephase.interval == 10 * kSecond && !rephase.due(8, 15 * kSecond) &&
+                rephase.due(8, 16 * kSecond),
+            "rephase: needed again at once, the wait doubles");
+        Nanoseconds at = 6 * kSecond;
+        for (int index = 0; index < 6; ++index) {
+            at += rephase.interval;
+            rephase.used(at);
+        }
+        require(rephase.interval == ReleaseRephase::kMaxInterval,
+            "rephase: the wait stops at its ceiling");
+        rephase.used(at + 200 * kSecond);
+        require(rephase.interval == ReleaseRephase::kFirstInterval && rephase.uses == 9,
+            "rephase: after a long quiet stretch the first interval again");
+    }
+    const auto describe = [](const RephaseModelResult& r) {
+        return " (frames " + std::to_string(r.frames) + ", re-phased " +
+            std::to_string(r.rephases) + ", late first synthetics: first second " +
+            std::to_string(r.late_first) + " of " + std::to_string(r.leaders_first) +
+            ", last five " + std::to_string(r.late_last) + " of " +
+            std::to_string(r.leaders_last) + ", after the switch " +
+            std::to_string(r.late_after) + " of " + std::to_string(r.leaders_after) + ")";
+    };
+    // The reporter's 3 (GitHub #23): a release offset of 8.8 ms and 5.9 ms
+    // from the release to the application's xrEndFrame, the count on the
+    // real frame's slot: every first synthetic 3.6 ms late, for good - and
+    // every one of the frames of 2 after a change of cadence as well.
+    constexpr Nanoseconds kOffsetThree = 8'800'000;
+    constexpr Nanoseconds kWorkThree = 5'900'000;
+    {
+        const auto r = run_rephase_model(false, 3, kOffsetThree, kWorkThree, true,
+            10 * kSecond, 2);
+        std::cout << "rephase model, cadence 3 then 2, the count a slot off, the key off:"
+                  << describe(r) << '\n';
+        require(r.rephases == 0 && r.leaders_last > 200 && r.late_last == r.leaders_last,
+            "rephase model: without it every first synthetic stays late" + describe(r));
+        require(r.leaders_after > 300 && r.late_after == r.leaders_after,
+            "rephase model: and at 2 after the change as well" + describe(r));
+    }
+    // With it: one hold a presenter frame short within the first second,
+    // then on time at 3, and at 2 from the first frame after the change.
+    {
+        const auto r = run_rephase_model(true, 3, kOffsetThree, kWorkThree, true,
+            10 * kSecond, 2);
+        std::cout << "rephase model, cadence 3 then 2, the count a slot off, the key on:"
+                  << describe(r) << '\n';
+        require(r.rephases == 1,
+            "rephase model: one re-phase" + describe(r));
+        require(r.late_first >= 8 && r.late_first <= 10,
+            "rephase model: after eight late first synthetics" + describe(r));
+        require(r.leaders_last > 200 && r.late_last == 0,
+            "rephase model: then on time" + describe(r));
+        require(r.leaders_after > 300 && r.late_after == 0,
+            "rephase model: and at 2 from the first frame after the change" + describe(r));
+    }
+    // Our own flights after a visit to 1X at 2: offset 10.9 ms and 7 ms of
+    // the application, every first synthetic 6.8 ms late; with the
+    // re-phase, on time within a few frames.
+    {
+        const auto without = run_rephase_model(false, 2, 10'900'000, 7 * kMillisecond, true);
+        const auto with = run_rephase_model(true, 2, 10'900'000, 7 * kMillisecond, true);
+        std::cout << "rephase model, cadence 2, the count a slot off, the key off:"
+                  << describe(without) << '\n';
+        std::cout << "rephase model, cadence 2, the count a slot off, the key on:"
+                  << describe(with) << '\n';
+        require(without.late_last == without.leaders_last && without.leaders_last > 200,
+            "rephase model: 2 stays late without it" + describe(without));
+        require(with.rephases == 1 && with.late_last == 0 && with.leaders_last > 200 &&
+                with.late_first <= 12,
+            "rephase model: 2 is on time with it" + describe(with));
+        require(with.frames == without.frames || with.frames == without.frames + 1,
+            "rephase model: the frame rate is the cadence's either way" + describe(with));
+    }
+    // A session whose count is where it should be: never used, and nothing
+    // differs from the key off.
+    for (const std::uint32_t cadence : {2U, 3U}) {
+        const auto with = run_rephase_model(true, cadence, kOffsetThree, kWorkThree, false);
+        const auto without = run_rephase_model(false, cadence, kOffsetThree, kWorkThree, false);
+        require(with.rephases == 0 && with.late_first == 0 && with.late_last == 0 &&
+                with.frames == without.frames && with.leaders_last == without.leaders_last,
+            "rephase model: a healthy session is left alone" + describe(with));
+    }
+    // An application too slow for its cadence (30 ms of its own at 2) is
+    // late whatever the count: the re-phase is tried, backs off (5, 10,
+    // 20 s) and costs no frame.
+    {
+        const auto with = run_rephase_model(true, 2, kOffsetThree, 30 * kMillisecond, true);
+        const auto without = run_rephase_model(false, 2, kOffsetThree, 30 * kMillisecond, true);
+        std::cout << "rephase model, cadence 2, an application too slow for it, the key on:"
+                  << describe(with) << '\n';
+        require(with.rephases >= 2 && with.rephases <= 4,
+            "rephase model: tried a few times, backing off" + describe(with));
+        require(with.frames >= without.frames,
+            "rephase model: and no frame is lost to it" + describe(with));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4620,6 +5131,8 @@ int main() {
         deep_hold_repeat_tests(); // DCS Control (0050)
         leader_lead_tests(); // DCS Control (0078)
         leader_lead_model_tests(); // DCS Control (0078)
+        cadence_accountable_tests(); // DCS Control (0079)
+        release_rephase_tests(); // DCS Control (0079)
         std::cout << "Latency control tests passed\n";
         return 0;
     } catch (const std::exception& error) {

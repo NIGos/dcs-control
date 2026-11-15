@@ -1778,6 +1778,28 @@ struct SessionState {
     xrfg::latency::HandOverBlock hand_over_block;
     xrfg::latency::LeaderLead leader_lead;
     std::atomic<bool> leader_lead_armed{false};
+    // DCS Control (0079): adaptive cadence answering for its missed slots
+    // (GitHub #23). `cadence_accountable_enabled`: `[ofxr]
+    // cadence_accountable`, off SteamVR, read at the session's creation; it
+    // acts under adaptive cadence at the shallow depth only.
+    // `leader_late_streak`: first synthetics handed over late in a row
+    // (the presenter thread writes; the application's hold reads and
+    // clears). `release_rephase`: when that hold may wait a presenter frame
+    // less (xrfg::latency::ReleaseRephase); guarded by presenter_mutex.
+    // `release_rephase_anchor`: a hold was released a presenter frame
+    // short, so each release is a period further from where its frame
+    // lands and the told time's estimate is counted from a period later;
+    // until the count starts over. Guarded by presenter_mutex.
+    // `test_leader_unwritten`: tests only (XRFG_TEST_LEADER_UNWRITTEN set
+    // when the session is created): every first synthetic counts as handed
+    // over unwritten for 0078's detector, so a fake runtime that keeps
+    // xrEndFrame past the slot arms it without a GPU slow enough to leave
+    // the output unwritten (the call chain's dcs-cadence-held).
+    bool test_leader_unwritten{};
+    bool cadence_accountable_enabled{};
+    std::atomic<std::uint32_t> leader_late_streak{0};
+    xrfg::latency::ReleaseRephase release_rephase;
+    bool release_rephase_anchor{};
     struct LeaderHandOver {
         std::shared_ptr<LeadReadiness> lead;
         xrfg::latency::Nanoseconds handed_ns{};
@@ -6228,6 +6250,12 @@ XrResult layer_create_session_impl(
     // DCS Control (0078): see SessionState::leader_lead_enabled.
     state->leader_lead_enabled = !dispatch->steamvr_runtime &&
         xrfg::implicit_layer::read_leader_lead(current_layer_directory());
+    // DCS Control (0079): see SessionState::cadence_accountable_enabled and
+    // test_leader_unwritten.
+    state->test_leader_unwritten =
+        GetEnvironmentVariableW(L"XRFG_TEST_LEADER_UNWRITTEN", nullptr, 0) != 0;
+    state->cadence_accountable_enabled = !dispatch->steamvr_runtime &&
+        xrfg::implicit_layer::read_cadence_accountable(current_layer_directory());
     // DCS Control (0034): adaptive at the shallow depth, starting in 2X, on a
     // D3D12 binding: the second slot waits for its first need.
     state->lazy_second_synthetic = state->two_slot_synthetic_ring &&
@@ -11053,7 +11081,9 @@ void continuous_presenter_main(
                         if (leader && state->leader_lead_enabled &&
                             !state->deep_pipeline &&
                             state->frames_per_application_frame == 2) {
-                            leader_handed_unwritten = !leader_written;
+                            // DCS Control (0079): or taken as such (tests).
+                            leader_handed_unwritten = !leader_written ||
+                                state->test_leader_unwritten;
                             if (request->owned_frame->lead_readiness) {
                                 state->leader_hand_overs.push_back(
                                     SessionState::LeaderHandOver{
@@ -12616,6 +12646,18 @@ void continuous_presenter_main(
         // Recorded and passed on outside presenter_mutex.
         if (slot_timed) {
             state->submission_tally.add(submission_kind, wait_to_submit);
+            // DCS Control (0079): first synthetics handed over late in a
+            // row, for the application's hold (ReleaseRephase); one on time
+            // ends the run.
+            if (submission_kind == SubmissionKind::gen1) {
+                if (submitted_late) {
+                    state->leader_late_streak.fetch_add(
+                        1, std::memory_order_relaxed);
+                } else {
+                    state->leader_late_streak.store(
+                        0, std::memory_order_relaxed);
+                }
+            }
             if (skip_slot) {
                 ++state->skip_slots_second;
                 state->skip_ready_second += skip_would_be_ready ? 1U : 0U;
@@ -12642,8 +12684,25 @@ void continuous_presenter_main(
                     wait_to_submit < xrfg::latency::cadence_one_deadline(
                         static_cast<xrfg::latency::Nanoseconds>(
                             state->presenter_display_period));
+                // DCS Control (0079): and the first synthetic of a frame of
+                // 2 or 3 under adaptive cadence at the shallow depth, only
+                // from the same deadline on
+                // (xrfg::latency::cadence_leader_missed).
+                // Not while 0078's detector is armed (a runtime holding
+                // xrEndFrame): there every count is 0078's own.
+                const bool leader_within_deadline =
+                    state->cadence_accountable_enabled &&
+                    !state->deep_pipeline && !cadence_one_frame &&
+                    !state->leader_lead_armed.load(std::memory_order_relaxed) &&
+                    state->cadence_running.load(std::memory_order_relaxed) &&
+                    submission_kind == SubmissionKind::gen1 &&
+                    !xrfg::latency::cadence_leader_missed(
+                        wait_to_submit,
+                        static_cast<xrfg::latency::Nanoseconds>(
+                            state->presenter_display_period),
+                        true);
                 if (state->frames_per_application_frame == 2 && request &&
-                    !one_within_deadline) {
+                    !one_within_deadline && !leader_within_deadline) {
                     // 2X: a slot that went out late is a slot missed.
                     // DCS Control (0032): adaptive cadence's 1X as well.
                     state->adaptive_missed_slots.fetch_add(1);
@@ -12651,8 +12710,9 @@ void continuous_presenter_main(
                         state->cadence_hold.load(std::memory_order_relaxed) == 1) {
                         state->cadence_missed_second.fetch_add(1);
                     }
-                } else if (one_within_deadline) {
+                } else if (one_within_deadline || leader_within_deadline) {
                     // DCS Control (0059): shown in its slot; not a miss.
+                    // DCS Control (0079): a first synthetic as well.
                 } else if (submission_kind == SubmissionKind::gen1) {
                     state->adaptive_late_leaders.fetch_add(1);
                 }
@@ -12894,6 +12954,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
         // wait of this one straight away or never.
         state->presenter_frame_serial = 0;
         state->application_served_serial = 0;
+        state->release_rephase_anchor = false; // DCS Control (0079)
         state->application_release_display_time = 0;
         state->application_release_serial = 0;
         // DCS Control (0032): a new presenter's slots start again from its
@@ -13094,6 +13155,32 @@ void stop_continuous_presenter(
                 static_cast<std::uint32_t>(kPresenterFramesPerPair));
             lead_active = true;
         }
+        // DCS Control (0079): first synthetics have been handed over late
+        // in a row - the count below runs from the slot of the frame's real
+        // frame, and the application's next frame is queued after its first
+        // synthetic's slot has opened (xrfg::latency::ReleaseRephase). This
+        // hold waits for one presenter frame less, once: the count is not
+        // credited with it (as 0078's turns are), so every hold after it is
+        // the frame's own count again, from a slot earlier. Only under
+        // adaptive cadence (a frame of 2 or 3), at the shallow depth, off
+        // SteamVR, and not where 0078's detector has latched: there the
+        // lead is what moves the release. The told time is not touched:
+        // the frame lands in the slots it would have.
+        std::uint32_t rephase_streak = 0;
+        std::uint64_t rephase_turn = 0;
+        const bool rephase_scope = after_hand_over &&
+            state->cadence_accountable_enabled && frames >= 2 &&
+            !state->deep_pipeline &&
+            state->cadence_running.load(std::memory_order_relaxed) &&
+            state->frames_per_application_frame == 2;
+        if (rephase_scope && !lead_active && !state->hand_over_block.latched) {
+            rephase_streak =
+                state->leader_late_streak.load(std::memory_order_relaxed);
+            if (state->release_rephase.due(
+                    rephase_streak, steady_nanoseconds(entered))) {
+                rephase_turn = 1;
+            }
+        }
         // DCS Control (0029): bounded; past the bound the application goes
         // on (see xrfg::latency::GenerationStall).
         bool stall_tripped = false;
@@ -13117,7 +13204,8 @@ void stop_continuous_presenter(
                 (after_hand_over ? hold_repeat_locked(*state)
                                  : state->presenter_last_frame) == nullptr;
             // DCS Control (0078): `lead.turns` of them not waited for.
-            return state->presenter_frame_serial + lead.turns >=
+            // DCS Control (0079): nor `rephase_turn`, this once.
+            return state->presenter_frame_serial + lead.turns + rephase_turn >=
                        state->application_served_serial +
                            kPresenterFramesPerPair ||
                    presenter_starved ||
@@ -13135,6 +13223,21 @@ void stop_continuous_presenter(
         if (XR_FAILED(state->presenter_failure) ||
             state->presenter_stop_requested) {
             return false;
+        }
+        // DCS Control (0079): the re-phase is used, and the run of late
+        // first synthetics starts over on the frames that feel it. It moved
+        // the release only where the hold ended exactly one presenter frame
+        // short of the frame's count: an application already behind its
+        // count was not waiting, and nothing changed for it.
+        bool rephase_moved = false;
+        if (rephase_turn != 0) {
+            state->release_rephase.used(steady_nanoseconds(entered));
+            state->leader_late_streak.store(0, std::memory_order_relaxed);
+            rephase_moved = state->presenter_frame_serial + rephase_turn ==
+                state->application_served_serial + kPresenterFramesPerPair;
+            if (rephase_moved) {
+                state->release_rephase_anchor = true;
+            }
         }
         // Diagnostic only, and the number this hold is judged by. Assigning
         // the presenter's serial rather than advancing by the pair means an
@@ -13166,6 +13269,16 @@ void stop_continuous_presenter(
                       state->presenter_frame_state.predictedDisplayTime,
                       static_cast<XrDuration>(lead.turns) *
                           state->presenter_display_period);
+            // DCS Control (0079): after a re-phase the release is a period
+            // further from where its frame lands (the queue is first in,
+            // first out: the frames land where they did), so the estimate
+            // is counted from a period later, as it was before it.
+            if (rephase_scope && lead.turns == 0 &&
+                state->release_rephase_anchor) {
+                state->application_release_display_time = add_display_duration(
+                    state->application_release_display_time,
+                    state->presenter_display_period);
+            }
             state->application_release_serial = state->presenter_frame_serial;
             // DCS Control (0032): and how long this hold lasts.
             state->application_release_frames =
@@ -13285,6 +13398,19 @@ void stop_continuous_presenter(
                 static_cast<std::uint64_t>(steer_phase_us),
                 static_cast<std::uint64_t>(release_offset.count() / 1000),
                 static_cast<std::uint64_t>(steer_step_us));
+        }
+        // DCS Control (0079): result=802: this hold waited one presenter
+        // frame less (ReleaseRephase). a the first synthetics handed over
+        // late in a row before it, b the frame's cadence, c the release
+        // offset in force, in microseconds. result=803: it was not waiting
+        // for one any more, and nothing moved.
+        if (rephase_turn != 0) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::presenter_transition,
+                rephase_moved ? 802 : 803,
+                rephase_streak,
+                kPresenterFramesPerPair,
+                static_cast<std::uint64_t>(release_offset.count() / 1000));
         }
         xrfg::bridge_flight_logger().event(
             xrfg::BridgeFlightOperation::presenter_pair_release,
@@ -16295,6 +16421,15 @@ void log_cadence_event(const xrfg::latency::CadenceStep& step) noexcept {
     case CadenceEvent::one_left_stopped:
         reason = AdaptiveReason::one_left_stopped;
         break;
+    // DCS Control (0079): CadenceConfig::three_accountable.
+    case CadenceEvent::three_left_no_gain:
+        reason = AdaptiveReason::three_no_gain;
+        figure = step.late_episodes;
+        break;
+    case CadenceEvent::miss_hold_lifted:
+        reason = AdaptiveReason::miss_hold_lifted;
+        figure = us(step.predicted);
+        break;
     default:
         return;
     }
@@ -16851,6 +16986,19 @@ void apply_live_frame_multiplier(
                 state->adaptive_controller.add_late_leaders(
                     now_ns, state->adaptive_late_leaders.exchange(0));
                 state->cadence_controller.set_three_allowed(three_ready);
+                // DCS Control (0079): at the shallow depth only (the depth
+                // can change with the session's shape), and not while
+                // 0078's detector is armed: on a runtime that holds
+                // xrEndFrame the slots lost at 3 are the lead still finding
+                // its value, and 2 is where the lead cannot cure them. A
+                // live flight (Pimax native, 2026-11-15): 3 left for 2 four
+                // seconds after the detector armed, the lead's raises taken
+                // back five times at 2, 26.7 frames a second with a slot
+                // lost on every frame, where 0078 alone held a clean 30.
+                // Turned off, a hold on missed slots in force is dropped.
+                state->cadence_controller.set_three_accountable(
+                    state->cadence_accountable_enabled && !state->deep_pipeline &&
+                    !state->leader_lead_armed.load(std::memory_order_relaxed));
                 step = state->cadence_controller.decide(
                     now_ns, static_cast<xrfg::latency::Nanoseconds>(period));
             }
@@ -17156,6 +17304,7 @@ void apply_live_frame_multiplier(
                 display_period);
             // The once-per-frame hold counts from here in the new shape.
             state->application_served_serial = state->presenter_frame_serial;
+            state->release_rephase_anchor = false; // DCS Control (0079)
             state->application_release_display_time = 0;
             // DCS Control (0032): and adaptive cadence's told time.
             state->cadence_told_base = 0;

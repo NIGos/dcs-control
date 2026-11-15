@@ -1227,6 +1227,53 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             set_tests_properties(xrfg_layer_adaptive_cadence_${cadence_case}
                 PROPERTIES TIMEOUT 120)
         endforeach()
+        # DCS Control (0079): adaptive cadence at the shallow depth, which no
+        # scenario above runs: dcs-cadence itself, and GitHub #23's flights
+        # of 2026-11-15 (layer_cadence_23.cmake) - a runtime that holds
+        # xrEndFrame for a first synthetic (held), missed slots a cadence of
+        # 3 does not cure (limit) and long frames at 1X (hitch) - each with
+        # `[ofxr] cadence_accountable` on (no key) and off. Pacing tests:
+        # their names have "adaptive" in them.
+        set(cadence_23_records
+            "op=presenter_transition result=80[23] @@op=adaptive_switch result=1[67] ")
+        set(cadence_23_armed "op=presenter_transition result=410 dur_us=0 a=[0-9]+ b=1")
+        set(cadence_23_cases
+            "shallow|dcs-cadence||-DREQUIRE=op=adaptive_switch result=8 "
+            "held|dcs-cadence-held|3|-DAFTER=${cadence_23_armed}|-DAFTER_FORBID=op=adaptive_switch result=16 "
+            "limit|dcs-cadence-limit|2|-DREQUIRE=op=adaptive_switch result=16 "
+            "hitch|dcs-cadence-hitch|1|-DFORBID=op=adaptive_switch result=9 @@${cadence_23_records}"
+            "shallow_off|dcs-cadence||-DFORBID=${cadence_23_records}"
+            "held_off|dcs-cadence-held|3|-DREQUIRE=${cadence_23_armed}|-DFORBID=${cadence_23_records}"
+            "limit_off|dcs-cadence-limit|3|-DFORBID=${cadence_23_records}"
+            "hitch_off|dcs-cadence-hitch|1|-DFORBID=op=adaptive_switch result=9 @@${cadence_23_records}")
+        foreach(cadence_23_case IN LISTS cadence_23_cases)
+            string(REPLACE "|" ";" cadence_23_fields "${cadence_23_case}")
+            list(GET cadence_23_fields 0 cadence_23_name)
+            list(GET cadence_23_fields 1 cadence_23_mode)
+            list(GET cadence_23_fields 2 cadence_23_expect)
+            list(SUBLIST cadence_23_fields 3 -1 cadence_23_checks)
+            list(REMOVE_ITEM cadence_23_checks "")
+            if(NOT cadence_23_expect STREQUAL "")
+                list(APPEND cadence_23_checks "-DEXPECT=${cadence_23_expect}")
+            endif()
+            if(cadence_23_name MATCHES "_off$")
+                set(cadence_23_ini "ofxr_bridge_adaptive_cadence_shallow_off.ini")
+            else()
+                set(cadence_23_ini "ofxr_bridge_adaptive_cadence_shallow.ini")
+            endif()
+            add_test(
+                NAME xrfg_layer_adaptive_cadence_${cadence_23_name}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${cadence_23_ini}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-cadence-${cadence_23_name}"
+                    "-DMODE=${cadence_23_mode}"
+                    ${cadence_23_checks}
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_cadence_23.cmake")
+            set_tests_properties(xrfg_layer_adaptive_cadence_${cadence_23_name}
+                PROPERTIES TIMEOUT 120)
+        endforeach()
         # DCS VR Control (0004): adaptive control judges throughput, not
         # pipeline latency. An application whose frames take far longer end to
         # end than either its CPU or its GPU needs per frame goes to 2X; one

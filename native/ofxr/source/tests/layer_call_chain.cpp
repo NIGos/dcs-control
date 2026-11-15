@@ -328,6 +328,38 @@ bool g_cadence_jitter_shape = false; // either of the two
 // by the application itself (dcs-cadence-jitter). The queue is waited for
 // again once 1X is left.
 bool g_cadence_one_light = false;
+// DCS Control (0079): GitHub #23's flights of 2026-11-15 as scenarios, with
+// adaptive cadence at the shallow depth (layer_cadence_23.cmake reads the
+// flight log; XRFG_TEST_C23_EXPECT is the cadence most of the judged stretch
+// must be handed).
+//  - dcs-cadence-held: a runtime that keeps xrEndFrame for a frame's first
+//    synthetic past its slot, as Pimax's with its own quad views does
+//    while it waits for the output: the fake's xrEndFrame for a first
+//    synthetic returns 30 ms after the application entered the xrEndFrame
+//    of its frame, on a fixed display grid, so the slot after it is lost,
+//    at 3 as at 2; the application's work is light (8 ms on the GPU
+//    simulator). The output itself is written long before (the layer takes
+//    it as handed over unwritten all the same: XRFG_TEST_LEADER_UNWRITTEN),
+//    so 0078's lead
+//    finds nothing to give and the slots stay lost, which is the state the
+//    flight was in when 0079 took the cadence back to 2 (the lead's raise
+//    just taken back): 0078's detector arms, and the cadence must be what
+//    0078 alone leaves it at - 3, for the run its missed slots double.
+//  - dcs-cadence-limit: light until 1X, then 11 ms of the application's own
+//    (about 16 ms of work as the layer counts it: 2 fits, 1X does not) and a
+//    runtime that is 6 ms late with every sixteenth slot, at 3 as at 2:
+//    missed slots that a cadence of 3 does not cure.
+//  - dcs-cadence-hitch: light until 1X, then six seconds there with one
+//    frame 25 ms long every two seconds.
+bool g_c23_held_mode = false;
+bool g_c23_limit_mode = false;
+bool g_c23_hitch_mode = false;
+bool g_c23_mode = false;
+std::atomic<std::int64_t> g_c23_hold_ns{0};
+std::atomic<int> g_c23_held_calls{0};
+std::atomic<int> g_c23_held_long{0}; // held 5 ms or more: the slot after it goes
+std::atomic<int> g_c23_skip_every{0};
+std::atomic<int> g_c23_skipped{0};
 // 0059: the fake display's vsync on a fixed grid: a wait returns at the next
 // grid point after it is called, its predicted display time advanced by the
 // grid points passed since the last (a slot the runtime skipped).
@@ -1180,6 +1212,20 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_begin_frame(XrSession, const XrFrameBeginInf
     if (g_throw_from_begin_frame) {
         throw std::runtime_error("intentional fake-runtime exception");
     }
+    // DCS Control (0079): dcs-cadence-limit's slow slot: every so many of
+    // the presenter's frames the runtime takes 6 ms over xrBeginFrame, so
+    // what that slot shows is handed over 6 ms after its wait - a missed
+    // slot whatever the cadence and whichever frame it is.
+    if (const int every = g_c23_skip_every.load(std::memory_order_acquire);
+        every > 0 && GetCurrentThreadId() != g_test_application_thread_id &&
+        GetCurrentThreadId() !=
+            g_application_wait_thread_id.load(std::memory_order_acquire)) {
+        static std::atomic<int> c23_begins{0};
+        if (c23_begins.fetch_add(1, std::memory_order_relaxed) % every == every - 1) {
+            g_c23_skipped.fetch_add(1, std::memory_order_relaxed);
+            precise_sleep(std::chrono::milliseconds(6));
+        }
+    }
     XrTime begun_time = 0;
     {
         std::scoped_lock lock(g_frame_loop_mutex);
@@ -1354,6 +1400,32 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
         record.space !=
             g_valid_composition_space.load(std::memory_order_acquire)) {
         return XR_ERROR_HANDLE_INVALID;
+    }
+    // DCS Control (0079): dcs-cadence-held: the presenter's xrEndFrame for
+    // a frame's first synthetic (a synthetic after a real frame) returns
+    // only once its output is written, taken as g_c23_hold_ns after the
+    // application entered the xrEndFrame of the frame it belongs to.
+    if (g_c23_held_mode && GetCurrentThreadId() != g_test_application_thread_id &&
+        (record.target == SubmittedTarget::synthetic ||
+         record.target == SubmittedTarget::current)) {
+        static bool last_was_real = true;
+        const bool first_synthetic =
+            record.target == SubmittedTarget::synthetic && last_was_real;
+        last_was_real = record.target == SubmittedTarget::current;
+        const std::int64_t hold = g_c23_hold_ns.load(std::memory_order_acquire);
+        if (first_synthetic && hold > 0) {
+            const std::int64_t until =
+                g_last_end_entered_ns.load(std::memory_order_acquire) + hold;
+            const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (until > now && until - now < 100'000'000) {
+                g_c23_held_calls.fetch_add(1, std::memory_order_relaxed);
+                if (until - now >= 5'000'000) {
+                    g_c23_held_long.fetch_add(1, std::memory_order_relaxed);
+                }
+                precise_sleep(std::chrono::nanoseconds(until - now));
+            }
+        }
     }
     {
         std::scoped_lock lock(g_end_records_mutex);
@@ -2809,8 +2881,18 @@ int main(int argc, char** argv) {
         g_cadence_close_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-close") == 0;
         g_cadence_61_mode =
             g_cadence_reidle_mode || g_cadence_pause_mode || g_cadence_close_mode;
+        // DCS Control (0079).
+        g_c23_held_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-held") == 0;
+        g_c23_limit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-limit") == 0;
+        g_c23_hitch_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-hitch") == 0;
+        g_c23_mode = g_c23_held_mode || g_c23_limit_mode || g_c23_hitch_mode;
+        if (g_c23_held_mode) {
+            // Every first synthetic is one handed over unwritten for 0078's
+            // detector (the layer's test switch), as on the headset.
+            SetEnvironmentVariableA("XRFG_TEST_LEADER_UNWRITTEN", "1");
+        }
         g_fixed_display_grid = g_cadence_jitter_mode || g_cadence_stall_mode ||
-            g_cadence_idle_mode || g_cadence_61_mode;
+            g_cadence_idle_mode || g_cadence_61_mode || g_c23_held_mode;
         if (g_cadence_stall_mode) {
             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "150");
         } else if (g_cadence_exit_mode) {
@@ -2839,6 +2921,7 @@ int main(int argc, char** argv) {
         g_triple_deep_mode || g_scenes_mode || g_presenter_stall_mode ||
         g_cadence_mode || g_deep_hold_mode || g_async_arm_mode || // 0050
         g_cadence_exit_mode || g_cadence_jitter_shape || // 0059
+        g_c23_mode || // 0079
         (argc == 4 && std::strcmp(argv[3], "dcs-latency") == 0);
     g_dcs_mode = g_dcs_d3d11_mode || g_display_latency_mode ||
         (argc == 4 && std::strcmp(argv[3], "dcs") == 0);
@@ -4584,7 +4667,8 @@ int main(int argc, char** argv) {
             (g_adaptive_latency_mode || g_late_skip_mode || g_triple_deep_mode ||
              g_scenes_mode || g_presenter_stall_mode || g_cadence_mode ||
              g_deep_hold_mode || g_async_arm_mode || // 0050
-             g_cadence_exit_mode || g_cadence_jitter_shape) ? 0 // 0059
+             g_cadence_exit_mode || g_cadence_jitter_shape || // 0059
+             g_c23_mode) ? 0 // 0079
             : g_display_latency_mode
                 ? (g_frames_per_application_frame > 2 ? 300 : 160)
                 : 8;
@@ -4598,7 +4682,8 @@ int main(int argc, char** argv) {
             !g_late_skip_mode && !g_triple_deep_mode && !g_scenes_mode &&
             !g_presenter_stall_mode && !g_cadence_mode &&
             !g_deep_hold_mode && !g_async_arm_mode && // 0050
-            !g_cadence_exit_mode && !g_cadence_jitter_shape) { // 0059
+            !g_cadence_exit_mode && !g_cadence_jitter_shape && // 0059
+            !g_c23_mode) { // 0079
             settle_frames = run_until_settled(kSettleBound);
         }
         // dcs-triple-deep (0007): 14 s of a steady application, the last 8
@@ -4863,6 +4948,95 @@ int main(int argc, char** argv) {
             g_simulated_render_us = kLightUs;
             cadence_settle_frames = run_until_settled(kSettleBound);
             g_simulated_render_us = 0;
+        }
+        // DCS Control (0079): dcs-cadence-held / -limit / -hitch (see
+        // g_c23_held_mode). The cadences handed over each one's judged
+        // stretch, and whether 1X was reached where the scenario has one.
+        std::array<std::uint32_t, 4> c23_handed{};
+        bool c23_one_seen = false;
+        int c23_frames = 0;
+        if (g_c23_mode) {
+            const auto c23_frame = [&](bool judged) {
+                sequence_succeeded = sequence_succeeded && run_frame(true);
+                const XrDuration handed =
+                    pending.predictedDisplayPeriod / kFakeDisplayPeriod;
+                if (judged && handed >= 1 && handed <= 3) {
+                    ++c23_handed[static_cast<std::size_t>(handed)];
+                }
+                ++c23_frames;
+            };
+            const auto c23_for = [&](int milliseconds, bool judged) {
+                const auto until = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(milliseconds);
+                while (sequence_succeeded && std::chrono::steady_clock::now() < until) {
+                    c23_frame(judged);
+                }
+            };
+            // In 2X's shape first (the session starts inline, at one
+            // period), then light until 1X, twelve seconds at most.
+            const auto c23_until_one = [&] {
+                for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                    c23_frame(false);
+                }
+                const auto until =
+                    std::chrono::steady_clock::now() + std::chrono::seconds(12);
+                while (sequence_succeeded &&
+                       pending.predictedDisplayPeriod != kFakeDisplayPeriod &&
+                       std::chrono::steady_clock::now() < until) {
+                    c23_frame(false);
+                }
+                return pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+            };
+            g_simulated_render_us = 0;
+            if (g_c23_held_mode) {
+                for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                    c23_frame(false);
+                }
+                g_gpu_simulator = std::make_unique<GpuWorkSimulator>();
+                sequence_succeeded = sequence_succeeded && g_gpu_simulator->initialize();
+                g_simulated_render_us = 2'000;
+                g_late_gpu_ms = 8;
+                g_c23_hold_ns.store(30'000'000, std::memory_order_release);
+                c23_for(10'000, false);
+                g_c23_held_long.store(0, std::memory_order_release);
+                c23_for(5'000, true);
+                g_c23_hold_ns.store(0, std::memory_order_release);
+                g_late_gpu_ms = 0;
+                g_simulated_render_us = 0;
+                c23_for(300, false);
+                g_gpu_simulator.reset();
+            } else if (g_c23_limit_mode) {
+                c23_one_seen = c23_until_one();
+                g_cadence_one_light = c23_one_seen;
+                c23_for(1'000, false);
+                g_cadence_one_light = false;
+                // Heavier: 1X is left on the work, three seconds at most.
+                g_simulated_render_us = 11'000;
+                const auto left_by =
+                    std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                while (sequence_succeeded &&
+                       pending.predictedDisplayPeriod == kFakeDisplayPeriod &&
+                       std::chrono::steady_clock::now() < left_by) {
+                    c23_frame(false);
+                }
+                g_c23_skip_every.store(16, std::memory_order_release);
+                c23_for(7'000, false);
+                c23_for(6'000, true);
+                g_c23_skip_every.store(0, std::memory_order_release);
+                g_simulated_render_us = 0;
+                c23_for(500, false);
+            } else {
+                c23_one_seen = c23_until_one();
+                g_cadence_one_light = c23_one_seen;
+                for (int round = 0; sequence_succeeded && round < 3; ++round) {
+                    c23_for(1'900, true);
+                    g_simulated_render_us = 25'000;
+                    c23_frame(true);
+                    g_simulated_render_us = 0;
+                }
+                c23_for(1'000, true);
+                g_cadence_one_light = false;
+            }
         }
         // dcs-cadence-exit / dcs-cadence-jitter (DCS Control, 0059): light
         // until 1X (twelve seconds at most), then the mode's own stretch.
@@ -5528,6 +5702,46 @@ int main(int argc, char** argv) {
                           : g_cadence_close_mode  ? "OpenXR DCS cadence close test passed: "
                                                   : "OpenXR DCS cadence stall test passed: ")
                       << summary.str() << '\n';
+            return EXIT_SUCCESS;
+        }
+        if (g_c23_mode) {
+            // DCS Control (0079): the sequence and the teardown, and the
+            // cadence handed over the judged stretch: four frames in five
+            // at the one XRFG_TEST_C23_EXPECT names (none named: any).
+            char expect_text[8] = {};
+            const DWORD expect_length = GetEnvironmentVariableA(
+                "XRFG_TEST_C23_EXPECT", expect_text, sizeof(expect_text));
+            const int expect = expect_length == 1 ? expect_text[0] - '0' : 0;
+            const std::uint32_t judged =
+                c23_handed[1] + c23_handed[2] + c23_handed[3];
+            const bool share = expect < 1 || expect > 3 ||
+                c23_handed[static_cast<std::size_t>(expect)] * 5 >= judged * 4;
+            const std::uint32_t held_long = static_cast<std::uint32_t>(
+                g_c23_held_long.load(std::memory_order_relaxed));
+            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                violations == 0 && judged >= 100 && share &&
+                (g_c23_held_mode || c23_one_seen) &&
+                g_waited_display_times.empty() && !g_begun_display_time;
+            std::ostringstream summary;
+            summary << "judged frames handed 1/2/3 " << c23_handed[1] << '/'
+                    << c23_handed[2] << '/' << c23_handed[3] << ", expected "
+                    << expect << ", 1X reached " << c23_one_seen
+                    << ", first synthetics held "
+                    << g_c23_held_calls.load(std::memory_order_relaxed)
+                    << " (past their slot in the judged stretch " << held_long
+                    << "), slots the runtime was late with "
+                    << g_c23_skipped.load(std::memory_order_relaxed)
+                    << ", frames " << c23_frames;
+            if (!valid) {
+                std::cerr << "DCS cadence issue-23 validation failed: sequence="
+                          << sequence_succeeded << " teardown=" << teardown_succeeded
+                          << " promoted=" << presenter_seen
+                          << " violations=" << violations << "; " << summary.str()
+                          << '\n';
+                return EXIT_FAILURE;
+            }
+            std::cout << "OpenXR DCS cadence issue-23 test passed: " << summary.str()
+                      << '\n';
             return EXIT_SUCCESS;
         }
         if (g_cadence_mode) {
