@@ -146,6 +146,16 @@ enum class BridgeFlightOperation : std::uint32_t {
     // slots as 2 had; c their episodes at 3) and 17 (2 left for 3 on the
     // work, which ends 16's hold on missed slots; c the p90 work, us).
     // `[ofxr] cadence_accountable=0` turns all three off.
+    // DCS Control (0081): 804, the 2X release offset dropped to zero: it
+    // kept a frame that fits the slots of its cadence behind its count
+    // (xrfg::latency::ReleaseOffsetGuard). a the offset it had, b the
+    // application's own time before this release (its work and its
+    // xrEndFrame), c the slots of its cadence, all in microseconds.
+    // 805, steps of the steering not taken since the last 805 because they
+    // would have put such a frame past its slots (at most one record a
+    // second): a their number, b the longest own time of the last eight
+    // frames, c the offset the last of them would have set, in
+    // microseconds. `[ofxr] release_offset_guard=0` turns both off.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).

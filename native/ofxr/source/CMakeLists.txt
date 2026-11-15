@@ -1149,6 +1149,83 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DFRAME_RECORDS=0"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_frame_records.cmake")
         set_tests_properties(xrfg_layer_frame_records_off PROPERTIES TIMEOUT 120)
+        # DCS Control (0081): the 2X release offset when the application's
+        # frame changes weight, and `[ofxr] release_offset_guard`
+        # (tests/layer_release_offset.cmake, the call chain's
+        # dcs-release-offset; phases as "render us:frames/..."). Fixed 2X.
+        #   return: 12 ms, a burst of 17 ms, 3 ms (the offset is stepped up
+        #   beside the light frame), 12 ms again: the tail of the return is
+        #   clean. return_off: the same with the guard off: it does not act
+        #   (the stuck regime it leaves is printed, not required).
+        #   light: the offset raised by steps on light frames alone, which
+        #   the guard lets through; it is dropped (804) at the return.
+        #   lasting: a burst that stays: nothing is dropped.
+        #   shallow: return with the Smoothness buffer off.
+        # And the guard dropping nothing where the offset works as it is, on
+        # the suite's own scenarios (tests/layer_release_offset_quiet.cmake):
+        # the 2X hold with its late frames, 3X, adaptive cadence at the
+        # shallow depth (0079), and a runtime that holds xrEndFrame with
+        # 0078's lead armed. Pacing tests ("deep_hold", "adaptive" in their
+        # names).
+        set(release_offset_return "12000:300/17000:20/3000:300/12000:600")
+        set(release_offset_cases
+            "return|${release_offset_return}|fixed|adaptive_frame_gen=0"
+            "return_off|${release_offset_return}|off|adaptive_frame_gen=0,release_offset_guard=0"
+            "light|12000:300/7000:100/3000:300/12000:600|dropped|adaptive_frame_gen=0"
+            "lasting|12000:300/17000:600|stays|adaptive_frame_gen=0"
+            "shallow|${release_offset_return}|fixed|adaptive_frame_gen=0,deep_pipeline=0,pipelined_deep_hold=0")
+        foreach(release_offset_case IN LISTS release_offset_cases)
+            string(REPLACE "|" ";" release_offset_fields "${release_offset_case}")
+            list(GET release_offset_fields 0 release_offset_name)
+            list(GET release_offset_fields 1 release_offset_shape)
+            list(GET release_offset_fields 2 release_offset_expect)
+            list(GET release_offset_fields 3 release_offset_keys)
+            add_test(
+                NAME xrfg_layer_release_offset_deep_hold_${release_offset_name}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/release-offset-${release_offset_name}"
+                    "-DSHAPE=${release_offset_shape}"
+                    "-DEXPECT=${release_offset_expect}"
+                    "-DEXTRA_KEYS=${release_offset_keys}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_release_offset.cmake")
+            set_tests_properties(xrfg_layer_release_offset_deep_hold_${release_offset_name}
+                PROPERTIES TIMEOUT 180)
+        endforeach()
+        set(release_offset_quiet_cases
+            "hold|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-"
+            "triple|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1|-"
+            "cadence|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|-|-"
+            "held|dcs-cadence-held|ofxr_bridge_adaptive_cadence_shallow.ini|-|3")
+        foreach(release_offset_case IN LISTS release_offset_quiet_cases)
+            string(REPLACE "|" ";" release_offset_fields "${release_offset_case}")
+            list(GET release_offset_fields 0 release_offset_name)
+            list(GET release_offset_fields 1 release_offset_mode)
+            list(GET release_offset_fields 2 release_offset_ini)
+            list(GET release_offset_fields 3 release_offset_keys)
+            list(GET release_offset_fields 4 release_offset_c23)
+            set(release_offset_arguments "")
+            if(NOT release_offset_keys STREQUAL "-")
+                list(APPEND release_offset_arguments "-DEXTRA_KEYS=${release_offset_keys}")
+            endif()
+            if(NOT release_offset_c23 STREQUAL "-")
+                list(APPEND release_offset_arguments "-DC23_EXPECT=${release_offset_c23}")
+            endif()
+            add_test(
+                NAME xrfg_layer_release_offset_adaptive_quiet_${release_offset_name}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${release_offset_ini}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/release-offset-quiet-${release_offset_name}"
+                    "-DMODE=${release_offset_mode}"
+                    ${release_offset_arguments}
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_release_offset_quiet.cmake")
+            set_tests_properties(xrfg_layer_release_offset_adaptive_quiet_${release_offset_name}
+                PROPERTIES TIMEOUT 180)
+        endforeach()
         # DCS Control (0050): the 2X deeper pipeline's hold on a pipelined
         # presenter (pipelined_deep_hold on and off), and frame generation
         # armed on a thread of its own while the runtime takes 80 ms per

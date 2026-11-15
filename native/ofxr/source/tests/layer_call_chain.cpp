@@ -503,6 +503,12 @@ std::vector<std::pair<float, XrTime>> g_told_by_pose;
 // The flight log is checked by layer_pipelined_deep_hold.cmake.
 bool g_deep_hold_mode = false;
 bool g_deep_hold_expected = false;
+// DCS Control (0081): "dcs-release-offset", dcs-deep-hold's session (fixed
+// 2X, the deeper pipeline) with an application whose frame changes weight:
+// the phases of XRFG_TEST_RELEASE_OFFSET_SHAPE ("render us:frames/..."),
+// each one's first display time printed for layer_release_offset.cmake,
+// which judges the flight log.
+bool g_release_offset_mode = false;
 std::atomic<bool> g_deep_hold_destroy_check{false};
 // dcs-async-arm (0050): dcs-latency's shape with every private swapchain's
 // creation taking g_slow_private_create_ms; with `async_arm=1` in the ini no
@@ -3334,6 +3340,9 @@ int call_chain_main(int argc, char** argv) {
             g_cadence_idle_mode || g_cadence_61_mode; // 0060, 0061
         // DCS Control (0050).
         g_deep_hold_mode = argc == 4 && std::strcmp(argv[3], "dcs-deep-hold") == 0;
+        g_release_offset_mode = // 0081
+            argc == 4 && std::strcmp(argv[3], "dcs-release-offset") == 0;
+        g_deep_hold_mode = g_deep_hold_mode || g_release_offset_mode;
         g_async_arm_mode = argc == 4 && std::strcmp(argv[3], "dcs-async-arm") == 0;
         g_slow_private_create_ms = g_async_arm_mode ? 80 : 0;
     }
@@ -5856,7 +5865,42 @@ int call_chain_main(int argc, char** argv) {
         // (projection_mapping's a).
         std::size_t deep_hold_destroy_from = 0;
         bool deep_hold_swapchain_destroyed = false;
-        if (g_deep_hold_mode) {
+        // dcs-release-offset (0081): see g_release_offset_mode.
+        if (g_release_offset_mode) {
+            char shape[512]{};
+            const DWORD shape_length = GetEnvironmentVariableA(
+                "XRFG_TEST_RELEASE_OFFSET_SHAPE", shape, sizeof(shape));
+            sequence_succeeded = sequence_succeeded && shape_length > 0 &&
+                shape_length < sizeof(shape);
+            int phase_index = 0;
+            for (const char* cursor = shape; sequence_succeeded && *cursor != 0;) {
+                char* after = nullptr;
+                const long render_us = std::strtol(cursor, &after, 10);
+                if (after == cursor || *after != ':') {
+                    sequence_succeeded = false;
+                    break;
+                }
+                cursor = after + 1;
+                const long frames = std::strtol(cursor, &after, 10);
+                if (after == cursor || frames <= 0 || render_us < 0) {
+                    sequence_succeeded = false;
+                    break;
+                }
+                cursor = (*after == ';' || *after == '/') ? after + 1 : after;
+                std::cout << "RELEASE_OFFSET_PHASE" << phase_index++ << "_FROM="
+                          << pending.predictedDisplayTime << '\n';
+                g_simulated_render_us = static_cast<int>(render_us);
+                for (long index = 0; sequence_succeeded && index < frames; ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+            }
+            std::cout << "RELEASE_OFFSET_END=" << pending.predictedDisplayTime << '\n';
+            g_simulated_render_us = 0;
+            // The session's end submits no layers; checked up to here.
+            std::scoped_lock lock(g_end_records_mutex);
+            deep_hold_destroy_from = g_end_records.size();
+        }
+        if (g_deep_hold_mode && !g_release_offset_mode) {
             // The late frames go past the slack the steady ones leave by a
             // few ms, as DCS's +5 ms do past its ~2 ms at 90 Hz. Here the
             // steady frame leaves ~6.5 ms (a steady frame heavy enough to
@@ -6052,7 +6096,8 @@ int call_chain_main(int argc, char** argv) {
                 violations == 0 && g_submission_after_destroy.load() == 0 &&
                 empty == 0 && repeat_overwritten == 0 && synthetic_total > 0 &&
                 arm_bound_kept &&
-                (!g_deep_hold_mode || !g_deep_hold_expected || repeats > 0);
+                (!g_deep_hold_mode || !g_deep_hold_expected ||
+                 g_release_offset_mode || repeats > 0); // 0081
             std::ostringstream summary;
             summary << "sequence=" << sequence_succeeded << " teardown=" << teardown_succeeded
                     << " promoted=" << presenter_seen << " violations=" << violations

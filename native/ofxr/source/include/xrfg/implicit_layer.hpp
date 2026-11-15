@@ -183,6 +183,15 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_cadence_accountable(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0081). `[ofxr] release_offset_guard`: at 2X off SteamVR, the
+// release offset is not stepped to where a frame that fits the slots of its
+// cadence would no longer fit them, and is dropped when it is what keeps
+// such a frame behind its count (xrfg::latency::ReleaseOffsetGuard). On
+// unless set to 0; nothing changes while every hold waits, at 3X, at 1X or
+// under 0078's lead. Read once per session.
+[[nodiscard]] bool read_release_offset_guard(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0007). `[ofxr] diag_vram`: the diagnostic panel shows the
 // GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
 // session.

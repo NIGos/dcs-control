@@ -1800,6 +1800,14 @@ struct SessionState {
     std::atomic<std::uint32_t> leader_late_streak{0};
     xrfg::latency::ReleaseRephase release_rephase;
     bool release_rephase_anchor{};
+    // DCS Control (0081): the 2X release offset judged against the frame it
+    // delays (xrfg::latency::ReleaseOffsetGuard). `[ofxr]
+    // release_offset_guard`, read at the session's creation. Guarded by
+    // presenter_mutex. `release_offset_refused_*`: for record 805.
+    bool release_offset_guard_enabled{};
+    xrfg::latency::ReleaseOffsetGuard release_offset_guard;
+    std::uint32_t release_offset_refused_logged{};
+    std::chrono::steady_clock::time_point release_offset_refused_at{};
     struct LeaderHandOver {
         std::shared_ptr<LeadReadiness> lead;
         xrfg::latency::Nanoseconds handed_ns{};
@@ -6651,6 +6659,9 @@ XrResult layer_create_session_impl(
     // DCS Control (0078): see SessionState::leader_lead_enabled.
     state->leader_lead_enabled = !dispatch->steamvr_runtime &&
         xrfg::implicit_layer::read_leader_lead(current_layer_directory());
+    // DCS Control (0081): see SessionState::release_offset_guard_enabled.
+    state->release_offset_guard_enabled = !dispatch->steamvr_runtime &&
+        xrfg::implicit_layer::read_release_offset_guard(current_layer_directory());
     // DCS Control (0079): see SessionState::cadence_accountable_enabled and
     // test_leader_unwritten.
     state->test_leader_unwritten =
@@ -13691,6 +13702,13 @@ void stop_continuous_presenter(
         std::chrono::nanoseconds release_offset{0};
         std::int64_t steer_phase_us = -1;
         std::int64_t steer_step_us = 0;
+        // DCS Control (0081): see xrfg::latency::ReleaseOffsetGuard.
+        std::int64_t guard_dropped_us = 0;
+        std::int64_t guard_own_us = 0;
+        std::int64_t guard_budget_us = 0;
+        std::uint32_t guard_refused = 0;
+        std::int64_t guard_refused_offset_us = 0;
+        std::int64_t guard_longest_us = 0;
         if (kPresenterFramesPerPair == 1) {
             // DCS Control (0032): adaptive cadence's 1X. The application
             // has one period for its frame; any delay is taken from it.
@@ -13704,6 +13722,34 @@ void stop_continuous_presenter(
             const auto period = std::chrono::nanoseconds(
                 static_cast<std::int64_t>(state->presenter_display_period));
             auto& ring = state->application_completion_phase;
+            // DCS Control (0081): the application's own time since its last
+            // release, and the offset judged on it. Not under the lead (the
+            // offset is not what is slept then).
+            const bool guard = state->release_offset_guard_enabled && !lead_active;
+            const xrfg::latency::Nanoseconds guard_budget =
+                period.count() * static_cast<std::int64_t>(kPresenterFramesPerPair);
+            if (guard) {
+                const xrfg::latency::Nanoseconds own =
+                    state->application_released_at !=
+                            std::chrono::steady_clock::time_point{}
+                        ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              entered - state->application_released_at).count()
+                        : 0;
+                if (own > 0) {
+                    state->release_offset_guard.note(own);
+                }
+                const auto offset_before = state->application_release_offset;
+                if (state->release_offset_guard.observe(
+                        surplus != 0, offset_before.count(), own, guard_budget)) {
+                    state->application_release_offset =
+                        std::chrono::nanoseconds::zero();
+                    // The steering judges frames released without it.
+                    state->application_completion_samples = 0;
+                    guard_dropped_us = offset_before.count() / 1000;
+                    guard_own_us = own / 1000;
+                    guard_budget_us = guard_budget / 1000;
+                }
+            }
             // DCS Control (0078): not while the lead is in force. The
             // application then completes with the real frame before its own
             // still queued, so where that falls against the pop is no
@@ -13743,12 +13789,34 @@ void stop_continuous_presenter(
                     while (step < std::chrono::nanoseconds::zero()) {
                         step += period;
                     }
-                    state->application_release_offset =
+                    // DCS Control (0081): not to where a frame that fits
+                    // its slots would be put past them; the samples stay,
+                    // and the step is taken when the frames allow it.
+                    const auto stepped =
                         (state->application_release_offset + step) % period;
-                    // Judge the next step on frames that felt this one.
-                    state->application_completion_samples = 0;
-                    steer_phase_us = median.count() / 1000;
-                    steer_step_us = step.count() / 1000;
+                    if (guard && !state->release_offset_guard.fits(
+                            stepped.count(), guard_budget)) {
+                        state->release_offset_guard.refused();
+                        const auto refused_now = std::chrono::steady_clock::now();
+                        if (refused_now - state->release_offset_refused_at >=
+                            std::chrono::seconds(1)) {
+                            state->release_offset_refused_at = refused_now;
+                            guard_refused =
+                                state->release_offset_guard.steps_refused -
+                                state->release_offset_refused_logged;
+                            state->release_offset_refused_logged =
+                                state->release_offset_guard.steps_refused;
+                            guard_refused_offset_us = stepped.count() / 1000;
+                            guard_longest_us =
+                                state->release_offset_guard.longest() / 1000;
+                        }
+                    } else {
+                        state->application_release_offset = stepped;
+                        // Judge the next step on frames that felt this one.
+                        state->application_completion_samples = 0;
+                        steer_phase_us = median.count() / 1000;
+                        steer_step_us = step.count() / 1000;
+                    }
                 }
             }
             release_offset = state->application_release_offset;
@@ -13799,6 +13867,24 @@ void stop_continuous_presenter(
                 static_cast<std::uint64_t>(steer_phase_us),
                 static_cast<std::uint64_t>(release_offset.count() / 1000),
                 static_cast<std::uint64_t>(steer_step_us));
+        }
+        // DCS Control (0081): result=804, the release offset dropped;
+        // result=805, steps not taken (see bridge_flight_logger.hpp).
+        if (guard_dropped_us > 0) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::presenter_transition,
+                804,
+                static_cast<std::uint64_t>(guard_dropped_us),
+                static_cast<std::uint64_t>(guard_own_us),
+                static_cast<std::uint64_t>(guard_budget_us));
+        }
+        if (guard_refused != 0) {
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::presenter_transition,
+                805,
+                guard_refused,
+                static_cast<std::uint64_t>(guard_longest_us),
+                static_cast<std::uint64_t>(guard_refused_offset_us));
         }
         // DCS Control (0079): result=802: this hold waited one presenter
         // frame less (ReleaseRephase). a the first synthetics handed over
