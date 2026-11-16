@@ -192,6 +192,9 @@ struct ConfiguredNvidiaOptions {
 // such a frame behind its count (xrfg::latency::ReleaseOffsetGuard). On
 // unless set to 0; nothing changes while every hold waits, at 3X, at 1X or
 // under 0078's lead. Read once per session.
+// With the Smoothness buffer on it also refuses every step that raises the
+// offset while the buffer paces the application (record 805 about once a
+// second): a known limit, see xrfg::latency::ReleaseOffsetGuard.
 [[nodiscard]] bool read_release_offset_guard(
     const std::filesystem::path& module_directory) noexcept;
 
