@@ -2082,6 +2082,18 @@ void test_ini() {
     const bool hud_off = xrfg::implicit_layer::read_hud_symbology(directory);
     require(!hud_missing && hud_on && !hud_off && !xrfg::implicit_layer::read_hud_symbology({}),
         "ini: hud_symbology is 1 on, off otherwise");
+    // DCS Control (0082): and [ofxr] cursor_follow_mouse, off unless 1 (a
+    // key of a detection not yet flown: an ini without it keeps the search
+    // that takes the best score).
+    write("[ofxr]\nsmooth_cursor=1\n");
+    const bool follow_missing = xrfg::implicit_layer::read_cursor_follow_mouse(directory);
+    write("[ofxr]\ncursor_follow_mouse=1\n");
+    const bool follow_on = xrfg::implicit_layer::read_cursor_follow_mouse(directory);
+    write("[ofxr]\ncursor_follow_mouse=0\n");
+    const bool follow_off = xrfg::implicit_layer::read_cursor_follow_mouse(directory);
+    require(!follow_missing && follow_on && !follow_off &&
+            !xrfg::implicit_layer::read_cursor_follow_mouse({}),
+        "ini: cursor_follow_mouse is 1 on, off otherwise");
     // DCS Control (0038): and [ofxr] parallel_eye_synthesis, 0 unless 1.
     const std::uint32_t parallel_missing = xrfg::implicit_layer::read_parallel_eye_synthesis(directory);
     write("[ofxr]\nparallel_eye_synthesis=1\n");

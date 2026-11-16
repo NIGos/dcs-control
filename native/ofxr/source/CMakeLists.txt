@@ -161,6 +161,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     set(XRFG_CURSOR_MOTION_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_motion_shader.hpp")
     set(XRFG_CURSOR_ARGUMENTS_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_arguments_shader.hpp")
     set(XRFG_CURSOR_SEARCH_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_search_shader.hpp")
+    set(XRFG_CURSOR_PICK_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_pick_shader.hpp") # DCS Control (0082)
     set(XRFG_CURSOR_VERIFY_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_verify_shader.hpp")
     set(XRFG_CURSOR_GATE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_gate_shader.hpp")
     set(XRFG_CURSOR_CAPTURE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_capture_shader.hpp")
@@ -356,6 +357,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${XRFG_CURSOR_MOTION_HEADER}"
             "${XRFG_CURSOR_ARGUMENTS_HEADER}"
             "${XRFG_CURSOR_SEARCH_HEADER}"
+            "${XRFG_CURSOR_PICK_HEADER}"
             "${XRFG_CURSOR_VERIFY_HEADER}"
             "${XRFG_CURSOR_GATE_HEADER}"
             "${XRFG_CURSOR_CAPTURE_HEADER}"
@@ -438,6 +440,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_CURSOR_SEARCH_HEADER}" /Vn g_xrfg_cursor_search_shader
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CursorPickCS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_CURSOR_PICK_HEADER}" /Vn g_xrfg_cursor_pick_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CursorVerifyCS
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_CURSOR_VERIFY_HEADER}" /Vn g_xrfg_cursor_verify_shader
@@ -502,6 +508,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_CURSOR_MOTION_HEADER}"
         "${XRFG_CURSOR_ARGUMENTS_HEADER}"
         "${XRFG_CURSOR_SEARCH_HEADER}"
+        "${XRFG_CURSOR_PICK_HEADER}"
         "${XRFG_CURSOR_VERIFY_HEADER}"
         "${XRFG_CURSOR_GATE_HEADER}"
         "${XRFG_CURSOR_CAPTURE_HEADER}"

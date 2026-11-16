@@ -35,6 +35,7 @@
 #include "cursor_capture_shader.hpp"
 #include "cursor_motion_shader.hpp"
 #include "cursor_region_vertex_shader.hpp"
+#include "cursor_pick_shader.hpp" // DCS Control (0082)
 #include "cursor_search_shader.hpp"
 #include "cursor_verify_shader.hpp"
 // DCS Control (0031): the cockpit mask's resample (cockpit_mask.hlsl), and
@@ -548,13 +549,16 @@ constexpr UINT kCursorSamplesPerTemplate = 64;
 constexpr UINT kCursorSampleBase = kD3D12MaxCursorTemplates * kCursorTemplateTexels;
 constexpr UINT kCursorInfoBase =
     kCursorSampleBase + kD3D12MaxCursorTemplates * kCursorSamplesPerTemplate;
-constexpr UINT kCursorTemplateWords = kCursorInfoBase + kD3D12MaxCursorTemplates;
+// DCS Control (0082): then, per template, the mean colour of its opaque
+// texels (smooth_cursor.hlsl, kColourBase).
+constexpr UINT kCursorColourBase = kCursorInfoBase + kD3D12MaxCursorTemplates;
+constexpr UINT kCursorTemplateWords = kCursorColourBase + kD3D12MaxCursorTemplates;
 constexpr UINT kCursorStateWords = 1024;
 // The tiles one detection can visit (smooth_cursor.hlsl kMaxListEntries),
 // each with a candidate per template.
 constexpr UINT kCursorListEntries = 400;
 constexpr UINT kCursorStatsBase = 192;
-constexpr UINT kCursorStatsWords = 13;
+constexpr UINT kCursorStatsWords = 14; // DCS Control (0082): 13 before (kStatPicked)
 static_assert(kCursorStatsWords * sizeof(std::uint32_t) <= 64U); // one slot's readback region
 constexpr UINT kCursorTileSize = 32;
 // (0011) The diagnostic capture's layout (smooth_cursor.hlsl CursorCaptureCS).
@@ -586,6 +590,8 @@ static_assert(sizeof(CursorParameters) == sizeof(UINT) * 52U);
 static_assert(offsetof(CursorParameters, mappings) == sizeof(UINT) * 12U);
 // One table, four root descriptors and the constants.
 static_assert(1U + 2U * 4U + kCursorConstantCount <= 64U);
+// DCS Control (0082): D3D12SmoothCursorOptions::follow_mouse.
+constexpr UINT kCursorFlagFollowMouse = 64U;
 constexpr UINT kCursorFlagLinear = 1U;
 constexpr UINT kCursorFlagPrevious = 2U;
 constexpr UINT kCursorFlagMouseKnown = 4U;
@@ -615,9 +621,17 @@ constexpr UINT kCursorFlagFoveatedFocus = 8U;
 // of the transparent ring around them, weighted 255 and 0 in bits 16-23, and
 // is matched on that shape (info bit 16). A template with fewer than eight
 // opaque texels has a count of 0: it is never matched, but lends its shape.
+// DCS Control (0082), `far_ring` (D3D12SmoothCursorOptions::follow_mouse): a
+// single-colour template's ring is taken three texels out instead of right
+// beside its opaque texels. The game draws the cockpit cursor fatter and
+// softer than its image wherever the image is a near surface's or comes from
+// a coarser layer (bars of 7 to 8 pixels for 5): the ring beside the bars
+// then lands on the bar's skirt and the match fails (0.52-0.64 measured on
+// real frames, 0.87-0.92 with the far ring; 0.97 against 0.99 on the sky).
 [[nodiscard]] std::vector<std::uint32_t> cursor_template_words(
     const std::vector<D3D12CursorTemplate>& templates,
-    std::uint32_t* matchable) {
+    std::uint32_t* matchable,
+    bool far_ring = false) {
     std::vector<std::uint32_t> words(kCursorTemplateWords, 0U);
     std::uint32_t usable = 0;
     const std::size_t count = std::min<std::size_t>(
@@ -634,16 +648,43 @@ constexpr UINT kCursorFlagFoveatedFocus = 8U;
         };
         std::vector<std::uint32_t> opaque;
         std::vector<std::uint32_t> ring;
+        std::vector<std::uint32_t> distant; // (0082) three texels from the nearest opaque one, none nearer
+        std::vector<std::uint32_t> rim;     // (0082) half-transparent, beside an opaque one
+        std::array<std::uint64_t, 3> colour_sum{};
+        const auto opaque_within = [&](int x, int y, int reach) {
+            for (int dy = -reach; dy <= reach; ++dy) {
+                for (int dx = -reach; dx <= reach; ++dx) {
+                    if (alpha(x + dx, y + dy) >= 192U) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
         for (std::uint32_t texel = 0; texel < kCursorTemplateTexels; ++texel) {
             const int x = static_cast<int>(texel % kSize);
             const int y = static_cast<int>(texel / kSize);
             if (alpha(x, y) >= 192U) {
                 opaque.push_back(texel);
+                colour_sum[0] += texels[texel] & 0xffU;
+                colour_sum[1] += (texels[texel] >> 8U) & 0xffU;
+                colour_sum[2] += (texels[texel] >> 16U) & 0xffU;
             } else if (alpha(x, y) == 0U &&
                        (alpha(x - 1, y) >= 192U || alpha(x + 1, y) >= 192U ||
                         alpha(x, y - 1) >= 192U || alpha(x, y + 1) >= 192U)) {
                 ring.push_back(texel);
+            } else if (far_ring && alpha(x, y) == 0U && opaque_within(x, y, 3) && !opaque_within(x, y, 2)) {
+                distant.push_back(texel);
+            } else if (far_ring && alpha(x, y) != 0U &&
+                       (alpha(x - 1, y) >= 192U || alpha(x + 1, y) >= 192U ||
+                        alpha(x, y - 1) >= 192U || alpha(x, y + 1) >= 192U)) {
+                rim.push_back(texel);
             }
+        }
+        if (!opaque.empty()) {
+            const std::uint64_t n = opaque.size();
+            words[kCursorColourBase + index] = static_cast<std::uint32_t>(
+                (colour_sum[0] / n) | ((colour_sum[1] / n) << 8U) | ((colour_sum[2] / n) << 16U));
         }
         const auto spread_out = [](const std::vector<std::uint32_t>& from, std::size_t wanted) {
             std::vector<std::uint32_t> chosen;
@@ -668,6 +709,21 @@ constexpr UINT kCursorFlagFoveatedFocus = 8U;
         const bool contrast = inner.size() >= 8U &&
             sum_squares - n * mean * mean >= n * 4.0e-3F;
         const bool shape = !contrast && opaque.size() >= 8U && ring.size() >= 8U;
+        // (0082) The far ring cannot tell the sprite's size: a template steps
+        // too small, laid inside a cross, has its ring on the background as
+        // the right one has (0.99 at step 2.0 for a cross of step 2.52: the
+        // redraw then moved a cross with its arms cut short). The image's
+        // own half-transparent rim texels (the yellow cross's dark end caps)
+        // are what lies right beyond the sprite: up to eight of them are
+        // sampled too, marked with weight 1. They take no part in the match
+        // (as ring samples they cost a soft cross 0.1 of its score); they
+        // say whether the template is too small: then they lie on the sprite
+        // (smooth_cursor.hlsl, follow_score's `undersize`).
+        std::size_t rim_samples = 0;
+        if (shape && distant.size() >= 8U) {
+            ring = distant;
+            rim_samples = std::min<std::size_t>(rim.size(), 8U);
+        }
         // (texel, weight) pairs in raster order, then the even ones first.
         std::vector<std::pair<std::uint32_t, std::uint32_t>> chosen;
         if (contrast) {
@@ -677,6 +733,9 @@ constexpr UINT kCursorFlagFoveatedFocus = 8U;
         } else if (shape) {
             for (const std::uint32_t texel : spread_out(opaque, 40U)) {
                 chosen.emplace_back(texel, 255U);
+            }
+            for (const std::uint32_t texel : spread_out(rim, rim_samples)) {
+                chosen.emplace_back(texel, 1U);
             }
             for (const std::uint32_t texel :
                  spread_out(ring, kCursorSamplesPerTemplate - chosen.size())) {
@@ -777,6 +836,17 @@ void write_cursor_capture_files(
                     "%s: status %u at %d,%d template %u scale step %u score %.3f look-alike %.3f mode %u\n",
                     frame == 0 ? "previous" : "current", entry[0], static_cast<std::int32_t>(entry[1]),
                     static_cast<std::int32_t>(entry[2]), entry[3], entry[4], score, second, entry[9]);
+                text += line;
+            }
+            if ((words[5] & 64U) != 0U) { // DCS Control (0082): the gate's record
+                float record[12]{};
+                float fat = 0.0F;
+                std::memcpy(&fat, words + 12, sizeof(fat));
+                std::memcpy(record, words + 52, sizeof(record));
+                std::snprintf(line, sizeof(line),
+                    "record: redraw %u from %.1f,%.1f to %.1f,%.1f scale %.3f %.3f colour %.3f %.3f %.3f held %.2f\n",
+                    words[52], record[1], record[2], record[3], record[4], record[7], record[8],
+                    record[9], record[10], record[11], fat);
                 text += line;
             }
             HANDLE handle = CreateFileW((directory / (stem + L"-info.txt")).c_str(),
@@ -2043,6 +2113,8 @@ struct D3D12FrameSynthesizer::Impl {
     ComPtr<ID3D12PipelineState> cursor_composite_pipeline;
     bool cursor_enabled{};
     UINT cursor_template_count{};
+    bool cursor_follow_mouse{}; // DCS Control (0082)
+    ComPtr<ID3D12PipelineState> cursor_pick_pipeline;
     UINT cursor_tiles_x{};
     UINT cursor_tiles_y{};
     std::uint32_t cursor_active_milliseconds{5000};
@@ -3340,6 +3412,10 @@ struct D3D12FrameSynthesizer::Impl {
             result = pipeline(g_xrfg_cursor_verify_shader,
                 sizeof(g_xrfg_cursor_verify_shader), &cursor_verify_pipeline);
         }
+        if (SUCCEEDED(result)) { // DCS Control (0082)
+            result = pipeline(g_xrfg_cursor_pick_shader,
+                sizeof(g_xrfg_cursor_pick_shader), &cursor_pick_pipeline);
+        }
         if (SUCCEEDED(result)) {
             result = pipeline(g_xrfg_cursor_gate_shader,
                 sizeof(g_xrfg_cursor_gate_shader), &cursor_gate_pipeline);
@@ -3440,7 +3516,7 @@ struct D3D12FrameSynthesizer::Impl {
         try {
             std::uint32_t matchable = 0;
             const std::vector<std::uint32_t> words =
-                cursor_template_words(options.templates, &matchable);
+                cursor_template_words(options.templates, &matchable, options.follow_mouse);
             const UINT node_mask = queue->GetDesc().NodeMask;
             HRESULT result = create_cursor_pipelines(node_mask);
             if (FAILED(result)) {
@@ -3559,6 +3635,7 @@ struct D3D12FrameSynthesizer::Impl {
             cursor_tiles_y = tiles_y;
             cursor_template_count = static_cast<UINT>(options.templates.size());
             cursor_active_milliseconds = options.active_milliseconds;
+            cursor_follow_mouse = options.follow_mouse; // DCS Control (0082)
             cursor_stats = {};
             cursor_stats.templates = cursor_template_count;
             cursor_stats.matchable_templates = matchable;
@@ -4189,7 +4266,8 @@ struct D3D12FrameSynthesizer::Impl {
                                 std::array<float, 2> mouse) {
             parameters.entry_index = entry;
             parameters.track_index = track;
-            parameters.flags = base_flags | (previous ? kCursorFlagPrevious : 0U);
+            parameters.flags = base_flags | (previous ? kCursorFlagPrevious : 0U) |
+                (cursor_follow_mouse ? kCursorFlagFollowMouse : 0U); // DCS Control (0082)
             parameters.mouse_delta = mouse;
             list->SetComputeRoot32BitConstants(5, kCursorConstantCount, &parameters, 0);
             list->SetPipelineState(cursor_begin_pipeline.Get());
@@ -4206,6 +4284,12 @@ struct D3D12FrameSynthesizer::Impl {
             list->ExecuteIndirect(cursor_dispatch_signature.Get(), 1,
                 cursor_arguments.Get(), sizeof(D3D12_DISPATCH_ARGUMENTS), nullptr, 0);
             list->ResourceBarrier(static_cast<UINT>(from_arguments.size()), from_arguments.data());
+            // DCS Control (0082): which candidate the verification takes.
+            if (cursor_follow_mouse) {
+                list->SetPipelineState(cursor_pick_pipeline.Get());
+                list->Dispatch(1, 1, view_count);
+                list->ResourceBarrier(static_cast<UINT>(uav.size()), uav.data());
+            }
             list->SetPipelineState(cursor_verify_pipeline.Get());
             list->Dispatch(1, 1, view_count);
             list->ResourceBarrier(static_cast<UINT>(uav.size()), uav.data());
@@ -4219,7 +4303,7 @@ struct D3D12FrameSynthesizer::Impl {
             cursor_plan.mouse_delta);
         parameters.entry_index = cursor_plan.current_entry;
         parameters.track_index = cursor_plan.previous_entry;
-        parameters.flags = base_flags;
+        parameters.flags = base_flags | (cursor_follow_mouse ? kCursorFlagFollowMouse : 0U); // 0082: the gate too
         parameters.mouse_delta = cursor_plan.mouse_delta;
         list->SetComputeRoot32BitConstants(5, kCursorConstantCount, &parameters, 0);
         list->SetPipelineState(cursor_gate_pipeline.Get());
@@ -4302,6 +4386,7 @@ struct D3D12FrameSynthesizer::Impl {
                 cursor_stats.weak_score_milli = values[10];
                 cursor_stats.weak_scale_steps = values[11];
                 cursor_stats.last_weak = values[12];
+                cursor_stats.picked = values[13]; // DCS Control (0082)
             }
         }
         slot.cursor_order = 0;
@@ -4409,6 +4494,15 @@ struct D3D12FrameSynthesizer::Impl {
                 ? c.weak_scale_steps - l.weak_scale_steps : 0U;
             bridge_flight_logger().event(BridgeFlightOperation::smooth_cursor, 3,
                 score_sum / weak, step_sum * 100U / weak, c.last_weak);
+        }
+        // DCS Control (0082): result=7, once a second while it acts: a= the
+        // frame-views where the candidate that moves with the mouse was not
+        // the one with the best score (`[ofxr] cursor_follow_mouse`), b= the
+        // pairs the gate judged | drew << 16 in the same second.
+        if (cursor_follow_mouse && c.picked != l.picked) {
+            bridge_flight_logger().event(BridgeFlightOperation::smooth_cursor, 7,
+                static_cast<std::uint64_t>(c.picked - l.picked),
+                field(c.pairs, l.pairs) | (field(c.drawn, l.drawn) << 16U), 0);
         }
         cursor_logged = cursor_stats;
     }

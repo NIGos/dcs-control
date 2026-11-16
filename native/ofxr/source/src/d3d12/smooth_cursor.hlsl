@@ -36,6 +36,10 @@
 // synthesis reads, and the running counters are copied to a readback buffer
 // that is read when the work slot is reused.
 
+// DCS Control (0082): the verification's 1024 threads with follow_score are
+// past the compiler's register guideline (X4714, a performance note).
+#pragma warning(disable: 4714)
+
 Texture2DArray<float4> PreviousFrame : register(t0);
 Texture2DArray<float4> CurrentFrame : register(t1);
 StructuredBuffer<uint> CursorTemplates : register(t2);
@@ -85,6 +89,9 @@ static const uint kSamplesPerTemplate = 64;
 static const uint kCoarseSamples = 32;
 static const uint kSampleBase = kMaxTemplates * kTemplateTexels;
 static const uint kInfoBase = kSampleBase + kMaxTemplates * kSamplesPerTemplate;
+// DCS Control (0082): per template, the mean colour of its opaque texels
+// (bytes, red low), for follow_score.
+static const uint kColourBase = kInfoBase + kMaxTemplates;
 
 static const uint kEntryStride = 32;
 static const uint kEntryStatus = 0;
@@ -102,6 +109,26 @@ static const uint kEntryWindowY0 = 11;
 static const uint kEntryWindowX1 = 12;
 static const uint kEntryWindowY1 = 13;
 static const uint kEntryOverflow = 14;
+// DCS Control (0082): where the cursor is expected in this frame (the last
+// match moved as the mouse moved), for CursorPickCS; valid when kEntryExpected
+// is not 0.
+static const uint kEntryExpectedX = 15;
+static const uint kEntryExpectedY = 16;
+static const uint kEntryExpected = 17;
+// DCS Control (0082): the mean colour the frame holds under a single-colour
+// template's opaque samples at the match (three floats; CursorVerifyCS), for
+// the redraw's soft edge (the gate copies it into its record, words 9-11).
+static const uint kEntryColour = 18;
+// DCS Control (0082): the match's size as the refinement measured it, as a
+// scale (a float; 0: the step's own). Between two steps for a sprite that is
+// (the cockpit cross in a focus layer's image: 3.0, steps 2.52 and 3.17).
+static const uint kEntryFine = 21;
+// DCS Control (0082): how much of the match the other frame of the pair holds
+// at the same place (a float, 0 to 1): the share of the image's opaque
+// samples where the other frame's pixel has the sprite's colour too. High:
+// the sprite hardly left its place (see CursorGateCS, left_to_flow).
+static const uint kEntryHeld = 22;
+static const float kHeldByFlow = 0.6;
 
 static const uint kStatusNone = 0;
 static const uint kStatusFound = 1;
@@ -113,7 +140,25 @@ static const uint kModeTrack = 1;
 static const uint kModeAcquire = 2;
 
 static const uint kLearnBase = 128;     // per view: gain x, gain y, known, refusals (0042)
+// DCS Control (0082), with the key, words 4-7 of a view's eight: the mouse's
+// and the match's movement summed over the accepted pairs since the gain was
+// last learned from them (x, y each), for a mouse that moves a pixel or two a
+// frame (CursorGateCS).
 static const uint kStereoBase = 144;    // learned vertical offset, known
+// DCS Control (0082), with the key, per view, 6 (CursorGateCS writes them):
+// how many more refused pairs the last accepted match stays "where the
+// cursor is"; how far the mouse has travelled while the match stood still;
+// where the cursor is believed to be (the last accepted match, moved on by
+// the mouse through the learned gain while pairs are refused: the tracking
+// follows the mouse, not whatever was matched last), x and y; a spare; and
+// its scale step.
+static const uint kConfirmBase = 146;
+static const uint kConfirmStride = 6;
+static const uint kConfirmPairs = 8;
+// ... and per view, 4: the tiles listed for each of the first four templates'
+// colour (CursorMotionCS).
+static const uint kHotClassBase = 240;
+static const uint kMaxClassTiles = 16;
 static const uint kCompositeBase = 160; // per view, 16
 // Foveated layers, round 4: per view, 16: the gate's record as tangents
 // (written only with Flags bit 3, read only by CursorImportCS).
@@ -135,6 +180,9 @@ static const uint kStatTracked = 9;
 static const uint kStatScoreSum = 10;
 static const uint kStatScaleSum = 11;
 static const uint kStatLastWeak = 12;
+// DCS Control (0082): frame-views where CursorPickCS chose another candidate
+// than the search's best score.
+static const uint kStatPicked = 13;
 // The tiles the search visits: (view << 16) | tile.
 static const uint kListCount = 256;
 static const uint kListEntries = 260;
@@ -160,6 +208,13 @@ static const float kAcceptScore = 0.72;
 static const float kAcceptMargin = 0.15;
 static const float kTrackScore = 0.6;
 static const float kCandidateScore = 0.3;
+// DCS Control (0082), with the key: what a larger scale step is preferred by
+// when two score alike, per step, in the search (CursorSearchCS) and in the
+// refinement on every sample (CursorVerifyCS).
+static const float kStepBias = 0.012;
+static const float kRefineStepBias = 0.03;
+// ... and what a step loses whose rim samples lie wholly on the sprite.
+static const float kUndersize = 0.3;
 
 #define ViewCount (ViewInfo & 0xffu)
 
@@ -277,12 +332,24 @@ float luma(float3 colour) {
     return dot(colour, float3(0.2126, 0.7152, 0.0722));
 }
 
+// DCS Control (0082): one pixel of either frame of the pair.
+float4 frame_colour(int2 pixel, uint slice, bool previous) {
+    float4 colour;
+    if (previous) {
+        colour = PreviousFrame.Load(int4(pixel, int(slice), 0));
+    } else {
+        colour = CurrentFrame.Load(int4(pixel, int(slice), 0));
+    }
+    return colour;
+}
+
+float cursor_scale(uint index) {
+    return kScales[min(index, kScaleCount - 1u)];
+}
+
 float frame_luma(int2 pixel, uint slice) {
     int2 bounded = clamp(pixel, int2(0, 0), int2(int(Width) - 1, int(Height) - 1));
-    float4 colour = detecting_previous()
-        ? PreviousFrame.Load(int4(bounded, int(slice), 0))
-        : CurrentFrame.Load(int4(bounded, int(slice), 0));
-    return luma(colour.rgb);
+    return luma(frame_colour(bounded, slice, detecting_previous()).rgb);
 }
 
 // The frame this pass searches against the other one brought into its
@@ -364,6 +431,8 @@ groupshared float gs_score[1024];
 groupshared uint gs_position[1024];
 groupshared uint gs_meta[1024];
 groupshared uint gs_flag;
+groupshared uint gs_class[4]; // DCS Control (0082), CursorMotionCS
+groupshared float gs_raw[128]; // DCS Control (0082), CursorVerifyCS: the refinement's own scores
 groupshared uint gs_shape;
 groupshared uint gs_mode;
 groupshared uint gs_view;
@@ -504,6 +573,24 @@ void append_tile(uint view, uint tile) {
     }
 }
 
+// The mean colour of a template's opaque texels (cursor_template_words), as
+// the frames are read.
+float3 template_mean_colour(uint template_index) {
+    uint rgba = CursorTemplates[kColourBase + min(template_index, kMaxTemplates - 1u)];
+    float3 colour = float3(
+        float(rgba & 0xffu),
+        float((rgba >> 8) & 0xffu),
+        float((rgba >> 16) & 0xffu)) / 255.0;
+    if ((Flags & 1u) != 0u) {
+        colour = float3(srgb_to_linear(colour.r), srgb_to_linear(colour.g), srgb_to_linear(colour.b));
+    }
+    return colour;
+}
+
+float3 chromaticity(float3 colour) {
+    return colour / max(colour.r + colour.g + colour.b, 1.0e-4);
+}
+
 [numthreads(1, 1, 1)]
 void CursorBeginCS() {
     CursorState[kListCount] = 0u;
@@ -516,19 +603,41 @@ void CursorBeginCS() {
         CursorState[entry + kEntryOverflow] = 0u;
         CursorState[entry + kEntryScore] = asuint(0.0);
         CursorState[entry + kEntrySecond] = asuint(0.0);
+        CursorState[entry + kEntryExpected] = 0u; // DCS Control (0082)
         uint mode = kModeAcquire;
         float4 rect = view_rect(view);
         int2 rect_min = int2(rect.xy);
         int2 window_min = rect_min;
         int2 window_max = int2(rect.xy + rect.zw);
+        // DCS Control (0082), Flags bit 6: a view whose cursor the gate
+        // accepted lately is tracked from where the cursor is believed to
+        // be, whatever the other frame's detection held.
+        bool believed = false;
+        uint left = 0u;
+        [branch] if ((Flags & 64u) != 0u) {
+            uint confirm = kConfirmBase + view * kConfirmStride;
+            left = CursorState[confirm];
+            believed = left != 0u && TrackIndex < 2u;
+            for (uint hot_class = 0; hot_class < 4u; ++hot_class) {
+                CursorState[kHotClassBase + view * 4u + hot_class] = 0u;
+            }
+        }
         if (TrackIndex < 2u) {
             uint other = entry_base(TrackIndex, view);
-            if (CursorState[other + kEntryStatus] == kStatusFound &&
-                asfloat(CursorState[other + kEntryScore]) >= kTrackScore) {
+            // (0082: with the key a match the gate has not accepted is tracked
+            // from only at the gate's own bar; a weaker one - a wrong step, a
+            // look-alike - kept the search at its place and its step.)
+            float track_score = (Flags & 64u) != 0u ? kAcceptScore : kTrackScore;
+            if (believed || (CursorState[other + kEntryStatus] == kStatusFound &&
+                asfloat(CursorState[other + kEntryScore]) >= track_score)) {
                 mode = kModeTrack;
                 float2 centre = float2(
                     float(asint(CursorState[other + kEntryX])),
                     float(asint(CursorState[other + kEntryY])));
+                if (believed) {
+                    uint confirm = kConfirmBase + view * kConfirmStride;
+                    centre = float2(asfloat(CursorState[confirm + 2u]), asfloat(CursorState[confirm + 3u]));
+                }
                 // Only the frames' own image rectangles differ between the
                 // two (double-wide views); the cursor is view-locked.
                 float4 other_rect = detecting_previous()
@@ -547,16 +656,32 @@ void CursorBeginCS() {
                 }
                 float radius = 72.0;
                 uint learn = kLearnBase + view * 8u;
-                if ((Flags & 4u) != 0u && CursorState[learn + 2u] != 0u) {
+                // (0082: the believed place is the current frame's of the
+                // last pair; a pass over the previous frame adds nothing.)
+                if ((Flags & 4u) != 0u && CursorState[learn + 2u] != 0u && !(believed && detecting_previous())) {
                     float2 predicted = MouseDelta * float2(
                         asfloat(CursorState[learn]), asfloat(CursorState[learn + 1u]));
                     centre += predicted;
                     radius = 24.0 + 0.35 * length(predicted);
                 }
+                if (believed) {
+                    // Less sure with every refused pair since.
+                    radius += 6.0 * float(kConfirmPairs - min(left, kConfirmPairs));
+                }
                 radius = min(radius, 192.0);
+                // DCS Control (0082): for CursorPickCS.
+                CursorState[entry + kEntryExpectedX] = asuint(centre.x);
+                CursorState[entry + kEntryExpectedY] = asuint(centre.y);
+                // ... of a track the gate accepted lately. Without that the
+                // place of the last match is no evidence: a look-alike taken
+                // once would be preferred to the cursor for good (measured:
+                // a scene detail at 0.61-0.66 held against the cross at 0.95).
+                CursorState[entry + kEntryExpected] = believed ? 1u : 0u;
                 window_min = max(window_min, int2(floor(centre - radius)));
                 window_max = min(window_max, int2(ceil(centre + radius)) + 1);
-                CursorState[entry + kEntryScale] = CursorState[other + kEntryScale];
+                CursorState[entry + kEntryScale] = believed
+                    ? CursorState[kConfirmBase + view * kConfirmStride + 5u]
+                    : CursorState[other + kEntryScale];
                 // The tiles of candidate positions the window touches.
                 if (all(window_max > window_min)) {
                     uint2 first = uint2(window_min - rect_min) / 32u;
@@ -569,7 +694,11 @@ void CursorBeginCS() {
                 }
             }
         }
-        acquiring = acquiring || mode == kModeAcquire;
+        // DCS Control (0082), Flags bit 6: the motion pass runs for a
+        // tracked view too, unless the cursor's place is believed: what
+        // moved elsewhere in the frame is then a candidate beside what
+        // stands in the window (see CursorPickCS).
+        acquiring = acquiring || mode == kModeAcquire || ((Flags & 64u) != 0u && !believed);
         CursorState[entry + kEntryMode] = mode;
         CursorState[entry + kEntryWindowX0] = asuint(window_min.x);
         CursorState[entry + kEntryWindowY0] = asuint(window_min.y);
@@ -597,9 +726,15 @@ void CursorMotionCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
     int2 tile_origin = int2(rect.xy) + int2(group_id.xy) * 32;
     if (thread_index == 0u) {
         bool wanted = group_id.z < ViewCount && all(tile_origin < rect_max) &&
-            CursorState[entry + kEntryMode] == kModeAcquire;
+            (CursorState[entry + kEntryMode] == kModeAcquire ||
+             ((Flags & 64u) != 0u && CursorState[entry + kEntryMode] == kModeTrack &&
+              CursorState[entry + kEntryExpected] == 0u)); // 0082
         gs_mode = wanted ? kModeAcquire : kModeOff;
         gs_flag = 0u;
+        gs_class[0] = 0u;
+        gs_class[1] = 0u;
+        gs_class[2] = 0u;
+        gs_class[3] = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
     if (gs_mode == kModeOff) {
@@ -611,17 +746,52 @@ void CursorMotionCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
         int2 p = tile_origin + int2(int(s % 16u), int(s / 16u)) * 4;
         if (all(p < rect_max) && temporal_difference(p, view) > kHotDifference) {
             ++local;
+            // DCS Control (0082), Flags bit 6: what changed here has the
+            // colour of one of the first four templates, if single-coloured.
+            [branch] if ((Flags & 64u) != 0u) {
+                float3 here = chromaticity(frame_colour(p, view_slice(view), detecting_previous()).rgb);
+                for (uint k = 0; k < min(TemplateCount, 4u); ++k) {
+                    float3 apart = abs(here - chromaticity(template_mean_colour(k)));
+                    if (template_is_shape(k) && apart.r + apart.g + apart.b <= 0.3) {
+                        InterlockedAdd(gs_class[k], 1u);
+                    }
+                }
+            }
         }
     }
     InterlockedAdd(gs_flag, local);
     GroupMemoryBarrierWithGroupSync();
     if (thread_index == 0u && gs_flag >= kHotSamples) {
-        uint order = kMaxHotTiles;
-        InterlockedAdd(CursorState[entry + kEntryHot], 1u, order);
-        if (order < kMaxHotTiles) {
-            append_tile(view, group_id.y * TilesX + group_id.x);
+        // DCS Control (0082). At most kMaxHotTiles tiles are searched, and
+        // which of the tiles that changed is a matter of dispatch order:
+        // over terrain that moves past, and beside a HUD, the cursor's own
+        // tile was often not among them, and the search then took the best
+        // of what was. A tile where something of a single-colour template's
+        // own colour changed is listed apart, under that colour's own limit:
+        // a yellow cross is found among any number of changing tiles that
+        // are not yellow.
+        uint hot_class = 4u;
+        [branch] if ((Flags & 64u) != 0u) {
+            for (uint k = 0; k < 4u; ++k) {
+                if (hot_class == 4u && gs_class[k] >= 2u) {
+                    hot_class = k;
+                }
+            }
+        }
+        if (hot_class < 4u) {
+            uint class_order = kMaxClassTiles;
+            InterlockedAdd(CursorState[kHotClassBase + view * 4u + hot_class], 1u, class_order);
+            if (class_order < kMaxClassTiles) {
+                append_tile(view, group_id.y * TilesX + group_id.x);
+            }
         } else {
-            CursorState[entry + kEntryOverflow] = 1u;
+            uint order = kMaxHotTiles;
+            InterlockedAdd(CursorState[entry + kEntryHot], 1u, order);
+            if (order < kMaxHotTiles) {
+                append_tile(view, group_id.y * TilesX + group_id.x);
+            } else {
+                CursorState[entry + kEntryOverflow] = 1u;
+            }
         }
     }
 }
@@ -633,6 +803,10 @@ void CursorArgumentsCS() {
     CursorArguments[4] = count != 0u ? max(TemplateCount, 1u) : 1u;
     CursorArguments[5] = 1u;
 }
+
+// DCS Control (0082): see CursorPickCS.
+float follow_score(uint template_index, int2 position, float scale, uint slice, bool previous,
+    uint count, bool footprint, out float undersize);
 
 // One group per listed tile and template: every coarse candidate position
 // of the tile (every second pixel, one per thread), at the tracked scale or
@@ -663,6 +837,13 @@ void CursorSearchCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
     int2 tile_origin = gs_origin;
     int2 window_min = gs_window.xy;
     int2 window_max = gs_window.zw;
+    // DCS Control (0082): a tracked view also searches the tiles where
+    // something moved, which lie outside its window.
+    [branch] if ((Flags & 64u) != 0u) {
+        float4 whole = view_rect(view);
+        window_min = int2(whole.xy);
+        window_max = int2(whole.xy + whole.zw);
+    }
     uint scale_first = mode == kModeTrack ? gs_scale : 0u;
     uint scale_last = mode == kModeTrack ? gs_scale : kScaleCount - 1u;
     uint slice = view_slice(view);
@@ -675,6 +856,7 @@ void CursorSearchCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
     float template_spread = 0.0;
     template_statistics(count, template_mean, template_spread);
     float best = -2.0;
+    float best_held = 0.0; // (0082)
     uint best_position = 0u;
     int2 position = tile_origin + int2(int(thread_index % 16u), int(thread_index / 16u)) * 2;
     bool inside = mode != kModeOff && template_index < TemplateCount && template_spread > 0.0 &&
@@ -685,7 +867,24 @@ void CursorSearchCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
             float scale = kScales[scale_index];
             int extent = int(ceil(float(kTemplateSize) * scale));
             if (all(position + extent <= rect_max)) {
-                float score = correlation(position, scale, slice, count, template_mean, template_spread);
+                float score = 0.0;
+                [branch] if ((Flags & 64u) != 0u) { // DCS Control (0082)
+                    float undersize = 0.0;
+                    score = follow_score(template_index, position, scale, slice, detecting_previous(), count,
+                        false, undersize);
+                    // Which step: a single-colour sprite matches a template
+                    // laid inside it, steps too small, as well as its own
+                    // (measured: 0.91 at step 4 for a cross of step 8, 0.92;
+                    // never one too large), and the redraw then moved only
+                    // the sprite's middle. So a step whose rim samples lie
+                    // on the sprite loses by that, and of steps that score
+                    // alike the larger is taken. How sure the match is, is
+                    // another matter: the best score of all its steps.
+                    best_held = max(best_held, score);
+                    score += kStepBias * float(scale_index) - kUndersize * undersize;
+                } else {
+                    score = correlation(position, scale, slice, count, template_mean, template_spread);
+                }
                 if (score > best) {
                     best = score;
                     best_scale = scale_index;
@@ -693,6 +892,9 @@ void CursorSearchCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
             }
         }
         best_position = uint(position.x) | (uint(position.y) << 16);
+    }
+    [branch] if ((Flags & 64u) != 0u && inside && best > -2.0) {
+        best = best_held; // (0082) the score itself again
     }
     gs_score[thread_index] = best;
     gs_position[thread_index] = best_position;
@@ -713,6 +915,265 @@ void CursorSearchCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
         uint quantised = uint(saturate(gs_score[0]) * 65535.0);
         InterlockedMax(CursorState[entry_base(EntryIndex, view) + kEntryKey],
             (quantised << 16) | (slot & 0xffffu));
+    }
+}
+
+// DCS Control (0082), `[ofxr] cursor_follow_mouse` (Flags bit 6): which of
+// the search's candidates is the cursor. Between the search and the
+// verification, one group per view.
+//
+// The search keeps one candidate per listed tile and template and the
+// verification took the one with the best score. With a HUD in view dozens
+// of small bright structures match the cockpit cursor's dot at 0.70 to 0.76,
+// and one of them, taken once, was then tracked for a whole flight 300 to
+// 450 pixels from the cursor (984 pairs judged, 78 drawn): the best score is
+// not what tells the cursor from the scene. What does is that the cursor
+// moves with the mouse and the scene does not:
+//  - a candidate that scores the same at the same place in the OTHER frame
+//    of the pair while the mouse moved stands still: a look-alike (the
+//    cockpit, a HUD symbol; a symbol that moves with the head does not move
+//    with the mouse either, and is then where the last match was not
+//    expected);
+//  - a candidate near where the last match is expected (it moved as the
+//    mouse moved, through the learned gain: CursorBeginCS) is the cursor
+//    again, before a better-scoring one elsewhere.
+// With a still mouse there is no such evidence and nothing is held against
+// a candidate that stands still: the one where the cursor was expected
+// keeps the lock. Every candidate is scored anew here on the coarse
+// samples, in this frame and, when the mouse moved, in the other one.
+//
+// The score itself is the other half (follow_score, used by the search, this
+// pass and the verification with the key). Measured on real frames of the
+// cockpit cursor (the yellow cross, both modes):
+//  - the game draws the cross fat and soft over a near panel and wherever
+//    the image comes from the periphery (bars 7 to 8 pixels where the
+//    template's are 5): the ring of transparent texels right beside the bars
+//    lands on the bar's skirt and the shape match falls to 0.52-0.64, under
+//    the bar in every frame. With the key a shape template's ring is sampled
+//    three texels out (cursor_template_words): 0.87-0.92 there, 0.99 on the
+//    sky;
+//  - over the HUD the ring lands on bright green symbology and brightness
+//    alone gives 0.75-0.9. A single-colour template is therefore also
+//    matched on its own colour: each sample's value along the template's
+//    colour against neutral (its chromaticity minus a third: no colour is
+//    written here, a green template gets a green axis), signed, so only a
+//    sprite MORE of that colour than its surroundings matches. The better of
+//    the two matches counts: where colour says nothing (a scene of one hue,
+//    a grey template) the brightness match stands as before;
+//  - every template's match is checked for the template's colour (as the
+//    verification already did for shape templates): the dot image (149),
+//    matched on the brightness inside an 8-texel disc, otherwise scores 0.85
+//    to 0.94 on any soft bright blob - HUD digits above all.
+static const float kPickStill = 0.05;        // "the same score" in the other frame
+static const float kPickStillPenalty = 0.25;
+static const float kPickNear = 0.3;          // at the expected place, falling to 0 at kPickReach
+static const float kPickReach = 96.0;
+static const float kPickHere = 16.0;         // "where the cursor is expected"
+
+float3 pick_rgb(int2 pixel, uint slice, bool previous) {
+    int2 bounded = clamp(pixel, int2(0, 0), int2(int(Width) - 1, int(Height) - 1));
+    return frame_colour(bounded, slice, previous).rgb;
+}
+
+float zero_mean_correlation(float n, float sum, float sum_squares, float cross_sum,
+    float template_sum, float template_squares, float least_spread) {
+    float mean = sum / n;
+    float template_mean = template_sum / n;
+    float spread = sum_squares - n * mean * mean;
+    float template_spread = template_squares - n * template_mean * template_mean;
+    bool structured = n >= 8.0 && spread >= n * least_spread && template_spread >= n * 4.0e-3;
+    return structured
+        ? (cross_sum - n * mean * template_mean) * rsqrt(max(spread * template_spread, 1.0e-12))
+        : 0.0;
+}
+
+// With the key: template `template_index`'s first `count` samples against
+// either frame at `position` (the template box's top-left) and `scale`; see
+// above. `footprint`: each texel by its first and last pixel, as
+// footprint_correlation.
+// `undersize`: 0 to 1, how much the template's rim samples (weight 1 of
+// 255: the texels right beyond the sprite in its image) look like the
+// sprite itself: the template is too small for what lies there. Not part of
+// the score; the search and the refinement choose the scale step by it.
+float follow_score(uint template_index, int2 position, float scale, uint slice, bool previous,
+    uint count, bool footprint, out float undersize) {
+    undersize = 0.0;
+    float rim_luma = 0.0;
+    float rim_axis = 0.0;
+    float rim_count = 0.0;
+    float used = 0.0;
+    bool shape = template_is_shape(template_index);
+    float3 sprite = template_mean_colour(template_index);
+    float3 axis = chromaticity(sprite) - 1.0 / 3.0;
+    float luma_sum = 0.0;
+    float luma_squares = 0.0;
+    float luma_cross = 0.0;
+    float axis_sum = 0.0;
+    float axis_squares = 0.0;
+    float axis_cross = 0.0;
+    float template_sum = 0.0;
+    float template_squares = 0.0;
+    float3 image = float3(0.0, 0.0, 0.0);
+    for (uint i = 0; i < count; ++i) {
+        uint3 texel = template_sample(template_index, i);
+        float weight = shape ? float(texel.z) / 255.0 : template_luma(template_index, texel.xy);
+        float3 colour;
+        [branch] if (footprint) {
+            float2 corner = float2(texel.xy);
+            int2 first = position + int2(ceil(corner * scale - 0.5));
+            int2 last = max(first, position + int2(ceil((corner + 1.0) * scale - 0.5)) - 1);
+            colour = 0.5 * (pick_rgb(first, slice, previous) + pick_rgb(last, slice, previous));
+        } else {
+            colour = pick_rgb(position + sample_offset(texel.xy, scale), slice, previous);
+        }
+        float value = luma(colour);
+        float along = dot(colour, axis);
+        if (shape && texel.z == 1u) {
+            rim_luma += value;
+            rim_axis += along;
+            rim_count += 1.0;
+            continue;
+        }
+        used += 1.0;
+        luma_sum += value;
+        luma_squares += value * value;
+        luma_cross += value * weight;
+        axis_sum += along;
+        axis_squares += along * along;
+        axis_cross += along * weight;
+        template_sum += weight;
+        template_squares += weight * weight;
+        if (!shape || weight > 0.5) {
+            image += colour;
+        }
+    }
+    float n = max(used, 1.0);
+    float score = zero_mean_correlation(
+        n, luma_sum, luma_squares, luma_cross, template_sum, template_squares, 1.0e-4);
+    if (shape) {
+        float coloured = zero_mean_correlation(
+            n, axis_sum, axis_squares, axis_cross, template_sum, template_squares, 2.0e-5);
+        // A correlation does not ask how much the sprite stands out, only
+        // whether it does in the right places: a template several steps too
+        // small, laid in the middle of a soft fat cross, has its ring on the
+        // bar's dimmer skirt and matched at 0.65 to 0.82 (measured; the
+        // tracking then kept that step). So each match counts by how far the
+        // opaque samples' mean is from the ring's, against the larger of the
+        // two: in full from 30 % (a cursor on any background that is not its
+        // own colour and brightness has far more).
+        float opaque = max(template_sum, 1.0);          // weights are 1 and 0
+        float ring = max(n - template_sum, 1.0);
+        float luma_inside = luma_cross / opaque;
+        float luma_outside = (luma_sum - luma_cross) / ring;
+        float axis_inside = axis_cross / opaque;
+        float axis_outside = (axis_sum - axis_cross) / ring;
+        float luma_contrast = abs(luma_inside - luma_outside) /
+            max(max(abs(luma_inside), abs(luma_outside)), 1.0e-4);
+        float axis_contrast = (axis_inside - axis_outside) /
+            max(max(abs(axis_inside), abs(axis_outside)), 1.0e-4);
+        float by_luma = abs(score) * saturate(luma_contrast / 0.3);
+        float by_colour = coloured * saturate(axis_contrast / 0.3);
+        score = max(by_luma, by_colour);
+        if (rim_count > 0.0) {
+            float inside = by_colour >= by_luma ? axis_inside : luma_inside;
+            float outside = by_colour >= by_luma ? axis_outside : luma_outside;
+            float rim = (by_colour >= by_luma ? rim_axis : rim_luma) / rim_count;
+            float span = inside - outside;
+            undersize = abs(span) > 1.0e-4 ? saturate((rim - outside) / span) : 0.0;
+        }
+    }
+    float3 apart = abs(chromaticity(image) - chromaticity(sprite));
+    float distance = apart.r + apart.g + apart.b;
+    return score * saturate(1.0 - max(distance - 0.3, 0.0) * 4.0);
+}
+
+[numthreads(256, 1, 1)]
+void CursorPickCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupIndex) {
+    uint view = min(group_id.z, 1u);
+    uint entry = entry_base(EntryIndex, view);
+    uint mode = group_id.z < ViewCount ? CursorState[entry + kEntryMode] : kModeOff;
+    uint slice = view_slice(view);
+    float4 rect = view_rect(view);
+    int2 rect_min = int2(rect.xy);
+    int2 rect_max = int2(rect.xy + rect.zw);
+    uint total = min(CursorState[kListCount], kMaxListEntries) * kMaxTemplates;
+    bool moved = (Flags & 4u) != 0u && length(MouseDelta) >= 1.0;
+    bool expected = CursorState[entry + kEntryExpected] != 0u;
+    float2 centre = float2(
+        asfloat(CursorState[entry + kEntryExpectedX]), asfloat(CursorState[entry + kEntryExpectedY]));
+    float best = -4.0;
+    float best_raw = 0.0;
+    uint best_slot = 0u;
+    if (mode != kModeOff) {
+        for (uint slot = thread_index; slot < total; slot += 256u) {
+            uint list_index = slot / kMaxTemplates;
+            uint template_index = slot % kMaxTemplates;
+            uint listed = CursorState[kListEntries + list_index];
+            uint packed = CursorCandidates[slot * 2u];
+            uint meta = CursorCandidates[slot * 2u + 1u];
+            int2 position = int2(int(packed & 0xffffu), int(packed >> 16));
+            uint tile = listed & 0xffffu;
+            int2 origin = rect_min + int2(int(tile % max(TilesX, 1u)), int(tile / max(TilesX, 1u))) * 32;
+            uint scale_index = min((meta >> 8) & 0xffu, kScaleCount - 1u);
+            float scale = kScales[scale_index];
+            int extent = int(ceil(float(kTemplateSize) * scale));
+            // This view's, this template's, written for this tile (a slot
+            // keeps what an earlier frame left in it), inside the image.
+            bool usable = (listed >> 16) == view && template_index < TemplateCount &&
+                (meta & 0xffu) == template_index &&
+                all(position >= origin) && all(position < origin + 32) &&
+                all(position >= rect_min) && all(position + extent <= rect_max);
+            if (usable) {
+                uint count = min(template_sample_count(template_index), kCoarseSamples);
+                float unused = 0.0;
+                float here = follow_score(
+                    template_index, position, scale, slice, detecting_previous(), count, false, unused);
+                if (here > kCandidateScore) {
+                    float adjusted = here;
+                    if (moved) {
+                        float there = follow_score(
+                            template_index, position, scale, slice, !detecting_previous(), count, false, unused);
+                        // (Not where the cursor is expected: the mouse and
+                        // the game's frame are sampled at different moments,
+                        // so the tracked cursor does stand still for a frame
+                        // now and then while the mouse reports a step.)
+                        bool at_expected = expected && length(float2(position) - centre) <= kPickHere;
+                        if (there >= here - kPickStill && !at_expected) {
+                            adjusted -= kPickStillPenalty;
+                        }
+                    }
+                    if (expected) {
+                        adjusted += kPickNear *
+                            saturate(1.0 - length(float2(position) - centre) / kPickReach);
+                    }
+                    if (adjusted > best) {
+                        best = adjusted;
+                        best_raw = here;
+                        best_slot = slot;
+                    }
+                }
+            }
+        }
+    }
+    gs_score[thread_index] = best;
+    gs_position[thread_index] = best_slot;
+    gs_meta[thread_index] = uint(saturate(best_raw) * 65535.0);
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = 128u; stride > 0u; stride >>= 1) {
+        if (thread_index < stride && gs_score[thread_index + stride] > gs_score[thread_index]) {
+            gs_score[thread_index] = gs_score[thread_index + stride];
+            gs_position[thread_index] = gs_position[thread_index + stride];
+            gs_meta[thread_index] = gs_meta[thread_index + stride];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (thread_index == 0u && mode != kModeOff && gs_score[0] > -3.0) {
+        uint searched = CursorState[entry + kEntryKey];
+        uint chosen = (max(gs_meta[0], 1u) << 16) | (gs_position[0] & 0xffffu);
+        if (searched != 0u && (searched & 0xffffu) != (chosen & 0xffffu)) {
+            CursorState[kStatsBase + kStatPicked] += 1u;
+        }
+        CursorState[entry + kEntryKey] = chosen;
     }
 }
 
@@ -752,18 +1213,72 @@ void CursorVerifyCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
 
     float score = -2.0;
     int2 refined = position;
+    // DCS Control (0082), Flags bit 6: the refinement also measures the
+    // sprite's size: the scale step below and above and the two half steps
+    // between, about the same centre, on every sample (125 of the group's
+    // threads). A tracked view searches at the step of its last match alone,
+    // and the first match's step was kept for good; and the cockpit cross
+    // lies between two steps in a focus layer's image. The size is chosen
+    // by the rim samples (follow_score's `undersize`), the larger of sizes
+    // that score alike; how sure the match is, is the best score of all
+    // five (a soft cross scores 0.95 to 0.99 a size or two too small, and
+    // 0.8 to 0.95 at its own).
+    uint refined_step = scale_index;
+    float refined_undersize = 0.0;
+    float unused = 0.0;
+    // 0: the search's step; 1, 2: the step below, above; 3, 4: half a step.
+    uint variant = thread_index / 25u;
+    float variant_scale = scale;
+    float variant_bias = 0.0;
+    [branch] if ((Flags & 64u) != 0u && found && thread_index >= 25u && thread_index < 125u) {
+        bool above = variant == 2u || variant == 4u;
+        bool half_step = variant >= 3u;
+        uint local = thread_index - variant * 25u;
+        bool exists = half_step || (above ? scale_index + 1u < kScaleCount : scale_index > 0u);
+        if (exists) {
+            refined_step = half_step ? scale_index : (above ? scale_index + 1u : scale_index - 1u);
+            float other_scale = half_step
+                ? scale * (above ? 1.1225 : 0.8909)
+                : cursor_scale(refined_step);
+            variant_scale = other_scale;
+            variant_bias = (above ? 1.0 : -1.0) * (half_step ? 0.5 : 1.0);
+            int other_extent = int(ceil(float(kTemplateSize) * other_scale));
+            int2 shift = int2(round(float2(0.5, 0.5) * float(kTemplateSize) * (scale - other_scale)));
+            int2 candidate = position + shift + int2(int(local % 5u) - 2, int(local / 5u) - 2);
+            if (all(candidate >= rect_min) && all(candidate + other_extent <= rect_max)) {
+                score = follow_score(template_index, candidate, other_scale, slice, detecting_previous(),
+                    count, other_scale >= 1.5, refined_undersize);
+                refined = candidate;
+            }
+        }
+    }
     if (found && thread_index < 25u) {
         int2 candidate = position + int2(int(thread_index % 5u) - 2, int(thread_index / 5u) - 2);
         if (all(candidate >= rect_min) && all(candidate + extent <= rect_max)) {
-            score = scale >= 1.5
-                ? footprint_correlation(candidate, scale, slice, count, template_mean, template_spread)
-                : correlation(candidate, scale, slice, count, template_mean, template_spread);
+            [branch] if ((Flags & 64u) != 0u) { // DCS Control (0082): the colour check is in it
+                score = follow_score(
+                    template_index, candidate, scale, slice, detecting_previous(), count, scale >= 1.5,
+                    refined_undersize);
+            } else {
+                score = scale >= 1.5
+                    ? footprint_correlation(candidate, scale, slice, count, template_mean, template_spread)
+                    : correlation(candidate, scale, slice, count, template_mean, template_spread);
+            }
             refined = candidate;
         }
     }
     // A shape template must also be the sprite's colour.
-    if (found && thread_index < 25u && score > 0.0) {
+    if (found && thread_index < 25u && score > 0.0 && (Flags & 64u) == 0u) {
         score *= shape_colour_match(template_index, refined, scale, slice, count);
+    }
+    // (0082) Compared by size (see CursorSearchCS); the scores themselves
+    // are kept beside.
+    gs_meta[thread_index] = refined_step | (variant << 8);
+    if (thread_index < 128u) {
+        gs_raw[thread_index] = score;
+    }
+    [branch] if ((Flags & 64u) != 0u && score > -1.0) {
+        score += kRefineStepBias * variant_bias - kUndersize * refined_undersize;
     }
     gs_score[thread_index] = score;
     gs_position[thread_index] = uint(refined.x) | (uint(refined.y) << 16);
@@ -772,15 +1287,40 @@ void CursorVerifyCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
         if (thread_index < stride && gs_score[thread_index + stride] > gs_score[thread_index]) {
             gs_score[thread_index] = gs_score[thread_index + stride];
             gs_position[thread_index] = gs_position[thread_index + stride];
+            gs_meta[thread_index] = gs_meta[thread_index + stride];
         }
         GroupMemoryBarrierWithGroupSync();
     }
     float best = gs_score[0];
     uint best_packed = gs_position[0];
     int2 best_position = int2(int(best_packed & 0xffffu), int(best_packed >> 16));
+    // (0082) The size the refinement chose (without the key, the search's
+    // step), and the best score of all sizes tried.
+    float fine_scale = 0.0;
+    [branch] if ((Flags & 64u) != 0u && best > -1.0) {
+        uint chosen = gs_meta[0] >> 8;
+        float base_scale = cursor_scale(scale_index);
+        scale_index = min(gs_meta[0] & 0xffu, kScaleCount - 1u);
+        scale = chosen == 3u ? base_scale * 0.8909 : (chosen == 4u ? base_scale * 1.1225 : cursor_scale(scale_index));
+        fine_scale = scale;
+        best = -2.0;
+        for (uint tried = 0; tried < 125u; ++tried) {
+            best = max(best, gs_raw[tried]);
+        }
+    } else {
+        scale_index = min(gs_meta[0] & 0xffu, kScaleCount - 1u);
+        scale = cursor_scale(scale_index);
+    }
+    extent = int(ceil(float(kTemplateSize) * scale));
     GroupMemoryBarrierWithGroupSync();
 
     int exclusion = max(4, int(ceil(8.0 * scale)));
+    // DCS Control (0082), Flags bit 6: further out. A single-colour sprite
+    // matches itself a quarter of its box off (a cross along one of its
+    // arms: 0.6 to 0.8 on the coarse samples), and that is not a look-alike.
+    [branch] if ((Flags & 64u) != 0u && template_is_shape(template_index)) {
+        exclusion = max(4, int(ceil(12.0 * scale)));
+    }
     float second = 0.0;
     int2 second_position = best_position;
     if (found) {
@@ -789,7 +1329,13 @@ void CursorVerifyCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
             if (max(abs(offset.x), abs(offset.y)) > exclusion) {
                 int2 candidate = best_position + offset;
                 if (all(candidate >= rect_min) && all(candidate + extent <= rect_max)) {
-                    float value = correlation(candidate, scale, slice, coarse, coarse_mean, coarse_spread);
+                    float value = 0.0;
+                    [branch] if ((Flags & 64u) != 0u) { // DCS Control (0082)
+                        value = follow_score(
+                            template_index, candidate, scale, slice, detecting_previous(), coarse, false, unused);
+                    } else {
+                        value = correlation(candidate, scale, slice, coarse, coarse_mean, coarse_spread);
+                    }
                     if (value > second) {
                         second = value;
                         second_position = candidate;
@@ -812,13 +1358,44 @@ void CursorVerifyCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
     uint coarse_packed = gs_position[0];
     int2 coarse_position = int2(int(coarse_packed & 0xffffu), int(coarse_packed >> 16));
     GroupMemoryBarrierWithGroupSync();
+    // DCS Control (0082), Flags bit 6: a look-alike that scores the same at
+    // the same place in the other frame while the mouse moved stands still:
+    // part of the scene (a HUD symbol, a light), not a second cursor, and
+    // no rival of a match that was taken because it moves (CursorPickCS).
+    // It then counts for nothing against the match.
+    bool still_look_alike = false;
+    // (Or while the match itself moved against the other frame's: the mouse's
+    // report for the frame can be a step late.)
+    bool match_moved = false;
+    [branch] if ((Flags & 64u) != 0u && TrackIndex < 2u) {
+        uint other_entry = entry_base(TrackIndex, view);
+        float2 other_position = float2(
+            float(asint(CursorState[other_entry + kEntryX])),
+            float(asint(CursorState[other_entry + kEntryY])));
+        match_moved = CursorState[other_entry + kEntryStatus] == kStatusFound &&
+            length(float2(best_position) - other_position) >= 2.0;
+    }
+    [branch] if ((Flags & 64u) != 0u && found && coarse_second > 0.0 &&
+        (((Flags & 4u) != 0u && length(MouseDelta) >= 1.0) || match_moved)) {
+        float elsewhere = follow_score(
+            template_index, coarse_position, scale, slice, !detecting_previous(), coarse, false, unused);
+        still_look_alike = elsewhere >= coarse_second - 0.05;
+    }
+    if (still_look_alike) {
+        coarse_second = 0.0;
+    }
     float refined_second = 0.0;
-    if (found && coarse_second > 0.0 && thread_index < 9u) {
+    if (found && coarse_second > 0.0 && !still_look_alike && thread_index < 9u) {
         int2 candidate = coarse_position + int2(int(thread_index % 3u) - 1, int(thread_index / 3u) - 1);
         int2 apart = abs(candidate - best_position);
         if (max(apart.x, apart.y) > exclusion &&
             all(candidate >= rect_min) && all(candidate + extent <= rect_max)) {
-            refined_second = correlation(candidate, scale, slice, count, template_mean, template_spread);
+            [branch] if ((Flags & 64u) != 0u) { // DCS Control (0082)
+                refined_second = follow_score(
+                    template_index, candidate, scale, slice, detecting_previous(), count, false, unused);
+            } else {
+                refined_second = correlation(candidate, scale, slice, count, template_mean, template_spread);
+            }
         }
     }
     gs_score[thread_index] = refined_second;
@@ -845,7 +1422,47 @@ void CursorVerifyCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
         CursorState[entry + kEntryScore] = asuint(found ? best : 0.0);
         // The coarse score alone stands where the refinement found nothing
         // better (it is never above the refined one at the same place).
-        CursorState[entry + kEntrySecond] = asuint(max(gs_score[0], coarse_second));
+        // (0082: with the key the look-alike's score on every sample alone,
+        // where it was taken; the coarse one runs 0.1 to 0.2 high.)
+        CursorState[entry + kEntrySecond] = asuint((Flags & 64u) != 0u && gs_score[0] > 0.0
+            ? gs_score[0] : max(gs_score[0], coarse_second));
+        [branch] if ((Flags & 64u) != 0u) {
+            float3 seen = float3(0.0, 0.0, 0.0);
+            [branch] if (status == kStatusFound && template_is_shape(template_index)) {
+                float samples = 0.0;
+                for (uint i = 0; i < count; ++i) {
+                    uint3 texel = template_sample(template_index, i);
+                    if (texel.z > 127u) {
+                        seen += pick_rgb(best_position + sample_offset(texel.xy, scale), slice, detecting_previous());
+                        samples += 1.0;
+                    }
+                }
+                seen /= max(samples, 1.0);
+            }
+            float held = 0.0;
+            [branch] if (status == kStatusFound && template_is_shape(template_index)) {
+                float3 wanted = seen / max(seen.r + seen.g + seen.b, 1.0e-4);
+                float places = 0.0;
+                for (uint j = 0; j < count; ++j) {
+                    uint3 texel = template_sample(template_index, j);
+                    if (texel.z > 127u) {
+                        float3 there = pick_rgb(best_position + sample_offset(texel.xy, scale), slice,
+                            !detecting_previous());
+                        float3 apart = abs(there / max(there.r + there.g + there.b, 1.0e-4) - wanted);
+                        places += 1.0;
+                        if (apart.r + apart.g + apart.b < 0.24 && luma(there) > 0.5 * luma(seen)) {
+                            held += 1.0;
+                        }
+                    }
+                }
+                held /= max(places, 1.0);
+            }
+            CursorState[entry + kEntryHeld] = asuint(held);
+            CursorState[entry + kEntryFine] = asuint(status == kStatusFound ? fine_scale : 0.0);
+            CursorState[entry + kEntryColour] = asuint(seen.r);
+            CursorState[entry + kEntryColour + 1u] = asuint(seen.g);
+            CursorState[entry + kEntryColour + 2u] = asuint(seen.b);
+        }
     }
 }
 
@@ -865,6 +1482,7 @@ struct Detection {
     uint scale_index;
     float score;
     float second;
+    float scale; // DCS Control (0082): kEntryFine, or the step's
 };
 
 Detection load_detection(uint ring, uint view) {
@@ -876,6 +1494,13 @@ Detection load_detection(uint ring, uint view) {
         float(asint(CursorState[entry + kEntryY])));
     output.template_index = CursorState[entry + kEntryTemplate];
     output.scale_index = min(CursorState[entry + kEntryScale], kScaleCount - 1u);
+    output.scale = cursor_scale(output.scale_index);
+    [branch] if ((Flags & 64u) != 0u) {
+        float fine = asfloat(CursorState[entry + kEntryFine]);
+        if (fine > 0.2 && fine < 8.0) {
+            output.scale = fine;
+        }
+    }
     output.score = asfloat(CursorState[entry + kEntryScore]);
     output.second = asfloat(CursorState[entry + kEntrySecond]);
     return output;
@@ -906,6 +1531,21 @@ void CursorGateCS() {
     [unroll] for (uint v = 0; v < 2u; ++v) {
         previous[v] = load_detection(min(TrackIndex, 1u), v);
         current[v] = load_detection(EntryIndex, v);
+        // DCS Control (0082), Flags bit 6: the two frames' matches at one
+        // scale step, the current frame's, about the previous one's centre.
+        // A position is the template box's corner: one step apart (the
+        // refinement chooses the step per frame, and a soft cross sits
+        // between two) the corners differ by 8 pixels for a cursor that
+        // stood, which the rules below took for a jump and the redraw for
+        // travel. Within a step and a half: further apart is not one sprite.
+        [branch] if ((Flags & 64u) != 0u && previous[v].status == kStatusFound &&
+            current[v].status == kStatusFound && previous[v].template_index == current[v].template_index &&
+            previous[v].scale != current[v].scale &&
+            previous[v].scale <= current[v].scale * 1.45 && current[v].scale <= previous[v].scale * 1.45) {
+            previous[v].position += 0.5 * float(kTemplateSize) * (previous[v].scale - current[v].scale);
+            previous[v].scale = current[v].scale;
+            previous[v].scale_index = current[v].scale_index;
+        }
         // The previous position in the current frame's image rectangle
         // (they differ only for double-wide views).
         moved[v] = current[v].position -
@@ -937,8 +1577,43 @@ void CursorGateCS() {
             // View-locked: it moves only with the mouse. Still mouse, moving
             // match: not the cursor.
             bool still_mouse = (Flags & 4u) != 0u && all(MouseDelta == float2(0.0, 0.0));
-            if (distance > limit || (still_mouse && distance > 4.0)) {
+            // DCS Control (0082), Flags bit 6. The game reads the mouse for
+            // its frame at one moment and the layer for the same frame at
+            // another: at a pixel or two of mouse travel a frame the two
+            // differ by a whole step every few frames (measured on real
+            // frames: a still mouse and a cursor that moved one step, 5 to
+            // 11 pixels; then a step of the mouse and a cursor that stood).
+            // So a step and a half of slack, a step being the learned gain
+            // (12 pixels before it is learned).
+            float step = 4.0;
+            float2 slack = float2(0.0, 0.0);
+            [branch] if ((Flags & 64u) != 0u) {
+                uint learned = kLearnBase + view2 * 8u;
+                bool gain_known = CursorState[learned + 2u] != 0u;
+                slack = gain_known
+                    ? 1.5 * abs(float2(asfloat(CursorState[learned]), asfloat(CursorState[learned + 1u])))
+                    : float2(12.0, 12.0);
+                step = max(4.0, length(slack) + 2.0);
+            }
+            if (distance > limit || (still_mouse && distance > step)) {
                 reason = kReasonJump;
+            }
+            // DCS Control (0082): a match that stands while the mouse
+            // travels is part of the scene. One frame of standing is the
+            // sampling's (above); two and a half screen pixels of mouse
+            // travel without a pixel and a half of the match's are not (a
+            // step of two in one frame was seen with a cursor that stood;
+            // two such frames in a row were not). At a pixel or two a
+            // frame the direction rule below never speaks (it needs three in
+            // one frame), and such a match was drawn as the cursor.
+            [branch] if ((Flags & 64u) != 0u && (Flags & 4u) != 0u) {
+                uint confirm = kConfirmBase + view2 * kConfirmStride;
+                float travel = asfloat(CursorState[confirm + 1u]);
+                travel = distance < 1.5 ? travel + length(MouseDelta) : 0.0;
+                CursorState[confirm + 1u] = asuint(travel);
+                if (travel >= 2.5) {
+                    reason = kReasonJump;
+                }
             }
             // DCS Control (0042): a moving mouse, a match that does not move
             // with it: a HUD symbol, not the cursor. On an axis whose gain is
@@ -957,11 +1632,13 @@ void CursorGateCS() {
                     float image = moved[view2][axis];
                     float gain = asfloat(CursorState[learn + axis]);
                     bool against = abs(mouse) >= 3.0 && image * sign(mouse) <= 0.0;
+                    // (0082) ... unless it stood, or moved less than the slack.
+                    against = against && ((Flags & 64u) == 0u || abs(image) > slack[axis]);
                     direction_refused = direction_refused || against;
                     if (known && gain > 0.0) {
                         float expected = mouse * gain;
                         gain_refused = gain_refused ||
-                            abs(image - expected) > max(8.0, 0.35 * abs(expected));
+                            abs(image - expected) > max(8.0, 0.35 * abs(expected)) + slack[axis];
                     }
                 }
                 if (direction_refused || gain_refused) {
@@ -987,7 +1664,7 @@ void CursorGateCS() {
             (current[0].position.y - Mappings[0].TargetRect.y);
         float dx = current[1].position.x - Mappings[1].TargetRect.x -
             (current[0].position.x - Mappings[0].TargetRect.x);
-        float scale_ratio = kScales[current[1].scale_index] / kScales[current[0].scale_index];
+        float scale_ratio = current[1].scale / current[0].scale;
         bool stereo_known = CursorState[kStereoBase + 1u] != 0u;
         float vertical_tolerance = stereo_known
             ? 4.0 + 0.01 * float(Height)
@@ -1007,10 +1684,43 @@ void CursorGateCS() {
         }
     }
 
+    // DCS Control (0082), Flags bit 6: an accepted pair the redraw leaves to
+    // the flow. A sprite that comes from a coarser image (the cockpit cross in
+    // the periphery part of a composed image: one of its pixels is five of
+    // ours) does not travel as a shape: its outline stays on the coarse
+    // pixels and the light inside it shifts, and the match steps a few pixels
+    // one way and back the next frame while the mouse does not move on that
+    // axis (measured on real frames: +3, -3, +3 with the mouse's delta 0).
+    // Redrawn half a step back it showed sharp edges where both frames had
+    // none (200 wrong pixels a pair for the flow's 77); the flow carries such
+    // a step well, it is far smaller than the sprite. So: a step of two
+    // pixels or more on an axis, against the last pair's on that axis, that
+    // the mouse did not make, is not redrawn. Everything else about the pair
+    // is as accepted (the belief, the gain); it is counted in no column.
+    bool left_to_flow = false;
+    [branch] if ((Flags & 64u) != 0u) {
+        for (uint view7 = 0; view7 < views; ++view7) {
+            uint spare = kConfirmBase + view7 * kConfirmStride + 4u;
+            uint packed_last = CursorState[spare];
+            int2 last = int2(int(packed_last << 16) >> 16, int(packed_last) >> 16);
+            int2 now = int2(0, 0);
+            if (reason == kReasonNone) {
+                now = int2(clamp(round(moved[view7]), -30000.0, 30000.0));
+                [unroll] for (uint axis2 = 0; axis2 < 2u; ++axis2) {
+                    if ((Flags & 4u) != 0u && abs(now[axis2]) >= 2 && abs(last[axis2]) >= 2 &&
+                        now[axis2] * last[axis2] < 0 && MouseDelta[axis2] * float(now[axis2]) <= 0.0 &&
+                        asfloat(CursorState[entry_base(EntryIndex, view7) + kEntryHeld]) >= kHeldByFlow) {
+                        left_to_flow = true;
+                    }
+                }
+            }
+            CursorState[spare] = (uint(now.x) & 0xffffu) | (uint(now.y) << 16);
+        }
+    }
     CursorState[kStatsBase + kStatPairs] += 1u;
     for (uint view3 = 0; view3 < 2u; ++view3) {
         uint record = kCompositeBase + view3 * 16u;
-        bool draw = reason == kReasonNone && view3 < views;
+        bool draw = reason == kReasonNone && view3 < views && !left_to_flow;
         CursorState[record + 0u] = draw ? 1u : 0u;
         CursorState[record + 1u] = asuint(previous[view3].position.x);
         CursorState[record + 2u] = asuint(previous[view3].position.y);
@@ -1018,8 +1728,44 @@ void CursorGateCS() {
         CursorState[record + 4u] = asuint(current[view3].position.y);
         CursorState[record + 5u] = min(previous[view3].template_index, kMaxTemplates - 1u);
         CursorState[record + 6u] = min(current[view3].template_index, kMaxTemplates - 1u);
-        CursorState[record + 7u] = asuint(kScales[previous[view3].scale_index]);
-        CursorState[record + 8u] = asuint(kScales[current[view3].scale_index]);
+        CursorState[record + 7u] = asuint(previous[view3].scale);
+        CursorState[record + 8u] = asuint(current[view3].scale);
+        // DCS Control (0082): the current frame's sprite colour (zero: none;
+        // then the redraw is by the template's texels alone, as before).
+        // Written for a refused pair too: a focus layer that follows the
+        // periphery layer's record keeps its own (CursorImportCS).
+        [branch] if ((Flags & 64u) != 0u) {
+            uint seen = entry_base(EntryIndex, view3) + kEntryColour;
+            bool held = view3 < views && current[view3].status == kStatusFound;
+            CursorState[record + 9u] = held ? CursorState[seen] : 0u;
+            CursorState[record + 10u] = held ? CursorState[seen + 1u] : 0u;
+            CursorState[record + 11u] = held ? CursorState[seen + 2u] : 0u;
+            CursorState[record + 12u] = held ? CursorState[entry_base(EntryIndex, view3) + kEntryHeld] : 0u;
+        }
+    }
+    // DCS Control (0082): see kConfirmBase.
+    [branch] if ((Flags & 64u) != 0u) {
+        for (uint view6 = 0; view6 < views; ++view6) {
+            uint confirm = kConfirmBase + view6 * kConfirmStride;
+            uint left = CursorState[confirm];
+            if (reason == kReasonNone) {
+                CursorState[confirm] = kConfirmPairs;
+                CursorState[confirm + 2u] = asuint(current[view6].position.x);
+                CursorState[confirm + 3u] = asuint(current[view6].position.y);
+                CursorState[confirm + 5u] = current[view6].scale_index;
+            } else {
+                // Nothing at all where it was believed: sooner unsure.
+                uint drop = current[view6].status == kStatusFound ? 1u : 3u;
+                CursorState[confirm] = left > drop ? left - drop : 0u;
+                uint learned = kLearnBase + view6 * 8u;
+                if ((Flags & 4u) != 0u && CursorState[learned + 2u] != 0u) {
+                    CursorState[confirm + 2u] = asuint(asfloat(CursorState[confirm + 2u]) +
+                        MouseDelta.x * asfloat(CursorState[learned]));
+                    CursorState[confirm + 3u] = asuint(asfloat(CursorState[confirm + 3u]) +
+                        MouseDelta.y * asfloat(CursorState[learned + 1u]));
+                }
+            }
+        }
     }
     // Foveated layers, round 4: the same record as tangents, for the
     // periphery layer (CursorImportCS): each frame's template box by its
@@ -1059,7 +1805,7 @@ void CursorGateCS() {
         }
     }
     if (reason == kReasonNone) {
-        CursorState[kStatsBase + kStatDrawn] += 1u;
+        CursorState[kStatsBase + kStatDrawn] += left_to_flow ? 0u : 1u;
         // Learn the mouse-to-image gain (for the next tracking window) and
         // the eyes' vertical offset (for the stereo test).
         for (uint view4 = 0; view4 < views; ++view4) {
@@ -1075,6 +1821,31 @@ void CursorGateCS() {
                         float sample_gain = clamp(image / mouse, 0.05, 20.0);
                         gain[axis] = known && gain[axis] > 0.0 ? lerp(gain[axis], sample_gain, 0.3) : sample_gain;
                         CursorState[learn + 2u] = 1u;
+                    }
+                    // DCS Control (0082): a slow mouse never moves 3 pixels
+                    // in a frame; over the accepted pairs it does. The sums
+                    // start again when the mouse turns round on the axis.
+                    [branch] if ((Flags & 64u) != 0u) {
+                        float mouse_sum = asfloat(CursorState[learn + 4u + axis]);
+                        float image_sum = asfloat(CursorState[learn + 6u + axis]);
+                        if (mouse * mouse_sum < 0.0) {
+                            mouse_sum = 0.0;
+                            image_sum = 0.0;
+                        }
+                        mouse_sum += mouse;
+                        image_sum += image;
+                        if (abs(mouse_sum) >= 6.0) {
+                            if (abs(image_sum) >= 4.0 && sign(mouse_sum) == sign(image_sum)) {
+                                float sample_gain = clamp(image_sum / mouse_sum, 0.05, 20.0);
+                                gain[axis] = CursorState[learn + 2u] != 0u && gain[axis] > 0.0
+                                    ? lerp(gain[axis], sample_gain, 0.3) : sample_gain;
+                                CursorState[learn + 2u] = 1u;
+                            }
+                            mouse_sum = 0.0;
+                            image_sum = 0.0;
+                        }
+                        CursorState[learn + 4u + axis] = asuint(mouse_sum);
+                        CursorState[learn + 6u + axis] = asuint(image_sum);
                     }
                 }
             }
@@ -1194,6 +1965,13 @@ void CursorCaptureCS(uint3 id : SV_DispatchThreadID) {
         CursorCandidates[49] = asuint(target_rect.y);
         CursorCandidates[50] = asuint(target_rect.z);
         CursorCandidates[51] = asuint(target_rect.w);
+        // DCS Control (0082): the gate's record of the pair, first view.
+        [branch] if ((Flags & 64u) != 0u) {
+            for (uint part = 0; part < 12u; ++part) { // (the header holds 64 words)
+                CursorCandidates[52u + part] = CursorState[kCompositeBase + part];
+            }
+            CursorCandidates[12] = CursorState[kCompositeBase + 12u];
+        }
     }
     uint base = kCaptureHeaderWords;
     if (id.z < 2u) {

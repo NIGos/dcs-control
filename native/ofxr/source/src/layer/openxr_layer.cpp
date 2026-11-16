@@ -3676,6 +3676,9 @@ void configure_smooth_cursor(
             options.templates = session.cursor_templates->templates;
             source = session.cursor_templates->source;
         }
+        // DCS Control (0082): `[ofxr] cursor_follow_mouse`, off unless 1.
+        options.follow_mouse =
+            xrfg::implicit_layer::read_cursor_follow_mouse(current_layer_directory());
         options.enabled = !options.templates.empty();
         // DCS VR Control (0011): with the flight log on, a few captures of
         // what the detection sees go next to it.

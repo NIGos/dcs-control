@@ -491,6 +491,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=4 (0011), per diagnostic capture written next to the log
     //     (cursor-capture-<pid>-<a>-*.bmp/-info.txt): a= its number, b= the
     //     current frame's detection status, c= the previous frame's.
+    //   result=7 (DCS Control 0082, `[ofxr] cursor_follow_mouse`), once a
+    //     second while it acts: a= the frame-views where the candidate taken
+    //     for the cursor (the one that moves with the mouse) was not the one
+    //     with the best score, b= pairs judged | drawn << 16 that second.
     smooth_cursor,
     // DCS VR Control (0011). Video memory once a second with `[ofxr]
     // diag_vram` (what the panel shows), in MiB: a= this process's resident

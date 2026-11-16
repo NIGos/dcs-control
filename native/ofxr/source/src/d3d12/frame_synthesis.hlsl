@@ -1451,7 +1451,9 @@ struct CursorComposite {
     CursorPlacement previous;
     CursorPlacement current;
     uint valid;
-    uint3 padding;
+    // DCS Control (0082): the sprite's colour in the current frame, or zero
+    // (see cursor_soft).
+    float3 reference;
 };
 
 CursorComposite load_cursor_composite(uint view) {
@@ -1467,6 +1469,7 @@ CursorComposite load_cursor_composite(uint view) {
     output.current.template_index = second.z;
     output.previous.scale = max(asfloat(second.w), 0.25);
     output.current.scale = max(asfloat(last), 0.25);
+    output.reference = asfloat(CursorState.Load3(record + 36u));
     return output;
 }
 
@@ -1504,26 +1507,152 @@ bool cursor_covers(CursorPlacement cursor, float2 coordinate) {
     return coverage > 0.0;
 }
 
+// DCS Control (0082), `[ofxr] cursor_follow_mouse` (the gate then gives the
+// sprite's colour as the current frame holds it; zero without the key, and
+// everything below is as before). The game draws the cockpit cursor fatter
+// and softer than its image wherever it lies on a near surface or comes from
+// a coarser layer: bars of 7 to 8 pixels for the template's 5, with a soft
+// rim. Taken out and redrawn by the template's texels alone, the rim stayed
+// behind at both real places and the redrawn cursor was a thinner one
+// (measured on real frames: 140 wrong pixels a pair for a cursor of 460).
+// So, further out than the template's texels (half a texel more), a pixel
+// that has the sprite's colour belongs to the sprite, by as much as it has
+// it: its chromaticity within 0.12 of the sprite's in full, none from 0.36,
+// times its brightness against half the sprite's. The template's own texels
+// count as before whatever their colour (the cross's dark end caps).
+bool cursor_soft(CursorComposite cursor) {
+    return cursor.reference.r + cursor.reference.g + cursor.reference.b > 0.0;
+}
+
+float cursor_likeness(float3 colour, float3 reference) {
+    float3 chroma = colour / max(colour.r + colour.g + colour.b, 1.0e-4);
+    float3 wanted = reference / max(reference.r + reference.g + reference.b, 1.0e-4);
+    float3 apart = abs(chroma - wanted);
+    float hue = saturate(1.0 - (apart.r + apart.g + apart.b - 0.12) / 0.24);
+    float level = dot(colour, float3(0.2126, 0.7152, 0.0722)) /
+        max(0.5 * dot(reference, float3(0.2126, 0.7152, 0.0722)), 1.0e-4);
+    return hue * saturate(level);
+}
+
+// As cursor_covers, further out and finer: whether a texel of the template
+// lies within the soft reach of `coordinate`, and the way to the nearest one
+// (`toward`, pixels; zero on the template itself). The reach is two and a
+// half texels: in the periphery part of a composed image the cross's bars are
+// 15 pixels wide where the template's are 6 (measured, real frames), and a
+// matte half a texel wide left the rest behind at both real places with a
+// dark moat between (more wrong pixels than the flow alone left).
+static const float kCursorSoftReach = 2.5;
+
+bool cursor_reaches(CursorPlacement cursor, float2 coordinate, out float2 toward) {
+    toward = float2(0.0, 0.0);
+    float2 relative = coordinate - cursor.position;
+    float side = float(kCursorTemplateSize) * cursor.scale;
+    float reach = 1.5 + kCursorSoftReach * cursor.scale;
+    float nearest = 1.0e9;
+    [branch] if (all(relative >= float2(-reach - 0.5, -reach - 0.5)) &&
+        all(relative <= float2(side + reach + 0.5, side + reach + 0.5))) {
+        [unroll] for (int dy = -3; dy <= 3; ++dy) {
+            [unroll] for (int dx = -3; dx <= 3; ++dx) {
+                float2 offset = float2(float(dx), float(dy)) * (reach / 3.0);
+                float apart = dot(offset, offset);
+                if (apart < nearest && cursor_texel_alpha(
+                        cursor.template_index, cursor_texel(cursor, coordinate + offset)) > 0.0) {
+                    nearest = apart;
+                    toward = offset;
+                }
+            }
+        }
+    }
+    return nearest < 1.0e8;
+}
+
+// How much a difference between the two frames at one place is the sprite's
+// colour: the sprite's faint rim over a dark panel has the panel's hue, not
+// the sprite's, but what it adds to the other frame's pixel has (full from
+// 12 % of the sprite's brightness: linear values, a fifth of that is plain
+// to see).
+float cursor_tint(float3 difference, float3 reference) {
+    float3 added = max(difference, float3(0.0, 0.0, 0.0));
+    float3 chroma = added / max(added.r + added.g + added.b, 1.0e-5);
+    float3 wanted = reference / max(reference.r + reference.g + reference.b, 1.0e-4);
+    float3 apart = abs(chroma - wanted);
+    float hue = saturate(1.0 - (apart.r + apart.g + apart.b - 0.12) / 0.24);
+    float level = dot(added, float3(0.2126, 0.7152, 0.0722)) /
+        max(0.12 * dot(reference, float3(0.2126, 0.7152, 0.0722)), 1.0e-5);
+    return hue * saturate(level);
+}
+
+// How much a pixel beyond the template's texels belongs to the sprite: it has
+// the sprite's colour, or has it more than the other frame's pixel there, and
+// the pixel half way to the template has it (a thing of the same colour that
+// only lies near the cursor does not join it). `other`: the other frame's
+// pixel at the place.
+float cursor_soft_amount(CursorComposite cursor, CursorPlacement placement, float2 coordinate,
+    float3 colour, float3 other, bool previous) {
+    float2 toward = float2(0.0, 0.0);
+    float amount = max(cursor_likeness(colour, cursor.reference),
+        cursor_tint(colour - other, cursor.reference));
+    bool hit = false;
+    // (Nested: && evaluates both sides, and the probes are the cost.)
+    [branch] if (amount > 0.02) {
+        [branch] if (cursor_reaches(placement, coordinate, toward)) {
+            float2 between = coordinate + 0.5 * toward;
+            float3 middle = colour;
+            [branch] if (previous) {
+                middle = bilinear_previous_source(between, Slice).rgb;
+            } else {
+                middle = bilinear_current_source(between, Slice).rgb;
+            }
+            hit = cursor_likeness(middle, cursor.reference) > 0.3;
+        }
+    }
+    return hit ? amount : 0.0;
+}
+
+void cursor_pair_hits(
+    CursorComposite cursor,
+    float2 previous_source,
+    float2 current_coordinate,
+    float4 previous_colour,
+    float4 current_colour,
+    out bool previous_hit,
+    out bool current_hit) {
+    previous_hit = cursor_covers(cursor.previous, previous_source);
+    current_hit = cursor_covers(cursor.current, current_coordinate);
+    [branch] if (cursor_soft(cursor)) { // DCS Control (0082)
+        previous_hit = previous_hit || cursor_soft_amount(cursor, cursor.previous, previous_source,
+            previous_colour.rgb, current_colour.rgb, true) > 0.3;
+        current_hit = current_hit || cursor_soft_amount(cursor, cursor.current, current_coordinate,
+            current_colour.rgb, previous_colour.rgb, false) > 0.3;
+    }
+}
+
 // A pair of samples with the cursor taken out: where one frame's sample lands
 // on that frame's cursor and the other's does not, both use the other's.
 // Where both land on a cursor they are left (the redraw covers that overlap:
-// it lies between the two positions). The previous sample is named in the
-// previous frame's own coordinates.
-void cursor_clean_pair(
+// it lies between the two positions; with the key, see cursor_fill). The
+// previous sample is named in the previous frame's own coordinates. Returns
+// whether both landed on a cursor.
+bool cursor_clean_pair(
     CursorComposite cursor,
     float2 previous_source,
     float2 current_coordinate,
     inout float4 previous_colour,
     inout float4 current_colour) {
+    bool both = false;
     if (cursor.valid != 0u) {
-        bool previous_hit = cursor_covers(cursor.previous, previous_source);
-        bool current_hit = cursor_covers(cursor.current, current_coordinate);
+        bool previous_hit = false;
+        bool current_hit = false;
+        cursor_pair_hits(cursor, previous_source, current_coordinate, previous_colour, current_colour,
+            previous_hit, current_hit);
         if (previous_hit && !current_hit) {
             previous_colour = current_colour;
         } else if (current_hit && !previous_hit) {
             current_colour = previous_colour;
         }
+        both = previous_hit && current_hit;
     }
+    return both;
 }
 
 // The pixels the cursor pass redraws: both real frames' template boxes (the
@@ -1589,6 +1718,34 @@ float4 cursor_draw(CursorComposite cursor, float2 pixel, float4 colour) {
             cursor.current.template_index, cursor_texel(cursor.current, source));
         bool inside = all(source >= float2(0.0, 0.0)) &&
             source.x < float(Width) && source.y < float(Height);
+        // DCS Control (0082): the sprite's soft rim (see cursor_soft).
+        // The template's own texels in full, the half-transparent ones too:
+        // in the frame the cross's end caps are as solid as its bars.
+        [branch] if (cursor_soft(cursor) && inside && alpha < 1.0) {
+            if (alpha > 0.0) {
+                alpha = 1.0;
+            } else if (cursor_covers(cursor.current, source)) {
+                // The pixel and a half around the template's texels that is
+                // taken out of both frames: the cross's dark outline lies
+                // there, and it travels with the cross. Where the previous
+                // frame shows the same there without its cursor, there is no
+                // outline, and what is behind stays where it is.
+                MappedCoordinate earlier = map_target_to_source(source, PreviousMappings[ViewIndex]);
+                alpha = 1.0;
+                [branch] if (earlier.valid >= 0.5 && !cursor_covers(cursor.previous, earlier.coordinate)) {
+                    float3 apart = abs(CurrentFrame.Load(int4(int2(source), int(Slice), 0)).rgb -
+                        bilinear_previous_source(earlier.coordinate, Slice).rgb);
+                    alpha = saturate((max(apart.r, max(apart.g, apart.b)) - 0.01) / 0.02);
+                }
+            } else {
+                float3 seen = CurrentFrame.Load(int4(int2(source), int(Slice), 0)).rgb;
+                // Its faint rim too: the frame's own pixel in full from a
+                // quarter of the sprite's share (what lies behind is still;
+                // a rim blended a second time came out as a dark line).
+                alpha = saturate(4.0 * cursor_soft_amount(cursor, cursor.current, source, seen,
+                    sample_previous_target(source, Slice, ViewIndex).color.rgb, false));
+            }
+        }
         if (alpha > 0.0 && inside) {
             output = saturate(lerp(
                 output,
@@ -2063,6 +2220,44 @@ FullscreenVertex CursorRegionVS(uint vertex_id : SV_VertexID) {
     return output;
 }
 
+// DCS Control (0082), with the key only: a pixel both real frames hold the
+// cursor at (one frame's upright bar across the other's level one), which the
+// redrawn cursor between them does not cover: neither frame shows what is
+// behind. Taken from the nearest pixels around that at least one frame shows
+// without its cursor: eight directions, further out until one is free, the
+// mean of the free ones (measured on real frames: about 15 pixels a pair that
+// kept the cursor's colour beside the redrawn cross).
+float4 cursor_fill(CursorComposite cursor, float2 pixel, float4 fallback) {
+    static const float2 directions[8] = {
+        float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
+        float2(0.7071, 0.7071), float2(-0.7071, -0.7071), float2(0.7071, -0.7071), float2(-0.7071, 0.7071)};
+    float stride = 1.0 + cursor.current.scale;
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    float found = 0.0;
+    [loop] for (uint ring = 1u; ring <= 6u && found == 0.0; ++ring) {
+        [loop] for (uint direction = 0u; direction < 8u; ++direction) {
+            float2 at = pixel + round(directions[direction] * stride * float(ring));
+            MappedCoordinate mapped = map_target_to_source(at, PreviousMappings[ViewIndex]);
+            CameraSample current = sample_current_target(at, Slice, ViewIndex);
+            [branch] if (mapped.valid >= 0.5 && current.valid >= 0.5) {
+                float4 previous_colour = sample_previous_target(at, Slice, ViewIndex).color;
+                float4 current_colour = current.color;
+                bool previous_hit = false;
+                bool current_hit = false;
+                cursor_pair_hits(cursor, mapped.coordinate, at, previous_colour, current_colour,
+                    previous_hit, current_hit);
+                if (!(previous_hit && current_hit)) {
+                    sum += previous_hit ? current_colour
+                        : (current_hit ? previous_colour
+                            : lerp(previous_colour, current_colour, synthesis_fraction()));
+                    found += 1.0;
+                }
+            }
+        }
+    }
+    return found > 0.0 ? saturate(sum / found) : fallback;
+}
+
 float4 CursorCompositePS(FullscreenVertex input) : SV_Target {
     uint2 integer_pixel = uint2(input.position.xy);
     float2 pixel = float2(integer_pixel);
@@ -2074,9 +2269,12 @@ float4 CursorCompositePS(FullscreenVertex input) : SV_Target {
     if (previous_coverage.valid >= 0.5) {
         float4 previous_colour = sample_previous_target(pixel, Slice, ViewIndex).color;
         float4 current_colour = current.color;
-        cursor_clean_pair(cursor, previous_coverage.coordinate, pixel,
+        bool both = cursor_clean_pair(cursor, previous_coverage.coordinate, pixel,
             previous_colour, current_colour);
         output_color = saturate(lerp(previous_colour, current_colour, synthesis_fraction()));
+        [branch] if (both && cursor_soft(cursor)) { // DCS Control (0082)
+            output_color = cursor_fill(cursor, pixel, output_color);
+        }
     }
     return foveated_alpha(input.position.xy, cursor_draw(cursor, pixel, output_color));
 }

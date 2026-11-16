@@ -126,6 +126,12 @@ struct D3D12SmoothCursorOptions {
     std::filesystem::path capture_directory;
     std::uint32_t capture_limit{8};
     std::uint32_t capture_interval_ms{5000};
+    // DCS Control (0082), `[ofxr] cursor_follow_mouse`: of the search's
+    // candidates, the one that moves with the mouse is taken, not the one
+    // with the best score (smooth_cursor.hlsl, CursorPickCS): a look-alike
+    // that stands still while the mouse moves is passed over, and the place
+    // the last match is expected at counts for a candidate.
+    bool follow_mouse{};
 };
 
 // DCS Control (0053): `[diagnostics] hud_capture=N`, a developer's diagnostic
@@ -193,6 +199,9 @@ struct D3D12SmoothCursorStats {
     std::uint32_t last_weak{};
     std::uint32_t templates{};      // templates uploaded
     std::uint32_t matchable_templates{};
+    // DCS Control (0082): frame-views where another candidate than the best
+    // score was taken (follow_mouse).
+    std::uint32_t picked{};
 };
 
 enum class D3D12OpticalFlowBackend {

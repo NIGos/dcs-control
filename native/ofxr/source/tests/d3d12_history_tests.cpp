@@ -24,9 +24,11 @@
 #include <future>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -4623,6 +4625,8 @@ struct CursorRun {
     if (scenario.feature) {
         xrfg::D3D12SmoothCursorOptions options{};
         options.enabled = true;
+        // DCS Control (0082): XRFG_TEST_CURSOR_FOLLOW=1 runs this rig with `cursor_follow_mouse`.
+        options.follow_mouse = GetEnvironmentVariableA("XRFG_TEST_CURSOR_FOLLOW", nullptr, 0) != 0;
         options.templates.push_back(xrfg::built_in_arrow_template());
         options.templates.push_back(marker_template());
         options.templates.push_back(yellow_cross_template());
@@ -4981,6 +4985,708 @@ void test_smooth_cursor(
     }
 }
 
+// DCS Control (0082): `[ofxr] cursor_follow_mouse`. A flight's case: the cursor
+// leaves the tracking window in one frame (the mouse jumped) while something
+// that looks like it stands still inside the window (there a HUD's symbols,
+// here a second arrow). The tracker takes the look-alike, the gate refuses
+// the pair (it moved against the mouse), and from then on:
+//  - without the key the look-alike is tracked for good: it is found again
+//    in every frame, the gate refuses every pair, and the cursor, moving
+//    slowly 200 pixels away, is never searched for;
+//  - with the key the frame after a refused pair is searched where
+//    something moved: the cursor is found again, and after one more pair
+//    (whose previous frame still holds the look-alike) every pair is drawn.
+// Twelve frames, eleven pairs; the jump is between frames 2 and 3.
+// Required: with the key at least 6 of the 9 pairs after the jump are drawn
+// (measured: 7; the first two are the refused pair and the one whose
+// previous frame still holds the look-alike) and accepted pairs are tracked
+// from again; without it at most 1 (measured: 0, nine refused as jumps).
+void test_cursor_reacquire(D3D12WarpFixture& fixture) {
+    constexpr UINT kWidth = 640, kHeight = 480, kFrames = 12;
+    const Sprite sprite = make_sprite(xrfg::built_in_arrow_template());
+    StereoPattern background;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        background[eye].resize(static_cast<std::size_t>(kWidth) * kHeight * kBytesPerPixel);
+        for (UINT y = 0; y < kHeight; ++y) {
+            for (UINT x = 0; x < kWidth; ++x) {
+                const RgbaBytes texel = cursor_background_texel(x % kCursorWidth, y % kCursorHeight, eye);
+                std::copy(texel.begin(), texel.end(), background[eye].begin() +
+                    static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * kWidth + x) * kBytesPerPixel));
+            }
+        }
+    }
+    // The look-alike, still, 40 pixels left of where the cursor starts.
+    const CursorPosition look_alike{100, 200};
+    std::array<CursorPosition, kFrames> positions{};
+    for (UINT frame = 0; frame < kFrames; ++frame) {
+        positions[frame] = frame < 3
+            ? CursorPosition{140 + static_cast<int>(frame) * 6, 200 + static_cast<int>(frame) * 2}
+            : CursorPosition{360 + static_cast<int>(frame) * 6, 150 + static_cast<int>(frame) * 4};
+    }
+    std::size_t last_wrong = 0;
+    const auto run = [&](bool reacquire) {
+        std::array<ComPtr<ID3D12Resource>, kFrames> sources;
+        std::array<ComPtr<ID3D12Resource>, 2> currents;
+        std::array<ComPtr<ID3D12Resource>, 2> synthetics;
+        std::array<ID3D12Resource*, kFrames> source_pointers{};
+        for (UINT frame = 0; frame < kFrames; ++frame) {
+            sources[frame] = create_source_texture(fixture, kWidth, kHeight);
+            StereoPattern image = background;
+            draw_cursor_into(&image, kWidth, kHeight, look_alike, sprite);
+            draw_cursor_into(&image, kWidth, kHeight, positions[frame], sprite);
+            upload_pattern(fixture, sources[frame].Get(), image);
+            source_pointers[frame] = sources[frame].Get();
+        }
+        for (auto& texture : currents) texture = create_source_texture(fixture, kWidth, kHeight);
+        for (auto& texture : synthetics) texture = create_source_texture(fixture, kWidth, kHeight);
+        std::array<ID3D12Resource*, 2> current_pointers{currents[0].Get(), currents[1].Get()};
+        std::array<ID3D12Resource*, 2> synthetic_pointers{synthetics[0].Get(), synthetics[1].Get()};
+        auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require_hresult(history->initialize(fixture.device(), fixture.queue(),
+            std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+            D3D12_RESOURCE_STATE_RENDER_TARGET), "cursor reacquire: history");
+        xrfg::D3D12FrameSynthesizer synthesizer;
+        require_hresult(synthesizer.initialize(fixture.device(), fixture.queue(), history,
+            std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+            std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+            kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET), "cursor reacquire: synthesizer");
+        xrfg::D3D12SmoothCursorOptions options{};
+        options.enabled = true;
+        options.templates.push_back(xrfg::built_in_arrow_template());
+        options.follow_mouse = reacquire;
+        require(synthesizer.set_smooth_cursor(options) == S_OK, "cursor reacquire: set_smooth_cursor");
+        ReprojectionViews views = make_reprojection_views();
+        for (UINT eye = 0; eye < kEyeCount; ++eye)
+            views[eye].image_rect = xrfg::D3D12ImageRect{0, 0, kWidth, kHeight};
+        std::array<std::uint64_t, kFrames> drawn_after{};
+        xrfg::D3D12SmoothCursorStats stats{};
+        for (UINT frame = 0; frame < kFrames; ++frame) {
+            // The mouse moves as the cursor does (a gain of 1).
+            synthesizer.note_cursor_position(positions[frame][0], positions[frame][1],
+                300'000U + static_cast<std::uint64_t>(frame) * 11U);
+            xrfg::D3D12HistoryCaptureTicket capture{};
+            xrfg::D3D12FrameSynthesisTicket ticket{};
+            require_hresult(history->capture(frame, &capture), "cursor reacquire: capture");
+            require_hresult(history->commit(capture), "cursor reacquire: commit");
+            require_hresult(frame == 0
+                    ? synthesizer.submit_prime(capture, views, 0, &ticket)
+                    : synthesizer.submit_pair(capture, views, views, 0, frame % 2U, &ticket),
+                (std::string("cursor reacquire: submission of frame ") + std::to_string(frame)).c_str());
+            // (The first pair on WARP: 1.4 s, the cursor pass's pixel shader at its first use.)
+            require_hresult(synthesizer.wait_for_previous_submission(frame == 1U ? 10000U : 500U),
+                "cursor reacquire: frame-start gate");
+            // (As far as the GPU has got: a frame or two behind.)
+            require_hresult(synthesizer.smooth_cursor_stats(&stats), "cursor reacquire: stats");
+            drawn_after[frame] = stats.drawn;
+        }
+        require_hresult(synthesizer.wait_for_idle(), "cursor reacquire: idle");
+        require_hresult(synthesizer.smooth_cursor_stats(&stats), "cursor reacquire: stats");
+        // The last pair's synthetic against what it must show: the
+        // background, the look-alike where it stands, the cursor once, half
+        // way. Pixels more than 40 codes off, both eyes.
+        {
+            StereoPattern expected = background;
+            draw_cursor_into(&expected, kWidth, kHeight, look_alike, sprite);
+            draw_cursor_into(&expected, kWidth, kHeight,
+                CursorPosition{(positions[kFrames - 2][0] + positions[kFrames - 1][0]) / 2,
+                    (positions[kFrames - 2][1] + positions[kFrames - 1][1]) / 2}, sprite);
+            const StereoPattern shown =
+                readback_pattern(fixture, synthetics[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+            last_wrong = 0;
+            for (UINT eye = 0; eye < kEyeCount; ++eye)
+                for (std::size_t at = 0; at < shown[eye].size(); at += kBytesPerPixel) {
+                    bool differs = false;
+                    for (UINT channel = 0; channel < 3; ++channel)
+                        differs = differs || std::abs(static_cast<int>(shown[eye][at + channel]) -
+                            static_cast<int>(expected[eye][at + channel])) > 40;
+                    last_wrong += differs ? 1U : 0U;
+                }
+        }
+        require_hresult(history->invalidate(), "cursor reacquire: history invalidate");
+        std::cout << "cursor reacquire " << (reacquire ? "on" : "off") << ": pairs " << stats.pairs << " drawn "
+                  << stats.drawn << " (drawn after each frame:";
+        for (const std::uint64_t value : drawn_after) std::cout << ' ' << value;
+        std::cout << "), not found " << stats.not_found << " low score " << stats.low_score << " ambiguous "
+                  << stats.ambiguous << " stereo " << stats.stereo << " jump " << stats.jump << ", acquired "
+                  << stats.acquired << " tracked " << stats.tracked << ", another candidate than the best score "
+                  << stats.picked << "; last synthetic: " << last_wrong << " pixels wrong\n";
+        return std::pair<xrfg::D3D12SmoothCursorStats, std::uint64_t>{stats, stats.drawn};
+    };
+    const auto with = run(true);
+    const std::size_t wrong_with = last_wrong;
+    const auto without = run(false);
+    const std::size_t wrong_without = last_wrong;
+    // (Measured: 10 pixels with the key, at the sprite's rim, and 339 without.)
+    require(wrong_with <= 20, "cursor reacquire: with the key the last synthetic is not the cursor once, half way");
+    require(wrong_without >= 60, "cursor reacquire: without the key the last synthetic is right too");
+    require(with.first.pairs == kFrames - 1U && without.first.pairs == kFrames - 1U,
+        "cursor reacquire: a pair was not judged");
+    // (The two pairs before the jump are refused either way: the look-alike
+    // is 40 pixels from the cursor, an identical sprite inside the window.)
+    require(without.second <= 1U,
+        "cursor reacquire: without the key the look-alike did not hold the tracker, so the case proves nothing");
+    require(with.second >= 6U, "cursor reacquire: with the key the cursor was not found again after the jump");
+    require(with.first.tracked > 0U, "cursor reacquire: accepted pairs are not tracked from");
+    std::cout << "smooth cursor reacquire after a refused pair passed\n";
+}
+
+// DCS Control (0082): XRFG_TEST_CURSOR_REPLAY=<folder>, with
+// XRFG_TEST_DCS_BIN (the game's cursor images): sequences of real captured
+// frames through the detection, with the key off and on. The folder holds
+// <name>.txt ("width height frames enlarge", then "mouse_x mouse_y cursor_x
+// cursor_y" per frame) and <name>.rgba (per frame, view 0 then view 1, RGBA
+// rows) for the names focus, periphery, composed; made by
+// artifacts\foveated\rig\make_cursor_replay.py from the cursor rig's
+// captures (too large for the repository: 30 to 220 MB each). Nothing is
+// required: the counts are printed. `enlarge` is for the periphery
+// layer of foveated frame generation (not in this tree: read and ignored).
+void test_cursor_replay(D3D12WarpFixture& fixture) {
+    std::array<wchar_t, 512> folder_text{};
+    const DWORD folder_length = GetEnvironmentVariableW(L"XRFG_TEST_CURSOR_REPLAY", folder_text.data(),
+        static_cast<DWORD>(folder_text.size()));
+    std::array<wchar_t, 512> dcs_bin{};
+    const DWORD bin_length = GetEnvironmentVariableW(L"XRFG_TEST_DCS_BIN", dcs_bin.data(),
+        static_cast<DWORD>(dcs_bin.size()));
+    if (folder_length == 0 || folder_length >= folder_text.size() || bin_length == 0 ||
+        bin_length >= dcs_bin.size()) {
+        return;
+    }
+    const xrfg::CursorTemplateSet dcs = xrfg::load_dcs_cursor_templates(std::filesystem::path(dcs_bin.data()));
+    require(dcs.source == xrfg::CursorTemplateSource::dcs_file, "cursor replay: the game's cursor images");
+    const std::filesystem::path folder(folder_text.data());
+    for (const char* name : {"focus", "periphery", "composed"}) {
+        std::ifstream list(folder / (std::string(name) + ".txt"));
+        UINT width = 0, height = 0, frames = 0;
+        float enlarge = 0.0F;
+        // The header's fifth number: 1, the swapchain is sRGB (the detection
+        // then reads linear values, as from the game's composed and periphery
+        // swapchains); 0 or missing, the bytes as they are (the focus layer).
+        int srgb = 0;
+        std::string header;
+        std::getline(list, header);
+        std::istringstream header_fields(header);
+        header_fields >> width >> height >> frames >> enlarge >> srgb;
+        if (width == 0 || height == 0 || frames < 3) {
+            std::cout << "cursor replay " << name << ": no fixture\n";
+            continue;
+        }
+        std::vector<std::array<int, 2>> mouse(frames);
+        for (UINT frame = 0; frame < frames; ++frame) {
+            float cursor_x = 0.0F, cursor_y = 0.0F;
+            list >> mouse[frame][0] >> mouse[frame][1] >> cursor_x >> cursor_y;
+        }
+        std::ifstream pixels(folder / (std::string(name) + ".rgba"), std::ios::binary);
+        const std::size_t view_bytes = static_cast<std::size_t>(width) * height * kBytesPerPixel;
+        std::vector<StereoPattern> images(frames);
+        for (UINT frame = 0; frame < frames; ++frame) {
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                images[frame][eye].resize(view_bytes);
+                pixels.read(reinterpret_cast<char*>(images[frame][eye].data()),
+                    static_cast<std::streamsize>(view_bytes));
+            }
+        }
+        require(static_cast<bool>(pixels), std::string("cursor replay ") + name + ": the pixel file is short");
+        // Typeless textures, so that an sRGB view of them can be asked for.
+        const auto create_replay_texture = [&]() {
+            const D3D12_HEAP_PROPERTIES properties = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+            D3D12_RESOURCE_DESC description = stereo_texture_description(width, height);
+            description.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+            ComPtr<ID3D12Resource> texture;
+            require_hresult(fixture.device()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+                &description, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+                IID_PPV_ARGS(texture.GetAddressOf())), "cursor replay: texture");
+            return texture;
+        };
+        const DXGI_FORMAT view_format = srgb != 0 ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : kFormat;
+        for (const bool reacquire : {false, true}) {
+            std::vector<ComPtr<ID3D12Resource>> sources(frames);
+            std::vector<ID3D12Resource*> source_pointers(frames);
+            for (UINT frame = 0; frame < frames; ++frame) {
+                sources[frame] = create_replay_texture();
+                upload_pattern(fixture, sources[frame].Get(), images[frame]);
+                source_pointers[frame] = sources[frame].Get();
+            }
+            std::array<ComPtr<ID3D12Resource>, 2> currents{create_replay_texture(), create_replay_texture()};
+            std::array<ComPtr<ID3D12Resource>, 2> synthetics{create_replay_texture(), create_replay_texture()};
+            std::array<ID3D12Resource*, 2> current_pointers{currents[0].Get(), currents[1].Get()};
+            std::array<ID3D12Resource*, 2> synthetic_pointers{synthetics[0].Get(), synthetics[1].Get()};
+            auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+            require_hresult(history->initialize(fixture.device(), fixture.queue(),
+                std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                D3D12_RESOURCE_STATE_RENDER_TARGET), "cursor replay: history");
+            xrfg::D3D12FrameSynthesizer synthesizer;
+            require_hresult(synthesizer.initialize(fixture.device(), fixture.queue(), history,
+                std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                view_format, D3D12_RESOURCE_STATE_RENDER_TARGET), "cursor replay: synthesizer");
+            xrfg::D3D12SmoothCursorOptions options{};
+            options.enabled = true;
+            options.templates = dcs.templates;
+            options.follow_mouse = reacquire;
+            static_cast<void>(enlarge);
+            require(synthesizer.set_smooth_cursor(options) == S_OK, "cursor replay: set_smooth_cursor");
+            ReprojectionViews views = make_reprojection_views();
+            for (UINT eye = 0; eye < kEyeCount; ++eye)
+                views[eye].image_rect = xrfg::D3D12ImageRect{0, 0, width, height};
+            for (UINT frame = 0; frame < frames; ++frame) {
+                synthesizer.note_cursor_position(mouse[frame][0], mouse[frame][1],
+                    400'000U + static_cast<std::uint64_t>(frame) * 22U);
+                xrfg::D3D12HistoryCaptureTicket capture{};
+                xrfg::D3D12FrameSynthesisTicket ticket{};
+                require_hresult(history->capture(frame, &capture), "cursor replay: capture");
+                require_hresult(history->commit(capture), "cursor replay: commit");
+                require_hresult(frame == 0
+                        ? synthesizer.submit_prime(capture, views, 0, &ticket)
+                        : synthesizer.submit_pair(capture, views, views, 0, frame % 2U, &ticket),
+                    "cursor replay: submission");
+                require_frame_start_gate(synthesizer, "cursor replay: frame-start gate");
+            }
+            require_hresult(synthesizer.wait_for_idle(), "cursor replay: idle");
+            xrfg::D3D12SmoothCursorStats stats{};
+            require_hresult(synthesizer.smooth_cursor_stats(&stats), "cursor replay: stats");
+            require_hresult(history->invalidate(), "cursor replay: history invalidate");
+            std::cout << "cursor replay " << name << " " << width << " x " << height << (srgb != 0 ? " sRGB" : "")
+                      << " (enlarge " << enlarge
+                      << "), cursor_follow_mouse " << (reacquire ? "on" : "off") << ": pairs " << stats.pairs
+                      << " drawn " << stats.drawn << ", not found " << stats.not_found << " low score "
+                      << stats.low_score << " ambiguous " << stats.ambiguous << " stereo " << stats.stereo
+                      << " jump " << stats.jump << " busy " << stats.busy << ", acquired " << stats.acquired
+                      << " tracked " << stats.tracked << "; last weak: template " << (stats.last_weak & 0xffU)
+                      << " scale step " << ((stats.last_weak >> 8U) & 0xffU) << " score "
+                      << static_cast<float>((stats.last_weak >> 16U) & 0xffU) / 255.0F << " look-alike "
+                      << static_cast<float>(stats.last_weak >> 24U) / 255.0F << '\n';
+        }
+    }
+}
+
+// >>> cursor replay full
+// DCS Control (0082): XRFG_TEST_CURSOR_REPLAY_FULL=<folder> (with
+// XRFG_TEST_DCS_BIN), NVIDIA hardware: real captured frame crops through the
+// detection as the flight ran it. Each crop sits at its origin inside an
+// image of the swapchain's real size (the gate's rules scale with it); one
+// swapchain, one view and one detection per eye, as DCS submits; the real
+// mouse positions; a warm-up before the judged pairs (the file's `order` and
+// `judge`). Two layers: the periphery and the focus swapchain of an eye are
+// linked as the layer links them (periphery first). The folder is made by
+// artifacts\foveated\notes-r4\cursor-fix-tools\make_replay_full.py. Nothing
+// is required: one line per pair and unit is printed (what the gate did and
+// what each frame's detection held), and with XRFG_TEST_CURSOR_REPLAY_OUT
+// the judged pairs' synthetics around the cursor are written there.
+// XRFG_TEST_CURSOR_REPLAY_KEYS: "0", "1" or "01" (default) = follow_mouse.
+struct ReplayUnit {
+    std::string layer;
+    int eye{};
+    UINT full_width{}, full_height{}, crop_width{}, crop_height{}, origin_x{}, origin_y{};
+    int srgb{};
+    std::array<float, 4> tangents{};
+    std::array<int, 3> fill{};
+    std::string file;
+    std::string backdrop; // "-" or a file of two whole frames, alternated under the crop
+    std::vector<std::uint8_t> pixels;
+    std::map<UINT, std::array<UINT, 4>> windows;
+};
+
+struct ReplayPipeline {
+    std::array<ComPtr<ID3D12Resource>, 3> sources;
+    std::array<ComPtr<ID3D12Resource>, 2> backdrops;
+    std::array<ComPtr<ID3D12Resource>, 2> currents;
+    std::array<ComPtr<ID3D12Resource>, 2> synthetics;
+    std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+    std::unique_ptr<xrfg::D3D12FrameSynthesizer> synthesizer;
+    xrfg::D3D12SmoothCursorStats last{};
+    std::filesystem::path captures;
+    UINT capture_index{};
+    std::uint64_t judged{}, drawn{};
+    // The composition's GPU time of every pair (it holds the cursor's redraw), and whether the pair was redrawn.
+    std::vector<std::uint64_t> composition;
+    std::vector<bool> redrawn;
+    void take_timings() {
+        xrfg::D3D12NvidiaGpuTiming timing{};
+        while (synthesizer->consume_nvidia_gpu_timing(&timing) == S_OK)
+            if (timing.previous_serial != 0) composition.push_back(timing.composition_microseconds);
+    }
+};
+
+void replay_copy_in(D3D12WarpFixture& fixture, ID3D12Resource* texture, const std::uint8_t* pixels, UINT width,
+    UINT height, UINT at_x, UINT at_y) {
+    const UINT pitch = (width * kBytesPerPixel + 255U) & ~255U;
+    ComPtr<ID3D12Resource> upload = create_buffer(fixture, D3D12_HEAP_TYPE_UPLOAD,
+        static_cast<UINT64>(pitch) * height, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    const D3D12_RANGE no_read{0, 0};
+    require_hresult(upload->Map(0, &no_read, &mapped), "cursor replay full: Map(upload)");
+    for (UINT y = 0; y < height; ++y)
+        std::memcpy(static_cast<std::byte*>(mapped) + static_cast<std::size_t>(y) * pitch,
+            pixels + static_cast<std::size_t>(y) * width * kBytesPerPixel,
+            static_cast<std::size_t>(width) * kBytesPerPixel);
+    upload->Unmap(0, nullptr);
+    fixture.execute_and_wait([&](ID3D12GraphicsCommandList* list) {
+        const D3D12_RESOURCE_BARRIER in = transition_barrier(texture, D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_COPY_DEST);
+        list->ResourceBarrier(1, &in);
+        D3D12_TEXTURE_COPY_LOCATION source{};
+        source.pResource = upload.Get();
+        source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        source.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_TYPELESS, width, height, 1, pitch};
+        D3D12_TEXTURE_COPY_LOCATION destination{};
+        destination.pResource = texture;
+        destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        list->CopyTextureRegion(&destination, at_x, at_y, 0, &source, nullptr);
+        const D3D12_RESOURCE_BARRIER out = transition_barrier(texture, D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_RENDER_TARGET);
+        list->ResourceBarrier(1, &out);
+    });
+}
+
+std::vector<std::uint8_t> replay_copy_out(D3D12WarpFixture& fixture, ID3D12Resource* texture, UINT at_x, UINT at_y,
+    UINT width, UINT height) {
+    const UINT pitch = (width * kBytesPerPixel + 255U) & ~255U;
+    ComPtr<ID3D12Resource> readback = create_buffer(fixture, D3D12_HEAP_TYPE_READBACK,
+        static_cast<UINT64>(pitch) * height, D3D12_RESOURCE_STATE_COPY_DEST);
+    fixture.execute_and_wait([&](ID3D12GraphicsCommandList* list) {
+        const D3D12_RESOURCE_BARRIER in = transition_barrier(texture, D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &in);
+        D3D12_TEXTURE_COPY_LOCATION source{};
+        source.pResource = texture;
+        source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_TEXTURE_COPY_LOCATION destination{};
+        destination.pResource = readback.Get();
+        destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        destination.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_TYPELESS, width, height, 1, pitch};
+        const D3D12_BOX box{at_x, at_y, 0, at_x + width, at_y + height, 1};
+        list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
+        const D3D12_RESOURCE_BARRIER out = transition_barrier(texture, D3D12_RESOURCE_STATE_COPY_SOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET);
+        list->ResourceBarrier(1, &out);
+    });
+    std::vector<std::uint8_t> result(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+    void* mapped = nullptr;
+    require_hresult(readback->Map(0, nullptr, &mapped), "cursor replay full: Map(readback)");
+    for (UINT y = 0; y < height; ++y)
+        std::memcpy(result.data() + static_cast<std::size_t>(y) * width * kBytesPerPixel,
+            static_cast<const std::byte*>(mapped) + static_cast<std::size_t>(y) * pitch,
+            static_cast<std::size_t>(width) * kBytesPerPixel);
+    const D3D12_RANGE no_write{0, 0};
+    readback->Unmap(0, &no_write);
+    return result;
+}
+
+void test_cursor_replay_full(D3D12WarpFixture& fixture) {
+    std::array<wchar_t, 512> folder_text{}, dcs_bin{}, out_text{};
+    std::array<char, 8> keys_text{};
+    const DWORD folder_length = GetEnvironmentVariableW(L"XRFG_TEST_CURSOR_REPLAY_FULL", folder_text.data(),
+        static_cast<DWORD>(folder_text.size()));
+    const DWORD bin_length = GetEnvironmentVariableW(L"XRFG_TEST_DCS_BIN", dcs_bin.data(),
+        static_cast<DWORD>(dcs_bin.size()));
+    const DWORD out_length = GetEnvironmentVariableW(L"XRFG_TEST_CURSOR_REPLAY_OUT", out_text.data(),
+        static_cast<DWORD>(out_text.size()));
+    const DWORD keys_length = GetEnvironmentVariableA("XRFG_TEST_CURSOR_REPLAY_KEYS", keys_text.data(),
+        static_cast<DWORD>(keys_text.size()));
+    require(folder_length != 0 && folder_length < folder_text.size() && bin_length != 0 &&
+        bin_length < dcs_bin.size(), "cursor replay full: XRFG_TEST_CURSOR_REPLAY_FULL and XRFG_TEST_DCS_BIN");
+    const std::string keys = keys_length != 0 && keys_length < keys_text.size() ? keys_text.data() : "01";
+    const xrfg::CursorTemplateSet dcs = xrfg::load_dcs_cursor_templates(std::filesystem::path(dcs_bin.data()));
+    require(dcs.source == xrfg::CursorTemplateSource::dcs_file, "cursor replay full: the game's cursor images");
+    const std::filesystem::path folder(folder_text.data());
+    const std::filesystem::path out_folder(out_length != 0 && out_length < out_text.size() ? out_text.data() : L"");
+    const std::string stretch = folder.filename().string();
+    std::ifstream list(folder / "replay.txt");
+    UINT frames = 0, judge = 1;
+    std::vector<UINT> order;
+    std::string mode;
+    std::vector<ReplayUnit> units;
+    std::map<UINT, std::array<int, 2>> mouse;
+    for (std::string line; std::getline(list, line);) {
+        std::istringstream fields(line);
+        std::string word;
+        fields >> word;
+        if (word == "frames") {
+            fields >> frames;
+        } else if (word == "judge") {
+            fields >> judge;
+        } else if (word == "mode") {
+            fields >> mode;
+        } else if (word == "order") {
+            for (UINT value = 0; fields >> value;) order.push_back(value);
+        } else if (word == "mouse") {
+            UINT index = 0;
+            int x = 0, y = 0;
+            fields >> index >> x >> y;
+            mouse[index] = {x, y};
+        } else if (word == "unit") {
+            ReplayUnit unit;
+            fields >> unit.layer >> unit.eye >> unit.full_width >> unit.full_height >> unit.crop_width >>
+                unit.crop_height >> unit.origin_x >> unit.origin_y >> unit.srgb >> unit.tangents[0] >>
+                unit.tangents[1] >> unit.tangents[2] >> unit.tangents[3] >> unit.fill[0] >> unit.fill[1] >>
+                unit.fill[2] >> unit.file >> unit.backdrop;
+            units.push_back(std::move(unit));
+        } else if (word == "win") {
+            UINT unit = 0, position = 0;
+            std::array<UINT, 4> window{};
+            fields >> unit >> position >> window[0] >> window[1] >> window[2] >> window[3];
+            if (unit < units.size()) units[unit].windows[position] = window;
+        }
+    }
+    require(frames >= 3 && !order.empty() && !units.empty(), "cursor replay full: replay.txt");
+    const bool two_layers = mode == "two-layers";
+    for (ReplayUnit& unit : units) {
+        std::ifstream pixels(folder / unit.file, std::ios::binary);
+        unit.pixels.resize(static_cast<std::size_t>(unit.crop_width) * unit.crop_height * kBytesPerPixel * frames);
+        pixels.read(reinterpret_cast<char*>(unit.pixels.data()), static_cast<std::streamsize>(unit.pixels.size()));
+        require(static_cast<bool>(pixels), "cursor replay full: the pixel file is short: " + unit.file);
+    }
+    for (const char key : keys) {
+        const bool follow = key == '1';
+        std::vector<ReplayPipeline> pipelines(units.size());
+#ifdef XRFG_CURSOR_REPLAY_TWO_LAYERS
+        std::array<std::shared_ptr<xrfg::D3D12FoveatedLink>, 2> links{};
+#else
+        require(!two_layers, "cursor replay full: the two-layer mode is not in this tree");
+#endif
+        for (std::size_t index = 0; index < units.size(); ++index) {
+            const ReplayUnit& unit = units[index];
+            ReplayPipeline& pipeline = pipelines[index];
+            D3D12_RESOURCE_DESC description = stereo_texture_description(unit.full_width, unit.full_height);
+            description.DepthOrArraySize = 1;
+            description.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+            const D3D12_HEAP_PROPERTIES properties = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+            const auto texture = [&]() {
+                ComPtr<ID3D12Resource> created;
+                require_hresult(fixture.device()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+                    &description, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+                    IID_PPV_ARGS(created.GetAddressOf())), "cursor replay full: texture");
+                return created;
+            };
+            std::vector<std::uint8_t> neutral(static_cast<std::size_t>(unit.full_width) * unit.full_height *
+                kBytesPerPixel);
+            for (std::size_t at = 0; at < neutral.size(); at += kBytesPerPixel) {
+                neutral[at] = static_cast<std::uint8_t>(unit.fill[0]);
+                neutral[at + 1] = static_cast<std::uint8_t>(unit.fill[1]);
+                neutral[at + 2] = static_cast<std::uint8_t>(unit.fill[2]);
+                neutral[at + 3] = 255U;
+            }
+            for (auto& source : pipeline.sources) {
+                source = texture();
+                replay_copy_in(fixture, source.Get(), neutral.data(), unit.full_width, unit.full_height, 0, 0);
+            }
+            if (!unit.backdrop.empty() && unit.backdrop != "-") {
+                std::ifstream whole(folder / unit.backdrop, std::ios::binary);
+                for (auto& backdrop : pipeline.backdrops) {
+                    whole.read(reinterpret_cast<char*>(neutral.data()), static_cast<std::streamsize>(neutral.size()));
+                    require(static_cast<bool>(whole), "cursor replay full: the backdrop file is short: " + unit.backdrop);
+                    backdrop = texture();
+                    replay_copy_in(fixture, backdrop.Get(), neutral.data(), unit.full_width, unit.full_height, 0, 0);
+                }
+            }
+            for (auto& current : pipeline.currents) current = texture();
+            for (auto& synthetic : pipeline.synthetics) synthetic = texture();
+            std::array<ID3D12Resource*, 3> source_pointers{
+                pipeline.sources[0].Get(), pipeline.sources[1].Get(), pipeline.sources[2].Get()};
+            std::array<ID3D12Resource*, 2> current_pointers{pipeline.currents[0].Get(), pipeline.currents[1].Get()};
+            std::array<ID3D12Resource*, 2> synthetic_pointers{
+                pipeline.synthetics[0].Get(), pipeline.synthetics[1].Get()};
+            pipeline.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+            require_hresult(pipeline.history->initialize(fixture.device(), fixture.queue(),
+                std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+                D3D12_RESOURCE_STATE_RENDER_TARGET), "cursor replay full: history");
+            xrfg::D3D12NvidiaOpticalFlowOptions options{};
+#ifdef XRFG_CURSOR_REPLAY_TWO_LAYERS
+            options.foveated_layers = two_layers;
+#endif
+            pipeline.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
+            require_hresult(pipeline.synthesizer->initialize(fixture.device(), fixture.queue(), pipeline.history,
+                std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+                std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+                unit.srgb != 0 ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                xrfg::D3D12OpticalFlowBackend::nvidia, options, true), "cursor replay full: synthesizer");
+            xrfg::D3D12SmoothCursorOptions cursor{};
+            cursor.enabled = true;
+            cursor.templates = dcs.templates;
+            cursor.follow_mouse = follow;
+#ifdef XRFG_CURSOR_REPLAY_TWO_LAYERS
+            cursor.small_sprite = two_layers && unit.layer == "periphery";
+#endif
+            pipeline.captures = std::filesystem::temp_directory_path() /
+                ("xrfg-replay-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(index) +
+                    (follow ? "-on" : "-off"));
+            std::filesystem::create_directories(pipeline.captures);
+            cursor.capture_directory = pipeline.captures;
+            cursor.capture_limit = 100000;
+            cursor.capture_interval_ms = 0;
+            require(pipeline.synthesizer->set_smooth_cursor(cursor) == S_OK, "cursor replay full: set_smooth_cursor");
+#ifdef XRFG_CURSOR_REPLAY_TWO_LAYERS
+            if (two_layers && unit.eye >= 0 && unit.eye < 2 && links[static_cast<std::size_t>(unit.eye)] == nullptr)
+                links[static_cast<std::size_t>(unit.eye)] = std::make_shared<xrfg::D3D12FoveatedLink>();
+#endif
+        }
+        for (UINT position = 0; position < order.size(); ++position) {
+            const UINT frame = order[position];
+            const std::array<int, 2> pointer = mouse[frame];
+            for (std::size_t index = 0; index < units.size(); ++index) {
+                const ReplayUnit& unit = units[index];
+                ReplayPipeline& pipeline = pipelines[index];
+                const std::size_t frame_bytes =
+                    static_cast<std::size_t>(unit.crop_width) * unit.crop_height * kBytesPerPixel;
+                if (pipeline.backdrops[0] != nullptr) {
+                    // The whole view under the crop: two real consecutive frames, alternately.
+                    ID3D12Resource* const from = pipeline.backdrops[position % 2U].Get();
+                    ID3D12Resource* const to = pipeline.sources[position % 3U].Get();
+                    fixture.execute_and_wait([&](ID3D12GraphicsCommandList* commands) {
+                        const std::array<D3D12_RESOURCE_BARRIER, 2> in{
+                            transition_barrier(from, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                            transition_barrier(to, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST)};
+                        commands->ResourceBarrier(2, in.data());
+                        commands->CopyResource(to, from);
+                        const std::array<D3D12_RESOURCE_BARRIER, 2> out{
+                            transition_barrier(from, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET),
+                            transition_barrier(to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET)};
+                        commands->ResourceBarrier(2, out.data());
+                    });
+                }
+                replay_copy_in(fixture, pipeline.sources[position % 3U].Get(),
+                    unit.pixels.data() + frame_bytes * frame, unit.crop_width, unit.crop_height, unit.origin_x,
+                    unit.origin_y);
+                xrfg::D3D12ReprojectionView view{};
+                view.pose.orientation.w = 1.0F;
+                view.pose.position.x = unit.eye == 0 ? -0.03275F : 0.03275F;
+                view.fov.angle_left = std::atan(unit.tangents[0]);
+                view.fov.angle_right = std::atan(unit.tangents[1]);
+                view.fov.angle_up = std::atan(unit.tangents[2]);
+                view.fov.angle_down = std::atan(unit.tangents[3]);
+                view.image_rect = xrfg::D3D12ImageRect{0, 0, unit.full_width, unit.full_height};
+                const std::span<const xrfg::D3D12ReprojectionView> views(&view, 1);
+#ifdef XRFG_CURSOR_REPLAY_TWO_LAYERS
+                if (two_layers) {
+                    pipeline.synthesizer->set_foveated_focus(unit.layer == "focus");
+                    pipeline.synthesizer->set_foveated_link(links[static_cast<std::size_t>(unit.eye)], true,
+                        1000U * (position + 1U));
+                }
+#endif
+                pipeline.synthesizer->note_cursor_position(pointer[0], pointer[1],
+                    500'000U + static_cast<std::uint64_t>(position) * 22U);
+                xrfg::D3D12HistoryCaptureTicket capture{};
+                xrfg::D3D12FrameSynthesisTicket ticket{};
+                require_hresult(pipeline.history->capture(position % 3U, &capture), "cursor replay full: capture");
+                require_hresult(pipeline.history->commit(capture), "cursor replay full: commit");
+                require_hresult(position == 0
+                        ? pipeline.synthesizer->submit_prime(capture, views, 0, &ticket)
+                        : pipeline.synthesizer->submit_pair(capture, views, views, 0, position % 2U, &ticket),
+                    ("cursor replay full: submission at position " + std::to_string(position) + " unit " +
+                        std::to_string(index)).c_str());
+            }
+            for (std::size_t index = 0; index < units.size(); ++index) {
+                const ReplayUnit& unit = units[index];
+                ReplayPipeline& pipeline = pipelines[index];
+                // (wait_for_idle would retire the previous frame: the next pair needs it.)
+                require_hresult(pipeline.synthesizer->wait_for_previous_submission(5000),
+                    "cursor replay full: frame-start gate");
+                xrfg::D3D12SmoothCursorStats stats{};
+                require_hresult(pipeline.synthesizer->smooth_cursor_stats(&stats), "cursor replay full: stats");
+                if (position == 0) continue;
+                // The detection's own record of this pair (its capture file).
+                std::string detail;
+                const bool enlarged = two_layers && unit.layer == "periphery"; // (no capture of an enlarged detection)
+                if (stats.pairs != pipeline.last.pairs && !enlarged) {
+                    const std::filesystem::path info = pipeline.captures /
+                        ("cursor-capture-" + std::to_string(GetCurrentProcessId()) + "-" +
+                            std::to_string(pipeline.capture_index + 1U) + "-info.txt");
+                    for (int wait = 0; wait < 400 && !std::filesystem::exists(info); ++wait) {
+                        Sleep(5);
+                        static_cast<void>(pipeline.synthesizer->smooth_cursor_stats(&stats));
+                    }
+                    if (std::filesystem::exists(info)) {
+                        Sleep(3);
+                        ++pipeline.capture_index;
+                        std::ifstream text(info);
+                        for (std::string row; std::getline(text, row);)
+                            if (row.rfind("previous:", 0) == 0 || row.rfind("current:", 0) == 0 ||
+                                row.rfind("mouse", 0) == 0 || row.rfind("record:", 0) == 0)
+                                detail += " | " + row;
+                    } else {
+                        detail = " | no capture";
+                    }
+                }
+                const char* verdict = "idle";
+                if (stats.drawn != pipeline.last.drawn) verdict = "drawn";
+                else if (stats.not_found != pipeline.last.not_found) verdict = "not-found";
+                else if (stats.low_score != pipeline.last.low_score) verdict = "low-score";
+                else if (stats.ambiguous != pipeline.last.ambiguous) verdict = "ambiguous";
+                else if (stats.stereo != pipeline.last.stereo) verdict = "stereo";
+                else if (stats.jump != pipeline.last.jump) verdict = "jump";
+                else if (stats.busy != pipeline.last.busy) verdict = "busy";
+                const bool judged = position >= judge;
+                std::cout << "RP " << stretch << " key " << (follow ? 1 : 0) << " unit " << unit.layer << "_eye"
+                          << unit.eye << " pos " << position << " frame " << order[position - 1U] << ">" << frame
+                          << (judged ? " J " : " W ") << verdict << " own "
+#ifdef XRFG_CURSOR_REPLAY_TWO_LAYERS
+                          << (stats.follow_own - pipeline.last.follow_own) << " in "
+                          << (stats.follow_inside - pipeline.last.follow_inside) << " cut "
+                          << (stats.follow_cut - pipeline.last.follow_cut) << " out "
+                          << (stats.follow_outside - pipeline.last.follow_outside) << " picked "
+#else
+                          << 0 << " in " << 0 << " cut " << 0 << " out " << 0 << " picked "
+#endif
+                          << (stats.picked - pipeline.last.picked) << detail << '\n';
+                if (judged && stats.pairs != pipeline.last.pairs) {
+                    ++pipeline.judged;
+                    pipeline.drawn += stats.drawn - pipeline.last.drawn;
+                }
+                if (stats.pairs != pipeline.last.pairs) pipeline.redrawn.push_back(stats.drawn != pipeline.last.drawn);
+                pipeline.take_timings();
+                pipeline.last = stats;
+                const auto window = unit.windows.find(position);
+                if (judged && !out_folder.empty() && window != unit.windows.end()) {
+                    const std::array<UINT, 4>& w = window->second;
+                    const std::vector<std::uint8_t> bytes = replay_copy_out(fixture,
+                        pipeline.synthetics[0].Get(), w[0], w[1], w[2], w[3]);
+                    std::filesystem::create_directories(out_folder / stretch);
+                    std::ofstream file(out_folder / stretch / (unit.layer + "_eye" + std::to_string(unit.eye) +
+                        "_key" + (follow ? "1" : "0") + "_pos" + std::to_string(position) + ".rgba"),
+                        std::ios::binary);
+                    file.write(reinterpret_cast<const char*>(bytes.data()),
+                        static_cast<std::streamsize>(bytes.size()));
+                }
+            }
+        }
+        for (std::size_t index = 0; index < units.size(); ++index) {
+            ReplayPipeline& pipeline = pipelines[index];
+            require_hresult(pipeline.synthesizer->wait_for_idle(), "cursor replay full: idle");
+            xrfg::D3D12SmoothCursorStats stats{};
+            require_hresult(pipeline.synthesizer->smooth_cursor_stats(&stats), "cursor replay full: stats");
+            std::cout << "RS " << stretch << " key " << (follow ? 1 : 0) << " unit " << units[index].layer << "_eye"
+                      << units[index].eye << " judged " << pipeline.judged << " drawn " << pipeline.drawn
+                      << " | all pairs " << stats.pairs << " drawn " << stats.drawn << " not found "
+                      << stats.not_found << " low score " << stats.low_score << " ambiguous " << stats.ambiguous
+                      << " stereo " << stats.stereo << " jump " << stats.jump << " busy " << stats.busy
+                      << " acquired " << stats.acquired << " tracked " << stats.tracked << " timed "
+                      << stats.timed_pairs << " us " << stats.detection_microseconds;
+            pipeline.take_timings();
+            {
+                // Composition time (it holds the redraw), pairs redrawn against the others; the first 24 pairs left out.
+                std::vector<std::uint64_t> with, without;
+                const std::size_t count = std::min(pipeline.composition.size(), pipeline.redrawn.size());
+                for (std::size_t pair = 24; pair < count; ++pair)
+                    (pipeline.redrawn[pair] ? with : without).push_back(pipeline.composition[pair]);
+                const auto median = [](std::vector<std::uint64_t>& values) -> std::uint64_t {
+                    if (values.empty()) return 0;
+                    std::sort(values.begin(), values.end());
+                    return values[values.size() / 2];
+                };
+                std::cout << " | composition median us redrawn " << median(with) << " (" << with.size() << ") other "
+                          << median(without) << " (" << without.size() << ") timings " << pipeline.composition.size()
+                          << " pairs " << pipeline.redrawn.size();
+            }
+            std::cout << '\n';
+            require_hresult(pipeline.history->invalidate(), "cursor replay full: history invalidate");
+            pipeline.synthesizer.reset();
+            std::error_code ignored;
+            std::filesystem::remove_all(pipeline.captures, ignored);
+        }
+    }
+}
+
+// <<< cursor replay full
 void test_cursor_template_decoding() {
     // A 32-bit cursor resource as Windows stores it: hotspot, header,
     // bottom-up BGRA rows, then the AND mask.
@@ -5427,6 +6133,7 @@ void bench_smooth_cursor(D3D12WarpFixture& fixture, UINT width, UINT height) {
         if (index == 1) {
             xrfg::D3D12SmoothCursorOptions options{};
             options.enabled = true;
+            options.follow_mouse = GetEnvironmentVariableA("XRFG_TEST_CURSOR_FOLLOW", nullptr, 0) != 0; // (0082)
             // The full cockpit set's worth of templates: the built-in arrow
             // and fifteen shifted copies, so the cost is the real one.
             for (UINT i = 0; i < xrfg::kD3D12MaxCursorTemplates; ++i) {
@@ -6284,6 +6991,12 @@ int main() {
             std::cout << "D3D12 NVIDIA smooth cursor tests passed\n";
             return 0;
         }
+        if (GetEnvironmentVariableA("XRFG_TEST_CURSOR_REPLAY_FULL", nullptr, 0)) {
+            D3D12WarpFixture replay_fixture(true);
+            test_cursor_replay_full(replay_fixture);
+            replay_fixture.require_no_debug_errors();
+            return 0;
+        }
         if (GetEnvironmentVariableA("XRFG_TEST_TRIPLE_BENCH", nullptr, 0)) {
             D3D12WarpFixture bench_fixture(true);
             bench_triple_composition(bench_fixture, 2712, 2678);
@@ -6326,6 +7039,8 @@ int main() {
         test_rotation_aware_synthesis_beats_uncompensated_flow(fixture);
         test_cursor_template_decoding(); // DCS VR Control (0010)
         test_smooth_cursor(fixture); // 0010
+        test_cursor_reacquire(fixture); // DCS Control (0082)
+        test_cursor_replay(fixture); // optional: XRFG_TEST_CURSOR_REPLAY
         test_submission_backpressure_and_recovery(
             fixture,
             xrfg::D3D12OpticalFlowBackend::fidelity_fx);

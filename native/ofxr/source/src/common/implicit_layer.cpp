@@ -532,6 +532,11 @@ bool read_smooth_cursor(const std::filesystem::path& module_directory) noexcept 
     return read_ofxr_switch(module_directory, L"smooth_cursor", false);
 }
 
+// DCS Control (0082).
+bool read_cursor_follow_mouse(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"cursor_follow_mouse", false);
+}
+
 std::filesystem::path read_cursor_templates(
     const std::filesystem::path& module_directory) noexcept {
     try {

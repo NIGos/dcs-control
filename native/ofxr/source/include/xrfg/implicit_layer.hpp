@@ -379,6 +379,15 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_smooth_cursor(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0082). `[ofxr] cursor_follow_mouse`: the smooth cursor's
+// detection takes, of what could be the cursor in a frame, the candidate
+// that moves with the mouse instead of the one that scores best (a HUD's
+// symbols and the cockpit's small lights look like the cursor's dot, and one
+// of them taken once was tracked for a whole flight). Off unless set to 1.
+// Read when a swapchain's synthesis is set up.
+[[nodiscard]] bool read_cursor_follow_mouse(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0010). `[ofxr] cursor_templates`: a directory holding the
 // game's Visualizer.dll, read for the cursor images when the running game has
 // not loaded one of its own (see load_dcs_cursor_templates). Empty: none.
