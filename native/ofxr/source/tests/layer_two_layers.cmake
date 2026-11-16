@@ -12,6 +12,11 @@
 #   log " op=foveated_mode result=1 " (active) and never " result=2 ".
 #   TWO=0: the composed twin: the same scenario, ini and keys, one layer, no
 #   foveated key, for the scenarios the suite does not already run that way.
+# SINGLE_SLOW_MS (bugfix round, review finding 3 on 0080): the runtime takes
+# that long per private swapchain, and the application's first frame after
+# the one that started the arming names its first swapchain alone
+# (XRFG_TEST_TWO_LAYER_SINGLE); the call chain fails if a swapchain is armed
+# twice.
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN BASE_INI WORK_DIR MODE TWO)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -39,6 +44,10 @@ if(TWO)
     set(scenario "two:${MODE}")
 else()
     set(scenario "${MODE}")
+endif()
+if(DEFINED SINGLE_SLOW_MS)
+    set(ENV{XRFG_TEST_TWO_LAYER_SINGLE} "1")
+    set(ENV{XRFG_TEST_SLOW_PRIVATE_CREATE_MS} "${SINGLE_SLOW_MS}")
 endif()
 get_filename_component(layer_name "${LAYER_DLL}" NAME)
 execute_process(

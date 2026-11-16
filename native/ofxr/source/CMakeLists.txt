@@ -1335,6 +1335,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             endforeach()
         endforeach()
         # The 2X release offset's scenario (0081: an application whose frame
+        # Bugfix round (review finding 3 on 0080): a frame with one
+        # projection layer while the swapchains of a two-layer frame are still
+        # arming on their threads (the runtime slow at creating private
+        # swapchains: 250 ms each, past the 400 ms the first frame waits).
+        add_test(
+            NAME xrfg_layer_two_layers_deep_hold_arming_single
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_shallow_pipeline.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/xrfg_layer_two_layers_deep_hold_arming_single"
+                "-DMODE=dcs"
+                "-DTWO=1"
+                "-DSINGLE_SLOW_MS=250"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
+        set_tests_properties(xrfg_layer_two_layers_deep_hold_arming_single PROPERTIES TIMEOUT 180)
         # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
         # in the two-layer shape, where the tree has that patch: the flight
         # that showed the stale offset was a two-layer one.
