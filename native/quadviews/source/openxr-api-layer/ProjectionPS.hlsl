@@ -28,11 +28,15 @@ cbuffer ConstantBuffer : register(b0) {
     bool isUnpremultipliedAlpha;
     bool debugFocusView;
     float focusViewShape;
+    float4 dcsvrWarp; // DCSVR Far depth: x on, yz focus uv -> periphery uv, w a held field
+    float4 dcsvrReuse[3]; // DCSVR Far depth: a held field's reprojection
 };
 
 SamplerState sourceSampler : register(s0);
 Texture2D sourceStereoTexture : register(t0);
 Texture2D sourceFocusTexture : register(t1);
+Texture2D<float2> dcsvrDisparityField : register(t2);
+#include "dcsvr_depthwarp_ps.hlsli"
 
 float4 premultiplyAlpha(float4 color) {
     return float4(color.rgb * color.a, color.a);
@@ -48,9 +52,11 @@ float4 unpremultiplyAlpha(float4 color) {
 
 float4 main(in float4 position : SV_POSITION, in float2 texcoord : PROJ_COORD0, in float3 projectedFocusCoord : PROJ_COORD1) : SV_TARGET {
     // Convert to texcoord and pick the pixel from each layer.
-    float4 color0 = sourceStereoTexture.Sample(sourceSampler, texcoord);
-
     float2 layer1ProjectedCoordNdc = projectedFocusCoord.xy / projectedFocusCoord.z;
+    // DCSVR Far depth: the focus and the periphery sample move by one displacement field.
+    float2 dcsvrTexcoord = texcoord;
+    DcsvrApplyDisparity(dcsvrWarp, dcsvrReuse, dcsvrDisparityField, sourceSampler, layer1ProjectedCoordNdc, dcsvrTexcoord);
+    float4 color0 = sourceStereoTexture.Sample(sourceSampler, dcsvrTexcoord);
     float2 layer1TexCoord = layer1ProjectedCoordNdc * float2(0.5f, -0.5f) + 0.5f;
     // For pixels outside of the focus view, the sampler will give us a fully transparent pixel.
     // DCSVR early out: no focus contribution here, the stereo colour as the full path would leave it.
