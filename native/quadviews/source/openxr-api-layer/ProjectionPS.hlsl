@@ -27,6 +27,7 @@ cbuffer ConstantBuffer : register(b0) {
     bool ignoreAlpha;
     bool isUnpremultipliedAlpha;
     bool debugFocusView;
+    float focusViewShape;
 };
 
 SamplerState sourceSampler : register(s0);
@@ -65,7 +66,13 @@ float4 main(in float4 position : SV_POSITION, in float2 texcoord : PROJ_COORD0, 
 
     // Do a smooth transition with alpha-blending around the edges.
     float isInside = all(abs(layer1ProjectedCoordNdc) < 1);
-    if (smoothingArea) {
+    if (focusViewShape >= 1) {
+        // DCS VR Control: a rounded focus area fading out radially to exactly 0 at its edge.
+        float2 d = abs(layer1ProjectedCoordNdc);
+        float r = pow(pow(d.x, focusViewShape) + pow(d.y, focusViewShape), 1 / focusViewShape);
+        float width = clamp(2 * smoothingArea, 0.01, 0.95);
+        color1.a = isInside * (1 - smoothstep(1 - width, 1, r));
+    } else if (smoothingArea) {
         float2 s = smoothstep(float2(0, 0), float2(smoothingArea, smoothingArea), layer1TexCoord) -
                    smoothstep(float2(1, 1) - float2(smoothingArea, smoothingArea), float2(1, 1), layer1TexCoord);
         color1.a = isInside * max(0.5, s.x * s.y);

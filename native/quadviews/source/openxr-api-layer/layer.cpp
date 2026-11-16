@@ -64,6 +64,8 @@ namespace openxr_api_layer {
         alignas(4) bool ignoreAlpha;
         alignas(4) bool isUnpremultipliedAlpha;
         alignas(4) bool debugFocusView;
+        alignas(4) float focusViewShape;
+        alignas(4) float padding[3];
     };
 
     struct SharpeningCSConstants {
@@ -763,6 +765,9 @@ namespace openxr_api_layer {
                     if (m_useQuadViews) {
                         if (m_smoothenFocusViewEdges) {
                             Log(fmt::format("Edge smoothing: {:.2f}\n", m_smoothenFocusViewEdges));
+                            if (m_focusViewShape >= 1.f) {
+                                Log(fmt::format("Focus view shape: rounded, exponent {:.1f}\n", m_focusViewShape));
+                            }
                         } else {
                             Log("Edge smoothing: Disabled\n");
                         }
@@ -2445,6 +2450,7 @@ namespace openxr_api_layer {
 
                 ProjectionPSConstants drawing{};
                 drawing.smoothingArea = m_smoothenFocusViewEdges;
+                drawing.focusViewShape = m_focusViewShape;
                 drawing.ignoreAlpha = ~(layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT);
                 drawing.isUnpremultipliedAlpha = layerFlags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
                 drawing.debugFocusView = m_debugFocusView;
@@ -2919,6 +2925,9 @@ namespace openxr_api_layer {
                     } else if (name == "force_no_eye_tracking") {
                         m_forceNoEyeTracking = std::stoi(value);
                         parsed = true;
+                    } else if (name == "focus_view_shape") {
+                        m_focusViewShape = std::clamp(std::stof(value), 0.f, 16.f);
+                        parsed = true;
                     } else if (name == "smoothen_focus_view_edges") {
                         m_smoothenFocusViewEdges = std::clamp(std::stof(value), 0.f, 0.5f);
                         parsed = true;
@@ -3003,6 +3012,7 @@ namespace openxr_api_layer {
         bool m_preferFoveatedRendering{true};
         bool m_forceNoEyeTracking{false};
         float m_smoothenFocusViewEdges{0.2f};
+        float m_focusViewShape{0.f};
         float m_sharpenFocusView{0.7f};
         bool m_useTurboMode{true};
         bool m_unadvertiseQuadViews{false};
