@@ -22,6 +22,8 @@ cbuffer cb : register(b0) {
     uint4 const1;
     // DCSVR: x the round shape exponent (0: off), y the margin in texels, zw the focus view size.
     float4 dcsvrSkip;
+    // DCSVR sharpen taper: x the edge band width in focus radii (0: off), y the shape exponent (0: rectangle).
+    float4 dcsvrTaper;
 };
 
 Texture2D InputTexture : register(t0);
@@ -64,6 +66,20 @@ void CasInput(inout AF1 r, inout AF1 g, inout AF1 b) {
 #endif
 
 #include "ffx_cas.h"
+
+// DCSVR sharpen taper: inside the edge band the sharpening fades out as the composition fades the focus view out.
+float3 DcsvrTaper(float3 c, uint2 gxy) {
+    if (dcsvrTaper.x <= 0) {
+        return c;
+    }
+    float2 e = abs((float2(gxy) + 0.5) / dcsvrSkip.zw * 2.0 - 1.0);
+    float r = dcsvrTaper.y >= 1 ? pow(pow(e.x, dcsvrTaper.y) + pow(e.y, dcsvrTaper.y), 1.0 / dcsvrTaper.y) : max(e.x, e.y);
+    float w = 1 - smoothstep(1 - dcsvrTaper.x, 1, r);
+    [branch] if (w >= 1) {
+        return c;
+    }
+    return lerp(InputTexture.Load(int3(gxy, 0)).rgb, c, w);
+}
 
 [numthreads(WIDTH, HEIGHT, DEPTH)]
 void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID) {
@@ -111,19 +127,19 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
     AF3 c;
 
     CasFilter(c.r, c.g, c.b, gxy, const0, const1, sharpenOnly);
-    OutputTexture[ASU2(gxy)] = AF4(c, 1);
+    OutputTexture[ASU2(gxy)] = AF4(DcsvrTaper(c, gxy), 1);
     gxy.x += 8u;
 
     CasFilter(c.r, c.g, c.b, gxy, const0, const1, sharpenOnly);
-    OutputTexture[ASU2(gxy)] = AF4(c, 1);
+    OutputTexture[ASU2(gxy)] = AF4(DcsvrTaper(c, gxy), 1);
     gxy.y += 8u;
 
     CasFilter(c.r, c.g, c.b, gxy, const0, const1, sharpenOnly);
-    OutputTexture[ASU2(gxy)] = AF4(c, 1);
+    OutputTexture[ASU2(gxy)] = AF4(DcsvrTaper(c, gxy), 1);
     gxy.x -= 8u;
 
     CasFilter(c.r, c.g, c.b, gxy, const0, const1, sharpenOnly);
-    OutputTexture[ASU2(gxy)] = AF4(c, 1);
+    OutputTexture[ASU2(gxy)] = AF4(DcsvrTaper(c, gxy), 1);
 
 #endif
 }

@@ -73,6 +73,7 @@ namespace openxr_api_layer {
         alignas(4) uint32_t Const0[4];
         alignas(4) uint32_t Const1[4];
         alignas(4) float DcsvrSkip[4];
+        alignas(4) float DcsvrTaper[4];
     };
 
     // This class implements our API layer.
@@ -2430,6 +2431,10 @@ namespace openxr_api_layer {
                 sharpening.DcsvrSkip[1] = 2.f;
                 sharpening.DcsvrSkip[2] = (float)focusView.subImage.imageRect.extent.width;
                 sharpening.DcsvrSkip[3] = (float)focusView.subImage.imageRect.extent.height;
+                // DCSVR sharpen taper: the composition's fade band (ProjectionPS: 2 x the edge smoothing).
+                sharpening.DcsvrTaper[0] = m_dcsvrSharpenTaper && !m_debugFocusView && m_smoothenFocusViewEdges > 0.f
+                                               ? std::clamp(2.f * m_smoothenFocusViewEdges, 0.01f, 0.95f) : 0.f;
+                sharpening.DcsvrTaper[1] = m_focusViewShape;
                 {
                     D3D11_MAPPED_SUBRESOURCE mappedResources;
                     CHECK_HRCMD(m_renderContext->Map(
@@ -3004,6 +3009,9 @@ namespace openxr_api_layer {
                     } else if (name == "dcsvr_gaze_deadzone") {
                         m_dcsvrGaze.deadzoneDeg = std::clamp(std::stof(value), 0.f, 3.f);
                         parsed = true;
+                    } else if (name == "dcsvr_sharpen_taper") {
+                        m_dcsvrSharpenTaper = std::stoi(value);
+                        parsed = true;
                     } else if (name == "focus_view_shape") {
                         m_focusViewShape = std::clamp(std::stof(value), 0.f, 16.f);
                         parsed = true;
@@ -3092,6 +3100,7 @@ namespace openxr_api_layer {
         bool m_forceNoEyeTracking{false};
         float m_smoothenFocusViewEdges{0.2f};
         float m_focusViewShape{0.f};
+        bool m_dcsvrSharpenTaper{false};
         float m_sharpenFocusView{0.7f};
         bool m_useTurboMode{true};
         bool m_unadvertiseQuadViews{false};
