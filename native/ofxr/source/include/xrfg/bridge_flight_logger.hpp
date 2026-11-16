@@ -864,6 +864,14 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     (the runtime refused a private swapchain, or the session's budget:
     //     the frame passes through); b= the frame's projection layers; c= its
     //     swapchains.
+    //   result=3 (DCS Control 0089), the role a swapchain is about to be armed
+    //     with, once per swapchain and role: a= the application's swapchain,
+    //     b= 1 the periphery layer's (the optical flow at
+    //     `foveated_periphery_flow_scale`, the small-sprite cursor detection),
+    //     0 the focus layer's, plus 256 when the widest field of view alone
+    //     would have named another layer in that frame (the focus views came
+    //     unfilled: a headset not tracked at the session's first frame);
+    //     c= the swapchain's width << 32 | height.
     foveated_mode,
 };
 

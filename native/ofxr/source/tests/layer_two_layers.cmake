@@ -17,6 +17,11 @@
 # the one that started the arming names its first swapchain alone
 # (XRFG_TEST_TWO_LAYER_SINGLE); the call chain fails if a swapchain is armed
 # twice.
+# ROLES=1 (DCS Control 0089): the application's first frame has a focus layer
+# with an unfilled, wide field of view (XRFG_TEST_TWO_LAYER_UNFILLED_FOCUS).
+# Judged on the flight log's " op=foveated_mode result=3 " records: one per
+# swapchain, the periphery role (b bit 0) on the 4x4 swapchain and not on the
+# 8x8 focus swapchain, and the frame seen (b bit 8 on one of them at least).
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN BASE_INI WORK_DIR MODE TWO)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -44,6 +49,9 @@ if(TWO)
     set(scenario "two:${MODE}")
 else()
     set(scenario "${MODE}")
+endif()
+if(DEFINED ROLES)
+    set(ENV{XRFG_TEST_TWO_LAYER_UNFILLED_FOCUS} "1")
 endif()
 if(DEFINED SINGLE_SLOW_MS)
     set(ENV{XRFG_TEST_TWO_LAYER_SINGLE} "1")
@@ -77,6 +85,8 @@ set(not_applied 0)
 foreach(line IN LISTS mode_lines)
     if(line MATCHES " op=foveated_mode result=1 ")
         math(EXPR active "${active} + 1")
+    elseif(line MATCHES " op=foveated_mode result=3 ")
+        # 0089: a swapchain's role, judged below with ROLES.
     else()
         math(EXPR not_applied "${not_applied} + 1")
     endif()
@@ -91,3 +101,39 @@ elseif(NOT active EQUAL 0 OR NOT not_applied EQUAL 0)
     message(FATAL_ERROR "foveated_mode records without the key: ${mode_lines}")
 endif()
 message(STATUS "Two layers '${scenario}': foveated mode active ${active}, not applied ${not_applied}")
+
+if(DEFINED ROLES)
+    # c = width << 32 | height: the periphery swapchain is 4x4, the focus 8x8.
+    set(periphery_size 17179869188)
+    set(focus_size 34359738376)
+    set(periphery_right 0)
+    set(focus_right 0)
+    set(wrong 0)
+    set(disagreed 0)
+    foreach(line IN LISTS mode_lines)
+        if(line MATCHES " op=foveated_mode result=3 .* b=([0-9]+) c=([0-9]+)")
+            set(role_bits "${CMAKE_MATCH_1}")
+            set(role_size "${CMAKE_MATCH_2}")
+            math(EXPR role "${role_bits} % 2")
+            math(EXPR other_rule "(${role_bits} / 256) % 2")
+            math(EXPR disagreed "${disagreed} + ${other_rule}")
+            if(role_size STREQUAL periphery_size AND role EQUAL 1)
+                math(EXPR periphery_right "${periphery_right} + 1")
+            elseif(role_size STREQUAL focus_size AND role EQUAL 0)
+                math(EXPR focus_right "${focus_right} + 1")
+            else()
+                math(EXPR wrong "${wrong} + 1")
+            endif()
+        endif()
+    endforeach()
+    if(NOT wrong EQUAL 0 OR periphery_right LESS 1 OR focus_right LESS 1 OR disagreed LESS 1)
+        message(FATAL_ERROR
+            "Two layers, roles: periphery role on the periphery swapchain ${periphery_right}, "
+            "focus role on the focus swapchain ${focus_right}, wrong ${wrong}, records where the widest "
+            "field of view named another layer ${disagreed} (expected: 1 or more, 1 or more, 0, 1 or more): "
+            "${mode_lines}")
+    endif()
+    message(STATUS
+        "Two layers, roles with an unfilled first focus field of view: periphery ${periphery_right}, "
+        "focus ${focus_right}, wrong 0, the widest-field-of-view rule would have erred in ${disagreed}")
+endif()

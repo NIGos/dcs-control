@@ -171,6 +171,17 @@ std::array<std::array<bool, 4>, 2> g_two_layer_live{};
 // counted (g_two_layer_route_overflow), as is one made on the application's
 // thread while another thread is making that layer's.
 bool g_two_layer_single = false;
+// DCS Control (0089): XRFG_TEST_TWO_LAYER_UNFILLED_FOCUS=1, the application's
+// first frame carries the focus layer with a field of view that was never
+// filled in (wider than the periphery's: 1.4 rad each way), as DCS submits it
+// when the runtime's first xrLocateViews has no valid pose and Quad Views
+// leaves the focus views alone. The swapchains are armed by that frame; the
+// roles they are armed with are in the flight log (foveated_mode result=3)
+// and judged by tests/layer_two_layers.cmake (ROLES=1). The fake runtime does
+// not judge that frame's focus field of view.
+bool g_two_layer_unfilled_focus = false;
+constexpr float kTwoLayerUnfilledAngle = 1.4F;
+std::atomic<std::uint32_t> g_two_layer_unfilled_submitted{0};
 std::atomic<int> g_two_layer_creating{0};
 std::atomic<std::uint32_t> g_two_layer_single_submitted{0};
 std::atomic<std::uint32_t> g_two_layer_single_seen{0};
@@ -3239,6 +3250,10 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         const XrFovf expected =
             two_layer_focus_fov(layers[0]->views[view].pose, layers[0]->views[view].fov);
         const XrFovf& found = layers[1]->views[view].fov;
+        if (g_two_layer_unfilled_focus && found.angleRight == kTwoLayerUnfilledAngle &&
+            found.angleLeft == -kTwoLayerUnfilledAngle) {
+            break; // 0089: the unfilled first frame, passed through as it came
+        }
         if (std::abs(found.angleLeft - expected.angleLeft) > 1.0e-5F ||
             std::abs(found.angleRight - expected.angleRight) > 1.0e-5F ||
             std::abs(found.angleUp - expected.angleUp) > 1.0e-5F ||
@@ -3400,6 +3415,8 @@ int main(int argc, char** argv) {
         g_two_layer_light = std::strcmp(argv[3], "dcs-cadence-pause") == 0 ||
             std::strcmp(argv[3], "dcs-cadence-exit") == 0;
         g_two_layer_single = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_SINGLE", nullptr, 0) != 0;
+        g_two_layer_unfilled_focus =
+            GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_UNFILLED_FOCUS", nullptr, 0) != 0; // 0089
     }
     const int result = call_chain_main(argc, argv);
     if (!g_two_layer_mode) {
@@ -4550,6 +4567,14 @@ int call_chain_main(int argc, char** argv) {
                 two_layer_views[index].pose = projection_views[index].pose;
                 two_layer_views[index].fov =
                     two_layer_focus_fov(projection_views[index].pose, projection_views[index].fov);
+            }
+            // 0089: the first frame's focus views as nobody filled them.
+            if (g_two_layer_unfilled_focus &&
+                g_two_layer_unfilled_submitted.fetch_add(1, std::memory_order_acq_rel) == 0) {
+                for (XrCompositionLayerProjectionView& view : two_layer_views) {
+                    view.fov = XrFovf{-kTwoLayerUnfilledAngle, kTwoLayerUnfilledAngle,
+                        kTwoLayerUnfilledAngle, -kTwoLayerUnfilledAngle};
+                }
             }
             std::uint32_t focus_index = 0;
             const auto focus_started = std::chrono::steady_clock::now();

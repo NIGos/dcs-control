@@ -2934,6 +2934,9 @@ struct SwapchainState {
     // and kept: it picks the optical flow's input scale the synthesizer is
     // made with (swapchain_nvidia_options).
     std::atomic<bool> foveated_periphery{false};
+    // DCS Control (0089): the role last written to the flight log for this
+    // swapchain (0 none, 1 periphery, 2 focus); under `mutex`.
+    std::uint32_t foveated_role_logged{};
     // DCS VR Control (0008): a lazy bridged swapchain (`[ofxr]
     // lazy_runtime_swapchains`). The application's handle names no runtime
     // swapchain: it is the layer's own (this state's address with the low
@@ -5252,6 +5255,7 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
 
 // Foveated layers: defined with prepare_projection_frame, below.
 [[nodiscard]] std::size_t foveated_periphery_layer(const ProjectionSnapshot& snapshot) noexcept;
+[[nodiscard]] std::size_t foveated_widest_layer(const ProjectionSnapshot& snapshot) noexcept; // 0089
 
 // Foveated layers: which of the frame's swapchains carry the periphery layer,
 // noted on each swapchain that is still to be armed (the role picks the
@@ -5278,9 +5282,26 @@ void note_foveated_periphery_swapchains(
             std::scoped_lock lock(swapchain->mutex);
             // Not under an arming thread, which took its options already.
             if (!swapchain->frame_generation && !swapchain->async_arm) {
-                swapchain->foveated_periphery.store(
-                    mapping.views.front().projection_index == periphery_layer,
-                    std::memory_order_relaxed);
+                const bool periphery = mapping.views.front().projection_index == periphery_layer;
+                swapchain->foveated_periphery.store(periphery, std::memory_order_relaxed);
+                // DCS Control (0089): the role this swapchain is about to be
+                // armed with, once per swapchain and role (foveated_mode
+                // result=3: a= the swapchain, b= 1 the periphery layer's, 0
+                // the focus layer's, plus 256 when the widest field of view
+                // alone would have named another layer in this frame, c= the
+                // swapchain's width << 32 | height).
+                const std::uint32_t logged = periphery ? 1U : 2U;
+                if (swapchain->foveated_role_logged != logged) {
+                    swapchain->foveated_role_logged = logged;
+                    xrfg::bridge_flight_logger().event(
+                        xrfg::BridgeFlightOperation::foveated_mode,
+                        3,
+                        handle_value(mapping.application_swapchain),
+                        (periphery ? 1U : 0U) |
+                            (foveated_widest_layer(snapshot) != periphery_layer ? 256U : 0U),
+                        (static_cast<std::uint64_t>(swapchain->create_info.width) << 32U) |
+                            swapchain->create_info.height);
+                }
             }
         }
     } catch (...) {
@@ -15865,11 +15886,47 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
     return display_interpolation_fraction(
         state, previous_snapshot, current_snapshot, frames, index, own_cadence);
 }
+// Foveated layers: which of the frame's projection layers has the widest
+// views (the mean of tan(right) - tan(left); the first of equals).
+[[nodiscard]] std::size_t foveated_widest_layer(const ProjectionSnapshot& snapshot) noexcept;
+
 // Foveated layers: which of the frame's projection layers is the periphery
-// layer: the one whose views are widest (the mean of tan(right) - tan(left);
-// the first of equals). The focus layer's field of view is a part of it. One
+// layer. The focus layer is blended over it by its alpha, so the periphery
+// layer is the one projection layer of the frame that does NOT blend by its
+// alpha (XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT), where the
+// frame has exactly one such; otherwise the one whose views are widest, as
+// before (the focus layer's field of view is a part of the periphery's). One
 // projection layer is always the periphery layer.
+// DCS Control (0089): the flag comes first because the fields of view cannot
+// be trusted in every frame. Flown 2026-11-16: with a headset that is not
+// tracked when the session starts (on its stand, or not yet put on), the
+// runtime's first xrLocateViews carries no valid pose, Quad Views then leaves
+// the two focus views as the application handed them in, and the first
+// frame's focus layer came with a field of view wider than the periphery's.
+// That frame is the one that arms the swapchains: the periphery role (the
+// optical flow's input scale, the small-sprite cursor detection) went to the
+// focus layer's swapchain and stayed there for the session (20 of 20 flights:
+// 15 untracked wrong, 5 tracked right), and the cursor outside the focus
+// image was never redrawn (0 of 360 pairs).
 [[nodiscard]] std::size_t foveated_periphery_layer(const ProjectionSnapshot& snapshot) noexcept {
+    std::size_t opaque = 0;
+    std::size_t opaque_count = 0;
+    for (std::size_t index = 0; index < snapshot.layers.size(); ++index) {
+        if ((snapshot.layers[index].layer_flags &
+                XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) == 0) {
+            if (opaque_count == 0) {
+                opaque = index;
+            }
+            ++opaque_count;
+        }
+    }
+    if (snapshot.layers.size() >= 2 && opaque_count == 1) {
+        return opaque;
+    }
+    return foveated_widest_layer(snapshot);
+}
+
+[[nodiscard]] std::size_t foveated_widest_layer(const ProjectionSnapshot& snapshot) noexcept {
     std::size_t widest = 0;
     float widest_span = -1.0F;
     for (std::size_t index = 0; index < snapshot.layers.size(); ++index) {

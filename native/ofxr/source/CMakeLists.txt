@@ -1387,6 +1387,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DSINGLE_SLOW_MS=250"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
         set_tests_properties(xrfg_layer_two_layers_deep_hold_arming_single PROPERTIES TIMEOUT 180)
+        # DCS Control (0089): the first frame's focus layer comes with an
+        # unfilled, wide field of view (a headset not tracked when the session
+        # starts); the periphery role must still go to the periphery
+        # swapchain (tests/layer_two_layers.cmake, ROLES).
+        add_test(
+            NAME xrfg_layer_two_layers_deep_hold_roles
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_shallow_pipeline.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/xrfg_layer_two_layers_deep_hold_roles"
+                "-DMODE=dcs"
+                "-DTWO=1"
+                "-DROLES=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
+        set_tests_properties(xrfg_layer_two_layers_deep_hold_roles PROPERTIES TIMEOUT 180)
         # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
         # in the two-layer shape, where the tree has that patch: the flight
         # that showed the stale offset was a two-layer one.
