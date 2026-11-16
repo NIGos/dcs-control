@@ -4219,6 +4219,31 @@ void leader_lead_tests() {
         require(lead.lead == 0, "lead: back to zero with room to spare");
     }
     {
+        // Bugfix round (review finding 6): a raise, then a scene change
+        // before the window that would judge it. The new scene is heavier:
+        // its first synthetic is 5 ms late with the 6 ms of lead in force.
+        // That is the new scene's lateness, not the raise having bought
+        // nothing: the lead grows by it, and is not taken back and held for
+        // ten windows on a comparison with the old scene.
+        constexpr Nanoseconds kPeriod = 11'111'111;
+        LeaderLead lead{};
+        LeaderLead::Step step{};
+        for (std::uint32_t index = 0; index < LeaderLead::kWindowFrames; ++index) {
+            step = lead.observe(6 * kMillisecond, kPeriod, 3, true);
+        }
+        require(step.reason == LeaderLead::Reason::raised && lead.lead == 6 * kMillisecond,
+            "lead: raised by the first window's lateness");
+        lead.scene_changed();
+        step = LeaderLead::Step{};
+        for (std::uint32_t index = 0;
+             index < LeaderLead::kSettleFrames + LeaderLead::kWindowFrames; ++index) {
+            step = lead.observe(5 * kMillisecond, kPeriod, 3, true);
+        }
+        require(step.closed && step.reason == LeaderLead::Reason::raised &&
+                lead.lead == 11 * kMillisecond && lead.hold == 0,
+            "lead: a scene change does not have the old scene's raise judged on the new one");
+    }
+    {
         // Lateness the release does not move (the frame is bound by
         // something else): the raise is taken back and not tried again for
         // the hold, which doubles.

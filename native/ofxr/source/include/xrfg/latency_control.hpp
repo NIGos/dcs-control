@@ -2455,6 +2455,17 @@ struct LeaderLead {
 
     void reset() noexcept { *this = LeaderLead{}; }
 
+    // A scene change (the layer's reset_triple_state_locked): the window
+    // being filled is the old scene's, and so is the lateness a raise still
+    // to be judged was measured against (bugfix round: it was kept, and the
+    // new scene's first window could take the raise back and hold for ten
+    // windows on that comparison). The lead and its hold stay.
+    void scene_changed() noexcept {
+        count = 0;
+        raise_step = 0;
+        raise_from = 0;
+    }
+
     // The most the release can lead by: every presenter frame of the
     // application frame but one.
     [[nodiscard]] static constexpr Nanoseconds ceiling(

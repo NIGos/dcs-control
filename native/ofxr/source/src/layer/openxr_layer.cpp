@@ -13322,7 +13322,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
     // lead itself and the runtime's latch stay: the runtime is the same
     // one, and the lead follows the new scene's lateness in a window.
     state.leader_hand_overs.clear();
-    state.leader_lead.count = 0;
+    state.leader_lead.scene_changed();
 }
 
 [[nodiscard]] bool start_continuous_presenter(
