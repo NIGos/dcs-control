@@ -71,6 +71,7 @@ namespace openxr_api_layer {
     struct SharpeningCSConstants {
         alignas(4) uint32_t Const0[4];
         alignas(4) uint32_t Const1[4];
+        alignas(4) float DcsvrSkip[4];
     };
 
     // This class implements our API layer.
@@ -2370,6 +2371,9 @@ namespace openxr_api_layer {
                     desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
                     CHECK_HRCMD(m_applicationDevice->CreateUnorderedAccessView(
                         swapchainForFocusView.sharpenedImage[viewIndex].Get(), &desc, uav.ReleaseAndGetAddressOf()));
+                    // A new sharpened texture: zero where the sharpening may skip.
+                    const float zero[4] = {0.f, 0.f, 0.f, 0.f};
+                    m_renderContext->ClearUnorderedAccessViewFloat(uav.Get(), zero);
                 }
 
                 // Set up the shader.
@@ -2381,6 +2385,10 @@ namespace openxr_api_layer {
                          (AF1)focusView.subImage.imageRect.extent.height,
                          (AF1)focusView.subImage.imageRect.extent.width,
                          (AF1)focusView.subImage.imageRect.extent.height);
+                sharpening.DcsvrSkip[0] = m_debugFocusView ? 0.f : m_focusViewShape;
+                sharpening.DcsvrSkip[1] = 2.f;
+                sharpening.DcsvrSkip[2] = (float)focusView.subImage.imageRect.extent.width;
+                sharpening.DcsvrSkip[3] = (float)focusView.subImage.imageRect.extent.height;
                 {
                     D3D11_MAPPED_SUBRESOURCE mappedResources;
                     CHECK_HRCMD(m_renderContext->Map(

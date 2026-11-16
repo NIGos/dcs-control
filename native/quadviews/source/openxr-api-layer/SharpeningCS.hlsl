@@ -20,6 +20,8 @@
 cbuffer cb : register(b0) {
     uint4 const0;
     uint4 const1;
+    // DCSVR: x the round shape exponent (0: off), y the margin in texels, zw the focus view size.
+    float4 dcsvrSkip;
 };
 
 Texture2D InputTexture : register(t0);
@@ -67,6 +69,17 @@ void CasInput(inout AF1 r, inout AF1 g, inout AF1 b) {
 void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID) {
     // Do remapping of local xy in workgroup for a more PS-like swizzle pattern.
     AU2 gxy = ARmp8x8(LocalThreadId.x) + AU2(WorkGroupId.x << 4u, WorkGroupId.y << 4u);
+    if (dcsvrSkip.x >= 1) {
+        // The tile's texel nearest the centre, in the composition's normalized coordinates.
+        float2 size = dcsvrSkip.zw;
+        float2 tileMin = float2(WorkGroupId.xy) * 16.0;
+        float2 nearest = clamp(size * 0.5, tileMin, tileMin + 16.0);
+        float2 e = abs(nearest / size * 2.0 - 1.0);
+        float r = pow(pow(e.x, dcsvrSkip.x) + pow(e.y, dcsvrSkip.x), 1.0 / dcsvrSkip.x);
+        if (r >= 1.0 + 2.0 * dcsvrSkip.y / min(size.x, size.y)) {
+            return;
+        }
+    }
 
     bool sharpenOnly;
 #if CAS_SAMPLE_SHARPEN_ONLY
