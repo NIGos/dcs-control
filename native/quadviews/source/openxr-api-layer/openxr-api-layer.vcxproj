@@ -549,6 +549,16 @@ for /f "usebackq delims== tokens=1,2" %%G in ("$(SolutionDir)\version.info") do 
     <None Include="dcsvr_depthwarp_ps.hlsli" />
   </ItemGroup>
   <ItemGroup>
+    <FxCompile Include="dcsvr_twolayer_ps.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <VariableName>g_%(Filename)</VariableName>
+      <HeaderFileOutput>$(IntDir)%(Filename).h</HeaderFileOutput>
+      <ObjectFileOutput>
+      </ObjectFileOutput>
+    </FxCompile>
+  </ItemGroup>
+  <ItemGroup>
     <ResourceCompile Include="resource.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
