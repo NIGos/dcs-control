@@ -167,6 +167,11 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     set(XRFG_CURSOR_CAPTURE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_capture_shader.hpp")
     # Foveated layers, round 4: the periphery layer follows the focus layer's cursor (CursorImportCS).
     set(XRFG_CURSOR_IMPORT_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_import_shader.hpp")
+    # Foveated layers, round 8: the passes that read the frames, for a periphery layer (XRFG_CURSOR_ENLARGE).
+    set(XRFG_CURSOR_MOTION_ENLARGED_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_motion_enlarged_shader.hpp")
+    set(XRFG_CURSOR_SEARCH_ENLARGED_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_search_enlarged_shader.hpp")
+    set(XRFG_CURSOR_PICK_ENLARGED_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_pick_enlarged_shader.hpp")
+    set(XRFG_CURSOR_VERIFY_ENLARGED_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_verify_enlarged_shader.hpp")
     set(XRFG_CURSOR_REGION_VERTEX_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_region_vertex_shader.hpp")
     set(XRFG_CURSOR_COMPOSITE_PIXEL_HEADER "${XRFG_GENERATED_SHADER_DIR}/cursor_composite_pixel_shader.hpp")
     # DCS Control (0031): the cockpit mask's resample, and the compositions
@@ -362,6 +367,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${XRFG_CURSOR_GATE_HEADER}"
             "${XRFG_CURSOR_CAPTURE_HEADER}"
             "${XRFG_CURSOR_IMPORT_HEADER}"
+            "${XRFG_CURSOR_MOTION_ENLARGED_HEADER}"
+            "${XRFG_CURSOR_SEARCH_ENLARGED_HEADER}"
+            "${XRFG_CURSOR_PICK_ENLARGED_HEADER}"
+            "${XRFG_CURSOR_VERIFY_ENLARGED_HEADER}"
             "${XRFG_CURSOR_REGION_VERTEX_HEADER}"
             "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
             "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
@@ -460,6 +469,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_CURSOR_IMPORT_HEADER}" /Vn g_xrfg_cursor_import_shader
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CursorMotionCS /D XRFG_CURSOR_ENLARGE=1
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_CURSOR_MOTION_ENLARGED_HEADER}" /Vn g_xrfg_cursor_motion_enlarged_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CursorSearchCS /D XRFG_CURSOR_ENLARGE=1
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_CURSOR_SEARCH_ENLARGED_HEADER}" /Vn g_xrfg_cursor_search_enlarged_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CursorPickCS /D XRFG_CURSOR_ENLARGE=1
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_CURSOR_PICK_ENLARGED_HEADER}" /Vn g_xrfg_cursor_pick_enlarged_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CursorVerifyCS /D XRFG_CURSOR_ENLARGE=1
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_CURSOR_VERIFY_ENLARGED_HEADER}" /Vn g_xrfg_cursor_verify_enlarged_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/smooth_cursor.hlsl"
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T vs_5_1 /E CursorRegionVS
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_CURSOR_REGION_VERTEX_HEADER}" /Vn g_xrfg_cursor_region_vertex_shader
@@ -513,6 +538,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_CURSOR_GATE_HEADER}"
         "${XRFG_CURSOR_CAPTURE_HEADER}"
         "${XRFG_CURSOR_IMPORT_HEADER}"
+        "${XRFG_CURSOR_MOTION_ENLARGED_HEADER}"
+        "${XRFG_CURSOR_SEARCH_ENLARGED_HEADER}"
+        "${XRFG_CURSOR_PICK_ENLARGED_HEADER}"
+        "${XRFG_CURSOR_VERIFY_ENLARGED_HEADER}"
         "${XRFG_CURSOR_REGION_VERTEX_HEADER}"
         "${XRFG_CURSOR_COMPOSITE_PIXEL_HEADER}"
         "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"

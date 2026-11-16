@@ -547,8 +547,16 @@ ReprojectionViews layer_focus_views(LayerBox box) {
     return views;
 }
 
+// Round 8, for test_two_layer_cursor_focus_alone: the focus layer opaque
+// (alpha 255 everywhere: the periphery layer hidden under it), and the
+// periphery layer's images without the cursor (a cursor its detection cannot
+// find, as the game's own at 12 pixels).
+bool g_layer_opaque_focus = false;
+bool g_layer_no_periphery_cursor = false;
+
 // The focus layer's alpha: anything that is a function of the pixel alone.
 std::uint8_t layer_focus_alpha(UINT x, UINT y) {
+    if (g_layer_opaque_focus) return 255U;
     return static_cast<std::uint8_t>(96U + (x * 7U + y * 13U) % 160U);
 }
 
@@ -564,6 +572,25 @@ StereoPattern layer_world(const ReprojectionViews& views, bool focus) {
     return pattern;
 }
 
+// Round 8: the two-layer rig's cursor. A plain disc of one colour, 16 texels
+// across: a shape template, as the game's own cursors are (its crosses and
+// its dot: one colour, matched on their shape). The built-in arrow is matched
+// on its one-texel dark outline, which a periphery image three times coarser
+// does not hold - in this mode or in the composed one (enlarged again it
+// scores 0.52 against the 0.72 bar).
+xrfg::D3D12CursorTemplate layer_cursor_template() {
+    xrfg::D3D12CursorTemplate disc{};
+    constexpr int kSize = static_cast<int>(xrfg::kD3D12CursorTemplateSize);
+    for (int y = 0; y < kSize; ++y)
+        for (int x = 0; x < kSize; ++x) {
+            const float dx = static_cast<float>(x) + 0.5F - 16.0F, dy = static_cast<float>(y) + 0.5F - 16.0F;
+            if (dx * dx + dy * dy <= 64.0F)
+                disc.rgba[static_cast<std::size_t>(y * kSize + x)] = 0xff20f0ffU; // opaque, yellow
+        }
+    disc.source_id = 9000;
+    return disc;
+}
+
 void layer_draw_cursor(StereoPattern* pattern, CursorPosition at, const Sprite& sprite) {
     for (UINT eye = 0; eye < kEyeCount; ++eye)
         draw_cursor_sized(pattern, eye, kLayerWidth, kLayerHeight, at, sprite);
@@ -573,14 +600,14 @@ void layer_draw_cursor(StereoPattern* pattern, CursorPosition at, const Sprite& 
 struct LayerPipeline {
     std::array<ComPtr<ID3D12Resource>, 2> sources;
     std::array<ComPtr<ID3D12Resource>, 2> currents;
-    std::array<ComPtr<ID3D12Resource>, 1> synthetics;
+    std::array<ComPtr<ID3D12Resource>, 2> synthetics; // round 8: the second one is 3X's
     std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
     xrfg::D3D12FrameSynthesizer synthesizer;
 };
 
 void layer_initialize(D3D12WarpFixture& fixture, LayerPipeline& pipeline, const StereoPattern& a,
     const StereoPattern& b, xrfg::D3D12OpticalFlowBackend backend,
-    const xrfg::D3D12NvidiaOpticalFlowOptions& options, bool feature) {
+    const xrfg::D3D12NvidiaOpticalFlowOptions& options, bool feature, bool small_sprite = false) {
     for (auto& texture : pipeline.sources) texture = create_source_texture(fixture, kLayerWidth, kLayerHeight);
     for (auto& texture : pipeline.currents) texture = create_source_texture(fixture, kLayerWidth, kLayerHeight);
     for (auto& texture : pipeline.synthetics) texture = create_source_texture(fixture, kLayerWidth, kLayerHeight);
@@ -588,7 +615,7 @@ void layer_initialize(D3D12WarpFixture& fixture, LayerPipeline& pipeline, const 
     upload_pattern(fixture, pipeline.sources[1].Get(), b);
     std::array<ID3D12Resource*, 2> inputs{pipeline.sources[0].Get(), pipeline.sources[1].Get()};
     std::array<ID3D12Resource*, 2> outputs{pipeline.currents[0].Get(), pipeline.currents[1].Get()};
-    std::array<ID3D12Resource*, 1> middle{pipeline.synthetics[0].Get()};
+    std::array<ID3D12Resource*, 2> middle{pipeline.synthetics[0].Get(), pipeline.synthetics[1].Get()};
     pipeline.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
     require_hresult(pipeline.history->initialize(fixture.device(), fixture.queue(), inputs,
         D3D12_RESOURCE_STATE_RENDER_TARGET), "two layers: history initialization");
@@ -598,7 +625,8 @@ void layer_initialize(D3D12WarpFixture& fixture, LayerPipeline& pipeline, const 
     if (feature) {
         xrfg::D3D12SmoothCursorOptions cursor{};
         cursor.enabled = true;
-        cursor.templates.push_back(xrfg::built_in_arrow_template());
+        cursor.templates.push_back(layer_cursor_template());
+        cursor.small_sprite = small_sprite; // round 8: the periphery layer's
         require(pipeline.synthesizer.set_smooth_cursor(cursor) == S_OK, "two layers: set_smooth_cursor");
     }
 }
@@ -619,32 +647,90 @@ struct LayerCursorRun {
     std::array<int, 4> periphery_region{};
     xrfg::D3D12SmoothCursorStats focus_stats{};
     xrfg::D3D12SmoothCursorStats periphery_stats{};
+    // Round 8, 3X: the second synthetic (2/3; the first is then 1/3).
+    StereoPattern focus_synthetic_late;
+    StereoPattern periphery_synthetic_late;
+    StereoPattern focus_expected_late;
+    StereoPattern periphery_expected_late;
 };
 
+// Round 8: the sprite as an image that shows it small holds it: every pixel
+// the mean of the template's texels it covers (colour weighted by alpha).
+Sprite make_sprite_filtered(const xrfg::D3D12CursorTemplate& source, float scale) {
+    Sprite sprite;
+    constexpr int kTexels = static_cast<int>(xrfg::kD3D12CursorTemplateSize);
+    sprite.size = static_cast<int>(std::ceil(static_cast<float>(kTexels) * scale));
+    sprite.rgba.assign(static_cast<std::size_t>(sprite.size) * static_cast<std::size_t>(sprite.size), 0U);
+    constexpr int kSub = 8;
+    for (int y = 0; y < sprite.size; ++y) {
+        for (int x = 0; x < sprite.size; ++x) {
+            std::array<float, 3> colour{};
+            float alpha = 0.0F;
+            for (int sy = 0; sy < kSub; ++sy) {
+                for (int sx = 0; sx < kSub; ++sx) {
+                    const int tx = static_cast<int>(std::floor(
+                        (static_cast<float>(x) + (static_cast<float>(sx) + 0.5F) / kSub) / scale));
+                    const int ty = static_cast<int>(std::floor(
+                        (static_cast<float>(y) + (static_cast<float>(sy) + 0.5F) / kSub) / scale));
+                    if (tx >= kTexels || ty >= kTexels) continue;
+                    const std::uint32_t texel =
+                        source.rgba[static_cast<std::size_t>(ty) * kTexels + static_cast<std::size_t>(tx)];
+                    const float a = static_cast<float>(texel >> 24U) / 255.0F;
+                    alpha += a;
+                    for (std::size_t channel = 0; channel < 3; ++channel)
+                        colour[channel] += a * static_cast<float>((texel >> (8U * channel)) & 0xffU);
+                }
+            }
+            if (alpha <= 0.0F) continue;
+            std::uint32_t rgba = static_cast<std::uint32_t>(
+                std::lround(std::min(alpha / static_cast<float>(kSub * kSub), 1.0F) * 255.0F)) << 24U;
+            for (std::size_t channel = 0; channel < 3; ++channel)
+                rgba |= static_cast<std::uint32_t>(std::lround(std::min(colour[channel] / alpha, 255.0F)))
+                    << (8U * channel);
+            sprite.rgba[static_cast<std::size_t>(y * sprite.size + x)] = rgba;
+        }
+    }
+    return sprite;
+}
+
+// Round 8: the periphery layer's swapchain goes first and detects (small
+// sprite), the focus layer's follows it; both are told the mouse.
+// `inset`, `top`: the cursor's corner in frame A, in periphery pixels from
+// the focus box's corner in frame A (negative: outside it). `move`: its move
+// to frame B in periphery pixels. `triple`: 3X (synthetics at 1/3 and 2/3).
+// `filtered`: the periphery layer's cursor drawn as a small image holds it
+// (make_sprite_filtered) instead of point-sampled.
 LayerCursorRun run_layer_cursor(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlowBackend backend,
     xrfg::D3D12NvidiaOpticalFlowOptions options, LayerBox box_a, LayerBox box_b, bool feature, bool linked,
     bool mouse_moves,
     // Round 5: the cursor's corner, this many periphery pixels right of the
     // focus box's left edge in frame A.
-    int inset = 20) {
+    int inset = 20,
+    int top = 20, CursorPosition move = {16, 8}, bool triple = false, bool filtered = true) {
     options.foveated_layers = true;
     // The cursor's corner in periphery pixels (view-locked: the gaze does not
     // move it), and in each frame's focus image.
-    const CursorPosition periphery_a{box_a.left + inset, box_a.top + 20};
-    const CursorPosition periphery_to{periphery_a[0] + 16, periphery_a[1] + 8};
+    const CursorPosition periphery_a{box_a.left + inset, box_a.top + top};
+    const CursorPosition periphery_to{periphery_a[0] + move[0], periphery_a[1] + move[1]};
     const auto in_focus = [](CursorPosition at, LayerBox box) {
         return CursorPosition{(at[0] - box.left) * kLayerRatio, (at[1] - box.top) * kLayerRatio};
     };
     const CursorPosition focus_a = in_focus(periphery_a, box_a);
     const CursorPosition focus_to = in_focus(periphery_to, box_b);
-    // A's place in B's focus image, and the 2X synthetic's place in both.
+    // A's place in B's focus image, and a synthetic's place in both: the
+    // current frame's pixels moved by a whole number of pixels, as the
+    // composition does (cursor_draw).
     const CursorPosition focus_a_in_b = in_focus(periphery_a, box_b);
-    const CursorPosition periphery_middle{(periphery_a[0] + periphery_to[0]) / 2,
-        (periphery_a[1] + periphery_to[1]) / 2};
-    const CursorPosition focus_middle{(focus_a_in_b[0] + focus_to[0]) / 2, (focus_a_in_b[1] + focus_to[1]) / 2};
-    const Sprite focus_sprite = make_sprite(xrfg::built_in_arrow_template(), 1.0F);
-    const Sprite periphery_sprite =
-        make_sprite(xrfg::built_in_arrow_template(), 1.0F / static_cast<float>(kLayerRatio));
+    const auto between = [](CursorPosition from, CursorPosition to, float fraction) {
+        return CursorPosition{
+            to[0] + static_cast<int>(std::lround(static_cast<float>(from[0] - to[0]) * (1.0F - fraction))),
+            to[1] + static_cast<int>(std::lround(static_cast<float>(from[1] - to[1]) * (1.0F - fraction)))};
+    };
+    const float first_fraction = triple ? 1.0F / 3.0F : 0.5F;
+    const Sprite focus_sprite = make_sprite(layer_cursor_template(), 1.0F);
+    const Sprite periphery_sprite = filtered
+        ? make_sprite_filtered(layer_cursor_template(), 1.0F / static_cast<float>(kLayerRatio))
+        : make_sprite(layer_cursor_template(), 1.0F / static_cast<float>(kLayerRatio));
 
     const ReprojectionViews periphery_views = layer_periphery_views();
     const ReprojectionViews focus_views_a = layer_focus_views(box_a);
@@ -656,18 +742,26 @@ LayerCursorRun run_layer_cursor(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlo
     run.periphery_b = layer_world(periphery_views, false);
     run.focus_expected = run.focus_b;
     run.periphery_expected = run.periphery_b;
+    run.focus_expected_late = run.focus_b;
+    run.periphery_expected_late = run.periphery_b;
     layer_draw_cursor(&focus_frame_a, focus_a, focus_sprite);
-    layer_draw_cursor(&periphery_frame_a, periphery_a, periphery_sprite);
     layer_draw_cursor(&run.focus_b, focus_to, focus_sprite);
-    layer_draw_cursor(&run.periphery_b, periphery_to, periphery_sprite);
-    layer_draw_cursor(&run.focus_expected, focus_middle, focus_sprite);
-    layer_draw_cursor(&run.periphery_expected, periphery_middle, periphery_sprite);
+    layer_draw_cursor(&run.focus_expected, between(focus_a_in_b, focus_to, first_fraction), focus_sprite);
+    layer_draw_cursor(&run.focus_expected_late, between(focus_a_in_b, focus_to, 2.0F / 3.0F), focus_sprite);
+    if (!g_layer_no_periphery_cursor) {
+        layer_draw_cursor(&periphery_frame_a, periphery_a, periphery_sprite);
+        layer_draw_cursor(&run.periphery_b, periphery_to, periphery_sprite);
+        layer_draw_cursor(&run.periphery_expected, between(periphery_a, periphery_to, first_fraction),
+            periphery_sprite);
+        layer_draw_cursor(&run.periphery_expected_late, between(periphery_a, periphery_to, 2.0F / 3.0F),
+            periphery_sprite);
+    }
     const auto region = [](CursorPosition from, CursorPosition to, int side, int margin) {
         return std::array<int, 4>{
-            std::max(std::min(from[0], to[0]) - margin, 0),
-            std::max(std::min(from[1], to[1]) - margin, 0),
-            std::min(std::max(from[0], to[0]) + side + margin, static_cast<int>(kLayerWidth)),
-            std::min(std::max(from[1], to[1]) + side + margin, static_cast<int>(kLayerHeight))};
+            std::clamp(std::min(from[0], to[0]) - margin, 0, static_cast<int>(kLayerWidth)),
+            std::clamp(std::min(from[1], to[1]) - margin, 0, static_cast<int>(kLayerHeight)),
+            std::clamp(std::max(from[0], to[0]) + side + margin, 0, static_cast<int>(kLayerWidth)),
+            std::clamp(std::max(from[1], to[1]) + side + margin, 0, static_cast<int>(kLayerHeight))};
     };
     run.focus_region = region(focus_a_in_b, focus_to, focus_sprite.size, 8);
     run.periphery_region = region(periphery_a, periphery_to, periphery_sprite.size, 4);
@@ -675,7 +769,7 @@ LayerCursorRun run_layer_cursor(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlo
     LayerPipeline focus;
     LayerPipeline periphery;
     layer_initialize(fixture, focus, focus_frame_a, run.focus_b, backend, options, feature);
-    layer_initialize(fixture, periphery, periphery_frame_a, run.periphery_b, backend, options, feature);
+    layer_initialize(fixture, periphery, periphery_frame_a, run.periphery_b, backend, options, feature, true);
     const std::shared_ptr<xrfg::D3D12FoveatedLink> link =
         linked ? std::make_shared<xrfg::D3D12FoveatedLink>() : nullptr;
     // What the layer does before every submission of a swapchain.
@@ -683,42 +777,57 @@ LayerCursorRun run_layer_cursor(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlo
         pipeline.synthesizer.set_foveated_focus(is_focus);
         pipeline.synthesizer.set_foveated_link(link, true, token);
     };
+    const auto submit_pair = [&](LayerPipeline& pipeline, const xrfg::D3D12HistoryCaptureTicket& capture,
+                                 const ReprojectionViews& views, xrfg::D3D12FrameSynthesisTicket* ticket) {
+        return pipeline.synthesizer.submit_pair(capture, views, views, 0, 1, ticket, std::nullopt, {}, false,
+            first_fraction,
+            triple ? std::optional<xrfg::D3D12ExtraSynthetic>(xrfg::D3D12ExtraSynthetic{1, 2.0F / 3.0F})
+                   : std::nullopt);
+    };
     focus.synthesizer.note_cursor_position(1200, 700, 100'000);
+    periphery.synthesizer.note_cursor_position(1200, 700, 100'000);
     xrfg::D3D12HistoryCaptureTicket focus_capture{}, periphery_capture{};
     xrfg::D3D12FrameSynthesisTicket focus_ticket{}, periphery_ticket{};
-    // Frame A: the focus layer's swapchain first, then the periphery's.
-    require_hresult(focus.history->capture(0, &focus_capture), "two layers: focus capture A");
-    require_hresult(focus.history->commit(focus_capture), "two layers: focus commit A");
-    name_frame(focus, true, 1000);
-    require_hresult(focus.synthesizer.submit_prime(focus_capture, focus_views_a, 0, &focus_ticket),
-        "two layers: focus prime");
+    // Frame A: the periphery layer's swapchain first, then the focus layer's.
     require_hresult(periphery.history->capture(0, &periphery_capture), "two layers: periphery capture A");
     require_hresult(periphery.history->commit(periphery_capture), "two layers: periphery commit A");
     name_frame(periphery, false, 1000);
     require_hresult(periphery.synthesizer.submit_prime(periphery_capture, periphery_views, 0, &periphery_ticket),
         "two layers: periphery prime");
-    require_frame_start_gate(focus.synthesizer, "two layers: focus frame-start gate");
+    require_hresult(focus.history->capture(0, &focus_capture), "two layers: focus capture A");
+    require_hresult(focus.history->commit(focus_capture), "two layers: focus commit A");
+    name_frame(focus, true, 1000);
+    require_hresult(focus.synthesizer.submit_prime(focus_capture, focus_views_a, 0, &focus_ticket),
+        "two layers: focus prime");
     require_frame_start_gate(periphery.synthesizer, "two layers: periphery frame-start gate");
+    require_frame_start_gate(focus.synthesizer, "two layers: focus frame-start gate");
     // Frame B. The mouse moved the cursor's way (or not at all).
-    focus.synthesizer.note_cursor_position(mouse_moves ? 1248 : 1200, mouse_moves ? 724 : 700, 100'011);
-    require_hresult(focus.history->capture(1, &focus_capture), "two layers: focus capture B");
-    require_hresult(focus.history->commit(focus_capture), "two layers: focus commit B");
-    name_frame(focus, true, 2000);
-    require_hresult(focus.synthesizer.submit_pair(focus_capture, focus_views_b, focus_views_b, 0, 1, &focus_ticket),
-        "two layers: focus pair");
+    const int mouse_x = mouse_moves ? 1200 + move[0] * 3 : 1200;
+    const int mouse_y = mouse_moves ? 700 + move[1] * 3 : 700;
+    focus.synthesizer.note_cursor_position(mouse_x, mouse_y, 100'011);
+    periphery.synthesizer.note_cursor_position(mouse_x, mouse_y, 100'011);
     require_hresult(periphery.history->capture(1, &periphery_capture), "two layers: periphery capture B");
     require_hresult(periphery.history->commit(periphery_capture), "two layers: periphery commit B");
     name_frame(periphery, false, 2000);
-    require_hresult(periphery.synthesizer.submit_pair(periphery_capture, periphery_views, periphery_views, 0, 1,
-            &periphery_ticket),
+    require_hresult(submit_pair(periphery, periphery_capture, periphery_views, &periphery_ticket),
         "two layers: periphery pair");
-    require_hresult(focus.synthesizer.wait_for_idle(), "two layers: focus idle");
+    require_hresult(focus.history->capture(1, &focus_capture), "two layers: focus capture B");
+    require_hresult(focus.history->commit(focus_capture), "two layers: focus commit B");
+    name_frame(focus, true, 2000);
+    require_hresult(submit_pair(focus, focus_capture, focus_views_b, &focus_ticket), "two layers: focus pair");
     require_hresult(periphery.synthesizer.wait_for_idle(), "two layers: periphery idle");
+    require_hresult(focus.synthesizer.wait_for_idle(), "two layers: focus idle");
     run.focus_real = readback_pattern(fixture, focus.currents[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     run.periphery_real = readback_pattern(fixture, periphery.currents[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     run.focus_synthetic = readback_pattern(fixture, focus.synthetics[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     run.periphery_synthetic =
         readback_pattern(fixture, periphery.synthetics[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (triple) {
+        run.focus_synthetic_late =
+            readback_pattern(fixture, focus.synthetics[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+        run.periphery_synthetic_late =
+            readback_pattern(fixture, periphery.synthetics[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
     if (feature) {
         require_hresult(focus.synthesizer.smooth_cursor_stats(&run.focus_stats), "two layers: focus stats");
         require_hresult(periphery.synthesizer.smooth_cursor_stats(&run.periphery_stats),
@@ -727,6 +836,11 @@ LayerCursorRun run_layer_cursor(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlo
     require_hresult(focus.history->invalidate(), "two layers: focus history invalidate");
     require_hresult(periphery.history->invalidate(), "two layers: periphery history invalidate");
     return run;
+}
+
+// Round 8: the views of the pair the focus layer redrew, by any of the ways.
+std::uint32_t layer_focus_drawn(const xrfg::D3D12SmoothCursorStats& stats) {
+    return stats.follow_own + stats.follow_inside + stats.follow_cut;
 }
 
 // Pixels of `region` (both eyes) with a colour byte more than 40 away from
@@ -799,11 +913,27 @@ void test_two_layer_cursor(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlowBack
                   << focus_wrong << " of " << focus_area << " (without the feature " << focus_wrong_without
                   << "), periphery " << periphery_wrong << " of " << periphery_area << " (without "
                   << periphery_wrong_without << "); focus alpha bytes not B's " << alpha_differences << '\n';
-        require(with.focus_stats.pairs == 1 && with.focus_stats.drawn == 1,
-            std::string("two-layer cursor ") + gaze.name + ": the focus layer's gate did not accept the pair");
-        require(with.periphery_stats.pairs == 0 && with.periphery_stats.acquired == 0 &&
-                with.periphery_stats.tracked == 0,
-            std::string("two-layer cursor ") + gaze.name + ": the periphery layer ran a detection of its own");
+        std::cout << "  round 8: periphery gate drawn " << with.periphery_stats.drawn << " not found "
+                  << with.periphery_stats.not_found << " low score " << with.periphery_stats.low_score
+                  << " ambiguous " << with.periphery_stats.ambiguous << " stereo " << with.periphery_stats.stereo
+                  << " jump " << with.periphery_stats.jump << " (last weak: scale step "
+                  << ((with.periphery_stats.last_weak >> 8U) & 0xffU) << " score "
+                  << static_cast<float>((with.periphery_stats.last_weak >> 16U) & 0xffU) / 255.0F
+                  << " look-alike " << static_cast<float>(with.periphery_stats.last_weak >> 24U) / 255.0F
+                  << "); focus views drawn from its own record "
+                  << with.focus_stats.follow_own << ", from the periphery's " << with.focus_stats.follow_inside
+                  << " inside / " << with.focus_stats.follow_cut << " cut / " << with.focus_stats.follow_outside
+                  << " outside\n";
+        // Round 8: the periphery layer's gate decides; the focus layer finds
+        // the cursor too (it is wholly inside its image) and keeps its own
+        // record for both views.
+        require(with.periphery_stats.pairs == 1 && with.periphery_stats.drawn == 1,
+            std::string("two-layer cursor ") + gaze.name + ": the periphery layer's gate did not accept the pair");
+        require(with.focus_stats.pairs == 1 && with.focus_stats.drawn == 1 &&
+                with.focus_stats.follow_own == kEyeCount && with.focus_stats.follow_inside == 0 &&
+                with.focus_stats.follow_cut == 0 && with.focus_stats.follow_outside == 0,
+            std::string("two-layer cursor ") + gaze.name +
+                ": the focus layer did not draw both views from its own record");
         require(focus_wrong <= focus_area / 100,
             std::string("two-layer cursor ") + gaze.name + ": the focus synthetic's cursor is not once, half way");
         require(periphery_wrong <= periphery_area / 100,
@@ -814,7 +944,8 @@ void test_two_layer_cursor(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlowBack
         require(focus_wrong_without >= 60,
             std::string("two-layer cursor ") + gaze.name +
                 ": without the feature the focus synthetic is right too, so this case proves nothing");
-        require(idle.focus_stats.pairs == 0 && idle.focus_stats.idle_pairs == 1,
+        require(idle.focus_stats.pairs == 0 && idle.focus_stats.idle_pairs == 1 &&
+                idle.periphery_stats.pairs == 0 && idle.periphery_stats.idle_pairs == 1,
             std::string("two-layer cursor ") + gaze.name + ": a still mouse ran the detection");
         require(idle.focus_synthetic == without.focus_synthetic &&
                 idle.periphery_synthetic == without.periphery_synthetic,
@@ -1209,17 +1340,423 @@ void test_two_layer_cursor_uncovered(D3D12WarpFixture& fixture, xrfg::D3D12Optic
               << "; blended wrong " << composite_wrong << "; colour bytes changed " << colour_differences << '\n';
     require(on.periphery_synthetic == off.periphery_synthetic,
         "cursor in the strip: the key changed the periphery layer's synthetic");
-    require(on.focus_stats.pairs == off.focus_stats.pairs && on.focus_stats.drawn == off.focus_stats.drawn,
-        "cursor in the strip: the key changed the focus gate's decision");
+    require(on.focus_stats.pairs == off.focus_stats.pairs && on.focus_stats.drawn == off.focus_stats.drawn &&
+            on.periphery_stats.drawn == off.periphery_stats.drawn &&
+            layer_focus_drawn(on.focus_stats) == layer_focus_drawn(off.focus_stats),
+        "cursor in the strip: the key changed a gate's decision");
     require(colour_differences == 0, "cursor in the strip: the key changed a colour of the focus synthetic");
     require(above == 0, "cursor in the strip: an alpha is above B's times its cover");
     require(region_low >= 100, "cursor in the strip: the cursor is not in the strip, so this case proves nothing");
-    require(off.focus_stats.drawn == 1,
-        "cursor in the strip: the focus gate refused the pair (round 4's detection near the image's edge), "
-        "so the redraw in the strip was not exercised");
+    require(layer_focus_drawn(off.focus_stats) == kEyeCount,
+        "cursor in the strip: the focus layer did not redraw the pair (round 8: its own record or the "
+        "periphery layer's), so the redraw in the strip was not exercised");
     require(region_off == 0, "cursor in the strip: the redraw's alpha does not follow the ramp");
     require(composite_wrong <= region_pixels / 50,
         "cursor in the strip: blended, the cursor is not once, half way");
+}
+
+// ---------------------------------------------------------------------------
+// Round 8: the cursor anywhere in the view.
+
+// What the runtime shows of one synthetic of the pair: alpha x focus +
+// (1 - alpha) x periphery (the nearest periphery pixel) inside the focus box
+// of frame B, the periphery layer elsewhere; counted over the periphery
+// region and the focus region: pixels more than 40 codes off the same blend
+// of the two expected images, and how many pixels were looked at.
+struct LayerShown {
+    std::size_t wrong{};
+    std::size_t pixels{};
+};
+
+LayerShown layer_shown_wrong(const StereoPattern& focus, const StereoPattern& periphery,
+    const StereoPattern& focus_expected, const StereoPattern& periphery_expected,
+    const std::array<int, 4>& focus_region, const std::array<int, 4>& periphery_region, LayerBox box_b) {
+    LayerShown shown;
+    const auto differs = [](float a, float b) { return std::abs(a - b) > 40.0F; };
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        // Outside the focus box: the periphery layer alone.
+        for (int y = periphery_region[1]; y < periphery_region[3]; ++y)
+            for (int x = periphery_region[0]; x < periphery_region[2]; ++x) {
+                if (x >= box_b.left && x < box_b.left + kLayerBoxWidth && y >= box_b.top &&
+                    y < box_b.top + kLayerBoxHeight)
+                    continue;
+                const std::size_t at = (static_cast<std::size_t>(y) * kLayerWidth + static_cast<std::size_t>(x)) *
+                    kBytesPerPixel;
+                bool wrong = false;
+                for (UINT channel = 0; channel < 3; ++channel)
+                    wrong = wrong || differs(static_cast<float>(periphery[eye][at + channel]),
+                        static_cast<float>(periphery_expected[eye][at + channel]));
+                shown.wrong += wrong ? 1U : 0U;
+                ++shown.pixels;
+            }
+        // Inside it: the blend, per focus pixel.
+        for (int y = focus_region[1]; y < focus_region[3]; ++y)
+            for (int x = focus_region[0]; x < focus_region[2]; ++x) {
+                const std::size_t at = (static_cast<std::size_t>(y) * kLayerWidth + static_cast<std::size_t>(x)) *
+                    kBytesPerPixel;
+                const std::size_t under =
+                    (static_cast<std::size_t>(box_b.top + y / kLayerRatio) * kLayerWidth +
+                        static_cast<std::size_t>(box_b.left + x / kLayerRatio)) * kBytesPerPixel;
+                const float alpha = static_cast<float>(focus[eye][at + 3]);
+                bool wrong = false;
+                for (UINT channel = 0; channel < 3; ++channel) {
+                    const float is = (alpha * static_cast<float>(focus[eye][at + channel]) +
+                        (255.0F - alpha) * static_cast<float>(periphery[eye][under + channel])) / 255.0F;
+                    const float wanted = (alpha * static_cast<float>(focus_expected[eye][at + channel]) +
+                        (255.0F - alpha) * static_cast<float>(periphery_expected[eye][under + channel])) / 255.0F;
+                    wrong = wrong || differs(is, wanted);
+                }
+                shown.wrong += wrong ? 1U : 0U;
+                ++shown.pixels;
+            }
+    }
+    return shown;
+}
+
+// (i) The cursor outside the focus image, cut by its border, crossing it
+// within the pair, and with the focus box moving, at 2X and 3X. The cursor
+// is the rig's disc (layer_cursor_template), drawn into the periphery layer
+// as a small image holds it (filtered): 5 pixels across in an 11-pixel box.
+//  - the real frames are B, bit for bit;
+//  - the periphery layer's gate accepts the pair (the one decision);
+//  - the focus layer draws both views, or neither where no pixel of the
+//    cursor is in its image, and says which way (printed; required where the
+//    case fixes it);
+//  - what the runtime shows (layer_shown_wrong) is B's world and the cursor
+//    once, at the synthetic's instant: at most 2 % of the pixels around its
+//    places more than 40 codes off (a GUESS, as round 5's), each synthetic;
+//  - the focus synthetic's alpha is B's at every byte;
+//  - without the feature the same count is 30 pixels or more (or the case
+//    proves nothing).
+void test_two_layer_cursor_everywhere(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlowBackend backend,
+    const xrfg::D3D12NvidiaOpticalFlowOptions& base) {
+    struct Case {
+        const char* name;
+        LayerBox a;
+        LayerBox b;
+        int inset;
+        int top;
+        CursorPosition move;
+        // The focus layer's views, by way: -1 not required.
+        int own;
+        int outside;
+    };
+    int refused = 0;
+    for (const Case& item : {
+             Case{"inside", {80, 60}, {80, 60}, 20, 20, {18, 6}, 2, 0},
+             Case{"periphery only", {80, 60}, {80, 60}, -60, -30, {18, 6}, 0, 2},
+             Case{"cut by the border", {80, 60}, {80, 60}, -5, 20, {0, 12}, 0, 0},
+             Case{"crossing in", {80, 60}, {80, 60}, -14, 20, {18, 6}, 0, 0},
+             Case{"crossing out", {80, 60}, {80, 60}, 4, 20, {-18, 6}, 0, 0},
+             Case{"inside, box moving", {80, 60}, {83, 63}, 30, 20, {18, 6}, 2, 0},
+             Case{"cut, box moving off it", {80, 60}, {96, 60}, 12, 20, {0, 12}, -1, 0},
+             Case{"periphery only, box moving", {80, 60}, {86, 63}, -60, -30, {18, 6}, 0, 2}}) {
+        for (const bool triple : {false, true}) {
+            const LayerCursorRun with = run_layer_cursor(fixture, backend, base, item.a, item.b, true, true, true,
+                item.inset, item.top, item.move, triple, true);
+            const LayerCursorRun without = run_layer_cursor(fixture, backend, base, item.a, item.b, false, true,
+                true, item.inset, item.top, item.move, triple, true);
+            const std::string name = std::string("cursor everywhere, ") + item.name + (triple ? ", 3X" : ", 2X");
+            require(with.focus_real == with.focus_b && with.periphery_real == with.periphery_b,
+                name + ": a real frame is not B bit for bit");
+            const LayerShown first = layer_shown_wrong(with.focus_synthetic, with.periphery_synthetic,
+                with.focus_expected, with.periphery_expected, with.focus_region, with.periphery_region, item.b);
+            const LayerShown first_without = layer_shown_wrong(without.focus_synthetic,
+                without.periphery_synthetic, without.focus_expected, without.periphery_expected,
+                without.focus_region, without.periphery_region, item.b);
+            LayerShown late{}, late_without{};
+            if (triple) {
+                late = layer_shown_wrong(with.focus_synthetic_late, with.periphery_synthetic_late,
+                    with.focus_expected_late, with.periphery_expected_late, with.focus_region,
+                    with.periphery_region, item.b);
+                late_without = layer_shown_wrong(without.focus_synthetic_late, without.periphery_synthetic_late,
+                    without.focus_expected_late, without.periphery_expected_late, without.focus_region,
+                    without.periphery_region, item.b);
+            }
+            std::size_t alpha_differences = 0;
+            for (UINT eye = 0; eye < kEyeCount; ++eye)
+                for (std::size_t at = 3; at < with.focus_synthetic[eye].size(); at += kBytesPerPixel) {
+                    alpha_differences += with.focus_synthetic[eye][at] != with.focus_b[eye][at];
+                    if (triple) alpha_differences += with.focus_synthetic_late[eye][at] != with.focus_b[eye][at];
+                }
+            const xrfg::D3D12SmoothCursorStats& p = with.periphery_stats;
+            const xrfg::D3D12SmoothCursorStats& f = with.focus_stats;
+            std::cout << name << ": periphery gate pairs " << p.pairs << " drawn " << p.drawn << " (not found "
+                      << p.not_found << ", low score " << p.low_score << ", ambiguous " << p.ambiguous
+                      << ", stereo " << p.stereo << ", jump " << p.jump << "); focus own gate drawn " << f.drawn
+                      << ", views from its own record " << f.follow_own << ", from the periphery's "
+                      << f.follow_inside << " inside / " << f.follow_cut << " cut / " << f.follow_outside
+                      << " outside; shown wrong " << first.wrong << " of " << first.pixels << " (without "
+                      << first_without.wrong << ")";
+            if (triple)
+                std::cout << ", at 2/3 " << late.wrong << " of " << late.pixels << " (without "
+                          << late_without.wrong << ")";
+            std::cout << "; focus alpha bytes not B's " << alpha_differences << '\n';
+            if (!(p.pairs == 1 && p.drawn == 1)) {
+                std::cout << "  NOT ACCEPTED by the periphery layer's gate (last weak: template "
+                          << (p.last_weak & 0xffU) << " score "
+                          << static_cast<float>((p.last_weak >> 16U) & 0xffU) / 255.0F << " look-alike "
+                          << static_cast<float>(p.last_weak >> 24U) / 255.0F << ")\n";
+                ++refused;
+                continue;
+            }
+            const std::uint32_t views = f.follow_own + f.follow_inside + f.follow_cut + f.follow_outside;
+            require(views == kEyeCount, name + ": the focus layer did not follow the pair for both views");
+            if (item.own >= 0)
+                require(f.follow_own == static_cast<std::uint32_t>(item.own),
+                    name + ": views drawn from the focus layer's own record");
+            require(f.follow_outside == static_cast<std::uint32_t>(item.outside),
+                name + ": views with the cursor outside the focus image");
+            require(alpha_differences == 0, name + ": the focus synthetic's alpha is not B's");
+            require(first.wrong <= first.pixels / 50, name + ": shown, the cursor is not once, at its instant");
+            require(first_without.wrong >= 30, name + ": without the feature it is right too: proves nothing");
+            if (triple) {
+                require(late.wrong <= late.pixels / 50, name + ": shown at 2/3, the cursor is not once");
+                require(late_without.wrong >= 30, name + ": at 2/3 without the feature it is right too");
+            }
+            if (item.outside == static_cast<int>(kEyeCount))
+                require(with.focus_synthetic == without.focus_synthetic,
+                    name + ": the focus synthetic changed although no pixel of the cursor is in it");
+        }
+    }
+    if (refused != 0) {
+        g_uncovered_guess_failures += refused;
+        std::cout << "cursor everywhere: the periphery layer's gate refused " << refused
+                  << " of the runs (listed above)\n";
+    }
+}
+
+// (i2) A cursor the periphery layer's detection does not find (none is drawn
+// into its images here; the game's own cursors at 12 pixels are the case),
+// wholly inside the focus image, 2X and 3X:
+//  - with the focus layer opaque over the redraw (alpha 255: the periphery
+//    layer is hidden there), the focus layer redraws from its own detection,
+//    as round 4 did: both views from its own record, the synthetic right
+//    within 1 % of the region's pixels, the periphery synthetic untouched;
+//  - with an alpha under 1 there (the test's pattern) it does not: its
+//    synthetics are the feature-off run's, byte for byte (never one layer
+//    without the other where both show).
+void test_two_layer_cursor_focus_alone(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlowBackend backend,
+    const xrfg::D3D12NvidiaOpticalFlowOptions& base) {
+    const LayerBox box{80, 60};
+    g_layer_no_periphery_cursor = true;
+    for (const bool triple : {false, true}) {
+        const std::string name = std::string("focus alone, ") + (triple ? "3X" : "2X");
+        g_layer_opaque_focus = true;
+        const LayerCursorRun opaque = run_layer_cursor(fixture, backend, base, box, box, true, true, true, 30, 20,
+            {18, 6}, triple);
+        const LayerCursorRun opaque_off = run_layer_cursor(fixture, backend, base, box, box, false, true, true, 30,
+            20, {18, 6}, triple);
+        g_layer_opaque_focus = false;
+        const LayerCursorRun shown = run_layer_cursor(fixture, backend, base, box, box, true, true, true, 30, 20,
+            {18, 6}, triple);
+        const LayerCursorRun shown_off = run_layer_cursor(fixture, backend, base, box, box, false, true, true, 30, 20,
+            {18, 6}, triple);
+        const std::size_t area = static_cast<std::size_t>(opaque.focus_region[2] - opaque.focus_region[0]) *
+            static_cast<std::size_t>(opaque.focus_region[3] - opaque.focus_region[1]) * kEyeCount;
+        std::size_t wrong = layer_wrong_pixels(opaque.focus_synthetic, opaque.focus_expected, opaque.focus_region);
+        std::size_t wrong_off =
+            layer_wrong_pixels(opaque_off.focus_synthetic, opaque_off.focus_expected, opaque_off.focus_region);
+        if (triple)
+            wrong += layer_wrong_pixels(opaque.focus_synthetic_late, opaque.focus_expected_late,
+                opaque.focus_region);
+        std::cout << name << ": opaque focus: periphery gate drawn " << opaque.periphery_stats.drawn
+                  << ", focus own gate drawn " << opaque.focus_stats.drawn << ", views from its own record "
+                  << opaque.focus_stats.follow_own << ", wrong pixels " << wrong << " of " << area
+                  << " (without the feature " << wrong_off << "); alpha under 1: focus own gate drawn "
+                  << shown.focus_stats.drawn << ", views drawn " << layer_focus_drawn(shown.focus_stats) << '\n';
+        require(opaque.periphery_stats.drawn == 0 && shown.periphery_stats.drawn == 0,
+            name + ": the periphery layer's gate accepted a pair without a cursor");
+        require(opaque.focus_stats.drawn == 1 && opaque.focus_stats.follow_own == kEyeCount,
+            name + ": the focus layer did not redraw from its own record under an opaque focus image");
+        require(wrong <= area / 100, name + ": the focus synthetic's cursor is not once, at its instant");
+        require(wrong_off >= 60, name + ": without the feature it is right too: proves nothing");
+        require(opaque.periphery_synthetic == opaque_off.periphery_synthetic,
+            name + ": the periphery synthetic changed");
+        require(shown.focus_stats.drawn == 1 && layer_focus_drawn(shown.focus_stats) == 0,
+            name + ": the focus layer redrew alone where the periphery layer shows");
+        require(shown.focus_synthetic == shown_off.focus_synthetic &&
+                shown.periphery_synthetic == shown_off.periphery_synthetic &&
+                (!triple || shown.focus_synthetic_late == shown_off.focus_synthetic_late),
+            name + ": a synthetic differs from the feature off although nothing was to be drawn");
+    }
+    g_layer_no_periphery_cursor = false;
+    g_layer_opaque_focus = false;
+}
+
+// An image enlarged `factor` times as a linear-clamp sampler enlarges it
+// (Quad Views' composition of the periphery; smooth_cursor.hlsl,
+// frame_colour).
+StereoPattern enlarge_pattern(const StereoPattern& pattern, UINT width, UINT height, UINT factor) {
+    StereoPattern output;
+    const UINT out_width = width * factor, out_height = height * factor;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        output[eye].resize(static_cast<std::size_t>(out_width) * out_height * kBytesPerPixel);
+        for (UINT y = 0; y < out_height; ++y) {
+            const float real_y = (static_cast<float>(y) + 0.5F) / static_cast<float>(factor) - 0.5F;
+            const int low_y = static_cast<int>(std::floor(real_y));
+            const float weight_y = real_y - static_cast<float>(low_y);
+            const std::size_t y0 = static_cast<std::size_t>(std::clamp(low_y, 0, static_cast<int>(height) - 1));
+            const std::size_t y1 = static_cast<std::size_t>(std::clamp(low_y + 1, 0, static_cast<int>(height) - 1));
+            for (UINT x = 0; x < out_width; ++x) {
+                const float real_x = (static_cast<float>(x) + 0.5F) / static_cast<float>(factor) - 0.5F;
+                const int low_x = static_cast<int>(std::floor(real_x));
+                const float weight_x = real_x - static_cast<float>(low_x);
+                const std::size_t x0 = static_cast<std::size_t>(std::clamp(low_x, 0, static_cast<int>(width) - 1));
+                const std::size_t x1 =
+                    static_cast<std::size_t>(std::clamp(low_x + 1, 0, static_cast<int>(width) - 1));
+                const std::uint8_t* p00 = &pattern[eye][(y0 * width + x0) * kBytesPerPixel];
+                const std::uint8_t* p10 = &pattern[eye][(y0 * width + x1) * kBytesPerPixel];
+                const std::uint8_t* p01 = &pattern[eye][(y1 * width + x0) * kBytesPerPixel];
+                const std::uint8_t* p11 = &pattern[eye][(y1 * width + x1) * kBytesPerPixel];
+                std::uint8_t* out = &output[eye][(static_cast<std::size_t>(y) * out_width + x) * kBytesPerPixel];
+                for (UINT channel = 0; channel < kBytesPerPixel; ++channel) {
+                    const float top = static_cast<float>(p00[channel]) +
+                        (static_cast<float>(p10[channel]) - static_cast<float>(p00[channel])) * weight_x;
+                    const float bottom = static_cast<float>(p01[channel]) +
+                        (static_cast<float>(p11[channel]) - static_cast<float>(p01[channel])) * weight_x;
+                    out[channel] = static_cast<std::uint8_t>(std::lround(top + (bottom - top) * weight_y));
+                }
+            }
+        }
+    }
+    return output;
+}
+
+// (j) The detection at the periphery layer's real size: a swapchain of 1040
+// x 1028 (two views), the cursor's box 11, 12 and 14 pixels (scales 0.33,
+// 0.38, 0.45 of the 32-texel image), drawn as such an image holds it
+// (filtered), moving 9 x 3 pixels a frame over the test world, eight
+// independent pairs each; the built-in arrow, and with XRFG_TEST_DCS_BIN (a
+// DCS bin directory) the game's own cursor images. Three ways:
+//  - "enlarged": the periphery layer's detection as round 8 has it (the
+//    image read enlarged 5 times, D3D12SmoothCursorOptions::small_sprite);
+//  - "plain": the unchanged detection on the same images (the control: it
+//    should find nothing);
+//  - "composed twin" (at 0.38 only: each run holds 5200 x 5140 images): the
+//    same frames enlarged 5 times on the CPU as Quad Views' composition
+//    enlarges the periphery, through the unchanged detection: what the
+//    composed mode sees.
+// Required: the enlarged detection judges every pair, and accepts as many
+// pairs as the composed twin does (the parent's criterion: not worse than
+// the composed mode); counted as a failed guess rather than stopping the
+// run. Everything is printed.
+void test_periphery_cursor_real_size(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlowBackend backend,
+    const xrfg::D3D12NvidiaOpticalFlowOptions& base) {
+    constexpr UINT kWidth = 1040, kHeight = 1028, kFactor = 5;
+    constexpr int kPairs = 8;
+    auto views = make_reprojection_views();
+    for (UINT eye = 0; eye < kEyeCount; ++eye)
+        views[eye].image_rect = xrfg::D3D12ImageRect{0, 0, kWidth, kHeight};
+    auto twin_views = views;
+    for (UINT eye = 0; eye < kEyeCount; ++eye)
+        twin_views[eye].image_rect = xrfg::D3D12ImageRect{0, 0, kWidth * kFactor, kHeight * kFactor};
+    const StereoPattern world = ray_direction_pattern(kWidth, kHeight, views);
+    std::vector<xrfg::D3D12CursorTemplate> templates{xrfg::built_in_arrow_template()};
+    std::array<wchar_t, 512> dcs_bin{};
+    const DWORD length = GetEnvironmentVariableW(L"XRFG_TEST_DCS_BIN", dcs_bin.data(),
+        static_cast<DWORD>(dcs_bin.size()));
+    if (length > 0 && length < dcs_bin.size()) {
+        const xrfg::CursorTemplateSet dcs = xrfg::load_dcs_cursor_templates(std::filesystem::path(dcs_bin.data()));
+        if (dcs.source == xrfg::CursorTemplateSource::dcs_file)
+            templates.insert(templates.end(), dcs.templates.begin(), dcs.templates.end());
+    }
+    enum class Way { enlarged, plain, twin };
+    const auto run = [&](std::size_t drawn_template, float scale, Way way) {
+        const UINT factor = way == Way::twin ? kFactor : 1U;
+        const UINT width = kWidth * factor, height = kHeight * factor;
+        const auto& run_views = way == Way::twin ? twin_views : views;
+        std::array<ComPtr<ID3D12Resource>, 2> sources{create_source_texture(fixture, width, height),
+            create_source_texture(fixture, width, height)};
+        std::array<ComPtr<ID3D12Resource>, 2> currents{create_source_texture(fixture, width, height),
+            create_source_texture(fixture, width, height)};
+        std::array<ComPtr<ID3D12Resource>, 1> synthetics{create_source_texture(fixture, width, height)};
+        const Sprite sprite = make_sprite_filtered(templates[drawn_template], scale);
+        const auto frame = [&](int index) {
+            StereoPattern pattern = world;
+            for (UINT eye = 0; eye < kEyeCount; ++eye)
+                draw_cursor_sized(&pattern, eye, kWidth, kHeight,
+                    CursorPosition{300 + index * 9 + static_cast<int>(eye) * 3, 400 + index * 3}, sprite);
+            return way == Way::twin ? enlarge_pattern(pattern, kWidth, kHeight, kFactor) : pattern;
+        };
+        std::array<ID3D12Resource*, 2> inputs{sources[0].Get(), sources[1].Get()};
+        std::array<ID3D12Resource*, 2> outputs{currents[0].Get(), currents[1].Get()};
+        std::array<ID3D12Resource*, 1> middle{synthetics[0].Get()};
+        auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require_hresult(history->initialize(fixture.device(), fixture.queue(), inputs,
+            D3D12_RESOURCE_STATE_RENDER_TARGET), "real size: history initialization");
+        xrfg::D3D12FrameSynthesizer synthesizer;
+        require_hresult(synthesizer.initialize(fixture.device(), fixture.queue(), history, outputs, middle, kFormat,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, backend, base, true), "real size: synthesizer initialization");
+        xrfg::D3D12SmoothCursorOptions cursor{};
+        cursor.enabled = true;
+        cursor.templates = templates;
+        cursor.small_sprite = way == Way::enlarged;
+        cursor.small_sprite_enlarge = way == Way::enlarged ? static_cast<float>(kFactor) : 0.0F;
+        require(synthesizer.set_smooth_cursor(cursor) == S_OK, "real size: set_smooth_cursor");
+        xrfg::D3D12HistoryCaptureTicket capture{};
+        xrfg::D3D12FrameSynthesisTicket ticket{};
+        // Each pair: frame A primed, frame B paired with it, the cursor 9 x 3
+        // pixels on (so every pair acquires: nothing is tracked from the
+        // pair before).
+        for (int index = 0; index < kPairs; ++index) {
+            upload_pattern(fixture, sources[0].Get(), frame(2 * index));
+            upload_pattern(fixture, sources[1].Get(), frame(2 * index + 1));
+            const std::uint64_t time = 100'000 + static_cast<std::uint64_t>(index) * 40U;
+            synthesizer.note_cursor_position(1000 + index * 54, 700 + index * 18, time);
+            require_hresult(history->capture(0, &capture), "real size: capture A");
+            require_hresult(history->commit(capture), "real size: commit A");
+            require_hresult(synthesizer.submit_prime(capture, run_views, 0, &ticket), "real size: prime");
+            require_frame_start_gate(synthesizer, "real size: frame-start gate");
+            synthesizer.note_cursor_position(1000 + index * 54 + 27, 700 + index * 18 + 9, time + 11U);
+            require_hresult(history->capture(1, &capture), "real size: capture B");
+            require_hresult(history->commit(capture), "real size: commit B");
+            require_hresult(synthesizer.submit_pair(capture, run_views, run_views, 0, 1, &ticket),
+                "real size: pair");
+            require_hresult(synthesizer.wait_for_idle(), "real size: idle");
+        }
+        xrfg::D3D12SmoothCursorStats stats{};
+        require_hresult(synthesizer.smooth_cursor_stats(&stats), "real size: stats");
+        require_hresult(history->invalidate(), "real size: history invalidate");
+        return stats;
+    };
+    const auto print = [](const char* way, const xrfg::D3D12SmoothCursorStats& stats) {
+        std::cout << way << " pairs " << stats.pairs << " drawn " << stats.drawn << " (not found "
+                  << stats.not_found << ", low score " << stats.low_score << ", ambiguous " << stats.ambiguous
+                  << ", stereo " << stats.stereo << ", jump " << stats.jump << ", busy " << stats.busy
+                  << "; last weak: template " << (stats.last_weak & 0xffU) << " scale step "
+                  << ((stats.last_weak >> 8U) & 0xffU) << " score "
+                  << static_cast<float>((stats.last_weak >> 16U) & 0xffU) / 255.0F << " look-alike "
+                  << static_cast<float>(stats.last_weak >> 24U) / 255.0F << "), detection GPU "
+                  << (stats.timed_pairs != 0 ? stats.detection_microseconds / stats.timed_pairs : 0U)
+                  << " us a pair over " << stats.timed_pairs << " pairs";
+    };
+    for (std::size_t drawn = 0; drawn < templates.size(); ++drawn) {
+        for (const float scale : {0.33F, 0.38F, 0.45F}) {
+            const xrfg::D3D12SmoothCursorStats enlarged = run(drawn, scale, Way::enlarged);
+            const xrfg::D3D12SmoothCursorStats plain = run(drawn, scale, Way::plain);
+            std::cout << "periphery cursor at 1040 x 1028, template " << drawn << " (id "
+                      << templates[drawn].source_id << "), box "
+                      << static_cast<int>(std::lround(32.0F * scale)) << " px: ";
+            print("enlarged x5:", enlarged);
+            std::cout << "; plain: drawn " << plain.drawn << " of " << plain.pairs << ", detection GPU "
+                      << (plain.timed_pairs != 0 ? plain.detection_microseconds / plain.timed_pairs : 0U)
+                      << " us a pair";
+            require(enlarged.pairs == static_cast<std::uint64_t>(kPairs),
+                "real size: the enlarged detection did not judge every pair");
+            if (scale == 0.38F) {
+                const xrfg::D3D12SmoothCursorStats twin = run(drawn, scale, Way::twin);
+                std::cout << "; ";
+                print("composed twin:", twin);
+                if (enlarged.drawn < twin.drawn) {
+                    ++g_uncovered_guess_failures;
+                    std::cout << "\n  GUESS EXCEEDED: the enlarged detection accepted fewer pairs than the "
+                                 "composed twin";
+                }
+            }
+            std::cout << '\n';
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1741,6 +2278,28 @@ int main(int argc, char** argv) {
                 return 77;
             }
             D3D12WarpFixture focus_fixture(true);
+            // XRFG_FOVEATED_PART: "cursor", the two-layer cursor cases alone;
+            // "real", the periphery cursor at its real size alone (minutes,
+            // and 5200 x 5140 images for its composed twin: not part of the
+            // plain run). Unset: everything but that one.
+            std::array<char, 16> part_text{};
+            const DWORD part_length = GetEnvironmentVariableA("XRFG_FOVEATED_PART", part_text.data(),
+                static_cast<DWORD>(part_text.size()));
+            const std::string_view part(part_text.data(), part_length < part_text.size() ? part_length : 0U);
+            if (part == "cursor" || part == "real") {
+                if (part == "cursor") {
+                    test_two_layer_cursor(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
+                    test_two_layer_cursor_uncovered(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
+                    test_two_layer_cursor_everywhere(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
+                    test_two_layer_cursor_focus_alone(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
+                } else {
+                    test_periphery_cursor_real_size(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
+                }
+                focus_fixture.require_no_debug_errors();
+                std::cout << "Foveated focus tests, part " << part << ": " << g_uncovered_guess_failures
+                          << " criteria with a guessed limit exceeded\n";
+                return g_uncovered_guess_failures == 0 ? 0 : 1;
+            }
             test_moved_focus_fov(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
             test_focus_alpha_edge(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
             test_focus_uncovered_alpha(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
@@ -1756,6 +2315,9 @@ int main(int argc, char** argv) {
                 test_focus_fill_from_periphery(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
             }
             test_two_layer_cursor_uncovered(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
+            // Round 8.
+            test_two_layer_cursor_everywhere(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
+            test_two_layer_cursor_focus_alone(focus_fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options);
             focus_fixture.require_no_debug_errors();
             require(g_uncovered_guess_failures == 0, std::to_string(g_uncovered_guess_failures) +
                 " criteria with a guessed limit were exceeded (lines GUESS EXCEEDED above)");

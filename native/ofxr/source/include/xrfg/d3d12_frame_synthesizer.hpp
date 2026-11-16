@@ -132,6 +132,20 @@ struct D3D12SmoothCursorOptions {
     // that stands still while the mouse moves is passed over, and the place
     // the last match is expected at counts for a candidate.
     bool follow_mouse{};
+    // Foveated layers, round 8: this synthesizer's images show the cursor
+    // small (a periphery layer's: about 12 pixels of a 1040-pixel image, a
+    // cross with bars under a pixel wide). The detection then reads the
+    // image enlarged with a bilinear filter to the focus layer's scale (the
+    // focus layer's pixels per tangent over this image's, taken once from
+    // the D3D12FoveatedLink: about five), as the composed mode's detection
+    // reads the periphery after Quad Views has enlarged it, with the same
+    // templates, scales and rules; nothing runs until that scale is known.
+    // Set by the layer for a periphery layer's swapchains under
+    // `foveated_layers`; never otherwise.
+    bool small_sprite{};
+    // Tests only: that scale given directly (0: from the link), for a
+    // synthesizer that is not linked.
+    float small_sprite_enlarge{};
 };
 
 // DCS Control (0053): `[diagnostics] hud_capture=N`, a developer's diagnostic
@@ -202,6 +216,17 @@ struct D3D12SmoothCursorStats {
     // DCS Control (0082): frame-views where another candidate than the best
     // score was taken (follow_mouse).
     std::uint32_t picked{};
+    // Foveated layers, round 8, on a focus layer's swapchain that follows the
+    // periphery layer's decision, per view of a pair it drew: its own
+    // detection agreed and its own record was used; the periphery's record
+    // was used with the cursor's box inside this image in both frames; cut by
+    // the image's border in a frame; with no pixel of it in the image (the
+    // cursor is drawn by the periphery layer alone). The two middle ones
+    // count modulo 65536.
+    std::uint32_t follow_own{};
+    std::uint32_t follow_inside{};
+    std::uint32_t follow_cut{};
+    std::uint32_t follow_outside{};
 };
 
 enum class D3D12OpticalFlowBackend {
@@ -658,6 +683,18 @@ public:
     // focus layer ran no detection): the focus layer's swapchain of the same
     // frame then runs no detection either, so the two layers never disagree
     // about a pair whichever was submitted first.
+    // Round 8: the focus layer's pixels per tangent (horizontal), per eye, as
+    // its synthesizer last saw them; 0 until it has. The periphery layer's
+    // detection enlarges its image to it (D3D12SmoothCursorOptions::
+    // small_sprite).
+    void note_focus_density(std::uint32_t eye, float pixels_per_tangent) noexcept {
+        if (eye < kEyes) {
+            focus_density_[eye].store(pixels_per_tangent, std::memory_order_relaxed);
+        }
+    }
+    [[nodiscard]] float focus_density(std::uint32_t eye) const noexcept {
+        return eye < kEyes ? focus_density_[eye].load(std::memory_order_relaxed) : 0.0F;
+    }
     void decline_cursor(std::uint32_t eye, std::uint64_t token) noexcept {
         if (eye < kEyes) {
             cursor_declined_[eye].store(token, std::memory_order_relaxed);
@@ -684,6 +721,7 @@ private:
     std::array<FlowRecord, kEyes> flow_{};
     std::array<CursorReader, kEyes> flow_reader_{};
     std::array<std::atomic<std::uint64_t>, kEyes> cursor_declined_{};
+    std::array<std::atomic<float>, kEyes> focus_density_{};
     std::array<std::atomic<bool>, 2> hud_refused_{};
 };
 

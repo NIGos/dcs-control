@@ -1752,6 +1752,21 @@ float4 cursor_draw(CursorComposite cursor, float2 pixel, float4 colour) {
                 CurrentFrame.Load(int4(int2(source), int(Slice), 0)),
                 alpha));
         }
+        // Foveated layers, round 8: a cursor cut by the focus image's border
+        // in the current frame (it is leaving the image, or the image moved
+        // off it): the pixels the current frame does not hold are taken from
+        // the previous frame, where the box lies further inside. The same
+        // texel of the sprite, in the previous frame's own pixels.
+        [branch] if (alpha > 0.0 && !inside && foveated_alpha_flag()) {
+            float2 earlier = source + round(cursor.previous.position - cursor.current.position);
+            bool held = all(earlier >= float2(0.0, 0.0)) &&
+                earlier.x < float(Width) && earlier.y < float(Height);
+            if (held) {
+                float4 colour = PreviousFrame.Load(int4(int2(earlier), int(Slice), 0));
+                // The alpha is the current frame's (foveated_alpha).
+                output = saturate(lerp(output, float4(colour.rgb, output.a), alpha));
+            }
+        }
     }
     return output;
 }

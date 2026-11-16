@@ -32,6 +32,10 @@
 #include "cursor_composite_pixel_shader.hpp"
 #include "cursor_gate_shader.hpp"
 #include "cursor_import_shader.hpp" // foveated layers, round 4
+#include "cursor_motion_enlarged_shader.hpp" // foveated layers, round 8
+#include "cursor_pick_enlarged_shader.hpp"
+#include "cursor_search_enlarged_shader.hpp"
+#include "cursor_verify_enlarged_shader.hpp"
 #include "cursor_capture_shader.hpp"
 #include "cursor_motion_shader.hpp"
 #include "cursor_region_vertex_shader.hpp"
@@ -558,7 +562,7 @@ constexpr UINT kCursorStateWords = 1024;
 // each with a candidate per template.
 constexpr UINT kCursorListEntries = 400;
 constexpr UINT kCursorStatsBase = 192;
-constexpr UINT kCursorStatsWords = 14; // DCS Control (0082): 13 before (kStatPicked)
+constexpr UINT kCursorStatsWords = 16; // 13 before: 0082's kStatPicked, round 8's three counters in two words
 static_assert(kCursorStatsWords * sizeof(std::uint32_t) <= 64U); // one slot's readback region
 constexpr UINT kCursorTileSize = 32;
 // (0011) The diagnostic capture's layout (smooth_cursor.hlsl CursorCaptureCS).
@@ -581,7 +585,7 @@ struct CursorParameters {
     std::array<float, 2> mouse_delta{};
     // The views (bits 0-7) and each one's array slice (8-15, 16-23).
     UINT view_info{};
-    UINT padding{};
+    float enlarge{}; // foveated layers, round 8 (padding before)
     std::array<CameraMapping, kMaxReprojectionViews> mappings{};
 };
 constexpr UINT kCursorConstantCount =
@@ -592,6 +596,10 @@ static_assert(offsetof(CursorParameters, mappings) == sizeof(UINT) * 12U);
 static_assert(1U + 2U * 4U + kCursorConstantCount <= 64U);
 // DCS Control (0082): D3D12SmoothCursorOptions::follow_mouse.
 constexpr UINT kCursorFlagFollowMouse = 64U;
+// Foveated layers: the pixels per tangent at which the game's cockpit cursor
+// image (32 texels over about 2 degrees) is 80 pixels across, scale step
+// 2.52 of the detection's ladder (plan_foveated_cursor).
+constexpr float kCursorNominalDensity = 2117.0F;
 constexpr UINT kCursorFlagLinear = 1U;
 constexpr UINT kCursorFlagPrevious = 2U;
 constexpr UINT kCursorFlagMouseKnown = 4U;
@@ -601,6 +609,9 @@ constexpr UINT kCursorFlagMouseKnown = 4U;
 // found by its tangents, and the gate also writes its record as tangents for
 // the periphery layer's synthesizer (CursorImportCS). Never set otherwise.
 constexpr UINT kCursorFlagFoveatedFocus = 8U;
+// Round 8: CursorImportCS after the layer's own detection (its own record
+// stays where it agrees with the one followed).
+constexpr UINT kCursorFlagRefine = 32U;
 
 [[nodiscard]] bool srgb_view_format(DXGI_FORMAT format) noexcept {
     return format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
@@ -2143,10 +2154,86 @@ struct D3D12FrameSynthesizer::Impl {
         // (one per view) and converts it (record_cursor_import).
         bool follow{};
         std::array<D3D12FoveatedLink::CursorRecord, kMaxReprojectionViews> sources{};
+        // Round 8: the roles are the other way round (the periphery layer
+        // detects, the focus layer follows its record), and the focus layer
+        // also runs its own detection first: `refine`, the import comes
+        // after it and leaves its record where the two agree.
+        bool refine{};
     };
     CursorPlan cursor_plan{};
+    // Round 8: D3D12SmoothCursorOptions::small_sprite.
+    bool cursor_small{};
+    // The scale its detection enlarges the image to, fixed the first time it
+    // is known (the tracking and the mouse's gain are in enlarged pixels);
+    // 0 until then, and the detection does not run.
+    float cursor_enlarge{};
+    // A view's pixels per tangent across its image.
+    [[nodiscard]] float view_density(const D3D12ReprojectionView& view) const noexcept {
+        const float span = std::tan(view.fov.angle_right) - std::tan(view.fov.angle_left);
+        const float width = view.image_rect.width != 0
+            ? static_cast<float>(view.image_rect.width)
+            : static_cast<float>(image_description.Width);
+        return span > 1.0e-6F ? width / span : 0.0F;
+    }
+    // Fixes the scale: a quarter step, 1 to 8, and no more tiles than the
+    // search's 16 bits name. False: not usable (the detection stays off).
+    [[nodiscard]] bool fix_cursor_enlarge(float wanted) noexcept {
+        if (!(wanted > 1.0F)) {
+            return false;
+        }
+        float factor = std::clamp(std::round(wanted * 4.0F) / 4.0F, 1.25F, 8.0F);
+        const auto tiles = [&](float by) {
+            const UINT64 across = (static_cast<UINT64>(std::lround(
+                static_cast<float>(image_description.Width) * by)) + kCursorTileSize - 1U) / kCursorTileSize;
+            const UINT64 down = (static_cast<UINT64>(std::lround(
+                static_cast<float>(image_description.Height) * by)) + kCursorTileSize - 1U) / kCursorTileSize;
+            return std::pair<UINT64, UINT64>{across, down};
+        };
+        while (factor > 1.25F && tiles(factor).first * tiles(factor).second > 0x10000U) {
+            factor -= 0.25F;
+        }
+        if (tiles(factor).first * tiles(factor).second > 0x10000U) {
+            return false;
+        }
+        cursor_enlarge = factor;
+        cursor_tiles_x = static_cast<UINT>(tiles(factor).first);
+        cursor_tiles_y = static_cast<UINT>(tiles(factor).second);
+        return true;
+    }
     // Foveated layers, round 4: CursorImportCS, made when first needed.
     ComPtr<ID3D12PipelineState> cursor_import_pipeline;
+    // Round 8: the passes that read the frames, built for an enlarged image
+    // (smooth_cursor.hlsl, XRFG_CURSOR_ENLARGE); made with small_sprite.
+    ComPtr<ID3D12PipelineState> cursor_motion_enlarged_pipeline;
+    ComPtr<ID3D12PipelineState> cursor_search_enlarged_pipeline;
+    ComPtr<ID3D12PipelineState> cursor_verify_enlarged_pipeline;
+    ComPtr<ID3D12PipelineState> cursor_pick_enlarged_pipeline;
+    [[nodiscard]] HRESULT create_cursor_enlarged_pipelines(UINT node_mask) noexcept {
+        const auto pipeline = [&](const BYTE* code, std::size_t size,
+                                  ComPtr<ID3D12PipelineState>* output) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
+            compute.pRootSignature = cursor_root_signature.Get();
+            compute.CS = {code, size};
+            compute.NodeMask = node_mask;
+            return device->CreateComputePipelineState(
+                &compute, IID_PPV_ARGS(output->GetAddressOf()));
+        };
+        HRESULT result = pipeline(g_xrfg_cursor_motion_enlarged_shader,
+            sizeof(g_xrfg_cursor_motion_enlarged_shader), &cursor_motion_enlarged_pipeline);
+        if (SUCCEEDED(result)) {
+            result = pipeline(g_xrfg_cursor_search_enlarged_shader,
+                sizeof(g_xrfg_cursor_search_enlarged_shader), &cursor_search_enlarged_pipeline);
+        }
+        if (SUCCEEDED(result)) {
+            result = pipeline(g_xrfg_cursor_verify_enlarged_shader,
+                sizeof(g_xrfg_cursor_verify_enlarged_shader), &cursor_verify_enlarged_pipeline);
+        }
+        if (SUCCEEDED(result)) {
+            result = pipeline(g_xrfg_cursor_pick_enlarged_shader,
+                sizeof(g_xrfg_cursor_pick_enlarged_shader), &cursor_pick_enlarged_pipeline);
+        }
+        return result;
+    }
     bool cursor_import_failed{};
     D3D12SmoothCursorStats cursor_stats{};
     std::uint64_t cursor_stats_order{};
@@ -3526,6 +3613,12 @@ struct D3D12FrameSynthesizer::Impl {
             if (FAILED(result)) {
                 return result;
             }
+            if (options.small_sprite) { // foveated layers, round 8
+                result = create_cursor_enlarged_pipelines(node_mask);
+                if (FAILED(result)) {
+                    return result;
+                }
+            }
             const D3D12_HEAP_PROPERTIES heap = default_heap_properties(node_mask);
             D3D12_RESOURCE_DESC description = buffer_description(
                 static_cast<UINT64>(kCursorListEntries) * kD3D12MaxCursorTemplates * 2U *
@@ -3636,6 +3729,11 @@ struct D3D12FrameSynthesizer::Impl {
             cursor_template_count = static_cast<UINT>(options.templates.size());
             cursor_active_milliseconds = options.active_milliseconds;
             cursor_follow_mouse = options.follow_mouse; // DCS Control (0082)
+            cursor_small = options.small_sprite; // round 8
+            cursor_enlarge = 0.0F;
+            if (options.small_sprite && options.small_sprite_enlarge > 1.0F) {
+                static_cast<void>(fix_cursor_enlarge(options.small_sprite_enlarge));
+            }
             cursor_stats = {};
             cursor_stats.templates = cursor_template_count;
             cursor_stats.matchable_templates = matchable;
@@ -3753,58 +3851,92 @@ struct D3D12FrameSynthesizer::Impl {
         return true;
     }
 
-    // Foveated layers, round 4, after plan_cursor: the frame of this capture
-    // is noted, and on the periphery layer's swapchains the plan is replaced:
-    // no detection there (a 2-degree cursor is about 12 pixels of a 1040-pixel
-    // periphery image, below what the templates' scales match). The pair
-    // follows the focus layer's record of the same two frames for every one
-    // of its views, or does nothing about the cursor at all - so the two
-    // layers never disagree about a pair.
+    // Foveated layers, after plan_cursor: the frame of this capture is noted,
+    // and the two layers' plans are tied together.
+    // Round 8 (round 4 had it the other way round, and smoothed the cursor
+    // only while it was wholly inside the focus image): the PERIPHERY layer's
+    // swapchain runs the detection as planned, on its own images (the whole
+    // field of view: small-sprite scales and templates), and its gate is the
+    // one decision for the eye and the pair. A FOCUS layer's swapchain
+    // follows the periphery layer's record of the same two frames for every
+    // one of its views (the layer submits the periphery swapchains first),
+    // or does nothing about the cursor at all - so the two layers never
+    // disagree about a pair. Where its own plan runs too, its own detection
+    // comes first and CursorImportCS keeps its record where it agrees with
+    // the one followed (`refine`): the same decision, the position at the
+    // focus image's own precision. Outside that (the cursor outside the
+    // focus image, cut by its border, in the fade) the periphery layer's
+    // position stands on both layers.
     void plan_foveated_cursor(const RollingSource& previous_source, std::uint64_t current_serial) noexcept {
         const std::uint64_t previous_token = foveated_token_of(previous_source.ticket.serial);
         note_foveated_token(current_serial);
-        // Round 7: a focus swapchain whose frame's periphery swapchain went
-        // first and followed no record runs no detection for this pair.
         if (foveated_focus_layer()) {
-            const UINT views = std::min<UINT>(previous_source.view_count, kMaxReprojectionViews);
-            for (UINT view = 0; view < views; ++view) {
-                if (foveated_link->cursor_declined(
-                        cockpit_mask_eye(previous_source.views[view], view), foveated_frame_token)) {
-                    cursor_plan = {};
-                    cursor_capture_now = false;
-                    break;
-                }
+            for (UINT view = 0; view < std::min<UINT>(previous_source.view_count, kMaxReprojectionViews); ++view) {
+                foveated_link->note_focus_density(
+                    cockpit_mask_eye(previous_source.views[view], view),
+                    view_density(previous_source.views[view]));
             }
         }
-        if (!foveated_periphery_layer()) {
+        if (!foveated_focus_layer()) {
+            // The periphery layer's detection reads its image enlarged to
+            // the focus layer's scale; until that is known it does not run.
+            if (cursor_plan.run && cursor_small && cursor_enlarge <= 1.0F) {
+                bool fixed = false;
+                if (foveated_periphery_layer() && previous_source.view_count != 0) {
+                    const float own_density = view_density(previous_source.views[0]);
+                    const float focus_density = foveated_link->focus_density(
+                        cockpit_mask_eye(previous_source.views[0], 0));
+                    fixed = own_density > 0.0F && focus_density > own_density &&
+                        fix_cursor_enlarge(focus_density / own_density);
+                    // With `cursor_follow_mouse`: to the scale the composed
+                    // mode's detection sees the cockpit cursor at, not the
+                    // focus layer's. Flown at the focus layer's scale (6
+                    // times), the cross was 57 pixels across: scale 3.6,
+                    // above the ladder's top step (3.17), and the layer
+                    // that decides accepted nothing in any stretch, while
+                    // the composed twin had it at 40 pixels on step 2.52.
+                    // The composed image is not known here; the cursor's
+                    // angle is (the game draws its 32-texel image over about
+                    // 2 degrees: 80 pixels at 2117 pixels a tangent, the
+                    // composed image's density in that flight, step 2.52):
+                    // the image is enlarged to that density. 5 times there.
+                    if (cursor_follow_mouse && own_density > 0.0F) {
+                        fixed = own_density * 1.25F <= kCursorNominalDensity &&
+                            fix_cursor_enlarge(kCursorNominalDensity / own_density);
+                    }
+                }
+                if (!fixed) {
+                    cursor_plan = {};
+                    cursor_capture_now = false;
+                }
+            }
+            // (No diagnostic capture of an enlarged detection: its crops are
+            // taken in real pixels.)
+            if (cursor_small) {
+                cursor_capture_now = false;
+            }
             return;
         }
+        const CursorPlan own = cursor_plan;
         cursor_plan = {};
-        cursor_capture_now = false;
-        // Round 7: until this pair is known to follow a record, it declined.
-        for (UINT view = 0; view < std::min<UINT>(previous_source.view_count, kMaxReprojectionViews); ++view) {
-            foveated_link->decline_cursor(
-                cockpit_mask_eye(previous_source.views[view], view), foveated_frame_token);
-        }
         const UINT view_count = previous_source.view_count;
         if (!cursor_enabled || view_count == 0 || view_count > kMaxReprojectionViews ||
             !ensure_cursor_import_pipeline()) {
+            cursor_capture_now = false;
             return;
         }
-        CursorPlan plan{};
+        CursorPlan plan = own;
         for (UINT view = 0; view < view_count; ++view) {
             const UINT eye = cockpit_mask_eye(previous_source.views[view], view);
             if (!foveated_link->cursor(eye, previous_token, foveated_frame_token, &plan.sources[view])) {
+                cursor_capture_now = false;
                 return;
             }
         }
+        plan.refine = own.run;
         plan.run = true;
         plan.follow = true;
         cursor_plan = plan;
-        // Round 7: it follows a record: not declined.
-        for (UINT view = 0; view < view_count; ++view) {
-            foveated_link->decline_cursor(cockpit_mask_eye(previous_source.views[view], view), 0);
-        }
     }
 
     // Foveated layers, round 4: the GPU waits of the linked cursor, queued
@@ -3822,7 +3954,7 @@ struct D3D12FrameSynthesizer::Impl {
             HRESULT result = S_OK;
             if (cursor_plan.follow) {
                 result = wait_once(cursor_plan.sources[view].fence.Get(), cursor_plan.sources[view].fence_value);
-            } else if (foveated_focus) {
+            } else if (!foveated_focus) { // round 8: the detecting layer is the periphery's
                 D3D12FoveatedLink::CursorReader reader{};
                 if (foveated_link->cursor_reader(cockpit_mask_eye(previous_source.views[view], view), &reader)) {
                     result = wait_once(reader.fence.Get(), reader.fence_value);
@@ -3849,7 +3981,7 @@ struct D3D12FrameSynthesizer::Impl {
         const bool recorded = submitted && cursor_plan.run && slot.cursor_recorded;
         for (UINT view = 0; view < view_count; ++view) {
             const UINT eye = cockpit_mask_eye(previous_source.views[view], view);
-            if (foveated_focus) {
+            if (!foveated_focus) { // round 8: the detecting layer is the periphery's
                 if (!recorded || cursor_plan.follow) {
                     foveated_link->clear_cursor(eye);
                     continue;
@@ -4208,7 +4340,7 @@ struct D3D12FrameSynthesizer::Impl {
         std::span<const D3D12ReprojectionView> target_views) noexcept {
         // Foveated layers, round 4: the periphery layer follows the focus
         // layer's detection instead of running its own.
-        if (cursor_plan.follow) {
+        if (cursor_plan.follow && !cursor_plan.refine) { // round 8: with no detection of its own
             record_cursor_import(list, slot, previous_source, target_views);
             return;
         }
@@ -4245,9 +4377,29 @@ struct D3D12FrameSynthesizer::Impl {
                 previous_source.views[view], target_views[view],
                 static_cast<UINT>(image_description.Width), image_description.Height);
         }
+        // Foveated layers, round 8: the detection's image is the real one
+        // enlarged (smooth_cursor.hlsl, enlarge_factor): its size, its tiles
+        // (fix_cursor_enlarge) and the views' rectangles with it.
+        if (cursor_small && cursor_enlarge > 1.0F) {
+            parameters.enlarge = cursor_enlarge;
+            parameters.width = static_cast<UINT>(std::lround(
+                static_cast<float>(image_description.Width) * cursor_enlarge));
+            parameters.height = static_cast<UINT>(std::lround(
+                static_cast<float>(image_description.Height) * cursor_enlarge));
+            for (UINT view = 0; view < view_count; ++view) {
+                for (float& value : parameters.mappings[view].source_rect) {
+                    value *= cursor_enlarge;
+                }
+                for (float& value : parameters.mappings[view].target_rect) {
+                    value *= cursor_enlarge;
+                }
+            }
+        }
         const UINT base_flags = (srgb_view_format(view_format) ? kCursorFlagLinear : 0U) |
             (cursor_plan.mouse_known ? kCursorFlagMouseKnown : 0U) |
-            (foveated_focus_layer() ? kCursorFlagFoveatedFocus : 0U); // foveated layers, round 4
+            // Foveated layers, round 4 (round 8: on both linked layers: the
+            // periphery layer's record is the one followed now, by tangents).
+            (foveated_linked() ? kCursorFlagFoveatedFocus : 0U);
         const std::array<D3D12_RESOURCE_BARRIER, 2> uav{
             uav_barrier(cursor_state.Get()), uav_barrier(cursor_candidates.Get())};
         // The dispatch sizes go from written (UAV) to read as arguments and
@@ -4262,6 +4414,16 @@ struct D3D12FrameSynthesizer::Impl {
             transition_barrier(cursor_arguments.Get(),
                 D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
+        // Round 8: an enlarged image is read by its own builds of the passes.
+        const bool enlarged = parameters.enlarge > 1.0F && cursor_verify_enlarged_pipeline != nullptr;
+        ID3D12PipelineState* const motion_pipeline =
+            enlarged ? cursor_motion_enlarged_pipeline.Get() : cursor_motion_pipeline.Get();
+        ID3D12PipelineState* const search_pipeline =
+            enlarged ? cursor_search_enlarged_pipeline.Get() : cursor_search_pipeline.Get();
+        ID3D12PipelineState* const verify_pipeline =
+            enlarged ? cursor_verify_enlarged_pipeline.Get() : cursor_verify_pipeline.Get();
+        ID3D12PipelineState* const pick_pipeline =
+            enlarged ? cursor_pick_enlarged_pipeline.Get() : cursor_pick_pipeline.Get();
         const auto detect = [&](UINT entry, UINT track, bool previous,
                                 std::array<float, 2> mouse) {
             parameters.entry_index = entry;
@@ -4273,24 +4435,24 @@ struct D3D12FrameSynthesizer::Impl {
             list->SetPipelineState(cursor_begin_pipeline.Get());
             list->Dispatch(1, 1, 1);
             list->ResourceBarrier(static_cast<UINT>(to_arguments.size()), to_arguments.data());
-            list->SetPipelineState(cursor_motion_pipeline.Get());
+            list->SetPipelineState(motion_pipeline);
             list->ExecuteIndirect(cursor_dispatch_signature.Get(), 1,
                 cursor_arguments.Get(), 0, nullptr, 0);
             list->ResourceBarrier(static_cast<UINT>(from_arguments.size()), from_arguments.data());
             list->SetPipelineState(cursor_arguments_pipeline.Get());
             list->Dispatch(1, 1, 1);
             list->ResourceBarrier(static_cast<UINT>(to_arguments.size()), to_arguments.data());
-            list->SetPipelineState(cursor_search_pipeline.Get());
+            list->SetPipelineState(search_pipeline);
             list->ExecuteIndirect(cursor_dispatch_signature.Get(), 1,
                 cursor_arguments.Get(), sizeof(D3D12_DISPATCH_ARGUMENTS), nullptr, 0);
             list->ResourceBarrier(static_cast<UINT>(from_arguments.size()), from_arguments.data());
             // DCS Control (0082): which candidate the verification takes.
             if (cursor_follow_mouse) {
-                list->SetPipelineState(cursor_pick_pipeline.Get());
+                list->SetPipelineState(pick_pipeline);
                 list->Dispatch(1, 1, view_count);
                 list->ResourceBarrier(static_cast<UINT>(uav.size()), uav.data());
             }
-            list->SetPipelineState(cursor_verify_pipeline.Get());
+            list->SetPipelineState(verify_pipeline);
             list->Dispatch(1, 1, view_count);
             list->ResourceBarrier(static_cast<UINT>(uav.size()), uav.data());
         };
@@ -4323,6 +4485,27 @@ struct D3D12FrameSynthesizer::Impl {
                 static_cast<UINT64>(kCaptureWords) * sizeof(std::uint32_t));
             list->SetComputeRootUnorderedAccessView(3, cursor_candidates->GetGPUVirtualAddress());
             slot.cursor_capture = true;
+        }
+        // Foveated layers, round 8: a focus layer's pair that ran its own
+        // detection: the periphery layer's record of the same pair, per view,
+        // over the gate's (CursorImportCS with kCursorFlagRefine; the foreign
+        // buffer stands where the templates are for these dispatches, as in
+        // record_cursor_import).
+        if (cursor_plan.follow) {
+            list->ResourceBarrier(static_cast<UINT>(uav.size()), uav.data());
+            list->SetPipelineState(cursor_import_pipeline.Get());
+            parameters.flags = base_flags | kCursorFlagRefine;
+            for (UINT view = 0; view < view_count; ++view) {
+                slot.cursor_foreign[view] = cursor_plan.sources[view].state;
+                list->SetComputeRootShaderResourceView(
+                    1, cursor_plan.sources[view].state->GetGPUVirtualAddress());
+                parameters.entry_index = view;
+                parameters.track_index = cursor_plan.sources[view].view;
+                list->SetComputeRoot32BitConstants(5, kCursorConstantCount, &parameters, 0);
+                list->Dispatch(1, 1, 1);
+                list->ResourceBarrier(static_cast<UINT>(uav.size()), uav.data());
+            }
+            list->SetComputeRootShaderResourceView(1, cursor_templates->GetGPUVirtualAddress());
         }
         // The counters go to this slot's readback region, read when the slot
         // is next taken.
@@ -4387,6 +4570,10 @@ struct D3D12FrameSynthesizer::Impl {
                 cursor_stats.weak_scale_steps = values[11];
                 cursor_stats.last_weak = values[12];
                 cursor_stats.picked = values[13]; // DCS Control (0082)
+                cursor_stats.follow_inside = values[14] & 0xffffU; // round 8
+                cursor_stats.follow_cut = values[14] >> 16U;
+                cursor_stats.follow_outside = values[15] & 0xffffU;
+                cursor_stats.follow_own = values[15] >> 16U;
             }
         }
         slot.cursor_order = 0;
@@ -4503,6 +4690,33 @@ struct D3D12FrameSynthesizer::Impl {
             bridge_flight_logger().event(BridgeFlightOperation::smooth_cursor, 7,
                 static_cast<std::uint64_t>(c.picked - l.picked),
                 field(c.pairs, l.pairs) | (field(c.drawn, l.drawn) << 16U), 0);
+        }
+        // Foveated layers, round 8: on linked layers, which layer this is
+        // and, for a focus layer's swapchain, how its pairs were drawn.
+        // result=6: a= 1 the periphery layer's (it detects and decides), 2
+        // the focus layer's (it follows), then the image's width in bits
+        // 16-31 and height in bits 32-47; b= this second's pairs the gate
+        // judged | drawn << 16 (the layer's own gate); c= views of pairs the
+        // focus layer drew, by how: its own record (the cursor wholly in the
+        // focus image, found there too) | the periphery's with the box
+        // inside the image << 16 | cut by the image's border << 32 | no pixel
+        // of it in the image (the periphery layer alone shows it) << 48.
+        if (foveated_linked()) {
+            const auto wrapped = [](std::uint32_t now_value, std::uint32_t then_value) {
+                return static_cast<std::uint64_t>((now_value - then_value) & 0xffffU);
+            };
+            const std::uint64_t judged = field(c.pairs, l.pairs) | (field(c.drawn, l.drawn) << 16U);
+            const std::uint64_t how = wrapped(c.follow_own, l.follow_own) |
+                (wrapped(c.follow_inside, l.follow_inside) << 16U) |
+                (wrapped(c.follow_cut, l.follow_cut) << 32U) |
+                (wrapped(c.follow_outside, l.follow_outside) << 48U);
+            if (judged != 0U || how != 0U) {
+                bridge_flight_logger().event(BridgeFlightOperation::smooth_cursor, 6,
+                    (foveated_focus ? 2U : 1U) |
+                        ((static_cast<std::uint64_t>(image_description.Width) & 0xffffU) << 16U) |
+                        ((static_cast<std::uint64_t>(image_description.Height) & 0xffffU) << 32U),
+                    judged, how);
+            }
         }
         cursor_logged = cursor_stats;
     }
@@ -9664,6 +9878,17 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0031): consumed by this submission whatever happens.
         std::shared_ptr<D3D12CockpitMaskFrame> prime_mask = std::move(pending_cockpit_mask);
         pending_cockpit_mask.reset();
+        // Foveated layers, round 8: the focus layer's scale, for the
+        // periphery layer's detection (also said by every pair's plan; here
+        // so that the first pair has it). Nothing without a link.
+        if (foveated_focus_layer()) {
+            for (std::size_t view = 0;
+                 view < std::min<std::size_t>(current_source_views.size(), kMaxReprojectionViews); ++view) {
+                foveated_link->note_focus_density(
+                    cockpit_mask_eye(current_source_views[view], static_cast<UINT>(view)),
+                    view_density(current_source_views[view]));
+            }
+        }
         if (output_ticket == nullptr) {
             return E_POINTER;
         }

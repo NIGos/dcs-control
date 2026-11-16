@@ -75,7 +75,11 @@ cbuffer CursorParameters : register(b0) {
     float2 MouseDelta;
     // The views (bits 0-7) and each one's array slice (bits 8-15, 16-23).
     uint ViewInfo;
-    uint Padding;
+    // Foveated layers, round 8: above 1, the detection runs on the image
+    // enlarged this many times with a bilinear filter (see frame_colour);
+    // Width, Height, the tiles and the mappings' rectangles are then the
+    // enlarged image's. 0 or 1: the image as it is.
+    float Enlarge;
     // Target: the current frame's camera. Source: the previous frame's.
     CameraMapping Mappings[2];
 };
@@ -183,6 +187,11 @@ static const uint kStatLastWeak = 12;
 // DCS Control (0082): frame-views where CursorPickCS chose another candidate
 // than the search's best score.
 static const uint kStatPicked = 13;
+// Foveated layers, round 8 (CursorImportCS): see there. Two counters of 16
+// bits a word: kStatFollowImport low inside, high cut; kStatFollowOutside
+// low outside, high own.
+static const uint kStatFollowImport = 14;
+static const uint kStatFollowOutside = 15;
 // The tiles the search visits: (view << 16) | tile.
 static const uint kListCount = 256;
 static const uint kListEntries = 260;
@@ -265,6 +274,38 @@ bool foveated_focus_flag() {
     return (Flags & 8u) != 0u;
 }
 
+// Foveated layers, round 8: the periphery layer's detection. The cockpit
+// cursor is about 12 pixels of a 1040-pixel periphery image: a cross whose
+// bars are under a pixel wide, which no template matches there (tried: the
+// templates averaged down to 8..16 pixels score 0.56 to 0.71 on it). The
+// composed mode finds the same cursor in the same pixels because Quad Views
+// has enlarged the periphery image about five times with a bilinear filter
+// before the detection sees it (ProjectionPS.hlsl, its linear-clamp sampler),
+// and the templates' scales 2.0 / 2.52 match that enlarged cross. So the
+// periphery layer's detection reads its image the same way: every pixel the
+// passes below name is a pixel of the image enlarged `Enlarge` times (the
+// focus layer's pixels per tangent over the periphery's: what the runtime's
+// blend shows), taken with a bilinear filter from the real one. Nothing else
+// changes: the same templates, scales, scores and pixel rules as the
+// composed mode's, in the enlarged image's pixels. The gate's record for
+// this layer's own redraw goes back to real pixels (CursorGateCS); its
+// record as tangents needs nothing (the rectangles are enlarged with it).
+float enlarge_factor() {
+    return Enlarge > 1.0 ? Enlarge : 1.0;
+}
+
+float cursor_scale(uint index) {
+    return kScales[min(index, kScaleCount - 1u)];
+}
+
+float cursor_box_side(uint template_index, uint scale_index) {
+    return float(kTemplateSize) * cursor_scale(scale_index);
+}
+
+uint cursor_session_template(uint template_index) {
+    return template_index;
+}
+
 float2 cursor_tangent(float2 position, float4 rect, float4 tangents) {
     float2 uv = (position - rect.xy) / rect.zw;
     return float2(
@@ -332,7 +373,43 @@ float luma(float3 colour) {
     return dot(colour, float3(0.2126, 0.7152, 0.0722));
 }
 
-// DCS Control (0082): one pixel of either frame of the pair.
+// One pixel of the image the detection works on (see enlarge_factor). The
+// passes that read the frames (CursorMotionCS, CursorSearchCS,
+// CursorVerifyCS) are built twice: as they were, reading the real image; and
+// with XRFG_CURSOR_ENLARGE for a periphery layer, where a pixel is the
+// bilinear sample of the real image at its centre, as a linear-clamp sampler
+// gives it. Two builds so that the composed mode's passes stay the code they
+// were (the bilinear read takes the verification's 1024 threads past the
+// compiler's register guideline, X4714, which is silenced for that build
+// alone).
+#ifdef XRFG_CURSOR_ENLARGE
+#pragma warning(disable: 4714)
+float4 frame_colour(int2 pixel, uint slice, bool previous) {
+    float scale = enlarge_factor();
+    float2 real = (float2(pixel) + 0.5) / scale - 0.5;
+    int2 low = int2(floor(real));
+    float2 weight = real - float2(low);
+    int2 limit = int2(round(float2(float(Width), float(Height)) / scale)) - 1;
+    int2 p00 = clamp(low, int2(0, 0), limit);
+    int2 p11 = clamp(low + 1, int2(0, 0), limit);
+    float4 c00;
+    float4 c10;
+    float4 c01;
+    float4 c11;
+    if (previous) {
+        c00 = PreviousFrame.Load(int4(p00, int(slice), 0));
+        c10 = PreviousFrame.Load(int4(p11.x, p00.y, int(slice), 0));
+        c01 = PreviousFrame.Load(int4(p00.x, p11.y, int(slice), 0));
+        c11 = PreviousFrame.Load(int4(p11, int(slice), 0));
+    } else {
+        c00 = CurrentFrame.Load(int4(p00, int(slice), 0));
+        c10 = CurrentFrame.Load(int4(p11.x, p00.y, int(slice), 0));
+        c01 = CurrentFrame.Load(int4(p00.x, p11.y, int(slice), 0));
+        c11 = CurrentFrame.Load(int4(p11, int(slice), 0));
+    }
+    return lerp(lerp(c00, c10, weight.x), lerp(c01, c11, weight.x), weight.y);
+}
+#else
 float4 frame_colour(int2 pixel, uint slice, bool previous) {
     float4 colour;
     if (previous) {
@@ -342,10 +419,7 @@ float4 frame_colour(int2 pixel, uint slice, bool previous) {
     }
     return colour;
 }
-
-float cursor_scale(uint index) {
-    return kScales[min(index, kScaleCount - 1u)];
-}
+#endif
 
 float frame_luma(int2 pixel, uint slice) {
     int2 bounded = clamp(pixel, int2(0, 0), int2(int(Width) - 1, int(Height) - 1));
@@ -364,14 +438,14 @@ float temporal_difference(int2 pixel, uint view) {
         int2 at = int2(round(target));
         valid = valid && all(at >= int2(0, 0)) && at.x < int(Width) && at.y < int(Height);
         if (valid) {
-            other = luma(CurrentFrame.Load(int4(at, int(slice), 0)).rgb);
+            other = luma(frame_colour(at, slice, false).rgb);
         }
     } else {
         float2 source = target_to_source(float2(pixel), Mappings[view], valid);
         int2 at = int2(round(source));
         valid = valid && all(at >= int2(0, 0)) && at.x < int(Width) && at.y < int(Height);
         if (valid) {
-            other = luma(PreviousFrame.Load(int4(at, int(slice), 0)).rgb);
+            other = luma(frame_colour(at, slice, true).rgb);
         }
     }
     return valid ? abs(frame_luma(pixel, slice) - other) : 0.0;
@@ -535,9 +609,7 @@ float shape_colour_match(uint template_index, int2 position, float scale, uint s
             uint2 texel = uint2(packed & 0xffu, packed >> 8);
             int2 pixel = clamp(position + sample_offset(texel, scale), int2(0, 0),
                 int2(int(Width) - 1, int(Height) - 1));
-            float4 colour = detecting_previous()
-                ? PreviousFrame.Load(int4(pixel, int(slice), 0))
-                : CurrentFrame.Load(int4(pixel, int(slice), 0));
+            float4 colour = frame_colour(pixel, slice, detecting_previous());
             image += colour.rgb;
             sprite += template_colour(template_index, texel);
         }
@@ -864,7 +936,7 @@ void CursorSearchCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
     uint best_scale = scale_first;
     if (inside) {
         for (uint scale_index = scale_first; scale_index <= scale_last; ++scale_index) {
-            float scale = kScales[scale_index];
+            float scale = cursor_scale(scale_index);
             int extent = int(ceil(float(kTemplateSize) * scale));
             if (all(position + extent <= rect_max)) {
                 float score = 0.0;
@@ -1199,7 +1271,7 @@ void CursorVerifyCS(uint3 group_id : SV_GroupID, uint thread_index : SV_GroupInd
     int2 position = int2(int(packed & 0xffffu), int(packed >> 16));
     uint template_index = min(meta & 0xffu, max(TemplateCount, 1u) - 1u);
     uint scale_index = min((meta >> 8) & 0xffu, kScaleCount - 1u);
-    float scale = kScales[scale_index];
+    float scale = cursor_scale(scale_index);
     int extent = int(ceil(float(kTemplateSize) * scale));
 
     uint count = load_template(template_index, thread_index);
@@ -1520,6 +1592,16 @@ uint judge_detection(Detection detection) {
     return reason;
 }
 
+// Foveated layers, round 8: the second eye's position against the first's as
+// directions (tangents of the current frame), in the first eye's pixels.
+float2 stereo_offset_by_tangent(float2 first, float2 second) {
+    float2 first_tangent = cursor_tangent(first, Mappings[0].TargetRect, Mappings[0].TargetTangents);
+    float2 second_tangent = cursor_tangent(second, Mappings[1].TargetRect, Mappings[1].TargetTangents);
+    float2 moved = cursor_position(second_tangent, Mappings[0].TargetRect, Mappings[0].TargetTangents);
+    float2 here = cursor_position(first_tangent, Mappings[0].TargetRect, Mappings[0].TargetTangents);
+    return moved - here;
+}
+
 // EntryIndex: the current frame's entry; TrackIndex: the previous frame's.
 [numthreads(1, 1, 1)]
 void CursorGateCS() {
@@ -1664,6 +1746,14 @@ void CursorGateCS() {
             (current[0].position.y - Mappings[0].TargetRect.y);
         float dx = current[1].position.x - Mappings[1].TargetRect.x -
             (current[0].position.x - Mappings[0].TargetRect.x);
+        // Foveated layers, round 8: by the tangents, in the first eye's
+        // pixels. Each eye's focus image follows its own gaze ray, so the
+        // two images' pixels say nothing about each other; the directions do.
+        [branch] if (foveated_focus_flag()) {
+            float2 offset = stereo_offset_by_tangent(current[0].position, current[1].position);
+            dx = offset.x;
+            dy = offset.y;
+        }
         float scale_ratio = current[1].scale / current[0].scale;
         bool stereo_known = CursorState[kStereoBase + 1u] != 0u;
         float vertical_tolerance = stereo_known
@@ -1742,6 +1832,54 @@ void CursorGateCS() {
             CursorState[record + 11u] = held ? CursorState[seen + 2u] : 0u;
             CursorState[record + 12u] = held ? CursorState[entry_base(EntryIndex, view3) + kEntryHeld] : 0u;
         }
+        // Round 8: found in the enlarged image, redrawn in the real one.
+        [branch] if (Enlarge > 1.0) {
+            CursorState[record + 1u] = asuint(previous[view3].position.x / Enlarge);
+            CursorState[record + 2u] = asuint(previous[view3].position.y / Enlarge);
+            CursorState[record + 3u] = asuint(current[view3].position.x / Enlarge);
+            CursorState[record + 4u] = asuint(current[view3].position.y / Enlarge);
+            CursorState[record + 7u] = asuint(previous[view3].scale / Enlarge);
+            CursorState[record + 8u] = asuint(current[view3].scale / Enlarge);
+        }
+    }
+    // Foveated layers, round 4: the same record as tangents, for the
+    // periphery layer (CursorImportCS): each frame's template box by its
+    // top-left and bottom-right corners on the z = -1 plane.
+    [branch] if (foveated_focus_flag()) {
+        for (uint view5 = 0; view5 < 2u; ++view5) {
+            uint angular = kAngularBase + view5 * 16u;
+            bool draw = reason == kReasonNone && view5 < views && !left_to_flow;
+            float2 previous_low = float2(0.0, 0.0);
+            float2 previous_high = float2(0.0, 0.0);
+            float2 current_low = float2(0.0, 0.0);
+            float2 current_high = float2(0.0, 0.0);
+            if (draw) {
+                CameraMapping mapping = Mappings[view5];
+                float previous_side = float(kTemplateSize) * previous[view5].scale;
+                float current_side = float(kTemplateSize) * current[view5].scale;
+                previous_low = cursor_tangent(
+                    previous[view5].position, mapping.SourceRect, mapping.SourceTangents);
+                previous_high = cursor_tangent(
+                    previous[view5].position + previous_side, mapping.SourceRect, mapping.SourceTangents);
+                current_low = cursor_tangent(
+                    current[view5].position, mapping.TargetRect, mapping.TargetTangents);
+                current_high = cursor_tangent(
+                    current[view5].position + current_side, mapping.TargetRect, mapping.TargetTangents);
+            }
+            CursorState[angular + 0u] = draw ? 1u : 0u;
+            CursorState[angular + 1u] = asuint(previous_low.x);
+            CursorState[angular + 2u] = asuint(previous_low.y);
+            CursorState[angular + 3u] = asuint(previous_high.x);
+            CursorState[angular + 4u] = asuint(previous_high.y);
+            CursorState[angular + 5u] = asuint(current_low.x);
+            CursorState[angular + 6u] = asuint(current_low.y);
+            CursorState[angular + 7u] = asuint(current_high.x);
+            CursorState[angular + 8u] = asuint(current_high.y);
+            CursorState[angular + 9u] = min(
+                cursor_session_template(previous[view5].template_index), kMaxTemplates - 1u);
+            CursorState[angular + 10u] = min(
+                cursor_session_template(current[view5].template_index), kMaxTemplates - 1u);
+        }
     }
     // DCS Control (0082): see kConfirmBase.
     [branch] if ((Flags & 64u) != 0u) {
@@ -1765,43 +1903,6 @@ void CursorGateCS() {
                         MouseDelta.y * asfloat(CursorState[learned + 1u]));
                 }
             }
-        }
-    }
-    // Foveated layers, round 4: the same record as tangents, for the
-    // periphery layer (CursorImportCS): each frame's template box by its
-    // top-left and bottom-right corners on the z = -1 plane.
-    [branch] if (foveated_focus_flag()) {
-        for (uint view5 = 0; view5 < 2u; ++view5) {
-            uint angular = kAngularBase + view5 * 16u;
-            bool draw = reason == kReasonNone && view5 < views;
-            float2 previous_low = float2(0.0, 0.0);
-            float2 previous_high = float2(0.0, 0.0);
-            float2 current_low = float2(0.0, 0.0);
-            float2 current_high = float2(0.0, 0.0);
-            if (draw) {
-                CameraMapping mapping = Mappings[view5];
-                float previous_side = float(kTemplateSize) * kScales[previous[view5].scale_index];
-                float current_side = float(kTemplateSize) * kScales[current[view5].scale_index];
-                previous_low = cursor_tangent(
-                    previous[view5].position, mapping.SourceRect, mapping.SourceTangents);
-                previous_high = cursor_tangent(
-                    previous[view5].position + previous_side, mapping.SourceRect, mapping.SourceTangents);
-                current_low = cursor_tangent(
-                    current[view5].position, mapping.TargetRect, mapping.TargetTangents);
-                current_high = cursor_tangent(
-                    current[view5].position + current_side, mapping.TargetRect, mapping.TargetTangents);
-            }
-            CursorState[angular + 0u] = draw ? 1u : 0u;
-            CursorState[angular + 1u] = asuint(previous_low.x);
-            CursorState[angular + 2u] = asuint(previous_low.y);
-            CursorState[angular + 3u] = asuint(previous_high.x);
-            CursorState[angular + 4u] = asuint(previous_high.y);
-            CursorState[angular + 5u] = asuint(current_low.x);
-            CursorState[angular + 6u] = asuint(current_low.y);
-            CursorState[angular + 7u] = asuint(current_high.x);
-            CursorState[angular + 8u] = asuint(current_high.y);
-            CursorState[angular + 9u] = min(previous[view5].template_index, kMaxTemplates - 1u);
-            CursorState[angular + 10u] = min(current[view5].template_index, kMaxTemplates - 1u);
         }
     }
     if (reason == kReasonNone) {
@@ -1855,6 +1956,9 @@ void CursorGateCS() {
         if (views == 2u) {
             float dy = current[1].position.y - Mappings[1].TargetRect.y -
                 (current[0].position.y - Mappings[0].TargetRect.y);
+            [branch] if (foveated_focus_flag()) { // round 8: as the test above
+                dy = stereo_offset_by_tangent(current[0].position, current[1].position).y;
+            }
             bool stereo_known = CursorState[kStereoBase + 1u] != 0u;
             float learned = stereo_known ? lerp(asfloat(CursorState[kStereoBase]), dy, 0.2) : dy;
             CursorState[kStereoBase] = asuint(learned);
@@ -1916,7 +2020,7 @@ uint pack_capture(float4 colour) {
 bool capture_centre(uint ring, out float2 centre) {
     uint entry = entry_base(ring, 0u);
     uint status = CursorState[entry + kEntryStatus];
-    float scale = kScales[min(CursorState[entry + kEntryScale], kScaleCount - 1u)];
+    float scale = cursor_scale(min(CursorState[entry + kEntryScale], kScaleCount - 1u));
     centre = float2(float(asint(CursorState[entry + kEntryX])), float(asint(CursorState[entry + kEntryY]))) +
         0.5 * float(kTemplateSize) * scale;
     return status == kStatusFound;
@@ -2008,6 +2112,38 @@ void CursorCaptureCS(uint3 id : SV_DispatchThreadID) {
 // both. The scale is the box's width in this image's pixels over the
 // template's 32 texels (the two axes agree to a part in a thousand).
 // EntryIndex: the view written; TrackIndex: the view of the focus record.
+// Round 8 (see CursorImportCS): this layer's own gate accepted the pair for
+// `view`, and the current frame's alpha is 1 over the redraw's rectangle,
+// which lies inside the image.
+bool own_record_hidden(uint view) {
+    uint record = kCompositeBase + view * 16u;
+    bool hidden = CursorState[record + 0u] != 0u;
+    [branch] if (hidden) {
+        CameraMapping mapping = Mappings[view];
+        float2 own_previous = view_locked_to_target(float2(
+            asfloat(CursorState[record + 1u]), asfloat(CursorState[record + 2u])), mapping);
+        float2 own_current = float2(
+            asfloat(CursorState[record + 3u]), asfloat(CursorState[record + 4u]));
+        float own_side = float(kTemplateSize) * max(
+            asfloat(CursorState[record + 7u]), asfloat(CursorState[record + 8u]));
+        float2 low = min(own_previous, own_current) - 24.0;
+        float2 high = max(own_previous, own_current) + own_side + 24.0;
+        float4 rect = mapping.TargetRect;
+        hidden = all(low >= rect.xy) && all(high <= rect.xy + rect.zw);
+        [branch] if (hidden) {
+            float least = 1.0;
+            for (uint iy = 0; iy < 5u; ++iy) {
+                for (uint ix = 0; ix < 5u; ++ix) {
+                    float2 at = lerp(low, high - 1.0, float2(float(ix), float(iy)) * 0.25);
+                    least = min(least, CurrentFrame.Load(int4(int2(at), int(view_slice(view)), 0)).a);
+                }
+            }
+            hidden = least >= 0.998;
+        }
+    }
+    return hidden;
+}
+
 [numthreads(1, 1, 1)]
 void CursorImportCS() {
     uint view = min(EntryIndex, 1u);
@@ -2033,6 +2169,88 @@ void CursorImportCS() {
     draw = draw && previous_scale > 0.0 && previous_scale < 64.0 &&
         current_scale > 0.0 && current_scale < 64.0;
     uint record = kCompositeBase + view * 16u;
+    // Round 8: the periphery layer's gate refused the pair (or found
+    // nothing: the game's own cursors are a cross of sub-pixel bars or a
+    // three-pixel dot in its image), this layer's own gate accepted it, and
+    // the periphery layer does not show anywhere the redraw reaches: the
+    // current frame's alpha is 1 over the redraw's rectangle (25 points of
+    // it; the synthetic's alpha is the current frame's), which lies inside
+    // the image. Then this layer's own record stands, as in round 4: the
+    // periphery layer under it is hidden, so nothing can be seen to
+    // disagree. Counted with kStatFollowOutside (its high half).
+    // Both views of the swapchain, or neither.
+    [branch] if (!draw && (Flags & 32u) != 0u) {
+        bool hidden = true;
+        for (uint other = 0; other < min(ViewCount, 2u); ++other) {
+            hidden = hidden && own_record_hidden(other);
+        }
+        if (hidden) {
+            CursorState[kStatsBase + kStatFollowOutside] += 0x10000u;
+            return;
+        }
+    }
+    // Round 8: the record followed is the periphery layer's (one decision per
+    // eye and pair: its gate's), and this layer ran its own detection first
+    // (Flags bit 5). Where its own gate accepted the pair too and found the
+    // cursor at the place the followed record names, within a fifth of the
+    // box (two pixels at least), its own record stays: the same decision at
+    // this image's own precision. Anywhere else the followed record stands:
+    // the cursor outside this image, cut by its border, or not recognised
+    // here. Counted per view for the flight log: kStatFollowOutside (its high half), and
+    // kStatFollowImport's low half (the box inside the image in both frames)
+    // and high half (cut by the border), kStatFollowOutside (no pixel of
+    // either box in the image).
+    [branch] if (draw) {
+        float previous_side = float(kTemplateSize) * previous_scale;
+        float current_side = float(kTemplateSize) * current_scale;
+        bool own = false;
+        [branch] if ((Flags & 32u) != 0u && CursorState[record + 0u] != 0u) {
+            float2 own_previous = float2(
+                asfloat(CursorState[record + 1u]), asfloat(CursorState[record + 2u]));
+            float2 own_current = float2(
+                asfloat(CursorState[record + 3u]), asfloat(CursorState[record + 4u]));
+            float tolerance = max(2.0, 0.2 * min(previous_side, current_side));
+            own = all(abs(own_previous - previous_low) <= tolerance) &&
+                all(abs(own_current - current_low) <= tolerance);
+        }
+        float4 previous_rect = mapping.SourceRect;
+        float4 current_rect = mapping.TargetRect;
+        bool previous_out = any(previous_low + previous_side <= previous_rect.xy) ||
+            any(previous_low >= previous_rect.xy + previous_rect.zw);
+        bool current_out = any(current_low + current_side <= current_rect.xy) ||
+            any(current_low >= current_rect.xy + current_rect.zw);
+        bool previous_in = all(previous_low >= previous_rect.xy) &&
+            all(previous_low + previous_side <= previous_rect.xy + previous_rect.zw);
+        bool current_in = all(current_low >= current_rect.xy) &&
+            all(current_low + current_side <= current_rect.xy + current_rect.zw);
+        if (own) {
+            CursorState[kStatsBase + kStatFollowOutside] += 0x10000u;
+            return;
+        } else if (previous_out && current_out) {
+            uint outside = CursorState[kStatsBase + kStatFollowOutside];
+            CursorState[kStatsBase + kStatFollowOutside] =
+                (outside & 0xffff0000u) | ((outside + 1u) & 0xffffu);
+        } else if (previous_in && current_in) {
+            uint packed = CursorState[kStatsBase + kStatFollowImport];
+            CursorState[kStatsBase + kStatFollowImport] =
+                (packed & 0xffff0000u) | ((packed + 1u) & 0xffffu);
+        } else {
+            CursorState[kStatsBase + kStatFollowImport] += 0x10000u;
+        }
+    }
+    // DCS Control (0082): this layer's own sprite colour (the gate's, words
+    // 9-11) stays with the followed record only where its own match in the
+    // current frame is that cursor: within half the box of it.
+    [branch] if (draw) {
+        float2 own_current = float2(asfloat(CursorState[record + 3u]), asfloat(CursorState[record + 4u])) +
+            0.5 * float(kTemplateSize) * asfloat(CursorState[record + 8u]);
+        float2 followed = current_low + 0.5 * float(kTemplateSize) * current_scale;
+        if (any(abs(own_current - followed) > 0.5 * float(kTemplateSize) * current_scale)) {
+            CursorState[record + 9u] = 0u;
+            CursorState[record + 10u] = 0u;
+            CursorState[record + 11u] = 0u;
+        }
+    }
     CursorState[record + 0u] = draw ? 1u : 0u;
     CursorState[record + 1u] = draw ? asuint(previous_low.x) : 0u;
     CursorState[record + 2u] = draw ? asuint(previous_low.y) : 0u;

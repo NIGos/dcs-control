@@ -1882,13 +1882,6 @@ struct SessionState {
     // other about the smooth cursor and the HUD symbology (null without
     // foveated_layers; xrfg::D3D12FoveatedLink). Fixed for the session.
     std::shared_ptr<xrfg::D3D12FoveatedLink> foveated_link;
-    // Foveated layers, round 7 (foveated_uncovered_fill = 2): the Windows
-    // cursor as the last frame saw it and when it last moved (ms, tick
-    // count), for foveated_cursor_moving. The application's xrEndFrame only.
-    long foveated_pointer_x{};
-    long foveated_pointer_y{};
-    std::uint64_t foveated_pointer_moved_ms{};
-    bool foveated_pointer_known{};
     // The foveated mode's state as last written to the flight log
     // (note_foveated_mode): 0 nothing yet, else result in bits 0-7 and the
     // reason in bits 8-15. The application's xrEndFrame only.
@@ -3657,9 +3650,12 @@ void configure_hud_capture(xrfg::D3D12FrameSynthesizer& synthesizer) noexcept {
 // the ini asks for it, with the game's own cursor images (loaded once a
 // session; see load_dcs_cursor_templates). Logged as smooth_cursor result=2.
 // DCS Control (0053): every new synthesizer passes here: its HUD captures too.
+// Foveated layers, round 8: `small_sprite`, the swapchain is a periphery
+// layer's (D3D12SmoothCursorOptions::small_sprite).
 void configure_smooth_cursor(
     SessionState& session,
-    xrfg::D3D12FrameSynthesizer& synthesizer) noexcept {
+    xrfg::D3D12FrameSynthesizer& synthesizer,
+    bool small_sprite = false) noexcept {
     configure_hud_capture(synthesizer); // DCS Control (0053)
     if (!session.smooth_cursor) {
         return;
@@ -3680,6 +3676,7 @@ void configure_smooth_cursor(
         options.follow_mouse =
             xrfg::implicit_layer::read_cursor_follow_mouse(current_layer_directory());
         options.enabled = !options.templates.empty();
+        options.small_sprite = small_sprite; // foveated layers, round 8
         // DCS VR Control (0011): with the flight log on, a few captures of
         // what the detection sees go next to it.
         if (xrfg::bridge_flight_logger().enabled()) {
@@ -4154,7 +4151,9 @@ create_d3d12_frame_generation_swapchains(
         // DCS Control (0050): with `async`, set when the generation is taken
         // in. DCS Control (0057): 0038's optical-flow order (level 2) is gone.
         if (async == nullptr && state && state->session) {
-            configure_smooth_cursor(*state->session, *synthesizer); // 0010
+            configure_smooth_cursor(*state->session, *synthesizer, // 0010
+                state->session->foveated_layers && // round 8
+                    state->foveated_periphery.load(std::memory_order_relaxed));
         }
         generation->synthesizer = std::move(synthesizer);
         if (failure_reason != nullptr) {
@@ -4356,7 +4355,9 @@ create_d3d11_frame_generation_swapchains(
         adopt_synthetic_ring(generation, synthetic);
         generation->private_info = private_info; // DCS Control (0034)
         if (state && state->session) {
-            configure_smooth_cursor(*state->session, *synthesizer); // 0010
+            configure_smooth_cursor(*state->session, *synthesizer, // 0010
+                state->session->foveated_layers && // round 8
+                    state->foveated_periphery.load(std::memory_order_relaxed));
         }
         generation->synthesizer = std::move(synthesizer);
         generation->interop = std::move(interop);
@@ -4633,7 +4634,9 @@ create_vulkan_frame_generation_swapchains(
         adopt_synthetic_ring(generation, synthetic);
         generation->private_info = private_info; // DCS Control (0034)
         if (state && state->session) {
-            configure_smooth_cursor(*state->session, *synthesizer); // 0010
+            configure_smooth_cursor(*state->session, *synthesizer, // 0010
+                state->session->foveated_layers && // round 8
+                    state->foveated_periphery.load(std::memory_order_relaxed));
         }
         generation->synthesizer = std::move(synthesizer);
         generation->interop = std::move(interop);
@@ -5137,7 +5140,9 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
                     wanted, wanted_options));
             }
             if (taken) {
-                configure_smooth_cursor(*session, *generation->synthesizer); // 0010
+                configure_smooth_cursor(*session, *generation->synthesizer, // 0010
+                    session->foveated_layers && // round 8
+                        state->foveated_periphery.load(std::memory_order_relaxed));
             }
         }
         if (!taken) {
@@ -15469,14 +15474,13 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
             // the detection off.
             // Foveated layers: not for a swapchain of the focus layer, whose
             // synthesizer leaves the cursor out (set_foveated_focus).
-            // Round 4: with two layers linked it is the other way round: the
-            // focus layer's synthesizer runs the detection (and needs the
-            // mouse), the periphery layer's follows it (and does not).
+            // Round 4: with two layers linked the features run on both.
             const bool foveated_linked = state->session->foveated_layers && foveated_two_layers &&
                 state->session->foveated_link != nullptr;
+            // Round 8: both linked layers run a detection (the periphery
+            // layer's decides, the focus layer's refines), so both are told.
             const bool cursor_sampled = state->session->smooth_cursor &&
-                (foveated_linked ? foveated_focus
-                                 : !(state->session->foveated_layers && foveated_focus));
+                (foveated_linked || !(state->session->foveated_layers && foveated_focus));
             DWORD foreground_process = 0;
             if (HWND foreground = cursor_sampled ? GetForegroundWindow() : nullptr;
                 foreground != nullptr) {
@@ -15961,28 +15965,6 @@ void note_foveated_mode(
     }
 }
 
-[[nodiscard]] bool foveated_cursor_moving(SessionState& session) noexcept {
-    if (!session.smooth_cursor) {
-        return false;
-    }
-    const std::uint64_t now = GetTickCount64();
-    DWORD foreground_process = 0;
-    if (const HWND foreground = GetForegroundWindow(); foreground != nullptr) {
-        GetWindowThreadProcessId(foreground, &foreground_process);
-    }
-    POINT pointer{};
-    if (foreground_process == GetCurrentProcessId() && GetCursorPos(&pointer)) {
-        if (!session.foveated_pointer_known || pointer.x != session.foveated_pointer_x ||
-            pointer.y != session.foveated_pointer_y) {
-            session.foveated_pointer_moved_ms = session.foveated_pointer_known ? now : 0;
-            session.foveated_pointer_x = pointer.x;
-            session.foveated_pointer_y = pointer.y;
-            session.foveated_pointer_known = true;
-        }
-    }
-    return session.foveated_pointer_moved_ms != 0 && now - session.foveated_pointer_moved_ms < 500;
-}
-
 [[nodiscard]] PreparedProjectionFrame prepare_projection_frame(
     const ProjectionSnapshot& snapshot,
     std::span<const ProjectionResourceMapping> mappings,
@@ -16014,10 +15996,10 @@ void note_foveated_mode(
             frame_cockpit_mask_shared = true;
         }
         // Foveated layers, round 4: with the key and two projection layers or
-        // more, the focus layer's swapchains are submitted before the
-        // periphery layer's (the periphery layer's synthesizer follows the
-        // smooth cursor the focus layer's detected in the same pair, so that
-        // pair has to be queued first), each group in the frame's own order;
+        // more, the periphery layer's swapchains are submitted before the
+        // focus layer's (round 8: the focus layer's synthesizer follows the
+        // smooth cursor the periphery layer's detected in the same pair, so
+        // that pair has to be queued first), each group in the frame's own order;
         // `order` stays empty otherwise and the loop below walks the frame's
         // own mappings as before (it is not changed: with two layers
         // `mappings` names a reordered copy). The results are put back in the
@@ -16028,15 +16010,13 @@ void note_foveated_mode(
         if (foveated_two_layers) {
             order.reserve(mappings.size());
             focus_first.reserve(mappings.size());
-            // Round 7: at foveated_uncovered_fill = 2 the periphery layer's
-            // swapchains first, unless the cursor is in play (see
-            // foveated_cursor_moving).
-            bool periphery_first = false;
-            if (const auto first = find_swapchain(mappings.front().application_swapchain);
-                first && first->session &&
-                first->session->nvidia_options.foveated_uncovered_fill >= 2U) {
-                periphery_first = !foveated_cursor_moving(*first->session);
-            }
+            // Round 8: the periphery layer's swapchains first, always: its
+            // synthesizer makes the smooth cursor's decision the focus
+            // layer's follows in the same pair, and leaves the flow
+            // foveated_uncovered_fill = 2 takes (round 7 had this order only
+            // for the fill and only while the mouse was still; round 4 had
+            // the focus layer first).
+            const bool periphery_first = true;
             for (const bool focus_group : {!periphery_first, periphery_first}) {
                 for (std::size_t index = 0; index < mappings.size(); ++index) {
                     const bool focus = !mappings[index].views.empty() &&

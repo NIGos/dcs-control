@@ -495,6 +495,18 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     second while it acts: a= the frame-views where the candidate taken
     //     for the cursor (the one that moves with the mouse) was not the one
     //     with the best score, b= pairs judged | drawn << 16 that second.
+    //   result=6 (foveated frame generation, round 8), once a second and per
+    //     swapchain while two layers are linked and something was judged:
+    //     a= 1 the periphery layer's swapchain (its detection decides for
+    //     both layers), 2 the focus layer's (it follows that decision), the
+    //     image's width in bits 16-31 and height in bits 32-47; b= pairs this
+    //     swapchain's own gate judged | accepted << 16; c= on a focus
+    //     swapchain, the views of the pairs it redrew by how: from its own
+    //     detection (the cursor wholly inside the focus image and found
+    //     there too) | from the periphery's record with the cursor's box
+    //     inside the focus image << 16 | cut by the focus image's border <<
+    //     32 | with no pixel in the focus image (the periphery layer alone
+    //     shows it) << 48.
     smooth_cursor,
     // DCS VR Control (0011). Video memory once a second with `[ofxr]
     // diag_vram` (what the panel shows), in MiB: a= this process's resident

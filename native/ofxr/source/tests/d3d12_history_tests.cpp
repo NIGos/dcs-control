@@ -5138,8 +5138,8 @@ void test_cursor_reacquire(D3D12WarpFixture& fixture) {
 // rows) for the names focus, periphery, composed; made by
 // artifacts\foveated\rig\make_cursor_replay.py from the cursor rig's
 // captures (too large for the repository: 30 to 220 MB each). Nothing is
-// required: the counts are printed. `enlarge` is for the periphery
-// layer of foveated frame generation (not in this tree: read and ignored).
+// required: the counts are printed. `enlarge` (the periphery layer's
+// detection, D3D12SmoothCursorOptions::small_sprite_enlarge).
 void test_cursor_replay(D3D12WarpFixture& fixture) {
     std::array<wchar_t, 512> folder_text{};
     const DWORD folder_length = GetEnvironmentVariableW(L"XRFG_TEST_CURSOR_REPLAY", folder_text.data(),
@@ -5223,7 +5223,9 @@ void test_cursor_replay(D3D12WarpFixture& fixture) {
             options.enabled = true;
             options.templates = dcs.templates;
             options.follow_mouse = reacquire;
-            static_cast<void>(enlarge);
+            // Foveated layers, round 8: the periphery layer's detection.
+            options.small_sprite = enlarge > 1.0F;
+            options.small_sprite_enlarge = enlarge;
             require(synthesizer.set_smooth_cursor(options) == S_OK, "cursor replay: set_smooth_cursor");
             ReprojectionViews views = make_reprojection_views();
             for (UINT eye = 0; eye < kEyeCount; ++eye)
@@ -5260,6 +5262,7 @@ void test_cursor_replay(D3D12WarpFixture& fixture) {
 }
 
 // >>> cursor replay full
+#define XRFG_CURSOR_REPLAY_TWO_LAYERS // this tree has the two layers
 // DCS Control (0082): XRFG_TEST_CURSOR_REPLAY_FULL=<folder> (with
 // XRFG_TEST_DCS_BIN), NVIDIA hardware: real captured frame crops through the
 // detection as the flight ran it. Each crop sits at its origin inside an
