@@ -34,7 +34,7 @@
 namespace pepp {
 
 using Ctx = ID3D11DeviceContext;
-enum Bits : int { kM = 1, kC = 2, kX = 4, kZ = 8, kK = 16, kAll = 31 };
+enum Bits : int { kM = 1, kC = 2, kX = 4, kZ = 8, kK = 16, kKeyed = 32, kAll = 63 };
 
 // ---------------------------------------------------------------------------
 // State (render thread)
@@ -402,8 +402,39 @@ void EnsureBound(Ctx* c, int eye) {
 
 // gap_ablate.h, before a pep class's draw (render thread). 0 = forward the draw as it is, 1 = do not issue it,
 // 2 = forward it, then After.
-int Before(Ctx* c, int occ, int bits) {
+// Bit 32 (kKeyed): direct (non-indirect) draws merge only when the same eye's last focus pass drew the same draw
+// (shaders, index buffer and offset, arguments), and the focus culls only the draws merged this frame: R152's rule
+// that only predicted focus runs are merged (terrain patches). Indirect draws (forest, buildings) keep the periphery's
+// whole instance list in both views, as the design must.
+std::unordered_set<uint64_t> g_focusKeys[2], g_focusKeysCur[2], g_mergedKeys[2];
+std::atomic<uint64_t> c_unmatchedP{0}, c_unmatchedF{0};
+int g_keyDiag[4] = {};  // first draws of each view, logged once (why do keys match or not)
+uint64_t FullKey(Ctx* c, uint64_t key, int v, bool relaxed) {
+  ID3D11VertexShader* vs = nullptr;
+  c->VSGetShader(&vs, nullptr, nullptr);
+  ID3D11Buffer* ib = nullptr;
+  DXGI_FORMAT f = DXGI_FORMAT_UNKNOWN;
+  UINT off = 0;
+  c->IAGetIndexBuffer(&ib, &f, &off);
+  ID3D11Buffer* vb = nullptr;
+  UINT st = 0, vo = 0;
+  c->IAGetVertexBuffers(0, 1, &vb, &st, &vo);
+  if (v >= 0 && v < 4 && g_keyDiag[v] < 12) {
+    ++g_keyDiag[v];
+    Log("pep key view %d: vs %p ib %p +%u vb0 %p +%u args %u %u %u %u", v, vs, ib, off, vb, vo, gap::g_pepArgs[0], gap::g_pepArgs[1],
+        gap::g_pepArgs[2], gap::g_pepArgs[3]);
+  }
+  // relaxed (bit 64): the draw's arguments and the index buffer only
+  const uint64_t k = relaxed ? (key ^ reinterpret_cast<uintptr_t>(ib) * 0x165667b19e3779f9ull)
+                             : (key ^ reinterpret_cast<uintptr_t>(vs) * 0x9e3779b97f4a7c15ull) * 0xc2b2ae3d27d4eb4full ^
+                                   reinterpret_cast<uintptr_t>(ib) * 0x165667b19e3779f9ull ^ off;
+  Rel(vs), Rel(ib), Rel(vb);
+  return k;
+}
+int Before(Ctx* c, int occ, int bits, uint64_t key, bool indirect) {
   if (g_broken.load(std::memory_order_relaxed)) return 0;
+  const bool keyed = (bits & kKeyed) && !indirect;
+  if (keyed) key = FullKey(c, key, ViewOf(occ), (bits & 64) != 0);
   const int v = ViewOf(occ);
   if (v < 0) {
     c_badCount.fetch_add(1, std::memory_order_relaxed);
@@ -433,6 +464,13 @@ int Before(Ctx* c, int occ, int bits) {
     }
     if (!g_prevPep) ++f.runs, c_runs.fetch_add(1, std::memory_order_relaxed);
     g_prevPep = true;
+    if (keyed) {
+      g_focusKeysCur[v - 2].insert(key);
+      if (!g_mergedKeys[v - 2].count(key)) {
+        c_unmatchedF.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+      }
+    }
     if (bits & kC) {
       c_culled.fetch_add(1, std::memory_order_relaxed);
       return 1;
@@ -440,6 +478,8 @@ int Before(Ctx* c, int occ, int bits) {
     return 0;
   }
   g_prevPep = true;
+  const bool match = !keyed || g_focusKeys[v].count(key) != 0;  // keyed: the draw is in the focus's last list
+  if (keyed && match) g_mergedKeys[v].insert(key);            // the focus pass culls exactly these
   if (!(bits & (kM | kX))) return 0;
   if (!EnsureApi()) return 0;
   PState& p = g_p[v];
@@ -451,6 +491,10 @@ int Before(Ctx* c, int occ, int bits) {
   EnsureBound(c, v);
   if (!(bits & kM) || !p.stereo) {
     c_stockP.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+  }
+  if (!match) {  // periphery-only draw: view 0 only, as the design draws it
+    c_unmatchedP.fetch_add(1, std::memory_order_relaxed);
     return 0;
   }
   ID3D11VertexShader* vs = nullptr;
@@ -484,7 +528,7 @@ void PassBegin(int occ) {
   g_prevPep = false;
   g_passBits = 0;
   const int v = ViewOf(occ);
-  if (v == 0 || v == 1) g_p[v].tried = false;
+  if (v == 0 || v == 1) g_p[v].tried = false, g_mergedKeys[v].clear();
 }
 void PassEndBody(Ctx* c, int v) {
   if (v < 2) {
@@ -522,6 +566,7 @@ void PassEndBody(Ctx* c, int v) {
     s.Put(c);
     c_composites.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
   }
+  if (g_passBits & kKeyed) g_focusKeys[v - 2].swap(g_focusKeysCur[v - 2]), g_focusKeysCur[v - 2].clear();
   for (auto*& r : f.rtv) Rel(r);
   Rel(f.dsv), Rel(f.dss), Rel(f.bs), Rel(f.cb7), Rel(f.cb11);
   f.seen = false, f.runs = 0;
@@ -542,9 +587,9 @@ void LogCounters(const char* when) {
   Log("pep proto (%s): merged draws %llu, periphery pep draws left stock %llu, focus draws culled %llu; setups %llu "
       "(copies in/out %llu, stereo failed %llu), RT rebinds %llu, viewport rebinds %llu; focus passes %llu with %llu runs, "
       "composites %llu; skipped: no focus viewport yet %llu, G-buffer call count not 8 %llu; DCS depth not readable %llu; "
-      "clone failures %llu; %s",
+      "clone failures %llu; keyed: periphery draws not in the focus list %llu, focus draws not merged %llu; %s",
       when, u(c_merged), u(c_stockP), u(c_culled), u(c_setups), u(c_copies), u(c_stereoFail), u(c_rebinds), u(c_vprebinds),
-      u(c_focusPasses), u(c_runs), u(c_composites), u(c_noFocusVp), u(c_badCount), u(c_noDepthSrv), u(c_cloneFail),
+      u(c_focusPasses), u(c_runs), u(c_composites), u(c_noFocusVp), u(c_badCount), u(c_noDepthSrv), u(c_cloneFail), u(c_unmatchedP), u(c_unmatchedF),
       g_broken.load() ? "BROKEN (fault or device object failure: stock)" : "ok");
 }
 

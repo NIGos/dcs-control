@@ -1,5 +1,5 @@
 diff --git a/native/dcsqvcull/src/gap_ablate.h b/native/dcsqvcull/src/gap_ablate.h
-index 31d1538..25fb4eb 100644
+index 31d1538..73d79e6 100644
 --- a/native/dcsqvcull/src/gap_ablate.h
 +++ b/native/dcsqvcull/src/gap_ablate.h
 @@ -33,6 +33,14 @@ using Ctx = ID3D11DeviceContext;
@@ -23,7 +23,7 @@ index 31d1538..25fb4eb 100644
  
 +}  // namespace gap
 +namespace pepp {  // pep_proto.h (development only)
-+int Before(ID3D11DeviceContext* c, int occ, int bits);
++int Before(ID3D11DeviceContext* c, int occ, int bits, uint64_t key, bool indirect);
 +void After(ID3D11DeviceContext* c);
 +void OtherDraw();
 +void FrameOpen(int gbCalls);
@@ -71,13 +71,25 @@ index 31d1538..25fb4eb 100644
    const int kind = g_curKind;
    if (!kind) {
      g_untracked.fetch_add(1, std::memory_order_relaxed);
-@@ -550,14 +579,20 @@ inline F O(int s) {
+@@ -548,37 +577,58 @@ inline F O(int s) {
+ }
+ // NOTE: the levers capture's record of the draw (index buffer, args), before it is forwarded; after it, under the
  // capture, the same call once more with the coverage counter bound (CoverPre / CoverPost: nothing DCS sees changes).
++// pep_proto.h (development only): the draw's arguments as a key, set before GAP_DRAW.
++uint64_t g_pepKey = 0;
++bool g_pepIndirect = false;
++UINT g_pepArgs[4] = {};
++inline void PepKey(UINT a, UINT b, UINT c, UINT d, UINT call, bool indirect) {
++  g_pepArgs[0] = a, g_pepArgs[1] = b, g_pepArgs[2] = c, g_pepArgs[3] = d;
++  g_pepKey = ((static_cast<uint64_t>(a) * 0x9e3779b97f4a7c15ull ^ b) * 0xc2b2ae3d27d4eb4full ^ c) * 0x165667b19e3779f9ull ^ d ^
++             (static_cast<uint64_t>(call) << 60);
++  g_pepIndirect = indirect;
++}
  #define GAP_DRAW(SLOT, IDX, INST, INDEXED, NOTE, ...)                                       \
    const int m_ = Classify(c, SLOT, IDX, INST);                                              \
 +  int pa_ = 0;                                                                              \
 +  if (m_ >= kPepBase)                                                                       \
-+    pa_ = pepp::Before(c, g_curOcc, m_ - kPepBase);                                         \
++    pa_ = pepp::Before(c, g_curOcc, m_ - kPepBase, g_pepKey, g_pepIndirect);                                         \
 +  else if (!t_inPep)                                                                        \
 +    pepp::OtherDraw();                                                                      \
    if (g_capArm.load(std::memory_order_relaxed) && g_lastK) NOTE;                            \
@@ -94,7 +106,35 @@ index 31d1538..25fb4eb 100644
      if (g_capArm.load(std::memory_order_relaxed) && g_lastK && CoverPre(c, SLOT, IDX, INST)) { \
        O<decltype(&H_##SLOT)>(SLOT)(__VA_ARGS__);                                            \
        CoverPost(c);                                                                         \
-@@ -609,6 +644,7 @@ inline void RecDraw(int kind, ID3D11DeviceContext* dc, void* vs, ID3D11PixelShad
+     }                                                                                       \
+   }                                                                                         \
+   Rearm(c, SLOT);
+-void STDMETHODCALLTYPE H_kDraw(Ctx* c, UINT n, UINT s) { GAP_DRAW(kDraw, n, 0, false, CapNote(c, kDraw, n, 0, s, 0, nullptr, 0), c, n, s) }
++void STDMETHODCALLTYPE H_kDraw(Ctx* c, UINT n, UINT s) { PepKey(n, s, 0, 0, 0, false); GAP_DRAW(kDraw, n, 0, false, CapNote(c, kDraw, n, 0, s, 0, nullptr, 0), c, n, s) }
+ void STDMETHODCALLTYPE H_kIndexed(Ctx* c, UINT n, UINT s, INT b) {
++  PepKey(n, s, b, 0, 1, false);
+   GAP_DRAW(kIndexed, n, 0, true, CapNote(c, kIndexed, n, 0, s, b, nullptr, 0), c, n, s, b)
+ }
+ void STDMETHODCALLTYPE H_kInstanced(Ctx* c, UINT n, UINT i, UINT s, UINT si) {
++  PepKey(n, s, i, si, 2, false);
+   GAP_DRAW(kInstanced, n, i, false, CapNote(c, kInstanced, n, i, s, 0, nullptr, 0), c, n, i, s, si)
+ }
+ void STDMETHODCALLTYPE H_kIndexedInstanced(Ctx* c, UINT n, UINT i, UINT s, INT b, UINT si) {
++  PepKey(n, s, static_cast<UINT>(b) ^ (i << 20), si, 3, false);
+   GAP_DRAW(kIndexedInstanced, n, i, true, CapNote(c, kIndexedInstanced, n, i, s, b, nullptr, 0), c, n, i, s, b, si)
+ }
+-void STDMETHODCALLTYPE H_kAuto(Ctx* c) { GAP_DRAW(kAuto, 0, 0, false, (void)0, c) }
++void STDMETHODCALLTYPE H_kAuto(Ctx* c) { PepKey(0, 0, 0, 0, 4, true); GAP_DRAW(kAuto, 0, 0, false, (void)0, c) }
+ void STDMETHODCALLTYPE H_kIndexedIndirect(Ctx* c, ID3D11Buffer* b, UINT o) {
++  PepKey(static_cast<UINT>(reinterpret_cast<uintptr_t>(b)), o, 0, 0, 5, true);
+   GAP_DRAW(kIndexedIndirect, 0, 0, true, CapNote(c, kIndexedIndirect, 0, 0, 0, 0, b, o), c, b, o)
+ }
+ void STDMETHODCALLTYPE H_kInstancedIndirect(Ctx* c, ID3D11Buffer* b, UINT o) {
++  PepKey(static_cast<UINT>(reinterpret_cast<uintptr_t>(b)), o, 0, 0, 6, true);
+   GAP_DRAW(kInstancedIndirect, 0, 0, false, CapNote(c, kInstancedIndirect, 0, 0, 0, 0, b, o), c, b, o)
+ }
+ #undef GAP_DRAW
+@@ -609,6 +659,7 @@ inline void RecDraw(int kind, ID3D11DeviceContext* dc, void* vs, ID3D11PixelShad
        if (m) k->skipped.fetch_add(1, std::memory_order_relaxed);
      }
    }
@@ -102,7 +142,7 @@ index 31d1538..25fb4eb 100644
    if (m == kCull) {
      g_skips.fetch_add(1, std::memory_order_relaxed);
      return;
-@@ -653,6 +689,13 @@ inline void NoteCreate(int stage, const void* code, SIZE_T n, void* obj) {
+@@ -653,6 +704,13 @@ inline void NoteCreate(int stage, const void* code, SIZE_T n, void* obj) {
    ShaderId s{};
    if (!CopySeh(static_cast<const uint8_t*>(code) + 4, 16, s.id)) return;
    s.bytes = static_cast<uint32_t>(n);
@@ -117,7 +157,7 @@ index 31d1538..25fb4eb 100644
    {
      std::lock_guard<std::mutex> lock(g_idMutex);
 diff --git a/native/dcsqvcull/src/gap_run.h b/native/dcsqvcull/src/gap_run.h
-index aa60c70..9f9d97d 100644
+index aa60c70..bb189d3 100644
 --- a/native/dcsqvcull/src/gap_run.h
 +++ b/native/dcsqvcull/src/gap_run.h
 @@ -555,7 +555,7 @@ struct Row {
@@ -141,8 +181,8 @@ index aa60c70..9f9d97d 100644
      if (end && *end == ':') {
        const std::string m = end + 1;
        mode = m == "cull" ? kCull : m == "nops" ? kNoPs : m == "vsonly" ? kVsOnly : m == "degen" ? kDegen : 0;
-+      if (m.compare(0, 3, "pep") == 0)  // pep_proto.h: "pep" = every bit, "pep<n>" = bits n (0..31)
-+        mode = static_cast<uint8_t>(kPepBase + (m.size() > 3 ? (atoi(m.c_str() + 3) & 31) : 31));
++      if (m.compare(0, 3, "pep") == 0)  // pep_proto.h: "pep" = 63, "pep<n>" = bits n (0..127)
++        mode = static_cast<uint8_t>(kPepBase + (m.size() > 3 ? (atoi(m.c_str() + 3) & 127) : 63));
        if (!mode) return false;
      }
      out->push_back({t[0] == 'k', static_cast<uint32_t>(id), mode});

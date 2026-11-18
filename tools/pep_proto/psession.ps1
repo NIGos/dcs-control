@@ -3,7 +3,7 @@
 #   -> the timing run (alternating OFF / ON blocks, -Rounds pairs per step) -> unpause -> DCS closed, logs kept.
 # A failed step stops the session (DCS closed). Every step first checks DCS and the workstation lock (LogonUI).
 param([Parameter(Mandatory)][string]$Tag, [int]$Settle = 45, [switch]$F2, [switch]$Recenter, [int]$Rounds = 16,
-      [string]$Steps = 'full')  # full | short
+      [string]$Set = 'full')  # full | short (not $Steps: lib.ps1 owns that name)
 $g = Split-Path $PSScriptRoot -Parent; . "$PSScriptRoot\lib.ps1"; $ErrorActionPreference = 'Stop'
 $T = 'E:\Storage\Code Projects\DCSControl\artifacts\gpu-review\gap\tools\gap_tool.py'
 $run = "$g\runs\$Tag"
@@ -52,14 +52,15 @@ try {
   Plan 'warm' @('shadow 1', 'frames 30 settle 4 rounds 1', "step A_all $(Spec $ALL 'pep')", "step A_fix $(Spec $ALL 'pep28')", 'run') 300
   Check
   $lines = @('shadow 1', "frames 40 settle 4 rounds $Rounds", "step A_all $(Spec $ALL 'pep')")
-  if ((Ids $TER).Count) { $lines += "step T_all $(Spec $TER 'pep')" }
+  if ((Ids $TER).Count) { $lines += "step T_all $(Spec $TER 'pep')"; $lines += "step T_rel $(Spec $TER 'pep127')" }
   if ((Ids $FOR).Count) { $lines += "step F_all $(Spec $FOR 'pep')" }
   if ((Ids $BLD).Count) { $lines += "step B_all $(Spec $BLD 'pep')" }
-  if ($Steps -eq 'full') {
+  if ($Set -eq 'full') {
+    $lines += "step T_sup $(Spec $TER 'pep31')"   # terrain without the focus-list match (every periphery draw merged)
     $lines += "step A_copy $(Spec $ALL 'pep12')"   # copies in / out, focus clears, arrays bound (no merge, no cull)
     $lines += "step A_comp $(Spec $ALL 'pep16')"   # composites only
-    $lines += "step A_cull $(Spec $ALL 'pep2')"    # focus cull only (the upper bound of the saving)
-    $lines += "step A_merge $(Spec $ALL 'pep13')"  # merged draws + copies + clears (no cull, no composite): A_merge - A_copy = the merge's own cost
+    $lines += "step A_cull $(Spec $ALL 'pep34')"   # focus cull only (the upper bound of the saving)
+    $lines += "step A_merge $(Spec $ALL 'pep45')"  # merged draws + copies + clears (no cull, no composite): A_merge - A_copy = the merge's own cost
   }
   $lines += 'run'
   Plan 'timing' $lines 1800
