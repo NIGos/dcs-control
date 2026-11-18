@@ -974,11 +974,23 @@ struct PsPatchOpts {
   uint32_t nBufs = 1;
   uint32_t preferSlot = 13;
   const char* indexName = "SV_RenderTargetArrayIndex";
+  // The view index's system value: 4 = SV_RenderTargetArrayIndex (the slice: view 1 reads the RT index offset),
+  // 5 = SV_ViewportArrayIndex (the viewport: 0 / 1 whatever the offset; the per-eye terrain pass, pep_terrain.h,
+  // renders its focus runs at offsets 1 and 2). Probe P1: both arrive without the vertex shader writing them.
+  uint32_t indexSv = 4;
+  // Deferred motion vectors (pep_terrain.h): >= 0 copies input register v<copyInput>.xyzw, as interpolated, to a new
+  // render-target output (the next free register) at the program start, so a later pass can redo the arithmetic
+  // that needs constants not known when the merged draw runs. -1: nothing added.
+  int copyInput = -1;
+  // Offline emulation only (tools/pep_exact, WARP has no single-pass stereo): >= 0 takes the view index from
+  // cb<indexFromCb>[0].x instead of an input; no input is added. Same rewritten operands, same arithmetic.
+  int indexFromCb = -1;
 };
 struct PsPatchResult {
   int why = kPwContainer;
   uint32_t badOp = 0;
   std::vector<uint8_t> blob;
+  uint32_t copyOutput = 0xffffffff;  // the output register of copyInput (0xffffffff: none)
   uint32_t slot = 0, indexReg = 0, indexTemp = 0;
   std::vector<std::pair<uint32_t, uint32_t>> rows;  // (buffer slot, row): injected rows 2 * i (view 0) and 2 * i + 1 (view 1)
   uint32_t ins = 0, rewritten = 0, boundedRows = 0;
@@ -987,10 +999,11 @@ inline PsPatchResult PatchPsViewSelect(const uint8_t* blob, size_t size, const P
   PsPatchResult r;
   std::vector<Chunk> chunks;
   if (!ParseContainer(blob, size, chunks)) return r;
-  int shex = -1, isgn = -1;
+  int shex = -1, isgn = -1, osgn = -1;
   for (size_t i = 0; i < chunks.size(); ++i) {
     if (chunks[i].fourcc == FourCc('S', 'H', 'D', 'R') || chunks[i].fourcc == FourCc('S', 'H', 'E', 'X')) shex = static_cast<int>(i);
     if (chunks[i].fourcc == FourCc('I', 'S', 'G', 'N')) isgn = static_cast<int>(i);
+    if (chunks[i].fourcc == FourCc('O', 'S', 'G', 'N')) osgn = static_cast<int>(i);
   }
   if (shex < 0) return r.why = kPwNotVs, r;
   Code c;
@@ -998,6 +1011,50 @@ inline PsPatchResult PatchPsViewSelect(const uint8_t* blob, size_t size, const P
   if (r.why != kPwOk) return r;
   r.ins = static_cast<uint32_t>(c.ins.size() - c.firstCode);
   if (isgn < 0) return r.why = kPwSignature, r;
+  if (opts.indexSv != 4 && opts.indexSv != 5) return r.why = kPwSignature, r;
+  // The copied input's output: the next free output register, a render target (only up to o7).
+  std::vector<uint8_t> nosg;
+  if (opts.copyInput >= 0) {
+    if (osgn < 0 || opts.copyInput > 31) return r.why = kPwSignature, r;
+    const uint8_t* og = blob + chunks[osgn].off;
+    const uint32_t ogSize = chunks[osgn].size;
+    if (ogSize < 8) return r.why = kPwSignature, r;
+    const uint32_t ogCount = Rd32(og);
+    if (ogCount == 0 || ogCount > 8 || 8 + 24ull * ogCount > ogSize) return r.why = kPwSignature, r;
+    int target = -1;  // an SV_Target element to copy (its name string is shared)
+    uint32_t maxOut = 0;
+    for (uint32_t i = 0; i < ogCount; ++i) {
+      const uint8_t* e = og + 8 + 24 * i;
+      if (Rd32(e) >= ogSize || !memchr(og + Rd32(e), 0, ogSize - Rd32(e))) return r.why = kPwSignature, r;
+      const char* nm = reinterpret_cast<const char*>(og + Rd32(e));
+      const uint32_t reg = Rd32(e + 16);
+      if (reg == 0xffffffff) return r.why = kPwSignature, r;  // oDepth / oMask: not a plain G-buffer shader
+      if (reg > maxOut) maxOut = reg;
+      if (_stricmp(nm, "SV_Target") == 0 && Rd32(e + 12) == 3 /*float32*/) target = static_cast<int>(i);
+    }
+    if (target < 0 || maxOut >= 7) return r.why = kPwNoSlot, r;
+    r.copyOutput = maxOut + 1;
+    // Is the input declared with all four components? (dcl_input_ps v<copyInput>.xyzw)
+    bool declared = false;
+    for (size_t k = 0; k < c.firstCode && !declared; ++k) {
+      const Ins& i = c.ins[k];
+      if (i.op != 98) continue;  // dcl_input_ps
+      Opnd o;
+      const uint32_t* t = c.tok.data() + i.pos;
+      if (!DecodeOperand(t + i.first, i.len - i.first, o)) return r.why = kPwTokens, r;
+      declared = o.type == kOtInput && o.dim == 1 && o.rep[0] == 0 && t[i.first + o.imm[0]] == static_cast<uint32_t>(opts.copyInput) &&
+                 ((t[i.first] >> 4) & 0xf) == 0xf;
+    }
+    if (!declared) return r.why = kPwSignature, r;
+    const uint32_t oldTable = 8 + 24 * ogCount;
+    nosg.assign(og, og + ogSize);
+    nosg.insert(nosg.begin() + oldTable, og + 8 + 24 * target, og + 8 + 24 * target + 24);
+    Wr32(nosg.data(), ogCount + 1);
+    for (uint32_t i = 0; i <= ogCount; ++i) Wr32(nosg.data() + 8 + 24 * i, Rd32(nosg.data() + 8 + 24 * i) + 24);
+    uint8_t* e = nosg.data() + oldTable;
+    Wr32(e + 4, r.copyOutput), Wr32(e + 16, r.copyOutput);
+    e[20] = 0xf, e[21] = 0x0;
+  }
   // The input signature: the next free register; a shader that already takes the index is not touched.
   const uint8_t* sg = blob + chunks[isgn].off;
   const uint32_t sgSize = chunks[isgn].size;
@@ -1052,6 +1109,9 @@ inline PsPatchResult PatchPsViewSelect(const uint8_t* blob, size_t size, const P
   }
   r.indexTemp = c.temps;
   if (r.indexTemp + 1 > 4096) return r.why = kPwNoSlot, r;
+  if (opts.indexFromCb >= 0 &&
+      (opts.indexFromCb > 13 || (c.cbSlots >> opts.indexFromCb & 1) || static_cast<uint32_t>(opts.indexFromCb) == r.slot))
+    return r.why = kPwNoSlot, r;
 
   // Every immediate read of a per-view row becomes cb<slot>[r<indexTemp>.x + 2 * i].
   std::vector<std::vector<uint32_t>> code(c.ins.size());
@@ -1096,13 +1156,32 @@ inline PsPatchResult PatchPsViewSelect(const uint8_t* blob, size_t size, const P
     const Ins& i = c.ins[k];
     if (k == c.firstCode) {
       const uint32_t dcl[] = {
-          0x04000859, 0x00208e46, r.slot, 2 * nRows,  // dcl_constantbuffer cb<slot>[2 n], dynamicIndexed
-          0x04000864, 0x00101012, r.indexReg, 4,      // dcl_input_ps_siv constant v<reg>.x, rendertarget_array_index
+          0x04000859, 0x00208e46, r.slot, 2 * nRows,         // dcl_constantbuffer cb<slot>[2 n], dynamicIndexed
+          0x04000864, 0x00101012, r.indexReg, opts.indexSv,  // dcl_input_ps_siv constant v<reg>.x, rt array / viewport index
       };
-      out.insert(out.end(), dcl, dcl + sizeof(dcl) / sizeof(dcl[0]));
+      out.insert(out.end(), dcl, dcl + 4);
+      if (opts.indexFromCb < 0) {
+        out.insert(out.end(), dcl + 4, dcl + 8);
+      } else {  // dcl_constantbuffer cb<k>[1], immediateIndexed
+        const uint32_t dclk[] = {0x04000059, 0x00208e46, static_cast<uint32_t>(opts.indexFromCb), 1};
+        out.insert(out.end(), dclk, dclk + 4);
+      }
+      if (r.copyOutput != 0xffffffff) {
+        const uint32_t dclo[] = {0x03000065, 0x001020f2, r.copyOutput};  // dcl_output o<n>.xyzw
+        out.insert(out.end(), dclo, dclo + 3);
+      }
       if (c.dclTemps < 0) out.push_back(0x02000068), out.push_back(r.indexTemp + 1);  // dcl_temps
-      const uint32_t mov[] = {0x05000036, 0x00100012, r.indexTemp, 0x0010100a, r.indexReg};  // mov r<t>.x, v<reg>.x
-      out.insert(out.end(), mov, mov + sizeof(mov) / sizeof(mov[0]));
+      if (opts.indexFromCb < 0) {
+        const uint32_t mov[] = {0x05000036, 0x00100012, r.indexTemp, 0x0010100a, r.indexReg};  // mov r<t>.x, v<reg>.x
+        out.insert(out.end(), mov, mov + 5);
+      } else {  // mov r<t>.x, cb<k>[0].x
+        const uint32_t mov[] = {0x06000036, 0x00100012, r.indexTemp, 0x0020800a, static_cast<uint32_t>(opts.indexFromCb), 0};
+        out.insert(out.end(), mov, mov + 6);
+      }
+      if (r.copyOutput != 0xffffffff) {  // mov o<n>.xyzw, v<copyInput>.xyzw
+        const uint32_t movo[] = {0x05000036, 0x001020f2, r.copyOutput, 0x00101e46, static_cast<uint32_t>(opts.copyInput)};
+        out.insert(out.end(), movo, movo + 5);
+      }
     }
     const size_t at = out.size();
     if (!code[k].empty())
@@ -1129,7 +1208,8 @@ inline PsPatchResult PatchPsViewSelect(const uint8_t* blob, size_t size, const P
   const uint32_t name = oldTable + shift + (strEnd - oldTable);
   memcpy(nsg.data() + name, opts.indexName, nName);
   uint8_t* e = nsg.data() + oldTable;
-  Wr32(e, name), Wr32(e + 4, 0), Wr32(e + 8, 4 /*render target array index*/), Wr32(e + 12, 1 /*uint32*/), Wr32(e + 16, r.indexReg);
+  Wr32(e, name), Wr32(e + 4, 0), Wr32(e + 8, opts.indexSv /*rt array / viewport index*/), Wr32(e + 12, 1 /*uint32*/),
+      Wr32(e + 16, r.indexReg);
   e[20] = 0x1, e[21] = 0x1;  // mask x, read
 
   std::vector<ChunkData> cd(chunks.size());
@@ -1138,7 +1218,9 @@ inline PsPatchResult PatchPsViewSelect(const uint8_t* blob, size_t size, const P
     if (static_cast<int>(i) == shex) {
       cd[i].data.resize(out.size() * 4);
       memcpy(cd[i].data.data(), out.data(), cd[i].data.size());
-    } else if (static_cast<int>(i) == isgn) {
+    } else if (static_cast<int>(i) == osgn && !nosg.empty()) {
+      cd[i].data = nosg;
+    } else if (static_cast<int>(i) == isgn && opts.indexFromCb < 0) {
       cd[i].data = nsg;
     } else {
       cd[i].data.assign(blob + chunks[i].off, blob + chunks[i].off + chunks[i].size);
