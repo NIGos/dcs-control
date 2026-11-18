@@ -1,0 +1,26 @@
+# Input shaping for the terrain-patch shaders (surface5.0, splatmap5.1): pep_exact vs|render ... rules\terrain.txt
+# res <resource name part> <word in element | *> <generator> [a] [b]    attr <SEMANTICindex> <component | *> <generator>
+# Buffers have 256 structured elements. The per-view buffers (b7, b10, b11) are DCS's own bytes from a census.
+#
+# $Globals (cb0, per draw): row 0.x the LOD (ftoi, clamped 0..3 by the shaders); word 24 = cb0[6].x, the surface
+# shaders' first vertex (added to SV_VertexID); the rest floats.
+res $Globals * f -2 2
+res $Globals 0 f -1 4
+res $Globals 24 idx 64
+# patch geometry: float3 P, int nextIndex (word 3), float3 N, float maxEdge, float depth
+res subgeometry__current * f -40 40
+res subgeometry__current 3 idx 256
+res subgeometry__next * f -40 40
+res subgeometry__next 3 idx 256
+# splatmap material parameters: ints and texture indexes (words 112..191), small
+res materialparamsarray__materialParams * f -4 4
+res materialparamsarray__materialParams 112 idx 16
+res materialparamsarray__materialParams 128 idx 16
+res materialparamsarray__materialParams 144 idx 16
+res subgeometry__MeshAssetManifold5 * f -2 2
+# splatmap vertex inputs: TEXCOORD0.x vertex index (t0), TEXCOORD1.x material index (t2), TEXCOORD4.x small int
+attr TEXCOORD0 0 idx 256
+attr TEXCOORD1 0 idx 256
+attr TEXCOORD2 * f -1 1
+attr TEXCOORD3 * f -1 1
+attr TEXCOORD4 0 idx 16
