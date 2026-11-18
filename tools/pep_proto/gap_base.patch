@@ -1,0 +1,214 @@
+diff --git a/native/dcsqvcull/src/gap_ablate.h b/native/dcsqvcull/src/gap_ablate.h
+index 31d1538..25fb4eb 100644
+--- a/native/dcsqvcull/src/gap_ablate.h
++++ b/native/dcsqvcull/src/gap_ablate.h
+@@ -33,6 +33,14 @@ using Ctx = ID3D11DeviceContext;
+ // index count and start, every index 0 -> one vertex): the triangle count stays, the vertex shader runs ~once per
+ // batch. vsonly minus degen = the cost that follows vertex-shader invocations.
+ enum Mode : uint8_t { kNone, kCull, kNoPs, kVsOnly, kDegen };
++// Per-eye pass timing prototype (pep_proto.h, development only): modes kPepBase + bits (0..31), plan term "pep<bits>".
++constexpr int kPepBase = 32;
++thread_local bool t_inPep = false;                        // pep_proto.h's own draws: Classify leaves them alone
++std::mutex g_vsBytesMu;
++std::unordered_map<void*, std::vector<uint8_t>> g_vsBytes;  // every vertex shader's bytes by object (NoteCreate)
++std::atomic<uint32_t> g_tagCpuK[1u << 16];                  // per timing-frame serial: render-thread kilocycles
++uint64_t g_lastCyc = 0;
++double g_kcycPerMs = 0;
+ // Draw call types: the seven context entries, then the recorders' two, then executed command lists (counted only).
+ enum Kind : uint8_t {
+   kDraw, kIndexed, kInstanced, kIndexedInstanced, kAuto, kIndexedIndirect, kInstancedIndirect,
+@@ -135,6 +143,17 @@ bool CoverPre(ID3D11DeviceContext* c, int dk, UINT idx, UINT inst);
+ void CoverPost(ID3D11DeviceContext* c);
+ void CapFrame();
+ 
++}  // namespace gap
++namespace pepp {  // pep_proto.h (development only)
++int Before(ID3D11DeviceContext* c, int occ, int bits);
++void After(ID3D11DeviceContext* c);
++void OtherDraw();
++void FrameOpen(int gbCalls);
++void PassBegin(int occ);
++void PassEnd(ID3D11DeviceContext* c, int occ);
++void LogCounters(const char* when);
++}  // namespace pepp
++namespace gap {
+ // Render thread: the pass running now.
+ int g_curKind = 0, g_curOcc = 0;
+ struct Open {
+@@ -219,9 +238,11 @@ inline uint16_t Boundary(void* pass, bool begin) {
+     if (g_sp < 64) g_stack[g_sp] = {static_cast<uint16_t>(k), occ};
+     ++g_sp;
+     g_curKind = k, g_curOcc = occ;
++    if (k == kKindGBuffer) pepp::PassBegin(occ);
+     return static_cast<uint16_t>(k);
+   }
+   uint16_t k = 0;
++  if (g_sp > 0 && g_sp <= 64 && g_stack[g_sp - 1].kind == kKindGBuffer) pepp::PassEnd(nullptr, g_stack[g_sp - 1].occ);
+   if (g_sp > 0) {
+     --g_sp;
+     if (g_sp < 64) k = g_stack[g_sp].kind;
+@@ -283,6 +304,14 @@ inline void ClearAllModes() {
+ inline void FrameOpen(uint64_t serial) {
+   if (!g_on.load(std::memory_order_relaxed)) return;
+   CapFrame();
++  pepp::FrameOpen(g_occ[kKindGBuffer]);
++  {
++    ULONG64 cyc = 0;
++    QueryThreadCycleTime(GetCurrentThread(), &cyc);
++    if (g_prevSerial != ~0ull && g_lastCyc && cyc > g_lastCyc)
++      g_tagCpuK[g_prevSerial & 0xffff].store(static_cast<uint32_t>((cyc - g_lastCyc) / 1000), std::memory_order_relaxed);
++    g_lastCyc = cyc;
++  }
+   memset(g_occ, 0, sizeof(g_occ));
+   g_sp = 0, g_curKind = 0, g_curOcc = 0;
+   const uint64_t skips = g_skips.load(std::memory_order_relaxed) + g_alts.load(std::memory_order_relaxed);
+@@ -442,7 +471,7 @@ void ReaderUpdate(Ctx* c, ID3D11Resource* dst);  // UpdateSubresource targets pe
+ // The class of a draw on DCS's context and what to do with it.
+ inline int Classify(Ctx* c, int dk, UINT idx, UINT inst) {
+   g_lastK = nullptr;
+-  if (c != g_ctx || !g_on.load(std::memory_order_relaxed)) return kNone;
++  if (c != g_ctx || !g_on.load(std::memory_order_relaxed) || t_inPep) return kNone;
+   const int kind = g_curKind;
+   if (!kind) {
+     g_untracked.fetch_add(1, std::memory_order_relaxed);
+@@ -550,14 +579,20 @@ inline F O(int s) {
+ // capture, the same call once more with the coverage counter bound (CoverPre / CoverPost: nothing DCS sees changes).
+ #define GAP_DRAW(SLOT, IDX, INST, INDEXED, NOTE, ...)                                       \
+   const int m_ = Classify(c, SLOT, IDX, INST);                                              \
++  int pa_ = 0;                                                                              \
++  if (m_ >= kPepBase)                                                                       \
++    pa_ = pepp::Before(c, g_curOcc, m_ - kPepBase);                                         \
++  else if (!t_inPep)                                                                        \
++    pepp::OtherDraw();                                                                      \
+   if (g_capArm.load(std::memory_order_relaxed) && g_lastK) NOTE;                            \
+-  if (m_ == kCull) {                                                                        \
++  if (m_ == kCull || pa_ == 1) {                                                            \
+     g_skips.fetch_add(1, std::memory_order_relaxed);                                        \
+   } else {                                                                                  \
+     {                                                                                       \
+-      Alt alt_(c, m_, INDEXED);                                                             \
++      Alt alt_(c, m_ >= kPepBase ? kNone : m_, INDEXED);                                    \
+       O<decltype(&H_##SLOT)>(SLOT)(__VA_ARGS__);                                            \
+     }                                                                                       \
++    if (pa_ == 2) pepp::After(c);                                                           \
+     if (g_capArm.load(std::memory_order_relaxed) && g_lastK && CoverPre(c, SLOT, IDX, INST)) { \
+       O<decltype(&H_##SLOT)>(SLOT)(__VA_ARGS__);                                            \
+       CoverPost(c);                                                                         \
+@@ -609,6 +644,7 @@ inline void RecDraw(int kind, ID3D11DeviceContext* dc, void* vs, ID3D11PixelShad
+       if (m) k->skipped.fetch_add(1, std::memory_order_relaxed);
+     }
+   }
++  if (m >= kPepBase) m = kNone;  // pep_proto.h works on DCS's immediate context only
+   if (m == kCull) {
+     g_skips.fetch_add(1, std::memory_order_relaxed);
+     return;
+@@ -653,6 +689,13 @@ inline void NoteCreate(int stage, const void* code, SIZE_T n, void* obj) {
+   ShaderId s{};
+   if (!CopySeh(static_cast<const uint8_t*>(code) + 4, 16, s.id)) return;
+   s.bytes = static_cast<uint32_t>(n);
++  if (stage == 0) {  // pep_proto.h: the clone needs the bytes
++    std::vector<uint8_t> b(n);
++    if (CopySeh(code, n, b.data())) {
++      std::lock_guard<std::mutex> lock(g_vsBytesMu);
++      g_vsBytes[obj].swap(b);
++    }
++  }
+   std::wstring dir;
+   {
+     std::lock_guard<std::mutex> lock(g_idMutex);
+diff --git a/native/dcsqvcull/src/gap_run.h b/native/dcsqvcull/src/gap_run.h
+index aa60c70..9f9d97d 100644
+--- a/native/dcsqvcull/src/gap_run.h
++++ b/native/dcsqvcull/src/gap_run.h
+@@ -555,7 +555,7 @@ struct Row {
+ };
+ struct BlockAgg {
+   std::map<uint32_t, Row> rows;  // kind << 8 | (occ + 1), 0 in the low byte = the kind's sum
+-  Acc period, span, skips;
++  Acc period, span, skips, cpu;  // cpu: render-thread kilocycles per frame (pep proto round)
+ };
+ struct BlockInfo {
+   int step, round;
+@@ -640,6 +640,7 @@ void Process(std::vector<gpt::Done>& done) {
+         if (seen[k]) a->rows[static_cast<uint32_t>(k) << 8].ms.Add(perKind[k]);
+       if (firstTop >= 0 && lastTopEnd >= firstTop) a->span.Add((lastTopEnd - firstTop) * ms);
+       a->skips.Add(g_tagSkips[d.serial & (kTagRing - 1)].load(std::memory_order_relaxed));
++      if (const uint32_t kc = g_tagCpuK[d.serial & (kTagRing - 1)].load(std::memory_order_relaxed)) a->cpu.Add(kc);
+       if (!d.stats.empty()) {
+         uint8_t socc[kMaxKinds] = {};
+         bool sseen[kMaxKinds] = {};
+@@ -1052,6 +1053,8 @@ inline bool ParseSpec(const std::string& spec, std::vector<Term>* out) {
+     if (end && *end == ':') {
+       const std::string m = end + 1;
+       mode = m == "cull" ? kCull : m == "nops" ? kNoPs : m == "vsonly" ? kVsOnly : m == "degen" ? kDegen : 0;
++      if (m.compare(0, 3, "pep") == 0)  // pep_proto.h: "pep" = every bit, "pep<n>" = bits n (0..31)
++        mode = static_cast<uint8_t>(kPepBase + (m.size() > 3 ? (atoi(m.c_str() + 3) & 31) : 31));
+       if (!mode) return false;
+     }
+     out->push_back({t[0] == 'k', static_cast<uint32_t>(id), mode});
+@@ -1180,6 +1183,9 @@ void WriteBlocks(const std::wstring& out, int run, const std::vector<Step>& step
+     fprintf(f, "%llu,%.5f,%.5f,0,0,0,0,0,0\n", static_cast<unsigned long long>(a.span.n), a.span.Mean(), a.span.Sd());
+     head(-3, -1);
+     fprintf(f, "%llu,%.3f,%.3f,0,0,0,0,0,0\n", static_cast<unsigned long long>(a.skips.n), a.skips.Mean(), a.skips.Sd());
++    head(-4, -1);  // render-thread CPU ms per frame (pep proto round)
++    fprintf(f, "%llu,%.5f,%.5f,0,0,0,0,0,0\n", static_cast<unsigned long long>(a.cpu.n),
++            g_kcycPerMs > 0 ? a.cpu.Mean() / g_kcycPerMs : -1.0, g_kcycPerMs > 0 ? a.cpu.Sd() / g_kcycPerMs : -1.0);
+     for (const auto& kv : a.rows) {
+       const Row& r = kv.second;
+       const double sn = static_cast<double>((std::max<uint64_t>)(1, r.statN));
+@@ -1211,6 +1217,19 @@ DWORD WINAPI RunThread(void*) {
+   Log("gap: plan with %zu lines (DEVELOPMENT ONLY: the picture is wrong on purpose while a class is ablated)", lines.size());
+   for (auto& t : g_tag) t.store(0, std::memory_order_relaxed);
+   for (auto& t : g_tagSkips) t.store(0, std::memory_order_relaxed);
++  for (auto& t : g_tagCpuK) t.store(0, std::memory_order_relaxed);
++  g_lastCyc = 0;
++  if (g_kcycPerMs <= 0) {  // QueryThreadCycleTime counts TSC cycles
++    LARGE_INTEGER qf, q0, q1;
++    QueryPerformanceFrequency(&qf);
++    QueryPerformanceCounter(&q0);
++    const unsigned long long t0 = __rdtsc();
++    Sleep(100);
++    QueryPerformanceCounter(&q1);
++    const unsigned long long t1 = __rdtsc();
++    const double ms = (q1.QuadPart - q0.QuadPart) * 1000.0 / static_cast<double>(qf.QuadPart);
++    g_kcycPerMs = ms > 0 ? (t1 - t0) / 1000.0 / ms : 0;
++  }
+   g_prevSerial = ~0ull;
+   g_frames = 0;
+   g_hookWanted = true;
+@@ -1344,6 +1363,11 @@ DWORD WINAPI RunThread(void*) {
+           runNo, steps.size(), rounds, nb, frames, (GetTickCount64() - t0) / 1000.0, static_cast<unsigned long long>(g_framesRead),
+           static_cast<unsigned long long>(g_skips.load()), static_cast<unsigned long long>(g_alts.load()),
+           static_cast<unsigned long long>(g_rehooks.load()), static_cast<unsigned long long>(g_degenMiss.load()));
++      {
++        char w[32];
++        snprintf(w, sizeof(w), "run %d", runNo);
++        pepp::LogCounters(w);
++      }
+       ++runNo;
+       steps.clear();
+     } else if (cmd == "hold") {
+diff --git a/native/dcsqvcull/src/main.cpp b/native/dcsqvcull/src/main.cpp
+index fe65f0a..5edd3c6 100644
+--- a/native/dcsqvcull/src/main.cpp
++++ b/native/dcsqvcull/src/main.cpp
+@@ -24,7 +24,9 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#include <algorithm>
+ #include <deque>
++#include <memory>
+ #include <map>
+ #include <set>
+ #include <mutex>
+diff --git a/native/dcsqvcull/src/main/features.inc b/native/dcsqvcull/src/main/features.inc
+index f8d7a13..a220882 100644
+--- a/native/dcsqvcull/src/main/features.inc
++++ b/native/dcsqvcull/src/main/features.inc
+@@ -61,4 +61,5 @@
+ #include "measure_kit.h"  // Perf audit 2026-11-10: pass timeline, chain census, GPU bundle (measure only, default 0)
+ #include "periph_census.h"  // Perf audit B6: periphery instance census ([Suite] PeriphCensus, measure only, default 0)
+ #include "per_eye_pass.h"  // One geometry pass per eye, stage 0 (PER_EYE_PASS_DESIGN.md): pure parts, [Suite] PerEyePassCensus (default 0)
++#include "pep_proto.h"  // DEVELOPMENT ONLY: per-eye single pass timing prototype (gap_run.h plans, term pep<bits>)
+ #include "per_eye_live.h"  // ... stage 2: live captures C2 / C4 / C5 / C7 ([Suite] PerEyeC2 / C4 / C5 / C7 seconds, measure only, default 0)
