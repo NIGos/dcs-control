@@ -1,0 +1,32 @@
+# Input shaping for the building shaders (varyhouse5.1, varyhouselod5.1, varyhouselod): sx_equiv run ... rules\buildings.txt
+# res <resource name part> <word in element | *> <generator> [a] [b]
+# Buffers have 256 structured elements / 512 typed elements; 192 vertices x 24 instances per case.
+#
+# $Globals: buffer offsets, the first vertex, the "==1" switch. Small integers keep every index chain in range.
+res $Globals * idx 4
+res instancer2_offsetsBuffer * idx 32
+res instancer2_indicesBuffer * idx 256
+# instance count of the draw: 1..8, 9..200 or far above (the merged search clamps it to 0x80000)
+res instancer2_countsBuffer * cnt
+# merged instances: word 0 = instance index, word 1 = first vertex of the item (ascending: the search key), word 2 = index
+res instancer2_gInstanceBuffer 0 idx 256
+res instancer2_gInstanceBuffer 2 idx 256
+res instancer2_gInstanceBuffer 1 sorted 2
+# per-instance data: floats; word 12 signed scale, word 15 a packed word
+res instancer2_inputMainBuffer 12 f -2 2
+res instancer2_inputMainBuffer 15 u32
+# vertex: words 20, 21 integers (item id, packed colour), word 22 = material index
+res geometry__verts 20 idx 256
+res geometry__verts 21 u32
+res geometry__verts 22 idx 256
+# material: word 96, 97 pivot, word 98 sway period (0 = default period), word 112 flags, 113.. integers
+res materialparamsarray__materialParams 96 f -5 5
+res materialparamsarray__materialParams 97 f -5 5
+res materialparamsarray__materialParams 98 zf 0.5 20
+res materialparamsarray__materialParams 112 flags
+res materialparamsarray__materialParams 113 idx 16
+res materialparamsarray__materialParams 114 u32
+res materialparamsarray__materialParams 115 u32
+# cascade-shadow pixel shader: TEXCOORD1.y is the dissolve term (>= 0.99999 keeps the pixel), TEXCOORD2.x the flags
+tri TEXCOORD1 1 mostly 1 85
+tri TEXCOORD2 0 bits 15
