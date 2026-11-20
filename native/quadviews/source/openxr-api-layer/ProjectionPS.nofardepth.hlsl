@@ -27,6 +27,7 @@ cbuffer ConstantBuffer : register(b0) {
     bool ignoreAlpha;
     bool isUnpremultipliedAlpha;
     bool debugFocusView;
+    float dcsvrEdgeMatch; // DCSVR edge match: share of the fade band (0 off)
     float focusViewShape;
 };
 
@@ -53,6 +54,14 @@ float4 main(in float4 position : SV_POSITION, in float2 texcoord : PROJ_COORD0, 
     float2 layer1ProjectedCoordNdc = projectedFocusCoord.xy / projectedFocusCoord.z;
     float2 layer1TexCoord = layer1ProjectedCoordNdc * float2(0.5f, -0.5f) + 0.5f;
     // For pixels outside of the focus view, the sampler will give us a fully transparent pixel.
+    // DCSVR edge match: a periphery texel in focus texels, from the derivatives of both views (before any branch).
+    float2 dcsvrStereoSize, dcsvrFocusSize;
+    sourceStereoTexture.GetDimensions(dcsvrStereoSize.x, dcsvrStereoSize.y);
+    sourceFocusTexture.GetDimensions(dcsvrFocusSize.x, dcsvrFocusSize.y);
+    const float2 dcsvrFx = ddx(layer1TexCoord) * dcsvrFocusSize, dcsvrFy = ddy(layer1TexCoord) * dcsvrFocusSize;
+    const float2 dcsvrSx = ddx(texcoord) * dcsvrStereoSize, dcsvrSy = ddy(texcoord) * dcsvrStereoSize;
+    const float dcsvrK = min(16, sqrt(abs(dcsvrFx.x * dcsvrFy.y - dcsvrFx.y * dcsvrFy.x) /
+                                      max(abs(dcsvrSx.x * dcsvrSy.y - dcsvrSx.y * dcsvrSy.x), 1e-12)));
     // DCSVR early out: no focus contribution here, the stereo colour as the full path would leave it.
     bool focusVisible = all(abs(layer1ProjectedCoordNdc) < 1);
     if (focusVisible && focusViewShape >= 1) {
@@ -70,6 +79,25 @@ float4 main(in float4 position : SV_POSITION, in float2 texcoord : PROJ_COORD0, 
         return float4(color0.rgb, color0.a);
     }
     float4 color1 = sourceFocusTexture.SampleLevel(sourceSampler, layer1TexCoord, 0);
+    // DCSVR edge match: inside the fade band the focus detail tapers to the periphery's resolution first.
+    [branch] if (dcsvrEdgeMatch > 0 && focusViewShape >= 1 && smoothingArea > 0 && !debugFocusView && dcsvrK > 1) {
+        const float2 m = abs(layer1ProjectedCoordNdc);
+        const float rm = pow(pow(m.x, focusViewShape) + pow(m.y, focusViewShape), 1 / focusViewShape);
+        const float b = saturate(smoothstep(1 - clamp(2 * smoothingArea, 0.01, 0.95), 1, rm) / dcsvrEdgeMatch);
+        [branch] if (b > 0) {
+            // A [1 2 1] tent of bilinear taps with the variance of the periphery's reconstruction (k^2 / 6).
+            const float2 stepUv = b * dcsvrK * 0.57735 / dcsvrFocusSize;
+            const float2 lo = 0.5 / dcsvrFocusSize, hi = 1 - lo;
+            float4 sum = 0;
+            [unroll] for (int j = -1; j <= 1; ++j) {
+                [unroll] for (int i = -1; i <= 1; ++i) {
+                    sum += (2 - abs(i)) * (2 - abs(j)) *
+                           sourceFocusTexture.SampleLevel(sourceSampler, clamp(layer1TexCoord + float2(i, j) * stepUv, lo, hi), 0);
+                }
+            }
+            color1 = sum / 16;
+        }
+    }
 
     if (ignoreAlpha) {
         color0.a = color1.a = 1;

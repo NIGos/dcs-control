@@ -73,8 +73,11 @@ namespace openxr_api_layer {
         alignas(4) bool ignoreAlpha;
         alignas(4) bool isUnpremultipliedAlpha;
         alignas(4) bool debugFocusView;
+        // DCSVR edge match (dcsvr_edge_match): before focusViewShape, so that ProjectionPS.nofardepth.hlsl keeps
+        // focusViewShape last in its cbuffer, where Far depth's constants are added (tests/depthwarp anchors there).
+        alignas(4) float dcsvrEdgeMatch;
         alignas(4) float focusViewShape;
-        alignas(4) float padding[3];
+        alignas(4) float padding[2];
         // DCSVR Far depth (dcsvr_depthwarp_ps.hlsli): x 1 while a field is bound, yz focus uv to periphery uv, w 1 for a
         // held field; the held field's reprojection. All 0 without Far depth.
         alignas(4) float dcsvrWarp[4];
@@ -3725,6 +3728,7 @@ namespace openxr_api_layer {
                 ProjectionPSConstants drawing{};
                 drawing.smoothingArea = m_smoothenFocusViewEdges;
                 drawing.focusViewShape = m_focusViewShape;
+                drawing.dcsvrEdgeMatch = m_dcsvrEdgeMatch;
                 drawing.ignoreAlpha = ~(layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT);
                 drawing.isUnpremultipliedAlpha = layerFlags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
                 drawing.debugFocusView = m_debugFocusView;
@@ -4851,6 +4855,9 @@ namespace openxr_api_layer {
                     } else if (name == "dcsvr_sharpen_taper") {
                         m_dcsvrSharpenTaper = std::stoi(value);
                         parsed = true;
+                    } else if (name == "dcsvr_edge_match") {
+                        m_dcsvrEdgeMatch = std::clamp(std::stof(value), 0.f, 1.f);
+                        parsed = true;
                     } else if (name == "focus_view_shape") {
                         m_focusViewShape = std::clamp(std::stof(value), 0.f, 16.f);
                         parsed = true;
@@ -4948,6 +4955,7 @@ namespace openxr_api_layer {
         bool m_forceNoEyeTracking{false};
         float m_smoothenFocusViewEdges{0.2f};
         float m_focusViewShape{0.f};
+        float m_dcsvrEdgeMatch{0.f};
         bool m_dcsvrSharpenTaper{false};
         float m_dcsvrPeripherySharpen{0.f};
         // DCSVR periphery stability: settings, the gaze of each located display time, the per-frame decision, each
