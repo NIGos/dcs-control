@@ -39,6 +39,7 @@
 #include "dcsvr_depthwarp.h"
 #include "dcsvr_depth_import.h"
 #include "dcsvr_live.h"
+#include "dcsvr_threeviews.h"
 
 #include <ProjectionVS.h>
 #include <ProjectionPS.h>
@@ -702,9 +703,14 @@ namespace openxr_api_layer {
                             // DCSVR Far depth: pushes must come from this device (or from the one its textures report
                             // behind a proxy such as ReShade's), and only with Far depth enabled is the engine asked to
                             // copy any depth. Off: the engine's DcsVr_QuadViewsDepthWanted() stays 0 and it copies nothing.
+                            // DCSVR three views (0.7): the periphery views are always wanted; only an engine that renders
+                            // three views pushes them (DcsQvCull [Views] ThreeViews), and then this layer fills the right one.
+                            dcsvr::SharedDepthImport().SetDevice(d3dBindings->device);
+                            dcsvr::SharedDepthImport().SetWanted(
+                                (m_dcsvrFarDepth.enabled ? dcsvr::DepthImport::WantedFocus : 0u) | dcsvr::DepthImport::WantedThreeViews);
+                            m_dcsvrThreeViews.Reset();
+                            m_dcsvrThreeViews.SetLog([](const std::string& s) { Log(s); });
                             if (m_dcsvrFarDepth.enabled) {
-                                dcsvr::SharedDepthImport().SetDevice(d3dBindings->device);
-                                dcsvr::SharedDepthImport().SetWanted(dcsvr::DepthImport::WantedFocus);
                                 Log("DCSVR Far depth: asking the engine for the depth of both focus views\n");
                             }
                             m_isSupportedGraphicsApi = true;
@@ -787,6 +793,8 @@ namespace openxr_api_layer {
                     // session starts over at gain 0.
                     dcsvr::SharedDepthImport().SetWanted(0u);
                     dcsvr::SharedDepthImport().ReleaseAll();
+                    m_dcsvrThreeViews.Reset();  // DCSVR three views
+                    m_dcsvrThreeViewsLeft.Reset();
                     dcsvr::SharedDepthImport().SetDevice(nullptr);
                     dcsvr::SharedDepthImport().SetRenderThread(0);
                     m_dcsvrDepthViews.clear();
@@ -1734,6 +1742,9 @@ namespace openxr_api_layer {
 
                             // DCSVR Far depth: the engine's depth for both eyes or neither, the gain, both eyes' fields.
                             dcsvrFarDepthFrame(proj, frameEndInfo->displayTime);
+                            // DCSVR three views: this frame's periphery depth pushes, or DCS's own right periphery.
+                            m_dcsvrThreeViews.BeginFrame(dcsvr::SharedDepthImport());
+                            m_dcsvrThreeViewsLeft.Reset();
 
                             // DCSVR two layers: both eyes' output swapchains before either eye is drawn, so a runtime
                             // that refuses one leaves the whole frame on the composed path.
@@ -3429,6 +3440,29 @@ namespace openxr_api_layer {
                 focusSourceSrv =
                     flattenSourceImage(sourceFocusImage, focusView, swapchainForFocusView, xr::StereoView::Count);
 
+                // DCSVR three views (dcsvr_threeviews.h): the right periphery from the left one where DCS drew neither
+                // its strip nor the cockpit. The left eye comes first: its source is kept for the right one.
+                if (viewIndex == 0) {
+                    m_dcsvrThreeViewsLeft = stereoSourceSrv;
+                } else {
+                    ID3D11ShaderResourceView* filled = nullptr;
+                    if (m_dcsvrThreeViews.Active() && m_dcsvrThreeViewsLeft) {
+                        filled = m_dcsvrThreeViews.Fill(m_applicationDevice.Get(), m_renderContext.Get(), m_dcsvrThreeViewsLeft.Get(),
+                                                        stereoSourceSrv.Get(), (UINT)stereoView.subImage.imageRect.extent.width,
+                                                        (UINT)stereoView.subImage.imageRect.extent.height, m_linearClampSampler.Get());
+                    }
+                    if (filled) {
+                        stereoSourceSrv = filled;
+                    }
+                    const float dcsvrPeriphTan[4] = {std::tan(stereoView.fov.angleLeft), std::tan(stereoView.fov.angleRight),
+                                                     std::tan(stereoView.fov.angleUp), std::tan(stereoView.fov.angleDown)};
+                    const float dcsvrFocusTan[4] = {std::tan(focusView.fov.angleLeft), std::tan(focusView.fov.angleRight),
+                                                    std::tan(focusView.fov.angleUp), std::tan(focusView.fov.angleDown)};
+                    m_dcsvrThreeViews.MaybeDump(m_applicationDevice.Get(), m_renderContext.Get(), m_dcsvrThreeViewsLeft.Get(),
+                                                stereoSourceSrv.Get(), filled != nullptr, dcsvrPeriphTan, dcsvrFocusTan);
+                    m_dcsvrThreeViews.Report();
+                }
+
                 TraceLoggingWriteStop(local, "xrEndFrame_Flatten");
             }
 
@@ -4964,6 +4998,9 @@ namespace openxr_api_layer {
         // DCSVR gaze export: the process's one gaze history, also read by DcsVr_QuadViewsGaze.
         dcsvr::GazeHistory& m_dcsvrGazeHistory{dcsvr::SharedGazeHistory()};
         dcsvr::TemporalController m_dcsvrTemporalControl;
+        // DCSVR three views (dcsvr_threeviews.h): the fill pass and the left eye's source of this frame.
+        dcsvr::ThreeViews m_dcsvrThreeViews;
+        ComPtr<ID3D11ShaderResourceView> m_dcsvrThreeViewsLeft;
         bool m_dcsvrTemporalActive{false};
         bool m_dcsvrTemporalLogged{false};
         bool m_dcsvrTemporalNoMemoryLogged{false};
