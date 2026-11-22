@@ -1908,7 +1908,8 @@ struct SessionState {
     std::atomic<bool> generation_stalled{false};
     std::atomic<std::uint32_t> generation_stall_serial{0};
     std::uint32_t generation_stall_cleared{};
-    // `[ofxr] diag_vram`. Fixed for the session.
+    // `[ofxr] diag_vram`: read at the start, then followed live on the
+    // xrEndFrame thread (0095, apply_live_diag_vram).
     bool diag_vram{};
     // DCS Control (0031): `[ofxr] cockpit_mask`, fixed for the session, and
     // its consumer, made on first use on the synthesis device (once; null if
@@ -18751,6 +18752,27 @@ void log_vram_status(SessionState& state) noexcept {
         foreground_process == GetCurrentProcessId() ? 1U : 0U);
 }
 
+// DCS Control (0095): `[ofxr] diag_vram` changed while the session runs, as
+// the live ini watcher read it (an atomic; no file IO here). On: the sampler
+// (made now if nothing wanted it yet, its thread does the DXGI work) samples
+// memory too, and the panel shows the VRAM line from its next reading. Off:
+// the line goes, the sampler stops reading memory.
+void apply_live_diag_vram(SessionState& state) noexcept {
+    const int live = xrfg::embedded::live_diag_vram();
+    if (live < 0 || (live != 0) == state.diag_vram) {
+        return;
+    }
+    state.diag_vram = live != 0;
+    if (state.gpu_stats) {
+        state.gpu_stats->set_sample_vram(state.diag_vram);
+    } else if (state.diag_vram && (state.d3d12_device || state.d3d11_device)) {
+        ensure_gpu_stats(state);
+    }
+    if (!state.diag_vram && state.fps_overlay) {
+        state.fps_overlay->set_vram_status({}, false);
+    }
+}
+
 // DCS VR Control (0004): one application frame's throughput evidence, taken
 // as its xrEndFrame is entered: the CPU time since the previous one less what
 // this thread spent blocked in the layer (ApplicationBlockedScope), and the
@@ -19065,6 +19087,7 @@ XrResult layer_end_frame_impl(
     apply_scene_change(state); // DCS VR Control (0009)
     apply_live_frame_multiplier(state, use_continuous_presenter);
     apply_embedded_control(state);
+    apply_live_diag_vram(*state); // DCS Control (0095)
     log_vram_status(*state); // DCS VR Control (0011)
     const bool manually_disarmed = state->manual_control.stop_requested();
     if (manually_disarmed && !state->manual_stop_applied) {

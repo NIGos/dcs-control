@@ -240,7 +240,7 @@ int main(int argc, char** argv) {
                 std::ostringstream text;
                 text << "[ofxr]\nbackend=nvidia\ncontrol_event=" << ascii_control
                      << "\nnvidia_preset=fast\nnvidia_input_scale=75\nnvidia_bidirectional=1\n"
-                        "nvidia_occlusion_aware=1\n[diagnostics]\nlogging_enabled=1\n[overlay]\nposition=off\n";
+                        "nvidia_occlusion_aware=1\ndiag_vram=1\n[diagnostics]\nlogging_enabled=1\n[overlay]\nposition=off\n";
                 live_ini_written = text.str();
                 const auto temporary = root / L"ofxr_bridge.ini.tmp";
                 { std::ofstream(temporary, std::ios::binary | std::ios::trunc) << live_ini_written; }
@@ -276,6 +276,11 @@ int main(int argc, char** argv) {
             require(after.desired.backend == 0 && after.desired.enabled == 1, "live ini: backend is start-only");
             require(after.errors == 0 && after.ready == 1, "live ini: the rebuild succeeded, generation on");
             require(after.revision == before.revision + 1, "live ini: one revision for one change");
+            // DCS Control (0095): diag_vram taken in live, without a rebuild.
+            using LiveDiagVram = int (*)();
+            const auto live_diag_vram =
+                reinterpret_cast<LiveDiagVram>(GetProcAddress(module, "OFXR_LiveDiagVramV1"));
+            require(live_diag_vram != nullptr && live_diag_vram() == 1, "live ini: diag_vram taken in live");
             for (int i = 0; i < 6; ++i) {
                 if (g_flight_simulator_mode) {
                     XrFrameState frame{XR_TYPE_FRAME_STATE};
@@ -402,6 +407,9 @@ int main(int argc, char** argv) {
         if (count(flow) != 1 || count(" op=live_settings result=1 ") != 1 ||
             count(" op=live_settings result=2 dur_us=0 a=0 b=0 c=2\r\n") != 1 ||
             count(" op=live_settings result=2 ") != 1 ||
+            // 0095: diag_vram 0 -> 1 is its own record, not a start-only key.
+            count(" op=live_settings result=3 dur_us=0 a=1 b=0 c=0\r\n") != 1 ||
+            count(" op=live_settings result=3 ") != 1 ||
             count(" op=embedded_configuration result=0 dur_us=0 a=2 ") != 1) {
             std::cerr << mode << ": live ini: the flight log lacks the live_settings records\n" << log << '\n';
             result = 1;

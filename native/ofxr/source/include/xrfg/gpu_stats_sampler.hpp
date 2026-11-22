@@ -47,6 +47,11 @@ public:
     GpuStatsSampler& operator=(const GpuStatsSampler&) = delete;
 
     [[nodiscard]] GpuStatsSnapshot snapshot() const noexcept;
+    // DCS Control (0095): memory sampling on or off while the sampler runs
+    // (`[ofxr] diag_vram` changed live). Its thread takes it at its next
+    // wake, within kBusyIntervalMs; off keeps the last reading. A sampler
+    // made with neither busy time nor memory has no thread: nothing changes.
+    void set_sample_vram(bool sample_vram) noexcept;
 
     static constexpr std::int64_t kBusyIntervalMs = 250;
     // At most twice a second.

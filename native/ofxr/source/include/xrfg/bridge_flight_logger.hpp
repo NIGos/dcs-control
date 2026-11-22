@@ -844,6 +844,11 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     cockpit_depth, 2048 dcs_motion, 4096 smooth_cursor, 8192
     //     cursor_templates, 16384 diag_vram, 32768 visibility_mask, 65536
     //     parallel_eye_synthesis). Not applied: they wait for the next launch.
+    //     Since 0095 bit 16384 (diag_vram) is never set here: see result=3.
+    //   result=3 (0095), `[ofxr] diag_vram` changed and taken in live: a= the
+    //     new value (0 or 1), b= the old. Each session's panel shows or drops
+    //     its VRAM line, and its sampler reads memory or stops, from its next
+    //     xrEndFrame (apply_live_diag_vram).
     live_settings,
     // Foveated frame generation (`[ofxr] foveated_layers`): the session's
     // state, one record each time it changes (the application's xrEndFrame).

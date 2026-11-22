@@ -121,6 +121,20 @@ int main() {
         require(snapshot.vram.adapter_total >= (1ULL << 30), "adapter dedicated memory");
         require(snapshot.vram.adapter_used == 0 || snapshot.vram.adapter_used >= snapshot.vram.process_usage / 2,
             "adapter-wide resident memory");
+        // DCS Control (0095): memory turned on and off while the sampler runs
+        // (busy time only at first, as the layer makes it without diag_vram).
+        {
+            std::atomic<std::uint64_t> live_frames{0};
+            xrfg::GpuStatsSampler live(device->GetAdapterLuid(), true, false, &live_frames);
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            require(!live.snapshot().vram.known, "0095: no memory reading without diag_vram");
+            live.set_sample_vram(true);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (!live.snapshot().vram.known && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            require(live.snapshot().vram.known, "0095: memory sampled once turned on live");
+            live.set_sample_vram(false);
+        }
         std::cout << "GPU statistics sampler passed: busy " << snapshot.busy.per_frame / 1000
                   << " us/frame, process " << snapshot.busy.process_load * 100.0 << "%, adapter "
                   << snapshot.busy.adapter_load * 100.0 << "%, VRAM app "

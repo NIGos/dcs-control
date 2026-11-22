@@ -34,7 +34,8 @@ constexpr ULONG kMaximumSegments = 32;
 struct GpuStatsSampler::Impl {
     LUID adapter{};
     bool sample_busy{};
-    bool sample_vram{};
+    // DCS Control (0095): set_sample_vram changes it while the thread runs.
+    std::atomic<bool> sample_vram{};
     const std::atomic<std::uint64_t>* frames{};
     QueryStatistics query{};
     ULONG nodes{};
@@ -214,13 +215,17 @@ struct GpuStatsSampler::Impl {
                     sample_busy_once();
                     next_busy = now + std::chrono::milliseconds(kBusyIntervalMs);
                 }
-                if (sample_vram && now >= next_vram) {
+                const bool vram_on = sample_vram.load(std::memory_order_relaxed);
+                if (vram_on && now >= next_vram) {
                     sample_vram_once();
                     next_vram = now + std::chrono::milliseconds(kVramIntervalMs);
                 }
                 auto wake = sample_busy ? next_busy : next_vram;
-                if (sample_busy && sample_vram) {
+                if (sample_busy && vram_on) {
                     wake = std::min(next_busy, next_vram);
+                } else if (!sample_busy && !vram_on) {
+                    // Memory turned off with nothing else to sample: idle until on again.
+                    wake = now + std::chrono::milliseconds(kBusyIntervalMs);
                 }
                 std::unique_lock lock(mutex);
                 if (condition.wait_until(lock, wake, [&] { return stop; })) {
@@ -262,6 +267,12 @@ GpuStatsSampler::~GpuStatsSampler() {
     impl_->condition.notify_all();
     if (impl_->thread.joinable()) {
         impl_->thread.join();
+    }
+}
+
+void GpuStatsSampler::set_sample_vram(bool sample_vram) noexcept {
+    if (impl_) {
+        impl_->sample_vram.store(sample_vram, std::memory_order_relaxed);
     }
 }
 

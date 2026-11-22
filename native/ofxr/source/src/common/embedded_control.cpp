@@ -5,6 +5,7 @@
 #include <map>
 #include <mutex>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <thread>
@@ -136,7 +137,25 @@ LiveFlow live_flow_of(const implicit_layer::OfxrSectionValues& values) noexcept 
     return {static_cast<int>(values.nvidia.preset), static_cast<int>(values.nvidia.input_scale),
         values.nvidia.bidirectional, values.occlusion_aware};
 }
+// DCS Control (0095): diag_vram's place in kOfxrStartOnlyKeys (its bit stays
+// in the list, so the live_settings record's bits keep their meaning; it is
+// masked out of result=2 and reported by result=3 instead).
+constexpr std::size_t diag_vram_index() noexcept {
+    for (std::size_t i = 0; i < implicit_layer::kOfxrStartOnlyKeys.size(); ++i) {
+        const wchar_t* key = implicit_layer::kOfxrStartOnlyKeys[i];
+        const wchar_t* want = L"diag_vram";
+        std::size_t k = 0;
+        while (key[k] != 0 && key[k] == want[k]) ++k;
+        if (key[k] == 0 && want[k] == 0) return i;
+    }
+    return implicit_layer::kOfxrStartOnlyKeys.size();
 }
+constexpr std::size_t kDiagVramIndex = diag_vram_index();
+static_assert(kDiagVramIndex < implicit_layer::kOfxrStartOnlyKeys.size(), "diag_vram is in kOfxrStartOnlyKeys");
+std::atomic<int> g_live_diag_vram{-1};
+}
+
+int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_acquire); }
 
 struct LiveIniWatcher::Impl {
     std::filesystem::path directory, ini;
@@ -178,6 +197,15 @@ struct LiveIniWatcher::Impl {
                     live_flow_code(adoption.after), live_flow_code(adoption.before),
                     static_cast<std::uint64_t>(adoption.keys) | (adoption.revision << 32));
             }
+            // DCS Control (0095): diag_vram, read as GetPrivateProfileIntW reads
+            // it (a missing key: 0). live_settings result=3: a= the new value,
+            // b= the one before (bridge_flight_logger.hpp); none for the first read.
+            const int diag_vram = _wtoi(values.start_only[kDiagVramIndex].c_str()) != 0 ? 1 : 0;
+            const int diag_vram_before = g_live_diag_vram.exchange(diag_vram, std::memory_order_acq_rel);
+            if (diag_vram_before >= 0 && diag_vram_before != diag_vram) {
+                bridge_flight_logger().event(BridgeFlightOperation::live_settings, 3,
+                    static_cast<std::uint64_t>(diag_vram), static_cast<std::uint64_t>(diag_vram_before), 0);
+            }
             if (!baseline_known) {
                 baseline = values.start_only;
                 baseline_known = true;
@@ -185,6 +213,7 @@ struct LiveIniWatcher::Impl {
             }
             std::uint32_t differing = 0;
             for (std::size_t i = 0; i < baseline.size(); ++i) {
+                if (i == kDiagVramIndex) continue; // live since 0095
                 if (_wcsicmp(baseline[i].c_str(), values.start_only[i].c_str()) != 0) differing |= 1U << i;
             }
             if (differing != start_only_logged) {
@@ -231,6 +260,13 @@ LiveIniWatcher::~LiveIniWatcher() {
     impl_->wake.notify_all();
     if (impl_->thread.joinable()) impl_->thread.join();
 }
+}
+
+// DCS Control (0095): private, for the live-ini test: diag_vram as the live
+// watcher last read it (-1 before any read); each session follows it on its
+// next xrEndFrame.
+extern "C" __declspec(dllexport) int OFXR_LiveDiagVramV1() noexcept {
+    return xrfg::embedded::live_diag_vram();
 }
 
 // Private, versioned POD ABI for the combined-module host regression harness.

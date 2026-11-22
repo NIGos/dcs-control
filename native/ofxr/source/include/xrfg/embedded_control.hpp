@@ -67,6 +67,12 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // 16, occlusion_aware in bits 24-31.
 [[nodiscard]] std::uint64_t live_flow_code(const LiveFlow& flow) noexcept;
 
+// DCS Control (0095): `[ofxr] diag_vram` as the live watcher last read it (0
+// or 1); -1 before any read. Each session compares it with what it shows on
+// its xrEndFrame thread and turns the panel's VRAM line and the sampler's
+// memory reading on or off (an atomic read: no file IO on a frame thread).
+[[nodiscard]] int live_diag_vram() noexcept;
+
 // DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
 // (on the xrCreateSession thread), then every 250 ms on a thread of its own:
 // only when the file's time or size changed, and then the [ofxr] section in
