@@ -3883,8 +3883,12 @@ namespace openxr_api_layer {
         // periphery (stability, contrast, Far depth's displacement inside the focus rectangle) or the focus debug view
         // (the periphery black). By settings only (never by what a frame's passes did), so the swapchain the periphery
         // layer names does not change from frame to frame.
+        // Three views (dcsvr_threeviews.h) fills the right periphery in our copy of it: the application's own image
+        // is not what the composition would have shown, so a frame with three views engaged asks for the pass too
+        // (and keeps it for the session once made, as dcsvrTwoLayerPrepare holds any periphery output).
         bool dcsvrTwoLayerPeripheryPass() const {
-            return m_dcsvrTemporal.enabled || m_dcsvrPeripherySharpen > 0.f || m_dcsvrFarDepth.enabled || m_debugFocusView;
+            return m_dcsvrTemporal.enabled || m_dcsvrPeripherySharpen > 0.f || m_dcsvrFarDepth.enabled || m_debugFocusView ||
+                   m_dcsvrThreeViews.Active();
         }
 
         // DCSVR two layers: the colour the passes read from this swapchain is linear (an sRGB or a float format).
