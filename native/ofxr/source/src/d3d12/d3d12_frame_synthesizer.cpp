@@ -427,7 +427,17 @@ constexpr UINT kSynthesisFoveatedAlphaFlag = 8U;
 // foveated_cover); 0 = off. Above the fraction's bits, so the per-output
 // fraction updates keep them as well as the low byte (kSynthesisKeptBits).
 constexpr UINT kSynthesisFoveatedUncoveredShift = 24U;
-constexpr UINT kSynthesisFoveatedUncoveredMax = 64U;
+// DCS Control (0092): 63, not the key's 64, so that bit 30 is free for
+// kSynthesisFoveatedPremultipliedFlag (a ramp of 63 pixels for 64 is the
+// only change, and the app does not write the key).
+constexpr UINT kSynthesisFoveatedUncoveredMax = 63U;
+// DCS Control (0092): bit 30, the focus layer is submitted with premultiplied
+// colour (XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT without
+// XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT, Quad Views'
+// dcsvr_two_layers_alpha 1 or 2): foveated_alpha scales the colour by the same
+// factor as the alpha it sets (frame_synthesis.hlsl). Focus swapchains only,
+// with bit 3; kept by the fraction updates (inside kSynthesisKeptBits).
+constexpr UINT kSynthesisFoveatedPremultipliedFlag = 1U << 30;
 // Round 6: bit 5 (free since 0057), `[ofxr] foveated_uncovered_exact`: the
 // ramp by the pixel's own cover alone. Bit 31, `[ofxr]
 // foveated_uncovered_fill`: the uncovered zone filled from the current frame
@@ -1580,6 +1590,9 @@ struct D3D12FrameSynthesizer::Impl {
     // layer's (set_foveated_focus): no smooth cursor and no HUD symbology
     // there, both of which model the composed image.
     bool foveated_focus{};
+    // DCS Control (0092): the focus layer's colour is premultiplied by its
+    // alpha (set_foveated_premultiplied).
+    bool foveated_premultiplied{};
     [[nodiscard]] UINT foveated_alpha_flag() const noexcept {
         if (!nvidia_options.foveated_layers) {
             return 0U;
@@ -1597,7 +1610,12 @@ struct D3D12FrameSynthesizer::Impl {
         const UINT fill = foveated_focus && nvidia_options.foveated_uncovered_fill != 0U
             ? kSynthesisFoveatedFillFlag
             : 0U;
-        return kSynthesisFoveatedAlphaFlag | (width << kSynthesisFoveatedUncoveredShift) | exact | fill;
+        // DCS Control (0092): a premultiplied focus layer (set_foveated_premultiplied).
+        const UINT premultiplied = foveated_focus && foveated_premultiplied
+            ? kSynthesisFoveatedPremultipliedFlag
+            : 0U;
+        return kSynthesisFoveatedAlphaFlag | (width << kSynthesisFoveatedUncoveredShift) | exact | fill |
+            premultiplied;
     }
     [[nodiscard]] bool foveated_bypass() const noexcept {
         return nvidia_options.foveated_layers && foveated_focus;
@@ -10783,6 +10801,17 @@ void D3D12FrameSynthesizer::set_foveated_focus(bool focus) noexcept {
         std::scoped_lock lock(mutex_);
         if (impl_ != nullptr) {
             impl_->foveated_focus = focus;
+        }
+    } catch (...) {
+    }
+}
+
+// DCS Control (0092).
+void D3D12FrameSynthesizer::set_foveated_premultiplied(bool premultiplied) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->foveated_premultiplied = premultiplied;
         }
     } catch (...) {
     }

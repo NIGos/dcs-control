@@ -920,6 +920,12 @@ public:
     // D3D12NvidiaOpticalFlowOptions::foveated_layers; survives reconfigure
     // only if set again (the layer sets it before every submission).
     void set_foveated_focus(bool focus) noexcept;
+    // DCS Control (0092): whether this focus swapchain's layer carries colour
+    // premultiplied by its alpha (SOURCE_ALPHA without UNPREMULTIPLIED). With
+    // it the generated colour is scaled with the alpha foveated_alpha sets, so
+    // colour never exceeds alpha (no bright fringe). Read only together with
+    // set_foveated_focus(true); set again by the layer before every submission.
+    void set_foveated_premultiplied(bool premultiplied) noexcept;
     // Foveated layers: the session's ledger of queued Waits (see
     // D3D12QueueWaitLedger), or null: every Wait queued as before. As
     // set_foveated_focus, set again by the layer before every submission.

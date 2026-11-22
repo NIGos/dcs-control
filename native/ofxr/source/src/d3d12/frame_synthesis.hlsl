@@ -117,7 +117,17 @@ bool foveated_alpha_flag() {
 // just the same). Colour is never touched; alpha only where the ramp is
 // below 1 (a factor of exactly 1 elsewhere).
 uint foveated_uncovered_width() {
-    return (SynthesisFlags >> 24) & 0x7fu;
+    return (SynthesisFlags >> 24) & 0x3fu; // DCS Control (0092): bit 30 is the next flag
+}
+
+// DCS Control (0092). SynthesisFlags bit 30: the focus layer's colour is
+// premultiplied by its alpha (the layer has SOURCE_ALPHA without
+// UNPREMULTIPLIED). foveated_alpha then brings the colour to the alpha it
+// sets: the composed colour carries the alpha it was composed with, so it is
+// scaled by new / composed alpha (where the composed alpha is about 0, the
+// current frame's own pixel scaled the same way), and never left above it.
+bool foveated_premultiplied_flag() {
+    return (SynthesisFlags & 0x40000000u) != 0u;
 }
 
 // Round 6. SynthesisFlags bit 5 (`[ofxr] foveated_uncovered_exact`, with a
@@ -163,13 +173,23 @@ float4 foveated_alpha(float2 position, float4 color, float cover, float keep) {
     [branch] if (foveated_alpha_flag()) {
         uint2 at = uint2(position);
         if (at.x < Width && at.y < Height && Slice < ArraySize) {
-            color.a = CurrentFrame.Load(int4(int2(at), int(Slice), 0)).a;
+            float4 current = CurrentFrame.Load(int4(int2(at), int(Slice), 0));
+            float composed = saturate(color.a); // DCS Control (0092)
+            color.a = current.a;
             [branch] if (foveated_uncovered_width() != 0u) {
                 float covered = min(saturate(cover), foveated_cover(float2(at)));
                 [branch] if (covered < 1.0) {
                     covered = max(covered, max(saturate(keep), foveated_cockpit_keep(float2(at))));
                 }
                 color.a *= covered;
+            }
+            // DCS Control (0092): premultiplied colour follows the alpha.
+            [branch] if (foveated_premultiplied_flag()) {
+                const float kAlphaFloor = 1.0 / 512.0;
+                color.rgb = composed > kAlphaFloor
+                    ? color.rgb * (color.a / composed)
+                    : (current.a > kAlphaFloor ? current.rgb * (color.a / current.a) : float3(0.0, 0.0, 0.0));
+                color.rgb = min(color.rgb, color.aaa);
             }
         }
     }

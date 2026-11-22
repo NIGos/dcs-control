@@ -15305,7 +15305,10 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
     // Foveated layers, round 4: the frame has two projection layers or more
     // (a focus layer beside the periphery layer): the smooth cursor and the
     // HUD symbology then run on both layers (set_foveated_link).
-    bool foveated_two_layers = false) noexcept {
+    bool foveated_two_layers = false,
+    // DCS Control (0092): this swapchain's layer is a focus layer with
+    // premultiplied colour (SOURCE_ALPHA without UNPREMULTIPLIED).
+    bool foveated_premultiplied = false) noexcept {
     PreparedGeneration output{};
     try {
         const auto state = find_swapchain(application_swapchain);
@@ -15556,6 +15559,8 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                 // c= the periphery layer's index among the projection layers).
                 if (state->session->foveated_layers) {
                     generation->synthesizer->set_foveated_focus(foveated_focus);
+                    generation->synthesizer->set_foveated_premultiplied(
+                        foveated_focus && foveated_premultiplied); // 0092
                     // And the session's queued Waits: the same wait is not
                     // queued again by each swapchain of the frame.
                     generation->synthesizer->set_queue_wait_ledger(
@@ -15578,7 +15583,8 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                             handle_value(application_swapchain),
                             (state->session->smooth_cursor ? 1U : 0U) |
                                 (state->session->nvidia_options.hud_symbology ? 2U : 0U) |
-                                (foveated_linked ? 4U : 0U),
+                                (foveated_linked ? 4U : 0U) |
+                                (foveated_premultiplied ? 8U : 0U), // 0092: premultiplied focus layer
                             static_cast<std::uint64_t>(periphery_layer));
                     }
                 }
@@ -15958,6 +15964,25 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
     return foveated_widest_layer(snapshot);
 }
 
+// DCS Control (0092): whether `mapping`'s swapchain belongs to a focus layer
+// (not `periphery_layer`) whose colour is premultiplied by its alpha: the
+// layer blends by its alpha (SOURCE_ALPHA) and does not say its colour is
+// unpremultiplied (no UNPREMULTIPLIED), the OpenXR default. Quad Views'
+// dcsvr_two_layers_alpha 1 and 2 submit it so; 0 sets UNPREMULTIPLIED.
+[[nodiscard]] bool foveated_premultiplied_layer(const ProjectionSnapshot& snapshot,
+    const ProjectionResourceMapping& mapping, std::size_t periphery_layer) noexcept {
+    if (mapping.views.empty()) {
+        return false;
+    }
+    const std::size_t layer = mapping.views.front().projection_index;
+    if (layer == periphery_layer || layer >= snapshot.layers.size()) {
+        return false;
+    }
+    const XrCompositionLayerFlags flags = snapshot.layers[layer].layer_flags;
+    return (flags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) != 0 &&
+        (flags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT) == 0;
+}
+
 [[nodiscard]] std::size_t foveated_widest_layer(const ProjectionSnapshot& snapshot) noexcept {
     std::size_t widest = 0;
     float widest_span = -1.0F;
@@ -16139,7 +16164,8 @@ void note_foveated_mode(
                 !mapping.views.empty() && mapping.views.front().projection_index != periphery_layer,
                 periphery_layer, // Foveated layers
                 frame_cockpit_mask_shared ? &frame_cockpit_mask : nullptr,
-                foveated_two_layers); // round 4
+                foveated_two_layers, // round 4
+                foveated_premultiplied_layer(snapshot, mapping, periphery_layer)); // 0092
             all_expected_kind =
                 all_expected_kind && generation.kind == expected_kind;
             all_anchor_current =
