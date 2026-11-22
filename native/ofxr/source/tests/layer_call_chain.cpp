@@ -182,6 +182,13 @@ bool g_two_layer_single = false;
 bool g_two_layer_unfilled_focus = false;
 constexpr float kTwoLayerUnfilledAngle = 1.4F;
 std::atomic<std::uint32_t> g_two_layer_unfilled_submitted{0};
+// DCS Control (0094): XRFG_TEST_TWO_LAYER_OPAQUE_FOCUS=1, the focus layer as
+// Quad Views' opaque focus submits it: no blend flags, its views cut to the
+// centre of the focus image (imageRect 2,2 4x4 of the 8x8 swapchain). With
+// ROLES the periphery role must still go to the periphery swapchain (the
+// blend flag names no layer: the layer order does); the fake runtime checks
+// the flags and the rectangle of every frame.
+bool g_two_layer_opaque_focus = false;
 std::atomic<int> g_two_layer_creating{0};
 std::atomic<std::uint32_t> g_two_layer_single_submitted{0};
 std::atomic<std::uint32_t> g_two_layer_single_seen{0};
@@ -3206,7 +3213,8 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
     if (count != 2 || layers[0]->viewCount != 2 || layers[1]->viewCount != 2 ||
         layers[0]->views == nullptr || layers[1]->views == nullptr ||
-        layers[0]->layerFlags != 0 || layers[1]->layerFlags != kFocusFlags) {
+        layers[0]->layerFlags != 0 ||
+        layers[1]->layerFlags != (g_two_layer_opaque_focus ? XrCompositionLayerFlags{0} : kFocusFlags)) {
         g_two_layer_shape_wrong.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -3223,6 +3231,16 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         }
         return -1;
     };
+    // 0094: the opaque focus layer's rectangle comes through on every frame.
+    if (g_two_layer_opaque_focus) {
+        for (std::uint32_t view = 0; view < 2; ++view) {
+            const XrRect2Di& rect = layers[1]->views[view].subImage.imageRect;
+            if (rect.offset.x != 2 || rect.offset.y != 2 || rect.extent.width != 4 || rect.extent.height != 4) {
+                g_two_layer_shape_wrong.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+        }
+    }
     const int periphery_kind = kind(layers[0]->views[0].subImage.swapchain, false);
     const int focus_kind = kind(layers[1]->views[0].subImage.swapchain, true);
     if (periphery_kind < 0 || focus_kind < 0 ||
@@ -3269,7 +3287,9 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         // back unwritten here with the key off and one layer's worth of
         // code as well (the runtime is not made to wait for them through
         // this queue), so they say nothing about the two layers.
-        if (g_two_layer_alpha && GetCurrentThreadId() != g_test_application_thread_id) {
+        // 0094: not with an opaque focus, whose alpha the runtime ignores (and whose
+        // image outside its rectangle, where the first pixel is, is never shown).
+        if (g_two_layer_alpha && !g_two_layer_opaque_focus && GetCurrentThreadId() != g_test_application_thread_id) {
             const std::size_t slot = focus_kind == 3 ? 0U : 1U;
             const int index = g_two_layer_synthetic_index[slot].load(std::memory_order_acquire);
             const auto& images = slot == 0U ? g_synthetic_swapchain_right_images
@@ -3417,6 +3437,8 @@ int main(int argc, char** argv) {
         g_two_layer_single = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_SINGLE", nullptr, 0) != 0;
         g_two_layer_unfilled_focus =
             GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_UNFILLED_FOCUS", nullptr, 0) != 0; // 0089
+        g_two_layer_opaque_focus =
+            GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_OPAQUE_FOCUS", nullptr, 0) != 0; // 0094
     }
     const int result = call_chain_main(argc, argv);
     if (!g_two_layer_mode) {
@@ -3476,7 +3498,7 @@ int main(int argc, char** argv) {
         return result;
     }
     if (frames == 0 || synthetics == 0 || shape != 0 || mixed != 0 || fov != 0 || alpha_wrong != 0 ||
-        (g_two_layer_alpha && alpha_checked == 0)) {
+        (g_two_layer_alpha && !g_two_layer_opaque_focus && alpha_checked == 0)) {
         std::cerr << "two layers: validation failed\n";
         return EXIT_FAILURE;
     }
@@ -4504,6 +4526,13 @@ int call_chain_main(int argc, char** argv) {
     XrCompositionLayerProjection two_layer_projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     two_layer_projection.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT |
         XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+    if (g_two_layer_opaque_focus) { // 0094: opaque, cut to the centre
+        two_layer_projection.layerFlags = 0;
+        for (XrCompositionLayerProjectionView& view : two_layer_views) {
+            view.subImage.imageRect.offset = {2, 2};
+            view.subImage.imageRect.extent = {4, 4};
+        }
+    }
     two_layer_projection.space = application_space;
     two_layer_projection.viewCount = static_cast<std::uint32_t>(two_layer_views.size());
     two_layer_projection.views = two_layer_views.data();

@@ -22,6 +22,10 @@
 # Judged on the flight log's " op=foveated_mode result=3 " records: one per
 # swapchain, the periphery role (b bit 0) on the 4x4 swapchain and not on the
 # 8x8 focus swapchain, and the frame seen (b bit 8 on one of them at least).
+# OPAQUE=1 (DCS Control 0094, with ROLES): the focus layer is opaque and cut to
+# a rectangle (XRFG_TEST_TWO_LAYER_OPAQUE_FOCUS), as Quad Views' opaque focus
+# submits it; the same judgement, and every role record says the layer order
+# decided (b bit 9).
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN BASE_INI WORK_DIR MODE TWO)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -52,6 +56,9 @@ else()
 endif()
 if(DEFINED ROLES)
     set(ENV{XRFG_TEST_TWO_LAYER_UNFILLED_FOCUS} "1")
+endif()
+if(DEFINED OPAQUE)
+    set(ENV{XRFG_TEST_TWO_LAYER_OPAQUE_FOCUS} "1")
 endif()
 if(DEFINED SINGLE_SLOW_MS)
     set(ENV{XRFG_TEST_TWO_LAYER_SINGLE} "1")
@@ -110,6 +117,7 @@ if(DEFINED ROLES)
     set(focus_right 0)
     set(wrong 0)
     set(disagreed 0)
+    set(by_order 0)
     foreach(line IN LISTS mode_lines)
         if(line MATCHES " op=foveated_mode result=3 .* b=([0-9]+) c=([0-9]+)")
             set(role_bits "${CMAKE_MATCH_1}")
@@ -117,6 +125,8 @@ if(DEFINED ROLES)
             math(EXPR role "${role_bits} % 2")
             math(EXPR other_rule "(${role_bits} / 256) % 2")
             math(EXPR disagreed "${disagreed} + ${other_rule}")
+            math(EXPR order_rule "(${role_bits} / 512) % 2")
+            math(EXPR by_order "${by_order} + ${order_rule}")
             if(role_size STREQUAL periphery_size AND role EQUAL 1)
                 math(EXPR periphery_right "${periphery_right} + 1")
             elseif(role_size STREQUAL focus_size AND role EQUAL 0)
@@ -132,6 +142,13 @@ if(DEFINED ROLES)
             "focus role on the focus swapchain ${focus_right}, wrong ${wrong}, records where the widest "
             "field of view named another layer ${disagreed} (expected: 1 or more, 1 or more, 0, 1 or more): "
             "${mode_lines}")
+    endif()
+    # 0094: with an opaque focus every role was named by the layer order.
+    math(EXPR role_records "${periphery_right} + ${focus_right}")
+    if(DEFINED OPAQUE AND NOT by_order EQUAL role_records)
+        message(FATAL_ERROR "Two layers, opaque focus: ${by_order} of ${role_records} role records named by the layer order: ${mode_lines}")
+    elseif(NOT DEFINED OPAQUE AND NOT by_order EQUAL 0)
+        message(FATAL_ERROR "Two layers: ${by_order} role records named by the layer order with a blended focus: ${mode_lines}")
     endif()
     message(STATUS
         "Two layers, roles with an unfilled first focus field of view: periphery ${periphery_right}, "

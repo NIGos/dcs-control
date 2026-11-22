@@ -1403,6 +1403,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DROLES=1"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
         set_tests_properties(xrfg_layer_two_layers_deep_hold_roles PROPERTIES TIMEOUT 180)
+        # DCS Control (0094): the same with Quad Views' opaque focus: no layer
+        # blends, the focus layer cut to a rectangle; the layer order names the
+        # periphery (tests/layer_two_layers.cmake, OPAQUE).
+        add_test(
+            NAME xrfg_layer_two_layers_deep_hold_roles_opaque
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_shallow_pipeline.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/xrfg_layer_two_layers_deep_hold_roles_opaque"
+                "-DMODE=dcs"
+                "-DTWO=1"
+                "-DROLES=1"
+                "-DOPAQUE=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
+        set_tests_properties(xrfg_layer_two_layers_deep_hold_roles_opaque PROPERTIES TIMEOUT 180)
         # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
         # in the two-layer shape, where the tree has that patch: the flight
         # that showed the stale offset was a two-layer one.
@@ -2004,6 +2020,7 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_two_layers_deep_hold_auto
         xrfg_layer_two_layers_deep_hold_arming_single
         xrfg_layer_two_layers_deep_hold_roles
+        xrfg_layer_two_layers_deep_hold_roles_opaque
         xrfg_layer_two_layers_deep_hold_release_offset
         xrfg_layer_adaptive_lazy_slot
         xrfg_layer_adaptive_frame_gen_cadence_off

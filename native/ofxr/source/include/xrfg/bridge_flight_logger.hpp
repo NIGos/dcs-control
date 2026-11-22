@@ -870,7 +870,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     `foveated_periphery_flow_scale`, the small-sprite cursor detection),
     //     0 the focus layer's, plus 256 when the widest field of view alone
     //     would have named another layer in that frame (the focus views came
-    //     unfilled: a headset not tracked at the session's first frame);
+    //     unfilled: a headset not tracked at the session's first frame), plus
+    //     512 (0094) when every projection layer was opaque and the layer
+    //     order named the periphery (Quad Views' opaque focus);
     //     c= the swapchain's width << 32 | height.
     foveated_mode,
 };

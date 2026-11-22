@@ -5485,6 +5485,7 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
 // Foveated layers: defined with prepare_projection_frame, below.
 [[nodiscard]] std::size_t foveated_periphery_layer(const ProjectionSnapshot& snapshot) noexcept;
 [[nodiscard]] std::size_t foveated_widest_layer(const ProjectionSnapshot& snapshot) noexcept; // 0089
+[[nodiscard]] bool foveated_periphery_by_order(const ProjectionSnapshot& snapshot) noexcept; // 0094
 
 // Foveated layers: which of the frame's swapchains carry the periphery layer,
 // noted on each swapchain that is still to be armed (the role picks the
@@ -5517,8 +5518,9 @@ void note_foveated_periphery_swapchains(
                 // armed with, once per swapchain and role (foveated_mode
                 // result=3: a= the swapchain, b= 1 the periphery layer's, 0
                 // the focus layer's, plus 256 when the widest field of view
-                // alone would have named another layer in this frame, c= the
-                // swapchain's width << 32 | height).
+                // alone would have named another layer in this frame, plus 512
+                // (0094) when the layer order named it (every layer opaque), c=
+                // the swapchain's width << 32 | height).
                 const std::uint32_t logged = periphery ? 1U : 2U;
                 if (swapchain->foveated_role_logged != logged) {
                     swapchain->foveated_role_logged = logged;
@@ -5527,7 +5529,8 @@ void note_foveated_periphery_swapchains(
                         3,
                         handle_value(mapping.application_swapchain),
                         (periphery ? 1U : 0U) |
-                            (foveated_widest_layer(snapshot) != periphery_layer ? 256U : 0U),
+                            (foveated_widest_layer(snapshot) != periphery_layer ? 256U : 0U) |
+                            (foveated_periphery_by_order(snapshot) ? 512U : 0U), // 0094: by layer order
                         (static_cast<std::uint64_t>(swapchain->create_info.width) << 32U) |
                             swapchain->create_info.height);
                 }
@@ -16177,7 +16180,31 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
     if (snapshot.layers.size() >= 2 && opaque_count == 1) {
         return opaque;
     }
+    // DCS Control (0094): every projection layer opaque (Quad Views'
+    // dcsvr_two_layers_alpha 3, "Opaque focus": the focus layer has no blend
+    // flags, its fade is drawn into the periphery layer). The flag then names
+    // no layer and the fields of view are not to be trusted on the first
+    // frame (above), so the order decides: Quad Views submits each periphery
+    // layer first and its focus layer directly after it, so the first
+    // projection layer is the periphery.
+    if (snapshot.layers.size() >= 2 && opaque_count == snapshot.layers.size()) {
+        return 0;
+    }
     return foveated_widest_layer(snapshot);
+}
+
+// DCS Control (0094): whether foveated_periphery_layer decided by the layer
+// order (every projection layer opaque), for the flight log.
+[[nodiscard]] bool foveated_periphery_by_order(const ProjectionSnapshot& snapshot) noexcept {
+    if (snapshot.layers.size() < 2) {
+        return false;
+    }
+    for (const auto& layer : snapshot.layers) {
+        if ((layer.layer_flags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // DCS Control (0092): whether `mapping`'s swapchain belongs to a focus layer
