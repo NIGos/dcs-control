@@ -1954,10 +1954,11 @@ namespace openxr_api_layer {
                                     projectionAllocator.back().layerFlags &= ~XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
                                 }
                                 if (m_dcsvrTwoLayersAlpha == 3) {
-                                    // DCSVR opaque focus: no blending in the runtime at all; the focus pass wrote the
-                                    // composed image over the whole focus rectangle.
-                                    projectionAllocator.back().layerFlags &= ~(XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT |
-                                                                               XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT);
+                                    // DCSVR opaque focus (0025): blended like 0 (SOURCE_ALPHA | UNPREMULTIPLIED), but the
+                                    // focus pass wrote the composed image with alpha 1 everywhere except a thin outer rim
+                                    // (alpha 0, colour the periphery). Without blending the Pimax runtime drew a coloured
+                                    // line along the layer's bottom edge (its distortion pass reads past the edge).
+                                    projectionAllocator.back().layerFlags |= XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
                                 }
                                 projectionAllocator.back().views = projectionViewAllocator.back().data();
                                 projectionAllocator.back().viewCount = xr::StereoView::Count;
@@ -4840,7 +4841,7 @@ namespace openxr_api_layer {
                         const int dcsvrAlpha = std::stoi(value);
                         m_dcsvrTwoLayersAlpha = dcsvrAlpha >= 1 && dcsvrAlpha <= 3 ? dcsvrAlpha : 0;
                         Log(fmt::format("DCSVR two layers: focus alpha {}\n",
-                                        m_dcsvrTwoLayersAlpha == 3   ? "none, opaque focus (composed in the focus pass)"
+                                        m_dcsvrTwoLayersAlpha == 3   ? "opaque focus (composed in the focus pass, alpha 1 inside a transparent rim)"
                                         : m_dcsvrTwoLayersAlpha == 2 ? "premultiplied, sRGB swapchain"
                                         : m_dcsvrTwoLayersAlpha == 1 ? "premultiplied"
                                                                      : "unpremultiplied"));
