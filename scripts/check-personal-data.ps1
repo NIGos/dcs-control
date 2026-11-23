@@ -18,6 +18,8 @@ $patterns = [ordered]@{
     'id-81939'       = '\b81939\b'
     'machine-name'   = '\bDESKTOP-LCT0TCH\b'
     'steam-library'  = '\b[A-Z]:[\\/]+SteamLibrary\b'
+    # Any Steam ID (SteamID64): Steam's API prints the pilot's into DCS's output, which the rig runs capture.
+    'steam-id'       = '(?<!\d)7656119\d{10}(?!\d)'
 }
 $allow = @()
 $allowFile = Join-Path $PSScriptRoot 'personal-data-allow.txt'
