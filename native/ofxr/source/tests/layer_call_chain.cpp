@@ -1690,7 +1690,21 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
             g_two_layer_created_beside.fetch_add(1, std::memory_order_relaxed);
         }
         g_two_layer_creating.fetch_add(1, std::memory_order_acq_rel);
-        std::this_thread::sleep_for(std::chrono::milliseconds(g_slow_private_create_ms));
+        if (g_two_layer_mode && g_two_layer_single) {
+            // DCS Control (0096): the single-layer case does not race the run's length. A fixed
+            // sleep per swapchain (four per layer) made arming end at 80 + 4 x 250 ms, after a fast
+            // PC's last frame (about 870 ms): no synthetic, a failure only some machines saw. Now
+            // the creation lasts until the frame that names one layer alone was submitted (so past
+            // the first frame's 400 ms wait, bounded at 5 s), and the rest of the swapchains come
+            // at once: the run's remaining frames see them armed on every machine.
+            const auto started = std::chrono::steady_clock::now();
+            while (std::chrono::steady_clock::now() - started < std::chrono::seconds(5) &&
+                   g_two_layer_single_submitted.load(std::memory_order_acquire) == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(g_slow_private_create_ms));
+        }
         g_two_layer_creating.fetch_sub(1, std::memory_order_acq_rel);
         if (g_two_layer_mode) {
             g_two_layer_side_creating[side].fetch_sub(1, std::memory_order_acq_rel);
