@@ -79,7 +79,7 @@ struct GpuStatsSampler::Impl {
     void initialize() noexcept {
         HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
         if (gdi == nullptr) {
-            gdi = LoadLibraryW(L"gdi32.dll");
+            gdi = LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         }
         if (gdi != nullptr) {
             query = reinterpret_cast<QueryStatistics>(

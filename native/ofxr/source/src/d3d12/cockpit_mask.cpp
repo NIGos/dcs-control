@@ -155,6 +155,27 @@ template <typename Header>
         header.adapterLuid == adapter_luid;
 }
 
+// DCS Control (0097): a block's handles that failed to open are tried again
+// at most once a retry interval for the same generation. They were tried on
+// every acquire (every frame): up to five OpenSharedHandle calls a frame on
+// the render path for as long as the producer's handles stayed unusable. A
+// new generation is tried at once.
+struct OpenBackoff {
+    bool armed{};
+    std::uint32_t generation{};
+    std::uint64_t retry_at_ms{};
+
+    [[nodiscard]] bool waiting(std::uint32_t header_generation, std::uint64_t now_ms) const noexcept {
+        return armed && header_generation == generation && now_ms < retry_at_ms;
+    }
+    void failed(std::uint32_t header_generation, std::uint64_t now_ms, std::uint32_t interval_ms) noexcept {
+        armed = true;
+        generation = header_generation;
+        retry_at_ms = now_ms + interval_ms;
+    }
+    void clear() noexcept { armed = false; }
+};
+
 }  // namespace
 
 struct CockpitMaskConsumer::Impl {
@@ -206,6 +227,7 @@ struct CockpitMaskConsumer::Impl {
     std::optional<Opened> opened;
     std::vector<Opened> retired;
     std::uint32_t open_failure_logged_generation{};
+    OpenBackoff open_backoff; // DCS Control (0097)
     std::vector<RingEntry> ring;
     std::uint32_t next_ring{};
     std::shared_ptr<D3D12CockpitMaskFrame> last_frame;
@@ -266,6 +288,7 @@ struct CockpitMaskConsumer::Impl {
     std::optional<DepthOpened> depth_opened;
     std::vector<DepthOpened> depth_retired;
     std::uint32_t depth_open_failure_logged_generation{};
+    OpenBackoff depth_open_backoff; // DCS Control (0097)
 
     // DCS Control (0036): the motion block, opened only with
     // options.dcs_motion and once the mask's block is.
@@ -298,6 +321,7 @@ struct CockpitMaskConsumer::Impl {
     std::optional<MotionOpened> motion_opened;
     std::vector<MotionOpened> motion_retired;
     std::uint32_t motion_open_failure_logged_generation{};
+    OpenBackoff motion_open_backoff; // DCS Control (0097)
 
     // DCS Control (0049): the symbology block, opened only with
     // options.hud_symbology and once the mask's block is.
@@ -329,6 +353,7 @@ struct CockpitMaskConsumer::Impl {
     std::optional<HudOpened> hud_opened;
     std::vector<HudOpened> hud_retired;
     std::uint32_t hud_open_failure_logged_generation{};
+    OpenBackoff hud_open_backoff; // DCS Control (0097)
     // DCS Control (0054): the bytes of the frames' private symbology copies
     // and of the producer atlases opened (result=22's owner total).
     std::uint64_t hud_copy_bytes{};
@@ -694,7 +719,21 @@ struct CockpitMaskConsumer::Impl {
             return pairing;
         }
         if (!motion_opened || motion_opened->generation != header.generation) {
+            // DCS Control (0097): a generation that failed to open waits for
+            // its retry interval.
+            const std::uint64_t now_ms = GetTickCount64();
+            if (motion_open_backoff.waiting(header.generation, now_ms)) {
+                ++stats.motion_open_retry_waits;
+                pairing.result = CockpitMotionLookup::open_failed;
+                return pairing;
+            }
             const CockpitMotionLookup opened_result = open_motion_handles(header);
+            if (opened_result == CockpitMotionLookup::open_failed) {
+                ++stats.motion_open_failures;
+                motion_open_backoff.failed(header.generation, now_ms, options.retry_milliseconds);
+            } else if (opened_result == CockpitMotionLookup::paired) {
+                motion_open_backoff.clear();
+            }
             if (opened_result != CockpitMotionLookup::paired) {
                 pairing.result = opened_result;
                 return pairing;
@@ -1058,7 +1097,21 @@ struct CockpitMaskConsumer::Impl {
             return pairing;
         }
         if (!hud_opened || hud_opened->generation != header.generation) {
+            // DCS Control (0097): a generation that failed to open waits for
+            // its retry interval.
+            const std::uint64_t now_ms = GetTickCount64();
+            if (hud_open_backoff.waiting(header.generation, now_ms)) {
+                ++stats.hud_open_retry_waits;
+                pairing.result = CockpitHudLookup::open_failed;
+                return pairing;
+            }
             const CockpitHudLookup opened_result = open_hud_handles(header);
+            if (opened_result == CockpitHudLookup::open_failed) {
+                ++stats.hud_open_failures;
+                hud_open_backoff.failed(header.generation, now_ms, options.retry_milliseconds);
+            } else if (opened_result == CockpitHudLookup::paired) {
+                hud_open_backoff.clear();
+            }
             if (opened_result != CockpitHudLookup::paired) {
                 pairing.result = opened_result;
                 return pairing;
@@ -1375,7 +1428,21 @@ struct CockpitMaskConsumer::Impl {
             return pairing;
         }
         if (!depth_opened || depth_opened->generation != header.generation) {
+            // DCS Control (0097): a generation that failed to open waits for
+            // its retry interval.
+            const std::uint64_t now_ms = GetTickCount64();
+            if (depth_open_backoff.waiting(header.generation, now_ms)) {
+                ++stats.depth_open_retry_waits;
+                pairing.result = CockpitDepthLookup::open_failed;
+                return pairing;
+            }
             const CockpitDepthLookup opened_result = open_depth_handles(header);
+            if (opened_result == CockpitDepthLookup::open_failed) {
+                ++stats.depth_open_failures;
+                depth_open_backoff.failed(header.generation, now_ms, options.retry_milliseconds);
+            } else if (opened_result == CockpitDepthLookup::paired) {
+                depth_open_backoff.clear();
+            }
             if (opened_result != CockpitDepthLookup::paired) {
                 pairing.result = opened_result;
                 return pairing;
@@ -1829,7 +1896,19 @@ struct CockpitMaskConsumer::Impl {
         last_usable_ms = now_ms;
         stats.generation = header.generation;
         if (!opened || opened->generation != header.generation) {
+            // DCS Control (0097): a generation that failed to open waits for
+            // its retry interval.
+            if (open_backoff.waiting(header.generation, now_ms)) {
+                ++stats.open_retry_waits;
+                return CockpitMaskLookup::open_failed;
+            }
             const CockpitMaskLookup opened_result = open_handles(header);
+            if (opened_result == CockpitMaskLookup::open_failed) {
+                ++stats.open_failures;
+                open_backoff.failed(header.generation, now_ms, options.retry_milliseconds);
+            } else if (opened_result == CockpitMaskLookup::paired) {
+                open_backoff.clear();
+            }
             if (opened_result != CockpitMaskLookup::paired) {
                 return opened_result;
             }

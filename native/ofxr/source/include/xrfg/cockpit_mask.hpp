@@ -700,6 +700,18 @@ struct CockpitMaskConsumerStats {
     std::uint64_t hud_copies_made{};
     std::uint64_t hud_copies_freed{};
     std::uint64_t hud_copies_reused{};
+    // DCS Control (0097): shared-handle opens of a generation that failed
+    // (an OpenSharedHandle or a check of what it opened), and the acquires
+    // that did not try that generation again before its retry interval
+    // (retry_milliseconds) was over. Per block: mask, depth, motion, HUD.
+    std::uint64_t open_failures{};
+    std::uint64_t open_retry_waits{};
+    std::uint64_t depth_open_failures{};
+    std::uint64_t depth_open_retry_waits{};
+    std::uint64_t motion_open_failures{};
+    std::uint64_t motion_open_retry_waits{};
+    std::uint64_t hud_open_failures{};
+    std::uint64_t hud_open_retry_waits{};
 };
 
 struct CockpitMaskConsumerOptions {
@@ -707,7 +719,9 @@ struct CockpitMaskConsumerOptions {
     // DCSVR_PERCEPTION_SHM_SUFFIX, as the producer does.
     bool suffix_from_environment{true};
     std::wstring suffix;
-    // How often to look for a missing block.
+    // How often to look for a missing block. DCS Control (0097): and to try
+    // again the handles of a generation that failed to open (a new
+    // generation is tried at once).
     std::uint32_t retry_milliseconds{1000};
     // The heartbeat's allowed age.
     double heartbeat_milliseconds{500.0};
