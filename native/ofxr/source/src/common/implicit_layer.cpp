@@ -334,6 +334,11 @@ bool read_cadence_accountable(
     return read_ofxr_switch(module_directory, L"cadence_accountable", true);
 }
 
+// DCS Control (0098).
+bool read_cadence_3x_exit(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"cadence_3x_exit", true);
+}
+
 // DCS Control (0081).
 bool read_release_offset_guard(
     const std::filesystem::path& module_directory) noexcept {

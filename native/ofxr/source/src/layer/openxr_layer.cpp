@@ -6909,6 +6909,11 @@ XrResult layer_create_session_impl(
     state->cadence_controller = xrfg::latency::CadenceController(
         xrfg::latency::cadence_config_for(
             xrfg::latency::cadence_preference_from(state->cadence_preference)));
+    // DCS Control (0098): `[ofxr] cadence_3x_exit`, balanced and rate only.
+    state->cadence_controller.set_three_exit_learned(
+        xrfg::latency::cadence_preference_from(state->cadence_preference) !=
+            xrfg::latency::CadencePreference::steady &&
+        xrfg::implicit_layer::read_cadence_3x_exit(current_layer_directory()));
     // DCS Control (0038): taken up with the synthesis queue below.
     const std::uint32_t parallel_eye_synthesis =
         xrfg::implicit_layer::read_parallel_eye_synthesis(current_layer_directory());

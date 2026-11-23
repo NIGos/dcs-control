@@ -1014,6 +1014,24 @@ void CadenceController::start(Nanoseconds now) noexcept {
     last_late_at_ = -1;
     three_on_misses_ = false; // DCS Control (0079)
     miss_hold_ = false;
+    work_before_three_ = -1; // DCS Control (0098)
+    excess_pending_ = false;
+    three_excess_ = -1;
+    two_from_three_ = false;
+}
+
+// DCS Control (0098): CadenceConfig::three_exit_learned.
+Nanoseconds CadenceController::three_exit_limit(Nanoseconds period) const noexcept {
+    const Nanoseconds two_periods = period * 2;
+    const Nanoseconds down = fraction_of(config_.down_fraction, two_periods);
+    if (!config_.three_exit_learned) {
+        return down;
+    }
+    if (three_excess_ < 0) {
+        return std::max(down, fraction_of(config_.three_exit_plain_fraction, two_periods));
+    }
+    return std::max(down, std::min(down + three_excess_,
+                                   fraction_of(config_.up_fraction, two_periods)));
 }
 
 void CadenceController::add_frame(
@@ -1186,9 +1204,13 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
     step.predicted_cpu = stats.cpu;
     step.predicted_gpu_one = stats.gpu_one;
     // Misses since the level was entered: at 2 they are 2's; at 3 they
-    // decide nothing.
+    // decide nothing. DCS Control (0098): a 2 entered from 3 counts them
+    // from two_settle_after_three on (CadenceConfig::three_exit_learned).
+    const Nanoseconds misses_from = level_ == 2 && two_from_three_ && config_.three_exit_learned
+        ? level_since_ + config_.two_settle_after_three
+        : level_since_;
     step.late_episodes = late_episodes_between(
-        std::max(now - config_.late_window, level_since_), now);
+        std::max(now - config_.late_window, misses_from), now);
     const bool enough = stats.judged_samples >= config_.min_samples;
     if (level_ == 2) {
         // DCS Control (0072): and, where the preference asks for it, only
@@ -1247,6 +1269,11 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
             level_since_ = now;
             run_three_ = 0;
             one_fit_since_ = -1;
+            // DCS Control (0098): the work at 2 behind the move, for the
+            // excess at 3 (none without enough samples).
+            work_before_three_ = enough ? stats.judged : -1;
+            excess_pending_ = true;
+            two_from_three_ = false;
             fill(step);
             return step;
         }
@@ -1300,8 +1327,19 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
     // 3.
     ++run_three_;
     one_fit_since_ = -1;
-    const bool light = enough &&
-        stats.judged <= fraction_of(config_.down_fraction, two_periods);
+    // DCS Control (0098): once a whole window of 3 lies past three_settle,
+    // its work less the work at 2 behind the move is the excess (0 to the
+    // cap), kept until the scene changes; without the work at 2 the last
+    // excess stays.
+    if (excess_pending_ && enough &&
+        now - level_since_ >= config_.three_settle + config_.window) {
+        excess_pending_ = false;
+        if (work_before_three_ >= 0) {
+            three_excess_ = std::clamp<Nanoseconds>(
+                stats.judged - work_before_three_, 0, config_.three_exit_offset_cap);
+        }
+    }
+    const bool light = enough && stats.judged <= three_exit_limit(period);
     // DCS Control (0079): entered on missed slots alone, and the evidence
     // that sent 2 here is there again at 3 (its own slots, from
     // three_settle after the switch) while the work fits 2: 3 gives time,
@@ -1320,6 +1358,8 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
             run_required_ = config_.min_run_three;
             three_on_misses_ = false;
             miss_hold_ = true;
+            two_from_three_ = true; // DCS Control (0098)
+            excess_pending_ = false;
             step.late_episodes = at_three;
             step.event = CadenceEvent::three_left_no_gain;
             fill(step);
@@ -1332,6 +1372,8 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
         last_down_at_ = now;
         run_three_ = 0;
         three_on_misses_ = false; // DCS Control (0079)
+        two_from_three_ = true; // DCS Control (0098)
+        excess_pending_ = false;
     }
     fill(step);
     return step;
@@ -1353,6 +1395,10 @@ CadenceStep CadenceController::scene_changed(Nanoseconds now) noexcept {
     last_late_at_ = -1;
     three_on_misses_ = false; // DCS Control (0079)
     miss_hold_ = false;
+    work_before_three_ = -1; // DCS Control (0098): a new scene, a new excess
+    excess_pending_ = false;
+    three_excess_ = -1;
+    two_from_three_ = false;
     level_ = 2;
     level_since_ = now;
     run_three_ = 0;
@@ -1528,6 +1574,8 @@ CadenceStep CadenceController::stop(Nanoseconds now) noexcept {
     one_fit_since_ = -1;
     three_on_misses_ = false; // DCS Control (0079)
     miss_hold_ = false;
+    excess_pending_ = false; // DCS Control (0098)
+    two_from_three_ = false;
     fill(step);
     return step;
 }

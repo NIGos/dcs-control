@@ -1566,6 +1566,30 @@ struct CadenceConfig {
     // left by the run as before, doubling included.
     bool three_accountable{false};
     Nanoseconds three_settle{300 * kMillisecond};
+    // DCS Control (0098, `[ofxr] cadence_3x_exit`, on by default for the
+    // balanced and rate preferences; off here: the layer turns it on).
+    // A user flight (2026-11-23, Pimax 90 Hz, ATMOSX): the same view read
+    // 16.5 ms of work at 2 and 20.7 ms at 3 - busy time per frame grows at
+    // the lower rate (+1.4 to +8.4 ms over every 2 -> 3 of the flights) -
+    // so the 18.9 ms a return to 2 asks was never met: 95% of the mission
+    // at 3 (28 fps) where 2 held 45 whenever it was reached. And four of
+    // the five returns to 2 went back up within a second on the switch's
+    // own late frames. With this on:
+    //  - the 3 -> 2 test takes off the work's own excess at 3: the work at
+    //    3 (from three_settle on, a whole window of it) less the work at 2
+    //    just before the move up, 0 to three_exit_offset_cap; a return to 2
+    //    asks for at most down_fraction of two periods once that is taken
+    //    off, never more than up_fraction of two periods in all. Until a
+    //    move up has measured it (a move up without the work at 2 behind
+    //    it), the limit is three_exit_plain_fraction of two periods. A scene
+    //    change forgets the excess.
+    //  - slots missed in the first two_settle_after_three after a 3 -> 2
+    //    are the switch's own re-phasing (as at 3, three_settle; at 1X,
+    //    one_grace): they send nothing to 3 and double no run.
+    bool three_exit_learned{false};
+    Nanoseconds three_exit_offset_cap{4 * kMillisecond};
+    double three_exit_plain_fraction{0.90};
+    Nanoseconds two_settle_after_three{300 * kMillisecond};
 };
 
 // DCS Control (0070): how readily adaptive cadence passes frames through
@@ -1732,6 +1756,15 @@ public:
     [[nodiscard]] bool miss_hold() const noexcept {
         return config_.three_accountable && miss_hold_;
     }
+    // DCS Control (0098): CadenceConfig::three_exit_learned, for a caller
+    // that learns it after the configuration is made.
+    void set_three_exit_learned(bool learned) noexcept {
+        config_.three_exit_learned = learned;
+    }
+    // DCS Control (0098): the work's excess at 3 over 2 as measured (-1:
+    // not yet), and the limit a return to 2 asks the work at 3 for now.
+    [[nodiscard]] Nanoseconds three_excess() const noexcept { return three_excess_; }
+    [[nodiscard]] Nanoseconds three_exit_limit(Nanoseconds period) const noexcept;
 
     [[nodiscard]] std::uint32_t level() const noexcept { return level_; }
     [[nodiscard]] Nanoseconds backoff() const noexcept { return backoff_; }
@@ -1796,6 +1829,13 @@ private:
     // and missed slots alone do not send 2 to 3 (three_accountable).
     bool three_on_misses_{};
     bool miss_hold_{};
+    // DCS Control (0098): the work at 2 at the last move up (-1: not
+    // enough samples then); the 3 in force has its excess still to measure;
+    // the excess measured (-1: none yet); the 2 in force came from 3.
+    Nanoseconds work_before_three_{-1};
+    bool excess_pending_{};
+    Nanoseconds three_excess_{-1};
+    bool two_from_three_{};
 };
 
 // DCS Control (0032): the display time a frame of cadence `frames` is told,

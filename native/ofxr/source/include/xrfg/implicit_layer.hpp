@@ -186,6 +186,15 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_cadence_accountable(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0098). `[ofxr] cadence_3x_exit`: adaptive cadence under the
+// balanced and rate preferences leaves 3 on the work less its own excess at 3
+// (measured per scene, at most 4 ms; 0.90 of two periods until measured), and
+// slots missed in the first 300 ms after a return to 2 send nothing back to 3
+// (xrfg::latency::CadenceConfig::three_exit_learned). On unless set to 0 (the
+// rule before: 0.85 of two periods). Read once per session.
+[[nodiscard]] bool read_cadence_3x_exit(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS Control (0081). `[ofxr] release_offset_guard`: at 2X off SteamVR, the
 // release offset is not stepped to where a frame that fits the slots of its
 // cadence would no longer fit them, and is dropped when it is what keeps
