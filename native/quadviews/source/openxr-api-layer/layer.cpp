@@ -801,6 +801,10 @@ namespace openxr_api_layer {
                     dcsvr::SharedDepthImport().ReleaseAll();
                     m_dcsvrThreeViews.Reset();  // DCSVR three views
                     m_dcsvrThreeViewsLeft.Reset();
+                    // DCSVR two layers: the output pass is made again with the next session's device; kept, it held
+                    // the ended session's device.
+                    m_dcsvrTwoLayerConstants.Reset();
+                    m_dcsvrTwoLayerPS.Reset();
                     dcsvr::SharedDepthImport().SetDevice(nullptr);
                     dcsvr::SharedDepthImport().SetRenderThread(0);
                     m_dcsvrDepthViews.clear();
