@@ -153,9 +153,17 @@ constexpr std::size_t diag_vram_index() noexcept {
 constexpr std::size_t kDiagVramIndex = diag_vram_index();
 static_assert(kDiagVramIndex < implicit_layer::kOfxrStartOnlyKeys.size(), "diag_vram is in kOfxrStartOnlyKeys");
 std::atomic<int> g_live_diag_vram{-1};
+// DCS Control (0099): foveated_single_layer, the last of kOfxrStartOnlyKeys.
+constexpr std::size_t kFoveatedSingleLayerIndex = implicit_layer::kOfxrStartOnlyKeys.size() - 1;
+static_assert(implicit_layer::kOfxrStartOnlyKeys[kFoveatedSingleLayerIndex][0] == L'f' &&
+                  implicit_layer::kOfxrStartOnlyKeys[kFoveatedSingleLayerIndex][8] == L'_' &&
+                  implicit_layer::kOfxrStartOnlyKeys[kFoveatedSingleLayerIndex][9] == L's',
+    "foveated_single_layer is the last of kOfxrStartOnlyKeys");
+std::atomic<int> g_live_foveated_single_layer{-1};
 }
 
 int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_acquire); }
+int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
 
 struct LiveIniWatcher::Impl {
     std::filesystem::path directory, ini;
@@ -206,6 +214,17 @@ struct LiveIniWatcher::Impl {
                 bridge_flight_logger().event(BridgeFlightOperation::live_settings, 3,
                     static_cast<std::uint64_t>(diag_vram), static_cast<std::uint64_t>(diag_vram_before), 0);
             }
+            // DCS Control (0099): foveated_single_layer, 1 unless it reads 0
+            // (a missing key: on). live_settings result=4: a= the new value,
+            // b= the old; none for the first read.
+            const std::wstring& single_text = values.start_only[kFoveatedSingleLayerIndex];
+            const int single_layer = single_text.empty() || _wtoi(single_text.c_str()) != 0 ? 1 : 0;
+            const int single_layer_before =
+                g_live_foveated_single_layer.exchange(single_layer, std::memory_order_acq_rel);
+            if (single_layer_before >= 0 && single_layer_before != single_layer) {
+                bridge_flight_logger().event(BridgeFlightOperation::live_settings, 4,
+                    static_cast<std::uint64_t>(single_layer), static_cast<std::uint64_t>(single_layer_before), 0);
+            }
             if (!baseline_known) {
                 baseline = values.start_only;
                 baseline_known = true;
@@ -214,6 +233,7 @@ struct LiveIniWatcher::Impl {
             std::uint32_t differing = 0;
             for (std::size_t i = 0; i < baseline.size(); ++i) {
                 if (i == kDiagVramIndex) continue; // live since 0095
+                if (i == kFoveatedSingleLayerIndex) continue; // live since 0099
                 if (_wcsicmp(baseline[i].c_str(), values.start_only[i].c_str()) != 0) differing |= 1U << i;
             }
             if (differing != start_only_logged) {

@@ -390,6 +390,26 @@ bool read_foveated_layers(const std::filesystem::path& module_directory) noexcep
     return read_ofxr_switch(module_directory, L"foveated_layers", false);
 }
 
+// DCS Control (0099).
+bool read_foveated_single_layer(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"foveated_single_layer", true);
+}
+
+std::uint32_t read_foveated_single_layer_scale(
+    const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return 100;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        const INT value = static_cast<INT>(GetPrivateProfileIntW(
+            L"ofxr", L"foveated_single_layer_scale", 100, ini_path.c_str()));
+        return value < 25 || value > 100 ? 100U : static_cast<std::uint32_t>(value);
+    } catch (...) {
+        return 100;
+    }
+}
+
 std::uint32_t read_foveated_periphery_flow_scale(
     const std::filesystem::path& module_directory) noexcept {
     try {

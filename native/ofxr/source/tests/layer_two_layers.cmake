@@ -39,6 +39,15 @@ file(READ "${BASE_INI}" ini_text)
 set(added "")
 if(TWO)
     string(APPEND added "foveated_layers=1\n")
+    # DCS Control (0099): COMPOSED=1, the foveated single layer
+    # (`foveated_single_layer=1`, XRFG_TEST_TWO_LAYER_COMPOSED: the fake
+    # runtime checks the one composed layer); otherwise the two layers as
+    # before (the key's default is on, so the cases set it off).
+    if(DEFINED COMPOSED)
+        string(APPEND added "foveated_single_layer=1\n")
+    else()
+        string(APPEND added "foveated_single_layer=0\n")
+    endif()
 endif()
 if(DEFINED EXTRA_KEYS)
     foreach(extra_key IN LISTS EXTRA_KEYS)
@@ -59,6 +68,9 @@ if(DEFINED ROLES)
 endif()
 if(DEFINED OPAQUE)
     set(ENV{XRFG_TEST_TWO_LAYER_OPAQUE_FOCUS} "1")
+endif()
+if(DEFINED COMPOSED)
+    set(ENV{XRFG_TEST_TWO_LAYER_COMPOSED} "1")
 endif()
 if(DEFINED SINGLE_SLOW_MS)
     set(ENV{XRFG_TEST_TWO_LAYER_SINGLE} "1")
@@ -89,11 +101,35 @@ list(GET flight_logs 0 flight_log)
 file(STRINGS "${flight_log}" mode_lines REGEX " op=foveated_mode result=")
 set(active 0)
 set(not_applied 0)
+set(single_on 0)
+set(single_off 0)
+set(single_refused 0)
+set(single_made 0)
 foreach(line IN LISTS mode_lines)
     if(line MATCHES " op=foveated_mode result=1 ")
         math(EXPR active "${active} + 1")
     elseif(line MATCHES " op=foveated_mode result=3 ")
         # 0089: a swapchain's role, judged below with ROLES.
+    elseif(line MATCHES " op=foveated_mode result=4 .* a=([0-9]+) ")
+        # 0099: the single layer's state.
+        # A frame the presenter took over before it ran (prepared with its
+        # images released, so not composed: b=2) may precede the first
+        # composition; any refusal after it counts.
+        if(CMAKE_MATCH_1 EQUAL 1)
+            math(EXPR single_on "${single_on} + 1")
+        elseif(CMAKE_MATCH_1 EQUAL 0)
+            math(EXPR single_off "${single_off} + 1")
+        elseif(single_on GREATER 0 OR NOT line MATCHES " b=2 ")
+            math(EXPR single_refused "${single_refused} + 1")
+        endif()
+    elseif(line MATCHES " op=foveated_mode result=5 .* a=([0-9]+) ")
+        if(NOT CMAKE_MATCH_1 EQUAL 0)
+            math(EXPR single_made "${single_made} + 1")
+        else()
+            math(EXPR single_refused "${single_refused} + 1")
+        endif()
+    elseif(line MATCHES " op=foveated_mode result=6 ")
+        # 0099: the composition's GPU time.
     else()
         math(EXPR not_applied "${not_applied} + 1")
     endif()
@@ -108,6 +144,18 @@ elseif(NOT active EQUAL 0 OR NOT not_applied EQUAL 0)
     message(FATAL_ERROR "foveated_mode records without the key: ${mode_lines}")
 endif()
 message(STATUS "Two layers '${scenario}': foveated mode active ${active}, not applied ${not_applied}")
+# DCS Control (0099): composed, the swapchain made once and the state on
+# without a refusal; otherwise never composed.
+if(DEFINED COMPOSED)
+    if(NOT single_made EQUAL 1 OR single_on LESS 1 OR NOT single_refused EQUAL 0)
+        message(FATAL_ERROR
+            "foveated single layer: composed swapchain made ${single_made}, 'composing' records ${single_on}, "
+            "refusals ${single_refused} (1, 1 or more, 0 expected): ${mode_lines}")
+    endif()
+elseif(NOT single_on EQUAL 0 OR NOT single_made EQUAL 0)
+    message(FATAL_ERROR "foveated single layer composed with the key off: ${mode_lines}")
+endif()
+message(STATUS "Two layers '${scenario}': single layer on ${single_on}, off ${single_off}, made ${single_made}")
 
 if(DEFINED ROLES)
     # c = width << 32 | height: the periphery swapchain is 4x4, the focus 8x8.

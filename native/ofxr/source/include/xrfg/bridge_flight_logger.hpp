@@ -849,6 +849,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     new value (0 or 1), b= the old. Each session's panel shows or drops
     //     its VRAM line, and its sampler reads memory or stops, from its next
     //     xrEndFrame (apply_live_diag_vram).
+    //   result=4 (0099), `[ofxr] foveated_single_layer` changed and taken in
+    //     live: a= the new value (0 or 1), b= the old. Each session's presenter
+    //     follows it from its next fresh submission.
     live_settings,
     // Foveated frame generation (`[ofxr] foveated_layers`): the session's
     // state, one record each time it changes (the application's xrEndFrame).
@@ -879,6 +882,21 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     512 (0094) when every projection layer was opaque and the layer
     //     order named the periphery (Quad Views' opaque focus);
     //     c= the swapchain's width << 32 | height.
+    //   result=4 (DCS Control 0099), the foveated single layer's state, on the
+    //     presenter thread, each time it changes: a= 1 composing (the frame
+    //     went down as one opaque projection layer), 0 the two layers as
+    //     before (the key off, live or at the start), 2 not possible for this
+    //     frame (b says why: 1 not a D3D12 session, 2 an image the layer does
+    //     not hold, 3 the composition could not be prepared (composer,
+    //     swapchain or its image), 4 the views do not pair up); b= the reason
+    //     (0 none); c= the composed swapchain's width << 32 | height (0 none
+    //     yet), for b=2 instead the images the frame still held << 32 | 1
+    //     with a binding queue of the layer's own.
+    //   result=5 (0099), the composed swapchain made: a= its format, b= width
+    //     << 32 | height, c= array size << 32 | image count; or refused (a= 0,
+    //     b= the runtime's result).
+    //   result=6 (0099), every 900 compositions: a= how many so far, b= the
+    //     mean GPU time of the last ones in microseconds, c= the largest.
     foveated_mode,
 };
 

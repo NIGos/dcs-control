@@ -342,6 +342,26 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/hud_symbology.hlsl"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/hud_symbology.hlsl"
         VERBATIM)
+    # DCS Control (0099): the foveated single layer's composition
+    # (src/d3d12/foveated_compose.hlsl, D3D12FoveatedComposer).
+    set(XRFG_FOVEATED_COMPOSE_HEADERS
+        "${XRFG_GENERATED_SHADER_DIR}/foveated_compose_vertex_shader.hpp"
+        "${XRFG_GENERATED_SHADER_DIR}/foveated_compose_pixel_shader.hpp")
+    add_custom_command(
+        OUTPUT ${XRFG_FOVEATED_COMPOSE_HEADERS}
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T vs_5_1 /E FoveatedComposeVS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_GENERATED_SHADER_DIR}/foveated_compose_vertex_shader.hpp"
+            /Vn g_xrfg_foveated_compose_vertex_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/foveated_compose.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E FoveatedComposePS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_GENERATED_SHADER_DIR}/foveated_compose_pixel_shader.hpp"
+            /Vn g_xrfg_foveated_compose_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/foveated_compose.hlsl"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/foveated_compose.hlsl"
+        VERBATIM)
     add_custom_command(
         OUTPUT
             "${XRFG_PACK_INPUT_HEADER}"
@@ -514,6 +534,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         src/d3d12/smooth_cursor_templates.cpp
         src/d3d12/cockpit_mask.cpp
         src/d3d12/hud_symbology.cpp # DCS Control (0049)
+        src/d3d12/d3d12_foveated_composer.cpp # DCS Control (0099)
         src/common/dlss_motion_vectors.cpp
         "${XRFG_PACK_INPUT_HEADER}"
         "${XRFG_GAME_MOTION_SYNTHESIZE_PIXEL_HEADER}"
@@ -548,7 +569,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         ${XRFG_COCKPIT_MASK_HEADERS}
         ${XRFG_COCKPIT_DEPTH_HEADERS}
         ${XRFG_DCS_MOTION_HEADERS} # DCS Control (0036)
-        ${XRFG_HUD_SYMBOLOGY_HEADERS}) # DCS Control (0049)
+        ${XRFG_HUD_SYMBOLOGY_HEADERS} # DCS Control (0049)
+        ${XRFG_FOVEATED_COMPOSE_HEADERS}) # DCS Control (0099)
     target_include_directories(xrfg_d3d12_history
         PUBLIC include "${XRFG_VULKAN_INCLUDE_DIR}"
         PRIVATE
@@ -1419,6 +1441,46 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DOPAQUE=1"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
         set_tests_properties(xrfg_layer_two_layers_deep_hold_roles_opaque PROPERTIES TIMEOUT 180)
+        # DCS Control (0099): the foveated single layer (COMPOSED: the layer
+        # composes each frame's two layers into one): the shallow pipeline, the
+        # 2X hold, 3X, adaptive cadence and Quad Views' opaque focus, every
+        # frame checked by the fake runtime (one opaque layer on the composed
+        # swapchain's two slices, alpha 255) besides the scenario's own verdict.
+        set(two_layer_composed_cases
+            "off|dcs|ofxr_bridge_shallow_pipeline.ini|-|-"
+            "2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-"
+            "3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1|-"
+            "auto|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|-|-"
+            "opaque|dcs|ofxr_bridge_shallow_pipeline.ini|-|-DOPAQUE=1")
+        foreach(two_layer_case IN LISTS two_layer_composed_cases)
+            string(REPLACE "|" ";" two_layer_fields "${two_layer_case}")
+            list(GET two_layer_fields 0 two_layer_name)
+            list(GET two_layer_fields 1 two_layer_mode)
+            list(GET two_layer_fields 2 two_layer_ini)
+            list(GET two_layer_fields 3 two_layer_extra)
+            list(GET two_layer_fields 4 two_layer_define)
+            if(two_layer_extra STREQUAL "-")
+                set(two_layer_extra "")
+            endif()
+            if(two_layer_define STREQUAL "-")
+                set(two_layer_define "-DUNUSED=1")
+            endif()
+            set(two_layer_test xrfg_layer_two_layers_deep_hold_composed_${two_layer_name})
+            add_test(
+                NAME ${two_layer_test}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${two_layer_ini}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${two_layer_test}"
+                    "-DMODE=${two_layer_mode}"
+                    "-DTWO=1"
+                    "-DCOMPOSED=1"
+                    "${two_layer_define}"
+                    "-DEXTRA_KEYS=${two_layer_extra}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
+            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 180)
+        endforeach()
         # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
         # in the two-layer shape, where the tree has that patch: the flight
         # that showed the stale offset was a two-layer one.
@@ -1816,6 +1878,21 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 WIN32_LEAN_AND_MEAN)
         endif()
         add_test(NAME xrfg_d3d12_history_tests COMMAND xrfg_d3d12_history_tests)
+        # DCS Control (0099): the foveated single layer's composition on WARP
+        # (both eyes against a CPU reference of the runtime's blend), and its
+        # GPU time at a Pimax flight's sizes on hardware (label bench).
+        add_executable(xrfg_foveated_composer_tests tests/foveated_composer_tests.cpp)
+        target_include_directories(xrfg_foveated_composer_tests PRIVATE include)
+        target_link_libraries(xrfg_foveated_composer_tests PRIVATE xrfg_d3d12_history d3d12 dxgi)
+        target_compile_features(xrfg_foveated_composer_tests PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(xrfg_foveated_composer_tests PRIVATE /W4 /permissive- /EHsc)
+            target_compile_definitions(xrfg_foveated_composer_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        endif()
+        add_test(NAME xrfg_foveated_composer_tests COMMAND xrfg_foveated_composer_tests)
+        add_test(NAME xrfg_d3d12_bench_foveated_compose COMMAND xrfg_foveated_composer_tests)
+        set_tests_properties(xrfg_d3d12_bench_foveated_compose PROPERTIES
+            ENVIRONMENT "XRFG_TEST_FOVEATED_COMPOSE_BENCH=1" LABELS bench TIMEOUT 600 SKIP_RETURN_CODE 77)
         # DCS Control (0057): 0033's xrfg_d3d12_fast_composition is gone with
         # [ofxr] fast_composition. The NVIDIA-only tests below exit with 77
         # without NVIDIA hardware, which ctest shows as skipped.
@@ -2024,6 +2101,11 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_two_layers_deep_hold_arming_single
         xrfg_layer_two_layers_deep_hold_roles
         xrfg_layer_two_layers_deep_hold_roles_opaque
+        xrfg_layer_two_layers_deep_hold_composed_off
+        xrfg_layer_two_layers_deep_hold_composed_2x
+        xrfg_layer_two_layers_deep_hold_composed_3x
+        xrfg_layer_two_layers_deep_hold_composed_auto
+        xrfg_layer_two_layers_deep_hold_composed_opaque
         xrfg_layer_two_layers_deep_hold_release_offset
         xrfg_layer_adaptive_lazy_slot
         xrfg_layer_adaptive_frame_gen_cadence_off

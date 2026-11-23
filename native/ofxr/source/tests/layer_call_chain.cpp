@@ -189,6 +189,17 @@ std::atomic<std::uint32_t> g_two_layer_unfilled_submitted{0};
 // blend flag names no layer: the layer order does); the fake runtime checks
 // the flags and the rectangle of every frame.
 bool g_two_layer_opaque_focus = false;
+// DCS Control (0099): XRFG_TEST_TWO_LAYER_COMPOSED=1, `[ofxr]
+// foveated_single_layer=1`: the layer composes each frame's two layers into
+// one. The fake runtime makes the composed swapchain (any colour swapchain
+// that is neither 4 nor 8 wide, g_composed_swapchain) and checks every frame
+// that names it: one projection layer, no blend flags, both views on its two
+// slices over the whole image, alpha 255 in the image released last; a frame
+// that names it counts as the kind (current or synthetic) of the periphery
+// image the layer released last (the one it composed). A frame with the two
+// layers on private swapchains once composition has begun is counted
+// (g_composed_two_layer_private) and fails the run.
+bool g_two_layer_composed = false;
 std::atomic<int> g_two_layer_creating{0};
 std::atomic<std::uint32_t> g_two_layer_single_submitted{0};
 std::atomic<std::uint32_t> g_two_layer_single_seen{0};
@@ -788,6 +799,24 @@ std::array<ComPtr<ID3D12Resource>, 3> g_current_swapchain_right_images;
 std::array<ComPtr<ID3D12Resource>, 3> g_current_swapchain_right_b_images;
 std::array<ComPtr<ID3D12Resource>, 3> g_synthetic_swapchain_right_images;
 std::array<ComPtr<ID3D12Resource>, 3> g_synthetic_swapchain_right_b_images;
+// DCS Control (0099): the composed swapchain (g_two_layer_composed).
+XrSwapchain g_composed_swapchain = fake_handle<XrSwapchain>(0x31f);
+std::array<ComPtr<ID3D12Resource>, 3> g_composed_images;
+std::atomic<std::uint32_t> g_composed_creates{0};
+std::atomic<std::uint32_t> g_composed_acquires{0};
+std::atomic<int> g_composed_acquired{-1};
+std::atomic<int> g_composed_released{-1};
+std::int32_t g_composed_width = 0;
+std::int32_t g_composed_height = 0;
+std::uint32_t g_composed_array = 0;
+std::atomic<XrSwapchain> g_last_released_periphery{XR_NULL_HANDLE};
+std::atomic<std::uint32_t> g_composed_frames{0};
+std::atomic<std::uint32_t> g_composed_synthetics{0};
+std::atomic<std::uint32_t> g_composed_shape_wrong{0};
+std::atomic<std::uint32_t> g_composed_alpha_checked{0};
+std::atomic<std::uint32_t> g_composed_alpha_wrong{0};
+std::atomic<std::uint32_t> g_composed_two_layer_private{0};
+std::atomic<std::uint32_t> g_composed_two_layer_before{0};
 
 [[nodiscard]] bool is_application_swapchain(XrSwapchain swapchain) {
     return swapchain == g_application_swapchain ||
@@ -1482,7 +1511,11 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
                         g_private_depth_submissions.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
-                const XrSwapchain handle = projection->views[view_index].subImage.swapchain;
+                XrSwapchain handle = projection->views[view_index].subImage.swapchain;
+                // DCS Control (0099): a composed frame is of its periphery image's kind.
+                if (handle == g_composed_swapchain) {
+                    handle = g_last_released_periphery.load(std::memory_order_acquire);
+                }
                 // DCS Control (0034): the second synthetic slot shown.
                 if (handle == g_synthetic_swapchain_b && view_index == 0) {
                     g_synthetic_b_end_frames.fetch_add(1, std::memory_order_relaxed);
@@ -1709,6 +1742,35 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
         if (g_two_layer_mode) {
             g_two_layer_side_creating[side].fetch_sub(1, std::memory_order_acq_rel);
         }
+    }
+    // DCS Control (0099): the composed swapchain, outside every numbering.
+    if (g_two_layer_mode && g_two_layer_composed && create_info != nullptr &&
+        create_info->width != 4 && create_info->width != 8 &&
+        (create_info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) != 0) {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = create_info->width;
+        desc.Height = create_info->height;
+        desc.DepthOrArraySize = static_cast<UINT16>(create_info->arraySize);
+        desc.MipLevels = 1;
+        desc.Format = static_cast<DXGI_FORMAT>(create_info->format);
+        desc.SampleDesc.Count = 1;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        for (auto& image : g_composed_images) {
+            image.Reset();
+            if (!g_device || FAILED(g_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                 D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(image.GetAddressOf())))) {
+                return XR_ERROR_RUNTIME_FAILURE;
+            }
+        }
+        g_composed_width = static_cast<std::int32_t>(create_info->width);
+        g_composed_height = static_cast<std::int32_t>(create_info->height);
+        g_composed_array = create_info->arraySize;
+        g_composed_creates.fetch_add(1, std::memory_order_relaxed);
+        *swapchain = g_composed_swapchain;
+        return XR_SUCCESS;
     }
     // The depth swapchain sits outside the call numbering the private slots
     // are routed by.
@@ -2006,7 +2068,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_enumerate_swapchain_images(
     std::uint32_t image_capacity_input,
     std::uint32_t* image_count_output,
     XrSwapchainImageBaseHeader* images) {
-    if (!is_application_swapchain(swapchain) &&
+    if (swapchain != g_composed_swapchain && // DCS Control (0099)
+        !is_application_swapchain(swapchain) &&
         swapchain != g_application_depth_swapchain &&
         swapchain != g_application_unused_swapchain &&
         !is_current_swapchain(swapchain) &&
@@ -2095,6 +2158,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_enumerate_swapchain_images(
             selected_images = &g_synthetic_swapchain_right_images;
         } else if (swapchain == g_synthetic_swapchain_right_b) {
             selected_images = &g_synthetic_swapchain_right_b_images;
+        } else if (swapchain == g_composed_swapchain) { // DCS Control (0099)
+            selected_images = &g_composed_images;
         }
         d3d12_images[index].texture = (*selected_images)[index].Get();
     }
@@ -2105,6 +2170,11 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
     XrSwapchain swapchain,
     const XrSwapchainImageAcquireInfo*,
     std::uint32_t* index) {
+    if (swapchain == g_composed_swapchain) { // DCS Control (0099)
+        *index = g_composed_acquires.fetch_add(1, std::memory_order_relaxed) % 3U;
+        g_composed_acquired.store(static_cast<int>(*index), std::memory_order_release);
+        return XR_SUCCESS;
+    }
     if (is_current_swapchain(swapchain)) {
         static_cast<void>(current_acquires(swapchain, true)); // DCS Control (0050)
         const std::uint32_t call =
@@ -2164,8 +2234,17 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_swapchain_image(
 XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
     XrSwapchain swapchain,
     const XrSwapchainImageReleaseInfo*) {
+    if (swapchain == g_composed_swapchain) { // DCS Control (0099)
+        g_composed_released.store(g_composed_acquired.load(std::memory_order_acquire), std::memory_order_release);
+        return XR_SUCCESS;
+    }
     if (is_current_swapchain(swapchain) || is_synthetic_swapchain(swapchain)) {
         const bool synthetic = is_synthetic_swapchain(swapchain);
+        // DCS Control (0099): the periphery image released last (4 wide).
+        if (swapchain == g_current_swapchain || swapchain == g_current_swapchain_b ||
+            swapchain == g_synthetic_swapchain || swapchain == g_synthetic_swapchain_b) {
+            g_last_released_periphery.store(swapchain, std::memory_order_release);
+        }
         if (swapchain == g_synthetic_swapchain_right) {
             g_two_layer_synthetic_index[0].store(
                 g_two_layer_synthetic_acquired[0].load(std::memory_order_acquire), std::memory_order_release);
@@ -3213,6 +3292,38 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         return;
     }
     g_two_layer_frames.fetch_add(1, std::memory_order_relaxed);
+    // DCS Control (0099): a composed frame.
+    if (g_two_layer_composed && count == 1 && layers[0]->views != nullptr && layers[0]->viewCount != 0 &&
+        layers[0]->views[0].subImage.swapchain == g_composed_swapchain) {
+        g_composed_frames.fetch_add(1, std::memory_order_relaxed);
+        bool shape_ok = layers[0]->viewCount == 2 && layers[0]->layerFlags == 0 && g_composed_array == 2;
+        for (std::uint32_t view = 0; shape_ok && view < layers[0]->viewCount; ++view) {
+            const XrSwapchainSubImage& sub = layers[0]->views[view].subImage;
+            shape_ok = sub.swapchain == g_composed_swapchain && sub.imageArrayIndex == view &&
+                sub.imageRect.offset.x == 0 && sub.imageRect.offset.y == 0 &&
+                sub.imageRect.extent.width == g_composed_width && sub.imageRect.extent.height == g_composed_height;
+        }
+        if (!shape_ok) {
+            g_composed_shape_wrong.fetch_add(1, std::memory_order_relaxed);
+            g_two_layer_shape_wrong.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (is_synthetic_swapchain(g_last_released_periphery.load(std::memory_order_acquire))) {
+            g_composed_synthetics.fetch_add(1, std::memory_order_relaxed);
+            g_two_layer_synthetics.fetch_add(1, std::memory_order_relaxed);
+        }
+        // No alpha on the submitted layer: the image released last is opaque
+        // (through the runtime's queue, which the composition was put on).
+        const int index = g_composed_released.load(std::memory_order_acquire);
+        std::uint8_t alpha = 0;
+        if (index >= 0 && index < 3 && GetCurrentThreadId() != g_test_application_thread_id &&
+            d3d12_image_first_alpha(g_composed_images[static_cast<std::size_t>(index)].Get(), &alpha)) {
+            g_composed_alpha_checked.fetch_add(1, std::memory_order_relaxed);
+            if (alpha != 255U) {
+                g_composed_alpha_wrong.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        return;
+    }
     // Bugfix round: the frame the application submitted with one layer
     // (g_two_layer_single) passes through as it is.
     if (count == 1 && layers[0]->viewCount == 2 && layers[0]->views != nullptr &&
@@ -3262,6 +3373,12 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         kind(layers[1]->views[1].subImage.swapchain, true) != focus_kind) {
         g_two_layer_shape_wrong.fetch_add(1, std::memory_order_relaxed);
         return;
+    }
+    // DCS Control (0099): the two layers on private swapchains, not composed.
+    if (g_two_layer_composed && periphery_kind > 0) {
+        (g_composed_frames.load(std::memory_order_relaxed) != 0 ? g_composed_two_layer_private
+                                                                : g_composed_two_layer_before)
+            .fetch_add(1, std::memory_order_relaxed);
     }
     // One kind for both layers (the application's images, current copies or
     // synthetics): a frame that showed one layer's synthetic beside the other
@@ -3453,6 +3570,8 @@ int main(int argc, char** argv) {
             GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_UNFILLED_FOCUS", nullptr, 0) != 0; // 0089
         g_two_layer_opaque_focus =
             GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_OPAQUE_FOCUS", nullptr, 0) != 0; // 0094
+        g_two_layer_composed =
+            GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_COMPOSED", nullptr, 0) != 0; // 0099
     }
     const int result = call_chain_main(argc, argv);
     if (!g_two_layer_mode) {
@@ -3493,6 +3612,28 @@ int main(int argc, char** argv) {
     if (overflow != 0 || beside != 0) {
         std::cerr << "two layers: a swapchain was armed twice\n";
         return EXIT_FAILURE;
+    }
+    // DCS Control (0099): the foveated single layer.
+    if (g_two_layer_composed) {
+        std::cout << "two layers composed into one: " << g_composed_frames.load() << " composed frames ("
+                  << g_composed_synthetics.load() << " synthetic), composed swapchain made "
+                  << g_composed_creates.load() << " time(s) at " << g_composed_width << 'x' << g_composed_height
+                  << " x" << g_composed_array << ", shape wrong " << g_composed_shape_wrong.load()
+                  << ", alpha checked " << g_composed_alpha_checked.load() << " not 255 "
+                  << g_composed_alpha_wrong.load() << "; two layers on private swapchains before the first "
+                  << "composed frame " << g_composed_two_layer_before.load() << ", after it "
+                  << g_composed_two_layer_private.load() << '\n';
+        if (result != EXIT_SUCCESS) {
+            return result;
+        }
+        if (frames == 0 || g_composed_frames.load() == 0 || g_composed_synthetics.load() == 0 ||
+            g_composed_creates.load() != 1 || shape != 0 || mixed != 0 || fov != 0 ||
+            g_composed_alpha_checked.load() == 0 || g_composed_alpha_wrong.load() != 0 ||
+            g_composed_two_layer_private.load() != 0) {
+            std::cerr << "two layers composed: validation failed\n";
+            return EXIT_FAILURE;
+        }
+        return EXIT_SUCCESS;
     }
     if (g_two_layer_single && g_two_layer_single_submitted.load() == 0) {
         std::cerr << "two layers: NOT ARMED, no frame fell while private swapchains were being made\n";

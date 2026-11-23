@@ -73,6 +73,11 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // memory reading on or off (an atomic read: no file IO on a frame thread).
 [[nodiscard]] int live_diag_vram() noexcept;
 
+// DCS Control (0099): `[ofxr] foveated_single_layer` as the live watcher last
+// read it (1 also when the key is missing, 0 when it is 0); -1 before any
+// read. Each session's presenter follows it from its next fresh submission.
+[[nodiscard]] int live_foveated_single_layer() noexcept;
+
 // DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
 // (on the xrCreateSession thread), then every 250 ms on a thread of its own:
 // only when the file's time or size changed, and then the [ofxr] section in

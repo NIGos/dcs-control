@@ -261,6 +261,21 @@ struct ConfiguredNvidiaOptions {
 // missing: everything exactly as before. Read once per session.
 [[nodiscard]] bool read_foveated_layers(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0099): `[ofxr] foveated_single_layer` (with foveated_layers):
+// a frame with a periphery and a focus projection layer is composed into one
+// image per eye before the runtime sees it and goes down as ONE opaque
+// projection layer (the runtime then has no layer border to sample across with
+// its chromatic aberration correction, and no focus alpha to blend over its own
+// periphery). 1 (also when the key is missing) on, 0 the two layers as before.
+// Read at the session's start, then followed live (embedded::
+// live_foveated_single_layer).
+[[nodiscard]] bool read_foveated_single_layer(
+    const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0099): `[ofxr] foveated_single_layer_scale`, the composed
+// image's size in percent of the runtime's recommended view size: 25 to 100,
+// 100 when missing or out of range. Read once per session.
+[[nodiscard]] std::uint32_t read_foveated_single_layer_scale(
+    const std::filesystem::path& module_directory) noexcept;
 // Foveated layers. `[ofxr] foveated_periphery_flow_scale` (with
 // foveated_layers): the optical flow's input scale, in percent, for the
 // swapchains of the periphery layer alone: 50, 75 or 100. The periphery image
@@ -453,12 +468,14 @@ private:
 // `start_only` holds the raw text of kOfxrStartOnlyKeys, in order (empty:
 // the key is missing), so a change of one can be logged and left for the
 // next launch.
-inline constexpr std::array<const wchar_t*, 17> kOfxrStartOnlyKeys{
+// DCS Control (0099): foveated_single_layer last, read here to be followed
+// live (as diag_vram, it is never reported as a start-only change).
+inline constexpr std::array<const wchar_t*, 18> kOfxrStartOnlyKeys{
     L"enabled", L"backend", L"motion_vectors", L"d3d11_bridge",
     L"deep_pipeline", L"pipelined_deep_hold", L"async_arm",
     L"adaptive_cadence", L"hud_symbology", L"cockpit_mask", L"cockpit_depth",
     L"dcs_motion", L"smooth_cursor", L"cursor_templates", L"diag_vram",
-    L"visibility_mask", L"parallel_eye_synthesis"};
+    L"visibility_mask", L"parallel_eye_synthesis", L"foveated_single_layer"};
 struct OfxrSectionValues {
     bool found{};
     ConfiguredNvidiaOptions nvidia{};

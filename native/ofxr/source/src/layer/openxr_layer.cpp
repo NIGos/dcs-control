@@ -1,5 +1,6 @@
 #include "xrfg/d3d12_history.hpp"
 #include "xrfg/d3d12_frame_synthesizer.hpp"
+#include "xrfg/d3d12_foveated_composer.hpp" // DCS Control (0099)
 #include "xrfg/dlss_motion_vectors.hpp"
 #include "xrfg/d3d11_bridge.hpp"
 #include "xrfg/d3d11_d3d12_interop.hpp"
@@ -1888,6 +1889,31 @@ struct SessionState {
     // (note_foveated_mode): 0 nothing yet, else result in bits 0-7 and the
     // reason in bits 8-15. The application's xrEndFrame only.
     std::uint32_t foveated_mode_logged{};
+    // DCS Control (0099): the foveated single layer
+    // (compose_foveated_single_layer). `[ofxr] foveated_single_layer` as the
+    // session started (then embedded::live_foveated_single_layer) and
+    // `foveated_single_layer_scale`; the runtime's recommended view size for
+    // the composed image (0: not known). The rest is the presenter thread's
+    // own, and the session's teardown's once the presenter has stopped.
+    bool foveated_single_layer_start{true};
+    std::uint32_t foveated_single_layer_scale{100};
+    std::uint32_t recommended_view_width{};
+    std::uint32_t recommended_view_height{};
+    std::unique_ptr<xrfg::D3D12FoveatedComposer> foveated_composer;
+    std::atomic<bool> foveated_composer_failed{false}; // read by the frame path too
+    XrSwapchain composed_swapchain{XR_NULL_HANDLE};
+    std::vector<XrSwapchain> retired_composed_swapchains;
+    std::vector<ID3D12Resource*> composed_images;
+    std::uint32_t composed_width{};
+    std::uint32_t composed_height{};
+    std::uint32_t composed_array_size{};
+    std::int64_t composed_format{};
+    // The last foveated_mode result=4 record: a | b << 8 (UINT32_MAX: none).
+    std::uint32_t composed_logged{UINT32_MAX};
+    std::uint64_t composed_frames{};
+    std::uint64_t composed_gpu_sum_us{};
+    std::uint64_t composed_gpu_max_us{};
+    std::uint64_t composed_gpu_count{};
     std::filesystem::path cursor_templates_directory;
     std::mutex cursor_templates_mutex;
     std::optional<xrfg::CursorTemplateSet> cursor_templates;
@@ -6714,6 +6740,33 @@ XrResult layer_create_session_impl(
             state->foveated_link = std::make_shared<xrfg::D3D12FoveatedLink>();
         } catch (...) {
         }
+        // DCS Control (0099): the foveated single layer, and the size of the
+        // image it composes: the runtime's recommended stereo view (what an
+        // application that composes the two itself, Quad Views without
+        // dcsvr_two_layers, renders), scaled by the ini.
+        state->foveated_single_layer_start =
+            xrfg::implicit_layer::read_foveated_single_layer(current_layer_directory());
+        state->foveated_single_layer_scale =
+            xrfg::implicit_layer::read_foveated_single_layer_scale(current_layer_directory());
+        try {
+            PFN_xrEnumerateViewConfigurationViews enumerate_views = nullptr;
+            if (create_info != nullptr && dispatch->get_instance_proc_addr != nullptr &&
+                XR_SUCCEEDED(dispatch->get_instance_proc_addr(instance, "xrEnumerateViewConfigurationViews",
+                    reinterpret_cast<PFN_xrVoidFunction*>(&enumerate_views))) &&
+                enumerate_views != nullptr) {
+                std::uint32_t count = 0;
+                if (XR_SUCCEEDED(enumerate_views(instance, create_info->systemId,
+                        XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &count, nullptr)) && count != 0) {
+                    std::vector<XrViewConfigurationView> views(count, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
+                    if (XR_SUCCEEDED(enumerate_views(instance, create_info->systemId,
+                            XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, count, &count, views.data()))) {
+                        state->recommended_view_width = views[0].recommendedImageRectWidth;
+                        state->recommended_view_height = views[0].recommendedImageRectHeight;
+                    }
+                }
+            }
+        } catch (...) {
+        }
     }
     {
         xrfg::latency::AdaptiveConfig adaptive_config{};
@@ -7194,6 +7247,21 @@ XrResult layer_destroy_session_impl(XrSession session) {
         destroy_frame_generation_swapchains(swapchain_state);
     }
     drain_binding_queue(state.get());
+    // DCS Control (0099): the foveated single layer's composer and swapchains
+    // (the presenter, their only user, has stopped).
+    if (state->foveated_composer) {
+        static_cast<void>(state->foveated_composer->wait_idle());
+        state->foveated_composer.reset();
+    }
+    state->retired_composed_swapchains.push_back(state->composed_swapchain);
+    for (const XrSwapchain composed : state->retired_composed_swapchains) {
+        if (composed != XR_NULL_HANDLE && state->dispatch->destroy_swapchain != nullptr) {
+            static_cast<void>(state->dispatch->destroy_swapchain(composed));
+        }
+    }
+    state->retired_composed_swapchains.clear();
+    state->composed_swapchain = XR_NULL_HANDLE;
+    state->composed_images.clear();
 
     const XrResult result = state->dispatch->destroy_session(session);
     if (XR_SUCCEEDED(result)) {
@@ -9768,6 +9836,11 @@ struct GeneratedFrameEndInfo {
     // DCS Control (0063): the resync offset its application frame was told
     // with (PendingApplicationFrame::resync_periods).
     std::int64_t cadence_resync_periods{};
+    // DCS Control (0099): under `[ofxr] foveated_layers`, a frame of exactly
+    // two projection layers: which of `projections` is the periphery
+    // (foveated_periphery_layer); -1 otherwise. The presenter composes the two
+    // into one (compose_foveated_single_layer) and the frame then has one.
+    std::int32_t foveated_periphery_projection{-1};
 };
 
 // Whether every output a synthetic names has been written. A fence that
@@ -9812,6 +9885,379 @@ void run_private_releases(
         }
     }
     releases.clear();
+}
+
+// DCS Control (0099): the foveated single layer.
+//
+// Under `[ofxr] foveated_layers` the application (Quad Views' two-layer mode)
+// hands over a periphery and a focus projection layer per eye, and the layer
+// synthesizes each on its own. Handed to the runtime as two layers, the runtime
+// composes them with per-layer distortion: its chromatic aberration correction
+// samples red and blue across the focus layer's border (the warm line around
+// the focus area, flights of 2026-11-22) and, wherever the focus alpha is below
+// 1, it shows its own periphery layer under the focus, which on some frames is
+// not the one the focus was composed against (the flickering focus rectangle,
+// 2026-11-23). No alpha choice removes both (0024 opaque: the line; 0031 ramp:
+// the flicker). So the frame is composed here, immediately before it goes
+// down: both layers' images (still held by the layer: their release follows)
+// are drawn into one image per eye at the periphery's field of view and the
+// runtime's recommended size, with the blend the runtime would have made
+// (xrfg::D3D12FoveatedComposer, foveated_compose.hlsl), and the frame names
+// that image as ONE opaque projection layer with the periphery's poses and
+// fields of view. Real and generated frames alike: every fresh submission of
+// the presenter passes here. A repeat names the composed swapchain again,
+// which shows its image released last: that of the frame it repeats (every
+// repeat is of the last fresh submission, and each fresh submission composes
+// right before it goes down).
+//
+// Returns whether the frame was rewritten; when not, it goes down as it came
+// (two layers). Presenter thread only.
+[[nodiscard]] bool foveated_single_layer_enabled(const SessionState& session) noexcept {
+    const int live = xrfg::embedded::live_foveated_single_layer();
+    return live >= 0 ? live != 0 : session.foveated_single_layer_start;
+}
+
+void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t reason,
+    std::uint64_t detail = UINT64_MAX) noexcept {
+    const std::uint32_t logged = state | (reason << 8);
+    if (session.composed_logged == logged) {
+        return;
+    }
+    session.composed_logged = logged;
+    xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 4, state, reason,
+        detail != UINT64_MAX ? detail
+                             : (static_cast<std::uint64_t>(session.composed_width) << 32) | session.composed_height);
+}
+
+// The D3D12 texture of `handle`'s image `index` (nullptr: none).
+[[nodiscard]] ID3D12Resource* d3d12_swapchain_image(
+    SessionState& session, XrSwapchain handle, std::uint32_t index) noexcept {
+    try {
+        const auto& dispatch = session.dispatch;
+        if (!dispatch || dispatch->enumerate_swapchain_images == nullptr || handle == XR_NULL_HANDLE) {
+            return nullptr;
+        }
+        std::uint32_t count = 0;
+        if (XR_FAILED(dispatch->enumerate_swapchain_images(handle, 0, &count, nullptr)) || index >= count) {
+            return nullptr;
+        }
+        std::vector<XrSwapchainImageD3D12KHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
+        if (XR_FAILED(dispatch->enumerate_swapchain_images(handle, count, &count,
+                reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()))) ||
+            index >= count) {
+            return nullptr;
+        }
+        return images[index].texture;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+// The composed swapchain for `format` and `array_size` views, made on first
+// use (and again if the format or view count ever changes: the old one is
+// left to the session's end, a repeat may still name it).
+[[nodiscard]] bool ensure_composed_swapchain(
+    SessionState& session, std::int64_t format, std::uint32_t array_size,
+    std::uint32_t width, std::uint32_t height) noexcept {
+    try {
+        if (session.composed_swapchain != XR_NULL_HANDLE && session.composed_format == format &&
+            session.composed_array_size == array_size) {
+            return true;
+        }
+        const auto& dispatch = session.dispatch;
+        if (!dispatch || dispatch->create_swapchain == nullptr) {
+            return false;
+        }
+        XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        info.format = format;
+        info.sampleCount = 1;
+        info.width = width;
+        info.height = height;
+        info.faceCount = 1;
+        info.arraySize = array_size;
+        info.mipCount = 1;
+        XrSwapchain handle = XR_NULL_HANDLE;
+        const XrResult result = with_runtime_entry(&session, [&] {
+            return dispatch->create_swapchain(session.handle, &info, &handle);
+        });
+        if (XR_FAILED(result) || handle == XR_NULL_HANDLE) {
+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 5, 0,
+                static_cast<std::uint64_t>(static_cast<std::int64_t>(result)), 0);
+            return false;
+        }
+        std::uint32_t count = 0;
+        std::vector<XrSwapchainImageD3D12KHR> images;
+        if (XR_SUCCEEDED(dispatch->enumerate_swapchain_images(handle, 0, &count, nullptr)) && count != 0) {
+            images.assign(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
+            if (XR_FAILED(dispatch->enumerate_swapchain_images(handle, count, &count,
+                    reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())))) {
+                images.clear();
+            }
+        }
+        if (images.empty() || std::any_of(images.begin(), images.end(),
+                                  [](const XrSwapchainImageD3D12KHR& image) { return image.texture == nullptr; })) {
+            static_cast<void>(dispatch->destroy_swapchain(handle));
+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 5, 0, 0, 1);
+            return false;
+        }
+        // An earlier one (another format) stays alive until the session ends.
+        if (session.composed_swapchain != XR_NULL_HANDLE) {
+            session.retired_composed_swapchains.push_back(session.composed_swapchain);
+        }
+        session.composed_swapchain = handle;
+        session.composed_images.clear();
+        for (const auto& image : images) {
+            session.composed_images.push_back(image.texture);
+        }
+        session.composed_width = width;
+        session.composed_height = height;
+        session.composed_array_size = array_size;
+        session.composed_format = format;
+        note_private_image(handle, 0, true); // the submission log's image table
+        xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 5,
+            static_cast<std::uint64_t>(format), (static_cast<std::uint64_t>(width) << 32) | height,
+            (static_cast<std::uint64_t>(array_size) << 32) | images.size());
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+// The composed image's size: the runtime's recommended view size (times
+// `foveated_single_layer_scale`); without one, the periphery's field of view
+// at the focus layer's pixel density, never smaller than the periphery image,
+// at most 8192 a side.
+[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> composed_size(
+    const SessionState& session, const XrCompositionLayerProjectionView& periphery,
+    const XrCompositionLayerProjectionView& focus) noexcept {
+    const double scale = session.foveated_single_layer_scale / 100.0;
+    if (session.recommended_view_width != 0 && session.recommended_view_height != 0) {
+        return {std::max<std::uint32_t>(16U, static_cast<std::uint32_t>(std::lround(session.recommended_view_width * scale))),
+            std::max<std::uint32_t>(16U, static_cast<std::uint32_t>(std::lround(session.recommended_view_height * scale)))};
+    }
+    const auto span = [](float low, float high) { return std::tan(high) - std::tan(low); };
+    const double px = span(periphery.fov.angleLeft, periphery.fov.angleRight);
+    const double py = span(periphery.fov.angleDown, periphery.fov.angleUp);
+    const double fx = span(focus.fov.angleLeft, focus.fov.angleRight);
+    const double fy = span(focus.fov.angleDown, focus.fov.angleUp);
+    const auto side = [&](double periphery_span, double focus_span, std::int32_t focus_pixels, std::int32_t periphery_pixels) {
+        double pixels = focus_span > 1.0e-6 && std::isfinite(focus_span) ? periphery_span / focus_span * focus_pixels : 0.0;
+        pixels = std::clamp(pixels * scale, static_cast<double>(std::max(periphery_pixels, 16)), 8192.0);
+        return static_cast<std::uint32_t>(std::lround(pixels));
+    };
+    return {side(px, fx, focus.subImage.imageRect.extent.width, periphery.subImage.imageRect.extent.width),
+        side(py, fy, focus.subImage.imageRect.extent.height, periphery.subImage.imageRect.extent.height)};
+}
+
+[[nodiscard]] bool compose_foveated_single_layer(
+    SessionState& session,
+    GeneratedFrameEndInfo& frame,
+    const std::vector<PendingPrivateRelease>& releases) noexcept {
+    try {
+        if (!session.foveated_layers || frame.foveated_periphery_projection < 0 ||
+            frame.projections.size() != 2) {
+            return false;
+        }
+        if (!foveated_single_layer_enabled(session)) {
+            note_single_layer(session, 0, 0);
+            return false;
+        }
+        if (session.graphics_binding != SessionGraphicsBinding::d3d12 || !session.d3d12_device ||
+            runtime_queue(session) == nullptr) {
+            note_single_layer(session, 2, 1);
+            return false;
+        }
+        if (session.foveated_composer_failed) {
+            note_single_layer(session, 2, 3);
+            return false;
+        }
+        const std::size_t periphery_index = static_cast<std::size_t>(frame.foveated_periphery_projection);
+        if (periphery_index > 1) {
+            return false;
+        }
+        const std::size_t focus_index = 1 - periphery_index;
+        ProjectionLayerCopy& periphery = frame.projections[periphery_index];
+        const ProjectionLayerCopy& focus = frame.projections[focus_index];
+        const std::size_t view_count = periphery.views.size();
+        if (view_count == 0 || view_count > 2 || focus.views.size() != view_count) {
+            note_single_layer(session, 2, 4);
+            return false;
+        }
+        // Each view's image: the one the layer holds for this frame (left
+        // acquired for this hand-over).
+        const auto held = [&](XrSwapchain handle) -> const PendingPrivateRelease* {
+            for (const auto& pending : releases) {
+                if (pending.image != nullptr && pending.image->handle == handle &&
+                    pending.image->phase != PrivateOwnershipPhase::idle) {
+                    return &pending;
+                }
+            }
+            return nullptr;
+        };
+        std::array<xrfg::D3D12FoveatedComposeView, 2> views{};
+        std::int64_t format = 0;
+        const auto tangents = [](const XrFovf& fov) {
+            return std::array<float, 4>{std::tan(fov.angleLeft), std::tan(fov.angleRight), std::tan(fov.angleUp),
+                std::tan(fov.angleDown)};
+        };
+        const auto source = [&](const XrCompositionLayerProjectionView& view, xrfg::D3D12FoveatedComposeSource* out,
+                                std::int64_t* private_format) {
+            const PendingPrivateRelease* pending = held(view.subImage.swapchain);
+            if (pending == nullptr) {
+                return false;
+            }
+            out->resource = d3d12_swapchain_image(session, view.subImage.swapchain, pending->image->acquired_index);
+            if (out->resource == nullptr) {
+                return false;
+            }
+            if (private_format != nullptr && pending->generation) {
+                *private_format = pending->generation->private_info.format;
+            }
+            out->array_slice = view.subImage.imageArrayIndex;
+            out->x = view.subImage.imageRect.offset.x;
+            out->y = view.subImage.imageRect.offset.y;
+            out->width = static_cast<std::uint32_t>(std::max(view.subImage.imageRect.extent.width, 0));
+            out->height = static_cast<std::uint32_t>(std::max(view.subImage.imageRect.extent.height, 0));
+            out->tangents = tangents(view.fov);
+            out->orientation = {view.pose.orientation.x, view.pose.orientation.y, view.pose.orientation.z,
+                view.pose.orientation.w};
+            return out->width != 0 && out->height != 0;
+        };
+        const XrCompositionLayerFlags focus_flags = focus.layer.layerFlags;
+        const auto alpha = (focus_flags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) == 0
+            ? xrfg::D3D12FoveatedFocusAlpha::opaque
+            : (focus_flags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT) != 0
+            ? xrfg::D3D12FoveatedFocusAlpha::unpremultiplied
+            : xrfg::D3D12FoveatedFocusAlpha::premultiplied;
+        for (std::size_t v = 0; v < view_count; ++v) {
+            if (!source(periphery.views[v], &views[v].periphery, &format) ||
+                !source(focus.views[v], &views[v].focus, nullptr)) {
+                note_single_layer(session, 2, 2,
+                    (static_cast<std::uint64_t>(releases.size()) << 32) | (session.binding_queue ? 1U : 0U));
+                return false;
+            }
+            views[v].alpha = alpha;
+            views[v].target_slice = static_cast<std::uint32_t>(v);
+        }
+        if (format == 0) {
+            note_single_layer(session, 2, 2);
+            return false;
+        }
+        if (!session.foveated_composer) {
+            auto composer = std::make_unique<xrfg::D3D12FoveatedComposer>();
+            if (FAILED(composer->initialize(session.d3d12_device.Get()))) {
+                session.foveated_composer_failed = true;
+                note_single_layer(session, 2, 3);
+                return false;
+            }
+            session.foveated_composer = std::move(composer);
+        }
+        const auto [width, height] = composed_size(session, periphery.views[0], focus.views[0]);
+        if (!ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(view_count),
+                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_width : width,
+                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_height : height)) {
+            session.foveated_composer_failed = true;
+            note_single_layer(session, 2, 3);
+            return false;
+        }
+        const auto& dispatch = session.dispatch;
+        const XrSwapchain composed = session.composed_swapchain;
+        std::uint32_t index = 0;
+        XrSwapchainImageAcquireInfo acquire_info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        if (XR_FAILED(with_runtime_entry(&session, [&] {
+                return dispatch->acquire_swapchain_image(composed, &acquire_info, &index);
+            })) || index >= session.composed_images.size()) {
+            session.foveated_composer_failed = true;
+            note_single_layer(session, 2, 3);
+            return false;
+        }
+        XrSwapchainImageWaitInfo wait_info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wait_info.timeout = 500'000'000; // 500 ms: the runtime gives an image back within a frame
+        const XrResult waited = with_runtime_entry(&session, [&] {
+            return dispatch->wait_swapchain_image(composed, &wait_info);
+        });
+        if (waited != XR_SUCCESS) {
+            // Still acquired and not waited for: it cannot be released, so the
+            // swapchain is out of use for the session.
+            session.foveated_composer_failed = true;
+            note_single_layer(session, 2, 3);
+            return false;
+        }
+        note_private_image(composed, index, false);
+        // The synthesis of every image read here before the composition, on
+        // the runtime's queue (run_private_releases joins them again for the
+        // release: a second wait for a value already waited for).
+        ID3D12CommandQueue* queue = runtime_queue(session);
+        if (session.d3d12_synthesis_queue) {
+            for (const auto& pending : releases) {
+                if (pending.generation && pending.generation->synthesizer) {
+                    static_cast<void>(pending.generation->synthesizer->synchronize_consumer_queue(queue, pending.ticket));
+                }
+            }
+        }
+        const HRESULT composed_result = session.foveated_composer->compose(queue,
+            {session.composed_images[index], session.composed_width, session.composed_height},
+            std::span<const xrfg::D3D12FoveatedComposeView>(views.data(), view_count));
+        XrSwapchainImageReleaseInfo release_info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        const XrResult released = with_runtime_entry(&session, [&] {
+            return dispatch->release_swapchain_image(composed, &release_info);
+        });
+        if (FAILED(composed_result) || XR_FAILED(released)) {
+            // The image went back unwritten: this frame and every later one go
+            // down as two layers, so no repeat names it.
+            session.foveated_composer_failed = true;
+            note_single_layer(session, 2, 3);
+            return false;
+        }
+        // The frame now: the periphery's projection layer on the composed
+        // swapchain, the focus layer gone.
+        for (std::size_t v = 0; v < view_count; ++v) {
+            XrSwapchainSubImage& sub_image = periphery.views[v].subImage;
+            sub_image.swapchain = composed;
+            sub_image.imageRect = {{0, 0},
+                {static_cast<std::int32_t>(session.composed_width), static_cast<std::int32_t>(session.composed_height)}};
+            sub_image.imageArrayIndex = static_cast<std::uint32_t>(v);
+        }
+        const std::uint32_t focus_layer_index = frame.projections[focus_index].layer_index;
+        std::vector<const XrCompositionLayerBaseHeader*> pointers;
+        pointers.reserve(frame.layer_pointers.size());
+        for (std::size_t i = 0; i < frame.layer_pointers.size(); ++i) {
+            if (i != focus_layer_index) {
+                pointers.push_back(frame.layer_pointers[i]);
+            }
+        }
+        frame.projections.erase(frame.projections.begin() + static_cast<std::ptrdiff_t>(focus_index));
+        ProjectionLayerCopy& kept = frame.projections.front();
+        if (kept.layer_index > focus_layer_index) {
+            --kept.layer_index;
+        }
+        kept.layer.views = kept.views.data();
+        pointers[kept.layer_index] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&kept.layer);
+        frame.layer_pointers = std::move(pointers);
+        frame.info.layerCount = static_cast<std::uint32_t>(frame.layer_pointers.size());
+        frame.info.layers = frame.layer_pointers.data();
+        frame.foveated_periphery_projection = -1;
+        ++session.composed_frames;
+        note_single_layer(session, 1, 0);
+        xrfg::D3D12FoveatedComposeTiming timing{};
+        while (session.foveated_composer->consume_gpu_timing(&timing) == S_OK) {
+            session.composed_gpu_sum_us += timing.microseconds;
+            session.composed_gpu_max_us = std::max(session.composed_gpu_max_us, timing.microseconds);
+            ++session.composed_gpu_count;
+        }
+        if (session.composed_frames % 900 == 0 && session.composed_gpu_count != 0) {
+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 6,
+                session.composed_frames, session.composed_gpu_sum_us / session.composed_gpu_count,
+                session.composed_gpu_max_us);
+            session.composed_gpu_sum_us = 0;
+            session.composed_gpu_max_us = 0;
+            session.composed_gpu_count = 0;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 // Whatever was deferred for a frame and did not end up in a frame the
@@ -12237,6 +12683,12 @@ void continuous_presenter_main(
             // Never for a repeat - its images were released when it first
             // went down, and the slot may have been reacquired since.
             if (request && request->owned_frame) {
+                // DCS Control (0099): the foveated single layer, while the
+                // frame's images are still the layer's.
+                if (request->owned_frame->foveated_periphery_projection >= 0) {
+                    static_cast<void>(compose_foveated_single_layer(
+                        *state, *request->owned_frame, request->owned_frame->pending_releases));
+                }
                 const bool joined =
                     !request->owned_frame->pending_releases.empty() &&
                     state->d3d12_synthesis_queue != nullptr;
@@ -19690,7 +20142,15 @@ XrResult layer_end_frame_impl(
         // prepare_frame_generation. The shallow pipeline admits the next
         // pair while this one's real frame is still to be handed over, so
         // joined here that pair's synthesis wait would sit in front of it.
-        use_continuous_presenter && state->binding_queue != nullptr);
+        // DCS Control (0099): and on a D3D12 binding without that queue when
+        // the presenter composes the frame's two layers into one: it reads
+        // the images just before they are released (the application's
+        // queue then carries the join and the release, from the presenter).
+        use_continuous_presenter &&
+            (state->binding_queue != nullptr ||
+             (state->foveated_layers && current_snapshot.layers.size() == 2 &&
+              state->graphics_binding == SessionGraphicsBinding::d3d12 &&
+              !state->foveated_composer_failed && foveated_single_layer_enabled(*state))));
     // Collected before anything below can reset `prepared`, so every image
     // left acquired is accounted for on every path out of this call.
     PrivateReleaseBatch synthetic_releases;
@@ -19849,6 +20309,15 @@ XrResult layer_end_frame_impl(
         clear_generation_continuity(state);
     }
 
+    // DCS Control (0099): the periphery among the frame's two projection
+    // layers, for the presenter's single-layer composition (the projections
+    // are built in the snapshot's order).
+    if (state->foveated_layers && current_snapshot.layers.size() == 2) {
+        const auto periphery = static_cast<std::int32_t>(foveated_periphery_layer(current_snapshot));
+        first_generated.foveated_periphery_projection = periphery;
+        current_generated.foveated_periphery_projection = periphery;
+        extra_generated.foveated_periphery_projection = periphery;
+    }
     // DCS Control (0050): the frame whose capture wrote these images.
     first_generated.capture_epoch = frame_capture_epoch;
     current_generated.capture_epoch = frame_capture_epoch;
