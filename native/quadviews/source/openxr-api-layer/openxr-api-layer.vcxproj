@@ -559,6 +559,17 @@ for /f "usebackq delims== tokens=1,2" %%G in ("$(SolutionDir)\version.info") do 
     </FxCompile>
   </ItemGroup>
   <ItemGroup>
+    <FxCompile Include="dcsvr_bandmatch_cs.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <VariableName>g_%(Filename)</VariableName>
+      <HeaderFileOutput>$(IntDir)%(Filename).h</HeaderFileOutput>
+      <ObjectFileOutput>
+      </ObjectFileOutput>
+    </FxCompile>
+    <ClInclude Include="dcsvr_bandmatch.h" />
+  </ItemGroup>
+  <ItemGroup>
     <ResourceCompile Include="resource.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
