@@ -1914,6 +1914,15 @@ struct SessionState {
     std::uint64_t composed_gpu_sum_us{};
     std::uint64_t composed_gpu_max_us{};
     std::uint64_t composed_gpu_count{};
+    // DCS Control (0101): compositions refused for a reason that passes (the
+    // composer's slot wait, a refused call): that frame went down as two
+    // layers and the next one composes again. Counted for the log's detail.
+    std::uint64_t composed_refusals{};
+    // DCS Control (0101): tests only (XRFG_TEST_FOVEATED_COMPOSE_REFUSALS=<n>,
+    // read at the session's creation): compositions 10 to 10 + n - 1 are
+    // refused as a timed-out slot wait would be.
+    std::uint32_t test_compose_refusals{};
+    std::uint64_t composed_attempts{};
     std::filesystem::path cursor_templates_directory;
     std::mutex cursor_templates_mutex;
     std::optional<xrfg::CursorTemplateSet> cursor_templates;
@@ -6995,6 +7004,13 @@ XrResult layer_create_session_impl(
     // test_leader_unwritten.
     state->test_leader_unwritten =
         GetEnvironmentVariableW(L"XRFG_TEST_LEADER_UNWRITTEN", nullptr, 0) != 0;
+    {
+        // DCS Control (0101): see SessionState::test_compose_refusals.
+        wchar_t refusals[16]{};
+        if (GetEnvironmentVariableW(L"XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, 16) != 0) {
+            state->test_compose_refusals = static_cast<std::uint32_t>(std::max(0, _wtoi(refusals)));
+        }
+    }
     state->cadence_accountable_enabled = !dispatch->steamvr_runtime &&
         xrfg::implicit_layer::read_cadence_accountable(current_layer_directory());
     // DCS Control (0034): adaptive at the shallow depth, starting in 2X, on a
@@ -10196,18 +10212,36 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
                 }
             }
         }
-        const HRESULT composed_result = session.foveated_composer->compose(queue,
-            {session.composed_images[index], session.composed_width, session.composed_height},
-            std::span<const xrfg::D3D12FoveatedComposeView>(views.data(), view_count));
+        const std::uint64_t attempt = session.composed_attempts++;
+        const HRESULT composed_result =
+            attempt >= 10 && attempt < 10 + static_cast<std::uint64_t>(session.test_compose_refusals)
+            ? HRESULT_FROM_WIN32(WAIT_TIMEOUT) // DCS Control (0101): tests only
+            : session.foveated_composer->compose(queue,
+                  {session.composed_images[index], session.composed_width, session.composed_height},
+                  std::span<const xrfg::D3D12FoveatedComposeView>(views.data(), view_count));
         XrSwapchainImageReleaseInfo release_info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         const XrResult released = with_runtime_entry(&session, [&] {
             return dispatch->release_swapchain_image(composed, &release_info);
         });
-        if (FAILED(composed_result) || XR_FAILED(released)) {
-            // The image went back unwritten: this frame and every later one go
-            // down as two layers, so no repeat names it.
+        if (XR_FAILED(released)) {
+            // The image may still be acquired: the swapchain is out of use for
+            // the session, every later frame goes down as two layers.
             session.foveated_composer_failed = true;
             note_single_layer(session, 2, 3);
+            return false;
+        }
+        if (FAILED(composed_result)) {
+            // DCS Control (0101): a refusal that passes (a slot still on the
+            // GPU past the composer's 250 ms wait after a stall, a refused
+            // call). The image went back unwritten, but this frame does not
+            // name it: it goes down as its two layers, and so does a repeat of
+            // it. The next fresh submission composes again (it acquires the
+            // next image and writes it before naming it). Logged when the
+            // state changes (result=4 a=2 b=5, c the refusals so far), so a
+            // run of refusals is one record and the return to composing one
+            // more. 0099 latched the single layer off for the session here.
+            ++session.composed_refusals;
+            note_single_layer(session, 2, 5, session.composed_refusals);
             return false;
         }
         // The frame now: the periphery's projection layer on the composed

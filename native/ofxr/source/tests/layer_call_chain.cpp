@@ -817,6 +817,14 @@ std::atomic<std::uint32_t> g_composed_alpha_checked{0};
 std::atomic<std::uint32_t> g_composed_alpha_wrong{0};
 std::atomic<std::uint32_t> g_composed_two_layer_private{0};
 std::atomic<std::uint32_t> g_composed_two_layer_before{0};
+// DCS Control (0101): XRFG_TEST_FOVEATED_COMPOSE_REFUSALS=<n> (read by the
+// layer too: its compositions 10 to 10 + n - 1 are refused as a timed-out slot
+// wait). Those frames go down as their two layers (counted in
+// g_composed_two_layer_private, allowed then), and composing must come back
+// after them (g_composed_after_two_layer): a refusal that passes no longer
+// turns the single layer off for the session.
+std::uint32_t g_composed_refusals_expected = 0;
+std::atomic<std::uint32_t> g_composed_after_two_layer{0};
 
 [[nodiscard]] bool is_application_swapchain(XrSwapchain swapchain) {
     return swapchain == g_application_swapchain ||
@@ -3296,6 +3304,9 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
     if (g_two_layer_composed && count == 1 && layers[0]->views != nullptr && layers[0]->viewCount != 0 &&
         layers[0]->views[0].subImage.swapchain == g_composed_swapchain) {
         g_composed_frames.fetch_add(1, std::memory_order_relaxed);
+        if (g_composed_two_layer_private.load(std::memory_order_relaxed) != 0) {
+            g_composed_after_two_layer.fetch_add(1, std::memory_order_relaxed); // 0101
+        }
         bool shape_ok = layers[0]->viewCount == 2 && layers[0]->layerFlags == 0 && g_composed_array == 2;
         for (std::uint32_t view = 0; shape_ok && view < layers[0]->viewCount; ++view) {
             const XrSwapchainSubImage& sub = layers[0]->views[view].subImage;
@@ -3572,6 +3583,12 @@ int main(int argc, char** argv) {
             GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_OPAQUE_FOCUS", nullptr, 0) != 0; // 0094
         g_two_layer_composed =
             GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_COMPOSED", nullptr, 0) != 0; // 0099
+        {
+            char refusals[16]{};
+            if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
+                g_composed_refusals_expected = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals))); // 0101
+            }
+        }
     }
     const int result = call_chain_main(argc, argv);
     if (!g_two_layer_mode) {
@@ -3622,14 +3639,22 @@ int main(int argc, char** argv) {
                   << ", alpha checked " << g_composed_alpha_checked.load() << " not 255 "
                   << g_composed_alpha_wrong.load() << "; two layers on private swapchains before the first "
                   << "composed frame " << g_composed_two_layer_before.load() << ", after it "
-                  << g_composed_two_layer_private.load() << '\n';
+                  << g_composed_two_layer_private.load() << "; refusals asked " << g_composed_refusals_expected
+                  << ", composed frames after a two-layer one " << g_composed_after_two_layer.load() << '\n';
         if (result != EXIT_SUCCESS) {
             return result;
         }
+        // DCS Control (0101): with refusals, their frames (and repeats of them)
+        // go down as two layers, and composing comes back after them.
+        const std::uint32_t two_after = g_composed_two_layer_private.load();
+        const bool refusals_ok = g_composed_refusals_expected == 0
+            ? two_after == 0
+            : two_after >= 1 && two_after <= g_composed_refusals_expected * 4 &&
+                g_composed_after_two_layer.load() != 0;
         if (frames == 0 || g_composed_frames.load() == 0 || g_composed_synthetics.load() == 0 ||
             g_composed_creates.load() != 1 || shape != 0 || mixed != 0 || fov != 0 ||
             g_composed_alpha_checked.load() == 0 || g_composed_alpha_wrong.load() != 0 ||
-            g_composed_two_layer_private.load() != 0) {
+            !refusals_ok) {
             std::cerr << "two layers composed: validation failed\n";
             return EXIT_FAILURE;
         }

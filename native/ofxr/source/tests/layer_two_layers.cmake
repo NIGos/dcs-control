@@ -72,6 +72,11 @@ endif()
 if(DEFINED COMPOSED)
     set(ENV{XRFG_TEST_TWO_LAYER_COMPOSED} "1")
 endif()
+# DCS Control (0101): REFUSALS=<n>, the layer refuses compositions 10 to
+# 10 + n - 1 as a timed-out slot wait (XRFG_TEST_FOVEATED_COMPOSE_REFUSALS).
+if(DEFINED REFUSALS)
+    set(ENV{XRFG_TEST_FOVEATED_COMPOSE_REFUSALS} "${REFUSALS}")
+endif()
 if(DEFINED SINGLE_SLOW_MS)
     set(ENV{XRFG_TEST_TWO_LAYER_SINGLE} "1")
     set(ENV{XRFG_TEST_SLOW_PRIVATE_CREATE_MS} "${SINGLE_SLOW_MS}")
@@ -105,6 +110,7 @@ set(single_on 0)
 set(single_off 0)
 set(single_refused 0)
 set(single_made 0)
+set(single_passing 0)
 foreach(line IN LISTS mode_lines)
     if(line MATCHES " op=foveated_mode result=1 ")
         math(EXPR active "${active} + 1")
@@ -119,6 +125,9 @@ foreach(line IN LISTS mode_lines)
             math(EXPR single_on "${single_on} + 1")
         elseif(CMAKE_MATCH_1 EQUAL 0)
             math(EXPR single_off "${single_off} + 1")
+        elseif(line MATCHES " b=5 ")
+            # 0101: a refusal that passes (the frame went as two layers).
+            math(EXPR single_passing "${single_passing} + 1")
         elseif(single_on GREATER 0 OR NOT line MATCHES " b=2 ")
             math(EXPR single_refused "${single_refused} + 1")
         endif()
@@ -146,6 +155,16 @@ endif()
 message(STATUS "Two layers '${scenario}': foveated mode active ${active}, not applied ${not_applied}")
 # DCS Control (0099): composed, the swapchain made once and the state on
 # without a refusal; otherwise never composed.
+if(DEFINED REFUSALS)
+    # 0101: the refusals logged once per run of them, composing again after.
+    if(single_passing LESS 1 OR single_on LESS 2)
+        message(FATAL_ERROR
+            "foveated single layer: refusals that pass logged ${single_passing}, 'composing' records ${single_on} "
+            "(1 or more, 2 or more expected): ${mode_lines}")
+    endif()
+elseif(single_passing GREATER 0)
+    message(FATAL_ERROR "foveated single layer: a refusal that passes without REFUSALS: ${mode_lines}")
+endif()
 if(DEFINED COMPOSED)
     if(NOT single_made EQUAL 1 OR single_on LESS 1 OR NOT single_refused EQUAL 0)
         message(FATAL_ERROR
