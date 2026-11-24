@@ -10057,13 +10057,9 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
     const double py = span(periphery.fov.angleDown, periphery.fov.angleUp);
     const double fx = span(focus.fov.angleLeft, focus.fov.angleRight);
     const double fy = span(focus.fov.angleDown, focus.fov.angleUp);
-    const auto side = [&](double periphery_span, double focus_span, std::int32_t focus_pixels, std::int32_t periphery_pixels) {
-        double pixels = focus_span > 1.0e-6 && std::isfinite(focus_span) ? periphery_span / focus_span * focus_pixels : 0.0;
-        pixels = std::clamp(pixels * scale, static_cast<double>(std::max(periphery_pixels, 16)), 8192.0);
-        return static_cast<std::uint32_t>(std::lround(pixels));
-    };
-    return {side(px, fx, focus.subImage.imageRect.extent.width, periphery.subImage.imageRect.extent.width),
-        side(py, fy, focus.subImage.imageRect.extent.height, periphery.subImage.imageRect.extent.height)};
+    // DCS Control (0103): a field of view that is not finite gives the periphery image's size (foveated_composed_side).
+    return {xrfg::foveated_composed_side(px, fx, focus.subImage.imageRect.extent.width, periphery.subImage.imageRect.extent.width, scale),
+        xrfg::foveated_composed_side(py, fy, focus.subImage.imageRect.extent.height, periphery.subImage.imageRect.extent.height, scale)};
 }
 
 [[nodiscard]] bool compose_foveated_single_layer(

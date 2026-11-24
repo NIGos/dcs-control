@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <span>
 #include <stdexcept>
@@ -623,6 +624,37 @@ int run_bench() {
     return 0;
 }
 
+// DCS Control (0103): the composed size without a recommended view size. A
+// field of view that is not finite gives the periphery image's size, never a
+// NaN through std::clamp and std::lround (a 2^31 or 0 wide swapchain).
+bool composed_size_checks() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    struct Case {
+        double periphery_span, focus_span;
+        std::int32_t focus_pixels, periphery_pixels;
+        double scale;
+        std::uint32_t expected;
+        const char* name;
+    };
+    bool ok = true;
+    for (const Case c : {Case{3.2, 0.8, 1952, 1076, 1.0, 7808, "Quad Views geometry"},
+             Case{3.2, 0.8, 1952, 1076, 0.5, 3904, "50 % scale"}, Case{3.2, 0.1, 1952, 1076, 1.0, 8192, "at most 8192"},
+             Case{0.4, 0.8, 1952, 1076, 1.0, 1076, "never below the periphery"}, Case{3.2, 0.0, 1952, 1076, 1.0, 1076, "no focus span"},
+             Case{nan, 0.8, 1952, 1076, 1.0, 1076, "periphery span NaN"}, Case{inf, 0.8, 1952, 1076, 1.0, 1076, "periphery span infinite"},
+             Case{3.2, nan, 1952, 1076, 1.0, 1076, "focus span NaN"}, Case{3.2, inf, 1952, 1076, 1.0, 1076, "focus span infinite"},
+             Case{-inf, 0.8, 1952, 1076, 1.0, 1076, "periphery span -infinite"}, Case{3.2, 0.8, 1952, 9000, 1.0, 8192, "periphery over 8192"},
+             Case{3.2, 0.8, 1952, 8, 0.001, 16, "at least 16"}}) {
+        const std::uint32_t got = xrfg::foveated_composed_side(c.periphery_span, c.focus_span, c.focus_pixels, c.periphery_pixels, c.scale);
+        if (got != c.expected) {
+            std::printf("composed size, %s: %u, expected %u -> FAILED\n", c.name, got, c.expected);
+            ok = false;
+        }
+    }
+    std::printf(ok ? "composed size without a recommended size: all checks passed\n" : "composed size FAILED\n");
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -632,7 +664,10 @@ int main() {
         const bool want_bench = _dupenv_s(&bench, &length, "XRFG_TEST_FOVEATED_COMPOSE_BENCH") == 0 && bench != nullptr &&
             std::string(bench) == "1";
         std::free(bench);
-        return want_bench ? run_bench() : run_tests();
+        if (want_bench) return run_bench();
+        const bool sizes = composed_size_checks();
+        const int composition = run_tests();
+        return sizes ? composition : 1;
     } catch (const std::exception& error) {
         std::printf("error: %s\n", error.what());
         return 2;
