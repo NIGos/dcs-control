@@ -526,6 +526,43 @@ int run_tests() {
             frames_ok ? "ok" : "FAILED");
         ok = ok && frames_ok;
     }
+
+    // 6. DCS Control (0100): what the layer's frame path counts on when a composition is refused. Nothing initialized
+    //    refuses; every invalid call is refused without recording anything (no command list left open, no slot used),
+    //    and the next valid composition is still exactly its sources' (the layer then sends that frame as it came).
+    {
+        xrfg::D3D12FoveatedComposer fresh;
+        auto target = make_texture(gpu, ow, oh, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+        const auto mode = xrfg::D3D12FoveatedFocusAlpha::unpremultiplied;
+        const std::array<xrfg::D3D12FoveatedComposeView, 2> views{
+            make_view(periphery_texture.Get(), focus_texture.Get(), 0, pw, ph, fw, fh, mode),
+            make_view(periphery_texture.Get(), focus_texture.Get(), 1, pw, ph, fw, fh, mode)};
+        const std::array<xrfg::D3D12FoveatedComposeView, 3> three{views[0], views[1], views[0]};
+        auto no_focus = views;
+        no_focus[1].focus.resource = nullptr;
+        xrfg::D3D12FoveatedComposeTiming timing{};
+        const bool refused = fresh.compose(gpu.queue.Get(), {target.Get(), ow, oh}, views) == E_NOT_VALID_STATE &&
+            fresh.consume_gpu_timing(&timing) == E_INVALIDARG && fresh.wait_idle() == E_NOT_VALID_STATE &&
+            composer.compose(nullptr, {target.Get(), ow, oh}, views) == E_INVALIDARG &&
+            composer.compose(gpu.queue.Get(), {nullptr, ow, oh}, views) == E_INVALIDARG &&
+            composer.compose(gpu.queue.Get(), {target.Get(), 0, oh}, views) == E_INVALIDARG &&
+            composer.compose(gpu.queue.Get(), {target.Get(), ow, oh}, std::span<const xrfg::D3D12FoveatedComposeView>{}) ==
+                E_INVALIDARG &&
+            composer.compose(gpu.queue.Get(), {target.Get(), ow, oh}, three) == E_INVALIDARG &&
+            composer.compose(gpu.queue.Get(), {target.Get(), ow, oh}, no_focus) == E_INVALIDARG;
+        while (composer.consume_gpu_timing(&timing) == S_OK) {
+        }
+        check(composer.compose(gpu.queue.Get(), {target.Get(), ow, oh}, views), "compose after refusals");
+        check(composer.wait_idle(), "wait");
+        std::size_t after = 0;
+        while (composer.consume_gpu_timing(&timing) == S_OK) ++after;
+        const Compared c = compare(read_back(gpu, target.Get()), periphery, focus, views, false, 1.5f);
+        const bool pass = refused && c.differing == 0 && c.alpha_wrong == 0 && after <= 1; // none on a device without timestamps
+        std::printf("refused calls (not initialized, no queue, no target, zero size, no view, three views, a view "
+                    "without its focus image): %s; the next composition worst %.2f codes, %zu timed -> %s\n",
+            refused ? "all refused" : "NOT ALL REFUSED", c.worst, after, pass ? "ok" : "FAILED");
+        ok = ok && pass;
+    }
     std::printf(ok ? "foveated single layer composition: all checks passed\n" : "foveated single layer composition FAILED\n");
     return ok ? 0 : 1;
 }
