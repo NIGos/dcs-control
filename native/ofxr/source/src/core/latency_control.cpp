@@ -1147,6 +1147,9 @@ void CadenceController::leave_one(
     run_three_ = 0;
     one_fit_since_ = -1;
     one_entered_at_ = -1;
+    // DCS Control (0102): this 2 comes from 1X, not from 3: its missed
+    // slots count from the start (0098's settle is for a 3 -> 2 only).
+    two_from_three_ = false;
     // DCS Control (0075): what this 1X leaves behind at 2 is judged by
     // 0072's rule until 2 has been clean for up_late_gate_clean.
     late_gate_ = event == CadenceEvent::one_left_late ||
@@ -1313,6 +1316,7 @@ CadenceStep CadenceController::decide(Nanoseconds now, Nanoseconds period) noexc
         if (fits && now - one_fit_since_ >= config_.one_enter_hold &&
             now >= one_allowed_at_) {
             late_gate_ = false; // DCS Control (0075)
+            two_from_three_ = false; // DCS Control (0102): 1X ends the 3 -> 2
             level_ = 1;
             level_since_ = now;
             one_entered_at_ = now;
