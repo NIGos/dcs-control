@@ -2047,11 +2047,121 @@ struct D3D12FrameSynthesizer::Impl {
     [[nodiscard]] bool pair_extras() const noexcept {
         return quality_bits() != 0U;
     }
+    // DCS Control (0125): with DCS's motion vectors (NVIDIA), the twins are
+    // made on a thread of their own (start_extras_build), off the frame
+    // thread: made there on first use, they held the first pair after a key
+    // was turned on 369-824 ms. The build starts with the first pair that
+    // needs a twin (a quality key turned on from all off), so a
+    // session that never turns one on makes no twin and holds no extra
+    // pipeline, as 0.7.0. A pair that needs a twin not made yet
+    // composes with the plain pipeline and asks for that twin next (urgent),
+    // so the key takes effect a pair or two later; each twin is taken over as
+    // it is ready (extras_twin). The build has its own references (device,
+    // root signatures, descriptions): a rebuild leaves it to stop after the
+    // pipeline it is making, and only the destructor waits for it.
+    struct ExtrasBuild {
+        ComPtr<ID3D12Device> device;
+        std::vector<ComPtr<ID3D12RootSignature>> roots;
+        std::vector<D3D12_GRAPHICS_PIPELINE_STATE_DESC> descriptions;
+        std::vector<ComPtr<ID3D12PipelineState>> pipelines;
+        std::unique_ptr<std::atomic<std::uint8_t>[]> states; // 0 to make, 1 made, 2 failed
+        std::atomic<int> urgent{-1};
+        std::atomic<bool> stop{false};
+        std::atomic<bool> done{false};
+        std::atomic<std::uint64_t> microseconds{0};
+    };
+    std::shared_ptr<ExtrasBuild> extras_build;
+    std::thread extras_build_thread;
+    std::vector<std::thread> retired_extras_builds; // joined at the destructor
+    std::uint64_t extras_build_microseconds{};       // the last build's, once it is done
+    std::uint64_t extras_binds{};                    // compositions recorded with a twin (tests)
+    bool extras_build_started{};                     // the background build was started for these twins
+    [[nodiscard]] bool extras_twin_missing() const noexcept {
+        for (const ExtrasTwin& twin : extras_twins) {
+            if (twin.pipeline == nullptr && !twin.failed) return true;
+        }
+        return false;
+    }
+    // DCS Control (0125): the background build of the twins, once for these
+    // twins, with DCS's motion vectors and a twin still to make.
+    void start_extras_build_once() noexcept {
+        if (extras_build_started || extras_build != nullptr || !dcs_motion_enabled() || !extras_twin_missing()) return;
+        extras_build_started = true;
+        start_extras_build();
+    }
+    void retire_extras_build() noexcept {
+        if (extras_build != nullptr) extras_build->stop.store(true, std::memory_order_relaxed);
+        extras_build.reset();
+        if (extras_build_thread.joinable()) {
+            try {
+                retired_extras_builds.push_back(std::move(extras_build_thread));
+            } catch (...) {
+                extras_build_thread.join();
+            }
+        }
+    }
+    void start_extras_build() noexcept {
+        retire_extras_build();
+        if (extras_twins.empty()) return;
+        try {
+            auto build = std::make_shared<ExtrasBuild>();
+            build->device = device;
+            build->descriptions.reserve(extras_twins.size());
+            for (const ExtrasTwin& twin : extras_twins) {
+                build->descriptions.push_back(twin.description);
+                build->roots.emplace_back(twin.description.pRootSignature);
+            }
+            build->pipelines.resize(build->descriptions.size());
+            build->states = std::make_unique<std::atomic<std::uint8_t>[]>(build->descriptions.size());
+            for (std::size_t index = 0; index < build->descriptions.size(); ++index) build->states[index].store(0);
+            extras_build_thread = std::thread([build] {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                const auto started = std::chrono::steady_clock::now();
+                const std::size_t count = build->descriptions.size();
+                std::size_t next = 0;
+                while (!build->stop.load(std::memory_order_relaxed)) {
+                    std::size_t index = count;
+                    const int urgent = build->urgent.exchange(-1, std::memory_order_acq_rel);
+                    if (urgent >= 0 && static_cast<std::size_t>(urgent) < count &&
+                        build->states[static_cast<std::size_t>(urgent)].load(std::memory_order_acquire) == 0U) {
+                        index = static_cast<std::size_t>(urgent);
+                    } else {
+                        while (next < count && build->states[next].load(std::memory_order_acquire) != 0U) ++next;
+                        index = next;
+                    }
+                    if (index >= count) break;
+                    const bool made = SUCCEEDED(build->device->CreateGraphicsPipelineState(
+                        &build->descriptions[index], IID_PPV_ARGS(build->pipelines[index].GetAddressOf())));
+                    if (!made) build->pipelines[index].Reset();
+                    build->states[index].store(made ? 1U : 2U, std::memory_order_release);
+                }
+                build->microseconds.store(static_cast<std::uint64_t>((std::max)(
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - started).count(),
+                    std::chrono::microseconds::rep{0})), std::memory_order_relaxed);
+                build->done.store(true, std::memory_order_release);
+            });
+            extras_build = std::move(build);
+        } catch (...) {
+            extras_build.reset(); // no thread: the twins are made on first use, as in 0123
+        }
+    }
     [[nodiscard]] ID3D12PipelineState* extras_twin(ID3D12PipelineState* pipeline) noexcept {
         if (pipeline == nullptr) return nullptr;
-        for (ExtrasTwin& twin : extras_twins) {
+        for (std::size_t index = 0; index < extras_twins.size(); ++index) {
+            ExtrasTwin& twin = extras_twins[index];
             if (twin.plain.Get() != pipeline) continue;
-            if (twin.pipeline == nullptr && !twin.failed &&
+            if (twin.pipeline == nullptr && !twin.failed && extras_build != nullptr &&
+                index < extras_build->descriptions.size()) {
+                // 0125: from the background build, or the plain pipeline until it is there.
+                const std::uint8_t state = extras_build->states[index].load(std::memory_order_acquire);
+                if (state == 0U) {
+                    extras_build->urgent.store(static_cast<int>(index), std::memory_order_release);
+                    return pipeline;
+                }
+                twin.pipeline = extras_build->pipelines[index];
+                twin.failed = state != 1U || twin.pipeline == nullptr; // the keys then do nothing here
+            } else if (twin.pipeline == nullptr && !twin.failed &&
                 FAILED(device->CreateGraphicsPipelineState(&twin.description, IID_PPV_ARGS(twin.pipeline.GetAddressOf())))) {
                 twin.failed = true; // the keys then do nothing for this composition
             }
@@ -2059,9 +2169,33 @@ struct D3D12FrameSynthesizer::Impl {
         }
         return pipeline;
     }
+    // The background build, once it has made every twin: its thread joined
+    // (it has ended: no wait), its time kept. Called per pair; cheap.
+    void finish_extras_build() noexcept {
+        if (extras_build == nullptr || !extras_build->done.load(std::memory_order_acquire)) return;
+        for (std::size_t index = 0; index < extras_twins.size() && index < extras_build->descriptions.size(); ++index) {
+            ExtrasTwin& twin = extras_twins[index];
+            if (twin.pipeline != nullptr || twin.failed) continue;
+            twin.pipeline = extras_build->pipelines[index];
+            twin.failed = extras_build->states[index].load(std::memory_order_acquire) != 1U || twin.pipeline == nullptr;
+        }
+        extras_build_microseconds = extras_build->microseconds.load(std::memory_order_relaxed);
+        extras_build.reset();
+        if (extras_build_thread.joinable()) extras_build_thread.join();
+    }
     // `pipeline`, or its _extras twin when the pair needs it.
     [[nodiscard]] ID3D12PipelineState* with_extras(ID3D12PipelineState* pipeline) noexcept {
-        return pair_extras() ? extras_twin(pipeline) : pipeline;
+        finish_extras_build(); // DCS Control (0125)
+        if (!pair_extras()) return pipeline;
+        // DCS Control (0125): the background build normally starts when the
+        // key is turned on (set_fg_quality); a pair that
+        // needs a twin before that starts it here (a thread start, no
+        // pipeline made here). Until a twin is there the pair composes with
+        // the plain pipeline.
+        start_extras_build_once();
+        ID3D12PipelineState* const twin = extras_twin(pipeline);
+        if (twin != pipeline) ++extras_binds;
+        return twin;
     }
     // Every twin made now (the options have a key on at creation).
     void make_extras_twins() noexcept {
@@ -2499,6 +2633,12 @@ struct D3D12FrameSynthesizer::Impl {
     ~Impl() {
         if (cursor_capture_thread.joinable()) {
             cursor_capture_thread.join();
+        }
+        // DCS Control (0125): a background _extras build stops after the
+        // pipeline it is making.
+        retire_extras_build();
+        for (std::thread& build : retired_extras_builds) {
+            if (build.joinable()) build.join();
         }
         if (hud_capture_thread.joinable()) { // DCS Control (0053)
             hud_capture_thread.join();
@@ -7602,13 +7742,18 @@ struct D3D12FrameSynthesizer::Impl {
             step_started = now;
         };
 
+        retire_extras_build(); // DCS Control (0125): a build for the old twins is left to finish
         extras_twins.clear(); // DCS Control (0123): registered again with the pipelines
+        extras_build_started = false; // DCS Control (0125): a key turned on later builds the new ones
         result = create_root_signature_and_pipelines(node_mask);
         if (FAILED(result)) {
             return result;
         }
         // DCS Control (0123): the _extras compositions now when the options
         // already have a quality key (else on first use).
+        // DCS Control (0125): with every key off none is made: the first pair
+        // a key is turned on for starts their background build (with_extras),
+        // so it never waits for them on the frame thread.
         if (quality_bits() != 0U) {
             make_extras_twins();
         }
@@ -11017,6 +11162,8 @@ void D3D12FrameSynthesizer::set_fg_quality(std::uint32_t fg_quality) noexcept {
         std::scoped_lock lock(mutex_);
         if (impl_ != nullptr) {
             impl_->nvidia_options.fg_quality = fg_quality;
+            // DCS Control (0125): a key turned on starts the _extras build in the background.
+            if (impl_->quality_bits() != 0U) impl_->start_extras_build_once();
         }
     } catch (...) {
     }
@@ -11029,6 +11176,10 @@ D3D12FrameSynthesizer::FgSettings D3D12FrameSynthesizer::fg_settings() const noe
         if (impl_ != nullptr) {
             settings.quality = impl_->nvidia_options.fg_quality;
             settings.shader_bits = impl_->quality_bits();
+            settings.extras_building = impl_->extras_build != nullptr && // DCS Control (0125)
+                !impl_->extras_build->done.load(std::memory_order_acquire);
+            settings.extras_build_us = impl_->extras_build_microseconds;
+            settings.extras_binds = impl_->extras_binds;
         }
     } catch (...) {
     }

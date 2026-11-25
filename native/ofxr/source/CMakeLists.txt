@@ -1971,6 +1971,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_parallel_eye_synthesis COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_parallel_eye_synthesis PROPERTIES
             ENVIRONMENT "XRFG_TEST_PARALLEL_EYES=1" TIMEOUT 600 SKIP_RETURN_CODE 77)
+        # DCS Control (0125): a quality key turned on right after the start
+        # never waits for the _extras compositions on the submitting thread
+        # (made in the background at creation with DCS's MVs); timed, so run
+        # alone. NVIDIA hardware, skipped without one.
+        add_test(NAME xrfg_d3d12_fg_extras_async COMMAND xrfg_d3d12_history_tests)
+        set_tests_properties(xrfg_d3d12_fg_extras_async PROPERTIES
+            ENVIRONMENT "XRFG_TEST_FG_EXTRAS_ASYNC=1" LABELS alone TIMEOUT 300 SKIP_RETURN_CODE 77)
         # DCS Control (0057): the benches (GPU times printed, nothing
         # required), labelled bench: `ctest -L bench` runs them, a build
         # leaves them out (-LE bench). Skipped without NVIDIA hardware.

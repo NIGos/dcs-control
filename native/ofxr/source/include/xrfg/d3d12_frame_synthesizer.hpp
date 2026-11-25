@@ -962,6 +962,13 @@ public:
     struct FgSettings {
         std::uint32_t quality{};
         std::uint32_t shader_bits{};
+        // DCS Control (0125): the _extras twins. building= their background
+        // build (started when a key is first turned on) is still running;
+        // build_us= how long the last one taken over took; binds= the
+        // compositions recorded with a twin so far.
+        bool extras_building{};
+        std::uint64_t extras_build_us{};
+        std::uint64_t extras_binds{};
     };
     [[nodiscard]] FgSettings fg_settings() const noexcept;
     // Foveated layers: the session's ledger of queued Waits (see

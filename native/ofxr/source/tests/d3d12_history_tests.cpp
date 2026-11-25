@@ -4356,6 +4356,7 @@ void test_nvidia_serialized_eye_context_stress(
 #include "nvidia_fast_patterns.inc"
 #define XRFG_BENCH_FG_EXTRAS 1 // DCS Control (0123): this tree has the quality keys
 #include "fg_triple_bench.inc" // DCS Control (0123)
+#include "fg_extras_async.inc" // DCS Control (0125)
 
 }  // namespace
 
@@ -6902,7 +6903,8 @@ int main() {
         for (const char* bench : {"XRFG_TEST_PARALLEL_EYES_BENCH", "XRFG_TEST_DCS_MOTION_BENCH",
                  "XRFG_TEST_COCKPIT_DEPTH_BENCH", "XRFG_TEST_OCCLUSION_BENCH", "XRFG_TEST_TRIPLE_BENCH",
                  "XRFG_TEST_CURSOR_BENCH", "XRFG_TEST_WARM_ONE_BENCH", // 0059
-                 "XRFG_TEST_FOVEATED_BENCH", "XRFG_TEST_FOVEATED_QUALITY", "XRFG_TEST_FG_TRIPLE_BENCH"}) { // 0123
+                 "XRFG_TEST_FOVEATED_BENCH", "XRFG_TEST_FOVEATED_QUALITY", "XRFG_TEST_FG_TRIPLE_BENCH", // 0123
+                 "XRFG_TEST_FG_EXTRAS_ASYNC"}) { // 0125
             if (GetEnvironmentVariableA(bench, nullptr, 0) && !nvidia_hardware_present()) {
                 std::cout << bench << " skipped: no NVIDIA hardware adapter\n";
                 return kSkipped;
@@ -7004,6 +7006,15 @@ int main() {
             D3D12WarpFixture replay_fixture(true);
             test_cursor_replay_full(replay_fixture);
             replay_fixture.require_no_debug_errors();
+            return 0;
+        }
+        // DCS Control (0125): a key turned on right after the start waits for no _extras pipeline
+        // (tests/fg_extras_async.inc).
+        if (GetEnvironmentVariableA("XRFG_TEST_FG_EXTRAS_ASYNC", nullptr, 0)) {
+            D3D12WarpFixture async_fixture(true);
+            run_fg_extras_async(async_fixture);
+            async_fixture.require_no_debug_errors();
+            std::cout << "D3D12 FG extras async tests passed\n";
             return 0;
         }
         // DCS Control (0123): the composition with DCS's mask and MVs in 2X and 3X (tests/fg_triple_bench.inc).
