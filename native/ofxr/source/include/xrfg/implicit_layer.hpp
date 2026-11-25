@@ -312,6 +312,23 @@ struct ConfiguredNvidiaOptions {
 // above 2 reads as 2.
 [[nodiscard]] std::uint32_t read_foveated_uncovered_fill(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0104): the frame-generation quality keys, each 0 (default) or
+// 1, and the bit of D3D12NvidiaOpticalFlowOptions::fg_quality each sets
+// (xrfg::kFgQuality*, d3d12_frame_synthesizer.hpp). Live: a running session
+// takes a change in (0066's watcher) without a rebuild: they are shader bits
+// (D3D12FrameSynthesizer::set_fg_quality).
+struct FgQualityKey {
+    const wchar_t* name;
+    std::uint32_t bit;
+};
+inline constexpr std::array<FgQualityKey, 4> kFgQualityKeys{{
+    {L"dcs_motion_sky_occlusion", 1U},
+    {L"nvidia_edge_choice", 2U},
+    {L"dcs_motion_mask_band", 4U},
+    {L"dcs_motion_hud_guard", 8U},
+}};
+[[nodiscard]] std::uint32_t read_fg_quality(
+    const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0057): `[ofxr] content_time_fraction` (0037) and
 // `slot_content_time` (0039) are gone; an old ini's keys are ignored.
 // DCS Control (0038). `[ofxr] parallel_eye_synthesis` (a developer key):
@@ -480,6 +497,7 @@ struct OfxrSectionValues {
     bool found{};
     ConfiguredNvidiaOptions nvidia{};
     std::uint32_t occlusion_aware{};
+    std::uint32_t fg_quality{}; // DCS Control (0104): kFgQualityKeys' bits
     std::array<std::wstring, kOfxrStartOnlyKeys.size()> start_only{};
 };
 // `section`: GetPrivateProfileSectionW's buffer (key=value lines, each ended

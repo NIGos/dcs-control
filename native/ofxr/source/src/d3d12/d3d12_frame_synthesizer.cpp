@@ -1,6 +1,7 @@
 #include "xrfg/d3d12_frame_synthesizer.hpp"
 #include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/hud_symbology.hpp" // DCS Control (0049)
+#include "xrfg/implicit_layer.hpp" // DCS Control (0104): kFgQualityKeys
 
 #include <windows.h>
 #include <cstdio>
@@ -539,6 +540,24 @@ constexpr DXGI_FORMAT kDcsMotionScatterFormat = DXGI_FORMAT_R32_UINT;
 constexpr UINT kDcsMotionCounterBuckets = 16;
 constexpr UINT kDcsMotionCounterBytes = kDcsMotionCounterBuckets * 8U;
 constexpr UINT kDcsMotionSampledPixels = 256;
+// DCS Control (0104): the quality options' shader bits (frame_synthesis.hlsl,
+// kQuality*), in UseGameMotion bits 16-20 of the NVIDIA compositions
+// (above the MVs' bits 0-8; the game-motion composition, the only other
+// reader of that field, never gets them). kQualityLinearInputBit is no key:
+// the frames are read through an sRGB view (decoded to linear light).
+constexpr UINT kQualitySkyOcclusionBit = 1U << 16U;
+constexpr UINT kQualityLinearInputBit = 1U << 17U;
+constexpr UINT kQualityEdgeChoiceBit = 1U << 18U;
+constexpr UINT kQualityMaskBandBit = 1U << 19U;
+constexpr UINT kQualityHudGuardBit = 1U << 20U;
+constexpr UINT kQualityShaderBits = 0x1FU << 16U;
+// The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
+static_assert(implicit_layer::kFgQualityKeys.size() == 4U &&
+    implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
+    implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
+    implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
+    implicit_layer::kFgQualityKeys[3].bit == kFgQualityHudGuard &&
+    (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard) == kFgQualityAll);
 // The sky's MVs (the camera's motion at infinity, R70 T2) instead of its flow
 // (the fixtures: a little closer to the true middle frame, and no worse).
 constexpr bool kDcsMotionSkyDefault = true;
@@ -1865,6 +1884,26 @@ struct D3D12FrameSynthesizer::Impl {
             parameters.use_game_motion = bits == 0U ? 0U
                 : bits | (output != 0U ? kDcsMotionOutputBit : kDcsMotionCountBit);
         }
+    }
+    // DCS Control (0104): the quality options' shader bits for this
+    // synthesizer (NVIDIA backend only; 0 without a key, every composition
+    // then exactly as before). Read per pair: set_fg_quality needs no rebuild.
+    [[nodiscard]] UINT quality_bits() const noexcept {
+        const std::uint32_t q = nvidia_options.fg_quality & kFgQualityAll;
+        if (backend != D3D12OpticalFlowBackend::nvidia || q == 0U) {
+            return 0U;
+        }
+        UINT bits = srgb_view_format(view_format) ? kQualityLinearInputBit : 0U;
+        bits |= (q & kFgQualitySkyOcclusion) != 0U ? kQualitySkyOcclusionBit : 0U;
+        bits |= (q & kFgQualityEdgeChoice) != 0U ? kQualityEdgeChoiceBit : 0U;
+        bits |= (q & kFgQualityMaskBand) != 0U ? kQualityMaskBandBit : 0U;
+        bits |= (q & kFgQualityHudGuard) != 0U ? kQualityHudGuardBit : 0U;
+        return bits;
+    }
+    // DCS Control (0104): the quality bits next to the MVs' (apply_dcs_motion
+    // leaves the field as it was without MVs, or writes bits 0-8 alone).
+    void apply_quality(SynthesisParameters& parameters) const noexcept {
+        parameters.use_game_motion = (parameters.use_game_motion & ~kQualityShaderBits) | quality_bits();
     }
     // The target-view mask the pair being recorded binds (t10).
     [[nodiscard]] ID3D12Resource* bound_cockpit_mask_target() const noexcept {
@@ -8818,6 +8857,7 @@ struct D3D12FrameSynthesizer::Impl {
                     apply_cockpit_depth(parameters, view_index); // DCS Control (0035)
                     apply_foveated_flow(parameters, view_index); // foveated layers, round 7
                     apply_dcs_motion(parameters, view_index, 0U); // DCS Control (0036)
+                    apply_quality(parameters); // DCS Control (0104)
                     synthesis->SetGraphicsRoot32BitConstants(
                         2,
                         kSynthesisConstantCount,
@@ -8863,6 +8903,7 @@ struct D3D12FrameSynthesizer::Impl {
                 // DCS Control (0036): the MVs' bits; without the single-pass
                 // 3X composition, two passes: the second does not count.
                 apply_dcs_motion(parameters, view_index, output);
+                apply_quality(parameters); // DCS Control (0104)
                 const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
                     gpu_start,
                     slice * kDescriptorBlockSize,
@@ -9476,6 +9517,9 @@ struct D3D12FrameSynthesizer::Impl {
         SynthesisParameters parameters{};
         parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
             occlusion_aware_flag() | foveated_alpha_flag(); // DCS Control (0030); foveated layers
+        // DCS Control (0104): as every NVIDIA composition (each option is off on a
+        // repeated capture; record_prime's pack is PackFlowInput, which reads none).
+        apply_quality(parameters);
         parameters.width = static_cast<UINT>(image_description.Width);
         parameters.height = image_description.Height;
         parameters.array_size = image_description.DepthOrArraySize;
@@ -10801,6 +10845,18 @@ void D3D12FrameSynthesizer::set_foveated_focus(bool focus) noexcept {
         std::scoped_lock lock(mutex_);
         if (impl_ != nullptr) {
             impl_->foveated_focus = focus;
+        }
+    } catch (...) {
+    }
+}
+
+// DCS Control (0104): the quality options without a rebuild. They are shader
+// bits read per pair (quality_bits): the next pair takes them.
+void D3D12FrameSynthesizer::set_fg_quality(std::uint32_t fg_quality) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->nvidia_options.fg_quality = fg_quality;
         }
     } catch (...) {
     }

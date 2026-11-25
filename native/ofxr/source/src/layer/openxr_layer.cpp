@@ -5406,6 +5406,9 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
                     wanted_options.occlusion_aware) {
                 taken = SUCCEEDED(generation->synthesizer->reconfigure(
                     wanted, wanted_options));
+            } else if (inputs.nvidia_options.fg_quality != wanted_options.fg_quality) {
+                // DCS Control (0104): the quality keys, without a rebuild.
+                generation->synthesizer->set_fg_quality(wanted_options.fg_quality);
             }
             if (taken) {
                 configure_smooth_cursor(*session, *generation->synthesizer, // 0010
@@ -6672,6 +6675,8 @@ XrResult layer_create_session_impl(
         // DCS Control (0036): fixed for the session (with cockpit_mask).
         xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()) &&
             xrfg::implicit_layer::read_dcs_motion(current_layer_directory())};
+    // DCS Control (0104): the quality keys, followed live as the flow keys.
+    state->nvidia_options.fg_quality = xrfg::implicit_layer::read_fg_quality(current_layer_directory());
     // One display period of extra depth, bought with one display period of
     // latency: every synthetic is held until it is a period old, so synthesis
     // gets a period to finish instead of the gap the game leaves. On by
@@ -17456,12 +17461,18 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         state->nvidia_options.foveated_layers, // Foveated layers: the session's
         state->nvidia_options.foveated_uncovered_alpha,
         state->nvidia_options.foveated_uncovered_exact, // round 6: the session's
-        state->nvidia_options.foveated_uncovered_fill}; // (round 7: a number)
+        state->nvidia_options.foveated_uncovered_fill, // (round 7: a number)
+        // DCS Control (0104): the session's, or the ini's once taken in live.
+        control.fg_quality >= 0 ? static_cast<std::uint32_t>(control.fg_quality)
+                                : state->nvidia_options.fg_quality};
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||
         options.bidirectional != state->nvidia_options.bidirectional ||
         options.occlusion_aware != state->nvidia_options.occlusion_aware; // DCS Control (0066)
+    // DCS Control (0104): the quality keys alone are shader bits, taken by each
+    // synthesizer without a rebuild (D3D12FrameSynthesizer::set_fg_quality).
+    const bool quality_changed = options.fg_quality != state->nvidia_options.fg_quality;
     // Enumeration is excluded by frame_call_mutex, so newly created contexts
     // also see this tuple. A partial failure remains bypass, never mixed flow.
     state->optical_flow_backend = backend;
@@ -17557,6 +17568,9 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
             // without the key this is `options`).
             const xrfg::D3D12NvidiaOpticalFlowOptions chain_options =
                 state->foveated_layers ? swapchain_nvidia_options(*state, *chain) : options;
+            if (SUCCEEDED(result) && !changed && quality_changed) {
+                synthesis->set_fg_quality(chain_options.fg_quality); // DCS Control (0104)
+            }
             if (SUCCEEDED(result) && changed) {
                 result = synthesis->reconfigure(backend, chain_options);
                 if (FAILED(result) &&

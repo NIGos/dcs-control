@@ -31,6 +31,7 @@ struct Control {
     Settings settings;
     std::uint64_t revision{1}, next_id{1};
     std::int32_t occlusion_aware{-1}; // DCS Control (0066): Snapshot::occlusion_aware
+    std::int64_t fg_quality{-1}; // DCS Control (0104): Snapshot::fg_quality
     std::map<std::uint64_t, Receipt> sessions;
     Control() {
         const auto options = implicit_layer::read_nvidia_options(directory());
@@ -54,6 +55,7 @@ Snapshot snapshot() {
     auto& c = control(); std::scoped_lock lock(c.mutex);
     Snapshot s; s.desired = c.settings; s.revision = c.revision;
     s.occlusion_aware = c.occlusion_aware; // DCS Control (0066)
+    s.fg_quality = c.fg_quality; // DCS Control (0104)
     s.sessions = static_cast<unsigned>(c.sessions.size());
     for (auto& [id, r] : c.sessions) {
         if (r.revision != c.revision) ++s.pending;
@@ -107,13 +109,18 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first) {
     auto& c = control(); std::scoped_lock lock(c.mutex);
     result.before = {c.settings.preset, c.settings.scale, c.settings.backward,
         c.occlusion_aware >= 0 || !first ? static_cast<std::uint32_t>(std::max(c.occlusion_aware, 0))
-                                         : flow.occlusion_aware};
+                                         : flow.occlusion_aware,
+        // DCS Control (0104): as occlusion_aware.
+        c.fg_quality >= 0 || !first ? static_cast<std::uint32_t>(std::max<std::int64_t>(c.fg_quality, 0))
+                                    : flow.fg_quality};
     result.after = flow;
     if (result.before.preset != flow.preset) result.keys |= kLivePreset;
     if (result.before.scale != flow.scale) result.keys |= kLiveScale;
     if (result.before.backward != flow.backward) result.keys |= kLiveBidirectional;
     if (result.before.occlusion_aware != flow.occlusion_aware) result.keys |= kLiveOcclusion;
+    if (result.before.fg_quality != flow.fg_quality) result.keys |= kLiveFgQuality; // DCS Control (0104)
     c.occlusion_aware = static_cast<std::int32_t>(flow.occlusion_aware);
+    c.fg_quality = static_cast<std::int64_t>(flow.fg_quality);
     if (result.keys != 0) {
         c.settings.preset = flow.preset;
         c.settings.scale = flow.scale;
@@ -129,13 +136,14 @@ std::uint64_t live_flow_code(const LiveFlow& flow) noexcept {
     return static_cast<std::uint64_t>(flow.preset & 0xFF) |
         (flow.scale >= 0 && flow.scale <= 2 ? percent[flow.scale] << 8 : 0ULL) |
         (flow.backward ? 1ULL << 16 : 0ULL) |
-        (static_cast<std::uint64_t>(flow.occlusion_aware & 0xFFU) << 24);
+        (static_cast<std::uint64_t>(flow.occlusion_aware & 0xFFU) << 24) |
+        (static_cast<std::uint64_t>(flow.fg_quality & 0xFFU) << 32); // DCS Control (0104)
 }
 
 namespace {
 LiveFlow live_flow_of(const implicit_layer::OfxrSectionValues& values) noexcept {
     return {static_cast<int>(values.nvidia.preset), static_cast<int>(values.nvidia.input_scale),
-        values.nvidia.bidirectional, values.occlusion_aware};
+        values.nvidia.bidirectional, values.occlusion_aware, values.fg_quality};
 }
 // DCS Control (0095): diag_vram's place in kOfxrStartOnlyKeys (its bit stays
 // in the list, so the live_settings record's bits keep their meaning; it is

@@ -832,7 +832,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     8-15; nvidia_bidirectional bit 16; nvidia_occlusion_aware bits
     //     24-31); c= the keys that changed in bits 0-7 (1 nvidia_preset, 2
     //     nvidia_input_scale, 4 nvidia_bidirectional, 8
-    //     nvidia_occlusion_aware) and the control revision from bit 32. Each
+    //     nvidia_occlusion_aware; DCS Control (0104): 16 the quality keys,
+    //     implicit_layer::kFgQualityKeys, whose bits a= and b= carry in bits
+    //     32-39) and the control revision from bit 32. Each
     //     session then rebuilds its synthesis on its next xrEndFrame
     //     (apply_embedded_control): an embedded_configuration record with
     //     a= that revision follows, its result the rebuild's.

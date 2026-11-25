@@ -25,6 +25,9 @@ struct Snapshot {
     // value it read at its start. Not in Settings: the provider ABI's
     // requests carry no such field, and one must not reset it.
     std::int32_t occlusion_aware{-1};
+    // DCS Control (0104): the [ofxr] quality keys' bits (implicit_layer::kFgQualityKeys)
+    // as last taken in live; -1 while nothing has been (each session keeps its own).
+    std::int64_t fg_quality{-1};
 };
 Snapshot snapshot();
 bool request(Settings settings); // persists only owned keys; false means INI write failed
@@ -47,6 +50,7 @@ struct LiveFlow {
     int scale{2}; // as Settings::scale
     bool backward{};
     std::uint32_t occlusion_aware{}; // 0 or 1
+    std::uint32_t fg_quality{}; // DCS Control (0104): implicit_layer::kFgQualityKeys' bits
     bool operator==(const LiveFlow&) const = default;
 };
 // Bits of LiveAdoption::keys (and of the live_settings record's c).
@@ -54,6 +58,7 @@ inline constexpr std::uint32_t kLivePreset = 1U;
 inline constexpr std::uint32_t kLiveScale = 2U;
 inline constexpr std::uint32_t kLiveBidirectional = 4U;
 inline constexpr std::uint32_t kLiveOcclusion = 8U;
+inline constexpr std::uint32_t kLiveFgQuality = 16U; // DCS Control (0104)
 struct LiveAdoption {
     std::uint32_t keys{}; // what differed; 0: nothing taken in
     LiveFlow before{}, after{};
@@ -64,7 +69,7 @@ struct LiveAdoption {
 LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // The live_settings record's a and b: preset (Settings::preset) in bits 0-7,
 // the input scale in percent (100, 75, 50) in bits 8-15, bidirectional in bit
-// 16, occlusion_aware in bits 24-31.
+// 16, occlusion_aware in bits 24-31; DCS Control (0104): the quality keys' bits in 32-39.
 [[nodiscard]] std::uint64_t live_flow_code(const LiveFlow& flow) noexcept;
 
 // DCS Control (0095): `[ofxr] diag_vram` as the live watcher last read it (0

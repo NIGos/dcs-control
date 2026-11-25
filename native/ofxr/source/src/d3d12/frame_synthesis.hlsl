@@ -91,6 +91,75 @@ uint repeated_capture_flag() {
     return SynthesisFlags & 1u;
 }
 
+// DCS Control (0104): the frame-generation quality options ([ofxr] keys,
+// D3D12NvidiaOpticalFlowOptions::fg_quality), UseGameMotion bits 16-23 of the
+// NVIDIA compositions (D3D12FrameSynthesizer::quality_bits): bits 16-20; no
+// other pass sets them, and with none set every value below is as before.
+// kQualityLinearInput is no key: the frames are read through an sRGB view
+// (the periphery's or a composed swapchain: values in linear light), where a
+// UNORM view (Quad Views' focus layer) reads the encoded values themselves.
+static const uint kQualitySkyOcclusion = 1u << 16; // dcs_motion_sky_occlusion
+static const uint kQualityLinearInput = 1u << 17;
+static const uint kQualityEdgeChoice = 1u << 18;   // nvidia_edge_choice
+static const uint kQualityMaskBand = 1u << 19;     // dcs_motion_mask_band
+static const uint kQualityHudGuard = 1u << 20;     // dcs_motion_hud_guard
+
+bool quality_option(uint bit) {
+    return (UseGameMotion & bit) != 0u;
+}
+
+// The sRGB transfer function, and its inverse.
+float3 quality_srgb_encode(float3 value) {
+    float3 c = saturate(value);
+    float3 high = 1.055 * pow(max(c, 1.0e-7), 1.0 / 2.4) - 0.055;
+    return lerp(high, c * 12.92, float3(c <= 0.0031308));
+}
+
+float3 quality_srgb_decode(float3 value) {
+    float3 c = saturate(value);
+    float3 high = pow((c + 0.055) / 1.055, 2.4);
+    return lerp(high, c / 12.92, float3(c <= 0.04045));
+}
+
+float max3(float3 value) {
+    return max(value.x, max(value.y, value.z));
+}
+
+// The encoded values, whichever way the image is read.
+float3 quality_encoded_rgb(float3 value) {
+    return quality_option(kQualityLinearInput) ? quality_srgb_encode(value) : value;
+}
+
+// Linear light, whichever way the image is read.
+float3 quality_linear_rgb(float3 value) {
+    return quality_option(kQualityLinearInput) ? value : quality_srgb_decode(value);
+}
+
+// DCS Control (0104): dcs_motion_hud_guard. On the sky (the gather's class,
+// not the scatter's), the MV path's colour checks (the two samples' agreement
+// and 0057's still-content guard) on encoded values where the image is read
+// linear (an sRGB view), as they already are on a UNORM one: in linear light a
+// HUD stroke or a dark object over the night sky differs from it by less than
+// the 16/255 the checks start at, the MVs take it, and the sky's vector smears
+// it. Elsewhere (and on a UNORM view, or with the key off) the same largest
+// channel difference as rgb_error: on a surface the linear-light check is the
+// one the thin-wire fixture was tuned with.
+float quality_mv_check_error(float4 a, float4 b, bool sky) {
+    return sky && quality_option(kQualityHudGuard)
+        ? max3(abs(quality_encoded_rgb(a.rgb) - quality_encoded_rgb(b.rgb))) : max3(abs(a.rgb - b.rgb));
+}
+
+// How much two colours differ relative to the brighter (linear light, the
+// largest channel's difference over the largest channel, a floor of 0.004
+// for the black end): 1 for something against black, near 0 for one surface.
+float quality_relative_error(float4 a, float4 b) {
+    float3 la = quality_linear_rgb(a.rgb);
+    float3 lb = quality_linear_rgb(b.rgb);
+    float3 difference = abs(la - lb);
+    float level = max(max(max(la.r, la.g), la.b), max(max(lb.r, lb.g), lb.b));
+    return max(difference.r, max(difference.g, difference.b)) / max(level, 0.004);
+}
+
 // Foveated layers (`[ofxr] foveated_layers`): SynthesisFlags bit 3. The image
 // is one projection layer of two (a periphery layer and a focus layer whose
 // alpha is the focus edge's fade). That fade is a fixed function of the
@@ -1329,6 +1398,139 @@ float4 dcs_motion_field(float2 pixel, uint slice) {
 // over 1/64 px moves the pixel.
 static const float kDcsMotionSnap = 1.0 / 64.0;
 
+// DCS Control (0104): dcs_motion_mask_band. The cockpit mask is conservative
+// (its blocks, both frames' union, a texel of margin), so the world just
+// beside the cockpit is masked and never took DCS's MVs. With the key such a
+// masked pixel takes them where DCS's class atlas says world (an MV, a
+// G-buffer composition other than the cockpit's) both at the pixel itself in
+// the current frame and at both of the vector's ends (the previous end too:
+// the cockpit is still, so the current frame's class there is the previous
+// frame's cockpit as well); the MVs' colour checks still decide, for these
+// pixels the strict ones on encoded values (quality_mask_band_weight). The
+// cockpit's own pixels (composition 5, or no MV) keep the mask's rules.
+bool quality_mask_band_world_at(float4 field) {
+    uint klass = uint(field.z + 0.5);
+    return field.w > 0.5 && (klass & 7u) != 5u && dcs_motion_class_use(klass) != 0u;
+}
+
+bool quality_mask_band_world(float2 pixel, float4 here) {
+    bool world = false;
+    [branch] if (quality_option(kQualityMaskBand) && (uint(here.w) & 1u) != 0u) {
+        float t = synthesis_fraction();
+        world = dcs_motion_class_use(uint(here.z + 0.5)) != 0u &&
+            quality_mask_band_world_at(dcs_motion_field(pixel, ViewIndex * 3u)) &&
+            quality_mask_band_world_at(dcs_motion_field(pixel - (1.0 - t) * here.xy, ViewIndex * 3u)) &&
+            quality_mask_band_world_at(dcs_motion_field(pixel + t * here.xy, ViewIndex * 3u));
+    }
+    return world;
+}
+
+// A band pixel's samples must agree as the strict classes' (water, foliage)
+// do, on encoded values: at night linear light passes the cockpit's dark
+// colours as the world's.
+float quality_mask_band_weight(float4 previous, float4 current) {
+    float3 difference = abs(quality_encoded_rgb(previous.rgb) - quality_encoded_rgb(current.rgb));
+    return 1.0 - smoothstep(6.0 / 255.0, 20.0 / 255.0, max(difference.r, max(difference.g, difference.b)));
+}
+
+// DCS Control (0104): dcs_motion_sky_occlusion. A sky pixel (the gather's
+// class) whose two samples along the sky's MV differ is where something
+// passed in front of the sky between the two frames: one end shows it, the
+// other the sky. Their cross-fade (the MVs' composition) or the flow's
+// fallback (the two frames at the pixel cross-faded) leaves a half-bright copy
+// of it trailing; at night (a grey aircraft over a near-black sky) the
+// linear-light colour check passed the two as alike. Where they differ by more
+// than kSkyOcclusionRelative of the brighter (linear light), the frame whose
+// end DCS's class atlas calls sky (the current frame's own field at the
+// current end) is taken alone: the current sample where that end is sky, the
+// previous one otherwise (the object arrives there only later). `color` and
+// the weight 1 then; false: as before.
+// The gather's class is a cell's: within a cell of the object's edge a pixel
+// of the object may read as sky. So first the object's own vector is tried:
+// the current frame's field at the current end and around the pixel (eight
+// directions, one and three cells out); a vector of a surface m whose fixed
+// point holds here (the current frame at c = pixel - (1 - t) m has that
+// class and that vector, within a pixel) puts the object at this pixel at the
+// instant: the pixel is composed along m (both frames' samples there,
+// cross-faded as the MVs' composition does). Only where none does is the sky
+// side taken.
+// What the G-buffer does not hold is never forced (review, round 2): content
+// drawn over the sky after the G-buffer (HUD symbology, labels, smoke and
+// contrails) has the sky's class and MV, and the sky's vector does not move
+// it. So nothing is forced where the two frames agree at the very pixel
+// (content that stays where it is: 0057's guard, asked here in linear light),
+// nor where no G-buffer surface (a class other than the sky's, with an MV) is
+// found around the pixel at all: then the disagreement is not an occlusion by
+// a surface, and the MVs' own colour checks decide as without the key.
+static const float kSkyOcclusionRelative = 0.25;
+static const float kSkyOcclusionStill = 0.1;
+
+bool quality_object_here(float2 pixel, float4 candidate, inout bool seen, out float4 color) {
+    color = float4(0.0, 0.0, 0.0, 1.0);
+    bool found = false;
+    uint klass = uint(candidate.z + 0.5);
+    [branch] if (candidate.w > 0.5 && (klass & 0x80u) == 0u && dcs_motion_class_use(klass) != 0u) {
+        seen = true;
+        float t = synthesis_fraction();
+        float2 m = candidate.xy;
+        float4 at = dcs_motion_field(pixel - (1.0 - t) * m, ViewIndex * 3u);
+        [branch] if (at.w > 0.5 && uint(at.z + 0.5) == klass && length(at.xy - m) < 1.0) {
+            CameraSample before = sample_previous_target(pixel + t * m, Slice, ViewIndex);
+            CameraSample after = sample_current_target(pixel - (1.0 - t) * m, Slice, ViewIndex);
+            if (before.valid >= 0.5 && after.valid >= 0.5) {
+                color = rgb_error(before.color, after.color) <= 24.0 / 255.0
+                    ? lerp(before.color, after.color, t) : after.color;
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
+bool quality_sky_occlusion(float2 pixel, float2 motion, float4 previous, float4 current, out float4 color) {
+    color = current;
+    bool taken = false;
+    CameraSample still_previous = (CameraSample)0;
+    CameraSample still_current = (CameraSample)0;
+    [branch] if (quality_option(kQualitySkyOcclusion) &&
+        quality_relative_error(previous, current) > kSkyOcclusionRelative) {
+        still_previous = sample_previous_target(pixel, Slice, ViewIndex);
+        still_current = sample_current_target(pixel, Slice, ViewIndex);
+    }
+    [branch] if (still_previous.valid >= 0.5 && still_current.valid >= 0.5 &&
+        quality_relative_error(still_previous.color, still_current.color) > kSkyOcclusionStill) {
+        float4 end = dcs_motion_field(pixel - (1.0 - synthesis_fraction()) * motion, ViewIndex * 3u);
+        bool seen = false;
+        taken = quality_object_here(pixel, end, seen, color);
+        static const float2 directions[8] = {
+            float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
+            float2(0.7071, 0.7071), float2(-0.7071, 0.7071), float2(0.7071, -0.7071), float2(-0.7071, -0.7071)};
+        // Rings one, three, six and twelve cells out (a surface that moved far
+        // left a wide trail: its current place is up to its motion away).
+        [loop] for (uint ring = 0u; ring < 4u && !taken; ++ring) {
+            float radius = dcs_motion_cell() * (ring == 0u ? 1.0 : (ring == 1u ? 3.0 : (ring == 2u ? 6.0 : 12.0)));
+            [loop] for (uint i = 0u; i < 8u && !taken; ++i) {
+                taken = quality_object_here(
+                    pixel, dcs_motion_field(pixel + directions[i] * radius, ViewIndex * 3u), seen, color);
+            }
+        }
+        [branch] if (!taken && seen) {
+            // The current end is sky with half a cell around it (a sample
+            // next to the object's edge is filtered with it).
+            float2 at = pixel - (1.0 - synthesis_fraction()) * motion;
+            float reach = 0.5 * dcs_motion_cell();
+            bool current_sky = end.w > 0.5 && (uint(end.z + 0.5) & 0x80u) != 0u;
+            [unroll] for (uint i = 0u; i < 4u; ++i) {
+                float4 near = dcs_motion_field(at + directions[i] * reach, ViewIndex * 3u);
+                current_sky = current_sky && near.w > 0.5 && (uint(near.z + 0.5) & 0x80u) != 0u;
+            }
+            color = current_sky ? current : previous;
+            taken = true;
+        }
+    }
+    return taken;
+}
+
 // The MVs' composition of the pixel at `position` at this instant (`color`) and how
 // far it holds: 1 it alone, 0 the flow's as before, between the two blended.
 float dcs_motion_pixel(float2 position, uint output, bool count, out float4 color) {
@@ -1340,7 +1542,13 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
         float2 pixel = float2(integer_pixel);
         float t = synthesis_fraction();
         bool eligible = false;
-        [branch] if (cockpit_mask_at(pixel) < 0.75) {
+        // DCS Control (0104): dcs_motion_mask_band, the world in the mask's margin.
+        float mask_here = cockpit_mask_at(pixel);
+        bool band = false;
+        [branch] if (mask_here >= 0.75 && quality_option(kQualityMaskBand)) {
+            band = quality_mask_band_world(pixel, dcs_motion_field(pixel, ViewIndex * 3u + 1u + output));
+        }
+        [branch] if (mask_here < 0.75 || band) {
             // The gather: the MV at its fixed point for this instant.
             float4 here = dcs_motion_field(pixel, ViewIndex * 3u + 1u + output);
             uint here_class = uint(here.z + 0.5);
@@ -1349,6 +1557,7 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
             // Below the snap, none (exactly the two frames at the pixel).
             float2 motion = dot(here.xy, here.xy) > kDcsMotionSnap * kDcsMotionSnap ? here.xy : float2(0.0, 0.0);
             bool same_field = (here_flags & 4u) != 0u;
+            bool scattered = false; // DCS Control (0104)
             // The scatter: an edge cell's content arriving here.
             float2 rect_cells = ceil(PreviousMappings[ViewIndex].TargetRect.zw / dcs_motion_cell());
             int2 cell = int2(floor((pixel - PreviousMappings[ViewIndex].TargetRect.xy + 0.5) / dcs_motion_cell()));
@@ -1373,6 +1582,7 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                     motion = source.xy;
                     use = dcs_motion_class_use(source_class);
                     same_field = false;
+                    scattered = true; // DCS Control (0104)
                 }
             }
             [branch] if (use != 0u) {
@@ -1385,7 +1595,17 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                         weight = 1.0;
                     } else {
                         bool strict = use == 2u;
-                        float disagreement = rgb_error(previous.color, current.color);
+                        const bool sky_gather = !scattered && (here_class & 0x80u) != 0u; // 0104
+                        float disagreement = quality_mv_check_error(previous.color, current.color, sky_gather);
+                        // DCS Control (0104): dcs_motion_sky_occlusion. On the
+                        // sky the check compares encoded values, as on a UNORM
+                        // image (Quad Views' focus layer): in linear light a
+                        // dark HUD stroke or aircraft passes as the night sky.
+                        [branch] if (quality_option(kQualitySkyOcclusion) && !scattered &&
+                            (here_class & 0x80u) != 0u) {
+                            disagreement = max3(abs(quality_encoded_rgb(previous.color.rgb) -
+                                quality_encoded_rgb(current.color.rgb)));
+                        }
                         weight = 1.0 - smoothstep(strict ? 6.0 / 255.0 : 16.0 / 255.0,
                                            strict ? 20.0 / 255.0 : 48.0 / 255.0, disagreement);
                         // Content the MVs do not hold over a uniformly moving
@@ -1396,10 +1616,22 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                             CameraSample same_current = sample_current_target(pixel, Slice, ViewIndex);
                             if (same_previous.valid >= 0.5 && same_current.valid >= 0.5) {
                                 float still = 1.0 - smoothstep(4.0 / 255.0, 10.0 / 255.0,
-                                    rgb_error(same_previous.color, same_current.color));
+                                    quality_mv_check_error(same_previous.color, same_current.color, sky_gather)); // 0104
                                 float differs = smoothstep(16.0 / 255.0, 40.0 / 255.0,
-                                    rgb_error(color, lerp(same_previous.color, same_current.color, t)));
+                                    quality_mv_check_error(color, lerp(same_previous.color, same_current.color, t), sky_gather));
                                 weight *= 1.0 - still * differs;
+                            }
+                        }
+                        // DCS Control (0104): dcs_motion_mask_band's stricter check.
+                        [branch] if (band) {
+                            weight = min(weight, quality_mask_band_weight(previous.color, current.color));
+                        }
+                        // DCS Control (0104): dcs_motion_sky_occlusion.
+                        [branch] if (!scattered && (here_class & 0x80u) != 0u) {
+                            float4 sky_color;
+                            if (quality_sky_occlusion(pixel, motion, previous.color, current.color, sky_color)) {
+                                color = saturate(sky_color);
+                                weight = 1.0;
                             }
                         }
                     }
@@ -1887,6 +2119,67 @@ bool cockpit_depth_pixel(FullscreenVertex input, bool check_scene_change, out fl
 #define XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input)
 #endif
 
+// DCS Control (0104): nvidia_edge_choice. At a motion edge (the four flow
+// vectors around the pixel spread over more than kEdgeChoiceSpread pixels)
+// their bilinear mix is a vector of neither side: the sample takes a smear of
+// both. Of the four and the mix, the one whose two ends agree best (rgb_error
+// of the previous frame at pixel + v * t and the current at pixel - v (1 - t))
+// is taken; the mix stays unless another is better by kEdgeChoiceMargin.
+// `chosen`: a grid vector was taken (the caller then skips 0030's fixed point,
+// which would mix the field again).
+// Not where the two frames agree at the very pixel (review, round 2): content
+// that stays where it is (a HUD stroke over a moving sky) is no edge between
+// two motions, and a neighbour's vector would carry it off.
+static const float kEdgeChoiceSpread = 1.5;
+static const float kEdgeChoiceMargin = 2.0 / 255.0;
+
+bool quality_edge_still(float2 pixel) {
+    CameraSample still_previous = sample_previous_target(pixel, Slice, ViewIndex);
+    CameraSample still_current = sample_current_target(pixel, Slice, ViewIndex);
+    return still_previous.valid >= 0.5 && still_current.valid >= 0.5 &&
+        max3(abs(quality_encoded_rgb(still_previous.color.rgb) - quality_encoded_rgb(still_current.color.rgb))) <
+            4.0 / 255.0;
+}
+
+float2 quality_edge_choice(float2 pixel, float2 mixed, float value_scale, out bool chosen) {
+    chosen = false;
+    float2 scaled = flow_input_coordinate(pixel);
+    float2 packed_coordinate = float2(scaled.x, scaled.y + float(Slice * PackedEyeStride));
+    float2 flow_coordinate = (packed_coordinate + 0.5) / float(FlowBlockSize) - 0.5;
+    FlowGridBounds bounds = flow_grid_bounds(PreviousMappings[ViewIndex].TargetRect, Slice);
+    float2 bounded = clamp(flow_coordinate, float2(bounds.minimum), float2(bounds.maximum));
+    int2 top_left = int2(floor(bounded));
+    int2 bottom_right = min(top_left + int2(1, 1), bounds.maximum);
+    float2 to_pixels = value_scale / max(flow_input_scale(), float2(1.0e-6, 1.0e-6));
+    float2 candidates[4] = {
+        load_backward_flow_clamped(top_left, bounds.minimum, bounds.maximum) * to_pixels,
+        load_backward_flow_clamped(int2(bottom_right.x, top_left.y), bounds.minimum, bounds.maximum) * to_pixels,
+        load_backward_flow_clamped(int2(top_left.x, bottom_right.y), bounds.minimum, bounds.maximum) * to_pixels,
+        load_backward_flow_clamped(bottom_right, bounds.minimum, bounds.maximum) * to_pixels};
+    float t = synthesis_fraction();
+    float best_error = 1.0e9;
+    {
+        CameraSample a = sample_previous_target(pixel + mixed * t, Slice, ViewIndex);
+        CameraSample b = sample_current_target(pixel - mixed * (1.0 - t), Slice, ViewIndex);
+        best_error = a.valid >= 0.5 && b.valid >= 0.5 ? rgb_error(a.color, b.color) - kEdgeChoiceMargin : 1.0e9;
+    }
+    float2 best = mixed;
+    [unroll] for (uint i = 0; i < 4; ++i) {
+        float2 v = candidates[i];
+        float magnitude = length(v);
+        v = magnitude > 512.0 ? v * (512.0 / magnitude) : v;
+        CameraSample a = sample_previous_target(pixel + v * t, Slice, ViewIndex);
+        CameraSample b = sample_current_target(pixel - v * (1.0 - t), Slice, ViewIndex);
+        float error = a.valid >= 0.5 && b.valid >= 0.5 ? rgb_error(a.color, b.color) : 1.0e9;
+        if (error < best_error) {
+            best_error = error;
+            best = v;
+            chosen = true;
+        }
+    }
+    return best;
+}
+
 float4 synthesize_midpoint(
     FullscreenVertex input,
     float flow_value_scale,
@@ -2069,7 +2362,17 @@ float4 synthesize_midpoint(
                     // a quarter of a pixel: (1 - t) * |flow| times how fast the
                     // field changes per pixel. A uniform field skips this and
                     // is composed exactly as before.
-                    [branch] if (moving_edge_mode &&
+                    // DCS Control (0104): nvidia_edge_choice, at a motion edge.
+                    bool edge_chosen = false;
+                    [branch] if (quality_option(kQualityEdgeChoice) && input_pose_compensated &&
+                        use_nvidia_cost && !use_game_motion_pipeline && repeated_capture_flag() == 0 &&
+                        flow_spread > kEdgeChoiceSpread) {
+                        [branch] if (!quality_edge_still(pixel)) {
+                            residual_backward = quality_edge_choice(
+                                pixel, residual_backward, flow_value_scale, edge_chosen);
+                        }
+                    }
+                    [branch] if (moving_edge_mode && !edge_chosen &&
                         (1.0 - synthesis_fraction()) * length(residual_backward) * flow_spread >
                             0.25 * flow_cell_pixels()) {
                         float fixed_point_residual;

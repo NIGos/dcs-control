@@ -365,6 +365,23 @@ std::uint32_t read_nvidia_occlusion_aware(
     }
 }
 
+// DCS Control (0104).
+std::uint32_t read_fg_quality(const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) {
+            return 0;
+        }
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        std::uint32_t bits = 0;
+        for (const auto& key : kFgQualityKeys) {
+            if (GetPrivateProfileIntW(L"ofxr", key.name, 0, ini_path.c_str()) != 0) bits |= key.bit;
+        }
+        return bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
 // DCS Control (0031).
 bool read_cockpit_mask(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"cockpit_mask", false);
@@ -763,6 +780,9 @@ OfxrSectionValues parse_ofxr_section(std::wstring_view section) {
     values.nvidia.bidirectional = profile_int(find(L"nvidia_bidirectional"), 0) != 0;
     const UINT occlusion = profile_int(find(L"nvidia_occlusion_aware"), 0);
     values.occlusion_aware = occlusion <= 1U ? occlusion : 0U; // as read_nvidia_occlusion_aware
+    for (const auto& key : kFgQualityKeys) { // DCS Control (0104), as read_fg_quality
+        if (profile_int(find(key.name), 0) != 0) values.fg_quality |= key.bit;
+    }
     for (std::size_t i = 0; i < kOfxrStartOnlyKeys.size(); ++i) {
         if (const auto* value = find(kOfxrStartOnlyKeys[i])) values.start_only[i] = *value;
     }

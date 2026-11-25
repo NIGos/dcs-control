@@ -362,7 +362,33 @@ struct D3D12NvidiaOpticalFlowOptions {
     // and its vector's cost is trusted; 1's vector otherwise. Not with
     // nvidia_bidirectional (the flow rides in the forward flow's slot).
     std::uint32_t foveated_uncovered_fill{};
+    // DCS Control (0104): frame-generation quality options, one [ofxr] key
+    // each (kFgQuality* below, implicit_layer::kFgQualityKeys), NVIDIA path
+    // only. 0: every composition exactly as before.
+    std::uint32_t fg_quality{};
 };
+
+// DCS Control (0104): the bits of D3D12NvidiaOpticalFlowOptions::fg_quality.
+// Sky occlusion side (dcs_motion_sky_occlusion): on DCS's MV path a sky pixel
+// whose two samples differ beyond a relative threshold, where a G-buffer
+// surface is found around it and the two frames do not agree at the pixel
+// itself, is one frame's sample alone (the object's composition, or the frame
+// whose end is sky), never their cross-fade.
+inline constexpr std::uint32_t kFgQualitySkyOcclusion = 1U;
+// Edge vector choice (nvidia_edge_choice): at a motion edge (not where the two
+// frames agree at the pixel itself) the flow vector whose two ends agree best
+// of the four around the pixel and their bilinear.
+inline constexpr std::uint32_t kFgQualityEdgeChoice = 2U;
+// Mask band (dcs_motion_mask_band): DCS's MVs also inside the cockpit mask's
+// conservative edge where DCS's class says world at the pixel and at both of
+// the vector's ends, with the strict colour check on encoded values.
+inline constexpr std::uint32_t kFgQualityMaskBand = 4U;
+// HUD guard (dcs_motion_hud_guard): the MV path's colour checks (the samples'
+// agreement, 0057's still-content guard) on encoded values on an sRGB view, as
+// on a UNORM one (the same values there).
+inline constexpr std::uint32_t kFgQualityHudGuard = 8U;
+inline constexpr std::uint32_t kFgQualityAll = 15U;
+
 
 // Foveated layers: the Waits a command queue already has queued, by fence.
 // Four swapchains of one frame are four submissions on one synthesis queue,
@@ -926,6 +952,9 @@ public:
     // colour never exceeds alpha (no bright fringe). Read only together with
     // set_foveated_focus(true); set again by the layer before every submission.
     void set_foveated_premultiplied(bool premultiplied) noexcept;
+    // DCS Control (0104): D3D12NvidiaOpticalFlowOptions::fg_quality changed
+    // without a rebuild (every option is a shader bit read per pair).
+    void set_fg_quality(std::uint32_t fg_quality) noexcept;
     // Foveated layers: the session's ledger of queued Waits (see
     // D3D12QueueWaitLedger), or null: every Wait queued as before. As
     // set_foveated_focus, set again by the layer before every submission.
