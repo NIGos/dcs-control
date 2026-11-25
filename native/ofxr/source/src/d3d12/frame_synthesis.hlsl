@@ -1377,6 +1377,16 @@ float dcs_motion_cell() {
     return float(4u << ((UseGameMotion >> 4) & 3u));
 }
 
+// DCS Control (0128): with [ofxr] dcs_motion_focus a pair whose current frame
+// has the focus view's MVs is resampled on a fine grid (the cell above, 4 px;
+// the periphery's cells duplicated on it, dcs_motion.hlsl): bit 9, and in
+// bits 10-11 the periphery's own cell (4 << n). The searches whose reach is
+// counted in cells (dcs_motion_sky_occlusion's rings) keep the periphery's
+// cell, so they reach as far as without the key. Without bit 9: the cell.
+float dcs_motion_reach_cell() {
+    return (UseGameMotion & 512u) != 0u ? float(4u << ((UseGameMotion >> 10) & 3u)) : dcs_motion_cell();
+}
+
 uint dcs_motion_output() {
     return (UseGameMotion >> 8) & 1u;
 }
@@ -1523,7 +1533,7 @@ bool quality_sky_occlusion(float2 pixel, float2 motion, float4 previous, float4 
         // Rings one, three, six and twelve cells out (a surface that moved far
         // left a wide trail: its current place is up to its motion away).
         [loop] for (uint ring = 0u; ring < 4u && !taken; ++ring) {
-            float radius = dcs_motion_cell() * (ring == 0u ? 1.0 : (ring == 1u ? 3.0 : (ring == 2u ? 6.0 : 12.0)));
+            float radius = dcs_motion_reach_cell() * (ring == 0u ? 1.0 : (ring == 1u ? 3.0 : (ring == 2u ? 6.0 : 12.0)));
             [loop] for (uint i = 0u; i < 8u && !taken; ++i) {
                 taken = quality_object_here(
                     pixel, dcs_motion_field(pixel + directions[i] * radius, ViewIndex * 3u), seen, color);
@@ -1533,7 +1543,7 @@ bool quality_sky_occlusion(float2 pixel, float2 motion, float4 previous, float4 
             // The current end is sky with half a cell around it (a sample
             // next to the object's edge is filtered with it).
             float2 at = pixel - (1.0 - synthesis_fraction()) * motion;
-            float reach = 0.5 * dcs_motion_cell();
+            float reach = 0.5 * dcs_motion_reach_cell();
             bool current_sky = end.w > 0.5 && (uint(end.z + 0.5) & 0x80u) != 0u;
             [unroll] for (uint i = 0u; i < 4u; ++i) {
                 float4 near = dcs_motion_field(at + directions[i] * reach, ViewIndex * 3u);

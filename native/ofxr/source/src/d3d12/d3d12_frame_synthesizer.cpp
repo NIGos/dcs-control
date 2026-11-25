@@ -618,8 +618,28 @@ struct DcsMotionParameters {
     std::array<float, 4> source_rect{};
     std::array<float, 4> source_fov{};
     std::array<float, 4> offset{};
+    // DCS Control (0128): [ofxr] dcs_motion_focus. The focus view's MV rect
+    // and fovTan, what its raw MV takes to be the true motion, and the flags:
+    // bit 0 the fine grid (`cell` 4 px; the periphery's cells
+    // `periphery_cell` pixels, duplicated on it), bit 1 the focus view's MVs
+    // bound, bit 2 its composition bits unknown, bit 3 its depth plane (t3).
+    std::array<float, 4> focus_rect{};
+    std::array<float, 4> focus_fov{};
+    std::array<float, 2> focus_offset{};
+    UINT focus_flags{};
+    UINT periphery_cell{};
 };
-static_assert(sizeof(DcsMotionParameters) == sizeof(UINT) * 32U);
+static_assert(sizeof(DcsMotionParameters) == sizeof(UINT) * 44U && sizeof(DcsMotionParameters) <= sizeof(UINT) * 62U);
+// DCS Control (0128): dcs_motion.hlsl's FocusFlags.
+constexpr UINT kDcsMotionFocusFineGrid = 1U;
+constexpr UINT kDcsMotionFocusBound = 2U;
+constexpr UINT kDcsMotionFocusNoStencil = 4U;
+constexpr UINT kDcsMotionFocusDepth = 8U;
+// The fine grid's cell, and the depth plane's place in the MVs' block (t3).
+constexpr UINT kDcsMotionFineCell = 4U;
+constexpr UINT kDcsMotionDepthSrvIndex = 3U;
+// The scatter's key keeps 22 bits for the cell's index (dcs_motion.hlsl).
+constexpr UINT64 kDcsMotionScatterCells = 1ULL << 22U;
 // The composition's UseGameMotion bits (frame_synthesis.hlsl, XRFG_DCS_MOTION;
 // the game-motion composition alone reads that field otherwise): bound for the
 // view, the sky's MVs used, a test's MVs without checks, count this output,
@@ -630,6 +650,11 @@ constexpr UINT kDcsMotionOnlyBit = 4U;
 constexpr UINT kDcsMotionCountBit = 8U;
 constexpr UINT kDcsMotionCellShift = 4U;
 constexpr UINT kDcsMotionOutputBit = 256U;
+// DCS Control (0128): the pair's grid is the fine one (bit 9), the
+// periphery's own cell in bits 10-11 (frame_synthesis.hlsl,
+// dcs_motion_reach_cell).
+constexpr UINT kDcsMotionFineBit = 512U;
+constexpr UINT kDcsMotionReachCellShift = 10U;
 // The resampled motion (xy residual, z class, w surface), the scatter (a key
 // per cell and output), and the composition's counters: 16 buckets of two
 // uints (pixels along an MV, pixels back to the flow), one pixel in 256,
@@ -1556,6 +1581,9 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0040): the pair (its current frame's display time),
         // for the shared backoff's window.
         std::int64_t motion_pair{};
+        // DCS Control (0128): the view blocks' t11 / t12 name the fine
+        // grid's resampled motion and scatter (else the grid's own).
+        bool motion_views_fine{};
         std::uint64_t fence_value{};
         UINT timing_query_base{};
         bool timing_pending{};
@@ -1947,6 +1975,19 @@ struct D3D12FrameSynthesizer::Impl {
     UINT dcs_motion_test_bits{};
     bool pair_motion_bound{};
     std::array<UINT, kMaxReprojectionViews> pair_motion_bits{};
+    // DCS Control (0128): [ofxr] dcs_motion_focus. The fine grid's resampled
+    // motion and scatter (made only where the periphery's cell is coarser
+    // than kDcsMotionFineCell: else the grid above is the fine one), whether
+    // a pair may use a fine grid at all, and the pair's own target and
+    // scatter (the grid it resampled into).
+    ComPtr<ID3D12Resource> dcs_motion_fine_target;
+    ComPtr<ID3D12Resource> dcs_motion_fine_scatter;
+    bool dcs_motion_fine_ready{};
+    ID3D12Resource* pair_motion_target{};
+    ID3D12Resource* pair_motion_scatter{};
+    [[nodiscard]] bool dcs_motion_focus_enabled() const noexcept {
+        return nvidia_options.dcs_motion_focus && dcs_motion_enabled();
+    }
     std::uint64_t dcs_motion_next_order{1};
     std::uint64_t dcs_motion_harvested_order{};
     std::array<std::uint32_t, 2> dcs_motion_harvested{};
@@ -5548,6 +5589,63 @@ struct D3D12FrameSynthesizer::Impl {
     // eye image), the scatter (a slice per view and output), the counters
     // (created zeroed) and their readback, one region per work slot. Where
     // they cannot be made no pair binds MVs.
+    // DCS Control (0128, from 0120): tests only, XRFG_TEST_DCS_MOTION_CELL=
+    // 4|8|16|32: the resampled motion's cell forced, so a small test image has
+    // the cell the headset's eye image gets (8 at 5424 pixels) against its
+    // MVs' texel.
+    void apply_test_dcs_motion_cell() noexcept {
+        std::array<char, 8> text{};
+        const DWORD length = GetEnvironmentVariableA("XRFG_TEST_DCS_MOTION_CELL", text.data(),
+            static_cast<DWORD>(text.size()));
+        if (length == 0 || length >= text.size()) {
+            return;
+        }
+        const int cell = std::atoi(text.data());
+        for (UINT code = 0; code < 4U; ++code) {
+            if (cell == int(4U << code)) {
+                dcs_motion_cell = 4U << code;
+                dcs_motion_cell_code = code;
+            }
+        }
+    }
+
+    // DCS Control (0128): with dcs_motion_focus_enabled(), the fine grid's
+    // own resampled motion and scatter where the grid above is coarser (its
+    // cells' index must fit the scatter's key); where they cannot be made, no
+    // pair uses the focus views' MVs (the periphery's, as without the key).
+    void create_dcs_motion_fine_resources(const D3D12_HEAP_PROPERTIES& heap) noexcept {
+        dcs_motion_fine_ready = false;
+        if (!dcs_motion_focus_enabled() || dcs_motion_target == nullptr) {
+            return;
+        }
+        if (dcs_motion_cell == kDcsMotionFineCell) {
+            dcs_motion_fine_ready = true;
+            return;
+        }
+        const UINT width = (static_cast<UINT>(image_description.Width) + kDcsMotionFineCell - 1U) / kDcsMotionFineCell;
+        const UINT height = (image_description.Height + kDcsMotionFineCell - 1U) / kDcsMotionFineCell;
+        if (static_cast<UINT64>(width) * height >= kDcsMotionScatterCells) {
+            return;
+        }
+        D3D12_RESOURCE_DESC description = texture2d_description(width, height, kDcsMotionTargetFormat,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        description.DepthOrArraySize = static_cast<UINT16>(kMaxReprojectionViews * 3U);
+        D3D12_RESOURCE_DESC scatter = description;
+        scatter.Format = kDcsMotionScatterFormat;
+        scatter.DepthOrArraySize = static_cast<UINT16>(kMaxReprojectionViews * 2U);
+        if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(dcs_motion_fine_target.GetAddressOf()))) ||
+            FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &scatter,
+                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(dcs_motion_fine_scatter.GetAddressOf())))) {
+            dcs_motion_fine_target.Reset();
+            dcs_motion_fine_scatter.Reset();
+            return;
+        }
+        dcs_motion_fine_target->SetName(L"OFXR DCS Motion Target (focus)");
+        dcs_motion_fine_scatter->SetName(L"OFXR DCS Motion Scatter (focus)");
+        dcs_motion_fine_ready = true;
+    }
+
     [[nodiscard]] HRESULT create_dcs_motion_resources(UINT node_mask) noexcept {
         if (!dcs_motion_enabled()) {
             return S_OK;
@@ -5559,6 +5657,7 @@ struct D3D12FrameSynthesizer::Impl {
             dcs_motion_cell *= 2U;
             ++dcs_motion_cell_code;
         }
+        apply_test_dcs_motion_cell(); // DCS Control (0128, from 0120)
         // Tests only: the sky's MVs on (1) or off (0), and the MVs without
         // any check (XRFG_TEST_DCS_MOTION_ONLY), to measure what each gives.
         std::array<char, 4> sky{};
@@ -5599,7 +5698,43 @@ struct D3D12FrameSynthesizer::Impl {
         dcs_motion_target->SetName(L"OFXR DCS Motion Target");
         dcs_motion_scatter->SetName(L"OFXR DCS Motion Scatter");
         dcs_motion_counters->SetName(L"OFXR DCS Motion Counters");
+        create_dcs_motion_fine_resources(heap); // DCS Control (0128)
         return S_OK;
+    }
+
+    // DCS Control (0128): the fine grid's resampled motion and scatter (the
+    // grid's own where that is already fine).
+    [[nodiscard]] ID3D12Resource* fine_motion_target() const noexcept {
+        return dcs_motion_fine_target != nullptr ? dcs_motion_fine_target.Get() : dcs_motion_target.Get();
+    }
+    [[nodiscard]] ID3D12Resource* fine_motion_scatter() const noexcept {
+        return dcs_motion_fine_scatter != nullptr ? dcs_motion_fine_scatter.Get() : dcs_motion_scatter.Get();
+    }
+
+    // DCS Control (0128): t11 and t12 of every view block of `slot` naming
+    // the fine grid's resampled motion and scatter (`fine`) or the grid's own,
+    // rewritten only where the slot's blocks name the other.
+    void write_dcs_motion_grid(WorkSlot& slot, bool fine) noexcept {
+        if (slot.motion_views_fine == fine || dcs_motion_fine_target == nullptr) {
+            return;
+        }
+        const D3D12_CPU_DESCRIPTOR_HANDLE start = slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Texture2DArray.MipLevels = 1;
+        for (UINT block = 0; block < kMaxReprojectionViews; ++block) {
+            const UINT base = block * kDescriptorBlockSize;
+            view.Format = kDcsMotionTargetFormat;
+            view.Texture2DArray.ArraySize = kMaxReprojectionViews * 3U;
+            device->CreateShaderResourceView(fine ? fine_motion_target() : dcs_motion_target.Get(), &view,
+                offset_cpu_handle(start, base + kDcsMotionSrvDescriptor, descriptor_increment));
+            view.Format = kDcsMotionScatterFormat;
+            view.Texture2DArray.ArraySize = kMaxReprojectionViews * 2U;
+            device->CreateShaderResourceView(fine ? fine_motion_scatter() : dcs_motion_scatter.Get(), &view,
+                offset_cpu_handle(start, base + kDcsMotionScatterSrvDescriptor, descriptor_increment));
+        }
+        slot.motion_views_fine = fine;
     }
 
     // DCS Control (0036): t11, t12 and u0 of every view block, written once:
@@ -5633,6 +5768,7 @@ struct D3D12FrameSynthesizer::Impl {
                     offset_cpu_handle(start, base + kSrvDescriptorCount, descriptor_increment));
             }
         }
+        slot.motion_views_fine = false; // DCS Control (0128)
     }
 
     // DCS Control (0036): records the resample and the scatter of the
@@ -5679,24 +5815,54 @@ struct D3D12FrameSynthesizer::Impl {
         std::array<DcsMotionParameters, kMaxReprojectionViews> views{};
         bool any = false;
         const UINT width = static_cast<UINT>(image_description.Width);
+        // DCS Control (0128): the fine grid for the whole pair where the
+        // current frame has a focus view's MVs for an eye a target view uses
+        // (one grid per pair: the view blocks share t11 / t12).
+        bool fine = false;
+        if (dcs_motion_focus_enabled() && dcs_motion_fine_ready) {
+            for (UINT index = 0; index < static_cast<UINT>(target_views.size()) && index < kMaxReprojectionViews;
+                 ++index) {
+                const UINT eye = cockpit_mask_eye(target_views[index], index);
+                fine = fine || (eye < 2U && current->motion_focus_views[eye].valid);
+            }
+        }
+        const UINT grid_cell = fine ? kDcsMotionFineCell : dcs_motion_cell;
+        bool any_depth = false;
         for (UINT index = 0; index < static_cast<UINT>(target_views.size()) && index < kMaxReprojectionViews;
              ++index) {
             const UINT eye = cockpit_mask_eye(target_views[index], index);
-            if (eye >= 2U || !current->motion_views[eye].valid) {
+            const bool with_focus = fine && eye < 2U && current->motion_focus_views[eye].valid;
+            if (eye >= 2U || (!current->motion_views[eye].valid && !with_focus)) {
                 continue;
             }
             const D3D12DcsMotionView& motion = current->motion_views[eye];
             const CameraMapping mapping = make_camera_mapping(
                 previous_source.views[index], target_views[index], width, image_description.Height);
             DcsMotionParameters& parameters = views[index];
-            parameters.cell = dcs_motion_cell;
+            parameters.cell = grid_cell;
             parameters.slice = index;
             parameters.output_width =
-                (static_cast<UINT>(mapping.target_rect[2]) + dcs_motion_cell - 1U) / dcs_motion_cell;
+                (static_cast<UINT>(mapping.target_rect[2]) + grid_cell - 1U) / grid_cell;
             parameters.output_height =
-                (static_cast<UINT>(mapping.target_rect[3]) + dcs_motion_cell - 1U) / dcs_motion_cell;
+                (static_cast<UINT>(mapping.target_rect[3]) + grid_cell - 1U) / grid_cell;
             parameters.flags = (current->motion_class && current->motion_class_texture != nullptr ? 1U : 0U) |
                 (motion.no_stencil ? 2U : 0U);
+            // DCS Control (0128): the fine grid's periphery cells, and the
+            // focus view's MVs (and depth) of this eye where the frame has them.
+            if (fine) {
+                parameters.focus_flags = kDcsMotionFocusFineGrid;
+                parameters.periphery_cell = dcs_motion_cell;
+                if (with_focus) {
+                    const D3D12DcsMotionView& focus = current->motion_focus_views[eye];
+                    const bool depth = focus.depth && current->motion_depth && current->motion_depth_texture != nullptr;
+                    parameters.focus_flags |= kDcsMotionFocusBound | (focus.no_stencil ? kDcsMotionFocusNoStencil : 0U) |
+                        (depth ? kDcsMotionFocusDepth : 0U);
+                    parameters.focus_rect = {float(focus.x), float(focus.y), float(focus.width), float(focus.height)};
+                    parameters.focus_fov = focus.fov_tan;
+                    parameters.focus_offset = {focus.offset_px[0], focus.offset_px[1]};
+                    any_depth = any_depth || depth;
+                }
+            }
             parameters.outputs = outputs;
             parameters.fraction0 = synthetic_output_fraction(0);
             parameters.fraction1 = outputs > 1U ? synthetic_output_fraction(1) : parameters.fraction0;
@@ -5710,13 +5876,21 @@ struct D3D12FrameSynthesizer::Impl {
                 continue;
             }
             pair_motion_bits[index] = kDcsMotionBoundBit | dcs_motion_test_bits |
-                (dcs_motion_cell_code << kDcsMotionCellShift);
+                ((fine ? 0U : dcs_motion_cell_code) << kDcsMotionCellShift) |
+                // DCS Control (0128): the fine grid, and the periphery's cell.
+                (fine ? kDcsMotionFineBit | (dcs_motion_cell_code << kDcsMotionReachCellShift) : 0U);
             any = true;
         }
         if (!any) {
             pair_motion_bits = {};
             return;
         }
+        // DCS Control (0128): the grid the pair resamples into, named by the
+        // slot's view blocks too.
+        pair_motion_target = fine ? fine_motion_target() : dcs_motion_target.Get();
+        pair_motion_scatter = fine ? fine_motion_scatter() : dcs_motion_scatter.Get();
+        write_dcs_motion_grid(slot, fine);
+        ID3D12Resource* const depth_plane = any_depth ? current->motion_depth_texture.Get() : nullptr;
         ID3D12Resource* const source = current->motion_texture.Get();
         ID3D12Resource* const classes = (views[0].flags & 1U) != 0U || (views[1].flags & 1U) != 0U
             ? current->motion_class_texture.Get()
@@ -5739,11 +5913,15 @@ struct D3D12FrameSynthesizer::Impl {
                 resource = classes;
                 view.Format = DXGI_FORMAT_R8_UINT;
             } else if (index == 2) {
-                resource = dcs_motion_target.Get();
+                resource = pair_motion_target;
                 view.Format = kDcsMotionTargetFormat;
                 view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
                 view.Texture2DArray.MipLevels = 1;
                 view.Texture2DArray.ArraySize = kMaxReprojectionViews * 3U;
+            } else if (index == kDcsMotionDepthSrvIndex && depth_plane != nullptr) {
+                // DCS Control (0128): the focus views' depth plane (t3).
+                resource = depth_plane;
+                view.Format = DXGI_FORMAT_R16_FLOAT;
             }
             device->CreateShaderResourceView(resource, &view, offset_cpu_handle(start, base + index, descriptor_increment));
         }
@@ -5751,11 +5929,11 @@ struct D3D12FrameSynthesizer::Impl {
         target.Format = kDcsMotionTargetFormat;
         target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
         target.Texture2DArray.ArraySize = kMaxReprojectionViews * 3U;
-        device->CreateUnorderedAccessView(dcs_motion_target.Get(), nullptr, &target,
+        device->CreateUnorderedAccessView(pair_motion_target, nullptr, &target,
             offset_cpu_handle(start, base + kSrvDescriptorCount, descriptor_increment));
         target.Format = kDcsMotionScatterFormat;
         target.Texture2DArray.ArraySize = kMaxReprojectionViews * 2U;
-        device->CreateUnorderedAccessView(dcs_motion_scatter.Get(), nullptr, &target,
+        device->CreateUnorderedAccessView(pair_motion_scatter, nullptr, &target,
             offset_cpu_handle(start, base + kSrvDescriptorCount + 1U, descriptor_increment));
         D3D12_UNORDERED_ACCESS_VIEW_DESC null_target{};
         null_target.Format = DXGI_FORMAT_R8_UNORM;
@@ -5769,9 +5947,9 @@ struct D3D12FrameSynthesizer::Impl {
         std::array<D3D12_RESOURCE_BARRIER, 2> before{};
         UINT before_count = 0;
         before[before_count++] = transition_barrier(
-            dcs_motion_target.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            pair_motion_target, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         before[before_count++] = transition_barrier(
-            dcs_motion_scatter.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            pair_motion_scatter, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->ResourceBarrier(before_count, before.data());
         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
         list->SetDescriptorHeaps(1, heaps);
@@ -5791,8 +5969,8 @@ struct D3D12FrameSynthesizer::Impl {
         }
         // The resampled motion is read by the scatter, the scatter cleared.
         const std::array<D3D12_RESOURCE_BARRIER, 2> resampled{
-            transition_barrier(dcs_motion_target.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kShaderReadState),
-            uav_barrier(dcs_motion_scatter.Get()),
+            transition_barrier(pair_motion_target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kShaderReadState),
+            uav_barrier(pair_motion_scatter),
         };
         list->ResourceBarrier(static_cast<UINT>(resampled.size()), resampled.data());
         list->SetPipelineState(dcs_motion_scatter_pipeline.Get());
@@ -5807,7 +5985,7 @@ struct D3D12FrameSynthesizer::Impl {
         std::array<D3D12_RESOURCE_BARRIER, 2> after{};
         UINT after_count = 0;
         after[after_count++] = transition_barrier(
-            dcs_motion_scatter.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            pair_motion_scatter, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         after[after_count++] = transition_barrier(
             dcs_motion_counters.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->ResourceBarrier(after_count, after.data());
@@ -5827,9 +6005,9 @@ struct D3D12FrameSynthesizer::Impl {
             return;
         }
         const std::array<D3D12_RESOURCE_BARRIER, 3> barriers{
-            transition_barrier(dcs_motion_target.Get(), kShaderReadState, D3D12_RESOURCE_STATE_COMMON),
+            transition_barrier(pair_motion_target, kShaderReadState, D3D12_RESOURCE_STATE_COMMON),
             transition_barrier(
-                dcs_motion_scatter.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
+                pair_motion_scatter, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
             transition_barrier(
                 dcs_motion_counters.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
         };

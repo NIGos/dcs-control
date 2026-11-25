@@ -397,6 +397,11 @@ bool read_dcs_motion(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"dcs_motion", false);
 }
 
+// DCS Control (0128).
+bool read_dcs_motion_focus(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"dcs_motion_focus", false);
+}
+
 // DCS Control (0049).
 bool read_hud_symbology(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"hud_symbology", false);

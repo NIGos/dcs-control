@@ -2146,9 +2146,82 @@ void run_dcs_motion_fixtures() {
 // interleaved pair by pair: the masks without MVs and the masks with them; the
 // thin-wire scene's world rolling. The composition's time includes the
 // resample and the scatter, as the layer logs it.
+// DCS Control (0128): `frame` (make_dcs_motion_frame's) given the focus views'
+// MVs over the image's middle half each way at `divisor` output pixels a texel
+// (both eyes side by side below the periphery's rows of one new atlas), their
+// classes and a depth plane (1000 m, the sky 65504), as a revision 4
+// producer exports them.
+void add_dcs_motion_focus(D3D12WarpFixture& fixture, const DcsMotionScene& scene, UINT width, UINT height,
+    const ReprojectionViews& views, xrfg::D3D12CockpitMaskFrame& frame, UINT divisor, double from = 1.0,
+    double to = 0.0) {
+    const double w = width, h = height;
+    const UINT pd = scene.divisor, rw = width / pd, rh = height / pd;
+    const UINT ix = width / 4U, iy = height / 4U, fw = width / 2U / divisor, fh = height / 2U / divisor;
+    const UINT atlas_w = std::max(rw, fw) * kEyeCount, atlas_h = rh + fh;
+    std::vector<std::uint8_t> motion(static_cast<std::size_t>(atlas_w) * atlas_h * 4U, 0);
+    std::vector<std::uint8_t> classes(static_cast<std::size_t>(atlas_w) * atlas_h, 7);
+    std::vector<std::uint8_t> depth(static_cast<std::size_t>(atlas_w) * atlas_h * 2U, 0);
+    const auto put = [&](UINT x0, UINT y0, UINT ox, UINT oy, UINT tw, UINT th, UINT d) {
+        for (UINT j = 0; j < th; ++j) {
+            for (UINT i = 0; i < tw; ++i) {
+                const double x = ox + (i + 0.5) * d, y = oy + (j + 0.5) * d;
+                float mx = 0.0F, my = 0.0F, metres = 65504.0F;
+                std::uint8_t klass = 7;
+                for (const DcsMotionLayer& layer : scene.layers) {
+                    if (!layer.opaque) continue;
+                    const auto uv = dcs_motion_texture_point(layer, x, y, from, w, h);
+                    if (dcs_motion_cover(layer.shape, uv[0], uv[1], w, h) > 0.5) {
+                        const auto then = dcs_motion_screen_point(layer, uv[0], uv[1], to, w, h);
+                        mx = static_cast<float>((then[0] - x) / d);
+                        my = static_cast<float>((then[1] - y) / d);
+                        klass = layer.klass;
+                        metres = (klass & 0x80U) != 0U ? 65504.0F : 1000.0F;
+                        break;
+                    }
+                }
+                for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                    const std::size_t t = static_cast<std::size_t>(y0 + j) * atlas_w + eye * tw + x0 + i;
+                    const std::uint16_t hx = dcs_motion_half(mx), hy = dcs_motion_half(my);
+                    const std::uint16_t hd = depth_test_half(metres);
+                    std::memcpy(&motion[t * 4U], &hx, 2);
+                    std::memcpy(&motion[t * 4U + 2U], &hy, 2);
+                    std::memcpy(&depth[t * 2U], &hd, 2);
+                    classes[t] = klass;
+                }
+            }
+        }
+    };
+    put(0, 0, 0, 0, rw, rh, pd);
+    put(0, rh, ix, iy, fw, fh, divisor);
+    frame.motion_texture = upload_depth_test_texture(fixture, atlas_w, atlas_h, DXGI_FORMAT_R16G16_FLOAT, 4, motion);
+    frame.motion_class_texture = upload_depth_test_texture(fixture, atlas_w, atlas_h, DXGI_FORMAT_R8_UINT, 1, classes);
+    frame.motion_depth_texture = upload_depth_test_texture(fixture, atlas_w, atlas_h, DXGI_FORMAT_R16_FLOAT, 2, depth);
+    frame.motion_depth = true;
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        const auto& fov = views[eye].fov;
+        const float left = std::tan(fov.angle_left), right = std::tan(fov.angle_right);
+        const float up = std::tan(fov.angle_up), down = std::tan(fov.angle_down);
+        frame.motion_views[eye].x = eye * rw;
+        auto& focus = frame.motion_focus_views[eye];
+        focus.valid = true;
+        focus.x = eye * fw;
+        focus.y = rh;
+        focus.width = fw;
+        focus.height = fh;
+        focus.fov_tan = {left + (right - left) * float(ix) / float(width),
+            left + (right - left) * float(ix + fw * divisor) / float(width), up - (up - down) * float(iy) / float(height),
+            up - (up - down) * float(iy + fh * divisor) / float(height)};
+        focus.depth = true;
+    }
+}
+
 void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT height) {
     constexpr UINT kFrames = 4;
     constexpr int kPairs = 240;
+    // DCS Control (0128): XRFG_TEST_DCS_MOTION_BENCH_FOCUS=1: both pipelines
+    // with the MVs and the frames with the focus views' (divisor 2 over the
+    // middle half), the second with [ofxr] dcs_motion_focus.
+    const bool focus_bench = GetEnvironmentVariableA("XRFG_TEST_DCS_MOTION_BENCH_FOCUS", nullptr, 0) != 0;
     const double pi = 3.14159265358979;
     DcsMotionScene scene;
     scene.divisor = 9; // DCS's periphery render texel on a 5424 px eye image
@@ -2203,7 +2276,8 @@ void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT he
                     D3D12_RESOURCE_STATE_RENDER_TARGET)), "motion bench: history");
         xrfg::D3D12NvidiaOpticalFlowOptions options{};
         options.cockpit_mask = true;
-        options.dcs_motion = index == 1 || quality_bench;
+        options.dcs_motion = index == 1 || quality_bench || focus_bench;
+        options.dcs_motion_focus = focus_bench && index == 1; // DCS Control (0128)
         options.fg_quality = index == 1 ? quality_bits : 0U; // DCS Control (0104)
         pipeline.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
         require(operation_succeeded(pipeline.synthesizer->initialize(fixture.device(), fixture.queue(),
@@ -2219,6 +2293,10 @@ void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT he
     const auto with_mvs_b = make_dcs_motion_frame(fixture, scene, width, height, views, 0, 0, true, counters);
     const auto with_mvs_a =
         make_dcs_motion_frame(fixture, scene, width, height, views, 0, 0, true, counters, 0.0, 1.0);
+    if (focus_bench) { // DCS Control (0128)
+        add_dcs_motion_focus(fixture, scene, width, height, views, *with_mvs_b, 2);
+        add_dcs_motion_focus(fixture, scene, width, height, views, *with_mvs_a, 2, 0.0, 1.0);
+    }
     for (int frame = 0; frame <= kPairs; ++frame) {
         const UINT slot = static_cast<UINT>(frame) % kFrames;
         for (UINT index = 0; index < pipelines.size(); ++index) {
@@ -2241,6 +2319,9 @@ void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT he
             mask->motion = frame > 0;
             mask->motion_class = true;
             mask->motion_views = source->motion_views;
+            mask->motion_focus_views = source->motion_focus_views; // DCS Control (0128)
+            mask->motion_depth_texture = source->motion_depth_texture;
+            mask->motion_depth = source->motion_depth;
             mask->display_time = 1000 + frame;
             mask->motion_previous_display_time = 999 + frame;
             pipeline.synthesizer->set_cockpit_mask(mask);
@@ -2267,6 +2348,13 @@ void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT he
         std::sort(values.begin(), values.end());
         return values[values.size() / 2];
     };
+    if (focus_bench) { // DCS Control (0128)
+        std::cout << "dcs motion focus bench " << width << "x" << height << " x2: composition median "
+                  << median(pipelines[0].composition) << " / " << median(pipelines[1].composition)
+                  << " us, whole pair " << median(pipelines[0].total) << " / " << median(pipelines[1].total)
+                  << " us (today / focus MVs, " << pipelines[1].composition.size() << " pairs)" << std::endl;
+        return;
+    }
     if (quality_bench) { // DCS Control (0104)
         std::cout << "fg quality bench " << width << "x" << height << " x2 "
                   << (view_format == kFormat ? "UNORM" : "sRGB") << " view, quality " << quality_bits

@@ -241,6 +241,13 @@ struct ConfiguredNvidiaOptions {
 // missing. Read once per session.
 [[nodiscard]] bool read_dcs_motion(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0128). `[ofxr] dcs_motion_focus`: with dcs_motion, also take
+// the focus views' own MVs and the per-pixel depth plane where the engine
+// module publishes them (motion contract revision 4) and resample the focus
+// inset from them at 4 px cells. Off (0) by default and when the key is
+// missing: everything exactly as before. Read once per session.
+[[nodiscard]] bool read_dcs_motion_focus(
+    const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0049). `[ofxr] hud_symbology`: with cockpit_mask, also read the
 // HUD / helmet symbology the engine module shares beside the mask
 // (Local\DcsVrSymbology_v1), take it out of the real frames before the

@@ -300,6 +300,10 @@ struct CockpitMaskConsumer::Impl {
         std::uint32_t atlas_width{};
         std::uint32_t atlas_height{};
         std::uint64_t last_use_copy_value{};
+        // DCS Control (0128): with options.dcs_motion_focus, the depth
+        // planes (contract revision 4) where the producer shares them.
+        std::array<ComPtr<ID3D12Resource>, cmv::slot_count> depth_textures{};
+        bool with_depth{};
     };
     // What one frame's motion pairing found.
     struct MotionPairing {
@@ -307,6 +311,11 @@ struct CockpitMaskConsumer::Impl {
         ID3D12Resource* source{};
         ID3D12Resource* class_source{};
         std::array<D3D12DcsMotionView, 2> views{};
+        // DCS Control (0128): the focus views (eyes 0, 1 = producer views 2,
+        // 3) and the depth plane, with options.dcs_motion_focus only.
+        std::array<D3D12DcsMotionView, 2> focus_views{};
+        ID3D12Resource* depth_source{};
+        bool focus_refused{};
         std::int64_t previous_display_time{};
         std::uint32_t slot_flags{};
         bool partial{};
@@ -322,6 +331,7 @@ struct CockpitMaskConsumer::Impl {
     std::vector<MotionOpened> motion_retired;
     std::uint32_t motion_open_failure_logged_generation{};
     OpenBackoff motion_open_backoff; // DCS Control (0097)
+    std::uint32_t motion_depth_reopened_generation{}; // DCS Control (0128)
 
     // DCS Control (0049): the symbology block, opened only with
     // options.hud_symbology and once the mask's block is.
@@ -586,6 +596,30 @@ struct CockpitMaskConsumer::Impl {
                 texture.Reset();
             }
         }
+        // DCS Control (0128): the depth planes, optional as the class: a
+        // plane that does not open leaves the focus MVs without depth.
+        next.with_depth = options.dcs_motion_focus && header.revision >= 4 &&
+            header.depthFormat == cmv::format_r16_float;
+        for (int index = 0; index < cmv::slot_count && next.with_depth; ++index) {
+            const std::uint64_t handle = header.depthTextureHandle[index];
+            ComPtr<ID3D12Resource>& texture = next.depth_textures[static_cast<std::size_t>(index)];
+            if (handle == 0 ||
+                FAILED(device->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(handle)),
+                    IID_PPV_ARGS(texture.GetAddressOf())))) {
+                next.with_depth = false;
+                break;
+            }
+            const D3D12_RESOURCE_DESC description = texture->GetDesc();
+            next.with_depth = description.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                (description.Format == DXGI_FORMAT_R16_FLOAT || description.Format == DXGI_FORMAT_R16_TYPELESS) &&
+                description.Width >= header.atlasW && description.Height >= header.atlasH &&
+                description.SampleDesc.Count == 1;
+        }
+        if (!next.with_depth) {
+            for (auto& texture : next.depth_textures) {
+                texture.Reset();
+            }
+        }
         cmv::Header again{};
         // DCS Control (0041): and still active.
         if (options.test_before_open_recheck) {
@@ -714,9 +748,59 @@ struct CockpitMaskConsumer::Impl {
             bottom = std::max(bottom, view.y + view.h);
             any = true;
         }
+        // DCS Control (0128): the focus views (producer views 2, 3), with
+        // [ofxr] dcs_motion_focus and a producer that publishes them (revision
+        // 4): the same checks, and their jitter proven per view
+        // (true_motion_view; without it the periphery's MVs cover the focus
+        // as before). Their rects join the one copy.
+        bool want_depth = false;
+        if (options.dcs_motion_focus && header.revision >= 4 &&
+            (header.flags & cmv::header_flags::focus_views) != 0) {
+            for (int eye = 0; eye < 2; ++eye) {
+                const int index = cmv::periphery_views + eye;
+                if (!cmv::view_usable(header, motion_slot, index)) {
+                    continue;
+                }
+                const cmv::MotionView& view = *cmv::view_record(header, motion_slot, index);
+                float offset[2]{};
+                if (!finite4(view.fovTan) || !(view.fovTan[1] > view.fovTan[0]) ||
+                    !(view.fovTan[2] > view.fovTan[3]) || view.w < 2 || view.h < 2 ||
+                    !cockpit_rect_inside(view.x, view.y, view.w, view.h, header.atlasW, header.atlasH) ||
+                    !cmv::true_motion_view(header, motion_slot, index, zero, offset) ||
+                    !std::isfinite(offset[0]) || !std::isfinite(offset[1])) {
+                    pairing.focus_refused = true;
+                    continue;
+                }
+                D3D12DcsMotionView& out = pairing.focus_views[eye];
+                out.valid = true;
+                out.x = view.x;
+                out.y = view.y;
+                out.width = view.w;
+                out.height = view.h;
+                out.fov_tan = {view.fovTan[0], view.fovTan[1], view.fovTan[2], view.fovTan[3]};
+                out.offset_px = {offset[0], offset[1]};
+                out.no_stencil = (view.flags & cmv::view_flags::no_stencil) != 0;
+                out.depth = cmv::depth_usable(header, motion_slot, index);
+                want_depth = want_depth || out.depth;
+                left = std::min(left, view.x);
+                top = std::min(top, view.y);
+                right = std::max(right, view.x + view.w);
+                bottom = std::max(bottom, view.y + view.h);
+                any = true;
+            }
+        }
         if (!any) {
             pairing.result = CockpitMotionLookup::no_view;
             return pairing;
+        }
+        // DCS Control (0128): a generation opened before its depth planes
+        // were shared (the producer turned the plane on later under the same
+        // generation) is opened again, once: the set it had stays retired
+        // until its copies complete.
+        if (want_depth && motion_opened && motion_opened->generation == header.generation &&
+            !motion_opened->with_depth && motion_depth_reopened_generation != header.generation) {
+            motion_depth_reopened_generation = header.generation;
+            retire_motion_opened();
         }
         if (!motion_opened || motion_opened->generation != header.generation) {
             // DCS Control (0097): a generation that failed to open waits for
@@ -750,6 +834,16 @@ struct CockpitMaskConsumer::Impl {
         pairing.class_source = motion_opened->with_class
             ? motion_opened->class_textures[static_cast<std::size_t>(motion_slot)].Get()
             : nullptr;
+        // DCS Control (0128): the depth plane where a focus view has it and
+        // the set opened it; else no view has depth.
+        pairing.depth_source = want_depth && motion_opened->with_depth
+            ? motion_opened->depth_textures[static_cast<std::size_t>(motion_slot)].Get()
+            : nullptr;
+        if (pairing.depth_source == nullptr) {
+            for (auto& view : pairing.focus_views) {
+                view.depth = false;
+            }
+        }
         pairing.previous_display_time = source.prevDisplayTime;
         pairing.slot_flags = source.flags;
         pairing.partial = (source.flags & cmv::slot_flags::partial) != 0 ||
@@ -762,7 +856,8 @@ struct CockpitMaskConsumer::Impl {
     // DCS Control (0036): a ring entry's motion copies, made at first use
     // (again when the producer's atlas changes size).
     [[nodiscard]] bool ensure_motion_textures(
-        D3D12CockpitMaskFrame& frame, std::uint32_t width, std::uint32_t height, bool with_class) noexcept {
+        D3D12CockpitMaskFrame& frame, std::uint32_t width, std::uint32_t height, bool with_class,
+        bool with_depth = false) noexcept {
         const auto make = [&](ComPtr<ID3D12Resource>& texture, DXGI_FORMAT format, const wchar_t* label) {
             if (texture) {
                 const D3D12_RESOURCE_DESC current = texture->GetDesc();
@@ -791,7 +886,9 @@ struct CockpitMaskConsumer::Impl {
             return true;
         };
         return make(frame.motion_texture, DXGI_FORMAT_R16G16_FLOAT, L"OFXR DCS Motion Copy") &&
-            (!with_class || make(frame.motion_class_texture, DXGI_FORMAT_R8_UINT, L"OFXR DCS Motion Class Copy"));
+            (!with_class || make(frame.motion_class_texture, DXGI_FORMAT_R8_UINT, L"OFXR DCS Motion Class Copy")) &&
+            // DCS Control (0128): the depth plane's copy, made at first use.
+            (!with_depth || make(frame.motion_depth_texture, DXGI_FORMAT_R16_FLOAT, L"OFXR DCS Motion Depth Copy"));
     }
 
     // DCS Control (0049): "symbology wanted", on the same terms as the
@@ -2007,6 +2104,16 @@ struct CockpitMaskConsumer::Impl {
                 motion.class_source != nullptr)) {
             motion.result = CockpitMotionLookup::no_texture;
         }
+        // DCS Control (0128): the depth plane's copy; where it cannot be
+        // made, the focus MVs go on without depth.
+        if (motion.result == CockpitMotionLookup::paired && motion.depth_source != nullptr &&
+            !ensure_motion_textures(*entry->frame, motion_opened->atlas_width, motion_opened->atlas_height,
+                motion.class_source != nullptr, true)) {
+            motion.depth_source = nullptr;
+            for (auto& view : motion.focus_views) {
+                view.depth = false;
+            }
+        }
         const bool with_motion = motion.result == CockpitMotionLookup::paired;
         // DCS Control (0049): this frame's symbology, if it has any.
         HudPairing hud = pair_hud(header, slot, display_time);
@@ -2057,6 +2164,13 @@ struct CockpitMaskConsumer::Impl {
             if (motion.class_source != nullptr) {
                 destination.pResource = entry->frame->motion_class_texture.Get();
                 origin.pResource = motion.class_source;
+                entry->list->CopyTextureRegion(
+                    &destination, motion.box.left, motion.box.top, 0, &origin, &motion.box);
+            }
+            // DCS Control (0128): and the depth plane's (the same grid).
+            if (motion.depth_source != nullptr) {
+                destination.pResource = entry->frame->motion_depth_texture.Get();
+                origin.pResource = motion.depth_source;
                 entry->list->CopyTextureRegion(
                     &destination, motion.box.left, motion.box.top, 0, &origin, &motion.box);
             }
@@ -2148,6 +2262,14 @@ struct CockpitMaskConsumer::Impl {
         frame.motion_views = with_motion ? motion.views : std::array<D3D12DcsMotionView, 2>{};
         frame.motion_previous_display_time = with_motion ? motion.previous_display_time : 0;
         frame.motion_slot_flags = with_motion ? motion.slot_flags : 0U;
+        // DCS Control (0128): the focus views' MVs and the depth plane.
+        frame.motion_focus_views = with_motion ? motion.focus_views : std::array<D3D12DcsMotionView, 2>{};
+        frame.motion_depth = with_motion && motion.depth_source != nullptr;
+        if (with_motion) {
+            stats.motion_focus_paired += motion.focus_views[0].valid || motion.focus_views[1].valid ? 1U : 0U;
+            stats.motion_depth_paired += frame.motion_depth ? 1U : 0U;
+            stats.motion_focus_refused += motion.focus_refused ? 1U : 0U;
+        }
         account_motion(motion);
         // DCS Control (0049): the symbology, or none for this frame.
         frame.hud = with_hud;

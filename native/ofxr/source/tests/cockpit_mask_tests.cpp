@@ -657,6 +657,11 @@ public:
                 CloseHandle(handle);
             }
         }
+        for (HANDLE handle : depth_handles_) { // DCS Control (0128)
+            if (handle != nullptr) {
+                CloseHandle(handle);
+            }
+        }
         if (block_ != nullptr) {
             UnmapViewOfFile(block_);
         }
@@ -740,9 +745,76 @@ public:
         return cmv::reader_heartbeat_of(block_).load(std::memory_order_acquire);
     }
 
+    // DCS Control (0128): revision 4's depth planes (R16_FLOAT, the atlas's
+    // size), shared; published with the next focus commit.
+    void make_depth_planes() {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC description{};
+        description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        description.Width = kMotionAtlasWidth;
+        description.Height = kMotionAtlasHeight;
+        description.DepthOrArraySize = 1;
+        description.MipLevels = 1;
+        description.SampleDesc.Count = 1;
+        description.Format = DXGI_FORMAT_R16_FLOAT;
+        for (int index = 0; index < cmv::slot_count; ++index) {
+            require_hresult(gpu_.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &description,
+                                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(depths_[index].GetAddressOf())),
+                "motion producer: depth plane");
+            require_hresult(gpu_.device->CreateSharedHandle(
+                                depths_[index].Get(), nullptr, GENERIC_ALL, nullptr, &depth_handles_[index]),
+                "motion producer: depth handle");
+        }
+    }
+
+    // DCS Control (0128): revision 4 on the slot just committed: the focus
+    // views 2 (the atlas's top half) and 3 (its bottom half), their
+    // viewMask bits, `view_flags` on both (jitter_proven, depth_plane), and
+    // with `depth` the depth plane (its pattern uploaded, its handles and
+    // flags published).
+    void commit_focus(std::uint32_t view_flags, bool depth, std::uint32_t revision = 4U) {
+        const int slot = static_cast<int>(header_.newestSlot);
+        cmv::MotionSlot& record = header_.slot[slot];
+        header_.revision = revision;
+        header_.flags |= cmv::header_flags::focus_views;
+        record.viewMask |= 12U;
+        for (int eye = 0; eye < cmv::focus_views; ++eye) {
+            cmv::MotionView& entry = header_.focusView[slot][eye];
+            entry = record.view[0];
+            entry.flags = cmv::view_flags::valid | cmv::view_flags::focus | view_flags;
+            entry.x = 0;
+            entry.y = static_cast<std::uint32_t>(eye) * (kMotionAtlasHeight / 2U);
+            entry.w = kMotionAtlasWidth;
+            entry.h = kMotionAtlasHeight / 2U;
+            entry.srcW = entry.w;
+            entry.srcH = entry.h;
+            entry.fovTan[0] *= 0.5F;
+            entry.fovTan[1] *= 0.5F;
+            entry.fovTan[2] *= 0.5F;
+            entry.fovTan[3] *= 0.5F;
+        }
+        if (depth) {
+            depth_pattern_.assign(static_cast<std::size_t>(kMotionAtlasWidth) * kMotionAtlasHeight * 2U, 0);
+            for (std::size_t texel = 0; texel * 2U < depth_pattern_.size(); ++texel) {
+                const std::uint16_t value = static_cast<std::uint16_t>(0x4000U + ((texel * 3U + record.seq) & 0x3ffU));
+                std::memcpy(&depth_pattern_[texel * 2U], &value, 2);
+            }
+            gpu_.upload_rows(depths_[slot].Get(), depth_pattern_, kMotionAtlasWidth * 2U);
+            header_.flags |= cmv::header_flags::depth_plane;
+            header_.depthFormat = cmv::format_r16_float;
+            for (int index = 0; index < cmv::slot_count; ++index) {
+                header_.depthTextureHandle[index] = reinterpret_cast<std::uintptr_t>(depth_handles_[index]);
+            }
+            record.flags |= cmv::slot_flags::depth_plane;
+        }
+        publish();
+    }
+
     cmv::Header header_{};
     std::vector<std::uint8_t> pattern_;
     std::vector<std::uint8_t> classes_pattern_;
+    std::vector<std::uint8_t> depth_pattern_; // DCS Control (0128)
     // DCS Control (0039): the next commit's SlotTime (0: no record).
     std::int64_t pose_qpc{};
     std::uint32_t time_flags{};
@@ -755,6 +827,9 @@ private:
     std::array<ComPtr<ID3D12Resource>, cmv::slot_count> classes_{};
     std::array<HANDLE, cmv::slot_count> handles_{};
     std::array<HANDLE, cmv::slot_count> class_handles_{};
+    // DCS Control (0128): revision 4's depth planes (make_depth_planes).
+    std::array<ComPtr<ID3D12Resource>, cmv::slot_count> depths_{};
+    std::array<HANDLE, cmv::slot_count> depth_handles_{};
 };
 
 std::wstring test_suffix(const wchar_t* name) {
@@ -2017,6 +2092,123 @@ void test_motion_pairing_and_heartbeats(Gpu& gpu) {
                  "partial, NaN jitter, F10, heartbeats, [ofxr] dcs_motion\n";
 }
 
+// DCS Control (0128): [ofxr] dcs_motion_focus against a revision 4 producer
+// (focus views 2 / 3, the depth plane): taken only with the key, with the
+// focus view's jitter proven, from a producer that publishes them; the depth
+// plane copied with the MVs under the one wait; a plane shared after the
+// generation was opened opens that generation again once, and only once.
+void test_motion_focus_revision4(Gpu& gpu) {
+    const std::wstring suffix = test_suffix(L"motionfocus");
+    FakeProducer producer(gpu, suffix);
+    FakeMotionProducer motion(gpu, suffix, producer);
+    motion.make_depth_planes();
+    const std::uint32_t proven_view = cmv::view_flags::jitter_proven | cmv::view_flags::depth_plane;
+    std::int64_t time = 20000;
+    const auto acquire = [&](xrfg::CockpitMaskConsumer& consumer, std::uint32_t view_flags, bool depth,
+                             std::uint32_t revision = 4U) {
+        const std::uint64_t seq = producer.commit(time, 255);
+        motion.commit(producer, time - 10);
+        motion.commit_focus(view_flags, depth, revision);
+        auto frame = consumer.acquire(time);
+        time += 100;
+        producer.signal(seq);
+        require(frame != nullptr, "motion focus: a frame");
+        gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+        return frame;
+    };
+    // The key off: a revision 4 producer's focus views and plane are left out.
+    {
+        auto options = test_options(suffix);
+        options.dcs_motion = true;
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+        auto frame = acquire(consumer, proven_view, true);
+        require(frame->motion && frame->motion_views[0].valid && !frame->motion_focus_views[0].valid &&
+                !frame->motion_focus_views[1].valid && !frame->motion_depth,
+            "motion focus off: the periphery's MVs alone, as before");
+        require(consumer.stats().motion_focus_paired == 0 && consumer.stats().motion_depth_paired == 0,
+            "motion focus off: nothing counted");
+    }
+    auto options = test_options(suffix);
+    options.dcs_motion = true;
+    options.dcs_motion_focus = true;
+    {
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+        // Focus views with their jitter proven and the depth plane.
+        auto frame = acquire(consumer, proven_view, true);
+        const xrfg::D3D12DcsMotionView& right = frame->motion_focus_views[1];
+        require(frame->motion && frame->motion_focus_views[0].valid && right.valid && right.x == 0 &&
+                right.y == kMotionAtlasHeight / 2U && right.width == kMotionAtlasWidth &&
+                right.height == kMotionAtlasHeight / 2U && right.depth && frame->motion_depth &&
+                frame->motion_depth_texture != nullptr,
+            "motion focus: both focus views (their rects) and the depth plane");
+        require(gpu.readback_rows(frame->motion_depth_texture.Get(), kMotionAtlasWidth * 2U, kMotionAtlasHeight) ==
+                motion.depth_pattern_,
+            "motion focus: the depth copy holds the slot's plane");
+        require(gpu.readback_rows(frame->motion_texture.Get(), kMotionAtlasWidth * 4U, kMotionAtlasHeight) ==
+                motion.pattern_,
+            "motion focus: the MV copy holds the slot");
+        frame.reset();
+        // Jitter not proven on the focus views: the periphery's MVs alone.
+        frame = acquire(consumer, cmv::view_flags::depth_plane, true);
+        require(frame->motion && frame->motion_views[0].valid && !frame->motion_focus_views[0].valid &&
+                !frame->motion_depth && consumer.stats().motion_focus_refused >= 1,
+            "motion focus: unproven focus jitter refused");
+        frame.reset();
+        // Focus views without the plane in this slot.
+        frame = acquire(consumer, cmv::view_flags::jitter_proven, true);
+        require(frame->motion_focus_views[0].valid && !frame->motion_focus_views[0].depth && !frame->motion_depth,
+            "motion focus: a view without depth_plane has no depth");
+        frame.reset();
+        // An older producer (revision 3 with the flag set: view_record says none).
+        frame = acquire(consumer, proven_view, true, 3U);
+        require(frame->motion && !frame->motion_focus_views[0].valid && !frame->motion_depth,
+            "motion focus: a revision 3 producer gives the periphery alone");
+        frame.reset();
+        // The producer's focus views off (flag clear, held set kept).
+        {
+            const std::uint64_t seq = producer.commit(time, 255);
+            motion.commit(producer, time - 10);
+            motion.header_.flags &= ~(cmv::header_flags::focus_views | cmv::header_flags::depth_plane);
+            motion.header_.revision = 4U;
+            motion.publish();
+            frame = consumer.acquire(time);
+            time += 100;
+            producer.signal(seq);
+            require(frame != nullptr && frame->motion && !frame->motion_focus_views[0].valid && !frame->motion_depth,
+                "motion focus: the producer's option off gives the periphery alone");
+            gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+            frame.reset();
+        }
+        require(consumer.stats().motion_generations_opened == 1,
+            "motion focus: one generation opened through every case");
+    }
+    // A plane shared only after the generation was opened: opened again once.
+    {
+        motion.header_.flags &= ~cmv::header_flags::depth_plane;
+        motion.header_.depthFormat = 0;
+        std::fill(std::begin(motion.header_.depthTextureHandle), std::end(motion.header_.depthTextureHandle), 0ULL);
+        xrfg::CockpitMaskConsumer consumer;
+        require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+        auto frame = acquire(consumer, cmv::view_flags::jitter_proven, false);
+        require(frame->motion_focus_views[0].valid && !frame->motion_depth &&
+                consumer.stats().motion_generations_opened == 1,
+            "motion focus: the focus views without a plane");
+        frame.reset();
+        for (int pass = 0; pass < 3; ++pass) {
+            frame = acquire(consumer, proven_view, true);
+            require(frame->motion_depth && frame->motion_focus_views[1].depth,
+                "motion focus: the plane once shared");
+            frame.reset();
+        }
+        require(consumer.stats().motion_generations_opened == 2,
+            "motion focus: a plane shared later opens the generation once more, and only once");
+    }
+    std::cout << "dcs motion focus: revision 4 focus views and depth plane, key off, unproven jitter, no plane, "
+                 "revision 3, producer option off, late plane\n";
+}
+
 // DCS Control (0034): the cockpit's parallax between two real frames
 // (xrfg::cockpit_parallax_pixels) and the focus edge's move
 // (xrfg::focus_edge_motion_pixels).
@@ -2453,6 +2645,7 @@ int main() {
         test_depth_pairing_and_heartbeats(gpu); // DCS Control (0035)
         test_depth_without_block(gpu); // DCS Control (0035)
         test_motion_pairing_and_heartbeats(gpu); // DCS Control (0036)
+        test_motion_focus_revision4(gpu); // DCS Control (0128)
         test_stall_stops_the_heartbeat(gpu);
         test_stall_recovers(gpu); // DCS Control (0040)
         test_end_drains_release_signals(gpu); // DCS Control (0040)

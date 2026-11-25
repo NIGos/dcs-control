@@ -366,6 +366,16 @@ struct D3D12NvidiaOpticalFlowOptions {
     // each (kFgQuality* below, implicit_layer::kFgQualityKeys), NVIDIA path
     // only. 0: every composition exactly as before.
     std::uint32_t fg_quality{};
+    // DCS Control (0128): [ofxr] dcs_motion_focus (with dcs_motion; contract
+    // revision 4). A pair whose current frame carries a focus view's own MVs
+    // (D3D12CockpitMaskFrame::motion_focus_views) resamples DCS's MVs on a
+    // 4 px grid: inside the focus inset (by tangent; the whole image of a
+    // focus layer's swapchain) from the focus view's MVs with an edge-aware
+    // filter guided by their class and per-pixel depth, a one-cell feather at
+    // the inset's edge, and outside it the periphery's cells exactly as
+    // without the key (duplicated on the finer grid). Every other pair, and
+    // every pair without the key, is composed exactly as before.
+    bool dcs_motion_focus{};
 };
 
 // DCS Control (0104): the bits of D3D12NvidiaOpticalFlowOptions::fg_quality.

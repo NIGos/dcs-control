@@ -4354,6 +4354,7 @@ void test_nvidia_serialized_eye_context_stress(
 }
 
 #include "nvidia_fast_patterns.inc"
+#include "fg_focus_motion.inc" // DCS Control (0128)
 #define XRFG_BENCH_FG_EXTRAS 1 // DCS Control (0123): this tree has the quality keys
 #include "fg_triple_bench.inc" // DCS Control (0123)
 #include "fg_extras_async.inc" // DCS Control (0125)
@@ -6957,6 +6958,16 @@ int main() {
             }
             run_dcs_motion_fixtures();
             std::cout << "D3D12 DCS motion tests passed\n";
+            return 0;
+        }
+        // DCS Control (0128): [ofxr] dcs_motion_focus's fixtures (tests/fg_focus_motion.inc).
+        if (GetEnvironmentVariableA("XRFG_TEST_FG_FOCUS_MOTION", nullptr, 0)) {
+            if (!nvidia_hardware_present()) {
+                std::cout << "D3D12 FG focus motion tests skipped: no NVIDIA hardware adapter\n";
+                return kSkipped;
+            }
+            run_fg_focus_motion_fixtures();
+            std::cout << "D3D12 FG focus motion tests passed\n";
             return 0;
         }
         if (GetEnvironmentVariableA("XRFG_TEST_DCS_MOTION_BENCH", nullptr, 0)) {

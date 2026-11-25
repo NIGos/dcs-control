@@ -1965,6 +1965,14 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_dcs_motion COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_dcs_motion PROPERTIES
             ENVIRONMENT "XRFG_TEST_DCS_MOTION=1" TIMEOUT 600 SKIP_RETURN_CODE 77)
+        # DCS Control (0128): [ofxr] dcs_motion_focus (motion contract revision 4:
+        # the focus views' MVs and the depth plane) against today's composition
+        # on flight, F2-orbit and small-aircraft scenes by day and in the dark;
+        # the key off and an older producer byte for byte as today; on NVIDIA
+        # hardware, skipped without one.
+        add_test(NAME xrfg_d3d12_fg_focus_motion COMMAND xrfg_d3d12_history_tests)
+        set_tests_properties(xrfg_d3d12_fg_focus_motion PROPERTIES
+            ENVIRONMENT "XRFG_TEST_FG_FOCUS_MOTION=1" TIMEOUT 900 SKIP_RETURN_CODE 77)
         # DCS Control (0038): [ofxr] parallel_eye_synthesis (a synthesis queue
         # per eye swapchain) against the shared queue, every byte of every
         # output, then back to back; on NVIDIA hardware, skipped without one.

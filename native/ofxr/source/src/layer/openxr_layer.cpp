@@ -6755,6 +6755,9 @@ XrResult layer_create_session_impl(
             xrfg::implicit_layer::read_dcs_motion(current_layer_directory())};
     // DCS Control (0104): the quality keys, followed live as the flow keys.
     state->nvidia_options.fg_quality = xrfg::implicit_layer::read_fg_quality(current_layer_directory());
+    // DCS Control (0128): fixed for the session (with dcs_motion).
+    state->nvidia_options.dcs_motion_focus = state->nvidia_options.dcs_motion &&
+        xrfg::implicit_layer::read_dcs_motion_focus(current_layer_directory());
     // One display period of extra depth, bought with one display period of
     // latency: every synthetic is held until it is a period old, so synthesis
     // gets a period to finish instead of the gap the game leaves. On by
@@ -16004,6 +16007,9 @@ struct PreparedProjectionFrame {
             // DCS Control (0036): and DCS's motion vectors with [ofxr]
             // dcs_motion (the NVIDIA backend's compositions read them).
             consumer_options.dcs_motion = session.nvidia_options.dcs_motion;
+            // DCS Control (0128): and the focus views' MVs and depth plane with
+            // [ofxr] dcs_motion_focus.
+            consumer_options.dcs_motion_focus = session.nvidia_options.dcs_motion_focus;
             // DCS Control (0049): and the HUD symbology with [ofxr]
             // hud_symbology.
             consumer_options.hud_symbology = session.nvidia_options.hud_symbology;
@@ -17545,7 +17551,8 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         state->nvidia_options.foveated_uncovered_fill, // (round 7: a number)
         // DCS Control (0104): the session's, or the ini's once taken in live.
         control.fg_quality >= 0 ? static_cast<std::uint32_t>(control.fg_quality)
-                                : state->nvidia_options.fg_quality};
+                                : state->nvidia_options.fg_quality,
+        state->nvidia_options.dcs_motion_focus}; // DCS Control (0128): the session's
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||

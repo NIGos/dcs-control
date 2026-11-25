@@ -386,6 +386,10 @@ struct D3D12DcsMotionView {
     std::array<float, 2> offset_px{};
     // The class atlas's bits 0-2 are not known for this view (no stencil).
     bool no_stencil{};
+    // DCS Control (0128): the frame's depth copy (motion_depth_texture) holds
+    // this view's per-pixel linear depth in the same rect (contract revision
+    // 4, dcsvr_motion::depth_usable).
+    bool depth{};
 };
 
 // DCS Control (0035): the cockpit depth (R68 Stage 1, contract
@@ -523,6 +527,17 @@ public:
     std::array<D3D12DcsMotionView, 2> motion_views{};
     std::int64_t motion_previous_display_time{};
     std::uint32_t motion_slot_flags{};
+    // DCS Control (0128): with [ofxr] dcs_motion_focus (contract revision 4),
+    // per eye the focus view's own MVs and class (the producer's views 2 left
+    // and 3 right, in the same copies, at the focus view's render
+    // resolution), valid only where the producer publishes them for this
+    // frame with their jitter proven (dcsvr_motion::true_motion_view); and the
+    // per-pixel linear depth plane (R16_FLOAT, metres, 65504 the sky) copied
+    // with them on the same grid, `motion_depth` where any view used has it.
+    // Without the key, or from an older producer: none, exactly as before.
+    std::array<D3D12DcsMotionView, 2> motion_focus_views{};
+    Microsoft::WRL::ComPtr<ID3D12Resource> motion_depth_texture;
+    bool motion_depth{};
     // DCS Control (0049): with [ofxr] hud_symbology, the frame's HUD / helmet
     // symbology: an R16G16B16A16_FLOAT copy of the emission atlas and an
     // R8_UINT copy of its class atlas (the present views' windows only),
@@ -672,6 +687,12 @@ struct CockpitMaskConsumerStats {
     std::uint64_t motion_generations_opened{};
     std::uint64_t motion_heartbeats_stored{};
     CockpitMotionLookup motion_last{CockpitMotionLookup::none};
+    // DCS Control (0128): frames paired with a focus view's MVs (either eye),
+    // with the depth plane, and the frames whose producer published focus
+    // views that were left out (jitter not proven, a bad rect or tangents).
+    std::uint64_t motion_focus_paired{};
+    std::uint64_t motion_depth_paired{};
+    std::uint64_t motion_focus_refused{};
     // DCS Control (0043): the producer's opened sets (mask, depth, motion)
     // held now, those retired but kept until the copies that read them
     // complete, and the retired sets dropped since the start.
@@ -757,6 +778,11 @@ struct CockpitMaskConsumerOptions {
     // block is, with a reader heartbeat of its own (the producer copies MVs
     // only while it and the mask's are fresh).
     bool dcs_motion{false};
+    // DCS Control (0128): [ofxr] dcs_motion_focus (with dcs_motion). Also take
+    // the focus views' MVs and the per-pixel depth plane where the producer
+    // publishes them (contract revision 4): D3D12CockpitMaskFrame::
+    // motion_focus_views, motion_depth_texture. Off: exactly as before.
+    bool dcs_motion_focus{false};
     // DCS Control (0049): [ofxr] hud_symbology. Also read the HUD / helmet
     // symbology (Local\DcsVrSymbology_v1, the same suffix), opened only once
     // the mask's block is, with a reader heartbeat of its own (the producer
