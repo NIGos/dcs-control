@@ -700,7 +700,7 @@ public:
         record.prevDisplayTime = previous_display_time;
         record.flags = slot_flags;
         record.viewMask = view_mask;
-        for (int view = 0; view < cmv::max_views; ++view) {
+        for (int view = 0; view < cmv::periphery_views; ++view) {
             cmv::MotionView& entry = record.view[view];
             entry.flags = (view_mask & (1U << view)) != 0 ? cmv::view_flags::valid : 0U;
             entry.x = static_cast<std::uint32_t>(view) * kMotionViewWidth;
