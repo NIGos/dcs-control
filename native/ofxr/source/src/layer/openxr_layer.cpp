@@ -6154,6 +6154,88 @@ XrResult resolve_global_function(const char* name, PFN_xrVoidFunction* function)
     return XR_SUCCESS;
 }
 
+// DCS Control (0124): the extension list this layer reads in its own
+// xrCreateApiLayerInstance (the D3D11 bridge's D3D12, the visibility mask),
+// before the next layer has an instance. The next layer's
+// xrGetInstanceProcAddr may not answer XR_NULL_HANDLE: Ultraleap's hand
+// tracking dereferences it and crashed DCS at start below this layer
+// (GitHub #35). The loader answers first, as for a layer above
+// (resolve_global_function). An application that links the loader
+// statically (DCS) exports no loader, and the next layer is asked as before,
+// but a fault in that call or in its enumeration is caught and read as "no
+// list": the instance is then created as the application asked.
+XrResult guarded_null_instance_lookup(
+    PFN_xrGetInstanceProcAddr next,
+    const char* name,
+    PFN_xrVoidFunction* function) noexcept {
+    __try {
+        return next(XR_NULL_HANDLE, name, function);
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        *function = nullptr;
+        return XR_ERROR_FUNCTION_UNSUPPORTED;
+    }
+}
+
+XrResult guarded_enumerate_instance_extensions(
+    PFN_xrEnumerateInstanceExtensionProperties enumerate,
+    std::uint32_t capacity,
+    std::uint32_t* count,
+    XrExtensionProperties* properties) noexcept {
+    __try {
+        return enumerate(nullptr, capacity, count, properties);
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        return XR_ERROR_RUNTIME_FAILURE;
+    }
+}
+
+[[nodiscard]] bool list_extensions_from(
+    PFN_xrEnumerateInstanceExtensionProperties enumerate,
+    std::vector<XrExtensionProperties>& properties) {
+    properties.clear();
+    std::uint32_t count = 0;
+    if (enumerate == nullptr ||
+        XR_FAILED(guarded_enumerate_instance_extensions(enumerate, 0, &count, nullptr)) ||
+        count == 0) {
+        return false;
+    }
+    properties.assign(count, XrExtensionProperties{XR_TYPE_EXTENSION_PROPERTIES});
+    if (XR_FAILED(guarded_enumerate_instance_extensions(
+            enumerate, count, &count, properties.data()))) {
+        properties.clear();
+        return false;
+    }
+    properties.resize(std::min<std::size_t>(count, properties.size()));
+    return true;
+}
+
+[[nodiscard]] bool instance_extensions_before_create(
+    PFN_xrGetInstanceProcAddr next,
+    std::vector<XrExtensionProperties>& properties) {
+    PFN_xrVoidFunction function = nullptr;
+    if (XR_SUCCEEDED(resolve_global_function("xrEnumerateInstanceExtensionProperties", &function)) &&
+        list_extensions_from(
+            reinterpret_cast<PFN_xrEnumerateInstanceExtensionProperties>(function), properties)) {
+        return true;
+    }
+    function = nullptr;
+    return XR_SUCCEEDED(guarded_null_instance_lookup(
+               next, "xrEnumerateInstanceExtensionProperties", &function)) &&
+        list_extensions_from(
+            reinterpret_cast<PFN_xrEnumerateInstanceExtensionProperties>(function), properties);
+}
+
+[[nodiscard]] bool lists_extension(
+    const std::vector<XrExtensionProperties>& properties,
+    std::string_view name) noexcept {
+    return std::any_of(properties.begin(), properties.end(), [name](const auto& property) {
+        return std::string_view(property.extensionName) == name;
+    });
+}
+
 XrResult layer_get_instance_proc_addr_impl(
     XrInstance instance,
     const char* name,
@@ -6349,28 +6431,21 @@ XrResult layer_create_api_layer_instance_impl(
         // on the binding it sees.
         bridge_requested_by_ini =
             xrfg::implicit_layer::read_d3d11_bridge(current_layer_directory());
-        if (asked_d3d11 && !asked_d3d12 && bridge_requested_by_ini) {
-            PFN_xrEnumerateInstanceExtensionProperties enumerate_extensions = nullptr;
-            bool runtime_has_d3d12 = false;
-            if (XR_SUCCEEDED(next_get_instance_proc_addr(
-                    XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties",
-                    reinterpret_cast<PFN_xrVoidFunction*>(&enumerate_extensions))) &&
-                enumerate_extensions != nullptr) {
-                std::uint32_t count = 0;
-                if (XR_SUCCEEDED(enumerate_extensions(nullptr, 0, &count, nullptr)) && count > 0) {
-                    std::vector<XrExtensionProperties> properties(
-                        count, XrExtensionProperties{XR_TYPE_EXTENSION_PROPERTIES});
-                    if (XR_SUCCEEDED(enumerate_extensions(
-                            nullptr, count, &count, properties.data()))) {
-                        for (std::uint32_t index = 0; index < count; ++index) {
-                            if (std::string_view(properties[index].extensionName) ==
-                                "XR_KHR_D3D12_enable") {
-                                runtime_has_d3d12 = true;
-                            }
-                        }
-                    }
-                }
+        // DCS Control (0124): read once, from the loader or a guarded call
+        // to the next layer (instance_extensions_before_create).
+        std::vector<XrExtensionProperties> offered_extensions;
+        bool offered_read = false;
+        bool offered_listed = false;
+        const auto offered = [&](std::string_view name) {
+            if (!offered_read) {
+                offered_read = true;
+                offered_listed =
+                    instance_extensions_before_create(next_get_instance_proc_addr, offered_extensions);
             }
+            return offered_listed && lists_extension(offered_extensions, name);
+        };
+        if (asked_d3d11 && !asked_d3d12 && bridge_requested_by_ini) {
+            const bool runtime_has_d3d12 = offered("XR_KHR_D3D12_enable");
             if (runtime_has_d3d12) {
                 bridged_extensions.assign(
                     create_info->enabledExtensionNames,
@@ -6388,26 +6463,7 @@ XrResult layer_create_api_layer_instance_impl(
         // generated frames' final draw, when it lists the extension and the
         // ini leaves it on (`[ofxr] visibility_mask`).
         if (!asked_visibility_mask && visibility_mask_enabled) {
-            PFN_xrEnumerateInstanceExtensionProperties enumerate_extensions = nullptr;
-            bool runtime_has_mask = false;
-            if (XR_SUCCEEDED(next_get_instance_proc_addr(
-                    XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties",
-                    reinterpret_cast<PFN_xrVoidFunction*>(&enumerate_extensions))) &&
-                enumerate_extensions != nullptr) {
-                std::uint32_t count = 0;
-                if (XR_SUCCEEDED(enumerate_extensions(nullptr, 0, &count, nullptr)) && count > 0) {
-                    std::vector<XrExtensionProperties> properties(
-                        count, XrExtensionProperties{XR_TYPE_EXTENSION_PROPERTIES});
-                    if (XR_SUCCEEDED(enumerate_extensions(
-                            nullptr, count, &count, properties.data()))) {
-                        for (std::uint32_t index = 0; index < count; ++index) {
-                            runtime_has_mask = runtime_has_mask ||
-                                std::string_view(properties[index].extensionName) ==
-                                    "XR_KHR_visibility_mask";
-                        }
-                    }
-                }
-            }
+            const bool runtime_has_mask = offered("XR_KHR_visibility_mask");
             if (runtime_has_mask) {
                 if (forwarded_create_info == create_info) {
                     bridged_extensions.assign(

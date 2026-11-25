@@ -957,6 +957,15 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>
                 "${CMAKE_CURRENT_BINARY_DIR}/xrfg-${mode}.log" ${mode})
         endforeach()
+        # DCS Control (0124): a layer below that faults on a null-instance
+        # xrGetInstanceProcAddr (Ultraleap, GitHub #35); with and without a
+        # loader to ask first.
+        foreach(mode null-next-fault null-next-fault-noloader)
+            add_test(NAME xrfg_layer_${mode} COMMAND xrfg_layer_call_chain
+                $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>
+                "${CMAKE_CURRENT_BINARY_DIR}/xrfg-${mode}.log" ${mode})
+            set_tests_properties(xrfg_layer_${mode} PROPERTIES TIMEOUT 30)
+        endforeach()
         add_dependencies(xrfg_layer_call_chain XR_APILAYER_XRFrameBridge_diagnostic)
         add_executable(xrfg_layer_manual_disarm_tests tests/layer_manual_disarm_tests.cpp)
         target_include_directories(xrfg_layer_manual_disarm_tests PRIVATE
