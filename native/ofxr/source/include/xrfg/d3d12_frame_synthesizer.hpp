@@ -955,6 +955,15 @@ public:
     // DCS Control (0104): D3D12NvidiaOpticalFlowOptions::fg_quality changed
     // without a rebuild (every option is a shader bit read per pair).
     void set_fg_quality(std::uint32_t fg_quality) noexcept;
+    // DCS Control (0123): what the next pair composes with, for the flight
+    // log's live_settings result=5. quality= the fg_quality keys held,
+    // shader_bits= the composition's quality bits they give here (0 off the
+    // NVIDIA backend).
+    struct FgSettings {
+        std::uint32_t quality{};
+        std::uint32_t shader_bits{};
+    };
+    [[nodiscard]] FgSettings fg_settings() const noexcept;
     // Foveated layers: the session's ledger of queued Waits (see
     // D3D12QueueWaitLedger), or null: every Wait queued as before. As
     // set_foveated_focus, set again by the layer before every submission.

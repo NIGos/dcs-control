@@ -49,6 +49,7 @@ int main(int argc, char** argv) {
     g_flight_simulator_mode = mode == "flight";
     g_steamvr_runtime_mode = g_steamvr_presenter_mode = mode == "steamvr";
     g_d3d11_interop_mode = mode == "d3d11";
+    g_unused_swapchain_mode = live_ini; // DCS Control (0123)
     g_test_application_thread_id = GetCurrentThreadId();
     const auto root = std::filesystem::temp_directory_path() /
         (L"ofxr-disarm-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -175,6 +176,21 @@ int main(int argc, char** argv) {
         require(XR_SUCCEEDED(enumerate(swapchain, 3, &count, g_d3d11_interop_mode
             ? reinterpret_cast<XrSwapchainImageBaseHeader*>(images11.data())
             : reinterpret_cast<XrSwapchainImageBaseHeader*>(images12.data()))), "enumerate images");
+        // DCS Control (0123): with live-ini, a second colour swapchain made
+        // and enumerated as DCS makes its early ones, and never named by a
+        // projection layer: the live change below must not arm it.
+        XrSwapchain unused_swapchain = XR_NULL_HANDLE;
+        if (live_ini) {
+            XrSwapchainCreateInfo unused_info = sc;
+            unused_info.width = unused_info.height = 6;
+            require(XR_SUCCEEDED(create_swapchain(session, &unused_info, &unused_swapchain)) &&
+                    unused_swapchain == g_application_unused_swapchain,
+                "create the unused swapchain");
+            uint32_t unused_count{};
+            require(XR_SUCCEEDED(enumerate(unused_swapchain, 3, &unused_count, g_d3d11_interop_mode
+                ? reinterpret_cast<XrSwapchainImageBaseHeader*>(images11.data())
+                : reinterpret_cast<XrSwapchainImageBaseHeader*>(images12.data()))), "enumerate the unused swapchain");
+        }
         const auto capture = [&] {
             XrSwapchainImageAcquireInfo a{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
             XrSwapchainImageWaitInfo w{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; w.timeout = XR_INFINITE_DURATION;
@@ -249,6 +265,8 @@ int main(int argc, char** argv) {
                     "live ini: replace the ini");
             }
             const auto synthetic_before_live = g_synthetic_release_calls.load();
+            // DCS Control (0123): no private swapchain is made by the change.
+            const auto creates_before_live = g_create_swapchain_calls.load();
             OFXR_ControlSnapshotV1 after{};
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             bool taken = false;
@@ -281,6 +299,10 @@ int main(int argc, char** argv) {
             const auto live_diag_vram =
                 reinterpret_cast<LiveDiagVram>(GetProcAddress(module, "OFXR_LiveDiagVramV1"));
             require(live_diag_vram != nullptr && live_diag_vram() == 1, "live ini: diag_vram taken in live");
+            // DCS Control (0123): the live contract DCS Control looks for.
+            const auto* contract = reinterpret_cast<const char*>(GetProcAddress(module, "OFXR_LiveFgContract"));
+            require(contract != nullptr && std::string(contract) == "DCSC-OFXR-LIVE-FG/2",
+                "live ini: the live contract marker");
             for (int i = 0; i < 6; ++i) {
                 if (g_flight_simulator_mode) {
                     XrFrameState frame{XR_TYPE_FRAME_STATE};
@@ -297,6 +319,8 @@ int main(int argc, char** argv) {
                 require(wait_for_queue_idle(), "rebuilt GPU retirement");
             }
             require(g_synthetic_release_calls.load() > synthetic_before_live, "live ini: synthesis goes on after the rebuild");
+            require(g_create_swapchain_calls.load() == creates_before_live,
+                "live ini: the live change made no private swapchain (the unused swapchain stays unarmed)");
             std::ifstream read_back(root / L"ofxr_bridge.ini", std::ios::binary);
             const std::string now((std::istreambuf_iterator<char>(read_back)), std::istreambuf_iterator<char>());
             require(now == live_ini_written, "live ini: the layer did not write the ini");
@@ -378,6 +402,7 @@ int main(int argc, char** argv) {
         result = 0;
     } catch (const std::exception& error) { std::cerr << mode << ": " << error.what() << '\n'; }
     if (session && end_session) end_session(session);
+    if (live_ini && destroy_swapchain && session) destroy_swapchain(g_application_unused_swapchain); // 0123
     if (swapchain && destroy_swapchain) destroy_swapchain(swapchain);
     if (session && destroy_session) destroy_session(session);
     if (instance && destroy_instance) destroy_instance(instance);
@@ -401,6 +426,8 @@ int main(int argc, char** argv) {
             for (auto at = log.find(needle); at != std::string::npos; at = log.find(needle, at + 1)) ++found;
             return found;
         };
+        const std::string unused_handle =
+            std::to_string(reinterpret_cast<std::uint64_t>(g_application_unused_swapchain)); // 0123
         const std::string flow = " op=live_settings result=1 dur_us=0 a=" +
             std::to_string(2ULL | (75ULL << 8) | (1ULL << 16) | (1ULL << 24)) +
             " b=" + std::to_string(1ULL | (50ULL << 8)) + " c=" + std::to_string(15ULL | (2ULL << 32)) + "\r\n";
@@ -410,7 +437,15 @@ int main(int argc, char** argv) {
             // 0095: diag_vram 0 -> 1 is its own record, not a start-only key.
             count(" op=live_settings result=3 dur_us=0 a=1 b=0 c=0\r\n") != 1 ||
             count(" op=live_settings result=3 ") != 1 ||
-            count(" op=embedded_configuration result=0 dur_us=0 a=2 ") != 1) {
+            count(" op=embedded_configuration result=0 dur_us=0 a=2 ") != 1 ||
+            // DCS Control (0123): the unused swapchain waited for a projection
+            // layer and was never armed (no ready record, no history); the
+            // rebuild's synthesizer state logged (live_settings result=5,
+            // why 3 in bits 16-23 of a).
+            count(" op=swapchain_eligibility result=17 dur_us=0 a=" + unused_handle + " ") != 1 ||
+            count(" op=swapchain_eligibility result=0 dur_us=0 a=" + unused_handle + " ") != 0 ||
+            count(" op=swapchain_eligibility result=24 dur_us=0 a=" + unused_handle + " ") != 0 ||
+            count(" op=live_settings result=5 ") < 2) {
             std::cerr << mode << ": live ini: the flight log lacks the live_settings records\n" << log << '\n';
             result = 1;
         }

@@ -297,6 +297,15 @@ extern "C" __declspec(dllexport) int OFXR_LiveDiagVramV1() noexcept {
     return xrfg::embedded::live_diag_vram();
 }
 
+// DCS Control (0123): the live contract of the generated-frame settings, which
+// DCS Control finds in the DLL's bytes (LiveSettings.OfxrReadsFgQuality) to
+// know which keys this layer takes in while the game runs. 1 (0104, no
+// marker): the quality keys set live, and each change armed swapchains no
+// projection layer uses (a stall of the frame thread); 2 (0123): the quality
+// keys set live on each synthesizer, no swapchain armed by the change. A later
+// change of that contract raises the number; the text before it stays.
+extern "C" __declspec(dllexport) const char OFXR_LiveFgContract[] = "DCSC-OFXR-LIVE-FG/2";
+
 // Private, versioned POD ABI for the combined-module host regression harness.
 extern "C" __declspec(dllexport) int OFXR_EmbeddedRequestV1(int enabled, int backend, int preset, int scale, int backward) noexcept {
     try { return xrfg::embedded::request({enabled != 0, backend, preset, scale, backward != 0, 0, 0}) ? 1 : 0; }

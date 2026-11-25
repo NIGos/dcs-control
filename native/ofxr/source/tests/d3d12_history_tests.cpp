@@ -4354,6 +4354,8 @@ void test_nvidia_serialized_eye_context_stress(
 }
 
 #include "nvidia_fast_patterns.inc"
+#define XRFG_BENCH_FG_EXTRAS 1 // DCS Control (0123): this tree has the quality keys
+#include "fg_triple_bench.inc" // DCS Control (0123)
 
 }  // namespace
 
@@ -6900,7 +6902,7 @@ int main() {
         for (const char* bench : {"XRFG_TEST_PARALLEL_EYES_BENCH", "XRFG_TEST_DCS_MOTION_BENCH",
                  "XRFG_TEST_COCKPIT_DEPTH_BENCH", "XRFG_TEST_OCCLUSION_BENCH", "XRFG_TEST_TRIPLE_BENCH",
                  "XRFG_TEST_CURSOR_BENCH", "XRFG_TEST_WARM_ONE_BENCH", // 0059
-                 "XRFG_TEST_FOVEATED_BENCH", "XRFG_TEST_FOVEATED_QUALITY"}) {
+                 "XRFG_TEST_FOVEATED_BENCH", "XRFG_TEST_FOVEATED_QUALITY", "XRFG_TEST_FG_TRIPLE_BENCH"}) { // 0123
             if (GetEnvironmentVariableA(bench, nullptr, 0) && !nvidia_hardware_present()) {
                 std::cout << bench << " skipped: no NVIDIA hardware adapter\n";
                 return kSkipped;
@@ -7002,6 +7004,13 @@ int main() {
             D3D12WarpFixture replay_fixture(true);
             test_cursor_replay_full(replay_fixture);
             replay_fixture.require_no_debug_errors();
+            return 0;
+        }
+        // DCS Control (0123): the composition with DCS's mask and MVs in 2X and 3X (tests/fg_triple_bench.inc).
+        if (GetEnvironmentVariableA("XRFG_TEST_FG_TRIPLE_BENCH", nullptr, 0)) {
+            D3D12WarpFixture bench_fixture(true);
+            bench_fg_motion_triple(bench_fixture, 5424, 5356);
+            bench_fixture.require_no_debug_errors();
             return 0;
         }
         if (GetEnvironmentVariableA("XRFG_TEST_TRIPLE_BENCH", nullptr, 0)) {

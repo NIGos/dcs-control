@@ -310,6 +310,55 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             VERBATIM)
         list(APPEND XRFG_DCS_MOTION_HEADERS ${XRFG_SUFFIX_HEADERS})
     endforeach()
+    # DCS Control (0123): every NVIDIA composition once more with the quality
+    # options compiled in (XRFG_FG_EXTRAS=1, suffix _extras). The compositions
+    # above have them compiled out (the same bytes as before 0104): the
+    # synthesizer binds an _extras twin only for a pair with a quality bit
+    # (D3D12FrameSynthesizer, pair_extras).
+    set(XRFG_FG_EXTRAS_HEADERS)
+    foreach(XRFG_EXTRAS_GROUP "" _masked _masked_depth _masked_motion _masked_depth_motion)
+        set(XRFG_EXTRAS_MASK 0)
+        set(XRFG_EXTRAS_DEPTH 0)
+        set(XRFG_EXTRAS_MOTION 0)
+        if(XRFG_EXTRAS_GROUP MATCHES "_masked")
+            set(XRFG_EXTRAS_MASK 1)
+        endif()
+        if(XRFG_EXTRAS_GROUP MATCHES "_depth")
+            set(XRFG_EXTRAS_DEPTH 1)
+        endif()
+        if(XRFG_EXTRAS_GROUP MATCHES "_motion")
+            set(XRFG_EXTRAS_MOTION 1)
+        endif()
+        set(XRFG_EXTRAS_GROUP_HEADERS)
+        set(XRFG_EXTRAS_GROUP_COMMANDS)
+        foreach(XRFG_INDEX RANGE 0 ${XRFG_NVIDIA_COMPOSITION_VARIANT_LAST} 2)
+            math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
+            list(GET XRFG_NVIDIA_COMPOSITION_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
+            list(GET XRFG_NVIDIA_COMPOSITION_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
+            set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}${XRFG_EXTRAS_GROUP}_extras.hpp")
+            list(APPEND XRFG_EXTRAS_GROUP_HEADERS "${XRFG_HEADER}")
+            set(XRFG_EXTRAS_DEFINES /D XRFG_FG_EXTRAS=1)
+            if(XRFG_EXTRAS_MASK)
+                list(APPEND XRFG_EXTRAS_DEFINES /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=${XRFG_EXTRAS_DEPTH})
+            endif()
+            if(XRFG_EXTRAS_MOTION)
+                list(APPEND XRFG_EXTRAS_DEFINES /D XRFG_DCS_MOTION=1)
+            endif()
+            list(APPEND XRFG_EXTRAS_GROUP_COMMANDS
+                COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
+                    ${XRFG_EXTRAS_DEFINES}
+                    /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                    /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}${XRFG_EXTRAS_GROUP}_extras
+                    "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
+        endforeach()
+        add_custom_command(
+            OUTPUT ${XRFG_EXTRAS_GROUP_HEADERS}
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+            ${XRFG_EXTRAS_GROUP_COMMANDS}
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+            VERBATIM)
+        list(APPEND XRFG_FG_EXTRAS_HEADERS ${XRFG_EXTRAS_GROUP_HEADERS})
+    endforeach()
     # DCS Control (0049): the HUD symbology's passes (hud_symbology.hlsl),
     # run only with [ofxr] hud_symbology for a pair whose frames carry it.
     set(XRFG_HUD_SYMBOLOGY_HEADERS
@@ -569,6 +618,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         ${XRFG_COCKPIT_MASK_HEADERS}
         ${XRFG_COCKPIT_DEPTH_HEADERS}
         ${XRFG_DCS_MOTION_HEADERS} # DCS Control (0036)
+        ${XRFG_FG_EXTRAS_HEADERS} # DCS Control (0123)
         ${XRFG_HUD_SYMBOLOGY_HEADERS} # DCS Control (0049)
         ${XRFG_FOVEATED_COMPOSE_HEADERS}) # DCS Control (0099)
     target_include_directories(xrfg_d3d12_history

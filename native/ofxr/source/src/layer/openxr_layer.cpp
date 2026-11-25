@@ -3257,6 +3257,23 @@ void log_swapchain_eligibility(
         auxiliary);
 }
 
+// DCS Control (0123): what a synthesizer composes with, once it is made
+// (why 1), its quality keys set live (2) or rebuilt (3):
+// live_settings result=5 (bridge_flight_logger.hpp), so an A/B analysis can
+// prove the state of every block of a flight.
+void log_synthesizer_settings(
+    const SwapchainState& state, const xrfg::D3D12FrameSynthesizer& synthesizer, std::uint32_t why) noexcept {
+    const xrfg::D3D12FrameSynthesizer::FgSettings settings = synthesizer.fg_settings();
+    xrfg::bridge_flight_logger().event(
+        xrfg::BridgeFlightOperation::live_settings,
+        5,
+        (static_cast<std::uint64_t>(settings.quality & 0xffU)) |
+            (static_cast<std::uint64_t>(why & 0xffU) << 16U) |
+            (static_cast<std::uint64_t>(settings.shader_bits) << 32U),
+        handle_value(state.handle),
+        state.foveated_periphery.load(std::memory_order_relaxed) ? 1U : 0U);
+}
+
 std::mutex g_state_mutex;
 std::unordered_map<XrInstance, std::shared_ptr<Dispatch>> g_instances;
 std::unordered_map<XrSession, std::shared_ptr<SessionState>> g_sessions;
@@ -4423,6 +4440,7 @@ create_d3d12_frame_generation_swapchains(
                 state->session->foveated_layers && // round 8
                     state->foveated_periphery.load(std::memory_order_relaxed));
         }
+        if (state) log_synthesizer_settings(*state, *synthesizer, 1U); // DCS Control (0123)
         generation->synthesizer = std::move(synthesizer);
         if (failure_reason != nullptr) {
             *failure_reason = SwapchainEligibilityReason::ready;
@@ -4627,6 +4645,7 @@ create_d3d11_frame_generation_swapchains(
                 state->session->foveated_layers && // round 8
                     state->foveated_periphery.load(std::memory_order_relaxed));
         }
+        if (state) log_synthesizer_settings(*state, *synthesizer, 1U); // DCS Control (0123)
         generation->synthesizer = std::move(synthesizer);
         generation->interop = std::move(interop);
         {
@@ -4906,6 +4925,7 @@ create_vulkan_frame_generation_swapchains(
                 state->session->foveated_layers && // round 8
                     state->foveated_periphery.load(std::memory_order_relaxed));
         }
+        if (state) log_synthesizer_settings(*state, *synthesizer, 1U); // DCS Control (0123)
         generation->synthesizer = std::move(synthesizer);
         generation->interop = std::move(interop);
         {
@@ -5406,9 +5426,11 @@ void retire_async_arm(const std::shared_ptr<SwapchainState>& state) noexcept {
                     wanted_options.occlusion_aware) {
                 taken = SUCCEEDED(generation->synthesizer->reconfigure(
                     wanted, wanted_options));
+                if (taken) log_synthesizer_settings(*state, *generation->synthesizer, 3U); // DCS Control (0123)
             } else if (inputs.nvidia_options.fg_quality != wanted_options.fg_quality) {
                 // DCS Control (0104): the quality keys, without a rebuild.
                 generation->synthesizer->set_fg_quality(wanted_options.fg_quality);
+                log_synthesizer_settings(*state, *generation->synthesizer, 2U); // DCS Control (0123)
             }
             if (taken) {
                 configure_smooth_cursor(*session, *generation->synthesizer, // 0010
@@ -17429,6 +17451,9 @@ void consume_application_frame(
 void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     const auto control = xrfg::embedded::snapshot();
     if (state->control_revision == control.revision) return;
+    // DCS Control (0123): whether generation ran before this revision (a
+    // settings-only change then leaves an arming thread alone, below).
+    const bool was_enabled = state->menu_enabled.load();
     state->menu_enabled = false;
     {
         std::scoped_lock lock(state->presenter_mutex);
@@ -17473,6 +17498,9 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     // DCS Control (0104): the quality keys alone are shader bits, taken by each
     // synthesizer without a rebuild (D3D12FrameSynthesizer::set_fg_quality).
     const bool quality_changed = options.fg_quality != state->nvidia_options.fg_quality;
+    // DCS Control (0123): a change of those alone, generation on before and
+    // after: an arming thread's work is kept (its take-in applies them).
+    const bool settings_only = !changed && was_enabled && control.desired.enabled;
     // Enumeration is excluded by frame_call_mutex, so newly created contexts
     // also see this tuple. A partial failure remains bypass, never mixed flow.
     state->optical_flow_backend = backend;
@@ -17489,77 +17517,24 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     }
     const decltype(swapchains) none;
     for (const auto& chain : restart_needed ? none : swapchains) {
-        // DCS Control (0050): an arming thread's work is dropped; this arms
-        // below with the new configuration, as before.
-        retire_async_arm(chain);
+        // DCS Control (0050): an arming thread's work is dropped; the frame
+        // path arms the swapchain again with the new configuration (0123:
+        // not here). DCS Control (0123): kept for a settings-only change,
+        // whose take-in applies the quality keys (arm_frame_generation_async)
+        // without a rebuild.
+        if (!settings_only) retire_async_arm(chain);
         std::unique_lock lock(chain->mutex);
-        // The same gates the enumeration path applies, and for the same reason.
-        //
-        // This loop used to build generation for every colour swapchain in the
-        // session. That is what 023bed4 removed from xrEnumerateSwapchainImages:
-        // two private swapchains for everything judged eligible spent the
-        // runtime's whole swapchain budget on UI quads, mirrors and per-pass
-        // targets that never carry a projection view, and The Callisto Protocol
-        // under UEVR hit the ceiling hard enough that xrCreateSession returned
-        // XR_ERROR_LIMIT_REACHED four times and the game did not reach VR at
-        // all. The fix went into the enumeration path; this one was missed, so
-        // the same allocation still happened on any control revision - arming,
-        // disarming, or changing a setting while a session is live. It only
-        // stayed hidden because arming before launch leaves nothing here to
-        // iterate.
-        //
-        // generation_eligible_pending is the projection-use gate: set at
-        // enumeration, cleared once a projection layer has actually used the
-        // swapchain. generation_declined means creation already failed for this
-        // one, and retrying it on every settings change is how a transient
-        // refusal becomes a permanent budget leak. The budget flag latches when
-        // a runtime refuses a private swapchain, which says something about the
-        // whole session rather than this swapchain.
-        const bool eligible = chain->generation_eligible_pending &&
-            !chain->generation_declined &&
-            !state->generation_budget_exhausted.load(std::memory_order_acquire);
-        if (!chain->frame_generation && control.desired.enabled && eligible) {
-            std::vector<ID3D11Texture2D*> sources;
-            for (const auto& image : chain->enumerated_d3d11_images) sources.push_back(image.Get());
-            const std::vector<VkImage> vulkan_sources = chain->enumerated_vulkan_images;
-            lock.unlock();
-            SwapchainEligibilityReason reason{};
-            std::uint64_t detail{};
-            std::shared_ptr<FrameGenerationSwapchainState> candidate;
-            if (state->graphics_binding == SessionGraphicsBinding::d3d11) {
-                candidate = create_d3d11_frame_generation_swapchains(chain, sources, &reason, &detail);
-            } else if (state->graphics_binding == SessionGraphicsBinding::vulkan) {
-                candidate = create_vulkan_frame_generation_swapchains(
-                    chain, std::span<const VkImage>(vulkan_sources), &reason, &detail);
-            } else {
-                candidate = create_d3d12_frame_generation_swapchains(chain, &reason, &detail);
-            }
-            lock.lock();
-            const std::uint64_t auxiliary =
-                (static_cast<std::uint64_t>(chain->enumerated_image_count) << 32) |
-                chain->create_info.arraySize;
-            if (candidate) {
-                chain->frame_generation = std::move(candidate);
-                chain->generation_eligible_pending = false;
-                lock.unlock();
-                // Logged, unlike before. Its silence is why a build armed this
-                // way showed no eligibility record at all and the two creation
-                // paths could not be told apart in a capture.
-                log_swapchain_eligibility(
-                    chain,
-                    SwapchainEligibilityReason::ready,
-                    chain->enumerated_image_count,
-                    auxiliary);
-                lock.lock();
-            } else {
-                chain->generation_declined = true;
-                if (reason == SwapchainEligibilityReason::synthesis_initialize_failed)
-                    result = static_cast<HRESULT>(detail);
-                lock.unlock();
-                log_swapchain_eligibility(chain, reason, detail, auxiliary);
-                lock.lock();
-            }
-        }
+        // DCS Control (0123): no generation is made here any more. This loop
+        // used to arm every swapchain still flagged generation_eligible_pending
+        // (enumerated, never used by a projection layer: DCS makes several such
+        // early swapchains), so each control revision built synthesizers that
+        // never composed a frame: four on DCS, the first live change stalling
+        // the frame thread 1.62 s and each later one about 0.63 s (validation
+        // round 08). A swapchain a projection layer does use is armed by the
+        // frame path (ensure_projection_frame_generation) on its next frame
+        // with generation on, with the gates and budget it applies there; the
+        // ones never used are left alone, as at enumeration (023bed4). Only
+        // the generation that exists is reconfigured below.
         if (chain->frame_generation && chain->frame_generation->synthesizer) {
             auto& synthesis = chain->frame_generation->synthesizer;
             result = synthesis->wait_for_idle();
@@ -17588,6 +17563,11 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
                     backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
                     result = synthesis->reconfigure(backend, chain_options);
                 }
+            }
+            // DCS Control (0123): what the synthesizer composes with now
+            // (live_settings result=5: 2 set live, 3 rebuilt).
+            if (SUCCEEDED(result) && (changed || quality_changed)) {
+                log_synthesizer_settings(*chain, *synthesis, changed ? 3U : 2U);
             }
         }
         if (SUCCEEDED(result) && chain->d3d12_history) result = chain->d3d12_history->wait_for_idle();

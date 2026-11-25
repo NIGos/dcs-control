@@ -834,10 +834,12 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     nvidia_input_scale, 4 nvidia_bidirectional, 8
     //     nvidia_occlusion_aware; DCS Control (0104): 16 the quality keys,
     //     implicit_layer::kFgQualityKeys, whose bits a= and b= carry in bits
-    //     32-39) and the control revision from bit 32. Each
-    //     session then rebuilds its synthesis on its next xrEndFrame
-    //     (apply_embedded_control): an embedded_configuration record with
-    //     a= that revision follows, its result the rebuild's.
+    //     32-39) and the control revision from bit 32.
+    //     Each session then applies it on its next xrEndFrame (a rebuild
+    //     for the flow keys; DCS Control (0123): the quality keys are set
+    //     live, result=5) (apply_embedded_control): an embedded_configuration
+    //     record with a= that revision follows, its result the
+    //     configuration's.
     //   result=2, start-only keys differ from what the session started with
     //     (or are back to it, c=0): c= implicit_layer::kOfxrStartOnlyKeys,
     //     bit i (1 enabled, 2 backend, 4 motion_vectors, 8 d3d11_bridge, 16
@@ -854,6 +856,13 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=4 (0099), `[ofxr] foveated_single_layer` changed and taken in
     //     live: a= the new value (0 or 1), b= the old. Each session's presenter
     //     follows it from its next fresh submission.
+    //   result=5 (DCS Control 0123), what one synthesizer composes with, each
+    //     time that is set: a= the quality keys it holds (bits 0-7,
+    //     kFgQuality*), why (16-23: 1 made, 2 a quality key set live without
+    //     a rebuild, 3 rebuilt), the composition's quality bits those keys
+    //     give it (32-63, 0 off the NVIDIA backend; bits 8-15 and 24-31 are
+    //     0); b= the application's
+    //     swapchain; c= 1 a foveated periphery layer's swapchain, else 0.
     live_settings,
     // Foveated frame generation (`[ofxr] foveated_layers`): the session's
     // state, one record each time it changes (the application's xrEndFrame).

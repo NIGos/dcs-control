@@ -104,8 +104,23 @@ static const uint kQualityEdgeChoice = 1u << 18;   // nvidia_edge_choice
 static const uint kQualityMaskBand = 1u << 19;     // dcs_motion_mask_band
 static const uint kQualityHudGuard = 1u << 20;     // dcs_motion_hud_guard
 
+// DCS Control (0123): the quality options are compiled only into the
+// compositions built with XRFG_FG_EXTRAS=1 (the "_extras" variants, which the
+// synthesizer binds for a pair that has a quality bit). Without it every one
+// of them is compiled out: in one shader their code, even never taken, cost
+// 3X's composition about 30 % on hardware (validation round 08, 0.7.0 2073 us
+// against 2721 us at 5424 px), so the compositions with every key off are
+// again 0.7.0's.
+#ifndef XRFG_FG_EXTRAS
+#define XRFG_FG_EXTRAS 0
+#endif
+
 bool quality_option(uint bit) {
+#if XRFG_FG_EXTRAS
     return (UseGameMotion & bit) != 0u;
+#else
+    return false;
+#endif
 }
 
 // The sRGB transfer function, and its inverse.

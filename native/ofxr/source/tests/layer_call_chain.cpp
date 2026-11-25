@@ -292,6 +292,11 @@ std::atomic<std::uint32_t> g_bridge_named_stale{0};
 // d3d11-bridge-fallback: a frame whose sub-image changes mid-run, so
 // generation is quarantined and frames pass through while it lasts.
 bool g_bridge_fallback_mode = false;
+// DCS Control (0123): an application swapchain no projection layer ever names
+// (DCS makes several before its first frame), 6 wide and outside the call
+// numbering, as g_application_unused_swapchain in d3d11-bridge-fallback
+// (layer_manual_disarm_tests' live-ini mode).
+bool g_unused_swapchain_mode = false;
 [[nodiscard]] bool d3d12_image_first_red(ID3D12Resource* image, std::uint8_t* red);
 [[nodiscard]] bool create_fake_d3d12_images();
 // vulkan: the application binds a real Vulkan device, so the layer's Vulkan
@@ -1790,6 +1795,11 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
     // And so does the never-named one (d3d11-bridge-fallback), told apart by
     // its width.
     if (g_bridge_fallback_mode && create_info != nullptr && create_info->width == 6) {
+        *swapchain = g_application_unused_swapchain;
+        return XR_SUCCESS;
+    }
+    if (g_unused_swapchain_mode && create_info != nullptr && create_info->width == 6 && // DCS Control (0123)
+        (create_info->usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) == 0) {
         *swapchain = g_application_unused_swapchain;
         return XR_SUCCESS;
     }

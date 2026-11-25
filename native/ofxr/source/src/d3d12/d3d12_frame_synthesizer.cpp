@@ -75,6 +75,48 @@
 #include "dcs_motion_resample_shader.hpp"
 #include "dcs_motion_scatter_shader.hpp"
 #include "nvidia_synthesize_midpoint_pixel_shader_masked_motion.hpp"
+// DCS Control (0123): the NVIDIA compositions with the quality options
+// compiled in (XRFG_FG_EXTRAS=1).
+#include "nvidia_synthesize_midpoint_pixel_shader_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_extras.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_extras.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_extras.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_motion_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_extras.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
 #include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
 #include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion.hpp"
 #include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
@@ -179,6 +221,63 @@ constexpr UINT kDescriptorCount =
 // reserved one: the MVs' resample and scatter (t0 the MV copy, t1 the class
 // copy, t2 the resampled motion; u0 the resampled motion, u1 the scatter).
 constexpr UINT kDcsMotionBlock = kMaxReprojectionViews + 2U;
+// DCS Control (0123): each NVIDIA composition and its _extras twin (the same
+// entry point with the quality options compiled in).
+struct ExtrasShader {
+    const void* plain;
+    const void* extras;
+    SIZE_T extras_size;
+};
+#define XRFG_EXTRAS_TWIN(name) ExtrasShader{name, name##_extras, sizeof(name##_extras)}
+const std::array kExtrasShaders{
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion)
+};
+#undef XRFG_EXTRAS_TWIN
+[[nodiscard]] const ExtrasShader* find_extras_shader(const void* plain) noexcept {
+    for (const ExtrasShader& shader : kExtrasShaders) {
+        if (shader.plain == plain) return &shader;
+    }
+    return nullptr;
+}
 constexpr UINT kNvidiaTimestampCount = 5;
 constexpr UINT kNvidiaTimestampPackBegin = 0;
 constexpr UINT kNvidiaTimestampPackEnd = 1;
@@ -1916,25 +2015,80 @@ struct D3D12FrameSynthesizer::Impl {
             parameters.game_motion_rect = pair_depth_constants[view_index];
         }
     }
+    // DCS Control (0123): the _extras twins of the compositions made
+    // (create_composition_pipeline registers one per composition whose shader
+    // has a twin). A twin's pipeline is made on its first use (pair_extras:
+    // the first pair after a quality key is turned on; made at
+    // creation when the options already have one), so a synthesizer with
+    // every key off makes none and composes exactly as before 0104.
+    struct ExtrasTwin {
+        ComPtr<ID3D12PipelineState> plain;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC description{};
+        ComPtr<ID3D12PipelineState> pipeline;
+        bool failed{};
+    };
+    std::vector<ExtrasTwin> extras_twins;
+    [[nodiscard]] HRESULT create_composition_pipeline(
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC* description, REFIID riid, void** out) {
+        const HRESULT result = device->CreateGraphicsPipelineState(description, riid, out);
+        if (SUCCEEDED(result) && riid == __uuidof(ID3D12PipelineState) && out != nullptr && *out != nullptr) {
+            if (const ExtrasShader* shader = find_extras_shader(description->PS.pShaderBytecode)) {
+                ExtrasTwin twin{};
+                twin.plain = static_cast<ID3D12PipelineState*>(*out);
+                twin.description = *description;
+                twin.description.PS = {shader->extras, shader->extras_size};
+                extras_twins.push_back(std::move(twin));
+            }
+        }
+        return result;
+    }
+    // Whether the pair being recorded needs the _extras compositions: a
+    // quality bit (quality_bits: NVIDIA only).
+    [[nodiscard]] bool pair_extras() const noexcept {
+        return quality_bits() != 0U;
+    }
+    [[nodiscard]] ID3D12PipelineState* extras_twin(ID3D12PipelineState* pipeline) noexcept {
+        if (pipeline == nullptr) return nullptr;
+        for (ExtrasTwin& twin : extras_twins) {
+            if (twin.plain.Get() != pipeline) continue;
+            if (twin.pipeline == nullptr && !twin.failed &&
+                FAILED(device->CreateGraphicsPipelineState(&twin.description, IID_PPV_ARGS(twin.pipeline.GetAddressOf())))) {
+                twin.failed = true; // the keys then do nothing for this composition
+            }
+            return twin.pipeline != nullptr ? twin.pipeline.Get() : pipeline;
+        }
+        return pipeline;
+    }
+    // `pipeline`, or its _extras twin when the pair needs it.
+    [[nodiscard]] ID3D12PipelineState* with_extras(ID3D12PipelineState* pipeline) noexcept {
+        return pair_extras() ? extras_twin(pipeline) : pipeline;
+    }
+    // Every twin made now (the options have a key on at creation).
+    void make_extras_twins() noexcept {
+        for (ExtrasTwin& twin : extras_twins) {
+            static_cast<void>(extras_twin(twin.plain.Get()));
+        }
+    }
     // The composition for `pipeline`: its masked counterpart while the pair
     // being recorded binds a mask (record_cockpit_mask binds one only when
     // that counterpart exists), else itself.
     // DCS Control (0035): its depth counterpart while the pair binds depth.
+    // DCS Control (0123): and its _extras twin when the pair needs it.
     [[nodiscard]] ID3D12PipelineState* composition_pipeline(
-        ID3D12PipelineState* pipeline) const noexcept {
+        ID3D12PipelineState* pipeline) noexcept {
         // DCS Control (0036): its MV counterpart while the pair binds MVs
         // (record_dcs_motion binds them only when that exists).
         ID3D12PipelineState* const motion =
             pair_motion_bound ? motion_pipeline(pipeline, pair_depth_bound) : nullptr;
         if (motion != nullptr) {
-            return motion;
+            return with_extras(motion);
         }
         ID3D12PipelineState* const depth = pair_depth_bound ? depth_pipeline(pipeline) : nullptr;
         if (depth != nullptr) {
-            return depth;
+            return with_extras(depth);
         }
         ID3D12PipelineState* const masked = pair_mask_bound ? masked_pipeline(pipeline) : nullptr;
-        return masked != nullptr ? masked : pipeline;
+        return with_extras(masked != nullptr ? masked : pipeline);
     }
     UINT cockpit_mask_cell{4};
     UINT cockpit_mask_cell_code{};
@@ -2629,7 +2783,7 @@ struct D3D12FrameSynthesizer::Impl {
         graphics_description.SampleDesc.Count = 1;
         graphics_description.SampleDesc.Quality = 0;
         graphics_description.NodeMask = node_mask;
-        result = device->CreateGraphicsPipelineState(
+        result = create_composition_pipeline(
             &graphics_description,
             IID_PPV_ARGS(graphics_pipeline.GetAddressOf()));
         if (FAILED(result)) {
@@ -2661,19 +2815,19 @@ struct D3D12FrameSynthesizer::Impl {
                     return;
                 }
                 graphics_description.PS = shader;
-                if (FAILED(device->CreateGraphicsPipelineState(
+                if (FAILED(create_composition_pipeline(
                         &graphics_description, IID_PPV_ARGS(motion->ReleaseAndGetAddressOf())))) {
                     motion->Reset();
                 }
             };
             graphics_description.PS = masked_shader;
-            const HRESULT made = device->CreateGraphicsPipelineState(
+            const HRESULT made = create_composition_pipeline(
                 &graphics_description, IID_PPV_ARGS(masked.ReleaseAndGetAddressOf()));
             if (SUCCEEDED(made)) {
                 make_motion(masked_motion_shader, masked_motion); // DCS Control (0036)
                 if (nvidia_options.cockpit_depth) { // DCS Control (0035)
                     graphics_description.PS = depth_shader;
-                    if (SUCCEEDED(device->CreateGraphicsPipelineState(
+                    if (SUCCEEDED(create_composition_pipeline(
                             &graphics_description, IID_PPV_ARGS(depth.ReleaseAndGetAddressOf())))) {
                         make_motion(depth_motion_shader, depth_motion); // DCS Control (0036)
                     } else {
@@ -2698,7 +2852,7 @@ struct D3D12FrameSynthesizer::Impl {
             g_xrfg_game_motion_synthesize_midpoint_pixel_shader,
             sizeof(g_xrfg_game_motion_synthesize_midpoint_pixel_shader),
         };
-        result = device->CreateGraphicsPipelineState(
+        result = create_composition_pipeline(
             &graphics_description,
             IID_PPV_ARGS(game_motion_graphics_pipeline.GetAddressOf()));
         if (FAILED(result)) {
@@ -2715,7 +2869,7 @@ struct D3D12FrameSynthesizer::Impl {
                 sizeof(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader),
             };
         }
-        result = device->CreateGraphicsPipelineState(
+        result = create_composition_pipeline(
             &graphics_description,
             IID_PPV_ARGS(nvidia_graphics_pipeline.GetAddressOf()));
         if (FAILED(result)) {
@@ -2752,7 +2906,7 @@ struct D3D12FrameSynthesizer::Impl {
                 sizeof(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader),
             };
         }
-        result = device->CreateGraphicsPipelineState(
+        result = create_composition_pipeline(
             &graphics_description,
             IID_PPV_ARGS(
                 nvidia_bidirectional_graphics_pipeline.GetAddressOf()));
@@ -2793,7 +2947,7 @@ struct D3D12FrameSynthesizer::Impl {
                   sizeof(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader)}
             : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader,
                   sizeof(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader)};
-        if (FAILED(device->CreateGraphicsPipelineState(&graphics_description,
+        if (FAILED(create_composition_pipeline(&graphics_description,
                 IID_PPV_ARGS(nvidia_triple_graphics_pipeline.GetAddressOf())))) {
             nvidia_triple_graphics_pipeline.Reset();
         } else if (FAILED(make_masked(fast
@@ -2823,7 +2977,7 @@ struct D3D12FrameSynthesizer::Impl {
                   sizeof(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader)}
             : D3D12_SHADER_BYTECODE{g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader,
                   sizeof(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader)};
-        if (FAILED(device->CreateGraphicsPipelineState(&graphics_description,
+        if (FAILED(create_composition_pipeline(&graphics_description,
                 IID_PPV_ARGS(nvidia_triple_bidirectional_graphics_pipeline.GetAddressOf())))) {
             nvidia_triple_bidirectional_graphics_pipeline.Reset();
         } else if (FAILED(make_masked(fast
@@ -7448,9 +7602,15 @@ struct D3D12FrameSynthesizer::Impl {
             step_started = now;
         };
 
+        extras_twins.clear(); // DCS Control (0123): registered again with the pipelines
         result = create_root_signature_and_pipelines(node_mask);
         if (FAILED(result)) {
             return result;
+        }
+        // DCS Control (0123): the _extras compositions now when the options
+        // already have a quality key (else on first use).
+        if (quality_bits() != 0U) {
+            make_extras_twins();
         }
         step_done(1);
         result = device->CreateFence(
@@ -8810,7 +8970,7 @@ struct D3D12FrameSynthesizer::Impl {
             : pair_mask_bound                                                ? masked_pipeline(triple_plain)
                                                                              : triple_plain;
         if (synthetic_output_count() == 2U && triple_pipeline != nullptr) {
-            synthesis->SetPipelineState(triple_pipeline);
+            synthesis->SetPipelineState(with_extras(triple_pipeline)); // DCS Control (0123)
             const UINT first_rtvs[2] = {
                 synthetic_output_destination(0, synthetic_destination_index) *
                     image_description.DepthOrArraySize,
@@ -9505,12 +9665,12 @@ struct D3D12FrameSynthesizer::Impl {
         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
         slot.command_list->SetDescriptorHeaps(1, heaps);
         slot.command_list->SetGraphicsRootSignature(root_signature.Get());
-        slot.command_list->SetPipelineState(
+        slot.command_list->SetPipelineState(with_extras( // DCS Control (0123)
             backend == D3D12OpticalFlowBackend::nvidia
                 ? (nvidia_options.bidirectional
                        ? nvidia_bidirectional_graphics_pipeline.Get()
                        : nvidia_graphics_pipeline.Get())
-                : graphics_pipeline.Get());
+                : graphics_pipeline.Get()));
         slot.command_list->IASetPrimitiveTopology(
             D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
@@ -10860,6 +11020,19 @@ void D3D12FrameSynthesizer::set_fg_quality(std::uint32_t fg_quality) noexcept {
         }
     } catch (...) {
     }
+}
+
+D3D12FrameSynthesizer::FgSettings D3D12FrameSynthesizer::fg_settings() const noexcept {
+    FgSettings settings{};
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            settings.quality = impl_->nvidia_options.fg_quality;
+            settings.shader_bits = impl_->quality_bits();
+        }
+    } catch (...) {
+    }
+    return settings;
 }
 
 // DCS Control (0092).
