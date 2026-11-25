@@ -361,6 +361,10 @@ private:
         GetEnvironmentVariableA("XRFG_TEST_FOVEATED_BENCH", nullptr, 0) != 0};
 };
 
+// DCS Control (0104): the format test textures are made in (kFormat; a test
+// that views them sRGB, as a periphery swapchain is, makes them typeless).
+DXGI_FORMAT g_test_texture_format = kFormat;
+
 [[nodiscard]] D3D12_RESOURCE_DESC stereo_texture_description(
     UINT width = kWidth,
     UINT height = kHeight) noexcept {
@@ -371,7 +375,7 @@ private:
     description.Height = height;
     description.DepthOrArraySize = static_cast<UINT16>(kEyeCount);
     description.MipLevels = 1;
-    description.Format = kFormat;
+    description.Format = g_test_texture_format; // DCS Control (0104)
     description.SampleDesc.Count = 1;
     description.SampleDesc.Quality = 0;
     description.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;

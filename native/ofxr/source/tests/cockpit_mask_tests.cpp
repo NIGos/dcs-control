@@ -2281,6 +2281,12 @@ void test_live_ini_section() {
             section.occlusion_aware == 1 && section.start_only[1] == L"fidelityfx" &&
             section.start_only[13] == L"C:\\DCS W\u00e9rld\\bin",
         "live ini: UTF-16 values, a non-ASCII path kept");
+    // DCS Control (0104): the quality keys, one bit each, as read_fg_quality reads them.
+    write("[ofxr]\ndcs_motion_sky_occlusion=1\nnvidia_edge_choice=0\ndcs_motion_mask_band=1\nnot_a_known_key_test_only=1\n");
+    section = same_as_readers("live ini: as the readers (quality keys)");
+    require(section.fg_quality == (xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityMaskBand) &&
+            xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality,
+        "live ini: the quality keys' bits");
     // The parser alone: the first of a repeated key, quotes, '#' comments.
     static constexpr wchar_t buffer[] = L"nvidia_preset=fast\0nvidia_preset=slow\0# nvidia_input_scale=75\0"
                                         L"nvidia_input_scale=\"75\"\0backend='nvidia'\0=x\0novalue\0";
