@@ -1556,11 +1556,55 @@ bool quality_sky_occlusion(float2 pixel, float2 motion, float4 previous, float4 
     return taken;
 }
 
+// DCS Control (0129, dev only): the frame-generation diagnosis dump. With
+// UseGameMotion bit 28 (set by the synthesizer only for a pair it dumps, and
+// only with the _extras twin bound: XRFG_FG_EXTRAS) every pixel of the dump
+// rectangle writes what dcs_motion_pixel decided into the u0 buffer (which is
+// then the synthesizer's diagnosis buffer, its first 128 bytes the counters):
+// at byte 128 the rectangle (x0, y0, width, height in target pixels), at 144
+// the magic 'FGDG' and the records' byte offset; one record of two words per
+// pixel and output, (output * height + y) * width + x:
+//   word 0: bits 0-3 the path (1 cockpit mask, 2 no usable MV (class or
+//           none), 3 the samples outside an image, 4 the gather's MV, 5 the
+//           scatter's MV; 0 not evaluated), 4-6 the gather's cell flags
+//           (1 MV, 2 one surface, 4 uniform field), 7 the mask band, 8-15 the
+//           gather's class byte, 16-23 the scatter candidate's class, 24 a
+//           scatter key, 25 the candidate consistent, 26 the candidate taken,
+//           27 dcs_motion_sky_occlusion forced the colour, 28 the
+//           still-content guard lowered the weight, 29 the strict check,
+//           30 the gather on the sky, 31 mask_here >= 0.75;
+//   word 1: unorm8 x4: the final weight, the colour check's weight (before
+//           the guard, the band and the sky rule), the disagreement (0-1),
+//           the mask value.
+// Without the bit (every pair the synthesizer does not dump, and every
+// composition built without the _extras twin) nothing here runs.
+#if XRFG_FG_EXTRAS
+static const uint kDcsMotionDiagBit = 1u << 28;
+void dcs_motion_diag_write(uint2 pixel, uint output, uint word0, float weight, float check_weight,
+    float disagreement, float mask) {
+    [branch] if ((UseGameMotion & kDcsMotionDiagBit) != 0u) {
+        uint4 rect = DcsMotionCounters.Load4(128);
+        uint4 info = DcsMotionCounters.Load4(144);
+        [branch] if (info.x == 0x47444746u && pixel.x >= rect.x && pixel.y >= rect.y &&
+            pixel.x < rect.x + rect.z && pixel.y < rect.y + rect.w && output < 2u) {
+            uint index = (output * rect.w + (pixel.y - rect.y)) * rect.z + (pixel.x - rect.x);
+            uint packed = uint(round(saturate(weight) * 255.0)) | (uint(round(saturate(check_weight) * 255.0)) << 8) |
+                (uint(round(saturate(disagreement) * 255.0)) << 16) | (uint(round(saturate(mask) * 255.0)) << 24);
+            DcsMotionCounters.Store2(info.y + index * 8u, uint2(word0, packed));
+        }
+    }
+}
+#endif
+
 // The MVs' composition of the pixel at `position` at this instant (`color`) and how
 // far it holds: 1 it alone, 0 the flow's as before, between the two blended.
 float dcs_motion_pixel(float2 position, uint output, bool count, out float4 color) {
     color = float4(0.0, 0.0, 0.0, 1.0);
     float weight = 0.0;
+    uint diag_word = 0u;              // DCS Control (0129)
+    float diag_check = 0.0;
+    float diag_disagreement = 0.0;
+    float diag_mask = 0.0;
     uint2 integer_pixel = uint2(position);
     [branch] if (dcs_motion_bound() && cockpit_mask_bound() && repeated_capture_flag() == 0 &&
         integer_pixel.x < Width && integer_pixel.y < Height && Slice < ArraySize) {
@@ -1573,6 +1617,8 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
         [branch] if (mask_here >= 0.75 && quality_option(kQualityMaskBand)) {
             band = quality_mask_band_world(pixel, dcs_motion_field(pixel, ViewIndex * 3u + 1u + output));
         }
+        diag_mask = mask_here; // DCS Control (0129)
+        diag_word = 1u | (band ? 0x80u : 0u) | (mask_here >= 0.75 ? 0x80000000u : 0u);
         [branch] if (mask_here < 0.75 || band) {
             // The gather: the MV at its fixed point for this instant.
             float4 here = dcs_motion_field(pixel, ViewIndex * 3u + 1u + output);
@@ -1583,6 +1629,8 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
             float2 motion = dot(here.xy, here.xy) > kDcsMotionSnap * kDcsMotionSnap ? here.xy : float2(0.0, 0.0);
             bool same_field = (here_flags & 4u) != 0u;
             bool scattered = false; // DCS Control (0104)
+            // DCS Control (0129): no usable MV until one is found below.
+            diag_word = (diag_word & 0x80000080u) | 2u | ((here_flags & 7u) << 4) | ((here_class & 0xFFu) << 8);
             // The scatter: an edge cell's content arriving here.
             float2 rect_cells = ceil(PreviousMappings[ViewIndex].TargetRect.zw / dcs_motion_cell());
             int2 cell = int2(floor((pixel - PreviousMappings[ViewIndex].TargetRect.xy + 0.5) / dcs_motion_cell()));
@@ -1603,18 +1651,22 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                 // surface over the sky or over nothing usable.
                 uint gather_priority = use == 0u || (here_class & 0x80u) != 0u ? 0u
                     : ((here_class & 7u) == 1u ? 2u : 1u);
+                diag_word |= ((source_class & 0xFFu) << 16) | (1u << 24) | (consistent ? (1u << 25) : 0u); // 0129
                 [branch] if (consistent && priority > gather_priority) {
                     motion = source.xy;
                     use = dcs_motion_class_use(source_class);
                     same_field = false;
                     scattered = true; // DCS Control (0104)
+                    diag_word |= 1u << 26; // DCS Control (0129)
                 }
             }
             [branch] if (use != 0u) {
                 CameraSample previous = sample_previous_target(pixel + t * motion, Slice, ViewIndex);
                 CameraSample current = sample_current_target(pixel - (1.0 - t) * motion, Slice, ViewIndex);
+                diag_word = (diag_word & ~0xFu) | 3u; // DCS Control (0129)
                 [branch] if (previous.valid >= 0.5 && current.valid >= 0.5) {
                     eligible = true;
+                    diag_word = (diag_word & ~0xFu) | (scattered ? 5u : 4u); // DCS Control (0129)
                     color = saturate(lerp(previous.color, current.color, t));
                     if ((UseGameMotion & 4u) != 0u) {
                         weight = 1.0;
@@ -1633,6 +1685,11 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                         }
                         weight = 1.0 - smoothstep(strict ? 6.0 / 255.0 : 16.0 / 255.0,
                                            strict ? 20.0 / 255.0 : 48.0 / 255.0, disagreement);
+                        // DCS Control (0129)
+                        diag_check = weight;
+                        diag_disagreement = disagreement;
+                        diag_word |= (strict ? (1u << 29) : 0u) | (sky_gather ? (1u << 30) : 0u);
+                        const float diag_before_guard = weight;
                         // Content the MVs do not hold over a uniformly moving
                         // surface: the two frames agree at the very pixel,
                         // the MV's samples show something else.
@@ -1647,6 +1704,7 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                                 weight *= 1.0 - still * differs;
                             }
                         }
+                        diag_word |= weight < diag_before_guard - 0.004 ? (1u << 28) : 0u; // DCS Control (0129)
                         // DCS Control (0104): dcs_motion_mask_band's stricter check.
                         [branch] if (band) {
                             weight = min(weight, quality_mask_band_weight(previous.color, current.color));
@@ -1657,12 +1715,16 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                             if (quality_sky_occlusion(pixel, motion, previous.color, current.color, sky_color)) {
                                 color = saturate(sky_color);
                                 weight = 1.0;
+                                diag_word |= 1u << 27; // DCS Control (0129)
                             }
                         }
                     }
                 }
             }
         }
+#if XRFG_FG_EXTRAS
+        dcs_motion_diag_write(integer_pixel, output, diag_word, weight, diag_check, diag_disagreement, diag_mask);
+#endif
         // One pixel in 256, spread over 16 buckets.
         [branch] if (count && eligible && ((integer_pixel.x | integer_pixel.y) & 15u) == 0u) {
             uint bucket = (((integer_pixel.x >> 4) ^ (integer_pixel.y >> 4)) & 15u) * 8u;
