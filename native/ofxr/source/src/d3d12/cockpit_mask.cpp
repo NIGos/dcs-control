@@ -766,6 +766,10 @@ struct CockpitMaskConsumer::Impl {
                 if (!finite4(view.fovTan) || !(view.fovTan[1] > view.fovTan[0]) ||
                     !(view.fovTan[2] > view.fovTan[3]) || view.w < 2 || view.h < 2 ||
                     !cockpit_rect_inside(view.x, view.y, view.w, view.h, header.atlasW, header.atlasH) ||
+                    // DCS Control (0130): review LOW-3, the periphery's jitter
+                    // check too (NaN: gProj not parsed, its fovTan suspect).
+                    !std::isfinite(view.jitterCurPx[0]) || !std::isfinite(view.jitterCurPx[1]) ||
+                    !std::isfinite(view.jitterPrevPx[0]) || !std::isfinite(view.jitterPrevPx[1]) ||
                     !cmv::true_motion_view(header, motion_slot, index, zero, offset) ||
                     !std::isfinite(offset[0]) || !std::isfinite(offset[1])) {
                     pairing.focus_refused = true;
@@ -2395,6 +2399,7 @@ struct CockpitMaskConsumer::Impl {
                         const std::uint64_t pairs = pair_counters->motion_pairs.exchange(0);
                         const std::uint64_t mismatches = pair_counters->motion_previous_mismatch.exchange(0);
                         const std::uint64_t backoffs = pair_counters->motion_backoff_pairs.exchange(0);
+                        const std::uint64_t focus_moved = pair_counters->motion_focus_moved.exchange(0); // 0130
                         const auto saturate24 = [](std::uint64_t value) {
                             return std::min<std::uint64_t>(value, 0xffffffU);
                         };
@@ -2411,7 +2416,7 @@ struct CockpitMaskConsumer::Impl {
                                 (saturate16(stats.motion_partial - stats_at_log.motion_partial) << 16U) |
                                 (saturate16(stats.motion_unpaired - stats_at_log.motion_unpaired) << 32U) |
                                 (saturate16(stats.motion_other - stats_at_log.motion_other) << 48U),
-                            saturate16(backoffs) |
+                            saturate16(backoffs) | (saturate16(focus_moved) << 16U) |
                                 (std::min<std::uint64_t>(stats.motion_generations_opened, 0xffffffffULL) << 32U));
                     }
                     // DCS Control (0049): the HUD symbology: what the frames

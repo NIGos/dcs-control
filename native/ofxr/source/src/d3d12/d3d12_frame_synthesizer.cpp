@@ -74,6 +74,7 @@
 // with depth.
 #include "dcs_motion_resample_shader.hpp"
 #include "dcs_motion_scatter_shader.hpp"
+#include "dcs_motion_near_shader.hpp" // DCS Control (0130)
 #include "nvidia_synthesize_midpoint_pixel_shader_masked_motion.hpp"
 // DCS Control (0123): the NVIDIA compositions with the quality options
 // compiled in (XRFG_FG_EXTRAS=1).
@@ -117,6 +118,23 @@
 #include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
 #include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
 #include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_extras.hpp"
+// DCS Control (0130): the _cover twins of the compositions with DCS's MVs (dcs_motion_cover alone compiled in).
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_motion_cover.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_cover.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_cover.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_cover.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_cover.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_cover.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_cover.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_cover.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
 #include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
 #include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion.hpp"
 #include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
@@ -233,8 +251,13 @@ struct ExtrasShader {
     const void* plain;
     const void* extras;
     SIZE_T extras_size;
+    // DCS Control (0130): the _cover twin (the compositions with DCS's MVs; null for the others, which have no
+    // dcs_motion_cover code: a cover-only pair composes with the plain one there).
+    const void* cover;
+    SIZE_T cover_size;
 };
-#define XRFG_EXTRAS_TWIN(name) ExtrasShader{name, name##_extras, sizeof(name##_extras)}
+#define XRFG_EXTRAS_TWIN(name) ExtrasShader{name, name##_extras, sizeof(name##_extras), nullptr, 0}
+#define XRFG_COVER_TWIN(name) ExtrasShader{name, name##_extras, sizeof(name##_extras), name##_cover, sizeof(name##_cover)}
 const std::array kExtrasShaders{
     XRFG_EXTRAS_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader),
     XRFG_EXTRAS_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader),
@@ -260,24 +283,25 @@ const std::array kExtrasShaders{
     XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth),
     XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth),
     XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion),
-    XRFG_EXTRAS_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion)
+    XRFG_COVER_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion),
+    XRFG_COVER_TWIN(g_xrfg_nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion)
 };
 #undef XRFG_EXTRAS_TWIN
+#undef XRFG_COVER_TWIN
 [[nodiscard]] const ExtrasShader* find_extras_shader(const void* plain) noexcept {
     for (const ExtrasShader& shader : kExtrasShaders) {
         if (shader.plain == plain) return &shader;
@@ -634,13 +658,25 @@ struct DcsMotionParameters {
     std::array<float, 2> focus_offset{};
     UINT focus_flags{};
     UINT periphery_cell{};
+    // DCS Control (0130): the pair's previous frame's focus fovTan (zeros:
+    // unknown, the shader then maps with focus_fov).
+    std::array<float, 4> focus_prev_fov{};
 };
-static_assert(sizeof(DcsMotionParameters) == sizeof(UINT) * 44U && sizeof(DcsMotionParameters) <= sizeof(UINT) * 62U);
+static_assert(sizeof(DcsMotionParameters) == sizeof(UINT) * 48U && sizeof(DcsMotionParameters) <= sizeof(UINT) * 62U);
 // DCS Control (0128): dcs_motion.hlsl's FocusFlags.
 constexpr UINT kDcsMotionFocusFineGrid = 1U;
 constexpr UINT kDcsMotionFocusBound = 2U;
 constexpr UINT kDcsMotionFocusNoStencil = 4U;
 constexpr UINT kDcsMotionFocusDepth = 8U;
+// DCS Control (0130): dcs_motion.hlsl's Flags bit 2 (dcs_motion_cover in the
+// resample), and the largest move of a focus view's tangents between the
+// pair's frames, in its MV texels, for which its MVs are still used.
+constexpr UINT kDcsMotionCoverFlag = 4U;
+// Live round 2 (gate P1, fixed gaze): a focus view's fovTan is DCS's jittered projection's, so it moves by the DLSS
+// jitter (0.5-1 focus texel) every frame while DCS's focus MVs match the CURRENT fovTan at both ends exactly (residual
+// 0.000 px against the periphery's MVs): the residual keeps the current fovTan (focus_prev_fov stays zero), and a pair
+// is refused only where the fovTan moved by more than the jitter can (the gaze moved the inset).
+constexpr float kDcsMotionFocusMaxMoveTexels = 1.5F;
 // The fine grid's cell, and the depth plane's place in the MVs' block (t3).
 constexpr UINT kDcsMotionFineCell = 4U;
 constexpr UINT kDcsMotionDepthSrvIndex = 3U;
@@ -680,14 +716,17 @@ constexpr UINT kQualityLinearInputBit = 1U << 17U;
 constexpr UINT kQualityEdgeChoiceBit = 1U << 18U;
 constexpr UINT kQualityMaskBandBit = 1U << 19U;
 constexpr UINT kQualityHudGuardBit = 1U << 20U;
-constexpr UINT kQualityShaderBits = 0x1FU << 16U;
+constexpr UINT kQualityCoverBit = 1U << 21U; // DCS Control (0130)
+constexpr UINT kQualityShaderBits = 0x3FU << 16U;
 // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
-static_assert(implicit_layer::kFgQualityKeys.size() == 4U &&
+static_assert(implicit_layer::kFgQualityKeys.size() == 5U &&
     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
     implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
     implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
     implicit_layer::kFgQualityKeys[3].bit == kFgQualityHudGuard &&
-    (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard) == kFgQualityAll);
+    implicit_layer::kFgQualityKeys[4].bit == kFgQualityCover &&
+    (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard | kFgQualityCover) ==
+        kFgQualityAll);
 // The sky's MVs (the camera's motion at infinity, R70 T2) instead of its flow
 // (the fixtures: a little closer to the true middle frame, and no worse).
 constexpr bool kDcsMotionSkyDefault = true;
@@ -1522,7 +1561,7 @@ constexpr UINT kDcsMotionDiagBit = 1U << 28U;
 constexpr UINT64 kFgDiagHeaderOffset = 128;
 constexpr UINT64 kFgDiagRecordsOffset = 256;
 constexpr std::uint32_t kFgDiagMagic = 0x47444746U; // 'FGDG'
-constexpr UINT64 kFgDiagRecordBytes = 8;
+constexpr UINT64 kFgDiagRecordBytes = 16; // DCS Control (0130): 8 before (frame_synthesis.hlsl)
 
 struct FgDiagSession {
     std::uint32_t id{};
@@ -2132,6 +2171,7 @@ struct D3D12FrameSynthesizer::Impl {
     ComPtr<ID3D12PipelineState> nvidia_triple_bidirectional_graphics_pipeline_depth_motion;
     ComPtr<ID3D12PipelineState> dcs_motion_resample_pipeline;
     ComPtr<ID3D12PipelineState> dcs_motion_scatter_pipeline;
+    ComPtr<ID3D12PipelineState> dcs_motion_near_pipeline; // DCS Control (0130)
     ComPtr<ID3D12Resource> dcs_motion_target;
     ComPtr<ID3D12Resource> dcs_motion_scatter;
     ComPtr<ID3D12Resource> dcs_motion_counters;
@@ -2204,6 +2244,7 @@ struct D3D12FrameSynthesizer::Impl {
         bits |= (q & kFgQualityEdgeChoice) != 0U ? kQualityEdgeChoiceBit : 0U;
         bits |= (q & kFgQualityMaskBand) != 0U ? kQualityMaskBandBit : 0U;
         bits |= (q & kFgQualityHudGuard) != 0U ? kQualityHudGuardBit : 0U;
+        bits |= (q & kFgQualityCover) != 0U ? kQualityCoverBit : 0U; // DCS Control (0130)
         return bits;
     }
     // DCS Control (0104): the quality bits next to the MVs' (apply_dcs_motion
@@ -2233,6 +2274,14 @@ struct D3D12FrameSynthesizer::Impl {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC description{};
         ComPtr<ID3D12PipelineState> pipeline;
         bool failed{};
+        // DCS Control (0130): the _cover twin (has_cover: a composition with DCS's MVs), and both twins' places in a
+        // background build's list.
+        bool has_cover{};
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC cover_description{};
+        ComPtr<ID3D12PipelineState> cover_pipeline;
+        bool cover_failed{};
+        std::size_t build_index{};
+        std::size_t cover_build_index{};
     };
     std::vector<ExtrasTwin> extras_twins;
     [[nodiscard]] HRESULT create_composition_pipeline(
@@ -2244,6 +2293,11 @@ struct D3D12FrameSynthesizer::Impl {
                 twin.plain = static_cast<ID3D12PipelineState*>(*out);
                 twin.description = *description;
                 twin.description.PS = {shader->extras, shader->extras_size};
+                if (shader->cover != nullptr) { // DCS Control (0130)
+                    twin.has_cover = true;
+                    twin.cover_description = *description;
+                    twin.cover_description.PS = {shader->cover, shader->cover_size};
+                }
                 extras_twins.push_back(std::move(twin));
             }
         }
@@ -2255,6 +2309,13 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0129): or a pair the diagnosis dump records (its code
         // is in the twins only; with no quality bit they compose as the plain).
         return quality_bits() != 0U || fg_diag_pair;
+    }
+    // DCS Control (0130): the pair's only quality key is dcs_motion_cover (and no diagnosis records): its _cover twin
+    // (where the composition has one; the plain composition where it has no cover code).
+    [[nodiscard]] bool pair_cover_only() const noexcept {
+        const UINT bits = quality_bits();
+        return !fg_diag_pair && (bits & kQualityCoverBit) != 0U &&
+            (bits & kQualityShaderBits & ~(kQualityCoverBit | kQualityLinearInputBit)) == 0U;
     }
     // DCS Control (0125): with DCS's motion vectors (NVIDIA), the twins are
     // made on a thread of their own (start_extras_build), off the frame
@@ -2288,6 +2349,7 @@ struct D3D12FrameSynthesizer::Impl {
     [[nodiscard]] bool extras_twin_missing() const noexcept {
         for (const ExtrasTwin& twin : extras_twins) {
             if (twin.pipeline == nullptr && !twin.failed) return true;
+            if (twin.has_cover && twin.cover_pipeline == nullptr && !twin.cover_failed) return true; // 0130
         }
         return false;
     }
@@ -2315,10 +2377,18 @@ struct D3D12FrameSynthesizer::Impl {
         try {
             auto build = std::make_shared<ExtrasBuild>();
             build->device = device;
-            build->descriptions.reserve(extras_twins.size());
-            for (const ExtrasTwin& twin : extras_twins) {
+            build->descriptions.reserve(extras_twins.size() * 2U);
+            for (ExtrasTwin& twin : extras_twins) {
+                twin.build_index = build->descriptions.size();
                 build->descriptions.push_back(twin.description);
                 build->roots.emplace_back(twin.description.pRootSignature);
+            }
+            // DCS Control (0130): the _cover twins after them (the same list, the same thread).
+            for (ExtrasTwin& twin : extras_twins) {
+                if (!twin.has_cover) continue;
+                twin.cover_build_index = build->descriptions.size();
+                build->descriptions.push_back(twin.cover_description);
+                build->roots.emplace_back(twin.cover_description.pRootSignature);
             }
             build->pipelines.resize(build->descriptions.size());
             build->states = std::make_unique<std::atomic<std::uint8_t>[]>(build->descriptions.size());
@@ -2355,26 +2425,31 @@ struct D3D12FrameSynthesizer::Impl {
             extras_build.reset(); // no thread: the twins are made on first use, as in 0123
         }
     }
-    [[nodiscard]] ID3D12PipelineState* extras_twin(ID3D12PipelineState* pipeline) noexcept {
+    // DCS Control (0130): `cover`: the _cover twin instead (the plain composition where there is none).
+    [[nodiscard]] ID3D12PipelineState* extras_twin(ID3D12PipelineState* pipeline, bool cover = false) noexcept {
         if (pipeline == nullptr) return nullptr;
         for (std::size_t index = 0; index < extras_twins.size(); ++index) {
             ExtrasTwin& twin = extras_twins[index];
             if (twin.plain.Get() != pipeline) continue;
-            if (twin.pipeline == nullptr && !twin.failed && extras_build != nullptr &&
-                index < extras_build->descriptions.size()) {
+            if (cover && !twin.has_cover) return pipeline;
+            ComPtr<ID3D12PipelineState>& made = cover ? twin.cover_pipeline : twin.pipeline;
+            bool& failed = cover ? twin.cover_failed : twin.failed;
+            const D3D12_GRAPHICS_PIPELINE_STATE_DESC& description = cover ? twin.cover_description : twin.description;
+            const std::size_t at = cover ? twin.cover_build_index : twin.build_index;
+            if (made == nullptr && !failed && extras_build != nullptr && at < extras_build->descriptions.size()) {
                 // 0125: from the background build, or the plain pipeline until it is there.
-                const std::uint8_t state = extras_build->states[index].load(std::memory_order_acquire);
+                const std::uint8_t state = extras_build->states[at].load(std::memory_order_acquire);
                 if (state == 0U) {
-                    extras_build->urgent.store(static_cast<int>(index), std::memory_order_release);
+                    extras_build->urgent.store(static_cast<int>(at), std::memory_order_release);
                     return pipeline;
                 }
-                twin.pipeline = extras_build->pipelines[index];
-                twin.failed = state != 1U || twin.pipeline == nullptr; // the keys then do nothing here
-            } else if (twin.pipeline == nullptr && !twin.failed &&
-                FAILED(device->CreateGraphicsPipelineState(&twin.description, IID_PPV_ARGS(twin.pipeline.GetAddressOf())))) {
-                twin.failed = true; // the keys then do nothing for this composition
+                made = extras_build->pipelines[at];
+                failed = state != 1U || made == nullptr; // the keys then do nothing here
+            } else if (made == nullptr && !failed &&
+                FAILED(device->CreateGraphicsPipelineState(&description, IID_PPV_ARGS(made.GetAddressOf())))) {
+                failed = true; // the keys then do nothing for this composition
             }
-            return twin.pipeline != nullptr ? twin.pipeline.Get() : pipeline;
+            return made != nullptr ? made.Get() : pipeline;
         }
         return pipeline;
     }
@@ -2382,11 +2457,19 @@ struct D3D12FrameSynthesizer::Impl {
     // (it has ended: no wait), its time kept. Called per pair; cheap.
     void finish_extras_build() noexcept {
         if (extras_build == nullptr || !extras_build->done.load(std::memory_order_acquire)) return;
-        for (std::size_t index = 0; index < extras_twins.size() && index < extras_build->descriptions.size(); ++index) {
-            ExtrasTwin& twin = extras_twins[index];
-            if (twin.pipeline != nullptr || twin.failed) continue;
-            twin.pipeline = extras_build->pipelines[index];
-            twin.failed = extras_build->states[index].load(std::memory_order_acquire) != 1U || twin.pipeline == nullptr;
+        for (ExtrasTwin& twin : extras_twins) {
+            if (twin.pipeline == nullptr && !twin.failed && twin.build_index < extras_build->descriptions.size()) {
+                twin.pipeline = extras_build->pipelines[twin.build_index];
+                twin.failed = extras_build->states[twin.build_index].load(std::memory_order_acquire) != 1U ||
+                    twin.pipeline == nullptr;
+            }
+            // DCS Control (0130): and its _cover twin.
+            if (twin.has_cover && twin.cover_pipeline == nullptr && !twin.cover_failed &&
+                twin.cover_build_index < extras_build->descriptions.size()) {
+                twin.cover_pipeline = extras_build->pipelines[twin.cover_build_index];
+                twin.cover_failed = extras_build->states[twin.cover_build_index].load(std::memory_order_acquire) != 1U ||
+                    twin.cover_pipeline == nullptr;
+            }
         }
         extras_build_microseconds = extras_build->microseconds.load(std::memory_order_relaxed);
         extras_build.reset();
@@ -2402,7 +2485,7 @@ struct D3D12FrameSynthesizer::Impl {
         // pipeline made here). Until a twin is there the pair composes with
         // the plain pipeline.
         start_extras_build_once();
-        ID3D12PipelineState* const twin = extras_twin(pipeline);
+        ID3D12PipelineState* const twin = extras_twin(pipeline, pair_cover_only()); // DCS Control (0130)
         if (twin != pipeline) ++extras_binds;
         if (twin != pipeline && fg_diag_pair) fg_diag_twin = true; // DCS Control (0129)
         return twin;
@@ -2411,6 +2494,7 @@ struct D3D12FrameSynthesizer::Impl {
     void make_extras_twins() noexcept {
         for (ExtrasTwin& twin : extras_twins) {
             static_cast<void>(extras_twin(twin.plain.Get()));
+            static_cast<void>(extras_twin(twin.plain.Get(), true)); // DCS Control (0130)
         }
     }
     // The composition for `pipeline`: its masked counterpart while the pair
@@ -3082,6 +3166,13 @@ struct D3D12FrameSynthesizer::Impl {
             if (FAILED(device->CreateComputePipelineState(
                     &compute_description, IID_PPV_ARGS(dcs_motion_scatter_pipeline.GetAddressOf())))) {
                 dcs_motion_scatter_pipeline.Reset();
+            }
+            // DCS Control (0130): dcs_motion_cover's reach flag (where it
+            // cannot be made, the composition never sees an aircraft near).
+            compute_description.CS = {g_xrfg_dcs_motion_near_shader, sizeof(g_xrfg_dcs_motion_near_shader)};
+            if (FAILED(device->CreateComputePipelineState(
+                    &compute_description, IID_PPV_ARGS(dcs_motion_near_pipeline.GetAddressOf())))) {
+                dcs_motion_near_pipeline.Reset();
             }
         }
         D3D12_GRAPHICS_PIPELINE_STATE_DESC graphics_description{};
@@ -6003,19 +6094,53 @@ struct D3D12FrameSynthesizer::Impl {
         // current frame has a focus view's MVs for an eye a target view uses
         // (one grid per pair: the view blocks share t11 / t12).
         bool fine = false;
+        // DCS Control (0130): review HIGH-1. With eye-tracked Quad Views the
+        // focus projection moves with the gaze, and DCS's MVs of a focus view
+        // may carry the change of that view's projection. An eye's focus MVs
+        // are used only where the previous frame has the same eye's focus
+        // record too and the tangents moved by at most
+        // kDcsMotionFocusMaxMoveTexels (the DLSS jitter moves them every
+        // frame; the MVs then match the current tangents at both ends, gate
+        // P1 live). Otherwise that eye's focus region takes the periphery's
+        // MVs, as without the key.
+        std::array<bool, 2> focus_usable{};
+        bool focus_moved = false;
         if (dcs_motion_focus_enabled() && dcs_motion_fine_ready) {
+            for (UINT eye = 0; eye < 2U; ++eye) {
+                const D3D12DcsMotionView& now = current->motion_focus_views[eye];
+                const D3D12DcsMotionView& before = previous_frame->motion_focus_views[eye];
+                if (!now.valid) {
+                    continue;
+                }
+                bool still = before.valid && now.width > 0U && now.height > 0U;
+                const float span_x = now.fov_tan[1] - now.fov_tan[0];
+                const float span_y = now.fov_tan[2] - now.fov_tan[3];
+                for (int edge = 0; edge < 4 && still; ++edge) {
+                    const float texels = edge < 2 ? float(now.width) / std::max(span_x, 1.0e-6F)
+                                                  : float(now.height) / std::max(span_y, 1.0e-6F);
+                    const float moved = std::abs(now.fov_tan[edge] - before.fov_tan[edge]) * texels;
+                    still = std::isfinite(moved) && moved <= kDcsMotionFocusMaxMoveTexels;
+                }
+                focus_usable[eye] = still;
+                focus_moved = focus_moved || !still;
+            }
             for (UINT index = 0; index < static_cast<UINT>(target_views.size()) && index < kMaxReprojectionViews;
                  ++index) {
                 const UINT eye = cockpit_mask_eye(target_views[index], index);
-                fine = fine || (eye < 2U && current->motion_focus_views[eye].valid);
+                fine = fine || (eye < 2U && focus_usable[eye]);
             }
         }
+        if (focus_moved && current->counters) {
+            current->counters->motion_focus_moved.fetch_add(1U, std::memory_order_relaxed);
+        }
+        // DCS Control (0130): dcs_motion_cover in the resample.
+        const bool cover = (quality_bits() & kQualityCoverBit) != 0U;
         const UINT grid_cell = fine ? kDcsMotionFineCell : dcs_motion_cell;
         bool any_depth = false;
         for (UINT index = 0; index < static_cast<UINT>(target_views.size()) && index < kMaxReprojectionViews;
              ++index) {
             const UINT eye = cockpit_mask_eye(target_views[index], index);
-            const bool with_focus = fine && eye < 2U && current->motion_focus_views[eye].valid;
+            const bool with_focus = fine && eye < 2U && focus_usable[eye]; // DCS Control (0130)
             if (eye >= 2U || (!current->motion_views[eye].valid && !with_focus)) {
                 continue;
             }
@@ -6030,7 +6155,7 @@ struct D3D12FrameSynthesizer::Impl {
             parameters.output_height =
                 (static_cast<UINT>(mapping.target_rect[3]) + grid_cell - 1U) / grid_cell;
             parameters.flags = (current->motion_class && current->motion_class_texture != nullptr ? 1U : 0U) |
-                (motion.no_stencil ? 2U : 0U);
+                (motion.no_stencil ? 2U : 0U) | (cover ? kDcsMotionCoverFlag : 0U); // DCS Control (0130)
             // DCS Control (0128): the fine grid's periphery cells, and the
             // focus view's MVs (and depth) of this eye where the frame has them.
             if (fine) {
@@ -6168,6 +6293,21 @@ struct D3D12FrameSynthesizer::Impl {
             list->SetComputeRoot32BitConstants(
                 2, static_cast<UINT>(sizeof(DcsMotionParameters) / sizeof(UINT)), &views[index], 0);
             list->Dispatch((views[index].output_width + 7U) / 8U, (views[index].output_height + 7U) / 8U, 1);
+        }
+        // DCS Control (0130): dcs_motion_cover's reach flag, on the scatter's
+        // final keys (every InterlockedMax done first).
+        if (cover && dcs_motion_near_pipeline != nullptr) {
+            const D3D12_RESOURCE_BARRIER scattered = uav_barrier(pair_motion_scatter);
+            list->ResourceBarrier(1, &scattered);
+            list->SetPipelineState(dcs_motion_near_pipeline.Get());
+            for (UINT index = 0; index < kMaxReprojectionViews; ++index) {
+                if (pair_motion_bits[index] == 0U) {
+                    continue;
+                }
+                list->SetComputeRoot32BitConstants(
+                    2, static_cast<UINT>(sizeof(DcsMotionParameters) / sizeof(UINT)), &views[index], 0);
+                list->Dispatch((views[index].output_width + 7U) / 8U, (views[index].output_height + 7U) / 8U, 1);
+            }
         }
         std::array<D3D12_RESOURCE_BARRIER, 2> after{};
         UINT after_count = 0;
@@ -6405,6 +6545,11 @@ struct D3D12FrameSynthesizer::Impl {
         fg_diag_bind_uav(slot, false);
         FgDiagTrigger& trigger = FgDiagTrigger::get();
         if (!trigger.enabled()) return;
+        // DCS Control (0130): with the dev variable the _extras twins (which
+        // hold the records' code) are built in the background from the first
+        // pair with MVs, not at the first trigger: live, the first session's
+        // pairs (fg-diag cap00, 26 pairs) were dumped before they existed.
+        start_extras_build_once();
         const FgDiagSession session = trigger.current();
         const std::int64_t now = FgDiagTrigger::now();
         if (session.id != fg_diag_session) {
@@ -6584,7 +6729,7 @@ struct D3D12FrameSynthesizer::Impl {
                 "\"cell\":%u,\"grid\":[%u,%u],\"useGameMotion\":%u,\"qualityBits\":%u,\"motionFlags\":%u,"
                 "\"targetRect\":%s,\"targetTangents\":%s,\"targetToPrevious\":%s,\"sourceRect\":%s,\"sourceFov\":%s,"
                 "\"offset\":%s,\"focusRect\":%s,\"focusFov\":%s,\"focusOffset\":[%.9g,%.9g],\"focusFlags\":%u,"
-                "\"peripheryCell\":%u,\"maskBound\":%d,\"depthBound\":%d",
+                "\"peripheryCell\":%u,\"maskBound\":%d,\"depthBound\":%d,\"recordStride\":%llu",
                 session.id, session.tag.c_str(), hud_allocation_owner(), index, fg_diag_lines,
                 static_cast<long long>(FgDiagTrigger::now()), static_cast<long long>(FgDiagTrigger::get().frequency()),
                 static_cast<unsigned long long>(image_description.Width), image_description.Height,
@@ -6597,7 +6742,7 @@ struct D3D12FrameSynthesizer::Impl {
                 f4(p.target_tangents).c_str(), f4(p.target_to_previous).c_str(), f4(p.source_rect).c_str(),
                 f4(p.source_fov).c_str(), f4(p.offset).c_str(), f4(p.focus_rect).c_str(), f4(p.focus_fov).c_str(),
                 p.focus_offset[0], p.focus_offset[1], p.focus_flags, p.periphery_cell, pair_mask_bound ? 1 : 0,
-                pair_depth_bound ? 1 : 0);
+                pair_depth_bound ? 1 : 0, static_cast<unsigned long long>(kFgDiagRecordBytes));
             e.json = text;
             e.used = 0;
             e.busy.store(true, std::memory_order_release);

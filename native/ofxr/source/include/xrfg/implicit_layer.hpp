@@ -328,11 +328,12 @@ struct FgQualityKey {
     const wchar_t* name;
     std::uint32_t bit;
 };
-inline constexpr std::array<FgQualityKey, 4> kFgQualityKeys{{
+inline constexpr std::array<FgQualityKey, 5> kFgQualityKeys{{
     {L"dcs_motion_sky_occlusion", 1U},
     {L"nvidia_edge_choice", 2U},
     {L"dcs_motion_mask_band", 4U},
     {L"dcs_motion_hud_guard", 8U},
+    {L"dcs_motion_cover", 16U}, // DCS Control (0130)
 }};
 [[nodiscard]] std::uint32_t read_fg_quality(
     const std::filesystem::path& module_directory) noexcept;

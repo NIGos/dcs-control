@@ -291,6 +291,10 @@ struct CockpitMaskPairCounters {
     std::atomic<std::uint64_t> motion_backoff_pairs{};
     std::atomic<std::uint64_t> motion_pixels{};
     std::atomic<std::uint64_t> motion_fallback_pixels{};
+    // DCS Control (0130): pairs whose focus MVs an eye left out because the
+    // previous frame had no focus record for it or its focus tangents moved
+    // by more than a quarter texel (cockpit_mask result=12, c bits 16-31).
+    std::atomic<std::uint64_t> motion_focus_moved{};
     // DCS Control (0040): the backoff itself, shared by every eye.
     DcsMotionBackoff motion_backoff;
     // DCS Control (0049): the HUD symbology (cockpit_mask result=20). Views

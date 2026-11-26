@@ -397,7 +397,13 @@ inline constexpr std::uint32_t kFgQualityMaskBand = 4U;
 // agreement, 0057's still-content guard) on encoded values on an sRGB view, as
 // on a UNORM one (the same values there).
 inline constexpr std::uint32_t kFgQualityHudGuard = 8U;
-inline constexpr std::uint32_t kFgQualityAll = 15U;
+// DCS Control (0130): aircraft cover (dcs_motion_cover): on DCS's MV path a
+// distant aircraft's vector and class are spread over its edge (a sky cell
+// next to a model texel takes the model's), and a sky gather with an aircraft
+// within reach is accepted only after the aircraft's own vector was tried
+// (else, where the two samples differ, one frame alone).
+inline constexpr std::uint32_t kFgQualityCover = 16U;
+inline constexpr std::uint32_t kFgQualityAll = 31U;
 
 
 // Foveated layers: the Waits a command queue already has queued, by fence.

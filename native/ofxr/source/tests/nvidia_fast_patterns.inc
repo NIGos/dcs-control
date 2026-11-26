@@ -2229,6 +2229,12 @@ void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT he
         {1, 1.0, 1.0 * pi / 180.0, 18.0, -4.0, 1, 1, 1.0, true, {0.35, 0.35, 0.35}},
         {0, 0.25, 1.0 * pi / 180.0, 0.0, 6.0, 0, 0, 1.0, true, {1.0, 1.0, 1.0}},
     };
+    // DCS Control (0130): XRFG_TEST_DCS_MOTION_BENCH_SKY=1: the world behind
+    // the aircraft is the sky (its class, so the sky's paths run: the worst
+    // case for dcs_motion_cover's composition side).
+    if (GetEnvironmentVariableA("XRFG_TEST_DCS_MOTION_BENCH_SKY", nullptr, 0) != 0) {
+        scene.layers[1].klass = 0x80;
+    }
     const ReprojectionViews views = make_reprojection_views();
     const DcsMotionFrame a = dcs_motion_frame(scene, width, height, 0.0);
     const DcsMotionFrame b = dcs_motion_frame(scene, width, height, 1.0);

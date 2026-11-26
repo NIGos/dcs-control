@@ -265,8 +265,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     # the build compiles them side by side.
     set(XRFG_DCS_MOTION_RESAMPLE_HEADER "${XRFG_GENERATED_SHADER_DIR}/dcs_motion_resample_shader.hpp")
     set(XRFG_DCS_MOTION_SCATTER_HEADER "${XRFG_GENERATED_SHADER_DIR}/dcs_motion_scatter_shader.hpp")
+    # DCS Control (0130): dcs_motion_cover's reach flag (DcsMotionNearCS).
+    set(XRFG_DCS_MOTION_NEAR_HEADER "${XRFG_GENERATED_SHADER_DIR}/dcs_motion_near_shader.hpp")
     add_custom_command(
-        OUTPUT "${XRFG_DCS_MOTION_RESAMPLE_HEADER}" "${XRFG_DCS_MOTION_SCATTER_HEADER}"
+        OUTPUT "${XRFG_DCS_MOTION_RESAMPLE_HEADER}" "${XRFG_DCS_MOTION_SCATTER_HEADER}" "${XRFG_DCS_MOTION_NEAR_HEADER}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E DcsMotionResampleCS
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
@@ -276,9 +278,14 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_DCS_MOTION_SCATTER_HEADER}" /Vn g_xrfg_dcs_motion_scatter_shader
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/dcs_motion.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E DcsMotionNearCS
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_DCS_MOTION_NEAR_HEADER}" /Vn g_xrfg_dcs_motion_near_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/dcs_motion.hlsl"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/dcs_motion.hlsl"
         VERBATIM)
-    set(XRFG_DCS_MOTION_HEADERS "${XRFG_DCS_MOTION_RESAMPLE_HEADER}" "${XRFG_DCS_MOTION_SCATTER_HEADER}")
+    set(XRFG_DCS_MOTION_HEADERS "${XRFG_DCS_MOTION_RESAMPLE_HEADER}" "${XRFG_DCS_MOTION_SCATTER_HEADER}"
+        "${XRFG_DCS_MOTION_NEAR_HEADER}")
     # DCS Control (0057): without 0033's still-tile variants.
     foreach(XRFG_SUFFIX _masked_motion _masked_depth_motion)
         if(XRFG_SUFFIX MATCHES "_depth_")
@@ -358,6 +365,39 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
             VERBATIM)
         list(APPEND XRFG_FG_EXTRAS_HEADERS ${XRFG_EXTRAS_GROUP_HEADERS})
+    endforeach()
+    # DCS Control (0130): the compositions with DCS's MVs once more with only
+    # dcs_motion_cover compiled in (XRFG_FG_COVER_ONLY=1, suffix _cover), bound
+    # for a pair whose only quality key is the cover.
+    foreach(XRFG_COVER_GROUP _masked_motion _masked_depth_motion)
+        if(XRFG_COVER_GROUP MATCHES "_depth_")
+            set(XRFG_COVER_DEPTH 1)
+        else()
+            set(XRFG_COVER_DEPTH 0)
+        endif()
+        set(XRFG_COVER_GROUP_HEADERS)
+        set(XRFG_COVER_GROUP_COMMANDS)
+        foreach(XRFG_INDEX RANGE 0 ${XRFG_NVIDIA_COMPOSITION_VARIANT_LAST} 2)
+            math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
+            list(GET XRFG_NVIDIA_COMPOSITION_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
+            list(GET XRFG_NVIDIA_COMPOSITION_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
+            set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}${XRFG_COVER_GROUP}_cover.hpp")
+            list(APPEND XRFG_COVER_GROUP_HEADERS "${XRFG_HEADER}")
+            list(APPEND XRFG_COVER_GROUP_COMMANDS
+                COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
+                    /D XRFG_FG_EXTRAS=1 /D XRFG_FG_COVER_ONLY=1 /D XRFG_COCKPIT_MASK=1
+                    /D XRFG_COCKPIT_DEPTH=${XRFG_COVER_DEPTH} /D XRFG_DCS_MOTION=1
+                    /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                    /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}${XRFG_COVER_GROUP}_cover
+                    "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
+        endforeach()
+        add_custom_command(
+            OUTPUT ${XRFG_COVER_GROUP_HEADERS}
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+            ${XRFG_COVER_GROUP_COMMANDS}
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+            VERBATIM)
+        list(APPEND XRFG_FG_EXTRAS_HEADERS ${XRFG_COVER_GROUP_HEADERS})
     endforeach()
     # DCS Control (0049): the HUD symbology's passes (hud_symbology.hlsl),
     # run only with [ofxr] hud_symbology for a pair whose frames carry it.
@@ -1973,6 +2013,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_fg_focus_motion COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_fg_focus_motion PROPERTIES
             ENVIRONMENT "XRFG_TEST_FG_FOCUS_MOTION=1" TIMEOUT 900 SKIP_RETURN_CODE 77)
+        # DCS Control (0130): [ofxr] dcs_motion_cover (distant aircraft's
+        # vector spread over its edge, the sky gather checked against it)
+        # against the true middle frame and the composition without the key;
+        # NVIDIA hardware, skipped without one.
+        add_test(NAME xrfg_d3d12_fg_cover COMMAND xrfg_d3d12_history_tests)
+        set_tests_properties(xrfg_d3d12_fg_cover PROPERTIES
+            ENVIRONMENT "XRFG_TEST_FG_COVER=1" TIMEOUT 900 SKIP_RETURN_CODE 77)
         # DCS Control (0038): [ofxr] parallel_eye_synthesis (a synthesis queue
         # per eye swapchain) against the shared queue, every byte of every
         # output, then back to back; on NVIDIA hardware, skipped without one.

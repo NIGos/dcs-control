@@ -103,6 +103,7 @@ static const uint kQualityLinearInput = 1u << 17;
 static const uint kQualityEdgeChoice = 1u << 18;   // nvidia_edge_choice
 static const uint kQualityMaskBand = 1u << 19;     // dcs_motion_mask_band
 static const uint kQualityHudGuard = 1u << 20;     // dcs_motion_hud_guard
+static const uint kQualityCover = 1u << 21;        // dcs_motion_cover (DCS Control 0130)
 
 // DCS Control (0123): the quality options are compiled only into the
 // compositions built with XRFG_FG_EXTRAS=1 (the "_extras" variants, which the
@@ -114,9 +115,20 @@ static const uint kQualityHudGuard = 1u << 20;     // dcs_motion_hud_guard
 #ifndef XRFG_FG_EXTRAS
 #define XRFG_FG_EXTRAS 0
 #endif
+// DCS Control (0130): the "_cover" twins of the compositions with DCS's MVs
+// (XRFG_FG_EXTRAS=1 and XRFG_FG_COVER_ONLY=1): dcs_motion_cover's code alone
+// (and the sRGB view's bit it reads with), every other option and the
+// diagnosis records compiled out, for a pair whose only quality key is the
+// cover (the pilot's profile without the other keys): the full _extras twin
+// costs 3X's composition about 0.6 ms at 5424 px even with its keys off.
+#ifndef XRFG_FG_COVER_ONLY
+#define XRFG_FG_COVER_ONLY 0
+#endif
 
 bool quality_option(uint bit) {
-#if XRFG_FG_EXTRAS
+#if XRFG_FG_EXTRAS && XRFG_FG_COVER_ONLY
+    return (bit == kQualityCover || bit == kQualityLinearInput) && (UseGameMotion & bit) != 0u;
+#elif XRFG_FG_EXTRAS
     return (UseGameMotion & bit) != 0u;
 #else
     return false;
@@ -1556,6 +1568,116 @@ bool quality_sky_occlusion(float2 pixel, float2 motion, float4 previous, float4 
     return taken;
 }
 
+// DCS Control (0130): dcs_motion_cover, the composition's side (lever 2). A
+// sky gather with an aircraft within reach (the scatter key's bit 31, set by
+// dcs_motion.hlsl's DcsMotionNearCS for a sky cell with a model cell within
+// about 16 px) is never accepted as it is when its two samples differ at all
+// (encoded, beyond kCoverDiffer): a distant aircraft differs from the sky by
+// less than the colour check's 16/255, which then took the sky's vector and
+// cross-faded the aircraft's two places. First the aircraft's own vector is
+// tried, as dcs_motion_sky_occlusion's search does (the current frame's field
+// at the current end and around the pixel, one, two and three cells out: a
+// surface whose fixed point holds here is composed along its vector); where
+// none holds but a surface was seen, the frame whose end DCS's class map calls
+// sky is taken alone (the aircraft has left, or not yet reached, this pixel).
+// Content the G-buffer does not hold is left alone as there: nothing is forced
+// where the two frames agree at the very pixel (kCoverStill, encoded: the HUD's
+// strokes stay where they are), and nothing without a surface around. `used`:
+// the vector composed along (the gather's where only one frame was taken).
+static const float kCoverDiffer = 2.0 / 255.0;
+static const float kCoverStill = 2.0 / 255.0;
+
+// DCS Control (0130, live round 2): the fixed point's class test of
+// quality_object_here, near rather than exact. Live (fg-cover runs
+// 20261126-0507) 99.97 % of the aircraft candidates' fixed points fell on a
+// cell whose class is the sky, 65 % within two cells of a cell of the
+// aircraft with the same vector: DCS's class and MVs cover only part of what
+// is drawn of a distant aircraft (DLSS spreads its edges), so the current end
+// lands on drawn aircraft the G-buffer calls sky. A fixed point within two
+// cells of such a cell (the candidate's class, its vector within a pixel)
+// counts, but then only where the two frames' samples agree: on the
+// aircraft both show it; behind or ahead of it one shows the sky, and the
+// one-frame rule below decides as before.
+bool quality_cover_object(float2 pixel, float4 candidate, inout bool seen, out float4 color, out float2 used) {
+    used = candidate.xy;
+    color = float4(0.0, 0.0, 0.0, 1.0);
+    bool found = quality_object_here(pixel, candidate, seen, color);
+    uint klass = uint(candidate.z + 0.5);
+    [branch] if (!found && candidate.w > 0.5 && (klass & 0x80u) == 0u && dcs_motion_class_use(klass) != 0u) {
+        float t = synthesis_fraction();
+        float2 m = candidate.xy;
+        float2 end = pixel - (1.0 - t) * m;
+        float reach = dcs_motion_reach_cell();
+        bool near = false;
+        static const float2 around[8] = {
+            float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
+            float2(1.0, 1.0), float2(-1.0, 1.0), float2(1.0, -1.0), float2(-1.0, -1.0)};
+        [loop] for (uint ring = 1u; ring <= 2u && !near; ++ring) {
+            [loop] for (uint i = 0u; i < 8u && !near; ++i) {
+                float4 at = dcs_motion_field(end + around[i] * reach * float(ring), ViewIndex * 3u);
+                near = at.w > 0.5 && uint(at.z + 0.5) == klass && length(at.xy - m) < 1.0;
+            }
+        }
+        [branch] if (near) {
+            CameraSample before = sample_previous_target(pixel + t * m, Slice, ViewIndex);
+            CameraSample after = sample_current_target(end, Slice, ViewIndex);
+            [branch] if (before.valid >= 0.5 && after.valid >= 0.5 &&
+                max3(abs(quality_encoded_rgb(before.color.rgb) - quality_encoded_rgb(after.color.rgb))) <= 8.0 / 255.0) {
+                color = lerp(before.color, after.color, t);
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
+bool quality_cover_sky(float2 pixel, float2 motion, float4 previous, float4 current, out float4 color, out float2 used,
+    out bool object) {
+    color = current;
+    used = motion;
+    object = false;
+    bool taken = false;
+    bool differs = max3(abs(quality_encoded_rgb(previous.rgb) - quality_encoded_rgb(current.rgb))) > kCoverDiffer;
+    CameraSample still_previous = (CameraSample)0;
+    CameraSample still_current = (CameraSample)0;
+    [branch] if (differs) {
+        still_previous = sample_previous_target(pixel, Slice, ViewIndex);
+        still_current = sample_current_target(pixel, Slice, ViewIndex);
+    }
+    [branch] if (still_previous.valid >= 0.5 && still_current.valid >= 0.5 &&
+        max3(abs(quality_encoded_rgb(still_previous.color.rgb) - quality_encoded_rgb(still_current.color.rgb))) >
+            kCoverStill) {
+        float t = synthesis_fraction();
+        float4 end = dcs_motion_field(pixel - (1.0 - t) * motion, ViewIndex * 3u);
+        bool seen = false;
+        taken = quality_cover_object(pixel, end, seen, color, used);
+        static const float2 directions[8] = {
+            float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
+            float2(0.7071, 0.7071), float2(-0.7071, 0.7071), float2(0.7071, -0.7071), float2(-0.7071, -0.7071)};
+        [loop] for (uint ring = 1u; ring <= 3u && !taken; ++ring) {
+            float radius = dcs_motion_reach_cell() * float(ring);
+            [loop] for (uint i = 0u; i < 8u && !taken; ++i) {
+                taken = quality_cover_object(
+                    pixel, dcs_motion_field(pixel + directions[i] * radius, ViewIndex * 3u), seen, color, used);
+            }
+        }
+        object = taken;
+        [branch] if (!taken && seen) {
+            float2 at = pixel - (1.0 - t) * motion;
+            float reach = 0.5 * dcs_motion_reach_cell();
+            bool current_sky = end.w > 0.5 && (uint(end.z + 0.5) & 0x80u) != 0u;
+            [unroll] for (uint i = 0u; i < 4u; ++i) {
+                float4 near = dcs_motion_field(at + directions[i] * reach, ViewIndex * 3u);
+                current_sky = current_sky && near.w > 0.5 && (uint(near.z + 0.5) & 0x80u) != 0u;
+            }
+            color = current_sky ? current : previous;
+            used = motion;
+            taken = true;
+        }
+    }
+    return taken;
+}
+
 // DCS Control (0129, dev only): the frame-generation diagnosis dump. With
 // UseGameMotion bit 28 (set by the synthesizer only for a pair it dumps, and
 // only with the _extras twin bound: XRFG_FG_EXTRAS) every pixel of the dump
@@ -1578,10 +1700,16 @@ bool quality_sky_occlusion(float2 pixel, float2 motion, float4 previous, float4 
 //           the mask value.
 // Without the bit (every pair the synthesizer does not dump, and every
 // composition built without the _extras twin) nothing here runs.
-#if XRFG_FG_EXTRAS
+// DCS Control (0130): four words a record (16 bytes; the dump's json says
+// "recordBytes"): word 2 the vector the composition used (f16 x, y: the
+// gather's, the scatter's or dcs_motion_cover's aircraft vector), word 3
+// bit 0 dcs_motion_cover composed along an aircraft's vector, bit 1 it took
+// one frame alone, bit 2 the scatter key's "aircraft within reach" bit.
+#if XRFG_FG_EXTRAS && !XRFG_FG_COVER_ONLY // DCS Control (0130): not in the _cover twins
 static const uint kDcsMotionDiagBit = 1u << 28;
+static const uint kDcsMotionDiagRecordBytes = 16u;
 void dcs_motion_diag_write(uint2 pixel, uint output, uint word0, float weight, float check_weight,
-    float disagreement, float mask) {
+    float disagreement, float mask, float2 used, uint word3) {
     [branch] if ((UseGameMotion & kDcsMotionDiagBit) != 0u) {
         uint4 rect = DcsMotionCounters.Load4(128);
         uint4 info = DcsMotionCounters.Load4(144);
@@ -1590,7 +1718,8 @@ void dcs_motion_diag_write(uint2 pixel, uint output, uint word0, float weight, f
             uint index = (output * rect.w + (pixel.y - rect.y)) * rect.z + (pixel.x - rect.x);
             uint packed = uint(round(saturate(weight) * 255.0)) | (uint(round(saturate(check_weight) * 255.0)) << 8) |
                 (uint(round(saturate(disagreement) * 255.0)) << 16) | (uint(round(saturate(mask) * 255.0)) << 24);
-            DcsMotionCounters.Store2(info.y + index * 8u, uint2(word0, packed));
+            uint used_bits = f32tof16(used.x) | (f32tof16(used.y) << 16);
+            DcsMotionCounters.Store4(info.y + index * kDcsMotionDiagRecordBytes, uint4(word0, packed, used_bits, word3));
         }
     }
 }
@@ -1605,6 +1734,8 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
     float diag_check = 0.0;
     float diag_disagreement = 0.0;
     float diag_mask = 0.0;
+    float2 diag_used = float2(0.0, 0.0); // DCS Control (0130)
+    uint diag_cover = 0u;
     uint2 integer_pixel = uint2(position);
     [branch] if (dcs_motion_bound() && cockpit_mask_bound() && repeated_capture_flag() == 0 &&
         integer_pixel.x < Width && integer_pixel.y < Height && Slice < ArraySize) {
@@ -1635,6 +1766,13 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
             float2 rect_cells = ceil(PreviousMappings[ViewIndex].TargetRect.zw / dcs_motion_cell());
             int2 cell = int2(floor((pixel - PreviousMappings[ViewIndex].TargetRect.xy + 0.5) / dcs_motion_cell()));
             uint key = DcsMotionScatter.Load(int4(cell, int(ViewIndex * 2u + output), 0));
+            // DCS Control (0130): bit 31 is dcs_motion_cover's "an aircraft
+            // within reach" (never set without the key), not the key's. In the
+            // compositions without the quality options (quality_option false)
+            // this compiles out: their bytes are as before 0130.
+            const bool aircraft_near = quality_option(kQualityCover) && (key & 0x80000000u) != 0u;
+            key &= quality_option(kQualityCover) ? 0x7FFFFFFFu : 0xFFFFFFFFu;
+            diag_cover = aircraft_near ? 4u : 0u;
             [branch] if (key != 0u) {
                 uint index = key & ((1u << kDcsMotionScatterIndexBits) - 1u);
                 uint priority = key >> kDcsMotionScatterIndexBits;
@@ -1667,10 +1805,16 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                 [branch] if (previous.valid >= 0.5 && current.valid >= 0.5) {
                     eligible = true;
                     diag_word = (diag_word & ~0xFu) | (scattered ? 5u : 4u); // DCS Control (0129)
+                    diag_used = motion; // DCS Control (0130)
                     color = saturate(lerp(previous.color, current.color, t));
                     if ((UseGameMotion & 4u) != 0u) {
                         weight = 1.0;
                     } else {
+                        // DCS Control (0130): a cell dcs_motion_cover gave a model's
+                        // vector (flags bit 8) keeps the normal check: the strict
+                        // one lowered the textured sky's halo band beside an orbited
+                        // aircraft (1.86 -> 1.54) but made smoke trailing an
+                        // aircraft worse than without the key (trail 14.2 -> 21.2).
                         bool strict = use == 2u;
                         const bool sky_gather = !scattered && (here_class & 0x80u) != 0u; // 0104
                         float disagreement = quality_mv_check_error(previous.color, current.color, sky_gather);
@@ -1709,8 +1853,25 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                         [branch] if (band) {
                             weight = min(weight, quality_mask_band_weight(previous.color, current.color));
                         }
+                        // DCS Control (0130): dcs_motion_cover's side, first.
+                        bool covered = false;
+                        [branch] if (quality_option(kQualityCover) && aircraft_near && !scattered &&
+                            (here_class & 0x80u) != 0u) {
+                            float4 cover_color;
+                            float2 cover_used;
+                            bool cover_object;
+                            [branch] if (quality_cover_sky(pixel, motion, previous.color, current.color, cover_color,
+                                    cover_used, cover_object)) {
+                                color = saturate(cover_color);
+                                weight = 1.0;
+                                covered = true;
+                                diag_used = cover_used;
+                                diag_cover |= cover_object ? 1u : 2u;
+                                diag_word |= 1u << 27; // DCS Control (0129)
+                            }
+                        }
                         // DCS Control (0104): dcs_motion_sky_occlusion.
-                        [branch] if (!scattered && (here_class & 0x80u) != 0u) {
+                        [branch] if (!covered && !scattered && (here_class & 0x80u) != 0u) {
                             float4 sky_color;
                             if (quality_sky_occlusion(pixel, motion, previous.color, current.color, sky_color)) {
                                 color = saturate(sky_color);
@@ -1722,8 +1883,9 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                 }
             }
         }
-#if XRFG_FG_EXTRAS
-        dcs_motion_diag_write(integer_pixel, output, diag_word, weight, diag_check, diag_disagreement, diag_mask);
+#if XRFG_FG_EXTRAS && !XRFG_FG_COVER_ONLY // DCS Control (0130): not in the _cover twins
+        dcs_motion_diag_write(integer_pixel, output, diag_word, weight, diag_check, diag_disagreement, diag_mask,
+            diag_used, diag_cover);
 #endif
         // One pixel in 256, spread over 16 buckets.
         [branch] if (count && eligible && ((integer_pixel.x | integer_pixel.y) & 15u) == 0u) {

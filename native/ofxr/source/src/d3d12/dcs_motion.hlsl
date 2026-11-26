@@ -61,6 +61,29 @@
 //    the coarse cell's centre), so the periphery's lattice is today's.
 // Without bit 0 (key off, no focus MVs in the pair, an older producer) none of
 // this runs: the resample below is the one before 0128, line for line.
+//
+// DCS Control (0130): [ofxr] dcs_motion_cover (Flags bit 2). A distant
+// aircraft is smaller than DCS's MV texel: its class lands on a texel centre
+// for only part of what is drawn of it (15-46 % at 450-1800 m live), and the
+// rest of it reads as the sky with the sky's vector. With the key:
+//  - cover (lever 1): a cell whose nearest texel is the sky takes the vector
+//    and class of a model texel (DCS's model class) among the eight around it,
+//    the one nearest the sample point; in the focus view with its depth plane
+//    a farther surface also gives way, to the nearest model texel by depth.
+//    The cell is then an edge cell (never interpolated), so the scatter
+//    carries it too;
+//  - DcsMotionNearCS, after the scatter: a sky cell with a model cell within
+//    about 16 output pixels sets bit 31 of both outputs' scatter keys, which
+//    the composition reads as "an aircraft within reach" (frame_synthesis.hlsl
+//    quality_cover_sky: the aircraft's own vector is tried before the sky's
+//    gather is accepted). The scatter's keys never reach bit 31 otherwise.
+// Without the bit none of this runs.
+// DCS Control (0130): the focus residual maps the previous end with the
+// previous frame's focus tangents (FocusPrevFov), where the pair has them
+// (DCS's gPrevFrameViewProj of a focus view is that view's previous camera);
+// the synthesizer refuses a focus view whose tangents moved by more than a
+// quarter texel between the pair's frames, so the two readings of what DCS's
+// previous matrix holds differ by less than that.
 
 SamplerState LinearClamp : register(s0);
 Texture2D<float2> MotionSource : register(t0);
@@ -101,9 +124,27 @@ cbuffer DcsMotionParameters : register(b0) {
     float2 FocusOffset;
     uint FocusFlags;
     uint PeripheryCell;
+    // DCS Control (0130): the pair's previous frame's focus fovTan (left
+    // below right where unknown: FocusFov is used).
+    float4 FocusPrevFov;
 };
 
 static const uint kScatterIndexBits = 22u;
+// DCS Control (0130): dcs_motion_cover.
+static const uint kResampleCover = 4u;
+static const uint kScatterNearBit = 0x80000000u;
+// DCS Control (0130, live round 2): the cover's reach in MV texels. Live the visible aircraft reached beyond its model
+// texels by one to three texels (DLSS spreads it), one texel left most of it on the sky.
+static const int kCoverReach = 2;
+
+bool cover_on() {
+    return (Flags & kResampleCover) != 0u;
+}
+
+// DCS's model class (an aircraft, a vehicle), not the sky.
+bool cover_model(uint klass) {
+    return (klass & 0x80u) == 0u && (klass & 7u) == 1u;
+}
 
 float3 rotate_by_quaternion(float4 quaternion, float3 input_vector) {
     return input_vector + 2.0 * cross(
@@ -164,9 +205,35 @@ bool target_residual(float2 pixel, float2 position, float2 motion, out float2 re
     return front && finite2(residual) && length(residual) <= 1024.0;
 }
 
+// DCS Control (0130): dcs_motion_cover. The texel whose vector and class the
+// sample at rect position `position` takes: its nearest texel, or where that
+// is the sky, the model texel among the eight around it nearest the sample
+// point (the periphery has no depth plane: only the sky gives way).
+int2 periphery_cover_texel(float2 position) {
+    int2 nearest = int2(floor(position));
+    int2 pick = nearest;
+    [branch] if ((load_class(nearest) & 0x80u) != 0u) {
+        float best = 1.0e9;
+        [unroll] for (int y = -kCoverReach; y <= kCoverReach; ++y) {
+            [unroll] for (int x = -kCoverReach; x <= kCoverReach; ++x) {
+                int2 texel = nearest + int2(x, y);
+                bool inside = all(texel >= 0) && all(texel < int2(SourceRect.zw));
+                float2 offset = float2(texel) + 0.5 - position;
+                float distance = dot(offset, offset);
+                if (inside && (x != 0 || y != 0) && cover_model(load_class(texel)) &&
+                    finite2(load_motion(texel)) && distance < best) {
+                    best = distance;
+                    pick = texel;
+                }
+            }
+        }
+    }
+    return pick;
+}
+
 // The MV at rect position `position`: bilinear where the four texels around
 // it are one surface (one class, within half a texel), else the nearest's.
-float2 motion_around(float2 position, out uint klass) {
+float2 motion_around_plain(float2 position, out uint klass) {
     int2 nearest = int2(floor(position));
     klass = load_class(nearest);
     float2 at = position - 0.5;
@@ -181,6 +248,23 @@ float2 motion_around(float2 position, out uint klass) {
     return one ? lerp(lerp(a, b, weight.x), lerp(c, d, weight.x), weight.y) : load_motion(nearest);
 }
 
+// DCS Control (0130): as motion_around_plain, or with dcs_motion_cover the
+// covering model texel's own vector and class where the sample is covered.
+float2 motion_around(float2 position, out uint klass) {
+    int2 covered = int2(floor(position));
+    [branch] if (cover_on()) {
+        covered = periphery_cover_texel(position);
+    }
+    float2 result;
+    [branch] if (any(covered != int2(floor(position)))) {
+        klass = load_class(covered);
+        result = load_motion(covered);
+    } else {
+        result = motion_around_plain(position, klass);
+    }
+    return result;
+}
+
 // The cell `thread_id` of a grid of `grid` cells of `cell_size` pixels from the
 // periphery's MVs: `result` the current frame's own field, `solved` each
 // output's fixed point (DCS Control 0128: the body of the resample before it,
@@ -191,8 +275,16 @@ void periphery_cell(uint2 thread_id, uint2 grid, uint cell_size, out float4 resu
     float2 position;
     uint klass = 0u;
     bool interior = false;
+    float covered_flag = 0.0; // DCS Control (0130): flags bit 8, the cell covered
     if (source_position(pixel, position)) {
         int2 nearest = int2(floor(position));
+        // DCS Control (0130): dcs_motion_cover; a covered cell is an edge cell.
+        bool covered = false;
+        [branch] if (cover_on()) {
+            int2 cover = periphery_cover_texel(position);
+            covered = any(cover != nearest);
+            nearest = cover;
+        }
         klass = load_class(nearest);
         float2 motion = load_motion(nearest);
         // One surface around: every texel a neighbouring cell's sample can
@@ -205,7 +297,7 @@ void periphery_cell(uint2 thread_id, uint2 grid, uint cell_size, out float4 resu
             abs(float2(TargetTangents.y - TargetTangents.x, TargetTangents.w - TargetTangents.z)) /
             max(TargetRect.zw, float2(1.0, 1.0));
         int reach = int(clamp(ceil(max(texels_per_pixel.x, texels_per_pixel.y) * float(cell_size)), 1.0, 2.0));
-        interior = finite2(motion) && thread_id.x > 0u && thread_id.y > 0u &&
+        interior = !covered && finite2(motion) && thread_id.x > 0u && thread_id.y > 0u &&
             thread_id.x + 1u < grid.x && thread_id.y + 1u < grid.y &&
             all(nearest - reach >= 0) && all(nearest + reach < int2(SourceRect.zw));
         [loop] for (int y = -reach; y <= reach && interior; ++y) {
@@ -222,8 +314,9 @@ void periphery_cell(uint2 thread_id, uint2 grid, uint cell_size, out float4 resu
             motion = motion_around(position, unused);
         }
         float2 residual;
+        covered_flag = covered ? 8.0 : 0.0;
         if (target_residual(pixel, position, motion, residual)) {
-            result = float4(residual, float(klass), interior ? 7.0 : 5.0);
+            result = float4(residual, float(klass), (interior ? 7.0 : 5.0) + covered_flag);
         }
     }
     // Each output's instant: the current pixel c whose content is at this
@@ -252,7 +345,7 @@ void periphery_cell(uint2 thread_id, uint2 grid, uint cell_size, out float4 resu
             }
             bool uniform_field = length(motion - result.xy) < 1.0;
             solved = float4(motion, result.z, 1.0 + (interior && uniform_field ? 2.0 : 0.0) +
-                (uniform_field ? 4.0 : 0.0));
+                (uniform_field ? 4.0 : 0.0) + covered_flag);
         }
         solved_out[output] = solved;
     }
@@ -307,7 +400,10 @@ bool focus_position(float2 pixel, out float2 position) {
 // The residual motion in target pixels of a focus MV (as target_residual).
 bool focus_residual(float2 pixel, float2 position, float2 motion, out float2 residual) {
     residual = float2(0.0, 0.0);
-    float left = FocusFov.x, right = FocusFov.y, up = FocusFov.z, down = FocusFov.w;
+    // DCS Control (0130): the previous end in the previous frame's focus
+    // tangents where the pair has them.
+    float4 previous_fov = FocusPrevFov.y > FocusPrevFov.x && FocusPrevFov.z > FocusPrevFov.w ? FocusPrevFov : FocusFov;
+    float left = previous_fov.x, right = previous_fov.y, up = previous_fov.z, down = previous_fov.w;
     float2 previous_position = position + motion;
     float2 previous_tangent = float2(
         left + previous_position.x / FocusRect.z * (right - left),
@@ -337,7 +433,44 @@ float focus_texels_per_pixel() {
 // the nearest texel's own where none is (a one-texel sliver). Across a
 // silhouette the two sides are never mixed: each side's cells take their own
 // surface's motion at the plane's full resolution.
-float2 focus_motion_around(float2 position, float tolerance, out uint klass) {
+// DCS Control (0130): dcs_motion_cover in the focus view. Where the nearest
+// texel is the sky, or with the depth plane a surface farther than a model
+// texel among the eight around it (beyond the one-surface tolerance), the
+// model texel that is nearest by depth (with the plane) or to the sample point
+// (without) is taken instead.
+int2 focus_cover_texel(float2 position) {
+    int2 nearest = int2(floor(position));
+    int2 pick = nearest;
+    uint own_class = focus_load_class(nearest);
+    bool depth = (FocusFlags & 8u) != 0u;
+    [branch] if (!cover_model(own_class) && (depth || (own_class & 0x80u) != 0u)) {
+        float own_depth = depth ? focus_load_depth(nearest) : 65504.0;
+        float best_depth = own_depth;
+        float best_distance = 1.0e9;
+        [unroll] for (int y = -kCoverReach; y <= kCoverReach; ++y) {
+            [unroll] for (int x = -kCoverReach; x <= kCoverReach; ++x) {
+                int2 texel = nearest + int2(x, y);
+                bool inside = all(texel >= 0) && all(texel < int2(FocusRect.zw));
+                float d = depth ? focus_load_depth(texel) : 0.0;
+                float2 offset = float2(texel) + 0.5 - position;
+                float distance = dot(offset, offset);
+                bool usable = inside && (x != 0 || y != 0) && cover_model(focus_load_class(texel)) &&
+                    finite2(focus_load_motion(texel)) &&
+                    (!depth || d < own_depth - (kFocusDepthRelative * d + kFocusDepthAbsolute));
+                bool better = depth ? (d < best_depth - 1.0e-3 || (abs(d - best_depth) <= 1.0e-3 && distance < best_distance))
+                                    : distance < best_distance;
+                if (usable && better) {
+                    best_depth = d;
+                    best_distance = distance;
+                    pick = texel;
+                }
+            }
+        }
+    }
+    return pick;
+}
+
+float2 focus_motion_around_plain(float2 position, float tolerance, out uint klass) {
     int2 nearest = int2(floor(position));
     klass = focus_load_class(nearest);
     float reference_depth = focus_load_depth(nearest);
@@ -360,6 +493,23 @@ float2 focus_motion_around(float2 position, float tolerance, out uint klass) {
     return total > 1.0e-4 ? sum / total : reference;
 }
 
+// DCS Control (0130): as focus_motion_around_plain, or with dcs_motion_cover
+// the covering model texel's own vector and class where the sample is covered.
+float2 focus_motion_around(float2 position, float tolerance, out uint klass) {
+    int2 covered = int2(floor(position));
+    [branch] if (cover_on()) {
+        covered = focus_cover_texel(position);
+    }
+    float2 result;
+    [branch] if (any(covered != int2(floor(position)))) {
+        klass = focus_load_class(covered);
+        result = focus_load_motion(covered);
+    } else {
+        result = focus_motion_around_plain(position, tolerance, klass);
+    }
+    return result;
+}
+
 // The fine grid's cell inside the focus inset: as periphery_cell, from the
 // focus view's MVs, with the edge-aware filter and the one-surface test by
 // class, depth and a tolerance of about one target pixel of motion.
@@ -368,11 +518,18 @@ void focus_cell(uint2 index, float2 pixel, float2 position, out float4 result, o
     float texels_per_pixel = focus_texels_per_pixel();
     float tolerance = max(0.5, texels_per_pixel);
     int2 nearest = int2(floor(position));
+    // DCS Control (0130): dcs_motion_cover; a covered cell is an edge cell.
+    bool covered = false;
+    [branch] if (cover_on()) {
+        int2 cover = focus_cover_texel(position);
+        covered = any(cover != nearest);
+        nearest = cover;
+    }
     uint klass = focus_load_class(nearest);
     float depth = focus_load_depth(nearest);
     float2 motion = focus_load_motion(nearest);
     int reach = int(clamp(ceil(texels_per_pixel * float(Cell)), 1.0, 3.0));
-    bool interior = finite2(motion) && index.x > 0u && index.y > 0u &&
+    bool interior = !covered && finite2(motion) && index.x > 0u && index.y > 0u &&
         index.x + 1u < OutputWidth && index.y + 1u < OutputHeight &&
         all(nearest - reach >= 0) && all(nearest + reach < int2(FocusRect.zw));
     [loop] for (int y = -reach; y <= reach && interior; ++y) {
@@ -389,7 +546,7 @@ void focus_cell(uint2 index, float2 pixel, float2 position, out float4 result, o
     motion = finite2(motion) ? focus_motion_around(position, tolerance, unused) : motion;
     float2 residual;
     if (focus_residual(pixel, position, motion, residual)) {
-        result = float4(residual, float(klass), interior ? 7.0 : 5.0);
+        result = float4(residual, float(klass), (interior ? 7.0 : 5.0) + (covered ? 8.0 : 0.0));
     }
     [unroll] for (uint output = 0u; output < 2u; ++output) {
         float4 solved = float4(0.0, 0.0, 0.0, 0.0);
@@ -414,7 +571,7 @@ void focus_cell(uint2 index, float2 pixel, float2 position, out float4 result, o
             }
             bool uniform_field = length(moving - result.xy) < 1.0;
             solved = float4(moving, result.z, 1.0 + (interior && uniform_field ? 2.0 : 0.0) +
-                (uniform_field ? 4.0 : 0.0));
+                (uniform_field ? 4.0 : 0.0) + (covered ? 8.0 : 0.0));
         }
         solved_out[output] = solved;
     }
@@ -504,6 +661,47 @@ void DcsMotionScatterCS(uint3 thread_id : SV_DispatchThreadID) {
                         InterlockedMax(ScatterTarget[uint3(target, Slice * 2u + output)], key);
                     }
                 }
+            }
+        }
+    }
+}
+
+// DCS Control (0130): dcs_motion_cover's reach flag, after the scatter (its
+// keys final). A sky cell with an MV and a model cell (DCS's model class, an
+// MV) within about 16 output pixels of it (two cells each way on the 8 px
+// grid; four, every other cell beyond two, on the fine one) sets bit 31 of
+// its own key in both outputs' scatter slices. Each thread writes its own
+// cell only, after every InterlockedMax of the scatter: the keys' priority
+// and index stay as the scatter left them (the composition masks the bit).
+[numthreads(8, 8, 1)]
+void DcsMotionNearCS(uint3 thread_id : SV_DispatchThreadID) {
+    if (thread_id.x >= OutputWidth || thread_id.y >= OutputHeight) {
+        return;
+    }
+    float4 own = MotionResampled.Load(int4(thread_id.xy, Slice * 3u, 0));
+    if (own.w < 0.5 || (uint(own.z + 0.5) & 0x80u) == 0u) {
+        return;
+    }
+    int reach = int(clamp((16u + Cell - 1u) / max(Cell, 1u), 1u, 4u));
+    bool near = false;
+    [loop] for (int y = -reach; y <= reach && !near; ++y) {
+        [loop] for (int x = -reach; x <= reach && !near; ++x) {
+            if ((abs(x) > 2 && (x & 1) != 0) || (abs(y) > 2 && (y & 1) != 0)) {
+                continue;
+            }
+            int2 cell = int2(thread_id.xy) + int2(x, y);
+            if (any(cell < 0) || cell.x >= int(OutputWidth) || cell.y >= int(OutputHeight)) {
+                continue;
+            }
+            float4 other = MotionResampled.Load(int4(cell, Slice * 3u, 0));
+            near = other.w > 0.5 && cover_model(uint(other.z + 0.5));
+        }
+    }
+    if (near) {
+        [unroll] for (uint output = 0u; output < 2u; ++output) {
+            if (output < Outputs) {
+                uint unused;
+                InterlockedOr(ScatterTarget[uint3(thread_id.xy, Slice * 2u + output)], kScatterNearBit, unused);
             }
         }
     }
