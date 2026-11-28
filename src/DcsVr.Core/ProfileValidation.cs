@@ -188,6 +188,8 @@ public static class ProfileValidation
             (profile.DepthBoostFarStartM is < VrProfile.DepthBoostFarStartMin or > VrProfile.DepthBoostFarStartMax || !double.IsFinite(profile.DepthBoostFarFullM) ||
              profile.DepthBoostFarFullM < profile.DepthBoostFarStartM * 1.2 || profile.DepthBoostFarFullM > VrProfile.DepthBoostFarFullMax))
             Error("depth-far", $"Depth boost's Realistic distances: normal depth up to {VrProfile.DepthBoostFarStartMin}–{VrProfile.DepthBoostFarStartMax} m, the full strength from at least 1.2 times that and at most {VrProfile.DepthBoostFarFullMax} m.");
+        if (profile.DepthBoost && (!double.IsFinite(profile.DepthBoostMinAglM) || profile.DepthBoostMinAglM is < 0 or > VrProfile.DepthBoostMinAglMax))
+            Error("depth-agl", $"Depth boost's low-altitude limit must be 0 (off) to {VrProfile.DepthBoostMinAglMax} m.");
         if (profile.DepthBoost && profile.DepthBoostNearM is < VrProfile.DepthBoostNearMin or > VrProfile.DepthBoostNearMax)
             Error("depth-near", $"Depth boost's cockpit distance must be {VrProfile.DepthBoostNearMin}–{VrProfile.DepthBoostNearMax} m.");
         if (profile.DepthBoost && !profile.Desktop && !profile.UsesDepthBoost)

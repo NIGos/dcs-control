@@ -928,7 +928,7 @@ hrtf check) with the space at Subtle and Normal; the listener probe answers [A] 
 
 ### 10.1 Live validation plan
 
-Two steps, both only on the user's go. Nothing of it has run yet.
+Two steps, both only on the user's go. Step 1 has run: its live rounds 4-5 passed (2026-11-26: level against Off within 0.2 dB, no clicks). The listening test (step 2) has not run yet.
 
 **Step 1: the validation-08 harness, hrtf session (unattended, about 6 minutes per arm).** The harness in
 `artifacts\validation-08` (`go-v8.ps1 -Sessions hrtf -NoRegress`) already flies `qvbench_v8_hrtf.miz` with 3D audio on,

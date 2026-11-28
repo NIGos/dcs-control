@@ -442,7 +442,7 @@ bits) and SVG traces: `artifacts/native/pupil-shift/harness_out/predict_*` and `
 
 ## Open risks
 
-- The engine module's side is not built yet in this tree; the harness's stand-in follows this document. Its real
+- The engine module's side is built (`native/dcsqvcull/src/fixation_depth.h`); the harness's stand-in follows this document. Its real
   latency, window size and reverse-Z handling decide how often summaries are fresh.
 - Whether Pimax's OpenXR runtime calls PVR through the shared interface table is unknown; if not, there is no per-eye
   vergence on Pimax (no veto; the scene depth alone). The frame of `GazeTan` (headset vs display) is an assumption whose

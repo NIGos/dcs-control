@@ -23,9 +23,15 @@ namespace sigscan_test {
 
 int g_fail = 0;
 int g_pass = 0;
+int g_skip = 0;  // checks that could not run here (no DCS, another build): neither pass nor fail
 void Check(bool ok, const char* what) {
   printf("%s %s\n", ok ? "PASS" : "FAIL", what);
   ok ? ++g_pass : ++g_fail;
+}
+// Prints "SKIP <what>" and counts it; the summary line names the count.
+void Skip(const char* what) {
+  printf("SKIP %s\n", what);
+  ++g_skip;
 }
 
 // A function body as it might appear in .text: prologue, a RIP-relative load,
@@ -231,14 +237,14 @@ void TestOwnImage() {
 void TestDcs() {
   char dir[MAX_PATH] = {};
   if (!GetEnvironmentVariableA("DCS_BIN", dir, MAX_PATH)) {
-    printf("SKIP dcs: DCS_BIN not set\n");
+    Skip("dcs: DCS_BIN not set");
     return;
   }
   char path[MAX_PATH];
   snprintf(path, sizeof(path), "%s\\NGModel.dll", dir);
   HMODULE m = LoadLibraryExA(path, nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
   if (!m) {
-    printf("SKIP dcs: %s not mapped\n", path);
+    Skip("dcs: NGModel.dll not mapped");
     return;
   }
   const uint8_t* base = sigscan::ImageBase(m);
@@ -246,7 +252,7 @@ void TestDcs() {
   // 2.9.31, R147) have every RVA below in the same place.
   const uint32_t stamp = sigscan::NtHeaders(base)->FileHeader.TimeDateStamp;
   if (stamp != 0x6aae1e68 && stamp != 0x6acb85e4) {
-    printf("SKIP dcs: NGModel.dll is not the analysed build (run tools/dcs_patch_check.py instead)\n");
+    Skip("dcs: NGModel.dll is not the analysed build (run tools/dcs_patch_check.py instead)");
     FreeLibrary(m);
     return;
   }
@@ -278,7 +284,7 @@ int RunAll() {
   TestFakeImage();
   TestOwnImage();
   TestDcs();
-  printf("%d passed, %d failed\n", g_pass, g_fail);
+  printf("%d passed, %d failed, %d skipped\n", g_pass, g_fail, g_skip);
   return g_fail ? 1 : 0;
 }
 

@@ -1016,6 +1016,14 @@ void LogState(const char* tag) {
       static_cast<unsigned long long>(g_subs[kImClear].load()), entry);
 }
 
+// The status line DCS Control's Engine page reads (as chainfast::Status): written when it changes, the last one counts.
+void Status(const char* text) {
+  static std::string last;
+  if (last == text) return;
+  last = text;
+  Log("shader fast status: %s", text);
+}
+
 // Worker thread, every second. mask = [D3D] ShaderFast (0 = off: TryDispatch passes everything through).
 void Apply(uint32_t mask) {
   mask &= (1u << kKinds) - 1;
@@ -1042,6 +1050,19 @@ void Apply(uint32_t mask) {
   if (act != last) {
     last = act;
     LogCounters("state");
+  }
+  const uint32_t found = g_found.load() & mask;
+  char b[200];
+  if (act == static_cast<int>(mask)) {
+    Status("on");
+  } else if (g_identDone && !g_identOn.load()) {  // the identification window is over: what it found stays
+    if (!found)
+      snprintf(b, sizeof(b), "off (unknown build: DCS's grass and clear kernels were not identified; they run stock)");
+    else if (!act)
+      snprintf(b, sizeof(b), "off (safety: kinds 0x%x identified, no variant usable)", found);
+    else
+      snprintf(b, sizeof(b), "partial (kinds 0x%x of 0x%x on, the others run stock)", static_cast<unsigned>(act), mask);
+    Status(b);
   }
 }
 

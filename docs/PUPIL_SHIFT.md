@@ -103,7 +103,7 @@ If that last value moved with the gaze, the runtime would already be shifting th
 
 ## Open points
 
-- **Real-headset check.** Not yet tested in DCS. To check:
+- **Real-headset check.** Run in DCS on the Pimax (the live-mode joint test, R143) but not judged in a full flight yet. To check:
   - the Pimax focus FOV follows the gaze without too much lag or clamping;
   - `end_frame: restored N projection views` appears in the log.
 - **Compositor reprojection.** Checked statically, with a low risk: the compositor cannot undo the correction.

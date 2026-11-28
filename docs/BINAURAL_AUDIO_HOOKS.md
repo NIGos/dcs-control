@@ -16,6 +16,9 @@ Labels:
 |---|---|---|---|---|
 | `bin\ed_sound.dll` | 2.9.31.29434 | `0x6acb8057` | `0x0d0c4000` | `dc52bc85749a7dcb57e09c675858bfe727c760e558a7a73b69260495f3f79bdf` |
 | `bin\WorldGeneral.dll` | 2.9.31.29434 | `0x6adbace0` | `0x0127b000` | `83d36b10205234da58b4a98dd06f75a84d6f3e13826d0a123e482eb53a7b8265` |
+| `bin\ed_sound.dll` | 2.9.32.30490 | `0x6ae7205a` | `0x0d0c4000` | `4dbc6b251c8f60691cf8f48fd9f550a9f5b7f511b28c3f5eb2eca6623e9e7c73` |
+
+The module's signatures (`native/dcsqvcull/src/audio_sigs.h`) are for 2.9.32.30490, the build it ships for: there it logs `audio: hooks in (ed_sound.dll 0x6ae7205a, the analysed build)`. The addresses in this document were read on 2.9.31.29434 unless a section says otherwise.
 
 - ed_sound is a plain vc143 DLL: sections `.text 0x1000..0x2ca73`, `.rdata 0x2d000`, `.data 0x3a000` (virtual
   size `0xd084700`, static pools), `.pdata`, `.rsrc`, `.reloc`. 72 named exports. It is not packed, so every hook

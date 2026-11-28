@@ -250,7 +250,7 @@ listed ones is a parsing error in the log, and the setting keeps its value.
 | `dcsvr_far_depth_debug` | 0 | 3: exaggerate (sign and seam checks) |
 | `dcsvr_far_depth_debug_scale` | 4 | 1-16 |
 
-The app does not write these keys yet (P10).
+The app writes `dcsvr_far_depth`, `dcsvr_far_depth_preset` and `dcsvr_far_depth_toggle` (Far depth on the Pupil shift page, Live keys). The other keys are not written: they keep the defaults above unless set by hand.
 
 ### How the gain changes
 

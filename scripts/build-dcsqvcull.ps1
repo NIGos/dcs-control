@@ -31,6 +31,9 @@ $testEnvironment = [ordered]@{
     QV_PERCEPTION_SHM_H = Join-Path $workspaceRoot 'native/pupil_shift/perception_shm.h'
     DCSQV_MODULE_SHM_H = Join-Path $workspaceRoot 'native/dcsqvcull/src/dcsvr_perception_shm.h'
 }
+# The DCS install the tests against DCS's binaries read (reloc dcs, the hook signatures, shaders): passed explicitly, so
+# none of them passes without running; none on this PC is said loudly (they SKIP).
+if (-not $env:DCS_BIN -and -not $env:DCS_ROOT -and ($dcsInstall = Get-DcsInstallForTests 'DcsQvCull')) { $testEnvironment['DCS_BIN'] = Join-Path $dcsInstall 'bin' }
 $callerEnvironment = @{}
 foreach ($name in @($testEnvironment.Keys)) {
     $callerEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -39,7 +42,7 @@ foreach ($name in @($testEnvironment.Keys)) {
 try {
     $testSources = @((Join-Path $workspaceRoot 'native/dcsqvcull/test'), (Join-Path $workspaceRoot 'native/dcsqvcull/lua'), (Join-Path $workspaceRoot 'native/dcsqvcull/CMakeLists.txt'),
         (Join-Path $workspaceRoot 'native/binaural/src'), (Join-Path $workspaceRoot 'native/binaural/include'), (Join-Path $workspaceRoot 'native/binaural/test'))
-    foreach ($name in @($testEnvironment.Keys)) { if ([Environment]::GetEnvironmentVariable($name)) { $testSources += [Environment]::GetEnvironmentVariable($name) } }
+    foreach ($name in @($testEnvironment.Keys)) { if ($name -ne 'DCS_BIN' -and [Environment]::GetEnvironmentVariable($name)) { $testSources += [Environment]::GetEnvironmentVariable($name) } }  # DCS's DLLs: hashed by the fingerprint itself
     $testFingerprint = Get-NativeTestFingerprint $build $testSources
     if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
         $testRun = Join-Path $build 'test-run'
@@ -53,6 +56,11 @@ try {
             throw "DcsQvCull tests failed (full output: $testLog)."
         }
         Save-NativeTestsPassed $build $testFingerprint
+        # The checks that could not run here (no DCS, no GPU, ...): counted and listed, never counted as passes.
+        $lastTest = Join-Path $build 'Testing/Temporary/LastTest.log'  # every test's full output, also the passing ones'
+        $skips = @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP ' } | ForEach-Object { $_.Trim() } | Select-Object -Unique)
+        if ($skips.Count) { Write-Warning "DcsQvCull tests: $($skips.Count) check(s) SKIPPED (not run, not passed):`n  $($skips -join "`n  ")" }
+        else { Write-Host 'DcsQvCull tests: nothing skipped.' }
     }
 } finally {
     foreach ($name in @($testEnvironment.Keys)) { [Environment]::SetEnvironmentVariable($name, $callerEnvironment[$name]) }

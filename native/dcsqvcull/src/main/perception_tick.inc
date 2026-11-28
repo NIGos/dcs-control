@@ -28,6 +28,7 @@ int OwnshipMode(int configured, bool perceptionOnly) {
 // configured before fixdepth::Tick, which installs it.
 void ConfigurePerception() {
   scenecut::Tick(g_cfg.sceneCutReset);
+  qvagl::Configure(g_cfg.altitudeExport);  // Depth boost's low-altitude gate
   fixdepth::ckipd::Configure(g_cfg.cockpitTrueIpd, g_cfg.cockpitTrueIpdLighting, g_cfg.cockpitTrueIpdForward,
                              g_cfg.cockpitTrueIpdLog, g_cfg.cockpitTrueIpdTestShiftMm,
                              g_cfg.d3dMeter || g_cfg.suiteGpuPassTiming,

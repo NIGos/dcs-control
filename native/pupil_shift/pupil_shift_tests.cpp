@@ -1056,8 +1056,24 @@ static void predictive_tests() {
     }
 }
 
-int main() {
-    // GazeOut: written for Depth boost, SimulateGaze or PublishGaze (Visual realism without Depth boost), never otherwise.
+// Depth boost's low-altitude gate (AglGate, [DepthBoost] MinAglM): closes below the threshold, opens only above it plus
+// the hysteresis, holds through a gap in the heights, stays open without any height and when off.
+static void agl_gate_tests() {
+    AglGate g;
+    check(!g.update(100, true, 500), "agl: high, open");
+    check(g.update(100, true, 99), "agl: below the threshold closes");
+    check(g.update(100, true, 120), "agl: inside the hysteresis stays closed", AglGate::release_m(100), 125);
+    check(g.update(100, false, 0), "agl: no fresh height keeps the last state");
+    check(!g.update(100, true, 126), "agl: above 125 m opens again");
+    check(!g.update(100, true, 110), "agl: back inside the band stays open");
+    check(std::fabs(AglGate::release_m(20) - 30) < 1e-6f, "agl: at least 10 m of hysteresis", AglGate::release_m(20), 30);
+    AglGate never;
+    check(!never.update(100, false, 0), "agl: never a height, open (as before)");
+    check(!g.update(100, true, 50) || !g.update(0, true, 50), "agl: off (0) opens it whatever the height");
+    check(!g.update(std::nanf(""), true, 5), "agl: a bad threshold is off");
+}
+
+int main() {    // GazeOut: written for Depth boost, SimulateGaze or PublishGaze (Visual realism without Depth boost), never otherwise.
     check(!gaze_out_wanted(false, false, false), "no GazeOut with all three off");
     check(gaze_out_wanted(false, false, true) && gaze_out_wanted(true, false, false) && gaze_out_wanted(false, true, false), "GazeOut for each of them");
     check(!Settings{}.publish_gaze, "PublishGaze off by default");
@@ -1299,6 +1315,7 @@ int main() {
         check(length(ml) == 0 && length(mr) == 0, "no ipd, no move", 0, 0);
     }
     depth_boost_tests();
+    agl_gate_tests();
     fixation_depth_tests();
     gaze_source_tests();
     predictive_tests();

@@ -14,6 +14,9 @@
 //   Local\DcsVrCockpitStereo_v1    written by the engine module every rendered frame while its dual camera runs, read by
 //                                  the layer: while fresh and active, the cockpit stays at the true eye distance whatever
 //                                  the scale, so Depth boost keeps one world scale and changes it only slowly.
+//   Local\DcsVrAltitude_v1         written by the engine module (with [Perception] AltitudeExport=1) about five times a
+//                                  second, read by the layer: the ownship's height above the ground, from DCS's Lua
+//                                  (Export LoGetAltitudeAboveGroundLevel), for Depth boost's low-altitude gate (MinAglM).
 //
 // All of them are named file mappings in the DCS process's session, little-endian, #pragma pack(8). Either side may create
 // either mapping (CreateFileMapping opens an existing one); a block that was never written reads as all zero, which
@@ -43,6 +46,7 @@ constexpr const wchar_t* depth_block_name = L"Local\\DcsVrFixationDepth_v1";
 constexpr const wchar_t* grid_block_name = L"Local\\DcsVrDepthGrid_v1";
 constexpr const wchar_t* boost_block_name = L"Local\\DcsVrDepthBoost_v1";
 constexpr const wchar_t* cockpit_stereo_block_name = L"Local\\DcsVrCockpitStereo_v1";
+constexpr const wchar_t* altitude_block_name = L"Local\\DcsVrAltitude_v1";
 constexpr const char* name_suffix_variable = "DCSVR_PERCEPTION_SHM_SUFFIX";
 
 #pragma pack(push, 8)
@@ -111,7 +115,20 @@ struct CockpitStereo {
     std::uint64_t engineFrame;    // the engine's frame counter
     std::int64_t qpc;             // QueryPerformanceCounter at the write
 };
+// Written by the engine module with each height DCS's Lua hook passes it (onSimulationFrame, every 0.2 s while asked
+// for). The layer takes it while qpc is less than 2 s old (QueryPerformanceCounter, the same clock in both) and flags
+// has valid; an older one (DCS paused or in the menu, the export forbidden in multiplayer) is no height at all.
+struct Altitude {
+    std::uint64_t seq;            // even = stable
+    std::uint32_t flags;          // altitude_flags below
+    float aglM;                   // the ownship's height above the ground (or water), metres
+    std::int64_t qpc;             // QueryPerformanceCounter at the write
+    std::uint64_t samples;        // heights written since the module started
+};
 #pragma pack(pop)
+
+static_assert(offsetof(Altitude, flags) == 8 && offsetof(Altitude, aglM) == 12 && offsetof(Altitude, qpc) == 16 &&
+              offsetof(Altitude, samples) == 24 && sizeof(Altitude) == 32, "Altitude layout");
 
 static_assert(offsetof(CockpitStereo, flags) == 8 && offsetof(CockpitStereo, engineFrame) == 16 && offsetof(CockpitStereo, qpc) == 24 &&
               sizeof(CockpitStereo) == 32, "CockpitStereo layout");
@@ -148,6 +165,9 @@ namespace cockpit_stereo_flags {
 constexpr std::uint32_t active = 1u;      // the dual camera renders the cockpit at the true eye distance (not paused)
 constexpr std::uint32_t observing = 2u;   // observing only (CockpitTrueIpd=2): nothing corrected, the layer ignores it
 }  // namespace cockpit_stereo_flags
+namespace altitude_flags {
+constexpr std::uint32_t valid = 1u;       // aglM is a height DCS gave
+}  // namespace altitude_flags
 namespace boost_flags {
 constexpr std::uint32_t enabled = 1u;     // Depth boost enabled and not switched off in flight
 constexpr std::uint32_t applied = 2u;     // the views of displayTime carry renderedIpdM (scale != 1)

@@ -105,6 +105,7 @@ DcsQvCull	D3D	SplitFilterOps
 DcsQvCull	DLSS	FocusPreset
 DcsQvCull	DLSS	IgnoreDriverPreset
 DcsQvCull	DLSS	PeripheryPreset
+DcsQvCull	Dev	CockpitMotionFocusAssumeJitterFree
 DcsQvCull	Dev	IniPath
 DcsQvCull	Dev	PayloadPath
 DcsQvCull	Effects	SkipSameConstantBuffer
@@ -173,6 +174,7 @@ DcsQvCull	Model	ShadowRecorderWaitUs
 DcsQvCull	Model	ShadowTextureSkip
 DcsQvCull	Model	SlabBytes
 DcsQvCull	Model	SrvTailTrim
+DcsQvCull	Perception	AltitudeExport
 DcsQvCull	Perception	CockpitDepthDump
 DcsQvCull	Perception	CockpitDepthExport
 DcsQvCull	Perception	CockpitFgDump
@@ -386,6 +388,7 @@ PupilShift	DepthBoost	FarFullM
 PupilShift	DepthBoost	FarStartM
 PupilShift	DepthBoost	HoldMs
 PupilShift	DepthBoost	MaxScale
+PupilShift	DepthBoost	MinAglM
 PupilShift	DepthBoost	Mode
 PupilShift	DepthBoost	NearM
 PupilShift	DepthBoost	PredictDisparityDeg

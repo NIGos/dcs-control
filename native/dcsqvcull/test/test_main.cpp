@@ -321,6 +321,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "r63_env_layers_test.h"  // R63: API layers turned off by the environment are marked in the log
 #include "r77_test.h"  // R77: uncovered-bugfix round (texture tables, suite kill switch, ...)
 #include "r79_test.h"  // R79: one DCSVR_PERCEPTION_SHM_SUFFIX rule for every shared block (R77c N1-N3)
+#include "altitude_test.h"  // Depth boost's low-altitude gate: the engine's height export
 #include "r83_test.h"  // R83: R82 D1, no false MISSED tone-map swaps at VrFx transitions in Mode 0
 #include "r90_test.h"  // R90: lossless hitch fixes (patching, placement, async log, readbacks, Lua, disk, shadow inst)
 #include "r93_test.h"  // R93: R92's D1 (async log ring at DCS start) and D2 (FrameTimeline behind the cockpit mask)
@@ -2106,6 +2107,7 @@ int main() {
   r63env::Run();
   r77::Run();  // R77 uncovered-bugfix round (native side)
   r79::Run();  // R79 suffix rule: a suffixed run opens every block under the suffixed names
+  agltest::Run();  // Depth boost's low-altitude gate: [Perception] AltitudeExport
   r83::Run();  // R83 (R82 D1): miss accounting decides "due" from the state the swap goes by
   r90::Run();  // R90: lossless hitch fixes
   r93::Run();  // R93: async log start burst and render-thread no-I/O; FrameTimeline with the cockpit mask export

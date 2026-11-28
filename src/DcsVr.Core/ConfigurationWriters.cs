@@ -399,7 +399,7 @@ public static class ConfigurationWriters
         [Perception]
         ; Depth boost's scene depth: DCS's depth buffer sampled around the gaze and published for the pupil shift layer
         ; (docs/FIXATION_DEPTH.md). On only while the profile uses Depth boost.
-        FixationDepth={(p.UsesFixationDepth ? 1 : 0)}
+        FixationDepth={(p.UsesFixationDepth ? 1 : 0)}{(p.UsesAltitudeGate ? "\n; Depth boost's low-altitude gate: the ownship's height above the ground for the pupil shift layer (MinAglM).\nAltitudeExport=1" : "")}
         ; Far depth (docs/FAR_DEPTH.md): the engine's depth for the bundled Quad Views, on with the profile's Far depth.
         FarDepthExport={(p.UsesFarDepth ? 1 : 0)}
         ; Cockpit mask for Framegen (R65): the cockpit stays still in generated frames. The module computes it only while
@@ -419,14 +419,16 @@ public static class ConfigurationWriters
         [Dev]
         ; Developer mode: a payload built elsewhere, hot-reloaded, and an ini that replaces this one. Empty: off.
         PayloadPath={(p.EngineOptimizations && p.EngineDevMode ? p.EngineDevPayloadPath?.Trim() : null)}
-        IniPath={(p.EngineOptimizations && p.EngineDevMode ? p.EngineDevIniPath?.Trim() : null)}
+        IniPath={(p.EngineOptimizations && p.EngineDevMode ? p.EngineDevIniPath?.Trim() : null)}{(NvidiaOption(p, p.FrameGenFocusMotion) == 1 && !p.Desktop ? "\n; The focus views' motion vectors are jitter-free (FOCUS_MOTION.md gate P1, passed live): OFXR may use them.\nCockpitMotionFocusAssumeJitterFree=1" : "")}
 
         """;
 
     /// <summary>Motion contract revision 4 (docs/FOCUS_MOTION.md): the focus views' motion vectors and the per-pixel depth
     /// plane for frame generation, written only while the profile turns them on (research options, off until a live A/B;
     /// the module's default is off). OFXR's consumer (FrameGenFocusMotion, NVIDIA) needs the focus views' export, so it
-    /// turns that on too: without it the consumer would have nothing to read.</summary>
+    /// turns that on too: without it the consumer would have nothing to read; with it the [Dev] section also gets
+    /// CockpitMotionFocusAssumeJitterFree=1, the proven flag (gate P1 passed live), or the module publishes views 2 / 3
+    /// unproven and OFXR refuses them while the pilot pays for the copies (review MEDIUM-4).</summary>
     private static string FocusMotionLines(VrProfile p) => p.FrameGen == FrameGeneration.Off || p.Desktop ? "" :
         (p.FgFocusMotionVectors || NvidiaOption(p, p.FrameGenFocusMotion) == 1 ? "\nCockpitMotionFocus=1" : "") +
         (p.FgPerPixelDepth ? "\nCockpitMotionDepth=1" : "");
@@ -536,6 +538,8 @@ public static class ConfigurationWriters
         FarStartM={Number(p.DepthBoostMode == DepthBoostMode.Enhanced ? VrProfile.DepthBoostEnhancedStartM : p.DepthBoostFarStartM)}
         FarFullM={Number(p.DepthBoostMode == DepthBoostMode.Enhanced ? VrProfile.DepthBoostEnhancedFullM : p.DepthBoostFarFullM)}
         NearM={Number(p.DepthBoostNearM)}
+        ; Below this height above the ground (metres) the scale goes back to 1; 0 off.
+        MinAglM={(p.UsesAltitudeGate ? Number(p.DepthBoostMinAglM) : "0")}
         ; Rates in millimetres of eye distance per second: towards MaxScale (below the disparity-change threshold for
         ; the cockpit at 0.5 m), back towards 1, and the extra change allowed during a saccade.
         UpMmPerS=5

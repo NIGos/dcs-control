@@ -227,6 +227,10 @@ Test("OFXR per-frame records only on request, with a larger log", () =>
     Require(!ConfigurationWriters.DcsQvCull(nvidia).Contains("CockpitMotionFocus=1") && ConfigurationWriters.DcsQvCull(nvidia with { FrameGenFocusMotion = true }).Contains("\nCockpitMotionFocus=1")
         && !ConfigurationWriters.DcsQvCull(nvidia with { FrameGen = FrameGeneration.FidelityFx, FrameGenFocusMotion = true }).Contains("CockpitMotionFocus=1")
         && !ConfigurationWriters.DcsQvCull(nvidia with { FrameGenFocusMotion = true }).Contains("CockpitMotionDepth=1"), "dcs_motion_focus brings the engine's CockpitMotionFocus, not the depth plane");
+    // ... with the proven flag (gate P1 passed live), or OFXR refuses the focus views it pays for.
+    Require(IniFile.Parse(ConfigurationWriters.DcsQvCull(nvidia with { FrameGenFocusMotion = true })).TryGetValue("Dev.CockpitMotionFocusAssumeJitterFree", out var proven) && proven == "1"
+        && !ConfigurationWriters.DcsQvCull(nvidia).Contains("CockpitMotionFocusAssumeJitterFree") && !ConfigurationWriters.DcsQvCull(nvidia with { FgFocusMotionVectors = true }).Contains("CockpitMotionFocusAssumeJitterFree"),
+        "the proven flag comes only with OFXR's focus-motion consumer");
     // OFXR 0130: the aircraft cover, off by default, 1 only with NVIDIA frame generation, in the profile only when on.
     Require(ConfigurationWriters.Ofxr(nvidia).Contains("\ndcs_motion_cover=0\n") && ConfigurationWriters.Ofxr(nvidia with { FrameGenCover = true }).Contains("\ndcs_motion_cover=1\n")
         && ConfigurationWriters.Ofxr(nvidia with { FrameGen = FrameGeneration.FidelityFx, FrameGenCover = true }).Contains("\ndcs_motion_cover=0\n") && !new VrProfile().FrameGenCover
@@ -1992,6 +1996,26 @@ Test("Pupil shift is deployed first in the layer chain with its ini, only for ey
     Require(ProfileValidation.Validate(on with { EngineOptimizations = true, PupilShiftToggleKey = "120:3" }).Any(i => i.Code == "pupil-hotkey"));
     Require(!ProfileValidation.Validate(on with { PupilShift = false, EngineOptimizations = true, PupilShiftToggleKey = NeuralHotkeys.EngineDefault }).Any(i => i.Code == "hotkey-conflict"));
 });
+Test("GPU detection counts only the graphics cards present now, not a removed one Windows still lists", () =>
+{
+    // A fake display class: the NVIDIA card this PC had before (its subkey stays), the AMD card now, a virtual display.
+    var keyPath = @"Software\DcsControlTests\display-" + Guid.NewGuid().ToString("N");
+    using (var display = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(keyPath))
+        try
+        {
+            void Adapter(string sub, string name, string device) { using var k = display.CreateSubKey(sub); k.SetValue("DriverDesc", name); k.SetValue("MatchingDeviceId", device); k.SetValue("DriverVersion", "1.0"); }
+            Adapter("0000", "NVIDIA GeForce RTX 3080", @"pci\ven_10de&dev_2206");
+            Adapter("0001", "AMD Radeon RX 7900 XTX", @"pci\ven_1002&dev_744c");
+            Adapter("0002", "Parsec Virtual Display Adapter", @"root\parsecvda");
+            using (display.CreateSubKey("Properties")) { }
+            var present = GpuInfo.ReadAdapters(display, new HashSet<string>(["0001", "0002"]));
+            Require(present is [{ Name: "AMD Radeon RX 7900 XTX", Vendor: "AMD" }] && EngineOptimizations.AmdOnly(present), "the removed NVIDIA card does not count: " + string.Join(", ", present));
+            var unknown = GpuInfo.ReadAdapters(display, null);
+            Require(unknown.Count == 2 && !EngineOptimizations.AmdOnly(unknown), "presence unknown: every real adapter counts, as before");
+            Require(GpuInfo.ReadAdapters(null, null).Count == 0, "no display class");
+        }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(keyPath, false); }
+});
 Test("Other environments: AMD/Intel graphics, OpenBeta Saved Games, 3× at 72 Hz, small CPUs, short profile names", () =>
 {
     // NVIDIA-only processing on an AMD or Intel card is refused with what to choose instead; FidelityFX is fine.
@@ -2335,7 +2359,17 @@ Test("Depth boost deploys the pupil shift layer on its own, with its section, it
     Require(ProfileValidation.Validate(on with { EngineOptimizations = true, DepthBoostToggleKey = "120:3" }).Any(i => i.Code == "depth-hotkey"));
     Require(ConfigurationWriters.PupilShift(on with { DepthBoostToggleKey = "Off" }).ReplaceLineEndings("\n").Split("[DepthBoost]")[1].Contains("Toggle=0:0\n"), "switch off");
     // A profile saved before Depth boost existed reads as off.
-    Require(System.Text.Json.JsonSerializer.Deserialize<VrProfile>("{\"PupilShift\":true}") is { DepthBoost: false, DepthBoostMax: 1.4, DepthBoostNearM: 1.5, DepthBoostToggleKey: NeuralHotkeys.DepthBoostDefault });
+    Require(System.Text.Json.JsonSerializer.Deserialize<VrProfile>("{\"PupilShift\":true}") is { DepthBoost: false, DepthBoostMax: 1.4, DepthBoostNearM: 1.5, DepthBoostToggleKey: NeuralHotkeys.DepthBoostDefault, DepthBoostMinAglM: 0 });
+    // The low-altitude gate: off by default (MinAglM=0, no height export); a height turns on the engine's export too.
+    Require(on.UsesDepthBoost && !on.UsesAltitudeGate && ConfigurationWriters.PupilShift(on).ReplaceLineEndings("\n").Split("[DepthBoost]")[1].Contains("\nMinAglM=0\n")
+        && !ConfigurationWriters.DcsQvCull(on).Contains("AltitudeExport"), "gate off by default (the module's default: no key)");
+    var gated = on with { DepthBoostMinAglM = 150 };
+    Require(gated.UsesAltitudeGate && ConfigurationWriters.PupilShift(gated).ReplaceLineEndings("\n").Split("[DepthBoost]")[1].Contains("\nMinAglM=150\n")
+        && ConfigurationWriters.DcsQvCull(gated).ReplaceLineEndings("\n").Contains("\nAltitudeExport=1\n"), "gate at 150 m: the layer's threshold and the engine's height");
+    Require(!(gated with { DepthBoost = false }).UsesAltitudeGate && !ConfigurationWriters.DcsQvCull(gated with { DepthBoost = false }).Contains("AltitudeExport"), "no Depth boost, no height asked of DCS");
+    Require(ProfileValidation.Validate(on with { DepthBoostMinAglM = -1 }).Any(i => i.Code == "depth-agl" && i.Severity == IssueSeverity.Error)
+        && ProfileValidation.Validate(on with { DepthBoostMinAglM = double.NaN }).Any(i => i.Code == "depth-agl") && !ProfileValidation.Validate(gated).Any(i => i.Code == "depth-agl"), "range 0-3000 m");
+    Require(!JsonData.Serialize(on).Contains("depthBoostMinAglM", StringComparison.OrdinalIgnoreCase) && JsonData.Deserialize<VrProfile>(JsonData.Serialize(gated))!.DepthBoostMinAglM == 150, "written only when set");
 });
 Test("Depth boost modes: Realistic by default (x1 to 150 m, x1.25 from 400 m), Enhanced on request; the engine measures the scene depth with Engine Optimizations", () =>
 {
@@ -3077,6 +3111,9 @@ Test("Recorders on emulated command lists: automatic (on with AMD-only graphics)
     Require(EngineOptimizations.ShowsEmulatedListsOption([radeon], false) && EngineOptimizations.ShowsEmulatedListsOption([apu, radeon], false), "shown on an AMD-only PC");
     Require(EngineOptimizations.ShowsEmulatedListsOption([nvidia], true) && EngineOptimizations.ShowsEmulatedListsOption([intel], true) && !EngineOptimizations.ShowsEmulatedListsOption([intel], false), "shown when the module's log says DriverCommandLists=0");
     Require(!EngineOptimizations.ShowsEmulatedListsOption([], false), "unknown adapters: hidden");
+    Require(EngineOptimizations.AutoEmulatedLists([radeon]) && EngineOptimizations.AutoEmulatedLists([intel]) && EngineOptimizations.AutoEmulatedLists([apu, radeon])
+        && !EngineOptimizations.AutoEmulatedLists([intel, nvidia]) && !EngineOptimizations.AutoEmulatedLists([nvidia]) && !EngineOptimizations.AutoEmulatedLists([]),
+        "automatic: on with AMD-only or Intel-only graphics, off with an NVIDIA card or unknown adapters");
     Require(EngineOptimizations.EmulatedListsMatter([radeon], false) && EngineOptimizations.EmulatedListsMatter([nvidia], true) && EngineOptimizations.EmulatedListsMatter([], false)
         && !EngineOptimizations.EmulatedListsMatter([nvidia], false) && !EngineOptimizations.EmulatedListsMatter([apu, nvidia], false), "the ini key: AMD only, log without lists, or unknown adapters (inert with lists); never on NVIDIA with lists");
     Require(EngineOptimizations.HasNoDriverCommandLists(["08:00:00.000 env: GPU AMD Radeon RX 7900 XTX (DCS's device, vendor 0x1002), driver 32.0.12011.1036; DriverCommandLists=0 (the recorders do not run); feature level b100"])
@@ -4125,6 +4162,64 @@ Test("Checks say when the engine module's build-specific parts stayed off, also 
     // HUD after DLSS: the autoexec.cfg of the selected Saved Games folder (an open beta here), not always Saved Games\DCS.
     var hud = Readiness.Check(new VrProfile { NeuralRendering = true }, inventory, service).Checks.Single(c => c.Id == "hud-after-dlss");
     Require(hud.Detail.Contains(Path.Combine("DCS.openbeta", "Config", "autoexec.cfg")) && !hud.Detail.Contains(@"Saved Games\DCS\Config"), hud.Detail);
+});
+Test("The Engine page shows each experimental CPU optimization as DcsCpuOpt.log started it, and a DCS build it does not know in Checks", () =>
+{
+    // The native init line (native/dcs-cpu-opt/src/lib.rs install_hook): values may hold spaces (a refusal's reason).
+    var parts = EngineOptimizations.ParseCpuOptLog([
+        "event=init version=0.1.0 sound=on mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=no_monitorx terrain=deferred route=skip(unverified_dcs_build) zlib=disabled",
+        "event=stats mode=cull60 dt_s=30.0",
+        "event=terrain_init err(guarded patch refused at 0x7ff812345678: thread suspension failed, thread_id=4242, status=0x00000005)"]);
+    Require(parts.Count == 4 && parts.All(p => p.Name != "Faster asset decompression"), "disabled parts are left out: " + string.Join(" | ", parts));
+    Require(parts.Single(p => p.Name == "Reduce sound update frequency") is { State: "on", Reason: null }, "sound on");
+    Require(parts.Single(p => p.Name == "Low-power frame pacing (AMD)") is { State: "off", Reason: "needs an AMD CPU" }, "pacer on an Intel CPU");
+    Require(parts.Single(p => p.Name == "Faster ground vehicle routes") is { State: "off", UnknownBuild: true }, "route on another DCS build");
+    Require(parts.Single(p => p.Name == "Faster terrain lookups") is { State: "off", UnknownBuild: false } terrain && terrain.Reason!.Contains("another program", StringComparison.Ordinal), "the deferred terrain part, refused later");
+    // Only the last start counts; a part still waiting says so; a pacer patched shows as on.
+    var again = EngineOptimizations.ParseCpuOptLog([
+        "event=init version=0.1.0 sound=skip(unverified ed_sound.dll image at 0x7ff800000000) mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=disabled terrain=disabled route=disabled zlib=disabled",
+        "event=init version=0.1.0 sound=disabled mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=mwaitx@0xba8c0(cycles=200000) terrain=flat_hash@0x15870(ins=0x105f0) route=deferred zlib=iat@edCore(init2=0x1,inflate=0x2,end=0x3) libdeflate=1.26-strict/x"]);
+    Require(again.Count == 4 && again.Count(p => p.State == "on") == 3 && again.Single(p => p.Name == "Faster ground vehicle routes").State == "waiting", string.Join(" | ", again));
+    Require(EngineOptimizations.ParseCpuOptLog(["event=init_error msg=could not pin the module"]) is [{ State: "off" }], "a start that failed");
+    Require(EngineOptimizations.ParseCpuOptLog(["event=init version=0.1.0 sound=on mode=cull60", "event=disabled ini=x"]).Count == 0 && EngineOptimizations.ParseCpuOptLog([]).Count == 0, "off in its ini, or no log");
+    // Read: next to a loaded module, from a log written since the install.
+    var options = Make("cpu-opt-status/sg/DCS/Config/options.lua", Lua);
+    var loader = Make("cpu-opt-status/sg/DCS/Scripts/DcsQvCull/DcsQvCull.dll", "loader"); Make("cpu-opt-status/sg/DCS/Scripts/Hooks/DcsQvCull.lua", "-- hook");
+    File.SetLastWriteTimeUtc(loader, DateTime.UtcNow.AddMinutes(-5));
+    Make("cpu-opt-status/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", "21:07:00.000 loader: starting payload active_1.dll (generation 1)\n");
+    var cpuLog = Make("cpu-opt-status/sg/DCS/Scripts/DcsQvCull/cpu-opt/DcsCpuOpt.log", "event=init version=0.1.0 sound=on mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=disabled terrain=skip(unverified_dcs_build) route=disabled zlib=disabled\n");
+    var status = EngineOptimizations.Read(options, null, false);
+    Require(status.CpuOpt.Count == 2 && status.VersionWarnings.Any(w => w.Contains("experimental CPU optimizations", StringComparison.Ordinal)), string.Join(" | ", status.VersionWarnings));
+    File.SetLastWriteTimeUtc(cpuLog, DateTime.UtcNow.AddMinutes(-10));
+    Require(EngineOptimizations.Read(options, null, false).CpuOpt.Count == 0, "a log from before the install is not this one's");
+});
+Test("The Engine page reads the cascade cache's build check and the status lines of the shader-identifying parts and the water skip", () =>
+{
+    var options = Make("engine-status-lines/sg/DCS/Config/options.lua", Lua);
+    var loader = Make("engine-status-lines/sg/DCS/Scripts/DcsQvCull/DcsQvCull.dll", "loader"); Make("engine-status-lines/sg/DCS/Scripts/Hooks/DcsQvCull.lua", "-- hook");
+    File.SetLastWriteTimeUtc(loader, DateTime.UtcNow.AddMinutes(-5));
+    const string start = "21:07:00.000 loader: starting payload active_1.dll (generation 1)\n";
+    var log = Make("engine-status-lines/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", start
+        // 2.9.32's relocation lines say "not the analysed build" while every location resolved: not a warning.
+        + "21:07:00.500 reloc: NGModel.dll is not the analysed build (0x6ae72a12, analysed 0x6acb85e4): 16 locations, 10 unchanged, 6 relocated, 0 not found\n"
+        + "21:07:01.000 cascade cache: GraphicsCore.dll is not the analysed build (SceneRender slot 1 / parseShadowMap); unavailable\n"
+        + "21:07:02.000 chain fast status: off (unknown build: DCS's terrain compute kernels were not identified; they run stock)\n"
+        + "21:07:03.000 shader fast status: off (safety: kinds 0x1 identified, no variant usable)\n"
+        + "21:07:04.000 water skip status: on\n21:07:05.000 early shaders status: partial (x)\n");
+    var status = EngineOptimizations.Read(options, null, false);
+    Require(status.VersionWarnings.Any(w => w.StartsWith("Cache distant shadows turned itself off: it does not recognise this DCS version", StringComparison.Ordinal)), "cascade cache: " + string.Join(" | ", status.Warnings));
+    Require(status.VersionWarnings.Any(w => w.StartsWith("Faster terrain and shader paths (terrain) is off: it does not recognise", StringComparison.Ordinal))
+        && status.Warnings.Any(w => w.StartsWith("Faster terrain and shader paths (shaders) turned itself off: one of its safety checks", StringComparison.Ordinal))
+        && !status.VersionWarnings.Any(w => w.Contains("shaders) ", StringComparison.Ordinal)), string.Join(" | ", status.Warnings));
+    Require(!status.Warnings.Any(w => w.Contains("Skip hidden water", StringComparison.Ordinal) || w.Contains("Skip unused effects", StringComparison.Ordinal) || w.Contains("frame timing helpers", StringComparison.Ordinal)), "on, partial and the relocation lines say nothing");
+    Require(status.VersionWarnings.Count == 2, string.Join(" | ", status.VersionWarnings));
+    // The last status line counts: a later mission load found the kernels.
+    File.AppendAllText(log, "21:09:00.000 chain fast status: on\n21:09:01.000 water skip status: off (unknown build: DCS's pass execute hook was not found; water draws as usual)\n");
+    status = EngineOptimizations.Read(options, null, false);
+    Require(!status.Warnings.Any(w => w.Contains("(terrain)", StringComparison.Ordinal)) && status.VersionWarnings.Any(w => w.StartsWith("Skip hidden water is off", StringComparison.Ordinal)), string.Join(" | ", status.Warnings));
+    // The suite's cascade phase line is not a second warning.
+    File.WriteAllText(log, start + "21:07:01.000   cascade cache: not installed (GraphicsCore not ready or another build); phase skipped\n");
+    Require(EngineOptimizations.Read(options, null, false).Warnings.Count == 0, "phase skipped line");
 });
 Test("Readiness reports elevation and write access", () =>
 {
@@ -5936,7 +6031,7 @@ Test("Every key the app writes is read by its component (scripts/written-keys.tx
         new VrProfile(), vr, vr with { Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }, vr with { FrameGen = FrameGeneration.FidelityFx },
         vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr },
         // The keys written only for a non-default value that is not a switch (all switches on leaves them out).
-        vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1" },
+        vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1", DepthBoostMinAglM = 150 },
     };
     var keys = new SortedSet<string>(StringComparer.Ordinal);
     void Add(string writer, string ini)
@@ -7550,10 +7645,13 @@ Test("Cockpit space test kit: blind orders, Part A's plan and sounds, the test m
     var bareText = Encoding.UTF8.GetString(bareBuilt["mission"]);
     Require(Balance(bareText) == 0 && bareText.Contains("\t[\"trigrules\"] = \n\t{\n\t\t[1] = \n", StringComparison.Ordinal) && bareText.Contains("\t\t[\"funcStartup\"] = \n\t\t{\n\t\t\t[1] = \"if mission.trig.conditions[1]() then mission.trig.actions[1]() end\",\n", StringComparison.Ordinal)
         && Encoding.UTF8.GetString(bareBuilt["l10n/DEFAULT/mapResource"]).Contains("[\"ResKey_CockpitSpaceTest\"] = \"cockpit_space_test.lua\"", StringComparison.Ordinal), "bare mission:\n" + bareText);
-    // A mission DCS ships (read only, when DCSVR_TEST_DCS_DIR names a DCS install): built the same way, with exactly one
-    // more MISSION START.
-    var quickStart = Environment.GetEnvironmentVariable("DCSVR_TEST_DCS_DIR") is { Length: > 0 } dcsDir ? Path.Combine(dcsDir, "Mods", "aircraft", "F-16C", "Missions", "QuickStart") : null;
+    // A mission DCS ships (read only; DCSVR_TEST_DCS_DIR names the DCS install, else the one this PC has): built the same
+    // way, with exactly one more MISSION START. Without DCS or its F-16C missions: SKIP, never a silent pass.
+    var dcsDir = Environment.GetEnvironmentVariable("DCSVR_TEST_DCS_DIR") is { Length: > 0 } named ? named
+        : new WindowsInventory().Capture().DcsExecutable is { } dcsExe ? Path.GetDirectoryName(Path.GetDirectoryName(dcsExe)) : null;
+    var quickStart = dcsDir is not null ? Path.Combine(dcsDir, "Mods", "aircraft", "F-16C", "Missions", "QuickStart") : null;
     var shipped = quickStart is not null && Directory.Exists(quickStart) ? Directory.GetFiles(quickStart, "*Cold and Dark.miz").FirstOrDefault() : null;
+    if (shipped is null) Skip(dcsDir is null ? "the shipped-mission check: no DCS install (set DCSVR_TEST_DCS_DIR)" : "the shipped-mission check: no F-16C Cold and Dark quick start in " + dcsDir);
     if (shipped is not null)
     {
         var original = Entries(File.ReadAllBytes(shipped));
@@ -8538,12 +8636,15 @@ foreach (var (name, action) in tests)
     try { action(); Console.WriteLine((skipped.Count > skips ? "SKIPPED " : "PASS ") + name); }
     catch (Exception e) { failed.Add(name); Console.WriteLine("FAIL " + name + "\n" + e); }
 }
-// Skipped tests count as passed (as before) and are listed here, each with why, so a skip is never silent. With
-// --require-all each one fails the run instead.
-Console.WriteLine($"{skipped.Count} test(s) skipped" + (skipped.Count == 0 ? "." : requireAll ? " (--require-all: each one fails this run):" : ":"));
+// A test with a skipped part counts as skipped, not passed (it does not fail the run), and each skip is listed here
+// with why, so a skip is never silent. With --require-all each one fails the run instead.
+var skippedTests = skipped.Select(s => s.Test).Distinct().Where(test => !failed.Contains(test)).ToList();
+if (skipped.Count > 0) Console.WriteLine(new string('!', 72));
+Console.WriteLine($"{tests.Count - failed.Count - skippedTests.Count} passed, {failed.Count} failed, {skippedTests.Count} SKIPPED (not run here, not passed)" + (skipped.Count == 0 ? "." : requireAll ? " (--require-all: each skip fails this run):" : ":"));
 foreach (var (test, reason) in skipped) Console.WriteLine("  SKIP " + test + ": " + reason);
-if (requireAll) failed.AddRange(skipped.Select(s => s.Test).Distinct().Where(test => !failed.Contains(test)));
-var report = new { total = tests.Count, passed = tests.Count - failed.Count, failed, requireAll, durationSeconds = timer.Elapsed.TotalSeconds, fixtureDirectory = root, skipped = skipped.Select(s => new { test = s.Test, reason = s.Reason }).ToArray() };
+if (skipped.Count > 0) Console.WriteLine(new string('!', 72));
+if (requireAll) failed.AddRange(skippedTests);
+var report = new { total = tests.Count, passed = tests.Count - failed.Count - (requireAll ? 0 : skippedTests.Count), failed, requireAll, durationSeconds = timer.Elapsed.TotalSeconds, fixtureDirectory = root, skipped = skipped.Select(s => new { test = s.Test, reason = s.Reason }).ToArray() };
 Console.WriteLine(JsonData.Serialize(report));
 // A fully passing run leaves nothing behind (each run used to add a fixture folder); a failing one keeps it to look at.
 if (failed.Count == 0) try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

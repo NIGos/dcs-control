@@ -9,12 +9,22 @@ namespace DcsVr.Core;
 /// (DriverCommandLists=0): the option to run the recorders on emulated lists can matter.</param>
 public sealed record EngineStatus(string State, string Summary, IReadOnlyList<string> Warnings, bool TimerCacheAvailable, bool TimerCacheActive,
     bool SceneHooked, bool SuiteRunning, string ModuleDirectory, string? LogPath, string? LastReport, DateTime? LastReportAt, string? LastStats,
-    bool NoDriverCommandLists = false, IReadOnlyList<string>? VersionWarnings = null)
+    bool NoDriverCommandLists = false, IReadOnlyList<string>? VersionWarnings = null, IReadOnlyList<CpuOptPart>? CpuOpt = null)
 {
     /// <summary>The warnings that say a part stayed off because it does not know this DCS build (a subset of
     /// <see cref="Warnings"/>): the Checks page repeats them, as they matter also with Engine Optimizations off.</summary>
     public IReadOnlyList<string> VersionWarnings { get; init; } = VersionWarnings ?? [];
+    /// <summary>The experimental CPU optimizations selected, as DcsCpuOpt.log says they started at the last DCS start
+    /// (<see cref="EngineOptimizations.ReadCpuOpt"/>); empty when none ran since they were installed.</summary>
+    public IReadOnlyList<CpuOptPart> CpuOpt { get; init; } = CpuOpt ?? [];
 }
+
+/// <summary>One experimental CPU optimization at the last DCS start.</summary>
+/// <param name="Name">As the Engine page names the option.</param>
+/// <param name="State">"on", "off" or "waiting" (DCS has not loaded the part it changes yet).</param>
+/// <param name="Reason">Why it is off or waiting, short; null when on.</param>
+/// <param name="UnknownBuild">Off because this DCS build is not the one it was checked on.</param>
+public sealed record CpuOptPart(string Name, string State, string? Reason, bool UnknownBuild = false);
 
 /// <summary>The module's shader warm-up (warmup.json next to its log, native/dcsqvcull/src/warmup_status.h).</summary>
 /// <param name="State">"prewarm" (stale variants rechecked, usually in the main menu) or "warming" (the scene's variants
@@ -144,12 +154,23 @@ public static class EngineOptimizations
         // the Checks page; a safety check that latched, a contained exception or a failed allocation is said on the
         // Engine page only.
         foreach (var (prefix, name) in new[] { ("model allocator:", "model data allocator"), ("triangle counter:", "statistics counter"),
-                     ("constant buffer skip:", "effect constant-buffer skip"), ("texture binds:", "texture streaming dedupe"), ("partition weights:", "culling partition by real cost"), ("frame heap:", "frame memory per thread"), ("task-queue clock:", "task queue clock cache"), ("shadow batching:", "shadow caster instancing"), ("shadow inst:", "shadow caster instancing"), ("big model pages:", "shadow caster instancing"), ("split filter", "redundant state filter"), ("shadow recorder", "multi-threaded shadow recorder"), ("gbuffer recorder", "multi-threaded G-buffer") })
+                     ("constant buffer skip:", "effect constant-buffer skip"), ("texture binds:", "texture streaming dedupe"), ("partition weights:", "culling partition by real cost"), ("frame heap:", "frame memory per thread"), ("task-queue clock:", "task queue clock cache"), ("shadow batching:", "shadow caster instancing"), ("shadow inst:", "shadow caster instancing"), ("big model pages:", "shadow caster instancing"), ("split filter", "redundant state filter"), ("shadow recorder", "multi-threaded shadow recorder"), ("gbuffer recorder", "multi-threaded G-buffer"), ("cascade cache:", "cache distant shadows") })
         {
-            var off = lines.Where(l => l.Contains(prefix, StringComparison.Ordinal) && !l.Contains("not recordable", StringComparison.Ordinal) && !l.Contains("texture classes the table refused", StringComparison.Ordinal) && !l.Contains("the driver lacks command lists", StringComparison.Ordinal) && !l.Contains("the D3D11 device lacks what the recorder needs", StringComparison.Ordinal) && !l.Contains("quad-view filter", StringComparison.Ordinal) && !l.Contains("execution identity", StringComparison.Ordinal) && (BuildMismatch(l) || l.Contains("unknown patch", StringComparison.Ordinal) || l.Contains("could not", StringComparison.Ordinal) || l.Contains("FAILED", StringComparison.Ordinal) || l.Contains("disabled for this session", StringComparison.Ordinal) || l.Contains("off for this session", StringComparison.Ordinal) || l.Contains("NOT SAFE", StringComparison.Ordinal) || l.Contains("latched", StringComparison.Ordinal) || (l.Contains("exception", StringComparison.OrdinalIgnoreCase) && l.Contains("contained", StringComparison.Ordinal)) || l.Contains("DISABLED", StringComparison.Ordinal) || l.EndsWith("; unavailable", StringComparison.Ordinal) || l.Contains("; jobs start at RenderGraph::render entry", StringComparison.Ordinal) || l.EndsWith("; off", StringComparison.Ordinal) || l.EndsWith("; skipped", StringComparison.Ordinal) || l.Contains("not installed", StringComparison.Ordinal) && !l.Contains("counters not installed", StringComparison.Ordinal))).ToList();
+            var off = lines.Where(l => l.Contains(prefix, StringComparison.Ordinal) && !l.Contains("not recordable", StringComparison.Ordinal) && !l.Contains("; phase skipped", StringComparison.Ordinal) && !l.Contains("texture classes the table refused", StringComparison.Ordinal) && !l.Contains("the driver lacks command lists", StringComparison.Ordinal) && !l.Contains("the D3D11 device lacks what the recorder needs", StringComparison.Ordinal) && !l.Contains("quad-view filter", StringComparison.Ordinal) && !l.Contains("execution identity", StringComparison.Ordinal) && (BuildMismatch(l) || l.Contains("unknown patch", StringComparison.Ordinal) || l.Contains("could not", StringComparison.Ordinal) || l.Contains("FAILED", StringComparison.Ordinal) || l.Contains("disabled for this session", StringComparison.Ordinal) || l.Contains("off for this session", StringComparison.Ordinal) || l.Contains("NOT SAFE", StringComparison.Ordinal) || l.Contains("latched", StringComparison.Ordinal) || (l.Contains("exception", StringComparison.OrdinalIgnoreCase) && l.Contains("contained", StringComparison.Ordinal)) || l.Contains("DISABLED", StringComparison.Ordinal) || l.EndsWith("; unavailable", StringComparison.Ordinal) || l.Contains("; jobs start at RenderGraph::render entry", StringComparison.Ordinal) || l.EndsWith("; off", StringComparison.Ordinal) || l.EndsWith("; skipped", StringComparison.Ordinal) || l.Contains("not installed", StringComparison.Ordinal) && !l.Contains("counters not installed", StringComparison.Ordinal))).ToList();
             var title = $"{char.ToUpperInvariant(name[0])}{name[1..]}";
             if (off.Any(BuildMismatch)) Version($"{title} turned itself off: it does not recognise this DCS version. The other optimizations still run.");
             else if (off.Count > 0) warnings.Add($"{title} turned itself off: one of its safety checks failed. The other optimizations still run.");
+        }
+        // The parts that find DCS's shaders by their output, and the water skip, write a status line when it changes
+        // ("<part> status: on | partial (...) | off (unknown build: ...) | off (safety: ...)"): the last one counts, as a
+        // mission load can find what an earlier one missed.
+        foreach (var (prefix, name) in StatusParts)
+        {
+            var status = lines.LastOrDefault(l => l.Contains(prefix + " status: ", StringComparison.Ordinal));
+            if (status is null) continue;
+            var value = status[(status.IndexOf(prefix + " status: ", StringComparison.Ordinal) + prefix.Length + 9)..].Trim();
+            if (value.StartsWith("off (unknown build", StringComparison.Ordinal)) Version($"{name} is off: it does not recognise this DCS version. DCS draws that part as usual.");
+            else if (value.StartsWith("off", StringComparison.Ordinal)) warnings.Add($"{name} turned itself off: one of its safety checks failed. DCS draws that part as usual.");
         }
         // Depth boost's dual camera finds the pilot's own aircraft through a table in NGModel.dll; a DCS build that moved it
         // leaves that matching off (the dual camera itself keeps running).
@@ -172,20 +193,84 @@ public static class EngineOptimizations
         var written = lines.FindLastIndex(l => l.Contains("report written to report_", StringComparison.Ordinal) || l.Contains("==== suite aborted", StringComparison.Ordinal));
         var running = dcsRunning && (File.Exists(Path.Combine(module, SuiteFlag)) || (started >= 0 && started > written));
         if (!loaded) return new("installed", "Installed, but DCS has not started it yet.", warnings, false, false, false, running, module, log, report, reportAt, lastStats, noLists, version);
+        var cpuOpt = ReadCpuOpt(module, installedUtc);
+        if (cpuOpt.Any(p => p.UnknownBuild))
+            Version("Some experimental CPU optimizations are off: DCS Control has not checked them on this DCS version. DCS runs that code as usual.");
         var parts = new List<string> { dcsRunning ? "Loaded in the running DCS" : "Loaded at the last DCS start" };
         if (devPayload is not null) parts.Add("developer payload " + devPayload);
         if (devIni is not null) parts.Add("developer settings " + devIni);
         if (dcsRunning && switchedOff) parts.Add("switched off in flight (press the in-flight switch again)");
         parts.Add(timerAvailable ? (timerActive || lastStats is null ? "streaming timer cache on" : "streaming timer cache off") : "streaming timer cache not available");
         parts.Add(scene ? "culling hook on" : "culling hook not seen yet");
-        return new("loaded", string.Join(" · ", parts) + ".", warnings, timerAvailable, timerActive, scene, running, module, log, report, reportAt, lastStats, noLists, version);
+        return new("loaded", string.Join(" · ", parts) + ".", warnings, timerAvailable, timerActive, scene, running, module, log, report, reportAt, lastStats, noLists, version, cpuOpt);
+    }
+
+    /// <summary>The parts with a status line (chain_fast.h, shader_fast.h, early_shaders.h, w1_water.h Status), as the
+    /// Engine page names them.</summary>
+    private static readonly (string Prefix, string Name)[] StatusParts = [("chain fast", "Faster terrain and shader paths (terrain)"), ("shader fast", "Faster terrain and shader paths (shaders)"),
+        ("early shaders", "Skip unused effects"), ("water skip", "Skip hidden water")];
+
+    private static readonly (string Key, string Name)[] CpuOptKeys = [("zlib", "Faster asset decompression"), ("terrain", "Faster terrain lookups"),
+        ("route", "Faster ground vehicle routes"), ("pacer", "Low-power frame pacing (AMD)"), ("sound", "Reduce sound update frequency")];
+
+    /// <summary>The experimental CPU optimizations at the last DCS start, from Scripts\DcsQvCull\cpu-opt\DcsCpuOpt.log
+    /// (native/dcs-cpu-opt, appended at every start): its last <c>event=init</c> line (one value per part: on, disabled,
+    /// deferred, skip(...) or err(...)), and the <c>event=terrain_init</c> / <c>route_init</c> / <c>zlib_init</c> lines
+    /// after it for the parts that waited for DCS to load their DLL. A log not written since <paramref name="installedUtc"/>
+    /// is from an earlier install: nothing. Parts not selected (disabled) are left out.</summary>
+    public static IReadOnlyList<CpuOptPart> ReadCpuOpt(string module, DateTime installedUtc)
+    {
+        var path = Path.Combine(module, ConfigurationWriters.CpuOptDirectory, ConfigurationWriters.CpuOptLog);
+        try { if (!File.Exists(path) || File.GetLastWriteTimeUtc(path) < installedUtc) return []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+        return ParseCpuOptLog(ReadShared(path) ?? []);
+    }
+
+    /// <summary><see cref="ReadCpuOpt"/> for the log's lines.</summary>
+    public static IReadOnlyList<CpuOptPart> ParseCpuOptLog(IReadOnlyList<string> lines)
+    {
+        var start = -1;
+        for (var i = lines.Count - 1; i >= 0; i--)
+            if (lines[i].StartsWith("event=init ", StringComparison.Ordinal) || lines[i].StartsWith("event=init_error", StringComparison.Ordinal) || lines[i].StartsWith("event=disabled", StringComparison.Ordinal)) { start = i; break; }
+        if (start < 0 || lines[start].StartsWith("event=disabled", StringComparison.Ordinal)) return [];
+        if (lines[start].StartsWith("event=init_error", StringComparison.Ordinal))
+            return [new("Experimental CPU optimizations", "off", "could not start. See DcsCpuOpt.log.")];
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        // A value may hold spaces (a refusal's reason): it runs to the next known key.
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(lines[start],
+                     @"(?:^| )(sound|pacer|terrain|route|zlib)=(.*?)(?= (?:version|sound|mode|max_hz|cull_div|safe_margin_m|log_interval_s|pacer|terrain|route|zlib)=|$)"))
+            values[m.Groups[1].Value] = m.Groups[2].Value.Trim();
+        for (var i = start + 1; i < lines.Count; i++)
+            foreach (var key in new[] { "terrain", "route", "zlib" })
+                if (lines[i].StartsWith("event=" + key + "_init ", StringComparison.Ordinal)) values[key] = lines[i][("event=" + key + "_init ").Length..].Trim();
+        var parts = new List<CpuOptPart>();
+        foreach (var (key, name) in CpuOptKeys)
+            if (values.TryGetValue(key, out var value) && value != "disabled") parts.Add(CpuOptState(name, value));
+        return parts;
+    }
+
+    private static CpuOptPart CpuOptState(string name, string value)
+    {
+        if (value == "deferred") return new(name, "waiting", "starts when DCS loads the part it speeds up");
+        if (value.StartsWith("skip(unverified", StringComparison.Ordinal)) return new(name, "off", "not checked on this DCS version", true);
+        if (value == "no_monitorx") return new(name, "off", "needs an AMD CPU");
+        if (value == "no_visualizer") return new(name, "off", "DCS's renderer was not loaded yet");
+        if (value.Contains("refused", StringComparison.Ordinal))
+            return new(name, "off", value.Contains("instruction pointer inside patch", StringComparison.Ordinal) ? "DCS was running that code at the time. It tries again at the next start."
+                : value.Contains("expected bytes changed", StringComparison.Ordinal) ? "another program has already changed that code"
+                : value.Contains("page protection change failed", StringComparison.Ordinal) ? "Windows did not allow the change"
+                : "another program kept it from switching on safely (an overlay or a process tool)");
+        if (value.StartsWith("skip(", StringComparison.Ordinal) || value.StartsWith("err(", StringComparison.Ordinal) || value.StartsWith("bad_", StringComparison.Ordinal))
+            return new(name, "off", "could not switch on. See DcsCpuOpt.log.");
+        return new(name, "on", null);
     }
 
     /// <summary>A module line that says the code a part patches does not look as on the DCS build it was analysed on (as
     /// opposed to a safety check that latched in flight): the Checks page's "DCS version" line.</summary>
     internal static bool BuildMismatch(string line) =>
         line.Contains("does not match", StringComparison.Ordinal) || line.Contains("unexpected bytes", StringComparison.Ordinal)
-        || line.Contains("is not an analysed build", StringComparison.Ordinal) || line.Contains("build mismatch", StringComparison.Ordinal)
+        || line.Contains("is not an analysed build", StringComparison.Ordinal) || line.Contains("is not the analysed build", StringComparison.Ordinal)
+        || line.Contains("build mismatch", StringComparison.Ordinal)
         || line.Contains("NOT hooked", StringComparison.Ordinal) || line.Contains("exports not found", StringComparison.Ordinal);
 
     /// <summary>Starts the in-game test suite: DcsQvCull checks for run_suite.flag next to its DLL every second.</summary>
@@ -210,10 +295,17 @@ public static class EngineOptimizations
         adapters.Any(a => a.Vendor == "AMD") && !adapters.Any(a => a.Vendor == "NVIDIA");
 
     /// <summary>"Multi-threading without driver support" left automatic (VrProfile.EngineRecordersEmulatedLists null) is
-    /// on: AMD-only graphics, where it was tested (Radeon RX 7900 XTX, GitHub #27). Off elsewhere, as in 0.7.0: on an
+    /// on: AMD-only graphics, where it was tested (Radeon RX 7900 XTX, GitHub #27), and Intel-only graphics (<see cref="AutoEmulatedLists"/>). Off elsewhere, as in 0.7.0: on an
     /// NVIDIA PC whose device lacks command lists it has not been tested, so the Engine page gives the advice and the
     /// pilot can turn it on. Unknown adapters: off (the option is hidden there too).</summary>
-    public static bool EmulatedListsAutoOn() => AmdOnly(GpuInfo.Adapters());
+    public static bool EmulatedListsAutoOn() => AutoEmulatedLists(GpuInfo.Adapters());
+
+    /// <summary>Automatic "Multi-threading without driver support" is on: no NVIDIA adapter and an AMD or Intel one. Intel-only
+    /// graphics count as AMD-only do: no better path exists there (on NVIDIA the fix is to give DCS the card's own lists),
+    /// the lists are the D3D11 runtime's, the same on any driver, and the module ignores the key where the driver has
+    /// command lists (the ini gets it only once a module log says DriverCommandLists=0, <see cref="EmulatedListsMatter(IReadOnlyList{GpuAdapter}, bool)"/>).</summary>
+    public static bool AutoEmulatedLists(IReadOnlyList<GpuAdapter> adapters) =>
+        AmdOnly(adapters) || (adapters.Any(a => a.Vendor == "Intel") && !adapters.Any(a => a.Vendor is "NVIDIA" or "AMD"));
 
     /// <summary>The Engine page shows "Multi-threading without driver support" only where it can matter: the GPU is AMD,
     /// or the latest module log says DriverCommandLists=0. Hidden on NVIDIA with command lists, where the module ignores

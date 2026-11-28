@@ -7,7 +7,7 @@
       "copies": [
         "native/pupil_shift/perception_shm.h"
       ],
-      "sha256": "DAB2C2C33F89961EF6CB5C59B6747FB366B8417CEA81B3717D8B4F5F3E180C6B"
+      "sha256": "E26004131F1ACCB1062FFAA47E9AC3710BA7D704D6489BF22EFC4E0B896D7BAE"
     },
     {
       "name": "dcsvr_cockpit_mask.h",

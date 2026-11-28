@@ -487,10 +487,9 @@ public sealed record VrProfile
     /// Off by default.</summary>
     public bool EngineWaterSkip { get; init; }
     [JsonIgnore] public bool UsesWaterSkip => EngineWaterSkip && EngineOptimizations;
-    /// <summary>[D3D] EarlyShaders=3 (0.7, experimental): bit 0 SSAO water skip (SSAO not computed on water pixels, where
-    /// it adds nothing: proven bit-identical) and bit 1 hot-air idle skip (the heat-haze copy and compose passes skipped
-    /// when no heat was drawn that frame: the stock picture). Small gains (about 0.23 ms on open sea, 0.02-0.08 ms for
-    /// hot air), so one switch for both. Off by default.</summary>
+    /// <summary>[DcsCpuOpt] in cpu-opt\DcsCpuOpt.ini (native/dcs-cpu-opt, Experimental CPU optimizations): ZlibInflateOpt,
+    /// TerrainLookupOpt, TransportRouteOpt, LowPowerPacer and SoundCull, each off by default. Written to the profile only
+    /// when changed (0.7.1 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineCpuOptInflate { get; init; }
     [WrittenWhenChanged] public bool EngineCpuOptTerrain { get; init; }
     [WrittenWhenChanged] public bool EngineCpuOptGroundRoutes { get; init; }
@@ -501,6 +500,10 @@ public sealed record VrProfile
     [JsonIgnore] public bool UsesCpuOpt => EngineOptimizations && (EngineCpuOptInflate || EngineCpuOptTerrain ||
         EngineCpuOptGroundRoutes || EngineCpuOptLowPowerPacer || UsesCpuOptSoundCull);
 
+    /// <summary>[D3D] EarlyShaders=3 (0.7, experimental): bit 0 SSAO water skip (SSAO not computed on water pixels, where
+    /// it adds nothing: proven bit-identical) and bit 1 hot-air idle skip (the heat-haze copy and compose passes skipped
+    /// when no heat was drawn that frame: the stock picture). Small gains (about 0.23 ms on open sea, 0.02-0.08 ms for
+    /// hot air), so one switch for both. Off by default.</summary>
     public bool EngineIdleEffectSkip { get; init; }
     [JsonIgnore] public bool UsesIdleEffectSkip => EngineIdleEffectSkip && EngineOptimizations;
     /// <summary>[Model] ShadowRecorder: the shadow cascades' draws are recorded on 8 worker threads (D3D11 deferred
@@ -622,6 +625,15 @@ public sealed record VrProfile
     /// <summary>Turns Depth boost off and on in flight ([DepthBoost] Toggle; the panel names it).</summary>
     public string DepthBoostToggleKey { get; init; } = NeuralHotkeys.DepthBoostDefault;
     public const double DepthBoostMaxMin = 1, DepthBoostMaxMax = 2, DepthBoostNearMin = 0.5, DepthBoostNearMax = 5;
+    /// <summary>[DepthBoost] MinAglM: below this height above the ground (metres) Depth boost goes back to ×1, at its usual
+    /// slow rate (no jump), and comes back above it plus a margin (25 %, at least 10 m), so a flare or a hover near it does
+    /// not breathe. 0 (the default): off. The height comes from DCS's Lua through the engine module ([Perception]
+    /// AltitudeExport=1, written with it, <see cref="UsesAltitudeGate"/>); without it (an export a server forbids) the gate
+    /// stays open. Written to the profile only when set (0.7.2 rejects unknown keys).</summary>
+    [WrittenWhenChanged] public double DepthBoostMinAglM { get; init; }
+    public const double DepthBoostMinAglMax = 3000;
+    /// <summary>Depth boost runs with its low-altitude gate: the engine module exports the height above the ground.</summary>
+    [JsonIgnore] public bool UsesAltitudeGate => UsesDepthBoost && DepthBoostMinAglM > 0;
     public const double DepthBoostRealisticMaxMax = 1.5, DepthBoostFarStartMin = 50, DepthBoostFarStartMax = 1000, DepthBoostFarFullMax = 3000;
     /// <summary>Enhanced's fixed curve: normal depth at 3 m, the full strength from 50 m.</summary>
     public const double DepthBoostEnhancedStartM = 3, DepthBoostEnhancedFullM = 50;

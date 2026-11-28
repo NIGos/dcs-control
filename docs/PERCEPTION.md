@@ -7,7 +7,7 @@ Features that work with how the eye sees rather than with how the image is rende
 
 `scripts/build-quadviews.ps1` copies both headers into the Quad Views source and builds it. `tests/perception` checks them offline.
 
-Pupil shift has its own document: [PUPIL_SHIFT.md](PUPIL_SHIFT.md). Depth boost lives in the same pupil shift OpenXR layer (`native/pupil_shift`) and shares its gaze input; Periphery stability and Far depth ([FAR_DEPTH.md](FAR_DEPTH.md)) live in the bundled Quad Views compositor. A shared Perception page in the app comes later; for now their settings are on the **Pupil shift** page.
+Pupil shift has its own document: [PUPIL_SHIFT.md](PUPIL_SHIFT.md). Depth boost lives in the same pupil shift OpenXR layer (`native/pupil_shift`) and shares its gaze input; Periphery stability and Far depth ([FAR_DEPTH.md](FAR_DEPTH.md)) live in the bundled Quad Views compositor. In the app, Pupil shift, Depth boost and Far depth are on the **Pupil shift** page; Periphery stability is on the **Foveated rendering** page.
 
 ## Periphery stability
 
@@ -167,7 +167,7 @@ Dense line patterns keep the history inside the neighbourhood's range, so there 
 ### Limits and open points
 
 - **The benefit in DCS is not measured yet.** DCS's DLSS may already remove most shimmer, and what is left may be aliasing that stays put rather than flicker. A flight A/B decides whether the feature stays. Look at an instrument and judge the canopy frame, power lines and horizon at 15 to 35°. Also check fast head turns, low-level rolls, a rotor in the periphery and night, at 2X, 3X and Auto.
-- **No in-flight switch yet.** Quad Views reads its settings at start, so an A/B needs two flights. A shared Perception switch, in the style of Pupil shift, is the planned way to compare.
+- **No in-flight key.** Its switch and strength are Live settings: with DCS running, the app writes them to Quad Views at once, so an A/B fits in one flight (toggle it on the page). There is no hotkey for it.
 - **No motion vectors, and the reprojection is rotation only.** Translation and the view changes made by Pupil shift are left to the clamp. These are small, and they happen mostly during saccades, when the filter resets anyway.
 - **Not taken into account:** brightness, the headset's luminance (not measured; 100 cd/m² is assumed) and attention (Krajancich et al. 2023: peripheral sensitivity drops while the eye works on a task). The latter is why the default strength is moderate.
 
@@ -195,9 +195,11 @@ world smaller. For realism the base IPD should be the headset's measured one (65
 app hands the layer DCS's custom IPD when one is set.
 
 The cost: while the scale is above 1 the whole world looks somewhat smaller (a larger render IPD reads as a larger
-head), and the first fraction of a second of a glance back at the instruments happens at the raised scale. It does not
-know the height above the ground yet, so keep it off for landings (the ground relief would be exaggerated during the
-flare).
+head), and the first fraction of a second of a glance back at the instruments happens at the raised scale. For
+landings, `MinAglM` (the app's *Off near the ground*, off by default) takes the scale back to ×1 below that height above
+the ground, at the path's own slow rate, and lets it return only 25 % (at least 10 m) higher; the height comes from DCS's
+Lua (`LoGetAltitudeAboveGroundLevel`) through the engine module (`[Perception] AltitudeExport`, `Local\DcsVrAltitude_v1`).
+Without it (an export a server forbids) the gate stays open, so keep Depth boost off for landings there.
 
 It is a camera-based simplification of GazeStereo3D (Kellnhofer, Didyk, Myszkowski, Hefeeda, Seidel, Matusik; ACM TOG
 35(4), 2016). GazeStereo3D remaps the disparity of a rendered image with a non-linear curve around the fixation and
@@ -384,6 +386,7 @@ loss of stability at twice the thresholds.
 | `MaxScale` | 1.25 (Realistic), 1.4 (Enhanced) | 1.0–1.5, 1.0–2.0 | 64 mm renders as 80 mm, 89.6 mm. Kim & Interrante (2017) found a 38% size change at 150 mm (×2.3). |
 | `FarStartM`, `FarFullM` | 150, 400 (Realistic); 3, 50 (Enhanced) | 1–5000, ≥ 1.1 × FarStartM | ×1 up to `FarStartM`, `MaxScale` from `FarFullM`, linear in log distance between. |
 | `NearM` | 1.5 m | 0.5–5 | Cockpit below, outside beyond twice this. Vergence cannot do better (see accuracy). |
+| `MinAglM` | 0 (off) | 0–3000 | Below this height above the ground the scale goes back to ×1 (the path's rate); back above it plus 25 % (at least 10 m). Needs the engine's `[Perception] AltitudeExport=1`. |
 | `UpMmPerS` | 5 | 0.5–20 | At the nearest cockpit content (0.5 m) the disparity changes by 34 arcmin/s, twice the shift threshold: the paper's recommended ×2. At fixation (far) it is far below every threshold. 1 → 1.4 at 64 mm takes 5.1 s. A strict ×1 would be 2.6 mm/s. |
 | `DownMmPerS` | 40 | 5–100 | About 15× the threshold at 0.5 m: probably visible. The trade-off is deliberate: a small world in the cockpit is worse than a visible return. 1.4 → 1 in 0.64 s. |
 | `SaccadeStepMm` | 4 | 0–10 | Hidden by saccadic suppression; GazeStereo3D found changes timed to saccades less stable with real tracker latency, so the saccade is a bonus, not the mechanism. |
@@ -396,12 +399,12 @@ loss of stability at twice the thresholds.
 Deviations from the design study (`feature_disparity` study): `NearM` is 1.5 m instead of 3 m; the study's `FarM`
 smoothstep over 3–30 m became the two modes' log ramps on the scene depth (3–50 m Enhanced, 150–400 m Realistic);
 the study's peripheral multiplier is folded into `UpMmPerS`; the 90 mm render-IPD clamp of the study is not used (it was
-the sanity range of DCS's custom IPD input; the scale's own range 1–2 applies); `MinAglM` is not implemented (no
-altitude source yet).
+the sanity range of DCS's custom IPD input; the scale's own range 1–2 applies); `MinAglM` is a gate with a
+hysteresis on the height above the ground (above), not a fade over a height band.
 
-The app writes `Enabled`, `Toggle`, `Mode`, `MaxScale`, `FarStartM`, `FarFullM` and `NearM` from the profile
+The app writes `Enabled`, `Toggle`, `Mode`, `MaxScale`, `FarStartM`, `FarFullM`, `NearM` and `MinAglM` from the profile
 (`DepthBoost`, `DepthBoostToggleKey`, `DepthBoostMode`, `DepthBoostRealisticMax` or `DepthBoostMax`,
-`DepthBoostFarStartM`/`DepthBoostFarFullM` for Realistic, 3/50 for Enhanced, `DepthBoostNearM`) and the rates at their
+`DepthBoostFarStartM`/`DepthBoostFarFullM` for Realistic, 3/50 for Enhanced, `DepthBoostNearM`, `DepthBoostMinAglM`) and the rates at their
 defaults; the rates can be tuned in the deployed ini while DCS runs (re-read about once a second). It also writes
 `[Perception] FixationDepth=1` in `DcsQvCull.ini` (`VrProfile.UsesFixationDepth`), which turns on the engine module's
 depth sampling; without Engine Optimizations the module runs in its Perception-only mode.
@@ -550,10 +553,10 @@ scales the IPD, which moves the near field a lot and a far aircraft by less than
 engine contract and the offline measurements are in [FAR_DEPTH.md](FAR_DEPTH.md).
 
 Status: built into the bundled Quad Views (`dcsvr_far_depth=1`, off by default). It runs only with the engine module's
-depth of both focus views, which DcsQvCull does not push yet, and by default also with the engine's overlay coverage
-(HUD and canopy glass). Until then the compositor waits: the in-headset panel can read "waiting for engine" from
+depth of both focus views (DcsQvCull's `FarDepthExport`, live since 0.5.8), and by default also with the engine's overlay
+coverage (HUD and canopy glass). Without them the compositor waits: the in-headset panel can read "waiting for engine" from
 `DcsVr_QuadViewsDisparityStatus`. Off, or without depth, the composition is the one without Far depth, bit for bit (tested
-on the DLL's own shader). Not flown.
+on the DLL's own shader). Flown only with the F-16 HUD capture checked (FAR_DEPTH.md).
 
 It shares this page's gaze record and saccade detector: the gain changes only during saccades, blinks and scene cuts
 (the same `DcsVr_QuadViewsTemporalReset` counter Periphery stability uses).

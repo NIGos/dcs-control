@@ -1578,6 +1578,15 @@ void IdentTick(uint32_t mask) {
   g_fpLive = true;
 }
 
+// The status line DCS Control's Engine page reads (EngineOptimizations.cs, "<part> status: on | partial (...) |
+// off (unknown build: ...) | off (safety: ...)"): written when it changes, the last one counts.
+void Status(const char* text) {
+  static std::string last;
+  if (last == text) return;
+  last = text;
+  Log("chain fast status: %s", text);
+}
+
 // Worker thread, every second. mask = [D3D] ChainFast (0 = off).
 void Apply(uint32_t mask) {
   mask &= (1u << kKinds) - 1;
@@ -1597,6 +1606,7 @@ void Apply(uint32_t mask) {
   if (!InstallCreate()) {
     if (!logged) Log("chain fast: not installed: %s", g_why.c_str());
     logged = true;
+    Status(("off (safety: not installed, " + g_why + ")").c_str());
     return;
   }
   if (!logged) {
@@ -1613,6 +1623,21 @@ void Apply(uint32_t mask) {
   if (active != lastActive) {
     lastActive = active;
     LogCounters("state");
+  }
+  {
+    const uint32_t found = KindsWithPair() & mask;
+    char b[200];
+    if (active == static_cast<int>(mask)) {
+      Status("on");
+    } else if (g_identDone && !g_identOn.load()) {  // the bind-time identification is over: what it found stays
+      if (!found)
+        snprintf(b, sizeof(b), "off (unknown build: DCS's terrain compute kernels were not identified; they run stock)");
+      else if (!active)
+        snprintf(b, sizeof(b), "off (safety: kinds 0x%x identified, no variant usable)", found);
+      else
+        snprintf(b, sizeof(b), "partial (kinds 0x%x of 0x%x on, the others run stock)", static_cast<unsigned>(active), mask);
+      Status(b);
+    }
   }
   // Load-order diagnostics, once the bind window is full (or every 60 s while kernels are missing).
   static ULONGLONG lastDiag = 0;

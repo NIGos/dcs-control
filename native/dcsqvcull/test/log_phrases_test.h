@@ -110,6 +110,18 @@ void Run() {
       {"audio: CPU budget: at most <n> sounds now (... over budget)",
        "\"audio: CPU budget: at most %u sounds now (%.1f%% of the last second's blocks over budget)\""},
       {"audio: <id> not found (<why>), inside audio: off (...)", "\"%s not found (%s)\""},
+      // The Engine page's status lines (EngineOptimizations.cs StatusParts): "<part> status: on | partial (...) |
+      // off (unknown build: ...) | off (safety: ...)".
+      {"chain fast status: ", "Log(\"chain fast status: %s\", text)"},
+      {"shader fast status: ", "Log(\"shader fast status: %s\", text)"},
+      {"early shaders status: ", "Log(\"early shaders status: %s\", text)"},
+      {"water skip status: ", "Log(\"water skip status: %s\", text)"},
+      {"status: off (unknown build", "\"off (unknown build: DCS's terrain compute kernels were not identified"},
+      {"status: off (safety", "\"off (safety: kinds 0x%x identified, no variant usable)\""},
+      // The cascade cache's build check and latch (EngineOptimizations.cs "cascade cache:" prefix, BuildMismatch).
+      {"cascade cache: ... is not the analysed build ...; unavailable",
+       "\"cascade cache: GraphicsCore.dll is not the analysed build (SceneRender slot 1 / parseShadowMap); unavailable\""},
+      {"cascade cache: ...; off for this session", "\"cascade cache: %s; off for this session\""},
   };
   int missing = 0;
   for (const Phrase& p : phrases)

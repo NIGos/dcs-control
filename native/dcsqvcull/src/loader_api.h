@@ -62,6 +62,12 @@ using DcsQvPayloadGLoadWantedFn = int (*)();
 using DcsQvPayloadAudioWantedFn = int (*)();
 using DcsQvPayloadAudioAircraftFn = void (*)(const char* typeName);
 using DcsQvPayloadAudioStateFn = void (*)(double canopy, int canopySource, int inside);
+// Optional exports (Depth boost's low-altitude gate, altitude_export.h), behind the loader's Lua callbacks DcsQvCull_Agl
+// and DcsQvCull_AglWanted. Any thread; lock-free.
+//   Agl: the ownship's height above the ground in metres (Export.LoGetAltitudeAboveGroundLevel()).
+//   AglWanted: nonzero while [Perception] AltitudeExport is on (else the hook makes no Export call for it).
+using DcsQvPayloadAglFn = void (*)(double aglM);
+using DcsQvPayloadAglWantedFn = int (*)();
 
 // Loader export (R90): void DcsQvCull_LogAt(const char* line, const SYSTEMTIME* st) appends one line stamped with
 // st (the time the payload's asynchronous log path took the line; nullptr = now). Payloads find it in the module

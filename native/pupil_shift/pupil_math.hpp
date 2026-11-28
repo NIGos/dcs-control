@@ -928,6 +928,27 @@ private:
 
 // The largest scale the settings allow: max_scale (1..2), capped so that the return to 1 at down_mm_per_s takes at
 // most recover_ms (GazeStereo3D's quick-recovery guarantee).
+// Depth boost's low-altitude gate ([DepthBoost] MinAglM, PERCEPTION.md): below MinAglM above the ground the scale's
+// target is x1, reached at the path's own rate (no pop); it comes back only above MinAglM plus the hysteresis
+// (max(10 m, 25 % of MinAglM)), so a flare or a hover near the threshold does not breathe. Without a height (never one:
+// the engine not exporting it, the export forbidden in multiplayer) the gate stays open, as before; a height that stops
+// coming (DCS paused) keeps the last state.
+class AglGate {
+public:
+    // True while the boost must go to x1. min_agl_m <= 0 (or not finite): the gate is off and always open.
+    bool update(float min_agl_m, bool have_height, float agl_m) {
+        if (!(min_agl_m > 0.0f) || !std::isfinite(min_agl_m)) return low_ = false;
+        if (!have_height || !std::isfinite(agl_m)) return low_;
+        if (agl_m < min_agl_m) low_ = true;
+        else if (agl_m > release_m(min_agl_m)) low_ = false;
+        return low_;
+    }
+    bool low() const { return low_; }
+    static float release_m(float min_agl_m) { return min_agl_m + std::max(10.0f, 0.25f * min_agl_m); }
+private:
+    bool low_ = false;
+};
+
 inline float depth_boost_cap(const DepthBoostSettings& s, float base_mm) {
     const float max_scale = std::clamp(std::isfinite(s.max_scale) ? s.max_scale : 1.0f, 1.0f, 2.0f);
     if (!(base_mm > 1.0f) || !(s.down_mm_per_s > 0) || !(s.recover_ms > 0)) return 1.0f;

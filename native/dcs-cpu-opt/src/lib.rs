@@ -48,7 +48,7 @@ unsafe fn write_guarded_patch<const N: usize, const M: usize>(
     Err(format!("{reason}, thread_id={}, status=0x{:08x}", failure.thread, failure.error))
 }
 
-// Expected first 15 bytes of ed_sound.dll!SND_process (DCS 2.9.31.29434, SHA-256 dc52bc85...)
+// Expected first 15 bytes of ed_sound.dll!SND_process (first read on DCS 2.9.31.29434; the build check pins DCS
 // 0x180004980: MOV [RSP+0x08], RBX  (48 89 5c 24 08)
 // 0x180004985: MOV [RSP+0x10], RBP  (48 89 6c 24 10)
 // 0x18000498a: MOV [RSP+0x18], RSI  (48 89 74 24 18)
@@ -70,7 +70,7 @@ const EXPECTED_UPDATE_SRC_PROLOGUE: [u8; 15] = [
     0x0f, 0x29, 0x74, 0x24, 0x40,
 ];
 
-// Context struct layout (verified from SND_process in DCS 2.9.31.29434)
+// Context struct layout (verified from SND_process in DCS 2.9.31.29434; the same RVAs and layout on 2.9.32.30490)
 const CTX_STRIDE: usize = 0x388;
 const CTX_LISTENER_X: usize = 0x08;       // f64
 const CTX_LISTENER_Z: usize = 0x18;       // f64
@@ -280,7 +280,7 @@ unsafe fn resolve_from_snd_process(
     })
 }
 
-// Expected 38-byte frame-sync spin loop in Visualizer.dll (RVA 0xba8c0..0xba8e6 in 2.9.31.29434):
+// Expected 38-byte frame-sync spin loop in Visualizer.dll (RVA 0xba8c0..0xba8e6 in 2.9.31.29434, 0xbac30 in 2.9.32.30490):
 //   cmp byte ptr [rbx], dil; je +0x21; mov rcx, [rbp+0x38]; test rcx, rcx; je +0x08;
 //   mov rax, [rcx]; call [rax+0x10]; jmp +0x06; pause x4; mov eax, [rbx+0x4]; nop;
 //   cmp esi, eax; jae -0x26
@@ -717,7 +717,7 @@ extern "C" fn hook_terrain_lookup(self_ptr: *mut u8, target_val: u64) {
 // Transport.dll!FUN_1800a1600 closest-point-on-route optimization (v0.6.0)
 // ============================================================================
 //
-// In DCS 2.9.31.29434, Transport.dll!FUN_1800a1600 (RVA 0xa1600, identical on
+// In DCS 2.9.31.29434 and 2.9.32.30490 (the build check pins Transport.dll 0x6afebf8b), Transport.dll!FUN_1800a1600 (RVA 0xa1600, identical on
 // client and dedicated server) finds the closest point on a ground vehicle's
 // polyline route (std::vector<PathNode>, stride 0x38 = 56 bytes) starting from
 // std::upper_bound(start_s). Stock code linearly scans every remaining segment
@@ -1931,10 +1931,29 @@ pub extern "C" fn DcsCpuOpt_Shutdown(_lua_state: *mut c_void) -> i32 {
     0
 }
 
+/// A test against the real DCS binaries that cannot run here: said on stderr and, when DCSC_CPU_OPT_SKIP_LOG names a
+/// file, appended to it, so scripts/build-dcs-cpu-opt.ps1 lists it as SKIP (not a silent pass).
 #[cfg(test)]
-fn test_dcs_file(name: &str) -> Option<Vec<u16>> {
+fn test_skip(test: &str, why: &str) {
+    eprintln!("SKIP {test}: {why}");
+    if let Some(log) = std::env::var_os("DCSC_CPU_OPT_SKIP_LOG") {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log) {
+            // One write per line: the tests run in parallel and each appends its own.
+            let _ = f.write_all(format!("{test}: {why}\n").as_bytes());
+        }
+    }
+}
+
+/// The DCS install's bin\<name> (DCSC_CPU_OPT_DCS = the install folder; the build script sets it from the app's
+/// draft or the Steam / registry install), or None after a SKIP when there is none.
+#[cfg(test)]
+fn test_dcs_file(test: &str, name: &str) -> Option<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
-    let root = PathBuf::from(std::env::var_os("DCSC_CPU_OPT_DCS")?);
+    let Some(root) = std::env::var_os("DCSC_CPU_OPT_DCS") else {
+        test_skip(test, "no DCS install (DCSC_CPU_OPT_DCS not set)");
+        return None;
+    };
+    let root = PathBuf::from(root);
     let path = root.join("bin").join(name);
     assert!(path.is_file(), "Missing DCS test binary: {}", path.display());
     Some(path.as_os_str().encode_wide().chain([0]).collect())
@@ -1954,12 +1973,15 @@ mod tests {
 
     #[test]
     fn resolve_real_ed_sound_dll() {
-        let Some(path) = test_dcs_file("ed_sound.dll") else { return };
+        let Some(path) = test_dcs_file("resolve_real_ed_sound_dll", "ed_sound.dll") else { return };
         unsafe {
             let hmod = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES);
             assert!(!hmod.is_null(), "LoadLibraryExA failed for ed_sound.dll");
             let base = hmod as usize;
-            let image_size = verified_image_size(base, 0x6ae7205a, 0xd0c4000).expect("unverified audio test build");
+            let Some(image_size) = verified_image_size(base, 0x6ae7205a, 0xd0c4000) else {
+                FreeLibrary(hmod);
+                return test_skip("resolve_real_ed_sound_dll", "the installed ed_sound.dll is not the build this part was checked on");
+            };
             let snd = GetProcAddress(hmod, b"SND_process\0".as_ptr()) as usize;
             assert!(snd > base, "SND_process export not found");
 
@@ -1980,7 +2002,7 @@ mod tests {
 
     #[test]
     fn find_real_visualizer_spin_loop() {
-        let Some(path) = test_dcs_file("Visualizer.dll") else { return };
+        let Some(path) = test_dcs_file("find_real_visualizer_spin_loop", "Visualizer.dll") else { return };
         unsafe {
             let hmod = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES);
             assert!(!hmod.is_null(), "LoadLibraryExA failed for Visualizer.dll");
@@ -2076,13 +2098,16 @@ mod tests {
 
     #[test]
     fn find_real_terrain_lookup_fn() {
-        let Some(path) = test_dcs_file("edterrain4.dll") else { return };
+        let Some(path) = test_dcs_file("find_real_terrain_lookup_fn", "edterrain4.dll") else { return };
         unsafe {
             // Loading edterrain4 unpacks its code before the scan.
             let module = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), 0x1100);
             assert!(!module.is_null(), "LoadLibraryExW failed for edterrain4.dll");
             let base = module as usize;
-            let size = verified_image_size(base, 0x6ae721cb, 0x14c2000).expect("unverified terrain test build");
+            let Some(size) = verified_image_size(base, 0x6ae721cb, 0x14c2000) else {
+                FreeLibrary(module);
+                return test_skip("find_real_terrain_lookup_fn", "the installed edterrain4.dll is not the build this part was checked on");
+            };
             let result = find_terrain_lookup_fn(base, size);
             FreeLibrary(module);
             let (lookup, insert) = result.expect("terrain lookup signatures");
@@ -2092,12 +2117,15 @@ mod tests {
 
     #[test]
     fn find_real_transport_route_fn() {
-        let Some(path) = test_dcs_file("Transport.dll") else { return };
+        let Some(path) = test_dcs_file("find_real_transport_route_fn", "Transport.dll") else { return };
         unsafe {
             let hmod = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES);
             assert!(!hmod.is_null(), "LoadLibraryExA failed for Transport.dll");
             let base = hmod as usize;
-            let image_size = verified_image_size(base, 0x6afebf8b, 0x367000).expect("unverified transport test build");
+            let Some(image_size) = verified_image_size(base, 0x6afebf8b, 0x367000) else {
+                FreeLibrary(hmod);
+                return test_skip("find_real_transport_route_fn", "the installed Transport.dll is not the build this part was checked on");
+            };
             let addr = find_transport_route_fn(base, image_size)
                 .expect("find_transport_route_fn failed");
             assert_eq!(addr - base, 0xa1600, "Transport route RVA");

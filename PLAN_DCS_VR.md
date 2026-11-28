@@ -1,5 +1,7 @@
 # DCS VR on Pimax Super Micro OLED: feasibility and development plan
 
+> **Historical record.** The plan of October 2026 for the 0.2-0.4 previews, kept as it was written; it no longer describes the app. For the current features see the [user guide](docs/USER_GUIDE.md) and the [release notes](docs/RELEASE_NOTES.md).
+
 Research date: 2 October 2026. The objective is to combine VR frame generation, DLSS 5, and foveated rendering in DCS, with selectable original Pimax and Sboys routes, an installer, a GUI, and diagnostics.
 
 The 0.2 preview implements an experimental three-way integration using a local Cheeky focus-pair adapter, software Quad Views composition, and stereo OFXR. The original Pimax and Sboys routes share that composition path. Configuration and source-level routing have been tested offline. A working three-way rendering session in DCS has not been established; stereo synchronization, real resources, moving focus views, neural appearance and synthetic frame timing still require headset evidence.

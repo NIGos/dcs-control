@@ -43,6 +43,6 @@ int wmain(int argc, wchar_t** argv) {
   TestModelLayout();
   sigscan_test::RunAll();
   reloc_test::RunAll();
-  printf("%d passed, %d failed (sigscan and reloc)\n", sigscan_test::g_pass, sigscan_test::g_fail);
+  printf("%d passed, %d failed, %d skipped (sigscan and reloc)\n", sigscan_test::g_pass, sigscan_test::g_fail, sigscan_test::g_skip);
   return sigscan_test::g_fail ? 1 : 0;
 }

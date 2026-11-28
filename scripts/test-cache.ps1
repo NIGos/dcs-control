@@ -22,9 +22,13 @@ function Get-NativeTestFingerprint([string]$Build, [string[]]$Sources, [string]$
         try { $file.FullName.Substring($file.FullName.IndexOf('\', 3)) + ' ' + [Convert]::ToHexString($sha.ComputeHash($stream)) } finally { $stream.Dispose() }
     })
     $lines += @(Get-ChildItem env: | Where-Object { Test-NativeTestEnvironmentName $_.Name } | Sort-Object Name | ForEach-Object { "env $($_.Name)=$($_.Value)" })
-    # DCS's files: size and time are enough to see an update (hashing them would take longer than some test runs).
+    # DCS's DLLs by content (about 0.5 GB, a second or two): a DCS update runs the tests again even when Steam or the
+    # updater kept the files' sizes and times.
     foreach ($bin in (Get-DcsBinsForTests)) {
-        $lines += @(Get-ChildItem -LiteralPath $bin -File -Filter '*.dll' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { "dcs $($_.Name) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" })
+        $lines += @(Get-ChildItem -LiteralPath $bin -File -Filter '*.dll' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+            $stream = [IO.File]::Open($_.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try { "dcs $($_.Name) $([Convert]::ToHexString($sha.ComputeHash($stream)))" } finally { $stream.Dispose() }
+        })
     }
     return [Convert]::ToHexString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))))
 }
@@ -36,11 +40,17 @@ function Test-NativeTestEnvironmentName([string]$Name) {
     foreach ($pattern in 'QV_*', 'DCSVR_*', 'DCSQV_*', 'PUPIL_*', '*_ONLY') { if ($Name -like $pattern) { return $true } }
     return $false
 }
-# Where the tests find DCS (native/dcsqvcull/test/dcs_install.h): DCS_BIN or DCS_ROOT, Steam libraries, the registry.
+# Where the tests find DCS (native/dcsqvcull/test/dcs_install.h): DCS_BIN or DCS_ROOT, the DCS the app is set to
+# (its draft.json), Steam libraries, the registry.
 function Get-DcsBinsForTests {
     $bins = @()
     if ($env:DCS_BIN) { $bins += $env:DCS_BIN }
     if ($env:DCS_ROOT) { $bins += (Join-Path $env:DCS_ROOT 'bin') }
+    $draft = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DcsControl/draft.json'
+    if (Test-Path -LiteralPath $draft) {
+        try { $exe = (Get-Content -LiteralPath $draft -Raw | ConvertFrom-Json).dcs } catch { $exe = $null }
+        if ($exe -is [string] -and $exe) { $bins += (Split-Path -Parent $exe) }
+    }
     $steam = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
     if ($steam -and (Test-Path -LiteralPath (Join-Path $steam 'steamapps/libraryfolders.vdf'))) {
         foreach ($match in [regex]::Matches((Get-Content -LiteralPath (Join-Path $steam 'steamapps/libraryfolders.vdf') -Raw), '"path"\s+"([^"]+)"')) {
@@ -52,6 +62,15 @@ function Get-DcsBinsForTests {
         if ($path) { $bins += (Join-Path $path 'bin') }
     }
     return @($bins | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -Unique)
+}
+# The DCS install the tests against DCS's own files read (a folder with bin\NGModel.dll), or $null with a loud warning:
+# those tests then SKIP, and a release built on a PC without DCS says so. The DCS_BIN / DCS_ROOT the caller set win.
+function Get-DcsInstallForTests([string]$Component) {
+    foreach ($bin in (Get-DcsBinsForTests)) {
+        if (Test-Path -LiteralPath (Join-Path $bin 'NGModel.dll')) { return (Split-Path -Parent ([IO.Path]::TrimEndingDirectorySeparator($bin))) }
+    }
+    Write-Warning "NO DCS INSTALL FOUND: $Component's tests against DCS's own binaries do not run on this PC (they report SKIP). Set DCS_ROOT to test against them."
+    return $null
 }
 function Test-NativeTestsCurrent([string]$Build, [string]$Fingerprint) {
     if ($env:DCSC_FORCE_TESTS -eq '1') { return $false }

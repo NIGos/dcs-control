@@ -676,7 +676,7 @@ const usesFarDepth = p => Boolean(p.farDepth && !p.desktop && quad(p));
 /** The recorders can run on emulated command lists (a recorder is on), and do (VrProfile.UsesRecordersEmulatedLists). */
 const emulatedListsCan = p => Boolean(p.engineOptimizations && (p.engineShadowRecorder || p.engineGBufferRecorder));
 /** Multi-threading without driver support is on: the pilot's choice, or automatic (null) on AMD-only graphics (VrProfile.RecordersEmulatedListsOn). */
-const emulatedListsOn = p => p.engineRecordersEmulatedLists ?? Boolean(typeof state === 'object' && state?.gpu?.amdOnly);
+const emulatedListsOn = p => p.engineRecordersEmulatedLists ?? Boolean(typeof state === 'object' && (state?.gpu?.autoEmulatedLists ?? state?.gpu?.amdOnly));
 const usesRecordersEmulatedLists = p => Boolean(emulatedListsOn(p) && emulatedListsCan(p));
 // </uses-rules>
 const coverageOwned = p => quad(p) || stereoCheeky(p);
@@ -880,10 +880,10 @@ function buildFields() {
   const engine = p => p.engineOptimizations;
   c = card('engineControls','Engine Optimizations',['Reduce CPU overhead while preserving image quality.','In a CPU-limited VR test at a busy airfield, frame rates rose by about 50–60%.']);
   field(c,'engineOptimizations','Enable Engine Optimizations',['Applies to every DCS launch, including Steam and desktop shortcuts.', 'The module runs from Saved Games. Back to stock DCS removes it. Tested in single player on DCS 2.9.32.30490 for Steam.'],'toggle');
-  // [Model] RecordersEmulatedLists, automatic: on for AMD-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
+  // [Model] RecordersEmulatedLists, automatic: on for AMD-only or Intel-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
   // Shown only where it can matter (EngineOptimizations.ShowsEmulatedListsOption): an AMD-only PC or a module log with DriverCommandLists=0.
   // With driver command lists the module ignores it. Read when DCS starts, so not live.
-  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Uses Windows-emulated command lists for multi-threaded G-buffer and shadows on unsupported drivers.', 'Enabled by default on AMD graphics and tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
+  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Uses Windows-emulated command lists for multi-threaded G-buffer and shadows on unsupported drivers.', 'On by default with AMD or Intel graphics. Tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
   // The parts, biggest measured gain first, folded: all on is the tested set.
   // The fold counts like the Engine row on the Overview: the terrain prefetch fix is one more part when it skips repeats.
   more = disclosure(c,'Individual optimizations','Toggle each optimization separately for troubleshooting.',p => `${ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0)} of ${ENGINE_PARTS.length + 1} on`);
@@ -914,8 +914,10 @@ function buildFields() {
     'toggle',null,engine,'',null,null,cpuOptNeeds);
   field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Available on DCS 2.9.32.30490 for Steam. Other builds use the standard route search.'],
     'toggle',null,engine,'',null,null,cpuOptNeeds);
+  // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
+  const amdCpu = () => state?.gpu?.amdCpu !== false;
   field(cpuOpt,'engineCpuOptLowPowerPacer','Low-power frame pacing (AMD)',['Lets supported AMD CPUs idle briefly while waiting for a frame.', 'Other CPUs use standard pacing.'],
-    'toggle',null,engine,'',null,null,cpuOptNeeds);
+    'toggle',null,p => engine(p) && amdCpu(),'',null,null,p => !engine(p) ? cpuOptNeeds : 'Needs an AMD CPU.');
   field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Available on DCS 2.9.32.30490 for Steam.'],
     'toggle',null,p => engine(p) && !p.binauralAudio,'',null,null,
     p => !engine(p) ? cpuOptNeeds : ['3D headphone audio takes priority.','binauralAudio']);
@@ -969,7 +971,7 @@ function buildFields() {
   const enhancedMode = p => p.depthBoostMode === 'Enhanced';
   c = card('depthControls','<span class="tag">EXPERIMENTAL</span> Depth boost','Increases perceived depth outside the cockpit. Requires eye tracking.');
   needsNote(c,'depthNeeds');
-  field(c,'depthBoost','Depth boost',['Adds depth to the view outside the cockpit. Requires eye tracking.', 'Cockpit displays, lighting and the HUD are unchanged. Turn this off for landings.'],'toggle',null,p => !vdRoute(p));
+  field(c,'depthBoost','Depth boost',['Adds depth to the view outside the cockpit. Requires eye tracking.', 'Cockpit displays, lighting and the HUD are unchanged. For landings, set Off near the ground under Advanced.'],'toggle',null,p => !vdRoute(p));
   segmented(field(c,'depthBoostMode','Mode','Realistic adds depth beyond 150 m. Enhanced starts at 3 m and makes the outside world look smaller.','select',[['Realistic','Realistic (recommended)'],['Enhanced','Enhanced: more depth, not realistic']],depth),{Realistic:'Realistic',Enhanced:'Enhanced'});
   field(c,'depthBoostRealisticMax','Strength','Sets maximum depth boost at long distances.','number',[1,1.5,.05],realistic,'×',enhancedMode);
   field(c,'depthBoostMax','Strength','Sets maximum depth boost from 50 m.','number',[1,2,.05],enhanced,'×',p => !enhancedMode(p));
@@ -977,6 +979,8 @@ function buildFields() {
   field(more,'depthBoostFarStartM','Start distance','Distance at which depth boost begins.','number',[50,1000,10],realistic,'m',enhancedMode);
   field(more,'depthBoostFarFullM','Full-strength distance','Distance at which depth boost reaches full strength.','number',[60,3000,10],realistic,'m',enhancedMode);
   field(more,'depthBoostNearM','Cockpit distance','Looking closer than this keeps the previous depth boost for the outside view.','number',[.5,5,.1],depth,'m');
+  // [DepthBoost] MinAglM with the engine's height above the ground ([Perception] AltitudeExport): 0 is off.
+  field(more,'depthBoostMinAglM','Off near the ground','Below this height above the ground, depth boost fades out smoothly. Useful for landings. 0 is off.','number',[0,3000,10],depth,'m');
   field(more,'ownAircraftTrueDepth','Own aircraft at true depth','Keeps other seats and crew stations at their real distance.','toggle',null,depth);
   // Far depth (docs/FAR_DEPTH.md): bundled Quad Views shifts each eye's image with the depth the engine module measures.
   c = card('farDepthControls','<span class="tag">EXPERIMENTAL</span> Far depth',['Increases perceived depth for distant aircraft, ships and terrain.','Applies from 50 m to 2 km, with or without Depth boost or eye tracking.']);
@@ -1285,6 +1289,9 @@ function renderEngine() {
   const s = engineStatus, box = $('engineStatus'); if (!box) return;
   if (!s) { box.innerHTML = '<p class="fine">Select the DCS settings file on the DCS &amp; headset page first.</p>'; return; }
   const report = s.lastReport ? `<dt>Last test report</dt><dd>${escape(new Date(s.lastReportAt).toLocaleString('en-GB'))}</dd>` : '';
+  // The experimental CPU optimizations at the last DCS start (DcsCpuOpt.log, EngineOptimizations.ReadCpuOpt).
+  const CPU_STATE = {on: 'On', off: 'Off', waiting: 'Waiting'};
+  const cpuOpt = (s.cpuOpt || []).map(p => `<dt>${escape(p.name)}</dt><dd class="cpu-opt-${escape(p.state)}">${escape(CPU_STATE[p.state] || p.state)}${p.reason ? ': ' + escape(p.reason) : ''}</dd>`).join('');
   // Depth boost, Visual realism, Far depth, frame generation or 3D headphone audio alone installs the module too, with none of the
   // optimizations (its Perception-only mode; VrProfile.UsesEngineModule, EngineModuleRequired).
   const moduleUsed = Boolean(profile && (profile.engineOptimizations || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)));
@@ -1299,7 +1306,7 @@ function renderEngine() {
   box.innerHTML = devNote + `<div class="engine-state ${escape(s.state)}"><b>${escape(ENGINE_STATE[s.state] || s.state)}</b><span>${escape(s.summary)}</span></div>${pending}${perceptionOnly}`
     + s.warnings.map(w => `<p class="pimax-note warn">${escape(w)}</p>`).join('')
     + (s.suiteRunning ? '<p class="pimax-note">The test suite is running in DCS. Keep the view still (in VR, keep the headset on); it takes about 7 minutes.</p>' : '')
-    + `<dl class="pimax-values">${report}</dl>` + shaderRows();
+    + `<dl class="pimax-values">${cpuOpt}${report}</dl>` + shaderRows();
   $('engineSuite').disabled = busy || s.state !== 'loaded' || s.suiteRunning || !profile?.engineOptimizations;
   $('engineReport').disabled = busy || !s.lastReport;
   $('engineLog').disabled = busy || !s.logPath;
