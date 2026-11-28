@@ -218,6 +218,78 @@ void ResetResolver(bool force) {
   for (auto& b : reloc::g_state.base) b = nullptr;
 }
 
+// DCS 2.9.32.30490: not the analysed build (hook_sigs.h stays at 2.9.31: tools/gen_hook_sigs.py refuses 2.9.32, whose
+// NGModel recompiled ModelMaterialMT::drawShadow and ::submit; the payload resolves 2.9.32 by scanning, reloc.h and
+// ng_build.h). Its modules by PE stamp, and where tools/dcs_patch_check.py (an independent resolver, in Python) finds
+// the locations that moved; every other location is at its recorded RVA.
+struct BuildStamp {
+  const wchar_t* module;
+  uint32_t stamp;
+};
+constexpr BuildStamp k2932[] = {{L"NGModel.dll", 0x6ae72a12}, {L"edCore.dll", 0x6ae72047}, {L"dx11backend.dll", 0x6ae720bd},
+                                {L"Visualizer.dll", 0x6afec037}, {L"animator.dll", 0x6ae721ab}, {L"GraphicsCore.dll", 0x6ae7209b}};
+struct Moved {
+  hooksig::Id id;
+  uint32_t rva;
+};
+constexpr Moved k2932Moved[] = {
+    {hooksig::NG_SceneRenderable_render_triCounterAdd, 0x446a1}, {hooksig::NG_ShadowMapRenderable_vtbl, 0x59838},
+    {hooksig::NG_ShadowMapRenderable_render, 0x44710},          {hooksig::NG_ModelMaterialMT_vtbl, 0x59300},
+    {hooksig::NG_ModelMaterialMT_drawShadow, 0x177e0},          {hooksig::NG_ModelMaterialMT_submit, 0x131f0},
+    {hooksig::GC_CascadeShadowPass_execute, 0xa6eb0},           {hooksig::VIS_GraphSceneObject_vtbl, 0x23bf18}};
+
+// True when the mapped modules are DCS 2.9.32's and its checks ran (false: another build, the caller skips).
+bool TestScannedBuild() {
+  for (const auto& m : hooksig::kModules) {
+    const BuildStamp* known = nullptr;
+    for (const auto& b : k2932) known = !wcscmp(b.module, m.name) ? &b : known;
+    const uint8_t* base = MappedBase(m.name);
+    if (!known || !base || sigscan::NtHeaders(base)->FileHeader.TimeDateStamp != known->stamp) return false;
+  }
+  const reloc::Table t = reloc::Generated();
+  const auto expected = [&](size_t i) {
+    for (const auto& m : k2932Moved)
+      if (static_cast<size_t>(m.id) == i) return m.rva;
+    return t.locs[i].rva;
+  };
+  std::vector<uint32_t> found(t.count);
+  int bad = 0;
+  for (size_t i = 0; i < t.count; ++i) {
+    const char* why = nullptr;
+    found[i] = Resolve(MappedBase(hooksig::kModules[t.locs[i].module].name), t, i, &why);
+    if (!found[i] || found[i] != expected(i)) {
+      printf("  %s: 0x%x (%s), expected 0x%x\n", t.locs[i].id, found[i], why ? why : "", expected(i));
+      ++bad;
+    }
+  }
+  Check(bad == 0, "dcs 2.9.32: every hook_sigs.h location found by scanning, where dcs_patch_check.py finds it");
+  bad = 0;
+  for (size_t k = 0; k < t.hashCount; ++k) {
+    const hooksig::Hash& h = t.hashes[k];
+    const hooksig::Loc& l = t.locs[h.loc];
+    const uint32_t at = found[h.loc];
+    // As the payload checks it: the range in recorded coordinates, the table's hash at the found RVA (masked where
+    // only addresses moved; drawShadow, which 2.9.32 recompiled, by ng_build.h inside HashIn).
+    if (!at || !reloc::HashIn(MappedBase(hooksig::kModules[l.module].name), t, h.loc, at, l.rva + h.at,
+                              l.rva + h.at + h.len, h.hash)) {
+      printf("  %s +%d: FNV check fails at 0x%x\n", l.id, h.at, at);
+      ++bad;
+    }
+  }
+  ngb::g_build.store(ngb::k2931);  // HashIn picked the 2.9.32 layout for drawShadow
+  Check(bad == 0, "dcs 2.9.32: every FNV check holds at the found RVA (masked where only addresses moved)");
+  // The payload API takes the scan path on this build and gives the same RVAs.
+  ResetResolver(false);
+  bad = 0;
+  for (size_t i = 0; i < hooksig::kCount; ++i) {
+    const auto id = static_cast<hooksig::Id>(i);
+    bad += reloc::Rva(id) != expected(i) || !reloc::Scanned(id);
+  }
+  Check(bad == 0, "dcs 2.9.32 api: not the analysed build, every RVA by scanning");
+  ResetResolver(false);
+  return true;
+}
+
 void TestDcs() {
   wchar_t dir[MAX_PATH] = {};
   if (!GetEnvironmentVariableW(L"DCS_BIN", dir, MAX_PATH)) {
@@ -232,7 +304,8 @@ void TestDcs() {
   for (size_t mi = 0; mi < reloc::kModuleCount; ++mi)
     analysed &= reloc::IsAnalysedBuild(MappedBase(hooksig::kModules[mi].name), static_cast<uint8_t>(mi));
   if (!analysed) {
-    sigscan_test::Skip("reloc dcs: not the analysed build (run tools/gen_hook_sigs.py after extract_manifest.py)");
+    if (!TestScannedBuild())
+      sigscan_test::Skip("reloc dcs: not the analysed build (run tools/gen_hook_sigs.py after extract_manifest.py)");
     return;
   }
   // Resolution itself (no fast path): every location at its recorded RVA,

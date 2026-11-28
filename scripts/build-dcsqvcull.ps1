@@ -33,7 +33,9 @@ $testEnvironment = [ordered]@{
 }
 # The DCS install the tests against DCS's binaries read (reloc dcs, the hook signatures, shaders): passed explicitly, so
 # none of them passes without running; none on this PC is said loudly (they SKIP).
+# The sigscan / reloc runner reads DCS_BIN only (test/sigscan_test.h, test/reloc_test.h): a caller's DCS_ROOT names it too.
 if (-not $env:DCS_BIN -and -not $env:DCS_ROOT -and ($dcsInstall = Get-DcsInstallForTests 'DcsQvCull')) { $testEnvironment['DCS_BIN'] = Join-Path $dcsInstall 'bin' }
+elseif (-not $env:DCS_BIN -and $env:DCS_ROOT -and $env:DCS_ROOT -ne 'none') { $testEnvironment['DCS_BIN'] = Join-Path $env:DCS_ROOT 'bin' }
 $callerEnvironment = @{}
 foreach ($name in @($testEnvironment.Keys)) {
     $callerEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)

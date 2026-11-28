@@ -248,19 +248,21 @@ void TestDcs() {
     return;
   }
   const uint8_t* base = sigscan::ImageBase(m);
-  // Expectations of the analysed builds (tools/hooks_manifest.json): 0x6aae1e68 and 0x6acb85e4 (DCS 2.9.30 hotfix and
-  // 2.9.31, R147) have every RVA below in the same place.
+  // Expectations of the builds checked here: 0x6aae1e68 and 0x6acb85e4 (DCS 2.9.30 hotfix and 2.9.31, R147, the
+  // analysed build of tools/hooks_manifest.json) have every RVA below in the same place; 0x6ae72a12 (DCS 2.9.32.30490,
+  // which the payload resolves by scanning) moved ModelMaterialMT's vtable by 0x10 (tools/dcs_patch_check.py).
   const uint32_t stamp = sigscan::NtHeaders(base)->FileHeader.TimeDateStamp;
-  if (stamp != 0x6aae1e68 && stamp != 0x6acb85e4) {
-    Skip("dcs: NGModel.dll is not the analysed build (run tools/dcs_patch_check.py instead)");
+  if (stamp != 0x6aae1e68 && stamp != 0x6acb85e4 && stamp != 0x6ae72a12) {
+    Skip("dcs: NGModel.dll is not a build checked here (run tools/dcs_patch_check.py instead)");
     FreeLibrary(m);
     return;
   }
+  const uint32_t modelMatVtbl = stamp == 0x6ae72a12 ? 0x59300 : 0x592f0;
   int n = -1;
   void** vt = sigscan::FindVtable(m, ".?AVStructBufferManager@model@@", 0, false, &n);
   Check(vt == reinterpret_cast<void* const*>(base + 0x58650) && n == 1, "dcs: StructBufferManager vtable by RTTI");
   vt = sigscan::FindVtable(m, ".?AVModelMaterialMT@model@@", 0, false, &n);
-  Check(vt == reinterpret_cast<void* const*>(base + 0x592f0) && n == 1, "dcs: ModelMaterialMT vtable by RTTI");
+  Check(vt == reinterpret_cast<void* const*>(base + modelMatVtbl) && n == 1, "dcs: ModelMaterialMT vtable by RTTI");
   // NG.StructBufferManager.scan and the big-pages immediate (manifest signatures).
   uint8_t* scan = sigscan::FindUnique(
       m, "48 89 5C 24 08 48 89 6C 24 18 48 89 74 24 20 57 41 54 41 55 41 56 41 57 48 83 EC 50 41 8B E8", 0, &n);
