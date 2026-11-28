@@ -3304,8 +3304,16 @@ bool HelmetSwapRaw(void** vec) {
     ipd += ax[k] * ax[k];
   }
   ipd = std::sqrt(ipd);
-  if (!(ipd > 0.03 && ipd < 0.2)) return false;
-  for (double& a : ax) a /= ipd;
+  // Only a same-frame pair measures, so only it must look like two eyes. A mixed pair (view 1's G-buffer pass: this
+  // frame's left eye, the previous frame's right one) is 1.1 m apart at 50 m/s: refusing it here left the right
+  // periphery view's helmet at the true eye (live 2026-11-28: the AH-64D's monocle ring 250 px beside its glass).
+  // Such a pass only names the instances and uses their anchors; its distances are not used.
+  if (FreshEyes() && !(ipd > 0.03 && ipd < 0.2)) return false;
+  if (ipd > 1e-6) {
+    for (double& a : ax) a /= ipd;
+  } else {
+    ax[0] = 1, ax[1] = ax[2] = 0;
+  }
   // Pass 1: each helmet instance's item nearest the eye midpoint.
   struct Near {
     const void* key;
@@ -3688,6 +3696,63 @@ void ResetOwnship() {
   InitOwnVtbl();
 }
 
+// Other model instances near the eyes in view 0's world vector (locked): whether stores, pylons and pods are models of
+// their own (they then join the group through the scene graph) or items of the airframe's instance (then they already
+// follow it). Counted from this frame's left eye (view 0's world pass follows its cockpit upload), within kOwnNearDist.
+constexpr double kOwnNearDist = 12.0;
+std::atomic<uint32_t> g_ownNearLast{0}, g_ownNearMax{0}, g_ownItemsLast{0};
+int g_ownNearTraced = 0;
+void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
+  const double* eye = g_dcsEye[0];
+  struct Inst {
+    const void* key;
+    double d;
+    const uint8_t* mat;
+  };
+  Inst nearInst[32];
+  int nn = 0;
+  uint32_t own = 0;
+  for (uint8_t** p = b; p < e; ++p) {
+    const uint8_t* r = *p;
+    if (!r || IsSwitchEntry(r) || *reinterpret_cast<void* const*>(r) != srVt) continue;
+    const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
+    if (!item) continue;
+    const void* key = *reinterpret_cast<void* const*>(item + 0x18);
+    if (!key) continue;
+    if (key == g_own.key) {
+      ++own;
+      continue;
+    }
+    double o[3];
+    if (!ItemOriginRaw(item, o)) continue;
+    double d2 = 0;
+    for (int k = 0; k < 3; ++k) d2 += (o[k] - eye[k]) * (o[k] - eye[k]);
+    const double d = std::sqrt(d2);
+    if (d > kOwnNearDist) continue;
+    int f = -1;
+    for (int k = 0; k < nn; ++k)
+      if (nearInst[k].key == key) f = k;
+    if (f < 0 && nn < 32) nearInst[nn++] = Inst{key, d, *reinterpret_cast<const uint8_t* const*>(item + 0x10)};
+    else if (f >= 0 && d < nearInst[f].d) nearInst[f].d = d;
+  }
+  g_ownNearLast.store(static_cast<uint32_t>(nn), std::memory_order_relaxed);
+  g_ownItemsLast.store(own, std::memory_order_relaxed);
+  if (static_cast<uint32_t>(nn) > g_ownNearMax.load(std::memory_order_relaxed))
+    g_ownNearMax.store(static_cast<uint32_t>(nn), std::memory_order_relaxed);
+  if (g_logLeft.load(std::memory_order_relaxed) > 0 && g_ownNearTraced < 12) {
+    ++g_ownNearTraced;
+    std::string list;
+    for (int k = 0; k < nn && k < 16; ++k) {
+      char path[96] = "?";
+      if (nearInst[k].mat) ModelPathRaw(nearInst[k].mat, path, sizeof(path));
+      char one[160];
+      snprintf(one, sizeof(one), " %s %.1f m;", path, nearInst[k].d);
+      list += one;
+    }
+    TraceLine("ownship near: frame %llu view 0: airframe items %u, other model instances within %.0f m: %d%s",
+              static_cast<unsigned long long>(g_frame), own, kOwnNearDist, nn, list.c_str());
+  }
+}
 // Lock step (view 0's world G-buffer vector, once per frame). Pure in its inputs except the globals it updates.
 void OwnLockStepRaw(void** vec) {
   auto** b = static_cast<uint8_t**>(vec[0]);
@@ -3697,7 +3762,8 @@ void OwnLockStepRaw(void** vec) {
   if (!srVt) return;
   double mid[3];
   for (int k = 0; k < 3; ++k) mid[k] = 0.5 * (g_dcsEye[0][k] + g_dcsEye[1][k]);
-  if (g_own.key) {  // locked: only whether it is still there
+  if (g_own.key) {  // locked: whether it is still there, and the other model instances near the eyes
+    OwnNearCount(b, e, srVt);
     bool seen = false;
     for (uint8_t** p = b; p < e && !seen; ++p) {
       const uint8_t* r = *p;
@@ -6475,7 +6541,8 @@ void LogStats() {
       "unused %llu, idle switches %llu; switch-ins %llu, of a struct not bound at VS b7 then %llu (the bound one "
       "switched instead %llu); unlocks by a mission or slot event %llu, after a scene cut %llu; mounted models "
       "(scene graph) %s: last group %u, largest %u, recorded observations %llu (airframe node from DCS's layout %llu), "
-      "groups over the cap (root alone) %llu, asked with an older frame heap %llu",
+      "groups over the cap (root alone) %llu, asked with an older frame heap %llu; view 0 near the eyes: airframe items "
+      "%u, other model instances within 12 m %u (largest %u)",
       g_cfgOwnship.load() == 2 ? "stage 2" : g_cfgOwnship.load() ? "stage 1" : "off", g_ownLocked.load() ? "locked " : "not locked",
       g_ownLocked.load() ? g_own.path : "", g_ownLocked.load() ? "" : "", u(g_ownPasses), u(g_ownFwdPasses),
       u(g_ownItems), u(g_ownSwitches), u(g_ownNoSrc), u(g_ownFromCockpit), u(g_ownReupload), u(g_ownTail), u(g_ownLocks),
@@ -6485,7 +6552,8 @@ void LogStats() {
       u(gbrec::g_own2FbWhy[gbrec::kOwnFbKey]), u(gbrec::g_own2NoKey), u(g_own2Unused), u(g_ownSwitchIdle),
       u(gbrec::g_ownSwIn), u(gbrec::g_ownSwBoundDiff), u(g_ownSwRetarget), u(g_ownEventUnlocks), u(g_ownCutUnlocks),
       ownattach::g_enabled.load() ? "on" : "off", ownattach::g_lastCount.load(), ownattach::g_maxCount.load(),
-      u(ownattach::g_records), u(ownattach::g_rootByLayout), u(ownattach::g_capped), u(ownattach::g_staleEpoch));
+      u(ownattach::g_records), u(ownattach::g_rootByLayout), u(ownattach::g_capped), u(ownattach::g_staleEpoch),
+      g_ownItemsLast.load(), g_ownNearLast.load(), g_ownNearMax.load());
   Log("cockpit ipd: overlay MVPs %s: effect uploads examined %llu = patched %llu (%llu matrices, %llu with a "
       "refused one too) + observed %llu + no MVP of the view's camera %llu + only refused matrices %llu + restore "
       "full %llu + too big %llu; sub %llu; matrices refused %llu, patched far (> 100 km) %llu; overlay passes with "

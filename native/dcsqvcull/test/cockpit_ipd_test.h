@@ -3953,6 +3953,16 @@ void TestPipeline() {
     eyes(false, -0.33);
     const bool movingRoot = helmetPass(hList[1]) && ck::g_helmetLastAnchor.load() == 1;
     const bool movingGlass = helmetPass(hList[5]);
+    // View 1's G-buffer pass: this frame's left eye with the previous frame's right eye, 1.1 m apart at 50 m/s. It
+    // was refused as no pair of eyes (live 2026-11-28: the monocle ring at the true eye in the right periphery view).
+    ck::g_dcsEyeFrame[0] = ck::g_frame;
+    ck::g_dcsEyeFrame[1] = ck::g_frame - 1;
+    for (int k = 0; k < 3; ++k) {
+      ck::g_dcsEye[0][k] = savedEye[0][k];
+      ck::g_dcsEye[1][k] = savedEye[1][k] - 1.1 * ck::g_dcsFwd[k];
+    }
+    const bool mixedRoot = helmetPass(hList[1]) && ck::g_helmetLastAnchor.load() == 1;
+    const bool mixedOther = !helmetPass(hList[4]);
     ck::g_frame += 500;
     eyes(false, -2.8);
     const bool kept = helmetPass(hList[5]);
@@ -3981,6 +3991,8 @@ void TestPipeline() {
           "drops the anchor");
     const double fwdNorm = std::sqrt(ck::g_dcsFwd[0] * ck::g_dcsFwd[0] + ck::g_dcsFwd[1] * ck::g_dcsFwd[1] +
                                      ck::g_dcsFwd[2] * ck::g_dcsFwd[2]);
+    Check(mixedRoot && mixedOther, "cockpit ipd helmet: a mixed eye pair (this frame's left, the previous frame's "
+                                   "right eye, 1.1 m apart) still switches the anchored helmet and never another one");
     Check(movingRoot && movingGlass && std::fabs(fwdNorm - 1) < 1e-3,
           "cockpit ipd helmet: in flight (the previous frame's eyes 0.33 m behind) the monocle keeps DCS's right eye "
           "in the passes without a same-frame eye pair");
@@ -4211,7 +4223,15 @@ void TestPipeline() {
                                leftTotal == static_cast<size_t>(oListN) && leftItems >= 2 &&
                                leftLights == 0;
       printf("     (fake lights known %d; left-at-DCS count %zu of %zu)\n", lightsKnown, leftItems, leftTotal);
-      Check(lightsKnown && leftCounted, "cockpit ipd ownship trace: NGModel's fake-light materials are recognised by "
+      ck::OwnNearCount(static_cast<uint8_t**>(left[0]), static_cast<uint8_t**>(left[1]), ck::SrVtbl());
+      const bool nearCounted = ck::g_ownItemsLast.load() == leftItems &&
+                               ck::g_ownNearLast.load() <= static_cast<uint32_t>(leftTotal - leftItems) &&
+                               ck::g_ownNearMax.load() >= ck::g_ownNearLast.load();
+      printf("     (near the eyes: airframe items %u, other instances %u)\n", ck::g_ownItemsLast.load(),
+             ck::g_ownNearLast.load());
+      Check(nearCounted, "cockpit ipd ownship: the lock step counts the airframe's items and the other model instances "
+                         "near the eyes in view 0's world vector");
+      Check(lightsKnown && leftCounted,"cockpit ipd ownship trace: NGModel's fake-light materials are recognised by "
                                         "RTTI, and a pass's ownship-group items are counted");
       Check(decalMoved && mirrorKept && names,
             "cockpit ipd ownship: the world's TransparentDecalPass draws the ownship group from the true eye like its "
