@@ -109,14 +109,255 @@ void Record(uint64_t epoch, const void* key, const Ancestry& ancestry) {
   ReleaseSRWLockExclusive(&g_lock);
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Rigid-follow matching: the fallback for stores the scene graph does not tie to the airframe (live 2026-11-28, F-16C:
+// the 370 gal tank is a model of its own whose parent chain never reaches the airframe's node). Generic for every
+// loadout and aircraft: a model joins the ownship group when its transform stays fixed relative to the airframe while
+// the airframe moves, and every one of its items lies within the airframe's radius. Pure (no DCS memory): the render
+// thread feeds one frame of observations from view 0's world vector (OwnNearCount) and publishes the joined keys.
+//  - Reference: up to kRefs items of the airframe (spread apart), each frame the first one that is still rigid with
+//    another (a moving flap, canopy or gear leg is never the reference); no rigid pair: nothing is decided.
+//  - Radius: the largest distance of an airframe item from the airframe's centre seen so far, plus kRadiusMargin.
+//    A wingman in close formation is a separate airframe beyond it (and its far items are, whatever its nearest one).
+//  - Evidence: only frames in which the airframe moved (kMoveMin / kTurnMin) count; parked, everything near looks
+//    rigid. kJoinFrames consecutive rigid moving frames join; kLeaveMisses non-rigid (or out of radius) frames leave (a
+//    released store falls away within a few frames); a key unseen for kForgetFrames is forgotten (a freed slot).
+//  - Reused slot: a key that turns up elsewhere is not rigid with its last relative pose: it leaves, starts over.
+//  - Only the items in view count: a model seen once with an item beyond the radius (a wingman whose far wing was out
+//    of view in the other frames, a released store falling away) is excluded until it is forgotten.
+//  - Cost: one pass over the frame's observations, at most kKeys tracked keys, linear lookups.
+struct RigidXf {
+  double r[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};  // rows: the model's axes in world space
+  double p[3] = {};
+};
+struct RigidObs {
+  const void* key = nullptr;  // the model instance ([item+0x18])
+  uint64_t id = 0;            // the item within it (material and mesh): stable across frames
+  RigidXf xf;
+};
+class RigidTracker {
+ public:
+  static constexpr int kKeys = 64, kRefs = 3;
+  static constexpr int kJoinFrames = 20, kLeaveMisses = 3, kForgetFrames = 90;
+  static constexpr double kPosTol = 0.02, kRotTol = 0.01;      // m, matrix element (about 0.6 deg)
+  static constexpr double kMoveMin = 0.005, kTurnMin = 0.0005;  // per frame: m, matrix element
+  static constexpr double kRadiusMargin = 1.5, kRadiusMin = 3.0, kRadiusMax = 25.0;
+  uint64_t joins = 0, leaves = 0, skipped = 0;
+
+  void Reset() { *this = RigidTracker{}; }
+  double Radius() const { return radius_; }
+  bool IsJoined(const void* key) const {
+    for (int i = 0; i < n_; ++i)
+      if (e_[i].key == key) return e_[i].joined;
+    return false;
+  }
+  int Joined(const void** out, int max) const {
+    int n = 0;
+    for (int i = 0; i < n_ && n < max; ++i)
+      if (e_[i].joined) out[n++] = e_[i].key;
+    return n;
+  }
+
+  void Frame(uint64_t frame, const RigidObs* root, int nRoot, const RigidObs* other, int nOther) {
+    if (!nRoot) return;
+    if (!refN_) PickRefs(root, nRoot);
+    const RigidObs* ref[kRefs] = {};
+    for (int k = 0; k < refN_; ++k)
+      for (int i = 0; i < nRoot && !ref[k]; ++i)
+        if (root[i].id == refId_[k]) ref[k] = &root[i];
+    // The frame's reference: a reference item still rigid with another one since the last frame.
+    int f = -1;
+    bool measured = false;
+    for (int a = 0; a < refN_ && f < 0; ++a) {
+      if (!ref[a]) continue;
+      for (int b = 0; b < refN_; ++b) {
+        if (b == a || !ref[b] || !refHave_[a][b]) continue;
+        measured = true;
+        if (Rigid(refRel_[a][b], Rel(ref[a]->xf, ref[b]->xf))) {
+          f = a;
+          break;
+        }
+      }
+    }
+    for (int a = 0; a < refN_; ++a)
+      for (int b = 0; b < refN_; ++b)
+        if (a != b && ref[a] && ref[b]) refRel_[a][b] = Rel(ref[a]->xf, ref[b]->xf), refHave_[a][b] = true;
+    if (f < 0) {
+      if (measured) ++skipped;  // every reference moved against the others: no decision this frame
+      for (int a = 0; a < refN_ && !measured; ++a)
+        if (ref[a]) lastRef_ = ref[a]->xf, lastRefId_ = refId_[a];
+      return;
+    }
+    const RigidXf& F = ref[f]->xf;
+    // The airframe's centre (its items' mean origin): the radius and the stores' extent are measured from it.
+    double c[3] = {};
+    for (int i = 0; i < nRoot; ++i)
+      for (int k = 0; k < 3; ++k) c[k] += root[i].xf.p[k] / nRoot;
+    double extent = 0;
+    for (int i = 0; i < nRoot; ++i) extent = std::max(extent, Dist(root[i].xf.p, c));
+    radius_ = std::max(radius_, std::clamp(extent + kRadiusMargin, kRadiusMin, kRadiusMax));
+    const bool moved = lastRefId_ == refId_[f] &&
+                       (Dist(F.p, lastRef_.p) > kMoveMin || RotDiff(F.r, lastRef_.r) > kTurnMin);
+    lastRef_ = F;
+    lastRefId_ = refId_[f];
+    // Per key: its farthest item from the reference, and its tracked item's pose relative to the reference.
+    for (int i = 0; i < n_; ++i) e_[i].extent = -1, e_[i].hasNow = false;
+    for (int i = 0; i < nOther; ++i) {
+      const RigidObs& o = other[i];
+      if (!o.key || o.key == root[0].key) continue;
+      Entry* e = Find(o.key, true);
+      if (!e) continue;
+      if (!e->id) e->id = o.id;
+      e->extent = std::max(e->extent, Dist(o.xf.p, c));
+      if (o.id == e->id && !e->hasNow) e->now = Rel(F, o.xf), e->hasNow = true;
+    }
+    for (int i = 0; i < n_; ++i) {
+      Entry& e = e_[i];
+      if (e.extent < 0) continue;  // not seen this frame
+      e.seen = frame;
+      const bool inside = e.extent <= radius_;
+      const bool hadLast = e.hasLast;
+      bool rigid = false;
+      if (inside && e.hasNow && hadLast) rigid = Rigid(e.last, e.now);
+      if (e.hasNow) e.last = e.now, e.hasLast = true;
+      if (!inside) {  // sticky: a model ever seen reaching beyond the radius never joins, and leaves at once
+        e.outside = true;
+        if (e.joined) Leave(e);
+      }
+      if (!inside || (e.hasNow && hadLast && !rigid)) {
+        e.streak = 0;
+        if (e.joined && ++e.misses >= kLeaveMisses) Leave(e);
+      } else if (rigid) {
+        e.misses = 0;
+        if (!e.joined && !e.outside && moved && ++e.streak >= kJoinFrames) {
+          e.joined = true;
+          ++joins;
+        }
+      }
+    }
+    // Forget keys not seen for a while (a freed model instance; its pointer may come back as another model).
+    for (int i = 0; i < n_;) {
+      if (frame > e_[i].seen + kForgetFrames) {
+        if (e_[i].joined) ++leaves;
+        e_[i] = e_[--n_];
+      } else {
+        ++i;
+      }
+    }
+  }
+
+  static RigidXf Rel(const RigidXf& ref, const RigidXf& x) {  // x expressed in ref's frame
+    RigidXf r;
+    double ax[3][3];
+    for (int i = 0; i < 3; ++i) {
+      const double n = std::sqrt(ref.r[i][0] * ref.r[i][0] + ref.r[i][1] * ref.r[i][1] + ref.r[i][2] * ref.r[i][2]);
+      for (int k = 0; k < 3; ++k) ax[i][k] = n > 1e-9 ? ref.r[i][k] / n : 0;
+    }
+    for (int i = 0; i < 3; ++i) {
+      r.p[i] = 0;
+      for (int k = 0; k < 3; ++k) r.p[i] += ax[i][k] * (x.p[k] - ref.p[k]);
+      const double n = std::sqrt(x.r[i][0] * x.r[i][0] + x.r[i][1] * x.r[i][1] + x.r[i][2] * x.r[i][2]);
+      for (int j = 0; j < 3; ++j) {
+        r.r[i][j] = 0;
+        for (int k = 0; k < 3; ++k) r.r[i][j] += (n > 1e-9 ? x.r[i][k] / n : 0) * ax[j][k];
+      }
+    }
+    return r;
+  }
+
+ private:
+  struct Entry {
+    const void* key = nullptr;
+    uint64_t id = 0, seen = 0;
+    RigidXf last, now;
+    bool hasLast = false, hasNow = false, joined = false, outside = false;
+    int streak = 0, misses = 0;
+    double extent = -1;
+  };
+  Entry e_[kKeys];
+  int n_ = 0;
+  uint64_t refId_[kRefs] = {};
+  int refN_ = 0;
+  RigidXf refRel_[kRefs][kRefs];
+  bool refHave_[kRefs][kRefs] = {};
+  RigidXf lastRef_;
+  uint64_t lastRefId_ = 0;
+  double radius_ = 0;
+
+  static double Dist(const double a[3], const double b[3]) {
+    return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+  }
+  static double RotDiff(const double a[3][3], const double b[3][3]) {
+    double m = 0;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) m = std::max(m, std::fabs(a[i][j] - b[i][j]));
+    return m;
+  }
+  static bool Rigid(const RigidXf& a, const RigidXf& b) {
+    return Dist(a.p, b.p) < kPosTol && RotDiff(a.r, b.r) < kRotTol;
+  }
+  void PickRefs(const RigidObs* root, int n) {
+    // The first item, then the item farthest from the chosen ones (a spread of the airframe), distinct ids.
+    refId_[refN_++] = root[0].id;
+    while (refN_ < kRefs) {
+      int best = -1;
+      double bestD = 0.5;
+      for (int i = 0; i < n; ++i) {
+        bool used = false;
+        for (int k = 0; k < refN_; ++k) used = used || root[i].id == refId_[k];
+        if (used) continue;
+        double d = 1e18;
+        for (int k = 0; k < refN_; ++k)
+          for (int j = 0; j < n; ++j)
+            if (root[j].id == refId_[k]) d = std::min(d, Dist(root[i].xf.p, root[j].xf.p));
+        if (d > bestD) bestD = d, best = i;
+      }
+      if (best < 0) break;
+      refId_[refN_++] = root[best].id;
+    }
+  }
+  Entry* Find(const void* key, bool add) {
+    for (int i = 0; i < n_; ++i)
+      if (e_[i].key == key) return &e_[i];
+    if (!add || n_ == kKeys) return nullptr;
+    e_[n_] = Entry{};
+    e_[n_].key = key;
+    return &e_[n_++];
+  }
+  void Leave(Entry& e) {
+    e.joined = false;
+    e.streak = 0;
+    e.misses = 0;
+    ++leaves;
+  }
+};
+
+// The joined keys for the watched root, published by the render thread once per frame (lock step) under g_lock.
+const void* g_rigidRoot = nullptr;
+const void* g_rigidKeys[RigidTracker::kKeys] = {};
+int g_rigidCount = 0;
+std::atomic<uint32_t> g_rigidLast{0}, g_rigidMax{0};
+void PublishRigid(const void* root, const void* const* keys, int n) {
+  AcquireSRWLockExclusive(&g_lock);
+  g_rigidRoot = root;
+  g_rigidCount = std::min(n, RigidTracker::kKeys);
+  for (int i = 0; i < g_rigidCount; ++i) g_rigidKeys[i] = keys[i];
+  ReleaseSRWLockExclusive(&g_lock);
+  g_rigidLast.store(static_cast<uint32_t>(g_rigidCount), std::memory_order_relaxed);
+  if (static_cast<uint32_t>(g_rigidCount) > g_rigidMax.load(std::memory_order_relaxed))
+    g_rigidMax.store(static_cast<uint32_t>(g_rigidCount), std::memory_order_relaxed);
+}
+
 Group ForRoot(const void* root) {
   Group group{root};
-  if (!root || !g_enabled.load(std::memory_order_relaxed)) return group;
+  if (!root) return group;
+  const bool graph = g_enabled.load(std::memory_order_relaxed);
   bool capped = false;
   AcquireSRWLockShared(&g_lock);
   if (g_linkedCount && g_epoch != g_frameHeapGen.load(std::memory_order_acquire))
     g_staleEpoch.fetch_add(1, std::memory_order_relaxed);
-  if (!g_overflow && g_linkedCount && g_epoch == g_frameHeapGen.load(std::memory_order_acquire)) {
+  if (graph && !g_overflow && g_linkedCount && g_epoch == g_frameHeapGen.load(std::memory_order_acquire)) {
     const size_t rootSlot = FindSlot(root, g_epoch);
     if (rootSlot < kMaxDrawKeys && g_entries[rootSlot].epoch == g_epoch && !g_entries[rootSlot].ambiguous) {
       const void* node = g_entries[rootSlot].ancestry.node;
@@ -135,6 +376,20 @@ Group ForRoot(const void* root) {
       }
     }
   }
+  // The rigid-follow keys of this root (stores the scene graph does not parent), each once.
+  if (!capped && g_rigidRoot == root)
+    for (int i = 0; i < g_rigidCount; ++i) {
+      const void* key = g_rigidKeys[i];
+      if (!key || key == root || std::find(group.children, group.children + group.count, key) !=
+                                     group.children + group.count)
+        continue;
+      if (group.count == kMaxOwnKeys) {
+        group.count = 0;
+        capped = true;
+        break;
+      }
+      group.children[group.count++] = key;
+    }
   ReleaseSRWLockShared(&g_lock);
   if (capped) g_capped.fetch_add(1, std::memory_order_relaxed);
   const auto n = static_cast<uint32_t>(group.count);
@@ -210,16 +465,84 @@ bool ReadAncestry(void* instance, Ancestry* result) {
   }
 }
 
-// Parse thread: one model instance's observation for the watched root. The root publishes its node; another model
-// is recorded only when the root's node is among its parents or its key was recorded as a member before.
 // Every class of DCS 2.9.32 that derives from both viObjectNode and Graphics::ModelInstance has the ModelInstance base
 // 48 bytes after the viObjectNode one (RTTI of edObjects, Terrain, Transport, Weapons, WeaponsBase, WeaponBlocks,
 // Visualizer and animator_logic: lLandObject, viMovingObject, woCar, wMissileOnPilon, ... at 0 / 48;
 // CrewMemberAttachmentNode at 152 / 200). A root whose class has no readable RTTI takes its node from that layout: it
 // is used only as the value children's RTTI-checked parent chains must contain, so a wrong guess matches nothing.
 constexpr ptrdiff_t kNodeToModel = 48;
+bool ReadVt(const void* instance, const void** vt) {
+  __try {
+    *vt = *static_cast<void* const*>(instance);
+    return *vt != nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+// Diagnostics (CockpitTrueIpdLog): the airframe's instance and its scene-graph chain, and for up to kProbes model
+// instances the render thread names (other models near the eyes) their instance, vtable, viObjectNode adjustment and
+// full parent chain with each parent's vtable. Filled by the parse threads, read under g_diagLock.
+constexpr int kProbes = 8;
+struct Diag {
+  const void* key = nullptr;
+  const void* inst = nullptr;
+  const void* vt = nullptr;
+  ptrdiff_t adj = kNoNode;
+  const void* node = nullptr;
+  const void* parents[kMaxParents] = {};
+  const void* parentVt[kMaxParents] = {};
+  int count = 0;
+  bool chainOk = false;  // the parent walk ended normally (null parent or depth limit), no fault
+  uint64_t epoch = 0;
+};
+SRWLOCK g_diagLock = SRWLOCK_INIT;
+std::atomic<bool> g_diagOn{false};
+std::atomic<const void*> g_probeKeys[kProbes] = {};
+Diag g_probeOut[kProbes];
+Diag g_rootDiag;
+void ChainOf(const void* node, Diag* d) {
+  auto parent = g_parent.load(std::memory_order_relaxed);
+  d->node = node;
+  d->count = 0;
+  d->chainOk = false;
+  if (!parent || !node) return;
+  __try {
+    for (const void* p = parent(node); p && d->count < static_cast<int>(kMaxParents); p = parent(p)) {
+      d->parents[d->count] = p;
+      d->parentVt[d->count] = *static_cast<void* const*>(p);
+      ++d->count;
+    }
+    d->chainOk = true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+void DiagObserve(uint64_t epoch, const void* root, const void* key, void* instance) {
+  if (!g_diagOn.load(std::memory_order_relaxed)) return;
+  int slot = -1;
+  if (key != root)
+    for (int i = 0; i < kProbes; ++i)
+      if (g_probeKeys[i].load(std::memory_order_relaxed) == key) slot = i;
+  if (key != root && slot < 0) return;
+  Diag d;
+  d.key = key;
+  d.inst = instance;
+  d.epoch = epoch;
+  if (!ReadVt(instance, &d.vt)) return;
+  d.adj = NodeAdjustment(static_cast<void* const*>(d.vt));
+  const void* node = d.adj != kNoNode ? static_cast<const uint8_t*>(instance) + d.adj
+                                      : static_cast<const uint8_t*>(instance) - kNodeToModel;
+  ChainOf(node, &d);
+  AcquireSRWLockExclusive(&g_diagLock);
+  if (key == root) g_rootDiag = d;
+  else g_probeOut[slot] = d;
+  ReleaseSRWLockExclusive(&g_diagLock);
+}
+
+// Parse thread: one model instance's observation for the watched root. The root publishes its node; another model
+// is recorded only when the root's node is among its parents or its key was recorded as a member before.
 void Observe(uint64_t epoch, const void* root, const void* key, void* instance) {
   if (!root || !key || !instance) return;
+  DiagObserve(epoch, root, key, instance);
   Ancestry a;
   if (!ReadAncestry(instance, &a)) {
     if (key != root) return;

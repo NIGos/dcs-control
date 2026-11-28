@@ -52,6 +52,202 @@ public:
 };
 }  // namespace model
 
+
+// Rigid-follow store matching (ownattach::RigidTracker): every store kind of a loadout joins while the airframe moves,
+// nothing joins while it is parked, a wingman in close formation and a hovering helicopter inside the radius never
+// join, an animated flap is never the reference, a released store and a reused slot leave, a mission change clears.
+namespace rigidtest {
+using ownattach::RigidObs;
+using ownattach::RigidTracker;
+using ownattach::RigidXf;
+struct Body {  // a pose: yaw about +y, then a translation
+  double yaw = 0, t[3] = {};
+};
+RigidXf Place(const Body& b, const double off[3], double extraYaw = 0) {
+  RigidXf x;
+  const double y = b.yaw + extraYaw, c = std::cos(y), s = std::sin(y);
+  const double ax[3][3] = {{c, 0, -s}, {0, 1, 0}, {s, 0, c}};
+  for (int i = 0; i < 3; ++i)
+    for (int k = 0; k < 3; ++k) x.r[i][k] = ax[i][k];
+  const double cb = std::cos(b.yaw), sb = std::sin(b.yaw);
+  const double bx[3][3] = {{cb, 0, -sb}, {0, 1, 0}, {sb, 0, cb}};
+  for (int k = 0; k < 3; ++k) x.p[k] = b.t[k] + off[0] * bx[0][k] + off[1] * bx[1][k] + off[2] * bx[2][k];
+  return x;
+}
+static int s_k1, s_k2, s_k3, s_k4, s_k5, s_k6, s_k7, s_air, s_wing, s_helo, s_far;
+struct Scene {
+  bool flapFirst = false, released = false, reused = false, wingPartial = false;
+  int releaseAt = 1 << 30, reuseAt = 1 << 30;
+  std::vector<RigidObs> root, other;
+  void Build(int k, const Body& b) {
+    root.clear();
+    other.clear();
+    const double fus[3] = {0, 0, 0}, nose[3] = {-7, 0, 0}, tail[3] = {6, 0, 0}, wl[3] = {0, 0, -4.5}, wr[3] = {0, 0, 4.5},
+                 flap[3] = {2, 0, 3.5};
+    auto add = [&](std::vector<RigidObs>& v, const void* key, uint64_t id, const double off[3], double extra = 0) {
+      v.push_back(RigidObs{key, id, Place(b, off, extra)});
+    };
+    if (flapFirst) add(root, &s_air, 99, flap, 0.03 * k);  // an animated control surface listed first
+    add(root, &s_air, 1, fus);
+    add(root, &s_air, 2, nose);
+    add(root, &s_air, 3, tail);
+    add(root, &s_air, 4, wl);
+    add(root, &s_air, 5, wr);
+    if (!flapFirst) add(root, &s_air, 99, flap, 0.03 * k);
+    // The stores: wingtip AIM-9, pylon AIM-120, a rack and its two bombs, a targeting pod, a fuel tank.
+    const double aim9[3] = {0.5, 0, 4.9}, aim9b[3] = {-1.0, 0, 4.9}, amr[3] = {0, -0.5, 3.5}, amrb[3] = {-1.5, -0.5, 3.5},
+                 rack[3] = {0, -0.6, 2.5}, bombA[3] = {0, -0.9, 2.3}, bombB[3] = {0, -0.9, 2.7}, pod[3] = {-1, -0.7, 0.3},
+                 tank[3] = {0, -0.8, 1.5}, tankb[3] = {1.5, -0.8, 1.5};
+    double fall[3] = {aim9[0], aim9[1] - (k >= releaseAt ? 0.3 * (k - releaseAt + 1) : 0.0), aim9[2]};
+    add(other, &s_k1, 11, released ? fall : aim9);
+    add(other, &s_k1, 12, aim9b);
+    add(other, &s_k2, 21, amr);
+    add(other, &s_k2, 22, amrb);
+    add(other, &s_k3, 31, rack);
+    add(other, &s_k4, 41, bombA);
+    add(other, &s_k5, 51, bombB);
+    add(other, &s_k6, 61, pod);
+    const double faraway[3] = {300, 50, 300};
+    add(other, &s_k7, 71, reused && k >= reuseAt ? faraway : tank);
+    add(other, &s_k7, 72, reused && k >= reuseAt ? faraway : tankb);
+    // A wingman in close formation (perfectly rigid, 12 m to the right: its far items beyond the radius) and a
+    // helicopter hovering inside the radius with 5 cm of jitter per frame.
+    const double w1[3] = {0, 0, 9}, w2[3] = {0, 0, 16}, w3[3] = {-7, 0, 12.5};
+    add(other, &s_wing, 81, w1);
+    if (!wingPartial || k % 25 == 0) {  // partly out of view: its far items seen in one frame of 25 only
+      add(other, &s_wing, 82, w2);
+      add(other, &s_wing, 83, w3);
+    }
+    const double h[3] = {3 + 0.05 * ((k * 7) % 3 - 1), -2 + 0.05 * ((k * 5) % 3 - 1), -3};
+    add(other, &s_helo, 91, h);
+  }
+};
+bool Run1(RigidTracker& tr, Scene& sc, int from, int to, bool moving) {
+  Body b;
+  for (int k = from; k < to; ++k) {
+    if (moving) b.yaw = 0.004 * k, b.t[0] = 120.0 * k / 90, b.t[2] = 3.0 * k / 90;
+    sc.Build(k, b);
+    tr.Frame(static_cast<uint64_t>(k), sc.root.data(), static_cast<int>(sc.root.size()), sc.other.data(),
+             static_cast<int>(sc.other.size()));
+  }
+  return true;
+}
+bool AllStores(const RigidTracker& tr, bool want) {
+  for (const void* k : {&s_k1, &s_k2, &s_k3, &s_k4, &s_k5, &s_k6, &s_k7})
+    if (tr.IsJoined(k) != want) return false;
+  return true;
+}
+void Test() {
+  {
+    RigidTracker tr;
+    Scene sc;
+    Run1(tr, sc, 0, 60, false);  // parked: everything near is rigid, nothing is evidence
+    const bool parked = AllStores(tr, false);
+    Run1(tr, sc, 60, 70, true);  // moving, 10 frames: not yet
+    const bool early = AllStores(tr, false);
+    Run1(tr, sc, 70, 100, true);
+    const bool joined = AllStores(tr, true) && !tr.IsJoined(&s_wing) && !tr.IsJoined(&s_helo) && !tr.IsJoined(&s_air);
+    const void* keys[RigidTracker::kKeys];
+    const int nj = tr.Joined(keys, RigidTracker::kKeys);
+    Run1(tr, sc, 100, 160, false);  // parked again: the joined stores stay joined
+    const bool stays = AllStores(tr, true);
+    printf("     (rigid follow: parked %d early %d joined %d (%d keys, radius %.1f m) stays parked %d)\n", parked, early,
+           joined, nj, tr.Radius(), stays);
+    Check(parked && early && joined && nj == 7 && stays,
+          "cockpit ipd ownship rigid-follow: a wingtip AIM-9, a pylon AIM-120, a rack and its two bombs, a pod and a "
+          "tank join after 20 moving frames (none while parked, all kept when parking again); the airframe, a wingman "
+          "in close formation (far items beyond the radius) and a jittering helicopter inside it never join");
+  }
+  {
+    RigidTracker tr;
+    Scene sc;
+    sc.wingPartial = true;
+    Run1(tr, sc, 1, 24, true);  // its far wing out of view since the start: it can join...
+    const bool joinedFirst = tr.IsJoined(&s_wing);
+    Run1(tr, sc, 24, 120, true);  // ...and leaves for good the first time the far wing is seen (frame 25)
+    Check(joinedFirst && !tr.IsJoined(&s_wing) && AllStores(tr, true),
+          "cockpit ipd ownship rigid-follow: a perfectly rigid wingman whose far wing is out of view can join, and "
+          "leaves for good the first frame its far wing is seen (an item ever beyond the radius excludes the model)");
+  }
+  {
+    RigidTracker tr;
+    Scene sc;
+    sc.flapFirst = true;
+    Run1(tr, sc, 0, 40, true);
+    Check(AllStores(tr, true), "cockpit ipd ownship rigid-follow: an animated flap listed first is never the reference");
+  }
+  {
+    RigidTracker tr;
+    Scene sc;
+    sc.released = true;
+    sc.releaseAt = 40;
+    Run1(tr, sc, 0, 40, true);
+    const bool before = tr.IsJoined(&s_k1);
+    Run1(tr, sc, 40, 44, true);
+    const bool gone = !tr.IsJoined(&s_k1) && tr.IsJoined(&s_k2);
+    Run1(tr, sc, 44, 90, true);
+    const bool stayedOut = !tr.IsJoined(&s_k1);
+    Check(before && gone && stayedOut && tr.leaves >= 1,
+          "cockpit ipd ownship rigid-follow: a released store leaves the group within 3 frames and stays out; the other "
+          "stores stay");
+  }
+  {
+    RigidTracker tr;
+    Scene sc;
+    sc.reused = true;
+    sc.reuseAt = 40;
+    Run1(tr, sc, 0, 40, true);
+    const bool before = tr.IsJoined(&s_k7);
+    Run1(tr, sc, 40, 44, true);
+    const bool gone = !tr.IsJoined(&s_k7);
+    // Unseen keys are forgotten (a freed instance): its entry goes after kForgetFrames.
+    Scene empty;
+    Body b;
+    std::vector<RigidObs> rootOnly;
+    for (int k = 44; k < 44 + RigidTracker::kForgetFrames + 2; ++k) {
+      b.yaw = 0.004 * k, b.t[0] = 120.0 * k / 90;
+      empty.Build(k, b);
+      tr.Frame(static_cast<uint64_t>(k), empty.root.data(), static_cast<int>(empty.root.size()), nullptr, 0);
+    }
+    const void* keys[RigidTracker::kKeys];
+    const bool forgotten = tr.Joined(keys, RigidTracker::kKeys) == 0;
+    Check(before && gone && forgotten,
+          "cockpit ipd ownship rigid-follow: a reused slot (the key turns up 300 m away) leaves at once; keys unseen "
+          "for kForgetFrames are forgotten");
+  }
+  {
+    RigidTracker tr;
+    Scene sc;
+    Run1(tr, sc, 0, 40, true);
+    tr.Reset();  // a mission or slot event
+    const bool cleared = AllStores(tr, false) && tr.Radius() == 0;
+    // Capacity: 100 other models a frame never grow the table past kKeys.
+    std::vector<RigidObs> many(100);
+    static int manyKeys[100];
+    Scene base;
+    Body b;
+    base.Build(0, b);
+    for (int i = 0; i < 100; ++i) many[i] = RigidObs{&manyKeys[i], 1, base.root[0].xf};
+    for (int k = 0; k < 5; ++k) tr.Frame(static_cast<uint64_t>(k), base.root.data(), static_cast<int>(base.root.size()),
+                                         many.data(), 100);
+    const void* keys[RigidTracker::kKeys + 8];
+    const bool bounded = tr.Joined(keys, RigidTracker::kKeys + 8) <= RigidTracker::kKeys;
+    // ForRoot merges the published keys of this root (none of another root's).
+    static int root, store1, store2, otherRoot;
+    const void* pub[] = {&store1, &store2};
+    ownattach::PublishRigid(&root, pub, 2);
+    const auto g = ownattach::ForRoot(&root);
+    const auto g2 = ownattach::ForRoot(&otherRoot);
+    ownattach::PublishRigid(nullptr, nullptr, 0);
+    const bool merged = g.Contains(&store1) && g.Contains(&store2) && g.count == 2 && g2.count == 0 &&
+                        ownattach::ForRoot(&root).count == 0;
+    Check(cleared && bounded && merged,
+          "cockpit ipd ownship rigid-follow: a mission change clears every store; 100 models a frame stay within "
+          "kKeys; the group of the root holds its published rigid keys only");
+  }
+}
+}  // namespace rigidtest
+
 namespace cktest {
 
 using namespace fixdepth;
@@ -5652,6 +5848,7 @@ void TestDumpWorkerStop() {
 void Run() {
   printf("-- cockpit_ipd.h --\n");
   TestStereoAck();
+  rigidtest::Test();
   TestDualCameraStatus();
   TestDumpWorkerStop();
   TestPatchMath();

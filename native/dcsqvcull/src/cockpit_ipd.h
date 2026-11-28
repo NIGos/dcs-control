@@ -3242,6 +3242,28 @@ bool ItemOriginRaw(const uint8_t* item, double o[3]) {
   }
   return true;
 }
+// An item's world transform (its sbPositions element: 3x3 rows, then the position), false when not readable.
+bool ItemXfRaw(const uint8_t* item, ownattach::RigidXf* xf) {
+  const uint8_t* const* gl = gbrec::g_env.globals;
+  const uint8_t* g = gl ? *gl : nullptr;
+  const uint8_t* base = g ? *reinterpret_cast<const uint8_t* const*>(g + 0x80) : nullptr;
+  if (!base) return false;
+  const uint32_t page = *reinterpret_cast<const uint32_t*>(item + 0xd0);
+  const uint32_t elem = *reinterpret_cast<const uint32_t*>(item + 0xd4);
+  const uint8_t* ps = base + static_cast<size_t>(page) * 0x30;
+  const uint32_t stride = *reinterpret_cast<const uint32_t*>(ps + 4);
+  const uint32_t used = *reinterpret_cast<const uint32_t*>(ps + 0x14);
+  const uint8_t* data = *reinterpret_cast<const uint8_t* const*>(ps + 0x18);
+  if (!data || stride < 48 || stride > 256 || static_cast<uint64_t>(elem + 1) * stride > used) return false;
+  float f[12];
+  memcpy(f, data + static_cast<size_t>(elem) * stride, sizeof(f));
+  for (int i = 0; i < 12; ++i)
+    if (!std::isfinite(f[i])) return false;
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c) xf->r[r][c] = f[r * 3 + c];
+  for (int k = 0; k < 3; ++k) xf->p[k] = f[9 + k];
+  return true;
+}
 // A helmet model instance (its items share the texture-entry vector [item+0x18], one per model instance, gb_batch.h):
 // the anchor eye is the instance's, decided from its item nearest DCS's eye midpoint (on the head within 0.15 m:
 // the AH-64D helmet's root 81 mm behind the eyes; its glass and mount items have their own node origins, up to
@@ -3675,7 +3697,9 @@ inline bool IsSwitchEntry(const uint8_t* r) {
   void* const vt = *reinterpret_cast<void* const*>(r);
   return vt == static_cast<void*>(g_helmetVtbl) || vt == static_cast<void*>(g_ownVtbl);
 }
+void RigidReset();
 void ResetOwnship() {
+  RigidReset();
   g_own = OwnLock{};
   g_ownLocked = false;
   g_ownEventReq = 0;
@@ -3696,11 +3720,28 @@ void ResetOwnship() {
   InitOwnVtbl();
 }
 
+void OwnNearDiagLog();  // (after ModRva)
 // Other model instances near the eyes in view 0's world vector (locked): whether stores, pylons and pods are models of
 // their own (they then join the group through the scene graph) or items of the airframe's instance (then they already
 // follow it). Counted from this frame's left eye (view 0's world pass follows its cockpit upload), within kOwnNearDist.
 constexpr double kOwnNearDist = 12.0;
 std::atomic<uint32_t> g_ownNearLast{0}, g_ownNearMax{0}, g_ownItemsLast{0};
+// Rigid-follow matching (ownattach::RigidTracker): fed from view 0's world vector at each lock step; at most
+// kRigidRootObs airframe items and kRigidOtherObs items of other models within its radius limit per frame.
+constexpr int kRigidRootObs = 64, kRigidOtherObs = 256;
+ownattach::RigidTracker g_rigid;
+int g_rigidLogLines = 0;
+const void* g_rigidPrev[ownattach::RigidTracker::kKeys] = {};
+int g_rigidPrevN = 0;
+inline uint64_t ItemId(const uint8_t* item) {
+  return reinterpret_cast<uintptr_t>(*reinterpret_cast<void* const*>(item + 0x10)) * 0x9e3779b97f4a7c15ull ^
+         reinterpret_cast<uintptr_t>(*reinterpret_cast<void* const*>(item + 0xc0));
+}
+void RigidReset() {
+  g_rigid.Reset();
+  g_rigidPrevN = 0;
+  ownattach::PublishRigid(nullptr, nullptr, 0);
+}
 int g_ownNearTraced = 0;
 void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   const double* eye = g_dcsEye[0];
@@ -3712,6 +3753,8 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   Inst nearInst[32];
   int nn = 0;
   uint32_t own = 0;
+  static ownattach::RigidObs rootObs[kRigidRootObs], otherObs[kRigidOtherObs];
+  int nRoot = 0, nOther = 0;
   for (uint8_t** p = b; p < e; ++p) {
     const uint8_t* r = *p;
     if (!r || IsSwitchEntry(r) || *reinterpret_cast<void* const*>(r) != srVt) continue;
@@ -3719,9 +3762,17 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
     if (!item) continue;
     const void* key = *reinterpret_cast<void* const*>(item + 0x18);
     if (!key) continue;
+    ownattach::RigidXf xf;
+    const bool haveXf = ItemXfRaw(item, &xf);
     if (key == g_own.key) {
       ++own;
+      if (haveXf && nRoot < kRigidRootObs) rootObs[nRoot++] = ownattach::RigidObs{key, ItemId(item), xf};
       continue;
+    }
+    if (haveXf && nOther < kRigidOtherObs) {
+      double d2 = 0;
+      for (int k = 0; k < 3; ++k) d2 += (xf.p[k] - eye[k]) * (xf.p[k] - eye[k]);
+      if (d2 < 30.0 * 30.0) otherObs[nOther++] = ownattach::RigidObs{key, ItemId(item), xf};
     }
     double o[3];
     if (!ItemOriginRaw(item, o)) continue;
@@ -3735,12 +3786,35 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
     if (f < 0 && nn < 32) nearInst[nn++] = Inst{key, d, *reinterpret_cast<const uint8_t* const*>(item + 0x10)};
     else if (f >= 0 && d < nearInst[f].d) nearInst[f].d = d;
   }
+  // Rigid-follow: one frame of observations, then the joined keys published for ForRoot (this frame's passes).
+  g_rigid.Frame(g_frame, rootObs, nRoot, otherObs, nOther);
+  const void* joined[ownattach::RigidTracker::kKeys];
+  const int nj = g_rigid.Joined(joined, ownattach::RigidTracker::kKeys);
+  ownattach::PublishRigid(g_own.key, joined, nj);
+  for (int i = 0; i < nj && g_rigidLogLines < 64; ++i)
+    if (std::find(g_rigidPrev, g_rigidPrev + g_rigidPrevN, joined[i]) == g_rigidPrev + g_rigidPrevN) {
+      ++g_rigidLogLines;
+      Log("cockpit ipd: ownship: model %p joins the group (rigid with the airframe, radius %.1f m)", joined[i],
+          g_rigid.Radius());
+    }
+  for (int i = 0; i < g_rigidPrevN && g_rigidLogLines < 64; ++i)
+    if (std::find(joined, joined + nj, g_rigidPrev[i]) == joined + nj) {
+      ++g_rigidLogLines;
+      Log("cockpit ipd: ownship: model %p leaves the group (no longer rigid with the airframe)", g_rigidPrev[i]);
+    }
+  std::copy(joined, joined + nj, g_rigidPrev);
+  g_rigidPrevN = nj;
   g_ownNearLast.store(static_cast<uint32_t>(nn), std::memory_order_relaxed);
   g_ownItemsLast.store(own, std::memory_order_relaxed);
   if (static_cast<uint32_t>(nn) > g_ownNearMax.load(std::memory_order_relaxed))
     g_ownNearMax.store(static_cast<uint32_t>(nn), std::memory_order_relaxed);
+  // The scene-graph diagnostics: the parse threads fill the probes for these keys (logged by OwnNearDiagLog).
+  ownattach::g_diagOn.store(g_logLeft.load(std::memory_order_relaxed) > 0, std::memory_order_relaxed);
+  for (int k = 0; k < ownattach::kProbes; ++k)
+    ownattach::g_probeKeys[k].store(k < nn ? nearInst[k].key : nullptr, std::memory_order_relaxed);
   if (g_logLeft.load(std::memory_order_relaxed) > 0 && g_ownNearTraced < 12) {
     ++g_ownNearTraced;
+    if (g_ownNearTraced % 4 == 0) OwnNearDiagLog();
     std::string list;
     for (int k = 0; k < nn && k < 16; ++k) {
       char path[96] = "?";
@@ -3785,6 +3859,7 @@ void OwnLockStepRaw(void** vec) {
       g_own = OwnLock{};
       g_ownLocked = false;
       g_ownRecheck = 0;
+      RigidReset();
       g_ownUnlocks++;
       if (recheck) g_ownCutUnlocks++;
     }
@@ -3841,6 +3916,7 @@ void OwnLockStepRaw(void** vec) {
     g_own.candN = 0;
   }
   if (++g_own.candN < kOwnLockFrames) return;
+  RigidReset();  // a new airframe: its stores are learned again
   g_own.key = best.key;
   g_own.dist = best.d;
   g_own.absent = 0;
@@ -3864,6 +3940,7 @@ void OwnConsumeEvents() {
     g_own = OwnLock{};
     g_ownLocked = false;
     g_ownRecheck = 0;
+    RigidReset();  // a mission or slot event: no store of the old aircraft survives
     gbrec::g_ownKey.store(nullptr, std::memory_order_release);
   }
   const uint64_t cuts = OwnSceneCuts();
@@ -4293,6 +4370,58 @@ void ModRva(const void* p, char* out, size_t n) {
              static_cast<unsigned long long>(static_cast<const uint8_t*>(p) - reinterpret_cast<const uint8_t*>(m)));
   } else {
     snprintf(out, n, "%p", p);
+  }
+}
+// CockpitTrueIpdLog: the airframe's and the nearby models' scene-graph data from the parse threads (ownattach::Diag):
+// class (RTTI or module+RVA), viObjectNode adjustment, the node used, each parent with its vtable, and each parent's
+// offset from the airframe's instance (a small one names the airframe's real node layout).
+const char* RttiOfVt(const void* vt) {
+  __try {
+    auto* const* v = static_cast<void* const*>(vt);
+    const auto* col = static_cast<const sigscan::Col*>(v[-1]);
+    if (!col || col->signature != 1) return nullptr;
+    const auto* image = reinterpret_cast<const uint8_t*>(col) - col->self;
+    if (!sigscan::InImage(image, col, sizeof(*col))) return nullptr;
+    const char* name = reinterpret_cast<const char*>(image + col->typeDescriptor + 16);
+    if (!sigscan::InImage(image, name, 8)) return nullptr;
+    return name;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return nullptr;
+  }
+}
+std::string DiagText(const ownattach::Diag& d, const void* rootInst) {
+  char b[512], vt[96];
+  ModRva(d.vt, vt, sizeof(vt));
+  const char* rn = d.vt ? RttiOfVt(d.vt) : nullptr;
+  snprintf(b, sizeof(b), "inst %p vt %s class %s viObjectNode adj %s%lld node %p chain (%s, %d):", d.inst, vt,
+           rn ? rn : "(no RTTI)", d.adj == ownattach::kNoNode ? "none, layout " : "",
+           static_cast<long long>(d.adj == ownattach::kNoNode ? -ownattach::kNodeToModel : d.adj), d.node,
+           d.chainOk ? "ok" : "fault", d.count);
+  std::string s = b;
+  for (int i = 0; i < d.count; ++i) {
+    char pv[96];
+    ModRva(d.parentVt[i], pv, sizeof(pv));
+    const char* pn = RttiOfVt(d.parentVt[i]);
+    snprintf(b, sizeof(b), " [%p %s %s, airframe inst %+lld]", d.parents[i], pv, pn ? pn : "-",
+             static_cast<long long>(static_cast<const uint8_t*>(d.parents[i]) - static_cast<const uint8_t*>(rootInst)));
+    s += b;
+  }
+  return s;
+}
+void OwnNearDiagLog() {
+  ownattach::Diag root, probes[ownattach::kProbes];
+  AcquireSRWLockShared(&ownattach::g_diagLock);
+  root = ownattach::g_rootDiag;
+  for (int i = 0; i < ownattach::kProbes; ++i) probes[i] = ownattach::g_probeOut[i];
+  ReleaseSRWLockShared(&ownattach::g_diagLock);
+  const std::string rt = DiagText(root, root.inst);
+  for (size_t at = 0; at < rt.size(); at += 340)
+    TraceLine("ownship graph: airframe key %p%s %s", root.key, at ? " (cont.)" : "", rt.substr(at, 340).c_str());
+  for (int i = 0; i < ownattach::kProbes; ++i) {
+    if (!probes[i].key) continue;
+    const std::string t = DiagText(probes[i], root.inst);
+    for (size_t at = 0; at < t.size(); at += 340)
+      TraceLine("ownship graph: near key %p%s %s", probes[i].key, at ? " (cont.)" : "", t.substr(at, 340).c_str());
   }
 }
 // NGModel's fake-light materials (FakeOmniLightsMaterialMT, FakeSpotLightsMaterialMT and their animated forms,
@@ -6542,7 +6671,8 @@ void LogStats() {
       "switched instead %llu); unlocks by a mission or slot event %llu, after a scene cut %llu; mounted models "
       "(scene graph) %s: last group %u, largest %u, recorded observations %llu (airframe node from DCS's layout %llu), "
       "groups over the cap (root alone) %llu, asked with an older frame heap %llu; view 0 near the eyes: airframe items "
-      "%u, other model instances within 12 m %u (largest %u)",
+      "%u, other model instances within 12 m %u (largest %u); rigid-follow models %u (largest %u, joins %llu, leaves "
+      "%llu, frames without a rigid reference %llu, radius %.1f m)",
       g_cfgOwnship.load() == 2 ? "stage 2" : g_cfgOwnship.load() ? "stage 1" : "off", g_ownLocked.load() ? "locked " : "not locked",
       g_ownLocked.load() ? g_own.path : "", g_ownLocked.load() ? "" : "", u(g_ownPasses), u(g_ownFwdPasses),
       u(g_ownItems), u(g_ownSwitches), u(g_ownNoSrc), u(g_ownFromCockpit), u(g_ownReupload), u(g_ownTail), u(g_ownLocks),
@@ -6553,7 +6683,10 @@ void LogStats() {
       u(gbrec::g_ownSwIn), u(gbrec::g_ownSwBoundDiff), u(g_ownSwRetarget), u(g_ownEventUnlocks), u(g_ownCutUnlocks),
       ownattach::g_enabled.load() ? "on" : "off", ownattach::g_lastCount.load(), ownattach::g_maxCount.load(),
       u(ownattach::g_records), u(ownattach::g_rootByLayout), u(ownattach::g_capped), u(ownattach::g_staleEpoch),
-      g_ownItemsLast.load(), g_ownNearLast.load(), g_ownNearMax.load());
+      g_ownItemsLast.load(), g_ownNearLast.load(), g_ownNearMax.load(), ownattach::g_rigidLast.load(),
+      ownattach::g_rigidMax.load(), static_cast<unsigned long long>(g_rigid.joins),
+      static_cast<unsigned long long>(g_rigid.leaves), static_cast<unsigned long long>(g_rigid.skipped),
+      g_rigid.Radius());
   Log("cockpit ipd: overlay MVPs %s: effect uploads examined %llu = patched %llu (%llu matrices, %llu with a "
       "refused one too) + observed %llu + no MVP of the view's camera %llu + only refused matrices %llu + restore "
       "full %llu + too big %llu; sub %llu; matrices refused %llu, patched far (> 100 km) %llu; overlay passes with "

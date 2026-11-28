@@ -366,7 +366,10 @@ fake-light materials of their model instance, so they move with it. Helmet model
 (the AH-64D's IHADSS monocle) get that eye's camera, decided only from a same-frame pair of DCS's eyes; DCS draws
 the IHADSS symbology in the right eye only (live capture, 2026-11-28), so its records are never paired by the overlay
 learner and keep DCS's camera, the one the monocle is anchored to. The airframe's scene node comes from RTTI, or from
-DCS's layout (ModelInstance 48 bytes after viObjectNode) for aircraft classes that have none. DCS's
+DCS's layout (ModelInstance 48 bytes after viObjectNode) for aircraft classes that have none. Stores the scene graph
+does not tie to the airframe (an F-16's 370 gal tank, live 2026-11-28) join by rigid-follow: a model whose transform
+stays fixed relative to the airframe for 20 moving frames, with no item ever beyond the airframe's radius; it leaves
+when released, and wingmen and other aircraft are kept out by the radius. DCS's
 camera: the world, the collimated HUD and other eye-relative symbology, the deferred lighting (shading positions of
 moved pixels off by about h), shadows (light space: no eye camera at all), mirrors and MFD sensor views (their own
 cameras), and everything drawn by the Effects system: particles (smoke, vapour, heat, gun smoke, flares) and the
