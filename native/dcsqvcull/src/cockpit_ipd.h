@@ -3680,6 +3680,7 @@ void ResetOwnship() {
   gbrec::t_ownAside = false;
   gbrec::g_ownKey = nullptr;
   ownattach::g_watchedRoot = nullptr;
+  ownattach::g_watchedNodeRoot = nullptr;
   gbrec::t_own2 = false;
   t_ownArmed = false;
   t_ownSwap = OwnSwapState{};
@@ -4052,8 +4053,9 @@ void OwnEndFrame() {
   }
   g_ownAsideAge = any ? 0 : std::min(g_ownAsideAge + 1, 1 << 20);
   const int mode = g_cfgOwnship.load(std::memory_order_relaxed);
-  ownattach::g_watchedRoot.store(mode && g_ownLocked.load(std::memory_order_relaxed) ? g_own.key : nullptr,
-                                std::memory_order_release);
+  const void* watched = mode && g_ownLocked.load(std::memory_order_relaxed) ? g_own.key : nullptr;
+  ownattach::g_sceneVt.store(watched ? SrVtbl() : nullptr, std::memory_order_relaxed);
+  ownattach::g_watchedRoot.store(watched, std::memory_order_release);
   gbrec::g_ownAsideHint = mode == 1 && g_ownAsideAge < kOwnAsideHold;
   gbrec::g_ownKey.store(mode == 2 && g_ownLocked.load(std::memory_order_relaxed) ? g_own.key : nullptr,
                         std::memory_order_release);
@@ -4242,6 +4244,8 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
   ipd = std::sqrt(ipd);
   if (!(ipd > 0.03 && ipd < 0.2)) return;
   for (double& a : ax) a /= ipd;
+  // The locked airframe and the models mounted on it (traced at any distance, marked "ownship" / "mounted").
+  const ownattach::Group group = ownattach::ForRoot(g_own.key);
   struct Grp {
     std::string path;
     const void* key = nullptr;
@@ -4281,7 +4285,7 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
     }
     const double d = std::sqrt(d2);
     const void* key = *reinterpret_cast<void* const*>(item + 0x18);
-    if (d > kWorldTraceDist && key != g_own.key) continue;
+    if (d > kWorldTraceDist && !group.Contains(key)) continue;
     const uint8_t* mat = *reinterpret_cast<const uint8_t* const*>(item + 0x10);
     char path[128] = "?";
     if (mat) {
@@ -4344,7 +4348,7 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
     Log("  %s%s instance %p: %d items, %.3f..%.3f m (nearest right %+.3f up %+.3f fwd "
         "%+.3f), pass %u flags 0x%08x; first item page %u elem %u stride %u el %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f "
         "%.3f %.3f | %.3f %.3f %.3f",
-        g.key == g_own.key ? "ownship " : "", g.path.c_str(), g.key, g.n, g.dmin, g.dmax,
+        g.key == g_own.key ? "ownship " : group.Contains(g.key) ? "mounted " : "", g.path.c_str(), g.key, g.n, g.dmin, g.dmax,
         g.rel[0], g.rel[1], g.rel[2], g.pass, g.flags, g.page, g.elem, g.stride, g.el[0], g.el[1], g.el[2], g.el[3],
         g.el[4], g.el[5], g.el[6], g.el[7], g.el[8], g.el[9], g.el[10], g.el[11]);
 }
@@ -6393,7 +6397,9 @@ void LogStats() {
       "executions %llu (items %llu in %llu runs, %llu of them from command lists), stage-1 fallbacks %llu (outside the "
       "recorder's executions %llu, drawn stock anyway %llu, a ready job built for another instance %llu; no key %llu), "
       "unused %llu, idle switches %llu; switch-ins %llu, of a struct not bound at VS b7 then %llu (the bound one "
-      "switched instead %llu); unlocks by a mission or slot event %llu, after a scene cut %llu",
+      "switched instead %llu); unlocks by a mission or slot event %llu, after a scene cut %llu; mounted models "
+      "(scene graph) %s: last group %u, largest %u, recorded observations %llu, groups over the cap (root alone) %llu, "
+      "asked with an older frame heap %llu",
       g_cfgOwnship.load() == 2 ? "stage 2" : g_cfgOwnship.load() ? "stage 1" : "off", g_ownLocked.load() ? "locked " : "not locked",
       g_ownLocked.load() ? g_own.path : "", g_ownLocked.load() ? "" : "", u(g_ownPasses), u(g_ownFwdPasses),
       u(g_ownItems), u(g_ownSwitches), u(g_ownNoSrc), u(g_ownFromCockpit), u(g_ownReupload), u(g_ownTail), u(g_ownLocks),
@@ -6401,7 +6407,9 @@ void LogStats() {
       u(gbrec::g_own2Live), u(gbrec::g_own2Items), u(gbrec::g_own2Runs), u(gbrec::g_own2RecItems),
       u(gbrec::g_own2Fallback), u(gbrec::g_own2FbWhy[gbrec::kOwnFbScope]), u(gbrec::g_own2FbWhy[gbrec::kOwnFbStock]),
       u(gbrec::g_own2FbWhy[gbrec::kOwnFbKey]), u(gbrec::g_own2NoKey), u(g_own2Unused), u(g_ownSwitchIdle),
-      u(gbrec::g_ownSwIn), u(gbrec::g_ownSwBoundDiff), u(g_ownSwRetarget), u(g_ownEventUnlocks), u(g_ownCutUnlocks));
+      u(gbrec::g_ownSwIn), u(gbrec::g_ownSwBoundDiff), u(g_ownSwRetarget), u(g_ownEventUnlocks), u(g_ownCutUnlocks),
+      ownattach::g_enabled.load() ? "on" : "off", ownattach::g_lastCount.load(), ownattach::g_maxCount.load(),
+      u(ownattach::g_records), u(ownattach::g_capped), u(ownattach::g_staleEpoch));
   Log("cockpit ipd: overlay MVPs %s: effect uploads examined %llu = patched %llu (%llu matrices, %llu with a "
       "refused one too) + observed %llu + no MVP of the view's camera %llu + only refused matrices %llu + restore "
       "full %llu + too big %llu; sub %llu; matrices refused %llu, patched far (> 100 km) %llu; overlay passes with "

@@ -96,7 +96,7 @@ size_t SumOutputs(uint32_t count, void** outs) {
 }
 
 void ReadDrawKeys(uint64_t epoch, uint32_t count, void** infos, void** outs, const size_t* before,
-                  const void* sceneVtbl, void* instance) {
+                  const void* sceneVtbl, void* instance, const void* root) {
   // The texture key is per model instance, shared by all of its opaque/decal/transparent renderables.
   // Read only entries appended by this ParseMT2 call, in a world collection.
   __try {
@@ -114,9 +114,7 @@ void ReadDrawKeys(uint64_t epoch, uint32_t count, void** infos, void** outs, con
         const auto* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
         const void* key = item ? *reinterpret_cast<void* const*>(item + 0x18) : nullptr;
         if (key) {
-          ownattach::Ancestry ancestry;
-          if (ownattach::ReadAncestry(instance, &ancestry))
-            ownattach::Record(epoch, key, ancestry);
+          ownattach::Observe(epoch, root, key, instance);
           return;
         }
       }
@@ -135,7 +133,7 @@ void __fastcall Hook(void* self, void* inst, uint32_t count, void** infos, const
   if (infos && outs && count <= kMaxPer && ownattach::g_enabled.load(std::memory_order_acquire)) {
     watchedRoot = ownattach::g_watchedRoot.load(std::memory_order_acquire);
     if (watchedRoot) {
-      if (auto resolve = ownattach::g_sceneVtbl.load(std::memory_order_relaxed)) sceneVtbl = resolve();
+      sceneVtbl = ownattach::g_sceneVt.load(std::memory_order_relaxed);
       if (sceneVtbl) epoch = g_frameHeapGen.load(std::memory_order_acquire);
     }
   }
@@ -149,7 +147,7 @@ void __fastcall Hook(void* self, void* inst, uint32_t count, void** infos, const
   if (timing) QueryPerformanceCounter(&a);
   g_orig(self, inst, count, infos, mask, outs, sampler, pos);
   if (timing) QueryPerformanceCounter(&b);
-  if (epoch) ReadDrawKeys(epoch, count, infos, outs, per, sceneVtbl, inst);
+  if (epoch) ReadDrawKeys(epoch, count, infos, outs, per, sceneVtbl, inst, watchedRoot);
   if (!timing) return;
   size_t after = SumOutputs(count, outs);
   double us = (b.QuadPart - a.QuadPart) * g_qpcToUs;

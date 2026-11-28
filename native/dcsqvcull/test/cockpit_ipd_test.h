@@ -4153,6 +4153,75 @@ void TestPipeline() {
             "cockpit ipd ownship: separately keyed models descend through a rack; adjacent foreign models stay at "
             "DCS's camera, a detach invalidates the recorded group, a recycled heap excludes late records, and "
             "a newly attached model uses the true eye again");
+
+      // Observe (the parse hook's entry): only the root, its descendants and known members take the lock; a deep
+      // scene graph above the aircraft is truncated, not refused; a released store leaves the group; over the cap
+      // the group is the root alone (never a partial one).
+      struct Mm : viObjectNode, Graphics::ModelInstance {};
+      static Mm world[12], air, pylon, missile, stranger;
+      for (int i = 1; i < 12; ++i) world[i].parent = &world[i - 1];
+      air.parent = &world[11];
+      pylon.parent = &air;
+      missile.parent = &pylon;
+      auto mi = [](Mm& m) { return static_cast<void*>(static_cast<Graphics::ModelInstance*>(&m)); };
+      auto vn = [](Mm& m) { return static_cast<const void*>(static_cast<viObjectNode*>(&m)); };
+      ownattach::g_parent = parentFn;
+      ownattach::Ancestry deep;
+      const bool truncated = ownattach::ReadAncestry(mi(missile), &deep) && deep.count == ownattach::kMaxParents &&
+                             deep.parents[0] == vn(pylon) && deep.parents[1] == vn(air);
+      static int kRoot, kPylon, kMissile, kStranger;
+      ownattach::g_enabled = true;
+      ownattach::g_watchedNodeRoot = nullptr;
+      const uint64_t ep = g_frameHeapGen.fetch_add(1) + 1;
+      const uint64_t r0 = ownattach::g_records.load();
+      ownattach::Observe(ep, &kRoot, &kMissile, mi(missile));  // the root's node not known yet: skipped
+      const bool beforeRoot = ownattach::g_records.load() == r0;
+      ownattach::Observe(ep, &kRoot, &kRoot, mi(air));
+      ownattach::Observe(ep, &kRoot, &kPylon, mi(pylon));
+      ownattach::Observe(ep, &kRoot, &kMissile, mi(missile));
+      const uint64_t r1 = ownattach::g_records.load();
+      const bool strangerBit = (ownattach::g_memberBloom.load() & ownattach::BloomBit(&kStranger)) != 0;
+      ownattach::Observe(ep, &kRoot, &kStranger, mi(stranger));
+      const bool strangerSkipped = strangerBit || ownattach::g_records.load() == r1;
+      const auto mountedGroup = ownattach::ForRoot(&kRoot);
+      const bool deepGroup = ownattach::g_watchedNode.load() == vn(air) && mountedGroup.count == 2 &&
+                             mountedGroup.Contains(&kPylon) && mountedGroup.Contains(&kMissile) &&
+                             !mountedGroup.Contains(&kStranger);
+      missile.parent = nullptr;  // released between two collects of one frame heap: ambiguous, out of the group
+      ownattach::Observe(ep, &kRoot, &kMissile, mi(missile));
+      const auto fired = ownattach::ForRoot(&kRoot);
+      const uint64_t ep2 = g_frameHeapGen.fetch_add(1) + 1;
+      ownattach::Observe(ep2, &kRoot, &kRoot, mi(air));
+      ownattach::Observe(ep2, &kRoot, &kPylon, mi(pylon));
+      ownattach::Observe(ep2, &kRoot, &kMissile, mi(missile));
+      const auto after = ownattach::ForRoot(&kRoot);
+      const bool releasedOut = !fired.Contains(&kMissile) && fired.Contains(&kPylon) && after.count == 1 &&
+                               after.Contains(&kPylon) && !after.Contains(&kMissile);
+      // The cap: kMaxOwnKeys mounted models are a group; one more is the root alone (counted).
+      static int capKeys[ownattach::kMaxOwnKeys + 1], capNodes[ownattach::kMaxOwnKeys + 1], capAir;
+      auto capGroup = [&](size_t n) {
+        const uint64_t e = g_frameHeapGen.fetch_add(1) + 1;
+        ownattach::Record(e, &kRoot, {&capAir});
+        for (size_t i = 0; i < n; ++i) ownattach::Record(e, &capKeys[i], {&capNodes[i], {&capAir}, 1});
+        return ownattach::ForRoot(&kRoot);
+      };
+      const uint64_t capped0 = ownattach::g_capped.load();
+      const bool full = capGroup(ownattach::kMaxOwnKeys).count == ownattach::kMaxOwnKeys &&
+                        ownattach::g_capped.load() == capped0;
+      const bool over = capGroup(ownattach::kMaxOwnKeys + 1).count == 0 && ownattach::g_capped.load() == capped0 + 1;
+      ownattach::g_parent = savedParent;
+      ownattach::g_enabled = false;
+      ownattach::g_watchedNodeRoot = nullptr;
+      ownattach::g_memberBloom = 0;
+      g_frameHeapGen.fetch_add(1);
+      printf("     (mounted models: truncated %d before root %d stranger skipped %d deep group %d released %d full %d "
+             "over %d)\n",
+             truncated, beforeRoot, strangerSkipped, deepGroup, releasedOut, full, over);
+      Check(truncated && beforeRoot && strangerSkipped && deepGroup && releasedOut && full && over,
+            "cockpit ipd ownship: a store 3 levels below an aircraft 12 levels deep in the scene graph joins its "
+            "group (ancestry truncated, not refused); unrelated models never take the lock; a store released "
+            "between two collects leaves the group at once and stays out; kMaxOwnKeys mounted models are kept, one "
+            "more falls back to the airframe alone (counted)");
     }
     // A nearer decoy instance for 10 frames, then the ownship absent for 20 (< kOwnLostFrames): the selection
     // never changes, the ownship never drawn at DCS's camera while present.
