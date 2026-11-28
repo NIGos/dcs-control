@@ -4249,6 +4249,77 @@ Test("The Engine page reads the cascade cache's build check and the status lines
     File.WriteAllText(log, start + "21:07:01.000   cascade cache: not installed (GraphicsCore not ready or another build); phase skipped\n");
     Require(EngineOptimizations.Read(options, null, false).Warnings.Count == 0, "phase skipped line");
 });
+Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization log right, part by part", () =>
+{
+    // tests/DcsVr.Tests/fixtures/engine-2.9.32: the start of a real DcsQvCull.log of a DCS 2.9.32 flight (F-16, every part
+    // on; the per-shader and trace lines left out, every personal path replaced). Each part started there, and the
+    // relocation lines ("is not the analysed build ... 0 not found") are not a warning.
+    var fixture = File.ReadAllText(Path.Combine(workspace, "tests/DcsVr.Tests/fixtures/engine-2.9.32/DcsQvCull.log.txt"));
+    var options = Make("engine-2932/sg/DCS/Config/options.lua", Lua);
+    var loader = Make("engine-2932/sg/DCS/Scripts/DcsQvCull/DcsQvCull.dll", "loader"); Make("engine-2932/sg/DCS/Scripts/Hooks/DcsQvCull.lua", "-- hook");
+    File.SetLastWriteTimeUtc(loader, DateTime.UtcNow.AddMinutes(-5));
+    var log = Make("engine-2932/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", fixture);
+    var status = EngineOptimizations.Read(options, null, false);
+    Require(status is { State: "loaded", TimerCacheAvailable: true, TimerCacheActive: true, SceneHooked: true, NoDriverCommandLists: false }, status.State + " " + status.Summary);
+    Require(status.Warnings.Count == 0 && status.VersionWarnings.Count == 0, "warnings: " + string.Join(" | ", status.Warnings));
+    Require(status.Summary.Contains("streaming timer cache on", StringComparison.Ordinal) && status.Summary.Contains("culling hook on", StringComparison.Ordinal)
+        && status.Summary.Contains(@"developer settings D:\DcsControl\dev\engine\DcsQvCull.ini", StringComparison.Ordinal), status.Summary);
+    // The lines every matched part writes are in the fixture as it started them (a matcher that no longer finds its part
+    // would still say nothing, so the starts themselves are checked).
+    foreach (var started in new[] { "model allocator: StructBufferManager::allocate detoured", "frame heap: quick_get_memory hooked", "task-queue clock: SyncTaskQueue::proceed clock reads redirected",
+                 "texture binds: counting DX11Texture streaming requests", "partition weights: timing", "shadow batching: ready", "big model pages: ready", "split filter: DCS context",
+                 "shadow recorder: ready", "gbuffer recorder: ready", "cascade cache: on", "timer cache: dx11backend!ED_get_time redirected", "scene: DCSScene at" })
+        Require(fixture.Contains(started, StringComparison.Ordinal), "fixture: " + started);
+    // Each status line the current payload writes (chain_fast.h, shader_fast.h, early_shaders.h, w1_water.h Status: the
+    // texts as the sources have them; this 2.9.32 log is from a payload before those lines), after that real start.
+    (string Line, string? Warning, bool Version)[] lines = [
+        ("chain fast status: on", null, false),
+        ("chain fast status: partial (kinds 0x3 of 0x7 on, the others run stock)", null, false),
+        ("chain fast status: off (unknown build: DCS's terrain compute kernels were not identified; they run stock)", "Faster terrain and shader paths (terrain) is off", true),
+        ("chain fast status: off (safety: kinds 0x7 identified, no variant usable)", "Faster terrain and shader paths (terrain) turned itself off", false),
+        ("chain fast status: off (safety: not installed, CreateComputeShader slot not found)", "Faster terrain and shader paths (terrain) turned itself off", false),
+        ("shader fast status: on", null, false),
+        ("shader fast status: off (unknown build: DCS's grass and clear kernels were not identified; they run stock)", "Faster terrain and shader paths (shaders) is off", true),
+        ("shader fast status: off (safety: kinds 0x1 identified, no variant usable)", "Faster terrain and shader paths (shaders) turned itself off", false),
+        ("early shaders status: on", null, false),
+        ("early shaders status: off (unknown build: DCS's SSAO shader is not the proven one; it runs stock)", "Skip unused effects is off", true),
+        ("early shaders status: off (unknown build: none of DCS's SSAO-pass shaders is a known SSAO kernel; SSAO runs stock)", "Skip unused effects is off", true),
+        ("early shaders status: off (safety: SSAO recipe not available, compile failed)", "Skip unused effects turned itself off", false),
+        ("water skip status: on", null, false),
+        ("water skip status: disabled", null, false),
+        ("water skip status: off (unknown build: DCS's pass execute hook was not found; water draws as usual)", "Skip hidden water is off", true)];
+    foreach (var (line, warning, version) in lines)
+    {
+        File.WriteAllText(log, fixture + "17:05:00.000 " + line + "\n");
+        var s = EngineOptimizations.Read(options, null, false);
+        if (warning is null) Require(s.Warnings.Count == 0, line + ": " + string.Join(" | ", s.Warnings));
+        else Require(s.Warnings.Count == 1 && s.Warnings[0].StartsWith(warning, StringComparison.Ordinal) && s.VersionWarnings.Count == (version ? 1 : 0),
+            line + ": " + string.Join(" | ", s.Warnings) + " / version " + string.Join(" | ", s.VersionWarnings));
+    }
+    // DcsCpuOpt.log as dcs_cpu_opt.dll writes it (native/dcs-cpu-opt/src/lib.rs): the init lines of the module run against
+    // DCS 2.9.32's own DLLs (every part on), a pilot's log where an overlay kept three parts from patching (GitHub #41),
+    // and the deferred parts' later lines.
+    File.WriteAllText(log, fixture);
+    var cpuLog = Path.Combine(Path.GetDirectoryName(log)!, "cpu-opt", "DcsCpuOpt.log");
+    Directory.CreateDirectory(Path.GetDirectoryName(cpuLog)!);
+    IReadOnlyList<CpuOptPart> Parts(params string[] cpu) { File.WriteAllText(cpuLog, string.Join("\n", cpu) + "\n"); return EngineOptimizations.Read(options, null, false).CpuOpt; }
+    const string head = "event=init version=0.7.0 ";
+    var on = Parts(head + "sound=on mode=cull60 max_hz=60 cull_div=16 safe_margin_m=2000 log_interval_s=30 pacer=mwaitx@0xbac30(cycles=200000) terrain=flat_hash@0x15870(ins=0x105f0) route=fast_route@0xa1600 zlib=iat@edCore(init2=0x195f48,inflate=0x195f40,end=0x195f50) libdeflate=1.26-strict/bmi2",
+        "event=init_again version=0.7.0 call=2 pinned=1 hooks_kept=1");
+    Require(on.Count == 5 && on.All(p => p.State == "on" && p.Reason is null), string.Join(" | ", on.Select(p => p.Name + "=" + p.State)));
+    var refused = Parts(head + "sound=disabled mode=cull60 max_hz=60 cull_div=16 safe_margin_m=2000 log_interval_s=30 pacer=err(guarded Visualizer.dll patch refused) terrain=err(guarded patch refused at 0x7ffb1afd5870) route=err(guarded patch refused at 0x7ffb1dc41600) zlib=iat@edCore(init2=0x195f48,inflate=0x195f40,end=0x195f50) libdeflate=1.26-strict/bmi2",
+        "event=interval mode=cull60 dt_s=30.3 exec=0 skip=0 snd_core=0.00% mean_us=0 snd_state=-1 ctx=-1 voices=-1/-1 sources=0 culled=0.0% zlib_fast=0 zlib_fast_mb=0.0 zlib_fast_ms=0.0 zlib_fallback=0 zlib_pass=0");
+    Require(refused.Count == 4 && refused.Single(p => p.Name == "Faster asset decompression").State == "on"
+        && refused.Where(p => p.Name != "Faster asset decompression").All(p => p.State == "off" && !p.UnknownBuild && p.Reason!.StartsWith("another program", StringComparison.Ordinal)),
+        string.Join(" | ", refused.Select(p => p.Name + "=" + p.State + " " + p.Reason)));
+    var deferred = Parts(head + "sound=disabled mode=cull60 max_hz=60 cull_div=16 safe_margin_m=2000 log_interval_s=30 pacer=no_monitorx terrain=deferred route=deferred zlib=deferred",
+        "event=terrain_init flat_hash@0x15870(ins=0x105f0)", "event=zlib_init skip(unverified_dcs_build)");
+    Require(deferred.Single(p => p.Name == "Faster terrain lookups").State == "on" && deferred.Single(p => p.Name == "Faster ground vehicle routes").State == "waiting"
+        && deferred.Single(p => p.Name == "Faster asset decompression") is { State: "off", UnknownBuild: true } && deferred.Single(p => p.Name == "Low-power frame pacing (AMD)").Reason == "needs an AMD CPU",
+        string.Join(" | ", deferred.Select(p => p.Name + "=" + p.State + " " + p.Reason)));
+    var status2 = EngineOptimizations.Read(options, null, false);
+    Require(status2.VersionWarnings.Count == 1 && status2.VersionWarnings[0].Contains("experimental CPU optimizations", StringComparison.Ordinal), "an unverified part is the one version warning");
+});
 Test("Readiness reports elevation and write access", () =>
 {
     var report = Readiness.Check(new VrProfile(), new() { DcsExecutable = Make("elevation/bin/DCS.exe", "fixture"), OptionsPath = Make("elevation/Config/options.lua", Lua) }, new ControlService(root, Path.Combine(root, "elevation/state")));

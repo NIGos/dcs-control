@@ -1,0 +1,799 @@
+17:01:48.377 DcsQvCull loader started from C:\Users\Pilot\Saved Games\DCS\Scripts\DcsQvCull\DcsQvCull.dll
+17:01:48.386 loader: payload source D:\DcsControl\dist\DcsControl-0.7.2-preview-win-x64\files\components\dcsqvcull\DcsQvCullPayload.dll
+17:01:48.928 payload: started
+17:01:48.935 loader: starting payload active_27223734.dll (generation 1)
+17:01:48.942 config: dev mode, settings from D:\DcsControl\dev\engine\DcsQvCull.ini
+17:01:48.942 config: ini loaded at 17:01:48.942, 293 keys
+17:01:48.946 audio: config: Binaural=1 Hrtf=personal HeadCircumferenceCm=57.0 LateHeadTracking=1 NearField=1 MaxObjects=48 LevelTrimDb=0.0 CpuBudgetPercent=25 ExcludeContexts=0x00 LogVoices=0
+17:01:48.946 audio: config: CockpitSpace=2 CockpitSpaceFamily=auto CockpitSpaceCanopy=1
+17:01:48.950 audio: hooks in (ed_sound.dll 0x6ae7205a, the analysed build)
+17:01:48.950 audio: cockpit space: Normal (generic auto, aircraft unknown)
+17:01:48.950 audio: cockpit space: inside signals: ed_sound unknown, camera outside
+17:01:48.950 audio: cockpit space: inside 0, canopy unknown (none)
+17:01:48.950 audio: cockpit space: frame from none, cockpit ctx 8, spread 0.00 deg, unreliable frames 0, outlier sounds 0
+17:01:48.950 audio: idle, blocks 0 (armed 0), pan calls 0; refused: off 0, output 0, not 3D 0, offline 0, channels 0, context 0, distance 0, output not stereo 0, gains 0, pan law 0, not at start 0, limit 0, no wave yet 0
+17:01:48.964 config: [VrFx] GazeDof=1 (strength 0.50, max 6.0 arcmin, saccade release 1, settle 120 ms, fade-in 250 ms, tolerance 0.30 D, fovea guard 2.0 deg, pupil from the scene; 0.0 mm) GVision=1 (strength 1.00, use gaze 1, red-out 1, tolerance 7.5 G, mode 0)
+17:01:48.965 reloc: NG.SceneRenderable.render.triCounterAdd moved 0x44371 -> 0x446a1
+17:01:48.965 reloc: NG.ShadowMapRenderable.vtbl moved 0x59828 -> 0x59838
+17:01:48.965 reloc: NG.ShadowMapRenderable.render moved 0x443e0 -> 0x44710
+17:01:48.965 reloc: NG.ModelMaterialMT.vtbl moved 0x592f0 -> 0x59300
+17:01:48.966 reloc: NG.ModelMaterialMT.drawShadow moved 0x17750 -> 0x177e0
+17:01:48.966 reloc: NG.ModelMaterialMT.submit moved 0x131e0 -> 0x131f0
+17:01:48.966 reloc: NGModel.dll is not the analysed build (0x6ae72a12, analysed 0x6acb85e4): 16 locations, 10 unchanged, 6 relocated, 0 not found
+17:01:48.966 reloc: dx11backend.dll is not the analysed build (0x6ae720bd, analysed 0x6acb8051): 29 locations, 29 unchanged, 0 relocated, 0 not found
+17:01:48.966 frame heap: quick_get_memory hooked in 5 modules, reset_memory in 3
+17:01:48.973 shadow inst: ready (compiler C:\WINDOWS\SYSTEM32\D3DCOMPILER_47.dll; DCS process had C:\WINDOWS\SYSTEM32\D3DCOMPILER_47.dll; sources D:\DCS World\Bazar\shaders\; 4 compile workers)
+17:01:48.973 shadow inst: cache: C:\Users\Pilot\AppData\Local\DcsControl\engine-shader-cache\DCS\ (format 1, edit version 2; prewarm on)
+17:01:48.974 shadow texture skip: installed (ModelMaterialMT slot 5; texture sets no shadow pass reads are skipped, masks from shadow inst's compile of each shader's key)
+17:01:48.974 split filter: 14 call sites and 6 FX call-table entries checked
+17:01:48.976 gbuffer inst: ready (SceneRenderable observer on gb_count's hook; selection mirror verified)
+17:01:48.976 pass timing: 51 references to BaseRenderingPass::execute redirected
+17:01:48.976 water skip: [Water] SkipHiddenWater=3 (no-submit: a view found dry is not submitted, probed one frame in NoSubmitProbe; not exact after water enters the view); probe every 4 frames
+17:01:49.013 audio: output 0000022BAEF8AA48 bound (the first output with 3D sounds' blocks)
+17:01:49.013 audio: on (48000 Hz stereo, HRTF personal: 1850 directions, head radius 9.3 cm, near field on, at most 48 sounds)
+17:01:49.016 water skip: DCS's device not known yet (it comes from [Model] ShadowInstancing=1 or [D3D] SplitFilter=1); views run stock
+17:01:49.016 shadow inst: device 0000022D6478AC30 from CEffect::GetDevice (feature level b100, creation flags 0x0); DCS's shadow VS belongs to the same device
+17:01:49.032 payload: mission load begins; recorder jobs in flight are dropped
+17:01:49.033 audio: cockpit space: Normal (bubble auto, aircraft F-16C_50)
+17:01:49.033 audio: cockpit space: inside signals: ed_sound unknown, camera unknown
+17:01:49.033 audio: cockpit space: inside 1, canopy 0.00 (arg38)
+17:01:49.061 shadow inst: cache: 30 hits, 0 compiled, 0 rejected
+17:01:49.116 audio: output 0000022BAEF8AA48 bound (the bound output, its layout changed; validated again)
+17:01:49.116 audio: on (48000 Hz stereo, HRTF personal: 1850 directions, head radius 9.3 cm, near field on, at most 48 sounds)
+17:01:49.196 prefetch: prefetch fix started mode=skip window_ms=5000 pointers=1 imports=42 (root D:\DCS World\)
+17:01:49.196 prefetch: spin cap 600: a thread that skipped 600 calls within 10 ms sleeps 1 ms (never the render thread)
+17:01:49.196 prefetch: repeat table 2^20 entries (8192 KB)
+17:01:49.196 config: enabled=0 debugHole=0 keepFraction=-1.000 safetyNdc=0.050 saccadeDeg=1.00 saccadeHold=6 focusRatio=0.80 apexTol=0.020 collectThreadsMax=0
+17:01:49.243 chain fast: creation hook in place (mask 0x7); waiting for DCS's terrain compute kernels
+17:01:49.243 chain fast: kinds 0x7 not seen at creation (DCS created them before the payload started); identifying them at bind time by their output
+17:01:49.243 chain fast (state): mask 0x7 active 0x0, pairs 0, substitutions calcoffsets 0, calccounters 0, airflow 0; CSSetShader hook re-armed 0 times (refused over another hook of ours 0)
+17:01:49.243 chain fast diag: 0 compute shaders created since the hook; 0 distinct shaders bound in 0 binds, 0 of them created after the hook; stock-sized SHEX with another hash: 0
+17:01:49.255 env: DCS 2.9.32.30490 (dcs.log: DCS/2.9.32.30490 (x86_64; MT; Windows NT 10.0.26300)); CPU AMD Ryzen 7 9800X3D 8-Core Processor, 16 logical; OpenXR runtime Pimax OpenXR (PiOpenXR_64.json, XR_RUNTIME_JSON); API layers: XR_ENABLE_API_LAYERS=XR_APILAYER_DCSVR_pupil_shift;XR_APILAYER_CHEEKY_foveated_dlss;XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_XRFrameBridge_diagnostic;XR_APILAYER_RIG_capture, XR_API_LAYER_PATH=D:\DcsControl\dev\runs\20261128-1652\rig\dcam_f16_1128-1658_on\live\layers;D:\DcsControl\dev\validation-08\tapbin-origin; streamers/runtimes running: Pimax Play
+17:01:49.356 scene: collect threads max verified (collect+0x69b reads scene+0x40, capped by the last argument)
+17:01:49.356 hooked IView::collectSceneObjectsRenderables (Scene.dll+0x1fe40)
+17:01:49.356 reloc: VIS.GraphSceneObject.vtbl moved 0x23bef8 -> 0x23bf18
+17:01:49.356 reloc: Visualizer.dll is not the analysed build (0x6afec037, analysed 0x6ad87745): 3 locations, 2 unchanged, 1 relocated, 0 not found
+17:01:49.357 reloc: animator.dll is not the analysed build (0x6ae721ab, analysed 0x6acb8085): 3 locations, 3 unchanged, 0 relocated, 0 not found
+17:01:49.357 partition weights: timing 2 object classes
+17:01:49.357 texture binds: counting DX11Texture streaming requests (slot 23)
+17:01:49.357 timer cache: dx11backend!ED_get_time redirected (refresh every 1000 us)
+17:01:49.357 reloc: edCore.dll is not the analysed build (0x6ae72047, analysed 0x6acb8049): 5 locations, 5 unchanged, 0 relocated, 0 not found
+17:01:49.364 task-queue clock: SyncTaskQueue::proceed clock reads redirected (unlimited budgets only)
+17:01:50.275 governor: on (GPU-bound: gpu >= 98%, or >= 92% with the render thread <= 85% busy, in 6 of 8 s; back up when gpu < 80% or render thread >= 92%; at least 10 s per stage; each step a paired fps trial: 20 s before, 20 s after, 10 s back at the old stage (2 s settle each), kept only beyond 2.0%; a reverted stage blocked for 300 s, doubling); usable stages 0xf
+17:01:50.275 env: GPU NVIDIA GeForce RTX 5090 (DCS's device, vendor 0x10de), driver 32.0.16.2140, dedicated 32187 MB, VRAM budget 31419 MB, DCS uses 4784 MB; DriverCommandLists=1; feature level b100; GPU busy from D3DKMT 3D engine running time
+17:01:50.378 big model pages: ready (page size 4194304 bytes when on; 0 small pages retired by an earlier payload of this process)
+17:01:50.378 reloc: GC.CascadeShadowPass.execute moved 0xa6ec0 -> 0xa6eb0
+17:01:50.378 reloc: GraphicsCore.dll is not the analysed build (0x6ae7209b, analysed 0x6acb805c): 2 locations, 1 unchanged, 1 relocated, 0 not found
+17:01:50.378 shadow pass: hooked cascade execute
+17:01:50.378 shadow batching: ready (cascade execute and caster hooks, DX11Renderer instanced draw; group base passed to slot 5's copy, [item+0xd4] untouched)
+17:01:50.378 shadow plan: hooked RenderGraph::render (imports: Visualizer SceneRenderer); 2 planner threads
+17:01:50.382 shadow recorder: 16 workers on deferred contexts (DriverCommandLists=1, CB mode offsets, offsets 1, no-overwrite CB 1)
+17:01:50.384 shadow recorder: ready (scope 0x30f: cascades 0-3 by bit, untextured bit 8, textured bit 9; 16 workers; the cascade loop runs over [exec entry, residual casters]; texture snapshots after the top-level passes)
+17:01:50.384 shadow recorder: worker priority 0, wait budget 200 us, split mask 0xf (up to 3 helpers per job), instancing 1; jobs start when Scene's sort finishes their vector (3 call sites patched)
+17:01:50.384 g-buffer pass: hooked execute (slot 19)
+17:01:50.387 gbuffer recorder: 12 workers on deferred contexts (DriverCommandLists=1, CB mode offsets, offsets 1, no-overwrite CB 1)
+17:01:50.387 gbuffer recorder: ready (scope 0x10055: executions by ordinal bits 0-15, A2C bit 16; 12 workers; DCS's G-buffer loop runs over [front, residual items, one exec entry per segment]; island 30, at most 12 segments; wait budget 300 us; jobs start when Scene's sort finishes their vector)
+17:01:50.387 gbuffer recorder: executions by plain ordinal; cockpit off
+17:01:50.388 shader fast: mask 0x3; Dispatch hook re-armed from the CSSetShader hook
+17:01:50.428 shader fast: kinds 0x3: identifying DCS's shader objects at dispatch time by their output
+17:01:50.428 shader fast (state): mask 0x3 usable 0x0, substitutions grass 0, clear 0; dispatch hook re-armed 0 times
+17:01:50.428 early shaders: [D3D] EarlyShaders=0x3 (SSAO water skip on, hot-air idle skip on)
+17:01:50.604 early shaders: SSAO recipe ready: our builds of DCS's deferred\SSAO.fx reproduce the proven code (64 b4a9ca6c1e9f1850, 128 af68824576c2e990), variants pinned; DCS's SSAO shaders are identified by output at their first SSAOPassData draw (water skip on)
+17:01:50.604 early shaders: hot air: copy / compose passes skipped 0, run 0 (heat drawn 0, pass not watched 0, pass order 0)
+17:01:50.604 early shaders: SSAO passes 0, draws seen 0, variant draws 0; identified 0, rejected 0; arms refused 0, lost to a d3d11 toggle 0; armed over another module's hook 0, own hook taken back 0; table re-validated at an arm (all arms so far) 0
+17:01:50.604 dlss views: on: periphery preset E, focus M, IgnoreDriverPreset=1 (applies at the next mission load)
+17:01:50.724 dlss views: driver profile (read-only): application profile found; DLSS-SR preset override not set -> app hints apply; latest-DLL override not set
+17:01:50.724 dlss views: IgnoreDriverPreset: driver preset filter hosted by the OpenXR layer (DCSQV_DLSS_DRIVER_PRESET_HIDDEN=1); nothing installed here
+17:01:50.726 dlss views: NVSDK_NGX_D3D11_CreateFeature hooked (chained in front of another program's hook); presets apply from the next mission load
+17:01:50.733 dlss views: Quad Views sizes periphery 1074x1060, focus 1952x1928 (from Quad-Views-Foveated.log)
+17:01:50.733 scene cut: DcsVr_QuadViewsTemporalReset found in XR_APILAYER_MBUCCHIA_quad_views_foveated.dll
+17:01:50.733 model timing: hooked NGModelLodsMT::ParseMT2
+17:01:50.733 cockpit ipd: mounted-model ownership available from DCS's scene graph
+17:01:50.733 vrfx: DCS's G-EFFECT option is realistic: GVision mode 1 (complement: DCS darkens, ours adds the gaze tunnel and colour loss)
+17:01:50.733 colour: mode 2 Enhanced: SrgbMatch 1 EqualizeEc 1 NightFloor 0.0000 (gate 1) ExposureEV +0.00 NightEV +0.00 curve own (0.900/0.560/0.360/0.060) HueKeep 0.80/0.30 (mid-high/shadow) ChromaNorm 0.00 WhiteStart 0.60 GamutKeepSat 0.30 Saturation 1.15 Warmth 0.35 DarkDesat 1.00/0.30 (night/day) Dither 1 AdaptBright 0.40 s AdaptDark 1.50 s MeterFocus 0.30; NightVision 1 (strength 0.80 blue 0.40 blur 0.25, scotopic 0.0050 / photopic 5.00 cd/m2) Glare 1 (strength 0.35 threshold +3.5 EV radius 5.0 deg streak 0.30)
+17:01:50.733 colour: mode 2 Enhanced: PanelGamut 1 = sRGB -> DCI-P3 compensation at 100 % (HUD / MFD symbology drawn after the pass stays uncorrected)
+17:01:51.372 colour: mode 2, swapped draws per view 0/0/0/0 (view unknown 0) in 10 s; not swapped: none; missed per view 0/0/0/0 (unknown 0, 0 since start; rejected 0, arm refused 0, draw bypassed 0; while the pass was being created 0); sun y -1.000
+17:01:51.372 vrfx: GazeDof on: gain 0.00 (max 0.00 in 10 s), focus 0.000 D, pupil 0.0 mm; frames 0, blurred 0; releases: saccade 0, new plane 0, low confidence 0, no gaze 0; prep dispatches 0, views without depth 0 / projection 0 / depth still bound 0 / targets 0. GVision on: Gy 0.00, loss 0.00 (max 0.00 in 10 s), red 0.00, mode 1 (DCS G-EFFECT 2)
+17:01:51.688 fixation depth: Local\DcsVrPerceptionGaze_v1 opened (pupil shift layer)
+17:01:51.694 symbology: Quad Views settings: sharpen_focus_view 0.40, dcsvr_periphery_sharpen 0.30, smoothen_focus_view_edges 0.20, focus_view_shape 8.0, flags 0x17 (files: layer read, profile read)
+17:01:51.904 cockpit mask: xrEndFrame hooked (-> XR_APILAYER_DCSVR_pupil_shift.dll+0xbf50): masks committed with DCS's displayTime
+17:01:51.904 cockpit mask: xrLocateViews hooked (-> XR_APILAYER_DCSVR_pupil_shift.dll+0xccf0): content time per slot; model time from World.dll wTime::modelTime
+17:01:51.904 cockpit mask: on (Local\DcsVrCockpitMask_v1; divisor 0, views 0x3, near 1.00 m, dilate 0); reader heartbeat absent: idle (no dispatch, no fence signal) until a reader stores one
+17:01:51.904 cockpit mask: depth companion on (Local\DcsVrCockpitDepth_v1, R16G16_FLOAT metres, contract revision 3); its reader heartbeat absent: no depth until a reader stores one
+17:01:51.904 cockpit mask: motion companion on (Local\DcsVrMotion_v1, DCS's MVs of views 0 / 1 at render resolution + class byte, contract revision 4; jitter_free set (R70 T1), sky_is_infinity set (R70 T2)); its reader heartbeat absent: no copy until a reader stores one
+17:01:51.904 cockpit mask: symbology companion on (Local\DcsVrSymbology_v1, E RGBA16F + class R8_UINT, capacities 512 / 1024, coverage alpha on, contract revision 1; record render point not hooked yet (ovl_cpu.h installs it with the cockpit dual camera, CockpitTrueIpd with the cpu overlay path; checked every frame, its state is logged once known)); its reader heartbeat absent: nothing until a reader stores one
+17:01:51.904 cockpit ipd: Local\DcsVrDepthBoost_v1 opened (Depth boost layer)
+17:01:51.905 cockpit ipd: Local\DcsVrCockpitStereo_v1 open (stereo ack to the Depth boost layer)
+17:01:51.905 cockpit ipd overlays (cpu): hooked the record replay, the two record filters and the record render point (DCS's MVP camera set per record: HUD at DCS's camera, cockpit displays at the true eye once learned; DCS 2.9.32 sites)
+17:01:51.905 cockpit ipd: on (cockpit passes at the true eye distance; forward cockpit passes on, lighting split on, overlay passes on, overlay path cpu (DCS's MVP camera per record))
+17:01:51.905 fixation depth: on (Local\DcsVrFixationDepth_v1, reads Local\DcsVrPerceptionGaze_v1); far depth export on (focus views to Quad Views' DcsVr_QuadViewsDepth)
+17:01:51.905 split filter: DCS context 0000022D65232B08, table 0000022D65232B10 hooked; filtered ops 0x4ff
+17:01:51.956 features: 10 of 18 configured on; AllocSlabs=idle(waiting) BigPages=idle(waiting) FrameHeap=on TriCounter=on TaskClock=on TimerCache=on TexDedupe=on CbSkip=on CostWeights=on PartitionBoost=idle(waiting) ShadowInst=on ShadowBatch=idle(waiting) PlanAsync=idle(waiting) ShadowTexSkip=on ShadowRec=idle(no passes) GBufferRec=idle(no passes) SplitFilter=idle(waiting) Prefetch=on
+17:01:51.956 threads: worker placement (selective, mode 2): our threads on 0xffcf {0,1,2,3,6,7,8,9,10,11,12,13,14,15} (render thread 13844 on 0x0030 {4,5} keeps its physical core); render-path threads (recorder workers, planners, upload helpers) on the whole process mask
+17:01:51.956 threads: worker placement: 11 of our threads moved off the render core, 0 render-path threads on the process mask
+17:01:51.959 symbology: Local\DcsVrPupilFov_v1 mapped (the pupil shift layer's original FOVs for the focus layout)
+17:01:51.959 symbology: record render point hooked (ovl_cpu.h: the dual camera's cpu overlay path, or its own install without the dual camera): E per view
+17:01:54.230 shadow inst: cache prewarm: 506 entries used in the last 14 days checked in 0 s: 506 current, 0 stale recompiled, 0 skipped
+17:01:58.946 audio: idle, blocks 1998 (armed 993), pan calls 0; refused: off 0, output 0, not 3D 0, offline 0, channels 0, context 0, distance 0, output not stereo 0, gains 0, pan law 0, not at start 0, limit 0, no wave yet 0
+17:01:59.362   shadow recorder 10 s: no Quad Views frame in this interval (menu, loading screen or F10 map): no per-frame figures
+17:01:59.362   gbuffer recorder 10 s: no Quad Views frame in this interval (menu, loading screen or F10 map): no per-frame figures
+17:02:00.070 perf: no frames in the last 11 s (menu, loading or the mission is paused)
+17:02:02.096 features: 14 of 18 configured on; AllocSlabs=idle(waiting) BigPages=on FrameHeap=on TriCounter=on TaskClock=on TimerCache=on TexDedupe=on CbSkip=on CostWeights=on PartitionBoost=idle(waiting) ShadowInst=on ShadowBatch=on PlanAsync=on ShadowTexSkip=on ShadowRec=idle(no passes) GBufferRec=idle(no passes) SplitFilter=on Prefetch=on
+17:02:02.098 colour: mode 2, swapped draws per view 0/0/0/0 (view unknown 0) in 10 s; not swapped: none; missed per view 0/0/0/0 (unknown 0, 0 since start; rejected 0, arm refused 0, draw bypassed 0; while the pass was being created 0); sun y -1.000
+17:02:02.098 vrfx: GazeDof on: gain 0.00 (max 0.00 in 10 s), focus 0.000 D, pupil 0.0 mm; frames 0, blurred 0; releases: saccade 0, new plane 0, low confidence 0, no gaze 0; prep dispatches 0, views without depth 0 / projection 0 / depth still bound 0 / targets 0. GVision on: Gy 0.00, loss 0.00 (max 0.00 in 10 s), red 0.00, mode 1 (DCS G-EFFECT 2)
+17:02:02.100 cockpit ipd: render-thread cost per frame: uploads 0 us, overlay draw hooks 0 us, G-buffer observer 0 us, pass boundaries 0 us, cpu overlay path (replay / filter hooks, frame end) 0 us (total 0 us); MVP scans full 0 cached 0; dormant 0.0 % of frames (CockpitIpdDormant=1; scale 1 frames 0, full-work references 0), saved 0.0 us per dormant frame, 0.0 us per frame (eligible frames in full 0.0 us n 0, dormant 0.0 us n 0); transitions to dormant 0, to active 0 (lines suppressed 0)
+17:02:02.100 cockpit ipd: frames 0 patched 0 off(stale 0 scale1 0 foreign 0 fault 0 inert 0 next 0 view0 0 multi 0 big 0) scale 1.000 h 0.00mm k 1.0000 lag 0 match same/fov/lag/test 0/0/0/0 (ambiguous step 0: views 1-3 verified 0, not 0; while the stereo ack was active 0) resid 0.00/0.00mm bias 0.00mm; latches without a new record: carried 0, late 0, dry (h 0) 0, unboosted by the measured eye separation (h 0) 0, not measured 0 (separation vs |C1 - C0| agree 0, differ 0); ambiguous steps decided by it 0, undecided 0; records picked by it 0 (changed the lag's 0, none 0; deviation from |C1 - C0| EMA 0.0000 mm max 0.0000 mm); early records 0, phase resyncs 0; off frames with the gPrev tail 0
+17:02:02.100 cockpit ipd: G-buffer execs 0 (cockpit 0, not HMD 0, other tag 0, no identity 0) passes gb/fwd 0/0 (forward passes 0, not armed 0, nested 0, handed over 0) uploads 0 patched 0 observed 0 tail 0 restored 0; skipped: partialBox 0 sub 0 big 0 unknown 0 selfchk 0 (camera far 0) no upload 0 ambiguous 0 restFull 0 fwdFail 0 (not armed 0, arm lost 0, unpatched 0); stencil ok 0 mismatch 0 world40 0; legacy prev VP exact-equality (not a fault; the gPrevFrameViewProj line is the check) equal 0 differ 0; boost reads 0 torn 0 dry 0, gaze 0; lightSplit 0 lightSkip 0 (no copy 0) arms 0; uploads from another thread 0
+17:02:02.100 cockpit ipd: gPrevFrameViewProj: camera of its eye ok 0 bad 0 (reference 0, no store 0, no centre 0), store mismatch 0, gated 0, frames off 0 (established); reference explained by gOrigin delta k0/+1/-1/none 0/0/0/0; gPrevFrameTransform = VPI*PVP 0 other 0 (alt map used 0); recorded-only uploads 0
+17:02:02.100 cockpit ipd: lighting per view-frame: G-buffer moved but cockpit lit from the boosted eye 0 (no depth 0, arm not obtained 0, draws not split with DCS's b7 0); lighting b7 forwarded at the true eye 0, draws not seen 0 (with the true eye's b7 bound 0); passes with > 1 draw 0; overlays on: passes 0 (not armed 0, nested 0, failed 0, no cPerView upload 0, upload entries lost 0) cPerView uploads 0 patched 0 other camera 0; probe of their other constant buffers 0: MVP of the view's camera 0, its VP 0; stereo ack drops 0 (BoostOut 0, health 0, paused 0)
+17:02:02.100 cockpit ipd: helmet models on: passes with helmet items 0, items 0 (last anchored to the - eye), switches 0, refused 0 (view failed); helmet items not on the head 0, head-centred 0; passes without a same-frame eye pair (anchor reused) 0; materials named 0
+17:02:02.100 cockpit ipd: ownship stage 2: not locked; passes moved 0 (transparent 0), items 0, switches 0, no upload to switch 0 (from the view's cockpit struct 0), re-uploads under a switch 0, tail 0; locks 0 unlocks 0; recorder stepped aside 0 executions, jobs not started 0; stage 2: requests 0, recorded executions 0 (items 0 in 0 runs, 0 of them from command lists), stage-1 fallbacks 0 (outside the recorder's executions 0, drawn stock anyway 0, a ready job built for another instance 0; no key 0), unused 0, idle switches 0; switch-ins 0, of a struct not bound at VS b7 then 0 (the bound one switched instead 0); unlocks by a mission or slot event 0, after a scene cut 0; mounted models (scene graph) on: last group 0, largest 0, recorded observations 0 (airframe node from DCS's layout 0), groups over the cap (root alone) 0, asked with an older frame heap 0; view 0 near the eyes: airframe items 0, other model instances within 12 m 0 (largest 0)
+17:02:02.100 cockpit ipd: overlay MVPs on: effect uploads examined 0 = patched 0 (0 matrices, 0 with a refused one too) + observed 0 + no MVP of the view's camera 0 + only refused matrices 0 + restore full 0 + too big 0; sub 0; matrices refused 0, patched far (> 100 km) 0; overlay passes with none patched 0; context-table toggles in our arms 0 (in overlay passes 0), normalized 0 (at an arm 0); overlay draw probe: passes 0, draws 0, upload entries lost at a draw 0, draws with an effect buffer restored and not uploaded again 0 (passes 0), upload entries found switched mid-pass 0, constant-buffer Maps 0; toggle points from another thread 0; stereo ack held 0 frames (gaps bridged 0)
+17:02:02.100 cockpit ipd: toggle points: arms found normal-not-ours and repaired 0; observer arms lost 0; overlay passes armed at h 0 for the learner 0
+17:02:02.100 cockpit ipd overlays (cpu) on: replays 0 moved 0; not moved: not HMD 0, outside OverlayHDR/LDR 0, cockpit off 0, view's cockpit not moved 0, off/inert 0, reset pending 0, frame stop 0, latched 0, no filter point 0, observe 0, other thread 0, pass-through 0; ovlCpuCam 0 ovlCpuSplit 0 ctxForeign 0 recAlign 0 filterUnwind 0; stops: failure 0, rule 0, ovlCpuPairLate 0, recurInert 0 (jittered camera 0, view map diff 0)
+17:02:02.100 cockpit ipd overlays (cpu) records 0: true eye 0, DCS's 0, skipped 0, state 0; null filter 0, unknown filter 0, frame scans 0; restored 0, restore mismatch 0, ctx reset 0, put back 0 / copy 0; observer: uploads 0, MVP 0, world 0, ok 0, cpu miss 0, wrong B 0, unverified 0, key frozen 0, not the key's 0; learner: samples 0 keys 0 (T 0, B 0) commits 0 flips 0 mixed key 0 (after commit 0) noise 0 expired 0 full 0, resets 0 (mission/slot 1, scene cut 0, install 1); signature failures 0, rollbacks 0, busy at the uninstall 0, reinstall refused while busy 0
+17:02:02.100 cockpit ipd overlays (cpu) render point hooked: replays through it 0, render calls 0, records 0, passed through 0; context VP in cPerView's layout 0
+17:02:06.149 cascade cache: ready (GraphicsCore SceneRender slot 1 and the cascade execute; static items: Visualizer's TerrainParser::TerrainObject (by RTTI) and edterrainGraphics41.dll 00007FFE2F200000-00007FFE2F3BA000)
+17:02:06.149 cascade cache: on (mask 0xc, max age 4 frames, margin 3.0 % per side, verify every 0 reuse)
+17:02:06.732 dlss views: create #1 periphery 624x616->1076x1060: preset E requested (DCS hint C); driver override: none; result 0x1; caller dx11backend.dll+0xa624b; handle 0x24a1de8c550 (id 2144337924)
+17:02:06.733 dlss views: create #2 periphery 624x616->1076x1060: preset E requested (DCS hint C); driver override: none; result 0x1; caller dx11backend.dll+0xa624b; handle 0x24a1de8c560 (id 2144337925)
+17:02:06.733 dlss views: create #3 focus 1132x1120->1952x1928: preset M requested (DCS hint C); driver override: none; result 0x1; caller dx11backend.dll+0xa624b; handle 0x24a1de8c370 (id 2144337926)
+17:02:06.733 dlss views: create #4 focus 1132x1120->1952x1928: preset M requested (DCS hint C); driver override: none; result 0x1; caller dx11backend.dll+0xa624b; handle 0x24a1de8c380 (id 2144337927)
+17:02:08.949 audio: idle, blocks 2000 (armed 1000), pan calls 0; refused: off 0, output 0, not 3D 0, offline 0, channels 0, context 0, distance 0, output not stereo 0, gains 0, pan law 0, not at start 0, limit 0, no wave yet 0
+17:02:09.394   shadow recorder 10 s: no Quad Views frame in this interval (menu, loading screen or F10 map): no per-frame figures
+17:02:09.394   gbuffer recorder 10 s: no Quad Views frame in this interval (menu, loading screen or F10 map): no per-frame figures
+17:02:12.237 colour: mode 2, swapped draws per view 0/0/0/0 (view unknown 0) in 10 s; not swapped: none; missed per view 0/0/0/0 (unknown 0, 0 since start; rejected 0, arm refused 0, draw bypassed 0; while the pass was being created 0); sun y -1.000
+17:02:12.237 vrfx: GazeDof on: gain 0.00 (max 0.00 in 10 s), focus 0.000 D, pupil 0.0 mm; frames 0, blurred 0; releases: saccade 0, new plane 0, low confidence 0, no gaze 0; prep dispatches 0, views without depth 0 / projection 0 / depth still bound 0 / targets 0. GVision on: Gy 0.00, loss 0.00 (max 0.00 in 10 s), red 0.00, mode 1 (DCS G-EFFECT 2)
+17:02:12.237 cockpit ipd: render-thread cost per frame: uploads 0 us, overlay draw hooks 0 us, G-buffer observer 0 us, pass boundaries 0 us, cpu overlay path (replay / filter hooks, frame end) 0 us (total 0 us); MVP scans full 0 cached 0; dormant 0.0 % of frames (CockpitIpdDormant=1; scale 1 frames 0, full-work references 0), saved 0.0 us per dormant frame, 0.0 us per frame (eligible frames in full 0.0 us n 0, dormant 0.0 us n 0); transitions to dormant 0, to active 0 (lines suppressed 0)
+17:02:12.237 cockpit ipd: frames 0 patched 0 off(stale 0 scale1 0 foreign 0 fault 0 inert 0 next 0 view0 0 multi 0 big 0) scale 1.000 h 0.00mm k 1.0000 lag 0 match same/fov/lag/test 0/0/0/0 (ambiguous step 0: views 1-3 verified 0, not 0; while the stereo ack was active 0) resid 0.00/0.00mm bias 0.00mm; latches without a new record: carried 0, late 0, dry (h 0) 0, unboosted by the measured eye separation (h 0) 0, not measured 0 (separation vs |C1 - C0| agree 0, differ 0); ambiguous steps decided by it 0, undecided 0; records picked by it 0 (changed the lag's 0, none 0; deviation from |C1 - C0| EMA 0.0000 mm max 0.0000 mm); early records 0, phase resyncs 0; off frames with the gPrev tail 0
+17:02:12.237 cockpit ipd: G-buffer execs 0 (cockpit 0, not HMD 0, other tag 0, no identity 0) passes gb/fwd 0/0 (forward passes 0, not armed 0, nested 0, handed over 0) uploads 0 patched 0 observed 0 tail 0 restored 0; skipped: partialBox 0 sub 0 big 0 unknown 0 selfchk 0 (camera far 0) no upload 0 ambiguous 0 restFull 0 fwdFail 0 (not armed 0, arm lost 0, unpatched 0); stencil ok 0 mismatch 0 world40 0; legacy prev VP exact-equality (not a fault; the gPrevFrameViewProj line is the check) equal 0 differ 0; boost reads 0 torn 0 dry 0, gaze 0; lightSplit 0 lightSkip 0 (no copy 0) arms 0; uploads from another thread 0
+17:02:12.237 cockpit ipd: gPrevFrameViewProj: camera of its eye ok 0 bad 0 (reference 0, no store 0, no centre 0), store mismatch 0, gated 0, frames off 0 (established); reference explained by gOrigin delta k0/+1/-1/none 0/0/0/0; gPrevFrameTransform = VPI*PVP 0 other 0 (alt map used 0); recorded-only uploads 0
+17:02:12.237 cockpit ipd: lighting per view-frame: G-buffer moved but cockpit lit from the boosted eye 0 (no depth 0, arm not obtained 0, draws not split with DCS's b7 0); lighting b7 forwarded at the true eye 0, draws not seen 0 (with the true eye's b7 bound 0); passes with > 1 draw 0; overlays on: passes 0 (not armed 0, nested 0, failed 0, no cPerView upload 0, upload entries lost 0) cPerView uploads 0 patched 0 other camera 0; probe of their other constant buffers 0: MVP of the view's camera 0, its VP 0; stereo ack drops 0 (BoostOut 0, health 0, paused 0)
+17:02:12.237 cockpit ipd: helmet models on: passes with helmet items 0, items 0 (last anchored to the - eye), switches 0, refused 0 (view failed); helmet items not on the head 0, head-centred 0; passes without a same-frame eye pair (anchor reused) 0; materials named 0
+17:02:12.237 cockpit ipd: ownship stage 2: not locked; passes moved 0 (transparent 0), items 0, switches 0, no upload to switch 0 (from the view's cockpit struct 0), re-uploads under a switch 0, tail 0; locks 0 unlocks 0; recorder stepped aside 0 executions, jobs not started 0; stage 2: requests 0, recorded executions 0 (items 0 in 0 runs, 0 of them from command lists), stage-1 fallbacks 0 (outside the recorder's executions 0, drawn stock anyway 0, a ready job built for another instance 0; no key 0), unused 0, idle switches 0; switch-ins 0, of a struct not bound at VS b7 then 0 (the bound one switched instead 0); unlocks by a mission or slot event 0, after a scene cut 0; mounted models (scene graph) on: last group 0, largest 0, recorded observations 0 (airframe node from DCS's layout 0), groups over the cap (root alone) 0, asked with an older frame heap 0; view 0 near the eyes: airframe items 0, other model instances within 12 m 0 (largest 0)
+17:02:12.237 cockpit ipd: overlay MVPs on: effect uploads examined 0 = patched 0 (0 matrices, 0 with a refused one too) + observed 0 + no MVP of the view's camera 0 + only refused matrices 0 + restore full 0 + too big 0; sub 0; matrices refused 0, patched far (> 100 km) 0; overlay passes with none patched 0; context-table toggles in our arms 0 (in overlay passes 0), normalized 0 (at an arm 0); overlay draw probe: passes 0, draws 0, upload entries lost at a draw 0, draws with an effect buffer restored and not uploaded again 0 (passes 0), upload entries found switched mid-pass 0, constant-buffer Maps 0; toggle points from another thread 0; stereo ack held 0 frames (gaps bridged 0)
+17:02:12.237 cockpit ipd: toggle points: arms found normal-not-ours and repaired 0; observer arms lost 0; overlay passes armed at h 0 for the learner 0
+17:02:12.237 cockpit ipd overlays (cpu) on: replays 0 moved 0; not moved: not HMD 0, outside OverlayHDR/LDR 0, cockpit off 0, view's cockpit not moved 0, off/inert 0, reset pending 0, frame stop 0, latched 0, no filter point 0, observe 0, other thread 0, pass-through 0; ovlCpuCam 0 ovlCpuSplit 0 ctxForeign 0 recAlign 0 filterUnwind 0; stops: failure 0, rule 0, ovlCpuPairLate 0, recurInert 0 (jittered camera 0, view map diff 0)
+17:02:12.237 cockpit ipd overlays (cpu) records 0: true eye 0, DCS's 0, skipped 0, state 0; null filter 0, unknown filter 0, frame scans 0; restored 0, restore mismatch 0, ctx reset 0, put back 0 / copy 0; observer: uploads 0, MVP 0, world 0, ok 0, cpu miss 0, wrong B 0, unverified 0, key frozen 0, not the key's 0; learner: samples 0 keys 0 (T 0, B 0) commits 0 flips 0 mixed key 0 (after commit 0) noise 0 expired 0 full 0, resets 0 (mission/slot 1, scene cut 0, install 1); signature failures 0, rollbacks 0, busy at the uninstall 0, reinstall refused while busy 0
+17:02:12.237 cockpit ipd overlays (cpu) render point hooked: replays through it 0, render calls 0, records 0, passed through 0; context VP in cPerView's layout 0
+17:02:18.941 audio: idle, blocks 2000 (armed 1000), pan calls 0; refused: off 0, output 0, not 3D 0, offline 0, channels 0, context 0, distance 0, output not stereo 0, gains 0, pan law 0, not at start 0, limit 0, no wave yet 0
+17:02:19.408   shadow recorder 10 s: no Quad Views frame in this interval (menu, loading screen or F10 map): no per-frame figures
+17:02:19.408   gbuffer recorder 10 s: no Quad Views frame in this interval (menu, loading screen or F10 map): no per-frame figures
+17:02:22.400 colour: mode 2, swapped draws per view 0/0/0/0 (view unknown 0) in 10 s; not swapped: none; missed per view 0/0/0/0 (unknown 0, 0 since start; rejected 0, arm refused 0, draw bypassed 0; while the pass was being created 0); sun y -1.000
+17:02:22.400 vrfx: GazeDof on: gain 0.00 (max 0.00 in 10 s), focus 0.000 D, pupil 0.0 mm; frames 0, blurred 0; releases: saccade 0, new plane 0, low confidence 0, no gaze 0; prep dispatches 0, views without depth 0 / projection 0 / depth still bound 0 / targets 0. GVision on: Gy 0.00, loss 0.00 (max 0.00 in 10 s), red 0.00, mode 1 (DCS G-EFFECT 2)
+17:02:22.400 cockpit ipd: render-thread cost per frame: uploads 0 us, overlay draw hooks 0 us, G-buffer observer 0 us, pass boundaries 0 us, cpu overlay path (replay / filter hooks, frame end) 0 us (total 0 us); MVP scans full 0 cached 0; dormant 0.0 % of frames (CockpitIpdDormant=1; scale 1 frames 0, full-work references 0), saved 0.0 us per dormant frame, 0.0 us per frame (eligible frames in full 0.0 us n 0, dormant 0.0 us n 0); transitions to dormant 0, to active 0 (lines suppressed 0)
+17:02:22.400 cockpit ipd: frames 0 patched 0 off(stale 0 scale1 0 foreign 0 fault 0 inert 0 next 0 view0 0 multi 0 big 0) scale 1.000 h 0.00mm k 1.0000 lag 0 match same/fov/lag/test 0/0/0/0 (ambiguous step 0: views 1-3 verified 0, not 0; while the stereo ack was active 0) resid 0.00/0.00mm bias 0.00mm; latches without a new record: carried 0, late 0, dry (h 0) 0, unboosted by the measured eye separation (h 0) 0, not measured 0 (separation vs |C1 - C0| agree 0, differ 0); ambiguous steps decided by it 0, undecided 0; records picked by it 0 (changed the lag's 0, none 0; deviation from |C1 - C0| EMA 0.0000 mm max 0.0000 mm); early records 0, phase resyncs 0; off frames with the gPrev tail 0
+17:02:22.400 cockpit ipd: G-buffer execs 0 (cockpit 0, not HMD 0, other tag 0, no identity 0) passes gb/fwd 0/0 (forward passes 0, not armed 0, nested 0, handed over 0) uploads 0 patched 0 observed 0 tail 0 restored 0; skipped: partialBox 0 sub 0 big 0 unknown 0 selfchk 0 (camera far 0) no upload 0 ambiguous 0 restFull 0 fwdFail 0 (not armed 0, arm lost 0, unpatched 0); stencil ok 0 mismatch 0 world40 0; legacy prev VP exact-equality (not a fault; the gPrevFrameViewProj line is the check) equal 0 differ 0; boost reads 0 torn 0 dry 0, gaze 0; lightSplit 0 lightSkip 0 (no copy 0) arms 0; uploads from another thread 0
+17:02:22.400 cockpit ipd: gPrevFrameViewProj: camera of its eye ok 0 bad 0 (reference 0, no store 0, no centre 0), store mismatch 0, gated 0, frames off 0 (established); reference explained by gOrigin delta k0/+1/-1/none 0/0/0/0; gPrevFrameTransform = VPI*PVP 0 other 0 (alt map used 0); recorded-only uploads 0
+17:02:22.400 cockpit ipd: lighting per view-frame: G-buffer moved but cockpit lit from the boosted eye 0 (no depth 0, arm not obtained 0, draws not split with DCS's b7 0); lighting b7 forwarded at the true eye 0, draws not seen 0 (with the true eye's b7 bound 0); passes with > 1 draw 0; overlays on: passes 0 (not armed 0, nested 0, failed 0, no cPerView upload 0, upload entries lost 0) cPerView uploads 0 patched 0 other camera 0; probe of their other constant buffers 0: MVP of the view's camera 0, its VP 0; stereo ack drops 0 (BoostOut 0, health 0, paused 0)
+17:02:22.400 cockpit ipd: helmet models on: passes with helmet items 0, items 0 (last anchored to the - eye), switches 0, refused 0 (view failed); helmet items not on the head 0, head-centred 0; passes without a same-frame eye pair (anchor reused) 0; materials named 0
+17:02:22.400 cockpit ipd: ownship stage 2: not locked; passes moved 0 (transparent 0), items 0, switches 0, no upload to switch 0 (from the view's cockpit struct 0), re-uploads under a switch 0, tail 0; locks 0 unlocks 0; recorder stepped aside 0 executions, jobs not started 0; stage 2: requests 0, recorded executions 0 (items 0 in 0 runs, 0 of them from command lists), stage-1 fallbacks 0 (outside the recorder's executions 0, drawn stock anyway 0, a ready job built for another instance 0; no key 0), unused 0, idle switches 0; switch-ins 0, of a struct not bound at VS b7 then 0 (the bound one switched instead 0); unlocks by a mission or slot event 0, after a scene cut 0; mounted models (scene graph) on: last group 0, largest 0, recorded observations 0 (airframe node from DCS's layout 0), groups over the cap (root alone) 0, asked with an older frame heap 0; view 0 near the eyes: airframe items 0, other model instances within 12 m 0 (largest 0)
+17:02:22.400 cockpit ipd: overlay MVPs on: effect uploads examined 0 = patched 0 (0 matrices, 0 with a refused one too) + observed 0 + no MVP of the view's camera 0 + only refused matrices 0 + restore full 0 + too big 0; sub 0; matrices refused 0, patched far (> 100 km) 0; overlay passes with none patched 0; context-table toggles in our arms 0 (in overlay passes 0), normalized 0 (at an arm 0); overlay draw probe: passes 0, draws 0, upload entries lost at a draw 0, draws with an effect buffer restored and not uploaded again 0 (passes 0), upload entries found switched mid-pass 0, constant-buffer Maps 0; toggle points from another thread 0; stereo ack held 0 frames (gaps bridged 0)
+17:02:22.400 cockpit ipd: toggle points: arms found normal-not-ours and repaired 0; observer arms lost 0; overlay passes armed at h 0 for the learner 0
+17:02:22.400 cockpit ipd overlays (cpu) on: replays 0 moved 0; not moved: not HMD 0, outside OverlayHDR/LDR 0, cockpit off 0, view's cockpit not moved 0, off/inert 0, reset pending 0, frame stop 0, latched 0, no filter point 0, observe 0, other thread 0, pass-through 0; ovlCpuCam 0 ovlCpuSplit 0 ctxForeign 0 recAlign 0 filterUnwind 0; stops: failure 0, rule 0, ovlCpuPairLate 0, recurInert 0 (jittered camera 0, view map diff 0)
+17:02:22.400 cockpit ipd overlays (cpu) records 0: true eye 0, DCS's 0, skipped 0, state 0; null filter 0, unknown filter 0, frame scans 0; restored 0, restore mismatch 0, ctx reset 0, put back 0 / copy 0; observer: uploads 0, MVP 0, world 0, ok 0, cpu miss 0, wrong B 0, unverified 0, key frozen 0, not the key's 0; learner: samples 0 keys 0 (T 0, B 0) commits 0 flips 0 mixed key 0 (after commit 0) noise 0 expired 0 full 0, resets 0 (mission/slot 1, scene cut 0, install 1); signature failures 0, rollbacks 0, busy at the uninstall 0, reinstall refused while busy 0
+17:02:22.400 cockpit ipd overlays (cpu) render point hooked: replays through it 0, render calls 0, records 0, passed through 0; context VP in cPerView's layout 0
+17:02:22.400 far depth: frames 0 (wanted 0, mask 0x0), copies 0 (after WaterSeaPass 0, fallback 0), pushes 0 accepted 0, rejected null/size 0 device 0 format 0 MSAA 0 not wanted 0 thread 0 layout 0; layer missing 0, export missing 0, API version 0
+17:02:22.400 far depth: skipped: no CPU projection 0, arm missed 0, identity 0, FOV mismatch 0, MSAA 0, format 0; cPerView uploads seen 0; textures created 0, released 0 (layer release calls 0), generation 3782302779, 1 slot(s); state checks 0, differences 0; render thread 0.0 us avg / 0.0 max per view
+17:02:22.400 far depth: remakes: depth 0, HDR 0 (only the copies that no longer fit; 0 kept through them); view-frames deferred without a flight frame 0, backstop 0
+17:02:22.400 far depth: in-pass hooks: upload entries switched by d3d11 and re-armed 0, still lost at a pass end 0, OM entries lost 0; pre-overlay on: overlay arms 0, copies 0, pushed with 0 / without 0, skipped MSAA 0, format 0, no viewport 0; dropped at the frame end 0; post-overlay on: copies 0, pushed without 0, too wide 0
+17:02:22.400 far depth: coverage mode hdr; HDR: pre 0 (after no DLSSPass 0), post 0, no source yet 0, source changed (frame voided) 0, no ToneMappingPass after the pre 0, sources learnt 0, not a float format 0; fallback to overlay: view 2 no, view 3 no, switches to overlay 0, back to hdr 0, view-frames on overlay 0; view-frames without a pair: no source 0, no pre point 0, no ToneMappingPass after it 0, format 0
+17:02:22.400 far depth: pre-overlay copy point: view 2 not used (hdr coverage), view 3 not used (hdr coverage) (learning passes with a draw into the target 0/0, full-screen first 0/0); copies after the composite 0 (while learning 0), before a non-full-screen first draw 0, composite expected but no draw into the target 0, gave up 0; draw hooks armed 0, re-armed 0, lost 0, not armed (other module's table hooks) 0; upload hook not armed (same) 0
+17:02:22.400 cockpit mask: 0 views sampled (0 after water, 0 at lighting, 0 at a transparent pass, 0 other), 0 commits (0 paired, 0 late, 0 partial), xrEndFrame hooked (0 calls, 0 off thread, 0 empty); skipped: identity 0, format 0, size 0, no FOV 0 (FOV from GazeOut 0), no SRV 0, reader busy 0 (0 header refreshes), no resources 0, dropped at frame end 0; no stencil 0; 0 relayouts, 0 textures; state checks 0 diffs 0; generation 103248291; cost GPU 0.0 us/frame avg / 0.0 max (0 timed), render thread 0.0 us/frame avg / 0.0 max (of which the fence signal's flush 0.0 avg / 0.0 max); reader idle (heartbeat never; 0 idle frames, 0 -> idle, 0 -> active, 0 fence signals)
+17:02:22.400 cockpit mask: F10 / loading hold (R88; gate on, quad frames 0): 0 holds, 0 resumed with the held layout, 0 released by a new layout, 0 frames held, 0 frames waiting without a set, 0 backstops; off the render thread (R91): base objects made at the install 1, at a capture 0; 0 sets made by the builder (0 inline), 0 commits waited for one, 0 discarded, 0 failed; build 0.00 ms avg / 0.00 max
+17:02:22.400 cockpit mask: content time: xrLocateViews hooked (0 calls, 0 off the render thread, 0 failed); slots 0 with the pose call (0 orientation-matched, 0 ambiguous), 0 without; simTime observed 0 (stable 0, same 0, backwards 0)
+17:02:22.400 cockpit mask: overlay symbology (v1.1) off: 0 frames computed, views pre 0 / post 0 (applied 0, with symbols 0, rejected > 40 % 0); coverage view 0 0.00 % / 1 0.00 % / 2 0.00 % / 3 0.00 % of the rect; learnt 0, not learnt 0 (aspect 0), target or box mismatch 0, no mask yet 0, no arm 0; GPU 0.0 us/frame
+17:02:22.400 cockpit mask: symbology: 0 commits, views present 0 (window 0, overflow 0), alpha valid 0 / not 0; type runs 0, scans 0, learnt rectangle 0 / helmet 0, edge hits 0, read-backs 0; not evaluated: no tone map 0, HDR touched before the tone map 0, another tone-map source 0, pre-DLSS HUD 0; no render point 0, no target 0 (learnt 0); pose located 0 / last commit 0; pupil FOVs 0; focus layout repeated 0; coverage alpha not valid; resets 0; ring full 0; cost GPU 0.0 us/frame avg / 0.0 max (0 timed; copies and dispatches; the tone-map draws with the second evaluation below), render thread 0.0 us/frame avg / 0.0 max (0 frames); symbology reader idle (heartbeat never; 0 -> idle, 0 -> active); tone-map draws with the second evaluation 0 (shaders not ready 0)
+17:02:22.400 cockpit mask: symbology cost (R97): GPU by kind (timed frames) copies 0.0, accumulation 0.0, scans 0.0, finalize 0.0, tone-map draws with the second evaluation 0.0 (whole draws; they replace DCS's own draw), export + draws 0.0 us/frame; render thread by stage windows 0.0, records 0.0, tone 0.0, commit 0.0, frame end 0.0 us/frame; constant writes 0; HUD-only view-frames 0; coverage alpha votes valid / neutral / invalid 0 / 0 / 0, flips 0; recent-field view-frames 0 (R101); read-backs from before a reset 0, views without a submitted pose 0, record render point faults 0 (R115)
+17:02:22.400 cockpit mask: depth companion 0 commits (0 with DCS's poses), 0 views (0 with a dual-camera shift), no cPerView 0, jitter known 0 / refused 0; depth reader idle (heartbeat never; 0 -> idle, 0 -> active)
+17:02:22.400 cockpit mask: motion companion 0 commits, 0 views copied, 0 partial; reset 0 (first / after idle 0, generation 0, sequence 0, camera cut 0, jitter unknown 0; origin rebases not counted as cuts 0); no MV target 0, no SRV 0, size 0, ambiguous binds 0; three views: right view left out 0; motion reader idle (heartbeat never; 0 -> idle, 0 -> active)
+17:02:22.400 fixation depth: context table found toggled right after: Flush 0, Map 0, GetData 0, Unmap 0, PSSetShaderResources 0, VSSetShaderResources 0, IASetVertexBuffers 0, IASetIndexBuffer 0, GSSetShader 0, Begin 0, End 0, VSSetConstantBuffers 0, PSSetConstantBuffers 0, PSSetShader 0, VSSetShader 0, PSSetSamplers 0, VSSetSamplers 0, IASetInputLayout 0, IASetPrimitiveTopology 0, GSSetShaderResources 0, OMSetBlendState 0, OMSetDepthStencilState 0, RSSetState 0, VSSetConstantBuffers1 0, PSSetConstantBuffers1 0, GSSetConstantBuffers1 0, RSSetScissorRects 0, GSSetConstantBuffers 0, GSSetSamplers 0; toggle points left out (slot not d3d11's own entry / held by another hook of ours) 0
+17:02:22.400 fixation depth: ... and the hook passed before it (1 upload, 3 draw, 4 OM, 5 viewport, 10+ point):
+17:02:22.400 fixation depth: table found in d3d11's first-call state at an arm and re-validated 0; tone-map arms inside another feature's draw arm 0
+17:02:22.400 fixation depth: frames 0, runs 0, dispatches 0, published 0 (valid 0); no gaze 0, stale 0, no target 0, ring full 0, map late 0, no SRV 0, bad cPerView 0, bad projection 0; view check ok 0 / mismatch 0 / no match 0 (convention -1), retargets 0, OM unbinds 0
+17:02:22.400 fixation depth: sampled after the water passes 0, water in the cone 0, periphery fallback 0
+17:02:22.400 fixation depth: G-buffer depth targets seen in the pass 0, passes missed (table rewritten) 0, not armed (GPU dedup / D3D meter hooks) 0; state checks 0, differences 0
+17:02:22.400 fixation depth: cost GPU 0.0 us avg / 0.0 max (0 timed), render thread 0.0 us avg / 0.0 max; latency 0.00 frames; sampled runs had 0..0 G-buffer passes
+17:02:22.400 fixation depth: readback buffers reused 0, made 0 (R91)
+17:02:22.400 fixation depth: last flags 0 view 0 near 0.00 far 0.00 edge 0.00/0.00 median 0.00 m nearest 0.00 m far median 0.0 m; 
+17:02:28.941 audio: idle, blocks 2000 (armed 1000), pan calls 0; refused: off 0, output 0, not 3D 0, offline 0, channels 0, context 0, distance 0, output not stereo 0, gains 0, pan law 0, not at start 0, limit 0, no wave yet 0
+17:02:29.429   shadow recorder 10 s: no Quad Views frame in this interval (menu, loading screen or F10 map): no per-frame figures
+17:02:29.429   gbuffer recorder 10 s: no Quad Views frame in this interval (menu, loading screen or F10 map): no per-frame figures
+17:02:31.321 audio: cockpit space: inside signals: ed_sound unknown, camera inside
+17:02:31.321 audio: cockpit space: inside 1, canopy 0.00 (mech)
+17:02:31.536 scene: DCSScene at 0000024A24722900
+17:02:31.536 ---- view dump: 64 infos ----
+17:02:31.536 [0] shading=14 tag=300 aux=0000000000000000 vol=000002300826CA18
+17:02:31.536      planes=6 extra=0 distMax=12.8 excl=0
+17:02:31.536        n=(-0.8605 +0.0000 -0.5094) d=-545518.61
+17:02:31.536        n=(+0.8605 +0.0000 +0.5094) d=+545522.48
+17:02:31.536        n=(+0.0073 +0.9999 -0.0123) d=-8097.34
+17:02:31.536        n=(-0.0073 -0.9999 +0.0123) d=+8100.64
+17:02:31.536        n=(+0.5094 -0.0143 -0.8604) d=-528794.70
+17:02:31.536        n=(-0.5094 +0.0143 +0.8604) d=+528807.52
+17:02:31.536      vp row0 +0.004 +0.135 +0.000 +0.000 | row3 -3.972 -0.857 +1.000 -1.750
+17:02:31.536 [1] shading=14 tag=301 aux=0000000000000000 vol=000002300826D0B0
+17:02:31.536      planes=6 extra=0 distMax=72.4 excl=0
+17:02:31.536        n=(-0.8605 +0.0000 -0.5094) d=-545483.55
+17:02:31.536        n=(+0.8605 +0.0000 +0.5094) d=+545520.52
+17:02:31.536        n=(+0.0073 +0.9999 -0.0123) d=-8066.74
+17:02:31.536        n=(-0.0073 -0.9999 +0.0123) d=+8131.00
+17:02:31.536        n=(+0.5094 -0.0143 -0.8604) d=-528751.94
+17:02:31.536        n=(-0.5094 +0.0143 +0.8604) d=+528824.37
+17:02:31.536      vp row0 +0.000 +0.007 +0.000 +0.000 | row3 -0.155 +0.546 +1.000 -16.703
+17:02:31.536 [2] shading=14 tag=302 aux=0000000000000000 vol=000002300826D748
+17:02:31.536      planes=6 extra=0 distMax=723.7 excl=0
+17:02:31.536        n=(-0.8605 +0.0000 -0.5094) d=-545150.93
+17:02:31.536        n=(+0.8605 +0.0000 +0.5094) d=+545510.76
+17:02:31.536        n=(+0.0073 +0.9999 -0.0123) d=-7776.44
+17:02:31.536        n=(-0.0073 -0.9999 +0.0123) d=+8419.02
+17:02:31.536        n=(+0.5094 -0.0143 -0.8604) d=-528346.31
+17:02:31.536        n=(-0.5094 +0.0143 +0.8604) d=+529070.05
+17:02:31.536      vp row0 +0.000 +0.001 +0.000 +0.000 | row3 +0.029 +0.605 +1.000 -172.314
+17:02:31.536 [3] shading=14 tag=303 aux=0000000000000000 vol=000002300826DDE0
+17:02:31.536      planes=6 extra=0 distMax=4342.1 excl=0
+17:02:31.536        n=(-0.8605 +0.0000 -0.5094) d=-543303.04
+17:02:31.536        n=(+0.8605 +0.0000 +0.5094) d=+545422.86
+17:02:31.536        n=(+0.0073 +0.9999 -0.0123) d=-6163.63
+17:02:31.536        n=(-0.0073 -0.9999 +0.0123) d=+10019.09
+17:02:31.536        n=(+0.5094 -0.0143 -0.8604) d=-526092.80
+17:02:31.536        n=(-0.5094 +0.0143 +0.8604) d=+530434.94
+17:02:31.536      vp row0 +0.000 +0.000 +0.000 +0.000 | row3 +0.045 +0.610 +1.000 -1015.121
+17:02:31.536 [4] shading=15 tag=4294967295 aux=0000000000000000 vol=000002300826E740
+17:02:31.536      planes=6 extra=0 distMax=0.0 excl=0
+17:02:31.536        n=(-0.8605 +0.0000 -0.5094) d=-477023.12
+17:02:31.536        n=(+0.8605 +0.0000 +0.5094) d=+614017.94
+17:02:31.536        n=(+0.0073 +0.9999 -0.0123) d=-6598.39
+17:02:31.536        n=(-0.0073 -0.9999 +0.0123) d=+14561.33
+17:02:31.536        n=(+0.5094 -0.0143 -0.8604) d=-460228.14
+17:02:31.536        n=(-0.5094 +0.0143 +0.8604) d=+597294.87
+17:02:31.536      vp row0 +0.000 +0.000 +0.000 +0.000 | row3 -0.625 +0.500 +1.000 -58942.250
+17:02:31.536 [5] shading=19 tag=4294967295 aux=0000000000000000 vol=00000230082763A0
+17:02:31.536      planes=6 extra=0 distMax=0.0 excl=0
+17:02:31.536        n=(-0.5000 -0.8660 +0.0000) d=-99540.91
+17:02:31.536        n=(+0.5000 -0.8660 +0.0000) d=+100456.97
+17:02:31.536        n=(+0.0000 -0.8660 +0.5000) d=+366956.70
+17:02:31.536        n=(+0.0000 -0.8660 -0.5000) d=-366040.64
+17:02:31.536        n=(+0.0000 +1.0000 +0.0000) d=+29471.11
+17:02:31.536        n=(+0.0000 -1.0000 +0.0000) d=+527.89
+17:02:31.536      vp row0 +0.000 +0.000 +0.000 +0.000 | row3 +3.103 +0.999 +26.889 -1.732
+17:02:31.536 [6] shading=5 tag=4294967295 aux=0000000000000000 vol=0000023008276D20
+17:02:31.536      planes=6 extra=0 distMax=0.0 excl=0
+17:02:31.536        n=(+1.0000 +0.0000 +0.0000) d=+199998.89
+17:02:31.536        n=(-1.0000 +0.0000 +0.0000) d=-199996.89
+17:02:31.536        n=(+0.0000 +1.0000 +0.0000) d=-517.89
+17:02:31.536        n=(+0.0000 -1.0000 +0.0000) d=+519.89
+17:02:31.536        n=(+0.0000 +0.0000 +1.0000) d=+732997.35
+17:02:31.536        n=(+0.0000 +0.0000 -1.0000) d=-732996.35
+17:02:31.536      vp row0 +0.000 +0.000 +0.000 +0.000 | row3 +6.889 -5.350 +1.000 +1.000
+17:02:31.536 [7] shading=20 tag=4294967295 aux=0000000000000000 vol=000002300826EF50
+17:02:31.536      planes=6 extra=0 distMax=40000.0 excl=0
+17:02:31.536        n=(+1.0000 +0.0000 +0.0000) d=+200253.50
+17:02:31.536        n=(-1.0000 +0.0000 +0.0000) d=-199741.50
+17:02:31.536        n=(+0.0000 +0.0000 -1.0000) d=-732741.00
+17:02:31.536        n=(+0.0000 -0.0000 +1.0000) d=+733253.00
+17:02:31.536        n=(+0.0000 +1.0000 +0.0000) d=+30000.00
+17:02:31.536        n=(-0.0000 -1.0000 -0.0000) d=+10000.00
+17:02:31.536      vp row0 +0.004 +0.000 +0.000 +0.000 | row3 -0.010 +0.237 +1.000 -0.000
+17:02:31.536 [8] shading=42 tag=0 aux=0000000000000000 vol=00000230C0A9A470
+17:02:31.536      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.536        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.536        n=(+0.9918 +0.0000 +0.1282) d=+292287.45
+17:02:31.536        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.536        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536 [9] shading=21 tag=0 aux=0000000000000000 vol=00000230C0A9D600
+17:02:31.536      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.536        n=(+0.7104 +0.4459 +0.5445) d=+541031.65
+17:02:31.536        n=(+0.0059 -1.0000 +0.0045) d=+5003.14
+17:02:31.536        n=(+0.8743 -0.4705 +0.1191) d=+262485.69
+17:02:31.536        n=(+0.3423 -0.4705 +0.8133) d=+664910.35
+17:02:31.536        n=(-0.6764 +0.5232 -0.5184) d=-235612.15
+17:02:31.536        n=(+0.6764 -0.5232 +0.5184) d=+515611.16
+17:02:31.536      vp row0 +0.665 -0.000 +0.676 -0.000 | row3 +84.986 +1.000 +69.277 -1.251
+17:02:31.536 [10] shading=4 tag=600 aux=0000000000000000 vol=00000230C0A9A470
+17:02:31.536      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.536        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.536        n=(+0.9918 +0.0000 +0.1282) d=+292287.45
+17:02:31.536        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.536        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536 [11] shading=0 tag=0 aux=0000000000000000 vol=00000230C0A9A470
+17:02:31.536      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.536        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.536        n=(+0.9918 +0.0000 +0.1282) d=+292287.45
+17:02:31.536        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.536        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536      apex=(-199997.862 518.889 -732997.370) fwd=(+0.623 +0.000 +0.782) half=[67.9 67.9 52.9 52.9] role=1 partner=2
+17:02:31.536 [12] shading=3 tag=0 aux=0000000000000000 vol=00000230C0A9A470
+17:02:31.536      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.536        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.536        n=(+0.9918 +0.0000 +0.1282) d=+292287.45
+17:02:31.536        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.536        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536 [13] shading=30 tag=0 aux=0000000000000000 vol=000002313E07D720
+17:02:31.536      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.536        n=(+0.0937 +0.0000 +0.9956) d=+748517.76
+17:02:31.536        n=(+0.9918 +0.0000 +0.1279) d=+292091.39
+17:02:31.536        n=(+0.4889 +0.6201 +0.6136) d=+547208.47
+17:02:31.536        n=(+0.4888 -0.6204 +0.6134) d=+547691.74
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536 [14] shading=31 tag=0 aux=0000000000000000 vol=000002313E07D720
+17:02:31.536      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.536        n=(+0.0937 +0.0000 +0.9956) d=+748517.76
+17:02:31.536        n=(+0.9918 +0.0000 +0.1279) d=+292091.39
+17:02:31.536        n=(+0.4889 +0.6201 +0.6136) d=+547208.47
+17:02:31.536        n=(+0.4888 -0.6204 +0.6134) d=+547691.74
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536 [15] shading=32 tag=0 aux=0000000000000000 vol=000002313E083B60
+17:02:31.536      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.536        n=(+0.0937 +0.0000 +0.9956) d=+748517.76
+17:02:31.536        n=(+0.9918 +0.0000 +0.1279) d=+292091.39
+17:02:31.536        n=(+0.4889 +0.6201 +0.6136) d=+547208.47
+17:02:31.536        n=(+0.4888 -0.6204 +0.6134) d=+547691.74
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536 [16] shading=29 tag=0 aux=0000000000000000 vol=00000230C0A9A470
+17:02:31.536      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.536        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.536        n=(+0.9918 +0.0000 +0.1282) d=+292287.45
+17:02:31.536        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.536        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536 [17] shading=8 tag=0 aux=0000000000000000 vol=00000230C0A9A470
+17:02:31.536      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.536        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.536        n=(+0.9918 +0.0000 +0.1282) d=+292287.45
+17:02:31.536        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.536        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536 [18] shading=7 tag=0 aux=0000000000000000 vol=00000230C0A9A470
+17:02:31.536      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.536        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.536        n=(+0.9918 +0.0000 +0.1282) d=+292287.45
+17:02:31.536        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.536        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.536        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.536        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.536      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.536 [19] shading=35 tag=0 aux=0000000000000000 vol=00000230C0A9AAA8
+17:02:31.536      planes=6 extra=0 distMax=5000.0 excl=0
+17:02:31.536        n=(+0.4889 +0.6202 +0.6135) d=+547128.22
+17:02:31.536        n=(+0.4889 -0.6202 +0.6135) d=+547771.89
+17:02:31.536        n=(+0.9918 +0.0000 +0.1282) d=+292287.43
+17:02:31.537        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.537        n=(-0.6232 -0.0000 -0.7821) d=-692889.44
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.42
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [20] shading=10 tag=600 aux=0000000000000000 vol=00000230C0A9A470
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.537        n=(+0.9918 +0.0000 +0.1282) d=+292287.45
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [21] shading=9 tag=600 aux=0000000000000000 vol=00000230C0A9A470
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(+0.0936 +0.0000 +0.9956) d=+748495.21
+17:02:31.537        n=(+0.9918 +0.0000 +0.1282) d=+292287.45
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [22] shading=42 tag=1 aux=0000000000000000 vol=00000230C0A9DDC0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.22
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.99
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [23] shading=21 tag=1 aux=0000000000000000 vol=00000230C0AA0F50
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(+0.3731 +0.4457 +0.8137) d=+670925.17
+17:02:31.537        n=(+0.0031 -1.0000 +0.0068) d=+6073.43
+17:02:31.537        n=(+0.7172 -0.4705 +0.5141) d=+520552.73
+17:02:31.537        n=(-0.0786 -0.4705 +0.8789) d=+628817.17
+17:02:31.537        n=(-0.3551 +0.5233 -0.7746) d=-359168.23
+17:02:31.537        n=(+0.3551 -0.5233 +0.7746) d=+639167.24
+17:02:31.537      vp row0 +0.349 -0.000 +0.355 -0.000 | row3 +86.977 +1.000 +71.319 -1.867
+17:02:31.537 [24] shading=4 tag=600 aux=0000000000000000 vol=00000230C0A9DDC0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.22
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.99
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [25] shading=0 tag=1 aux=0000000000000000 vol=00000230C0A9DDC0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.22
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.99
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537      apex=(-199997.914 518.889 -732997.329) fwd=(+0.623 +0.000 +0.782) half=[52.9 52.9 67.9 67.9] role=1 partner=3
+17:02:31.537 [26] shading=3 tag=1 aux=0000000000000000 vol=00000230C0A9DDC0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.22
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.99
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [27] shading=30 tag=1 aux=0000000000000000 vol=000002313E07DD58
+17:02:31.537      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.537        n=(-0.0962 +0.0000 +0.9954) d=+710355.55
+17:02:31.537        n=(+0.9496 +0.0000 +0.3133) d=+419586.44
+17:02:31.537        n=(+0.4889 +0.6201 +0.6136) d=+547208.47
+17:02:31.537        n=(+0.4888 -0.6204 +0.6134) d=+547691.74
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [28] shading=31 tag=1 aux=0000000000000000 vol=000002313E07DD58
+17:02:31.537      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.537        n=(-0.0962 +0.0000 +0.9954) d=+710355.55
+17:02:31.537        n=(+0.9496 +0.0000 +0.3133) d=+419586.44
+17:02:31.537        n=(+0.4889 +0.6201 +0.6136) d=+547208.47
+17:02:31.537        n=(+0.4888 -0.6204 +0.6134) d=+547691.74
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [29] shading=32 tag=1 aux=0000000000000000 vol=000002313E084198
+17:02:31.537      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.537        n=(-0.0962 +0.0000 +0.9954) d=+710355.55
+17:02:31.537        n=(+0.9496 +0.0000 +0.3133) d=+419586.44
+17:02:31.537        n=(+0.4889 +0.6201 +0.6136) d=+547208.47
+17:02:31.537        n=(+0.4888 -0.6204 +0.6134) d=+547691.74
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [30] shading=29 tag=1 aux=0000000000000000 vol=00000230C0A9DDC0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.22
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.99
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [31] shading=8 tag=1 aux=0000000000000000 vol=00000230C0A9DDC0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.22
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.99
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [32] shading=7 tag=1 aux=0000000000000000 vol=00000230C0A9DDC0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.22
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.99
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [33] shading=35 tag=1 aux=0000000000000000 vol=00000230C0A9E3F8
+17:02:31.537      planes=6 extra=0 distMax=5000.0 excl=0
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.22
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.87
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.20
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.96
+17:02:31.537        n=(-0.6232 -0.0000 -0.7821) d=-692889.44
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.42
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [34] shading=10 tag=600 aux=0000000000000000 vol=00000230C0A9DDC0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.22
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.99
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [35] shading=9 tag=600 aux=0000000000000000 vol=00000230C0A9DDC0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.0965 +0.0000 +0.9953) d=+710280.22
+17:02:31.537        n=(+0.9496 +0.0000 +0.3135) d=+419695.99
+17:02:31.537        n=(+0.4889 +0.6202 +0.6135) d=+547128.24
+17:02:31.537        n=(+0.4889 -0.6202 +0.6135) d=+547771.88
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -5.446 +0.020 +2.868 -1.002
+17:02:31.537 [36] shading=42 tag=2 aux=0000000000000000 vol=00000230C0AA1710
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.4751 +0.0000 +0.8799) d=+549960.04
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.20
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [37] shading=21 tag=2 aux=0000000000000000 vol=00000230C0AA48A0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(+0.0179 +0.7580 +0.6520) d=+481194.50
+17:02:31.537        n=(+0.4382 -0.8899 -0.1265) d=-4641.50
+17:02:31.537        n=(+0.9356 +0.3144 -0.1605) d=+69399.64
+17:02:31.537        n=(-0.3883 -0.4727 +0.7911) d=+502435.21
+17:02:31.537        n=(-0.6440 +0.1863 -0.7420) d=-392858.60
+17:02:31.537        n=(+0.6440 -0.1863 +0.7420) d=+672857.60
+17:02:31.537      vp row0 -0.593 -0.000 +0.644 -0.926 | row3 +149.759 +1.000 +91.193 -0.343
+17:02:31.537 [38] shading=4 tag=600 aux=0000000000000000 vol=00000230C0AA1710
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.4751 +0.0000 +0.8799) d=+549960.04
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.20
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [39] shading=0 tag=2 aux=0000000000000000 vol=00000230C0AA1710
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.4751 +0.0000 +0.8799) d=+549960.04
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.20
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537      apex=(-199997.862 518.889 -732997.370) fwd=(+0.623 +0.000 +0.782) half=[28.7 28.0 28.0 28.7] role=2 partner=-1
+17:02:31.537 [40] shading=3 tag=2 aux=0000000000000000 vol=00000230C0AA1710
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.4751 +0.0000 +0.8799) d=+549960.04
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.20
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [41] shading=30 tag=2 aux=0000000000000000 vol=000002313E07E390
+17:02:31.537      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.537        n=(-0.4750 +0.0000 +0.8800) d=+550002.40
+17:02:31.537        n=(+0.9417 +0.0000 -0.3364) d=-58247.94
+17:02:31.537        n=(+0.2211 +0.9349 +0.2775) d=+247142.58
+17:02:31.537        n=(+0.2210 -0.9350 +0.2774) d=+248022.21
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [42] shading=31 tag=2 aux=0000000000000000 vol=000002313E07E390
+17:02:31.537      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.537        n=(-0.4750 +0.0000 +0.8800) d=+550002.40
+17:02:31.537        n=(+0.9417 +0.0000 -0.3364) d=-58247.94
+17:02:31.537        n=(+0.2211 +0.9349 +0.2775) d=+247142.58
+17:02:31.537        n=(+0.2210 -0.9350 +0.2774) d=+248022.21
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [43] shading=32 tag=2 aux=0000000000000000 vol=000002313E0847D0
+17:02:31.537      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.537        n=(-0.4750 +0.0000 +0.8800) d=+550002.40
+17:02:31.537        n=(+0.9417 +0.0000 -0.3364) d=-58247.94
+17:02:31.537        n=(+0.2211 +0.9349 +0.2775) d=+247142.58
+17:02:31.537        n=(+0.2210 -0.9350 +0.2774) d=+248022.21
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [44] shading=29 tag=2 aux=0000000000000000 vol=00000230C0AA1710
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.4751 +0.0000 +0.8799) d=+549960.04
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.20
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [45] shading=8 tag=2 aux=0000000000000000 vol=00000230C0AA1710
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.4751 +0.0000 +0.8799) d=+549960.04
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.20
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [46] shading=7 tag=2 aux=0000000000000000 vol=00000230C0AA1710
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.4751 +0.0000 +0.8799) d=+549960.04
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.20
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [47] shading=35 tag=2 aux=0000000000000000 vol=00000230C0AA1D48
+17:02:31.537      planes=6 extra=0 distMax=5000.0 excl=0
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.26
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.54
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.15
+17:02:31.537        n=(-0.4751 -0.0000 +0.8799) d=+549960.05
+17:02:31.537        n=(-0.6232 -0.0000 -0.7821) d=-692889.44
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.42
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [48] shading=10 tag=600 aux=0000000000000000 vol=00000230C0AA1710
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.4751 +0.0000 +0.8799) d=+549960.04
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.20
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [49] shading=9 tag=600 aux=0000000000000000 vol=00000230C0AA1710
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.4751 +0.0000 +0.8799) d=+549960.04
+17:02:31.537        n=(+0.9417 +0.0000 -0.3363) d=-58183.20
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [50] shading=42 tag=3 aux=0000000000000000 vol=00000230C0AA5060
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.5381 +0.0000 +0.8429) d=+510219.25
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.75
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [51] shading=21 tag=3 aux=0000000000000000 vol=00000230C0AA81F0
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.2210 -0.8900 +0.3989) d=+248630.32
+17:02:31.537        n=(+0.6315 +0.7580 +0.1629) d=+245426.34
+17:02:31.537        n=(-0.3651 +0.3144 +0.8763) d=+569184.23
+17:02:31.537        n=(+0.8578 -0.4727 -0.2020) d=+23715.05
+17:02:31.537        n=(-0.5796 +0.1863 -0.7933) d=-417598.34
+17:02:31.537        n=(+0.5796 -0.1863 +0.7933) d=+697597.35
+17:02:31.537      vp row0 -1.204 -0.000 +0.580 -0.926 | row3 -138.313 +1.000 +91.603 +0.317
+17:02:31.537 [52] shading=4 tag=600 aux=0000000000000000 vol=00000230C0AA5060
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.5381 +0.0000 +0.8429) d=+510219.25
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.75
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [53] shading=0 tag=3 aux=0000000000000000 vol=00000230C0AA5060
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.5381 +0.0000 +0.8429) d=+510219.25
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.75
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537      apex=(-199997.914 518.889 -732997.329) fwd=(+0.623 +0.000 +0.782) half=[28.0 28.0 28.7 28.7] role=2 partner=-1
+17:02:31.537 [54] shading=3 tag=3 aux=0000000000000000 vol=00000230C0AA5060
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.5381 +0.0000 +0.8429) d=+510219.25
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.75
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [55] shading=30 tag=3 aux=0000000000000000 vol=000002313E07E9C8
+17:02:31.537      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.537        n=(-0.5380 +0.0000 +0.8429) d=+510267.38
+17:02:31.537        n=(+0.9638 +0.0000 -0.2668) d=-2782.15
+17:02:31.537        n=(+0.2211 +0.9349 +0.2775) d=+247142.58
+17:02:31.537        n=(+0.2210 -0.9350 +0.2774) d=+248022.21
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [56] shading=31 tag=3 aux=0000000000000000 vol=000002313E07E9C8
+17:02:31.537      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.537        n=(-0.5380 +0.0000 +0.8429) d=+510267.38
+17:02:31.537        n=(+0.9638 +0.0000 -0.2668) d=-2782.15
+17:02:31.537        n=(+0.2211 +0.9349 +0.2775) d=+247142.58
+17:02:31.537        n=(+0.2210 -0.9350 +0.2774) d=+248022.21
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [57] shading=32 tag=3 aux=0000000000000000 vol=000002313E084E08
+17:02:31.537      planes=6 extra=0 distMax=50000.0 excl=0
+17:02:31.537        n=(-0.5380 +0.0000 +0.8429) d=+510267.38
+17:02:31.537        n=(+0.9638 +0.0000 -0.2668) d=-2782.15
+17:02:31.537        n=(+0.2211 +0.9349 +0.2775) d=+247142.58
+17:02:31.537        n=(+0.2210 -0.9350 +0.2774) d=+248022.21
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-647889.45
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [58] shading=29 tag=3 aux=0000000000000000 vol=00000230C0AA5060
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.5381 +0.0000 +0.8429) d=+510219.25
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.75
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [59] shading=8 tag=3 aux=0000000000000000 vol=00000230C0AA5060
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.5381 +0.0000 +0.8429) d=+510219.25
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.75
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [60] shading=7 tag=3 aux=0000000000000000 vol=00000230C0AA5060
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.5381 +0.0000 +0.8429) d=+510219.25
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.75
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [61] shading=35 tag=3 aux=0000000000000000 vol=00000230C0AA5698
+17:02:31.537      planes=6 extra=0 distMax=5000.0 excl=0
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.24
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.51
+17:02:31.537        n=(-0.5381 -0.0000 +0.8429) d=+510219.26
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.78
+17:02:31.537        n=(-0.6232 -0.0000 -0.7821) d=-692889.44
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.42
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [62] shading=10 tag=600 aux=0000000000000000 vol=00000230C0AA5060
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.5381 +0.0000 +0.8429) d=+510219.25
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.75
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.537 [63] shading=9 tag=600 aux=0000000000000000 vol=00000230C0AA5060
+17:02:31.537      planes=6 extra=0 distMax=280000.0 excl=0
+17:02:31.537        n=(-0.5381 +0.0000 +0.8429) d=+510219.25
+17:02:31.537        n=(+0.9638 +0.0000 -0.2667) d=-2720.75
+17:02:31.537        n=(+0.2211 +0.9350 +0.2774) d=+247097.25
+17:02:31.537        n=(+0.2211 -0.9350 +0.2774) d=+248067.53
+17:02:31.537        n=(-0.6232 +0.0000 -0.7821) d=-417889.46
+17:02:31.537        n=(+0.6232 +0.0000 +0.7821) d=+697889.43
+17:02:31.537      vp row0 +0.000 -0.000 +0.623 +0.000 | row3 -18.155 +0.020 +2.868 -0.301
+17:02:31.540 model allocator: StructBufferManager::allocate detoured (slabs ON, 4096 bytes)
+17:02:31.609 compositor: Quad-Views-Foveated layer, keep=0.35
+17:02:31.609 qvfr: edge smoothing 0.20 -> excluded focus area 55% x 55% of each focus view
+17:02:31.614 cockpit ipd: cPerView buffer learned (2416 bytes, struct at byte 0)
+17:02:31.615 shadow texture skip: shader 000002307EA03DB0 (lockon_shadows/lockon_shadows_transparent): 254 parameters, 3 read by the shadow passes of our compile [def_uniforms cPerView sbPositions], not read: cPerFrame cAmbientMap lightCount FlatShadowPlane prevFrameTransform flirCoeff color specFactor MeltFactor specPower selfIlluminationColor specMapValue banoDistCoefs diffuseValue diffuseShift decalShift normalMapShift ambientOcclusionShift FlatShadowProps opacityValue normalMapValue dirtValue reflectionValue specColorMapValue selfIlluminationValue reflectionBlurring opacityFresnelFactor opacityFresnelPower posStructOffset atmosphereSamplesId phosphor multiplyDiffuse reflMult reflAdd specMult specAdd gAtmHR; key model/def_material.fx:BLEND_MODE=0;DIFFUSE_UV=tc0;DIRECTX11=true;NORMAL_SIZE=3;TEXCOORD0_SIZE=2;USE_DCS_DEFERRED=1;
+17:02:31.615 shadow texture skip: shader 000002307EA05BC0 (lockon_shadows/lockon_shadows_transparent): 256 parameters, 3 read by the shadow passes of our compile [def_uniforms cPerView sbPositions], not read: cPerFrame cAmbientMap lightCount FlatShadowPlane prevFrameTransform flirCoeff color specFactor MeltFactor specPower selfIlluminationColor specMapValue banoDistCoefs diffuseValue diffuseShift decalShift normalMapShift ambientOcclusionShift FlatShadowProps opacityValue normalMapValue dirtValue reflectionValue specColorMapValue selfIlluminationValue reflectionBlurring opacityFresnelFactor opacityFresnelPower posStructOffset atmosphereSamplesId phosphor multiplyDiffuse reflMult reflAdd specMult specAdd gAtmHR; key model/def_material.fx:BINORMAL_SIZE=2;BLEND_MODE=0;DIFFUSE_UV=tc0;DIRECTX11=true;METROUGH_MAP;NORMAL_MAP_UV=tc0;NORMAL_SIZE=3;TANGENT_SIZE=4;TEXCOORD0_SIZE=2;USE_DCS_DEFERRED=1;
+17:02:31.615 shadow texture skip: shader 000002307EA07090 (lockon_shadows/lockon_shadows_transparent): 258 parameters, 3 read by the shadow passes of our compile [def_uniforms cPerView sbPositions], not read: cPerFrame cAmbientMap lightCount FlatShadowPlane prevFrameTransform flirCoeff color specFactor MeltFactor specPower selfIlluminationColor specMapValue banoDistCoefs diffuseValue diffuseShift decalShift normalMapShift ambientOcclusionShift FlatShadowProps opacityValue normalMapValue dirtValue reflectionValue specColorMapValue selfIlluminationValue reflectionBlurring opacityFresnelFactor opacityFresnelPower posStructOffset atmosphereSamplesId phosphor multiplyDiffuse reflMult reflAdd specMult specAdd gAtmHR; key model/def_material.fx:BINORMAL_SIZE=2;BLEND_MODE=0;DIFFUSE_UV=tc0;DIRECTX11=true;FLIR_MAP;METROUGH_MAP;NORMAL_MAP_UV=tc0;NORMAL_SIZE=3;SPECULAR_UV=tc0;TANGENT_SIZE=4;TEXCOORD0_SIZE=2;USE_DCS_DEFERRED
+17:02:31.616 cascade cache: the pass context holds its proj at +0x104
+17:02:31.621 shadow inst: cache: 50 hits, 0 compiled, 0 rejected
+17:02:31.627 cockpit ipd: cPerView buffer learned (2416 bytes, struct at byte 0)
+17:02:31.632 shadow inst: cache: 65 hits, 0 compiled, 0 rejected
+17:02:31.639 shadow inst: cache: 67 hits, 0 compiled, 0 rejected
+17:02:31.642 shadow inst: cache: 73 hits, 0 compiled, 0 rejected
+17:02:32.468 stats: OFF boost=on cull=off engine=on slabs=on texdedupe=on timer=cache refresh/s=670 keep=0.55 saccades/s=0.0 calls/s=0.5 quad/s=0.5 maxViews=64 patched/quad=0.00 collect_ms/quad=19.084 collect_ms/s(all)=9.4 periph_rend/quad=98 focus_rend/quad=68 shadow=dcs shadow_rend/quad=162 planes/frame=0.00 skips(light/receiver)=0/0
