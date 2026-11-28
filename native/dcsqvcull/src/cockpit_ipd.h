@@ -3794,13 +3794,20 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   for (int i = 0; i < nj && g_rigidLogLines < 64; ++i)
     if (std::find(g_rigidPrev, g_rigidPrev + g_rigidPrevN, joined[i]) == g_rigidPrev + g_rigidPrevN) {
       ++g_rigidLogLines;
-      Log("cockpit ipd: ownship: model %p joins the group (rigid with the airframe, radius %.1f m)", joined[i],
-          g_rigid.Radius());
+      if (g_rigid.RecalledAt(joined[i], g_frame))
+        Log("cockpit ipd: ownship: model %p joins the group again (back in view at its remembered place)", joined[i]);
+      else
+        Log("cockpit ipd: ownship: model %p joins the group (rigid with the airframe, radius %.1f m)", joined[i],
+            g_rigid.Radius());
     }
   for (int i = 0; i < g_rigidPrevN && g_rigidLogLines < 64; ++i)
     if (std::find(joined, joined + nj, g_rigidPrev[i]) == joined + nj) {
       ++g_rigidLogLines;
-      Log("cockpit ipd: ownship: model %p leaves the group (no longer rigid with the airframe)", g_rigidPrev[i]);
+      if (g_rigid.Remembers(g_rigidPrev[i]))
+        Log("cockpit ipd: ownship: model %p leaves the group (not seen for %d frames: out of view or removed; joins "
+            "again at once if it comes back at its place)", g_rigidPrev[i], ownattach::RigidTracker::kForgetFrames);
+      else
+        Log("cockpit ipd: ownship: model %p leaves the group (no longer rigid with the airframe)", g_rigidPrev[i]);
     }
   std::copy(joined, joined + nj, g_rigidPrev);
   g_rigidPrevN = nj;
@@ -6672,7 +6679,8 @@ void LogStats() {
       "(scene graph) %s: last group %u, largest %u, recorded observations %llu (airframe node from DCS's layout %llu), "
       "groups over the cap (root alone) %llu, asked with an older frame heap %llu; view 0 near the eyes: airframe items "
       "%u, other model instances within 12 m %u (largest %u); rigid-follow models %u (largest %u, joins %llu, leaves "
-      "%llu, frames without a rigid reference %llu, radius %.1f m)",
+      "%llu, of them not seen %llu, joined again at their place %llu, frames without a rigid reference %llu, radius "
+      "%.1f m)",
       g_cfgOwnship.load() == 2 ? "stage 2" : g_cfgOwnship.load() ? "stage 1" : "off", g_ownLocked.load() ? "locked " : "not locked",
       g_ownLocked.load() ? g_own.path : "", g_ownLocked.load() ? "" : "", u(g_ownPasses), u(g_ownFwdPasses),
       u(g_ownItems), u(g_ownSwitches), u(g_ownNoSrc), u(g_ownFromCockpit), u(g_ownReupload), u(g_ownTail), u(g_ownLocks),
@@ -6685,7 +6693,8 @@ void LogStats() {
       u(ownattach::g_records), u(ownattach::g_rootByLayout), u(ownattach::g_capped), u(ownattach::g_staleEpoch),
       g_ownItemsLast.load(), g_ownNearLast.load(), g_ownNearMax.load(), ownattach::g_rigidLast.load(),
       ownattach::g_rigidMax.load(), static_cast<unsigned long long>(g_rigid.joins),
-      static_cast<unsigned long long>(g_rigid.leaves), static_cast<unsigned long long>(g_rigid.skipped),
+      static_cast<unsigned long long>(g_rigid.leaves), static_cast<unsigned long long>(g_rigid.forgotten),
+      static_cast<unsigned long long>(g_rigid.recalled), static_cast<unsigned long long>(g_rigid.skipped),
       g_rigid.Radius());
   Log("cockpit ipd: overlay MVPs %s: effect uploads examined %llu = patched %llu (%llu matrices, %llu with a "
       "refused one too) + observed %llu + no MVP of the view's camera %llu + only refused matrices %llu + restore "

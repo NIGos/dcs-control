@@ -77,6 +77,8 @@ RigidXf Place(const Body& b, const double off[3], double extraYaw = 0) {
 static int s_k1, s_k2, s_k3, s_k4, s_k5, s_k6, s_k7, s_air, s_wing, s_helo, s_far;
 struct Scene {
   bool flapFirst = false, released = false, reused = false, wingPartial = false;
+  bool hideWing = false;    // the head turned away: the AIM-9, the AIM-120 and the rack out of view 0
+  bool rackMoved = false;   // the rack's key comes back 0.5 m from its place (a freed instance reused by another model)
   int releaseAt = 1 << 30, reuseAt = 1 << 30;
   std::vector<RigidObs> root, other;
   void Build(int k, const Body& b) {
@@ -99,11 +101,14 @@ struct Scene {
                  rack[3] = {0, -0.6, 2.5}, bombA[3] = {0, -0.9, 2.3}, bombB[3] = {0, -0.9, 2.7}, pod[3] = {-1, -0.7, 0.3},
                  tank[3] = {0, -0.8, 1.5}, tankb[3] = {1.5, -0.8, 1.5};
     double fall[3] = {aim9[0], aim9[1] - (k >= releaseAt ? 0.3 * (k - releaseAt + 1) : 0.0), aim9[2]};
-    add(other, &s_k1, 11, released ? fall : aim9);
-    add(other, &s_k1, 12, aim9b);
-    add(other, &s_k2, 21, amr);
-    add(other, &s_k2, 22, amrb);
-    add(other, &s_k3, 31, rack);
+    const double rackElsewhere[3] = {0.5, -0.6, 2.5};
+    if (!hideWing) {
+      add(other, &s_k1, 11, released ? fall : aim9);
+      add(other, &s_k1, 12, aim9b);
+      add(other, &s_k2, 21, amr);
+      add(other, &s_k2, 22, amrb);
+      add(other, &s_k3, 31, rackMoved ? rackElsewhere : rack);
+    }
     add(other, &s_k4, 41, bombA);
     add(other, &s_k5, 51, bombB);
     add(other, &s_k6, 61, pod);
@@ -214,6 +219,42 @@ void Test() {
     Check(before && gone && forgotten,
           "cockpit ipd ownship rigid-follow: a reused slot (the key turns up 300 m away) leaves at once; keys unseen "
           "for kForgetFrames are forgotten");
+  }
+  {
+    // Live 2026-11-28: the stores of the wing the head turned away from were forgotten and took 20 frames to join again.
+    RigidTracker tr;
+    Scene sc;
+    Run1(tr, sc, 0, 40, true);
+    const bool joined = AllStores(tr, true);
+    sc.hideWing = true;
+    Run1(tr, sc, 40, 40 + RigidTracker::kForgetFrames + 2, true);
+    const bool forgotten = !tr.IsJoined(&s_k1) && !tr.IsJoined(&s_k2) && !tr.IsJoined(&s_k3) && tr.Remembers(&s_k1) &&
+                           tr.IsJoined(&s_k7) && tr.forgotten == 3;
+    sc.hideWing = false;
+    sc.rackMoved = true;
+    const int back = 40 + RigidTracker::kForgetFrames + 2;
+    Run1(tr, sc, back, back + 1, true);
+    const bool recalled = tr.IsJoined(&s_k1) && tr.IsJoined(&s_k2) && tr.RecalledAt(&s_k1, back) && tr.recalled == 2 &&
+                          !tr.Remembers(&s_k1) && !tr.Remembers(&s_k3);
+    const bool movedNot = !tr.IsJoined(&s_k3);  // at another place: no recall, it starts over
+    Run1(tr, sc, back + 1, back + 1 + RigidTracker::kJoinFrames + 1, true);
+    const bool movedLater = tr.IsJoined(&s_k3) && tr.recalled == 2;  // rigid again at its new place: the usual 20 frames
+    // A memory older than kRecallFrames is dropped: the key then needs the usual 20 frames.
+    RigidTracker t2;
+    Scene s2;
+    Run1(t2, s2, 0, 40, true);
+    s2.hideWing = true;
+    Run1(t2, s2, 40, 40 + RigidTracker::kForgetFrames + RigidTracker::kRecallFrames + 4, true);
+    s2.hideWing = false;
+    const int late = 40 + RigidTracker::kForgetFrames + RigidTracker::kRecallFrames + 4;
+    Run1(t2, s2, late, late + 1, true);
+    const bool expired = !t2.IsJoined(&s_k1) && !t2.Remembers(&s_k1) && t2.recalled == 0;
+    printf("     (rigid follow recall: joined %d forgotten %d recalled %d moved not %d moved later %d expired %d)\n", joined,
+           forgotten, recalled, movedNot, movedLater, expired);
+    Check(joined && forgotten && recalled && movedNot && movedLater && expired,
+          "cockpit ipd ownship rigid-follow: stores out of view longer than kForgetFrames leave and are remembered; "
+          "back in view at their place they join in that same frame; a key back at another place starts over (20 "
+          "frames); a memory older than kRecallFrames is dropped");
   }
   {
     RigidTracker tr;

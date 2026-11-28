@@ -369,7 +369,9 @@ learner and keep DCS's camera, the one the monocle is anchored to. The airframe'
 DCS's layout (ModelInstance 48 bytes after viObjectNode) for aircraft classes that have none. Stores the scene graph
 does not tie to the airframe (an F-16's 370 gal tank, live 2026-11-28) join by rigid-follow: a model whose transform
 stays fixed relative to the airframe for 20 moving frames, with no item ever beyond the airframe's radius; it leaves
-when released, and wingmen and other aircraft are kept out by the radius. DCS's
+when released, and wingmen and other aircraft are kept out by the radius. A store out of view for about two seconds
+(the head turned to the other wing) is forgotten but remembered at its place: back in view there, it joins again in
+the same frame instead of after 20 frames. DCS's
 camera: the world, the collimated HUD and other eye-relative symbology, the deferred lighting (shading positions of
 moved pixels off by about h), shadows (light space: no eye camera at all), mirrors and MFD sensor views (their own
 cameras), and everything drawn by the Effects system: particles (smoke, vapour, heat, gun smoke, flares) and the

@@ -126,6 +126,11 @@ void Record(uint64_t epoch, const void* key, const Ancestry& ancestry) {
 //  - Reused slot: a key that turns up elsewhere is not rigid with its last relative pose: it leaves, starts over.
 //  - Only the items in view count: a model seen once with an item beyond the radius (a wingman whose far wing was out
 //    of view in the other frames, a released store falling away) is excluded until it is forgotten.
+//  - Recall (live 2026-11-28: the stores of the wing the head turned away from were forgotten after kForgetFrames and
+//    took kJoinFrames, about half a second at DCS's 45 fps, to join again when the head came back, drawn from DCS's
+//    camera meanwhile): a joined key that is forgotten keeps its relative pose for kRecallFrames; seen again with its
+//    tracked item at that same pose (kPosTol / kRotTol) and inside the radius, it joins in that frame. Any other pose
+//    (a released store, a freed instance reused by another model) drops the memory and the key starts over.
 //  - Cost: one pass over the frame's observations, at most kKeys tracked keys, linear lookups.
 struct RigidXf {
   double r[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};  // rows: the model's axes in world space
@@ -139,17 +144,29 @@ struct RigidObs {
 class RigidTracker {
  public:
   static constexpr int kKeys = 64, kRefs = 3;
-  static constexpr int kJoinFrames = 20, kLeaveMisses = 3, kForgetFrames = 90;
+  static constexpr int kJoinFrames = 20, kLeaveMisses = 3, kForgetFrames = 90, kRecallFrames = 2700;
   static constexpr double kPosTol = 0.02, kRotTol = 0.01;      // m, matrix element (about 0.6 deg)
   static constexpr double kMoveMin = 0.005, kTurnMin = 0.0005;  // per frame: m, matrix element
   static constexpr double kRadiusMargin = 1.5, kRadiusMin = 3.0, kRadiusMax = 25.0;
-  uint64_t joins = 0, leaves = 0, skipped = 0;
+  uint64_t joins = 0, leaves = 0, skipped = 0, forgotten = 0, recalled = 0;
 
   void Reset() { *this = RigidTracker{}; }
   double Radius() const { return radius_; }
   bool IsJoined(const void* key) const {
     for (int i = 0; i < n_; ++i)
       if (e_[i].key == key) return e_[i].joined;
+    return false;
+  }
+  // The key was forgotten while joined and is remembered for a recall (the caller's log line).
+  bool Remembers(const void* key) const {
+    for (int i = 0; i < m_n_; ++i)
+      if (m_[i].key == key) return true;
+    return false;
+  }
+  // The key joined in this frame by a recall.
+  bool RecalledAt(const void* key, uint64_t frame) const {
+    for (int i = 0; i < n_; ++i)
+      if (e_[i].key == key) return e_[i].recalledAt == frame && frame != 0;
     return false;
   }
   int Joined(const void** out, int max) const {
@@ -208,7 +225,10 @@ class RigidTracker {
       if (!o.key || o.key == root[0].key) continue;
       Entry* e = Find(o.key, true);
       if (!e) continue;
-      if (!e->id) e->id = o.id;
+      if (!e->id) {  // a remembered key tracks the item it was remembered by
+        const Memo* m = FindMemo(o.key);
+        e->id = m ? m->id : o.id;
+      }
       e->extent = std::max(e->extent, Dist(o.xf.p, c));
       if (o.id == e->id && !e->hasNow) e->now = Rel(F, o.xf), e->hasNow = true;
     }
@@ -220,6 +240,18 @@ class RigidTracker {
       const bool hadLast = e.hasLast;
       bool rigid = false;
       if (inside && e.hasNow && hadLast) rigid = Rigid(e.last, e.now);
+      if (!hadLast && e.hasNow) {  // first pose of a key: a recall when it was forgotten while joined, at this pose
+        if (Memo* m = FindMemo(e.key)) {
+          if (inside && !e.outside && !e.joined && Rigid(m->rel, e.now)) {
+            e.joined = true;
+            e.streak = kJoinFrames;
+            e.recalledAt = frame;
+            ++joins;
+            ++recalled;
+          }
+          *m = m_[--m_n_];
+        }
+      }
       if (e.hasNow) e.last = e.now, e.hasLast = true;
       if (!inside) {  // sticky: a model ever seen reaching beyond the radius never joins, and leaves at once
         e.outside = true;
@@ -239,11 +271,19 @@ class RigidTracker {
     // Forget keys not seen for a while (a freed model instance; its pointer may come back as another model).
     for (int i = 0; i < n_;) {
       if (frame > e_[i].seen + kForgetFrames) {
-        if (e_[i].joined) ++leaves;
+        if (e_[i].joined) {
+          ++leaves;
+          ++forgotten;
+          if (e_[i].hasLast) Remember(e_[i], frame);
+        }
         e_[i] = e_[--n_];
       } else {
         ++i;
       }
+    }
+    for (int i = 0; i < m_n_;) {
+      if (frame > m_[i].at + kRecallFrames) m_[i] = m_[--m_n_];
+      else ++i;
     }
   }
 
@@ -274,9 +314,17 @@ class RigidTracker {
     bool hasLast = false, hasNow = false, joined = false, outside = false;
     int streak = 0, misses = 0;
     double extent = -1;
+    uint64_t recalledAt = 0;
+  };
+  struct Memo {  // a joined key forgotten while unseen: its tracked item's last pose relative to the reference
+    const void* key = nullptr;
+    uint64_t id = 0, at = 0;
+    RigidXf rel;
   };
   Entry e_[kKeys];
   int n_ = 0;
+  Memo m_[kKeys];
+  int m_n_ = 0;
   uint64_t refId_[kRefs] = {};
   int refN_ = 0;
   RigidXf refRel_[kRefs][kRefs];
@@ -316,6 +364,24 @@ class RigidTracker {
       if (best < 0) break;
       refId_[refN_++] = root[best].id;
     }
+  }
+  Memo* FindMemo(const void* key) {
+    for (int i = 0; i < m_n_; ++i)
+      if (m_[i].key == key) return &m_[i];
+    return nullptr;
+  }
+  void Remember(const Entry& e, uint64_t frame) {
+    Memo* m = FindMemo(e.key);
+    if (!m) {
+      if (m_n_ == kKeys) {  // full: the oldest goes
+        int o = 0;
+        for (int i = 1; i < m_n_; ++i)
+          if (m_[i].at < m_[o].at) o = i;
+        m_[o] = m_[--m_n_];
+      }
+      m = &m_[m_n_++];
+    }
+    *m = Memo{e.key, e.id, frame, e.last};
   }
   Entry* Find(const void* key, bool add) {
     for (int i = 0; i < n_; ++i)
