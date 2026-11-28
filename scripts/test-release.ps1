@@ -1,5 +1,7 @@
 #Requires -Version 7
-param([string]$NeuralRuntime)
+# -Publish: the package is to be published (built with build-release.ps1 -Sign): an unsigned setup or ZIP fails the run.
+# Without it (a local or -LocalOnly package) an unsigned one passes with a warning.
+param([string]$NeuralRuntime, [switch]$Publish)
 $ErrorActionPreference='Stop'
 $workspaceRoot=Split-Path -Parent $PSScriptRoot
 $version = & (Join-Path $PSScriptRoot 'version.ps1')
@@ -211,7 +213,8 @@ try{
 # Last, the files that get published (scripts/verify-release-archives.ps1): no private key and no user profile path in
 # the release ZIP or the sources ZIP, the setup carries exactly this ZIP, both signatures verify, and the sources ZIP
 # (when there is one) is this checkout.
-$archives=& (Join-Path $PSScriptRoot 'verify-release-archives.ps1')
+$archives=& (Join-Path $PSScriptRoot 'verify-release-archives.ps1') -Signed:$Publish
+if(-not $Publish -and $archives.signedFiles -lt 2){Write-Warning 'UNSIGNED PACKAGE: not for publishing. A release to publish is tested with -Publish, which refuses it.'}
 # The pilot's own DCS settings are as they were when this run began (scripts/pilot-settings.ps1). DCS itself rewrites
 # options.lua when it runs: with a DCS that ran during the run a difference is a warning, otherwise it fails.
 $pilot=& (Join-Path $PSScriptRoot 'pilot-settings.ps1') -Action Compare -State $pilotState

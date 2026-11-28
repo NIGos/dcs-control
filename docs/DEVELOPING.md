@@ -95,6 +95,11 @@ the first one's file. The rig's scripts read it (`tools\rig`).
 - The components (Quad Views, OFXR, Cheeky) are not rebuilt by a release: it takes them as built and refuses one
   that is older than its inputs (`scripts/build-stamp.ps1` lists the inputs of each). An edit to one of those files,
   a comment included, means a rebuild of that component and its tests.
+- Test a release to publish with `scripts/test-release.ps1 -Publish`: it fails on an unsigned setup or ZIP. Without
+  `-Publish` (a local or `-LocalOnly` package) an unsigned package only warns.
+- After the upload, submit the setup and the ZIP to Microsoft's false-positive portal
+  (<https://www.microsoft.com/en-us/wdsi/filesubmission>, "Software developer", "Incorrectly detected as malware"), so
+  Defender stops flagging the new version (GitHub #42). Do it for every release.
 - Before a release is published, the release flight matrix must pass: `tools/release-matrix/run-matrix.ps1` with the
   package's CLI and `-Baseline` set to the previous release's `results.json` (see [its README](../tools/release-matrix/README.md)).
 - Before a commit: `pwsh -File scripts/check-personal-data.ps1` (the pre-commit hook runs it). No user path, e-mail
