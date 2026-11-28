@@ -22,6 +22,12 @@
 // as dcsvr_perception_shm.h); with Quad Views the stereo projection layer it submits has the periphery views' FOV, so a
 // reader working on that stereo image uses views 0 / 1 and maps by tangent: u = (tanX - left) / (right - left),
 // v = (up - tanY) / (up - down). Focus views (2 / 3) are present only when configured (CockpitMaskViews).
+// Pupil shift: fovTan is the FOV DCS rendered with, which the pupil shift layer (above Quad Views) shifts; that layer
+// puts the runtime's original FOV back on the submitted views, so the image a lower layer receives is DCS's render
+// stretched over the ORIGINAL FOV. Such a reader first carries each view's tangents over, per axis and linearly in
+// tangent, from the shifted FOV to the original one of the same display time (Local\DcsVrPupilFov_v1,
+// dcsvr_pupil_fov.h; its view v is view v here); without a matching entry they are used as they are. Clarification
+// only: no field, flag, size or version changes. The companions on this grid (depth, motion) map the same way.
 //
 // Pairing. slot.displayTime is XrFrameEndInfo::displayTime of the xrEndFrame call that submits the frame the mask was
 // drawn from: the engine reads it from DCS's own xrEndFrame call (the OpenXR dispatch entry DCS calls through, before

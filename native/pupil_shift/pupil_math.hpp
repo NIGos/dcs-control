@@ -969,6 +969,39 @@ inline float depth_boost_cap(const DepthBoostSettings& s, float base_mm) {
 }
 
 // The render IPD scale s, rate-limited. Pure: step() takes everything it needs.
+// The engine's dual-camera acknowledgement (perception_shm.h CockpitStereo), as the layer reads it once per frame.
+// Active and fresh enters (or keeps) the mode; an explicit stop (a fresh record, not active, not observing: the pause
+// key, a health drop or the option off) leaves it at once and says so (stopped), because the engine then draws the
+// cockpit at the boosted eye: the world must jump to x1, not slide (perception audit 2026-11-28); anything else (no
+// block, a stale record, a dropped frame) leaves only after 300 ms without an active record, and slides.
+class StereoAck {
+public:
+    struct Result { bool acked; bool stopped; };
+    Result update(bool read, double age_s, bool active_flag, bool observing, double now_s) {
+        const bool fresh = read && age_s >= -0.05 && age_s < 0.2;
+        const bool active = fresh && active_flag && !observing;
+        bool acked = acked_;
+        bool stopped = false;
+        if (active) {
+            acked = true;
+            last_ok_s_ = now_s;
+        } else if (fresh && !observing) {
+            stopped = acked_;
+            acked = false;
+        } else if (acked_ && now_s - last_ok_s_ > 0.3) {
+            acked = false;
+        } else if (observing) {
+            acked = false;
+        }
+        acked_ = acked;
+        return {acked, stopped};
+    }
+    bool acked() const { return acked_; }
+private:
+    bool acked_ = false;
+    double last_ok_s_ = -1e9;
+};
+
 class DepthBoostController {
 public:
     struct Input {
@@ -1039,6 +1072,8 @@ public:
     }
 
     float scale() const { return scale_; }
+    // The world back to x1 at once (the engine stopped holding the cockpit at the true eye: StereoAck stopped).
+    void snap_to_one() { scale_ = 1.0f; budget_mm_ = 0; target_ = 1.0f; fixation_targets_n_ = 0; }
     float target() const { return target_; }
 
 private:

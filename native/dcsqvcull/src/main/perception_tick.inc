@@ -26,6 +26,43 @@ int OwnshipMode(int configured, bool perceptionOnly) {
 // The worker's per-second perception steps (with PerceptionOnly=1 the only
 // ones that install anything). Cockpit at the true eye distance (R31) is
 // configured before fixdepth::Tick, which installs it.
+// Whether a gaze reader is alive: the pupil shift layer's GazeOut block (fixdepth::GazeName) exists and its seq changed
+// within the last 10 s. Opened read-only from the worker tick (a block the engine created itself counts the same).
+bool GazeConsumerAliveAt(uint64_t seq, ULONGLONG now, uint64_t* lastSeq, ULONGLONG* lastChange) {
+  if (seq != 0 && seq != *lastSeq) {
+    *lastSeq = seq;
+    *lastChange = now;
+  }
+  return *lastChange != 0 && now - *lastChange < 10000;
+}
+std::atomic<bool> g_testGazeReader{false};  // offline tests: a reader is assumed (no pupil shift layer runs there)
+bool GazeConsumerAlive() {
+  if (g_testGazeReader.load(std::memory_order_relaxed)) return true;
+  static HANDLE map = nullptr;
+  static const volatile uint64_t* seq = nullptr;
+  static uint64_t lastSeq = 0;
+  static ULONGLONG lastChange = 0, lastTry = 0;
+  const ULONGLONG now = GetTickCount64();
+  if (!seq && now - lastTry >= 1000) {
+    lastTry = now;
+    map = OpenFileMappingW(FILE_MAP_READ, FALSE, fixdepth::GazeName().c_str());
+    if (map) {
+      seq = static_cast<const volatile uint64_t*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, sizeof(uint64_t)));
+      if (!seq) {
+        CloseHandle(map);
+        map = nullptr;
+      }
+    }
+  }
+  const bool alive = GazeConsumerAliveAt(seq ? *seq : 0, now, &lastSeq, &lastChange);
+  static int logged = -1;
+  if (logged != (alive ? 1 : 0) && g_cfg.fixationDepth) {
+    logged = alive ? 1 : 0;
+    Log("fixation depth: %s", alive ? "a gaze reader is publishing: the cone runs" : "no gaze reader (no GazeOut for 10 s): the cone is off");
+  }
+  return alive;
+}
+
 void ConfigurePerception() {
   scenecut::Tick(g_cfg.sceneCutReset);
   qvagl::Configure(g_cfg.altitudeExport);  // Depth boost's low-altitude gate
@@ -101,7 +138,10 @@ void TickFixationDepth() {
                              g_cfg.cockpitMaskNearM, g_cfg.cockpitMaskDilate, g_cfg.cockpitMaskDump, g_cfg.cockpitMaskLog,
                              g_devDir.empty() ? g_dir : g_devDir);
   // R51: GazeDof needs FixationDepth's published cone (DepthIn): [VrFx] GazeDof turns it on by itself.
-  fixdepth::Tick(g_cfg.fixationDepth || vrfx::g_wantDof.load(), g_cfg.depthGrid, g_cfg.fixationDepthVerify, g_cfg.fixationTestGaze.c_str(),
+  // Perception audit 2026-11-28: FixationDepth's cone runs only while its reader, the pupil shift layer, publishes a
+  // gaze (GazeOut changed in the last 10 s); a test gaze (FixationTestGaze) or GazeDof keeps it on regardless.
+  const bool coneConsumer = g_cfg.fixationTestGaze.empty() ? GazeConsumerAlive() : true;
+  fixdepth::Tick((g_cfg.fixationDepth && coneConsumer) || vrfx::g_wantDof.load(), g_cfg.depthGrid, g_cfg.fixationDepthVerify, g_cfg.fixationTestGaze.c_str(),
                  g_cfg.fixationDepthDump, g_devDir.empty() ? g_dir : g_devDir, g_cfg.farDepthExport,
                  g_cfg.farDepthSlots, g_cfg.farDepthLogProj, g_cfg.farDepthPreOverlay, g_cfg.farDepthOverlayTrace,
                  g_cfg.farDepthPostOverlay, g_cfg.farDepthCoverageMode);

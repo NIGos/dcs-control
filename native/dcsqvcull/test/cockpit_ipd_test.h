@@ -353,6 +353,11 @@ const char* psh_suffixVar() { return ::dcsvr_perception::name_suffix_variable; }
 template <typename... A>
 void ConfigureD3d11(A... a) {
   ck::Configure(a...);
+  // The harness switches modes at once (the live drain of CockpitTrueIpd 1 -> 0 has its own test).
+  if (ck::g_draining.load()) {
+    ck::g_drainDeadline = 0;
+    ck::DrainTick();
+  }
   ck::g_cfgOvlPath = ck::kOvlPathD3d11;
 }
 
@@ -4280,6 +4285,64 @@ void TestPipeline() {
           "anchored on the pass's pair (the 0.7.2 rule), not before; such a pair never drops an anchor (review L4)");
     ck::g_helmetPairSeen = ~0ull;
     ck::g_frame = savedFrame;
+    {
+      // Perception audit 2026-11-28 (2): CockpitTrueIpd 1 -> 0 while correcting drains: mode 1 is kept until BoostOut
+      // shows nothing applied (DrainTick), so the cockpit never sits at the boosted eye while the layer still boosts.
+      const bool on0 = ck::g_on.load();
+      const int mode0 = ck::g_cfgMode.load();
+      const bool ok0 = ck::g_dcBoostOk.load();
+      const float sc0 = ck::g_dcScale.load();
+      ck::g_on = true;
+      ck::g_cfgMode = 1;
+      ck::g_dcBoostOk = true;
+      ck::g_dcScale = 1.4f;
+      ck::g_cfgMode = ck::DrainDecide(0, false);
+      const bool kept = ck::g_cfgMode.load() == 1 && ck::g_draining.load() && ck::Wanted();
+      ck::DrainTick();
+      const bool stillBoosted = ck::g_cfgMode.load() == 1 && ck::g_draining.load();
+      ck::g_dcScale = 1.0f;
+      ck::DrainTick();
+      const bool ended = ck::g_cfgMode.load() == 0 && !ck::g_draining.load() && !ck::Wanted();
+      ck::g_cfgMode = 1;
+      ck::g_dcScale = 1.4f;
+      ck::g_cfgMode = ck::DrainDecide(0, false);
+      ck::g_drainDeadline = GetTickCount64() - 1;
+      ck::DrainTick();
+      const bool deadline = ck::g_cfgMode.load() == 0 && !ck::g_draining.load();
+      ck::g_on = on0;
+      ck::g_cfgMode = mode0;
+      ck::g_dcBoostOk = ok0;
+      ck::g_dcScale = sc0;
+      Check(kept && stillBoosted && ended && deadline,
+            "cockpit ipd: CockpitTrueIpd 1 -> 0 while Depth boost still applies a boosted eye distance keeps the cockpit "
+            "corrected until BoostOut shows x1 (or the deadline), then goes off (perception audit 2)");
+      // ResetRender with a stored previous shift counts a motion break (the export flags its next slot reset).
+      const uint64_t br0 = ck::g_mvBreaks.load();
+      double savedDw[4][3];
+      memcpy(savedDw, ck::g_prevDw, sizeof(savedDw));
+      memset(ck::g_prevDw, 0, sizeof(ck::g_prevDw));
+      const bool noneStored = !ck::NoteDroppedShift() && ck::g_mvBreaks.load() == br0;
+      ck::g_prevDw[2][1] = 0.012;
+      const bool broke = ck::NoteDroppedShift() && ck::g_mvBreaks.load() == br0 + 1;
+      memcpy(ck::g_prevDw, savedDw, sizeof(savedDw));
+      Check(broke && noneStored,
+            "cockpit ipd: dropping a stored previous shift counts one motion break; nothing stored, none");
+      // Perception audit 2026-11-28 (4): a single combined gaze is sampled along the cyclopean ray.
+      using fixdepth::CyclopeanTanX;
+      const bool cyc = std::fabs(CyclopeanTanX(0.1, true, 0.032, 2.0) - 0.116) < 1e-9 &&
+                       std::fabs(CyclopeanTanX(0.1, false, 0.032, 2.0) - 0.084) < 1e-9 &&
+                       CyclopeanTanX(0.1, true, 0.032, 0.0) == 0.1 && CyclopeanTanX(0.1, true, 0.0, 2.0) == 0.1;
+      Check(cyc, "fixation depth: with one combined gaze each view samples where the cyclopean ray meets the last "
+                 "depth (left eye +h/d, right eye -h/d); no depth or no eye distance: unchanged (perception audit 4)");
+      // FixationDepth's cone only while a gaze reader publishes (GazeOut changed in the last 10 s).
+      uint64_t ls = 0;
+      ULONGLONG lc = 0;
+      const bool none = !GazeConsumerAliveAt(0, 1000, &ls, &lc);
+      const bool fresh = GazeConsumerAliveAt(4, 2000, &ls, &lc) && GazeConsumerAliveAt(4, 11000, &ls, &lc);
+      const bool gone = !GazeConsumerAliveAt(4, 12001, &ls, &lc) && GazeConsumerAliveAt(6, 13000, &ls, &lc);
+      Check(none && fresh && gone, "fixation depth: the cone runs only while GazeOut changes (10 s window); a gaze "
+                                   "reader coming back turns it on again");
+    }
     ck::g_dcsEyeFrame[0] = savedEyes[0];
     ck::g_dcsEyeFrame[1] = savedEyes[1];
     memcpy(ck::g_dcsEye, savedEye, sizeof(savedEye));

@@ -290,6 +290,21 @@ std::wstring g_boostNameOverride;  // tests: their own mapping name
 
 inline bool Observe() { return g_cfgMode.load(std::memory_order_relaxed) == 2; }
 inline bool Wanted() { return g_cfgMode.load() != 0 && !g_cfgForeign.load(); }
+// Perception audit 2026-11-28 (2): the app turns Depth boost off live by writing PupilShift.ini Enabled=0 and
+// CockpitTrueIpd=0, read independently. An engine that read its key first stopped correcting while the layer still
+// applied the boosted eye distance (the cockpit at the boosted eye for up to a second). So CockpitTrueIpd 1 -> 0 while
+// on drains: the engine keeps patching (mode 1) until the layer's BoostOut shows nothing applied for a frame (or
+// kDrainMs pass); DrainTick (once per second) then lets the mode go to 0. The frame with h = 0 sends the previous
+// frame's correction (dp), so the stop leaves no cockpit motion vector wrong.
+constexpr ULONGLONG kDrainMs = 3000;
+std::atomic<bool> g_draining{false};
+std::atomic<ULONGLONG> g_drainDeadline{0};
+std::atomic<int> g_drainTo{0};
+std::atomic<uint64_t> g_drains{0};
+// Bumped when the stored previous-frame shift is dropped without a frame that sent it (Stop, ResetRender): the
+// cockpit motion export flags its next slot reset (cockpit_mask.h), instead of one frame of wrong cockpit MVs.
+std::atomic<uint64_t> g_mvBreaks{0};
+int DrainDecide(int mode, bool foreignConfigured);  // (below Configure)
 // The render-thread paths patch, split or classify only while this is true:
 // started, no fault of ours and none of fixation_depth.h's (whose boundary
 // callback then stops; a pass of ours that is still open is closed by its
@@ -1341,6 +1356,16 @@ Frame g_f;
 // R128: true from the latch of a dormant frame to its end (render thread).
 inline bool Dormant() { return g_f.dormant; }
 double g_prevDw[4][3] = {};
+// A stored previous-frame shift dropped without a frame that sent its correction (Stop, ResetRender): one motion
+// break (g_mvBreaks), so the cockpit motion export flags its next slot reset (perception audit 2026-11-28 item 2).
+bool NoteDroppedShift() {
+  for (const auto& d : g_prevDw)
+    if (d[0] != 0 || d[1] != 0 || d[2] != 0) {
+      g_mvBreaks.fetch_add(1, std::memory_order_relaxed);
+      return true;
+    }
+  return false;
+}
 // Per view, the previous frame's cockpit gViewProj: DCS's and the one we sent
 // (DCS's when not patched), DCS's camera (gViewInv row 3) and gOrigin. g_cur
 // collects this frame's, committed into g_store at the frame end.
@@ -1699,6 +1724,7 @@ void ResetRender() {
   ResetOwnship();
   DormReset();
   g_f = Frame{};
+  NoteDroppedShift();
   memset(g_prevDw, 0, sizeof(g_prevDw));
   g_offNext = false;
   g_frame = 0;
@@ -6528,6 +6554,7 @@ void Configure(int mode, bool lighting, bool forward, int logFrames, double shif
                int prevLogFrames = 0, bool overlays = true, bool overlayMvp = true, int frameDump = 0,
                int mvpDump = 0, const std::wstring& logDir = std::wstring(), bool overlayRestore = false,
                int frameDumpViews = 0x0C, int overlayPath = kOvlPathCpu) {
+  mode = DrainDecide(mode, foreignConfigured);
   g_cfgOvlRestore = overlayRestore;
   g_cfgOvlPath = overlayPath == kOvlPathD3d11 ? kOvlPathD3d11 : kOvlPathCpu;
   g_cfgDumpViews = frameDumpViews;
@@ -6567,6 +6594,36 @@ void Configure(int mode, bool lighting, bool forward, int logFrames, double shif
     g_cfgFrameDump = frameDump;
     g_dumpReq = std::clamp(frameDump, 0, 600);
   }
+}
+
+// Configure's mode with the drain: off while correcting (1 -> 0) keeps mode 1 until DrainTick ends the drain.
+int DrainDecide(int mode, bool foreignConfigured) {
+  const int wanted = mode == 1 || mode == 2 ? mode : 0;
+  if (wanted == 0 && (g_cfgMode.load() == 1 || g_draining.load()) && g_on.load() && !foreignConfigured) {
+    if (!g_draining.exchange(true)) {
+      g_drainDeadline = GetTickCount64() + kDrainMs;
+      g_drains++;
+      Log("cockpit ipd: CockpitTrueIpd %d asked while correcting: kept on until Depth boost's eye distance is back to "
+          "x1 (at most %llu ms)", wanted, static_cast<unsigned long long>(kDrainMs));
+    }
+    g_drainTo = wanted;
+    return 1;
+  }
+  if (wanted == 1 && g_draining.exchange(false)) Log("cockpit ipd: drain ended: CockpitTrueIpd 1 again");
+  return mode;
+}
+// Once per second (fixation_depth.h's Tick, before it reads Wanted): a drain ends once the newest BoostOut record
+// the render thread matched applies nothing (scale 1, or no fresh BoostOut at all) or at its deadline.
+void DrainTick() {
+  if (!g_draining.load()) return;
+  const bool applied = g_on.load() && g_dcBoostOk.load(std::memory_order_relaxed) &&
+                       g_dcScale.load(std::memory_order_relaxed) > 1.0005f;
+  const bool late = GetTickCount64() >= g_drainDeadline.load();
+  if (applied && !late) return;
+  g_draining = false;
+  g_cfgMode = g_drainTo.load();
+  Log("cockpit ipd: drain ended (%s): CockpitTrueIpd %d", late ? "deadline" : "Depth boost back to x1",
+      g_drainTo.load());
 }
 
 // True when the render thread left every path of ours (g_busy drained within 1 s).
@@ -6613,6 +6670,8 @@ bool Start() {
 // render thread leave every object below alone before it is released or reset.
 void Stop() {
   const bool was = g_on.exchange(false);
+  NoteDroppedShift();  // the last frame sent a shift its successor will not correct: a motion reset
+  g_draining = false;
   ocpu::Uninstall();  // the replay / filter slots back to DCS's, its hooks drained
   const bool drained = ObserverOut();
   CloseBoost();

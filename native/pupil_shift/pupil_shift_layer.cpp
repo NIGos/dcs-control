@@ -171,7 +171,8 @@ float boost_last_base{};  // the base distance of the last record (for the final
 dcsvr_perception::SharedBlock<dcsvr_perception::CockpitStereo> stereo_block;
 unsigned stereo_retry{};
 bool stereo_acked{};
-std::int64_t stereo_last_ok{};  // QPC of the last active record
+StereoAck stereo_ack;          // perception audit 2026-11-28: pure acknowledgement state (pupil_math.hpp)
+bool stereo_stop_snap{};       // an explicit stop seen: the next non-dual depth step jumps to x1
 float dual_far_target{1.0f};    // the last far fixation's target while the dual camera is acknowledged
 // [DepthBoost] Legacy=1 (diagnostics only): the gaze-driven Depth boost without the engine's dual camera, the cockpit
 // returning to x1 in saccades (PERCEPTION.md "Stepped"). Default 0: Depth boost only with the dual camera.
@@ -317,7 +318,9 @@ void reload_settings_locked(bool force) {
     d.recover_ms = std::clamp(ini_float(L"RecoverMs", 800.0f, path, L"DepthBoost"), 200.0f, 3000.0f);
     d.hold_ms = std::clamp(ini_float(L"HoldMs", 500.0f, path, L"DepthBoost"), 0.0f, 2000.0f);
     depth_settings = d;
-    pvr_wanted.store(d.enabled && pvr_wanted_setting);
+    // Each eye's own gaze from Pimax's PVR whenever a gaze is published (Depth boost, or PublishGaze for Visual realism
+    // without it: perception audit 2026-11-28 item 4), not only with Depth boost.
+    pvr_wanted.store(pvr_wanted_setting && gaze_out_wanted(d.enabled, settings.simulate, settings.publish_gaze));
     // The transition (predictive_depth.hpp): gradual (default) or predictive; a changed value replaces the in-flight
     // key's choice.
     wchar_t transition[32]{};
@@ -1059,26 +1062,19 @@ bool cockpit_stereo_acked_locked() {
     dcsvr_perception::CockpitStereo cs{};
     const bool read = stereo_block.get() && dcsvr_perception::seqlock_read(stereo_block.get(), cs);
     const double age = read ? seconds(now.QuadPart - cs.qpc) : 1e9;
-    const bool fresh = age >= -0.05 && age < 0.2;
     const bool observing = (cs.flags & dcsvr_perception::cockpit_stereo_flags::observing) != 0;
-    const bool active = fresh && (cs.flags & dcsvr_perception::cockpit_stereo_flags::active) && !observing;
-    bool acked = stereo_acked;
-    if (active) {
-        acked = true;
-        stereo_last_ok = now.QuadPart;
-    } else if (fresh && !observing) {
-        acked = false;
-    } else if (stereo_acked && seconds(now.QuadPart - stereo_last_ok) > 0.3) {
-        acked = false;
-    } else if (observing) {
-        acked = false;
+    const bool was = stereo_ack.acked();
+    const auto r = stereo_ack.update(read, age, (cs.flags & dcsvr_perception::cockpit_stereo_flags::active) != 0, observing,
+                                     seconds(now.QuadPart));
+    if (r.stopped) stereo_stop_snap = true;  // the next depth step puts the world at x1 at once
+    if (r.acked) stereo_stop_snap = false;
+    if (r.acked != was) {
+        if (r.acked) log("depth: engine dual camera acknowledged: one world scale, changed at most %.0f mm/s\n", dual_camera_mm_per_s);
+        else if (r.stopped) log("depth: engine dual camera stopped (pause key, health or option off): x1 at once, the engine draws the cockpit at the boosted eye\n");
+        else log("depth: engine dual camera gone (%s): back to x1 at DualCameraMmPerS\n", observing ? "observing only" : "no fresh record for 300 ms");
     }
-    if (acked != stereo_acked) {
-        if (acked) log("depth: engine dual camera acknowledged: one world scale, changed at most %.0f mm/s\n", dual_camera_mm_per_s);
-        else log("depth: engine dual camera gone (%s): the usual cockpit return\n", fresh && !observing ? "stopped" : observing ? "observing only" : "no fresh record for 300 ms");
-        stereo_acked = acked;
-    }
-    return acked;
+    stereo_acked = r.acked;
+    return r.acked;
 }
 
 // BoostOut for a display time, once per new time, while Depth boost is enabled (perception_shm.h): the true and the
@@ -1233,20 +1229,30 @@ void write_fov_submitted_locked(XrTime time, const XrCompositionLayerProjectionV
 // is Depth boost's (Pimax PVR per-eye, else the selected source), or SimulateGaze's direction in each eye's frame, or
 // (PublishGaze without Depth boost) the frame's selected gaze, eye_gaze: Quad Views' export, the OpenXR eye gaze or the
 // focus views, in each primary view's frame.
-void write_gaze_out_locked(XrTime time, const XrView* views, std::uint32_t n, Vec3 simulated, const EyeGazes& eye_gaze) {
+void write_gaze_out_locked(XrTime time, const XrView* views, std::uint32_t n, Vec3 simulated, const EyeGazes& eye_gaze,
+                           const pvr::Sample& pvr_sample) {
     if (!gaze_out_wanted(depth_settings.enabled, settings.simulate, settings.publish_gaze) || time <= gaze_out_time || !open_blocks_locked()) return;
     gaze_out_time = time;
     dcsvr_perception::GazeOut out{};
     out.displayTime = time;
     out.viewCount = n;
     Vec3 world[2]{};
-    bool valid = false;
+    bool valid = false, per_eye = false;
     if (settings.simulate) {
         valid = true;
         for (int e = 0; e < 2; ++e) world[e] = rotate(to_quat(views[e].pose.orientation), normalized(simulated));
     } else if (depth_settings.enabled && depth_gaze.valid) {
         valid = true;
+        per_eye = depth_gaze.per_eye;
         world[0] = depth_gaze.world[0]; world[1] = depth_gaze.world[1];
+    } else if (!depth_settings.enabled && settings.publish_gaze && pvr_sample.valid && n >= 2) {
+        // PVR's per-eye gaze (each eye's own direction: the engine samples each view along its own eye's ray).
+        valid = true;
+        per_eye = true;
+        const Vec3 el = to_vec(views[0].pose.position), er = to_vec(views[1].pose.position);
+        const HeadBasis head = head_basis(el, er, head_forward(to_quat(views[0].pose.orientation), to_quat(views[1].pose.orientation)));
+        world[0] = pvr::head_to_world(head, pvr_sample.head[0]);
+        world[1] = pvr::head_to_world(head, pvr_sample.head[1]);
     } else if (!depth_settings.enabled && settings.publish_gaze && eye_gaze.source != GazeSource::none) {
         valid = true;
         for (int e = 0; e < 2; ++e) world[e] = rotate(to_quat(views[e].pose.orientation), eye_gaze.local[e]);
@@ -1264,7 +1270,7 @@ void write_gaze_out_locked(XrTime time, const XrView* views, std::uint32_t n, Ve
     if (!valid) for (auto& g : out.gazeTan) g[0] = g[1] = 0;
     out.flags = (valid ? dcsvr_perception::gaze_flags::valid : 0u) |
         (valid && !settings.simulate && (depth_settings.enabled ? fixation.saccade() : eye_gaze.saccade) ? dcsvr_perception::gaze_flags::saccade : 0u) |
-        (valid && !settings.simulate && depth_gaze.per_eye ? dcsvr_perception::gaze_flags::per_eye : 0u);
+        (valid && !settings.simulate && per_eye ? dcsvr_perception::gaze_flags::per_eye : 0u);
     const float w = fixation.inverse_distance();
     out.vergenceM = depth_settings.enabled && fixation.source() == DepthSource::vergence && std::isfinite(w) ? (w < 0.001f ? 1000.0f : 1.0f / w) : 0.0f;
     dcsvr_perception::seqlock_write(gaze_block.get(), out);
@@ -1528,6 +1534,12 @@ void update_depth_locked(const XrView* views, std::uint32_t n, const EyeGazes& g
     } else {
         // Depth boost ships with the engine's dual camera only: without its fresh acknowledgement (the engine not
         // running it, paused, or gone) the eye distance holds or slides back to x1 at DualCameraMmPerS, equal steps.
+        // An explicit stop (the pause key, a health drop, the option off) jumps to x1 at once: the engine already
+        // draws the cockpit at the boosted eye (perception audit 2026-11-28).
+        if (stereo_stop_snap) {
+            stereo_stop_snap = false;
+            depth.snap_to_one();
+        }
         DepthBoostSettings slow = depth_settings;
         slow.stepped = false;
         slow.full_near_return = false;
@@ -2248,7 +2260,7 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
         frames.push_back(frame);
         while (frames.size() > 8) frames.pop_front();
     }
-    write_gaze_out_locked(info->displayTime, views, n, simulated, eye_gaze);
+    write_gaze_out_locked(info->displayTime, views, n, simulated, eye_gaze, pvr_sample);
     write_boost_out_locked(info->displayTime, base_ipd, rendered_ipd_now);
     write_fov_located_locked(info->displayTime, frame.original.data(), views, n,
         (have_gaze ? dcsvr_pupil_fov::entry_flags::pupil : 0u) | (moved_ipd ? dcsvr_pupil_fov::entry_flags::ipd : 0u));

@@ -1972,6 +1972,7 @@ struct MotionPrev {
   int64_t displayTime = 0;
   uint32_t gen = 0;
   uint64_t cuts = 0;
+  uint64_t ckBreaks = 0;  // ckipd::g_mvBreaks at the slot (the dual camera's stored previous shift dropped)
   float jit[4][2] = {};  // revision 4: the focus views' too
   bool jitOk[4] = {};
   bool camOk = false;
@@ -3874,7 +3875,8 @@ bool CommitMotion(const Frame& f, uint64_t seq, int64_t displayTime, bool paired
   const bool rGen = g_mPrev.valid && g_mPrev.gen != g_gen;
   const bool rSeq = g_mPrev.valid && (g_mPrev.seq + 1 != seq || g_mPrev.engineFrame + 1 != f.engineFrame);
   bool rebased = false;
-  const bool rCut = g_mPrev.valid && (g_mPrev.cuts != cuts || CameraCut(g_mPrev, f, &rebased));
+  const uint64_t ckBreaks = ckipd::g_mvBreaks.load(std::memory_order_relaxed);
+  const bool rCut = g_mPrev.valid && (g_mPrev.cuts != cuts || g_mPrev.ckBreaks != ckBreaks || CameraCut(g_mPrev, f, &rebased));
   if (rebased && g_mPrev.cuts == cuts) g_mRebaseNoCut++;  // R71
   bool rJit = false;
   float jitCur[4][2] = {};
@@ -3948,6 +3950,7 @@ bool CommitMotion(const Frame& f, uint64_t seq, int64_t displayTime, bool paired
   np.displayTime = paired ? displayTime : 0;
   np.gen = g_gen;
   np.cuts = cuts;
+  np.ckBreaks = ckBreaks;
   np.camOk = f.camOk;
   np.camOOk = f.camOOk;  // R71
   for (int k = 0; k < 3; ++k) np.camC[k] = f.camC[k], np.camF[k] = f.camF[k], np.camO[k] = f.camO[k];

@@ -192,7 +192,16 @@ static_assert(offsetof(DepthGrid, displayTime) == 8 && offsetof(DepthGrid, flags
                   offsetof(DepthGrid, typicalM) == 4144 && offsetof(DepthGrid, nearShare) == 8240,
               "DepthGrid offsets");
 
-constexpr uint32_t kGazeValid = 1, kGazeSaccade = 2;
+constexpr uint32_t kGazeValid = 1, kGazeSaccade = 2, kGazePerEye = 4;
+// Perception audit 2026-11-28 (4): a single combined gaze (no per-eye flag) is one direction from the eyes' midpoint.
+// Taken from a view's own eye it samples beside the target by half the eye distance; the point the cyclopean ray
+// meets at distance d lies at x + halfEye / d in the left eye's view (- in the right eye's). d: the last median depth.
+inline double CyclopeanTanX(double tanX, bool leftEye, double halfEyeM, double distM) {
+  if (!(halfEyeM > 0 && halfEyeM < 0.1) || !(distM > 0.3) || !std::isfinite(distM)) return tanX;
+  return tanX + (leftEye ? 1.0 : -1.0) * halfEyeM / std::min(distM, 1e4);
+}
+std::atomic<float> g_lastMedianM{0};  // the last valid cone median (m)
+std::atomic<uint64_t> g_cyclopeanSamples{0};
 constexpr uint32_t kDepthValid = 1, kDepthReverseZ = 2, kDepthFocus = 4;
 // Added 2026-10-12 (existing bits unchanged, struct unchanged):
 // bit3: water in the cone (stencil composition WATER/UNDERWATER, written by
@@ -1244,6 +1253,7 @@ void ProcessJob(const Job& j) {
       d.edgeNearShare = s.edgeNearShare;
       d.edgeFarShare = s.edgeFarShare;
       d.medianM = s.medianM;
+      g_lastMedianM.store(s.medianM, std::memory_order_relaxed);
       d.nearestM = s.nearestM;
       d.farMedianM = s.farMedianM;
       memcpy(d.histogram, s.hist, sizeof(d.histogram));
@@ -3215,6 +3225,13 @@ void Sample(const Run& r, int rank, int w, int h, bool hmd, bool afterWater) {
   sl.h = h;
   sl.gx = g.gazeTan[view][0];
   sl.gy = g.gazeTan[view][1];
+  if (!(g.flags & kGazePerEye)) {  // one combined gaze: sample along the cyclopean ray (audit item 4)
+    double e2 = 0;
+    for (int k = 0; k < 3; ++k) e2 += (ckipd::g_dcsEye[1][k] - ckipd::g_dcsEye[0][k]) * (ckipd::g_dcsEye[1][k] - ckipd::g_dcsEye[0][k]);
+    const double before = sl.gx;
+    sl.gx = CyclopeanTanX(sl.gx, (view & 1u) == 0, 0.5 * std::sqrt(e2), g_lastMedianM.load(std::memory_order_relaxed));
+    if (sl.gx != before) g_cyclopeanSamples++;
+  }
   sl.vp = Viewport{r.vp.TopLeftX, r.vp.TopLeftY, r.vp.Width, r.vp.Height, r.vp.MinDepth, r.vp.MaxDepth};
   // Pixels per tangent: DCS's own FOV from the last readback, else GazeOut's.
   double fl = g.fovTan[view][0], fr = g.fovTan[view][1], fu = g.fovTan[view][2], fdn = g.fovTan[view][3];
@@ -6791,6 +6808,7 @@ void LogStats() {
 void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool dump, const std::wstring& dumpDir,
           bool farOn = false, int farSlots = 2, int farLogProj = 0, bool farPreOverlay = true,
           int farOverlayTrace = 0, bool farPostOverlay = true, int farCoverageMode = 1) {
+  ckipd::DrainTick();  // a CockpitTrueIpd 1 -> 0 drain may end here
   const bool ckOn = ckipd::Wanted();  // [Perception] CockpitTrueIpd (ckipd::Configure, before this call)
   const bool maskOn = cmask::Wanted();  // R65: [Perception] CockpitMaskExport (cmask::Configure, before this call)
   const bool depthOn = cmask::DepthWanted();  // R69: [Perception] CockpitDepthExport (cmask::ConfigureDepth)

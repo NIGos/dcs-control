@@ -1555,6 +1555,19 @@ void TestPipeline() {
     Check(cut && idle && resumed, "motion: reset on a camera cut (next frame steady); its reader stops -> no copy (the "
                                   "mask still commits, one Signal per frame, bit 42 clear, no MV observation); resumes -> the first slot is a "
                                   "reset, the next one is not");
+    {
+      // Perception audit 2026-11-28 (2): the dual camera dropped its stored previous shift (Stop / ResetRender): the
+      // next motion slot is a reset, the one after is not.
+      fixdepth::ckipd::g_mvBreaks++;
+      frame(1306, true);
+      frame(1307, true);
+      cmv::Header hb{};
+      cmv::seqlock_read(mblk, hb);
+      const int b6 = cmv::find_slot(hb, 1306), b7 = cmv::find_slot(hb, 1307);
+      Check(b6 >= 0 && (hb.slot[b6].flags & cmv::slot_flags::reset) && b7 >= 0 && !(hb.slot[b7].flags & cmv::slot_flags::reset),
+            "motion: a dropped dual-camera previous shift makes the next slot a reset (one frame of wrong cockpit MVs "
+            "flagged instead of used)");
+    }
     // R76 (HB-1): the config thread's once-per-second ConfigureMotion no longer recomputes the MV note from a stale
     // g_mIdleA (the render thread's transition between its load and its store was lost for up to 1 s).
     cmask::g_mIdleA = true;  // what the worker could have loaded just before SetMotionIdle(false)

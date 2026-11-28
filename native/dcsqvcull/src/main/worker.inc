@@ -188,11 +188,22 @@ DWORD WINAPI WorkerThread(void*) {
     bool kC = keys.cockpit;
     static bool fC = false;
     static ULONGLONG lastC = 0;
-    if (kC && !fC && GetTickCount64() - lastC >= 300) {
+    // The same pause from toggle_cockpit_ipd.flag in the developer folder (the rig's live check, no key into DCS).
+    bool flagC = false;
+    static ULONGLONG lastFlagC = 0;
+    if (!g_devDir.empty() && GetTickCount64() - lastFlagC >= 500) {
+      lastFlagC = GetTickCount64();
+      const std::wstring cf = g_devDir + L"toggle_cockpit_ipd.flag";
+      if (GetFileAttributesW(cf.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        DeleteFileW(cf.c_str());
+        flagC = true;
+      }
+    }
+    if ((kC && !fC && GetTickCount64() - lastC >= 300) || flagC) {
       lastC = GetTickCount64();
       bool off = !fixdepth::ckipd::g_userOff.load();
       fixdepth::ckipd::g_userOff = off;
-      Log("hotkey: cockpit true IPD %s", off ? "OFF (cockpit at the boosted eye)" : "ON");
+      Log("%s: cockpit true IPD %s", flagC ? "toggle_cockpit_ipd.flag" : "hotkey", off ? "OFF (cockpit at the boosted eye)" : "ON");
       if (off) {
         Chime(500, 120);
       } else {

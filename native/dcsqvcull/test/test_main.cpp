@@ -412,6 +412,7 @@ int main() {
   g_log = stdout;
   g_mute = true;
   UseTempOutputDir();
+  g_testGazeReader = true;  // FixationDepth's cone runs as if the pupil shift layer published a gaze
   r90::NoteRingAtLoad();  // R115 (L2): the async log ring before any test (checked in r90::AsyncLog)
   StartTestLoad();
   // QV_R146_ONLY=1: only the R146 proxy tests (after the split filter's, which they build on).

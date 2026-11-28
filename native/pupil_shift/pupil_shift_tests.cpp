@@ -1058,6 +1058,37 @@ static void predictive_tests() {
 
 // Depth boost's low-altitude gate (AglGate, [DepthBoost] MinAglM): closes below the threshold, opens only above it plus
 // the hysteresis, holds through a gap in the heights, stays open without any height and when off.
+// Perception audit 2026-11-28 (1): an explicit stop of the engine's dual camera (a fresh record without active: the
+// pause key, a health drop) leaves at once and asks for x1 at once; a stale record or a gap only after 300 ms, no snap.
+static void stereo_ack_tests() {
+    StereoAck a;
+    check(!a.update(false, 1e9, false, false, 0.0).acked, "stereo ack: no record, not acked");
+    auto r = a.update(true, 0.01, true, false, 0.1);
+    check(r.acked && !r.stopped, "stereo ack: fresh active acks");
+    r = a.update(true, 0.01, false, false, 0.2);
+    check(!r.acked && r.stopped, "stereo ack: a fresh record without active is an explicit stop (snap to x1)");
+    r = a.update(true, 0.01, false, false, 0.3);
+    check(!r.acked && !r.stopped, "stereo ack: the stop is reported once");
+    a.update(true, 0.01, true, false, 0.4);
+    r = a.update(true, 0.5, true, false, 0.5);  // stale record
+    check(r.acked && !r.stopped, "stereo ack: a stale record holds within 300 ms");
+    r = a.update(true, 0.5, true, false, 0.8);
+    check(!r.acked && !r.stopped, "stereo ack: 300 ms without an active record leaves, sliding (no snap)");
+    a.update(true, 0.01, true, false, 1.0);
+    r = a.update(true, 0.01, false, true, 1.1);
+    check(!r.acked && !r.stopped, "stereo ack: observing only leaves without a snap");
+    // snap_to_one: the controller's scale is 1 at once (a slide would take 0.8-1.3 s at DualCameraMmPerS).
+    DepthBoostController c;
+    DepthBoostSettings s;
+    s.enabled = true; s.max_scale = 1.4f; s.stepped = false; s.up_mm_per_s = s.down_mm_per_s = 30.0f; s.recover_ms = 1e6f; s.hold_ms = 1e6f;
+    DepthBoostController::Input in;
+    in.dt = 0.02f; in.active = true; in.gaze_valid = true; in.settled = true; in.base_ipd_m = 0.064f; in.target = 1.4f; in.far_rates = true;
+    for (int i = 0; i < 400; ++i) c.step(in, s);
+    const float up = c.scale();
+    c.snap_to_one();
+    check(up > 1.3f && c.scale() == 1.0f, "depth: snap_to_one puts a boosted scale at x1 at once", up, c.scale());
+}
+
 static void agl_gate_tests() {
     constexpr float frame = 1.0f / 90;
     AglGate g;
@@ -1342,6 +1373,7 @@ int main() {
     }
     depth_boost_tests();
     agl_gate_tests();
+    stereo_ack_tests();
     fixation_depth_tests();
     gaze_source_tests();
     predictive_tests();
