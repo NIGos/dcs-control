@@ -174,6 +174,7 @@ DcsQvCull	Model	ShadowRecorderWaitUs
 DcsQvCull	Model	ShadowTextureSkip
 DcsQvCull	Model	SlabBytes
 DcsQvCull	Model	SrvTailTrim
+DcsQvCull	Perception	AltitudeExport
 DcsQvCull	Perception	CockpitDepthDump
 DcsQvCull	Perception	CockpitDepthExport
 DcsQvCull	Perception	CockpitFgDump
@@ -387,6 +388,7 @@ PupilShift	DepthBoost	FarFullM
 PupilShift	DepthBoost	FarStartM
 PupilShift	DepthBoost	HoldMs
 PupilShift	DepthBoost	MaxScale
+PupilShift	DepthBoost	MinAglM
 PupilShift	DepthBoost	Mode
 PupilShift	DepthBoost	NearM
 PupilShift	DepthBoost	PredictDisparityDeg

@@ -2359,7 +2359,17 @@ Test("Depth boost deploys the pupil shift layer on its own, with its section, it
     Require(ProfileValidation.Validate(on with { EngineOptimizations = true, DepthBoostToggleKey = "120:3" }).Any(i => i.Code == "depth-hotkey"));
     Require(ConfigurationWriters.PupilShift(on with { DepthBoostToggleKey = "Off" }).ReplaceLineEndings("\n").Split("[DepthBoost]")[1].Contains("Toggle=0:0\n"), "switch off");
     // A profile saved before Depth boost existed reads as off.
-    Require(System.Text.Json.JsonSerializer.Deserialize<VrProfile>("{\"PupilShift\":true}") is { DepthBoost: false, DepthBoostMax: 1.4, DepthBoostNearM: 1.5, DepthBoostToggleKey: NeuralHotkeys.DepthBoostDefault });
+    Require(System.Text.Json.JsonSerializer.Deserialize<VrProfile>("{\"PupilShift\":true}") is { DepthBoost: false, DepthBoostMax: 1.4, DepthBoostNearM: 1.5, DepthBoostToggleKey: NeuralHotkeys.DepthBoostDefault, DepthBoostMinAglM: 0 });
+    // The low-altitude gate: off by default (MinAglM=0, no height export); a height turns on the engine's export too.
+    Require(on.UsesDepthBoost && !on.UsesAltitudeGate && ConfigurationWriters.PupilShift(on).ReplaceLineEndings("\n").Split("[DepthBoost]")[1].Contains("\nMinAglM=0\n")
+        && !ConfigurationWriters.DcsQvCull(on).Contains("AltitudeExport"), "gate off by default (the module's default: no key)");
+    var gated = on with { DepthBoostMinAglM = 150 };
+    Require(gated.UsesAltitudeGate && ConfigurationWriters.PupilShift(gated).ReplaceLineEndings("\n").Split("[DepthBoost]")[1].Contains("\nMinAglM=150\n")
+        && ConfigurationWriters.DcsQvCull(gated).ReplaceLineEndings("\n").Contains("\nAltitudeExport=1\n"), "gate at 150 m: the layer's threshold and the engine's height");
+    Require(!(gated with { DepthBoost = false }).UsesAltitudeGate && !ConfigurationWriters.DcsQvCull(gated with { DepthBoost = false }).Contains("AltitudeExport"), "no Depth boost, no height asked of DCS");
+    Require(ProfileValidation.Validate(on with { DepthBoostMinAglM = -1 }).Any(i => i.Code == "depth-agl" && i.Severity == IssueSeverity.Error)
+        && ProfileValidation.Validate(on with { DepthBoostMinAglM = double.NaN }).Any(i => i.Code == "depth-agl") && !ProfileValidation.Validate(gated).Any(i => i.Code == "depth-agl"), "range 0-3000 m");
+    Require(!JsonData.Serialize(on).Contains("depthBoostMinAglM", StringComparison.OrdinalIgnoreCase) && JsonData.Deserialize<VrProfile>(JsonData.Serialize(gated))!.DepthBoostMinAglM == 150, "written only when set");
 });
 Test("Depth boost modes: Realistic by default (x1 to 150 m, x1.25 from 400 m), Enhanced on request; the engine measures the scene depth with Engine Optimizations", () =>
 {
@@ -6021,7 +6031,7 @@ Test("Every key the app writes is read by its component (scripts/written-keys.tx
         new VrProfile(), vr, vr with { Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }, vr with { FrameGen = FrameGeneration.FidelityFx },
         vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr },
         // The keys written only for a non-default value that is not a switch (all switches on leaves them out).
-        vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1" },
+        vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1", DepthBoostMinAglM = 150 },
     };
     var keys = new SortedSet<string>(StringComparer.Ordinal);
     void Add(string writer, string ini)

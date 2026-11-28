@@ -279,6 +279,7 @@ struct Config {
   // Depth boost's fixation depth (fixation_depth.h). Not an optimization:
   // outside the kill switch and the status word's features.
   bool fixationDepth = false;     // [Perception] FixationDepth: publish Local\DcsVrFixationDepth_v1
+  bool altitudeExport = false;    // [Perception] AltitudeExport: the ownship's height above the ground from the Lua hook to Local\DcsVrAltitude_v1 (Depth boost's MinAglM)
   bool sceneCutReset = true;      // [Perception] SceneCutReset: reset Quad Views' temporal history on camera cuts
   bool depthGrid = false;         // [Perception] DepthGrid: publish Local\DcsVrDepthGrid_v1 (32 x 32 grid of the left periphery)
   int fixationDepthVerify = 0;    // [Perception] FixationDepthVerify: sample every view run in turn, log the view map
@@ -579,6 +580,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.vramIntervalSec = c.vramIntervalSec;
   // [Perception]
   p.fixationDepth = c.fixationDepth;
+  p.altitudeExport = c.altitudeExport;
   p.sceneCutReset = c.sceneCutReset;
   p.depthGrid = c.depthGrid;
   p.fixationDepthVerify = c.fixationDepthVerify;

@@ -179,6 +179,14 @@ bool depth_legacy{};
 int depth_path_logged{-1};  // the path last logged: 0 waiting (x1), 1 dual camera, 2 legacy
 unsigned dual_log_frames{};
 float dual_camera_mm_per_s{20.0f};
+// [DepthBoost] MinAglM (0 = off): below this height above the ground the scale goes to x1 (AglGate). The height comes from
+// the engine module (Local\DcsVrAltitude_v1, perception_shm.h Altitude), opened lazily as the dual camera's block.
+float min_agl_m{};
+AglGate agl_gate;
+dcsvr_perception::SharedBlock<dcsvr_perception::Altitude> altitude_block;
+unsigned altitude_retry{};
+bool agl_logged_none{};
+unsigned agl_frames_none{};
 std::uint32_t boost_out_frames{};
 dcsvr_perception::DepthGrid grid{};
 std::uint64_t grid_seq{}, grid_arrival{};
@@ -303,6 +311,7 @@ void reload_settings_locked(bool force) {
     // With the engine's dual camera acknowledged: the one world scale is approached at this rate, both ways.
     dual_camera_mm_per_s = std::clamp(ini_float(L"DualCameraMmPerS", 20.0f, path, L"DepthBoost"), 2.0f, 60.0f);
     depth_legacy = ini_float(L"Legacy", 0, path, L"DepthBoost") != 0;
+    min_agl_m = std::clamp(ini_float(L"MinAglM", 0.0f, path, L"DepthBoost"), 0.0f, 3000.0f);
     d.near_return_mm_per_s = std::clamp(ini_float(L"NearReturnMmPerS", 80.0f, path, L"DepthBoost"), 5.0f, 400.0f);
     d.recover_ms = std::clamp(ini_float(L"RecoverMs", 800.0f, path, L"DepthBoost"), 200.0f, 3000.0f);
     d.hold_ms = std::clamp(ini_float(L"HoldMs", 500.0f, path, L"DepthBoost"), 0.0f, 2000.0f);
@@ -1002,8 +1011,35 @@ DepthMatcher::Read read_depth_block_locked() {
     return r;
 }
 
-// The engine's dual camera acknowledged (fresh and active): read once per frame, the mapping opened lazily (about once a
-// second until it exists; the engine may start after the layer). Logged when it starts and stops.
+// Depth boost's low-altitude gate: the engine's height above the ground (fresh: written less than 2 s ago), through
+// AglGate. Logged when it closes and opens, and once when MinAglM is set but no height ever came.
+bool low_altitude_locked() {
+    if (!(min_agl_m > 0.0f)) return agl_gate.update(0.0f, false, 0.0f);
+    if (!altitude_block.get() && altitude_retry++ % 90 == 0) altitude_block.open(dcsvr_perception::altitude_block_name, shm_suffix);
+    dcsvr_perception::Altitude a{};
+    bool have = altitude_block.get() && dcsvr_perception::seqlock_read(altitude_block.get(), a) && (a.flags & dcsvr_perception::altitude_flags::valid);
+    if (have) {
+        LARGE_INTEGER now{}, frequency{};
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&frequency);
+        const double age = static_cast<double>(now.QuadPart - a.qpc) / static_cast<double>(frequency.QuadPart);
+        have = age >= -0.05 && age < 2.0;
+    }
+    const bool was = agl_gate.low();
+    const bool low = agl_gate.update(min_agl_m, have, a.aglM);
+    if (low != was) {
+        if (low) log("depth: low altitude, %.0f m above the ground (MinAglM %.0f): going to x1\n", a.aglM, min_agl_m);
+        else log("depth: above %.0f m again (%.0f m): Depth boost back\n", AglGate::release_m(min_agl_m), a.aglM);
+    }
+    if (!have && !agl_logged_none && ++agl_frames_none > 900) {  // about 10 s of frames
+        agl_logged_none = true;
+        log("depth: MinAglM %.0f set but no height above the ground from the engine (AltitudeExport off, or the export forbidden): gate open\n", min_agl_m);
+    }
+    if (have) agl_logged_none = true;
+    return low;
+}
+
+// The engine's dual camera acknowledged (fresh and active): read once per frame, the mapping opened lazily (about once a// second until it exists; the engine may start after the layer). Logged when it starts and stops.
 bool cockpit_stereo_acked_locked() {
     if (!stereo_block.get() && stereo_retry++ % 90 == 0) stereo_block.open(dcsvr_perception::cockpit_stereo_block_name, shm_suffix);
     LARGE_INTEGER now{}, frequency{};
@@ -1393,6 +1429,7 @@ void update_depth_locked(const XrView* views, std::uint32_t n, const EyeGazes& g
     // The engine's dual camera acknowledged (perception_shm.h CockpitStereo): the cockpit stays at the true eyes, so no
     // fast return is ever needed and the cap is MaxScale itself (not limited by DownMmPerS x RecoverMs).
     const bool dual = cockpit_stereo_acked_locked();
+    const bool low_altitude = low_altitude_locked();
     const float cap = dual ? std::clamp(std::isfinite(depth_settings.max_scale) ? depth_settings.max_scale : 1.0f, 1.0f, 2.0f)
                            : depth_boost_cap(depth_settings, base_ipd * 1000.0f);
     FixationDecider::Input fi;
@@ -1465,7 +1502,7 @@ void update_depth_locked(const XrView* views, std::uint32_t n, const EyeGazes& g
         in.dt = std::clamp(frame_period_s, 0.002f, 0.05f);
         in.gaze_valid = true;
         in.settled = true;
-        in.target = std::clamp(dual_far_target, 1.0f, cap);
+        in.target = low_altitude ? 1.0f : std::clamp(dual_far_target, 1.0f, cap);
         in.far_rates = true;
         in.saccade = false;
         in.saccade_started = false;
@@ -1479,6 +1516,7 @@ void update_depth_locked(const XrView* views, std::uint32_t n, const EyeGazes& g
                 decider.state() == Fixation::far_ ? "far" : decider.state() == Fixation::near_ ? "near" : "unknown", depth.scale(), cap);
     } else if (depth_legacy) {
         dual_far_target = depth.scale();  // entering the dual mode starts from where the scale is
+        if (low_altitude) in.target = 1.0f;
         depth.step(in, depth_settings);
     } else {
         // Depth boost ships with the engine's dual camera only: without its fresh acknowledgement (the engine not

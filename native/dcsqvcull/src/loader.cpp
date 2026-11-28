@@ -195,6 +195,8 @@ std::atomic<DcsQvPayloadGLoadWantedFn> g_gloadWantedActive{nullptr};  // R90
 std::atomic<DcsQvPayloadAudioWantedFn> g_audioWantedActive{nullptr};      // cockpit space
 std::atomic<DcsQvPayloadAudioAircraftFn> g_audioAircraftActive{nullptr};
 std::atomic<DcsQvPayloadAudioStateFn> g_audioStateActive{nullptr};
+std::atomic<DcsQvPayloadAglFn> g_aglActive{nullptr};              // Depth boost's low-altitude gate
+std::atomic<DcsQvPayloadAglWantedFn> g_aglWantedActive{nullptr};
 // DCS is shutting down (DcsQvCull_Shutdown): the watcher loads nothing more.
 std::atomic<bool> g_exiting{false};
 // Serializes a payload swap (watcher) with the exit quiesce (Lua thread).
@@ -247,6 +249,8 @@ LoadResult LoadPayload(const std::wstring& src) {
   auto audioWanted = reinterpret_cast<DcsQvPayloadAudioWantedFn>(GetProcAddress(m, "DcsQvPayload_AudioWanted"));
   auto audioAircraft = reinterpret_cast<DcsQvPayloadAudioAircraftFn>(GetProcAddress(m, "DcsQvPayload_AudioAircraft"));
   auto audioState = reinterpret_cast<DcsQvPayloadAudioStateFn>(GetProcAddress(m, "DcsQvPayload_AudioState"));
+  auto agl = reinterpret_cast<DcsQvPayloadAglFn>(GetProcAddress(m, "DcsQvPayload_Agl"));
+  auto aglWanted = reinterpret_cast<DcsQvPayloadAglWantedFn>(GetProcAddress(m, "DcsQvPayload_AglWanted"));
   std::unique_lock<std::timed_mutex> swap(g_swapMutex);
   if (g_exiting.load()) {
     Logf("loader: DCS is shutting down; payload not started");
@@ -259,6 +263,8 @@ LoadResult LoadPayload(const std::wstring& src) {
   g_audioWantedActive.store(nullptr);
   g_audioAircraftActive.store(nullptr);
   g_audioStateActive.store(nullptr);
+  g_aglActive.store(nullptr);
+  g_aglWantedActive.store(nullptr);
   g_status.store(0, std::memory_order_release);  // not ready during the swap
   g_dualStatus.store(0, std::memory_order_release);
   DcsQvPayloadStopFn previous = g_stopActive;
@@ -306,6 +312,8 @@ LoadResult LoadPayload(const std::wstring& src) {
   g_audioWantedActive.store(audioWanted);
   g_audioAircraftActive.store(audioAircraft);
   g_audioStateActive.store(audioState);
+  g_aglActive.store(agl);
+  g_aglWantedActive.store(aglWanted);
   // The new payload patches from its own worker thread; slots it does not
   // claim within 60 s are restored by the watcher (see Watcher()).
   return kLoadOk;
@@ -516,6 +524,25 @@ extern "C" __declspec(dllexport) int DcsQvCull_AudioState(void* ls) {
   if (!toNumber || !ls) return 0;
   if (const DcsQvPayloadAudioStateFn f = g_audioStateActive.load())
     f(toNumber(ls, 1), static_cast<int>(toNumber(ls, 2)), static_cast<int>(toNumber(ls, 3)));
+  return 0;
+}
+
+// Depth boost's low-altitude gate (altitude_export.h). DcsQvCull_AglWanted() -> boolean: true while the payload wants
+// the height ([Perception] AltitudeExport); false without a payload or with one that predates it (the hook then asks DCS
+// nothing). DcsQvCull_Agl(metres): the ownship's height above the ground.
+extern "C" __declspec(dllexport) int DcsQvCull_AglWanted(void* ls) {
+  using PushBooleanFn = void(__cdecl*)(void*, int);
+  static const PushBooleanFn pushBoolean = LuaFn<PushBooleanFn>("lua_pushboolean");
+  if (!pushBoolean || !ls) return 0;
+  const DcsQvPayloadAglWantedFn f = g_aglWantedActive.load();
+  pushBoolean(ls, f && f() != 0 ? 1 : 0);
+  return 1;
+}
+extern "C" __declspec(dllexport) int DcsQvCull_Agl(void* ls) {
+  using ToNumberFn = double(__cdecl*)(void*, int);
+  static const ToNumberFn toNumber = LuaFn<ToNumberFn>("lua_tonumber");
+  if (!toNumber || !ls) return 0;
+  if (const DcsQvPayloadAglFn f = g_aglActive.load()) f(toNumber(ls, 1));
   return 0;
 }
 

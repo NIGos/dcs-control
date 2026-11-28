@@ -399,7 +399,7 @@ public static class ConfigurationWriters
         [Perception]
         ; Depth boost's scene depth: DCS's depth buffer sampled around the gaze and published for the pupil shift layer
         ; (docs/FIXATION_DEPTH.md). On only while the profile uses Depth boost.
-        FixationDepth={(p.UsesFixationDepth ? 1 : 0)}
+        FixationDepth={(p.UsesFixationDepth ? 1 : 0)}{(p.UsesAltitudeGate ? "\n; Depth boost's low-altitude gate: the ownship's height above the ground for the pupil shift layer (MinAglM).\nAltitudeExport=1" : "")}
         ; Far depth (docs/FAR_DEPTH.md): the engine's depth for the bundled Quad Views, on with the profile's Far depth.
         FarDepthExport={(p.UsesFarDepth ? 1 : 0)}
         ; Cockpit mask for Framegen (R65): the cockpit stays still in generated frames. The module computes it only while
@@ -538,6 +538,8 @@ public static class ConfigurationWriters
         FarStartM={Number(p.DepthBoostMode == DepthBoostMode.Enhanced ? VrProfile.DepthBoostEnhancedStartM : p.DepthBoostFarStartM)}
         FarFullM={Number(p.DepthBoostMode == DepthBoostMode.Enhanced ? VrProfile.DepthBoostEnhancedFullM : p.DepthBoostFarFullM)}
         NearM={Number(p.DepthBoostNearM)}
+        ; Below this height above the ground (metres) the scale goes back to 1; 0 off.
+        MinAglM={(p.UsesAltitudeGate ? Number(p.DepthBoostMinAglM) : "0")}
         ; Rates in millimetres of eye distance per second: towards MaxScale (below the disparity-change threshold for
         ; the cockpit at 0.5 m), back towards 1, and the extra change allowed during a saccade.
         UpMmPerS=5

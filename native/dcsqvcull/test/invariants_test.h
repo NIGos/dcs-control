@@ -108,7 +108,7 @@ const NotParts kNotParts[] = {
      "reloadFrameTimes vramIntervalSec shadowDebugInvert"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
-     "fixationDepth sceneCutReset depthGrid fixationDepthVerify fixationDepthDump fixationTestGaze farDepthExport "
+     "fixationDepth altitudeExport sceneCutReset depthGrid fixationDepthVerify fixationDepthDump fixationTestGaze farDepthExport "
      "farDepthSlots farDepthLogProj farDepthPreOverlay farDepthCoverageMode farDepthPostOverlay farDepthOverlayTrace "
      "cockpitMaskExport cockpitMaskDivisor cockpitMaskViews cockpitMaskNearM cockpitMaskDilate cockpitMaskDump "
      "cockpitMaskLog cockpitDepthExport cockpitDepthDump cockpitMotionExport cockpitMotionClass cockpitMotionDump "
@@ -476,6 +476,7 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"ReleaseIdleSets", kNum, L"0", IV(g_cfg.dlssReleaseIdleSets)},
     {L"Log", L"ReloadFrameTimes", kNum, L"0", IV(g_cfg.reloadFrameTimes)},
     {L"Perception", L"FixationDepth", kNum, L"0", IV(g_cfg.fixationDepth)},
+    {L"Perception", L"AltitudeExport", kNum, L"0", IV(g_cfg.altitudeExport)},  // Depth boost's low-altitude gate
     {L"Perception", L"FarDepthExport", kNum, L"0", IV(g_cfg.farDepthExport)},
     {L"Perception", L"CockpitMaskExport", kNum, L"0", IV(g_cfg.cockpitMaskExport)},
     {L"Perception", L"CockpitDepthExport", kNum, L"0", IV(g_cfg.cockpitDepthExport)},

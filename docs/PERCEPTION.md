@@ -195,9 +195,11 @@ world smaller. For realism the base IPD should be the headset's measured one (65
 app hands the layer DCS's custom IPD when one is set.
 
 The cost: while the scale is above 1 the whole world looks somewhat smaller (a larger render IPD reads as a larger
-head), and the first fraction of a second of a glance back at the instruments happens at the raised scale. It does not
-know the height above the ground yet, so keep it off for landings (the ground relief would be exaggerated during the
-flare).
+head), and the first fraction of a second of a glance back at the instruments happens at the raised scale. For
+landings, `MinAglM` (the app's *Off near the ground*, off by default) takes the scale back to ×1 below that height above
+the ground, at the path's own slow rate, and lets it return only 25 % (at least 10 m) higher; the height comes from DCS's
+Lua (`LoGetAltitudeAboveGroundLevel`) through the engine module (`[Perception] AltitudeExport`, `Local\DcsVrAltitude_v1`).
+Without it (an export a server forbids) the gate stays open, so keep Depth boost off for landings there.
 
 It is a camera-based simplification of GazeStereo3D (Kellnhofer, Didyk, Myszkowski, Hefeeda, Seidel, Matusik; ACM TOG
 35(4), 2016). GazeStereo3D remaps the disparity of a rendered image with a non-linear curve around the fixation and
@@ -384,6 +386,7 @@ loss of stability at twice the thresholds.
 | `MaxScale` | 1.25 (Realistic), 1.4 (Enhanced) | 1.0–1.5, 1.0–2.0 | 64 mm renders as 80 mm, 89.6 mm. Kim & Interrante (2017) found a 38% size change at 150 mm (×2.3). |
 | `FarStartM`, `FarFullM` | 150, 400 (Realistic); 3, 50 (Enhanced) | 1–5000, ≥ 1.1 × FarStartM | ×1 up to `FarStartM`, `MaxScale` from `FarFullM`, linear in log distance between. |
 | `NearM` | 1.5 m | 0.5–5 | Cockpit below, outside beyond twice this. Vergence cannot do better (see accuracy). |
+| `MinAglM` | 0 (off) | 0–3000 | Below this height above the ground the scale goes back to ×1 (the path's rate); back above it plus 25 % (at least 10 m). Needs the engine's `[Perception] AltitudeExport=1`. |
 | `UpMmPerS` | 5 | 0.5–20 | At the nearest cockpit content (0.5 m) the disparity changes by 34 arcmin/s, twice the shift threshold: the paper's recommended ×2. At fixation (far) it is far below every threshold. 1 → 1.4 at 64 mm takes 5.1 s. A strict ×1 would be 2.6 mm/s. |
 | `DownMmPerS` | 40 | 5–100 | About 15× the threshold at 0.5 m: probably visible. The trade-off is deliberate: a small world in the cockpit is worse than a visible return. 1.4 → 1 in 0.64 s. |
 | `SaccadeStepMm` | 4 | 0–10 | Hidden by saccadic suppression; GazeStereo3D found changes timed to saccades less stable with real tracker latency, so the saccade is a bonus, not the mechanism. |
@@ -396,12 +399,12 @@ loss of stability at twice the thresholds.
 Deviations from the design study (`feature_disparity` study): `NearM` is 1.5 m instead of 3 m; the study's `FarM`
 smoothstep over 3–30 m became the two modes' log ramps on the scene depth (3–50 m Enhanced, 150–400 m Realistic);
 the study's peripheral multiplier is folded into `UpMmPerS`; the 90 mm render-IPD clamp of the study is not used (it was
-the sanity range of DCS's custom IPD input; the scale's own range 1–2 applies); `MinAglM` is not implemented (no
-altitude source yet).
+the sanity range of DCS's custom IPD input; the scale's own range 1–2 applies); `MinAglM` is a gate with a
+hysteresis on the height above the ground (above), not a fade over a height band.
 
-The app writes `Enabled`, `Toggle`, `Mode`, `MaxScale`, `FarStartM`, `FarFullM` and `NearM` from the profile
+The app writes `Enabled`, `Toggle`, `Mode`, `MaxScale`, `FarStartM`, `FarFullM`, `NearM` and `MinAglM` from the profile
 (`DepthBoost`, `DepthBoostToggleKey`, `DepthBoostMode`, `DepthBoostRealisticMax` or `DepthBoostMax`,
-`DepthBoostFarStartM`/`DepthBoostFarFullM` for Realistic, 3/50 for Enhanced, `DepthBoostNearM`) and the rates at their
+`DepthBoostFarStartM`/`DepthBoostFarFullM` for Realistic, 3/50 for Enhanced, `DepthBoostNearM`, `DepthBoostMinAglM`) and the rates at their
 defaults; the rates can be tuned in the deployed ini while DCS runs (re-read about once a second). It also writes
 `[Perception] FixationDepth=1` in `DcsQvCull.ini` (`VrProfile.UsesFixationDepth`), which turns on the engine module's
 depth sampling; without Engine Optimizations the module runs in its Perception-only mode.

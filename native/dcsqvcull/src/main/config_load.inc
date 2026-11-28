@@ -492,6 +492,7 @@ void LoadConfig(bool initial) {
     c.govRevertBackoffSec = clampInt(L"Governor", L"RevertBackoffSec", 300, 10, 3600);
   }
   c.fixationDepth = GetPrivateProfileIntW(L"Perception", L"FixationDepth", 0, ini.c_str()) != 0;
+  c.altitudeExport = GetPrivateProfileIntW(L"Perception", L"AltitudeExport", 0, ini.c_str()) != 0;
   c.depthGrid = GetPrivateProfileIntW(L"Perception", L"DepthGrid", 0, ini.c_str()) != 0;
   c.sceneCutReset = GetPrivateProfileIntW(L"Perception", L"SceneCutReset", 1, ini.c_str()) != 0;
   c.fixationDepthVerify = GetPrivateProfileIntW(L"Perception", L"FixationDepthVerify", 0, ini.c_str());

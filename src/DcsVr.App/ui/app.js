@@ -971,7 +971,7 @@ function buildFields() {
   const enhancedMode = p => p.depthBoostMode === 'Enhanced';
   c = card('depthControls','<span class="tag">EXPERIMENTAL</span> Depth boost','Increases perceived depth outside the cockpit. Requires eye tracking.');
   needsNote(c,'depthNeeds');
-  field(c,'depthBoost','Depth boost',['Adds depth to the view outside the cockpit. Requires eye tracking.', 'Cockpit displays, lighting and the HUD are unchanged. Turn this off for landings.'],'toggle',null,p => !vdRoute(p));
+  field(c,'depthBoost','Depth boost',['Adds depth to the view outside the cockpit. Requires eye tracking.', 'Cockpit displays, lighting and the HUD are unchanged. For landings, set Off near the ground under Advanced.'],'toggle',null,p => !vdRoute(p));
   segmented(field(c,'depthBoostMode','Mode','Realistic adds depth beyond 150 m. Enhanced starts at 3 m and makes the outside world look smaller.','select',[['Realistic','Realistic (recommended)'],['Enhanced','Enhanced: more depth, not realistic']],depth),{Realistic:'Realistic',Enhanced:'Enhanced'});
   field(c,'depthBoostRealisticMax','Strength','Sets maximum depth boost at long distances.','number',[1,1.5,.05],realistic,'×',enhancedMode);
   field(c,'depthBoostMax','Strength','Sets maximum depth boost from 50 m.','number',[1,2,.05],enhanced,'×',p => !enhancedMode(p));
@@ -979,6 +979,8 @@ function buildFields() {
   field(more,'depthBoostFarStartM','Start distance','Distance at which depth boost begins.','number',[50,1000,10],realistic,'m',enhancedMode);
   field(more,'depthBoostFarFullM','Full-strength distance','Distance at which depth boost reaches full strength.','number',[60,3000,10],realistic,'m',enhancedMode);
   field(more,'depthBoostNearM','Cockpit distance','Looking closer than this keeps the previous depth boost for the outside view.','number',[.5,5,.1],depth,'m');
+  // [DepthBoost] MinAglM with the engine's height above the ground ([Perception] AltitudeExport): 0 is off.
+  field(more,'depthBoostMinAglM','Off near the ground','Below this height above the ground, depth boost fades out smoothly. Useful for landings. 0 is off.','number',[0,3000,10],depth,'m');
   field(more,'ownAircraftTrueDepth','Own aircraft at true depth','Keeps other seats and crew stations at their real distance.','toggle',null,depth);
   // Far depth (docs/FAR_DEPTH.md): bundled Quad Views shifts each eye's image with the depth the engine module measures.
   c = card('farDepthControls','<span class="tag">EXPERIMENTAL</span> Far depth',['Increases perceived depth for distant aircraft, ships and terrain.','Applies from 50 m to 2 km, with or without Depth boost or eye tracking.']);

@@ -147,6 +147,11 @@ extern "C" __declspec(dllexport) void DcsQvPayload_GLoad(float gx, float gy, flo
 // R90 F7: whether the G samples are used at all ([VrFx] GVision on). The Lua hook's onSimulationFrame asks
 // first (loader export DcsQvCull_GLoadWanted) and returns before any Export call or allocation when not.
 extern "C" __declspec(dllexport) int DcsQvPayload_GLoadWanted() { return vrfx::g_wantGv.load() ? 1 : 0; }
+// Depth boost's low-altitude gate (altitude_export.h): the ownship's height above the ground from the Lua hook's
+// onSimulationFrame (Export LoGetAltitudeAboveGroundLevel) through the loader's DcsQvCull_Agl, and whether the hook
+// should ask DCS for it at all ([Perception] AltitudeExport; loader export DcsQvCull_AglWanted).
+extern "C" __declspec(dllexport) void DcsQvPayload_Agl(double aglM) { qvagl::Note(aglM); }
+extern "C" __declspec(dllexport) int DcsQvPayload_AglWanted() { return qvagl::g_wanted.load() ? 1 : 0; }
 
 // Cockpit space (docs/COCKPIT_SPACE.md 8.3), through the loader's DcsQvCull_Audio* Lua callbacks: whether the hook
 // should ask DCS at all (3D audio and the space on), the player's unit type, and the canopy / camera state.

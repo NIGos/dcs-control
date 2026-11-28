@@ -625,6 +625,15 @@ public sealed record VrProfile
     /// <summary>Turns Depth boost off and on in flight ([DepthBoost] Toggle; the panel names it).</summary>
     public string DepthBoostToggleKey { get; init; } = NeuralHotkeys.DepthBoostDefault;
     public const double DepthBoostMaxMin = 1, DepthBoostMaxMax = 2, DepthBoostNearMin = 0.5, DepthBoostNearMax = 5;
+    /// <summary>[DepthBoost] MinAglM: below this height above the ground (metres) Depth boost goes back to ×1, at its usual
+    /// slow rate (no jump), and comes back above it plus a margin (25 %, at least 10 m), so a flare or a hover near it does
+    /// not breathe. 0 (the default): off. The height comes from DCS's Lua through the engine module ([Perception]
+    /// AltitudeExport=1, written with it, <see cref="UsesAltitudeGate"/>); without it (an export a server forbids) the gate
+    /// stays open. Written to the profile only when set (0.7.2 rejects unknown keys).</summary>
+    [WrittenWhenChanged] public double DepthBoostMinAglM { get; init; }
+    public const double DepthBoostMinAglMax = 3000;
+    /// <summary>Depth boost runs with its low-altitude gate: the engine module exports the height above the ground.</summary>
+    [JsonIgnore] public bool UsesAltitudeGate => UsesDepthBoost && DepthBoostMinAglM > 0;
     public const double DepthBoostRealisticMaxMax = 1.5, DepthBoostFarStartMin = 50, DepthBoostFarStartMax = 1000, DepthBoostFarFullMax = 3000;
     /// <summary>Enhanced's fixed curve: normal depth at 3 m, the full strength from 50 m.</summary>
     public const double DepthBoostEnhancedStartM = 3, DepthBoostEnhancedFullM = 50;

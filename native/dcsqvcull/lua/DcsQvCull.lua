@@ -152,7 +152,23 @@ if ok then
       end
     end
   end
-  if (simStop or loadBegin or slotChange or gload or audioTick or cpuOptTick) and DCS and type(DCS.setUserCallbacks) == 'function' then
+  -- Depth boost's low-altitude gate (altitude_export.h): the ownship's height above the ground, every 0.2 s, only while
+  -- the payload asks for it ([Perception] AltitudeExport). Nil in MP when the server forbids ownship exports.
+  local agl = native('DcsQvCull_Agl')
+  local aglWanted = native('DcsQvCull_AglWanted')
+  local aglTick = nil
+  if agl and aglWanted and Export and type(Export.LoGetAltitudeAboveGroundLevel) == 'function' then
+    local aglAt = -1
+    aglTick = function()
+      local now = clock()
+      if aglAt >= 0 and now >= aglAt and now - aglAt < 0.2 then return end
+      aglAt = now
+      if aglWanted() ~= true then return end
+      local okH, h = pcall(Export.LoGetAltitudeAboveGroundLevel)
+      if okH and type(h) == 'number' and h == h then pcall(agl, h) end
+    end
+  end
+  if (simStop or loadBegin or slotChange or gload or audioTick or cpuOptTick or aglTick) and DCS and type(DCS.setUserCallbacks) == 'function' then
     local cb = {}
     if simStop then cb.onSimulationStop = function() pcall(simStop) end end
     if loadBegin then cb.onMissionLoadBegin = function() pcall(loadBegin) end end
@@ -186,6 +202,13 @@ if ok then
           if slotChange then pcall(slotChange) end
           if audioTick then pcall(audioTick, true) end
         end
+      end
+    end
+    if aglTick then
+      local before = cb.onSimulationFrame
+      cb.onSimulationFrame = function()
+        if before then before() end
+        aglTick()
       end
     end
     if cpuOptTick then
