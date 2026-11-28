@@ -23,6 +23,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Pupil shift configuration failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Pupil shift build failed.' }
 . (Join-Path $PSScriptRoot 'test-cache.ps1')
 $testSources = @((Join-Path $workspaceRoot 'native/pupil_shift'))  # its CMakeLists.txt included
+# The layer chain test (GitHub #43) runs against the Quad Views DLL this checkout built: a new one runs the tests again.
+$quadViewsDll = Join-Path $workspaceRoot 'external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll'
+if (Test-Path -LiteralPath $quadViewsDll) { $testSources += $quadViewsDll }
 $testFingerprint = Get-NativeTestFingerprint $build $testSources
 if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
     & $wrapper ctest --test-dir $build --output-on-failure

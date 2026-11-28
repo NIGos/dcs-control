@@ -44,3 +44,13 @@ add_test(NAME pupil_shift_harness COMMAND pupil_shift_harness $<TARGET_FILE:pupi
     $<TARGET_FILE:fake_quadviews> $<TARGET_FILE:fake_pvr>)
 add_test(NAME drs_filter COMMAND drs_filter_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(drs_filter PROPERTIES SKIP_RETURN_CODE 2)
+# GitHub #43: motion compensation above pupil shift above the real Quad Views above a fake runtime, with 3D audio's head
+# pose path on (layer_chain_test.cpp). QUADVIEWS_DLL is the one scripts/build-quadviews.ps1 builds; without it: a skip.
+if(NOT QUADVIEWS_DLL)
+    set(QUADVIEWS_DLL ${CMAKE_CURRENT_SOURCE_DIR}/../../external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll)
+endif()
+add_executable(layer_chain_test layer_chain_test.cpp)
+target_include_directories(layer_chain_test PRIVATE ${OPENXR_INCLUDE})
+add_dependencies(layer_chain_test pupil_shift)
+add_test(NAME layer_chain COMMAND layer_chain_test $<TARGET_FILE:pupil_shift> ${QUADVIEWS_DLL} ${CMAKE_CURRENT_BINARY_DIR}/test-run/layer_chain)
+set_tests_properties(layer_chain PROPERTIES SKIP_RETURN_CODE 2)
