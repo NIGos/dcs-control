@@ -95,18 +95,60 @@ size_t SumOutputs(uint32_t count, void** outs) {
   return n;
 }
 
+void ReadDrawKeys(uint64_t epoch, uint32_t count, void** infos, void** outs, const size_t* before,
+                  const void* sceneVtbl, void* instance, const void* root) {
+  // The texture key is per model instance, shared by all of its opaque/decal/transparent renderables.
+  // Read only entries appended by this ParseMT2 call, in a world collection.
+  __try {
+    for (uint32_t i = 0; i < count; ++i) {
+      const auto* info = static_cast<const uint8_t*>(infos[i]);
+      if (!info || *reinterpret_cast<const uint16_t*>(info + layout::kCiShadingModel) != 0 ||
+          *reinterpret_cast<const uint32_t*>(info + layout::kCiViewportTag) > 3)
+        continue;
+      const size_t after = VecSize(outs[i]);
+      if (after <= before[i] || after - before[i] > 65536) continue;
+      auto** begin = *static_cast<const uint8_t***>(outs[i]);
+      for (size_t k = before[i]; k < after; ++k) {
+        const uint8_t* r = begin[k];
+        if (!r || *reinterpret_cast<void* const*>(r) != sceneVtbl) continue;
+        const auto* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
+        const void* key = item ? *reinterpret_cast<void* const*>(item + 0x18) : nullptr;
+        if (key) {
+          ownattach::Observe(epoch, root, key, instance);
+          return;
+        }
+      }
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    // Layout mismatch: no ownership inference for this parse.
+  }
+}
+
 void __fastcall Hook(void* self, void* inst, uint32_t count, void** infos, const bool* mask, void** outs,
                      void* sampler, void* pos) {
-  if (!g_recording.load(std::memory_order_relaxed)) return g_orig(self, inst, count, infos, mask, outs, sampler, pos);
-  size_t before = SumOutputs(count, outs);
+  const bool timing = g_recording.load(std::memory_order_relaxed);
+  const void* watchedRoot = nullptr;
+  const void* sceneVtbl = nullptr;
+  uint64_t epoch = 0;
+  if (infos && outs && count <= kMaxPer && ownattach::g_enabled.load(std::memory_order_acquire)) {
+    watchedRoot = ownattach::g_watchedRoot.load(std::memory_order_acquire);
+    if (watchedRoot) {
+      sceneVtbl = ownattach::g_sceneVt.load(std::memory_order_relaxed);
+      if (sceneVtbl) epoch = g_frameHeapGen.load(std::memory_order_acquire);
+    }
+  }
+  if (!timing && !epoch) return g_orig(self, inst, count, infos, mask, outs, sampler, pos);
+  const size_t before = timing ? SumOutputs(count, outs) : 0;
   size_t per[kMaxPer];
   bool perOk = outs && infos && count <= kMaxPer;
   if (perOk)
     for (uint32_t i = 0; i < count; ++i) per[i] = VecSize(outs[i]);
-  LARGE_INTEGER a, b;
-  QueryPerformanceCounter(&a);
+  LARGE_INTEGER a{}, b{};
+  if (timing) QueryPerformanceCounter(&a);
   g_orig(self, inst, count, infos, mask, outs, sampler, pos);
-  QueryPerformanceCounter(&b);
+  if (timing) QueryPerformanceCounter(&b);
+  if (epoch) ReadDrawKeys(epoch, count, infos, outs, per, sceneVtbl, inst, watchedRoot);
+  if (!timing) return;
   size_t after = SumOutputs(count, outs);
   double us = (b.QuadPart - a.QuadPart) * g_qpcToUs;
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -125,17 +167,21 @@ void __fastcall Hook(void* self, void* inst, uint32_t count, void** infos, const
     }
 }
 
-void Install() {
+bool Install() {
+  static std::mutex installLock;
+  std::lock_guard<std::mutex> guard(installLock);
+  if (g_orig) return true;
   HMODULE ng = GetModuleHandleW(L"NGModel.dll");
-  if (!ng) return;
+  if (!ng) return false;
   auto vtbl = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(ng) + ngb::At(reinterpret_cast<uint8_t*>(ng), kVtableRva));
   void* parse = reinterpret_cast<void*>(GetProcAddress(ng, kParseExport));
   if (!parse || SlotOriginal(&vtbl[kParseSlot]) != parse) {
     Log("model timing: NGModelLodsMT vtable does not match this NGModel.dll build; skipped");
-    return;
+    return false;
   }
-  if (!HookSlot(&vtbl[kParseSlot], reinterpret_cast<void*>(&Hook), reinterpret_cast<void**>(&g_orig))) return;
+  if (!HookSlot(&vtbl[kParseSlot], reinterpret_cast<void*>(&Hook), reinterpret_cast<void**>(&g_orig))) return false;
   Log("model timing: hooked NGModelLodsMT::ParseMT2");
+  return true;
 }
 
 // Best-effort model name: first readable string in the object that looks

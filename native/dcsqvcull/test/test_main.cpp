@@ -528,6 +528,7 @@ int main() {
   // QV_COCKPITIPD_ONLY=1: only the cockpit-at-true-IPD tests (cockpit_ipd.h, R31 option 3).
   if (getenv("QV_COCKPITIPD_ONLY")) {
     cktest::Run();
+    r59helmet::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }

@@ -1364,7 +1364,7 @@ struct Job {
   uint32_t wantGen[kWantTable];
   void* swapList[2 * kMaxItems + 4];  // + the ownship's switch entries (at most one pair per residual item)
   uint32_t swapCount = 0;
-  const void* ownKey = nullptr;  // stage 2: the ownship instance this job left residual (g_ownKey at its start)
+  ownattach::Group ownGroup;  // exact membership at job start; rechecked before execution
   uint32_t ownItems = 0, ownRuns = 0, ownRecItems = 0;  // ownship items, bracketed runs, items in segments
   bool ownRec = true;  // stage 2: ownship items recorded in segments of their own (g_ownRecSegs at its start)
   uint8_t own[kMaxItems];  // stage 2: the item is the ownship's (any SceneRenderable of the instance, any material)
@@ -2001,11 +2001,11 @@ int CommitBuild(Job& j) {
     // recorder never records) is bracketed in the handed list; the recordable ones go to segments of their own (or stay
     // residual, kROwnship, with g_ownRecSegs off).
     j.own[i] = 0;
-    if (j.ownKey) {
+    if (j.ownGroup.root) {
       const auto* r = static_cast<const uint8_t*>(j.snap[i]);
       if (r && *reinterpret_cast<void* const*>(r) == j.env->srVt) {
         const auto* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
-        if (item && *reinterpret_cast<void* const*>(item + 0x18) == j.ownKey) {
+        if (item && j.ownGroup.Contains(*reinterpret_cast<void* const*>(item + 0x18))) {
           j.own[i] = 1;
           ++j.ownItems;
         }
@@ -2548,7 +2548,7 @@ bool StartJob(Job& j, void** vec, bool early) {
   j.heapGen = g_frameHeapGen.load(std::memory_order_acquire);
   j.recycled.store(0, std::memory_order_relaxed);
   j.vec = vec;
-  j.ownKey = g_ownKey.load(std::memory_order_acquire);
+  j.ownGroup = ownattach::ForRoot(g_ownKey.load(std::memory_order_acquire));
   j.ownRec = g_ownRecSegs.load(std::memory_order_relaxed);
   j.startedEarly = early;
   j.tStart = defrec::Qpc();
@@ -4773,7 +4773,7 @@ void RunPass(PassCtx& pc, void* pass, void* ctx, gbpass::ExecFn orig, void** vec
   Slot& sl = g_slot[pc.slot];
   if (t_own2) {
     const void* key = g_ownKey.load(std::memory_order_acquire);
-    if (pc.state == kPsArmed && key && pc.job->ownKey == key) {
+    if (pc.state == kPsArmed && key && pc.job->ownGroup == ownattach::ForRoot(key)) {
       g_own2Live++;  // the job's list brackets the ownship's runs (none here: nothing to switch)
       g_own2Items += pc.job->ownItems;
       g_own2Runs += pc.job->ownRuns;

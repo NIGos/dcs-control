@@ -3104,10 +3104,11 @@ uint64_t g_dcsEyeFrame[2] = {~0ull, ~0ull};
 // frees and reuses the cockpit's heap objects. Before, a linear 512-entry table, cleared only at Stop, kept stale
 // verdicts across missions (a new helmet material on a freed "not helmet" address was drawn from the true eye),
 // and once full re-parsed every unlisted material's path at each lookup (linear scan of 512 plus the parse).
+enum HelmetMaterial : int8_t { kHelmetUnknown = -1, kNotHelmet, kHelmetGeneric, kHelmetApache };
 struct HelmetMatEntry {
   const void* mat = nullptr;
   const void* name = nullptr;  // [mat+0x20] when judged
-  int8_t verdict = -1;
+  HelmetMaterial verdict = kHelmetUnknown;
 };
 constexpr int kHelmetMats = 2048;  // power of two
 HelmetMatEntry g_helmetMats[kHelmetMats];
@@ -3169,19 +3170,22 @@ void NoteDcsEye(int t, const double C[3]) {
     for (int k = 0; k < 3; ++k) g_dcsUp[k] = vf.R[1][k], g_dcsFwd[k] = vf.R[2][k];
   }
 }
-bool HelmetNameRaw(const uint8_t* mat, bool* helmet) {
+HelmetMaterial HelmetNameRaw(const uint8_t* mat) {
   const uint8_t* np = *reinterpret_cast<const uint8_t* const*>(mat + 0x20);
-  if (!np) return false;
+  if (!np) return kHelmetUnknown;
   char s[128];
   memcpy(s, np + 8, sizeof(s) - 1);
   s[sizeof(s) - 1] = 0;
   size_t n = 0;
   while (n < sizeof(s) - 1 && s[n] >= 0x20 && s[n] < 0x7f) ++n;
-  if (n < 5) return false;  // not a path
+  if (n < 5) return kHelmetUnknown;  // not a path
   s[n] = 0;
   for (size_t i = 0; i < n; ++i) s[i] = static_cast<char>(tolower(static_cast<unsigned char>(s[i])));
-  *helmet = strstr(s, "helmet") != nullptr;
-  return true;
+  const char* file = s;
+  for (const char* p = s; *p; ++p)
+    if (*p == '/' || *p == '\\') file = p + 1;
+  if (strcmp(file, "pilot_ah64_helmet.edm") == 0) return kHelmetApache;
+  return strstr(s, "helmet") ? kHelmetGeneric : kNotHelmet;
 }
 inline size_t HelmetMatHash(const void* mat) {
   return static_cast<size_t>((reinterpret_cast<uintptr_t>(mat) >> 4) * 0x9E3779B97F4A7C15ull >> 40) &
@@ -3202,15 +3206,14 @@ HelmetMatEntry* HelmetEntry(const uint8_t* mat) {
   while (g_helmetMats[i].mat && g_helmetMats[i].mat != mat) i = (i + 1) & (kHelmetMats - 1);
   HelmetMatEntry* e = &g_helmetMats[i];
   if (e->mat == mat && e->name == name) return e;
-  bool helmet = false;
-  int v = -1;
+  HelmetMaterial v = kHelmetUnknown;
   __try {
-    if (HelmetNameRaw(mat, &helmet)) v = helmet ? 1 : 0;
+    v = HelmetNameRaw(mat);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
-    v = -1;
+    v = kHelmetUnknown;
   }
   if (!e->mat) ++g_helmetMatN;
-  *e = HelmetMatEntry{mat, name, static_cast<int8_t>(v)};
+  *e = HelmetMatEntry{mat, name, v};
   return e;
 }
 // The world origin of an item (its sbPositions element in the page's CPU data), false when not readable.
@@ -3242,11 +3245,24 @@ bool ItemOriginRaw(const uint8_t* item, double o[3]) {
 // A helmet model instance (its items share the texture-entry vector [item+0x18], one per model instance, gb_batch.h):
 // the anchor eye is the instance's, decided from its item nearest DCS's eye midpoint (on the head within 0.15 m:
 // the AH-64D helmet's root 81 mm behind the eyes; its glass and mount items have their own node origins, up to
-// 17 cm away, live 2026-10-14, and must follow the same camera), with hysteresis (anchored from 3 mm off the
-// midpoint, kept down to 2 mm), and kept for the frame so the G-buffer and the forward pass agree.
+// 17 cm away, live 2026-10-14, and must follow the same camera). A pass can contain only a peripheral node.
+// Such a pass can use the instance's anchor but cannot decide the anchor for a later pass that sees the root.
+// Only a same-frame pair of DCS's eyes measures (FreshEyes): the eyes are noted at each view's first cockpit upload,
+// inside the pass, after its begin, so view 0's passes see both eyes of the previous frame and view 1's G-buffer
+// pass the previous right eye. The aircraft moves between frames (0.33 m at 30 m/s and 90 fps, 2.8 m at 250 m/s):
+// measured from such a pair every helmet item lies beyond 0.15 m in flight, and since view 0's G-buffer pass decided
+// for the whole frame, the monocle was drawn at the true eye in every view as soon as the aircraft flew faster than
+// about 20 m/s (on the ground it was right). A pass without a same-frame pair uses the anchor the instance got from
+// the last same-frame measurement (views 2 / 3, view 1's forward pass); an instance never measured on the head that
+// way keeps the true eye. The anchor is kept until a same-frame measurement finds the instance off the head
+// (beyond kHelmetPeripheralDist) or a mission event / gap cut clears the table (HelmetConsumeReset).
+constexpr double kHelmetPeripheralDist = 0.20;
+inline bool FreshEyes() { return g_dcsEyeFrame[0] == g_frame && g_dcsEyeFrame[1] == g_frame; }
+std::atomic<uint64_t> g_helmetStalePasses{0};  // passes with helmet items and no same-frame eye pair
 struct HelmetInst {
   const void* key = nullptr;
-  uint64_t frame = ~0ull;
+  uint64_t anchorFrame = ~0ull;
+  uint64_t seenFrame = ~0ull;
   int8_t side = -1;
 };
 constexpr int kHelmetInsts = 32;
@@ -3257,17 +3273,18 @@ HelmetInst* HelmetInstOf(const void* key) {
     if (h.key == key) return &h;
   HelmetInst& h = g_helmetInst[g_helmetInstNext];
   g_helmetInstNext = (g_helmetInstNext + 1) % kHelmetInsts;
-  h = HelmetInst{key, ~0ull, -1};
+  h = HelmetInst{key};
   return &h;
 }
 // An entry's helmet item: its instance key and origin; false when it is not a readable helmet-model item.
-bool HelmetItemRaw(const uint8_t* r, const void** key, double o[3]) {
+bool HelmetItemRaw(const uint8_t* r, const void** key, double o[3], bool* apache = nullptr) {
   if (!r || *reinterpret_cast<void* const*>(r) == static_cast<void*>(g_helmetVtbl)) return false;
   const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
   if (!item) return false;
   const uint8_t* mat = *reinterpret_cast<const uint8_t* const*>(item + 0x10);
   HelmetMatEntry* me = mat ? HelmetEntry(mat) : nullptr;
-  if (!me || me->verdict != 1) return false;
+  if (!me || me->verdict <= kNotHelmet) return false;
+  if (apache) *apache = me->verdict == kHelmetApache;
   *key = *reinterpret_cast<void* const*>(item + 0x18);
   return *key && ItemOriginRaw(item, o);
 }
@@ -3287,19 +3304,29 @@ bool HelmetSwapRaw(void** vec) {
     ipd += ax[k] * ax[k];
   }
   ipd = std::sqrt(ipd);
-  if (!(ipd > 0.03 && ipd < 0.2)) return false;
-  for (double& a : ax) a /= ipd;
+  // Only a same-frame pair measures, so only it must look like two eyes. A mixed pair (view 1's G-buffer pass: this
+  // frame's left eye, the previous frame's right one) is 1.1 m apart at 50 m/s: refusing it here left the right
+  // periphery view's helmet at the true eye (live 2026-11-28: the AH-64D's monocle ring 250 px beside its glass).
+  // Such a pass only names the instances and uses their anchors; its distances are not used.
+  if (FreshEyes() && !(ipd > 0.03 && ipd < 0.2)) return false;
+  if (ipd > 1e-6) {
+    for (double& a : ax) a /= ipd;
+  } else {
+    ax[0] = 1, ax[1] = ax[2] = 0;
+  }
   // Pass 1: each helmet instance's item nearest the eye midpoint.
   struct Near {
     const void* key;
     double dist, lat;
+    bool apache;
   };
   Near nears[kHelmetInsts];
   int nn = 0;
   for (uint8_t** p = b; p < e; ++p) {
     const void* key = nullptr;
     double o[3];
-    if (!HelmetItemRaw(*p, &key, o)) continue;
+    bool apache = false;
+    if (!HelmetItemRaw(*p, &key, o, &apache)) continue;
     double d2 = 0, lat = 0;
     for (int k = 0; k < 3; ++k) {
       d2 += (o[k] - mid[k]) * (o[k] - mid[k]);
@@ -3309,8 +3336,8 @@ bool HelmetSwapRaw(void** vec) {
     int f = -1;
     for (int k = 0; k < nn; ++k)
       if (nears[k].key == key) f = k;
-    if (f < 0 && nn < kHelmetInsts) nears[f = nn++] = Near{key, d, lat};
-    if (f >= 0 && d < nears[f].dist) nears[f] = Near{key, d, lat};
+    if (f < 0 && nn < kHelmetInsts) nears[f = nn++] = Near{key, d, lat, apache};
+    if (f >= 0 && d < nears[f].dist) nears[f] = Near{key, d, lat, apache};
     if (g_logLeft.load(std::memory_order_relaxed) > 0 && g_helmetTraceLines < 400) {
       ++g_helmetTraceLines;
       double up = 0, fwd = 0;
@@ -3320,29 +3347,38 @@ bool HelmetSwapRaw(void** vec) {
     }
   }
   if (!nn) return false;
-  // Each instance's side (once per frame, with hysteresis).
+  // The first same-frame on-head sample of a frame decides the side (hysteresis against the instance's anchor). A
+  // peripheral-only pass can precede it; a pass without a same-frame pair measures nothing.
+  const bool fresh = FreshEyes();
+  if (!fresh) g_helmetStalePasses++;
   int8_t sides[kHelmetInsts];
   for (int k = 0; k < nn; ++k) {
     HelmetInst* h = HelmetInstOf(nears[k].key);
-    if (h->frame != g_frame) {
-      h->frame = g_frame;
+    const bool anchored = h->anchorFrame != ~0ull;
+    if (fresh && h->anchorFrame != g_frame && nears[k].dist <= kHelmetHeadDist) {
+      h->anchorFrame = g_frame;
       const double lat = nears[k].lat;
-      int side = h->side;
-      if (nears[k].dist > kHelmetHeadDist) {
-        side = -1;  // not on this pilot's head (another crew member's helmet)
-        g_helmetFar++;
-      } else if (side >= 0 ? (std::fabs(lat) < kHelmetSide - 0.001 || (lat > 0) != (side == 1))
-                           : std::fabs(lat) >= kHelmetSide) {
-        side = std::fabs(lat) >= kHelmetSide ? (lat > 0 ? 1 : 0) : -1;
-      }
-      if (side < 0 && nears[k].dist <= kHelmetHeadDist) g_helmetHeadCentred++;
+      const double threshold = anchored && h->side >= 0 && (lat > 0) == (h->side == 1)
+                                   ? kHelmetSide - 0.001 : kHelmetSide;
+      const int side = std::fabs(lat) >= threshold ? (lat > 0 ? 1 : 0) : -1;
+      if (side < 0) g_helmetHeadCentred++;
       h->side = static_cast<int8_t>(side);
       if (g_logLeft.load(std::memory_order_relaxed) > 0)
         TraceLine("helmet instance %p: nearest item %.4f m from the eye midpoint, %+.4f m to the right: %s",
                   nears[k].key, nears[k].dist, lat, side == 1 ? "right eye" : side == 0 ? "left eye" :
-                  nears[k].dist > kHelmetHeadDist ? "not on the head" : "head-centred");
+                  "head-centred");
+    } else if (fresh && anchored && h->anchorFrame != g_frame && nears[k].dist > kHelmetPeripheralDist) {
+      h->anchorFrame = ~0ull;  // off the head in a same-frame measurement: no anchor any more
+      h->side = -1;
     }
-    sides[k] = h->side;
+    const bool peripheral = nears[k].dist <= kHelmetPeripheralDist;
+    const bool usable = h->anchorFrame != ~0ull;
+    // The Apache's glass sits at the right eye even when only its peripheral node is in the pass.
+    // Use the known model and side for that pass without locking out a later observation of the root.
+    const bool apacheGlass = !usable && fresh && peripheral && nears[k].apache && nears[k].lat >= kHelmetSide;
+    if (!usable && !apacheGlass && h->seenFrame != g_frame) g_helmetFar++;
+    h->seenFrame = g_frame;
+    sides[k] = usable ? h->side : apacheGlass ? 1 : -1;
   }
   // Pass 2: the list, a switch entry around each run of one anchor.
   size_t n = 0;
@@ -3651,6 +3687,8 @@ void ResetOwnship() {
   gbrec::g_ownAsideHint = false;
   gbrec::t_ownAside = false;
   gbrec::g_ownKey = nullptr;
+  ownattach::g_watchedRoot = nullptr;
+  ownattach::g_watchedNodeRoot = nullptr;
   gbrec::t_own2 = false;
   t_ownArmed = false;
   t_ownSwap = OwnSwapState{};
@@ -3658,6 +3696,63 @@ void ResetOwnship() {
   InitOwnVtbl();
 }
 
+// Other model instances near the eyes in view 0's world vector (locked): whether stores, pylons and pods are models of
+// their own (they then join the group through the scene graph) or items of the airframe's instance (then they already
+// follow it). Counted from this frame's left eye (view 0's world pass follows its cockpit upload), within kOwnNearDist.
+constexpr double kOwnNearDist = 12.0;
+std::atomic<uint32_t> g_ownNearLast{0}, g_ownNearMax{0}, g_ownItemsLast{0};
+int g_ownNearTraced = 0;
+void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
+  const double* eye = g_dcsEye[0];
+  struct Inst {
+    const void* key;
+    double d;
+    const uint8_t* mat;
+  };
+  Inst nearInst[32];
+  int nn = 0;
+  uint32_t own = 0;
+  for (uint8_t** p = b; p < e; ++p) {
+    const uint8_t* r = *p;
+    if (!r || IsSwitchEntry(r) || *reinterpret_cast<void* const*>(r) != srVt) continue;
+    const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
+    if (!item) continue;
+    const void* key = *reinterpret_cast<void* const*>(item + 0x18);
+    if (!key) continue;
+    if (key == g_own.key) {
+      ++own;
+      continue;
+    }
+    double o[3];
+    if (!ItemOriginRaw(item, o)) continue;
+    double d2 = 0;
+    for (int k = 0; k < 3; ++k) d2 += (o[k] - eye[k]) * (o[k] - eye[k]);
+    const double d = std::sqrt(d2);
+    if (d > kOwnNearDist) continue;
+    int f = -1;
+    for (int k = 0; k < nn; ++k)
+      if (nearInst[k].key == key) f = k;
+    if (f < 0 && nn < 32) nearInst[nn++] = Inst{key, d, *reinterpret_cast<const uint8_t* const*>(item + 0x10)};
+    else if (f >= 0 && d < nearInst[f].d) nearInst[f].d = d;
+  }
+  g_ownNearLast.store(static_cast<uint32_t>(nn), std::memory_order_relaxed);
+  g_ownItemsLast.store(own, std::memory_order_relaxed);
+  if (static_cast<uint32_t>(nn) > g_ownNearMax.load(std::memory_order_relaxed))
+    g_ownNearMax.store(static_cast<uint32_t>(nn), std::memory_order_relaxed);
+  if (g_logLeft.load(std::memory_order_relaxed) > 0 && g_ownNearTraced < 12) {
+    ++g_ownNearTraced;
+    std::string list;
+    for (int k = 0; k < nn && k < 16; ++k) {
+      char path[96] = "?";
+      if (nearInst[k].mat) ModelPathRaw(nearInst[k].mat, path, sizeof(path));
+      char one[160];
+      snprintf(one, sizeof(one), " %s %.1f m;", path, nearInst[k].d);
+      list += one;
+    }
+    TraceLine("ownship near: frame %llu view 0: airframe items %u, other model instances within %.0f m: %d%s",
+              static_cast<unsigned long long>(g_frame), own, kOwnNearDist, nn, list.c_str());
+  }
+}
 // Lock step (view 0's world G-buffer vector, once per frame). Pure in its inputs except the globals it updates.
 void OwnLockStepRaw(void** vec) {
   auto** b = static_cast<uint8_t**>(vec[0]);
@@ -3667,7 +3762,8 @@ void OwnLockStepRaw(void** vec) {
   if (!srVt) return;
   double mid[3];
   for (int k = 0; k < 3; ++k) mid[k] = 0.5 * (g_dcsEye[0][k] + g_dcsEye[1][k]);
-  if (g_own.key) {  // locked: only whether it is still there
+  if (g_own.key) {  // locked: whether it is still there, and the other model instances near the eyes
+    OwnNearCount(b, e, srVt);
     bool seen = false;
     for (uint8_t** p = b; p < e && !seen; ++p) {
       const uint8_t* r = *p;
@@ -3814,6 +3910,7 @@ bool OwnSwapRaw(void** vec) {
   auto** e = static_cast<uint8_t**>(vec[1]);
   if (!b || e <= b || static_cast<size_t>(e - b) * 3 > kOwnListMax) return false;
   const void* srVt = SrVtbl();
+  const auto group = ownattach::ForRoot(g_own.key);
   size_t n = 0;
   bool open = false;
   uint64_t items = 0;
@@ -3822,7 +3919,7 @@ bool OwnSwapRaw(void** vec) {
     bool mine = false;
     if (r && *reinterpret_cast<void* const*>(r) == srVt) {
       const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
-      mine = item && *reinterpret_cast<void* const*>(item + 0x18) == g_own.key;
+      mine = item && group.Contains(*reinterpret_cast<void* const*>(item + 0x18));
     }
     if (mine != open) {
       g_ownList[n++] = mine ? static_cast<void*>(&g_ownIn) : static_cast<void*>(&g_ownOut);
@@ -4022,6 +4119,9 @@ void OwnEndFrame() {
   }
   g_ownAsideAge = any ? 0 : std::min(g_ownAsideAge + 1, 1 << 20);
   const int mode = g_cfgOwnship.load(std::memory_order_relaxed);
+  const void* watched = mode && g_ownLocked.load(std::memory_order_relaxed) ? g_own.key : nullptr;
+  ownattach::g_sceneVt.store(watched ? SrVtbl() : nullptr, std::memory_order_relaxed);
+  ownattach::g_watchedRoot.store(watched, std::memory_order_release);
   gbrec::g_ownAsideHint = mode == 1 && g_ownAsideAge < kOwnAsideHold;
   gbrec::g_ownKey.store(mode == 2 && g_ownLocked.load(std::memory_order_relaxed) ? g_own.key : nullptr,
                         std::memory_order_release);
@@ -4030,8 +4130,10 @@ void OwnEndFrame() {
 // CockpitTrueIpdLog's world-pass trace (WorldTrace, below): traced executions per load, the radius around the eyes.
 constexpr int kWorldTraceMax = 6;
 constexpr double kWorldTraceDist = 12.0;
-int g_worldDumps = 0;
-void WorldTrace(void** vec, int t, uint32_t tag);
+enum WorldTracePass { kTraceWorld, kTraceDecal, kTraceTransparent, kTraceTransparentDecal, kTraceWorldPasses };
+int g_worldDumps[kTraceWorldPasses] = {};
+uint64_t g_worldTraceNext[kTraceWorldPasses] = {};
+void WorldTrace(void** vec, int t, uint32_t tag, WorldTracePass pass);
 void GbBegin(void* pass, void* ctx) {
   if (t_gbDepth++ > 0) {  // nested (not expected): the inner execution is left alone
     g_st.nested++;
@@ -4061,13 +4163,14 @@ void GbBegin(void* pass, void* ctx) {
   t_sm = key.sm;
   t_tag = key.tag;
   if (key.sm != gbrec::kSmCockpit) {
-    if (key.sm == 0 && g_logLeft.load(std::memory_order_relaxed) > 0 && g_worldDumps < kWorldTraceMax &&
-        g_s.lastHmdCount >= 2 && g_s.hmdOrd >= 0 && g_s.hmdOrd <= 1)
-      WorldTrace(vec, g_s.hmdOrd, key.tag);
     // The ownship (CockpitTrueIpdOwnship): an HMD view's world G-buffer / decal execution after that view's cockpit
     // execution this frame (MFD sensor views run before view 0's cockpit pass: never).
     const int ot = g_s.hmdOrd;
-    if ((key.sm == 0 || key.sm == 3) && g_cfgOwnship.load(std::memory_order_relaxed) && g_s.lastHmdCount >= 2 &&
+    const int ownship = g_cfgOwnship.load(std::memory_order_relaxed);
+    // In view 0 DCS may still have last frame's right eye. Use a same-frame pair on a moving aircraft.
+    if ((key.sm == 0 || key.sm == 3) && g_logLeft.load(std::memory_order_relaxed) > 0)
+      WorldTrace(vec, ot, key.tag, key.sm == 0 ? kTraceWorld : kTraceDecal);
+    if ((key.sm == 0 || key.sm == 3) && ownship && g_s.lastHmdCount >= 2 &&
         ot >= 0 && ot <= 3 && g_f.v[ot].gbCk > 0) {
       if (key.sm == 0 && ot == 0 && g_ownLockFrame != g_frame) {
         g_ownLockFrame = g_frame;
@@ -4075,7 +4178,7 @@ void GbBegin(void* pass, void* ctx) {
         OwnLockStep(vec);
       }
       // Stage 2 with the recorder on: it keeps the execution (gb_rec.h); else stage 1.
-      const bool stage2 = g_cfgOwnship.load(std::memory_order_relaxed) == 2 && gbrec::Active();
+      const bool stage2 = ownship == 2 && gbrec::Active();
       if (OwnMoves() && (stage2 ? OwnBegin2(ot) : OwnBegin(vec, ot))) {
         t_cls = kClsOwn;
         t_view = ot;
@@ -4192,7 +4295,21 @@ void ModRva(const void* p, char* out, size_t n) {
     snprintf(out, n, "%p", p);
   }
 }
-void WorldTraceRaw(void** vec, int t, uint32_t tag) {
+// NGModel's fake-light materials (FakeOmniLightsMaterialMT, FakeSpotLightsMaterialMT and their animated forms,
+// BaseFakeLightsMaterialMT -> BaseModelMaterialMT by RTTI, DCS 2.9.32): the model's navigation, formation, strobe and
+// anti-collision lights and their halos. They are items of the model instance that carries them (its [item+0x18]
+// key), so the ownship group's switch moves them with their airframe or store in every pass that moves the group.
+bool IsFakeLightMaterial(const uint8_t* mat) {
+  const uint8_t* ng = g_srNg.load(std::memory_order_relaxed);
+  if (!ng || !mat) return false;
+  __try {
+    const char* n = sigscan::RttiName(ng, *reinterpret_cast<void* const* const*>(mat));
+    return n && strstr(n, "Fake") && strstr(n, "LightsMaterialMT@model@@");
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
   auto** b = static_cast<uint8_t**>(vec[0]);
   auto** e = static_cast<uint8_t**>(vec[1]);
   if (!b || e < b) return;
@@ -4207,13 +4324,17 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag) {
   ipd = std::sqrt(ipd);
   if (!(ipd > 0.03 && ipd < 0.2)) return;
   for (double& a : ax) a /= ipd;
+  // The locked airframe and the models mounted on it (traced at any distance, marked "ownship" / "mounted").
+  const ownattach::Group group = ownattach::ForRoot(g_own.key);
+  // The camera the ownship group gets in this pass: the true eye when it is moved in this view this frame.
+  double dwT[3], dpT[3];
+  const bool ownTrue = g_cfgOwnship.load(std::memory_order_relaxed) && OwnMoves() && OwnShift(t, dwT, dpT);
   struct Grp {
     std::string path;
-    int n = 0;
-    std::vector<const void*> insts;
+    const void* key = nullptr;
+    int n = 0, lights = 0;  // lights: items of NGModel's fake-light materials (nav / formation / strobe lights)
     double dmin = 1e9, dmax = 0, rel[3] = {};
     uint32_t pass = 0, flags = 0;
-    int readable = 0;
     uint32_t page = 0, elem = 0, stride = 0;
     float el[12] = {};
   };
@@ -4236,6 +4357,18 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag) {
     ++sr;
     const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
     if (!item) continue;
+    double o[3];
+    if (!ItemOriginRaw(item, o)) continue;
+    double d2 = 0, rel[3] = {};
+    for (int k = 0; k < 3; ++k) {
+      d2 += (o[k] - mid[k]) * (o[k] - mid[k]);
+      rel[0] += (o[k] - mid[k]) * ax[k];
+      rel[1] += (o[k] - mid[k]) * g_dcsUp[k];
+      rel[2] += (o[k] - mid[k]) * g_dcsFwd[k];
+    }
+    const double d = std::sqrt(d2);
+    const void* key = *reinterpret_cast<void* const*>(item + 0x18);
+    if (d > kWorldTraceDist && !group.Contains(key)) continue;
     const uint8_t* mat = *reinterpret_cast<const uint8_t* const*>(item + 0x10);
     char path[128] = "?";
     if (mat) {
@@ -4250,12 +4383,16 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag) {
     }
     Grp* g = nullptr;
     for (auto& x : grp)
-      if (x.path == path) g = &x;
+      if (x.key == key && x.path == path) {
+        g = &x;
+        break;
+      }
     if (!g) {
       if (grp.size() >= 192) continue;
       grp.emplace_back();
       g = &grp.back();
       g->path = path;
+      g->key = key;
       // (the first item's sbPositions element as read: page, element, stride, floats 0..11)
       const uint8_t* const* gl = gbrec::g_env.globals;
       const uint8_t* gg = gl ? *gl : nullptr;
@@ -4272,19 +4409,7 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag) {
       }
     }
     ++g->n;
-    const void* key = *reinterpret_cast<void* const*>(item + 0x18);
-    if (std::find(g->insts.begin(), g->insts.end(), key) == g->insts.end()) g->insts.push_back(key);
-    double o[3];
-    if (!ItemOriginRaw(item, o)) continue;
-    ++g->readable;
-    double d2 = 0, rel[3] = {0, 0, 0};
-    for (int k = 0; k < 3; ++k) {
-      d2 += (o[k] - mid[k]) * (o[k] - mid[k]);
-      rel[0] += (o[k] - mid[k]) * ax[k];
-      rel[1] += (o[k] - mid[k]) * g_dcsUp[k];
-      rel[2] += (o[k] - mid[k]) * g_dcsFwd[k];
-    }
-    const double d = std::sqrt(d2);
+    if (mat && IsFakeLightMaterial(mat)) ++g->lights;
     if (d < g->dmin) {
       g->dmin = d;
       memcpy(g->rel, rel, sizeof(rel));
@@ -4296,27 +4421,34 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag) {
   std::sort(grp.begin(), grp.end(), [](const Grp& x, const Grp& y) { return x.dmin < y.dmin; });
   std::string oth;
   for (auto& o : other) oth += " " + o.first + " x" + std::to_string(o.second);
-  Log("cockpit ipd world trace: frame %llu HMD view %d world G-buffer (sm 0, tag %u): %zu entries, %zu NGModel "
-      "SceneRenderable, others:%s; eye midpoint %.3f %.3f %.3f (gOrigin %.1f %.1f %.1f); up to %d models, nearest the "
-      "eyes first (readable item origins; within %.1f m marked *):",
-      static_cast<unsigned long long>(g_frame), t, tag, total, sr, oth.empty() ? " none" : oth.c_str(), mid[0], mid[1],
+  const char* names[] = {"world G-buffer", "world decal", "world transparent", "world transparent decal"};
+  Log("cockpit ipd world trace: frame %llu HMD view %d %s (tag %u): %zu entries, %zu NGModel "
+      "SceneRenderable, others:%s; eye midpoint %.3f %.3f %.3f (gOrigin %.1f %.1f %.1f); up to %d model instances "
+      "within %.1f m or part of the locked airframe:",
+      static_cast<unsigned long long>(g_frame), t, names[pass], tag, total, sr, oth.empty() ? " none" : oth.c_str(), mid[0], mid[1],
       mid[2], g_dcsOrigin[0], g_dcsOrigin[1], g_dcsOrigin[2], 48, kWorldTraceDist);
   if (grp.size() > 48) grp.resize(48);
   for (auto& g : grp)
-    Log("  %s%s: %d items (%d with a readable origin), %zu instances, %.3f..%.3f m (nearest right %+.3f up %+.3f fwd "
+    Log("  %s%s instance %p (%s): %d items (fake lights %d), %.3f..%.3f m (nearest right %+.3f up %+.3f fwd "
         "%+.3f), pass %u flags 0x%08x; first item page %u elem %u stride %u el %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f "
         "%.3f %.3f | %.3f %.3f %.3f",
-        g.dmin <= kWorldTraceDist ? "* " : "", g.path.c_str(), g.n, g.readable, g.insts.size(), g.dmin, g.dmax,
+        g.key == g_own.key ? "ownship " : group.Contains(g.key) ? "mounted " : "", g.path.c_str(), g.key,
+        group.Contains(g.key) && ownTrue ? "true eye" : "DCS's camera", g.n, g.lights, g.dmin, g.dmax,
         g.rel[0], g.rel[1], g.rel[2], g.pass, g.flags, g.page, g.elem, g.stride, g.el[0], g.el[1], g.el[2], g.el[3],
         g.el[4], g.el[5], g.el[6], g.el[7], g.el[8], g.el[9], g.el[10], g.el[11]);
 }
-void WorldTrace(void** vec, int t, uint32_t tag) {
-  ++g_worldDumps;
+void WorldTrace(void** vec, int t, uint32_t tag, WorldTracePass pass) {
+  if (!vec || t != 1 || g_s.lastHmdCount < 2 || g_f.v[1].gbCk == 0 ||
+      g_dcsEyeFrame[0] != g_frame || g_dcsEyeFrame[1] != g_frame ||
+      g_worldDumps[pass] >= kWorldTraceMax || g_frame < g_worldTraceNext[pass])
+    return;
+  ++g_worldDumps[pass];
+  g_worldTraceNext[pass] = g_frame + 30;
   __try {
-    WorldTraceRaw(vec, t, tag);
+    WorldTraceRaw(vec, t, tag, pass);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     Log("cockpit ipd world trace: fault while reading the item vector (stopped)");
-    g_worldDumps = kWorldTraceMax;
+    g_worldDumps[pass] = kWorldTraceMax;
   }
 }
 
@@ -4448,6 +4580,61 @@ void ObserverBody(void* pass, void* ctx, bool begin) {
 
 // A pass begins: true when its upload entries should be armed (forward
 // cockpit pass of a patched view, or a watched "Cockpit" pass while tracing).
+// The world's forward passes that draw the ownship with the view's own camera (SimplePassData: the binder uploads the
+// view's cPerView, R21 2): 1 TransparentPass (SeparateTransparentPass too), 2 TransparentDecalPass (transparent decals
+// of the airframe and its stores: was left at DCS's camera); 0 for the cockpit's (moved as the cockpit) and a
+// mirror's (MirrorTransparentPass: the mirror's camera, which the view's Dw does not describe; it was moved before).
+int OwnForwardPass(const char* n) {
+  if (!n || strstr(n, "Cockpit") || strstr(n, "Mirror")) return 0;
+  if (strstr(n, "TransparentDecalPass")) return 2;
+  if (strstr(n, "TransparentPass")) return 1;
+  return 0;
+}
+// CockpitTrueIpdLog: another item pass of an HMD view (SimplePassData kinds that draw models) holding items of the
+// ownship group, which keep DCS's camera there: logged with the count and its fake lights (at most kOwnLeftMax).
+constexpr int kOwnLeftMax = 32;
+int g_ownLeftLines = 0;
+bool OwnLeftCountRaw(void** vec, const ownattach::Group& group, size_t* items, size_t* lights, size_t* total) {
+  auto** b = static_cast<uint8_t**>(vec[0]);
+  auto** e = static_cast<uint8_t**>(vec[1]);
+  if (!b || e < b || e - b > (1 << 20)) return false;
+  const void* srVt = SrVtbl();
+  *total = static_cast<size_t>(e - b);
+  for (uint8_t** p = b; p < e; ++p) {
+    const uint8_t* r = *p;
+    if (!r || *reinterpret_cast<void* const*>(r) != srVt) continue;
+    const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
+    if (!item || !group.Contains(*reinterpret_cast<void* const*>(item + 0x18))) continue;
+    ++*items;
+    const uint8_t* mat = *reinterpret_cast<const uint8_t* const*>(item + 0x10);
+    if (mat && IsFakeLightMaterial(mat)) ++*lights;
+  }
+  return true;
+}
+void OwnLeftTrace(void* pass, const char* n) {
+  const int t = g_s.hmdOrd;
+  if (t < 0 || t > 3 || !g_own.key || g_ownLeftLines >= kOwnLeftMax) return;
+  static const char* const kItemPasses[] = {"OpaquePass", "DepthPass", "HotAirPass", "SimpleFlatShadowPass",
+                                            "LightMapPass", "MirrorOpaquePass", "MirrorTransparentPass"};
+  bool itemPass = false;
+  for (const char* k : kItemPasses) itemPass = itemPass || strstr(n, k) != nullptr;
+  if (!itemPass) return;
+  void** vec = FwdItemVector(pass);
+  if (!vec) return;
+  const ownattach::Group group = ownattach::ForRoot(g_own.key);
+  size_t items = 0, lights = 0, total = 0;
+  bool ok = false;
+  __try {
+    ok = OwnLeftCountRaw(vec, group, &items, &lights, &total);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    ok = false;
+  }
+  if (!ok || !items) return;
+  ++g_ownLeftLines;
+  Log("cockpit ipd ownship trace: frame %llu HMD view %d %s: %zu of %zu entries are the ownship group's (fake lights "
+      "%zu), drawn at DCS's camera",
+      static_cast<unsigned long long>(g_frame), t, n, items, total, lights);
+}
 bool PassBegin(void* pass) {
   if (!WantUploads() || t_cls != kClsNone) return false;
   // R128: a dormant frame arms none of these: the ownship and forward branches need a moved view (OwnShift,
@@ -4455,8 +4642,12 @@ bool PassBegin(void* pass) {
   if (g_f.dormant) return false;
   char n[48];
   PassName(pass, n, sizeof(n));
-  if (strstr(n, "TransparentPass") && !strstr(n, "Cockpit")) {  // the world's transparent pass: the ownship
+  const int worldFwd = OwnForwardPass(n);
+  if (!worldFwd && !strstr(n, "Cockpit") && g_logLeft.load(std::memory_order_relaxed) > 0) OwnLeftTrace(pass, n);
+  if (worldFwd) {  // the world's transparent / transparent decal pass: the ownship
     const int ot = g_s.hmdOrd;
+    if (ot == 1 && g_logLeft.load(std::memory_order_relaxed) > 0)
+      WorldTrace(FwdItemVector(pass), ot, 0, worldFwd == 2 ? kTraceTransparentDecal : kTraceTransparent);
     if (!g_cfgOwnship.load(std::memory_order_relaxed) || !OwnMoves() || ot < 0 ||
         ot > 3 || g_f.v[ot].gbCk == 0)
       return false;
@@ -6337,18 +6528,21 @@ void LogStats() {
       u(g_st.ovlPatched), u(g_st.ovlOtherCam), u(g_st.ovlProbe), u(g_st.ovlProbeMvp), u(g_st.ovlProbeVp),
       u(g_st.ackDrops), u(g_st.ackDropBoost), u(g_st.ackDropHealth), u(g_st.ackDropPause));
   Log("cockpit ipd: helmet models %s: passes with helmet items %llu, items %llu (last anchored to the %s eye), "
-      "switches %llu, refused %llu (view failed); helmet items not on the head %llu, head-centred %llu; materials "
-      "named %d",
+      "switches %llu, refused %llu (view failed); helmet items not on the head %llu, head-centred %llu; passes "
+      "without a same-frame eye pair (anchor reused) %llu; materials named %d",
       g_cfgHelmet.load() ? "on" : "off", u(g_helmetLists), u(g_helmetItems),
       g_helmetLastAnchor.load() == 1 ? "right" : g_helmetLastAnchor.load() == 0 ? "left" : "-", u(g_helmetSwitches),
-      u(g_helmetRefused), u(g_helmetFar), u(g_helmetHeadCentred), g_helmetMatN);
+      u(g_helmetRefused), u(g_helmetFar), u(g_helmetHeadCentred), u(g_helmetStalePasses), g_helmetMatN);
   Log("cockpit ipd: ownship %s: %s%s%s; passes moved %llu (transparent %llu), items %llu, switches %llu, no upload to "
       "switch %llu (from the view's cockpit struct %llu), re-uploads under a switch %llu, tail %llu; locks %llu unlocks "
       "%llu; recorder stepped aside %llu executions, jobs not started %llu; stage 2: requests %llu, recorded "
       "executions %llu (items %llu in %llu runs, %llu of them from command lists), stage-1 fallbacks %llu (outside the "
       "recorder's executions %llu, drawn stock anyway %llu, a ready job built for another instance %llu; no key %llu), "
       "unused %llu, idle switches %llu; switch-ins %llu, of a struct not bound at VS b7 then %llu (the bound one "
-      "switched instead %llu); unlocks by a mission or slot event %llu, after a scene cut %llu",
+      "switched instead %llu); unlocks by a mission or slot event %llu, after a scene cut %llu; mounted models "
+      "(scene graph) %s: last group %u, largest %u, recorded observations %llu (airframe node from DCS's layout %llu), "
+      "groups over the cap (root alone) %llu, asked with an older frame heap %llu; view 0 near the eyes: airframe items "
+      "%u, other model instances within 12 m %u (largest %u)",
       g_cfgOwnship.load() == 2 ? "stage 2" : g_cfgOwnship.load() ? "stage 1" : "off", g_ownLocked.load() ? "locked " : "not locked",
       g_ownLocked.load() ? g_own.path : "", g_ownLocked.load() ? "" : "", u(g_ownPasses), u(g_ownFwdPasses),
       u(g_ownItems), u(g_ownSwitches), u(g_ownNoSrc), u(g_ownFromCockpit), u(g_ownReupload), u(g_ownTail), u(g_ownLocks),
@@ -6356,7 +6550,10 @@ void LogStats() {
       u(gbrec::g_own2Live), u(gbrec::g_own2Items), u(gbrec::g_own2Runs), u(gbrec::g_own2RecItems),
       u(gbrec::g_own2Fallback), u(gbrec::g_own2FbWhy[gbrec::kOwnFbScope]), u(gbrec::g_own2FbWhy[gbrec::kOwnFbStock]),
       u(gbrec::g_own2FbWhy[gbrec::kOwnFbKey]), u(gbrec::g_own2NoKey), u(g_own2Unused), u(g_ownSwitchIdle),
-      u(gbrec::g_ownSwIn), u(gbrec::g_ownSwBoundDiff), u(g_ownSwRetarget), u(g_ownEventUnlocks), u(g_ownCutUnlocks));
+      u(gbrec::g_ownSwIn), u(gbrec::g_ownSwBoundDiff), u(g_ownSwRetarget), u(g_ownEventUnlocks), u(g_ownCutUnlocks),
+      ownattach::g_enabled.load() ? "on" : "off", ownattach::g_lastCount.load(), ownattach::g_maxCount.load(),
+      u(ownattach::g_records), u(ownattach::g_rootByLayout), u(ownattach::g_capped), u(ownattach::g_staleEpoch),
+      g_ownItemsLast.load(), g_ownNearLast.load(), g_ownNearMax.load());
   Log("cockpit ipd: overlay MVPs %s: effect uploads examined %llu = patched %llu (%llu matrices, %llu with a "
       "refused one too) + observed %llu + no MVP of the view's camera %llu + only refused matrices %llu + restore "
       "full %llu + too big %llu; sub %llu; matrices refused %llu, patched far (> 100 km) %llu; overlay passes with "

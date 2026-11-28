@@ -26,6 +26,32 @@
 //     the debug layer.
 #pragma once
 
+// These test-only types reproduce the MSVC base names consumed by the ownership resolver.
+namespace Graphics {
+class ModelInstance {
+public:
+  virtual ~ModelInstance() = default;
+};
+}  // namespace Graphics
+
+class viObjectNode {
+public:
+  virtual ~viObjectNode() = default;
+  viObjectNode* parent = nullptr;
+};
+
+// NGModel's fake-light material and an ordinary model material, by MSVC RTTI name (IsFakeLightMaterial).
+namespace model {
+class FakeOmniLightsMaterialMT {
+public:
+  virtual ~FakeOmniLightsMaterialMT() = default;
+};
+class ModelMaterialMT {
+public:
+  virtual ~ModelMaterialMT() = default;
+};
+}  // namespace model
+
 namespace cktest {
 
 using namespace fixdepth;
@@ -3827,6 +3853,11 @@ void TestPipeline() {
   {
     ConfigureD3d11(1, false, true, 0, 13.1, false);
     helmetOn = helmetFwd = true;
+    // The frame the helmet first appears: only its same-frame passes (views 2 / 3, view 1's forward pass) anchor it;
+    // view 0's passes and view 1's G-buffer pass (DCS's eyes of the previous frame) keep the true eye until then.
+    const uint64_t first0 = ck::g_helmetSwitches.load();
+    frame();
+    const uint64_t firstFrame = ck::g_helmetSwitches.load() - first0;
     for (auto& a : g_hSeen)
       for (auto& b : a)
         for (auto& c : b) c.clear();
@@ -3868,6 +3899,7 @@ void TestPipeline() {
     void** v0 = reinterpret_cast<void**>(gr.vecs.data() + static_cast<size_t>(idx[0][0]) * 24);
     bool back = v0[0] == hList && v0[1] == hList + kHItems && !ck::t_helmetBind.active && !ck::t_helmetSwap.vec;
     for (int t = 0; t < 4; ++t) back = back && same(res[t].after[0], res[t].dcs, firstOf[t]);  // DCS's bytes after
+    printf("     (helmet: switches %llu in the frame it appears)\n", static_cast<unsigned long long>(firstFrame));
     printf("     (helmet: switches %llu in 2 frames, left-eye helmet shift %+.2f / %+.2f mm (G-buffer / forward, view "
            "0), refused %llu)\n",
            static_cast<unsigned long long>(sw1 - sw0), al[0][0] * 1e3, al[1][0] * 1e3,
@@ -3877,6 +3909,95 @@ void TestPipeline() {
           "away too) is drawn with DCS's own camera in the right eye's views and with DCS's camera moved by 2 Dw in "
           "the left eye's (G-buffer and forward cockpit pass); the cockpit, a head-centred helmet and one off the head "
           "keep the true eye; PS b7 follows VS b7; DCS's item vector and DCS's bytes back after each pass");
+    auto helmetPass = [](void* item) {
+      void* list[] = {item};
+      void* vec[] = {list, list + 1};
+      const bool switched = ck::HelmetSwapRaw(vec);
+      if (switched) ck::HelmetPassEnd();
+      return switched;
+    };
+    // The eye pair: same-frame (views 2 / 3, view 1's forward pass) or the previous frame's (view 0's passes, view
+    // 1's G-buffer pass: the eyes are noted inside the pass, after its begin).
+    const uint64_t savedFrame = ck::g_frame;
+    const uint64_t savedEyes[] = {ck::g_dcsEyeFrame[0], ck::g_dcsEyeFrame[1]};
+    double savedEye[2][3];
+    memcpy(savedEye, ck::g_dcsEye, sizeof(savedEye));
+    auto eyes = [&](bool fresh, double fwd) {  // fwd: DCS's eyes moved ahead (an aircraft that flew since they were noted)
+      ck::g_dcsEyeFrame[0] = ck::g_dcsEyeFrame[1] = fresh ? ck::g_frame : ck::g_frame - 1;
+      for (int t = 0; t < 2; ++t)
+        for (int k = 0; k < 3; ++k) ck::g_dcsEye[t][k] = savedEye[t][k] + fwd * ck::g_dcsFwd[k];
+    };
+    for (auto& inst : ck::g_helmetInst) inst = {};
+    eyes(true, 0);
+    const bool apacheGlass = helmetPass(hList[5]) && ck::g_helmetLastAnchor.load() == 1;
+    const bool distantApache = !helmetPass(hList[4]);
+    HName genericHelmetName;
+    strcpy_s(genericHelmetName.s, "//models/test_helmet.edm");
+    HMat genericHelmetMat;
+    *reinterpret_cast<HName**>(genericHelmetMat.b + 0x20) = &genericHelmetName;
+    auto** glassMat = reinterpret_cast<HMat**>(hItems[5].b + 0x10);
+    *glassMat = &genericHelmetMat;
+    const bool unconfirmed = !helmetPass(hList[5]);
+    // A previous-frame pair measures nothing: an instance never anchored keeps the true eye, also on the head.
+    eyes(false, 0);
+    const bool staleNoAnchor = !helmetPass(hList[1]);
+    eyes(true, 0);
+    const bool root = helmetPass(hList[1]);
+    const bool glass = helmetPass(hList[5]);
+    ++ck::g_frame;
+    eyes(false, 0);
+    const bool earlyGlass = helmetPass(hList[5]);
+    const bool unrelated = !helmetPass(hList[4]);
+    // In flight the previous frame's eyes lie behind the aircraft (0.33 m at 30 m/s and 90 fps): every helmet item
+    // beyond 0.15 m. The anchor of the last same-frame measurement holds (before: the monocle at the true eye).
+    eyes(false, -0.33);
+    const bool movingRoot = helmetPass(hList[1]) && ck::g_helmetLastAnchor.load() == 1;
+    const bool movingGlass = helmetPass(hList[5]);
+    // View 1's G-buffer pass: this frame's left eye with the previous frame's right eye, 1.1 m apart at 50 m/s. It
+    // was refused as no pair of eyes (live 2026-11-28: the monocle ring at the true eye in the right periphery view).
+    ck::g_dcsEyeFrame[0] = ck::g_frame;
+    ck::g_dcsEyeFrame[1] = ck::g_frame - 1;
+    for (int k = 0; k < 3; ++k) {
+      ck::g_dcsEye[0][k] = savedEye[0][k];
+      ck::g_dcsEye[1][k] = savedEye[1][k] - 1.1 * ck::g_dcsFwd[k];
+    }
+    const bool mixedRoot = helmetPass(hList[1]) && ck::g_helmetLastAnchor.load() == 1;
+    const bool mixedOther = !helmetPass(hList[4]);
+    ck::g_frame += 500;
+    eyes(false, -2.8);
+    const bool kept = helmetPass(hList[5]);
+    // A same-frame measurement off the head drops the anchor; a same-frame one on the head sets it again.
+    eyes(true, 1.0);
+    const bool offHead = !helmetPass(hList[1]);
+    eyes(false, 0);
+    const bool forgotten = !helmetPass(hList[5]);
+    ++ck::g_frame;
+    eyes(true, 0);
+    const bool again = helmetPass(hList[1]);
+    ck::g_frame = savedFrame;
+    ck::g_dcsEyeFrame[0] = savedEyes[0];
+    ck::g_dcsEyeFrame[1] = savedEyes[1];
+    memcpy(ck::g_dcsEye, savedEye, sizeof(savedEye));
+    *glassMat = &hMats[0];
+    ck::ClearHelmetMats();
+    for (auto& inst : ck::g_helmetInst) inst = {};
+    printf("     (helmet anchor: stale no anchor %d root %d glass %d stale glass %d unrelated %d moving %d/%d kept %d "
+           "off head %d forgotten %d again %d)\n",
+           staleNoAnchor, root, glass, earlyGlass, unrelated, movingRoot, movingGlass, kept, offHead, forgotten, again);
+    Check(unconfirmed && staleNoAnchor && root && glass && earlyGlass && unrelated && kept && offHead && forgotten &&
+              again,
+          "cockpit ipd helmet: only a same-frame eye pair anchors; a glass-only pass cannot block the root, follows "
+          "the instance's anchor in later frames, excludes another helmet; a same-frame measurement off the head "
+          "drops the anchor");
+    const double fwdNorm = std::sqrt(ck::g_dcsFwd[0] * ck::g_dcsFwd[0] + ck::g_dcsFwd[1] * ck::g_dcsFwd[1] +
+                                     ck::g_dcsFwd[2] * ck::g_dcsFwd[2]);
+    Check(mixedRoot && mixedOther, "cockpit ipd helmet: a mixed eye pair (this frame's left, the previous frame's "
+                                   "right eye, 1.1 m apart) still switches the anchored helmet and never another one");
+    Check(movingRoot && movingGlass && std::fabs(fwdNorm - 1) < 1e-3,
+          "cockpit ipd helmet: in flight (the previous frame's eyes 0.33 m behind) the monocle keeps DCS's right eye "
+          "in the passes without a same-frame eye pair");
+    Check(apacheGlass && distantApache, "cockpit ipd helmet: Apache glass by itself uses the right eye's camera "
+                                         "while a distant Apache helmet is still excluded");
     // [Perception] CockpitTrueIpdHelmet=0: every item at the true eye (as before).
     ck::g_cfgHelmet = false;
     frame();
@@ -4003,6 +4124,226 @@ void TestPipeline() {
           "cockpit ipd ownship: locked: 20 frames in a row the ownship's items at the true eye in every view's world "
           "G-buffer, decal and transparent pass (one switch each), the other aircraft at DCS's camera, the recorder "
           "stepping aside for exactly those executions; DCS's vectors and bytes back after each pass");
+    {
+      struct MountedModel : viObjectNode, Graphics::ModelInstance {} airframeModel, rackModel, storeModel;
+      rackModel.parent = &airframeModel;
+      storeModel.parent = &rackModel;
+      const auto parentFn = +[](const void* node) -> void* { return static_cast<const viObjectNode*>(node)->parent; };
+      const auto savedParent = ownattach::g_parent.exchange(parentFn);
+      ownattach::Ancestry hierarchy;
+      const bool bridge = ownattach::ReadAncestry(static_cast<Graphics::ModelInstance*>(&storeModel), &hierarchy);
+      Graphics::ModelInstance renderOnly;
+      ownattach::Ancestry noNode;
+      const bool unsupported = !ownattach::ReadAncestry(&renderOnly, &noNode);
+      Check(bridge && hierarchy.node == static_cast<viObjectNode*>(&storeModel) && hierarchy.count == 2 &&
+                hierarchy.parents[0] == static_cast<viObjectNode*>(&rackModel) &&
+                hierarchy.parents[1] == static_cast<viObjectNode*>(&airframeModel) && unsupported,
+            "cockpit ipd ownship: model instance RTTI resolves its scene node and parent chain, and "
+            "refuses a model with no scene node");
+      ownattach::g_parent = savedParent;
+
+      int airframe = 0, rack = 0, store = 0, neighbour = 0, neighbourRack = 0;
+      const void* rootKey = ck::g_own.key;
+      const void* storeKey = *reinterpret_cast<void* const*>(oItems[2].b + 0x18);
+      const void* neighbourKey = *reinterpret_cast<void* const*>(oItems[3].b + 0x18);
+      const uint64_t heap = g_frameHeapGen.fetch_add(1) + 1;
+      ownattach::g_enabled = true;
+      ownattach::Record(heap, rootKey, {&airframe});
+      ownattach::Record(heap, storeKey, {&store, {&rack, &airframe}, 2});
+      ownattach::Record(heap, neighbourKey, {&neighbour, {&neighbourRack}, 1});
+      const auto attached = ownattach::ForRoot(rootKey);
+      ownDecoy = true;
+      clearSeen();
+      frame();
+      const bool mounted = itemsAt({0, 1, 2}, true, true) && itemsAt({3}, false, true) && vectorsBack();
+
+      ownattach::Record(heap, storeKey, {&store});
+      const auto detached = ownattach::ForRoot(rootKey);
+      clearSeen();
+      frame();
+      const bool released = itemsAt({0, 1}, true, true) && itemsAt({2, 3}, false, true) && vectorsBack();
+
+      const uint64_t next = g_frameHeapGen.fetch_add(1) + 1;
+      ownattach::Record(next, rootKey, {&airframe});
+      ownattach::Record(heap, storeKey, {&store, {&rack, &airframe}, 2});  // an old worker came back late
+      const bool recycled = !ownattach::ForRoot(rootKey).Contains(storeKey);
+      ownattach::Record(next, storeKey, {&store, {&rack, &airframe}, 2});
+      const bool rearmed = ownattach::ForRoot(rootKey) == attached;
+      ownDecoy = false;
+      ownattach::g_enabled = false;
+      g_frameHeapGen.fetch_add(1);
+      Check(attached.Contains(storeKey) && !attached.Contains(neighbourKey) && mounted && released &&
+                !detached.Contains(storeKey) && !(detached == attached) && recycled && rearmed,
+            "cockpit ipd ownship: separately keyed models descend through a rack; adjacent foreign models stay at "
+            "DCS's camera, a detach invalidates the recorded group, a recycled heap excludes late records, and "
+            "a newly attached model uses the true eye again");
+
+      // The world's forward passes by name: TransparentDecalPass moves the ownship like TransparentPass (its
+      // transparent decals were left at DCS's camera); a mirror's MirrorTransparentPass keeps DCS's (the mirror's)
+      // camera; the cockpit's passes are not the ownship's.
+      auto fwdAt = [&](std::initializer_list<int> items, bool trueEye) {
+        bool ok = true;
+        for (int t = 0; t < 4; ++t)
+          for (int i : items) {
+            const std::vector<uint8_t>& v = g_oSeen[3][t][i];
+            ok = ok && v.size() == ck::kCbBytes && v == (trueEye ? trueOf(res[t].in[0], t) : res[t].dcs);
+          }
+        return ok;
+      };
+      const FwdPass savedFwd = oFwd;
+      oFwd.len = 20;
+      strcpy_s(oFwd.name, "TransparentDecalPass");
+      clearSeen();
+      frame();
+      const bool decalMoved = fwdAt({0, 1}, true) && vectorsBack();
+      oFwd.len = 21;
+      strcpy_s(oFwd.name, "MirrorTransparentPass");
+      clearSeen();
+      frame();
+      const bool mirrorKept = fwdAt({0, 1}, false) && vectorsBack();
+      oFwd = savedFwd;
+      const bool names = ck::OwnForwardPass("TransparentPass") == 1 && ck::OwnForwardPass("SeparateTransparentPass") == 1 &&
+                         ck::OwnForwardPass("TransparentDecalPass") == 2 && ck::OwnForwardPass("MirrorTransparentPass") == 0 &&
+                         ck::OwnForwardPass("TransparentCockpitPass") == 0 &&
+                         ck::OwnForwardPass("TransparentCockpitDecalPass") == 0 && ck::OwnForwardPass("OpaquePass") == 0;
+      printf("     (ownship forward passes: transparent decal moved %d, mirror kept %d, names %d)\n", decalMoved,
+             mirrorKept, names);
+      // The fake-light materials (nav / formation / strobe lights: items of their model instance) are recognised by
+      // RTTI; the trace of a pass that leaves the group at DCS's camera counts the group's items.
+      model::FakeOmniLightsMaterialMT fakeLight;
+      model::ModelMaterialMT plainMat;
+      const uint8_t* savedNg = ck::g_srNg.exchange(reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr)));
+      const bool lightsKnown = ck::IsFakeLightMaterial(reinterpret_cast<const uint8_t*>(&fakeLight)) &&
+                               !ck::IsFakeLightMaterial(reinterpret_cast<const uint8_t*>(&plainMat));
+      ck::g_srNg = savedNg;
+      void* left[] = {oList, oList + oListN};
+      size_t leftItems = 0, leftLights = 0, leftTotal = 0;
+      const bool leftCounted = ck::OwnLeftCountRaw(left, ownattach::ForRoot(ck::g_own.key), &leftItems, &leftLights,
+                                                   &leftTotal) &&
+                               leftTotal == static_cast<size_t>(oListN) && leftItems >= 2 &&
+                               leftLights == 0;
+      printf("     (fake lights known %d; left-at-DCS count %zu of %zu)\n", lightsKnown, leftItems, leftTotal);
+      ck::OwnNearCount(static_cast<uint8_t**>(left[0]), static_cast<uint8_t**>(left[1]), ck::SrVtbl());
+      const bool nearCounted = ck::g_ownItemsLast.load() == leftItems &&
+                               ck::g_ownNearLast.load() <= static_cast<uint32_t>(leftTotal - leftItems) &&
+                               ck::g_ownNearMax.load() >= ck::g_ownNearLast.load();
+      printf("     (near the eyes: airframe items %u, other instances %u)\n", ck::g_ownItemsLast.load(),
+             ck::g_ownNearLast.load());
+      Check(nearCounted, "cockpit ipd ownship: the lock step counts the airframe's items and the other model instances "
+                         "near the eyes in view 0's world vector");
+      Check(lightsKnown && leftCounted,"cockpit ipd ownship trace: NGModel's fake-light materials are recognised by "
+                                        "RTTI, and a pass's ownship-group items are counted");
+      Check(decalMoved && mirrorKept && names,
+            "cockpit ipd ownship: the world's TransparentDecalPass draws the ownship group from the true eye like its "
+            "TransparentPass; a mirror's MirrorTransparentPass keeps DCS's camera; cockpit passes are not the ownship's");
+
+      // Observe (the parse hook's entry): only the root, its descendants and known members take the lock; a deep
+      // scene graph above the aircraft is truncated, not refused; a released store leaves the group; over the cap
+      // the group is the root alone (never a partial one).
+      struct Mm : viObjectNode, Graphics::ModelInstance {};
+      static Mm world[12], air, pylon, missile, stranger;
+      for (int i = 1; i < 12; ++i) world[i].parent = &world[i - 1];
+      air.parent = &world[11];
+      pylon.parent = &air;
+      missile.parent = &pylon;
+      auto mi = [](Mm& m) { return static_cast<void*>(static_cast<Graphics::ModelInstance*>(&m)); };
+      auto vn = [](Mm& m) { return static_cast<const void*>(static_cast<viObjectNode*>(&m)); };
+      ownattach::g_parent = parentFn;
+      ownattach::Ancestry deep;
+      const bool truncated = ownattach::ReadAncestry(mi(missile), &deep) && deep.count == ownattach::kMaxParents &&
+                             deep.parents[0] == vn(pylon) && deep.parents[1] == vn(air);
+      static int kRoot, kPylon, kMissile, kStranger;
+      ownattach::g_enabled = true;
+      ownattach::g_watchedNodeRoot = nullptr;
+      const uint64_t ep = g_frameHeapGen.fetch_add(1) + 1;
+      const uint64_t r0 = ownattach::g_records.load();
+      ownattach::Observe(ep, &kRoot, &kMissile, mi(missile));  // the root's node not known yet: skipped
+      const bool beforeRoot = ownattach::g_records.load() == r0;
+      ownattach::Observe(ep, &kRoot, &kRoot, mi(air));
+      ownattach::Observe(ep, &kRoot, &kPylon, mi(pylon));
+      ownattach::Observe(ep, &kRoot, &kMissile, mi(missile));
+      const uint64_t r1 = ownattach::g_records.load();
+      const bool strangerBit = (ownattach::g_memberBloom.load() & ownattach::BloomBit(&kStranger)) != 0;
+      ownattach::Observe(ep, &kRoot, &kStranger, mi(stranger));
+      const bool strangerSkipped = strangerBit || ownattach::g_records.load() == r1;
+      const auto mountedGroup = ownattach::ForRoot(&kRoot);
+      const bool deepGroup = ownattach::g_watchedNode.load() == vn(air) && mountedGroup.count == 2 &&
+                             mountedGroup.Contains(&kPylon) && mountedGroup.Contains(&kMissile) &&
+                             !mountedGroup.Contains(&kStranger);
+      missile.parent = nullptr;  // released between two collects of one frame heap: ambiguous, out of the group
+      ownattach::Observe(ep, &kRoot, &kMissile, mi(missile));
+      const auto fired = ownattach::ForRoot(&kRoot);
+      const uint64_t ep2 = g_frameHeapGen.fetch_add(1) + 1;
+      ownattach::Observe(ep2, &kRoot, &kRoot, mi(air));
+      ownattach::Observe(ep2, &kRoot, &kPylon, mi(pylon));
+      ownattach::Observe(ep2, &kRoot, &kMissile, mi(missile));
+      const auto after = ownattach::ForRoot(&kRoot);
+      const bool releasedOut = !fired.Contains(&kMissile) && fired.Contains(&kPylon) && after.count == 1 &&
+                               after.Contains(&kPylon) && !after.Contains(&kMissile);
+      // The cap: kMaxOwnKeys mounted models are a group; one more is the root alone (counted).
+      static int capKeys[ownattach::kMaxOwnKeys + 1], capNodes[ownattach::kMaxOwnKeys + 1], capAir;
+      auto capGroup = [&](size_t n) {
+        const uint64_t e = g_frameHeapGen.fetch_add(1) + 1;
+        ownattach::Record(e, &kRoot, {&capAir});
+        for (size_t i = 0; i < n; ++i) ownattach::Record(e, &capKeys[i], {&capNodes[i], {&capAir}, 1});
+        return ownattach::ForRoot(&kRoot);
+      };
+      const uint64_t capped0 = ownattach::g_capped.load();
+      const bool full = capGroup(ownattach::kMaxOwnKeys).count == ownattach::kMaxOwnKeys &&
+                        ownattach::g_capped.load() == capped0;
+      const bool over = capGroup(ownattach::kMaxOwnKeys + 1).count == 0 && ownattach::g_capped.load() == capped0 + 1;
+      // An airframe whose class has no readable RTTI node (live 2026-11-28, AH-64D: 0 observations): its node comes
+      // from DCS's layout (ModelInstance 48 bytes after viObjectNode); a store whose RTTI-checked chain holds that
+      // address joins the group, a model under another node does not.
+      struct alignas(16) NoNodeAirframe {
+        uint8_t node[ownattach::kNodeToModel] = {};  // where DCS's viObjectNode base sits (its parent field: null)
+        Graphics::ModelInstance model;
+      };
+      static_assert(offsetof(NoNodeAirframe, model) == ownattach::kNodeToModel, "NoNodeAirframe layout");
+      static NoNodeAirframe bare;
+      static Mm rail, aim9, other;
+      rail.parent = reinterpret_cast<viObjectNode*>(&bare);
+      aim9.parent = &rail;
+      other.parent = &world[3];
+      static int kBare, kRail, kAim9, kOther;
+      ownattach::g_watchedNodeRoot = nullptr;
+      const uint64_t layout0 = ownattach::g_rootByLayout.load();
+      const uint64_t ep3 = g_frameHeapGen.fetch_add(1) + 1;
+      void* bareInst = static_cast<void*>(&bare.model);
+      ownattach::Observe(ep3, &kBare, &kBare, bareInst);
+      ownattach::Observe(ep3, &kBare, &kRail, mi(rail));
+      ownattach::Observe(ep3, &kBare, &kAim9, mi(aim9));
+      ownattach::Observe(ep3, &kBare, &kOther, mi(other));
+      const auto bareGroup = ownattach::ForRoot(&kBare);
+      ownattach::Ancestry noRtti;
+      const bool byLayout = !ownattach::ReadAncestry(bareInst, &noRtti) &&
+                            ownattach::g_rootByLayout.load() == layout0 + 1 &&
+                            ownattach::g_watchedNode.load() == static_cast<const void*>(&bare) &&
+                            bareGroup.count == 2 && bareGroup.Contains(&kRail) && bareGroup.Contains(&kAim9) &&
+                            !bareGroup.Contains(&kOther);
+      // A store without readable RTTI never guesses: only the root does.
+      ownattach::Observe(ep3, &kBare, &kOther, bareInst);
+      const bool storeNoGuess = !ownattach::ForRoot(&kBare).Contains(&kOther);
+      printf("     (airframe node from DCS's layout: group %zu, by layout %d, store no guess %d)\n", bareGroup.count,
+             byLayout, storeNoGuess);
+      Check(byLayout && storeNoGuess,
+            "cockpit ipd ownship: an airframe class without readable RTTI takes its scene node from DCS's layout "
+            "(ModelInstance 48 bytes after viObjectNode); stores under it join the group, other models do not, and "
+            "only the root ever uses the layout");
+      ownattach::g_parent = savedParent;
+      ownattach::g_enabled = false;
+      ownattach::g_watchedNodeRoot = nullptr;
+      ownattach::g_memberBloom = 0;
+      g_frameHeapGen.fetch_add(1);
+      printf("     (mounted models: truncated %d before root %d stranger skipped %d deep group %d released %d full %d "
+             "over %d)\n",
+             truncated, beforeRoot, strangerSkipped, deepGroup, releasedOut, full, over);
+      Check(truncated && beforeRoot && strangerSkipped && deepGroup && releasedOut && full && over,
+            "cockpit ipd ownship: a store 3 levels below an aircraft 12 levels deep in the scene graph joins its "
+            "group (ancestry truncated, not refused); unrelated models never take the lock; a store released "
+            "between two collects leaves the group at once and stays out; kMaxOwnKeys mounted models are kept, one "
+            "more falls back to the airframe alone (counted)");
+    }
     // A nearer decoy instance for 10 frames, then the ownship absent for 20 (< kOwnLostFrames): the selection
     // never changes, the ownship never drawn at DCS's camera while present.
     const void* key = ck::g_own.key;
