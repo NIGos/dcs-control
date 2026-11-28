@@ -1024,16 +1024,16 @@ void JobTests() {
   // other item keeps its decision unless its run got split below the island; no key: the list is today's.
   {
     InitJob(*j, *w, t, tt);
-    j->ownKey = nullptr;
+    j->ownGroup = {nullptr};
     BuildJob(*j);
     std::vector<uint8_t> base(j->n);
     for (size_t i = 0; i < j->n; ++i) base[i] = j->items[i].reason;
     std::vector<void*> baseList(j->swapList, j->swapList + j->swapCount);
     const Seg s0 = j->segs[0];
     // The instance identity is the item's +0x18 (its texture entries' array, one per instance in DCS; one per item
-    // in this fixture): the key of item s0.first + 12 makes that one item the ownship.
+    // in this fixture): the recorded group has the airframe and a separately keyed mounted model.
     const int ownIdx = static_cast<int>(s0.first + 12);
-    std::vector<int> own = {ownIdx};
+    std::vector<int> own = {ownIdx - 1, ownIdx};
     void* const ownTag = *reinterpret_cast<void**>(w->item[ownIdx] + 0x18);
     static int inE = 0, outE = 0;
     void* const inE0 = g_ownInE;
@@ -1041,7 +1041,7 @@ void JobTests() {
     g_ownInE = &inE;
     g_ownOutE = &outE;
     InitJob(*j, *w, t, tt);
-    j->ownKey = ownTag;
+    j->ownGroup = {ownTag, {*reinterpret_cast<void**>(w->item[ownIdx - 1] + 0x18)}, 1};
     j->ownRec = false;  // 0.5.9: ownship items residual
     const bool built2 = BuildJob(*j) == kBuildOk;
     bool ok = built2 && j->ownItems == own.size() && j->ownRuns == 1;
@@ -1087,7 +1087,7 @@ void JobTests() {
              built2, j->ownItems, own.size(), j->ownRuns, listOk, ins, outs, ownSeen, s0.first, s0.end);
     static int otherTag = 0;
     InitJob(*j, *w, t, tt);
-    j->ownKey = &otherTag;  // a key with no item of it here: today's list
+    j->ownGroup = {&otherTag};  // a key with no item of it here: today's list
     j->ownRec = true;
     BuildJob(*j);
     const bool noneSame = j->ownItems == 0 && j->ownRuns == 0 && j->ownRecItems == 0 &&
@@ -1100,7 +1100,7 @@ void JobTests() {
     // Recorded ownship segments (the default): a single ownship item is a run below the island: residual (island),
     // still bracketed; nothing else changes from the 0.5.9 build.
     InitJob(*j, *w, t, tt);
-    j->ownKey = ownTag;
+    j->ownGroup = {ownTag};
     j->ownRec = true;
     bool oneOk = BuildJob(*j) == kBuildOk && j->ownItems == 1 && j->ownRuns == 1 && j->ownRecItems == 0 &&
                  j->items[ownIdx].reason == kRIsland && j->items[ownIdx].seg == kNoSeg;
@@ -1109,7 +1109,7 @@ void JobTests() {
     // island; the rest of the old segment stays recorded when long enough.
     uint32_t longest = 0;
     InitJob(*j, *w, t, tt);
-    j->ownKey = nullptr;
+    j->ownGroup = {nullptr};
     BuildJob(*j);
     for (uint32_t k = 1; k < j->segCount; ++k)
       if (j->segs[k].end - j->segs[k].first > j->segs[longest].end - j->segs[longest].first) longest = k;
@@ -1123,7 +1123,7 @@ void JobTests() {
     if (segOk)
       for (uint32_t i = a; i < b; ++i) *reinterpret_cast<void**>(w->item[i] + 0x18) = runTag;
     InitJob(*j, *w, t, tt);
-    j->ownKey = runTag;
+    j->ownGroup = {runTag};
     j->ownRec = true;
     segOk = segOk && BuildJob(*j) == kBuildOk && j->ownItems == runN && j->ownRecItems == runN && j->ownRuns == 1;
     const uint8_t ownSeg = segOk ? j->items[a].seg : kNoSeg;
@@ -1156,7 +1156,7 @@ void JobTests() {
              "in %d out %d)\n",
              oneOk, sl.first, sl.end, a, b, ownSeg, j->ownItems, j->ownRecItems, j->ownRuns, ins2, outs2);
     for (size_t i = 0; i < j->n; ++i) *reinterpret_cast<void**>(w->item[i] + 0x18) = tag0[i];
-    j->ownKey = nullptr;
+    j->ownGroup = {nullptr};
     g_ownInE = inE0;
     g_ownOutE = outE0;
     Check(oneOk && segOk,
@@ -1888,7 +1888,7 @@ void DeviceTests(srtest::Compiler& comp) {
       g_ownOutE = &outMark;
       setup(0);
       j->splitMin = 16;
-      j->ownKey = runTag;
+      j->ownGroup = {runTag};
       j->ownRec = true;
       ResetDcsState(*w);
       // RecordOnPool's StartJob reads g_ownKey: published for the run's instance like cockpit_ipd.h does.
@@ -1943,7 +1943,7 @@ void DeviceTests(srtest::Compiler& comp) {
       }
       g_ownInE = in0;
       g_ownOutE = out0;
-      j->ownKey = nullptr;
+      j->ownGroup = {nullptr};
       for (int i = 0; i < kN; ++i) {
         *reinterpret_cast<void**>(w->item[i] + 0x18) = tag0[i];
         memcpy(w->entries[i], ent0[i].data(), sizeof(w->entries[i]));
