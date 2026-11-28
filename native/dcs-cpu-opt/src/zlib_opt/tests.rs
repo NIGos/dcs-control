@@ -38,7 +38,7 @@ struct Z {
 fn z() -> Option<&'static Z> {
     static Z1: OnceLock<Option<Z>> = OnceLock::new();
     Z1.get_or_init(|| unsafe {
-        let p = crate::test_dcs_file("zlib1.dll")?;
+        let p = crate::test_dcs_file("zlib tests against the real zlib1.dll", "zlib1.dll")?;
         let m = LoadLibraryW(p.as_ptr());
         assert!(!m.is_null(), "LoadLibraryA zlib1.dll");
         let g = |n: &[u8]| {
@@ -457,7 +457,7 @@ fn zlib_real_dcs_zip_entries_match() {
 
 #[test]
 fn zlib_finds_real_edcore_iat_slots() {
-    let Some(p) = crate::test_dcs_file("edCore.dll") else { return };
+    let Some(p) = crate::test_dcs_file("zlib_finds_real_edcore_iat_slots", "edCore.dll") else { return };
     // Map the image and read the import table without running the DLL.
     let h = unsafe { LoadLibraryExW(p.as_ptr(), std::ptr::null_mut(), 0x20) };
     assert!(!h.is_null());

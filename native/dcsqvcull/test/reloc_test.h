@@ -221,18 +221,18 @@ void ResetResolver(bool force) {
 void TestDcs() {
   wchar_t dir[MAX_PATH] = {};
   if (!GetEnvironmentVariableW(L"DCS_BIN", dir, MAX_PATH)) {
-    printf("SKIP reloc dcs: DCS_BIN not set\n");
+    sigscan_test::Skip("reloc dcs: DCS_BIN not set");
     return;
   }
   if (!MapModules(dir, dir)) {
-    printf("SKIP reloc dcs: DCS modules not mapped\n");
+    sigscan_test::Skip("reloc dcs: DCS modules not mapped");
     return;
   }
   bool analysed = true;
   for (size_t mi = 0; mi < reloc::kModuleCount; ++mi)
     analysed &= reloc::IsAnalysedBuild(MappedBase(hooksig::kModules[mi].name), static_cast<uint8_t>(mi));
   if (!analysed) {
-    printf("SKIP reloc dcs: not the analysed build (run tools/gen_hook_sigs.py after extract_manifest.py)\n");
+    sigscan_test::Skip("reloc dcs: not the analysed build (run tools/gen_hook_sigs.py after extract_manifest.py)");
     return;
   }
   // Resolution itself (no fast path): every location at its recorded RVA,

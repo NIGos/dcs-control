@@ -7608,10 +7608,13 @@ Test("Cockpit space test kit: blind orders, Part A's plan and sounds, the test m
     var bareText = Encoding.UTF8.GetString(bareBuilt["mission"]);
     Require(Balance(bareText) == 0 && bareText.Contains("\t[\"trigrules\"] = \n\t{\n\t\t[1] = \n", StringComparison.Ordinal) && bareText.Contains("\t\t[\"funcStartup\"] = \n\t\t{\n\t\t\t[1] = \"if mission.trig.conditions[1]() then mission.trig.actions[1]() end\",\n", StringComparison.Ordinal)
         && Encoding.UTF8.GetString(bareBuilt["l10n/DEFAULT/mapResource"]).Contains("[\"ResKey_CockpitSpaceTest\"] = \"cockpit_space_test.lua\"", StringComparison.Ordinal), "bare mission:\n" + bareText);
-    // A mission DCS ships (read only, when DCSVR_TEST_DCS_DIR names a DCS install): built the same way, with exactly one
-    // more MISSION START.
-    var quickStart = Environment.GetEnvironmentVariable("DCSVR_TEST_DCS_DIR") is { Length: > 0 } dcsDir ? Path.Combine(dcsDir, "Mods", "aircraft", "F-16C", "Missions", "QuickStart") : null;
+    // A mission DCS ships (read only; DCSVR_TEST_DCS_DIR names the DCS install, else the one this PC has): built the same
+    // way, with exactly one more MISSION START. Without DCS or its F-16C missions: SKIP, never a silent pass.
+    var dcsDir = Environment.GetEnvironmentVariable("DCSVR_TEST_DCS_DIR") is { Length: > 0 } named ? named
+        : new WindowsInventory().Capture().DcsExecutable is { } dcsExe ? Path.GetDirectoryName(Path.GetDirectoryName(dcsExe)) : null;
+    var quickStart = dcsDir is not null ? Path.Combine(dcsDir, "Mods", "aircraft", "F-16C", "Missions", "QuickStart") : null;
     var shipped = quickStart is not null && Directory.Exists(quickStart) ? Directory.GetFiles(quickStart, "*Cold and Dark.miz").FirstOrDefault() : null;
+    if (shipped is null) Skip(dcsDir is null ? "the shipped-mission check: no DCS install (set DCSVR_TEST_DCS_DIR)" : "the shipped-mission check: no F-16C Cold and Dark quick start in " + dcsDir);
     if (shipped is not null)
     {
         var original = Entries(File.ReadAllBytes(shipped));
@@ -8596,12 +8599,15 @@ foreach (var (name, action) in tests)
     try { action(); Console.WriteLine((skipped.Count > skips ? "SKIPPED " : "PASS ") + name); }
     catch (Exception e) { failed.Add(name); Console.WriteLine("FAIL " + name + "\n" + e); }
 }
-// Skipped tests count as passed (as before) and are listed here, each with why, so a skip is never silent. With
-// --require-all each one fails the run instead.
-Console.WriteLine($"{skipped.Count} test(s) skipped" + (skipped.Count == 0 ? "." : requireAll ? " (--require-all: each one fails this run):" : ":"));
+// A test with a skipped part counts as skipped, not passed (it does not fail the run), and each skip is listed here
+// with why, so a skip is never silent. With --require-all each one fails the run instead.
+var skippedTests = skipped.Select(s => s.Test).Distinct().Where(test => !failed.Contains(test)).ToList();
+if (skipped.Count > 0) Console.WriteLine(new string('!', 72));
+Console.WriteLine($"{tests.Count - failed.Count - skippedTests.Count} passed, {failed.Count} failed, {skippedTests.Count} SKIPPED (not run here, not passed)" + (skipped.Count == 0 ? "." : requireAll ? " (--require-all: each skip fails this run):" : ":"));
 foreach (var (test, reason) in skipped) Console.WriteLine("  SKIP " + test + ": " + reason);
-if (requireAll) failed.AddRange(skipped.Select(s => s.Test).Distinct().Where(test => !failed.Contains(test)));
-var report = new { total = tests.Count, passed = tests.Count - failed.Count, failed, requireAll, durationSeconds = timer.Elapsed.TotalSeconds, fixtureDirectory = root, skipped = skipped.Select(s => new { test = s.Test, reason = s.Reason }).ToArray() };
+if (skipped.Count > 0) Console.WriteLine(new string('!', 72));
+if (requireAll) failed.AddRange(skippedTests);
+var report = new { total = tests.Count, passed = tests.Count - failed.Count - (requireAll ? 0 : skippedTests.Count), failed, requireAll, durationSeconds = timer.Elapsed.TotalSeconds, fixtureDirectory = root, skipped = skipped.Select(s => new { test = s.Test, reason = s.Reason }).ToArray() };
 Console.WriteLine(JsonData.Serialize(report));
 // A fully passing run leaves nothing behind (each run used to add a fixture folder); a failing one keeps it to look at.
 if (failed.Count == 0) try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
