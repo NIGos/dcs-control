@@ -1,17 +1,19 @@
-Leader lead at a fixed 2X (DCS Control, 2026-11-28; GitHub #23, docs/OFXR_LIMITS.md section 2): 0078's detector and
-its lead read the first synthetic's completion from a fence of their own where the pair keeps no readiness fence (the
-shallow depth, a fixed 2X, adaptive control off, leader_lead on). Before, that case read every first synthetic as
-written, so 0078 never armed on Pimax's own quad views.
+Leader lead at a fixed 2X (DCS Control, 2026-11-28; GitHub #23, docs/OFXR_LIMITS.md section 2): where a pair keeps
+no readiness fence (the shallow depth, a fixed 2X, adaptive control off, leader_lead on), 0078's detector and its
+lead now read the first synthetic's completion from a fence of their own. Before, that case read every first
+synthetic as written, so 0078 never armed on Pimax's own quad views.
 - GeneratedFrameEndInfo::leader_ready, filled only where synthetic_ready is not; read only by leader_output_ready (the
-  detector's "handed over unwritten" and "written at return") and by the readiness probe once the lead is armed. The
-  rule of 0009, synthetic_ready and the deep hold are untouched.
+  detector's "handed over unwritten" and "written at return") and by the readiness probe while the lead is armed and
+  adaptive control is off. The rule of 0009, synthetic_ready and the deep hold are untouched.
+- The readiness probe reads adaptive_active once per frame: its latency report and the lead's samples never mix.
 - The comments of 0083 (the limit) rewritten.
 - Tests: call-chain modes dcs-leader-fixed / dcs-leader-fixed-free, tests/ofxr_bridge_leader_fixed.ini, FIXED in
   tests/layer_cadence_23.cmake, ctest xrfg_layer_adaptive_off_leader_fixed_held / _free, labelled pacing (0091).
-- Made from the candidate flown on 2026-11-16 (artifacts/foveated/port/final/candidate-native-fixed-2x, made on
-  0001..0089). Its leader_block_* reset at a presenter start is already in 0090 and is left out here.
-- Measured once per arm in flight: a gain, not a cure (37.6 -> 39.7 fps, Pimax missed 15.7 -> 11.1 per second); the
-  lead stops at one display period.
+- Made from a candidate flown on 2026-11-16 on 0001..0089 (artifacts/foveated/port/final/candidate-native-fixed-2x:
+  37.6 -> 39.7 fps, Pimax missed 15.7 -> 11.1 per second); its leader_block_* reset at a presenter start is already
+  in 0090 and is left out here. As 0131 it was flown once on 2026-11-28 (native quad views, F-16 at dusk with Depth
+  boost): 410 once, 411 131 times, every raise taken back (lateness 15-17 ms against a one-period ceiling), 26 fps.
+  It arms; it does not hold the rate.
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 97ab563..e6a4dc2 100644
 --- a/CMakeLists.txt
@@ -102,7 +104,7 @@ index 632c9e0..f2f0fbd 100644
      // Observations of a held call that lost its slot before the lead arms;
      // one that returned unwritten takes kFreeStep back, so a runtime that
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index dbd1231..353ff6a 100644
+index dbd1231..37cf470 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
 @@ -9922,6 +9922,13 @@ struct GeneratedFrameEndInfo {
@@ -220,14 +222,20 @@ index dbd1231..353ff6a 100644
                  }
              }
              submitted_end_info = &first_generated.info;
-@@ -20524,6 +20586,17 @@ XrResult layer_end_frame_impl(
+@@ -20524,7 +20586,23 @@ XrResult layer_end_frame_impl(
                          readiness.values.push_back(ready.value);
                      }
                  }
+-                readiness.report_latency = state->adaptive_active.load() &&
++                // DCS Control (0131): adaptive control read once for this
++                // frame's probe, so its latency report and the lead's
++                // samples never mix (a switch between the generation and
++                // this frame's end waits for the next frame).
++                const bool adaptive_now = state->adaptive_active.load();
 +                // DCS Control (0131): the lead's sample where the frame
 +                // keeps the detector's fence only; not without the lead, so
 +                // a probe made for another reason waits for nothing new.
-+                if (leader_lead) {
++                if (leader_lead && !adaptive_now) {
 +                    for (const auto& ready : presenter_first_frame->leader_ready) {
 +                        if (ready.fence && ready.value != 0) {
 +                            readiness.fences.push_back(ready.fence);
@@ -235,9 +243,10 @@ index dbd1231..353ff6a 100644
 +                        }
 +                    }
 +                }
-                 readiness.report_latency = state->adaptive_active.load() &&
++                readiness.report_latency = adaptive_now &&
                      state->application_released_at !=
                          std::chrono::steady_clock::time_point{};
+                 readiness.released_at = state->application_released_at;
 diff --git a/tests/layer_cadence_23.cmake b/tests/layer_cadence_23.cmake
 index a42c7e6..d011950 100644
 --- a/tests/layer_cadence_23.cmake

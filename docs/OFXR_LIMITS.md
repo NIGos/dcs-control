@@ -60,7 +60,7 @@ Under Auto the case is answered by cadence 3; with the bundled Quad Views it doe
 
 A gain, not a cure: the lead goes at once to its ceiling (one display period, 11.1 ms) and the output is still
 written 6 to 10 ms after its hand-over, so about a third of the frames are lost instead of half. A real remedy needs
-more than one period of lead. Not in 0.6.6 to 0.7.2. As 0131 (rebased on 0130; the candidate's `leader_block_*` reset is already in 0090) the whole suite passed on 2026-11-28 (two load-sensitive cadence tests outside its path needed one retry), with the new pacing tests `xrfg_layer_adaptive_off_leader_fixed_held` / `_free`. The rebased build has not been flown.
+more than one period of lead. Not in 0.6.6 to 0.7.2. As 0131 (rebased on 0130; the candidate's `leader_block_*` reset is already in 0090) the whole suite passed on 2026-11-28 (two load-sensitive cadence tests outside its path needed one retry), with the new pacing tests `xrfg_layer_adaptive_off_leader_fixed_held` / `_free`. Flown once as 0131 on 2026-11-28 (native quad views, fixed 2X, buffer off, F-16C at dusk with Depth boost, 120 s): 410 once, 411 131 times, every raise taken back (lateness 15-17 ms against the one-period ceiling), 26.0 fps, Pimax "Missed" 39.7 per second: it arms, it does not hold the rate. Since then the readiness probe reads adaptive control once per frame, so its latency report and the lead's samples never mix.
 Evidence: `artifacts\foveated\port\final\candidate-native-fixed-2x\README.md`;
 `artifacts\foveated\notes-r4\four-points-progress.md`, section A2; flights `verify067\a2_native_old`,
 `a2_native_new`, `a2_bundled_new`.
