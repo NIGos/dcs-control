@@ -51,11 +51,24 @@ endif()
 list(GET flight_logs 0 flight_log)
 file(READ "${flight_log}" contents)
 
-foreach(expected IN ITEMS
+# DCS Control (0131): FIXED - a fixed 2X at the shallow depth with adaptive
+# control off (dcs-leader-fixed): the session's shape only, and no adaptive
+# record at all.
+if(DEFINED FIXED)
+    set(expected_records
+        "op=presenter_transition result=700 dur_us=0 a=2 b=0 c=0")
+    string(REGEX MATCH "op=adaptive_switch [^\n]*" adaptive_record "${contents}")
+    if(NOT adaptive_record STREQUAL "")
+        message(FATAL_ERROR "Adaptive control acted at a fixed 2X: ${adaptive_record}")
+    endif()
+else()
+    set(expected_records
         # Adaptive cadence on at creation, in 2X's shape at the shallow depth.
         "op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=0"
         "op=presenter_transition result=700 dur_us=0 a=2 b=0 c=0"
         "op=adaptive_throughput result=6 ")
+endif()
+foreach(expected IN LISTS expected_records)
     string(FIND "${contents}" "${expected}" found)
     if(found EQUAL -1)
         message(FATAL_ERROR "The flight log is missing: ${expected}")

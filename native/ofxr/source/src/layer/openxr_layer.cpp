@@ -9922,6 +9922,13 @@ struct GeneratedFrameEndInfo {
         std::uint64_t value{};
     };
     std::vector<ReadyFence> synthetic_ready;
+    // DCS Control (0131): the same moment where `synthetic_ready` is not
+    // kept (the shallow depth at a fixed 2X with adaptive control off), for
+    // 0078's detector and its lead only (leader_output_ready, the readiness
+    // probe once the lead is armed). Never both: empty wherever
+    // `synthetic_ready` has entries, and nothing else reads it - the rule of
+    // 0009 and the readiness hold see such a frame as they always did.
+    std::vector<ReadyFence> leader_ready;
     // DCS VR Control (0004): a first synthetic in 3X off SteamVR; when it was
     // written and handed over, for the release delay's slack test.
     std::shared_ptr<LeadReadiness> lead_readiness;
@@ -9951,6 +9958,28 @@ struct GeneratedFrameEndInfo {
 [[nodiscard]] bool synthetic_output_ready(
     const GeneratedFrameEndInfo& frame) noexcept {
     for (const auto& ready : frame.synthetic_ready) {
+        if (ready.fence == nullptr || ready.value == 0) {
+            continue;
+        }
+        const std::uint64_t completed = ready.fence->GetCompletedValue();
+        if (completed != std::numeric_limits<std::uint64_t>::max() &&
+            completed < ready.value) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// DCS Control (0131): the same for 0078's detector, which also needs it where
+// a pair keeps no readiness fence of its own (GeneratedFrameEndInfo::
+// leader_ready). With `synthetic_ready` filled this is
+// synthetic_output_ready.
+[[nodiscard]] bool leader_output_ready(
+    const GeneratedFrameEndInfo& frame) noexcept {
+    if (!synthetic_output_ready(frame)) {
+        return false;
+    }
+    for (const auto& ready : frame.leader_ready) {
         if (ready.fence == nullptr || ready.value == 0) {
             continue;
         }
@@ -12335,7 +12364,10 @@ void continuous_presenter_main(
                             !state->deep_pipeline &&
                             state->frames_per_application_frame == 2) {
                             // DCS Control (0079): or taken as such (tests).
-                            leader_handed_unwritten = !leader_written ||
+                            // DCS Control (0131): read on the detector's own
+                            // fence where the frame keeps no other.
+                            leader_handed_unwritten =
+                                !leader_output_ready(*request->owned_frame) ||
                                 state->test_leader_unwritten;
                             if (request->owned_frame->lead_readiness) {
                                 state->leader_hand_overs.push_back(
@@ -13064,7 +13096,7 @@ void continuous_presenter_main(
                 XR_SUCCEEDED(end_result)) {
                 state->leader_block_pending = true;
                 state->leader_block_written =
-                    synthetic_output_ready(*request->owned_frame);
+                    leader_output_ready(*request->owned_frame); // 0131
                 state->leader_block_call = std::chrono::duration_cast<
                     std::chrono::nanoseconds>(
                         state->presenter_last_end_returned_at -
@@ -15971,6 +16003,10 @@ struct PreparedGeneration {
     // delay in 3X. Not set otherwise.
     Microsoft::WRL::ComPtr<ID3D12Fence> ready_fence;
     std::uint64_t ready_value{};
+    // DCS Control (0131): the same value where the pair keeps none above,
+    // for 0078's detector alone (GeneratedFrameEndInfo::leader_ready).
+    Microsoft::WRL::ComPtr<ID3D12Fence> leader_fence;
+    std::uint64_t leader_value{};
 };
 
 struct PreparedProjectionResource {
@@ -16593,6 +16629,28 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                 } else if (SUCCEEDED(generation->synthesizer->completion_fence(
                                output.ready_fence.ReleaseAndGetAddressOf()))) {
                     output.ready_value = ticket.synthetic_fence_value != 0
+                        ? ticket.synthetic_fence_value
+                        : ticket.fence_value;
+                }
+            } else if (request_pair && state->session->leader_lead_enabled &&
+                       state->session->frames_per_application_frame == 2) {
+                // DCS Control (0131): a fixed 2X at the shallow depth with
+                // adaptive control off keeps no readiness fence, so 0078's
+                // detector read every first synthetic as written and never
+                // armed on a runtime that holds xrEndFrame for it (Pimax's
+                // own quad views: about every other frame lost its slot,
+                // 36 fps at 90 Hz). The same value, kept apart: only the
+                // detector and its lead read it.
+                if (generation->interop) {
+                    std::uint64_t published = 0;
+                    if (SUCCEEDED(generation->interop->publication_fence(
+                            output.leader_fence.ReleaseAndGetAddressOf(),
+                            &published))) {
+                        output.leader_value = published;
+                    }
+                } else if (SUCCEEDED(generation->synthesizer->completion_fence(
+                               output.leader_fence.ReleaseAndGetAddressOf()))) {
+                    output.leader_value = ticket.synthetic_fence_value != 0
                         ? ticket.synthetic_fence_value
                         : ticket.fence_value;
                 }
@@ -20381,6 +20439,10 @@ XrResult layer_end_frame_impl(
                     first_generated.synthetic_ready.push_back(
                         {resource.generation.ready_fence,
                          resource.generation.ready_value});
+                } else if (resource.generation.leader_fence) { // 0131
+                    first_generated.leader_ready.push_back(
+                        {resource.generation.leader_fence,
+                         resource.generation.leader_value});
                 }
             }
             submitted_end_info = &first_generated.info;
@@ -20524,7 +20586,23 @@ XrResult layer_end_frame_impl(
                         readiness.values.push_back(ready.value);
                     }
                 }
-                readiness.report_latency = state->adaptive_active.load() &&
+                // DCS Control (0131): adaptive control read once for this
+                // frame's probe, so its latency report and the lead's
+                // samples never mix (a switch between the generation and
+                // this frame's end waits for the next frame).
+                const bool adaptive_now = state->adaptive_active.load();
+                // DCS Control (0131): the lead's sample where the frame
+                // keeps the detector's fence only; not without the lead, so
+                // a probe made for another reason waits for nothing new.
+                if (leader_lead && !adaptive_now) {
+                    for (const auto& ready : presenter_first_frame->leader_ready) {
+                        if (ready.fence && ready.value != 0) {
+                            readiness.fences.push_back(ready.fence);
+                            readiness.values.push_back(ready.value);
+                        }
+                    }
+                }
+                readiness.report_latency = adaptive_now &&
                     state->application_released_at !=
                         std::chrono::steady_clock::time_point{};
                 readiness.released_at = state->application_released_at;

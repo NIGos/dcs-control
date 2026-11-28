@@ -499,6 +499,23 @@ bool g_cadence_one_light = false;
 //  - dcs-cadence-hitch: light until 1X, then six seconds there with one
 //    frame 25 ms long every two seconds.
 bool g_c23_held_mode = false;
+// DCS Control (0131): the same runtime at a FIXED 2X with adaptive control
+// off, the shallow depth (review finding 2 of 2026-11-15; ini
+// ofxr_bridge_leader_fixed.ini). No test switch here: the application's GPU
+// work really ends after the first synthetic's hand-over (g_late_gpu_ms), so
+// the output is unwritten then, and the fake keeps that xrEndFrame until
+// g_c23_hold_ns after the application entered the xrEndFrame of its frame -
+// a little after the output is written, past the slot; as the lead moves
+// the application's release earlier that moment moves with it, as the
+// output's does. The detector must
+// arm on the frame's own fence (410) and the lead bring the slots back
+// (411): few first synthetics held past their slot in the judged stretch,
+// and the application's rate near half the display's.
+//  - dcs-leader-fixed: that.
+//  - dcs-leader-fixed-free: the same application on a runtime that returns
+//    at once: nothing may arm.
+bool g_c23_fixed_mode = false;
+bool g_c23_fixed_free_mode = false;
 bool g_c23_limit_mode = false;
 bool g_c23_hitch_mode = false;
 bool g_c23_mode = false;
@@ -1620,7 +1637,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     // a frame's first synthetic (a synthetic after a real frame) returns
     // only once its output is written, taken as g_c23_hold_ns after the
     // application entered the xrEndFrame of the frame it belongs to.
-    if (g_c23_held_mode && GetCurrentThreadId() != g_test_application_thread_id &&
+    if ((g_c23_held_mode || g_c23_fixed_mode) && // 0131
+        GetCurrentThreadId() != g_test_application_thread_id &&
         (record.target == SubmittedTarget::synthetic ||
          record.target == SubmittedTarget::current)) {
         static bool last_was_real = true;
@@ -3886,14 +3904,21 @@ int call_chain_main(int argc, char** argv) {
         g_c23_held_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-held") == 0;
         g_c23_limit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-limit") == 0;
         g_c23_hitch_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-hitch") == 0;
-        g_c23_mode = g_c23_held_mode || g_c23_limit_mode || g_c23_hitch_mode;
+        // DCS Control (0131).
+        g_c23_fixed_free_mode =
+            argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed-free") == 0;
+        g_c23_fixed_mode = g_c23_fixed_free_mode ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed") == 0);
+        g_c23_mode = g_c23_held_mode || g_c23_limit_mode || g_c23_hitch_mode ||
+            g_c23_fixed_mode;
         if (g_c23_held_mode) {
             // Every first synthetic is one handed over unwritten for 0078's
             // detector (the layer's test switch), as on the headset.
             SetEnvironmentVariableA("XRFG_TEST_LEADER_UNWRITTEN", "1");
         }
         g_fixed_display_grid = g_cadence_jitter_mode || g_cadence_stall_mode ||
-            g_cadence_idle_mode || g_cadence_61_mode || g_c23_held_mode;
+            g_cadence_idle_mode || g_cadence_61_mode || g_c23_held_mode ||
+            g_c23_fixed_mode; // 0131
         if (g_cadence_stall_mode) {
             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "150");
         } else if (g_cadence_exit_mode) {
@@ -6086,6 +6111,11 @@ int call_chain_main(int argc, char** argv) {
         std::array<std::uint32_t, 4> c23_handed{};
         bool c23_one_seen = false;
         int c23_frames = 0;
+        int c23_fixed_judged_frames = 0; // 0131
+        double c23_fixed_judged_seconds = 0.0;
+        int c23_fixed_gpu_ms = 16;
+        int c23_fixed_hold_ms = 20;
+        int c23_fixed_render_us = 10'000;
         if (g_c23_mode) {
             const auto c23_frame = [&](bool judged) {
                 sequence_succeeded = sequence_succeeded && run_frame(true);
@@ -6119,7 +6149,55 @@ int call_chain_main(int argc, char** argv) {
                 return pending.predictedDisplayPeriod == kFakeDisplayPeriod;
             };
             g_simulated_render_us = 0;
-            if (g_c23_held_mode) {
+            if (g_c23_fixed_mode) {
+                // DCS Control (0131). 10 ms on the CPU, then 16 ms of GPU
+                // work that is not waited for: the first synthetic is handed
+                // over about 8 ms after the application's xrEndFrame began
+                // and written about 10 ms after that (measured on WARP,
+                // 2026-11-16: 10.6-11.8 ms late). The runtime's hold ends
+                // 20 ms after that xrEndFrame began, 2-3 ms after the
+                // output is written, past the next slot. With the lead (a
+                // period) the output is 1-2 ms late and the hold ends
+                // inside the slot. XRFG_TEST_LEADER_FIXED
+                // "gpu ms,hold ms,render us" moves the three, for another
+                // machine.
+                char fixed_text[32] = {};
+                if (GetEnvironmentVariableA("XRFG_TEST_LEADER_FIXED", fixed_text,
+                        sizeof(fixed_text)) != 0) {
+                    int gpu = 0;
+                    int hold = 0;
+                    int render = 0;
+                    if (std::sscanf(fixed_text, "%d,%d,%d", &gpu, &hold, &render) == 3 &&
+                        gpu > 0 && hold > 0 && render > 0) {
+                        c23_fixed_gpu_ms = gpu;
+                        c23_fixed_hold_ms = hold;
+                        c23_fixed_render_us = render;
+                    }
+                }
+                for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                    c23_frame(false);
+                }
+                g_gpu_simulator = std::make_unique<GpuWorkSimulator>();
+                sequence_succeeded = sequence_succeeded && g_gpu_simulator->initialize();
+                g_simulated_render_us = c23_fixed_render_us;
+                g_late_gpu_ms = c23_fixed_gpu_ms;
+                g_c23_hold_ns.store(
+                    g_c23_fixed_free_mode ? 0 : c23_fixed_hold_ms * 1'000'000LL,
+                    std::memory_order_release);
+                c23_for(10'000, false);
+                g_c23_held_long.store(0, std::memory_order_release);
+                const int frames_before = c23_frames;
+                const auto judged_from = std::chrono::steady_clock::now();
+                c23_for(5'000, true);
+                c23_fixed_judged_frames = c23_frames - frames_before;
+                c23_fixed_judged_seconds = std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - judged_from).count();
+                g_c23_hold_ns.store(0, std::memory_order_release);
+                g_late_gpu_ms = 0;
+                g_simulated_render_us = 0;
+                c23_for(300, false);
+                g_gpu_simulator.reset();
+            } else if (g_c23_held_mode) {
                 for (int index = 0; sequence_succeeded && index < 150; ++index) {
                     c23_frame(false);
                 }
@@ -6887,9 +6965,27 @@ int call_chain_main(int argc, char** argv) {
                 g_c23_held_long.load(std::memory_order_relaxed));
             valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
                 violations == 0 && judged >= 100 && share &&
-                (g_c23_held_mode || c23_one_seen) &&
+                (g_c23_held_mode || g_c23_fixed_mode || c23_one_seen) &&
                 g_waited_display_times.empty() && !g_begun_display_time;
+            // DCS Control (0131): at a fixed 2X the judged stretch runs at
+            // half the display's rate (nine tenths of it at least) with at
+            // most a tenth of its first synthetics held past their slot.
+            const double fixed_fps = c23_fixed_judged_seconds > 0.0
+                ? c23_fixed_judged_frames / c23_fixed_judged_seconds
+                : 0.0;
+            const double fixed_full = 1.0e9 / static_cast<double>(kFakeDisplayPeriod) / 2.0;
+            if (g_c23_fixed_mode) {
+                valid = valid && fixed_fps >= fixed_full * 0.9 &&
+                    held_long * 10 <= static_cast<std::uint32_t>(c23_fixed_judged_frames);
+            }
             std::ostringstream summary;
+            if (g_c23_fixed_mode) {
+                summary << "fixed 2X: " << fixed_fps << " fps of " << fixed_full
+                        << " in the judged stretch (" << c23_fixed_judged_frames
+                        << " frames; render " << c23_fixed_render_us << " us, GPU "
+                        << c23_fixed_gpu_ms << " ms, runtime hold "
+                        << (g_c23_fixed_free_mode ? 0 : c23_fixed_hold_ms) << " ms); ";
+            }
             summary << "judged frames handed 1/2/3 " << c23_handed[1] << '/'
                     << c23_handed[2] << '/' << c23_handed[3] << ", expected "
                     << expect << ", 1X reached " << c23_one_seen

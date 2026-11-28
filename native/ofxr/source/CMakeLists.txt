@@ -1707,6 +1707,34 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             set_tests_properties(xrfg_layer_adaptive_cadence_${cadence_23_name}
                 PROPERTIES TIMEOUT 120)
         endforeach()
+        # DCS Control (0131): the same runtime at a FIXED 2X with adaptive
+        # control off (review finding 2): 0078's detector arms on the frame's
+        # own fence and the lead steps; on a runtime that returns at once
+        # neither is ever written. Pacing tests ("adaptive" in the name).
+        set(leader_fixed_armed "op=presenter_transition result=410 dur_us=0 a=[0-9]+ b=1")
+        set(leader_fixed_cases
+            "held|dcs-leader-fixed|-DREQUIRE=${leader_fixed_armed}@@op=presenter_transition result=411 "
+            "free|dcs-leader-fixed-free|-DFORBID=op=presenter_transition result=41[01] ")
+        foreach(leader_fixed_case IN LISTS leader_fixed_cases)
+            string(REPLACE "|" ";" leader_fixed_fields "${leader_fixed_case}")
+            list(GET leader_fixed_fields 0 leader_fixed_name)
+            list(GET leader_fixed_fields 1 leader_fixed_mode)
+            list(GET leader_fixed_fields 2 leader_fixed_check)
+            add_test(
+                NAME xrfg_layer_adaptive_off_leader_fixed_${leader_fixed_name}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_leader_fixed.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/leader-fixed-${leader_fixed_name}"
+                    "-DMODE=${leader_fixed_mode}"
+                    "-DFIXED=1"
+                    "-DEXPECT=2"
+                    "${leader_fixed_check}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_cadence_23.cmake")
+            set_tests_properties(xrfg_layer_adaptive_off_leader_fixed_${leader_fixed_name}
+                PROPERTIES TIMEOUT 120)
+        endforeach()
         # DCS VR Control (0004): adaptive control judges throughput, not
         # pipeline latency. An application whose frames take far longer end to
         # end than either its CPU or its GPU needs per frame goes to 2X; one
@@ -2194,6 +2222,9 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_adaptive_cadence_held_off
         xrfg_layer_adaptive_cadence_limit_off
         xrfg_layer_adaptive_cadence_hitch_off
+        # 0131: 0078's detector at a fixed 2X with adaptive control off; judged by missed slots and rate.
+        xrfg_layer_adaptive_off_leader_fixed_held
+        xrfg_layer_adaptive_off_leader_fixed_free
         xrfg_layer_scene_change_triple
         xrfg_layer_scene_change_adaptive
         # 0096: one presenter stall expected, judged by count; a busy PC adds a second real one (seen in the

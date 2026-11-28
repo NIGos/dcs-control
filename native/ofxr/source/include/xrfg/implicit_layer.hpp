@@ -166,8 +166,7 @@ struct ConfiguredNvidiaOptions {
 // synthetic's output and lose its slot, the application is released earlier
 // by what that output was late (xrfg::latency::LeaderLead). On unless set to
 // 0; nothing changes on a runtime that does not wait. Read once per session.
-// Not at a fixed 2X with adaptive control off (`adaptive_frame_gen=0`): the
-// detector has no readiness fence to read there and never arms (see
+// At a fixed 2X with adaptive control off too (0131; see
 // xrfg::latency::HandOverBlock).
 [[nodiscard]] bool read_leader_lead(
     const std::filesystem::path& module_directory) noexcept;

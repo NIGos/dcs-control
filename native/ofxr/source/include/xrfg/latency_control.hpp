@@ -2417,14 +2417,13 @@ struct CaptureEpochStep {
 // A runtime that returns before the output is written never latches, and
 // nothing changes for it.
 //
-// A limit (review of 2026-11-15, not lifted): the detector and the lead read
-// the first synthetic's readiness fence, and a pair carries one only in the
-// deeper pipeline, at 3X, or while adaptive control is active
-// (prepare_frame_generation: `deep_pipeline || frames > 2 ||
-// adaptive_active`). At a fixed 2X with adaptive control off and the buffer
-// off a pair has none: the first synthetic always reads as written, nothing
-// is observed, no 410 is written and the release is not moved, on this
-// runtime too. The 36 fps case above is answered under Auto only.
+// At a fixed 2X with adaptive control off and the buffer off (DCS Control
+// 0131): a pair keeps a readiness fence only in the deeper pipeline, at 3X,
+// or while adaptive control is active (prepare_frame_generation), so there
+// the first synthetic read as written, nothing was observed and the 36 fps
+// case above was answered under Auto only. The detector and the lead now
+// read the same value from a field of their own
+// (GeneratedFrameEndInfo::leader_ready), which nothing else reads.
 struct HandOverBlock {
     // Observations of a held call that lost its slot before the lead arms;
     // one that returned unwritten takes kFreeStep back, so a runtime that
