@@ -4064,7 +4064,7 @@ void OwnEndFrame() {
 // CockpitTrueIpdLog's world-pass trace (WorldTrace, below): traced executions per load, the radius around the eyes.
 constexpr int kWorldTraceMax = 6;
 constexpr double kWorldTraceDist = 12.0;
-enum WorldTracePass { kTraceWorld, kTraceDecal, kTraceTransparent, kTraceWorldPasses };
+enum WorldTracePass { kTraceWorld, kTraceDecal, kTraceTransparent, kTraceTransparentDecal, kTraceWorldPasses };
 int g_worldDumps[kTraceWorldPasses] = {};
 uint64_t g_worldTraceNext[kTraceWorldPasses] = {};
 void WorldTrace(void** vec, int t, uint32_t tag, WorldTracePass pass);
@@ -4229,6 +4229,20 @@ void ModRva(const void* p, char* out, size_t n) {
     snprintf(out, n, "%p", p);
   }
 }
+// NGModel's fake-light materials (FakeOmniLightsMaterialMT, FakeSpotLightsMaterialMT and their animated forms,
+// BaseFakeLightsMaterialMT -> BaseModelMaterialMT by RTTI, DCS 2.9.32): the model's navigation, formation, strobe and
+// anti-collision lights and their halos. They are items of the model instance that carries them (its [item+0x18]
+// key), so the ownship group's switch moves them with their airframe or store in every pass that moves the group.
+bool IsFakeLightMaterial(const uint8_t* mat) {
+  const uint8_t* ng = g_srNg.load(std::memory_order_relaxed);
+  if (!ng || !mat) return false;
+  __try {
+    const char* n = sigscan::RttiName(ng, *reinterpret_cast<void* const* const*>(mat));
+    return n && strstr(n, "Fake") && strstr(n, "LightsMaterialMT@model@@");
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
 void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
   auto** b = static_cast<uint8_t**>(vec[0]);
   auto** e = static_cast<uint8_t**>(vec[1]);
@@ -4246,10 +4260,13 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
   for (double& a : ax) a /= ipd;
   // The locked airframe and the models mounted on it (traced at any distance, marked "ownship" / "mounted").
   const ownattach::Group group = ownattach::ForRoot(g_own.key);
+  // The camera the ownship group gets in this pass: the true eye when it is moved in this view this frame.
+  double dwT[3], dpT[3];
+  const bool ownTrue = g_cfgOwnship.load(std::memory_order_relaxed) && OwnMoves() && OwnShift(t, dwT, dpT);
   struct Grp {
     std::string path;
     const void* key = nullptr;
-    int n = 0;
+    int n = 0, lights = 0;  // lights: items of NGModel's fake-light materials (nav / formation / strobe lights)
     double dmin = 1e9, dmax = 0, rel[3] = {};
     uint32_t pass = 0, flags = 0;
     uint32_t page = 0, elem = 0, stride = 0;
@@ -4326,6 +4343,7 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
       }
     }
     ++g->n;
+    if (mat && IsFakeLightMaterial(mat)) ++g->lights;
     if (d < g->dmin) {
       g->dmin = d;
       memcpy(g->rel, rel, sizeof(rel));
@@ -4337,7 +4355,7 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
   std::sort(grp.begin(), grp.end(), [](const Grp& x, const Grp& y) { return x.dmin < y.dmin; });
   std::string oth;
   for (auto& o : other) oth += " " + o.first + " x" + std::to_string(o.second);
-  const char* names[] = {"world G-buffer", "world decal", "world transparent"};
+  const char* names[] = {"world G-buffer", "world decal", "world transparent", "world transparent decal"};
   Log("cockpit ipd world trace: frame %llu HMD view %d %s (tag %u): %zu entries, %zu NGModel "
       "SceneRenderable, others:%s; eye midpoint %.3f %.3f %.3f (gOrigin %.1f %.1f %.1f); up to %d model instances "
       "within %.1f m or part of the locked airframe:",
@@ -4345,10 +4363,11 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
       mid[2], g_dcsOrigin[0], g_dcsOrigin[1], g_dcsOrigin[2], 48, kWorldTraceDist);
   if (grp.size() > 48) grp.resize(48);
   for (auto& g : grp)
-    Log("  %s%s instance %p: %d items, %.3f..%.3f m (nearest right %+.3f up %+.3f fwd "
+    Log("  %s%s instance %p (%s): %d items (fake lights %d), %.3f..%.3f m (nearest right %+.3f up %+.3f fwd "
         "%+.3f), pass %u flags 0x%08x; first item page %u elem %u stride %u el %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f "
         "%.3f %.3f | %.3f %.3f %.3f",
-        g.key == g_own.key ? "ownship " : group.Contains(g.key) ? "mounted " : "", g.path.c_str(), g.key, g.n, g.dmin, g.dmax,
+        g.key == g_own.key ? "ownship " : group.Contains(g.key) ? "mounted " : "", g.path.c_str(), g.key,
+        group.Contains(g.key) && ownTrue ? "true eye" : "DCS's camera", g.n, g.lights, g.dmin, g.dmax,
         g.rel[0], g.rel[1], g.rel[2], g.pass, g.flags, g.page, g.elem, g.stride, g.el[0], g.el[1], g.el[2], g.el[3],
         g.el[4], g.el[5], g.el[6], g.el[7], g.el[8], g.el[9], g.el[10], g.el[11]);
 }
@@ -4495,6 +4514,61 @@ void ObserverBody(void* pass, void* ctx, bool begin) {
 
 // A pass begins: true when its upload entries should be armed (forward
 // cockpit pass of a patched view, or a watched "Cockpit" pass while tracing).
+// The world's forward passes that draw the ownship with the view's own camera (SimplePassData: the binder uploads the
+// view's cPerView, R21 2): 1 TransparentPass (SeparateTransparentPass too), 2 TransparentDecalPass (transparent decals
+// of the airframe and its stores: was left at DCS's camera); 0 for the cockpit's (moved as the cockpit) and a
+// mirror's (MirrorTransparentPass: the mirror's camera, which the view's Dw does not describe; it was moved before).
+int OwnForwardPass(const char* n) {
+  if (!n || strstr(n, "Cockpit") || strstr(n, "Mirror")) return 0;
+  if (strstr(n, "TransparentDecalPass")) return 2;
+  if (strstr(n, "TransparentPass")) return 1;
+  return 0;
+}
+// CockpitTrueIpdLog: another item pass of an HMD view (SimplePassData kinds that draw models) holding items of the
+// ownship group, which keep DCS's camera there: logged with the count and its fake lights (at most kOwnLeftMax).
+constexpr int kOwnLeftMax = 32;
+int g_ownLeftLines = 0;
+bool OwnLeftCountRaw(void** vec, const ownattach::Group& group, size_t* items, size_t* lights, size_t* total) {
+  auto** b = static_cast<uint8_t**>(vec[0]);
+  auto** e = static_cast<uint8_t**>(vec[1]);
+  if (!b || e < b || e - b > (1 << 20)) return false;
+  const void* srVt = SrVtbl();
+  *total = static_cast<size_t>(e - b);
+  for (uint8_t** p = b; p < e; ++p) {
+    const uint8_t* r = *p;
+    if (!r || *reinterpret_cast<void* const*>(r) != srVt) continue;
+    const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
+    if (!item || !group.Contains(*reinterpret_cast<void* const*>(item + 0x18))) continue;
+    ++*items;
+    const uint8_t* mat = *reinterpret_cast<const uint8_t* const*>(item + 0x10);
+    if (mat && IsFakeLightMaterial(mat)) ++*lights;
+  }
+  return true;
+}
+void OwnLeftTrace(void* pass, const char* n) {
+  const int t = g_s.hmdOrd;
+  if (t < 0 || t > 3 || !g_own.key || g_ownLeftLines >= kOwnLeftMax) return;
+  static const char* const kItemPasses[] = {"OpaquePass", "DepthPass", "HotAirPass", "SimpleFlatShadowPass",
+                                            "LightMapPass", "MirrorOpaquePass", "MirrorTransparentPass"};
+  bool itemPass = false;
+  for (const char* k : kItemPasses) itemPass = itemPass || strstr(n, k) != nullptr;
+  if (!itemPass) return;
+  void** vec = FwdItemVector(pass);
+  if (!vec) return;
+  const ownattach::Group group = ownattach::ForRoot(g_own.key);
+  size_t items = 0, lights = 0, total = 0;
+  bool ok = false;
+  __try {
+    ok = OwnLeftCountRaw(vec, group, &items, &lights, &total);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    ok = false;
+  }
+  if (!ok || !items) return;
+  ++g_ownLeftLines;
+  Log("cockpit ipd ownship trace: frame %llu HMD view %d %s: %zu of %zu entries are the ownship group's (fake lights "
+      "%zu), drawn at DCS's camera",
+      static_cast<unsigned long long>(g_frame), t, n, items, total, lights);
+}
 bool PassBegin(void* pass) {
   if (!WantUploads() || t_cls != kClsNone) return false;
   // R128: a dormant frame arms none of these: the ownship and forward branches need a moved view (OwnShift,
@@ -4502,10 +4576,12 @@ bool PassBegin(void* pass) {
   if (g_f.dormant) return false;
   char n[48];
   PassName(pass, n, sizeof(n));
-  if (strstr(n, "TransparentPass") && !strstr(n, "Cockpit")) {  // the world's transparent pass: the ownship
+  const int worldFwd = OwnForwardPass(n);
+  if (!worldFwd && !strstr(n, "Cockpit") && g_logLeft.load(std::memory_order_relaxed) > 0) OwnLeftTrace(pass, n);
+  if (worldFwd) {  // the world's transparent / transparent decal pass: the ownship
     const int ot = g_s.hmdOrd;
     if (ot == 1 && g_logLeft.load(std::memory_order_relaxed) > 0)
-      WorldTrace(FwdItemVector(pass), ot, 0, kTraceTransparent);
+      WorldTrace(FwdItemVector(pass), ot, 0, worldFwd == 2 ? kTraceTransparentDecal : kTraceTransparent);
     if (!g_cfgOwnship.load(std::memory_order_relaxed) || !OwnMoves() || ot < 0 ||
         ot > 3 || g_f.v[ot].gbCk == 0)
       return false;

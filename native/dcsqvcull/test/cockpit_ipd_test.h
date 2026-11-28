@@ -40,6 +40,18 @@ public:
   viObjectNode* parent = nullptr;
 };
 
+// NGModel's fake-light material and an ordinary model material, by MSVC RTTI name (IsFakeLightMaterial).
+namespace model {
+class FakeOmniLightsMaterialMT {
+public:
+  virtual ~FakeOmniLightsMaterialMT() = default;
+};
+class ModelMaterialMT {
+public:
+  virtual ~ModelMaterialMT() = default;
+};
+}  // namespace model
+
 namespace cktest {
 
 using namespace fixdepth;
@@ -4153,6 +4165,57 @@ void TestPipeline() {
             "cockpit ipd ownship: separately keyed models descend through a rack; adjacent foreign models stay at "
             "DCS's camera, a detach invalidates the recorded group, a recycled heap excludes late records, and "
             "a newly attached model uses the true eye again");
+
+      // The world's forward passes by name: TransparentDecalPass moves the ownship like TransparentPass (its
+      // transparent decals were left at DCS's camera); a mirror's MirrorTransparentPass keeps DCS's (the mirror's)
+      // camera; the cockpit's passes are not the ownship's.
+      auto fwdAt = [&](std::initializer_list<int> items, bool trueEye) {
+        bool ok = true;
+        for (int t = 0; t < 4; ++t)
+          for (int i : items) {
+            const std::vector<uint8_t>& v = g_oSeen[3][t][i];
+            ok = ok && v.size() == ck::kCbBytes && v == (trueEye ? trueOf(res[t].in[0], t) : res[t].dcs);
+          }
+        return ok;
+      };
+      const FwdPass savedFwd = oFwd;
+      oFwd.len = 20;
+      strcpy_s(oFwd.name, "TransparentDecalPass");
+      clearSeen();
+      frame();
+      const bool decalMoved = fwdAt({0, 1}, true) && vectorsBack();
+      oFwd.len = 21;
+      strcpy_s(oFwd.name, "MirrorTransparentPass");
+      clearSeen();
+      frame();
+      const bool mirrorKept = fwdAt({0, 1}, false) && vectorsBack();
+      oFwd = savedFwd;
+      const bool names = ck::OwnForwardPass("TransparentPass") == 1 && ck::OwnForwardPass("SeparateTransparentPass") == 1 &&
+                         ck::OwnForwardPass("TransparentDecalPass") == 2 && ck::OwnForwardPass("MirrorTransparentPass") == 0 &&
+                         ck::OwnForwardPass("TransparentCockpitPass") == 0 &&
+                         ck::OwnForwardPass("TransparentCockpitDecalPass") == 0 && ck::OwnForwardPass("OpaquePass") == 0;
+      printf("     (ownship forward passes: transparent decal moved %d, mirror kept %d, names %d)\n", decalMoved,
+             mirrorKept, names);
+      // The fake-light materials (nav / formation / strobe lights: items of their model instance) are recognised by
+      // RTTI; the trace of a pass that leaves the group at DCS's camera counts the group's items.
+      model::FakeOmniLightsMaterialMT fakeLight;
+      model::ModelMaterialMT plainMat;
+      const uint8_t* savedNg = ck::g_srNg.exchange(reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr)));
+      const bool lightsKnown = ck::IsFakeLightMaterial(reinterpret_cast<const uint8_t*>(&fakeLight)) &&
+                               !ck::IsFakeLightMaterial(reinterpret_cast<const uint8_t*>(&plainMat));
+      ck::g_srNg = savedNg;
+      void* left[] = {oList, oList + oListN};
+      size_t leftItems = 0, leftLights = 0, leftTotal = 0;
+      const bool leftCounted = ck::OwnLeftCountRaw(left, ownattach::ForRoot(ck::g_own.key), &leftItems, &leftLights,
+                                                   &leftTotal) &&
+                               leftTotal == static_cast<size_t>(oListN) && leftItems >= 2 &&
+                               leftLights == 0;
+      printf("     (fake lights known %d; left-at-DCS count %zu of %zu)\n", lightsKnown, leftItems, leftTotal);
+      Check(lightsKnown && leftCounted, "cockpit ipd ownship trace: NGModel's fake-light materials are recognised by "
+                                        "RTTI, and a pass's ownship-group items are counted");
+      Check(decalMoved && mirrorKept && names,
+            "cockpit ipd ownship: the world's TransparentDecalPass draws the ownship group from the true eye like its "
+            "TransparentPass; a mirror's MirrorTransparentPass keeps DCS's camera; cockpit passes are not the ownship's");
 
       // Observe (the parse hook's entry): only the root, its descendants and known members take the lock; a deep
       // scene graph above the aircraft is truncated, not refused; a released store leaves the group; over the cap

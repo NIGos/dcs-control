@@ -355,6 +355,25 @@ names the path (`depth: path ...`) and, once a second in the dual-camera path, t
 scenarios: `flight_dual_camera` (the acknowledgement every frame, with a 170 ms gap every 300 frames) and
 `flight_no_dual_camera` (Legacy=0 without it: x1 throughout).
 
+**Which camera each part gets (dual camera, F1).** The true eye: the cockpit (G-buffer, TransparentCockpit*, its
+glass and the reflections the glass shader computes there from the cockpit and environment cubes), the cockpit-fixed
+symbology, and with `CockpitTrueIpdOwnship` on the own aircraft's exterior model and every model mounted on it
+(pylons, racks, rails, tanks, pods, stores: DCS's scene graph, `viObjectNode::Parent`) in the world G-buffer, decal,
+TransparentPass and TransparentDecalPass. The navigation, formation, strobe and anti-collision lights are NGModel
+fake-light materials of their model instance, so they move with it. Helmet models anchored to one of DCS's eyes
+(the AH-64D's IHADSS monocle) get that eye's camera, decided only from a same-frame pair of DCS's eyes. DCS's
+camera: the world, the collimated HUD and other eye-relative symbology, the deferred lighting (shading positions of
+moved pixels off by about h), shadows (light space: no eye camera at all), mirrors and MFD sensor views (their own
+cameras), and everything drawn by the Effects system: particles (smoke, vapour, heat, gun smoke, flares) and the
+effect light halos (LightHaloEmitter, landing/taxi light cones). These are particle-system batches
+(`ODCSParticleSystem2`, `PipeSmokeRenderable`), not model instances and with no scene node (RTTI: no viObjectNode
+base), so nothing ties one to the own aircraft; one batch also spans a whole trail, so a per-emitter camera switch
+would cut a trail at the switch. `CockpitGlassEffects` (rain, ice, refraction maps) runs in the frame graph before the
+HMD views and has no per-eye camera. With `CockpitTrueIpdOwnship=0` the exterior airframe and its stores stay at
+DCS's camera: they then agree with each other, but sit at the boosted depth against the cockpit at the sill (the
+seam); turning the option on is what removes it. `CockpitTrueIpdLog` traces which camera each instance got (world
+trace: "true eye" / "DCS's camera", fake lights per instance) and any other item pass that still holds ownship items.
+
 `DepthBoostController` (pure, in `pupil_math.hpp`), once per display time:
 
 - **Target**: from `FixationDecider` (FIXATION_DEPTH.md): in the far state the mode's curve of the far distance, on
