@@ -18,7 +18,8 @@ without those copies, Quad Views composes exactly as without Far depth and its s
 
 ## 1. The curve
 
-For range R along the ray and rendered IPD I (pupil shift's rendered IPD, Depth boost included):
+For range R along the ray and rendered IPD I (pupil shift's rendered IPD, Depth boost included; the layer reads it
+from Depth boost's `BoostOut` record, section 2a step 6):
 
 - natural disparity: `I / R`
 - target disparity: `Dt = (I / Z0) (Z0 / R)^gamma`
@@ -142,8 +143,10 @@ must match exactly once (the build stops otherwise):
 6. A fresh field: both eyes' depth views (cached per texture, dropped 8 frames after their last use, so a released
    generation does not stay alive) and field textures first, then both `FieldMain` dispatches; anything that fails
    stops the warp for both eyes. The inputs: the centre from `jitterPx` when `JITTER_KNOWN`, else the estimate; the
-   rendered IPD from `ChooseRenderedIpd` (the pupil shift layer's push for this display time, else the engine's camera
-   separation from `viewInv`, else the submitted eye poses); each eye's baseline (the push, else the eyes' separation in
+   rendered IPD from `ChooseRenderedIpdWithBoost` (patch 0039; the pupil shift layer's push for this display time, else
+   its Depth boost record `Local\DcsVrDepthBoost_v1` read by `BoostOutReader` (the record of this display time, else the
+   newest one within 100 ms: its `renderedIpdM`), else the engine's camera separation from `viewInv` when it is 50-90 mm
+   times the record's `scale` (1 without a record), else the submitted eye poses); each eye's baseline (the push, else the eyes' separation in
    that eye's frame); the gaze in each eye's frame, or the focus centre without a tracker. A held field: no dispatch,
    the composition reprojects it with `dcsvrReuse`.
 7. Logs: one line at the first frame (the settings) and every 30 s the controller's counts and the engine's pushes and
@@ -391,7 +394,8 @@ the last skip reason (`DisparitySkip`: 1 off, 2 depth, 3 gain), bits 24-31 an up
 - **Pupil shift events and rendered eyes (P9).** The exports `DcsVr_QuadViewsGazeEvent` and
   `DcsVr_QuadViewsRenderedEyes` are not in the layer yet. The layer already reads their stores (`GazeEvents`,
   `SharedRenderedEyes`); until the pupil shift layer fills them it uses Quad Views' saccade flag and gaze-loss blinks,
-  the engine's camera separation or the submitted eye poses for the IPD, and the eyes' separation for the baseline.
+  Depth boost's `BoostOut` record (patch 0039), else the engine's camera separation or the submitted eye poses for the
+  IPD, and the eyes' separation for the baseline.
 - **App settings and UI (P10).**
 - **Live checks:**
   - HUD and glass behaviour in the F-16, F/A-18 and F-4;

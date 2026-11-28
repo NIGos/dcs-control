@@ -23,8 +23,11 @@
 
 #ifdef __cplusplus
 #include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <limits>
+#include <string>
 namespace dcsvr {
 #define DCSVR_OUT(T) T&
 using uint = uint32_t;
@@ -599,6 +602,147 @@ inline float ChooseRenderedIpd(float pushedM, float cameraSeparationM, float boo
     if (cameraSeparationM >= lo && cameraSeparationM <= hi) return cameraSeparationM;
     return locatedM > 0.03f && locatedM < 0.2f ? locatedM : 0.064f;
 }
+
+// ---- The pupil shift layer's Depth boost record (Local\DcsVrDepthBoost_v1) ------------------------------------------
+
+// BoostOut as the pupil shift layer writes it at each xrLocateViews (once per new display time) while its block exists.
+// Canonical definition: native/dcsqvcull/src/dcsvr_perception_shm.h (struct BoostOut, its seqlock and the name rule);
+// only the fields Far depth reads are named here, the layout pinned below against that header's own static_assert.
+// Little-endian, #pragma pack(8), 56 bytes; seq is odd while the writer writes, 0 when never written.
+#pragma pack(push, 8)
+struct BoostOutBlock {
+    uint64_t seq;
+    int64_t displayTime;  // XrTime of the located views the distance was applied to
+    uint32_t flags;       // 1 enabled, 2 applied
+    uint32_t frame;
+    float scale;          // renderedIpdM / baseIpdM (1: nothing applied)
+    float baseIpdM;
+    float renderedIpdM;   // the eye distance of the views returned to DCS (before any pupil shift)
+    float reserved[5];
+};
+#pragma pack(pop)
+static_assert(offsetof(BoostOutBlock, displayTime) == 8 && offsetof(BoostOutBlock, flags) == 16 && offsetof(BoostOutBlock, frame) == 20 &&
+                  offsetof(BoostOutBlock, scale) == 24 && offsetof(BoostOutBlock, baseIpdM) == 28 &&
+                  offsetof(BoostOutBlock, renderedIpdM) == 32 && sizeof(BoostOutBlock) == 56,
+              "BoostOut layout (dcsvr_perception_shm.h)");
+constexpr const wchar_t* BoostOutBlockName = L"Local\\DcsVrDepthBoost_v1";
+constexpr const wchar_t* PerceptionShmSuffixVariable = L"DCSVR_PERCEPTION_SHM_SUFFIX";
+
+// One consistent copy of the block (the canonical header's seqlock_read): false while the writer is busy or when the
+// block was never written.
+inline bool ReadBoostOut(const void* view, BoostOutBlock& out, int attempts = 4) {
+    if (!view) return false;
+    static_assert(sizeof(std::atomic<uint64_t>) == 8 && std::atomic<uint64_t>::is_always_lock_free, "seq");
+    auto& seq = *reinterpret_cast<std::atomic<uint64_t>*>(const_cast<void*>(view));
+    for (int i = 0; i < attempts; ++i) {
+        const uint64_t before = seq.load(std::memory_order_acquire);
+        if (before == 0) return false;
+        if (before & 1u) continue;
+        std::memcpy(&out, view, sizeof(out));
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (seq.load(std::memory_order_relaxed) == before) {
+            out.seq = before;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The block holds only the newest record, and the layer may have located the next display time before Quad Views
+// builds this one's field: the last few records read are kept, and a frame takes the one of its own display time,
+// else the newest one within BoostFreshNs of it (a record that far off describes no current frame).
+struct BoostRecord {
+    int64_t displayTime{0};
+    float scale{1.f};
+    float renderedIpdM{0.f};
+};
+constexpr int64_t BoostFreshNs = 100'000'000;  // 100 ms
+class BoostHistory {
+  public:
+    void Push(const BoostOutBlock& b) {
+        if (b.displayTime == 0) return;
+        for (int i = 0; i < m_count; ++i)
+            if (m_ring[i].displayTime == b.displayTime) {
+                m_ring[i] = Record(b);
+                return;
+            }
+        m_ring[m_next] = Record(b);
+        m_next = (m_next + 1) % Size;
+        m_count = std::min(m_count + 1, Size);
+    }
+    bool Choose(int64_t displayTime, BoostRecord& out) const {
+        const BoostRecord* newest = nullptr;
+        for (int i = 0; i < m_count; ++i) {
+            const BoostRecord& r = m_ring[i];
+            if (r.displayTime == displayTime) {
+                out = r;
+                return true;
+            }
+            const int64_t age = displayTime > r.displayTime ? displayTime - r.displayTime : r.displayTime - displayTime;
+            if (age <= BoostFreshNs && (!newest || r.displayTime > newest->displayTime)) newest = &r;
+        }
+        if (newest) out = *newest;
+        return newest != nullptr;
+    }
+
+  private:
+    static constexpr int Size = 8;
+    static BoostRecord Record(const BoostOutBlock& b) {
+        return {b.displayTime, std::isfinite(b.scale) && b.scale > 0.f ? b.scale : 1.f, std::isfinite(b.renderedIpdM) ? b.renderedIpdM : 0.f};
+    }
+    BoostRecord m_ring[Size]{};
+    int m_next{0}, m_count{0};
+};
+
+// The rendered IPD with the Depth boost record of this display time (nullptr: none, Depth boost off or no pupil shift
+// layer): ChooseRenderedIpd's order, its rendered IPD in place of a push and its scale for the camera-separation window.
+inline float ChooseRenderedIpdWithBoost(float pushedM, const BoostRecord* boost, float cameraSeparationM, float locatedM) {
+    if (pushedM > 0.03f && pushedM < 0.2f) return pushedM;
+    if (!boost) return ChooseRenderedIpd(0.f, cameraSeparationM, 1.f, locatedM);
+    return ChooseRenderedIpd(boost->renderedIpdM, cameraSeparationM, boost->scale, locatedM);
+}
+
+#ifdef _WINDOWS_
+// The reader of Local\DcsVrDepthBoost_v1 plus the session's suffix (DCSVR_PERCEPTION_SHM_SUFFIX, the same rule as the
+// pupil shift layer and the engine's perception_suffix.h: a 64-wchar buffer, empty when unset or too long). Opened
+// read-only once it exists (the layer creates it while Depth boost is enabled), tried again at most once a second;
+// never unmapped while the layer runs.
+class BoostOutReader {
+  public:
+    // Reads the block (when open) into the history; false while it does not exist.
+    bool Poll(BoostHistory& history) {
+        if (!m_view) {
+            const ULONGLONG now = GetTickCount64();
+            if (m_lastTry && now - m_lastTry < 1000) return false;
+            m_lastTry = now;
+            wchar_t suffix[64] = {};
+            const DWORD k = GetEnvironmentVariableW(PerceptionShmSuffixVariable, suffix, 64);
+            if (k == 0 || k >= 64) suffix[0] = 0;
+            std::wstring name = std::wstring(BoostOutBlockName) + suffix;
+            HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
+            if (!h) return false;
+            void* v = MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof(BoostOutBlock));
+            if (!v) {
+                CloseHandle(h);
+                return false;
+            }
+            m_mapping = h;
+            m_view = v;
+        }
+        BoostOutBlock b{};
+        if (ReadBoostOut(m_view, b)) history.Push(b);
+        return true;
+    }
+    bool Open() const {
+        return m_view != nullptr;
+    }
+
+  private:
+    HANDLE m_mapping{};
+    void* m_view{};
+    ULONGLONG m_lastTry{0};
+};
+#endif
 
 // ---- A held field across a short depth gap ------------------------------------------------------------------------
 

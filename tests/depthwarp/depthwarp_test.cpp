@@ -420,6 +420,110 @@ void EpipolarChecks() {
     }
 }
 
+// The rendered IPD from the pupil shift layer's Depth boost record (Local\DcsVrDepthBoost_v1, patch 0039).
+void BoostRecordChecks() {
+    using namespace dcsvr;
+    auto block = [](int64_t time, float base, float scale) {
+        BoostOutBlock b{};
+        b.seq = 2;
+        b.displayTime = time;
+        b.flags = scale != 1.f ? 3u : 1u;
+        b.scale = scale;
+        b.baseIpdM = base;
+        b.renderedIpdM = base * scale;
+        return b;
+    };
+    const float base = 0.0643f, located = 0.0643f;
+    {
+        // Enhanced x1.4 from 64.3 mm: 90.02 mm, just over the unboosted window's 90 mm.
+        BoostHistory h;
+        h.Push(block(100 * Ms, base, 1.4f));
+        BoostRecord r{};
+        const bool got = h.Choose(100 * Ms, r);
+        const float camera = base * 1.4f;
+        Check(got && Near(ChooseRenderedIpdWithBoost(0.f, &r, camera, located), base * 1.4f, 1e-6) &&
+                  Near(ChooseRenderedIpd(0.f, camera, 1.f, located), located, 1e-7),
+              Fmt("BOOST1 Enhanced x1.4 of 64.3 mm: the record's %.2f mm (the old scale-1 order took the located %.1f mm)",
+                  base * 1.4f * 1000.f, located * 1000.f));
+        BoostRecord noIpd = r;
+        noIpd.renderedIpdM = 0.f;
+        Check(Near(ChooseRenderedIpdWithBoost(0.f, &noIpd, camera, located), camera, 1e-7),
+              "BOOST1 x1.4 without a usable rendered IPD: the camera separation passes the window scaled by the record's 1.4");
+    }
+    {
+        BoostHistory h;
+        h.Push(block(200 * Ms, base, 1.5f));
+        BoostRecord r{};
+        const bool got = h.Choose(200 * Ms, r);
+        BoostRecord noIpd = r;
+        noIpd.renderedIpdM = 0.f;
+        Check(got && Near(ChooseRenderedIpdWithBoost(0.f, &r, base * 1.5f, located), base * 1.5f, 1e-6) &&
+                  Near(ChooseRenderedIpdWithBoost(0.f, &noIpd, base * 1.5f, located), base * 1.5f, 1e-7) &&
+                  Near(ChooseRenderedIpdWithBoost(0.f, &noIpd, 0.3f, located), located, 1e-7),
+              "BOOST2 Realistic x1.5 (96.45 mm): accepted from the record and as camera separation; 300 mm still refused");
+    }
+    {
+        BoostHistory h;
+        h.Push(block(1000 * Ms, base, 1.2f));
+        h.Push(block(1011 * Ms, base, 1.3f));
+        BoostRecord r{};
+        const bool newest = h.Choose(1022 * Ms, r) && Near(r.renderedIpdM, base * 1.3f, 1e-7) && r.displayTime == 1011 * Ms;
+        h.Push(block(1022 * Ms, base, 1.4f));
+        const bool exact = h.Choose(1011 * Ms, r) && Near(r.renderedIpdM, base * 1.3f, 1e-7) && Near(r.scale, 1.3f, 1e-7);
+        h.Push(block(1022 * Ms, base, 1.45f));  // the same display time again: replaced, not duplicated
+        const bool replaced = h.Choose(1022 * Ms, r) && Near(r.scale, 1.45f, 1e-7);
+        const bool stale = !h.Choose(1200 * Ms, r) && !h.Choose(800 * Ms, r);
+        Check(newest && exact && replaced && stale,
+              "BOOST3 a mismatched display time takes the newest record within 100 ms, a matching one its own; none older than 100 ms");
+        for (int i = 0; i < 20; ++i) h.Push(block((2000 + 11 * i) * Ms, base, 1.f + 0.01f * i));
+        Check(h.Choose((2000 + 11 * 19) * Ms, r) && Near(r.scale, 1.19f, 1e-6) && !h.Choose(1022 * Ms, r),
+              "BOOST3 the history keeps the last records only");
+    }
+    {
+        // No record: the old order, scale 1.
+        const bool same = Near(ChooseRenderedIpdWithBoost(0.f, nullptr, 0.071f, located), ChooseRenderedIpd(0.f, 0.071f, 1.f, located), 1e-9) &&
+                          Near(ChooseRenderedIpdWithBoost(0.f, nullptr, 0.0902f, located), located, 1e-9) &&
+                          Near(ChooseRenderedIpdWithBoost(0.0712f, nullptr, 0.071f, located), 0.0712f, 1e-9);
+        BoostHistory empty;
+        BoostRecord r{};
+        BoostRecord boosted{100, 1.4f, 0.09f};
+        Check(same && !empty.Choose(100, r) && Near(ChooseRenderedIpdWithBoost(0.0712f, &boosted, 0.071f, located), 0.0712f, 1e-9),
+              "BOOST4 without BoostOut the old order (push, 50-90 mm camera separation, located); a push still comes first");
+    }
+    {
+        // The seqlock read and the named block (with this run's own suffix, never a running DCS's block).
+        BoostOutBlock b = block(5, base, 1.4f), out{};
+        b.seq = 0;
+        const bool never = !ReadBoostOut(&b, out);
+        b.seq = 7;
+        const bool busy = !ReadBoostOut(&b, out);
+        b.seq = 8;
+        const bool read = ReadBoostOut(&b, out) && out.seq == 8 && out.displayTime == 5 && Near(out.renderedIpdM, base * 1.4f, 1e-7);
+        Check(never && busy && read && !ReadBoostOut(nullptr, out), "BOOST5 seqlock read: never written and mid-write refused, a stable copy kept");
+
+        const std::wstring suffix = L"_depthwarp_test_" + std::to_wstring(GetCurrentProcessId());
+        SetEnvironmentVariableW(PerceptionShmSuffixVariable, suffix.c_str());
+        BoostOutReader absent;
+        BoostHistory h;
+        const bool none = !absent.Poll(h) && !absent.Open();
+        const std::wstring name = std::wstring(BoostOutBlockName) + suffix;
+        HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(BoostOutBlock), name.c_str());
+        auto* view = mapping ? static_cast<BoostOutBlock*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(BoostOutBlock))) : nullptr;
+        bool opened = false, chosen = false;
+        if (view) {
+            *view = block(300 * Ms, base, 1.4f);
+            BoostOutReader reader;
+            BoostRecord r{};
+            opened = reader.Poll(h) && reader.Open();
+            chosen = h.Choose(300 * Ms, r) && Near(r.renderedIpdM, base * 1.4f, 1e-7) && Near(r.scale, 1.4f, 1e-7);
+            UnmapViewOfFile(view);
+        }
+        if (mapping) CloseHandle(mapping);
+        SetEnvironmentVariableW(PerceptionShmSuffixVariable, nullptr);
+        Check(none && opened && chosen, "BOOST5 BoostOutReader: no block without the layer; opens Local\\DcsVrDepthBoost_v1 plus the suffix and reads it");
+    }
+}
+
 void ControllerChecks() {
     using namespace dcsvr;
     DisparitySettings s;
@@ -580,6 +684,7 @@ void ControllerChecks() {
     Check(Near(ChooseRenderedIpd(0.0712f, 0.064f, 1.f, 0.063f), 0.0712f, 1e-7) && Near(ChooseRenderedIpd(0.f, 0.071f, 1.1f, 0.063f), 0.071f, 1e-7) &&
               Near(ChooseRenderedIpd(0.f, 0.3f, 1.f, 0.063f), 0.063f, 1e-7),
           "M7 rendered IPD: pupil shift's push, else a plausible camera separation, else the located views");
+    BoostRecordChecks();
 }
 
 // ---- D3D11 -------------------------------------------------------------------------------------------------------
