@@ -8,7 +8,7 @@ namespace DcsVr.Core;
 public sealed record GpuAdapter(string Name, string Vendor, string? Driver);
 
 /// <summary>
-/// The PC's graphics adapters, read once from the display class in the registry (no GPU API is loaded). DLSS 5,
+/// The PC's graphics adapters present now, read once from the display class in the registry (no GPU API is loaded). DLSS 5,
 /// Foveated Super Resolution and NVIDIA optical-flow frame generation need an NVIDIA RTX card; FidelityFX frame
 /// generation runs on any of them. Virtual adapters (remote desktop, TeamViewer, Parsec) are left out.
 /// </summary>
@@ -46,25 +46,86 @@ public static partial class GpuInfo
 
     private static IReadOnlyList<GpuAdapter> ReadRegistry()
     {
-        var adapters = new List<GpuAdapter>();
         try
         {
-            using var display = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
-            foreach (var name in display?.GetSubKeyNames().Where(k => k.Length == 4 && k.All(char.IsDigit)) ?? [])
-            {
-                using var key = display!.OpenSubKey(name);
-                if (key?.GetValue("DriverDesc") is not string description) continue;
-                var device = key.GetValue("MatchingDeviceId") as string ?? "";
-                var vendor = VendorRegex().Match(device) is { Success: true } m ? m.Groups[1].Value.ToUpperInvariant() switch
-                {
-                    "10DE" => "NVIDIA", "1002" or "1022" => "AMD", "8086" => "Intel", _ => "Other"
-                } : "Other";
-                // Only real PCI adapters: virtual displays (remote desktop, TeamViewer, Parsec, IddCx) have no PCI vendor.
-                if (vendor == "Other" && !device.StartsWith("pci", StringComparison.OrdinalIgnoreCase)) continue;
-                adapters.Add(new(description.Trim(), vendor, key.GetValue("DriverVersion") as string));
-            }
+            using var display = Registry.LocalMachine.OpenSubKey(DisplayClass);
+            return ReadAdapters(display, PresentDisplayDrivers());
         }
-        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return []; }
+    }
+
+    private const string DisplayClass = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
+    /// <summary>The adapters of the display class key <paramref name="display"/> (its 0000, 0001, ... subkeys). Windows
+    /// keeps the subkey of a card that was removed (a PC moved from NVIDIA to AMD still lists the NVIDIA card), so only
+    /// the subkeys named in <paramref name="present"/> count: the "{class}\NNNN" driver keys of the display devices
+    /// present now (<see cref="PresentDisplayDrivers"/>). Null: presence unknown, every subkey counts.</summary>
+    internal static IReadOnlyList<GpuAdapter> ReadAdapters(RegistryKey? display, IReadOnlySet<string>? present)
+    {
+        var adapters = new List<GpuAdapter>();
+        foreach (var name in display?.GetSubKeyNames().Where(k => k.Length == 4 && k.All(char.IsDigit)) ?? [])
+        {
+            if (present is not null && !present.Contains(name)) continue;
+            using var key = display!.OpenSubKey(name);
+            if (key?.GetValue("DriverDesc") is not string description) continue;
+            var device = key.GetValue("MatchingDeviceId") as string ?? "";
+            var vendor = VendorRegex().Match(device) is { Success: true } m ? m.Groups[1].Value.ToUpperInvariant() switch
+            {
+                "10DE" => "NVIDIA", "1002" or "1022" => "AMD", "8086" => "Intel", _ => "Other"
+            } : "Other";
+            // Only real PCI adapters: virtual displays (remote desktop, TeamViewer, Parsec, IddCx) have no PCI vendor.
+            if (vendor == "Other" && !device.StartsWith("pci", StringComparison.OrdinalIgnoreCase)) continue;
+            adapters.Add(new(description.Trim(), vendor, key.GetValue("DriverVersion") as string));
+        }
         return adapters;
     }
+
+    /// <summary>The display-class driver subkeys ("0000", ...) of the display devices present now (SetupAPI, present
+    /// devices only; no GPU API is loaded), or null when they cannot be listed.</summary>
+    private static HashSet<string>? PresentDisplayDrivers()
+    {
+        var display = new Guid("4d36e968-e325-11ce-bfc1-08002be10318");
+        var set = SetupDiGetClassDevsW(ref display, IntPtr.Zero, IntPtr.Zero, DigcfPresent);
+        if (set == IntPtr.Zero || set == new IntPtr(-1)) return null;
+        try
+        {
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var buffer = new byte[1024];
+            for (uint i = 0; ; i++)
+            {
+                var data = new SpDevinfoData { CbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<SpDevinfoData>() };
+                if (!SetupDiEnumDeviceInfo(set, i, ref data)) break;
+                // SPDRP_DRIVER: "{4d36e968-...}\0001", the device's subkey of the display class.
+                if (!SetupDiGetDeviceRegistryPropertyW(set, ref data, SpdrpDriver, out _, buffer, (uint)buffer.Length, out var size) || size < 4) continue;
+                var driver = System.Text.Encoding.Unicode.GetString(buffer, 0, (int)size).TrimEnd('\0');
+                if (driver.LastIndexOf('\\') is var slash and >= 0) found.Add(driver[(slash + 1)..]);
+            }
+            return found;
+        }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+
+    private const uint DigcfPresent = 0x2, SpdrpDriver = 0x9;
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct SpDevinfoData { public uint CbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved; }
+    [System.Runtime.InteropServices.DllImport("setupapi.dll", SetLastError = true)]
+    private static extern IntPtr SetupDiGetClassDevsW(ref Guid classGuid, IntPtr enumerator, IntPtr parent, uint flags);
+    [System.Runtime.InteropServices.DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiEnumDeviceInfo(IntPtr set, uint index, ref SpDevinfoData data);
+    [System.Runtime.InteropServices.DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiGetDeviceRegistryPropertyW(IntPtr set, ref SpDevinfoData data, uint property, out uint type, byte[] buffer, uint size, out uint required);
+    [System.Runtime.InteropServices.DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+}
+
+/// <summary>The PC's CPU maker, for the options that work on one only (the AMD low-power pacer: MONITORX/MWAITX).</summary>
+public static class CpuInfo
+{
+    private static readonly Lazy<string?> Vendor = new(() =>
+    {
+        try { using var cpu = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"); return cpu?.GetValue("VendorIdentifier") as string; }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return null; }
+    });
+    /// <summary>True on an AMD CPU, false on another, null when unknown (nothing is greyed out then). Replaceable for tests.</summary>
+    public static Func<bool?> IsAmd { get; set; } = () => Vendor.Value is { } v ? v.Trim() == "AuthenticAMD" : null;
 }

@@ -1992,6 +1992,26 @@ Test("Pupil shift is deployed first in the layer chain with its ini, only for ey
     Require(ProfileValidation.Validate(on with { EngineOptimizations = true, PupilShiftToggleKey = "120:3" }).Any(i => i.Code == "pupil-hotkey"));
     Require(!ProfileValidation.Validate(on with { PupilShift = false, EngineOptimizations = true, PupilShiftToggleKey = NeuralHotkeys.EngineDefault }).Any(i => i.Code == "hotkey-conflict"));
 });
+Test("GPU detection counts only the graphics cards present now, not a removed one Windows still lists", () =>
+{
+    // A fake display class: the NVIDIA card this PC had before (its subkey stays), the AMD card now, a virtual display.
+    var keyPath = @"Software\DcsControlTests\display-" + Guid.NewGuid().ToString("N");
+    using (var display = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(keyPath))
+        try
+        {
+            void Adapter(string sub, string name, string device) { using var k = display.CreateSubKey(sub); k.SetValue("DriverDesc", name); k.SetValue("MatchingDeviceId", device); k.SetValue("DriverVersion", "1.0"); }
+            Adapter("0000", "NVIDIA GeForce RTX 3080", @"pci\ven_10de&dev_2206");
+            Adapter("0001", "AMD Radeon RX 7900 XTX", @"pci\ven_1002&dev_744c");
+            Adapter("0002", "Parsec Virtual Display Adapter", @"root\parsecvda");
+            using (display.CreateSubKey("Properties")) { }
+            var present = GpuInfo.ReadAdapters(display, new HashSet<string>(["0001", "0002"]));
+            Require(present is [{ Name: "AMD Radeon RX 7900 XTX", Vendor: "AMD" }] && EngineOptimizations.AmdOnly(present), "the removed NVIDIA card does not count: " + string.Join(", ", present));
+            var unknown = GpuInfo.ReadAdapters(display, null);
+            Require(unknown.Count == 2 && !EngineOptimizations.AmdOnly(unknown), "presence unknown: every real adapter counts, as before");
+            Require(GpuInfo.ReadAdapters(null, null).Count == 0, "no display class");
+        }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(keyPath, false); }
+});
 Test("Other environments: AMD/Intel graphics, OpenBeta Saved Games, 3× at 72 Hz, small CPUs, short profile names", () =>
 {
     // NVIDIA-only processing on an AMD or Intel card is refused with what to choose instead; FidelityFX is fine.
