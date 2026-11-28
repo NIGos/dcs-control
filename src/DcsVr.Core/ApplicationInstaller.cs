@@ -345,7 +345,8 @@ public sealed class ApplicationInstaller(string destination)
     {
         // The app as it is named now and as it was named before (DCS VR Control).
         var processes = Process.GetProcessesByName("DcsControl").Concat(Process.GetProcessesByName("DcsVrControl")).ToArray();
-        try { if (processes.Length > 0) throw new InvalidOperationException("Close DCS Control before installing or uninstalling it."); }
+        // One that exited but is still listed (another program holds a handle to it, as with DCS in GitHub #49) is closed.
+        try { if (processes.Any(p => !DcsProcess.HasExited(p))) throw new InvalidOperationException("Close DCS Control before installing or uninstalling it."); }
         finally { foreach (var p in processes) p.Dispose(); }
         // The CPU Boost helper (DcsVr.Cli from this installation) runs until DCS exits and holds its files open. The
         // installer itself is a DcsVr.Cli too, possibly from this folder: it never counts.
@@ -354,7 +355,7 @@ public sealed class ApplicationInstaller(string destination)
         {
             foreach (var helper in helpers)
             {
-                if (helper.Id == Environment.ProcessId) continue;
+                if (helper.Id == Environment.ProcessId || DcsProcess.HasExited(helper)) continue;
                 // QueryFullProcessImageName reads an elevated helper too (MainModule is refused); a helper whose path
                 // cannot be read at all may be this installation's, so it blocks as well.
                 var image = SystemPaths.ProcessImagePath(helper.Id);

@@ -192,13 +192,15 @@ std::wstring LogTail(size_t maxBytes, bool lastLineOnly) {
     return line;
 }
 
+// A process that has exited stays listed, with no threads, while another program keeps a handle to it (OpenKneeboard
+// holds DCS's, GitHub #49): that one is not running.
 bool Running(const wchar_t* name) {
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return false;
     PROCESSENTRY32W entry{sizeof(entry)};
     bool found = false;
     for (BOOL more = Process32FirstW(snapshot, &entry); more && !found; more = Process32NextW(snapshot, &entry))
-        found = entry.th32ProcessID != GetCurrentProcessId() && _wcsicmp(entry.szExeFile, name) == 0;
+        found = entry.th32ProcessID != GetCurrentProcessId() && entry.cntThreads > 0 && _wcsicmp(entry.szExeFile, name) == 0;
     CloseHandle(snapshot);
     return found;
 }

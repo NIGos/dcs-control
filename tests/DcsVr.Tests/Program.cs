@@ -1319,6 +1319,104 @@ Test("A stuck DCS is counted on the app's own clock, not by how often the page a
     }
     finally { DcsProcess.Provider = running; DcsProcess.HealthProvider = health; }
 });
+Test("A DCS that has exited but is still listed (OpenKneeboard holds a handle to it, GitHub #49) is not running", () =>
+{
+    var (source, provider, health, ender) = (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider, DcsProcess.Ender);
+    try
+    {
+        // The real readers, over a fake process list.
+        DcsProcess.Provider = DcsProcess.ReadRunning; DcsProcess.HealthProvider = DcsProcess.ReadHealth; DcsProcess.Ender = DcsProcess.EndProcesses;
+        int session; using (var self = Process.GetCurrentProcess()) session = self.SessionId;
+        var gameWindow = new DcsWindow("DCS", "Digital Combat Simulator", true);
+        FakeDcsEntry[] list = [];
+        DcsProcess.Source = () => list;
+        // The reporter's case: DCS exited, the entry stays (no threads, no window, exit code set).
+        var zombie = new FakeDcsEntry(4242, session, exited: true);
+        list = [zombie];
+        Require(!DcsProcess.AnyRunning() && !DcsProcess.AnyRunningHere() && DcsProcess.Running().Count == 0, "an exited DCS is not running");
+        Require(DcsProcess.Health() == DcsHealth.NotRunning && zombie.WindowReads == 0, "nor read as a DCS with no window");
+        Require(zombie.Disposed == 4, "the listing is disposed after every reading");
+        using (var watch = new DcsStuckWatch(Timeout.InfiniteTimeSpan, () => DateTimeOffset.UnixEpoch))
+            Require(watch.Read() is null && watch.Last is null, "the stuck watch never offers it");
+        Require(new DcsStuckTracker().Update(DcsHealth.NotRunning, DateTimeOffset.UnixEpoch) is null);
+        // End DCS on it (the page offered it just before DCS exited): nothing is killed, and it is said plainly.
+        var result = DcsProcess.EndStuck();
+        Require(result is { Ended: 0, Denied: 0, Lingering: 0, Exited: 1, OnlyExited: true } && zombie.Kills == 0, "End DCS does not try to end an exited DCS");
+        Require(DcsProcess.EndFailure(result!, DcsProcess.AnyRunningHere()) is null && DcsProcess.EndedMessage(result!).Contains("already exited", StringComparison.Ordinal), "and reports that DCS had already exited");
+        var output = new StringWriter();
+        Require(DcsProcess.EndFromCommand(output) == DcsProcess.EndedCode && output.ToString().Contains("already exited: 1", StringComparison.Ordinal), "the elevated command says the same");
+        Require(DcsProcess.EndedMessage(new(1, 0, 0)) == "DCS ended.", "a real end is said as before");
+        // A live DCS with no window (what ending it from Task Manager's app list leaves, GitHub #21) is still offered.
+        var noWindow = new FakeDcsEntry(4243, session);
+        list = [noWindow];
+        Require(DcsProcess.AnyRunning() && DcsProcess.Health() == DcsHealth.NoWindow, "a live DCS with no window is still seen");
+        var ended = DcsProcess.EndStuck();
+        Require(ended is { Ended: 1, Exited: 0 } && noWindow.Kills == 1 && DcsProcess.EndedMessage(ended!) == "DCS ended.", "and ended");
+        // Next to an exited one (the last flight's), the new DCS is the one read.
+        list = [new FakeDcsEntry(4242, session, exited: true), new FakeDcsEntry(4244, session, window: gameWindow)];
+        Require(DcsProcess.Running().Single().Pid == 4244 && DcsProcess.Health() == DcsHealth.Healthy, "the flying DCS next to an exited one is healthy");
+        list = [new FakeDcsEntry(4242, session, exited: true), new FakeDcsEntry(4245, session)];
+        Require(DcsProcess.Health() == DcsHealth.NoWindow, "and a stuck one next to it still stuck");
+        // A crash window (GitHub #21) is still told apart, also next to an exited DCS.
+        var crashed = new FakeDcsEntry(4246, session, window: new("#32770", "DCS Crash", true));
+        list = [new FakeDcsEntry(4242, session, exited: true), crashed];
+        Require(DcsProcess.AnyRunning() && DcsProcess.Health() == DcsHealth.Crashed, "a crash window is still a crash");
+        // A DCS Windows refuses to end is counted as before; one that cannot be read at all counts as running (session -1).
+        list = [new FakeDcsEntry(4247, session, refuse: true)];
+        Require(DcsProcess.EndAll() is { Denied: 1, Ended: 0, Exited: 0 }, "a refusal is still a refusal");
+        list = [new FakeDcsEntry(4248, -1)];
+        Require(DcsProcess.AnyRunning() && DcsProcess.Health() == DcsHealth.Healthy, "an unreadable DCS is running but not judged");
+        list = [];
+        Require(!DcsProcess.AnyRunning() && DcsProcess.Health() == DcsHealth.NotRunning);
+    }
+    finally { DcsProcess.Source = source; DcsProcess.Provider = provider; DcsProcess.HealthProvider = health; DcsProcess.Ender = ender; }
+    // The real check on a real process opened as the app opens DCS (found by id, not started by it), read before and
+    // after it exits while a handle to it stays open, as OpenKneeboard keeps one to DCS.
+    using var child = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c set /p line=") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true })!;
+    using var found = Process.GetProcessById(child.Id);
+    Require(!DcsProcess.HasExited(found), "a running process does not read as exited");
+    child.StandardInput.Close(); Require(child.WaitForExit(10000), "the child exits");
+    Require(DcsProcess.HasExited(found), "an exited process whose handle is still open reads as exited");
+});
+Test("ReShade or another dxgi/d3d11 proxy in DCS's bin is found and named (GitHub #50)", () =>
+{
+    var bin = Path.Combine(root, "graphics-addons/bin"); Directory.CreateDirectory(bin);
+    (string?, string?) Product(string path) => Path.GetFileName(path) switch
+    {
+        "dxgi.dll" when File.ReadAllText(path) == "reshade" => ("ReShade", "6.8.0.2155"),
+        "dxgi.dll" or "dxgi2.dll" => ("Some Overlay", "1.2"),
+        _ => (null, null)
+    };
+    Require(GraphicsAddons.Detect(bin, product: Product) is null, "a stock bin has none");
+    Require(GraphicsAddons.Detect(Path.Combine(root, "graphics-addons/missing"), product: Product) is null, "no folder, none");
+    // ReShade installed by its setup as dxgi.dll, with its config and shaders.
+    File.WriteAllText(Path.Combine(bin, "dxgi.dll"), "reshade"); File.WriteAllText(Path.Combine(bin, "ReShade.ini"), "");
+    Directory.CreateDirectory(Path.Combine(bin, "reshade-shaders"));
+    var found = GraphicsAddons.Detect(bin, product: Product);
+    Require(found is { IsReShade: true, Version: "6.8.0.2155" } && found.Files.SequenceEqual(["dxgi.dll", "ReShade.ini", "reshade-shaders"]), "ReShade as dxgi.dll");
+    var text = GraphicsAddons.Describe(found!);
+    Require(text.StartsWith("ReShade 6.8.0.2155 is in DCS's bin folder (dxgi.dll, ReShade.ini, reshade-shaders).", StringComparison.Ordinal) && text.Contains("only part of the image", StringComparison.Ordinal), "named with what is supported");
+    // This app's own DLSS 5 loader as dxgi.dll is not a third-party proxy; ReShade chained behind it as dxgi2.dll is.
+    File.WriteAllText(Path.Combine(bin, "dxgi.dll"), "cheeky"); File.WriteAllText(Path.Combine(bin, "dxgi2.dll"), "reshade");
+    found = GraphicsAddons.Detect(bin, isOurs: p => Path.GetFileName(p) is "dxgi.dll" or "dxgi2.dll", product: p => Path.GetFileName(p) == "dxgi2.dll" ? ("ReShade", "6.7.3") : (null, null));
+    Require(found is { IsReShade: true, Version: "6.7.3" } && found.Files[0] == "dxgi2.dll" && !found.Files.Contains("dxgi.dll"), "our loader left out, the chained one kept");
+    // ReShade as d3d11.dll, found by its add-ons too.
+    foreach (var f in new[] { "dxgi.dll", "dxgi2.dll", "ReShade.ini" }) File.Delete(Path.Combine(bin, f));
+    Directory.Delete(Path.Combine(bin, "reshade-shaders"));
+    File.WriteAllText(Path.Combine(bin, "d3d11.dll"), ""); File.WriteAllText(Path.Combine(bin, "Generic Depth.addon64"), "");
+    found = GraphicsAddons.Detect(bin, product: Product);
+    Require(found is { IsReShade: true } && found.Files.SequenceEqual(["d3d11.dll", "Generic Depth.addon64"]), "ReShade as d3d11.dll with an add-on");
+    // Another proxy: named by its version information, said the same way.
+    File.Delete(Path.Combine(bin, "d3d11.dll")); File.Delete(Path.Combine(bin, "Generic Depth.addon64"));
+    File.WriteAllText(Path.Combine(bin, "dxgi.dll"), "overlay");
+    found = GraphicsAddons.Detect(bin, product: Product);
+    Require(found is { IsReShade: false, Name: "Some Overlay", Version: "1.2" } && GraphicsAddons.Describe(found).StartsWith("Some Overlay 1.2 is in DCS's bin folder (dxgi.dll).", StringComparison.Ordinal), "another dxgi proxy");
+    Require(GraphicsAddons.Detect(bin, isOurs: _ => true, product: Product) is null, "only our loader: nothing to say");
+    // ReShade's files left without its DLL: said, with a note that it probably does not load.
+    File.Delete(Path.Combine(bin, "dxgi.dll")); File.WriteAllText(Path.Combine(bin, "ReShade.log"), "");
+    found = GraphicsAddons.Detect(bin, product: Product);
+    Require(found is { IsReShade: true } && GraphicsAddons.Describe(found).Contains("probably does not load", StringComparison.Ordinal), "leftover ReShade files");
+});
 Test("The draft is kept across restarts and a damaged file is ignored", () =>
 {
     var store = new DraftStore(Path.Combine(root, "draft-store"));
