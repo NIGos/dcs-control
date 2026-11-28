@@ -3215,6 +3215,10 @@ namespace openxr_api_layer {
             return out.good();
         }
 
+        // DCSVR Far depth: the pupil shift layer's Depth boost records, read at each field build (dcsvrBuildFields).
+        dcsvr::BoostOutReader m_dcsvrBoostReader;
+        dcsvr::BoostHistory m_dcsvrBoostHistory;
+
         // DCSVR Far depth: FieldMain for both eyes (dcsvr_depthwarp_cs.hlsl) from this frame's projection and depth
         // viewport, the unjittered centre (the engine's jitterPx, else the estimate against Quad Views' focus frustum),
         // the rendered IPD and each eye's baseline, the gaze in each eye's frame (the focus centre without one) and the
@@ -3227,8 +3231,10 @@ namespace openxr_api_layer {
                               const dcsvr::Quat (&eyes)[xr::StereoView::Count],
                               const dcsvr::TanFov (&focus)[xr::StereoView::Count],
                               const dcsvr::GazeSample& gaze) {
-            // The rendered IPD in dcsvr::ChooseRenderedIpd's order: the pupil shift layer's push for this display time,
-            // else the engine's camera separation, else the eye poses DCS submitted.
+            // The rendered IPD in dcsvr::ChooseRenderedIpdWithBoost's order: the pupil shift layer's push for this
+            // display time, else its Depth boost record (Local\DcsVrDepthBoost_v1: this display time's, else the newest
+            // fresh one), else the engine's camera separation (50-90 mm times the record's scale, 1 without one), else
+            // the eye poses DCS submitted.
             const XrVector3f& left = proj->views[xr::StereoView::Left].pose.position;
             const XrVector3f& right = proj->views[xr::StereoView::Right].pose.position;
             const float between[3] = {right.x - left.x, right.y - left.y, right.z - left.z};
@@ -3244,7 +3250,14 @@ namespace openxr_api_layer {
             }
             const dcsvr::RenderedEyes pushed = dcsvr::SharedRenderedEyes().Load();
             const bool pushedNow = pushed.displayTime != 0 && pushed.displayTime == displayTime;
-            const float ipd = dcsvr::ChooseRenderedIpd(pushedNow ? pushed.ipdM : 0.f, camera, 1.f, located);
+            const bool boostWasOpen = m_dcsvrBoostReader.Open();
+            m_dcsvrBoostReader.Poll(m_dcsvrBoostHistory);
+            if (!boostWasOpen && m_dcsvrBoostReader.Open()) {
+                Log("DCSVR Far depth: rendered IPD from the Depth boost record (Local\\DcsVrDepthBoost_v1)\n");
+            }
+            dcsvr::BoostRecord boost{};
+            const bool boostNow = m_dcsvrBoostHistory.Choose(displayTime, boost);
+            const float ipd = dcsvr::ChooseRenderedIpdWithBoost(pushedNow ? pushed.ipdM : 0.f, boostNow ? &boost : nullptr, camera, located);
 
             // The overlay coverage of both eyes first (CoverageMain), counted into one buffer for the diagnostics.
             const bool covered = coverage[xr::StereoView::Left].use && coverage[xr::StereoView::Right].use;
