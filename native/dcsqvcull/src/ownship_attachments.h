@@ -210,16 +210,84 @@ bool ReadAncestry(void* instance, Ancestry* result) {
   }
 }
 
-// Parse thread: one model instance's observation for the watched root. The root publishes its node; another model
-// is recorded only when the root's node is among its parents or its key was recorded as a member before.
 // Every class of DCS 2.9.32 that derives from both viObjectNode and Graphics::ModelInstance has the ModelInstance base
 // 48 bytes after the viObjectNode one (RTTI of edObjects, Terrain, Transport, Weapons, WeaponsBase, WeaponBlocks,
 // Visualizer and animator_logic: lLandObject, viMovingObject, woCar, wMissileOnPilon, ... at 0 / 48;
 // CrewMemberAttachmentNode at 152 / 200). A root whose class has no readable RTTI takes its node from that layout: it
 // is used only as the value children's RTTI-checked parent chains must contain, so a wrong guess matches nothing.
 constexpr ptrdiff_t kNodeToModel = 48;
+bool ReadVt(const void* instance, const void** vt) {
+  __try {
+    *vt = *static_cast<void* const*>(instance);
+    return *vt != nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+// Diagnostics (CockpitTrueIpdLog): the airframe's instance and its scene-graph chain, and for up to kProbes model
+// instances the render thread names (other models near the eyes) their instance, vtable, viObjectNode adjustment and
+// full parent chain with each parent's vtable. Filled by the parse threads, read under g_diagLock.
+constexpr int kProbes = 8;
+struct Diag {
+  const void* key = nullptr;
+  const void* inst = nullptr;
+  const void* vt = nullptr;
+  ptrdiff_t adj = kNoNode;
+  const void* node = nullptr;
+  const void* parents[kMaxParents] = {};
+  const void* parentVt[kMaxParents] = {};
+  int count = 0;
+  bool chainOk = false;  // the parent walk ended normally (null parent or depth limit), no fault
+  uint64_t epoch = 0;
+};
+SRWLOCK g_diagLock = SRWLOCK_INIT;
+std::atomic<bool> g_diagOn{false};
+std::atomic<const void*> g_probeKeys[kProbes] = {};
+Diag g_probeOut[kProbes];
+Diag g_rootDiag;
+void ChainOf(const void* node, Diag* d) {
+  auto parent = g_parent.load(std::memory_order_relaxed);
+  d->node = node;
+  d->count = 0;
+  d->chainOk = false;
+  if (!parent || !node) return;
+  __try {
+    for (const void* p = parent(node); p && d->count < static_cast<int>(kMaxParents); p = parent(p)) {
+      d->parents[d->count] = p;
+      d->parentVt[d->count] = *static_cast<void* const*>(p);
+      ++d->count;
+    }
+    d->chainOk = true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+void DiagObserve(uint64_t epoch, const void* root, const void* key, void* instance) {
+  if (!g_diagOn.load(std::memory_order_relaxed)) return;
+  int slot = -1;
+  if (key != root)
+    for (int i = 0; i < kProbes; ++i)
+      if (g_probeKeys[i].load(std::memory_order_relaxed) == key) slot = i;
+  if (key != root && slot < 0) return;
+  Diag d;
+  d.key = key;
+  d.inst = instance;
+  d.epoch = epoch;
+  if (!ReadVt(instance, &d.vt)) return;
+  d.adj = NodeAdjustment(static_cast<void* const*>(d.vt));
+  const void* node = d.adj != kNoNode ? static_cast<const uint8_t*>(instance) + d.adj
+                                      : static_cast<const uint8_t*>(instance) - kNodeToModel;
+  ChainOf(node, &d);
+  AcquireSRWLockExclusive(&g_diagLock);
+  if (key == root) g_rootDiag = d;
+  else g_probeOut[slot] = d;
+  ReleaseSRWLockExclusive(&g_diagLock);
+}
+
+// Parse thread: one model instance's observation for the watched root. The root publishes its node; another model
+// is recorded only when the root's node is among its parents or its key was recorded as a member before.
 void Observe(uint64_t epoch, const void* root, const void* key, void* instance) {
   if (!root || !key || !instance) return;
+  DiagObserve(epoch, root, key, instance);
   Ancestry a;
   if (!ReadAncestry(instance, &a)) {
     if (key != root) return;

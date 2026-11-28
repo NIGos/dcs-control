@@ -3696,6 +3696,7 @@ void ResetOwnship() {
   InitOwnVtbl();
 }
 
+void OwnNearDiagLog();  // (after ModRva)
 // Other model instances near the eyes in view 0's world vector (locked): whether stores, pylons and pods are models of
 // their own (they then join the group through the scene graph) or items of the airframe's instance (then they already
 // follow it). Counted from this frame's left eye (view 0's world pass follows its cockpit upload), within kOwnNearDist.
@@ -3739,8 +3740,13 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   g_ownItemsLast.store(own, std::memory_order_relaxed);
   if (static_cast<uint32_t>(nn) > g_ownNearMax.load(std::memory_order_relaxed))
     g_ownNearMax.store(static_cast<uint32_t>(nn), std::memory_order_relaxed);
+  // The scene-graph diagnostics: the parse threads fill the probes for these keys (logged by OwnNearDiagLog).
+  ownattach::g_diagOn.store(g_logLeft.load(std::memory_order_relaxed) > 0, std::memory_order_relaxed);
+  for (int k = 0; k < ownattach::kProbes; ++k)
+    ownattach::g_probeKeys[k].store(k < nn ? nearInst[k].key : nullptr, std::memory_order_relaxed);
   if (g_logLeft.load(std::memory_order_relaxed) > 0 && g_ownNearTraced < 12) {
     ++g_ownNearTraced;
+    if (g_ownNearTraced % 4 == 0) OwnNearDiagLog();
     std::string list;
     for (int k = 0; k < nn && k < 16; ++k) {
       char path[96] = "?";
@@ -4293,6 +4299,58 @@ void ModRva(const void* p, char* out, size_t n) {
              static_cast<unsigned long long>(static_cast<const uint8_t*>(p) - reinterpret_cast<const uint8_t*>(m)));
   } else {
     snprintf(out, n, "%p", p);
+  }
+}
+// CockpitTrueIpdLog: the airframe's and the nearby models' scene-graph data from the parse threads (ownattach::Diag):
+// class (RTTI or module+RVA), viObjectNode adjustment, the node used, each parent with its vtable, and each parent's
+// offset from the airframe's instance (a small one names the airframe's real node layout).
+const char* RttiOfVt(const void* vt) {
+  __try {
+    auto* const* v = static_cast<void* const*>(vt);
+    const auto* col = static_cast<const sigscan::Col*>(v[-1]);
+    if (!col || col->signature != 1) return nullptr;
+    const auto* image = reinterpret_cast<const uint8_t*>(col) - col->self;
+    if (!sigscan::InImage(image, col, sizeof(*col))) return nullptr;
+    const char* name = reinterpret_cast<const char*>(image + col->typeDescriptor + 16);
+    if (!sigscan::InImage(image, name, 8)) return nullptr;
+    return name;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return nullptr;
+  }
+}
+std::string DiagText(const ownattach::Diag& d, const void* rootInst) {
+  char b[512], vt[96];
+  ModRva(d.vt, vt, sizeof(vt));
+  const char* rn = d.vt ? RttiOfVt(d.vt) : nullptr;
+  snprintf(b, sizeof(b), "inst %p vt %s class %s viObjectNode adj %s%lld node %p chain (%s, %d):", d.inst, vt,
+           rn ? rn : "(no RTTI)", d.adj == ownattach::kNoNode ? "none, layout " : "",
+           static_cast<long long>(d.adj == ownattach::kNoNode ? -ownattach::kNodeToModel : d.adj), d.node,
+           d.chainOk ? "ok" : "fault", d.count);
+  std::string s = b;
+  for (int i = 0; i < d.count; ++i) {
+    char pv[96];
+    ModRva(d.parentVt[i], pv, sizeof(pv));
+    const char* pn = RttiOfVt(d.parentVt[i]);
+    snprintf(b, sizeof(b), " [%p %s %s, airframe inst %+lld]", d.parents[i], pv, pn ? pn : "-",
+             static_cast<long long>(static_cast<const uint8_t*>(d.parents[i]) - static_cast<const uint8_t*>(rootInst)));
+    s += b;
+  }
+  return s;
+}
+void OwnNearDiagLog() {
+  ownattach::Diag root, probes[ownattach::kProbes];
+  AcquireSRWLockShared(&ownattach::g_diagLock);
+  root = ownattach::g_rootDiag;
+  for (int i = 0; i < ownattach::kProbes; ++i) probes[i] = ownattach::g_probeOut[i];
+  ReleaseSRWLockShared(&ownattach::g_diagLock);
+  const std::string rt = DiagText(root, root.inst);
+  for (size_t at = 0; at < rt.size(); at += 340)
+    TraceLine("ownship graph: airframe key %p%s %s", root.key, at ? " (cont.)" : "", rt.substr(at, 340).c_str());
+  for (int i = 0; i < ownattach::kProbes; ++i) {
+    if (!probes[i].key) continue;
+    const std::string t = DiagText(probes[i], root.inst);
+    for (size_t at = 0; at < t.size(); at += 340)
+      TraceLine("ownship graph: near key %p%s %s", probes[i].key, at ? " (cont.)" : "", t.substr(at, 340).c_str());
   }
 }
 // NGModel's fake-light materials (FakeOmniLightsMaterialMT, FakeSpotLightsMaterialMT and their animated forms,
