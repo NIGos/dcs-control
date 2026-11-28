@@ -475,6 +475,29 @@ struct D3D12CockpitMaskView {
     std::array<float, 4> fov_tan{};
 };
 
+// DCS Control (0132): with Pupil shift on, the pupil shift layer (above Quad
+// Views) gives DCS a shifted FOV to render with and puts the runtime's own
+// back on the submitted views (dcsvr_pupil_fov.h): the stereo image this
+// layer receives is DCS's render stretched over the ORIGINAL FOV. The engine
+// module's blocks give the tangents of DCS's projection (the shifted FOV), so
+// a texel of theirs lands on its colour pixel only once its tangents are
+// carried over the same way: per axis, linearly in tangent, from `shifted` to
+// `original` (each left, right, up, down tangents of a view's FOV). The
+// tangents unchanged where either FOV is empty, and where the two are equal.
+[[nodiscard]] inline std::array<float, 4> relabel_tangents(const std::array<float, 4>& tangents,
+    const std::array<float, 4>& shifted, const std::array<float, 4>& original) noexcept {
+    const float shifted_x = shifted[1] - shifted[0], shifted_y = shifted[2] - shifted[3];
+    const float original_x = original[1] - original[0], original_y = original[2] - original[3];
+    if (!(shifted_x > 0.0F) || !(shifted_y > 0.0F) || !(original_x > 0.0F) || !(original_y > 0.0F) ||
+        !std::isfinite(shifted_x) || !std::isfinite(shifted_y) || !std::isfinite(original_x) ||
+        !std::isfinite(original_y)) {
+        return tangents;
+    }
+    const float scale_x = original_x / shifted_x, scale_y = original_y / shifted_y;
+    return {original[0] + (tangents[0] - shifted[0]) * scale_x, original[0] + (tangents[1] - shifted[0]) * scale_x,
+        original[3] + (tangents[2] - shifted[3]) * scale_y, original[3] + (tangents[3] - shifted[3]) * scale_y};
+}
+
 // One real frame's cockpit mask on the synthesis device: an R8_UNORM texture
 // (non-zero: cockpit) that rests in COMMON, complete once ready_fence reaches
 // ready_value. Shared between the consumer, which reuses it only when nobody
@@ -737,6 +760,10 @@ struct CockpitMaskConsumerStats {
     std::uint64_t motion_open_retry_waits{};
     std::uint64_t hud_open_failures{};
     std::uint64_t hud_open_retry_waits{};
+    // DCS Control (0132): frames whose tangents were relabelled from DCS's
+    // FOV to the submitted one (the pupil shift layer's pair for that display
+    // time, Local\DcsVrPupilFov_v1; see relabel_tangents).
+    std::uint64_t pupil_relabelled{};
 };
 
 struct CockpitMaskConsumerOptions {

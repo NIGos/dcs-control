@@ -22,6 +22,7 @@
 #include "xrfg/dcsvr_cockpit_depth.h"
 #include "xrfg/dcsvr_cockpit_mask.h"
 #include "xrfg/dcsvr_motion.h" // DCS Control (0036)
+#include "xrfg/dcsvr_pupil_fov.h" // DCS Control (0132)
 #include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
 #include "xrfg/hud_symbology.hpp"
 #include "xrfg/implicit_layer.hpp"
@@ -2622,6 +2623,132 @@ void test_inactive_header_keeps_sets(Gpu& gpu) {
     std::cout << "cockpit mask: the export off with the same generation keeps the sets, a new one drops them\n";
 }
 
+// DCS Control (0132): with Pupil shift on, DCS renders with the pupil shift
+// layer's shifted FOV and the layer below receives the image with the
+// runtime's original one (Local\DcsVrPupilFov_v1): a frame's tangents are
+// relabelled from the first to the second, per view (the mask's eyes and the
+// MVs' from views 0 / 1, the focus insets from views 2 / 3), for the frame's
+// own display time only. Unchanged without the block, without an entry for
+// that time, with the layer changing nothing (enabled 0), from another
+// process, and for an identity pair.
+void test_pupil_fov_relabel(Gpu& gpu) {
+    namespace pf = dcsvr_pupil_fov;
+    const std::wstring suffix = test_suffix(L"pupil");
+    FakeProducer producer(gpu, suffix);
+    FakeMotionProducer motion(gpu, suffix, producer);
+    auto options = test_options(suffix);
+    options.dcs_motion = true;
+    xrfg::CockpitMaskConsumer consumer;
+    require_hresult(consumer.initialize(gpu.device.Get(), {}, options), "consumer initialize");
+    constexpr float kShift = 0.003F;
+    const std::array<float, 4> periphery{-1.0F, 1.0F, 0.8F, -0.8F}; // FakeProducer's views 0 / 1
+    const std::array<float, 4> focus = producer.focus_tan_;
+    const std::array<float, 4> periphery_original{
+        periphery[0] - kShift, periphery[1] - kShift, periphery[2], periphery[3]};
+    const std::array<float, 4> focus_original{focus[0] - kShift, focus[1] - kShift, focus[2], focus[3]};
+    const auto close_to = [](const std::array<float, 4>& a, const std::array<float, 4>& b) {
+        for (int k = 0; k < 4; ++k) {
+            if (!(std::fabs(a[k] - b[k]) <= 1.0e-5F)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    std::int64_t time = 9000;
+    const auto acquire = [&](const char* what) {
+        ++time;
+        const std::uint64_t seq = producer.commit(time, 255, 15U);
+        motion.commit(producer, time - 1);
+        auto frame = consumer.acquire(time);
+        require(frame != nullptr && frame->views[0].valid && frame->views[1].valid && frame->focus[0].valid &&
+                frame->motion && frame->motion_views[0].valid,
+            std::string("pupil relabel: ") + what + ": a paired frame with its focus views and MVs");
+        producer.signal(seq);
+        gpu.wait(frame->ready_fence.Get(), frame->ready_value);
+        return frame;
+    };
+    const auto unchanged = [&](const char* what) {
+        const std::uint64_t before = consumer.stats().pupil_relabelled;
+        auto frame = acquire(what);
+        require(frame->views[0].fov_tan == periphery && frame->views[1].fov_tan == periphery &&
+                frame->focus[0].fov_tan == focus && frame->motion_views[0].fov_tan == periphery &&
+                consumer.stats().pupil_relabelled == before,
+            std::string("pupil relabel: ") + what + " changes the tangents");
+    };
+    unchanged("no block");
+
+    const std::wstring name = std::wstring(pf::block_name) + suffix;
+    HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+        static_cast<DWORD>(sizeof(pf::Block)), name.c_str());
+    require(mapping != nullptr, "pupil relabel: CreateFileMappingW");
+    auto* block = static_cast<pf::Block*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(pf::Block)));
+    require(block != nullptr, "pupil relabel: MapViewOfFile");
+    auto& seq = *reinterpret_cast<std::atomic<std::uint64_t>*>(&block->seq);
+    const auto angles = [](const std::array<float, 4>& tangents, float* out) {
+        for (int k = 0; k < 4; ++k) {
+            out[k] = std::atan(tangents[k]);
+        }
+    };
+    // The entry for `display_time`: per view what DCS rendered with (the
+    // producer's tangents) and the original, written under the seqlock.
+    const auto write = [&](std::int64_t display_time, bool shift, std::uint32_t enabled, std::uint32_t pid) {
+        seq.fetch_add(1, std::memory_order_acq_rel);
+        block->magic = pf::magic_value;
+        block->version = pf::version_value;
+        block->size = sizeof(pf::Block);
+        block->enabled = enabled;
+        block->writerPid = pid;
+        block->ringSize = pf::ring_size;
+        pf::Entry& entry = block->entries[block->writeCount % pf::ring_size];
+        entry = {};
+        entry.displayTime = display_time;
+        entry.viewCount = 4;
+        entry.flags = (shift ? pf::entry_flags::pupil : 0U) | pf::entry_flags::submitted;
+        for (int view = 0; view < 4; ++view) {
+            const bool is_focus = view >= 2;
+            const auto& rendered = is_focus ? focus : periphery;
+            angles(rendered, entry.views[view].shiftedFov);
+            angles(shift ? (is_focus ? focus_original : periphery_original) : rendered, entry.views[view].originalFov);
+            entry.views[view].orientationDelta[3] = 1.0F;
+        }
+        ++block->writeCount;
+        block->newestDisplayTime = display_time;
+        seq.fetch_add(1, std::memory_order_acq_rel);
+    };
+    const DWORD self = GetCurrentProcessId();
+
+    write(time + 1, true, 1U, self);
+    {
+        auto frame = acquire("a shifted pair");
+        std::cout << "cockpit mask pupil relabel: left eye tangents " << frame->views[0].fov_tan[0] << ", "
+                  << frame->views[0].fov_tan[1] << " (DCS's " << periphery[0] << ", " << periphery[1]
+                  << ", submitted " << periphery_original[0] << ", " << periphery_original[1] << ")\n";
+        require(close_to(frame->views[0].fov_tan, periphery_original) && close_to(frame->views[1].fov_tan, periphery_original),
+            "pupil relabel: the mask's tangents are DCS's FOV's, not the submitted one's");
+        require(close_to(frame->focus[0].fov_tan, focus_original) && close_to(frame->focus[1].fov_tan, focus_original),
+            "pupil relabel: the focus insets' tangents are DCS's FOV's, not the submitted one's");
+        require(close_to(frame->motion_views[0].fov_tan, periphery_original) &&
+                close_to(frame->motion_views[1].fov_tan, periphery_original),
+            "pupil relabel: the MVs' tangents are DCS's FOV's, not the submitted one's");
+        require(consumer.stats().pupil_relabelled == 1, "pupil relabel: the frame is not counted");
+        // The same display time again (another swapchain): the same frame.
+        require(consumer.acquire(time) == frame && close_to(frame->views[0].fov_tan, periphery_original),
+            "pupil relabel: the frame asked for again is relabelled twice");
+    }
+    write(time + 7, true, 1U, self);
+    unchanged("an entry for another display time");
+    write(time + 1, false, 1U, self);
+    unchanged("an identity pair");
+    write(time + 1, true, 0U, self);
+    unchanged("a block with enabled 0");
+    write(time + 1, true, 1U, self + 1U);
+    unchanged("another process's block");
+    UnmapViewOfFile(block);
+    CloseHandle(mapping);
+    std::cout << "cockpit mask: tangents relabelled from DCS's FOV to the submitted one by the pupil shift layer's"
+                 " pair for the frame\n";
+}
+
 #include "hud_symbology_tests.inc" // DCS Control (0049)
 
 }  // namespace
@@ -2646,6 +2773,7 @@ int main() {
         test_depth_without_block(gpu); // DCS Control (0035)
         test_motion_pairing_and_heartbeats(gpu); // DCS Control (0036)
         test_motion_focus_revision4(gpu); // DCS Control (0128)
+        test_pupil_fov_relabel(gpu); // DCS Control (0132)
         test_stall_stops_the_heartbeat(gpu);
         test_stall_recovers(gpu); // DCS Control (0040)
         test_end_drains_release_signals(gpu); // DCS Control (0040)

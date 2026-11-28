@@ -597,6 +597,146 @@ void test_cockpit_mask_composition(D3D12WarpFixture& fixture,
     require(leaned_rest <= leaned_rest_none * 1.02 + 0.01, "cockpit parallax: the rest of the image is worse");
 }
 
+// DCS Control (0132): the cockpit mask with Pupil shift on. DCS renders with
+// the pupil shift layer's shifted FOV and the layer submits the image with
+// the runtime's original FOV, so the mask (built from the same pixels as the
+// colour) carries the shifted FOV's tangents. Mapped through them as they are
+// it lands off the colour by the shift (delta tangent x width / tangent span
+// pixels: a still bar's edge goes unmasked on one side, the moving world is
+// masked on the other); relabelled to the original FOV (relabel_tangents,
+// what the consumer does with Local\DcsVrPupilFov_v1) it lands on the colour
+// as an unshifted one does. A narrow FOV makes the 0.003 tangent shift
+// 4.8 pixels here (about 2 pixels of a 2600-pixel-wide eye image over a
+// tangent span of 3.5).
+void test_cockpit_mask_pupil_relabel(D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
+    constexpr UINT width = 320, height = 240;
+    constexpr float kShift = 0.003F;
+    constexpr UINT kBarLeft = 150, kBarRight = 156;
+    const auto bar_at = [](UINT x) { return x >= kBarLeft && x < kBarRight; };
+    std::vector<std::uint8_t> bar(static_cast<std::size_t>(width) * height, 0);
+    const auto scene = [&](int half_steps) {
+        StereoPattern image;
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            auto& bytes = image[eye];
+            bytes.resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
+            for (UINT y = 0; y < height; ++y) {
+                for (UINT x = 0; x < width; ++x) {
+                    const auto texel = bar_at(x) ? std::array<std::uint8_t, 3>{200, 40, 40}
+                                                 : occlusion_texture(double(x) - 12.0 * half_steps, double(y), 0);
+                    const std::size_t i = (static_cast<std::size_t>(y) * width + x) * kBytesPerPixel;
+                    bytes[i] = texel[0];
+                    bytes[i + 1] = texel[1];
+                    bytes[i + 2] = texel[2];
+                    bytes[i + 3] = 255;
+                    bar[static_cast<std::size_t>(y) * width + x] = bar_at(x) ? 1 : 0;
+                }
+            }
+        }
+        return image;
+    };
+    const auto previous = scene(0);
+    const auto middle = scene(1);
+    const auto current = scene(2);
+    // The original (submitted) FOV, narrow, and DCS's: shifted by kShift in
+    // tangent, both horizontal edges (the pupil shift moves the FOV sideways).
+    ReprojectionViews views = make_reprojection_views();
+    for (auto& view : views) {
+        view.fov.angle_left = -0.1F;
+        view.fov.angle_right = 0.1F;
+        view.fov.angle_up = 0.075F;
+        view.fov.angle_down = -0.075F;
+    }
+    ReprojectionViews shifted = views;
+    for (auto& view : shifted) {
+        view.fov.angle_left = std::atan(std::tan(view.fov.angle_left) + kShift);
+        view.fov.angle_right = std::atan(std::tan(view.fov.angle_right) + kShift);
+    }
+    const float span = std::tan(views[0].fov.angle_right) - std::tan(views[0].fov.angle_left);
+    const double expected_pixels = double(kShift) * width / span;
+    const auto tangents_of = [](const ReprojectionViews& of, UINT eye) {
+        const auto& fov = of[eye].fov;
+        return std::array<float, 4>{std::tan(fov.angle_left), std::tan(fov.angle_right), std::tan(fov.angle_up),
+            std::tan(fov.angle_down)};
+    };
+    const xrfg::D3D12NvidiaOpticalFlowOptions options{};
+    const auto run = [&](const std::shared_ptr<xrfg::D3D12CockpitMaskFrame>& mask) {
+        return synthesize_nvidia_pair(fixture, previous, current, width, height, options, {mask, mask},
+            backend, true, nullptr, &views);
+    };
+    // Per column inside the margin: the largest difference from the true
+    // middle frame over the rows (both eyes).
+    const auto column_worst = [&](const StereoPattern& image) {
+        std::vector<int> worst(width, 0);
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            for (UINT y = 32; y + 32 < height; ++y) {
+                for (UINT x = 0; x < width; ++x) {
+                    const std::size_t i = (static_cast<std::size_t>(y) * width + x) * kBytesPerPixel;
+                    for (UINT c = 0; c < 3; ++c) {
+                        worst[x] = std::max(worst[x], std::abs(int(image[eye][i + c]) - int(middle[eye][i + c])));
+                    }
+                }
+            }
+        }
+        return worst;
+    };
+    // The bar's columns that are not the still bar (unmasked), and the
+    // world's columns right of it that are the still current frame (masked).
+    struct Landing {
+        int bar_bad{};
+        int bar_worst{};
+        int world_masked{};
+    };
+    const auto landing = [&](const StereoPattern& image) {
+        const auto worst = column_worst(image);
+        Landing result;
+        for (UINT x = kBarLeft; x < kBarRight; ++x) {
+            result.bar_worst = std::max(result.bar_worst, worst[x]);
+            result.bar_bad += worst[x] > 1 ? 1 : 0;
+        }
+        for (UINT x = kBarRight; x < kBarRight + 16; ++x) {
+            result.world_masked += worst[x] > 40 ? 1 : 0;
+        }
+        return result;
+    };
+    const auto aligned_mask = make_cockpit_mask_frame(fixture, width, height, bar, 1, views);
+    const auto shifted_mask = make_cockpit_mask_frame(fixture, width, height, bar, 1, shifted);
+    auto relabelled_mask = make_cockpit_mask_frame(fixture, width, height, bar, 1, shifted);
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        relabelled_mask->views[eye].fov_tan = xrfg::relabel_tangents(
+            relabelled_mask->views[eye].fov_tan, tangents_of(shifted, eye), tangents_of(views, eye));
+    }
+    const Landing aligned = landing(run(aligned_mask));
+    const Landing off = landing(run(shifted_mask));
+    const Landing relabelled = landing(run(relabelled_mask));
+    const Landing none = landing(run(nullptr));
+    // Where the shifted mask's bar edge lands: its left edge's tangent
+    // through the original FOV.
+    const float landed_left = (shifted_mask->views[0].fov_tan[0] - std::tan(views[0].fov.angle_left)) / span * width;
+    std::cout << "cockpit mask pupil relabel: shift " << kShift << " tangent = " << expected_pixels
+              << " px expected (mask's left edge maps to x " << landed_left << "); bar columns unmasked / bar worst"
+              << " / masked world columns: aligned " << aligned.bar_bad << " / " << aligned.bar_worst << " / "
+              << aligned.world_masked << ", shifted " << off.bar_bad << " / " << off.bar_worst << " / "
+              << off.world_masked << ", relabelled " << relabelled.bar_bad << " / " << relabelled.bar_worst << " / "
+              << relabelled.world_masked << ", no mask " << none.bar_bad << " / " << none.bar_worst << " / "
+              << none.world_masked << std::endl;
+    require(std::fabs(landed_left - expected_pixels) < 0.01,
+        "cockpit mask pupil relabel: the shifted mask's edge is not where its tangents put it");
+    require(std::fabs(relabelled_mask->views[0].fov_tan[0] - std::tan(views[0].fov.angle_left)) < 1.0e-5F &&
+            std::fabs(relabelled_mask->views[1].fov_tan[1] - std::tan(views[1].fov.angle_right)) < 1.0e-5F,
+        "cockpit mask pupil relabel: the relabelled tangents are not the submitted FOV's");
+    require(aligned.bar_worst <= 1, "cockpit mask pupil relabel: an aligned mask does not hold the still bar");
+    require(relabelled.bar_worst <= 1 && relabelled.world_masked == aligned.world_masked,
+        "cockpit mask pupil relabel: the relabelled mask does not land as an aligned one");
+    // FidelityFX on WARP holds the thin bar without a mask as well (no mask
+    // shows there); the optical-flow engine drags it with the world.
+    if (backend == xrfg::D3D12OpticalFlowBackend::nvidia) {
+        require(none.bar_bad > 0, "cockpit mask pupil relabel: the bar holds without a mask");
+        require(off.bar_bad > 0,
+            "cockpit mask pupil relabel: a mask with the shifted FOV's tangents lands on the colour");
+    }
+}
+
 // DCS Control (0035): the cockpit depth on the composition. A scene drawn
 // exactly (ray traced, per eye, from each camera): a textured cockpit bar on
 // a plane 0.5 m ahead, a sill 0.7 m ahead, and a textured world 5 m away;

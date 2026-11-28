@@ -43,6 +43,7 @@
 #include "xrfg/dcsvr_cockpit_depth.h"
 #include "xrfg/dcsvr_cockpit_mask.h"
 #include "xrfg/dcsvr_motion.h" // DCS Control (0036)
+#include "xrfg/dcsvr_pupil_fov.h" // DCS Control (0132)
 #include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
 #include "xrfg/hud_symbology.hpp" // DCS Control (0054): the allocation record
 
@@ -52,6 +53,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <optional>
 
@@ -368,9 +370,23 @@ struct CockpitMaskConsumer::Impl {
     // and of the producer atlases opened (result=22's owner total).
     std::uint64_t hud_copy_bytes{};
     std::uint64_t hud_import_bytes{};
+    // DCS Control (0132): the pupil shift layer's FOV pairs
+    // (Local\DcsVrPupilFov_v1, the same suffix; read-only), looked for at
+    // most once a retry interval while missing, and the copy read into.
+    std::wstring pupil_name;
+    HANDLE pupil_mapping{};
+    const dcsvr_pupil_fov::Block* pupil_block{};
+    std::uint64_t pupil_next_open_ms{};
+    dcsvr_pupil_fov::Block pupil_copy{};
 
     ~Impl() {
         stop_heartbeat();
+        if (pupil_block != nullptr) { // DCS Control (0132)
+            UnmapViewOfFile(pupil_block);
+        }
+        if (pupil_mapping != nullptr) {
+            CloseHandle(pupil_mapping);
+        }
         if (hud_block != nullptr) { // DCS Control (0049)
             UnmapViewOfFile(hud_block);
         }
@@ -1727,6 +1743,112 @@ struct CockpitMaskConsumer::Impl {
         return true;
     }
 
+    // DCS Control (0132): the pupil shift layer's entry for `display_time`
+    // (a consistent copy of its block, written by this process), or null:
+    // no block (the layer not loaded), the layer changing nothing, being
+    // written, or no entry for that time (DCS rendered with the runtime's
+    // own views).
+    [[nodiscard]] const dcsvr_pupil_fov::Entry* pupil_entry(
+        std::int64_t display_time, std::uint64_t now_ms) noexcept {
+        if (display_time == 0) {
+            return nullptr;
+        }
+        if (pupil_block == nullptr) {
+            if (pupil_next_open_ms != 0 && now_ms < pupil_next_open_ms) {
+                return nullptr;
+            }
+            pupil_next_open_ms = now_ms + options.retry_milliseconds;
+            pupil_mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, pupil_name.c_str());
+            if (pupil_mapping == nullptr) {
+                return nullptr;
+            }
+            void* view = MapViewOfFile(pupil_mapping, FILE_MAP_READ, 0, 0, sizeof(dcsvr_pupil_fov::Block));
+            if (view == nullptr) {
+                CloseHandle(pupil_mapping);
+                pupil_mapping = nullptr;
+                return nullptr;
+            }
+            pupil_block = static_cast<const dcsvr_pupil_fov::Block*>(view);
+        }
+        // The seqlock (dcsvr_pupil_fov.h): a copy between two equal even
+        // reads of seq.
+        const auto& seq = *reinterpret_cast<const std::atomic<std::uint64_t>*>(&pupil_block->seq);
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            const std::uint64_t before = seq.load(std::memory_order_acquire);
+            if (before == 0 || (before & 1U) != 0) {
+                continue;
+            }
+            std::memcpy(&pupil_copy, pupil_block, sizeof(pupil_copy));
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (seq.load(std::memory_order_relaxed) != before) {
+                continue;
+            }
+            if (pupil_copy.writerPid != process_id) {
+                return nullptr;
+            }
+            return dcsvr_pupil_fov::find(pupil_copy, display_time);
+        }
+        return nullptr;
+    }
+
+    // DCS Control (0132): with Pupil shift on, every tangent of this frame
+    // (the mask's views, the focus insets, the focus views' masks, the MVs'
+    // views; the depth shares the mask's) relabelled from the FOV DCS
+    // rendered with to the one the layer below receives (relabel_tangents):
+    // view v of the engine module's blocks is view v of the pupil shift
+    // layer's entry. Unchanged without an entry, and per view where the
+    // entry has no usable pair. True where any view was relabelled.
+    bool relabel_by_pupil(std::int64_t display_time, std::uint64_t now_ms,
+        std::array<D3D12CockpitMaskView, 2>& views, std::array<D3D12CockpitFocusView, 2>& focus,
+        std::array<D3D12CockpitMaskView, 2>& focus_views, std::array<D3D12DcsMotionView, 2>& motion_views,
+        std::array<D3D12DcsMotionView, 2>& motion_focus_views) noexcept {
+        const dcsvr_pupil_fov::Entry* entry = pupil_entry(display_time, now_ms);
+        if (entry == nullptr) {
+            return false;
+        }
+        const std::uint32_t view_count = std::min<std::uint32_t>(entry->viewCount, 4U);
+        bool any = false;
+        for (std::uint32_t view = 0; view < view_count; ++view) {
+            const dcsvr_pupil_fov::View& pair = entry->views[view];
+            std::array<float, 4> shifted{}, original{};
+            bool usable = true, same = true;
+            for (int k = 0; k < 4; ++k) {
+                shifted[k] = std::tan(pair.shiftedFov[k]);
+                original[k] = std::tan(pair.originalFov[k]);
+                usable = usable && std::isfinite(shifted[k]) && std::isfinite(original[k]) &&
+                    std::fabs(pair.shiftedFov[k]) < 1.55F && std::fabs(pair.originalFov[k]) < 1.55F;
+                same = same && pair.shiftedFov[k] == pair.originalFov[k];
+            }
+            if (!usable || same) {
+                continue;
+            }
+            const auto relabel = [&](std::array<float, 4>& tangents) {
+                tangents = relabel_tangents(tangents, shifted, original);
+            };
+            const std::size_t eye = view % 2U;
+            if (view < 2U) {
+                if (views[eye].valid) {
+                    relabel(views[eye].fov_tan);
+                }
+                if (motion_views[eye].valid) {
+                    relabel(motion_views[eye].fov_tan);
+                }
+            } else {
+                if (focus[eye].valid) {
+                    relabel(focus[eye].fov_tan);
+                }
+                if (focus_views[eye].valid) {
+                    relabel(focus_views[eye].fov_tan);
+                }
+                if (motion_focus_views[eye].valid) {
+                    relabel(motion_focus_views[eye].fov_tan);
+                }
+            }
+            any = true;
+        }
+        return any;
+    }
+
     // The block, looked for at most once a retry interval while missing.
     [[nodiscard]] CockpitMaskLookup open_block(std::uint64_t now_ms) noexcept {
         if (block != nullptr) {
@@ -2241,6 +2363,10 @@ struct CockpitMaskConsumer::Impl {
         // After the copy on the same queue: the slot is ours no longer.
         signal_release(source.maskSeq);
 
+        // DCS Control (0132): the tangents onto the submitted FOV.
+        if (relabel_by_pupil(display_time, now_ms, views, focus, focus_views, motion.views, motion.focus_views)) {
+            ++stats.pupil_relabelled;
+        }
         D3D12CockpitMaskFrame& frame = *entry->frame;
         frame.clear_readers();
         frame.ready_fence = copy_fence;
@@ -2522,6 +2648,8 @@ HRESULT CockpitMaskConsumer::initialize(
         impl->motion_name = cmv::block_name + impl->name.substr(std::wstring(cm::block_name).size());
         // DCS Control (0049): and the symbology block's.
         impl->hud_name = csy::block_name + impl->name.substr(std::wstring(cm::block_name).size());
+        // DCS Control (0132): and the pupil shift layer's.
+        impl->pupil_name = dcsvr_pupil_fov::block_name + impl->name.substr(std::wstring(cm::block_name).size());
         D3D12_COMMAND_QUEUE_DESC queue_description{};
         queue_description.Type = D3D12_COMMAND_LIST_TYPE_COPY;
         HRESULT result = device->CreateCommandQueue(
