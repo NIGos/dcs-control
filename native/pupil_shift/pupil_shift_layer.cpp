@@ -187,6 +187,7 @@ dcsvr_perception::SharedBlock<dcsvr_perception::Altitude> altitude_block;
 unsigned altitude_retry{};
 bool agl_logged_none{};
 unsigned agl_frames_none{};
+std::int64_t agl_last_qpc{};  // QPC of the last low_altitude_locked() call: the gate's per-frame dt
 std::uint32_t boost_out_frames{};
 dcsvr_perception::DepthGrid grid{};
 std::uint64_t grid_seq{}, grid_arrival{};
@@ -1012,23 +1013,28 @@ DepthMatcher::Read read_depth_block_locked() {
 }
 
 // Depth boost's low-altitude gate: the engine's height above the ground (fresh: written less than 2 s ago), through
-// AglGate. Logged when it closes and opens, and once when MinAglM is set but no height ever came.
+// AglGate. Logged when it closes and opens (also when a lost height opens it after AglGate::stale_open_s), and once
+// when MinAglM is set but no height ever came.
 bool low_altitude_locked() {
-    if (!(min_agl_m > 0.0f)) return agl_gate.update(0.0f, false, 0.0f);
+    LARGE_INTEGER now{}, frequency{};
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    // Seconds since the last call (the gate's stale-height timeout); AglGate clamps it.
+    const float dt = agl_last_qpc ? static_cast<float>(static_cast<double>(now.QuadPart - agl_last_qpc) / static_cast<double>(frequency.QuadPart)) : 0.0f;
+    agl_last_qpc = now.QuadPart;
+    if (!(min_agl_m > 0.0f)) return agl_gate.update(0.0f, false, 0.0f, dt);
     if (!altitude_block.get() && altitude_retry++ % 90 == 0) altitude_block.open(dcsvr_perception::altitude_block_name, shm_suffix);
     dcsvr_perception::Altitude a{};
     bool have = altitude_block.get() && dcsvr_perception::seqlock_read(altitude_block.get(), a) && (a.flags & dcsvr_perception::altitude_flags::valid);
     if (have) {
-        LARGE_INTEGER now{}, frequency{};
-        QueryPerformanceCounter(&now);
-        QueryPerformanceFrequency(&frequency);
         const double age = static_cast<double>(now.QuadPart - a.qpc) / static_cast<double>(frequency.QuadPart);
         have = age >= -0.05 && age < 2.0;
     }
     const bool was = agl_gate.low();
-    const bool low = agl_gate.update(min_agl_m, have, a.aglM);
+    const bool low = agl_gate.update(min_agl_m, have, a.aglM, dt);
     if (low != was) {
         if (low) log("depth: low altitude, %.0f m above the ground (MinAglM %.0f): going to x1\n", a.aglM, min_agl_m);
+        else if (agl_gate.opened_stale()) log("depth: no height above the ground for %.0f s: gate open\n", AglGate::stale_open_s);
         else log("depth: above %.0f m again (%.0f m): Depth boost back\n", AglGate::release_m(min_agl_m), a.aglM);
     }
     if (!have && !agl_logged_none && ++agl_frames_none > 900) {  // about 10 s of frames
@@ -1039,7 +1045,8 @@ bool low_altitude_locked() {
     return low;
 }
 
-// The engine's dual camera acknowledged (fresh and active): read once per frame, the mapping opened lazily (about once a// second until it exists; the engine may start after the layer). Logged when it starts and stops.
+// The engine's dual camera acknowledged (fresh and active): read once per frame, the mapping opened lazily (about once a
+// second until it exists; the engine may start after the layer). Logged when it starts and stops.
 bool cockpit_stereo_acked_locked() {
     if (!stereo_block.get() && stereo_retry++ % 90 == 0) stereo_block.open(dcsvr_perception::cockpit_stereo_block_name, shm_suffix);
     LARGE_INTEGER now{}, frequency{};

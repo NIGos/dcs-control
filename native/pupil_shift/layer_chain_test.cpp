@@ -10,8 +10,14 @@
 // child process (one copy of each DLL per process) with its own PupilShift.ini and LOCALAPPDATA (Quad Views' log):
 //   layer_chain_test <pupil shift dll> <quad views dll> <work dir>     every scenario, exit 0 when all pass
 // Without the Quad Views DLL (Quad Views not built in this checkout) it exits 2: ctest reports a skip.
-// The child: layer_chain_test --child <scenario> <work dir>; "--expect-null-call" instead of a scenario name runs the
-// head pose scenario and passes only when it faults at address 0 (to show an older pair of DLLs still crashes).
+//   layer_chain_test <pupil shift dll> <quad views dll> <work dir> --expect-null-call
+//       only head_pose_audio, passing only when it faults at address 0: an older pair of DLLs, to show the test sees the
+//       crash (ctest's layer_chain_old_dlls, when CMake is given LAYER_CHAIN_OLD_PUPIL_DLL and LAYER_CHAIN_OLD_QUADVIEWS_DLL)
+// The child: layer_chain_test --child <scenario> <work dir> (or --expect-null-call <scenario> <work dir>). Each child
+// checks the two fixes on their own: no xrGetInstanceProcAddr from pupil shift into the layer below before that layer's
+// instance creation (pupil shift's fix, exit 10), and Quad Views' xrGetInstanceProcAddr answering
+// XR_ERROR_FUNCTION_UNSUPPORTED before its dispatcher exists, asked directly (Quad Views' fix, exit 11); no extension
+// enumeration reaches the runtime before it (exit 12). A child that does not finish in 60 s is terminated (exit 14).
 #include <windows.h>
 
 #include <cstdio>
@@ -43,21 +49,34 @@ struct Scenario {
 // 3D audio's head pose path is [HeadPose] Publish=1 (ConfigurationWriters.HeadPoseLines); the issue's profile had no eye
 // gaze (OpenXrEyeGaze=0, LayerGazeOffLine). The others: the eye gaze wanted too, a runtime without the time extension
 // (the layer's retry), a layer between.
+// The layer reads OpenXrEyeGaze and QuadViewsFixedFocus from [PupilShift], as the app writes them.
+// QuadViewsFixedFocus=1 (the layer's own OpenXR gaze under a fixed Quad Views focus): the gaze is wanted but never added
+// by pupil shift (Quad Views asks for it below), so it must not reach Quad Views from above.
 const Scenario kScenarios[] = {
-    {"head_pose_audio", "[General]\r\nOpenXrEyeGaze=0\r\n[HeadPose]\r\nPublish=1\r\n", true, true, false},
-    {"head_pose_runtime_without_time", "[General]\r\nOpenXrEyeGaze=0\r\n[HeadPose]\r\nPublish=1\r\n", false, true, false},
+    {"head_pose_audio", "[PupilShift]\r\nOpenXrEyeGaze=0\r\n[HeadPose]\r\nPublish=1\r\n", true, true, false},
+    {"head_pose_runtime_without_time", "[PupilShift]\r\nOpenXrEyeGaze=0\r\n[HeadPose]\r\nPublish=1\r\n", false, true, false},
     {"head_pose_and_gaze", "[HeadPose]\r\nPublish=1\r\n", true, true, false},
     {"gaze_runtime_without_gaze", "[HeadPose]\r\nPublish=0\r\n", true, false, false},
-    {"head_pose_layer_between", "[General]\r\nOpenXrEyeGaze=0\r\n[HeadPose]\r\nPublish=1\r\n", true, true, true},
+    {"head_pose_layer_between", "[PupilShift]\r\nOpenXrEyeGaze=0\r\n[HeadPose]\r\nPublish=1\r\n", true, true, true},
+    {"quadviews_fixed_focus", "[PupilShift]\r\nQuadViewsFixedFocus=1\r\n[HeadPose]\r\nPublish=1\r\n", true, true, false},
+    {"quadviews_fixed_focus_runtime_without_gaze", "[PupilShift]\r\nQuadViewsFixedFocus=1\r\n", true, false, false},
 };
 
 const Scenario* g_scenario{};
 unsigned g_runtime_creates{}, g_runtime_dummy{}, g_runtime_refused{}, g_runtime_chain_errors{};
-bool g_runtime_d3d11{}, g_runtime_time_passed{};
+bool g_runtime_d3d11{}, g_runtime_time_passed{}, g_runtime_duplicate{};
+// Before Quad Views' xrCreateApiLayerInstance is entered: the xrGetInstanceProcAddr calls into Quad Views (from pupil
+// shift, directly or through the layer between) and the calls that reach the runtime, counted apart.
+bool g_quad_create_entered{};
+unsigned g_quad_gipa_before_create{}, g_runtime_enumerations_before_create{}, g_runtime_gipa_before_create{};
+unsigned g_quad_creates{}, g_gaze_from_above{};
+PFN_xrGetInstanceProcAddr g_quad_gipa{};
+PFN_xrCreateApiLayerInstance g_quad_create{};
 ULONG_PTR g_fault_op{}, g_fault_addr{};
 
 // ---- fake runtime (the end of the chain) ----
 XrResult XRAPI_CALL RuntimeEnumerateExtensions(const char* layer, uint32_t capacity, uint32_t* count, XrExtensionProperties* out) {
+    if (!g_quad_create_entered) ++g_runtime_enumerations_before_create;
     if (layer) return XR_ERROR_API_LAYER_NOT_PRESENT;
     std::vector<const char*> names{kD3D11, "XR_KHR_composition_layer_depth"};
     if (g_scenario->runtime_time) names.push_back(kTime);
@@ -72,6 +91,7 @@ XrResult XRAPI_CALL RuntimeEnumerateExtensions(const char* layer, uint32_t capac
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL RuntimeGetProc(XrInstance, const char* name, PFN_xrVoidFunction* function) {
+    if (!g_quad_create_entered) ++g_runtime_gipa_before_create;
     if (!function) return XR_ERROR_VALIDATION_FAILURE;
     *function = nullptr;
     if (name && std::strcmp(name, "xrEnumerateInstanceExtensionProperties") == 0) {
@@ -88,6 +108,7 @@ XrResult XRAPI_CALL RuntimeCreate(const XrInstanceCreateInfo* info, const XrApiL
     bool d3d11{}, time{};
     for (uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
         const char* e = info->enabledExtensionNames[i];
+        for (uint32_t j = 0; j < i; ++j) g_runtime_duplicate |= std::strcmp(e, info->enabledExtensionNames[j]) == 0;
         d3d11 |= std::strcmp(e, kD3D11) == 0;
         time |= std::strcmp(e, kTime) == 0;
         const bool offered = std::strcmp(e, kD3D11) == 0 || std::strcmp(e, "XR_KHR_composition_layer_depth") == 0 ||
@@ -99,6 +120,18 @@ XrResult XRAPI_CALL RuntimeCreate(const XrInstanceCreateInfo* info, const XrApiL
     g_runtime_d3d11 |= d3d11;
     g_runtime_time_passed |= time;
     return XR_ERROR_INITIALIZATION_FAILED;
+}
+
+// ---- Quad Views' entry points as the layer above sees them: forwarded unchanged, counted ----
+XrResult XRAPI_CALL QuadGetProc(XrInstance instance, const char* name, PFN_xrVoidFunction* function) {
+    if (!g_quad_create_entered) ++g_quad_gipa_before_create;
+    return g_quad_gipa(instance, name, function);
+}
+XrResult XRAPI_CALL QuadCreate(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* layer, XrInstance* instance) {
+    g_quad_create_entered = true;
+    ++g_quad_creates;
+    for (uint32_t i = 0; i < info->enabledExtensionCount; ++i) g_gaze_from_above += std::strcmp(info->enabledExtensionNames[i], kGaze) == 0;
+    return g_quad_create(info, layer, instance);
 }
 
 // ---- a pass-through layer between pupil shift and Quad Views ----
@@ -144,6 +177,13 @@ int Fault(EXCEPTION_POINTERS* e) {
     g_fault_addr = e->ExceptionRecord->ExceptionInformation[1];
     return EXCEPTION_EXECUTE_HANDLER;
 }
+// Quad Views' fix on its own: its xrGetInstanceProcAddr asked for a global function before its instance creation.
+bool ProbeQuadBeforeCreate(PFN_xrGetInstanceProcAddr gipa, XrResult& result, PFN_xrVoidFunction& function) {
+    function = reinterpret_cast<PFN_xrVoidFunction>(RuntimeGetProc);  // anything but null: the answer must clear it
+    __try { result = gipa(XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties", &function); }
+    __except (Fault(GetExceptionInformation())) { return false; }
+    return true;
+}
 bool Call(PFN_xrCreateApiLayerInstance create, const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* chain, XrResult& result) {
     XrInstance instance{};
     __try { result = create(info, chain, &instance); }
@@ -158,6 +198,17 @@ int Child(const Scenario& s, const std::wstring& dir, bool expect_null_call) {
     if (!Negotiate(dir + L"\\pupil\\XR_APILAYER_DCSVR_pupil_shift.dll", kPupil, pupil) ||
         !Negotiate(dir + L"\\qv\\XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", kQuad, quad))
         return 3;
+    g_quad_gipa = quad.getInstanceProcAddr;
+    g_quad_create = quad.createApiLayerInstance;
+    if (!expect_null_call) {
+        XrResult probe{};
+        PFN_xrVoidFunction function{};
+        const bool probed = ProbeQuadBeforeCreate(quad.getInstanceProcAddr, probe, function);
+        std::printf("%s: Quad Views' xrGetInstanceProcAddr before its instance: completed %d result %d function %p\n", s.name, probed, probe,
+                    reinterpret_cast<void*>(function));
+        if (!probed || probe != XR_ERROR_FUNCTION_UNSUPPORTED || function != nullptr) return 11;
+        g_runtime_gipa_before_create = g_runtime_enumerations_before_create = 0;  // the chain's own count starts here
+    }
     // The loader's chain: one entry per layer, named after the layer that receives it and holding the functions of the
     // layer below it (the last entry: the runtime's). Each layer passes the entry after its own to the layer below.
     const auto entry = [](const char* name, PFN_xrGetInstanceProcAddr gipa, PFN_xrCreateApiLayerInstance create, XrApiLayerNextInfo* next) {
@@ -169,9 +220,9 @@ int Child(const Scenario& s, const std::wstring& dir, bool expect_null_call) {
         return e;
     };
     XrApiLayerNextInfo quadEntry = entry(kQuad, RuntimeGetProc, RuntimeCreate, nullptr);
-    XrApiLayerNextInfo betweenEntry = entry("XR_APILAYER_TEST_pass_through", quad.getInstanceProcAddr, quad.createApiLayerInstance, &quadEntry);
+    XrApiLayerNextInfo betweenEntry = entry("XR_APILAYER_TEST_pass_through", QuadGetProc, QuadCreate, &quadEntry);
     XrApiLayerNextInfo pupilEntry = s.between ? entry(kPupil, BetweenGetProc, BetweenCreate, &betweenEntry)
-                                              : entry(kPupil, quad.getInstanceProcAddr, quad.createApiLayerInstance, &quadEntry);
+                                              : entry(kPupil, QuadGetProc, QuadCreate, &quadEntry);
     XrApiLayerNextInfo motionEntry = entry(kMotion, pupil.getInstanceProcAddr, pupil.createApiLayerInstance, &pupilEntry);
     XrApiLayerCreateInfo chain{XR_LOADER_INTERFACE_STRUCT_API_LAYER_CREATE_INFO, XR_API_LAYER_CREATE_INFO_STRUCT_VERSION, sizeof(XrApiLayerCreateInfo)};
     chain.nextInfo = &motionEntry;
@@ -187,8 +238,19 @@ int Child(const Scenario& s, const std::wstring& dir, bool expect_null_call) {
     std::printf("%s: completed %d result %d fault op %llu addr 0x%llx; runtime creates %u (D3D11 %d, time ext %d) dummy %u refused %u chain errors %u\n",
                 s.name, completed, result, static_cast<unsigned long long>(g_fault_op), static_cast<unsigned long long>(g_fault_addr),
                 g_runtime_creates, g_runtime_d3d11, g_runtime_time_passed, g_runtime_dummy, g_runtime_refused, g_runtime_chain_errors);
+    std::printf("%s: before Quad Views' instance creation: %u xrGetInstanceProcAddr into Quad Views, %u runtime xrGetInstanceProcAddr, "
+                "%u runtime extension enumerations; Quad Views creates %u, eye gaze from above %u, duplicate extension at the runtime %d\n",
+                s.name, g_quad_gipa_before_create, g_runtime_gipa_before_create, g_runtime_enumerations_before_create, g_quad_creates,
+                g_gaze_from_above, g_runtime_duplicate);
     if (expect_null_call) return !completed && g_fault_op == 8 && g_fault_addr == 0 ? 0 : 4;
     if (!completed) return 5;
+    // Pupil shift's fix on its own: it asks nothing of the layer below before that layer's instance creation.
+    if (g_quad_gipa_before_create != 0) return 10;
+    // And nothing reaches the runtime's extension list through the chain before it (the call that hit address 0).
+    if (g_runtime_enumerations_before_create != 0 || g_runtime_gipa_before_create != 0) return 12;
+    // Quad Views has the gaze (its export) or asks for it itself (fixed focus): pupil shift never adds it above it,
+    // and the runtime never gets an extension twice.
+    if (g_quad_creates == 0 || g_gaze_from_above != 0 || g_runtime_duplicate) return 13;
     if (g_runtime_creates == 0 || !g_runtime_d3d11 || g_runtime_chain_errors) return 6;
     // The head pose's time extension reaches the runtime when it offers it, and is dropped (not fatal) when it does not.
     const bool head_pose = std::strstr(s.ini, "Publish=1") != nullptr;
@@ -201,6 +263,9 @@ bool Copy(const std::wstring& from, const std::wstring& folder, const wchar_t* n
     CreateDirectoryW(folder.c_str(), nullptr);
     return CopyFileW(from.c_str(), (folder + L"\\" + name).c_str(), FALSE) != 0;
 }
+
+constexpr DWORD kChildTimeoutMs = 60000;
+constexpr UINT kChildTimedOut = 14;
 
 int RunChild(const std::wstring& self, const std::wstring& pupil, const std::wstring& quad, const std::wstring& work, const Scenario& s,
              bool expect_null_call) {
@@ -223,17 +288,26 @@ int RunChild(const std::wstring& self, const std::wstring& pupil, const std::wst
     cmd += L" \"" + dir + L"\"";
     // Quad Views writes its log under %LOCALAPPDATA%: the scenario's folder, not the user's.
     std::vector<wchar_t> env;
-    for (const wchar_t* e = GetEnvironmentStringsW(); *e; e += wcslen(e) + 1)
+    wchar_t* const block = GetEnvironmentStringsW();
+    for (const wchar_t* e = block; *e; e += wcslen(e) + 1)
         if (_wcsnicmp(e, L"LOCALAPPDATA=", 13) != 0) env.insert(env.end(), e, e + wcslen(e) + 1);
+    FreeEnvironmentStringsW(block);
     const std::wstring local = L"LOCALAPPDATA=" + dir;
     env.insert(env.end(), local.c_str(), local.c_str() + local.size() + 1);
     env.push_back(0);
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, env.data(), dir.c_str(), &si, &pi)) return 1;
-    WaitForSingleObject(pi.hProcess, 60000);
     DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
+    if (WaitForSingleObject(pi.hProcess, kChildTimeoutMs) != WAIT_OBJECT_0) {
+        // A hung child (a deadlock in a layer) must not outlive the test: end it, and fail the scenario.
+        std::printf("%s: no answer in %lu s, child terminated\n", s.name, kChildTimeoutMs / 1000);
+        TerminateProcess(pi.hProcess, kChildTimedOut);
+        WaitForSingleObject(pi.hProcess, 5000);
+        code = kChildTimedOut;
+    } else {
+        GetExitCodeProcess(pi.hProcess, &code);
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return static_cast<int>(code);
@@ -264,7 +338,11 @@ int wmain(int argc, wchar_t** argv) {
     }
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
-    const bool expect_null_call = argc == 5 && wcscmp(argv[4], L"--expect-null-call") == 0;
+    if (argc == 5 && wcscmp(argv[4], L"--expect-null-call") != 0) {
+        std::printf("unknown option %ls (the only one: --expect-null-call)\n", argv[4]);
+        return 1;
+    }
+    const bool expect_null_call = argc == 5;
     int failed = 0;
     for (const auto& s : kScenarios) {
         if (expect_null_call && std::strcmp(s.name, "head_pose_audio") != 0) continue;

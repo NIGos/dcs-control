@@ -1059,21 +1059,47 @@ static void predictive_tests() {
 // Depth boost's low-altitude gate (AglGate, [DepthBoost] MinAglM): closes below the threshold, opens only above it plus
 // the hysteresis, holds through a gap in the heights, stays open without any height and when off.
 static void agl_gate_tests() {
+    constexpr float frame = 1.0f / 90;
     AglGate g;
-    check(!g.update(100, true, 500), "agl: high, open");
-    check(g.update(100, true, 99), "agl: below the threshold closes");
-    check(g.update(100, true, 120), "agl: inside the hysteresis stays closed", AglGate::release_m(100), 125);
-    check(g.update(100, false, 0), "agl: no fresh height keeps the last state");
-    check(!g.update(100, true, 126), "agl: above 125 m opens again");
-    check(!g.update(100, true, 110), "agl: back inside the band stays open");
+    check(!g.update(100, true, 500, frame), "agl: high, open");
+    check(g.update(100, true, 99, frame), "agl: below the threshold closes");
+    check(g.update(100, true, 120, frame), "agl: inside the hysteresis stays closed", AglGate::release_m(100), 125);
+    check(g.update(100, false, 0, frame), "agl: no fresh height keeps the last state");
+    check(!g.update(100, true, 126, frame), "agl: above 125 m opens again");
+    check(!g.update(100, true, 110, frame), "agl: back inside the band stays open");
     check(std::fabs(AglGate::release_m(20) - 30) < 1e-6f, "agl: at least 10 m of hysteresis", AglGate::release_m(20), 30);
     AglGate never;
-    check(!never.update(100, false, 0), "agl: never a height, open (as before)");
-    check(!g.update(100, true, 50) || !g.update(0, true, 50), "agl: off (0) opens it whatever the height");
-    check(!g.update(std::nanf(""), true, 5), "agl: a bad threshold is off");
+    check(!never.update(100, false, 0, frame), "agl: never a height, open (as before)");
+    check(g.update(100, true, 50, frame), "agl: 50 m with MinAglM 100 closes");
+    check(!g.update(0, true, 50, frame), "agl: off (0) opens it whatever the height");
+    check(!g.update(std::nanf(""), true, 5, frame), "agl: a bad threshold is off");
+
+    // The height stops coming after a landing (the export forbidden, a mission change).
+    AglGate s;
+    check(s.update(100, true, 5, frame), "agl stale: landed, closed");
+    bool held = true;
+    for (int i = 0; i < 18; ++i) held = held && s.update(100, false, 0, frame);  // the 0.2 s export cadence
+    check(held && !s.opened_stale(), "agl stale: a 0.2 s gap keeps it closed");
+    check(s.update(100, true, 5, frame), "agl stale: a fresh low height after the gap, closed");
+    held = true;
+    for (int i = 0; i < 4; ++i) held = held && s.update(100, false, 0, 1.0f);  // a 4 s hitch / pause
+    check(held, "agl stale: a 4 s gap keeps it closed");
+    check(s.update(100, false, 0, 30.0f), "agl stale: one huge dt counts as at most 1 s (5 s gap), closed");
+    int frames = 0;
+    while (s.update(100, false, 0, frame) && frames < 90 * 20) ++frames;
+    const float gap_s = 5.0f + (frames + 1) * frame;
+    check(!s.low() && s.opened_stale(), "agl stale: no height for 10 s opens the gate");
+    check(std::fabs(gap_s - AglGate::stale_open_s) < 2 * frame, "agl stale: opens at stale_open_s", gap_s, AglGate::stale_open_s);
+    check(!s.update(100, false, 0, frame) && !s.opened_stale(), "agl stale: stays open, opened_stale only on the opening update");
+    check(s.update(100, true, 20, frame), "agl stale: a fresh low height closes it again");
+    held = true;
+    for (int i = 0; i < 9 * 90; ++i) held = held && s.update(100, false, 0, frame);
+    check(held, "agl stale: the timeout restarts with each fresh height (9 s, still closed)");
+    check(s.update(100, false, 0, std::nanf("")), "agl stale: a NaN dt does not count (still closed)");
 }
 
-int main() {    // GazeOut: written for Depth boost, SimulateGaze or PublishGaze (Visual realism without Depth boost), never otherwise.
+int main() {
+    // GazeOut: written for Depth boost, SimulateGaze or PublishGaze (Visual realism without Depth boost), never otherwise.
     check(!gaze_out_wanted(false, false, false), "no GazeOut with all three off");
     check(gaze_out_wanted(false, false, true) && gaze_out_wanted(true, false, false) && gaze_out_wanted(false, true, false), "GazeOut for each of them");
     check(!Settings{}.publish_gaze, "PublishGaze off by default");

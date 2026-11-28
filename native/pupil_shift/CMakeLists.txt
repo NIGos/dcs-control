@@ -54,3 +54,10 @@ target_include_directories(layer_chain_test PRIVATE ${OPENXR_INCLUDE})
 add_dependencies(layer_chain_test pupil_shift)
 add_test(NAME layer_chain COMMAND layer_chain_test $<TARGET_FILE:pupil_shift> ${QUADVIEWS_DLL} ${CMAKE_CURRENT_BINARY_DIR}/test-run/layer_chain)
 set_tests_properties(layer_chain PROPERTIES SKIP_RETURN_CODE 2)
+# The same chain with an older pair of DLLs (before PR #46) must still fault at address 0 (--expect-null-call): shows
+# the test reproduces the crash. Only when both are given (-DLAYER_CHAIN_OLD_PUPIL_DLL=... -DLAYER_CHAIN_OLD_QUADVIEWS_DLL=...).
+if(LAYER_CHAIN_OLD_PUPIL_DLL AND LAYER_CHAIN_OLD_QUADVIEWS_DLL)
+    add_test(NAME layer_chain_old_dlls COMMAND layer_chain_test ${LAYER_CHAIN_OLD_PUPIL_DLL} ${LAYER_CHAIN_OLD_QUADVIEWS_DLL}
+        ${CMAKE_CURRENT_BINARY_DIR}/test-run/layer_chain_old --expect-null-call)
+    set_tests_properties(layer_chain_old_dlls PROPERTIES SKIP_RETURN_CODE 2)
+endif()

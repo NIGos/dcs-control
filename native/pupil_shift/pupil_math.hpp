@@ -932,21 +932,34 @@ private:
 // target is x1, reached at the path's own rate (no pop); it comes back only above MinAglM plus the hysteresis
 // (max(10 m, 25 % of MinAglM)), so a flare or a hover near the threshold does not breathe. Without a height (never one:
 // the engine not exporting it, the export forbidden in multiplayer) the gate stays open, as before; a height that stops
-// coming (DCS paused) keeps the last state.
+// coming keeps the last state for a short gap (the export's cadence, a hitch, a short pause) and opens the gate after
+// stale_open_s without one (a server that forbids the export after a landing, a mission change), so a lost height
+// never leaves the boost at x1 for the rest of the session.
 class AglGate {
 public:
-    // True while the boost must go to x1. min_agl_m <= 0 (or not finite): the gate is off and always open.
-    bool update(float min_agl_m, bool have_height, float agl_m) {
-        if (!(min_agl_m > 0.0f) || !std::isfinite(min_agl_m)) return low_ = false;
-        if (!have_height || !std::isfinite(agl_m)) return low_;
+    static constexpr float stale_open_s = 10.0f;
+    // True while the boost must go to x1. min_agl_m <= 0 (or not finite): the gate is off and always open. dt: seconds
+    // since the last update (clamped to 0..1 s, so one long hitch does not count as the whole timeout).
+    bool update(float min_agl_m, bool have_height, float agl_m, float dt) {
+        opened_stale_ = false;
+        if (!(min_agl_m > 0.0f) || !std::isfinite(min_agl_m)) { stale_s_ = 0.0f; return low_ = false; }
+        if (!have_height || !std::isfinite(agl_m)) {
+            stale_s_ += std::isfinite(dt) ? std::clamp(dt, 0.0f, 1.0f) : 0.0f;
+            if (low_ && stale_s_ >= stale_open_s) { low_ = false; opened_stale_ = true; }
+            return low_;
+        }
+        stale_s_ = 0.0f;
         if (agl_m < min_agl_m) low_ = true;
         else if (agl_m > release_m(min_agl_m)) low_ = false;
         return low_;
     }
     bool low() const { return low_; }
+    // True on the update that opened the gate because the height went stale.
+    bool opened_stale() const { return opened_stale_; }
     static float release_m(float min_agl_m) { return min_agl_m + std::max(10.0f, 0.25f * min_agl_m); }
 private:
-    bool low_ = false;
+    bool low_ = false, opened_stale_ = false;
+    float stale_s_ = 0.0f;
 };
 
 inline float depth_boost_cap(const DepthBoostSettings& s, float base_mm) {
