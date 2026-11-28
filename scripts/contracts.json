@@ -15,7 +15,7 @@
       "copies": [
         "external/ofxr-djules75/include/xrfg/dcsvr_cockpit_mask.h"
       ],
-      "sha256": "2555CFE0F8ECF6F646612B9687EAB10CCBF36E185FAB24CCF515DDC210BA8ACA"
+      "sha256": "F7659CAD330A295D567C12123C528D1BB0666EDBAA6CE7BF4C2D655D82BA80A1"
     },
     {
       "name": "dcsvr_cockpit_depth.h",
@@ -45,7 +45,8 @@
       "name": "dcsvr_pupil_fov.h",
       "canonical": "native/pupil_shift/dcsvr_pupil_fov.h",
       "copies": [
-        "native/dcsqvcull/src/dcsvr_pupil_fov.h"
+        "native/dcsqvcull/src/dcsvr_pupil_fov.h",
+        "external/ofxr-djules75/include/xrfg/dcsvr_pupil_fov.h"
       ],
       "sha256": "94C1E58CBA5ABE9D720A35A02BFC4B75BEAAD964BFC23CCA56A5A989625CCA3B"
     },
