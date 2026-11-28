@@ -3246,9 +3246,19 @@ bool ItemOriginRaw(const uint8_t* item, double o[3]) {
 // the anchor eye is the instance's, decided from its item nearest DCS's eye midpoint (on the head within 0.15 m:
 // the AH-64D helmet's root 81 mm behind the eyes; its glass and mount items have their own node origins, up to
 // 17 cm away, live 2026-10-14, and must follow the same camera). A pass can contain only a peripheral node.
-// Such a pass can use a recent anchor but cannot decide the anchor for a later pass that sees the root.
+// Such a pass can use the instance's anchor but cannot decide the anchor for a later pass that sees the root.
+// Only a same-frame pair of DCS's eyes measures (FreshEyes): the eyes are noted at each view's first cockpit upload,
+// inside the pass, after its begin, so view 0's passes see both eyes of the previous frame and view 1's G-buffer
+// pass the previous right eye. The aircraft moves between frames (0.33 m at 30 m/s and 90 fps, 2.8 m at 250 m/s):
+// measured from such a pair every helmet item lies beyond 0.15 m in flight, and since view 0's G-buffer pass decided
+// for the whole frame, the monocle was drawn at the true eye in every view as soon as the aircraft flew faster than
+// about 20 m/s (on the ground it was right). A pass without a same-frame pair uses the anchor the instance got from
+// the last same-frame measurement (views 2 / 3, view 1's forward pass); an instance never measured on the head that
+// way keeps the true eye. The anchor is kept until a same-frame measurement finds the instance off the head
+// (beyond kHelmetPeripheralDist) or a mission event / gap cut clears the table (HelmetConsumeReset).
 constexpr double kHelmetPeripheralDist = 0.20;
-constexpr uint64_t kHelmetAnchorAge = 2;
+inline bool FreshEyes() { return g_dcsEyeFrame[0] == g_frame && g_dcsEyeFrame[1] == g_frame; }
+std::atomic<uint64_t> g_helmetStalePasses{0};  // passes with helmet items and no same-frame eye pair
 struct HelmetInst {
   const void* key = nullptr;
   uint64_t anchorFrame = ~0ull;
@@ -3329,16 +3339,18 @@ bool HelmetSwapRaw(void** vec) {
     }
   }
   if (!nn) return false;
-  // The first on-head sample decides the side for the frame. A peripheral-only pass can precede it.
+  // The first same-frame on-head sample of a frame decides the side (hysteresis against the instance's anchor). A
+  // peripheral-only pass can precede it; a pass without a same-frame pair measures nothing.
+  const bool fresh = FreshEyes();
+  if (!fresh) g_helmetStalePasses++;
   int8_t sides[kHelmetInsts];
   for (int k = 0; k < nn; ++k) {
     HelmetInst* h = HelmetInstOf(nears[k].key);
-    const bool recent = h->anchorFrame != ~0ull && g_frame >= h->anchorFrame &&
-                        g_frame - h->anchorFrame <= kHelmetAnchorAge;
-    if (h->anchorFrame != g_frame && nears[k].dist <= kHelmetHeadDist) {
+    const bool anchored = h->anchorFrame != ~0ull;
+    if (fresh && h->anchorFrame != g_frame && nears[k].dist <= kHelmetHeadDist) {
       h->anchorFrame = g_frame;
       const double lat = nears[k].lat;
-      const double threshold = recent && h->side >= 0 && (lat > 0) == (h->side == 1)
+      const double threshold = anchored && h->side >= 0 && (lat > 0) == (h->side == 1)
                                    ? kHelmetSide - 0.001 : kHelmetSide;
       const int side = std::fabs(lat) >= threshold ? (lat > 0 ? 1 : 0) : -1;
       if (side < 0) g_helmetHeadCentred++;
@@ -3347,12 +3359,15 @@ bool HelmetSwapRaw(void** vec) {
         TraceLine("helmet instance %p: nearest item %.4f m from the eye midpoint, %+.4f m to the right: %s",
                   nears[k].key, nears[k].dist, lat, side == 1 ? "right eye" : side == 0 ? "left eye" :
                   "head-centred");
+    } else if (fresh && anchored && h->anchorFrame != g_frame && nears[k].dist > kHelmetPeripheralDist) {
+      h->anchorFrame = ~0ull;  // off the head in a same-frame measurement: no anchor any more
+      h->side = -1;
     }
     const bool peripheral = nears[k].dist <= kHelmetPeripheralDist;
-    const bool usable = h->anchorFrame == g_frame || (recent && peripheral);
+    const bool usable = h->anchorFrame != ~0ull;
     // The Apache's glass sits at the right eye even when only its peripheral node is in the pass.
     // Use the known model and side for that pass without locking out a later observation of the root.
-    const bool apacheGlass = !usable && peripheral && nears[k].apache && nears[k].lat >= kHelmetSide;
+    const bool apacheGlass = !usable && fresh && peripheral && nears[k].apache && nears[k].lat >= kHelmetSide;
     if (!usable && !apacheGlass && h->seenFrame != g_frame) g_helmetFar++;
     h->seenFrame = g_frame;
     sides[k] = usable ? h->side : apacheGlass ? 1 : -1;
@@ -6367,11 +6382,11 @@ void LogStats() {
       u(g_st.ovlPatched), u(g_st.ovlOtherCam), u(g_st.ovlProbe), u(g_st.ovlProbeMvp), u(g_st.ovlProbeVp),
       u(g_st.ackDrops), u(g_st.ackDropBoost), u(g_st.ackDropHealth), u(g_st.ackDropPause));
   Log("cockpit ipd: helmet models %s: passes with helmet items %llu, items %llu (last anchored to the %s eye), "
-      "switches %llu, refused %llu (view failed); helmet items not on the head %llu, head-centred %llu; materials "
-      "named %d",
+      "switches %llu, refused %llu (view failed); helmet items not on the head %llu, head-centred %llu; passes "
+      "without a same-frame eye pair (anchor reused) %llu; materials named %d",
       g_cfgHelmet.load() ? "on" : "off", u(g_helmetLists), u(g_helmetItems),
       g_helmetLastAnchor.load() == 1 ? "right" : g_helmetLastAnchor.load() == 0 ? "left" : "-", u(g_helmetSwitches),
-      u(g_helmetRefused), u(g_helmetFar), u(g_helmetHeadCentred), g_helmetMatN);
+      u(g_helmetRefused), u(g_helmetFar), u(g_helmetHeadCentred), u(g_helmetStalePasses), g_helmetMatN);
   Log("cockpit ipd: ownship %s: %s%s%s; passes moved %llu (transparent %llu), items %llu, switches %llu, no upload to "
       "switch %llu (from the view's cockpit struct %llu), re-uploads under a switch %llu, tail %llu; locks %llu unlocks "
       "%llu; recorder stepped aside %llu executions, jobs not started %llu; stage 2: requests %llu, recorded "

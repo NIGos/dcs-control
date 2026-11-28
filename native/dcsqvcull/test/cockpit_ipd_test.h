@@ -3841,6 +3841,11 @@ void TestPipeline() {
   {
     ConfigureD3d11(1, false, true, 0, 13.1, false);
     helmetOn = helmetFwd = true;
+    // The frame the helmet first appears: only its same-frame passes (views 2 / 3, view 1's forward pass) anchor it;
+    // view 0's passes and view 1's G-buffer pass (DCS's eyes of the previous frame) keep the true eye until then.
+    const uint64_t first0 = ck::g_helmetSwitches.load();
+    frame();
+    const uint64_t firstFrame = ck::g_helmetSwitches.load() - first0;
     for (auto& a : g_hSeen)
       for (auto& b : a)
         for (auto& c : b) c.clear();
@@ -3882,6 +3887,7 @@ void TestPipeline() {
     void** v0 = reinterpret_cast<void**>(gr.vecs.data() + static_cast<size_t>(idx[0][0]) * 24);
     bool back = v0[0] == hList && v0[1] == hList + kHItems && !ck::t_helmetBind.active && !ck::t_helmetSwap.vec;
     for (int t = 0; t < 4; ++t) back = back && same(res[t].after[0], res[t].dcs, firstOf[t]);  // DCS's bytes after
+    printf("     (helmet: switches %llu in the frame it appears)\n", static_cast<unsigned long long>(firstFrame));
     printf("     (helmet: switches %llu in 2 frames, left-eye helmet shift %+.2f / %+.2f mm (G-buffer / forward, view "
            "0), refused %llu)\n",
            static_cast<unsigned long long>(sw1 - sw0), al[0][0] * 1e3, al[1][0] * 1e3,
@@ -3898,7 +3904,19 @@ void TestPipeline() {
       if (switched) ck::HelmetPassEnd();
       return switched;
     };
+    // The eye pair: same-frame (views 2 / 3, view 1's forward pass) or the previous frame's (view 0's passes, view
+    // 1's G-buffer pass: the eyes are noted inside the pass, after its begin).
+    const uint64_t savedFrame = ck::g_frame;
+    const uint64_t savedEyes[] = {ck::g_dcsEyeFrame[0], ck::g_dcsEyeFrame[1]};
+    double savedEye[2][3];
+    memcpy(savedEye, ck::g_dcsEye, sizeof(savedEye));
+    auto eyes = [&](bool fresh, double fwd) {  // fwd: DCS's eyes moved ahead (an aircraft that flew since they were noted)
+      ck::g_dcsEyeFrame[0] = ck::g_dcsEyeFrame[1] = fresh ? ck::g_frame : ck::g_frame - 1;
+      for (int t = 0; t < 2; ++t)
+        for (int k = 0; k < 3; ++k) ck::g_dcsEye[t][k] = savedEye[t][k] + fwd * ck::g_dcsFwd[k];
+    };
     for (auto& inst : ck::g_helmetInst) inst = {};
+    eyes(true, 0);
     const bool apacheGlass = helmetPass(hList[5]) && ck::g_helmetLastAnchor.load() == 1;
     const bool distantApache = !helmetPass(hList[4]);
     HName genericHelmetName;
@@ -3908,25 +3926,52 @@ void TestPipeline() {
     auto** glassMat = reinterpret_cast<HMat**>(hItems[5].b + 0x10);
     *glassMat = &genericHelmetMat;
     const bool unconfirmed = !helmetPass(hList[5]);
+    // A previous-frame pair measures nothing: an instance never anchored keeps the true eye, also on the head.
+    eyes(false, 0);
+    const bool staleNoAnchor = !helmetPass(hList[1]);
+    eyes(true, 0);
     const bool root = helmetPass(hList[1]);
     const bool glass = helmetPass(hList[5]);
-    const uint64_t savedFrame = ck::g_frame;
     ++ck::g_frame;
+    eyes(false, 0);
     const bool earlyGlass = helmetPass(hList[5]);
     const bool unrelated = !helmetPass(hList[4]);
-    const uint64_t savedEyes[] = {ck::g_dcsEyeFrame[0], ck::g_dcsEyeFrame[1]};
-    ck::g_frame = savedFrame + 3;
-    ck::g_dcsEyeFrame[0] = ck::g_dcsEyeFrame[1] = ck::g_frame;
-    const bool expired = !helmetPass(hList[5]);
+    // In flight the previous frame's eyes lie behind the aircraft (0.33 m at 30 m/s and 90 fps): every helmet item
+    // beyond 0.15 m. The anchor of the last same-frame measurement holds (before: the monocle at the true eye).
+    eyes(false, -0.33);
+    const bool movingRoot = helmetPass(hList[1]) && ck::g_helmetLastAnchor.load() == 1;
+    const bool movingGlass = helmetPass(hList[5]);
+    ck::g_frame += 500;
+    eyes(false, -2.8);
+    const bool kept = helmetPass(hList[5]);
+    // A same-frame measurement off the head drops the anchor; a same-frame one on the head sets it again.
+    eyes(true, 1.0);
+    const bool offHead = !helmetPass(hList[1]);
+    eyes(false, 0);
+    const bool forgotten = !helmetPass(hList[5]);
+    ++ck::g_frame;
+    eyes(true, 0);
+    const bool again = helmetPass(hList[1]);
     ck::g_frame = savedFrame;
     ck::g_dcsEyeFrame[0] = savedEyes[0];
     ck::g_dcsEyeFrame[1] = savedEyes[1];
+    memcpy(ck::g_dcsEye, savedEye, sizeof(savedEye));
     *glassMat = &hMats[0];
     ck::ClearHelmetMats();
     for (auto& inst : ck::g_helmetInst) inst = {};
-    Check(unconfirmed && root && glass && earlyGlass && unrelated && expired,
-          "cockpit ipd helmet: a glass-only pass cannot block the root in the same frame; it follows a recent "
-          "anchor, excludes another helmet and drops an expired anchor");
+    printf("     (helmet anchor: stale no anchor %d root %d glass %d stale glass %d unrelated %d moving %d/%d kept %d "
+           "off head %d forgotten %d again %d)\n",
+           staleNoAnchor, root, glass, earlyGlass, unrelated, movingRoot, movingGlass, kept, offHead, forgotten, again);
+    Check(unconfirmed && staleNoAnchor && root && glass && earlyGlass && unrelated && kept && offHead && forgotten &&
+              again,
+          "cockpit ipd helmet: only a same-frame eye pair anchors; a glass-only pass cannot block the root, follows "
+          "the instance's anchor in later frames, excludes another helmet; a same-frame measurement off the head "
+          "drops the anchor");
+    const double fwdNorm = std::sqrt(ck::g_dcsFwd[0] * ck::g_dcsFwd[0] + ck::g_dcsFwd[1] * ck::g_dcsFwd[1] +
+                                     ck::g_dcsFwd[2] * ck::g_dcsFwd[2]);
+    Check(movingRoot && movingGlass && std::fabs(fwdNorm - 1) < 1e-3,
+          "cockpit ipd helmet: in flight (the previous frame's eyes 0.33 m behind) the monocle keeps DCS's right eye "
+          "in the passes without a same-frame eye pair");
     Check(apacheGlass && distantApache, "cockpit ipd helmet: Apache glass by itself uses the right eye's camera "
                                          "while a distant Apache helmet is still excluded");
     // [Perception] CockpitTrueIpdHelmet=0: every item at the true eye (as before).
