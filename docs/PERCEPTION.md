@@ -411,13 +411,13 @@ loss of stability at twice the thresholds.
 | `Enabled` | 0 | 0/1 | Off by default. |
 | `Mode` | realistic | realistic, enhanced | FIXATION_DEPTH.md, "Modes". |
 | `MaxScale` | 1.25 (Realistic), 1.4 (Enhanced) | 1.0–1.5, 1.0–2.0 | 64 mm renders as 80 mm, 89.6 mm. Kim & Interrante (2017) found a 38% size change at 150 mm (×2.3). |
-| `FarStartM`, `FarFullM` | 150, 400 (Realistic); 3, 50 (Enhanced) | 1–5000, ≥ 1.1 × FarStartM | ×1 up to `FarStartM`, `MaxScale` from `FarFullM`, linear in log distance between. |
+| `FarStartM`, `FarFullM` | 150, 400 (Realistic); 3, 50 (Enhanced) | layer: 1–5000, FarFullM ≥ 1.1 × FarStartM; app (Realistic): FarStartM 50–1000, FarFullM ≥ 1.2 × FarStartM and ≤ 3000 | ×1 up to `FarStartM`, `MaxScale` from `FarFullM`, linear in log distance between. The app refuses a profile outside its range (ProfileValidation `depth-far`); the layer clamps whatever it reads. |
 | `NearM` | 1.5 m | 0.5–5 | Cockpit below, outside beyond twice this. Vergence cannot do better (see accuracy). |
-| `MinAglM` | 0 (off) | 0–3000 | Below this height above the ground the scale goes back to ×1 (the path's rate); back above it plus 25 % (at least 10 m). Needs the engine's `[Perception] AltitudeExport=1`. |
+| `MinAglM` | 0 (off) | 0–3000 | Below this height above the ground the scale goes back to ×1 (the path's rate); back above it plus 25 % (at least 10 m); after 10 s without a height the gate opens again. Needs the engine's `[Perception] AltitudeExport=1`. |
 | `UpMmPerS` | 5 | 0.5–20 | At the nearest cockpit content (0.5 m) the disparity changes by 34 arcmin/s, twice the shift threshold: the paper's recommended ×2. At fixation (far) it is far below every threshold. 1 → 1.4 at 64 mm takes 5.1 s. A strict ×1 would be 2.6 mm/s. |
 | `DownMmPerS` | 40 | 5–100 | About 15× the threshold at 0.5 m: probably visible. The trade-off is deliberate: a small world in the cockpit is worse than a visible return. 1.4 → 1 in 0.64 s. |
 | `SaccadeStepMm` | 4 | 0–10 | Hidden by saccadic suppression; GazeStereo3D found changes timed to saccades less stable with real tracker latency, so the saccade is a bonus, not the mechanism. |
-| `RecoverMs` | 800 | 200–3000 | Caps `MaxScale` so the return takes at most this long. |
+| `RecoverMs` | 800 | 200–3000 | Caps `MaxScale` so the return to ×1 at `DownMmPerS` takes at most this long (`depth_boost_cap`). With the engine's dual camera the cap is `MaxScale` itself. |
 | `HoldMs` | 500 | 0–2000 | A blink keeps the scale; a lost gaze returns to 1. |
 | `Toggle` | 121:6 | key | Alt+Shift+F10, not a DCS default binding, outside the engine optimizations' Ctrl+Alt keys, apart from Pupil shift's Ctrl+Shift+F10. |
 | `PimaxPvrGaze` | 1 | 0/1 | Look for Pimax PVR's per-eye gaze (four interface-table slots, no code patched). |
@@ -566,7 +566,9 @@ saccade step is taken then, and the return from ×1.4 takes 0.54 s more. A short
   at 40 mm/s is probably visible.
 - The glance cost: the first 0.2–0.8 s of a look at the instruments happen at the raised scale.
 - Distance judgement: relief is exaggerated ×s while looking out; closure is judged mainly by looming, which is
-  unchanged. Landing and low level: ground relief exaggerated; keep it off (no altitude gate yet).
+  unchanged. Landing and low level: ground relief exaggerated. `MinAglM` ("Off near the ground") fades the scale to ×1
+  below that height above the ground, brings it back above the height plus 25 % (at least 10 m), and opens again after
+  10 s without a height (the engine's export stopped or forbidden), so a lost height never keeps it at ×1.
 - Vergence quality on the real tracker is unknown; any failure falls back to ×1. Whether Pimax's runtime lets the layer
   see its PVR session (interface table) is unknown; without it there is no per-eye vergence and no veto.
 - The scene depth depends on the engine module's latency and window (FIXATION_DEPTH.md, "Open risks").

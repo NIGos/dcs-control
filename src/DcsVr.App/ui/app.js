@@ -989,7 +989,7 @@ function buildFields() {
   // Far depth (docs/FAR_DEPTH.md): bundled Quad Views shifts each eye's image with the depth the engine module measures.
   c = card('farDepthControls','<span class="tag">EXPERIMENTAL</span> Far depth',['Increases perceived depth for distant aircraft, ships and terrain.','Applies from 50 m to 2 km, with or without Depth boost or eye tracking.']);
   needsNote(c,'farDepthNeeds');
-  field(c,'farDepth','Far depth','Adds depth to distant objects while keeping cockpit depth unchanged. Costs under 0.1 ms per frame.','toggle');
+  field(c,'farDepth','Far depth',['Adds depth to distant objects while keeping cockpit depth unchanged. Costs under 0.1 ms per frame.', 'With Depth boost on, it grows with the boosted eye distance too.'],'toggle');
   segmented(field(c,'farDepthPreset','Strength','Default is a good starting point.','select',[['Subtle','Subtle'],['Default','Default'],['Strong','Strong']],p => p.farDepth),{Subtle:'Subtle',Default:'Default',Strong:'Strong'});
   // Visual realism page: the engine module's color modes and [VrFx] effects (installed for them alone too, in its
   // Perception-only mode). Main controls in the cards, the rest in Advanced folds.
@@ -1427,7 +1427,7 @@ async function refreshPupil() {
   if (page === 'pupil' && mine === pupilSequence) pupilTimer = setTimeout(refreshPupil, 5000);
 }
 const PUPIL_STATE = {'not-installed':['Not installed',''], waiting:['Ready: starts with DCS',''], working:['Working','loaded'], 'no-gaze':['No gaze','failed'], off:['Switched off',''], 'not-restored':['Check the log','failed'], disabled:['Off','']};
-const DEPTH_STATE = {disabled:['Not running',''], waiting:['Ready: starts with DCS',''], working:['Working','loaded'], probing:['Waiting for both distances',''], 'no-depth':['No depth from the gaze','failed'], 'no-scene':['Normal depth: no depth from DCS yet',''], 'no-gaze':['No gaze','failed'], off:['Switched off','']};
+const DEPTH_STATE = {disabled:['Not running',''], waiting:['Ready: starts with DCS',''], working:['Working','loaded'], probing:['Waiting for both distances',''], 'no-depth':['No depth from the gaze','failed'], 'no-scene':['Normal depth: no depth from DCS yet',''], 'no-gaze':['No gaze','failed'], off:['Switched off',''], 'no-engine':['Waiting for the engine: ×1',''], 'engine-stopped':['Engine stopped it: ×1','']};
 /** Depth boost's part of the layer's log: the current scale and what it did this flight. */
 function depthStatusHtml(d) {
   if (!d) return '';

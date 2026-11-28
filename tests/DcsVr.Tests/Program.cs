@@ -2982,6 +2982,23 @@ Test("The Pupil shift page reads Depth boost from the layer's log: working, prob
     Require(PupilShiftStatus.Read(folder, true).Depth?.State == "no-depth", "one shared gaze: no depth");
     File.WriteAllText(log, "10:00:00.100 depth settings: enabled=1 max_scale=1.40 near=1.50m up=5.0mm/s down=40.0mm/s saccade_step=4.0mm recover=800ms hold=500ms key=121:6\n" + Depth("on", "probing", "far", 1, 1, 0, 90, 0) + "\n");
     Require(PupilShiftStatus.Read(folder, true).Depth?.State == "probing", "waiting for both distances");
+    // The path the layer names (pupil_shift_layer.cpp "depth: path ..."): waiting for the engine's dual camera holds ×1,
+    // and says why; the dual camera stopped by its key, a health check or the option says that instead; back on: working.
+    const string settingsLine = "10:00:00.100 depth settings: enabled=1 max_scale=1.40 near=1.50m up=5.0mm/s down=40.0mm/s saccade_step=4.0mm recover=800ms hold=500ms key=121:6\n";
+    const string waitingPath = "10:00:00.200 depth: path waiting for the engine's dual camera: x1 (slides back at DualCameraMmPerS)\n";
+    const string dualPath = "10:00:01.000 depth: engine dual camera acknowledged: one world scale, changed at most 20 mm/s\n10:00:01.000 depth: path dual camera (the engine keeps the cockpit at the true eye distance)\n";
+    File.WriteAllText(log, settingsLine + waitingPath + Depth("on", "vergence", "far", 1, 1, 0, 90, 0) + "\n");
+    Require(PupilShiftStatus.Read(folder, true).Depth is { State: "no-engine", Path: "waiting" } waiting
+        && waiting.Summary == "Depth boost is waiting for the engine (DCS Control's engine module is not running the dual camera), so it stays at ×1.", "waiting for the engine");
+    File.WriteAllText(log, settingsLine + waitingPath + dualPath + Depth("on", "vergence", "far", 1.25, 1.25, 0, 90, 80) + "\n");
+    Require(PupilShiftStatus.Read(folder, true).Depth is { State: "working", Path: "dual", EngineEvent: "acknowledged" }, "the dual camera: working");
+    File.AppendAllText(log, "10:00:05.000 depth: engine dual camera stopped (pause key, health or option off): x1 at once, the engine draws the cockpit at the boosted eye\n"
+        + waitingPath + Depth("on", "vergence", "far", 1, 1.25, 0, 90, 0) + "\n");
+    Require(PupilShiftStatus.Read(folder, true).Depth is { State: "engine-stopped", EngineEvent: "stopped" } stopped && stopped.Summary.Contains("pause key", StringComparison.Ordinal), "stopped by the engine");
+    File.AppendAllText(log, dualPath + Depth("on", "vergence", "far", 1.2, 1.25, 0, 90, 80) + "\n");
+    Require(PupilShiftStatus.Read(folder, true).Depth?.State == "working", "acknowledged again: working");
+    File.WriteAllText(log, settingsLine + "10:00:00.200 depth: path legacy (Legacy=1: gaze-driven, the cockpit returns to x1 in saccades)\n" + Depth("on", "vergence", "far", 1.25, 1.25, 0, 90, 80) + "\n");
+    Require(PupilShiftStatus.Read(folder, true).Depth is { State: "working", Path: "legacy" }, "legacy path: not waiting");
     // Pupil shift alone: no Depth boost section on the page.
     File.WriteAllText(log, "10:00:00.100 settings: enabled=1 eye_radius=10.5mm virtual_image=1.50m max_gaze=35deg simulate=0 (0.0, 0.0) toggle=121:5 ipd=0.0mm\n10:00:00.100 depth settings: enabled=0 max_scale=1.40 near=1.50m up=5.0mm/s down=40.0mm/s saccade_step=4.0mm recover=800ms hold=500ms key=121:6\n");
     Require(PupilShiftStatus.Read(folder, true) is { Depth: null, Hotkey: "121:5", State: "waiting" }, "Depth boost not on in the layer: no section");
@@ -8516,6 +8533,27 @@ Test("Live: a live change is written at once while DCS runs, only to its files, 
     var sync = f.Service.SyncApplied(edited, E2eInventory(f));
     Require(sync.Kind == LaunchSyncKind.Applied && ControlService.SameDraft(f.Service.ReadAppliedProfile()!.Profile, edited), sync.Message);
     Require(f.Service.SyncApplied(edited, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "Up to date afterwards");
+});
+Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
+{
+    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    Require(File.ReadAllText(Path.Combine(workspace, "docs/FAR_DEPTH.md")).Contains("rendered IPD, Depth boost included", StringComparison.Ordinal)
+        && System.Text.RegularExpressions.Regex.IsMatch(app, @"field\(c,'farDepth','Far depth',\[[^\]]*'With Depth boost on, it grows with the boosted eye distance too\.'\],'toggle'\)"), "the Far depth field's help");
+});
+Test("Live: Off near the ground is written live to the layer's MinAglM and the engine's height export together", () =>
+{
+    var f = E2e("live-agl"); var draft = LiveDraft(); var inventory = E2eInventory(f);
+    Require(draft.UsesDepthBoost && f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied);
+    Require(LiveSettings.Find("depthBoostMinAglM") is { Kind: LiveSettings.Kind.Pupil } field && field.In.Order().SequenceEqual(new[] { LiveSettings.EngineFile, LiveSettings.PupilFile }.Order())
+        && LiveSettings.AvailableFields(f.Service.ReadAppliedProfile()!.Profile, f.Service.Originals.ReadCurrent()!).Contains("depthBoostMinAglM"), "a live field in both files");
+    Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Perception.AltitudeExport", "1", null) && LiveSettings.IsLiveKey(LiveSettings.PupilFile, "DepthBoost.MinAglM", "150", "0"), "both keys are live");
+    var engine = LiveEntry(f, LiveSettings.EngineFile).Path; var pupil = LiveEntry(f, LiveSettings.PupilFile).Path;
+    var on = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { DepthBoostMinAglM = 150 }, inventory));
+    Require(on.Applied.SequenceEqual(["depthBoostMinAglM"]) && on.Waiting.Count == 0 && on.Written.Order().SequenceEqual(new[] { engine, pupil }.Order(), StringComparer.OrdinalIgnoreCase), on.Message);
+    Require(IniFile.Parse(File.ReadAllText(pupil))["DepthBoost.MinAglM"] == "150" && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engine)))["Perception.AltitudeExport"] == "1", "MinAglM 150 and the height export on");
+    var off = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
+    Require(off.Applied.SequenceEqual(["depthBoostMinAglM"]) && off.Waiting.Count == 0 && IniFile.Parse(File.ReadAllText(pupil))["DepthBoost.MinAglM"] == "0"
+        && !IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engine))).ContainsKey("Perception.AltitudeExport"), "back off: MinAglM 0, no export key: " + off.Message);
 });
 Test("Live: another Periphery or Focus DLSS preset is written live; turning the preset on or off waits", () =>
 {

@@ -550,7 +550,7 @@ public static class ConfigurationWriters
         UpMmPerS=5
         DownMmPerS=40
         SaccadeStepMm=4
-        ; MaxScale is capped so the return to 1 takes at most this long.
+        ; MaxScale is capped so the return to 1 at DownMmPerS takes at most this long (with the engine's dual camera the cap is MaxScale itself).
         RecoverMs=800
         ; Without a fresh gaze (a blink) the scale holds this long, then returns to 1.
         HoldMs=500

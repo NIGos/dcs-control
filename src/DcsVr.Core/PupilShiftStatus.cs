@@ -61,9 +61,14 @@ public sealed record PredictiveSecond(bool InEffect, string? Reason, int Saccade
 /// <param name="Transition">gradual or predictive as selected (the settings line, then the in-flight switch); null in
 /// older logs.</param>
 /// <param name="Predictive">The last "predict:" second while predictive was selected.</param>
+/// <param name="Path">The layer's last "depth: path" line: dual (the engine's dual camera keeps the cockpit at the true
+/// eye distance), legacy (Legacy=1), waiting (for the engine's dual camera: ×1); null in older logs. States from it:
+/// no-engine (waiting) and engine-stopped (the dual camera stopped by its pause key, a health check or the option).</param>
+/// <param name="EngineEvent">The layer's last word on the engine's dual camera: acknowledged, stopped or gone.</param>
 public sealed record DepthBoostStatus(string State, string Summary, DepthBoostSecond? Last, double SessionMaxScale, double SecondsBoosted,
     double SecondsNear, double SecondsFar, int Seconds, string? Hotkey, string? Transition = null, string? TransitionHotkey = null,
-    PredictiveSecond? Predictive = null, int PredictiveSteps = 0, int PredictiveConfirmed = 0, int PredictiveContradicted = 0, int PredictiveSaccades = 0);
+    PredictiveSecond? Predictive = null, int PredictiveSteps = 0, int PredictiveConfirmed = 0, int PredictiveContradicted = 0, int PredictiveSaccades = 0,
+    string? Path = null, string? EngineEvent = null);
 
 /// <summary>What the pupil shift layer reports in PupilShift.log, for the Pupil shift page.</summary>
 /// <param name="State">not-installed, waiting (installed, DCS has not loaded it yet), working, no-gaze, off, not-restored,
@@ -85,7 +90,9 @@ public sealed record PupilShiftStatus(string State, string Summary, bool Live, s
     private static readonly Regex TransitionKey = new(@"hotkey: transition (?<transition>gradual|predictive)", RegexOptions.CultureInvariant);
     private static readonly Regex PredictLine = new(@"predict: transition=predictive (?<effect>in effect|fallback gradual)(?:: (?<why>[^;]*?))? samples=", RegexOptions.CultureInvariant);
     private static readonly Regex Counter = new(@"(?<k>saccades|predicted|steps|confirmed|contradicted|expired|short|no_grid|edge|ambiguous|outside|late)=(?<v>\d+)|mean_step (?<mean>[\d.]+) mm", RegexOptions.CultureInvariant);
-    private static readonly Regex DepthLine = new(@"depth: (?<on>on|off \(switch\)) source=(?<source>\w+)(?: vergence=(?<verg>\w+))? fixation=(?<fix>\w+) distance (?<d>-?[\d.]+) m \[[^\]]*\] scale (?<s>[\d.]+) \[(?<smin>[\d.]+)\.\.(?<smax>[\d.]+)\] target (?<t>[\d.]+); frames=(?<f>\d+) near=(?<n>\d+) far=(?<far>\d+) unknown=\d+ no_gaze=(?<ng>\d+) boosted=(?<b>\d+)[^;]*;(?: scene mode=(?<mode>\w+) fresh=(?<fresh>\d+)[^;]*? edge=(?<edge>\d+)[^;]*? vetoes=(?<veto>\d+)[^;]*;)?(?: pvr[^;]*;)? IPD base (?<base>[\d.]+) mm, render (?<render>[\d.]+) mm", RegexOptions.CultureInvariant);
+    private static readonly Regex DepthPath = new(@"depth: path (?<path>dual camera|legacy|waiting for the engine's dual camera)", RegexOptions.CultureInvariant);
+    private static readonly Regex DualCameraEvent = new(@"depth: engine dual camera (?<event>acknowledged|stopped|gone)", RegexOptions.CultureInvariant);
+    private static readonly Regex DepthLine =new(@"depth: (?<on>on|off \(switch\)) source=(?<source>\w+)(?: vergence=(?<verg>\w+))? fixation=(?<fix>\w+) distance (?<d>-?[\d.]+) m \[[^\]]*\] scale (?<s>[\d.]+) \[(?<smin>[\d.]+)\.\.(?<smax>[\d.]+)\] target (?<t>[\d.]+); frames=(?<f>\d+) near=(?<n>\d+) far=(?<far>\d+) unknown=\d+ no_gaze=(?<ng>\d+) boosted=(?<b>\d+)[^;]*;(?: scene mode=(?<mode>\w+) fresh=(?<fresh>\d+)[^;]*? edge=(?<edge>\d+)[^;]*? vetoes=(?<veto>\d+)[^;]*;)?(?: pvr[^;]*;)? IPD base (?<base>[\d.]+) mm, render (?<render>[\d.]+) mm", RegexOptions.CultureInvariant);
 
     /// <summary>The deployed layer's folder of an applied profile.</summary>
     public static string Folder(string managedRoot, string profileId) => PathPolicy.UnderRoot(managedRoot, "profiles/" + profileId + "/" + FolderName);
@@ -117,7 +124,7 @@ public sealed record PupilShiftStatus(string State, string Summary, bool Live, s
         string? hotkey = null;
         bool pupilEnabled = true;
         // Depth boost.
-        string? depthKey = null, transition = null, transitionKey = null;
+        string? depthKey = null, transition = null, transitionKey = null, depthPath = null, engineEvent = null;
         PredictiveSecond? predictive = null;
         int predictiveSteps = 0, predictiveConfirmed = 0, predictiveContradicted = 0, predictiveSaccades = 0;
         bool depthEnabled = false, depthProven = false, sceneSeen = false;
@@ -133,6 +140,8 @@ public sealed record PupilShiftStatus(string State, string Summary, bool Live, s
                 continue;
             }
             if (TransitionKey.Match(line) is { Success: true } tk) { transition = tk.Groups["transition"].Value; continue; }
+            if (DepthPath.Match(line) is { Success: true } dp) { depthPath = dp.Groups["path"].Value switch { "dual camera" => "dual", "legacy" => "legacy", _ => "waiting" }; continue; }
+            if (DualCameraEvent.Match(line) is { Success: true } de) { engineEvent = de.Groups["event"].Value; continue; }
             if (PredictLine.Match(line) is { Success: true } pl)
             {
                 var c = new Dictionary<string, int>();
@@ -199,15 +208,16 @@ public sealed record PupilShiftStatus(string State, string Summary, bool Live, s
             _ when restored == 0 => ("not-restored", "Shifting, but no projection view was handed back to the runtime unchanged: report it."),
             _ => ("working", string.Create(CultureInfo.InvariantCulture, $"Working: each eye follows its pupil, up to {maxShift:0.0} mm this flight.")),
         };
-        var depth = depthEnabled || depthLast is not null ? ReadDepth(depthEnabled, depthLast, live, depthProven, sceneSeen, depthMax, boostedSeconds, nearSeconds, farSeconds, depthSeconds, depthKey) with
+        var depth = depthEnabled || depthLast is not null ? ReadDepth(depthEnabled, depthLast, live, depthProven, sceneSeen, depthMax, boostedSeconds, nearSeconds, farSeconds, depthSeconds, depthKey, depthPath, engineEvent) with
         {
+            Path = depthPath, EngineEvent = engineEvent,
             Transition = transition, TransitionHotkey = transitionKey, Predictive = transition == "predictive" ? predictive : null,
             PredictiveSteps = predictiveSteps, PredictiveConfirmed = predictiveConfirmed, PredictiveContradicted = predictiveContradicted, PredictiveSaccades = predictiveSaccades
         } : null;
         return new(state, (live ? "" : "Last flight · ") + summary, live, log, time, last, gazeX, gazeY, maxShift, withGaze, seconds, restored, hotkey, warnings, depth);
     }
 
-    private static DepthBoostStatus ReadDepth(bool enabled, DepthBoostSecond? last, bool live, bool proven, bool sceneSeen, double max, double boosted, double near, double far, int seconds, string? hotkey)
+    private static DepthBoostStatus ReadDepth(bool enabled, DepthBoostSecond? last, bool live, bool proven, bool sceneSeen, double max, double boosted, double near, double far, int seconds, string? hotkey, string? path = null, string? engineEvent = null)
     {
         // The source: the scene depth (engine module), the vergence, or neither ("none" in a layer with the scene depth;
         // older layers wrote the vergence's state as the source).
@@ -219,6 +229,11 @@ public sealed record PupilShiftStatus(string State, string Summary, bool Live, s
             // After the flight, the whole flight counts.
             _ when !live && proven && max > 1.0005 => ("working", string.Create(CultureInfo.InvariantCulture, $"Worked: up to ×{max:0.00}, boosted for {boosted:0} of {seconds} seconds.")),
             { On: false } => ("off", "Loaded, switched off in flight."),
+            // The path the layer named last: without the engine's dual camera it holds ×1 (not with Legacy=1).
+            _ when path != "dual" && path != "legacy" && engineEvent == "stopped" => ("engine-stopped",
+                "Depth boost is at ×1: the engine's dual camera was stopped (its pause key, a safety check, or the option turned off)."),
+            _ when path == "waiting" => ("no-engine",
+                "Depth boost is waiting for the engine (DCS Control's engine module is not running the dual camera), so it stays at ×1."),
             { Frames: > 0 } l when l.NoGaze == l.Frames => ("no-gaze", "No gaze arrives: the headset's eye tracking must be on. The scale stays normal."),
             { Mode: "realistic" } when sceneLess => ("no-scene", "Realistic needs the distance you look at from the scene, which DCS Control's engine module measures, and none arrived. Check the Engine Optimizations page (the module must be loaded); until then it keeps normal depth."),
             { Source: "constant" or "none" } l when l.VergenceState == "constant" => ("no-depth", "Both eyes' focus areas follow one shared gaze and no scene depth arrives, so the distance you look at cannot be measured. The scale stays normal."),
