@@ -278,6 +278,24 @@ bool TestScannedBuild() {
   }
   ngb::g_build.store(ngb::k2931);  // HashIn picked the 2.9.32 layout for drawShadow
   Check(bad == 0, "dcs 2.9.32: every FNV check holds at the found RVA (masked where only addresses moved)");
+  {
+    // Review L7: an NGModel.dll that is neither 2.9.32 (PE header) nor 2.9.31 (drawShadow's bytes) is unknown, and
+    // the material's texture handles are then refused (TexN 0, Tex a row of -1) instead of read at a guessed offset.
+    const uint8_t* real = MappedBase(L"NGModel.dll");
+    const bool realKnown = !real || ngb::BuildOf(real) == ngb::k2932 || ngb::BuildOf(real) == ngb::k2931;
+    static uint8_t notPe[0x400];
+    const bool unknown = ngb::BuildOf(notPe) == ngb::kUnknown && std::string(ngb::Name(ngb::kUnknown)) == "unknown";
+    alignas(16) static uint8_t mat[0x400];
+    *reinterpret_cast<uint32_t*>(mat + 0x2d8) = 5;
+    *reinterpret_cast<int64_t*>(mat + 0x240) = 7;
+    ngb::g_build.store(ngb::kUnknown);
+    const bool refused = ngb::TexN(mat) == 0 && ngb::Tex(mat)[0] == -1;
+    ngb::g_build.store(ngb::k2931);
+    const bool known = ngb::TexN(mat) == 5 && ngb::Tex(mat)[0] == 7;
+    Check(realKnown && unknown && refused && known,
+          "ng_build: an NGModel build that is neither 2.9.31 nor 2.9.32 is 'unknown' and gives no texture handles; "
+          "the installed DCS's is a known one (review L7)");
+  }
   // The payload API takes the scan path on this build and gives the same RVAs.
   ResetResolver(false);
   bad = 0;

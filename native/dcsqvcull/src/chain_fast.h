@@ -1580,18 +1580,15 @@ void IdentTick(uint32_t mask) {
 
 // The status line DCS Control's Engine page reads (EngineOptimizations.cs, "<part> status: on | partial (...) |
 // off (unknown build: ...) | off (safety: ...)"): written when it changes, the last one counts.
-void Status(const char* text) {
-  static std::string last;
-  if (last == text) return;
-  last = text;
-  Log("chain fast status: %s", text);
-}
+PartStatus g_status{"chain fast"};
+void Status(const char* text) { g_status.Set(text); }
 
 // Worker thread, every second. mask = [D3D] ChainFast (0 = off).
 void Apply(uint32_t mask) {
   mask &= (1u << kKinds) - 1;
   if (!mask) {
     g_mask = 0;
+    Status("disabled");  // the key is 0 or the kill switch is on (review L9)
     // R77: off (ini ChainFast=0, the kill switch) while the bind-time probe is in: withdraw it (the render thread, at
     // its next CSSetShader), or it held DCS's Dispatch slot for the session and ShaderFast never got it. The probe
     // may run again (a new window) once a mask is back.

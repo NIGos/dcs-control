@@ -1,8 +1,8 @@
 // The scene graph owns parentage. The draw lists only carry a model instance's texture key.
 // Join the two while NGModel emits the draw lists, and retire that join when their frame heap is recycled.
-// Only the watched root (the locked ownship), its descendants and keys seen as its members before take the lock
-// (Observe): every other model instance of the scene costs its parent walk only, and the table holds the ownship's
-// models alone (it no longer fills up in a dense scene, which dropped the whole group).
+// Only the watched root (the locked ownship), its descendants and keys recorded as its descendants before (an exact
+// set, MemberSet) take the lock (Observe): every other model instance of the scene costs its parent walk only, and
+// the table holds the ownship's models (a dense scene does not fill it, which would drop the whole group).
 #pragma once
 
 namespace ownattach {
@@ -23,8 +23,11 @@ struct Group {
   const void* children[kMaxOwnKeys] = {};
   size_t count = 0;
 
+  // children are sorted (ForRoot): a binary search per draw, the root first.
   bool Contains(const void* key) const {
-    return key && (key == root || std::find(children, children + count, key) != children + count);
+    if (!key) return false;
+    if (key == root) return true;
+    return std::binary_search(children, children + count, key, std::less<const void*>{});
   }
 
   bool operator==(const Group& other) const {
@@ -46,6 +49,8 @@ size_t g_linked[kMaxLinkedKeys];
 size_t g_linkedCount = 0;
 uint64_t g_epoch = 0;
 bool g_overflow = false;
+// Bumped whenever what ForRoot returns may change (a record, an epoch, the rigid keys): ForRootCached's key.
+std::atomic<uint64_t> g_groupGen{1};
 std::atomic<bool> g_enabled{false};
 std::atomic<const void*> g_watchedRoot{nullptr};
 // NGModel's SceneRenderable vtable, published by the render thread with the watched root (no module lookup per parse).
@@ -54,9 +59,45 @@ std::atomic<const void*> g_sceneVt{nullptr};
 // and the root it belongs to, so a node is never paired with a later root.
 std::atomic<const void*> g_watchedNode{nullptr};
 std::atomic<const void*> g_watchedNodeRoot{nullptr};
-// Keys recorded as descendants of the root (a 64-bit Bloom mask): such a key observed without the root among its
-// parents (a detach between two collects) still reaches Record, which marks it ambiguous.
-std::atomic<uint64_t> g_memberBloom{0};
+// Keys recorded as descendants of the watched root, exactly (an open-addressing set of kMemberSlots, lock-free reads):
+// such a key observed without the root among its parents (a detach between two collects) still reaches Record, which
+// marks it ambiguous. A 64-bit Bloom mask before (review 2026-11-28): after about 30 members a third of unrelated
+// models tested "known", took the exclusive lock, filled g_linked and set g_overflow (the group fell back to the
+// root alone). Cleared when the watched root changes and when the ownship unlocks (ClearMembers). Full: a further
+// member is still recorded while it is a descendant (child), only its detach goes unnoticed.
+constexpr size_t kMemberSlots = 2 * kMaxOwnKeys;
+std::atomic<const void*> g_members[kMemberSlots] = {};
+std::atomic<uint32_t> g_memberCount{0};
+inline size_t MemberHash(const void* key) {
+  return static_cast<size_t>((reinterpret_cast<uintptr_t>(key) >> 3) * 0x9e3779b97f4a7c15ull >> 40) &
+         (kMemberSlots - 1);
+}
+inline bool IsMember(const void* key) {
+  if (!key) return false;
+  size_t i = MemberHash(key);
+  for (size_t n = 0; n < kMemberSlots; ++n, i = (i + 1) & (kMemberSlots - 1)) {
+    const void* k = g_members[i].load(std::memory_order_acquire);
+    if (k == key) return true;
+    if (!k) return false;
+  }
+  return false;
+}
+inline void AddMember(const void* key) {
+  if (!key || g_memberCount.load(std::memory_order_relaxed) >= kMaxOwnKeys) return;
+  size_t i = MemberHash(key);
+  for (size_t n = 0; n < kMemberSlots; ++n, i = (i + 1) & (kMemberSlots - 1)) {
+    const void* expected = nullptr;
+    if (g_members[i].compare_exchange_strong(expected, key, std::memory_order_acq_rel)) {
+      g_memberCount.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    if (expected == key) return;
+  }
+}
+inline void ClearMembers() {
+  for (auto& m : g_members) m.store(nullptr, std::memory_order_relaxed);
+  g_memberCount.store(0, std::memory_order_release);
+}
 // Statistics: lock-taking observations, groups truncated by the cap (dropped to the root alone), groups asked for
 // while the recorded epoch is older than the current frame heap, the last and largest group size.
 std::atomic<uint64_t> g_records{0}, g_capped{0}, g_staleEpoch{0};
@@ -65,9 +106,6 @@ std::atomic<uint64_t> g_records{0}, g_capped{0}, g_staleEpoch{0};
 // holds the aircraft classes, carries no RTTI names at all).
 std::atomic<uint64_t> g_rootByLayout{0};
 std::atomic<uint32_t> g_lastCount{0}, g_maxCount{0};
-inline uint64_t BloomBit(const void* key) {
-  return 1ull << ((reinterpret_cast<uintptr_t>(key) >> 4) * 0x9e3779b97f4a7c15ull >> 58);
-}
 
 size_t FindSlot(const void* key, uint64_t epoch) {
   size_t slot = ((reinterpret_cast<uintptr_t>(key) >> 3) * 0x9e3779b97f4a7c15ull >> 50) & (kMaxDrawKeys - 1);
@@ -86,6 +124,7 @@ void Record(uint64_t epoch, const void* key, const Ancestry& ancestry) {
       g_linkedCount = 0;
       g_overflow = false;
     }
+    g_groupGen.fetch_add(1, std::memory_order_relaxed);
     if (!g_overflow) {
       const size_t slot = FindSlot(key, epoch);
       if (slot == kMaxDrawKeys) {
@@ -131,6 +170,11 @@ void Record(uint64_t epoch, const void* key, const Ancestry& ancestry) {
 //    camera meanwhile): a joined key that is forgotten keeps its relative pose for kRecallFrames; seen again with its
 //    tracked item at that same pose (kPosTol / kRotTol) and inside the radius, it joins in that frame. Any other pose
 //    (a released store, a freed instance reused by another model) drops the memory and the key starts over.
+//  - Review 2026-11-28: forgetting and memory expiry run on every frame, also one without a rigid reference pair (L2),
+//    and the references are picked again after kRepickFrames frames without a pair; evidence counts only while the
+//    airframe moves faster than kJoinSpeed (a carrier deck at up to ~15 m/s carries its props rigidly with a parked
+//    aircraft, L3; with dt unknown the old per-frame rule applies); a joined key whose pose jumps (kJumpPos /
+//    kJumpRot in one frame: a freed instance reused by another model inside the radius) leaves at once (L5).
 //  - Cost: one pass over the frame's observations, at most kKeys tracked keys, linear lookups.
 struct RigidXf {
   double r[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};  // rows: the model's axes in world space
@@ -148,7 +192,10 @@ class RigidTracker {
   static constexpr double kPosTol = 0.02, kRotTol = 0.01;      // m, matrix element (about 0.6 deg)
   static constexpr double kMoveMin = 0.005, kTurnMin = 0.0005;  // per frame: m, matrix element
   static constexpr double kRadiusMargin = 1.5, kRadiusMin = 3.0, kRadiusMax = 25.0;
-  uint64_t joins = 0, leaves = 0, skipped = 0, forgotten = 0, recalled = 0;
+  static constexpr int kRepickFrames = 90;
+  static constexpr double kJoinSpeed = 20.0;               // m/s
+  static constexpr double kJumpPos = 0.25, kJumpRot = 0.2;  // m, matrix element (about 11 deg) in one frame
+  uint64_t joins = 0, leaves = 0, skipped = 0, forgotten = 0, recalled = 0, repicks = 0, jumps = 0;
 
   void Reset() { *this = RigidTracker{}; }
   double Radius() const { return radius_; }
@@ -169,6 +216,7 @@ class RigidTracker {
       if (e_[i].key == key) return e_[i].recalledAt == frame && frame != 0;
     return false;
   }
+  int Tracked() const { return n_; }
   int Joined(const void** out, int max) const {
     int n = 0;
     for (int i = 0; i < n_ && n < max; ++i)
@@ -176,7 +224,14 @@ class RigidTracker {
     return n;
   }
 
-  void Frame(uint64_t frame, const RigidObs* root, int nRoot, const RigidObs* other, int nOther) {
+  // dt: seconds since the previous frame (0: unknown, the per-frame motion rule alone).
+  void Frame(uint64_t frame, const RigidObs* root, int nRoot, const RigidObs* other, int nOther, double dt = 0) {
+    FrameBody(frame, root, nRoot, other, nOther, dt);
+    Expire(frame);
+  }
+
+ private:
+  void FrameBody(uint64_t frame, const RigidObs* root, int nRoot, const RigidObs* other, int nOther, double dt) {
     if (!nRoot) return;
     if (!refN_) PickRefs(root, nRoot);
     const RigidObs* ref[kRefs] = {};
@@ -204,8 +259,16 @@ class RigidTracker {
       if (measured) ++skipped;  // every reference moved against the others: no decision this frame
       for (int a = 0; a < refN_ && !measured; ++a)
         if (ref[a]) lastRef_ = ref[a]->xf, lastRefId_ = refId_[a];
+      if (++noPair_ >= kRepickFrames) {  // the references are gone or all move: pick them again
+        refN_ = 0;
+        noPair_ = 0;
+        for (auto& row : refHave_)
+          for (bool& h : row) h = false;
+        ++repicks;
+      }
       return;
     }
+    noPair_ = 0;
     const RigidXf& F = ref[f]->xf;
     // The airframe's centre (its items' mean origin): the radius and the stores' extent are measured from it.
     double c[3] = {};
@@ -214,8 +277,10 @@ class RigidTracker {
     double extent = 0;
     for (int i = 0; i < nRoot; ++i) extent = std::max(extent, Dist(root[i].xf.p, c));
     radius_ = std::max(radius_, std::clamp(extent + kRadiusMargin, kRadiusMin, kRadiusMax));
-    const bool moved = lastRefId_ == refId_[f] &&
-                       (Dist(F.p, lastRef_.p) > kMoveMin || RotDiff(F.r, lastRef_.r) > kTurnMin);
+    const double step = Dist(F.p, lastRef_.p);
+    const bool sameRef = lastRefId_ == refId_[f];  // poses relative to the same item as last frame's
+    const bool moved = sameRef && (step > kMoveMin || RotDiff(F.r, lastRef_.r) > kTurnMin) &&
+                       (!(dt > 0) || step > kJoinSpeed * dt);
     lastRef_ = F;
     lastRefId_ = refId_[f];
     // Per key: its farthest item from the reference, and its tracked item's pose relative to the reference.
@@ -240,6 +305,11 @@ class RigidTracker {
       const bool hadLast = e.hasLast;
       bool rigid = false;
       if (inside && e.hasNow && hadLast) rigid = Rigid(e.last, e.now);
+      if (e.joined && e.hasNow && hadLast && sameRef &&
+          (Dist(e.last.p, e.now.p) > kJumpPos || RotDiff(e.last.r, e.now.r) > kJumpRot)) {
+        Leave(e);  // a jump: another model under a reused key, not a store sliding off its rail
+        ++jumps;
+      }
       if (!hadLast && e.hasNow) {  // first pose of a key: a recall when it was forgotten while joined, at this pose
         if (Memo* m = FindMemo(e.key)) {
           if (inside && !e.outside && !e.joined && Rigid(m->rel, e.now)) {
@@ -268,6 +338,10 @@ class RigidTracker {
         }
       }
     }
+  }
+
+  // Forgetting and memory expiry: every frame, whatever was decided (review L2).
+  void Expire(uint64_t frame) {
     // Forget keys not seen for a while (a freed model instance; its pointer may come back as another model).
     for (int i = 0; i < n_;) {
       if (frame > e_[i].seen + kForgetFrames) {
@@ -287,6 +361,7 @@ class RigidTracker {
     }
   }
 
+ public:
   static RigidXf Rel(const RigidXf& ref, const RigidXf& x) {  // x expressed in ref's frame
     RigidXf r;
     double ax[3][3];
@@ -331,6 +406,7 @@ class RigidTracker {
   bool refHave_[kRefs][kRefs] = {};
   RigidXf lastRef_;
   uint64_t lastRefId_ = 0;
+  int noPair_ = 0;
   double radius_ = 0;
 
   static double Dist(const double a[3], const double b[3]) {
@@ -406,9 +482,12 @@ int g_rigidCount = 0;
 std::atomic<uint32_t> g_rigidLast{0}, g_rigidMax{0};
 void PublishRigid(const void* root, const void* const* keys, int n) {
   AcquireSRWLockExclusive(&g_lock);
+  bool same = g_rigidRoot == root && g_rigidCount == std::min(n, RigidTracker::kKeys);
+  for (int i = 0; same && i < g_rigidCount; ++i) same = g_rigidKeys[i] == keys[i];
   g_rigidRoot = root;
   g_rigidCount = std::min(n, RigidTracker::kKeys);
   for (int i = 0; i < g_rigidCount; ++i) g_rigidKeys[i] = keys[i];
+  if (!same) g_groupGen.fetch_add(1, std::memory_order_relaxed);
   ReleaseSRWLockExclusive(&g_lock);
   g_rigidLast.store(static_cast<uint32_t>(g_rigidCount), std::memory_order_relaxed);
   if (static_cast<uint32_t>(g_rigidCount) > g_rigidMax.load(std::memory_order_relaxed))
@@ -465,6 +544,23 @@ Group ForRoot(const void* root) {
   return group;
 }
 
+// ForRoot for per-pass callers (the recorder's RunPass, the stage-1 swap; review M3): the group built once per change
+// of the records, the frame heap or the rigid keys, per thread.
+Group ForRootCached(const void* root) {
+  struct Cache { const void* root = nullptr; uint64_t gen = 0, heap = 0; bool enabled = false; Group group; };
+  thread_local Cache c;
+  const uint64_t gen = g_groupGen.load(std::memory_order_acquire);
+  const uint64_t heap = g_frameHeapGen.load(std::memory_order_acquire);
+  const bool enabled = g_enabled.load(std::memory_order_relaxed);
+  if (c.gen == gen && c.heap == heap && c.enabled == enabled && c.root == root && root) return c.group;
+  c.group = ForRoot(root);
+  c.root = root;
+  c.gen = gen;
+  c.heap = heap;
+  c.enabled = enabled;
+  return c.group;
+}
+
 // MSVC's image-relative RTTI gives the non-virtual adjustment from ModelInstance to viObjectNode.
 // Some render-only instances have no scene node. Unknown layouts never contribute to the join.
 constexpr ptrdiff_t kNoNode = 4096;
@@ -505,7 +601,8 @@ ptrdiff_t NodeAdjustment(void* const* vt) {
 using ParentFn = void*(__fastcall*)(const void*);
 std::atomic<ParentFn> g_parent{nullptr};
 
-bool ReadAncestry(void* instance, Ancestry* result) {
+// stop: the watched root's node; the walk ends at it (nothing above it changes the decision, review L1).
+bool ReadAncestry(void* instance, Ancestry* result, const void* stop = nullptr) {
   auto parent = g_parent.load(std::memory_order_relaxed);
   if (!instance || !parent) return false;
   struct CacheEntry { void* const* vt = nullptr; ptrdiff_t adjustment = kNoNode; };
@@ -524,6 +621,7 @@ bool ReadAncestry(void* instance, Ancestry* result) {
           std::find(result->parents, result->parents + result->count, p) != result->parents + result->count)
         return false;  // a cycle: not a scene graph we understand
       result->parents[result->count++] = p;
+      if (p == stop) break;
     }
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -610,7 +708,10 @@ void Observe(uint64_t epoch, const void* root, const void* key, void* instance) 
   if (!root || !key || !instance) return;
   DiagObserve(epoch, root, key, instance);
   Ancestry a;
-  if (!ReadAncestry(instance, &a)) {
+  const void* stop = key != root && g_watchedNodeRoot.load(std::memory_order_acquire) == root
+                         ? g_watchedNode.load(std::memory_order_relaxed)
+                         : nullptr;
+  if (!ReadAncestry(instance, &a, stop)) {
     if (key != root) return;
     a = Ancestry{};
     a.node = static_cast<const uint8_t*>(instance) - kNodeToModel;
@@ -618,7 +719,7 @@ void Observe(uint64_t epoch, const void* root, const void* key, void* instance) 
   }
   if (key == root) {
     if (g_watchedNodeRoot.load(std::memory_order_acquire) != root) {
-      g_memberBloom.store(0, std::memory_order_relaxed);
+      ClearMembers();
       g_watchedNode.store(a.node, std::memory_order_relaxed);
       g_watchedNodeRoot.store(root, std::memory_order_release);
     } else if (g_watchedNode.load(std::memory_order_relaxed) != a.node) {
@@ -629,10 +730,9 @@ void Observe(uint64_t epoch, const void* root, const void* key, void* instance) 
                            ? g_watchedNode.load(std::memory_order_relaxed)
                            : nullptr;
     const bool child = node && std::find(a.parents, a.parents + a.count, node) != a.parents + a.count;
-    const uint64_t bit = BloomBit(key);
-    const bool known = (g_memberBloom.load(std::memory_order_relaxed) & bit) != 0;
+    const bool known = IsMember(key);
     if (!child && !known) return;
-    if (child && !known) g_memberBloom.fetch_or(bit, std::memory_order_relaxed);
+    if (child && !known) AddMember(key);
   }
   Record(epoch, key, a);
 }

@@ -112,10 +112,12 @@ void Run() {
       {"audio: <id> not found (<why>), inside audio: off (...)", "\"%s not found (%s)\""},
       // The Engine page's status lines (EngineOptimizations.cs StatusParts): "<part> status: on | partial (...) |
       // off (unknown build: ...) | off (safety: ...)".
-      {"chain fast status: ", "Log(\"chain fast status: %s\", text)"},
-      {"shader fast status: ", "Log(\"shader fast status: %s\", text)"},
-      {"early shaders status: ", "Log(\"early shaders status: %s\", text)"},
-      {"water skip status: ", "Log(\"water skip status: %s\", text)"},
+      {"chain fast status: ", "PartStatus g_status{\"chain fast\"}"},
+      {"shader fast status: ", "PartStatus g_status{\"shader fast\"}"},
+      {"early shaders status: ", "PartStatus g_status{\"early shaders\"}"},
+      {"water skip status: ", "PartStatus g_status{\"water skip\"}"},
+      {"<part> status: <value>", "Log(\"%s status: %s\", part, text)"},
+      {"status: disabled", "\"disabled\""},
       {"status: off (unknown build", "\"off (unknown build: DCS's terrain compute kernels were not identified"},
       {"status: off (safety", "\"off (safety: kinds 0x%x identified, no variant usable)\""},
       // The cascade cache's build check and latch (EngineOptimizations.cs "cascade cache:" prefix, BuildMismatch).

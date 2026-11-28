@@ -1017,12 +1017,8 @@ void LogState(const char* tag) {
 }
 
 // The status line DCS Control's Engine page reads (as chainfast::Status): written when it changes, the last one counts.
-void Status(const char* text) {
-  static std::string last;
-  if (last == text) return;
-  last = text;
-  Log("shader fast status: %s", text);
-}
+PartStatus g_status{"shader fast"};
+void Status(const char* text) { g_status.Set(text); }
 
 // Worker thread, every second. mask = [D3D] ShaderFast (0 = off: TryDispatch passes everything through).
 void Apply(uint32_t mask) {
@@ -1030,6 +1026,7 @@ void Apply(uint32_t mask) {
   g_mask = mask;
   if (!mask) {
     g_live = false;
+    Status("disabled");  // the key is 0 or the kill switch is on (review L9)
     return;
   }
   if (!chainfast::InstallSet()) return;  // DCS's device not known yet

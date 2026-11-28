@@ -4773,7 +4773,7 @@ void RunPass(PassCtx& pc, void* pass, void* ctx, gbpass::ExecFn orig, void** vec
   Slot& sl = g_slot[pc.slot];
   if (t_own2) {
     const void* key = g_ownKey.load(std::memory_order_acquire);
-    if (pc.state == kPsArmed && key && pc.job->ownGroup == ownattach::ForRoot(key)) {
+    if (pc.state == kPsArmed && key && pc.job->ownGroup == ownattach::ForRootCached(key)) {
       g_own2Live++;  // the job's list brackets the ownship's runs (none here: nothing to switch)
       g_own2Items += pc.job->ownItems;
       g_own2Runs += pc.job->ownRuns;

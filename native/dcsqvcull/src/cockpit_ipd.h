@@ -3217,6 +3217,20 @@ HelmetMatEntry* HelmetEntry(const uint8_t* mat) {
   return e;
 }
 // The world origin of an item (its sbPositions element in the page's CPU data), false when not readable.
+// The page table of NGModel's StructBufferManager ([globals]+0x80: 0x30-byte page records; as a std::vector its end is
+// at +0x88): the number of pages, or 0 when that end does not look like one (then kPageCap bounds the index). Review
+// M4: an item's page index was used unchecked. Logged once at the first lock (live check of the layout).
+constexpr uint32_t kPageCap = 1u << 16;
+inline uint32_t PageCountRaw(const uint8_t* g) {
+  const uint8_t* first = *reinterpret_cast<const uint8_t* const*>(g + 0x80);
+  const uint8_t* last = *reinterpret_cast<const uint8_t* const*>(g + 0x88);
+  if (!first || last <= first || (last - first) % 0x30 != 0 || (last - first) / 0x30 > kPageCap) return 0;
+  return static_cast<uint32_t>((last - first) / 0x30);
+}
+inline bool PageIndexOk(const uint8_t* g, uint32_t page) {
+  const uint32_t n = PageCountRaw(g);
+  return n ? page < n : page < kPageCap;
+}
 bool ItemOriginRaw(const uint8_t* item, double o[3]) {
   const uint8_t* const* gl = gbrec::g_env.globals;
   const uint8_t* g = gl ? *gl : nullptr;
@@ -3224,6 +3238,7 @@ bool ItemOriginRaw(const uint8_t* item, double o[3]) {
   if (!base) return false;
   const uint32_t page = *reinterpret_cast<const uint32_t*>(item + 0xd0);
   const uint32_t elem = *reinterpret_cast<const uint32_t*>(item + 0xd4);
+  if (!PageIndexOk(g, page)) return false;
   const uint8_t* ps = base + static_cast<size_t>(page) * 0x30;
   const uint32_t stride = *reinterpret_cast<const uint32_t*>(ps + 4);
   const uint32_t used = *reinterpret_cast<const uint32_t*>(ps + 0x14);
@@ -3250,6 +3265,7 @@ bool ItemXfRaw(const uint8_t* item, ownattach::RigidXf* xf) {
   if (!base) return false;
   const uint32_t page = *reinterpret_cast<const uint32_t*>(item + 0xd0);
   const uint32_t elem = *reinterpret_cast<const uint32_t*>(item + 0xd4);
+  if (!PageIndexOk(g, page)) return false;
   const uint8_t* ps = base + static_cast<size_t>(page) * 0x30;
   const uint32_t stride = *reinterpret_cast<const uint32_t*>(ps + 4);
   const uint32_t used = *reinterpret_cast<const uint32_t*>(ps + 0x14);
@@ -3281,6 +3297,12 @@ bool ItemXfRaw(const uint8_t* item, ownattach::RigidXf* xf) {
 constexpr double kHelmetPeripheralDist = 0.20;
 inline bool FreshEyes() { return g_dcsEyeFrame[0] == g_frame && g_dcsEyeFrame[1] == g_frame; }
 std::atomic<uint64_t> g_helmetStalePasses{0};  // passes with helmet items and no same-frame eye pair
+// No same-frame eye pair for kHelmetPairWait frames (review L4: two views with CockpitTrueIpdForward=0 never have
+// one, so no helmet was ever anchored, a regression from 0.7.2): an instance without an anchor is measured on the
+// pass's pair as 0.7.2 did (on the head and the pair looking like two eyes). It never drops an anchor.
+constexpr uint64_t kHelmetPairWait = 120;
+uint64_t g_helmetPairSeen = ~0ull;   // the last frame with a same-frame pair in a helmet pass (first pass: its frame)
+std::atomic<uint64_t> g_helmetFallbackAnchors{0};
 struct HelmetInst {
   const void* key = nullptr;
   uint64_t anchorFrame = ~0ull;
@@ -3330,7 +3352,10 @@ bool HelmetSwapRaw(void** vec) {
   // frame's left eye, the previous frame's right one) is 1.1 m apart at 50 m/s: refusing it here left the right
   // periphery view's helmet at the true eye (live 2026-11-28: the AH-64D's monocle ring 250 px beside its glass).
   // Such a pass only names the instances and uses their anchors; its distances are not used.
-  if (FreshEyes() && !(ipd > 0.03 && ipd < 0.2)) return false;
+  const bool pairOk = ipd > 0.03 && ipd < 0.2;
+  if (FreshEyes() && !pairOk) return false;
+  if (FreshEyes() || g_helmetPairSeen == ~0ull) g_helmetPairSeen = g_frame;
+  const bool fallback = !FreshEyes() && pairOk && g_frame > g_helmetPairSeen + kHelmetPairWait;
   if (ipd > 1e-6) {
     for (double& a : ax) a /= ipd;
   } else {
@@ -3377,7 +3402,8 @@ bool HelmetSwapRaw(void** vec) {
   for (int k = 0; k < nn; ++k) {
     HelmetInst* h = HelmetInstOf(nears[k].key);
     const bool anchored = h->anchorFrame != ~0ull;
-    if (fresh && h->anchorFrame != g_frame && nears[k].dist <= kHelmetHeadDist) {
+    if ((fresh || (fallback && !anchored)) && h->anchorFrame != g_frame && nears[k].dist <= kHelmetHeadDist) {
+      if (!fresh) g_helmetFallbackAnchors++;
       h->anchorFrame = g_frame;
       const double lat = nears[k].lat;
       const double threshold = anchored && h->side >= 0 && (lat > 0) == (h->side == 1)
@@ -3738,6 +3764,7 @@ inline uint64_t ItemId(const uint8_t* item) {
          reinterpret_cast<uintptr_t>(*reinterpret_cast<void* const*>(item + 0xc0));
 }
 void RigidReset() {
+  ownattach::ClearMembers();  // a lock, an unlock or an event: the old root's members are no members of the next
   g_rigid.Reset();
   g_rigidPrevN = 0;
   ownattach::PublishRigid(nullptr, nullptr, 0);
@@ -3787,7 +3814,14 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
     else if (f >= 0 && d < nearInst[f].d) nearInst[f].d = d;
   }
   // Rigid-follow: one frame of observations, then the joined keys published for ForRoot (this frame's passes).
-  g_rigid.Frame(g_frame, rootObs, nRoot, otherObs, nOther);
+  static LARGE_INTEGER lastQpc{};
+  LARGE_INTEGER nowQpc{}, freq{};
+  QueryPerformanceCounter(&nowQpc);
+  QueryPerformanceFrequency(&freq);
+  double dt = lastQpc.QuadPart && freq.QuadPart ? double(nowQpc.QuadPart - lastQpc.QuadPart) / double(freq.QuadPart) : 0;
+  lastQpc = nowQpc;
+  if (!(dt > 0.002 && dt < 0.25)) dt = 0;  // a pause, a load or no previous frame: the per-frame rule alone
+  g_rigid.Frame(g_frame, rootObs, nRoot, otherObs, nOther, dt);
   const void* joined[ownattach::RigidTracker::kKeys];
   const int nj = g_rigid.Joined(joined, ownattach::RigidTracker::kKeys);
   ownattach::PublishRigid(g_own.key, joined, nj);
@@ -3834,6 +3868,22 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
               static_cast<unsigned long long>(g_frame), own, kOwnNearDist, nn, list.c_str());
   }
 }
+// OwnNearCount (rigid-follow and the near-model statistics) in a guard of its own (review M4): a fault there latches
+// it off for the session and never keeps the lock step from unlocking an absent ownship.
+std::atomic<bool> g_ownNearOff{false};
+std::atomic<uint64_t> g_ownNearFaults{0};
+void OwnNearCountGuarded(uint8_t** b, uint8_t** e, const void* srVt) {
+  if (g_ownNearOff.load(std::memory_order_relaxed)) return;
+  __try {
+    OwnNearCount(b, e, srVt);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_ownNearOff.store(true, std::memory_order_relaxed);
+    g_ownNearFaults.fetch_add(1, std::memory_order_relaxed);
+    g_rigid.Reset();
+    g_rigidPrevN = 0;
+    ownattach::PublishRigid(nullptr, nullptr, 0);
+  }
+}
 // Lock step (view 0's world G-buffer vector, once per frame). Pure in its inputs except the globals it updates.
 void OwnLockStepRaw(void** vec) {
   auto** b = static_cast<uint8_t**>(vec[0]);
@@ -3843,8 +3893,7 @@ void OwnLockStepRaw(void** vec) {
   if (!srVt) return;
   double mid[3];
   for (int k = 0; k < 3; ++k) mid[k] = 0.5 * (g_dcsEye[0][k] + g_dcsEye[1][k]);
-  if (g_own.key) {  // locked: whether it is still there, and the other model instances near the eyes
-    OwnNearCount(b, e, srVt);
+  if (g_own.key) {  // locked: whether it is still there, then the other model instances near the eyes
     bool seen = false;
     for (uint8_t** p = b; p < e && !seen; ++p) {
       const uint8_t* r = *p;
@@ -3870,6 +3919,7 @@ void OwnLockStepRaw(void** vec) {
       g_ownUnlocks++;
       if (recheck) g_ownCutUnlocks++;
     }
+    if (g_own.key) OwnNearCountGuarded(b, e, srVt);
     return;
   }
   // Nearest item origin per instance.
@@ -3931,6 +3981,14 @@ void OwnLockStepRaw(void** vec) {
   ModelPathRaw(best.mat, g_own.path, sizeof(g_own.path));
   g_ownLocked = true;
   g_ownLocks++;
+  static bool pagesLogged = false;
+  if (!pagesLogged) {
+    pagesLogged = true;
+    const uint8_t* const* gl = gbrec::g_env.globals;
+    const uint8_t* g = gl ? *gl : nullptr;
+    if (g) Log("cockpit ipd: ownship: model page table %u pages%s", PageCountRaw(g),
+               PageCountRaw(g) ? "" : " (its end not readable: page index capped at 65536)");
+  }
   Log("cockpit ipd: ownship: instance %p locked (%s, nearest item origin %.2f m from the eyes, the next instance's "
       "%.2f m)",
       g_own.key, g_own.path, best.d, second.d < 1e8 ? second.d : -1.0);
@@ -3994,7 +4052,7 @@ bool OwnSwapRaw(void** vec) {
   auto** e = static_cast<uint8_t**>(vec[1]);
   if (!b || e <= b || static_cast<size_t>(e - b) * 3 > kOwnListMax) return false;
   const void* srVt = SrVtbl();
-  const auto group = ownattach::ForRoot(g_own.key);
+  const auto group = ownattach::ForRootCached(g_own.key);
   size_t n = 0;
   bool open = false;
   uint64_t items = 0;
@@ -6664,11 +6722,13 @@ void LogStats() {
       u(g_st.ovlPatched), u(g_st.ovlOtherCam), u(g_st.ovlProbe), u(g_st.ovlProbeMvp), u(g_st.ovlProbeVp),
       u(g_st.ackDrops), u(g_st.ackDropBoost), u(g_st.ackDropHealth), u(g_st.ackDropPause));
   Log("cockpit ipd: helmet models %s: passes with helmet items %llu, items %llu (last anchored to the %s eye), "
-      "switches %llu, refused %llu (view failed); helmet items not on the head %llu, head-centred %llu; passes "
-      "without a same-frame eye pair (anchor reused) %llu; materials named %d",
+      "switches %llu, refused %llu (view failed); helmet instances seen without an anchor (off the head, or no same-frame eye pair yet) %llu, head-centred %llu; passes "
+      "without a same-frame eye pair (anchor reused) %llu, anchors set without one (no pair for %llu frames, the 0.7.2 "
+      "rule) %llu; materials named %d",
       g_cfgHelmet.load() ? "on" : "off", u(g_helmetLists), u(g_helmetItems),
       g_helmetLastAnchor.load() == 1 ? "right" : g_helmetLastAnchor.load() == 0 ? "left" : "-", u(g_helmetSwitches),
-      u(g_helmetRefused), u(g_helmetFar), u(g_helmetHeadCentred), u(g_helmetStalePasses), g_helmetMatN);
+      u(g_helmetRefused), u(g_helmetFar), u(g_helmetHeadCentred), u(g_helmetStalePasses),
+      static_cast<unsigned long long>(kHelmetPairWait), u(g_helmetFallbackAnchors), g_helmetMatN);
   Log("cockpit ipd: ownship %s: %s%s%s; passes moved %llu (transparent %llu), items %llu, switches %llu, no upload to "
       "switch %llu (from the view's cockpit struct %llu), re-uploads under a switch %llu, tail %llu; locks %llu unlocks "
       "%llu; recorder stepped aside %llu executions, jobs not started %llu; stage 2: requests %llu, recorded "
@@ -6678,7 +6738,7 @@ void LogStats() {
       "switched instead %llu); unlocks by a mission or slot event %llu, after a scene cut %llu; mounted models "
       "(scene graph) %s: last group %u, largest %u, recorded observations %llu (airframe node from DCS's layout %llu), "
       "groups over the cap (root alone) %llu, asked with an older frame heap %llu; view 0 near the eyes: airframe items "
-      "%u, other model instances within 12 m %u (largest %u); rigid-follow models %u (largest %u, joins %llu, leaves "
+      "%u, other model instances within %.0f m %u (largest %u)%s; rigid-follow models %u (largest %u, joins %llu, leaves "
       "%llu, of them not seen %llu, joined again at their place %llu, frames without a rigid reference %llu, radius "
       "%.1f m)",
       g_cfgOwnship.load() == 2 ? "stage 2" : g_cfgOwnship.load() ? "stage 1" : "off", g_ownLocked.load() ? "locked " : "not locked",
@@ -6691,7 +6751,8 @@ void LogStats() {
       u(gbrec::g_ownSwIn), u(gbrec::g_ownSwBoundDiff), u(g_ownSwRetarget), u(g_ownEventUnlocks), u(g_ownCutUnlocks),
       ownattach::g_enabled.load() ? "on" : "off", ownattach::g_lastCount.load(), ownattach::g_maxCount.load(),
       u(ownattach::g_records), u(ownattach::g_rootByLayout), u(ownattach::g_capped), u(ownattach::g_staleEpoch),
-      g_ownItemsLast.load(), g_ownNearLast.load(), g_ownNearMax.load(), ownattach::g_rigidLast.load(),
+      g_ownItemsLast.load(), kOwnNearDist, g_ownNearLast.load(), g_ownNearMax.load(),
+      g_ownNearOff.load() ? " (OFF after a fault)" : "", ownattach::g_rigidLast.load(),
       ownattach::g_rigidMax.load(), static_cast<unsigned long long>(g_rigid.joins),
       static_cast<unsigned long long>(g_rigid.leaves), static_cast<unsigned long long>(g_rigid.forgotten),
       static_cast<unsigned long long>(g_rigid.recalled), static_cast<unsigned long long>(g_rigid.skipped),

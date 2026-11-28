@@ -83,6 +83,19 @@ void** FindImport(HMODULE module, const char* dll, const char* func) {
   return nullptr;
 }
 
+// An install that started the updater and then could not patch the slot (review L6): the updater stops (it calls
+// g_orig, so it ends before g_orig is cleared), and the next Install starts from scratch.
+bool AbandonInstall(HANDLE updater) {
+  g_stopUpdater.store(true);
+  const bool ended = WaitForSingleObject(updater, 2000) == WAIT_OBJECT_0;
+  CloseHandle(updater);
+  if (ended) {
+    g_orig.store(nullptr, std::memory_order_release);
+    g_stopUpdater.store(false);
+  }
+  return ended;
+}
+
 // Installs the hook (cache disabled until g_on is set). Returns false if unavailable.
 bool Install(int periodUs) {
   static std::mutex installLock;
@@ -108,8 +121,12 @@ bool Install(int periodUs) {
     g_orig = nullptr;
     return false;
   }
+  if (!HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr)) {
+    const bool ended = AbandonInstall(t);
+    Log("timer cache: ED_get_time import could not be patched; updater %s", ended ? "stopped" : "did not stop in 2 s");
+    return false;
+  }
   CloseHandle(t);
-  if (!HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr)) return false;
   Log("timer cache: dx11backend!ED_get_time redirected (refresh every %d us)", periodUs);
   return true;
 }

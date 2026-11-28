@@ -1651,14 +1651,35 @@ bool Install() {
 }
 
 // The status line DCS Control's Engine page reads (as chainfast::Status): written when it changes, the last one counts.
-void Status(const char* text) {
-  static std::string last;
-  if (last == text) return;
-  last = text;
-  Log("early shaders status: %s", text);
-}
+PartStatus g_status{"early shaders"};
+void Status(const char* text) { g_status.Set(text); }
 
 // Worker, every second. mask: [D3D] EarlyShaders (kill switch / benchmark: 0); censusKey: [Suite] EarlyShaderCensus.
+// The status for the key's two bits (1 SSAO water skip, 2 hot-air idle skip): the SSAO part's state (build < 0: our
+// SSAO recipe is not available; identified kernels; rejected candidates) and the hot-air part (on whenever asked).
+// Empty: nothing to say yet (the SSAO kernels still being looked for).
+std::string StatusText(uint32_t mask, int build, int identified, int rejected, const std::string& why) {
+  mask &= 3u;
+  if (!mask) return "disabled";
+  std::string ssaoOff;
+  bool ssaoKnown = true;
+  if (mask & 1u) {
+    if (build < 0)
+      ssaoOff = why.find("proven") != std::string::npos
+                    ? "off (unknown build: DCS's SSAO shader is not the proven one; it runs stock)"
+                    : "off (safety: SSAO recipe not available, " + why.substr(0, 120) + ")";
+    else if (identified > 0) ssaoOff.clear();
+    else if (rejected >= 4)
+      ssaoOff = "off (unknown build: none of DCS's SSAO-pass shaders is a known SSAO kernel; SSAO runs stock)";
+    else ssaoKnown = false;
+  }
+  if (!(mask & 1u)) return "on";  // the hot-air skip alone
+  if (!ssaoKnown) return "";
+  if (ssaoOff.empty()) return "on";
+  if (!(mask & 2u)) return ssaoOff;
+  return "partial (hot-air idle skip on; SSAO water skip " + ssaoOff + ")";
+}
+
 void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   g_logDir = logDir;
   {  // r2-nodlss5: the owners the render thread noted (never logged from the render thread)
@@ -1690,6 +1711,7 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
     lastMask = mask;
   }
   g_mask = mask & 3u;
+  if (!(mask & 3u)) Status("disabled");  // the key is 0 or the kill switch is on (review L9)
   // With a census key set, DCS's SSAO shaders are identified too (the census's identity column); nothing is swapped
   // unless bit 0 is on.
   g_identWanted = (mask & 1u) || censusKey != 0;
@@ -1786,19 +1808,9 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   }
   // Status: the SSAO water skip is on once one of DCS's SSAO kernels is identified; off when our builds of DCS's
   // SSAO.fx are not the proven code (another DCS version) or every SSAO-pass shader tried so far was another one.
-  if (mask & 1u) {
-    if (g_ssao.build.load() < 0) {
-      const bool other = g_ssao.blobs.why.find("proven") != std::string::npos;
-      Status(other ? "off (unknown build: DCS's SSAO shader is not the proven one; it runs stock)"
-                   : ("off (safety: SSAO recipe not available, " + g_ssao.blobs.why.substr(0, 120) + ")").c_str());
-    } else if (g_ssao.nIdent.load() > 0) {
-      Status("on");
-    } else if (g_ssao.rejected >= 4) {
-      Status("off (unknown build: none of DCS's SSAO-pass shaders is a known SSAO kernel; SSAO runs stock)");
-    }
-  } else if (mask & 2u) {
-    Status("on");
-  }
+  // Review L8: with both bits the hot-air skip runs whatever the SSAO part found, so an SSAO failure is "partial".
+  const std::string status = StatusText(mask, g_ssao.build.load(), g_ssao.nIdent.load(), g_ssao.rejected, g_ssao.blobs.why);
+  if (!status.empty()) Status(status.c_str());
   // census: a finished one is written (and its buffers released) before a new key arms the next
   if (g_cState.load() == 4) {
     std::string s;

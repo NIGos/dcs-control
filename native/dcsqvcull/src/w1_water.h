@@ -926,12 +926,8 @@ ExecFn Intercept(void* pass, uint64_t frame) {
 }
 
 // The status line DCS Control's Engine page reads (as chainfast::Status): written when it changes, the last one counts.
-void Status(const char* text) {
-  static std::string last;
-  if (last == text) return;
-  last = text;
-  Log("water skip status: %s", text);
-}
+PartStatus g_status{"water skip"};
+void Status(const char* text) { g_status.Set(text); }
 
 // Worker thread: the key (kill switch applied by the caller). The intercept stays installed once set (one atomic load
 // per top-level pass while the key is 0); Shutdown takes it out.

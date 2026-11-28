@@ -78,6 +78,8 @@ static int s_k1, s_k2, s_k3, s_k4, s_k5, s_k6, s_k7, s_air, s_wing, s_helo, s_fa
 struct Scene {
   bool flapFirst = false, released = false, reused = false, wingPartial = false;
   bool hideWing = false;    // the head turned away: the AIM-9, the AIM-120 and the rack out of view 0
+  bool fallAll = false;     // the released AIM-9 falls with both its items
+  bool refsMove = false;    // every airframe item moves against the others (no rigid reference pair)
   bool rackMoved = false;   // the rack's key comes back 0.5 m from its place (a freed instance reused by another model)
   int releaseAt = 1 << 30, reuseAt = 1 << 30;
   std::vector<RigidObs> root, other;
@@ -90,21 +92,23 @@ struct Scene {
       v.push_back(RigidObs{key, id, Place(b, off, extra)});
     };
     if (flapFirst) add(root, &s_air, 99, flap, 0.03 * k);  // an animated control surface listed first
-    add(root, &s_air, 1, fus);
-    add(root, &s_air, 2, nose);
-    add(root, &s_air, 3, tail);
-    add(root, &s_air, 4, wl);
-    add(root, &s_air, 5, wr);
+    const double wob = refsMove ? 0.05 * (k % 2 ? 1 : -1) : 0.0;
+    add(root, &s_air, 1, fus, wob);
+    add(root, &s_air, 2, nose, -wob);
+    add(root, &s_air, 3, tail, 2 * wob);
+    add(root, &s_air, 4, wl, -2 * wob);
+    add(root, &s_air, 5, wr, 3 * wob);
     if (!flapFirst) add(root, &s_air, 99, flap, 0.03 * k);
     // The stores: wingtip AIM-9, pylon AIM-120, a rack and its two bombs, a targeting pod, a fuel tank.
     const double aim9[3] = {0.5, 0, 4.9}, aim9b[3] = {-1.0, 0, 4.9}, amr[3] = {0, -0.5, 3.5}, amrb[3] = {-1.5, -0.5, 3.5},
                  rack[3] = {0, -0.6, 2.5}, bombA[3] = {0, -0.9, 2.3}, bombB[3] = {0, -0.9, 2.7}, pod[3] = {-1, -0.7, 0.3},
                  tank[3] = {0, -0.8, 1.5}, tankb[3] = {1.5, -0.8, 1.5};
     double fall[3] = {aim9[0], aim9[1] - (k >= releaseAt ? 0.3 * (k - releaseAt + 1) : 0.0), aim9[2]};
+    double fallB[3] = {aim9b[0], aim9b[1] - (k >= releaseAt ? 0.3 * (k - releaseAt + 1) : 0.0), aim9b[2]};
     const double rackElsewhere[3] = {0.5, -0.6, 2.5};
     if (!hideWing) {
       add(other, &s_k1, 11, released ? fall : aim9);
-      add(other, &s_k1, 12, aim9b);
+      add(other, &s_k1, 12, released && fallAll ? fallB : aim9b);
       add(other, &s_k2, 21, amr);
       add(other, &s_k2, 22, amrb);
       add(other, &s_k3, 31, rackMoved ? rackElsewhere : rack);
@@ -127,13 +131,15 @@ struct Scene {
     add(other, &s_helo, 91, h);
   }
 };
-bool Run1(RigidTracker& tr, Scene& sc, int from, int to, bool moving) {
+// moving: 1.33 m a frame (60 m/s at 45 fps); speed: another speed in m/s at 45 fps (a carrier deck: 9 m/s).
+bool Run1(RigidTracker& tr, Scene& sc, int from, int to, bool moving, double speed = 60.0) {
   Body b;
+  const double perFrame = speed / 45.0;
   for (int k = from; k < to; ++k) {
-    if (moving) b.yaw = 0.004 * k, b.t[0] = 120.0 * k / 90, b.t[2] = 3.0 * k / 90;
+    if (moving) b.yaw = 0.004 * k, b.t[0] = perFrame * k, b.t[2] = perFrame * 0.025 * k;
     sc.Build(k, b);
     tr.Frame(static_cast<uint64_t>(k), sc.root.data(), static_cast<int>(sc.root.size()), sc.other.data(),
-             static_cast<int>(sc.other.size()));
+             static_cast<int>(sc.other.size()), 1.0 / 45);
   }
   return true;
 }
@@ -257,6 +263,50 @@ void Test() {
           "frames); a memory older than kRecallFrames is dropped");
   }
   {
+    // Review L5: a joined key reused by another model inside the radius (the rack's key 0.5 m away) leaves in that
+    // frame; a released store with all its items falling leaves within kLeaveMisses frames.
+    RigidTracker tr;
+    Scene sc;
+    Run1(tr, sc, 0, 40, true);
+    sc.rackMoved = true;
+    Run1(tr, sc, 40, 41, true);
+    const bool reusedOut = !tr.IsJoined(&s_k3) && tr.jumps == 1 && tr.IsJoined(&s_k2);
+    RigidTracker t2;
+    Scene s2;
+    s2.released = s2.fallAll = true;
+    s2.releaseAt = 40;
+    Run1(t2, s2, 0, 40, true);
+    const bool before = t2.IsJoined(&s_k1);
+    Run1(t2, s2, 40, 40 + RigidTracker::kLeaveMisses, true);
+    const bool fellOut = before && !t2.IsJoined(&s_k1) && t2.IsJoined(&s_k2);
+    Check(reusedOut && fellOut, "cockpit ipd ownship rigid-follow: a key reused by another model inside the radius "
+                                "leaves in the frame its pose jumps; a store falling with all its items leaves within "
+                                "kLeaveMisses frames (review L5)");
+  }
+  {
+    // Review L3: an aircraft parked on a moving carrier (9 m/s): its deck props are as rigid as its stores, so nothing
+    // joins below kJoinSpeed; the same scene at 60 m/s joins.
+    RigidTracker tr;
+    Scene sc;
+    Run1(tr, sc, 0, 200, true, 9.0);
+    const bool deck = AllStores(tr, false) && tr.joins == 0;
+    Run1(tr, sc, 200, 230, true, 60.0);
+    const bool flying = AllStores(tr, true);
+    // Review L2: no rigid reference pair (every airframe item moving against the others): unseen keys are still
+    // forgotten, and the references are picked again after kRepickFrames.
+    sc.refsMove = true;
+    sc.hideWing = true;
+    Run1(tr, sc, 230, 230 + RigidTracker::kForgetFrames + RigidTracker::kRepickFrames + 4, true);
+    const bool forgotWithoutRef = !tr.IsJoined(&s_k1) && tr.Remembers(&s_k1) && tr.repicks >= 1;
+    printf("     (rigid follow: deck %d flying %d forgot without a reference %d, repicks %llu, skipped %llu)\n", deck,
+           flying, forgotWithoutRef, static_cast<unsigned long long>(tr.repicks),
+           static_cast<unsigned long long>(tr.skipped));
+    Check(deck && flying && forgotWithoutRef,
+          "cockpit ipd ownship rigid-follow: nothing joins on a carrier deck moving at 9 m/s (below kJoinSpeed), the "
+          "stores join once flying; without a rigid reference pair unseen keys are still forgotten and the references "
+          "are picked again (review L2, L3)");
+  }
+  {
     RigidTracker tr;
     Scene sc;
     Run1(tr, sc, 0, 40, true);
@@ -272,7 +322,7 @@ void Test() {
     for (int k = 0; k < 5; ++k) tr.Frame(static_cast<uint64_t>(k), base.root.data(), static_cast<int>(base.root.size()),
                                          many.data(), 100);
     const void* keys[RigidTracker::kKeys + 8];
-    const bool bounded = tr.Joined(keys, RigidTracker::kKeys + 8) <= RigidTracker::kKeys;
+    const bool bounded = tr.Tracked() == RigidTracker::kKeys && tr.Joined(keys, RigidTracker::kKeys + 8) == 0;
     // ForRoot merges the published keys of this root (none of another root's).
     static int root, store1, store2, otherRoot;
     const void* pub[] = {&store1, &store2};
@@ -4211,6 +4261,24 @@ void TestPipeline() {
     ++ck::g_frame;
     eyes(true, 0);
     const bool again = helmetPass(hList[1]);
+    // Review L4: no same-frame pair for kHelmetPairWait frames (two views, CockpitTrueIpdForward=0): an instance
+    // without an anchor is anchored on the pass's own pair, as in 0.7.2; before that wait it is not.
+    for (auto& inst : ck::g_helmetInst) inst = {};
+    ++ck::g_frame;
+    eyes(false, 0);
+    const bool notYet = !helmetPass(hList[1]);
+    ck::g_frame += ck::kHelmetPairWait + 2;
+    eyes(false, 0);
+    const uint64_t fb0 = ck::g_helmetFallbackAnchors.load();
+    const bool fallbackAnchor = helmetPass(hList[1]) && ck::g_helmetLastAnchor.load() == 1 &&
+                                ck::g_helmetFallbackAnchors.load() == fb0 + 1;
+    ++ck::g_frame;
+    eyes(false, -2.8);  // later, far from the head on a stale pair: the anchor it got is not dropped
+    const bool fallbackKept = helmetPass(hList[1]);
+    Check(notYet && fallbackAnchor && fallbackKept,
+          "cockpit ipd helmet: without any same-frame eye pair for kHelmetPairWait frames a helmet on the head is "
+          "anchored on the pass's pair (the 0.7.2 rule), not before; such a pair never drops an anchor (review L4)");
+    ck::g_helmetPairSeen = ~0ull;
     ck::g_frame = savedFrame;
     ck::g_dcsEyeFrame[0] = savedEyes[0];
     ck::g_dcsEyeFrame[1] = savedEyes[1];
@@ -4487,6 +4555,9 @@ void TestPipeline() {
       auto vn = [](Mm& m) { return static_cast<const void*>(static_cast<viObjectNode*>(&m)); };
       ownattach::g_parent = parentFn;
       ownattach::Ancestry deep;
+      ownattach::Ancestry stopped;  // review L1: the walk ends at the watched node
+      const bool stopsAtNode = ownattach::ReadAncestry(mi(missile), &stopped, vn(air)) && stopped.count == 2 &&
+                               stopped.parents[0] == vn(pylon) && stopped.parents[1] == vn(air);
       const bool truncated = ownattach::ReadAncestry(mi(missile), &deep) && deep.count == ownattach::kMaxParents &&
                              deep.parents[0] == vn(pylon) && deep.parents[1] == vn(air);
       static int kRoot, kPylon, kMissile, kStranger;
@@ -4500,16 +4571,28 @@ void TestPipeline() {
       ownattach::Observe(ep, &kRoot, &kPylon, mi(pylon));
       ownattach::Observe(ep, &kRoot, &kMissile, mi(missile));
       const uint64_t r1 = ownattach::g_records.load();
-      const bool strangerBit = (ownattach::g_memberBloom.load() & ownattach::BloomBit(&kStranger)) != 0;
       ownattach::Observe(ep, &kRoot, &kStranger, mi(stranger));
-      const bool strangerSkipped = strangerBit || ownattach::g_records.load() == r1;
+      const bool strangerSkipped = !ownattach::IsMember(&kStranger) && ownattach::g_records.load() == r1;
       const auto mountedGroup = ownattach::ForRoot(&kRoot);
       const bool deepGroup = ownattach::g_watchedNode.load() == vn(air) && mountedGroup.count == 2 &&
                              mountedGroup.Contains(&kPylon) && mountedGroup.Contains(&kMissile) &&
                              !mountedGroup.Contains(&kStranger);
+      // Review M3: the per-pass lookup is cached per change; a new record (the release below) is seen at once.
+      const bool cachedSame = ownattach::ForRootCached(&kRoot) == mountedGroup;
+      // Contains: a binary search over the sorted children, the root first.
+      ownattach::Group sorted{&kRoot};
+      static int sk[ownattach::kMaxOwnKeys];
+      for (size_t i = 0; i < ownattach::kMaxOwnKeys; ++i) sorted.children[sorted.count++] = &sk[i];
+      std::sort(sorted.children, sorted.children + sorted.count, std::less<const void*>{});
+      bool searchOk = sorted.Contains(&kRoot) && !sorted.Contains(&kStranger) && !sorted.Contains(nullptr);
+      for (size_t i = 0; i < ownattach::kMaxOwnKeys; ++i) searchOk = searchOk && sorted.Contains(&sk[i]);
       missile.parent = nullptr;  // released between two collects of one frame heap: ambiguous, out of the group
       ownattach::Observe(ep, &kRoot, &kMissile, mi(missile));
       const auto fired = ownattach::ForRoot(&kRoot);
+      const bool cachedFired = ownattach::ForRootCached(&kRoot) == fired && !(fired == mountedGroup);
+      Check(cachedSame && cachedFired && searchOk,
+            "cockpit ipd ownship: the group lookup per pass is cached and follows a new record at once; Contains finds "
+            "every one of 128 sorted children, the root, and nothing else (review M3)");
       const uint64_t ep2 = g_frameHeapGen.fetch_add(1) + 1;
       ownattach::Observe(ep2, &kRoot, &kRoot, mi(air));
       ownattach::Observe(ep2, &kRoot, &kPylon, mi(pylon));
@@ -4517,6 +4600,31 @@ void TestPipeline() {
       const auto after = ownattach::ForRoot(&kRoot);
       const bool releasedOut = !fired.Contains(&kMissile) && fired.Contains(&kPylon) && after.count == 1 &&
                                after.Contains(&kPylon) && !after.Contains(&kMissile);
+      // Review 2026-11-28 (M1): with many members a Bloom mask let unrelated models in. 100 more members of the root,
+      // then 2000 unrelated model instances: none of them takes the lock (records unchanged), none is "known".
+      const uint64_t epM = g_frameHeapGen.fetch_add(1) + 1;
+      ownattach::Observe(epM, &kRoot, &kRoot, mi(air));
+      static Mm manyMembers[100], strangers[2000];
+      static int manyKeys[100], strangerKeys[2000];
+      for (int i = 0; i < 100; ++i) {
+        manyMembers[i].parent = &air;
+        ownattach::Observe(epM, &kRoot, &manyKeys[i], mi(manyMembers[i]));
+      }
+      const uint64_t r2 = ownattach::g_records.load();
+      int strangerKnown = 0;
+      for (int i = 0; i < 2000; ++i) {
+        ownattach::Observe(epM, &kRoot, &strangerKeys[i], mi(strangers[i]));
+        strangerKnown += ownattach::IsMember(&strangerKeys[i]) ? 1 : 0;
+      }
+      const bool manyStrangersSkipped = ownattach::g_records.load() == r2 && strangerKnown == 0 &&
+                                        ownattach::IsMember(&manyKeys[0]) && ownattach::IsMember(&manyKeys[99]);
+      printf("     (members: %u recorded, unrelated models known %d of 2000, records added by them %llu)\n",
+             ownattach::g_memberCount.load(), strangerKnown,
+             static_cast<unsigned long long>(ownattach::g_records.load() - r2));
+      Check(manyStrangersSkipped, "cockpit ipd ownship: with 100+ members recorded, 2000 unrelated model instances "
+                                  "take no lock and none tests as a member (exact set, review M1)");
+      ownattach::ClearMembers();
+      for (int i = 0; i < 100; ++i) manyMembers[i].parent = nullptr;
       // The cap: kMaxOwnKeys mounted models are a group; one more is the root alone (counted).
       static int capKeys[ownattach::kMaxOwnKeys + 1], capNodes[ownattach::kMaxOwnKeys + 1], capAir;
       auto capGroup = [&](size_t n) {
@@ -4570,11 +4678,12 @@ void TestPipeline() {
       ownattach::g_parent = savedParent;
       ownattach::g_enabled = false;
       ownattach::g_watchedNodeRoot = nullptr;
-      ownattach::g_memberBloom = 0;
+      ownattach::ClearMembers();
       g_frameHeapGen.fetch_add(1);
       printf("     (mounted models: truncated %d before root %d stranger skipped %d deep group %d released %d full %d "
              "over %d)\n",
              truncated, beforeRoot, strangerSkipped, deepGroup, releasedOut, full, over);
+      Check(stopsAtNode, "cockpit ipd ownship: the parent walk of a store ends at the watched airframe's node");
       Check(truncated && beforeRoot && strangerSkipped && deepGroup && releasedOut && full && over,
             "cockpit ipd ownship: a store 3 levels below an aircraft 12 levels deep in the scene graph joins its "
             "group (ancestry truncated, not refused); unrelated models never take the lock; a store released "

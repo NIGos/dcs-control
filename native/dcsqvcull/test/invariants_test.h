@@ -702,6 +702,94 @@ void Run() {
               !NeedsTimerCache(shader, false, true),
           "timer cache startup: all clock consumers off keeps DCS's clock untouched; actual consumers can enable it");
   }
+  {
+    // #47 (f2a0cde): the timer cache is installed only when a consumer needs it, at the start installs or later from
+    // a live change (deferred live install), and before the task clock that reads it (call order in LoadConfig and
+    // SetEngineOff). Review test gap.
+    static int installs = 0;
+    const auto install0 = g_timerInstall;
+    const timercache::GetTimeFn orig0 = timercache::g_orig;
+    const bool started0 = g_startInstallsDone.load(), engineOff0 = g_engineOff.load(), perception0 = g_perceptionOnly.load();
+    const Config cfg0 = g_cfg;
+    g_timerInstall = [](int) { ++installs; timercache::g_orig = [] { return 1.0; }; return true; };
+    timercache::g_orig = nullptr;
+    g_engineOff = false;
+    g_perceptionOnly = false;
+    g_cfg.shaderTimeCache = g_cfg.taskClock = g_cfg.texDedupe = g_cfg.suiteBenchTimer = false;
+    g_startInstallsDone = false;
+    ApplyTimerConfig(true);  // the start installs, no consumer: nothing
+    const bool noConsumer = installs == 0 && !timercache::g_orig;
+    g_startInstallsDone = true;
+    ApplyTimerConfig();  // a live reload, still no consumer
+    const bool stillNone = installs == 0;
+    g_cfg.taskClock = true;
+    g_startInstallsDone = false;
+    ApplyTimerConfig();  // a consumer before the start installs ran: they install it, not a config read
+    const bool notBeforeStart = installs == 0;
+    g_startInstallsDone = true;
+    ApplyTimerConfig();  // the deferred live install: a consumer switched on after the start
+    const bool liveInstall = installs == 1 && timercache::g_orig;
+    ApplyTimerConfig();
+    const bool once = installs == 1;
+    g_timerInstall = install0;
+    timercache::g_orig = orig0;
+    g_startInstallsDone = started0;
+    g_engineOff = engineOff0;
+    g_perceptionOnly = perception0;
+    g_cfg = cfg0;
+    auto before = [](const std::string& text, const char* fn, const char* first, const char* second) {
+      const size_t f = text.find(fn);
+      if (f == std::string::npos) return false;
+      const size_t end = text.find("\n}", f);  // the first line that closes a block at column 0
+      const size_t a = text.find(first, f), b = text.find(second, f);
+      return a != std::string::npos && b != std::string::npos && a < b && b < end;
+    };
+    const std::string load = ReadText(SrcDir() + L"main\\config_load.inc"),
+                      engine = ReadText(SrcDir() + L"main\\engine.inc"), worker = ReadText(SrcDir() + L"main\\worker.inc");
+    const bool order = before(load, "void LoadConfig(bool initial) {", "ApplyTimerConfig();", "ApplyTaskClock();") &&
+                       before(engine, "void SetEngineOff(bool off) {", "ApplyTimerConfig();", "ApplyTaskClock();") &&
+                       before(worker, "DWORD WINAPI WorkerThread(void*) {", "ApplyTimerConfig(true);", "ApplyTaskClock();");
+    printf("     (#47: no consumer %d still none %d not before start %d live install %d once %d order %d)\n", noConsumer,
+           stillNone, notBeforeStart, liveInstall, once, order);
+    Check(noConsumer && stillNone && notBeforeStart && liveInstall && once,
+          "timer cache (#47): not installed without a consumer; a consumer switched on after the start installs it "
+          "once (the deferred live install), never from a config read before the start installs");
+    Check(order, "timer cache (#47): ApplyTimerConfig runs before ApplyTaskClock in LoadConfig, SetEngineOff and the "
+                 "worker's start installs");
+  }
+  {
+    // Review L6: an install whose slot patch fails stops its updater, then clears g_orig.
+    const timercache::GetTimeFn orig0 = timercache::g_orig;
+    timercache::g_orig = [] { return 2.0; };
+    HANDLE t = CreateThread(nullptr, 0, timercache::Updater, nullptr, 0, nullptr);
+    const uint64_t r0 = timercache::g_refreshes.load();
+    for (int i = 0; i < 200 && timercache::g_refreshes.load() == r0; ++i) Sleep(5);
+    const bool ran = timercache::g_refreshes.load() > r0;
+    const bool ended = timercache::AbandonInstall(t);
+    const uint64_t r1 = timercache::g_refreshes.load();
+    Sleep(30);
+    const bool stopped = timercache::g_refreshes.load() == r1 && !timercache::g_orig && !timercache::g_stopUpdater.load();
+    timercache::g_orig = orig0;
+    Check(ran && ended && stopped, "timer cache: an install that cannot patch the slot stops its updater and clears "
+                                   "the original, so a later install starts clean (review L6)");
+  }
+  {
+    // Review L8 / L9: the early shaders' two bits reported apart (an SSAO failure beside a running hot-air skip is
+    // "partial"); a part switched off (key 0 or the kill switch) writes "disabled" (no warning on the Engine page).
+    using eshd::StatusText;
+    const std::string proven = "our build is not the proven code";
+    const bool es = StatusText(0, 1, 0, 0, "") == "disabled" && StatusText(2, 0, 0, 0, "") == "on" &&
+                    StatusText(3, 1, 1, 0, "") == "on" && StatusText(3, 1, 0, 0, "").empty() &&
+                    StatusText(1, -1, 0, 0, proven).rfind("off (unknown build", 0) == 0 &&
+                    StatusText(3, -1, 0, 0, proven).rfind("partial (hot-air idle skip on; SSAO water skip off (unknown build", 0) == 0 &&
+                    StatusText(3, 1, 0, 4, "").rfind("partial (", 0) == 0 &&
+                    StatusText(1, 1, 0, 4, "").rfind("off (unknown build", 0) == 0;
+    chainfast::Apply(0);
+    sfast::Apply(0);
+    const bool disabled = chainfast::g_status.last == "disabled" && sfast::g_status.last == "disabled";
+    Check(es && disabled, "part status: early shaders report the SSAO and hot-air bits apart (partial); chain fast and "
+                          "shader fast write \"disabled\" when switched off (review L8, L9)");
+  }
   const std::string off = ReadText(IniDir() + L"engine_all_off.ini"), on = ReadText(IniDir() + L"engine_all_on.ini");
   Registration();
   SystemDllLoads();

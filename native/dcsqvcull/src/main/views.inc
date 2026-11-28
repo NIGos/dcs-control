@@ -51,11 +51,13 @@ bool NeedsTimerCache(const Config& cfg, bool engineOff, bool perceptionOnly) {
                                          cfg.taskClock || cfg.texDedupe || cfg.suiteBenchTimer);
 }
 
+// The installer ApplyTimerConfig calls (a test counts the deferred install with a stand-in).
+bool (*g_timerInstall)(int periodUs) = timercache::Install;
 void ApplyTimerConfig(bool startup) {
   const bool engineOff = g_engineOff.load();
   if (!timercache::g_orig && (startup || g_startInstallsDone.load()) &&
       NeedsTimerCache(g_cfg, engineOff, g_perceptionOnly.load()))
-    timercache::Install(g_cfg.shaderTimeCacheUs);
+    g_timerInstall(g_cfg.shaderTimeCacheUs);
   if (!timercache::g_orig) return;
   timercache::g_periodUs = g_cfg.shaderTimeCacheUs;
   timercache::g_on = g_cfg.shaderTimeCache && g_cfg.shaderTimeCacheUs > 0 && !engineOff;

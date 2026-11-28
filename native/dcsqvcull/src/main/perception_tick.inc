@@ -49,7 +49,7 @@ void ConfigurePerception() {
       attachmentHook = true;
       Log("cockpit ipd: mounted-model ownership available from DCS's scene graph");
     } else {
-      static bool logged = false;  // (retried at each configuration; logged once)
+      static bool logged = false;  // tried again only when the configuration is read again (not on a timer); logged once
       if (!logged && objects)
         Log("cockpit ipd: mounted-model ownership unavailable (%s); stores and pylons stay at DCS's camera",
             !parent ? "viObjectNode::Parent not exported" : "frame heap or NGModel parse hook not installed");

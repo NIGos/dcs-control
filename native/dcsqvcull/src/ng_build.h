@@ -32,9 +32,11 @@
 // At() maps a 2.9.31 RVA to this build's, CodeIs() checks a 2.9.31 range at
 // this build's place with this build's hash; Tex() / TexN() read the texture
 // handles and their count where this build has them. Use() picks the build
-// from the module's PE header (timestamp and size, as kVisBuilds does); any
-// other NGModel.dll is treated as the analysed build and its own checks
-// decide (reloc.h for the relocated ones). Header-only, included from
+// from the module's PE header (timestamp and size, as kVisBuilds does: 2.9.32,
+// or the analysed 2.9.31) or from drawShadow's bytes at its 2.9.31 place (they hold the
+// texture field displacements); any other NGModel.dll is kUnknown (review L7):
+// Tex() / TexN() then give no handles, so no part reads a material layout it
+// does not know, and the hooks' own checks refuse the rest. Header-only, included from
 // main/views.inc before the model hooks (model_timing.h first).
 #pragma once
 
@@ -43,8 +45,9 @@
 
 namespace ngb {
 
-enum : int { k2931 = 0, k2932 = 1 };
+enum : int { k2931 = 0, k2932 = 1, kUnknown = 2 };
 constexpr uint32_t kStamp2932 = 0x6ae72a12u, kSize2932 = 0x7b000u;
+constexpr uint32_t kStamp2931 = 0x6acb85e4u, kSize2931 = 0x7b000u;  // the analysed build (hook_sigs.h kModules)
 
 struct Moved {
   uint32_t from, to;
@@ -95,13 +98,18 @@ constexpr Code kCode2932[] = {
 inline std::atomic<int> g_build{k2931};
 // ModelMaterialMT: the texture handles (int64, -1 = none) and their count (uint32).
 
+inline bool RawIs(const uint8_t* ng, uint32_t begin, uint32_t end, uint64_t hash);
 inline int BuildOf(const uint8_t* ng) {
   if (!ng) return k2931;
   __try {
     const auto* nt = sigscan::NtHeaders(ng);
-    return nt && nt->FileHeader.TimeDateStamp == kStamp2932 && nt->OptionalHeader.SizeOfImage == kSize2932 ? k2932 : k2931;
+    if (!nt) return kUnknown;
+    if (nt->FileHeader.TimeDateStamp == kStamp2932 && nt->OptionalHeader.SizeOfImage == kSize2932) return k2932;
+    if (nt->FileHeader.TimeDateStamp == kStamp2931 && nt->OptionalHeader.SizeOfImage == kSize2931) return k2931;
+    if (nt->OptionalHeader.SizeOfImage > 0x17892 && RawIs(ng, 0x17750, 0x17892, 0x49534eb2132118cfull)) return k2931;
+    return kUnknown;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return k2931;
+    return kUnknown;
   }
 }
 // Picks the build of this NGModel.dll image (and the material layout with it); returns it.
@@ -110,7 +118,7 @@ inline int Use(const uint8_t* ng) {
   g_build.store(b, std::memory_order_relaxed);
   return b;
 }
-inline const char* Name(int b) { return b == k2932 ? "2.9.32" : "2.9.31"; }
+inline const char* Name(int b) { return b == k2932 ? "2.9.32" : b == k2931 ? "2.9.31" : "unknown"; }
 
 // rva (a 2.9.31 RVA) in the build of ng.
 inline uint32_t At(const uint8_t* ng, uint32_t rva) {
@@ -151,9 +159,22 @@ inline Code Range(const uint8_t* ng, uint32_t begin, uint32_t end, uint64_t hash
 inline uint32_t TextureFieldShift() {
   return g_build.load(std::memory_order_relaxed) == k2932 ? sizeof(int64_t) : 0;
 }
-inline int64_t* Tex(uint8_t* mat) { return reinterpret_cast<int64_t*>(mat + 0x240 + TextureFieldShift()); }
-inline const int64_t* Tex(const uint8_t* mat) { return reinterpret_cast<const int64_t*>(mat + 0x240 + TextureFieldShift()); }
+// An unknown build: no handles (TexN 0) and, for a caller that indexes anyway, a row of "none" (-1).
+inline int64_t* NoTex() {
+  thread_local int64_t none[64];
+  for (int64_t& h : none) h = -1;
+  return none;
+}
+inline int64_t* Tex(uint8_t* mat) {
+  if (g_build.load(std::memory_order_relaxed) == kUnknown) return NoTex();
+  return reinterpret_cast<int64_t*>(mat + 0x240 + TextureFieldShift());
+}
+inline const int64_t* Tex(const uint8_t* mat) {
+  if (g_build.load(std::memory_order_relaxed) == kUnknown) return NoTex();
+  return reinterpret_cast<const int64_t*>(mat + 0x240 + TextureFieldShift());
+}
 inline uint32_t TexN(const uint8_t* mat) {
+  if (g_build.load(std::memory_order_relaxed) == kUnknown) return 0;
   return *reinterpret_cast<const uint32_t*>(mat + 0x2d8 + TextureFieldShift());
 }
 
