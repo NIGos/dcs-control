@@ -579,6 +579,32 @@ struct Learner {
     if (eyeRel == fixed) return kClsUnknown;  // both (eyes not apart) or neither: noise
     return eyeRel ? kClsB : kClsT;
   }
+  // A T commit's geometry for the trace: the origin's offset to the right of DCS's eye midpoint against half of DCS's
+  // eye distance, and its distance (the pair measured in `frame`). An origin about half the eye distance to one side
+  // sits on that eye's line of sight: a head-mounted display anchored to one of DCS's (boosted) eyes, which the
+  // true eye would draw h beside a model anchored the same way (the AH-64D's monocle: docs FIXATION_DEPTH.md).
+  static void Geometry(const KeyRec& e, uint64_t frame, char* out, size_t n) {
+    out[0] = 0;
+    for (int p = 0; p < 2; ++p) {
+      if (e.sTag[p][0] != frame || e.sTag[p][1] != frame) continue;
+      double eye[2][3], mid[3], ax[3], ipd = 0;
+      for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 2; ++k) eye[k][i] = e.ow[p][k][i] - e.oe[p][k][i];
+        mid[i] = 0.5 * (eye[0][i] + eye[1][i]);
+        ax[i] = eye[1][i] - eye[0][i];
+        ipd += ax[i] * ax[i];
+      }
+      ipd = std::sqrt(ipd);
+      if (!(ipd > 1e-6)) return;
+      double lat = 0, d = 0;
+      for (int i = 0; i < 3; ++i) {
+        lat += (e.ow[p][1][i] - mid[i]) * ax[i] / ipd;
+        d += (e.ow[p][1][i] - mid[i]) * (e.ow[p][1][i] - mid[i]);
+      }
+      snprintf(out, n, "(right %+.1f mm, half eye distance %.1f mm, %.2f m)", lat * 1000, ipd * 500, std::sqrt(d));
+      return;
+    }
+  }
   static void Event(std::string* events, const KeyRec& e, const char* what) {
     if (!events) return;
     char b[128];
@@ -658,7 +684,13 @@ struct Learner {
         Count(e, +1);
         ++commits;
         ++changes;
-        Event(events, e, e.cls == kClsT ? "T" : "B");
+        char what[96] = "B";
+        if (e.cls == kClsT) {
+          char geo[88];
+          Geometry(e, frame, geo, sizeof(geo));
+          snprintf(what, sizeof(what), "T%s", geo);
+        }
+        Event(events, e, what);
       }
     }
     nTouched = 0;
