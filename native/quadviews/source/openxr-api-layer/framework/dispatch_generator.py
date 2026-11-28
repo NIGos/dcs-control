@@ -240,6 +240,13 @@ namespace openxr_api_layer
 
 	XrResult OpenXrApi::xrGetInstanceProcAddrInternal(XrInstance instance, const char* name, PFN_xrVoidFunction* function)
 	{
+		if (!function || !name) {
+			return XR_ERROR_VALIDATION_FAILURE;
+		}
+		*function = nullptr;
+		if (!m_xrGetInstanceProcAddr) {
+			return XR_ERROR_FUNCTION_UNSUPPORTED;
+		}
 		XrResult result = m_xrGetInstanceProcAddr(instance, name, function);
 
 		const std::string apiName(name);
