@@ -249,8 +249,14 @@ public static class EngineOptimizations
         return parts;
     }
 
+    /// <summary>A refusal's reason without the ", thread_id=N, status=0x..." the module appends (older modules after
+    /// every reason, newer ones only after the thread-related ones), so the mapping below reads the reason itself.</summary>
+    internal static string CpuOptReason(string value) =>
+        System.Text.RegularExpressions.Regex.Replace(value, @", thread_id=\d+, status=0x[0-9A-Fa-f]+(?=\)|$)", "");
+
     private static CpuOptPart CpuOptState(string name, string value)
     {
+        value = CpuOptReason(value);
         if (value == "deferred") return new(name, "waiting", "starts when DCS loads the part it speeds up");
         if (value.StartsWith("skip(unverified", StringComparison.Ordinal)) return new(name, "off", "not checked on this DCS version", true);
         if (value == "no_monitorx") return new(name, "off", "needs an AMD CPU");

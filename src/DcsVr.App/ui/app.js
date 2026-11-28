@@ -675,7 +675,9 @@ const HIDE_PARTS = [
 const usesFarDepth = p => Boolean(p.farDepth && !p.desktop && quad(p));
 /** The recorders can run on emulated command lists (a recorder is on), and do (VrProfile.UsesRecordersEmulatedLists). */
 const emulatedListsCan = p => Boolean(p.engineOptimizations && (p.engineShadowRecorder || p.engineGBufferRecorder));
-/** Multi-threading without driver support is on: the pilot's choice, or automatic (null) on AMD-only graphics (VrProfile.RecordersEmulatedListsOn). */
+/** Multi-threading without driver support is on (VrProfile.RecordersEmulatedListsOn): the pilot's choice, or, left
+ *  automatic (null), the app's automatic answer (state.gpu.autoEmulatedLists, EmulatedListsAutoOn: AMD-only or
+ *  Intel-only graphics), falling back to AMD-only graphics when the bridge does not send it. */
 const emulatedListsOn = p => p.engineRecordersEmulatedLists ?? Boolean(typeof state === 'object' && (state?.gpu?.autoEmulatedLists ?? state?.gpu?.amdOnly));
 const usesRecordersEmulatedLists = p => Boolean(emulatedListsOn(p) && emulatedListsCan(p));
 // </uses-rules>
@@ -915,9 +917,11 @@ function buildFields() {
   field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Available on DCS 2.9.32.30490 for Steam. Other builds use the standard route search.'],
     'toggle',null,engine,'',null,null,cpuOptNeeds);
   // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
+  // A profile that has it on there (made on an AMD PC) can still switch it off; once off it is greyed out.
   const amdCpu = () => state?.gpu?.amdCpu !== false;
+  const lowPowerPacerEditable = p => engine(p) && (amdCpu() || Boolean(p.engineCpuOptLowPowerPacer));
   field(cpuOpt,'engineCpuOptLowPowerPacer','Low-power frame pacing (AMD)',['Lets supported AMD CPUs idle briefly while waiting for a frame.', 'Other CPUs use standard pacing.'],
-    'toggle',null,p => engine(p) && amdCpu(),'',null,null,p => !engine(p) ? cpuOptNeeds : 'Needs an AMD CPU.');
+    'toggle',null,lowPowerPacerEditable,'',null,null,p => !engine(p) ? cpuOptNeeds : 'Needs an AMD CPU.');
   field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Available on DCS 2.9.32.30490 for Steam.'],
     'toggle',null,p => engine(p) && !p.binauralAudio,'',null,null,
     p => !engine(p) ? cpuOptNeeds : ['3D headphone audio takes priority.','binauralAudio']);

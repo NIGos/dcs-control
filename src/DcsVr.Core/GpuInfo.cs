@@ -81,7 +81,7 @@ public static partial class GpuInfo
     }
 
     /// <summary>The display-class driver subkeys ("0000", ...) of the display devices present now (SetupAPI, present
-    /// devices only; no GPU API is loaded), or null when they cannot be listed.</summary>
+    /// devices only; no GPU API is loaded), or null when they cannot be listed or none is found.</summary>
     private static HashSet<string>? PresentDisplayDrivers()
     {
         var display = new Guid("4d36e968-e325-11ce-bfc1-08002be10318");
@@ -100,10 +100,14 @@ public static partial class GpuInfo
                 var driver = System.Text.Encoding.Unicode.GetString(buffer, 0, (int)size).TrimEnd('\0');
                 if (driver.LastIndexOf('\\') is var slash and >= 0) found.Add(driver[(slash + 1)..]);
             }
-            return found;
+            return PresenceFilter(found);
         }
         finally { SetupDiDestroyDeviceInfoList(set); }
     }
+
+    /// <summary>The presence filter for <see cref="ReadAdapters"/> from the driver subkeys SetupAPI listed: none listed
+    /// means presence is unknown (null, every subkey counts), never "no adapter present", which would hide every card.</summary>
+    internal static HashSet<string>? PresenceFilter(HashSet<string> found) => found.Count == 0 ? null : found;
 
     private const uint DigcfPresent = 0x2, SpdrpDriver = 0x9;
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]

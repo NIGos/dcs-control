@@ -97,6 +97,9 @@ the first one's file. The rig's scripts read it (`tools\rig`).
   a comment included, means a rebuild of that component and its tests.
 - Test a release to publish with `scripts/test-release.ps1 -Publish`: it fails on an unsigned setup or ZIP. Without
   `-Publish` (a local or `-LocalOnly` package) an unsigned package only warns.
+- Upload with `scripts/upload-release.ps1 -Tag v<version>`. It refuses unless `test-release.ps1 -Publish` passed for
+  exactly these files: that run records their hashes in `DcsControl-<version>-release-test.json`, and a file rebuilt,
+  re-signed or changed since then (or a missing signature) stops the upload. `-CheckOnly` runs only the check.
 - After the upload, submit the setup and the ZIP to Microsoft's false-positive portal
   (<https://www.microsoft.com/en-us/wdsi/filesubmission>, "Software developer", "Incorrectly detected as malware"), so
   Defender stops flagging the new version (GitHub #42). Do it for every release.

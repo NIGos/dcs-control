@@ -91,9 +91,9 @@ public static class FramePacing
             checks.Add(smart switch
             {
                 false => new("runtime-reprojection", CheckState.Pass, "Runtime motion smoothing / Smart Smoothing",
-                    "Smart Smoothing is off in Pimax Play (read from its settings). Keep it off with frame generation" + why),
+                    "According to Pimax's settings file, Smart Smoothing is off in Pimax Play. Keep it off with frame generation" + why),
                 true => new("runtime-reprojection", CheckState.Warning, "Runtime motion smoothing / Smart Smoothing",
-                    "Smart Smoothing is on in Pimax Play (read from its settings). Turn it off with frame generation" + why),
+                    "According to Pimax's settings file, Smart Smoothing is on in Pimax Play. Turn it off with frame generation" + why),
                 null => new("runtime-reprojection", CheckState.Manual, "Runtime motion smoothing / Smart Smoothing",
                     "With frame generation, " + (profile.Runtime == RuntimeKind.VirtualDesktop
                         ? "turn off Synchronous Spacewarp (SSW) in the Virtual Desktop app"

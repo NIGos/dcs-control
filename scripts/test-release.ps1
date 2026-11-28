@@ -6,6 +6,10 @@ $ErrorActionPreference='Stop'
 $workspaceRoot=Split-Path -Parent $PSScriptRoot
 $version = & (Join-Path $PSScriptRoot 'version.ps1')
 $releaseRoot=Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-win-x64"
+# The record scripts/upload-release.ps1 needs (written last, only by a -Publish run that passed): a run that starts
+# takes back the previous one's, so a run that fails leaves none.
+$testedStamp=Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-release-test.json"
+Remove-Item -LiteralPath $testedStamp -ErrorAction SilentlyContinue
 # One fixture folder, emptied at the start of each run (a new folder per run once filled the disk).
 $fixtureRoot=Join-Path $workspaceRoot 'artifacts/release-tests/latest'
 if(Test-Path -LiteralPath $fixtureRoot){Remove-Item -LiteralPath $fixtureRoot -Recurse -Force}
@@ -227,4 +231,6 @@ if(Test-Path -LiteralPath $buildBaseline){
 }
 $result=@{passed=$true;fixtureRoot=$fixtureRoot;previousReleaseUpgradeChecked=$upgradeChecked;setupChecked=$true;archives=$archives;pilotSettingsUnchanged=@($pilot.unchanged);pilotSettingsChangedWhileDcsRan=@($pilot.changed);webViewChecks=$guiChecks.count;webViewRenders=$guiRenders.Count;neuralDeploymentCases=@($cases | Where-Object neural).Count;checks=@('release hashes','Windows PowerShell frontend','self-contained install','repeat install/update','installed CLI','actual WebView2 interaction and native bridge checks','Pimax and Sboys combined apply, apply over, back to stock DCS','optional signed NR hash and tuning deployment','installed launch contract without executing DCS','changed external runtime rejection','tampered focus adapter rejection','owned-file uninstall','unowned-file retention')}
 $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $fixtureRoot 'result.json') -Encoding utf8
+# Every check passed: with -Publish, the hashes of the files tested are recorded for scripts/upload-release.ps1.
+if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested }
 Write-Output "PASS release fixture: $fixtureRoot"

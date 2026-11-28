@@ -42,13 +42,7 @@ public static class Readiness
         var grantable = writable.All(f => LaunchSafety.PermissionsDenyWrite(f) && LaunchSafety.CanGrant(f));
         Add("write-access", writable.Count == 0 ? CheckState.Pass : grantable ? CheckState.Warning : CheckState.Error, "Write access to game folders",
             writable.Count == 0 ? "DCS Control can write every file it needs." : "Not writable for your Windows user: " + string.Join(" ", writable.Select(f => f + ": " + LaunchSafety.WriteAdvice(f))));
-        if (service.ForeignDxgi(profile, inventory) is { } dxgi)
-            Add("foreign-dxgi", CheckState.Warning, "Another program's dxgi.dll", profile.KeepOtherDxgi
-                ? $"DCS's bin folder has a dxgi.dll from {dxgi.Name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and loads it together with DLSS 5: {dxgi.Name} keeps working. If DCS misbehaves with both, turn off Keep another program's dxgi.dll working on the DLSS page."
-                : $"DCS's bin folder has a dxgi.dll from {dxgi.Name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and sets it aside while this profile is applied: {dxgi.Name} is off in DCS until Back to stock DCS puts it back.");
-        // ReShade or another graphics proxy in bin (GitHub #50): said whatever the profile, with what is supported.
-        if (service.GraphicsAddon(inventory) is { } addon)
-            Add("graphics-addon", CheckState.Warning, addon.IsReShade ? "ReShade" : "Another graphics add-on", GraphicsAddons.Describe(addon));
+        checks.AddRange(DxgiChecks(profile, service.ForeignDxgi(profile, inventory), service.GraphicsAddon(inventory)));
         var running = profile.Desktop ? new ActiveRouteState(null, "", default) : ActiveRouteProvider();
         if (running.Route is { } activeRoute && activeRoute != profile.Runtime)
             Add("route-mismatch", CheckState.Error, "Headset route", running.Summary + " This profile uses " + HeadsetRoute.Describe(profile.Runtime) + ". Change How you fly in the right panel, or close the other headset software, before launching.");
@@ -174,5 +168,25 @@ public static class Readiness
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or JsonException)
         { Add("deployment", CheckState.Error, "Files and components", e.Message); }
         return new(DateTimeOffset.UtcNow, profile.Id, checks);
+    }
+
+    /// <summary>The dxgi.dll the profile's loader would set aside or chain (<paramref name="dxgi"/>) and ReShade or
+    /// another graphics proxy in bin (<paramref name="addon"/>, GitHub #50: said whatever the profile). When the add-on
+    /// is that same dxgi.dll, one check says both, not two warnings about one file.</summary>
+    public static IEnumerable<ReadinessCheck> DxgiChecks(VrProfile profile, ForeignDxgi? dxgi, GraphicsAddon? addon)
+    {
+        var same = dxgi is not null && addon is not null && addon.Files.Contains(Path.GetFileName(dxgi.Path), StringComparer.OrdinalIgnoreCase);
+        if (dxgi is not null)
+        {
+            var name = same && addon!.IsReShade ? GraphicsAddons.ReShade : dxgi.Name;
+            var detail = profile.KeepOtherDxgi
+                ? $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and loads it together with DLSS 5: {name} keeps working. If DCS misbehaves with both, turn off Keep another program's dxgi.dll working on the DLSS page."
+                : $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and sets it aside while this profile is applied: {name} is off in DCS until Back to stock DCS puts it back.";
+            // Kept working, its effects may still cover only part of the image: the add-on's note, said once here.
+            if (same && profile.KeepOtherDxgi) detail += " " + GraphicsAddons.EffectsNote;
+            yield return new("foreign-dxgi", CheckState.Warning, same && addon!.IsReShade ? "ReShade's dxgi.dll" : "Another program's dxgi.dll", detail);
+        }
+        if (addon is not null && !same)
+            yield return new("graphics-addon", CheckState.Warning, addon.IsReShade ? "ReShade" : "Another graphics add-on", GraphicsAddons.Describe(addon));
     }
 }

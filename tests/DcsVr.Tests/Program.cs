@@ -231,6 +231,19 @@ Test("OFXR per-frame records only on request, with a larger log", () =>
     Require(IniFile.Parse(ConfigurationWriters.DcsQvCull(nvidia with { FrameGenFocusMotion = true })).TryGetValue("Dev.CockpitMotionFocusAssumeJitterFree", out var proven) && proven == "1"
         && !ConfigurationWriters.DcsQvCull(nvidia).Contains("CockpitMotionFocusAssumeJitterFree") && !ConfigurationWriters.DcsQvCull(nvidia with { FgFocusMotionVectors = true }).Contains("CockpitMotionFocusAssumeJitterFree"),
         "the proven flag comes only with OFXR's focus-motion consumer");
+    // The proven flag and the focus views' export agree on one condition (review L15): every frame generation, headset or
+    // desktop, consumer and research option on or off: the flag only with the consumer, and never without the export.
+    foreach (var gen in Enum.GetValues<FrameGeneration>())
+        foreach (var desktop in new[] { false, true })
+            foreach (var consumer in new[] { false, true })
+                foreach (var research in new[] { false, true })
+                {
+                    var p = nvidia with { FrameGen = gen, Desktop = desktop, FrameGenFocusMotion = consumer, FgFocusMotionVectors = research };
+                    var engineIni = ConfigurationWriters.DcsQvCull(p);
+                    var flag = engineIni.Contains("\nCockpitMotionFocusAssumeJitterFree=1");
+                    Require(flag == (gen == FrameGeneration.Nvidia && !desktop && consumer) && flag == ConfigurationWriters.FocusMotionConsumer(p)
+                        && (!flag || engineIni.Contains("\nCockpitMotionFocus=1")), $"focus-motion flag vs export: {gen} desktop={desktop} consumer={consumer} research={research}");
+                }
     // OFXR 0130: the aircraft cover, off by default, 1 only with NVIDIA frame generation, in the profile only when on.
     Require(ConfigurationWriters.Ofxr(nvidia).Contains("\ndcs_motion_cover=0\n") && ConfigurationWriters.Ofxr(nvidia with { FrameGenCover = true }).Contains("\ndcs_motion_cover=1\n")
         && ConfigurationWriters.Ofxr(nvidia with { FrameGen = FrameGeneration.FidelityFx, FrameGenCover = true }).Contains("\ndcs_motion_cover=0\n") && !new VrProfile().FrameGenCover
@@ -525,6 +538,37 @@ Test("Release scripts: a local-only package is refused with -Sign and never sign
     }
     // Cheeky's build stamp covers scripts/build-upstream.ps1: a line changed there asks for a Cheeky rebuild before a release.
     Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'patches/cheeky')"), "the inputs of Cheeky's stamp, as scripts/python.ps1 describes them");
+});
+Test("Release scripts: a signed release is uploaded only after test-release.ps1 -Publish passed for exactly those files", () =>
+{
+    // test-release.ps1 takes back an earlier record when it starts and writes one only as its last step, with -Publish.
+    var release = File.ReadAllText(Path.Combine(workspace, "scripts/test-release.ps1"));
+    var cleared = release.IndexOf("Remove-Item -LiteralPath $testedStamp", StringComparison.Ordinal); var recorded = release.IndexOf("if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested }", StringComparison.Ordinal);
+    Require(cleared > 0 && cleared < release.IndexOf("pilot-settings.ps1') -Action Record", StringComparison.Ordinal) && recorded > release.IndexOf("'result.json'", StringComparison.Ordinal)
+        && release.LastIndexOf("-RecordTested", StringComparison.Ordinal) == release.IndexOf("-RecordTested", StringComparison.Ordinal), "cleared first, recorded last and only with -Publish");
+    var script = Path.Combine(workspace, "scripts/upload-release.ps1"); var version = ProductInfo.Version;
+    var folder = Path.Combine(root, "upload-release"); Directory.CreateDirectory(folder);
+    foreach (var name in new[] { $"DcsControl-{version}-Setup.exe", $"DcsControl-{version}-win-x64.zip" })
+        foreach (var side in new[] { "", ".sha256", ".sig" }) File.WriteAllText(Path.Combine(folder, name + side), "fixture " + name + side);
+    (int Exit, string Output)? Run(string flag)
+    {
+        ProcessStartInfo start = new("pwsh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-ReleaseFolder", folder, flag }) start.ArgumentList.Add(argument);
+        try
+        {
+            using var run = Process.Start(start)!; var error = run.StandardError.ReadToEndAsync(); var output = run.StandardOutput.ReadToEnd();
+            run.WaitForExit(); return (run.ExitCode, output + error.Result);
+        }
+        catch (System.ComponentModel.Win32Exception) { return null; }
+    }
+    if (Run("-CheckOnly") is not { } untested) { Skip("pwsh is not on PATH"); return; }
+    Require(untested.Exit != 0 && untested.Output.Contains("No passing scripts/test-release.ps1 -Publish run", StringComparison.Ordinal), "no record, no upload: " + untested.Output);
+    Require(Run("-RecordTested") is { Exit: 0 } && Run("-CheckOnly") is { Exit: 0 } tested && tested.Output.Contains("are the ones test-release.ps1 -Publish passed", StringComparison.Ordinal), "the files tested pass");
+    File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip"), "rebuilt");
+    Require(Run("-CheckOnly") is { } rebuilt && rebuilt.Exit != 0 && rebuilt.Output.Contains($"DcsControl-{version}-win-x64.zip", StringComparison.Ordinal) && rebuilt.Output.Contains("Changed since", StringComparison.Ordinal), "a file changed since the test stops it");
+    Require(Run("-RecordTested") is { Exit: 0 } && Run("-CheckOnly") is { Exit: 0 }, "tested again, it passes");
+    File.Delete(Path.Combine(folder, $"DcsControl-{version}-Setup.exe.sig"));
+    Require(Run("-CheckOnly") is { } unsigned && unsigned.Exit != 0 && unsigned.Output.Contains("Missing release file", StringComparison.Ordinal), "an unsigned setup is never uploaded");
 });
 Test("Published archives: a vendor runtime, the Sboys archive, a test fixture or an upstream binary in a ZIP stops the check", () =>
 {
@@ -1417,6 +1461,23 @@ Test("ReShade or another dxgi/d3d11 proxy in DCS's bin is found and named (GitHu
     found = GraphicsAddons.Detect(bin, product: Product);
     Require(found is { IsReShade: true } && GraphicsAddons.Describe(found).Contains("probably does not load", StringComparison.Ordinal), "leftover ReShade files");
 });
+Test("ReShade as the dxgi.dll the loader sets aside is one warning, not two (GitHub #50)", () =>
+{
+    var dxgi = new ForeignDxgi(@"D:\DCS World\bin\dxgi.dll", "ReShade", "00");
+    var reshade = new GraphicsAddon(GraphicsAddons.ReShade, "6.8.0", ["dxgi.dll", "ReShade.ini"]);
+    foreach (var keep in new[] { false, true })
+    {
+        var merged = Readiness.DxgiChecks(new VrProfile { KeepOtherDxgi = keep }, dxgi, reshade).ToArray();
+        Require(merged is [{ Id: "foreign-dxgi", State: CheckState.Warning, Title: "ReShade's dxgi.dll" }], "one check for one file: " + string.Join(" | ", merged.Select(c => c.Id)));
+        Require(merged[0].Detail.Contains("from ReShade (", StringComparison.Ordinal) && merged[0].Detail.Contains(GraphicsAddons.EffectsNote, StringComparison.Ordinal) == keep,
+            "what Launch DCS does with it, and the effects note only while it keeps working: " + merged[0].Detail);
+    }
+    // Different files (ReShade as d3d11.dll next to an overlay's dxgi.dll) stay two checks; each alone is one.
+    var d3d11 = reshade with { Files = ["d3d11.dll"] };
+    Require(Readiness.DxgiChecks(new VrProfile(), dxgi with { Product = "Some Overlay" }, d3d11).Select(c => c.Id).SequenceEqual(["foreign-dxgi", "graphics-addon"]), "two files, two checks");
+    Require(Readiness.DxgiChecks(new VrProfile(), null, reshade).Single() is { Id: "graphics-addon", Title: "ReShade" } && Readiness.DxgiChecks(new VrProfile(), dxgi, null).Single().Title == "Another program's dxgi.dll"
+        && !Readiness.DxgiChecks(new VrProfile(), null, null).Any(), "alone, each says its own");
+});
 Test("The draft is kept across restarts and a damaged file is ignored", () =>
 {
     var store = new DraftStore(Path.Combine(root, "draft-store"));
@@ -1910,6 +1971,35 @@ Test("An installation from before the rename keeps its state folder; a new one u
     Directory.CreateDirectory(Path.Combine(earlier, "DcsControl"));
     Require(ControlService.StateRootIn(earlier) == Path.Combine(earlier, "DcsControl"));
 });
+Test("Low-power frame pacing greyed out on another CPU can still be switched off while it is on (Node)", () =>
+{
+    // app.js's rule as written (the Engine page's field condition), run with the page's inputs: AMD CPU or not, on or off.
+    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    var amd = System.Text.RegularExpressions.Regex.Match(app, @"^\s*const amdCpu = .*;$", System.Text.RegularExpressions.RegexOptions.Multiline);
+    var rule = System.Text.RegularExpressions.Regex.Match(app, @"^\s*const lowPowerPacerEditable = .*;$", System.Text.RegularExpressions.RegexOptions.Multiline);
+    Require(amd.Success && rule.Success && app.Contains("field(cpuOpt,'engineCpuOptLowPowerPacer',", StringComparison.Ordinal)
+        && System.Text.RegularExpressions.Regex.IsMatch(app, @"field\(cpuOpt,'engineCpuOptLowPowerPacer',[^\n]*\n\s*'toggle',null,lowPowerPacerEditable,"), "the field uses the rule");
+    var script = "const engine = p => p.engineOptimizations; let state;\n" + amd.Value + "\n" + rule.Value + "\n"
+        + "const out = []; for (const cpu of [true, false, null]) for (const on of [false, true]) for (const eng of [false, true]) { state = {gpu:{amdCpu:cpu}};"
+        + " out.push([cpu, on, eng, lowPowerPacerEditable({engineOptimizations:eng, engineCpuOptLowPowerPacer:on})]); } process.stdout.write(JSON.stringify(out));";
+    ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+    start.ArgumentList.Add("-e"); start.ArgumentList.Add(script);
+    Process node;
+    try { node = Process.Start(start)!; }
+    catch (System.ComponentModel.Win32Exception) { Skip("node is not on PATH"); return; }
+    using (node)
+    {
+        var output = node.StandardOutput.ReadToEndAsync(); var error = node.StandardError.ReadToEndAsync();
+        if (!node.WaitForExit(30000)) { node.Kill(true); throw new Exception("node timed out"); }
+        Require(node.ExitCode == 0, "node: " + error.Result);
+        foreach (var row in System.Text.Json.JsonDocument.Parse(output.Result).RootElement.EnumerateArray())
+        {
+            var cpu = row[0].ValueKind == System.Text.Json.JsonValueKind.Null ? (bool?)null : row[0].GetBoolean();
+            bool on = row[1].GetBoolean(), eng = row[2].GetBoolean(), editable = row[3].GetBoolean();
+            Require(editable == (eng && (cpu != false || on)), $"cpu={cpu} on={on} engine={eng}: editable={editable}");
+        }
+    }
+});
 Test("Disabled experimental CPU settings stay out of saved profiles and still appear in the interface", () =>
 {
     var profile = JsonData.Deserialize<VrProfile>("{\"schemaVersion\":1,\"engineOptimizations\":true}");
@@ -2111,6 +2201,10 @@ Test("GPU detection counts only the graphics cards present now, not a removed on
             var unknown = GpuInfo.ReadAdapters(display, null);
             Require(unknown.Count == 2 && !EngineOptimizations.AmdOnly(unknown), "presence unknown: every real adapter counts, as before");
             Require(GpuInfo.ReadAdapters(null, null).Count == 0, "no display class");
+            // SetupAPI listing no display driver at all is "unknown", not "none present": every card still counts.
+            var empty = GpuInfo.PresenceFilter(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            Require(empty is null && GpuInfo.ReadAdapters(display, empty).Count == 2, "an empty present set does not hide every adapter");
+            Require(GpuInfo.PresenceFilter(new HashSet<string>(["0001"])) is { Count: 1 }, "a found set is kept");
         }
         finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(keyPath, false); }
 });
@@ -4082,9 +4176,11 @@ Test("Pimax Smart Smoothing is read from Pimax Play's runtime settings (GitHub #
         // The shape Pimax Play writes: an empty key, nulls, the switch among other dbg_ keys.
         File.WriteAllText(file, "{\n   \"\" : null,\n   \"DebugOnly\" : null,\n   \"dbg_asw_enable\" : 0,\n   \"ipd\" : 0.0635\n}\n");
         Require(FramePacing.PimaxSmartSmoothing(folder) == false && StateOf(fg) == CheckState.Pass, "off is read as off");
-        Require(FramePacing.Checks(fg, new()).Single(c => c.Id == "runtime-reprojection").Detail.Contains("is off in Pimax Play"));
+        // Worded as what the file says, not as a certainty: the file could be stale or read wrong.
+        Require(FramePacing.Checks(fg, new()).Single(c => c.Id == "runtime-reprojection").Detail.StartsWith("According to Pimax's settings file, Smart Smoothing is off in Pimax Play", StringComparison.Ordinal));
         File.WriteAllText(file, "{ \"dbg_asw_enable\" : 1 }");
         Require(FramePacing.PimaxSmartSmoothing(folder) == true && StateOf(fg) == CheckState.Warning, "on is a warning");
+        Require(FramePacing.Checks(fg, new()).Single(c => c.Id == "runtime-reprojection").Detail.StartsWith("According to Pimax's settings file, Smart Smoothing is on in Pimax Play", StringComparison.Ordinal));
         // Not read on another route: Virtual Desktop keeps its SSW reminder, the Sboys route its SteamVR one.
         Require(StateOf(fg with { Runtime = RuntimeKind.VirtualDesktop }) == CheckState.Manual && StateOf(fg with { Runtime = RuntimeKind.SboysSteamVr }) == CheckState.Manual);
         foreach (var unknown in new[] { "{ \"ipd\" : 0.06 }", "{ \"dbg_asw_enable\" : 2 }", "{ \"dbg_asw_enable\" : \"0\" }", "not json", "[]" })
@@ -4301,6 +4397,22 @@ Test("The Engine page shows each experimental CPU optimization as DcsCpuOpt.log 
     Require(parts.Single(p => p.Name == "Low-power frame pacing (AMD)") is { State: "off", Reason: "needs an AMD CPU" }, "pacer on an Intel CPU");
     Require(parts.Single(p => p.Name == "Faster ground vehicle routes") is { State: "off", UnknownBuild: true }, "route on another DCS build");
     Require(parts.Single(p => p.Name == "Faster terrain lookups") is { State: "off", UnknownBuild: false } terrain && terrain.Reason!.Contains("another program", StringComparison.Ordinal), "the deferred terrain part, refused later");
+    // A refusal reads the same whether the module appends ", thread_id=N, status=0x..." to every reason (older) or only to
+    // the thread-related ones (newer): the suffix is dropped, the mapping kept.
+    foreach (var (reason, shown) in new[] {
+                 ("instruction pointer inside patch", "DCS was running that code at the time. It tries again at the next start."),
+                 ("expected bytes changed", "another program has already changed that code"),
+                 ("page protection change failed", "Windows did not allow the change"),
+                 ("thread suspension failed", "another program kept it from switching on safely (an overlay or a process tool)") })
+        foreach (var form in new[] { reason + ", thread_id=4242, status=0x00000005", reason })
+        {
+            var refused = EngineOptimizations.ParseCpuOptLog(["event=init version=0.1.0 sound=disabled pacer=disabled terrain=deferred route=disabled zlib=disabled",
+                $"event=terrain_init err(guarded patch refused at 0x7ff812345678: {form})"]).Single();
+            Require(refused is { State: "off" } && refused.Reason == shown, form + " -> " + refused.Reason);
+        }
+    Require(EngineOptimizations.CpuOptReason("err(guarded patch refused at 0x1: expected bytes changed, thread_id=0, status=0x00000000)") == "err(guarded patch refused at 0x1: expected bytes changed)"
+        && EngineOptimizations.CpuOptReason("guarded Visualizer.dll patch refused: thread walk failed, thread_id=7, status=0x0000001f") == "guarded Visualizer.dll patch refused: thread walk failed"
+        && EngineOptimizations.CpuOptReason("err(guarded patch refused at 0x1: expected bytes changed)") == "err(guarded patch refused at 0x1: expected bytes changed)", "the suffix is stripped, a reason without it is left as it is");
     // Only the last start counts; a part still waiting says so; a pacer patched shows as on.
     var again = EngineOptimizations.ParseCpuOptLog([
         "event=init version=0.1.0 sound=skip(unverified ed_sound.dll image at 0x7ff800000000) mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=disabled terrain=disabled route=disabled zlib=disabled",
@@ -4385,6 +4497,11 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("early shaders status: off (safety: SSAO recipe not available, compile failed)", "Skip unused effects turned itself off", false),
         ("water skip status: on", null, false),
         ("water skip status: disabled", null, false),
+        // Review 2026-11-28 (L8, L9): a part switched off, and the early shaders' two bits reported apart.
+        ("chain fast status: disabled", null, false),
+        ("shader fast status: disabled", null, false),
+        ("early shaders status: disabled", null, false),
+        ("early shaders status: partial (hot-air idle skip on; SSAO water skip off (unknown build: DCS's SSAO shader is not the proven one; it runs stock))", null, false),
         ("water skip status: off (unknown build: DCS's pass execute hook was not found; water draws as usual)", "Skip hidden water is off", true)];
     foreach (var (line, warning, version) in lines)
     {

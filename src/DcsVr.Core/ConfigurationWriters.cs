@@ -419,7 +419,7 @@ public static class ConfigurationWriters
         [Dev]
         ; Developer mode: a payload built elsewhere, hot-reloaded, and an ini that replaces this one. Empty: off.
         PayloadPath={(p.EngineOptimizations && p.EngineDevMode ? p.EngineDevPayloadPath?.Trim() : null)}
-        IniPath={(p.EngineOptimizations && p.EngineDevMode ? p.EngineDevIniPath?.Trim() : null)}{(NvidiaOption(p, p.FrameGenFocusMotion) == 1 && !p.Desktop ? "\n; The focus views' motion vectors are jitter-free (FOCUS_MOTION.md gate P1, passed live): OFXR may use them.\nCockpitMotionFocusAssumeJitterFree=1" : "")}
+        IniPath={(p.EngineOptimizations && p.EngineDevMode ? p.EngineDevIniPath?.Trim() : null)}{(FocusMotionConsumer(p) ? "\n; The focus views' motion vectors are jitter-free (FOCUS_MOTION.md gate P1, passed live): OFXR may use them.\nCockpitMotionFocusAssumeJitterFree=1" : "")}
 
         """;
 
@@ -430,8 +430,13 @@ public static class ConfigurationWriters
     /// CockpitMotionFocusAssumeJitterFree=1, the proven flag (gate P1 passed live), or the module publishes views 2 / 3
     /// unproven and OFXR refuses them while the pilot pays for the copies (review MEDIUM-4).</summary>
     private static string FocusMotionLines(VrProfile p) => p.FrameGen == FrameGeneration.Off || p.Desktop ? "" :
-        (p.FgFocusMotionVectors || NvidiaOption(p, p.FrameGenFocusMotion) == 1 ? "\nCockpitMotionFocus=1" : "") +
+        (p.FgFocusMotionVectors || FocusMotionConsumer(p) ? "\nCockpitMotionFocus=1" : "") +
         (p.FgPerPixelDepth ? "\nCockpitMotionDepth=1" : "");
+
+    /// <summary>OFXR's focus-motion consumer is on (NVIDIA frame generation in the headset): one condition for both the
+    /// focus views' export (<see cref="FocusMotionLines"/>) and its [Dev] CockpitMotionFocusAssumeJitterFree=1, so the
+    /// proven flag is never written without the export it vouches for.</summary>
+    internal static bool FocusMotionConsumer(VrProfile p) => NvidiaOption(p, p.FrameGenFocusMotion) == 1 && !p.Desktop;
 
     /// <summary>1 for an OFXR quality option that is on with NVIDIA frame generation, else 0.</summary>
     private static int NvidiaOption(VrProfile p, bool on) => on && p.FrameGen == FrameGeneration.Nvidia ? 1 : 0;
