@@ -6474,8 +6474,8 @@ void LogStats() {
       "recorder's executions %llu, drawn stock anyway %llu, a ready job built for another instance %llu; no key %llu), "
       "unused %llu, idle switches %llu; switch-ins %llu, of a struct not bound at VS b7 then %llu (the bound one "
       "switched instead %llu); unlocks by a mission or slot event %llu, after a scene cut %llu; mounted models "
-      "(scene graph) %s: last group %u, largest %u, recorded observations %llu, groups over the cap (root alone) %llu, "
-      "asked with an older frame heap %llu",
+      "(scene graph) %s: last group %u, largest %u, recorded observations %llu (airframe node from DCS's layout %llu), "
+      "groups over the cap (root alone) %llu, asked with an older frame heap %llu",
       g_cfgOwnship.load() == 2 ? "stage 2" : g_cfgOwnship.load() ? "stage 1" : "off", g_ownLocked.load() ? "locked " : "not locked",
       g_ownLocked.load() ? g_own.path : "", g_ownLocked.load() ? "" : "", u(g_ownPasses), u(g_ownFwdPasses),
       u(g_ownItems), u(g_ownSwitches), u(g_ownNoSrc), u(g_ownFromCockpit), u(g_ownReupload), u(g_ownTail), u(g_ownLocks),
@@ -6485,7 +6485,7 @@ void LogStats() {
       u(gbrec::g_own2FbWhy[gbrec::kOwnFbKey]), u(gbrec::g_own2NoKey), u(g_own2Unused), u(g_ownSwitchIdle),
       u(gbrec::g_ownSwIn), u(gbrec::g_ownSwBoundDiff), u(g_ownSwRetarget), u(g_ownEventUnlocks), u(g_ownCutUnlocks),
       ownattach::g_enabled.load() ? "on" : "off", ownattach::g_lastCount.load(), ownattach::g_maxCount.load(),
-      u(ownattach::g_records), u(ownattach::g_capped), u(ownattach::g_staleEpoch));
+      u(ownattach::g_records), u(ownattach::g_rootByLayout), u(ownattach::g_capped), u(ownattach::g_staleEpoch));
   Log("cockpit ipd: overlay MVPs %s: effect uploads examined %llu = patched %llu (%llu matrices, %llu with a "
       "refused one too) + observed %llu + no MVP of the view's camera %llu + only refused matrices %llu + restore "
       "full %llu + too big %llu; sub %llu; matrices refused %llu, patched far (> 100 km) %llu; overlay passes with "

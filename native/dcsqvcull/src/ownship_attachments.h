@@ -60,6 +60,10 @@ std::atomic<uint64_t> g_memberBloom{0};
 // Statistics: lock-taking observations, groups truncated by the cap (dropped to the root alone), groups asked for
 // while the recorded epoch is older than the current frame heap, the last and largest group size.
 std::atomic<uint64_t> g_records{0}, g_capped{0}, g_staleEpoch{0};
+// Root observations whose scene node came from DCS's layout (kNodeToModel), not from RTTI: the airframe's class has
+// no readable RTTI (live 2026-11-28, AH-64D: 0 observations recorded with the ownship locked; DCS's World.dll, which
+// holds the aircraft classes, carries no RTTI names at all).
+std::atomic<uint64_t> g_rootByLayout{0};
 std::atomic<uint32_t> g_lastCount{0}, g_maxCount{0};
 inline uint64_t BloomBit(const void* key) {
   return 1ull << ((reinterpret_cast<uintptr_t>(key) >> 4) * 0x9e3779b97f4a7c15ull >> 58);
@@ -208,10 +212,21 @@ bool ReadAncestry(void* instance, Ancestry* result) {
 
 // Parse thread: one model instance's observation for the watched root. The root publishes its node; another model
 // is recorded only when the root's node is among its parents or its key was recorded as a member before.
+// Every class of DCS 2.9.32 that derives from both viObjectNode and Graphics::ModelInstance has the ModelInstance base
+// 48 bytes after the viObjectNode one (RTTI of edObjects, Terrain, Transport, Weapons, WeaponsBase, WeaponBlocks,
+// Visualizer and animator_logic: lLandObject, viMovingObject, woCar, wMissileOnPilon, ... at 0 / 48;
+// CrewMemberAttachmentNode at 152 / 200). A root whose class has no readable RTTI takes its node from that layout: it
+// is used only as the value children's RTTI-checked parent chains must contain, so a wrong guess matches nothing.
+constexpr ptrdiff_t kNodeToModel = 48;
 void Observe(uint64_t epoch, const void* root, const void* key, void* instance) {
-  if (!root || !key) return;
+  if (!root || !key || !instance) return;
   Ancestry a;
-  if (!ReadAncestry(instance, &a)) return;
+  if (!ReadAncestry(instance, &a)) {
+    if (key != root) return;
+    a = Ancestry{};
+    a.node = static_cast<const uint8_t*>(instance) - kNodeToModel;
+    g_rootByLayout.fetch_add(1, std::memory_order_relaxed);
+  }
   if (key == root) {
     if (g_watchedNodeRoot.load(std::memory_order_acquire) != root) {
       g_memberBloom.store(0, std::memory_order_relaxed);

@@ -4272,6 +4272,44 @@ void TestPipeline() {
       const bool full = capGroup(ownattach::kMaxOwnKeys).count == ownattach::kMaxOwnKeys &&
                         ownattach::g_capped.load() == capped0;
       const bool over = capGroup(ownattach::kMaxOwnKeys + 1).count == 0 && ownattach::g_capped.load() == capped0 + 1;
+      // An airframe whose class has no readable RTTI node (live 2026-11-28, AH-64D: 0 observations): its node comes
+      // from DCS's layout (ModelInstance 48 bytes after viObjectNode); a store whose RTTI-checked chain holds that
+      // address joins the group, a model under another node does not.
+      struct alignas(16) NoNodeAirframe {
+        uint8_t node[ownattach::kNodeToModel] = {};  // where DCS's viObjectNode base sits (its parent field: null)
+        Graphics::ModelInstance model;
+      };
+      static_assert(offsetof(NoNodeAirframe, model) == ownattach::kNodeToModel, "NoNodeAirframe layout");
+      static NoNodeAirframe bare;
+      static Mm rail, aim9, other;
+      rail.parent = reinterpret_cast<viObjectNode*>(&bare);
+      aim9.parent = &rail;
+      other.parent = &world[3];
+      static int kBare, kRail, kAim9, kOther;
+      ownattach::g_watchedNodeRoot = nullptr;
+      const uint64_t layout0 = ownattach::g_rootByLayout.load();
+      const uint64_t ep3 = g_frameHeapGen.fetch_add(1) + 1;
+      void* bareInst = static_cast<void*>(&bare.model);
+      ownattach::Observe(ep3, &kBare, &kBare, bareInst);
+      ownattach::Observe(ep3, &kBare, &kRail, mi(rail));
+      ownattach::Observe(ep3, &kBare, &kAim9, mi(aim9));
+      ownattach::Observe(ep3, &kBare, &kOther, mi(other));
+      const auto bareGroup = ownattach::ForRoot(&kBare);
+      ownattach::Ancestry noRtti;
+      const bool byLayout = !ownattach::ReadAncestry(bareInst, &noRtti) &&
+                            ownattach::g_rootByLayout.load() == layout0 + 1 &&
+                            ownattach::g_watchedNode.load() == static_cast<const void*>(&bare) &&
+                            bareGroup.count == 2 && bareGroup.Contains(&kRail) && bareGroup.Contains(&kAim9) &&
+                            !bareGroup.Contains(&kOther);
+      // A store without readable RTTI never guesses: only the root does.
+      ownattach::Observe(ep3, &kBare, &kOther, bareInst);
+      const bool storeNoGuess = !ownattach::ForRoot(&kBare).Contains(&kOther);
+      printf("     (airframe node from DCS's layout: group %zu, by layout %d, store no guess %d)\n", bareGroup.count,
+             byLayout, storeNoGuess);
+      Check(byLayout && storeNoGuess,
+            "cockpit ipd ownship: an airframe class without readable RTTI takes its scene node from DCS's layout "
+            "(ModelInstance 48 bytes after viObjectNode); stores under it join the group, other models do not, and "
+            "only the root ever uses the layout");
       ownattach::g_parent = savedParent;
       ownattach::g_enabled = false;
       ownattach::g_watchedNodeRoot = nullptr;

@@ -1944,7 +1944,10 @@ void EndFrame() {
   // A contradicted key (frozen at B in this frame) is the key's failure, not the view's: not in the inert window
   // (R32 r3); counted (lContra).
   if (!g_learnEvents.empty()) {
-    TraceLine("overlay keys at frame %llu:%s", static_cast<unsigned long long>(g_frame), g_learnEvents.c_str());
+    // In pieces: TraceLine keeps 400 characters, and one frame often commits tens of keys (live 2026-11-28: cut).
+    for (size_t at = 0; at < g_learnEvents.size(); at += 300)
+      TraceLine("overlay keys at frame %llu%s:%s", static_cast<unsigned long long>(g_frame), at ? " (cont.)" : "",
+                g_learnEvents.substr(at, 300).c_str());
     g_learnEvents.clear();
   }
   g_os.lSamples = g_learn.samples;
