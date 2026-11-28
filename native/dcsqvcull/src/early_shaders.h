@@ -1648,6 +1648,14 @@ bool Install() {
   return true;
 }
 
+// The status line DCS Control's Engine page reads (as chainfast::Status): written when it changes, the last one counts.
+void Status(const char* text) {
+  static std::string last;
+  if (last == text) return;
+  last = text;
+  Log("early shaders status: %s", text);
+}
+
 // Worker, every second. mask: [D3D] EarlyShaders (kill switch / benchmark: 0); censusKey: [Suite] EarlyShaderCensus.
 void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   g_logDir = logDir;
@@ -1773,6 +1781,21 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
         g_ssao.done.push_back(nj);
       }
     }
+  }
+  // Status: the SSAO water skip is on once one of DCS's SSAO kernels is identified; off when our builds of DCS's
+  // SSAO.fx are not the proven code (another DCS version) or every SSAO-pass shader tried so far was another one.
+  if (mask & 1u) {
+    if (g_ssao.build.load() < 0) {
+      const bool other = g_ssao.blobs.why.find("proven") != std::string::npos;
+      Status(other ? "off (unknown build: DCS's SSAO shader is not the proven one; it runs stock)"
+                   : ("off (safety: SSAO recipe not available, " + g_ssao.blobs.why.substr(0, 120) + ")").c_str());
+    } else if (g_ssao.nIdent.load() > 0) {
+      Status("on");
+    } else if (g_ssao.rejected >= 4) {
+      Status("off (unknown build: none of DCS's SSAO-pass shaders is a known SSAO kernel; SSAO runs stock)");
+    }
+  } else if (mask & 2u) {
+    Status("on");
   }
   // census: a finished one is written (and its buffers released) before a new key arms the next
   if (g_cState.load() == 4) {

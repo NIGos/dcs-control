@@ -925,6 +925,14 @@ ExecFn Intercept(void* pass, uint64_t frame) {
   }
 }
 
+// The status line DCS Control's Engine page reads (as chainfast::Status): written when it changes, the last one counts.
+void Status(const char* text) {
+  static std::string last;
+  if (last == text) return;
+  last = text;
+  Log("water skip status: %s", text);
+}
+
 // Worker thread: the key (kill switch applied by the caller). The intercept stays installed once set (one atomic load
 // per top-level pass while the key is 0); Shutdown takes it out.
 void Apply(int m, int probe, const std::wstring& csvPath) {
@@ -937,15 +945,20 @@ void Apply(int m, int probe, const std::wstring& csvPath) {
   if (m == g_mode.load()) return;
   if (m && !ptiming::g_orig) ptiming::Install();
   static bool notedWait = false;
+  static int waitedSec = 0;
   if (m && !ptiming::g_orig) {  // GraphicsCore.dll not loaded yet: the worker retries every second
     if (!notedWait) Log("water skip: [Water] SkipHiddenWater=%d waits for the pass execute hook (GraphicsCore.dll)", m);
     notedWait = true;
+    // DCS loads GraphicsCore.dll at its start: two minutes without the hook means it is not where this build has it.
+    if (++waitedSec == 120) Status("off (unknown build: DCS's pass execute hook was not found; water draws as usual)");
     return;
   }
   notedWait = false;
+  waitedSec = 0;
   if (g_csvPath.empty()) g_csvPath = csvPath;
   g_mode = m;
   if (m) ptiming::g_intercept.store(&Intercept);
+  Status(m ? "on" : "disabled");
   char probeNote[48] = "";
   if (NoSubmit(m)) snprintf(probeNote, sizeof(probeNote), "; probe every %d frames", g_probeEvery.load());
   Log("water skip: [Water] SkipHiddenWater=%d (%s)%s", m,

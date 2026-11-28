@@ -178,6 +178,80 @@ void Patch() {
 }
 
 // ---------------------------------------------------------------------------
+// Fail-closed writes (dcs-cpu-opt's patch_guard.cpp): a thread that has exited counts as clear; a live
+// thread that cannot be suspended or read still refuses the write.
+// ---------------------------------------------------------------------------
+
+// NtGetNextThread that hands out a copy of g_inject first, then the real list.
+HANDLE g_inject = nullptr, g_injectCur = nullptr;
+LONG NTAPI InjectingNextThread(HANDLE p, HANDLE t, ACCESS_MASK a, ULONG at, ULONG fl, PHANDLE nx) {
+  if (!t) {
+    HANDLE d = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), g_inject, GetCurrentProcess(), &d, 0, FALSE, DUPLICATE_SAME_ACCESS))
+      return static_cast<LONG>(0xC0000001L);
+    g_injectCur = d;
+    *nx = d;
+    return 0;
+  }
+  if (t == g_injectCur) {
+    g_injectCur = nullptr;
+    return qvpatch::NextThreadFn()(p, nullptr, a, at, fl, nx);
+  }
+  return qvpatch::NextThreadFn()(p, t, a, at, fl, nx);
+}
+DWORD WINAPI ExitAtOnce(void*) { return 7; }
+
+void FailClosed() {
+  if (!qvpatch::NextThreadFn()) {
+    QvSkip("fail-closed writes: no NtGetNextThread\n");
+    return;
+  }
+  auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  if (!page) {
+    Check(false, "fail-closed writes: code page");
+    return;
+  }
+  memcpy(page, kSiteA, 6);
+  page[6] = 0xC3;
+  DWORD old;
+  VirtualProtect(page, 4096, PAGE_EXECUTE_READ, &old);
+  auto write = [&](HANDLE inject, const uint8_t* want, qvpatch::Failure* f) {
+    g_inject = inject;
+    qvpatch::g_testNextThread = &InjectingNextThread;
+    const qvpatch::Site s{page, want, 6, kSiteA == want ? kSiteB : kSiteA, page, 6};
+    const bool ok = qvpatch::WriteSuspendedProcess(&s, 1, 2, true, f);
+    qvpatch::g_testNextThread = nullptr;
+    return ok;
+  };
+  // An exited thread: its handle is still in the walk (a thread that ended during it), SuspendThread fails.
+  HANDLE gone = CreateThread(nullptr, 0, &ExitAtOnce, nullptr, 0, nullptr);
+  WaitForSingleObject(gone, 5000);
+  qvpatch::Failure f1;
+  const bool goneOk = write(gone, kSiteB, &f1) && memcmp(page, kSiteB, 6) == 0;
+  // A live thread whose handle cannot suspend it (an overlay's view of DCS's threads): refused.
+  HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  HANDLE live = CreateThread(nullptr, 0, &WaitOn, ev, 0, nullptr);
+  HANDLE noSuspend = nullptr, noContext = nullptr;
+  DuplicateHandle(GetCurrentProcess(), live, GetCurrentProcess(), &noSuspend,
+                  THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0);
+  DuplicateHandle(GetCurrentProcess(), live, GetCurrentProcess(), &noContext,
+                  THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0);
+  qvpatch::Failure f2, f3;
+  const bool suspendRefused = !write(noSuspend, kSiteA, &f2) && f2.kind == qvpatch::kSuspend && memcmp(page, kSiteB, 6) == 0;
+  const bool contextRefused = !write(noContext, kSiteA, &f3) && f3.kind == qvpatch::kContext && memcmp(page, kSiteB, 6) == 0;
+  const bool resumed = SuspendCount(live) == 0;
+  SetEvent(ev);
+  WaitForSingleObject(live, 5000);
+  for (HANDLE h : {gone, live, noSuspend, noContext, ev})
+    if (h) CloseHandle(h);
+  VirtualFree(page, 0, MEM_RELEASE);
+  Check(goneOk, "fail-closed writes: a thread that has already exited counts as clear, the site is written");
+  Check(suspendRefused && contextRefused && resumed,
+        "fail-closed writes: a live thread that cannot be suspended, or whose context cannot be read, refuses the "
+        "write (reason kept) and is left running");
+}
+
+// ---------------------------------------------------------------------------
 // F1: tracked placement
 // ---------------------------------------------------------------------------
 
@@ -823,6 +897,7 @@ void ShadowInstMutex() {
 
 void Run() {
   Patch();
+  FailClosed();
   Placement();
   AsyncLog();
   FastReadback();

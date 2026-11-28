@@ -4126,6 +4126,64 @@ Test("Checks say when the engine module's build-specific parts stayed off, also 
     var hud = Readiness.Check(new VrProfile { NeuralRendering = true }, inventory, service).Checks.Single(c => c.Id == "hud-after-dlss");
     Require(hud.Detail.Contains(Path.Combine("DCS.openbeta", "Config", "autoexec.cfg")) && !hud.Detail.Contains(@"Saved Games\DCS\Config"), hud.Detail);
 });
+Test("The Engine page shows each experimental CPU optimization as DcsCpuOpt.log started it, and a DCS build it does not know in Checks", () =>
+{
+    // The native init line (native/dcs-cpu-opt/src/lib.rs install_hook): values may hold spaces (a refusal's reason).
+    var parts = EngineOptimizations.ParseCpuOptLog([
+        "event=init version=0.1.0 sound=on mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=no_monitorx terrain=deferred route=skip(unverified_dcs_build) zlib=disabled",
+        "event=stats mode=cull60 dt_s=30.0",
+        "event=terrain_init err(guarded patch refused at 0x7ff812345678: thread suspension failed, thread_id=4242, status=0x00000005)"]);
+    Require(parts.Count == 4 && parts.All(p => p.Name != "Faster asset decompression"), "disabled parts are left out: " + string.Join(" | ", parts));
+    Require(parts.Single(p => p.Name == "Reduce sound update frequency") is { State: "on", Reason: null }, "sound on");
+    Require(parts.Single(p => p.Name == "Low-power frame pacing (AMD)") is { State: "off", Reason: "needs an AMD CPU" }, "pacer on an Intel CPU");
+    Require(parts.Single(p => p.Name == "Faster ground vehicle routes") is { State: "off", UnknownBuild: true }, "route on another DCS build");
+    Require(parts.Single(p => p.Name == "Faster terrain lookups") is { State: "off", UnknownBuild: false } terrain && terrain.Reason!.Contains("another program", StringComparison.Ordinal), "the deferred terrain part, refused later");
+    // Only the last start counts; a part still waiting says so; a pacer patched shows as on.
+    var again = EngineOptimizations.ParseCpuOptLog([
+        "event=init version=0.1.0 sound=skip(unverified ed_sound.dll image at 0x7ff800000000) mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=disabled terrain=disabled route=disabled zlib=disabled",
+        "event=init version=0.1.0 sound=disabled mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=mwaitx@0xba8c0(cycles=200000) terrain=flat_hash@0x15870(ins=0x105f0) route=deferred zlib=iat@edCore(init2=0x1,inflate=0x2,end=0x3) libdeflate=1.26-strict/x"]);
+    Require(again.Count == 4 && again.Count(p => p.State == "on") == 3 && again.Single(p => p.Name == "Faster ground vehicle routes").State == "waiting", string.Join(" | ", again));
+    Require(EngineOptimizations.ParseCpuOptLog(["event=init_error msg=could not pin the module"]) is [{ State: "off" }], "a start that failed");
+    Require(EngineOptimizations.ParseCpuOptLog(["event=init version=0.1.0 sound=on mode=cull60", "event=disabled ini=x"]).Count == 0 && EngineOptimizations.ParseCpuOptLog([]).Count == 0, "off in its ini, or no log");
+    // Read: next to a loaded module, from a log written since the install.
+    var options = Make("cpu-opt-status/sg/DCS/Config/options.lua", Lua);
+    var loader = Make("cpu-opt-status/sg/DCS/Scripts/DcsQvCull/DcsQvCull.dll", "loader"); Make("cpu-opt-status/sg/DCS/Scripts/Hooks/DcsQvCull.lua", "-- hook");
+    File.SetLastWriteTimeUtc(loader, DateTime.UtcNow.AddMinutes(-5));
+    Make("cpu-opt-status/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", "21:07:00.000 loader: starting payload active_1.dll (generation 1)\n");
+    var cpuLog = Make("cpu-opt-status/sg/DCS/Scripts/DcsQvCull/cpu-opt/DcsCpuOpt.log", "event=init version=0.1.0 sound=on mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=disabled terrain=skip(unverified_dcs_build) route=disabled zlib=disabled\n");
+    var status = EngineOptimizations.Read(options, null, false);
+    Require(status.CpuOpt.Count == 2 && status.VersionWarnings.Any(w => w.Contains("experimental CPU optimizations", StringComparison.Ordinal)), string.Join(" | ", status.VersionWarnings));
+    File.SetLastWriteTimeUtc(cpuLog, DateTime.UtcNow.AddMinutes(-10));
+    Require(EngineOptimizations.Read(options, null, false).CpuOpt.Count == 0, "a log from before the install is not this one's");
+});
+Test("The Engine page reads the cascade cache's build check and the status lines of the shader-identifying parts and the water skip", () =>
+{
+    var options = Make("engine-status-lines/sg/DCS/Config/options.lua", Lua);
+    var loader = Make("engine-status-lines/sg/DCS/Scripts/DcsQvCull/DcsQvCull.dll", "loader"); Make("engine-status-lines/sg/DCS/Scripts/Hooks/DcsQvCull.lua", "-- hook");
+    File.SetLastWriteTimeUtc(loader, DateTime.UtcNow.AddMinutes(-5));
+    const string start = "21:07:00.000 loader: starting payload active_1.dll (generation 1)\n";
+    var log = Make("engine-status-lines/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", start
+        // 2.9.32's relocation lines say "not the analysed build" while every location resolved: not a warning.
+        + "21:07:00.500 reloc: NGModel.dll is not the analysed build (0x6ae72a12, analysed 0x6acb85e4): 16 locations, 10 unchanged, 6 relocated, 0 not found\n"
+        + "21:07:01.000 cascade cache: GraphicsCore.dll is not the analysed build (SceneRender slot 1 / parseShadowMap); unavailable\n"
+        + "21:07:02.000 chain fast status: off (unknown build: DCS's terrain compute kernels were not identified; they run stock)\n"
+        + "21:07:03.000 shader fast status: off (safety: kinds 0x1 identified, no variant usable)\n"
+        + "21:07:04.000 water skip status: on\n21:07:05.000 early shaders status: partial (x)\n");
+    var status = EngineOptimizations.Read(options, null, false);
+    Require(status.VersionWarnings.Any(w => w.StartsWith("Cache distant shadows turned itself off: it does not recognise this DCS version", StringComparison.Ordinal)), "cascade cache: " + string.Join(" | ", status.Warnings));
+    Require(status.VersionWarnings.Any(w => w.StartsWith("Faster terrain and shader paths (terrain) is off: it does not recognise", StringComparison.Ordinal))
+        && status.Warnings.Any(w => w.StartsWith("Faster terrain and shader paths (shaders) turned itself off: one of its safety checks", StringComparison.Ordinal))
+        && !status.VersionWarnings.Any(w => w.Contains("shaders) ", StringComparison.Ordinal)), string.Join(" | ", status.Warnings));
+    Require(!status.Warnings.Any(w => w.Contains("Skip hidden water", StringComparison.Ordinal) || w.Contains("Skip unused effects", StringComparison.Ordinal) || w.Contains("frame timing helpers", StringComparison.Ordinal)), "on, partial and the relocation lines say nothing");
+    Require(status.VersionWarnings.Count == 2, string.Join(" | ", status.VersionWarnings));
+    // The last status line counts: a later mission load found the kernels.
+    File.AppendAllText(log, "21:09:00.000 chain fast status: on\n21:09:01.000 water skip status: off (unknown build: DCS's pass execute hook was not found; water draws as usual)\n");
+    status = EngineOptimizations.Read(options, null, false);
+    Require(!status.Warnings.Any(w => w.Contains("(terrain)", StringComparison.Ordinal)) && status.VersionWarnings.Any(w => w.StartsWith("Skip hidden water is off", StringComparison.Ordinal)), string.Join(" | ", status.Warnings));
+    // The suite's cascade phase line is not a second warning.
+    File.WriteAllText(log, start + "21:07:01.000   cascade cache: not installed (GraphicsCore not ready or another build); phase skipped\n");
+    Require(EngineOptimizations.Read(options, null, false).Warnings.Count == 0, "phase skipped line");
+});
 Test("Readiness reports elevation and write access", () =>
 {
     var report = Readiness.Check(new VrProfile(), new() { DcsExecutable = Make("elevation/bin/DCS.exe", "fixture"), OptionsPath = Make("elevation/Config/options.lua", Lua) }, new ControlService(root, Path.Combine(root, "elevation/state")));

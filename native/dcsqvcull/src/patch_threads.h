@@ -207,12 +207,38 @@ inline bool WriteSuspendedToolhelp(const Site* s, int n, int attempts) {
   return false;
 }
 
+// The NTSTATUS behind the last failed Win32 call on this thread (ntdll's RtlGetLastNtStatus; null when
+// missing). Resolved before any thread is suspended: GetProcAddress may take the loader lock.
+using LastNtStatusFn = LONG(NTAPI*)();
+inline LastNtStatusFn LastNtStatus() {
+  static const LastNtStatusFn f = [] {
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    return nt ? reinterpret_cast<LastNtStatusFn>(GetProcAddress(nt, "RtlGetLastNtStatus")) : nullptr;
+  }();
+  return f;
+}
+constexpr LONG kStatusThreadIsTerminating = static_cast<LONG>(0xC000004BL);  // STATUS_THREAD_IS_TERMINATING
+
+// Fail-closed writes (dcs-cpu-opt): a thread whose SuspendThread, GetThreadId or GetThreadContext failed
+// because it has exited, or is exiting in the kernel (STATUS_THREAD_IS_TERMINATING: it runs no more user
+// code), cannot be inside a site, so it counts as clear. A live thread that cannot be suspended or read
+// still refuses the write. `nt`: the NTSTATUS of the failed call. Only system calls (no lock, no
+// allocation): it runs while other threads are suspended. The handle needs SYNCHRONIZE or
+// THREAD_QUERY_LIMITED_INFORMATION.
+inline bool ThreadGone(HANDLE h, LONG nt) {
+  if (nt == kStatusThreadIsTerminating) return true;
+  if (WaitForSingleObject(h, 0) == WAIT_OBJECT_0) return true;
+  DWORD code = 0;
+  return GetExitCodeThread(h, &code) && code != STILL_ACTIVE;
+}
+
 // PatchMode=1 (R90): this process's threads from NtGetNextThread, all suspended first, then every
 // context read (each GetThreadContext returns once that thread's suspension has completed), then the
 // IP check and the write, then all resumed.
 inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failClosed = false,
                                   Failure* failure = nullptr) {
   const DWORD self = GetCurrentThreadId();
+  const LastNtStatusFn lastNt = LastNtStatus();
   for (int attempt = 0; attempt < attempts; ++attempt) {
     HANDLE held[kMaxHeld];  // on the stack: no allocation while threads are suspended
     int nHeld = 0;
@@ -222,10 +248,13 @@ inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failC
     LONG walkStatus = 0;
     const uint64_t t0 = NowUs();
     const int visited = ForEachProcessThread(
-        THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, [&](HANDLE h) {
+        THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, [&](HANDLE h) {
           const DWORD id = GetThreadId(h);
           if (!id && failClosed) {
-            reason = {kThreadId, 0, GetLastError()};
+            const DWORD err = GetLastError();
+            const LONG nt = lastNt ? lastNt() : 0;
+            if (ThreadGone(h, nt)) return false;  // exited: nothing to hold
+            reason = {kThreadId, 0, err};
             missedThread = true;
             return false;
           }
@@ -235,7 +264,10 @@ inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failC
             return false;
           }
           if (SuspendThread(h) == static_cast<DWORD>(-1)) {
-            reason = {kSuspend, id, GetLastError()};
+            const DWORD err = GetLastError();
+            const LONG nt = lastNt ? lastNt() : 0;
+            if (failClosed && ThreadGone(h, nt)) return false;  // exited or exiting: cannot run the site
+            reason = {kSuspend, id, err};
             missedThread = true;
             return false;
           }
@@ -250,8 +282,11 @@ inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failC
       if (!GetThreadContext(held[k], &ctx)) {
         if (failClosed) {
           const DWORD err = GetLastError();
-          reason = {kContext, GetThreadId(held[k]), err};
-          clear = false;
+          const LONG nt = lastNt ? lastNt() : 0;
+          if (!ThreadGone(held[k], nt)) {  // a thread terminated while held runs no user code: clear
+            reason = {kContext, GetThreadId(held[k]), err};
+            clear = false;
+          }
         }
       } else if (InsideAny(ctx.Rip, s, n)) {
         reason = {kInstructionPointer, GetThreadId(held[k])};
