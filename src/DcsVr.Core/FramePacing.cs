@@ -78,17 +78,28 @@ public static class FramePacing
         checks.Add(new("dcs-vsync", !profile.DisableDcsVSync && sync == "true" ? CheckState.Warning : CheckState.Pass, "DCS desktop VSync",
             profile.DisableDcsVSync ? "Desktop VSync is turned off at launch; your original value is backed up. The headset keeps its own sync."
             : "Left as it is: " + (sync == "true" ? "on" : sync == "false" ? "off" : "not found") + ". VSync of the DCS window on the monitor can hold back the frame rate; Desktop VSync off on the Frame generation page turns it off."));
-        // Other limiters and runtime motion smoothing cannot be read or verified here, so they are always checks the
-        // user does (an old profile's self-reported values are dropped when it loads).
+        // Other limiters cannot be read or verified here, so they are always a check the user does (an old profile's
+        // self-reported values are dropped when it loads). Runtime motion smoothing too, except Pimax Play's Smart
+        // Smoothing on the Pimax route, which is read from its settings (GitHub #37: the reminder read like a finding).
         checks.Add(new("external-limiters", CheckState.Manual, "NVIDIA / RTSS / other FPS limits",
             "Check Max Frame Rate in the NVIDIA settings (global and for DCS), Background Application Max Frame Rate and RTSS: a second frame limit can fight with the DCS frame limit and frame generation. DCS Control does not read or change them."
             + (inventory.LimiterProcesses.Count == 0 ? " RTSS is not running, but other limits may still be on." : " Running: " + string.Join(", ", inventory.LimiterProcesses) + " (it may or may not limit the frame rate).")));
         if (plan.FrameGeneration)
-            checks.Add(new("runtime-reprojection", CheckState.Manual, "Runtime motion smoothing / Smart Smoothing",
-                "With frame generation, " + (profile.Runtime == RuntimeKind.VirtualDesktop
-                    ? "turn off Synchronous Spacewarp (SSW) in the Virtual Desktop app"
-                    : "turn off Smart Smoothing in Pimax Play (or Motion Smoothing in SteamVR)")
-                + ": two kinds of generated frames on top of each other add latency and stutter. DCS Control does not change this setting."));
+        {
+            const string why = ": two kinds of generated frames on top of each other add latency and stutter. DCS Control does not change this setting.";
+            var smart = profile.Runtime == RuntimeKind.Pimax ? PimaxSmartSmoothing(HeadsetRefresh.PimaxRuntimeFolder) : null;
+            checks.Add(smart switch
+            {
+                false => new("runtime-reprojection", CheckState.Pass, "Runtime motion smoothing / Smart Smoothing",
+                    "Smart Smoothing is off in Pimax Play (read from its settings). Keep it off with frame generation" + why),
+                true => new("runtime-reprojection", CheckState.Warning, "Runtime motion smoothing / Smart Smoothing",
+                    "Smart Smoothing is on in Pimax Play (read from its settings). Turn it off with frame generation" + why),
+                null => new("runtime-reprojection", CheckState.Manual, "Runtime motion smoothing / Smart Smoothing",
+                    "With frame generation, " + (profile.Runtime == RuntimeKind.VirtualDesktop
+                        ? "turn off Synchronous Spacewarp (SSW) in the Virtual Desktop app"
+                        : "turn off Smart Smoothing in Pimax Play (or Motion Smoothing in SteamVR)") + why)
+            });
+        }
         // Pimax's own Quad Views returns from xrEndFrame only when the submitted image is written: without the buffer the
         // first generated frame arrives late and a display period is lost (GitHub #23; measured 2026-11-15: buffer on
         // 45 FPS for 73 % of a flight, buffer off 30 FPS with OFXR patch 0078 and down to 22.5 without it).
@@ -96,6 +107,25 @@ public static class FramePacing
             checks.Add(new("native-quad-buffer", CheckState.Warning, "Smoothness buffer with Pimax native Quad Views",
                 string.Create(CultureInfo.InvariantCulture, $"With Pimax native Quad Views, frame generation holds a higher frame rate with Smoothness buffer on (Frame generation page). With it off, DCS renders {profile.HeadsetRefreshHz / 3:0.#} FPS or less in scenes where it could hold {profile.HeadsetRefreshHz / 2:0.#}.")));
         return checks;
+    }
+
+    /// <summary>Pimax Play's Smart Smoothing switch as its runtime settings hold it: <c>dbg_asw_enable</c> in
+    /// profile.json in <paramref name="runtimeFolder"/> (%LOCALAPPDATA%\Pimax\runtime; 1 = on, 0 = off; the Pimax
+    /// service logs it as runtime_dbg_asw_enable). Null when the file or the key is missing or unreadable. Read only.</summary>
+    public static bool? PimaxSmartSmoothing(string runtimeFolder)
+    {
+        try
+        {
+            var path = Path.Combine(runtimeFolder, "profile.json");
+            if (!File.Exists(path)) return null;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var document = System.Text.Json.JsonDocument.Parse(stream, new() { AllowTrailingCommas = true, CommentHandling = System.Text.Json.JsonCommentHandling.Skip });
+            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("dbg_asw_enable", out var value)
+                || value.ValueKind != System.Text.Json.JsonValueKind.Number || !value.TryGetInt32(out var number)) return null;
+            return number switch { 0 => false, 1 => true, _ => null };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
     }
 
     private static string RefreshSoftware(RuntimeKind route) =>

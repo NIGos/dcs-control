@@ -3971,6 +3971,34 @@ Test("Frame generation only when needed: default with Auto, adaptive_cadence and
     Require(JsonData.Deserialize<VrProfile>("{\"schemaVersion\":1,\"id\":\"legacy\",\"name\":\"Legacy\"}").FrameGenAdaptiveCadence
         && !JsonData.Deserialize<VrProfile>("{\"schemaVersion\":1,\"id\":\"x\",\"name\":\"X\",\"frameGenAdaptiveCadence\":false}").FrameGenAdaptiveCadence);
 });
+Test("Pimax Smart Smoothing is read from Pimax Play's runtime settings (GitHub #37)", () =>
+{
+    var folder = Path.Combine(root, "pimax-runtime-smoothing"); Directory.CreateDirectory(folder);
+    var file = Path.Combine(folder, "profile.json");
+    var previous = HeadsetRefresh.PimaxRuntimeFolder;
+    HeadsetRefresh.PimaxRuntimeFolder = folder;
+    try
+    {
+        CheckState StateOf(VrProfile p) => FramePacing.Checks(p, new()).Single(c => c.Id == "runtime-reprojection").State;
+        var fg = new VrProfile { FrameGen = FrameGeneration.Nvidia };
+        // The shape Pimax Play writes: an empty key, nulls, the switch among other dbg_ keys.
+        File.WriteAllText(file, "{\n   \"\" : null,\n   \"DebugOnly\" : null,\n   \"dbg_asw_enable\" : 0,\n   \"ipd\" : 0.0635\n}\n");
+        Require(FramePacing.PimaxSmartSmoothing(folder) == false && StateOf(fg) == CheckState.Pass, "off is read as off");
+        Require(FramePacing.Checks(fg, new()).Single(c => c.Id == "runtime-reprojection").Detail.Contains("is off in Pimax Play"));
+        File.WriteAllText(file, "{ \"dbg_asw_enable\" : 1 }");
+        Require(FramePacing.PimaxSmartSmoothing(folder) == true && StateOf(fg) == CheckState.Warning, "on is a warning");
+        // Not read on another route: Virtual Desktop keeps its SSW reminder, the Sboys route its SteamVR one.
+        Require(StateOf(fg with { Runtime = RuntimeKind.VirtualDesktop }) == CheckState.Manual && StateOf(fg with { Runtime = RuntimeKind.SboysSteamVr }) == CheckState.Manual);
+        foreach (var unknown in new[] { "{ \"ipd\" : 0.06 }", "{ \"dbg_asw_enable\" : 2 }", "{ \"dbg_asw_enable\" : \"0\" }", "not json", "[]" })
+        {
+            File.WriteAllText(file, unknown);
+            Require(FramePacing.PimaxSmartSmoothing(folder) is null && StateOf(fg) == CheckState.Manual, "unknown stays manual: " + unknown);
+        }
+        File.Delete(file);
+        Require(FramePacing.PimaxSmartSmoothing(folder) is null && StateOf(fg) == CheckState.Manual, "no file stays manual");
+    }
+    finally { HeadsetRefresh.PimaxRuntimeFolder = previous; }
+});
 Test("Other limiters and motion smoothing stay manual checks", () =>
 {
     var checks = FramePacing.Checks(new() { FrameGen = FrameGeneration.Nvidia }, new());

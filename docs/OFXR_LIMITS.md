@@ -43,14 +43,14 @@ Evidence: the same file, "What the captures cannot show" and "Verdicts, second f
 Where the cursor crosses the focus border there is no visible step: the focus layer's alpha is 0 there, the cursor
 shown is the periphery layer's, and the two halves differ by at most 5.7 composed pixels (under one periphery pixel).
 
-## 2. Pimax native quad views at a fixed 2X, adaptive control off, buffer off: 0078 does not arm
+## 2. Pimax native quad views at a fixed 2X, adaptive control off, buffer off: 0078 arms only from 0131
 
 0078 moves the release earlier when the first synthetic frame is handed to the runtime before it is written. At a
 fixed 2X with adaptive control off and the buffer off a pair has no readiness fence, so nothing is observed, no record
-410 is written and the release is not moved. 0083 states this in comments (`latency_control.hpp`, `read_leader_lead`).
+410 is written and the release is not moved. 0083 stated this in comments (`latency_control.hpp`, `read_leader_lead`); 0131 rewrites them.
 Under Auto the case is answered by cadence 3; with the bundled Quad Views it does not arise.
 
-A candidate fix (a fence of its own for this case; it is not patch 0090 of the series) was flown, one flight per arm, F-16C, 150 s:
+0131 gives the detector a fence of its own for this case (`GeneratedFrameEndInfo::leader_ready`, read by nothing else). It was flown as a candidate on the 0001..0089 tree, one flight per arm, F-16C, 150 s:
 
 | | DCS fps (mean) | first synthetic's xrEndFrame p50 / p90 | Pimax "Missed" per second | records 410 / 411 |
 |---|---|---|---|---|
@@ -60,7 +60,7 @@ A candidate fix (a fence of its own for this case; it is not patch 0090 of the s
 
 A gain, not a cure: the lead goes at once to its ceiling (one display period, 11.1 ms) and the output is still
 written 6 to 10 ms after its hand-over, so about a third of the frames are lost instead of half. A real remedy needs
-more than one period of lead. The candidate is in neither version, and the whole test suite was never run with it.
+more than one period of lead. Not in 0.6.6 to 0.7.2. As 0131 (rebased on 0130; the candidate's `leader_block_*` reset is already in 0090) the whole suite passed on 2026-11-28 (two load-sensitive cadence tests outside its path needed one retry), with the new pacing tests `xrfg_layer_adaptive_off_leader_fixed_held` / `_free`. The rebased build has not been flown.
 Evidence: `artifacts\foveated\port\final\candidate-native-fixed-2x\README.md`;
 `artifacts\foveated\notes-r4\four-points-progress.md`, section A2; flights `verify067\a2_native_old`,
 `a2_native_new`, `a2_bundled_new`.
