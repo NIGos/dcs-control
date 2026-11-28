@@ -73,7 +73,9 @@ constexpr char kSsaoEntries[] =
 constexpr const char* kSsaoEntry[2] = {"QvSsao64", "QvSsao128"};
 constexpr const char* kSsaoName[2] = {"SSAO 64 (High: SSAO_1)", "SSAO 128 (SSAO_2)"};
 
-// SHEX code chunk (FNV-1a 64 of the chunk payload, chainfast::ShexChunk) of the builds proven offline, DCS 2.9.31,
+// SHEX code chunk (FNV-1a 64 of the chunk payload, chainfast::ShexChunk) of the builds proven offline, DCS 2.9.31 (DCS 2.9.32.30490
+// ships the same deferred\SSAO.fx: its recipe build reproduces these hashes and DCS's SSAO 128 kernel was identified live,
+// 2026-11-28),
 // d3dcompiler_47 (HLSL compiler 10.1), ps_5_0, flags 0, DIRECTX11=true USE_DCS_DEFERRED=1. stock = DCS's own archive
 // blob's code chunk (4f6d6b19 / 72edc447, stock and ATMOSX archives alike).
 struct Proven {

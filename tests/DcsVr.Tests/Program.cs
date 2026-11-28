@@ -227,6 +227,10 @@ Test("OFXR per-frame records only on request, with a larger log", () =>
     Require(!ConfigurationWriters.DcsQvCull(nvidia).Contains("CockpitMotionFocus=1") && ConfigurationWriters.DcsQvCull(nvidia with { FrameGenFocusMotion = true }).Contains("\nCockpitMotionFocus=1")
         && !ConfigurationWriters.DcsQvCull(nvidia with { FrameGen = FrameGeneration.FidelityFx, FrameGenFocusMotion = true }).Contains("CockpitMotionFocus=1")
         && !ConfigurationWriters.DcsQvCull(nvidia with { FrameGenFocusMotion = true }).Contains("CockpitMotionDepth=1"), "dcs_motion_focus brings the engine's CockpitMotionFocus, not the depth plane");
+    // ... with the proven flag (gate P1 passed live), or OFXR refuses the focus views it pays for.
+    Require(IniFile.Parse(ConfigurationWriters.DcsQvCull(nvidia with { FrameGenFocusMotion = true })).TryGetValue("Dev.CockpitMotionFocusAssumeJitterFree", out var proven) && proven == "1"
+        && !ConfigurationWriters.DcsQvCull(nvidia).Contains("CockpitMotionFocusAssumeJitterFree") && !ConfigurationWriters.DcsQvCull(nvidia with { FgFocusMotionVectors = true }).Contains("CockpitMotionFocusAssumeJitterFree"),
+        "the proven flag comes only with OFXR's focus-motion consumer");
     // OFXR 0130: the aircraft cover, off by default, 1 only with NVIDIA frame generation, in the profile only when on.
     Require(ConfigurationWriters.Ofxr(nvidia).Contains("\ndcs_motion_cover=0\n") && ConfigurationWriters.Ofxr(nvidia with { FrameGenCover = true }).Contains("\ndcs_motion_cover=1\n")
         && ConfigurationWriters.Ofxr(nvidia with { FrameGen = FrameGeneration.FidelityFx, FrameGenCover = true }).Contains("\ndcs_motion_cover=0\n") && !new VrProfile().FrameGenCover
@@ -3097,6 +3101,9 @@ Test("Recorders on emulated command lists: automatic (on with AMD-only graphics)
     Require(EngineOptimizations.ShowsEmulatedListsOption([radeon], false) && EngineOptimizations.ShowsEmulatedListsOption([apu, radeon], false), "shown on an AMD-only PC");
     Require(EngineOptimizations.ShowsEmulatedListsOption([nvidia], true) && EngineOptimizations.ShowsEmulatedListsOption([intel], true) && !EngineOptimizations.ShowsEmulatedListsOption([intel], false), "shown when the module's log says DriverCommandLists=0");
     Require(!EngineOptimizations.ShowsEmulatedListsOption([], false), "unknown adapters: hidden");
+    Require(EngineOptimizations.AutoEmulatedLists([radeon]) && EngineOptimizations.AutoEmulatedLists([intel]) && EngineOptimizations.AutoEmulatedLists([apu, radeon])
+        && !EngineOptimizations.AutoEmulatedLists([intel, nvidia]) && !EngineOptimizations.AutoEmulatedLists([nvidia]) && !EngineOptimizations.AutoEmulatedLists([]),
+        "automatic: on with AMD-only or Intel-only graphics, off with an NVIDIA card or unknown adapters");
     Require(EngineOptimizations.EmulatedListsMatter([radeon], false) && EngineOptimizations.EmulatedListsMatter([nvidia], true) && EngineOptimizations.EmulatedListsMatter([], false)
         && !EngineOptimizations.EmulatedListsMatter([nvidia], false) && !EngineOptimizations.EmulatedListsMatter([apu, nvidia], false), "the ini key: AMD only, log without lists, or unknown adapters (inert with lists); never on NVIDIA with lists");
     Require(EngineOptimizations.HasNoDriverCommandLists(["08:00:00.000 env: GPU AMD Radeon RX 7900 XTX (DCS's device, vendor 0x1002), driver 32.0.12011.1036; DriverCommandLists=0 (the recorders do not run); feature level b100"])

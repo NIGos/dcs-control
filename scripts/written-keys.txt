@@ -105,6 +105,7 @@ DcsQvCull	D3D	SplitFilterOps
 DcsQvCull	DLSS	FocusPreset
 DcsQvCull	DLSS	IgnoreDriverPreset
 DcsQvCull	DLSS	PeripheryPreset
+DcsQvCull	Dev	CockpitMotionFocusAssumeJitterFree
 DcsQvCull	Dev	IniPath
 DcsQvCull	Dev	PayloadPath
 DcsQvCull	Effects	SkipSameConstantBuffer

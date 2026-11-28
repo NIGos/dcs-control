@@ -48,7 +48,7 @@ unsafe fn write_guarded_patch<const N: usize, const M: usize>(
     Err(format!("{reason}, thread_id={}, status=0x{:08x}", failure.thread, failure.error))
 }
 
-// Expected first 15 bytes of ed_sound.dll!SND_process (DCS 2.9.31.29434, SHA-256 dc52bc85...)
+// Expected first 15 bytes of ed_sound.dll!SND_process (first read on DCS 2.9.31.29434; the build check pins DCS
 // 0x180004980: MOV [RSP+0x08], RBX  (48 89 5c 24 08)
 // 0x180004985: MOV [RSP+0x10], RBP  (48 89 6c 24 10)
 // 0x18000498a: MOV [RSP+0x18], RSI  (48 89 74 24 18)
@@ -70,7 +70,7 @@ const EXPECTED_UPDATE_SRC_PROLOGUE: [u8; 15] = [
     0x0f, 0x29, 0x74, 0x24, 0x40,
 ];
 
-// Context struct layout (verified from SND_process in DCS 2.9.31.29434)
+// Context struct layout (verified from SND_process in DCS 2.9.31.29434; the same RVAs and layout on 2.9.32.30490)
 const CTX_STRIDE: usize = 0x388;
 const CTX_LISTENER_X: usize = 0x08;       // f64
 const CTX_LISTENER_Z: usize = 0x18;       // f64
@@ -280,7 +280,7 @@ unsafe fn resolve_from_snd_process(
     })
 }
 
-// Expected 38-byte frame-sync spin loop in Visualizer.dll (RVA 0xba8c0..0xba8e6 in 2.9.31.29434):
+// Expected 38-byte frame-sync spin loop in Visualizer.dll (RVA 0xba8c0..0xba8e6 in 2.9.31.29434, 0xbac30 in 2.9.32.30490):
 //   cmp byte ptr [rbx], dil; je +0x21; mov rcx, [rbp+0x38]; test rcx, rcx; je +0x08;
 //   mov rax, [rcx]; call [rax+0x10]; jmp +0x06; pause x4; mov eax, [rbx+0x4]; nop;
 //   cmp esi, eax; jae -0x26
@@ -717,7 +717,7 @@ extern "C" fn hook_terrain_lookup(self_ptr: *mut u8, target_val: u64) {
 // Transport.dll!FUN_1800a1600 closest-point-on-route optimization (v0.6.0)
 // ============================================================================
 //
-// In DCS 2.9.31.29434, Transport.dll!FUN_1800a1600 (RVA 0xa1600, identical on
+// In DCS 2.9.31.29434 and 2.9.32.30490 (the build check pins Transport.dll 0x6afebf8b), Transport.dll!FUN_1800a1600 (RVA 0xa1600, identical on
 // client and dedicated server) finds the closest point on a ground vehicle's
 // polyline route (std::vector<PathNode>, stride 0x38 = 56 bytes) starting from
 // std::upper_bound(start_s). Stock code linearly scans every remaining segment

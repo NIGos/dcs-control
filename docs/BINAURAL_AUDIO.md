@@ -26,7 +26,7 @@ no WorldGeneral hooks, scope of v1).
 - Live settings, kill switch, Back to stock, logging and Checks.
 
 **Out (later, each its own decision):**
-- Stereo 3D sources: they keep DCS's panning in v1.
+- (Done since: stereo 3D sources are rendered too, the mid as a point source and the side kept wide; see [BINAURAL_AUDIO_HOOKS.md](BINAURAL_AUDIO_HOOKS.md) §10.)
 - Cockpit room send, airframe shadow, helmet damping, headphone EQ (the design's S6).
 - Speaker layouts other than stereo.
 - Windows Sonic: it stays the user's own alternative, not something the app writes.

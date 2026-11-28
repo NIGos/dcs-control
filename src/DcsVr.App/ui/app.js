@@ -676,7 +676,7 @@ const usesFarDepth = p => Boolean(p.farDepth && !p.desktop && quad(p));
 /** The recorders can run on emulated command lists (a recorder is on), and do (VrProfile.UsesRecordersEmulatedLists). */
 const emulatedListsCan = p => Boolean(p.engineOptimizations && (p.engineShadowRecorder || p.engineGBufferRecorder));
 /** Multi-threading without driver support is on: the pilot's choice, or automatic (null) on AMD-only graphics (VrProfile.RecordersEmulatedListsOn). */
-const emulatedListsOn = p => p.engineRecordersEmulatedLists ?? Boolean(typeof state === 'object' && state?.gpu?.amdOnly);
+const emulatedListsOn = p => p.engineRecordersEmulatedLists ?? Boolean(typeof state === 'object' && (state?.gpu?.autoEmulatedLists ?? state?.gpu?.amdOnly));
 const usesRecordersEmulatedLists = p => Boolean(emulatedListsOn(p) && emulatedListsCan(p));
 // </uses-rules>
 const coverageOwned = p => quad(p) || stereoCheeky(p);
@@ -880,10 +880,10 @@ function buildFields() {
   const engine = p => p.engineOptimizations;
   c = card('engineControls','Engine Optimizations',['Reduce CPU overhead while preserving image quality.','In a CPU-limited VR test at a busy airfield, frame rates rose by about 50–60%.']);
   field(c,'engineOptimizations','Enable Engine Optimizations',['Applies to every DCS launch, including Steam and desktop shortcuts.', 'The module runs from Saved Games. Back to stock DCS removes it. Tested in single player on DCS 2.9.32.30490 for Steam.'],'toggle');
-  // [Model] RecordersEmulatedLists, automatic: on for AMD-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
+  // [Model] RecordersEmulatedLists, automatic: on for AMD-only or Intel-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
   // Shown only where it can matter (EngineOptimizations.ShowsEmulatedListsOption): an AMD-only PC or a module log with DriverCommandLists=0.
   // With driver command lists the module ignores it. Read when DCS starts, so not live.
-  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Uses Windows-emulated command lists for multi-threaded G-buffer and shadows on unsupported drivers.', 'Enabled by default on AMD graphics and tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
+  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Uses Windows-emulated command lists for multi-threaded G-buffer and shadows on unsupported drivers.', 'On by default with AMD or Intel graphics. Tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
   // The parts, biggest measured gain first, folded: all on is the tested set.
   // The fold counts like the Engine row on the Overview: the terrain prefetch fix is one more part when it skips repeats.
   more = disclosure(c,'Individual optimizations','Toggle each optimization separately for troubleshooting.',p => `${ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0)} of ${ENGINE_PARTS.length + 1} on`);
@@ -914,8 +914,10 @@ function buildFields() {
     'toggle',null,engine,'',null,null,cpuOptNeeds);
   field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Available on DCS 2.9.32.30490 for Steam. Other builds use the standard route search.'],
     'toggle',null,engine,'',null,null,cpuOptNeeds);
+  // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
+  const amdCpu = () => state?.gpu?.amdCpu !== false;
   field(cpuOpt,'engineCpuOptLowPowerPacer','Low-power frame pacing (AMD)',['Lets supported AMD CPUs idle briefly while waiting for a frame.', 'Other CPUs use standard pacing.'],
-    'toggle',null,engine,'',null,null,cpuOptNeeds);
+    'toggle',null,p => engine(p) && amdCpu(),'',null,null,p => !engine(p) ? cpuOptNeeds : 'Needs an AMD CPU.');
   field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Available on DCS 2.9.32.30490 for Steam.'],
     'toggle',null,p => engine(p) && !p.binauralAudio,'',null,null,
     p => !engine(p) ? cpuOptNeeds : ['3D headphone audio takes priority.','binauralAudio']);

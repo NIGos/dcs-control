@@ -295,10 +295,17 @@ public static class EngineOptimizations
         adapters.Any(a => a.Vendor == "AMD") && !adapters.Any(a => a.Vendor == "NVIDIA");
 
     /// <summary>"Multi-threading without driver support" left automatic (VrProfile.EngineRecordersEmulatedLists null) is
-    /// on: AMD-only graphics, where it was tested (Radeon RX 7900 XTX, GitHub #27). Off elsewhere, as in 0.7.0: on an
+    /// on: AMD-only graphics, where it was tested (Radeon RX 7900 XTX, GitHub #27), and Intel-only graphics (<see cref="AutoEmulatedLists"/>). Off elsewhere, as in 0.7.0: on an
     /// NVIDIA PC whose device lacks command lists it has not been tested, so the Engine page gives the advice and the
     /// pilot can turn it on. Unknown adapters: off (the option is hidden there too).</summary>
-    public static bool EmulatedListsAutoOn() => AmdOnly(GpuInfo.Adapters());
+    public static bool EmulatedListsAutoOn() => AutoEmulatedLists(GpuInfo.Adapters());
+
+    /// <summary>Automatic "Multi-threading without driver support" is on: no NVIDIA adapter and an AMD or Intel one. Intel-only
+    /// graphics count as AMD-only do: no better path exists there (on NVIDIA the fix is to give DCS the card's own lists),
+    /// the lists are the D3D11 runtime's, the same on any driver, and the module ignores the key where the driver has
+    /// command lists (the ini gets it only once a module log says DriverCommandLists=0, <see cref="EmulatedListsMatter(IReadOnlyList{GpuAdapter}, bool)"/>).</summary>
+    public static bool AutoEmulatedLists(IReadOnlyList<GpuAdapter> adapters) =>
+        AmdOnly(adapters) || (adapters.Any(a => a.Vendor == "Intel") && !adapters.Any(a => a.Vendor is "NVIDIA" or "AMD"));
 
     /// <summary>The Engine page shows "Multi-threading without driver support" only where it can matter: the GPU is AMD,
     /// or the latest module log says DriverCommandLists=0. Hidden on NVIDIA with command lists, where the module ignores

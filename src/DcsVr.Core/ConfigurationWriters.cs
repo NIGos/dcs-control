@@ -419,14 +419,16 @@ public static class ConfigurationWriters
         [Dev]
         ; Developer mode: a payload built elsewhere, hot-reloaded, and an ini that replaces this one. Empty: off.
         PayloadPath={(p.EngineOptimizations && p.EngineDevMode ? p.EngineDevPayloadPath?.Trim() : null)}
-        IniPath={(p.EngineOptimizations && p.EngineDevMode ? p.EngineDevIniPath?.Trim() : null)}
+        IniPath={(p.EngineOptimizations && p.EngineDevMode ? p.EngineDevIniPath?.Trim() : null)}{(NvidiaOption(p, p.FrameGenFocusMotion) == 1 && !p.Desktop ? "\n; The focus views' motion vectors are jitter-free (FOCUS_MOTION.md gate P1, passed live): OFXR may use them.\nCockpitMotionFocusAssumeJitterFree=1" : "")}
 
         """;
 
     /// <summary>Motion contract revision 4 (docs/FOCUS_MOTION.md): the focus views' motion vectors and the per-pixel depth
     /// plane for frame generation, written only while the profile turns them on (research options, off until a live A/B;
     /// the module's default is off). OFXR's consumer (FrameGenFocusMotion, NVIDIA) needs the focus views' export, so it
-    /// turns that on too: without it the consumer would have nothing to read.</summary>
+    /// turns that on too: without it the consumer would have nothing to read; with it the [Dev] section also gets
+    /// CockpitMotionFocusAssumeJitterFree=1, the proven flag (gate P1 passed live), or the module publishes views 2 / 3
+    /// unproven and OFXR refuses them while the pilot pays for the copies (review MEDIUM-4).</summary>
     private static string FocusMotionLines(VrProfile p) => p.FrameGen == FrameGeneration.Off || p.Desktop ? "" :
         (p.FgFocusMotionVectors || NvidiaOption(p, p.FrameGenFocusMotion) == 1 ? "\nCockpitMotionFocus=1" : "") +
         (p.FgPerPixelDepth ? "\nCockpitMotionDepth=1" : "");

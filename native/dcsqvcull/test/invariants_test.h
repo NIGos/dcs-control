@@ -481,6 +481,7 @@ const KeyRow kKeys[] = {
     {L"Perception", L"CockpitDepthExport", kNum, L"0", IV(g_cfg.cockpitDepthExport)},
     {L"Perception", L"CockpitMotionExport", kNum, L"0", IV(g_cfg.cockpitMotionExport)},
     {L"Perception", L"CockpitMotionFocus", kNum, L"0", IV(g_cfg.cockpitMotionFocus)},  // motion contract revision 4
+    {L"Dev", L"CockpitMotionFocusAssumeJitterFree", kNum, L"0", IV(g_cfg.cockpitMotionFocusAssumeJitterFree)},  // the proven flag, with FrameGenFocusMotion
     {L"Perception", L"CockpitMotionDepth", kNum, L"0", IV(g_cfg.cockpitMotionDepth)},
     {L"Perception", L"SymbologyExport", kNum, L"0", IV(g_cfg.symbologyExport)},
     {L"Perception", L"CockpitTrueIpd", kNum, L"0", IV(g_cfg.cockpitTrueIpd)},

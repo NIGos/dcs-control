@@ -7,7 +7,7 @@ Features that work with how the eye sees rather than with how the image is rende
 
 `scripts/build-quadviews.ps1` copies both headers into the Quad Views source and builds it. `tests/perception` checks them offline.
 
-Pupil shift has its own document: [PUPIL_SHIFT.md](PUPIL_SHIFT.md). Depth boost lives in the same pupil shift OpenXR layer (`native/pupil_shift`) and shares its gaze input; Periphery stability and Far depth ([FAR_DEPTH.md](FAR_DEPTH.md)) live in the bundled Quad Views compositor. A shared Perception page in the app comes later; for now their settings are on the **Pupil shift** page.
+Pupil shift has its own document: [PUPIL_SHIFT.md](PUPIL_SHIFT.md). Depth boost lives in the same pupil shift OpenXR layer (`native/pupil_shift`) and shares its gaze input; Periphery stability and Far depth ([FAR_DEPTH.md](FAR_DEPTH.md)) live in the bundled Quad Views compositor. In the app, Pupil shift, Depth boost and Far depth are on the **Pupil shift** page; Periphery stability is on the **Foveated rendering** page.
 
 ## Periphery stability
 
@@ -167,7 +167,7 @@ Dense line patterns keep the history inside the neighbourhood's range, so there 
 ### Limits and open points
 
 - **The benefit in DCS is not measured yet.** DCS's DLSS may already remove most shimmer, and what is left may be aliasing that stays put rather than flicker. A flight A/B decides whether the feature stays. Look at an instrument and judge the canopy frame, power lines and horizon at 15 to 35°. Also check fast head turns, low-level rolls, a rotor in the periphery and night, at 2X, 3X and Auto.
-- **No in-flight switch yet.** Quad Views reads its settings at start, so an A/B needs two flights. A shared Perception switch, in the style of Pupil shift, is the planned way to compare.
+- **No in-flight key.** Its switch and strength are Live settings: with DCS running, the app writes them to Quad Views at once, so an A/B fits in one flight (toggle it on the page). There is no hotkey for it.
 - **No motion vectors, and the reprojection is rotation only.** Translation and the view changes made by Pupil shift are left to the clamp. These are small, and they happen mostly during saccades, when the filter resets anyway.
 - **Not taken into account:** brightness, the headset's luminance (not measured; 100 cd/m² is assumed) and attention (Krajancich et al. 2023: peripheral sensitivity drops while the eye works on a task). The latter is why the default strength is moderate.
 
@@ -550,10 +550,10 @@ scales the IPD, which moves the near field a lot and a far aircraft by less than
 engine contract and the offline measurements are in [FAR_DEPTH.md](FAR_DEPTH.md).
 
 Status: built into the bundled Quad Views (`dcsvr_far_depth=1`, off by default). It runs only with the engine module's
-depth of both focus views, which DcsQvCull does not push yet, and by default also with the engine's overlay coverage
-(HUD and canopy glass). Until then the compositor waits: the in-headset panel can read "waiting for engine" from
+depth of both focus views (DcsQvCull's `FarDepthExport`, live since 0.5.8), and by default also with the engine's overlay
+coverage (HUD and canopy glass). Without them the compositor waits: the in-headset panel can read "waiting for engine" from
 `DcsVr_QuadViewsDisparityStatus`. Off, or without depth, the composition is the one without Far depth, bit for bit (tested
-on the DLL's own shader). Not flown.
+on the DLL's own shader). Flown only with the F-16 HUD capture checked (FAR_DEPTH.md).
 
 It shares this page's gaze record and saccade detector: the gain changes only during saccades, blinks and scene cuts
 (the same `DcsVr_QuadViewsTemporalReset` counter Periphery stability uses).
