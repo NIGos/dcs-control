@@ -34,7 +34,13 @@ unsafe fn write_guarded_patch<const N: usize, const M: usize>(
     if DcsCpuOpt_WriteGuardedPatch(target, bytes.as_ptr(), N, expected_at, expected.as_ptr(), M, &mut failure) != 0 {
         return Ok(());
     }
-    let reason = match failure.kind {
+    Err(refusal_text(failure.kind, failure.thread, failure.error))
+}
+
+// A guarded patch's refusal as DcsCpuOpt.log writes it: the thread and the status only where they mean something (the
+// thread walk and suspension: both; a thread inside the patch: its thread; the page protection: its status).
+fn refusal_text(kind: u32, thread: u32, error: u32) -> String {
+    let reason = match kind {
         1 => "thread walk failed",
         2 => "thread walk exceeded capacity",
         3 => "thread ID unavailable",
@@ -45,10 +51,16 @@ unsafe fn write_guarded_patch<const N: usize, const M: usize>(
         8 => "page protection change failed",
         _ => "reason unavailable",
     };
-    Err(format!("{reason}, thread_id={}, status=0x{:08x}", failure.thread, failure.error))
+    match kind {
+        1..=5 => format!("{reason}, thread_id={thread}, status=0x{error:08x}"),
+        6 => format!("{reason}, thread_id={thread}"),
+        8 => format!("{reason}, status=0x{error:08x}"),
+        _ => reason.to_string(),
+    }
 }
 
-// Expected first 15 bytes of ed_sound.dll!SND_process (first read on DCS 2.9.31.29434; the build check pins DCS
+// Expected first 15 bytes of ed_sound.dll!SND_process (first read on DCS 2.9.31.29434; the build check in install_sound
+// pins the ed_sound.dll image 0x6ae7205a / 0xd0c4000, where these bytes were read again):
 // 0x180004980: MOV [RSP+0x08], RBX  (48 89 5c 24 08)
 // 0x180004985: MOV [RSP+0x10], RBP  (48 89 6c 24 10)
 // 0x18000498a: MOV [RSP+0x18], RSI  (48 89 74 24 18)
@@ -1961,6 +1973,15 @@ fn test_dcs_file(test: &str, name: &str) -> Option<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refusal_reasons_name_the_thread_and_status_only_where_they_apply() {
+        assert_eq!(super::refusal_text(4, 1234, 5), "thread suspension failed, thread_id=1234, status=0x00000005");
+        assert_eq!(super::refusal_text(6, 77, 0), "instruction pointer inside patch, thread_id=77");
+        assert_eq!(super::refusal_text(7, 0, 0), "expected bytes changed");
+        assert_eq!(super::refusal_text(8, 0, 0x57), "page protection change failed, status=0x00000057");
+        assert_eq!(super::refusal_text(99, 1, 2), "reason unavailable");
+    }
+
     use super::*;
 
     const DONT_RESOLVE_DLL_REFERENCES: u32 = 0x0000_0001;
