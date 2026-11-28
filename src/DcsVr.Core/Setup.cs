@@ -46,6 +46,9 @@ public static class Readiness
             Add("foreign-dxgi", CheckState.Warning, "Another program's dxgi.dll", profile.KeepOtherDxgi
                 ? $"DCS's bin folder has a dxgi.dll from {dxgi.Name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and loads it together with DLSS 5: {dxgi.Name} keeps working. If DCS misbehaves with both, turn off Keep another program's dxgi.dll working on the DLSS page."
                 : $"DCS's bin folder has a dxgi.dll from {dxgi.Name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and sets it aside while this profile is applied: {dxgi.Name} is off in DCS until Back to stock DCS puts it back.");
+        // ReShade or another graphics proxy in bin (GitHub #50): said whatever the profile, with what is supported.
+        if (service.GraphicsAddon(inventory) is { } addon)
+            Add("graphics-addon", CheckState.Warning, addon.IsReShade ? "ReShade" : "Another graphics add-on", GraphicsAddons.Describe(addon));
         var running = profile.Desktop ? new ActiveRouteState(null, "", default) : ActiveRouteProvider();
         if (running.Route is { } activeRoute && activeRoute != profile.Runtime)
             Add("route-mismatch", CheckState.Error, "Headset route", running.Summary + " This profile uses " + HeadsetRoute.Describe(profile.Runtime) + ". Change How you fly in the right panel, or close the other headset software, before launching.");

@@ -908,6 +908,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "endDcs":
                     // The pilot asked, twice, to end a DCS that has no window or does not answer: nothing else can be
                     // launched or put back while it stays.
+                    var endedMessage = "DCS ended.";
                     if (offline) { _offlineDcs = false; _offlineStuck = null; }
                     else
                     {
@@ -926,8 +927,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                             });
                         }
                         if (DcsProcess.EndFailure(ended, DcsProcess.AnyRunningHere(), elevatedExit, declined) is { } failure) { Invalidate(); _status = failure; throw new InvalidOperationException(failure); }
+                        // A DCS that had already exited (still listed while another program holds on to it, GitHub #49): said so.
+                        endedMessage = DcsProcess.EndedMessage(ended);
                     }
-                    Invalidate(); _status = "DCS ended."; break;
+                    Invalidate(); _status = endedMessage; break;
                 case "presetSave":
                     {   // These settings under a new name (or over a preset, when the page asked first); edits follow it from now on.
                         var presets = Presets; var name = PresetStore.Clean(data.GetProperty("name").GetString());

@@ -163,14 +163,32 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         {
             if (!File.Exists(path)) return null;
             var hash = Hashing.FileSha256(path);
-            var ours = new[] { "components/cheeky/dxgi.dll", "components/cheeky-focus/dxgi.dll" }.Select(p => Path.Combine(DistributionRoot, p)).Where(File.Exists).Select(Hashing.FileSha256);
-            var installed = ReadAppliedProfile()?.Journal.Entries.Any(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase) && e.InstalledSha256 == hash) == true;
-            if (installed || ours.Contains(hash, StringComparer.OrdinalIgnoreCase)) return null;
+            if (IsOurLoader(path, hash)) return null;
             var info = FileVersionInfo.GetVersionInfo(path);
             var product = new[] { info.ProductName, info.FileDescription, info.CompanyName }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n))?.Trim();
             return new(path, product, hash);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>One of this app's DLSS 5 loaders, or the file the applied profile installed at <paramref name="path"/>.</summary>
+    private bool IsOurLoader(string path, string hash)
+    {
+        var ours = new[] { "components/cheeky/dxgi.dll", "components/cheeky-focus/dxgi.dll" }.Select(p => Path.Combine(DistributionRoot, p)).Where(File.Exists).Select(Hashing.FileSha256);
+        var installed = ReadAppliedProfile()?.Journal.Entries.Any(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase) && e.InstalledSha256 == hash) == true;
+        return installed || ours.Contains(hash, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>ReShade or another program that wraps DCS's graphics from DCS's bin folder (GitHub #50), whatever the
+    /// profile: this app's own loader is not one, the pilot's dxgi.dll it chained as dxgi2.dll is. Null when none.</summary>
+    public GraphicsAddon? GraphicsAddon(InventorySnapshot inventory)
+    {
+        if (inventory.DcsExecutable is not { } exe || Path.GetDirectoryName(exe) is not { } bin) return null;
+        return GraphicsAddons.Detect(bin, path =>
+        {
+            try { return IsOurLoader(path, Hashing.FileSha256(path)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
+        });
     }
 
     /// <summary>

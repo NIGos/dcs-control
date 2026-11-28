@@ -578,6 +578,9 @@ public sealed class BoostRuntime
             using (process)
                 try
                 {
+                    // A DCS that has exited but is still listed (another program holds a handle to it, GitHub #49) is no
+                    // candidate: as the oldest one from the executable it would be chosen again and again over the new DCS.
+                    if (DcsProcess.HasExited(process)) continue;
                     var image = SystemPaths.ProcessImagePath(process.Id);
                     result.Add(new DcsCandidate(process.Id, process.StartTime, image is null ? null : SystemPaths.Canonical(image)));
                 }

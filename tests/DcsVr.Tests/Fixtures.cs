@@ -7,6 +7,25 @@ using DcsVr.Core;
 /// <summary>One end-to-end fixture: the service on its own distribution and state, and the fake PC's DCS and runtime files.</summary>
 sealed record E2eFixture(ControlService Service, string Base, string Exe, string Options, string Pimax, string SteamVr);
 
+/// <summary>One DCS.exe of a fake process list (<see cref="DcsProcess.Source"/>): <paramref name="Exited"/> for one that
+/// exited but is still listed (GitHub #49), <paramref name="Window"/> null for none; <paramref name="Refuse"/> denies ending it.</summary>
+sealed class FakeDcsEntry(int pid, int session, bool exited = false, DcsWindow? window = null, bool refuse = false, bool ends = true) : IDcsProcessEntry
+{
+    public int Kills, Disposed, WindowReads;
+    public int Pid => pid;
+    public int SessionId => session;
+    public bool Exited => exited;
+    public string? ImagePath() => @"C:\DCS World\bin\DCS.exe";
+    public DcsWindow? MainWindow() { WindowReads++; return window; }
+    public bool Kill(TimeSpan wait)
+    {
+        Kills++;
+        if (refuse) throw new System.ComponentModel.Win32Exception(5);
+        return ends;
+    }
+    public void Dispose() => Disposed++;
+}
+
 /// <summary>A primary 3840×2160 144 Hz display for the monitor mode tests; records every call.</summary>
 sealed class FakeDisplays : IDisplayModes
 {

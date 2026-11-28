@@ -198,7 +198,8 @@ public static partial class BoostPlanner
                 var accessible = !testAccess || IsAccessibleForSetInfo(pid);
                 var session = ProcessIdToSessionId(entry.th32ProcessID, out var id) ? (int)id : -1;
                 facts.Add(new BoostProcessFact(pid, name, (int)entry.th32ParentProcessID, accessible, session));
-                if (string.Equals(name, DcsProcessName, StringComparison.OrdinalIgnoreCase)) dcsPid ??= pid;
+                // An exited DCS that another program still holds a handle to stays listed with no threads (GitHub #49): not the DCS flying.
+                if (entry.cntThreads > 0 && string.Equals(name, DcsProcessName, StringComparison.OrdinalIgnoreCase)) dcsPid ??= pid;
             }
         }
         finally { CloseHandle(snapshot); }

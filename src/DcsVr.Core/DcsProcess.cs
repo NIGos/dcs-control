@@ -82,12 +82,42 @@ public sealed class DcsStuckWatch : IDisposable
 }
 
 /// <summary>What ending DCS did (<see cref="DcsProcess.EndAll"/>): how many DCS.exe ended, how many Windows refused to end
-/// (access denied: a DCS with administrator rights, GitHub #21) and how many were told to end and were still there 5 s later.</summary>
-public sealed record DcsEndResult(int Ended, int Denied, int Lingering);
+/// (access denied: a DCS with administrator rights, GitHub #21) and how many were told to end and were still there 5 s later.
+/// <paramref name="Exited"/>: DCS.exe entries that had already exited and were only still listed (GitHub #49).</summary>
+public sealed record DcsEndResult(int Ended, int Denied, int Lingering, int Exited = 0)
+{
+    /// <summary>Nothing was there to end: every DCS.exe Windows still listed had already exited.</summary>
+    public bool OnlyExited => Exited > 0 && Ended == 0 && Denied == 0 && Lingering == 0;
+}
+
+/// <summary>A DCS main window as <see cref="DcsProcess.Classify"/> reads it.</summary>
+public sealed record DcsWindow(string? Class, string? Title, bool Responding);
+
+/// <summary>One DCS.exe as Windows lists it. The process list can hold a DCS that has already exited: while another
+/// program (OpenKneeboard, for example) keeps a handle to it, Windows keeps the entry, with no threads and no window
+/// (GitHub #49). <see cref="Exited"/> tells it apart; everything else is read only when asked (a window check can take seconds).</summary>
+public interface IDcsProcessEntry : IDisposable
+{
+    int Pid { get; }
+    /// <summary>Its Windows session; -1 when it cannot be read.</summary>
+    int SessionId { get; }
+    /// <summary>It has ended and is only still listed. False when that cannot be told: then it counts as running.</summary>
+    bool Exited { get; }
+    string? ImagePath();
+    /// <summary>Null: it has no main window. Throws <see cref="System.ComponentModel.Win32Exception"/> or
+    /// <see cref="InvalidOperationException"/> when the window cannot be read.</summary>
+    DcsWindow? MainWindow();
+    /// <summary>Ends it and waits up to <paramref name="wait"/>; true when it is gone. Throws Win32Exception 5 when refused.</summary>
+    bool Kill(TimeSpan wait);
+}
 
 /// <summary>The running DCS processes, in one place: every "is DCS running" check asks here.</summary>
 public static class DcsProcess
 {
+    /// <summary>Every DCS.exe Windows lists, exited or not. Replaceable so tests read a fake process list (a DCS that has
+    /// exited but is still listed, one with no window, a crash window) through the same code as the real one.</summary>
+    public static Func<IReadOnlyList<IDcsProcessEntry>> Source { get; set; } = ListSystem;
+
     /// <summary>Replaceable so tests never depend on a DCS running on the build machine.</summary>
     public static Func<IReadOnlyList<RunningDcs>> Provider { get; set; } = ReadRunning;
 
@@ -113,31 +143,42 @@ public static class DcsProcess
     /// VRAM never closes another session's programs.</summary>
     internal static bool InThisSession(int sessionId) => sessionId == CurrentSession.Value;
     private static readonly Lazy<int> CurrentSession = new(() => { using var self = Process.GetCurrentProcess(); return self.SessionId; });
-    private static bool InThisSession(Process process)
+    /// <summary>One whose session cannot be read is not this pilot's to judge or end (it exited meanwhile, as a rule).</summary>
+    private static bool InThisSession(IDcsProcessEntry entry) => entry.SessionId >= 0 && InThisSession(entry.SessionId);
+
+    /// <summary>Reads the process list from <see cref="Source"/> and disposes it after <paramref name="read"/>.</summary>
+    private static T WithEntries<T>(Func<IReadOnlyList<IDcsProcessEntry>, T> read)
     {
-        try { return InThisSession(process.SessionId); }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return false; } // exited meanwhile
+        var entries = Source();
+        try { return read(entries); }
+        finally { foreach (var entry in entries) entry.Dispose(); }
     }
 
-    private static DcsEndResult EndProcesses()
+    /// <summary>The <see cref="Ender"/> over <see cref="Source"/>: a DCS that has already exited is counted, never ended.</summary>
+    internal static DcsEndResult EndProcesses() => WithEntries(entries =>
     {
-        var processes = Process.GetProcessesByName("DCS"); int ended = 0, denied = 0, lingering = 0;
-        try
-        {
-            foreach (var process in processes.Where(InThisSession))
-                try { process.Kill(); if (process.WaitForExit(5000)) ended++; else lingering++; }
-                // Access denied (GitHub #21): DCS has administrator rights this app does not have (started elevated, or set
-                // to run as administrator), or it is already ending and hangs there.
-                catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == ErrorAccessDenied) { denied++; }
-                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
-            return new(ended, denied, lingering);
-        }
-        finally { foreach (var process in processes) process.Dispose(); }
-    }
+        int ended = 0, denied = 0, lingering = 0, exited = 0;
+        foreach (var entry in entries.Where(InThisSession))
+            try
+            {
+                if (entry.Exited) { exited++; continue; }
+                if (entry.Kill(TimeSpan.FromSeconds(5))) ended++; else lingering++;
+            }
+            // Access denied (GitHub #21): DCS has administrator rights this app does not have (started elevated, or set
+            // to run as administrator), or it is already ending and hangs there.
+            catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == ErrorAccessDenied) { denied++; }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
+        return new DcsEndResult(ended, denied, lingering, exited);
+    });
 
     /// <summary>Ends DCS as <see cref="EndAll"/> does, unless it looks healthy now: it was offered because it looked stuck,
     /// and a DCS that only took long to load a mission may answer again before the pilot confirms. Null: left running.</summary>
     public static DcsEndResult? EndStuck() => Health() == DcsHealth.Healthy ? null : EndAll();
+
+    /// <summary>What End DCS tells the pilot when it went well.</summary>
+    public static string EndedMessage(DcsEndResult result) => result.OnlyExited || result is { Ended: 0, Denied: 0, Lingering: 0 }
+        ? "DCS had already exited, so there was nothing to end. DCS Control sees it as closed now."
+        : "DCS ended.";
 
     /// <summary>The CLI command <see cref="ElevatedEndStart"/> runs, and its exit codes.</summary>
     public const string EndCommand = "end-dcs";
@@ -159,7 +200,7 @@ public static class DcsProcess
     public static int EndFromCommand(TextWriter output)
     {
         if (EndStuck() is not { } result) { output.WriteLine("DCS is responding, so it was not ended."); return HealthyCode; }
-        output.WriteLine($"DCS.exe ended: {result.Ended}, refused: {result.Denied}, still closing: {result.Lingering}.");
+        output.WriteLine($"DCS.exe ended: {result.Ended}, refused: {result.Denied}, still closing: {result.Lingering}, already exited: {result.Exited}.");
         return AnyRunningHere() ? NotEndedCode : EndedCode;
     }
 
@@ -183,33 +224,27 @@ public static class DcsProcess
     /// <summary>A DCS with no window at all (what ending it from Task Manager's app list can leave behind, GitHub #21),
     /// whose window does not answer Windows, or that crashed and still shows its crash window. One healthy DCS among
     /// several counts as healthy; of the others the most telling state wins (crashed, then not responding, then no window).</summary>
-    private static DcsHealth ReadHealth()
+    /// <remarks>A DCS that has exited but is still listed (another program holds a handle to it, GitHub #49) is not
+    /// running: it has no window, so it would otherwise read as "no window" for ever.</remarks>
+    internal static DcsHealth ReadHealth() => WithEntries(entries =>
     {
-        var processes = Process.GetProcessesByName("DCS");
-        try
+        var live = entries.Where(e => !e.Exited).ToArray();
+        // Another session's DCS is running, but not this pilot's to judge (it has no window here): healthy, never offered.
+        var mine = live.Where(InThisSession).ToArray();
+        if (live.Length == 0) return DcsHealth.NotRunning;
+        if (mine.Length == 0) return DcsHealth.Healthy;
+        var worst = DcsHealth.NoWindow;
+        static int Rank(DcsHealth health) => health switch { DcsHealth.Crashed => 2, DcsHealth.NotResponding => 1, _ => 0 };
+        foreach (var entry in mine)
         {
-            // Another session's DCS is running, but not this pilot's to judge (it has no window here): healthy, never offered.
-            var mine = processes.Where(InThisSession).ToArray();
-            if (processes.Length == 0) return DcsHealth.NotRunning;
-            if (mine.Length == 0) return DcsHealth.Healthy;
-            var worst = DcsHealth.NoWindow;
-            static int Rank(DcsHealth health) => health switch { DcsHealth.Crashed => 2, DcsHealth.NotResponding => 1, _ => 0 };
-            foreach (var process in mine)
-            {
-                DcsHealth one;
-                try
-                {
-                    var window = process.MainWindowHandle;
-                    one = window == IntPtr.Zero ? DcsHealth.NoWindow : Classify(WindowClass(window), process.MainWindowTitle, Responds(window));
-                }
-                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { one = DcsHealth.Healthy; }
-                if (one == DcsHealth.Healthy) return DcsHealth.Healthy;
-                if (Rank(one) > Rank(worst)) worst = one;
-            }
-            return worst;
+            DcsHealth one;
+            try { one = entry.MainWindow() is { } window ? Classify(window.Class, window.Title, window.Responding) : DcsHealth.NoWindow; }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { one = DcsHealth.Healthy; }
+            if (one == DcsHealth.Healthy) return DcsHealth.Healthy;
+            if (Rank(one) > Rank(worst)) worst = one;
         }
-        finally { foreach (var process in processes) process.Dispose(); }
-    }
+        return worst;
+    });
 
     /// <summary>What a DCS with a main window is, from that window. When DCS crashes the game window (class "DCS") goes
     /// and a standard dialog (class "#32770") titled "DCS Crash" takes its place, then "DCS failure" once the report is
@@ -242,24 +277,63 @@ public static class DcsProcess
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, [Out] char[] name, int count);
 
-    private static IReadOnlyList<RunningDcs> ReadRunning()
+    /// <summary>The <see cref="Provider"/> over <see cref="Source"/>: only DCS.exe that have not exited (GitHub #49).</summary>
+    internal static IReadOnlyList<RunningDcs> ReadRunning() => WithEntries(entries =>
     {
-        var processes = Process.GetProcessesByName("DCS");
-        try
+        var running = new List<RunningDcs>(entries.Count);
+        foreach (var entry in entries.Where(e => !e.Exited))
         {
-            var running = new List<RunningDcs>(processes.Length);
-            foreach (var process in processes)
-            {
-                string? image = null;
-                try { image = SystemPaths.ProcessImagePath(process.Id); }
-                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException) { }
-                var session = -1;
-                try { session = process.SessionId; }
-                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }
-                running.Add(new(process.Id, image, session));
-            }
-            return running;
+            string? image = null;
+            try { image = entry.ImagePath(); }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException) { }
+            running.Add(new(entry.Pid, image, entry.SessionId));
         }
-        finally { foreach (var process in processes) process.Dispose(); }
+        return (IReadOnlyList<RunningDcs>)running;
+    });
+
+    /// <summary>Whether a process Windows lists has already exited: its exit code is no longer STILL_ACTIVE (what
+    /// <see cref="Process.HasExited"/> asks, through a handle that may wait). When that handle cannot be had (access
+    /// denied), the threads of the listing decide: an exited process keeps none. When neither can be read it counts
+    /// as running, as before.</summary>
+    public static bool HasExited(Process process)
+    {
+        try { return process.HasExited; }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException)
+        {
+            // The listing's own thread list (no Refresh: that would read the process again by its id).
+            try { return process.Threads.Count == 0; }
+            catch (Exception f) when (f is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { return false; }
+        }
+    }
+
+    private static IReadOnlyList<IDcsProcessEntry> ListSystem()
+    {
+        Process[] processes;
+        try { processes = Process.GetProcessesByName("DCS"); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return []; }
+        return processes.Select(p => (IDcsProcessEntry)new SystemEntry(p)).ToArray();
+    }
+
+    private sealed class SystemEntry(Process process) : IDcsProcessEntry
+    {
+        private bool? _exited;
+        public int Pid => process.Id;
+        public int SessionId
+        {
+            get
+            {
+                try { return process.SessionId; }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { return -1; }
+            }
+        }
+        public bool Exited => _exited ??= HasExited(process);
+        public string? ImagePath() => SystemPaths.ProcessImagePath(process.Id);
+        public DcsWindow? MainWindow()
+        {
+            var window = process.MainWindowHandle;
+            return window == IntPtr.Zero ? null : new DcsWindow(WindowClass(window), process.MainWindowTitle, Responds(window));
+        }
+        public bool Kill(TimeSpan wait) { process.Kill(); return process.WaitForExit(wait); }
+        public void Dispose() => process.Dispose();
     }
 }
