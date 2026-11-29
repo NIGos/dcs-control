@@ -1,3 +1,46 @@
+# 0.7.3 preview
+
+## Compatibility
+
+- Verified with **DCS World 2.9.32.30490** on Steam.
+
+## Added
+
+- **Off near the ground** for Depth boost. The boost fades out below a height you choose and comes back when you climb, so landings and taxiing look normal. It also works in flight.
+- **Configured vs ran** on Help & support. A table shows what was set and what actually ran in the last flight, with a Copy button. The same table goes into the diagnostic package.
+- **Video memory check.** Checks warns when frame generation or DLSS 5 is on with a card that has 16 GB or less, and suggests what to turn off first.
+- **Other OpenXR add-ons are named.** OpenKneeboard and other harmless layers get a short note. OpenXR Toolkit and motion compensation get their own warnings. Unknown layers keep the general warning.
+
+## Changed
+
+- **Dual camera.** Stores under the wings, pods and the Apache monocle now follow the aircraft in every view. This works for any loadout. Stores that are jettisoned leave the aircraft.
+  - Pausing or stopping the dual camera returns the world to normal at once, so the cockpit no longer jumps.
+  - Far depth now uses the eye distance that Depth boost actually renders.
+- **The diagnostic package** puts the important logs first. It adds DCS crash reports, Windows error reports, graphics driver resets and the other VR tools that were running. It shows its size and warns above GitHub's attachment limit.
+- **Lighter app while you fly.**
+  - In-flight changes no longer re-read about 300 MB of files.
+  - The app window uses about 480 MB less video memory while DCS runs.
+  - Status pages read only the new part of each log.
+- **Pupil shift** reads its settings and writes its log away from DCS's render thread.
+- **Launch DCS** passes `-w` when your Saved Games folder is not the default one.
+- **CPU Boost** keeps the Pimax and Tobii services off the slower cores on Intel CPUs with mixed core types.
+- **Engine page.** It shows the state of the CPU optimizations, and it names the engine parts that switch themselves off.
+
+## Fixed
+
+- **Windows user names with accents or other non-English letters** (for example José, Łukasz or a Chinese name). DCS could not load the OpenXR layers from that folder. That meant no Quad Views, Pupil shift or frame generation, and no error message. The layers now go to an ASCII folder under ProgramData that only you can change. Nothing changes for other users.
+- **Pimax native Quad Views at fixed 2X.** The leader lead now arms with adaptive control off (#23).
+- **Motion smoothing check.** It reads Pimax Smart Smoothing correctly (#37).
+- **Crash at start** with motion compensation, Pupil shift and Quad Views together (#43).
+- **DCS that had already exited.** It no longer counts as running, for example while OpenKneeboard still held it (#49).
+- **ReShade and other graphics add-ons** are named in Checks (#50).
+- **Graphics cards** that were removed are no longer counted.
+- **Shadow material hook** restored on DCS 2.9.32 (#45).
+- **OpenXR startup** hardened, with clearer reasons when something is refused (#46).
+- **Engine timer cache** deferred until a feature needs it, which may help stutter with every part off (#34, #47).
+- **Desktop Tobii pause** now works on Windows in any language.
+- **DCS_server and DCS_updater** count as DCS running before files in DCS's folder are changed.
+
 # 0.7.2 preview
 
 ## Compatibility
