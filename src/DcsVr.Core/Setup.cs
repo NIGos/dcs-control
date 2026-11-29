@@ -28,11 +28,11 @@ public static class Readiness
         Add("game", File.Exists(inventory.DcsExecutable) && File.Exists(inventory.OptionsPath) ? CheckState.Pass : CheckState.Error,
             "DCS and Saved Games", "Select DCS.exe and the options.lua for the Saved Games profile you will use.", "paths");
         Add("closed", inventory.DcsRunning ? CheckState.Error : CheckState.Pass, "DCS is closed", "Close DCS before applying or restoring files.");
-        // DCS's updater or dedicated server from this install: its bin folder is in use (ControlService.EnsureDcsClosed).
-        // An update or repair must finish first; a dedicated server only stops writes, launching next to it still works.
+        // DCS's updater or dedicated server from this install (ControlService.EnsureDcsClosed): an update or repair must
+        // finish first; a dedicated server stops only writes into DCS's bin folder, launching next to it works.
         foreach (var helper in DcsProcess.RunningHelpers().Where(h => SameInstall(h.ImagePath, inventory.DcsExecutable)))
             Add("dcs-helper-" + helper.Name.ToLowerInvariant(), helper.Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase) ? CheckState.Error : CheckState.Warning,
-                helper.Name + ".exe", DcsProcess.HelperMessage(helper));
+                helper.Name + ".exe", DcsProcess.HelperCheck(helper));
         try
         {
             if (inventory.DcsExecutable is { } exe && File.Exists(exe)) LaunchSafety.EnsureNotElevated(exe);

@@ -523,7 +523,7 @@ public static partial class Diagnostics
 
     private static string Readme(IReadOnlyList<DiagnosticEntry> entries) =>
         $"DCS Control {ProductInfo.VersionAndCommit} diagnostic package, {DateTimeOffset.Now:yyyy-MM-dd HH:mm zzz}.\n"
-        + "Logs and settings of DCS, DCS Control's components and the headset software, DCS's crash reports, Windows Error Reporting's reports of DCS.exe and the graphics driver's Windows events. The Windows user name, PC name and e-mail addresses are replaced by <user>, <pc> and <e-mail>; account tokens, account ids, Steam IDs and the headset's serial number by <token>, <id>, <steam id> and <serial>; network and MAC addresses by <ip> and <mac>; the names of your own HRTF sets by \"personal set 1\" and so on.\n"
+        + "Logs and settings of DCS, DCS Control's components and the headset software, DCS's crash reports, Windows Error Reporting's reports of DCS.exe and the graphics driver's Windows events. The Windows user name, PC name and e-mail addresses are replaced by <user>, <pc> and <e-mail>; account tokens, account ids, Steam IDs and the headset's serial number by <token>, <id>, <steam id> and <serial>; network and MAC addresses by <ip> and <mac>; Windows account SIDs by <sid>; the names of your own HRTF sets by \"personal set 1\" and so on.\n"
         + "Start with summary.txt: the headset software, what the profile asks for against what ran, and the in-flight switches of these logs.\n"
         + "Large logs are cut to their last 8 MB (marked below). The key logs go in first; each other kind of file has its own share of the package, and files past it are listed only.\n\n"
         + string.Join("\n", entries.Select(e => string.Create(CultureInfo.InvariantCulture, $"{e.Name}  ({e.Bytes:N0} bytes{(e.Truncated ? ", last part" : "")})  from {e.Source}")));
@@ -532,12 +532,12 @@ public static partial class Diagnostics
     /// same names removed as in the diagnostic package.</summary>
     public static void WriteReport(string path, string text) => AtomicFile.WriteText(path, Redactor()(text));
 
-    /// <summary>Replaces the Windows user name (also in the user's profile folder), the PC name and e-mail addresses.</summary>
+    /// <summary>Replaces the Windows user name (also in the user's profile folder), the PC name, e-mail addresses and SIDs.</summary>
     internal static Func<string, string> Redactor() => Redactor(Environment.UserName, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.MachineName);
 
     /// <summary>Removes what identifies the pilot: the user's profile folder in every spelling a log or JSON uses (\, \\,
-    /// /), the user and profile folder names, the PC name, e-mail addresses, and what Pimax's service logs carry
-    /// (session tokens, account ids, the headset's serial number).</summary>
+    /// /), the user and profile folder names, the PC name, e-mail addresses, Windows account SIDs, and what Pimax's
+    /// service logs carry (session tokens, account ids, the headset's serial number).</summary>
     internal static Func<string, string> Redactor(string user, string profile, string machine, HashSet<string>? knownSerials = null)
     {
         var folder = Path.GetFileName(profile.TrimEnd('\\', '/'));
@@ -548,6 +548,9 @@ public static partial class Diagnostics
         return text =>
         {
             if (string.IsNullOrEmpty(text)) return text;
+            // Windows account SIDs (S-1-5-21-...): the ProgramData layer folder (DcsControl-<sid>, LayerLocation) is named
+            // in the records, the logs and the paths of everything the layers write.
+            text = SidRegex().Replace(text, "<sid>");
             foreach (var (from, to) in paths) text = text.Replace(from, to, StringComparison.OrdinalIgnoreCase);
             // The PC name goes before the user names: a PC named after its user ("JOHN-PC") would otherwise become "<user>-PC".
             if (machine.Length >= 3) text = Regex.Replace(text, @"(?<![\w-])" + Regex.Escape(machine) + @"(?![\w-])", "<pc>", RegexOptions.IgnoreCase);
@@ -563,7 +566,7 @@ public static partial class Diagnostics
             // starts or ends with a letter may touch a word), but never inside a longer number: a digit edge must not touch
             // another digit. A learnt serial always holds a digit, so no plain word can contain it.
             LearnSerials(text, serials);
-            text = SerialRegex().Replace(text, "${key}${sep}<serial>");
+            text = SerialRegex().Replace(text, m => DateLike(m.Groups["serial"].Value) ? m.Value : m.Groups["key"].Value + m.Groups["sep"].Value + "<serial>");
             text = SteamVrSerialRegex().Replace(text, m => m.Value[..(m.Groups["serial"].Index - m.Index)] + "<serial>");
             foreach (var serial in serials.OrderByDescending(s => s.Length))
                 text = Regex.Replace(text, SerialEdge(serial[0], before: true) + Regex.Escape(serial) + SerialEdge(serial[^1], before: false), "<serial>", RegexOptions.IgnoreCase);
@@ -581,8 +584,10 @@ public static partial class Diagnostics
     /// <summary>Adds the headset serial numbers <paramref name="text"/> names to <paramref name="serials"/>: next to a
     /// serial label (Pimax), as SteamVR's active HMD ("Active HMD set to lighthouse.LHR-…") and as its
     /// Prop_SerialNumber_String property. Only values with a digit, so a word ("Null Serial Number") is never learnt, and
-    /// only ones that look like a serial (8 characters or more, not one repeated character): a placeholder such as
-    /// "000000" would otherwise be removed from every number in every file. Shorter ones are still removed at their label.</summary>
+    /// only ones that look like a serial (8 characters or more, not one repeated character, not a date): a placeholder
+    /// such as "000000" would otherwise be removed from every number in every file. Shorter ones are still removed at
+    /// their label. The value is on the label's line: an empty label at a line's end ("Light SN:") never takes the next
+    /// line's timestamp, which would remove that date from every file.</summary>
     internal static void LearnSerials(string text, ISet<string> serials)
     {
         if (string.IsNullOrEmpty(text)) return;
@@ -592,7 +597,10 @@ public static partial class Diagnostics
     private static string SerialEdge(char edge, bool before) =>
         !char.IsAsciiDigit(edge) ? "" : before ? "(?<![0-9])" : "(?![0-9])";
     private static bool LooksLikeSerial(string value) =>
-        value.Length >= 8 && value.Where(char.IsAsciiLetterOrDigit).Select(char.ToUpperInvariant).Distinct().Count() > 1;
+        value.Length >= 8 && value.Where(char.IsAsciiLetterOrDigit).Select(char.ToUpperInvariant).Distinct().Count() > 1 && !DateLike(value);
+    /// <summary>A date (2026-11-29, 26-11-29, a log file's 2026-11-29-03): never a serial, whatever label stands before it.</summary>
+    private static bool DateLike(string value) => DateLikeRegex().IsMatch(value);
+    [GeneratedRegex(@"^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4})(?:-\d{1,2}){0,3}$")] private static partial Regex DateLikeRegex();
 
     /// <summary>Whether a dotted quad is a network address rather than a file or DCS version ("3.7.10.0" in
     /// modules.txt, "2.9.31.12345"): one with a port, one after an address word ("ip", "host", "connect to"…), or one in
@@ -615,8 +623,8 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(?<=Users[\\/]{1,2})[^\\/\s]{1,6}~\d+", RegexOptions.IgnoreCase)] private static partial Regex ShortProfileRegex();
     [GeneratedRegex(@"(?<key>\b(?:access_?token|refresh_?token|token|authorization|bearer)\b)(?<sep>[""']?\s*[:=]\s*[""']?\s*)(?!<token>)[^\s,""'}]+", RegexOptions.IgnoreCase)] private static partial Regex TokenRegex();
     [GeneratedRegex(@"(?<key>\b(?:user_?id|account_?id)\b)(?<sep>[""']?\s*[:=]\s*[""']?)\w+", RegexOptions.IgnoreCase)] private static partial Regex AccountRegex();
-    [GeneratedRegex(@"(?<key>\b(?:serial(?:[ _]?number)?|hmd_?sn|device_?sn|sn)\b)(?<sep>[""']?\s*[:=]\s*[""']?)(?<serial>(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{5,})", RegexOptions.IgnoreCase)] private static partial Regex SerialRegex();
-    [GeneratedRegex(@"(?:\bActive HMD set to [\w-]+\.|\bProp_SerialNumber_String[\s""':=]{1,40})(?<serial>(?=[\w-]*\d)[A-Za-z0-9][\w-]{5,})", RegexOptions.IgnoreCase)] private static partial Regex SteamVrSerialRegex();
+    [GeneratedRegex(@"(?<key>\b(?:serial(?:[ _]?number)?|hmd_?sn|device_?sn|sn)\b)(?<sep>[""']?[ \t]*[:=][ \t]*[""']?)(?<serial>(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{5,})", RegexOptions.IgnoreCase)] private static partial Regex SerialRegex();
+    [GeneratedRegex(@"(?:\bActive HMD set to [\w-]+\.|\bProp_SerialNumber_String[ \t""':=]{1,40})(?<serial>(?=[\w-]*\d)[A-Za-z0-9][\w-]{5,})", RegexOptions.IgnoreCase)] private static partial Regex SteamVrSerialRegex();
     [GeneratedRegex(@"(?<![\w.])(?:(?<o>25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?<o>25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?!\w|\.\d)")] private static partial Regex Ipv4Regex();
     [GeneratedRegex(@"(?:\b(?:ip|ipv4|addr|address|host|hostname|server|client|peer|remote|gateway|dns|connect(?:ed|ing)?\s+to)|@)\W{0,4}$", RegexOptions.IgnoreCase)] private static partial Regex AddressWordRegex();
     [GeneratedRegex(@"\b(?:version|ver|build)\W{0,3}$", RegexOptions.IgnoreCase)] private static partial Regex VersionWordRegex();
