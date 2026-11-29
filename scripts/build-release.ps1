@@ -121,7 +121,9 @@ trap { if ($nativeBuilds) { $nativeBuilds.Job | Where-Object State -eq 'Running'
 $launcher = & (Join-Path $PSScriptRoot 'build-launcher.ps1') | Select-Object -Last 1
 Copy-Item -LiteralPath $launcher -Destination (Join-Path $releaseRoot 'DcsControl.exe') -Force
 foreach ($project in @('src/DcsVr.App','src/DcsVr.Cli')) {
-    $publishOptions = @('-c','Release','-r','win-x64','--self-contained','true','-o',$payloadRoot,'-p:DebugType=None','-p:DebugSymbols=false','--nologo')
+    # ReadyToRun: the app's own assemblies are precompiled too (the runtime's already are), so the app and the CPU Boost
+    # helper start without JIT-compiling them; about 4 MB more (checked 2026-11-29: 137 -> 141 MB for both projects).
+    $publishOptions = @('-c','Release','-r','win-x64','--self-contained','true','-o',$payloadRoot,'-p:DebugType=None','-p:DebugSymbols=false','-p:PublishReadyToRun=true','--nologo')
     if ($NoRestore) { $publishOptions += '--no-restore' }
     & $dotnet publish (Join-Path $workspaceRoot $project) @publishOptions
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
