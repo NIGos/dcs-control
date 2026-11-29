@@ -718,6 +718,9 @@ std::vector<Plan> Sequence() {
     else p.scale = ramp(f, 497, 520, 1.25, 1.0);
     p.symOn = !(f >= 97 && f < 121);                               // the symbology export's views off and on
     p.paused = f >= 229 && f < 241;                                // the in-flight key while boosted
+    // The layer goes to x1 at once when the stereo ack drops (an explicit stop): two frames later in DCS's frames; the
+    // engine keeps the shift for those two (PauseKeepsShift), then h 0 for the rest of the pause.
+    if (f >= 231 && f < 241) p.scale = 1.0;
     p.writeBoost = !(f >= 291 && f < 327);                         // BoostOut stale (no record), scale 1
     p.noCockpit = f >= 341 && f < 352;                             // an external view (F2 / F10)
     p.restart = f == 400;                                          // Stop / Start, the learner reset

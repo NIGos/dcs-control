@@ -324,6 +324,20 @@ void EarlyFixationTick() {
             !fixdepth::g_installed.load(),
         "perception only: fixation depth, DepthGrid and the far depth export reach their module (install retried "
         "until GraphicsCore loads)");
+  {
+    // Review 2026-11-29 (2): a gap of the gaze reader (no GazeOut for 10 s) pauses the cone's sampling only; what
+    // fixation depth is installed for stays the same, so no reinstall (and no dual-camera restart) follows.
+    const int reader0 = g_testGazeReader.load();
+    g_testGazeReader = 0;
+    TickFixationDepth();
+    const bool paused = fixdepth::g_coneOn.load() && !fixdepth::g_coneReader.load() && !fixdepth::ConeSampling();
+    g_testGazeReader = 1;
+    TickFixationDepth();
+    const bool back = fixdepth::g_coneOn.load() && fixdepth::g_coneReader.load() && fixdepth::ConeSampling();
+    g_testGazeReader = reader0;
+    Check(paused && back, "fixation depth: without a gaze reader the cone pauses its sampling while the install "
+                          "(FixationDepth on) stays as it is; a reader back resumes it (review 2026-11-29, item 2)");
+  }
   Config off;
   g_cfg = off;
   ConfigurePerception();

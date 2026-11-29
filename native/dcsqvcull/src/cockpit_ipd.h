@@ -281,6 +281,34 @@ std::atomic<int> g_busy{0};
 // In-flight A/B ([Perception] CockpitTrueIpdToggle): true leaves the cockpit at
 // the layer's boosted eye (today's image) until pressed again.
 std::atomic<bool> g_userOff{false};
+// The explicit stop (g_userOff on) drops the stereo ack, and the layer goes to x1 at once; DCS still renders the frames
+// already located at the boosted eye for one or two frames (live 2026-11-29 boostctl: h 0 at frame 1143, the layer's
+// scale 1.25 until frame 1145: the cockpit at the boosted eye for 2 frames). The shift is kept while the frame's
+// matched record still applies a boost, until the first record at x1 or kPauseHoldFrames frames (a layer that does
+// not go to x1: about 0.2 s at 45 fps), counted in frames so the hold is the same at any frame rate (render thread).
+struct PauseHold {
+  bool paused = false, drained = false;
+  uint64_t deadline = 0;
+};
+constexpr uint64_t kPauseHoldFrames = 10;
+PauseHold g_pauseHold;
+bool g_pauseKeepNow = false;  // this frame's decision (views 1-3's verified shift follows it)
+std::atomic<uint64_t> g_pauseHeldFrames{0};
+// True: this frame keeps its shift although paused. boosted: the frame's matched record moves the eyes (h != 0).
+inline bool PauseKeepsShift(PauseHold& p, bool paused, bool boosted, uint64_t frame) {
+  const uint64_t now = frame;
+  if (!paused) {
+    p = PauseHold{};
+    return false;
+  }
+  if (!p.paused) p = PauseHold{true, false, now + kPauseHoldFrames};
+  if (p.drained) return false;
+  if (!boosted || now >= p.deadline) {
+    p.drained = true;  // x1 reached (or the deadline): from here the pause is h 0, whatever a late record says
+    return false;
+  }
+  return true;
+}
 // R128: [Perception] CockpitIpdDormant (default 1): frames at scale 1 skip the work nothing uses at h 0.
 std::atomic<bool> g_cfgDormant{true};
 inline void SetDormant(bool on) { g_cfgDormant.store(on, std::memory_order_relaxed); }
@@ -1720,9 +1748,11 @@ void LearnBound() {
 
 void ResetOwnship();  // (the ownship section)
 void DormReset();     // R128 (the dormant section)
+void ResetFrameStamps();  // (after the dump section): every state that holds a g_frame value
 void ResetRender() {
   ResetOwnship();
   DormReset();
+  ResetFrameStamps();
   g_f = Frame{};
   NoteDroppedShift();
   memset(g_prevDw, 0, sizeof(g_prevDw));
@@ -1771,6 +1801,8 @@ void ResetRender() {
   g_ackWasActive = false;
   g_ackDropLogs = g_ambAckLogs = 0;
   g_ackHold = AckHold{};
+  g_pauseHold = PauseHold{};
+  g_pauseKeepNow = false;
   g_ackMissRun = 0;
   g_ackNoEvidence = false;
   ResetMvpState();
@@ -1976,7 +2008,10 @@ void LatchFrame(const uint8_t* s0) {
     h = 0;
   }
   if (std::fabs(h) < 0.05e-3) h = 0;
-  if (g_userOff.load(std::memory_order_relaxed)) h = 0;
+  g_pauseKeepNow = PauseKeepsShift(g_pauseHold, g_userOff.load(std::memory_order_relaxed), real && h != 0,
+                                   g_frame);
+  if (g_pauseKeepNow) g_pauseHeldFrames++;
+  if (g_userOff.load(std::memory_order_relaxed) && !g_pauseKeepNow) h = 0;
   const double shift = g_cfgShiftMm.load(std::memory_order_relaxed);
   if (!real && shift != 0) {
     h = shift * 1e-3;
@@ -2059,7 +2094,9 @@ void VerifyFrame() {
         g_lastBoostH = hv;
         if (hv != 0 && InertNow(&why)) hv = 0;
         if (std::fabs(hv) > kMaxShiftM) g_tooBigAt = static_cast<int64_t>(g_frame);  // R77
-        if (std::fabs(hv) > kMaxShiftM || std::fabs(hv) < 0.05e-3 || g_userOff.load(std::memory_order_relaxed)) hv = 0;
+        if (std::fabs(hv) > kMaxShiftM || std::fabs(hv) < 0.05e-3 ||
+            (g_userOff.load(std::memory_order_relaxed) && !g_pauseKeepNow))
+          hv = 0;
         f.h = hv;
         g_lastH = hv;
         g_st.pairAmbVerified++;
@@ -3046,7 +3083,7 @@ void ItemSnap(void** vec, int view) {
         const uint8_t* data = *reinterpret_cast<const uint8_t* const*>(ps + 0x18);
         const uint32_t stride = w.pf[1];
         w.stride = stride;
-        if (data && stride >= 48 && stride <= 256 && static_cast<uint64_t>(w.elem + 1) * stride <= w.pf[5])
+        if (data && stride >= 48 && stride <= 256 && (static_cast<uint64_t>(w.elem) + 1) * stride <= w.pf[5])
           memcpy(w.el, data + static_cast<size_t>(w.elem) * stride, std::min<size_t>(sizeof(w.el), stride));
       }
     }
@@ -3253,8 +3290,30 @@ inline uint32_t PageCountRaw(const uint8_t* g) {
   if (!first || last <= first || (last - first) % 0x30 != 0 || (last - first) / 0x30 > kPageCap) return 0;
   return static_cast<uint32_t>((last - first) / 0x30);
 }
+// The page count read once per frame (render thread; review 2026-11-29 nit: it was read again for every item). Keyed by
+// the globals, the table's start (a reallocated table is read again at once) and g_frame.
+struct PageCountCache {
+  const uint8_t* g = nullptr;
+  const uint8_t* first = nullptr;
+  uint64_t frame = ~0ull;
+  uint32_t n = 0;
+};
+PageCountCache g_pageCount;
+uint64_t g_pageCountReads = 0;  // (tests)
+inline uint32_t PageCountFrame(const uint8_t* g) {
+  const uint8_t* first = *reinterpret_cast<const uint8_t* const*>(g + 0x80);
+  PageCountCache& c = g_pageCount;
+  if (c.g != g || c.first != first || c.frame != g_frame) {
+    c.g = g;
+    c.first = first;
+    c.frame = g_frame;
+    c.n = PageCountRaw(g);
+    ++g_pageCountReads;
+  }
+  return c.n;
+}
 inline bool PageIndexOk(const uint8_t* g, uint32_t page) {
-  const uint32_t n = PageCountRaw(g);
+  const uint32_t n = PageCountFrame(g);
   return n ? page < n : page < kPageCap;
 }
 bool ItemOriginRaw(const uint8_t* item, double o[3]) {
@@ -3269,7 +3328,7 @@ bool ItemOriginRaw(const uint8_t* item, double o[3]) {
   const uint32_t stride = *reinterpret_cast<const uint32_t*>(ps + 4);
   const uint32_t used = *reinterpret_cast<const uint32_t*>(ps + 0x14);
   const uint8_t* data = *reinterpret_cast<const uint8_t* const*>(ps + 0x18);
-  if (!data || stride < 48 || stride > 256 || static_cast<uint64_t>(elem + 1) * stride > used) return false;
+  if (!data || stride < 48 || stride > 256 || (static_cast<uint64_t>(elem) + 1) * stride > used) return false;
   float f[12];
   memcpy(f, data + static_cast<size_t>(elem) * stride, sizeof(f));
   for (int r = 0; r < 3; ++r) {  // a rotation (any scale between 0.5 and 2): the layout the trace showed
@@ -3296,7 +3355,7 @@ bool ItemXfRaw(const uint8_t* item, ownattach::RigidXf* xf) {
   const uint32_t stride = *reinterpret_cast<const uint32_t*>(ps + 4);
   const uint32_t used = *reinterpret_cast<const uint32_t*>(ps + 0x14);
   const uint8_t* data = *reinterpret_cast<const uint8_t* const*>(ps + 0x18);
-  if (!data || stride < 48 || stride > 256 || static_cast<uint64_t>(elem + 1) * stride > used) return false;
+  if (!data || stride < 48 || stride > 256 || (static_cast<uint64_t>(elem) + 1) * stride > used) return false;
   float f[12];
   memcpy(f, data + static_cast<size_t>(elem) * stride, sizeof(f));
   for (int i = 0; i < 12; ++i)
@@ -3322,6 +3381,14 @@ bool ItemXfRaw(const uint8_t* item, ownattach::RigidXf* xf) {
 // (beyond kHelmetPeripheralDist) or a mission event / gap cut clears the table (HelmetConsumeReset).
 constexpr double kHelmetPeripheralDist = 0.20;
 inline bool FreshEyes() { return g_dcsEyeFrame[0] == g_frame && g_dcsEyeFrame[1] == g_frame; }
+// Fixation depth's cyclopean correction (render thread): DCS's eye pair, noted by the running dual camera in this
+// frame or the two before (HelmetSwapRaw's rule). g_dcsEye keeps its last values after a stop: never read then.
+inline bool DcsEyePairFresh() {
+  if (!g_on.load(std::memory_order_relaxed)) return false;
+  for (uint64_t f : g_dcsEyeFrame)
+    if (f == ~0ull || f > g_frame || f + 2 < g_frame) return false;
+  return true;
+}
 std::atomic<uint64_t> g_helmetStalePasses{0};  // passes with helmet items and no same-frame eye pair
 // No same-frame eye pair for kHelmetPairWait frames (review L4: two views with CockpitTrueIpdForward=0 never have
 // one, so no helmet was ever anchored, a regression from 0.7.2): an instance without an anchor is measured on the
@@ -3778,6 +3845,11 @@ void OwnNearDiagLog();  // (after ModRva)
 // follow it). Counted from this frame's left eye (view 0's world pass follows its cockpit upload), within kOwnNearDist.
 constexpr double kOwnNearDist = 12.0;
 std::atomic<uint32_t> g_ownNearLast{0}, g_ownNearMax{0}, g_ownItemsLast{0};
+constexpr size_t kOwnNearScanMax = 16384;
+constexpr double kOwnNearBudgetUs = 1500;
+std::atomic<uint64_t> g_ownNearCut{0};  // frames whose scan stopped at the bound
+bool g_ownNearCutLogged = false;
+size_t g_ownNearScanFrom = 0;  // where a cut scan goes on (render thread)
 // Rigid-follow matching (ownattach::RigidTracker): fed from view 0's world vector at each lock step; at most
 // kRigidRootObs airframe items and kRigidOtherObs items of other models within its radius limit per frame.
 constexpr int kRigidRootObs = 64, kRigidOtherObs = 256;
@@ -3789,8 +3861,28 @@ inline uint64_t ItemId(const uint8_t* item) {
   return reinterpret_cast<uintptr_t>(*reinterpret_cast<void* const*>(item + 0x10)) * 0x9e3779b97f4a7c15ull ^
          reinterpret_cast<uintptr_t>(*reinterpret_cast<void* const*>(item + 0xc0));
 }
+// OwnNearCount (rigid-follow and the near-model statistics) in a guard of its own (review M4): a fault there turns it
+// off and never keeps the lock step from unlocking an absent ownship. Review 2026-11-29 (3): the latch is cleared at the
+// next RigidReset (a mission or slot event, a new lock or an unlock: the faulting heap objects are gone), until
+// kOwnNearFaultCap faults in the session; then it stays off (logged once).
+constexpr uint64_t kOwnNearFaultCap = 3;
+std::atomic<bool> g_ownNearOff{false};
+std::atomic<uint64_t> g_ownNearFaults{0};
+bool g_ownNearCapLogged = false;
 void RigidReset() {
   ownattach::ClearMembers();  // a lock, an unlock or an event: the old root's members are no members of the next
+  if (g_ownNearOff.load(std::memory_order_relaxed)) {
+    if (g_ownNearFaults.load(std::memory_order_relaxed) < kOwnNearFaultCap) {
+      g_ownNearOff.store(false, std::memory_order_relaxed);
+      Log("cockpit ipd: ownship: store matching on again after a fault (%llu of %llu)",
+          static_cast<unsigned long long>(g_ownNearFaults.load(std::memory_order_relaxed)),
+          static_cast<unsigned long long>(kOwnNearFaultCap));
+    } else if (!g_ownNearCapLogged) {
+      g_ownNearCapLogged = true;
+      Log("cockpit ipd: ownship: store matching off for this session (%llu faults)",
+          static_cast<unsigned long long>(g_ownNearFaults.load(std::memory_order_relaxed)));
+    }
+  }
   g_rigid.Reset();
   g_rigidPrevN = 0;
   ownattach::PublishRigid(nullptr, nullptr, 0);
@@ -3808,8 +3900,36 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   uint32_t own = 0;
   static ownattach::RigidObs rootObs[kRigidRootObs], otherObs[kRigidOtherObs];
   int nRoot = 0, nOther = 0;
-  for (uint8_t** p = b; p < e; ++p) {
-    const uint8_t* r = *p;
+  // The render thread's bound (live 2026-11-29 f16confirm round 1 stalled the render thread; cause unproven): at most
+  // kOwnNearScanMax entries and kOwnNearBudgetUs per frame, checked every 256 entries. A cut scan starts the next frame
+  // where it stopped (every entry of a long vector is seen within a few frames). Counted, logged once.
+  LARGE_INTEGER scanT0{};
+  QueryPerformanceCounter(&scanT0);
+  static const double qpcPerUs = [] {
+    LARGE_INTEGER f{};
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart / 1e6;
+  }();
+  const size_t total = static_cast<size_t>(e - b);
+  if (g_ownNearScanFrom >= total) g_ownNearScanFrom = 0;
+  const size_t from = g_ownNearScanFrom;
+  size_t scanned = 0;
+  bool cut = false;
+  for (; scanned < total; ++scanned) {
+    if (scanned >= kOwnNearScanMax) {
+      cut = true;
+      break;
+    }
+    if ((scanned & 255) == 255) {
+      LARGE_INTEGER now{};
+      QueryPerformanceCounter(&now);
+      if (static_cast<double>(now.QuadPart - scanT0.QuadPart) > kOwnNearBudgetUs * qpcPerUs) {
+        cut = true;
+        break;
+      }
+    }
+    const size_t i = from + scanned < total ? from + scanned : from + scanned - total;
+    const uint8_t* r = b[i];
     if (!r || IsSwitchEntry(r) || *reinterpret_cast<void* const*>(r) != srVt) continue;
     const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
     if (!item) continue;
@@ -3838,6 +3958,16 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
       if (nearInst[k].key == key) f = k;
     if (f < 0 && nn < 32) nearInst[nn++] = Inst{key, d, *reinterpret_cast<const uint8_t* const*>(item + 0x10)};
     else if (f >= 0 && d < nearInst[f].d) nearInst[f].d = d;
+  }
+  g_ownNearScanFrom = cut ? (from + scanned) % total : 0;
+  if (cut) {
+    g_ownNearCut++;
+    if (!g_ownNearCutLogged) {
+      g_ownNearCutLogged = true;
+      Log("cockpit ipd: ownship: store matching scanned %zu of a %zu-entry world vector this frame (bound %zu "
+          "entries, %.1f ms); the next frames go on from there", scanned, total, kOwnNearScanMax,
+          kOwnNearBudgetUs / 1000.0);
+    }
   }
   // Rigid-follow: one frame of observations, then the joined keys published for ForRoot (this frame's passes).
   static LARGE_INTEGER lastQpc{};
@@ -3894,10 +4024,7 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
               static_cast<unsigned long long>(g_frame), own, kOwnNearDist, nn, list.c_str());
   }
 }
-// OwnNearCount (rigid-follow and the near-model statistics) in a guard of its own (review M4): a fault there latches
-// it off for the session and never keeps the lock step from unlocking an absent ownship.
-std::atomic<bool> g_ownNearOff{false};
-std::atomic<uint64_t> g_ownNearFaults{0};
+// (the guard's latch: before RigidReset, which clears it)
 void OwnNearCountGuarded(uint8_t** b, uint8_t** e, const void* srVt) {
   if (g_ownNearOff.load(std::memory_order_relaxed)) return;
   __try {
@@ -4624,7 +4751,7 @@ void WorldTraceRaw(void** vec, int t, uint32_t tag, WorldTracePass pass) {
         g->stride = *reinterpret_cast<const uint32_t*>(ps + 4);
         const uint32_t used = *reinterpret_cast<const uint32_t*>(ps + 0x14);
         const uint8_t* data = *reinterpret_cast<const uint8_t* const*>(ps + 0x18);
-        if (data && g->stride >= 48 && g->stride <= 256 && static_cast<uint64_t>(g->elem + 1) * g->stride <= used)
+        if (data && g->stride >= 48 && g->stride <= 256 && (static_cast<uint64_t>(g->elem) + 1) * g->stride <= used)
           memcpy(g->el, data + static_cast<size_t>(g->elem) * g->stride, sizeof(g->el));
       }
     }
@@ -5867,6 +5994,19 @@ struct DumpIdent {
 DumpIdent g_dumpIdent[5];
 std::atomic<uint64_t> g_dumpNoTarget{0}, g_dumpDup{0}, g_dumpBlack{0};
 uint64_t g_dumpSession = 0;   // render thread: frame of the dump's start (folder name)
+// ResetRender sets g_frame back to 0, so a frame number kept from the run before reads as a frame far in the future
+// (review 2026-11-29, item 1: after a dual-camera restart the helmet fallback waited as many frames as the previous
+// run had lasted, g_helmetPairSeen still at its last frame). Every frame stamp goes back to "never".
+void ResetFrameStamps() {
+  g_dcsEyeFrame[0] = g_dcsEyeFrame[1] = ~0ull;
+  g_helmetPairSeen = ~0ull;
+  for (HelmetInst& h : g_helmetInst) h = HelmetInst{};
+  g_helmetInstNext = 0;
+  for (uint64_t& f : g_worldTraceNext) f = 0;
+  for (DumpBindTarget& d : g_dumpBind) d.frame = ~0ull;
+  for (DumpIdent& d : g_dumpIdent) d.frame = ~0ull;
+  g_pageCount = PageCountCache{};
+}
 
 struct DumpJob {
   DumpMeta meta;
@@ -6609,7 +6749,9 @@ int DrainDecide(int mode, bool foreignConfigured) {
     g_drainTo = wanted;
     return 1;
   }
-  if (wanted == 1 && g_draining.exchange(false)) Log("cockpit ipd: drain ended: CockpitTrueIpd 1 again");
+  // Any mode on again ends the drain (review 2026-11-29, item 5: 1 -> 0 -> 2 kept it set, and DrainTick then wrote the
+  // drain's 0 over the 2).
+  if (wanted != 0 && g_draining.exchange(false)) Log("cockpit ipd: drain ended: CockpitTrueIpd %d again", wanted);
   return mode;
 }
 // Once per second (fixation_depth.h's Tick, before it reads Wanted): a drain ends once the newest BoostOut record

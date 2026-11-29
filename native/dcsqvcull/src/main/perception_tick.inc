@@ -35,9 +35,10 @@ bool GazeConsumerAliveAt(uint64_t seq, ULONGLONG now, uint64_t* lastSeq, ULONGLO
   }
   return *lastChange != 0 && now - *lastChange < 10000;
 }
-std::atomic<bool> g_testGazeReader{false};  // offline tests: a reader is assumed (no pupil shift layer runs there)
+// Offline tests: 1 a reader is assumed (no pupil shift layer runs there), 0 none; -1 the real GazeOut block.
+std::atomic<int> g_testGazeReader{-1};
 bool GazeConsumerAlive() {
-  if (g_testGazeReader.load(std::memory_order_relaxed)) return true;
+  if (const int t = g_testGazeReader.load(std::memory_order_relaxed); t >= 0) return t == 1;
   static HANDLE map = nullptr;
   static const volatile uint64_t* seq = nullptr;
   static uint64_t lastSeq = 0;
@@ -58,7 +59,7 @@ bool GazeConsumerAlive() {
   static int logged = -1;
   if (logged != (alive ? 1 : 0) && g_cfg.fixationDepth) {
     logged = alive ? 1 : 0;
-    Log("fixation depth: %s", alive ? "a gaze reader is publishing: the cone runs" : "no gaze reader (no GazeOut for 10 s): the cone is off");
+    Log("fixation depth: %s", alive ? "a gaze reader is publishing: the cone runs" : "no gaze reader (no GazeOut for 10 s): the cone pauses");
   }
   return alive;
 }
@@ -140,8 +141,12 @@ void TickFixationDepth() {
   // R51: GazeDof needs FixationDepth's published cone (DepthIn): [VrFx] GazeDof turns it on by itself.
   // Perception audit 2026-11-28: FixationDepth's cone runs only while its reader, the pupil shift layer, publishes a
   // gaze (GazeOut changed in the last 10 s); a test gaze (FixationTestGaze) or GazeDof keeps it on regardless.
+  // Review 2026-11-29 (2): the reader only pauses the sampling (fixdepth::g_coneReader); the install follows the
+  // config alone, so a gap of the reader never reinstalls fixation depth or restarts the dual camera.
+  const bool wantDof = vrfx::g_wantDof.load();
   const bool coneConsumer = g_cfg.fixationTestGaze.empty() ? GazeConsumerAlive() : true;
-  fixdepth::Tick((g_cfg.fixationDepth && coneConsumer) || vrfx::g_wantDof.load(), g_cfg.depthGrid, g_cfg.fixationDepthVerify, g_cfg.fixationTestGaze.c_str(),
+  fixdepth::g_coneReader = coneConsumer || wantDof;
+  fixdepth::Tick(g_cfg.fixationDepth || wantDof, g_cfg.depthGrid, g_cfg.fixationDepthVerify, g_cfg.fixationTestGaze.c_str(),
                  g_cfg.fixationDepthDump, g_devDir.empty() ? g_dir : g_devDir, g_cfg.farDepthExport,
                  g_cfg.farDepthSlots, g_cfg.farDepthLogProj, g_cfg.farDepthPreOverlay, g_cfg.farDepthOverlayTrace,
                  g_cfg.farDepthPostOverlay, g_cfg.farDepthCoverageMode);

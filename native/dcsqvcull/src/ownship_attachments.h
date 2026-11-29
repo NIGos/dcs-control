@@ -119,31 +119,39 @@ void Record(uint64_t epoch, const void* key, const Ancestry& ancestry) {
   g_records.fetch_add(1, std::memory_order_relaxed);
   AcquireSRWLockExclusive(&g_lock);
   if (epoch == g_frameHeapGen.load(std::memory_order_acquire) && epoch != 0) {
+    // g_groupGen moves only when what ForRoot reads changed (review 2026-11-29 nit: bumped at every record, the
+    // per-thread cache rebuilt the group almost every frame): a new epoch, a new entry, the overflow, a new ambiguity.
+    bool changed = false;
     if (epoch != g_epoch) {
       g_epoch = epoch;
       g_linkedCount = 0;
       g_overflow = false;
+      changed = true;
     }
-    g_groupGen.fetch_add(1, std::memory_order_relaxed);
     if (!g_overflow) {
       const size_t slot = FindSlot(key, epoch);
       if (slot == kMaxDrawKeys) {
         g_overflow = true;
+        changed = true;
       } else {
         Entry& e = g_entries[slot];
         if (e.epoch != epoch) {
           e = {epoch, key, ancestry, false};
+          changed = true;
           if (ancestry.count) {
             if (g_linkedCount == kMaxLinkedKeys) g_overflow = true;
             else g_linked[g_linkedCount++] = slot;
           }
-        } else if (e.ancestry.node != ancestry.node || e.ancestry.count != ancestry.count ||
-                   !std::equal(ancestry.parents, ancestry.parents + ancestry.count, e.ancestry.parents)) {
+        } else if (!e.ambiguous &&
+                   (e.ancestry.node != ancestry.node || e.ancestry.count != ancestry.count ||
+                    !std::equal(ancestry.parents, ancestry.parents + ancestry.count, e.ancestry.parents))) {
           // A reused key or two observations on opposite sides of a detach cannot prove ownership.
           e.ambiguous = true;
+          changed = true;
         }
       }
     }
+    if (changed) g_groupGen.fetch_add(1, std::memory_order_relaxed);
   }
   ReleaseSRWLockExclusive(&g_lock);
 }
@@ -195,7 +203,11 @@ class RigidTracker {
   static constexpr int kRepickFrames = 90;
   static constexpr double kJoinSpeed = 20.0;               // m/s
   static constexpr double kJumpPos = 0.25, kJumpRot = 0.2;  // m, matrix element (about 11 deg) in one frame
-  uint64_t joins = 0, leaves = 0, skipped = 0, forgotten = 0, recalled = 0, repicks = 0, jumps = 0;
+  // Review 2026-11-29 (4): a key seen for kItemRepickFrames frames without its tracked item (a LOD change swaps the
+  // items, a freed key reused by another model) tracks an item it shows now, from a first pose: its rigid checks run
+  // again (a store released after a LOD change leaves; a reused key that is not rigid leaves).
+  static constexpr int kItemRepickFrames = 10;
+  uint64_t joins = 0, leaves = 0, skipped = 0, forgotten = 0, recalled = 0, repicks = 0, jumps = 0, itemRepicks = 0;
 
   void Reset() { *this = RigidTracker{}; }
   double Radius() const { return radius_; }
@@ -284,7 +296,7 @@ class RigidTracker {
     lastRef_ = F;
     lastRefId_ = refId_[f];
     // Per key: its farthest item from the reference, and its tracked item's pose relative to the reference.
-    for (int i = 0; i < n_; ++i) e_[i].extent = -1, e_[i].hasNow = false;
+    for (int i = 0; i < n_; ++i) e_[i].extent = -1, e_[i].hasNow = false, e_[i].hasAny = false;
     for (int i = 0; i < nOther; ++i) {
       const RigidObs& o = other[i];
       if (!o.key || o.key == root[0].key) continue;
@@ -296,11 +308,22 @@ class RigidTracker {
       }
       e->extent = std::max(e->extent, Dist(o.xf.p, c));
       if (o.id == e->id && !e->hasNow) e->now = Rel(F, o.xf), e->hasNow = true;
+      if (!e->hasAny) e->anyId = o.id, e->anyNow = Rel(F, o.xf), e->hasAny = true;
     }
     for (int i = 0; i < n_; ++i) {
       Entry& e = e_[i];
       if (e.extent < 0) continue;  // not seen this frame
       e.seen = frame;
+      if (e.hasNow) {
+        e.noNow = 0;
+      } else if (e.hasAny && ++e.noNow >= kItemRepickFrames) {
+        e.id = e.anyId;
+        e.now = e.anyNow;
+        e.hasNow = true;
+        e.hasLast = false;
+        e.noNow = 0;
+        ++itemRepicks;
+      }
       const bool inside = e.extent <= radius_;
       const bool hadLast = e.hasLast;
       bool rigid = false;
@@ -312,7 +335,7 @@ class RigidTracker {
       }
       if (!hadLast && e.hasNow) {  // first pose of a key: a recall when it was forgotten while joined, at this pose
         if (Memo* m = FindMemo(e.key)) {
-          if (inside && !e.outside && !e.joined && Rigid(m->rel, e.now)) {
+          if (inside && !e.outside && !e.joined && m->id == e.id && Rigid(m->rel, e.now)) {
             e.joined = true;
             e.streak = kJoinFrames;
             e.recalledAt = frame;
@@ -390,6 +413,10 @@ class RigidTracker {
     int streak = 0, misses = 0;
     double extent = -1;
     uint64_t recalledAt = 0;
+    int noNow = 0;           // consecutive seen frames without the tracked item
+    uint64_t anyId = 0;      // this frame: the first item seen of the key, and its pose
+    RigidXf anyNow;
+    bool hasAny = false;
   };
   struct Memo {  // a joined key forgotten while unseen: its tracked item's last pose relative to the reference
     const void* key = nullptr;
