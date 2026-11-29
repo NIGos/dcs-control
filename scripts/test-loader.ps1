@@ -12,6 +12,14 @@ $smokeRoot=Join-Path $workspaceRoot 'artifacts/native/loader-smoke'
 if($LASTEXITCODE -ne 0){throw 'Smoke configuration failed.'}
 & $wrapper cmake --build $smokeRoot --parallel (Get-BuildJobs)
 if($LASTEXITCODE -ne 0){throw 'Smoke build failed.'}
+# DCS's OpenXR loader opens only plain ASCII layer folders (src/DcsVr.Core/LayerLocation.cs): the loader's own path code
+# on ASCII, é, Polish and CJK folders, in both of its build modes. Fails when that behaviour changes either way.
+$pathRoot=Join-Path $smokeRoot 'loader-path'
+foreach($probe in 'loader_path_probe.exe','loader_path_probe_win32.exe'){
+    if(Test-Path -LiteralPath $pathRoot){Remove-Item -LiteralPath $pathRoot -Recurse -Force}
+    & (Join-Path $smokeRoot $probe) --self-test $pathRoot
+    if($LASTEXITCODE -ne 0){throw "Loader path probe failed: $probe"}
+}
 $fixtureRoot=Join-Path $smokeRoot 'fixture'
 New-Item -ItemType Directory -Path "$fixtureRoot/layers","$fixtureRoot/appdata" -Force | Out-Null
 @{file_format_version='1.0.0';runtime=@{library_path=(Join-Path $smokeRoot 'fixture_runtime.dll')}} | ConvertTo-Json | Set-Content -LiteralPath "$fixtureRoot/runtime.json" -Encoding ascii
