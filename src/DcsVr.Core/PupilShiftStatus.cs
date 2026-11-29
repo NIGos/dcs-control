@@ -97,12 +97,29 @@ public sealed record PupilShiftStatus(string State, string Summary, bool Live, s
     /// <summary>The deployed layer's folder of an applied profile.</summary>
     public static string Folder(string managedRoot, string profileId) => PathPolicy.UnderRoot(managedRoot, "profiles/" + profileId + "/" + FolderName);
 
+    /// <summary>The layer's log of the latest DCS start in <paramref name="folder"/>: PupilShift.log, or
+    /// PupilShift.&lt;pid&gt;.log written by a DCS started while an earlier one still held PupilShift.log, whichever was
+    /// written last (the engine's DcsQvCull.&lt;pid&gt;.log rule).</summary>
+    public static string LogFile(string folder)
+    {
+        var log = Path.Combine(folder, LogName);
+        try
+        {
+            if (!Directory.Exists(folder)) return log;
+            var newest = new DirectoryInfo(folder).EnumerateFiles("PupilShift.*.log")
+                .Where(f => Regex.IsMatch(f.Name, @"^PupilShift\.[0-9]+\.log$", RegexOptions.CultureInvariant))
+                .Append(new FileInfo(log)).Where(f => f.Exists).MaxBy(f => f.LastWriteTimeUtc);
+            return newest?.FullName ?? log;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return log; }
+    }
+
     /// <summary>Reads the layer's log in <paramref name="folder"/> (null: no applied profile with pupil shift).</summary>
     public static PupilShiftStatus Read(string? folder, bool dcsRunning)
     {
         if (folder is null || !File.Exists(Path.Combine(folder, LayerDll)))
             return new("not-installed", "Not installed. Launch DCS installs it with a profile that uses it.", false, null, null, null, null, null, 0, 0, 0, null, null, []);
-        var log = Path.Combine(folder, LogName);
+        var log = LogFile(folder);
         if (!File.Exists(log))
             return new("waiting", dcsRunning ? "Installed. DCS has not started VR yet." : "Installed. It reports here once DCS starts VR.", false, null, null, null, null, null, 0, 0, 0, null, null, []);
         string[] lines;

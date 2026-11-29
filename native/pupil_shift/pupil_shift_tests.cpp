@@ -7,12 +7,19 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include "perception_shm.h"
 #include "predictive_depth.hpp"
 #include "pupil_math.hpp"
 #include "pvr_gaze.hpp"
+#include "settings_io.hpp"
 
 using namespace pupil_shift;
 
@@ -1129,6 +1136,173 @@ static void agl_gate_tests() {
     check(s.update(100, false, 0, std::nanf("")), "agl stale: a NaN dt does not count (still closed)");
 }
 
+// ---- File I/O off the render thread (settings_io.hpp, blind-spot audit 2026-11-29 B1/C6) ----------------------------
+static void settings_io_tests() {
+    using namespace pupil_shift::io;
+    // A fake PupilShift.ini: a map of section/key -> value and a write time; every call is counted with its thread.
+    struct FakeIni {
+        std::mutex m;
+        std::map<std::wstring, std::wstring> values;
+        ULONGLONG time{1};
+        unsigned stats{}, gets{}, frame_thread_calls{};
+        DWORD frame_thread{};
+    } ini;
+    const auto on_call = [&ini]() { if (GetCurrentThreadId() == ini.frame_thread) ++ini.frame_thread_calls; };
+    SettingsWatcher w(
+        [&](FILETIME& t) {
+            std::lock_guard l(ini.m);
+            on_call();
+            ++ini.stats;
+            t.dwLowDateTime = static_cast<DWORD>(ini.time);
+            t.dwHighDateTime = static_cast<DWORD>(ini.time >> 32);
+            return true;
+        },
+        [&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback, wchar_t* out, unsigned size) {
+            std::lock_guard l(ini.m);
+            on_call();
+            ++ini.gets;
+            const auto it = ini.values.find(std::wstring(section) + L"/" + key);
+            wcsncpy_s(out, size, it == ini.values.end() ? fallback : it->second.c_str(), _TRUNCATE);
+        });
+    ini.frame_thread = GetCurrentThreadId();
+    // The parse: the defaults, and a few keys.
+    {
+        std::lock_guard l(ini.m);
+        ini.values[L"PupilShift/EyeRadiusMm"] = L"12";
+        ini.values[L"DepthBoost/Enabled"] = L"1";
+        ini.values[L"DepthBoost/Toggle"] = L"121:6";
+        ini.values[L"DepthBoost/Transition"] = L"predictive";
+    }
+    std::optional<LoadedSettings> first;
+    std::thread([&] { first = w.load_now(); }).join();  // instance creation: not the frame thread
+    check(first.has_value() && std::fabs(first->s.eye_radius - 0.012f) < 1e-6f && first->d.enabled && first->depth_key.ok &&
+          first->depth_key.vk == 121 && first->depth_key.mods == 6 && !first->pupil_key.ok &&
+          first->transition == predictive::Transition::predictive && first->d.mode == DepthMode::realistic &&
+          std::fabs(first->d.max_scale - 1.25f) < 1e-6f, "settings io: parse", first ? first->s.eye_radius : 0, 0.012);
+    // The frame thread takes nothing while the worker has not published, and never calls the file.
+    LoadedSettings taken;
+    check(!w.try_take(taken), "settings io: nothing pending after load_now");
+    // An unchanged file: the worker's check publishes nothing.
+    std::thread([&] { check(!w.check(), "settings io: unchanged file, nothing published"); }).join();
+    check(!w.try_take(taken), "settings io: unchanged file, nothing taken");
+    // The ini changes: the worker parses and publishes; the frame thread takes it on its next frame, whole.
+    {
+        std::lock_guard l(ini.m);
+        ini.values[L"PupilShift/EyeRadiusMm"] = L"9";
+        ini.values[L"DepthBoost/Enabled"] = L"0";
+        ++ini.time;
+    }
+    std::thread([&] { check(w.check(), "settings io: changed file published"); }).join();
+    check(w.pending(), "settings io: pending until a frame takes it");
+    check(w.try_take(taken) && std::fabs(taken.s.eye_radius - 0.009f) < 1e-6f && !taken.d.enabled, "settings io: the frame takes the new settings", taken.s.eye_radius, 0.009);
+    check(!w.pending() && !w.try_take(taken), "settings io: taken once");
+    // Two changes before a frame: the newest wins.
+    for (int k : {7, 8}) {
+        { std::lock_guard l(ini.m); ini.values[L"PupilShift/EyeRadiusMm"] = std::to_wstring(k); ++ini.time; }
+        std::thread([&] { w.check(); }).join();
+    }
+    check(w.try_take(taken) && std::fabs(taken.s.eye_radius - 0.008f) < 1e-6f, "settings io: the newest file wins", taken.s.eye_radius, 0.008);
+    // A worker holding the pending slot: the frame does not wait, it takes it on a later frame.
+    {
+        { std::lock_guard l(ini.m); ini.values[L"PupilShift/EyeRadiusMm"] = L"11"; ++ini.time; }
+        std::thread([&] { w.check(); }).join();
+        // Frames while the worker runs checks in a loop on its own thread: the frame thread never calls the file.
+        std::atomic<bool> stop{};
+        std::thread worker([&] { while (!stop) { w.check(); Sleep(0); } });
+        unsigned applied = 0;
+        bool changed = false;
+        const ULONGLONG start = GetTickCount64();
+        while (applied < 2 && GetTickCount64() - start < 5000) {
+            if (w.try_take(taken)) ++applied;
+            if (applied == 1 && !changed) {  // the next change while the worker keeps checking
+                changed = true;
+                std::lock_guard l(ini.m);
+                ini.values[L"PupilShift/EyeRadiusMm"] = L"13";
+                ++ini.time;
+            }
+        }
+        stop = true;
+        worker.join();
+        check(applied == 2 && std::fabs(taken.s.eye_radius - 0.013f) < 1e-6f, "settings io: both changes reach a frame, in order", applied, 2);
+    }
+    check(ini.frame_thread_calls == 0, "settings io: the frame thread made no file call", ini.frame_thread_calls, 0);
+    check(ini.gets > 0 && ini.stats > 0, "settings io: the worker read the file", ini.gets, ini.stats);
+
+    // The log queue: lines keep their order (per thread, and across threads as pushed); write drains everything.
+    {
+        LogQueue q;
+        wchar_t dir[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, dir);
+        const std::wstring path = std::wstring(dir) + L"pupil_shift_logqueue_" + std::to_wstring(GetCurrentProcessId()) + L".txt";
+        FILE* f = _wfsopen(path.c_str(), L"w", _SH_DENYWR);
+        check(f != nullptr, "log queue: temp file");
+        if (f) {
+            constexpr int threads = 4, lines = 2000;
+            std::atomic<bool> stop{};
+            std::thread writer([&] { while (!stop) { q.write(f); Sleep(0); } });  // the worker, draining meanwhile
+            std::vector<std::thread> pushers;
+            for (int t = 0; t < threads; ++t)
+                pushers.emplace_back([&q, t] { for (int i = 0; i < lines; ++i) q.push("t" + std::to_string(t) + " " + std::to_string(i) + "\n"); });
+            for (auto& p : pushers) p.join();
+            q.push("last\n");
+            stop = true;
+            writer.join();
+            q.write(f);  // the shutdown flush
+            check(q.size() == 0, "log queue: empty after the shutdown write");
+            std::fclose(f);
+            FILE* r = _wfsopen(path.c_str(), L"r", _SH_DENYNO);
+            int next[threads]{};
+            bool ordered = true;
+            int total = 0;
+            std::string last;
+            char buf[64];
+            while (r && std::fgets(buf, sizeof buf, r)) {
+                last = buf;
+                int t = -1, i = -1;
+                if (sscanf_s(buf, "t%d %d", &t, &i) == 2 && t >= 0 && t < threads) { ordered = ordered && i == next[t]; next[t] = i + 1; ++total; }
+            }
+            if (r) std::fclose(r);
+            DeleteFileW(path.c_str());
+            check(ordered && total == threads * lines, "log queue: every line once, in order per thread", total, threads * lines);
+            check(last == "last\n", "log queue: the last line pushed is the last one written");
+        }
+        // Without a file the lines are dropped, as before without a log.
+        q.push("x\n");
+        check(q.write(nullptr) == 0 && q.size() == 0, "log queue: no file, dropped");
+        // At process exit with a lock held by a killed thread: no wait.
+        check(q.write_at_exit(nullptr), "log queue: write at exit without contention");
+    }
+
+    // PupilShift.log held by another process (an earlier DCS): this session writes PupilShift.<pid>.log; old fallback
+    // logs are pruned (the newest kept).
+    {
+        wchar_t tmp[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, tmp);
+        const std::wstring dir = std::wstring(tmp) + L"pupil_shift_logtest_" + std::to_wstring(GetCurrentProcessId()) + L"\\";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        std::wstring used;
+        FILE* a = open_log(dir, 111, used);
+        check(a && used == dir + L"PupilShift.log", "log open: PupilShift.log when free");
+        std::wstring used_b;
+        FILE* b = open_log(dir, 222, used_b);  // a second "DCS" while the first holds it
+        check(b && used_b == dir + L"PupilShift.222.log", "log open: PupilShift.<pid>.log when held");
+        if (a) std::fclose(a);
+        if (b) std::fclose(b);
+        for (const wchar_t* n : {L"PupilShift.100.log", L"PupilShift.200.log", L"PupilShift.333.log", L"PupilShift.x.log"}) {
+            FILE* f = _wfsopen((dir + n).c_str(), L"w", _SH_DENYNO);
+            if (f) std::fclose(f);
+            Sleep(20);
+        }
+        // Own pid 333 but this session opened PupilShift.log: 333 is stale (pid reuse) and goes, the newest other kept.
+        const int removed = prune_pid_logs(dir, dir + L"PupilShift.log", 333);
+        const auto exists = [&](const wchar_t* n) { return GetFileAttributesW((dir + n).c_str()) != INVALID_FILE_ATTRIBUTES; };
+        check(removed == 3 && !exists(L"PupilShift.100.log") && !exists(L"PupilShift.222.log") && !exists(L"PupilShift.333.log") &&
+              exists(L"PupilShift.200.log") && exists(L"PupilShift.x.log") && exists(L"PupilShift.log"), "log prune: the newest pid log kept", removed, 3);
+        for (const wchar_t* n : {L"PupilShift.200.log", L"PupilShift.x.log", L"PupilShift.log"}) DeleteFileW((dir + n).c_str());
+        RemoveDirectoryW(dir.c_str());
+    }
+}
+
 int main() {
     // GazeOut: written for Depth boost, SimulateGaze or PublishGaze (Visual realism without Depth boost), never otherwise.
     check(!gaze_out_wanted(false, false, false), "no GazeOut with all three off");
@@ -1374,6 +1548,7 @@ int main() {
     depth_boost_tests();
     agl_gate_tests();
     stereo_ack_tests();
+    settings_io_tests();
     fixation_depth_tests();
     gaze_source_tests();
     predictive_tests();

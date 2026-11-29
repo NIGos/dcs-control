@@ -2300,6 +2300,14 @@ void hp_rewrite_ini(const HpRun& r, int publish) { std::ofstream ini(r.folder / 
 std::string hp_finish(HpRun& r) {
     CHECK(r.layer.destroy_session(kSession) == XR_SUCCESS, "head pose: xrDestroySession", 0, 0, -1);
     CHECK(r.layer.destroy_instance(r.layer.instance) == XR_SUCCESS, "head pose: xrDestroyInstance", 0, 0, -1);
+    {
+        // The last xrDestroyInstance flushes the queued log (the DLL is still loaded, its file still open): the
+        // worker's last line is already there, and it is the last line.
+        std::ifstream log(r.folder / "PupilShift.log");
+        const std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+        const auto at = text.rfind("io: worker stopped, log flushed\n");
+        CHECK(at != std::string::npos && at + 32 == text.size(), "head pose: xrDestroyInstance flushes the log", static_cast<double>(text.size()), 0, -1);
+    }
     FreeLibrary(r.layer.module);
     std::ifstream log(r.folder / "PupilShift.log");
     return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
@@ -2311,7 +2319,15 @@ XrResult hp_locate(const HpRun& r, XrTime t, std::array<XrView, 4>& views, std::
     info.space = kBaseSpace;
     XrViewState state{XR_TYPE_VIEW_STATE};
     for (auto& v : views) v = {XR_TYPE_VIEW};
-    return r.layer.locate(kSession, &info, &state, 4, &n, views.data());
+    const XrResult result = r.layer.locate(kSession, &info, &state, 4, &n, views.data());
+    // The layer checks PupilShift.ini on its I/O worker when a frame asks (every 90th): wait for that check, so the
+    // frame that takes its result is the same on every run (the next one).
+    using Pending = int (*)();
+    if (const auto pending = reinterpret_cast<Pending>(GetProcAddress(r.layer.module, "PupilShift_SettingsCheckPending"))) {
+        const ULONGLONG start = GetTickCount64();
+        while (pending() && GetTickCount64() - start < 2000) Sleep(0);
+    }
+    return result;
 }
 // The block as a reader in the DCS process sees it, opened only if it exists (never created here).
 struct HpView {
@@ -2504,8 +2520,9 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
         }
     }
 
-    // Live: Publish=0 at instance creation, 1 from frame 100, 0 again from frame 400. The layer reads the ini every 90th
-    // xrLocateViews, publishing before it: entries for frames 180..449, then none. No time extension (0 at creation).
+    // Live: Publish=0 at instance creation, 1 from frame 100, 0 again from frame 400. Every 90th xrLocateViews asks the
+    // layer's I/O worker to check the ini; the next xrLocateViews takes the result, publishing before it: entries for
+    // frames 181..450, then none (blind-spot audit B1: no file call on the frame thread). No time extension.
     {
         fake = Fake{};
         fake.pose = pose_slow;
@@ -2521,7 +2538,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
                 if (i == 400) hp_rewrite_ini(r, 0);
                 hp_locate(r, t0 + (i + 1) * frame_ns, views, n);
                 if (!v.block) {
-                    if (v.open(r.suffix) && i < 179) early = true;
+                    if (v.open(r.suffix) && i < 180) early = true;
                     if (!v.block) continue;
                 }
                 if (v.block->writeCount != seen) {
@@ -2531,7 +2548,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
                 }
             }
             std::printf("head_pose_live: published at frames %d..%d (%llu entries)\n", first, last, static_cast<unsigned long long>(seen));
-            CHECK(!early && first == 180 && last == 449 && seen == 270, "live: publishing follows the ini (frames 180..449)", first, last, -1);
+            CHECK(!early && first == 181 && last == 450 && seen == 270, "live: publishing follows the ini on the frame after the worker's check (frames 181..450)", first, last, -1);
             if (v.block) CHECK(v.block->ring[(seen - 1) % hp::kRing].qpcDisplay == 0, "live: no display time in QPC (Publish was 0 at creation)", 0, 0, -1);
             CHECK(!time_enabled(), "live: no time extension added", 0, 0, -1);
             const std::string log = hp_finish(r);

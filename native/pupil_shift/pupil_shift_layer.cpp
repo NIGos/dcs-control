@@ -36,6 +36,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -47,6 +48,7 @@
 #include "pupil_math.hpp"
 #include "predictive_depth.hpp"
 #include "pvr_gaze.hpp"
+#include "settings_io.hpp"
 
 namespace {
 
@@ -87,7 +89,6 @@ std::mutex mutex;
 std::wstring module_dir;
 Settings settings;
 DepthBoostSettings depth_settings;
-FILETIME ini_time{};
 unsigned reload_counter{};
 // An in-flight switch, Toggle=virtual-key:modifiers (1 Ctrl, 2 Alt, 4 Shift; 0:0 off), the same format as DCS
 // Control's other in-flight keys. [PupilShift] Toggle (default Ctrl+Shift+F10) switches the pupil correction,
@@ -222,16 +223,38 @@ bool have_last_focus{};
 std::array<Vec3, 2> last_qv{};
 bool have_last_qv{};
 
+// Log lines (blind-spot audit 2026-11-29, B1): formatted with their time here, written in call order by the I/O worker
+// (settings_io.hpp LogQueue), so a thread that logs (xrLocateViews under the main lock among them) never writes or
+// flushes the file. Without the worker (before the first instance, after the last one) a line is written at once,
+// after everything queued before it.
+io::LogQueue log_queue;
+std::atomic<bool> log_async{};
 void log(const char* format, ...) {
     if (!log_file) return;
     SYSTEMTIME t; GetLocalTime(&t);
-    std::fprintf(log_file, "%02u:%02u:%02u.%03u ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    char stack[512];
+    const int head = std::snprintf(stack, sizeof stack, "%02u:%02u:%02u.%03u ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     va_list args; va_start(args, format);
-    std::vfprintf(log_file, format, args);
+    va_list copy; va_copy(copy, args);
+    const int body = std::vsnprintf(stack + head, sizeof stack - head, format, args);
     va_end(args);
-    std::fflush(log_file);
+    std::string line;
+    if (body < 0) {
+        line.assign(stack, static_cast<std::size_t>(head));
+    } else if (static_cast<std::size_t>(body) < sizeof stack - head) {
+        line.assign(stack, static_cast<std::size_t>(head + body));
+    } else {
+        line.assign(stack, static_cast<std::size_t>(head));
+        line.resize(static_cast<std::size_t>(head + body) + 1);
+        std::vsnprintf(line.data() + head, static_cast<std::size_t>(body) + 1, format, copy);
+        line.resize(static_cast<std::size_t>(head + body));
+    }
+    va_end(copy);
+    log_queue.push(std::move(line));
+    if (!log_async.load(std::memory_order_acquire)) log_queue.write(log_file);
 }
 
+// Instance creation only (never a frame): a single key read at once.
 float ini_float(const wchar_t* key, float fallback, const std::wstring& path, const wchar_t* section = L"PupilShift") {
     wchar_t text[64]{};
     GetPrivateProfileStringW(section, key, L"", text, 64, path.c_str());
@@ -241,44 +264,33 @@ float ini_float(const wchar_t* key, float fallback, const std::wstring& path, co
     return end != text && std::isfinite(value) ? value : fallback;
 }
 
-// "virtual-key:modifiers"; false (keeps the previous key) for anything else.
-bool ini_hotkey(const std::wstring& path, const wchar_t* section, int& vk, int& mods, const wchar_t* name = L"Toggle") {
-    wchar_t text[32]{};
-    GetPrivateProfileStringW(section, name, L"", text, 32, path.c_str());
-    int v{}, m{};
-    if (!text[0] || swscanf_s(text, L"%d:%d", &v, &m) != 2 || v < 0 || v > 0xFE || m < 0 || m > 7) return false;
-    vk = v; mods = m;
-    return true;
-}
+// PupilShift.ini, checked and parsed off the render thread (settings_io.hpp): the I/O worker stats the file when a frame
+// asks (about once a second at 90 Hz, as before) and parses it when it changed; the next xrLocateViews takes the whole
+// result at once (apply_settings_locked), so the settings still change together on one frame.
+io::SettingsWatcher ini_watcher(
+    [](FILETIME& time) {
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (!GetFileAttributesExW((module_dir + L"PupilShift.ini").c_str(), GetFileExInfoStandard, &data)) return false;
+        time = data.ftLastWriteTime;
+        return true;
+    },
+    [](const wchar_t* section, const wchar_t* key, const wchar_t* fallback, wchar_t* out, unsigned size) {
+        GetPrivateProfileStringW(section, key, fallback, out, size, (module_dir + L"PupilShift.ini").c_str());
+    });
 
-// Re-reads PupilShift.ini when it changes (checked about once a second at 90 Hz).
-void reload_settings_locked(bool force) {
-    if (!force && ++reload_counter % 90 != 0) return;
-    const std::wstring path = module_dir + L"PupilShift.ini";
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return;
-    if (!force && CompareFileTime(&data.ftLastWriteTime, &ini_time) == 0) return;
-    ini_time = data.ftLastWriteTime;
-    for (auto [key, section] : {std::pair{&pupil_key, L"PupilShift"}, std::pair{&depth_key, L"DepthBoost"}})
-        if (!ini_hotkey(path, section, key->vk, key->mods)) { key->vk = key->default_vk; key->mods = key->default_mods; }
-    if (!ini_hotkey(path, L"DepthBoost", transition_key.vk, transition_key.mods, L"TransitionToggle")) {
-        transition_key.vk = transition_key.default_vk; transition_key.mods = transition_key.default_mods;
-    }
-    Settings s;
-    s.enabled = ini_float(L"Enabled", 1, path) != 0;
-    s.eye_radius = std::clamp(ini_float(L"EyeRadiusMm", 10.5f, path), 0.0f, 30.0f) / 1000.0f;
-    s.virtual_image = std::clamp(ini_float(L"VirtualImageM", 1.5f, path), 0.2f, 100.0f);
-    s.max_gaze_deg = std::clamp(ini_float(L"MaxGazeDeg", 35.0f, path), 0.0f, 60.0f);
-    s.smooth_s = std::clamp(ini_float(L"SmoothMs", 250.0f, path), 0.0f, 1000.0f) / 1000.0f;
-    const float ipd_mm = ini_float(L"Ipd", 0, path);
-    s.ipd = ipd_mm >= 40 && ipd_mm <= 90 ? ipd_mm / 1000.0f : 0;
-    s.simulate_x_deg = std::clamp(ini_float(L"SimulateGazeXDeg", 0, path), -60.0f, 60.0f);
-    s.simulate_y_deg = std::clamp(ini_float(L"SimulateGazeYDeg", 0, path), -60.0f, 60.0f);
-    s.simulate = ini_float(L"SimulateGaze", 0, path) != 0;
-    s.publish_gaze = ini_float(L"PublishGaze", 0, path) != 0;
+// Applies one read of PupilShift.ini (under the main lock): everything of it on the same frame.
+void apply_settings_locked(const io::LoadedSettings& loaded) {
+    const auto key = [](Hotkey& k, const io::KeySetting& v) {
+        k.vk = v.ok ? v.vk : k.default_vk;
+        k.mods = v.ok ? v.mods : k.default_mods;
+    };
+    key(pupil_key, loaded.pupil_key);
+    key(depth_key, loaded.depth_key);
+    key(transition_key, loaded.transition_key);
+    const Settings& s = loaded.s;
     settings = s;
     {
-        const bool head_pose = ini_float(L"Publish", 0, path, L"HeadPose") != 0;
+        const bool head_pose = loaded.head_pose;
         if (head_pose_ini >= 0 && head_pose_ini != (head_pose ? 1 : 0))
             log("head pose: %s (PupilShift.ini [HeadPose] Publish=%d, Live)\n", head_pose ? "publishing" : "off", head_pose ? 1 : 0);
         head_pose_ini = head_pose ? 1 : 0;
@@ -287,53 +299,21 @@ void reload_settings_locked(bool force) {
     log("settings: enabled=%d eye_radius=%.1fmm virtual_image=%.2fm max_gaze=%.0fdeg simulate=%d (%.1f, %.1f) toggle=%d:%d ipd=%.1fmm publish_gaze=%d\n",
         s.enabled, s.eye_radius * 1000, s.virtual_image, s.max_gaze_deg, s.simulate, s.simulate_x_deg, s.simulate_y_deg,
         pupil_key.vk, pupil_key.mods, s.ipd * 1000, s.publish_gaze ? 1 : 0);
-    // [DepthBoost]: off unless Enabled=1. The ranges are the app's; the layer clamps them again.
-    DepthBoostSettings d;
-    d.enabled = ini_float(L"Enabled", 0, path, L"DepthBoost") != 0;
-    // Mode: realistic (default) or enhanced; each has its own curve and MaxScale range (pupil_math.hpp, DepthMode).
-    wchar_t mode[32]{};
-    GetPrivateProfileStringW(L"DepthBoost", L"Mode", L"realistic", mode, 32, path.c_str());
-    d.mode = _wcsicmp(mode, L"enhanced") == 0 ? DepthMode::enhanced : DepthMode::realistic;
-    const DepthModeLimits limits = depth_mode_limits(d.mode);
-    d.max_scale = std::clamp(ini_float(L"MaxScale", limits.max_default, path, L"DepthBoost"), limits.max_min, limits.max_max);
-    d.far_start_m = std::clamp(ini_float(L"FarStartM", limits.far_start_m, path, L"DepthBoost"), 1.0f, 5000.0f);
-    d.far_full_m = std::clamp(ini_float(L"FarFullM", limits.far_full_m, path, L"DepthBoost"), d.far_start_m * 1.1f, 20000.0f);
-    pvr_wanted_setting = ini_float(L"PimaxPvrGaze", 1, path, L"DepthBoost") != 0;
-    depth_trace = ini_float(L"Trace", 0, path, L"DepthBoost") != 0;
-    d.near_m = std::clamp(ini_float(L"NearM", 1.5f, path, L"DepthBoost"), 0.5f, 5.0f);
-    d.up_mm_per_s = std::clamp(ini_float(L"UpMmPerS", 5.0f, path, L"DepthBoost"), 0.5f, 20.0f);
-    d.down_mm_per_s = std::clamp(ini_float(L"DownMmPerS", 40.0f, path, L"DepthBoost"), 5.0f, 100.0f);
-    d.saccade_step_mm = std::clamp(ini_float(L"SaccadeStepMm", 4.0f, path, L"DepthBoost"), 0.0f, 10.0f);
-    // Stepped (default): the scale changes in steps during saccades, at most DriftMmPerS while fixating
-    // (DepthBoostController::step_stepped). Stepped=0 keeps the earlier ramps (UpMmPerS / DownMmPerS during fixations).
-    d.stepped = ini_float(L"Stepped", 1, path, L"DepthBoost") != 0;
-    d.fixation_drift_mm_per_s = std::clamp(ini_float(L"DriftMmPerS", 0.5f, path, L"DepthBoost"), 0.0f, 5.0f);
-    d.step_down_mm = std::clamp(ini_float(L"StepDownMm", 8.0f, path, L"DepthBoost"), 0.0f, 40.0f);
-    d.full_near_return = ini_float(L"FullNearReturn", 1, path, L"DepthBoost") != 0;
-    // With the engine's dual camera acknowledged: the one world scale is approached at this rate, both ways.
-    dual_camera_mm_per_s = std::clamp(ini_float(L"DualCameraMmPerS", 20.0f, path, L"DepthBoost"), 2.0f, 60.0f);
-    depth_legacy = ini_float(L"Legacy", 0, path, L"DepthBoost") != 0;
-    min_agl_m = std::clamp(ini_float(L"MinAglM", 0.0f, path, L"DepthBoost"), 0.0f, 3000.0f);
-    d.near_return_mm_per_s = std::clamp(ini_float(L"NearReturnMmPerS", 80.0f, path, L"DepthBoost"), 5.0f, 400.0f);
-    d.recover_ms = std::clamp(ini_float(L"RecoverMs", 800.0f, path, L"DepthBoost"), 200.0f, 3000.0f);
-    d.hold_ms = std::clamp(ini_float(L"HoldMs", 500.0f, path, L"DepthBoost"), 0.0f, 2000.0f);
+    const DepthBoostSettings& d = loaded.d;
+    pvr_wanted_setting = loaded.pvr_wanted_setting;
+    depth_trace = loaded.depth_trace;
+    dual_camera_mm_per_s = loaded.dual_camera_mm_per_s;
+    depth_legacy = loaded.depth_legacy;
+    min_agl_m = loaded.min_agl_m;
     depth_settings = d;
     // Each eye's own gaze from Pimax's PVR whenever a gaze is published (Depth boost, or PublishGaze for Visual realism
     // without it: perception audit 2026-11-28 item 4), not only with Depth boost.
     pvr_wanted.store(pvr_wanted_setting && gaze_out_wanted(d.enabled, settings.simulate, settings.publish_gaze));
-    // The transition (predictive_depth.hpp): gradual (default) or predictive; a changed value replaces the in-flight
-    // key's choice.
-    wchar_t transition[32]{};
-    GetPrivateProfileStringW(L"DepthBoost", L"Transition", L"gradual", transition, 32, path.c_str());
-    const auto t = _wcsicmp(transition, L"predictive") == 0 ? predictive::Transition::predictive : predictive::Transition::gradual;
+    // A changed Transition replaces the in-flight key's choice.
+    const auto t = loaded.transition;
     if (t != ini_transition) transition_override = -1;
     ini_transition = t;
-    predictive::Settings ps;
-    ps.min_amplitude_deg = std::clamp(ini_float(L"PredictMinDeg", 8.0f, path, L"DepthBoost"), 3.0f, 30.0f);
-    ps.max_step_mm = std::clamp(ini_float(L"PredictMaxStepMm", 12.0f, path, L"DepthBoost"), 0.0f, 20.0f);
-    ps.disparity_deg = std::clamp(ini_float(L"PredictDisparityDeg", 0.4f, path, L"DepthBoost"), 0.05f, 2.0f);
-    ps.lead_frames = std::clamp(ini_float(L"PredictLeadFrames", 0.5f, path, L"DepthBoost"), 0.0f, 3.0f);
-    ps.poll_hz = static_cast<unsigned>(std::clamp(ini_float(L"PredictPollHz", 500.0f, path, L"DepthBoost"), 100.0f, 1000.0f));
+    const predictive::Settings& ps = loaded.ps;
     predict_settings = ps;
     predict_poll_hz.store(ps.poll_hz);
     log("depth steps: stepped=%d step up %.1f mm, step down %.1f mm per saccade, %.2f mm/s while fixating; cockpit return %s\n",
@@ -345,6 +325,85 @@ void reload_settings_locked(bool force) {
         d.saccade_step_mm, d.recover_ms, d.hold_ms, pvr_wanted_setting ? 1 : 0, depth_key.vk, depth_key.mods,
         predictive::transition_name(transition_override >= 0 ? static_cast<predictive::Transition>(transition_override) : t), transition_key.vk, transition_key.mods, ps.min_amplitude_deg, ps.max_step_mm, ps.disparity_deg,
         ps.lead_frames, ps.poll_hz);
+}
+
+// ---- The I/O worker ------------------------------------------------------------------------------------------------
+// One small thread from the first instance to the last one's xrDestroyInstance: writes the queued log lines (every 50 ms,
+// one flush per batch) and checks PupilShift.ini when a frame asks. It holds a reference to this DLL and drops it as it
+// ends, so the loader unloading the layer cannot remove its code first.
+HANDLE io_thread{};
+HANDLE io_wake{};
+std::atomic<bool> io_run{};
+std::atomic<unsigned> checks_requested{}, checks_done{};
+
+DWORD WINAPI io_main(LPVOID) {
+    while (io_run.load(std::memory_order_acquire)) {
+        WaitForSingleObject(io_wake, 50);
+        const unsigned wanted = checks_requested.load(std::memory_order_acquire);
+        if (wanted != checks_done.load(std::memory_order_relaxed)) {
+            ini_watcher.check();
+            checks_done.store(wanted, std::memory_order_release);
+        }
+        log_queue.write(log_file);
+    }
+    HMODULE module{};
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&io_main), &module);
+    FreeLibraryAndExitThread(module, 0);
+}
+
+void io_start() {
+    if (io_thread) return;
+    if (!io_wake) io_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HMODULE self{};
+    if (!io_wake || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&io_main), &self)) {
+        log("io: the I/O worker could not start (%lu): the ini is checked and the log written on the frame thread\n", GetLastError());
+        return;
+    }
+    checks_done.store(checks_requested.load());
+    io_run.store(true, std::memory_order_release);
+    io_thread = CreateThread(nullptr, 0, io_main, nullptr, 0, nullptr);
+    if (!io_thread) {
+        io_run.store(false);
+        FreeLibrary(self);
+        log("io: the I/O worker could not start (%lu): the ini is checked and the log written on the frame thread\n", GetLastError());
+        return;
+    }
+    SetThreadPriority(io_thread, THREAD_PRIORITY_BELOW_NORMAL);
+    log_async.store(true, std::memory_order_release);
+}
+
+// The last xrDestroyInstance: the worker ends and everything queued is written (the log is complete at this point).
+void io_stop() {
+    if (!io_thread) return;
+    log("io: worker stopped, log flushed\n");
+    log_async.store(false, std::memory_order_release);
+    io_run.store(false, std::memory_order_release);
+    SetEvent(io_wake);
+    if (WaitForSingleObject(io_thread, 2000) == WAIT_OBJECT_0) {
+        CloseHandle(io_thread);
+        io_thread = nullptr;
+    }
+    // A worker stuck in a file call keeps its handle (no second one starts); the lines are written here either way.
+    log_queue.write(log_file);
+}
+
+// xrLocateViews, under the main lock: takes what the worker parsed, and asks for the next check every 90th call. No
+// file call here; without a worker (it could not start) the check runs here as before. New settings start with a new
+// display time only: DCS may locate one display time twice, and both calls must see the same settings.
+XrTime settings_time{};  // the newest display time settings were taken for (reset with each instance)
+void take_settings_locked(XrTime display_time) {
+    io::LoadedSettings loaded;
+    const bool new_time = display_time > settings_time;
+    if (new_time) settings_time = display_time;
+    if (new_time && ini_watcher.try_take(loaded)) apply_settings_locked(loaded);
+    if (++reload_counter % 90 != 0) return;
+    if (io_thread && io_run.load(std::memory_order_relaxed)) {
+        checks_requested.fetch_add(1, std::memory_order_release);
+        SetEvent(io_wake);
+    } else if (new_time && ini_watcher.check() && ini_watcher.try_take(loaded)) {
+        apply_settings_locked(loaded);
+    }
 }
 
 // The transition selected: the in-flight key's choice, else the ini's.
@@ -1969,6 +2028,7 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_DestroyInstance(XrInstance instance) {
         std::lock_guard lock(eye_mutex);
         if (instance == eye_state.instance) eye_state = EyeGazeState{};  // the action set goes with the instance
     }
+    if (live_instances.load() == 0) io_stop();  // the worker goes with the last instance; the log is flushed
     {
         // The VIEW space goes with the instance; the next instance's display times start over. The block stays.
         std::lock_guard lock(head_mutex);
@@ -2023,7 +2083,8 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_SyncActions(XrSession session, const XrActio
         if (info && session == eye_state.session && eye_state.attached && !eye_state.sync_off) { ours = eye_state.action_set; failures = eye_state.sync_failures; }
     }
     if (ours == XR_NULL_HANDLE) return xrd.sync_actions(session, info);
-    std::vector<XrActiveActionSet> active;
+    thread_local std::vector<XrActiveActionSet> active;  // reused every frame (blind-spot audit B6)
+    active.clear();
     if (info->countActiveActionSets && info->activeActionSets)
         active.assign(info->activeActionSets, info->activeActionSets + info->countActiveActionSets);
     if (std::any_of(active.begin(), active.end(), [ours](const XrActiveActionSet& a) { return a.actionSet == ours; }))
@@ -2135,8 +2196,8 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
     if (new_time && pvr_wanted.load()) pvr_sample = pvr_hook::sample();
 
     std::lock_guard lock(mutex);
-    reload_settings_locked(false);
-    poll_hotkeys_locked();
+    take_settings_locked(info->displayTime);  // no file call: the I/O worker reads PupilShift.ini (blind-spot audit B1)
+    poll_hotkeys_locked();   // GetAsyncKeyState only (a beep runs on its own thread)
     const std::uint32_t n = *count;
     const bool quad = info->viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO && n == 4;
     if (!qv_checked_late) { qv_checked_late = true; if (!qv_gaze_fn.load()) resolve_quad_views_locked(true); }
@@ -2278,29 +2339,36 @@ bool matches(const XrView& a, const XrPosef& pose, const XrFovf& fov) {
 
 XRAPI_ATTR XrResult XRAPI_CALL hook_EndFrame(XrSession session, const XrFrameEndInfo* info) {
     if (info == nullptr || info->layerCount == 0) return next_end_frame(session, info);
-    std::vector<XrCompositionLayerProjection> projections;
-    std::vector<std::vector<XrCompositionLayerProjectionView>> view_copies;
-    std::vector<const XrCompositionLayerBaseHeader*> layers(info->layers, info->layers + info->layerCount);
+    // Reused every frame (blind-spot audit B6): no heap allocation once they have grown. Sized up front, so nothing
+    // reallocates after a pointer into them is handed on.
+    thread_local std::vector<XrCompositionLayerProjection> projections;
+    thread_local std::vector<std::vector<XrCompositionLayerProjectionView>> view_copies;
+    thread_local std::vector<const XrCompositionLayerBaseHeader*> layers;
+    thread_local std::vector<const Frame*> candidates;
+    projections.clear();
+    layers.assign(info->layers, info->layers + info->layerCount);
+    if (view_copies.size() < layers.size()) view_copies.resize(layers.size());
+    std::size_t copies_used{};
     unsigned restored{};
     bool passthrough{};
     {
         std::lock_guard lock(mutex);
         // DCS may locate views more than once for one display time: every shift handed out for it is a candidate.
-        std::vector<const Frame*> candidates;
+        candidates.clear();
         for (auto it = frames.rbegin(); it != frames.rend(); ++it)
             if (it->time == info->displayTime) candidates.push_back(&*it);
         passthrough = candidates.empty();
         if (!passthrough) {
         projections.reserve(layers.size());
-        view_copies.reserve(layers.size());
         bool fov_written{};
         for (auto& layer : layers) {
             if (layer == nullptr || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
             const auto* projection = reinterpret_cast<const XrCompositionLayerProjection*>(layer);
-            view_copies.emplace_back(projection->views, projection->views + projection->viewCount);
+            auto& copy = view_copies[copies_used++];
+            copy.assign(projection->views, projection->views + projection->viewCount);
             const Frame* matched[4]{};
             for (std::uint32_t v = 0; v < projection->viewCount; ++v) {
-                auto& view = view_copies.back()[v];
+                auto& view = copy[v];
                 // Only views that still carry what this layer handed out are put back.
                 for (const Frame* frame : candidates) {
                     if (v >= frame->count || !matches(frame->shifted[v], view.pose, view.fov)) continue;
@@ -2317,7 +2385,7 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_EndFrame(XrSession session, const XrFrameEnd
                 write_fov_submitted_locked(info->displayTime, projection->views, projection->viewCount, matched);
             }
             projections.push_back(*projection);
-            projections.back().views = view_copies.back().data();
+            projections.back().views = copy.data();
             layer = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projections.back());
         }
         }
@@ -2479,12 +2547,16 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
                 time_refused ? "no, the runtime refused the extension" : head_pose_at_create ? "no, the runtime does not offer the extension" :
                 "no, Publish was 0 at instance creation";
         }
+        io_start();  // the log and the ini checks off the frame thread from here on
+        // The ini read now (not a frame), whatever its time; applied with the instance's fresh state below.
+        const std::optional<io::LoadedSettings> loaded = ini_watcher.load_now();
         {
             std::lock_guard lock(mutex);
             log("instance created for %s\n", info->applicationInfo.applicationName);
             live_instances.fetch_add(1);
             pvr_sampled_time.store(0);  // XrTime is comparable only within one instance
-            reload_settings_locked(true);
+            if (loaded) apply_settings_locked(*loaded);
+            settings_time = 0;  // XrTime is comparable only within one instance
             resolve_quad_views_locked();
             qv_checked_late = false;
             // Depth boost starts afresh with each instance; the shared-memory names may carry the harness's suffix.
@@ -2534,6 +2606,11 @@ extern "C" __declspec(dllexport) unsigned long long PupilShift_Status() { return
 // The eye distance and pupil for the panel's lines ("Depth boost x1.18 · IPD 77.4 mm", "Pupil shift ON 1.2 mm"): see
 // ipd_word.
 extern "C" __declspec(dllexport) unsigned long long PupilShift_Ipd() noexcept { return ipd_word.load(std::memory_order_acquire); }
+// For the test harness: true while a frame has asked the I/O worker to check PupilShift.ini and it has not finished yet
+// (a published result is then taken by the next xrLocateViews). Reads two counters only.
+extern "C" __declspec(dllexport) int PupilShift_SettingsCheckPending() noexcept {
+    return io_thread && checks_requested.load(std::memory_order_acquire) != checks_done.load(std::memory_order_acquire) ? 1 : 0;
+}
 
 extern "C" __declspec(dllexport) XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoaderApiLayerInterface(
     const XrNegotiateLoaderInfo* loader_info, const char* requested_layer_name, XrNegotiateApiLayerRequest* request) {
@@ -2557,9 +2634,16 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
         GetModuleFileNameW(module, path, MAX_PATH);
         module_dir = path;
         module_dir = module_dir.substr(0, module_dir.find_last_of(L"\\/") + 1);
-        // Shared for reading: the app shows the layer's status from this log while DCS runs.
-        log_file = _wfsopen((module_dir + L"PupilShift.log").c_str(), L"w", _SH_DENYWR);
+        // Shared for reading: the app shows the layer's status from this log while DCS runs. PupilShift.<pid>.log when
+        // an earlier DCS still holds PupilShift.log (blind-spot audit C6); the app reads the newest of them.
+        std::wstring used;
+        log_file = io::open_log(module_dir, GetCurrentProcessId(), used);
         log("%s loaded\n", layer_name);
+        if (log_file && used != module_dir + L"PupilShift.log")
+            log("log: PupilShift.log is held by another process (an earlier DCS still exiting): this session writes %ls\n",
+                used.c_str() + module_dir.size());
+        if (const int pruned = log_file ? io::prune_pid_logs(module_dir, used, GetCurrentProcessId()) : 0)
+            log("log: removed %d old PupilShift.<pid>.log file(s) (the newest is kept)\n", pruned);
     } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {  // at process exit the CRT is going away too
         gaze_block.close();
         boost_block.close();
@@ -2568,7 +2652,13 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
         depth_block.close();
         grid_block.close();
         head_block.close();
+        // The worker has ended (it holds a reference to this DLL while it runs): the rest of the queue, then the file.
+        log_queue.write(log_file);
         if (log_file) std::fclose(log_file);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        // Process exit without xrDestroyInstance: the other threads are gone, the CRT still works. What is queued is
+        // written without waiting on a lock a killed thread may have held.
+        log_queue.write_at_exit(log_file);
     }
     return TRUE;
 }
