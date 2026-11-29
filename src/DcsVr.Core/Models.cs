@@ -100,6 +100,10 @@ public sealed record VrProfile
     /// gets the held slot, so a DCS frame up to about a refresh late is absorbed (R92 live: late first synthetics 32/min
     /// without it, about 2/min with it). On with the smoothness buffer, whose ~11 ms it costs; profile file only (no control: it follows the Smoothness buffer).</summary>
     public bool FrameGenPipelinedDeepHold { get; init; } = true;
+    /// <summary>OFXR leader_lead_fixed (fork patches 0131, 0133): at a fixed 2X with Auto off and the smoothness buffer off
+    /// (Pimax's own quad views), the late-first-frame lead also arms. Off by default, which is 0.7.2's behaviour: the one
+    /// flight with it showed no gain (docs/OFXR_LIMITS.md section 2). Profile file only (no control).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FrameGenLeaderLeadFixed { get; init; }
     /// <summary>OFXR async_arm (fork patch 0050): frame generation for a new swapchain (leaving the F10 map) is prepared on
     /// a worker thread; frames pass through meanwhile. Off until flown; "Prepare in the background" in the Framegen page's Advanced fold.</summary>
     public bool FrameGenAsyncArm { get; init; }

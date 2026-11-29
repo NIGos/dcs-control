@@ -480,6 +480,28 @@ void BoostRecordChecks() {
               "BOOST3 the history keeps the last records only");
     }
     {
+        // Review of the 0.7.3 candidate, layers finding 6: Depth boost switched off in flight writes records without the
+        // enabled flag (scale 1, the base IPD); they are no record, so the old order applies, not the layer's base IPD.
+        BoostHistory h;
+        h.Push(block(3000 * Ms, base, 1.4f));
+        BoostOutBlock off = block(3011 * Ms, base, 1.f);
+        off.flags = 0;
+        h.Push(off);
+        BoostRecord r{};
+        const bool exactOff = !h.Choose(3011 * Ms, r);
+        const bool newestOff = !h.Choose(3022 * Ms, r);  // the newest fresh record is the off one: not the older x1.4
+        const bool olderStill = h.Choose(3000 * Ms, r) && Near(r.scale, 1.4f, 1e-7);
+        const float camera = 0.0712f;
+        const float ipd = ChooseRenderedIpdWithBoost(0.f, h.Choose(3011 * Ms, r) ? &r : nullptr, camera, located);
+        Check(exactOff && newestOff && olderStill && Near(ipd, camera, 1e-9),
+              "BOOST5 a record without the enabled flag is no record: the old order (camera separation), not the base IPD");
+        // A new session (and the end of one): the history is cleared, an earlier session's records never match.
+        h.Clear();
+        Check(!h.Choose(3000 * Ms, r) && !h.Choose(3011 * Ms, r), "BOOST5 Clear drops every record (session create / destroy)");
+        h.Push(block(10 * Ms, base, 1.3f));
+        Check(h.Choose(10 * Ms, r) && Near(r.scale, 1.3f, 1e-7), "BOOST5 records after Clear are taken");
+    }
+    {
         // No record: the old order, scale 1.
         const bool same = Near(ChooseRenderedIpdWithBoost(0.f, nullptr, 0.071f, located), ChooseRenderedIpd(0.f, 0.071f, 1.f, located), 1e-9) &&
                           Near(ChooseRenderedIpdWithBoost(0.f, nullptr, 0.0902f, located), located, 1e-9) &&

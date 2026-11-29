@@ -1273,6 +1273,118 @@ static void settings_io_tests() {
         check(q.write_at_exit(nullptr), "log queue: write at exit without contention");
     }
 
+    // Review of the 0.7.3 candidate, layers finding 3: a failure line reaches the file at once, after the lines queued
+    // before it, while the worker would otherwise write it up to 50 ms later (a crash in between lost it).
+    {
+        LogQueue q;
+        wchar_t dir[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, dir);
+        const std::wstring path = std::wstring(dir) + L"pupil_shift_urgent_" + std::to_wstring(GetCurrentProcessId()) + L".txt";
+        FILE* f = _wfsopen(path.c_str(), L"w", _SH_DENYWR);
+        const auto contents = [&] {
+            FILE* r = _wfsopen(path.c_str(), L"r", _SH_DENYNO);  // text mode, as the log is written
+            std::string s;
+            char buf[256];
+            while (r && std::fgets(buf, sizeof buf, r)) s += buf;
+            if (r) std::fclose(r);
+            return s;
+        };
+        check(f != nullptr, "urgent log: temp file");
+        if (f) {
+            check(!q.log_line("a: queued\n", f, true) && !q.log_line("b: queued\n", f, true) && contents().empty(),
+                  "urgent log: ordinary lines wait for the worker");
+            check(q.log_line("perception: shared memory Local\\X FAILED\n", f, true), "urgent log: a FAILED line is written at once");
+            check(contents() == "a: queued\nb: queued\nperception: shared memory Local\\X FAILED\n", "urgent log: in call order, the queue first");
+            check(LogQueue::urgent("io: the I/O worker could not start (5)\n") && LogQueue::urgent("pvr: Pimax PVR per-eye gaze unavailable: x\n") &&
+                  LogQueue::urgent("eye gaze: xrLocateSpace failed (-1)\n") && !LogQueue::urgent("depth: x1.00 source=vergence\n"),
+                  "urgent log: the failure markers, not ordinary lines");
+            check(!q.log_line("c: queued\n", f, true) && q.size() == 1 && q.log_line("d: no worker\n", f, false) &&
+                  contents().size() > 0 && contents().find("c: queued\nd: no worker\n") != std::string::npos, "urgent log: without a worker every line at once");
+            std::fclose(f);
+        }
+        DeleteFileW(path.c_str());
+    }
+
+    // The check request by time, not frame count (live 2026-11-29: at 2X, 90 frames were 2 s and more): at 90, 45 and
+    // 30 frames a second the requests come 0.5 s apart (to the next frame); the first frame only starts the clock.
+    for (const int fps : {90, 45, 30}) {
+        CheckSchedule s;
+        const std::int64_t period = 1'000'000'000 / fps;
+        std::vector<std::int64_t> at;
+        for (int i = 0; i < fps * 3; ++i)
+            if (s.due(5'000'000'000LL + i * period)) at.push_back(i * period);
+        bool spaced = at.size() >= 5 && at.front() >= CheckSchedule::kIntervalNs && at.front() < CheckSchedule::kIntervalNs + period;
+        for (std::size_t k = 1; k < at.size(); ++k)
+            spaced = spaced && at[k] - at[k - 1] >= CheckSchedule::kIntervalNs && at[k] - at[k - 1] < CheckSchedule::kIntervalNs + period;
+        check(spaced, "check schedule: a request every 0.5 s whatever the frame rate", static_cast<double>(at.size()), fps);
+        s.reset();
+        check(!s.due(0) && !s.due(CheckSchedule::kIntervalNs - 1) && s.due(CheckSchedule::kIntervalNs), "check schedule: reset starts the clock again");
+    }
+
+    // Finding 5: the frame thread's fallback check never waits on a worker stuck in a file call.
+    {
+        HANDLE release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        std::atomic<bool> in_stat{}, block{true};
+        SettingsWatcher stuck(
+            [&](FILETIME& t) {
+                if (block.load()) { in_stat = true; WaitForSingleObject(release, 10000); }
+                t = FILETIME{1, 0};
+                return true;
+            },
+            [](const wchar_t*, const wchar_t*, const wchar_t* fallback, wchar_t* out, unsigned size) { wcsncpy_s(out, size, fallback, _TRUNCATE); });
+        std::thread worker([&] { stuck.check(); });
+        while (!in_stat.load()) Sleep(1);
+        const ULONGLONG start = GetTickCount64();
+        const bool skipped = !stuck.try_check();
+        const ULONGLONG took = GetTickCount64() - start;
+        check(skipped && took < 100, "settings io: try_check skips while the worker holds the check", static_cast<double>(took), 100);
+        block = false;
+        SetEvent(release);
+        worker.join();
+        LoadedSettings out;
+        check(stuck.try_take(out), "settings io: the stuck check publishes once it returns");
+        check(!stuck.try_check(), "settings io: try_check with nothing changed publishes nothing");
+        CloseHandle(release);
+    }
+
+    // Finding 4: io::Worker::stop never waits, also for a worker stuck in its round, and a new worker starts at once
+    // while the old one is still ending; the old one runs its last drain and ends once its round returns.
+    {
+        static HANDLE release{};
+        static std::atomic<int> stuck_rounds{}, rounds{}, lasts{};
+        static std::atomic<bool> stick{};
+        release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        static Worker worker_under_test;
+        const auto worker_round = [] {
+            if (stick.load()) { ++stuck_rounds; WaitForSingleObject(release, 10000); }
+            else ++rounds;
+        };
+        const auto worker_last = [] { ++lasts; };
+        stick = true;
+        check(worker_under_test.start(worker_round, worker_last, nullptr) && worker_under_test.running() && worker_under_test.started() == 1, "worker: starts");
+        const ULONGLONG wait_from = GetTickCount64();
+        while (stuck_rounds.load() == 0 && GetTickCount64() - wait_from < 2000) Sleep(1);
+        check(stuck_rounds.load() == 1, "worker: the first worker is stuck in its round");
+        stick = false;
+        const ULONGLONG start = GetTickCount64();
+        worker_under_test.stop();
+        const ULONGLONG took = GetTickCount64() - start;
+        check(took < 50 && !worker_under_test.running() && worker_under_test.ended() == 0, "worker: stop returns at once, the stuck worker still running", static_cast<double>(took), 50);
+        check(worker_under_test.start(worker_round, worker_last, nullptr) && worker_under_test.running() && worker_under_test.started() == 2, "worker: a second worker starts while the first is stuck");
+        const ULONGLONG rounds_from = GetTickCount64();
+        while (rounds.load() < 3 && GetTickCount64() - rounds_from < 2000) Sleep(1);
+        check(rounds.load() >= 3 && worker_under_test.ended() == 0, "worker: the second worker runs its rounds", rounds.load(), 3);
+        SetEvent(release);  // the first worker's file call returns
+        const ULONGLONG end_from = GetTickCount64();
+        while (worker_under_test.ended() < 1 && GetTickCount64() - end_from < 2000) Sleep(1);
+        check(worker_under_test.ended() == 1 && lasts.load() == 1 && worker_under_test.running(), "worker: the first one drains and ends, the second runs on", worker_under_test.ended(), 1);
+        worker_under_test.stop();
+        const ULONGLONG end2_from = GetTickCount64();
+        while (worker_under_test.ended() < 2 && GetTickCount64() - end2_from < 2000) Sleep(1);
+        check(worker_under_test.ended() == 2 && lasts.load() == 2 && !worker_under_test.running(), "worker: the second one drains and ends after stop", worker_under_test.ended(), 2);
+        CloseHandle(release);
+    }
+
     // PupilShift.log held by another process (an earlier DCS): this session writes PupilShift.<pid>.log; old fallback
     // logs are pruned (the newest kept).
     {
@@ -1308,6 +1420,30 @@ int main() {
     check(!gaze_out_wanted(false, false, false), "no GazeOut with all three off");
     check(gaze_out_wanted(false, false, true) && gaze_out_wanted(true, false, false) && gaze_out_wanted(false, true, false), "GazeOut for each of them");
     check(!Settings{}.publish_gaze, "PublishGaze off by default");
+    // Review of the 0.7.3 candidate, layers finding 2: Pimax PVR is attached for Depth boost or PublishGaze (with
+    // PimaxPvrGaze=1), never for SimulateGaze alone (it is not an input any more).
+    check(!pvr_gaze_wanted(true, false, false) && pvr_gaze_wanted(true, true, false) && pvr_gaze_wanted(true, false, true) &&
+          !pvr_gaze_wanted(false, true, true), "PVR attached for Depth boost or PublishGaze only");
+    // The saccade flag of a PVR gaze published without Depth boost comes from that gaze: a fast sweep sets it, a
+    // fixation clears it, no gaze has none.
+    {
+        GazeSaccade s;
+        const std::int64_t frame = 11'111'111;
+        std::int64_t t = 1'000'000'000;
+        bool any = false, during_fixation = false;
+        for (int i = 0; i < 30; ++i, t += frame) during_fixation = during_fixation || s.update(t, true, true, Vec3{0, 0, -1}, Vec3{0, 0, -1});
+        for (int i = 0; i < 6; ++i, t += frame) {  // 20 degrees in about 67 ms (300 deg/s)
+            const float a = (i + 1) * 3.3333f * 3.14159265f / 180.0f;
+            const Vec3 g{std::sin(a), 0, -std::cos(a)};
+            any = s.update(t, true, true, g, g) || any;
+        }
+        check(!during_fixation && any, "PVR saccade flag: set by a fast sweep of PVR's gaze, not while fixating");
+        bool after = true;
+        const float a = 20.0f * 3.14159265f / 180.0f;
+        for (int i = 0; i < 30; ++i, t += frame) after = s.update(t, true, true, Vec3{std::sin(a), 0, -std::cos(a)}, Vec3{std::sin(a), 0, -std::cos(a)});
+        check(!after, "PVR saccade flag: cleared after the landing");
+        check(!s.update(t, false, false, Vec3{}, Vec3{}), "PVR saccade flag: none without a gaze");
+    }
     // Focus FOV centred on 20 deg right, 10 deg up gives that gaze.
     {
         const float cx = tan_deg(20), cy = tan_deg(10), h = 0.3f;

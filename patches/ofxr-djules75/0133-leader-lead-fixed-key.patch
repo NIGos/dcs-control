@@ -1,0 +1,237 @@
+Leader lead at a fixed 2X behind its own key, off by default (DCS Control, 2026-11-29; review of the 0.7.3 candidate,
+OpenXR layers finding 1; GitHub #23, docs/OFXR_LIMITS.md section 2): 0131 armed 0078's detector at a fixed 2X with
+adaptive control off (Pimax's own quad views) for every session, which 0.7.2 never did there, and the one flight with it
+showed no gain (26 fps, every raise taken back). It now runs only with `[ofxr] leader_lead_fixed=1`.
+- implicit_layer: read_leader_lead_fixed, `leader_lead_fixed`, off unless 1 (read_ofxr_switch).
+- SessionState::leader_lead_fixed_enabled, read with leader_lead_enabled at the session's creation and only with it;
+  the generation fills GeneratedFrameEndInfo::leader_ready only with it. Off, leader_ready stays empty, so
+  leader_output_ready is synthetic_output_ready and the readiness probe adds no fence: that case is 0.7.2's. The
+  probe's single read of adaptive_active (0131) stays: it changes nothing while leader_ready is empty.
+- The comments of 0131 (read_leader_lead, HandOverBlock) say so.
+- Tests: tests/ofxr_bridge_leader_fixed.ini sets leader_lead_fixed=1 for _held / _free; the new
+  xrfg_layer_adaptive_off_leader_fixed_off (call-chain mode dcs-leader-fixed-off, tests/ofxr_bridge_leader_fixed_off.ini
+  without the key) runs the held runtime and forbids 410 / 411 (it fails on 0131 alone, which arms there); its rate is
+  not judged. Labelled pacing with the other two (0091).
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e6a4dc2..72a6884 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1712,20 +1712,25 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+         # own fence and the lead steps; on a runtime that returns at once
+         # neither is ever written. Pacing tests ("adaptive" in the name).
+         set(leader_fixed_armed "op=presenter_transition result=410 dur_us=0 a=[0-9]+ b=1")
++        # DCS Control (0133): both with `leader_lead_fixed=1`; "off" is the
++        # held runtime without that key (the default): nothing may arm, as in
++        # 0.7.2, and the rate is not judged.
+         set(leader_fixed_cases
+-            "held|dcs-leader-fixed|-DREQUIRE=${leader_fixed_armed}@@op=presenter_transition result=411 "
+-            "free|dcs-leader-fixed-free|-DFORBID=op=presenter_transition result=41[01] ")
++            "held|dcs-leader-fixed|ofxr_bridge_leader_fixed.ini|-DREQUIRE=${leader_fixed_armed}@@op=presenter_transition result=411 "
++            "free|dcs-leader-fixed-free|ofxr_bridge_leader_fixed.ini|-DFORBID=op=presenter_transition result=41[01] "
++            "off|dcs-leader-fixed-off|ofxr_bridge_leader_fixed_off.ini|-DFORBID=op=presenter_transition result=41[01] ")
+         foreach(leader_fixed_case IN LISTS leader_fixed_cases)
+             string(REPLACE "|" ";" leader_fixed_fields "${leader_fixed_case}")
+             list(GET leader_fixed_fields 0 leader_fixed_name)
+             list(GET leader_fixed_fields 1 leader_fixed_mode)
+-            list(GET leader_fixed_fields 2 leader_fixed_check)
++            list(GET leader_fixed_fields 2 leader_fixed_ini)
++            list(GET leader_fixed_fields 3 leader_fixed_check)
+             add_test(
+                 NAME xrfg_layer_adaptive_off_leader_fixed_${leader_fixed_name}
+                 COMMAND "${CMAKE_COMMAND}"
+                     "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                     "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+-                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_leader_fixed.ini"
++                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${leader_fixed_ini}"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/leader-fixed-${leader_fixed_name}"
+                     "-DMODE=${leader_fixed_mode}"
+                     "-DFIXED=1"
+@@ -2225,6 +2230,8 @@ set(XRFG_DCS_PACING_TESTS
+         # 0131: 0078's detector at a fixed 2X with adaptive control off; judged by missed slots and rate.
+         xrfg_layer_adaptive_off_leader_fixed_held
+         xrfg_layer_adaptive_off_leader_fixed_free
++        # 0133: the same runtime without leader_lead_fixed=1 (the default): nothing arms.
++        xrfg_layer_adaptive_off_leader_fixed_off
+         xrfg_layer_scene_change_triple
+         xrfg_layer_scene_change_adaptive
+         # 0096: one presenter stall expected, judged by count; a busy PC adds a second real one (seen in the
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 6a8fd7b..750f282 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -166,11 +166,19 @@ struct ConfiguredNvidiaOptions {
+ // synthetic's output and lose its slot, the application is released earlier
+ // by what that output was late (xrfg::latency::LeaderLead). On unless set to
+ // 0; nothing changes on a runtime that does not wait. Read once per session.
+-// At a fixed 2X with adaptive control off too (0131; see
+-// xrfg::latency::HandOverBlock).
++// At a fixed 2X with adaptive control off only with `leader_lead_fixed`
++// below (0131, 0133; see xrfg::latency::HandOverBlock).
+ [[nodiscard]] bool read_leader_lead(
+     const std::filesystem::path& module_directory) noexcept;
+ 
++// DCS Control (0133). `[ofxr] leader_lead_fixed`: 0131's own fence for 0078's
++// detector at a fixed 2X with adaptive control off, at the shallow depth
++// (Pimax's own quad views). Off unless set to 1: off, that case is 0.7.2's
++// (the detector never arms there) until a flight shows a gain. Read once per
++// session; nothing without `leader_lead`.
++[[nodiscard]] bool read_leader_lead_fixed(
++    const std::filesystem::path& module_directory) noexcept;
++
+ // DCS Control (0079). `[ofxr] cadence_accountable`: adaptive cadence at the
+ // shallow depth, off SteamVR (GitHub #23). The application's release is
+ // moved a slot earlier when first synthetics keep being handed over late
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index f2f0fbd..19748e5 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -2421,8 +2421,9 @@ struct CaptureEpochStep {
+ // 0131): a pair keeps a readiness fence only in the deeper pipeline, at 3X,
+ // or while adaptive control is active (prepare_frame_generation), so there
+ // the first synthetic read as written, nothing was observed and the 36 fps
+-// case above was answered under Auto only. The detector and the lead now
+-// read the same value from a field of their own
++// case above was answered under Auto only. With `leader_lead_fixed=1` (0133;
++// off by default, so that case stays 0.7.2's until a flight shows a gain)
++// the detector and the lead read the same value from a field of their own
+ // (GeneratedFrameEndInfo::leader_ready), which nothing else reads.
+ struct HandOverBlock {
+     // Observations of a held call that lost its slot before the lead arms;
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index a651d62..f6f89da 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -328,6 +328,12 @@ bool read_leader_lead(const std::filesystem::path& module_directory) noexcept {
+     return read_ofxr_switch(module_directory, L"leader_lead", true);
+ }
+ 
++// DCS Control (0133): off unless set to 1.
++bool read_leader_lead_fixed(
++    const std::filesystem::path& module_directory) noexcept {
++    return read_ofxr_switch(module_directory, L"leader_lead_fixed", false);
++}
++
+ // DCS Control (0079).
+ bool read_cadence_accountable(
+     const std::filesystem::path& module_directory) noexcept {
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 37cf470..8e55bc4 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1778,6 +1778,12 @@ struct SessionState {
+     // `leader_block_*` are the presenter thread's own: the hand-over it just
+     // made, judged when the runtime's next wait returns.
+     bool leader_lead_enabled{};
++    // DCS Control (0133): `[ofxr] leader_lead_fixed` (off unless 1), read
++    // with `leader_lead_enabled` and only with it: 0131's own fence for the
++    // detector at a fixed 2X with adaptive control off. Off, no
++    // GeneratedFrameEndInfo::leader_ready is ever filled and that case is
++    // 0.7.2's.
++    bool leader_lead_fixed_enabled{};
+     xrfg::latency::HandOverBlock hand_over_block;
+     xrfg::latency::LeaderLead leader_lead;
+     std::atomic<bool> leader_lead_armed{false};
+@@ -7083,6 +7089,9 @@ XrResult layer_create_session_impl(
+     // DCS Control (0078): see SessionState::leader_lead_enabled.
+     state->leader_lead_enabled = !dispatch->steamvr_runtime &&
+         xrfg::implicit_layer::read_leader_lead(current_layer_directory());
++    // DCS Control (0133): see SessionState::leader_lead_fixed_enabled.
++    state->leader_lead_fixed_enabled = state->leader_lead_enabled &&
++        xrfg::implicit_layer::read_leader_lead_fixed(current_layer_directory());
+     // DCS Control (0081): see SessionState::release_offset_guard_enabled.
+     state->release_offset_guard_enabled = !dispatch->steamvr_runtime &&
+         xrfg::implicit_layer::read_release_offset_guard(current_layer_directory());
+@@ -16633,6 +16642,7 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
+                         : ticket.fence_value;
+                 }
+             } else if (request_pair && state->session->leader_lead_enabled &&
++                       state->session->leader_lead_fixed_enabled && // 0133
+                        state->session->frames_per_application_frame == 2) {
+                 // DCS Control (0131): a fixed 2X at the shallow depth with
+                 // adaptive control off keeps no readiness fence, so 0078's
+@@ -16640,7 +16650,9 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
+                 // armed on a runtime that holds xrEndFrame for it (Pimax's
+                 // own quad views: about every other frame lost its slot,
+                 // 36 fps at 90 Hz). The same value, kept apart: only the
+-                // detector and its lead read it.
++                // detector and its lead read it. DCS Control (0133): only
++                // with `leader_lead_fixed=1`; off, the detector never arms
++                // here, as in 0.7.2 (one flight armed it at 26 fps, no gain).
+                 if (generation->interop) {
+                     std::uint64_t published = 0;
+                     if (SUCCEEDED(generation->interop->publication_fence(
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index d8c8bee..5975ce9 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -514,8 +514,12 @@ bool g_c23_held_mode = false;
+ //  - dcs-leader-fixed: that.
+ //  - dcs-leader-fixed-free: the same application on a runtime that returns
+ //    at once: nothing may arm.
++//  - dcs-leader-fixed-off (0133): dcs-leader-fixed's runtime with an ini
++//    without leader_lead_fixed=1 (the default): nothing may arm, as in
++//    0.7.2, and the rate and the held slots are not judged (they are lost).
+ bool g_c23_fixed_mode = false;
+ bool g_c23_fixed_free_mode = false;
++bool g_c23_fixed_off_mode = false;
+ bool g_c23_limit_mode = false;
+ bool g_c23_hitch_mode = false;
+ bool g_c23_mode = false;
+@@ -3907,7 +3911,10 @@ int call_chain_main(int argc, char** argv) {
+         // DCS Control (0131).
+         g_c23_fixed_free_mode =
+             argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed-free") == 0;
+-        g_c23_fixed_mode = g_c23_fixed_free_mode ||
++        // DCS Control (0133).
++        g_c23_fixed_off_mode =
++            argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed-off") == 0;
++        g_c23_fixed_mode = g_c23_fixed_free_mode || g_c23_fixed_off_mode ||
+             (argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed") == 0);
+         g_c23_mode = g_c23_held_mode || g_c23_limit_mode || g_c23_hitch_mode ||
+             g_c23_fixed_mode;
+@@ -6974,7 +6981,9 @@ int call_chain_main(int argc, char** argv) {
+                 ? c23_fixed_judged_frames / c23_fixed_judged_seconds
+                 : 0.0;
+             const double fixed_full = 1.0e9 / static_cast<double>(kFakeDisplayPeriod) / 2.0;
+-            if (g_c23_fixed_mode) {
++            // DCS Control (0133): not without leader_lead_fixed=1, where the
++            // detector never arms (its flight log is checked instead).
++            if (g_c23_fixed_mode && !g_c23_fixed_off_mode) {
+                 valid = valid && fixed_fps >= fixed_full * 0.9 &&
+                     held_long * 10 <= static_cast<std::uint32_t>(c23_fixed_judged_frames);
+             }
+diff --git a/tests/ofxr_bridge_leader_fixed.ini b/tests/ofxr_bridge_leader_fixed.ini
+index 019ef26..c323c2e 100644
+--- a/tests/ofxr_bridge_leader_fixed.ini
++++ b/tests/ofxr_bridge_leader_fixed.ini
+@@ -9,6 +9,7 @@ nvidia_bidirectional=0
+ deep_pipeline=0
+ triple_frame_gen=0
+ adaptive_frame_gen=0
++leader_lead_fixed=1
+ 
+ [diagnostics]
+ logging_enabled=1
+diff --git a/tests/ofxr_bridge_leader_fixed_off.ini b/tests/ofxr_bridge_leader_fixed_off.ini
+new file mode 100644
+index 0000000..019ef26
+--- /dev/null
++++ b/tests/ofxr_bridge_leader_fixed_off.ini
+@@ -0,0 +1,17 @@
++[ofxr]
++enabled=1
++frame_generation=ofxr
++motion_vectors=off
++backend=fidelityfx
++nvidia_preset=medium
++nvidia_input_scale=50
++nvidia_bidirectional=0
++deep_pipeline=0
++triple_frame_gen=0
++adaptive_frame_gen=0
++
++[diagnostics]
++logging_enabled=1
++
++[overlay]
++position=upper_right

@@ -119,7 +119,7 @@ fixation's vergence into the first estimate after a saccade), and a gap in the g
 ## Predictive transition
 
 Two transitions, switchable live for A/B comparison: `[DepthBoost] Transition=gradual|predictive` in `PupilShift.ini`
-(re-read about every 90 frames) and the in-flight key `TransitionToggle` (legacy path only since 0.5.9: the app writes
+(re-read about every 0.5 s) and the in-flight key `TransitionToggle` (legacy path only since 0.5.9: the app writes
 `Transition=gradual` and `TransitionToggle=0:0`; e.g. Alt+Shift+F9, `120:6`; one beep
 gradual, two beeps predictive; a changed ini value replaces the key's choice). **Gradual** (default) is everything
 above. **Predictive** adds one capped step *during* a long saccade, towards the scale of where the eyes will land; the
