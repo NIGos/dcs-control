@@ -132,5 +132,15 @@ the first one's file. The rig's scripts read it (`tools\rig`).
 
 - **Three views** (DcsQvCull `[Views] ThreeViews=1`, `native/quadviews/dcsvr_threeviews.h`, Quad Views patch 0020):
   parked after the headset test on 2026-11-21 (too many artefacts in the right eye). The code stays in place and off;
-  the app has no control for it and never writes the key, so only a hand edit of
-  `DcsQvCull.ini` (lost at the next apply) or of the Developer-mode ini turns it on.
+  the app has no control for it and never writes the key. Its decision half (`three_views.h`) is now shelved research
+  code (below): only a developer build turns it on, through `DcsQvCull.ini` or the Developer-mode ini.
+- **Shelved research code** in DcsQvCull (`native/dcsqvcull/src/build_flags.h`) is compiled only in a developer
+  build; the shipped build keeps a stand-in that reads the keys, logs "not in this build" once when one is set on and
+  installs nothing:
+  - `scripts/build-dcsqvcull.ps1 -Research` (`DCSQV_DEV_RESEARCH`): focus twin (`[Model] FocusTwin`), the per-eye pass
+    live captures (`[Suite] PerEyeC2/C4/C5/C7`), the VRS probe (`[Suite] VrsProbe`), three views' decision half
+    (`[Views] ThreeViews`) and the periphery LOD prototype's table capture (`[Model] PeripheralLodScale`);
+  - `-SrvTrim` (`DCSQV_DEV_SRVTRIM`): the setShaderResources tail trim (`[Model] SrvTailTrim`).
+
+  A developer build goes to `artifacts\native\dcsqvcull-dev` and runs the parts' own tests; the release never takes it.
+  The CMake options of the same names do the same for a hand-made build folder.

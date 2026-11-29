@@ -1,5 +1,9 @@
 #Requires -Version 7
 # Builds the DCS engine optimizations (native/dcsqvcull: loader and payload DLLs) and runs their offline tests.
+# -Research / -SrvTrim: a developer build with the shelved research code (native/dcsqvcull/src/build_flags.h:
+# DCSQV_DEV_RESEARCH, DCSQV_DEV_SRVTRIM) and its tests, in artifacts/native/dcsqvcull-dev. Never packaged: the release
+# takes artifacts/native/dcsqvcull, which this script without either switch always builds with both flags off.
+param([switch]$Research, [switch]$SrvTrim)
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-jobs.ps1')  # Get-BuildJobs: the compile jobs at once
@@ -13,9 +17,13 @@ if ($LASTEXITCODE -ne 0) { throw 'A [Perception] key is dead with Engine Optimiz
 # Every key the app writes for this component must be read by it (scripts/written-keys.txt).
 & (Join-Path $PSScriptRoot 'check-written-keys.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
-$build = Join-Path $workspaceRoot 'artifacts/native/dcsqvcull'
+$dev = $Research -or $SrvTrim
+$build = Join-Path $workspaceRoot ($dev ? 'artifacts/native/dcsqvcull-dev' : 'artifacts/native/dcsqvcull')
+# Both flags passed every time: CMake keeps an option's last value in the cache.
+$flags = @("-DDCSQV_DEV_RESEARCH=$($Research ? 'ON' : 'OFF')", "-DDCSQV_DEV_SRVTRIM=$($SrvTrim ? 'ON' : 'OFF')")
+if ($dev) { Write-Host "DcsQvCull developer build ($($flags -join ' ')) in $build" }
 # Binaural audio: the payload compiles BinauralCore from native/binaural/src (its own harness: scripts/build-binaural.ps1).
-& $wrapper cmake -S (Join-Path $workspaceRoot 'native/dcsqvcull') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release
+& $wrapper cmake -S (Join-Path $workspaceRoot 'native/dcsqvcull') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release @flags
 if ($LASTEXITCODE -ne 0) { throw 'DcsQvCull configuration failed.' }
 & $wrapper cmake --build $build --parallel (Get-BuildJobs)
 if ($LASTEXITCODE -ne 0) { throw 'DcsQvCull build failed.' }

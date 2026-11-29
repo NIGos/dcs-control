@@ -46,6 +46,10 @@
 // mkit, fixdepth (its viewport hook, for the chain rule), d3ds, ftwin (focus_twin_math.h), pep, Log, g_benchAbort.
 #pragma once
 
+// Parked with per-eye single pass (build_flags.h): compiled only with DCSQV_DEV_RESEARCH (it needs focus_twin_math.h).
+// The shipped build has the stand-in at the end of this file: the [Suite] PerEyeC* keys are still read every config
+// tick and logged once as "not in this build" when one is set; no capture runs. per_eye_pass.h (stage 0) stays.
+#if DCSQV_DEV_RESEARCH
 namespace pepl {
 
 // ---------------------------------------------------------------------------
@@ -1371,3 +1375,19 @@ void Shutdown() {
 #endif  // DCSQV_PEP_NO_RUNTIME
 
 }  // namespace pepl
+#else   // !DCSQV_DEV_RESEARCH: the stand-in (the names config_load, the suite and the stop path use)
+namespace pepl {
+bool g_notBuiltLogged = false;  // the "not in this build" line, once per payload
+void ReadConfig(const wchar_t* ini) {
+  if (g_notBuiltLogged) return;
+  for (const wchar_t* key : {L"PerEyeC2", L"PerEyeC4", L"PerEyeC5", L"PerEyeC7"})
+    if (static_cast<int>(GetPrivateProfileIntW(L"Suite", key, 0, ini)) > 0) {
+      g_notBuiltLogged = true;
+      Log("pep live: not in this build ([Suite] PerEyeC2 / C4 / C5 / C7 ignored)");
+      return;
+    }
+}
+void SuitePhase(std::atomic<uint64_t>&) {}
+void Shutdown() {}
+}  // namespace pepl
+#endif  // DCSQV_DEV_RESEARCH
