@@ -520,7 +520,12 @@ public static partial class LastFlight
     /// <summary>The engine optimizations module's DcsQvCullPrefetch.log for the Saved Games folder of
     /// <paramref name="dcsLog"/> (Saved Games\DCS*\Logs\dcs.log → Saved Games\DCS*\Scripts\DcsQvCull).</summary>
     public static string? PrefetchLog(string dcsLog) =>
-        Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(dcsLog))) is { } savedGames ? Path.Combine(savedGames, "Scripts", "DcsQvCull", "DcsQvCullPrefetch.log") : null;
+        ModuleFolderOf(dcsLog) is { } module ? Path.Combine(module, "DcsQvCullPrefetch.log") : null;
+
+    /// <summary>Saved Games\DCS*\Scripts\DcsQvCull for <paramref name="dcsLog"/> (Saved Games\DCS*\Logs\dcs.log); null for
+    /// a log with no folder two levels up (one at a drive root).</summary>
+    internal static string? ModuleFolderOf(string dcsLog) =>
+        Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(dcsLog))) is { } savedGames ? Path.Combine(savedGames, "Scripts", "DcsQvCull") : null;
 
     private static PrefetchResult? ReadPrefetch(string? path, DateTimeOffset start, DateTimeOffset end)
     {
@@ -551,7 +556,7 @@ public static partial class LastFlight
 
     /// <summary>The engine optimizations module's DcsQvCull.log next to <paramref name="dcsLog"/>'s Saved Games folder.</summary>
     public static string? ModuleLog(string dcsLog) =>
-        Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(dcsLog))) is { } savedGames ? EngineOptimizations.ModuleLog(Path.Combine(savedGames, "Scripts", "DcsQvCull")) : null;
+        ModuleFolderOf(dcsLog) is { } module ? EngineOptimizations.ModuleLog(module) : null;
 
     /// <summary>The module log's lines read by the frame-rate hold and the engine row, or null when the log is missing
     /// or belongs to another session.</summary>
@@ -769,17 +774,6 @@ public static partial class LastFlight
         }
         return broken ? null : System.Text.Encoding.UTF8.GetString(buffer, 0, kept);
     }
-    private static string ReadHead(string path, int bytes)
-    {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var buffer = new byte[Math.Min(bytes, stream.Length)]; stream.ReadExactly(buffer);
-        return System.Text.Encoding.UTF8.GetString(buffer);
-    }
-    private static string ReadTail(string path, int bytes)
-    {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var length = (int)Math.Min(bytes, stream.Length); stream.Seek(-length, SeekOrigin.End);
-        var buffer = new byte[length]; stream.ReadExactly(buffer);
-        return System.Text.Encoding.UTF8.GetString(buffer);
-    }
+    private static string ReadHead(string path, int bytes) => SharedFile.ReadHead(path, bytes);
+    private static string ReadTail(string path, int bytes) => SharedFile.ReadTail(path, bytes);
 }

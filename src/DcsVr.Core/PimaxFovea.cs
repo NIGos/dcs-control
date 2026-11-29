@@ -496,10 +496,7 @@ public static class PimaxFovea
             if (!info.Exists) return null;
             var key = (info.FullName.ToUpperInvariant(), info.Length, info.LastWriteTimeUtc);
             lock (EyeCacheLock) if (_eyeCache is { } hit && hit.Key == key) return hit.Value;
-            using var stream = new FileStream(dcsLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var buffer = new byte[(int)Math.Min(EyeResolutionHead, stream.Length)];
-            stream.ReadExactly(buffer);
-            var value = ParseEyeResolution(System.Text.Encoding.UTF8.GetString(buffer));
+            var value = ParseEyeResolution(SharedFile.ReadHead(dcsLog, EyeResolutionHead));
             lock (EyeCacheLock) _eyeCache = (key, value);
             return value;
         }

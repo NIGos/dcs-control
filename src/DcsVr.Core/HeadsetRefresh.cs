@@ -71,12 +71,7 @@ public static partial class HeadsetRefresh
         try
         {
             // The log grows by megabytes a day; the last report is in its last few seconds.
-            using var stream = new FileStream(log.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var length = Math.Min(stream.Length, 256 * 1024);
-            stream.Seek(-length, SeekOrigin.End);
-            var buffer = new byte[length];
-            stream.ReadExactly(buffer);
-            tail = System.Text.Encoding.UTF8.GetString(buffer);
+            tail = SharedFile.ReadTail(log.FullName, 256 * 1024);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
         // One second's rate dips when the compositor misses frames or a session ends mid-second: the median of the last

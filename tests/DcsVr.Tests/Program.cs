@@ -63,6 +63,8 @@ DcsVr.Tests.SofaTests.Register(Test, Require, Skip, workspace, root);
 DcsVr.Tests.HardwareTests.Register(Test, Require, root, workspace);
 // The ASCII folder for DCS's OpenXR layers when the Windows user folder has other letters (LayerLocationTests.cs).
 DcsVr.Tests.LayerLocationTests.Register(Test, Require, root);
+// Helpers merged by the technical-debt pass, each against a copy of the code it replaced (SharedHelperTests.cs).
+DcsVr.Tests.SharedHelperTests.Register(Test, Require, root);
 void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
 string DeferredOfxr = Path.Combine(workspace, "artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll");
 string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }

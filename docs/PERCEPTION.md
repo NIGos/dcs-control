@@ -7,7 +7,7 @@ Features that work with how the eye sees rather than with how the image is rende
 
 `scripts/build-quadviews.ps1` copies both headers into the Quad Views source and builds it. `tests/perception` checks them offline.
 
-Pupil shift has its own document: [PUPIL_SHIFT.md](PUPIL_SHIFT.md). Depth boost lives in the same pupil shift OpenXR layer (`native/pupil_shift`) and shares its gaze input; Periphery stability and Far depth ([FAR_DEPTH.md](FAR_DEPTH.md)) live in the bundled Quad Views compositor. In the app, Pupil shift, Depth boost and Far depth are on the **Pupil shift** page; Periphery stability is on the **Foveated rendering** page.
+Pupil shift has its own document: [PUPIL_SHIFT.md](PUPIL_SHIFT.md). Depth boost lives in the same pupil shift OpenXR layer (`native/pupil_shift`) and shares its gaze input; Periphery stability and Far depth ([FAR_DEPTH.md](FAR_DEPTH.md)) live in the bundled Quad Views compositor. In the app, Pupil shift, Depth boost and Far depth are on the **Perception** page; Periphery stability is on the **Quad Views** page.
 
 ## Periphery stability
 
@@ -173,8 +173,9 @@ Dense line patterns keep the history inside the neighbourhood's range, so there 
 
 ## Depth boost
 
-Status: implemented, off by default, validated offline only (unit tests and an end-to-end harness, below). Not yet
-flown. The fixation depth (where the eyes look and how far) has its own document, [FIXATION_DEPTH.md](FIXATION_DEPTH.md):
+Status: implemented, off by default, validated offline (unit tests and an end-to-end harness, below) and flown in the
+headset with the dual camera since 0.5.9; the per-eye vergence on Pimax (the `pvr:` and `vergence=` log lines) is still
+to be checked in a flight. The fixation depth (where the eyes look and how far) has its own document, [FIXATION_DEPTH.md](FIXATION_DEPTH.md):
 the scene depth from the engine module, Pimax PVR's per-eye gaze, the rules for overlapping geometry and their
 validation. This section keeps the mechanism, the vergence source and the control law.
 
@@ -456,7 +457,7 @@ The pupil shift's `stats:` line ends with the gaze source both use: `gaze source
 xr N, focus N, simulated N, none N; qv invalid N, xr invalid N, saccade N)`. Pimax native Quad Views: `xr`, and `none`
 with `xr invalid` counting the frames whose OpenXR eye gaze was not valid and tracked (`focus` only without the OpenXR
 eye gaze). The bundled Quad Views: `qv`, and `none` with `qv invalid` counting the frames it had no real gaze.
-`PupilShiftStatus` reads it, and the older line, for the Pupil shift page (`DepthBoostStatus`: working, probing,
+`PupilShiftStatus` reads it, and the older line, for the Perception page (`DepthBoostStatus`: working, probing,
 no-depth, no-scene (Realistic without the scene depth), no-gaze, off).
 
 ### Offline validation
@@ -548,7 +549,7 @@ saccade step is taken then, and the return from ×1.4 takes 0.54 s more. A short
 
 ### In-headset test, in order
 
-1. Sources, in the first minute (Pupil shift page, or the `depth:` line): `source=depth` means the engine module's
+1. Sources, in the first minute (Perception page, or the `depth:` line): `source=depth` means the engine module's
    scene depth arrives (the engine module is loaded); `vergence=vergence` means per-eye vergence arrives (on Pimax, through
    PVR: `pvr: the runtime's PVR session found`, `pvr valid=`). Compare the `pvr ... convergence` column with the
    estimated distance on a cockpit fixation. Realistic with neither scene depth nor a boost: the page says none arrived

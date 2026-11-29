@@ -19,7 +19,7 @@
 
 namespace pacer {
 
-// The site per analysed Visualizer.dll build (DCS 2.9.30, 2.9.31: R147, the same loop bytes at .text +0x2c790); the
+// The site per analysed Visualizer.dll build (DCS 2.9.30; 2.9.31: R147, the same loop bytes at .text +0x2c790; 2.9.32); the
 // first one whose surrounding bytes match is used.
 constexpr uint32_t kSiteRvas[] = {0x8de5e, 0xba5ee, 0xba95e};  // 2.9.32: the same loop bytes
 const uint8_t kPauses[8] = {0xF3, 0x90, 0xF3, 0x90, 0xF3, 0x90, 0xF3, 0x90};
