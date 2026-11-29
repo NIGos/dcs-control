@@ -59,6 +59,28 @@ foreach($mode in $modes){
     Write-Output $stdoutTask.GetAwaiter().GetResult(); Write-Output $stderrTask.GetAwaiter().GetResult()
     $code=$process.ExitCode; $process.Dispose(); if($code -ne 0){throw "Layer chain failed ($code): $($mode.layers)"}
 }
+# Quad Views' own log under a Windows user folder with letters outside the ANSI code page (patch 0040): the built layer
+# in the chain makes %LOCALAPPDATA%\Quad-Views-Foveated and writes its log there, for a Polish and a CJK user name.
+foreach($user in @((([string][char]0x141)+'ukasz'), (([string][char]0x5F20)+[char]0x4F1F))){
+    $userLocal=Join-Path $fixtureRoot "users/$user/AppData/Local"
+    New-Item -ItemType Directory -Path $userLocal -Force | Out-Null
+    $qvLog=Join-Path $userLocal 'Quad-Views-Foveated/Quad-Views-Foveated.log'
+    if(Test-Path -LiteralPath $qvLog){Remove-Item -LiteralPath $qvLog -Force}
+    $start=[Diagnostics.ProcessStartInfo]::new((Join-Path $smokeRoot 'loader_smoke.exe'),'quad')
+    $start.UseShellExecute=$false; $start.CreateNoWindow=$true; $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
+    $start.Environment['XR_RUNTIME_JSON']="$fixtureRoot/runtime.json"
+    $start.Environment['XR_API_LAYER_PATH']="$fixtureRoot/layers"
+    $start.Environment['XR_ENABLE_API_LAYERS']='XR_APILAYER_MBUCCHIA_quad_views_foveated'
+    foreach($name in 'XRFG_DISABLE_OFXR_BRIDGE','CHEEKY_OPENXR_LAYER_DISABLE','DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated','DCSVR_QUAD_FOCUS'){ $start.Environment[$name]='1' }
+    $start.Environment['LOCALAPPDATA']=$userLocal; $start.Environment['APPDATA']=$userLocal
+    $process=[Diagnostics.Process]::Start($start)
+    $stdoutTask=$process.StandardOutput.ReadToEndAsync(); $stderrTask=$process.StandardError.ReadToEndAsync()
+    if(-not $process.WaitForExit(30000)){$process.Kill();throw 'Quad Views log smoke timed out.'}
+    [void]$stdoutTask.GetAwaiter().GetResult(); [void]$stderrTask.GetAwaiter().GetResult()
+    $code=$process.ExitCode; $process.Dispose(); if($code -ne 0){throw "Quad Views chain failed ($code) for LOCALAPPDATA $userLocal"}
+    if(-not (Test-Path -LiteralPath $qvLog) -or -not (Select-String -LiteralPath $qvLog -Pattern 'xrCreateInstance|Application:' -Quiet)){throw "Quad Views wrote no log under $userLocal"}
+    Write-Output "Quad Views log under a non-ASCII LOCALAPPDATA: written ($((Get-Item -LiteralPath $qvLog).Length) bytes)"
+}
 # The same Quad Views chains with the source-built deferred OFXR layer that software Quad Views profiles deploy.
 $deferredRoot=Join-Path $fixtureRoot 'deferred-ofxr'
 New-Item -ItemType Directory -Path "$deferredRoot/layers" -Force | Out-Null

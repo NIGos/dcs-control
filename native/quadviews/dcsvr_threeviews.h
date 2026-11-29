@@ -228,9 +228,11 @@ class ThreeViews {
 
     void SetLog(LogFn f) {
         m_log = f;
-        char dir[MAX_PATH];
-        const DWORD n = GetEnvironmentVariableA("DCSVR_THREE_VIEWS_DIR", dir, MAX_PATH);
-        if (n > 0 && n < MAX_PATH) m_dir = dir;
+        // Read wide and kept as UTF-8; every file below is opened by its wide path (Open), so a folder with letters
+        // outside the ANSI code page works too (patch 0040).
+        wchar_t dir[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableW(L"DCSVR_THREE_VIEWS_DIR", dir, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) m_dir = Utf8(dir);
     }
     void Reset() { *this = ThreeViews{}; }
 
@@ -250,8 +252,8 @@ class ThreeViews {
         if (m_ok) ++m_framesTaken;
         if (!m_dir.empty() && (++m_flagPoll % 45) == 0 && !m_dumpPending) {
             const std::string flag = m_dir + "\\dump.flag";
-            if (GetFileAttributesA(flag.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                DeleteFileA(flag.c_str());
+            if (GetFileAttributesW(Wide(flag).c_str()) != INVALID_FILE_ATTRIBUTES) {
+                DeleteFileW(Wide(flag).c_str());
                 m_dumpPending = true;
             }
         }
@@ -350,7 +352,7 @@ class ThreeViews {
                                  (m_engineFilled ? "e" : "");
         {
             FILE* f = nullptr;
-            if (fopen_s(&f, (base + "_fov.json").c_str(), "wb") == 0 && f) {
+            if ((f = Open(base + "_fov.json", L"wb")) != nullptr) {
                 fprintf(f, "{\"periphery\": [%.6f, %.6f, %.6f, %.6f], \"focus\": [%.6f, %.6f, %.6f, %.6f], \"filled\": %d, "
                            "\"stripNdcX\": %.4f}\n",
                         periphTan[0], periphTan[1], periphTan[2], periphTan[3], focusTan[0], focusTan[1], focusTan[2],
@@ -371,7 +373,7 @@ class ThreeViews {
                     ok += t && DumpTex(dev, ctx, t, base + names[v][q]) ? 1 : 0;
                 }
             FILE* f = nullptr;
-            if (fopen_s(&f, (base + "_desc.json").c_str(), "wb") == 0 && f) {
+            if ((f = Open(base + "_desc.json", L"wb")) != nullptr) {
                 fprintf(f, "{");
                 for (int v = 0; v < 2; ++v) {
                     const DcsVrDepthView& d = m_latch[v].desc;
@@ -423,11 +425,29 @@ class ThreeViews {
     };
     static constexpr int kTimers = 6;
 
+    static std::wstring Wide(const std::string& utf8) {
+        const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), (int)utf8.size(), nullptr, 0);
+        std::wstring out(n > 0 ? (size_t)n : 0, L'\0');
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, utf8.data(), (int)utf8.size(), out.data(), n);
+        return out;
+    }
+    static std::string Utf8(const wchar_t* wide) {
+        const int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+        std::string out(n > 1 ? (size_t)n - 1 : 0, '\0');
+        if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), n, nullptr, nullptr);
+        return out;
+    }
+    // A dump or log file under m_dir (UTF-8) by its wide path; null when it cannot be opened.
+    static FILE* Open(const std::string& utf8, const wchar_t* mode) {
+        FILE* f = nullptr;
+        return _wfopen_s(&f, Wide(utf8).c_str(), mode) == 0 ? f : nullptr;
+    }
+
     void Say(const std::string& s) {
         if (m_log) m_log(s + "\n");
         if (!m_dir.empty()) {
             FILE* f = nullptr;
-            if (fopen_s(&f, (m_dir + "\\three_views.log").c_str(), "ab") == 0 && f) {
+            if ((f = Open(m_dir + "\\three_views.log", L"ab")) != nullptr) {
                 SYSTEMTIME st;
                 GetLocalTime(&st);
                 fprintf(f, "%02d:%02d:%02d.%03d %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, s.c_str());
@@ -580,13 +600,13 @@ class ThreeViews {
         D3D11_MAPPED_SUBRESOURCE m{};
         if (FAILED(ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
         FILE* f = nullptr;
-        bool ok = fopen_s(&f, (base + ".bin").c_str(), "wb") == 0 && f;
+        bool ok = (f = Open(base + ".bin", L"wb")) != nullptr;
         if (ok) {
             fwrite(m.pData, 1, (size_t)m.RowPitch * d.Height, f);
             fclose(f);
         }
         ctx->Unmap(st.Get(), 0);
-        if (ok && fopen_s(&f, (base + ".json").c_str(), "wb") == 0 && f) {
+        if (ok && (f = Open(base + ".json", L"wb")) != nullptr) {
             fprintf(f, "{\"width\": %u, \"height\": %u, \"rowPitch\": %u, \"format\": %u, \"viewFormat\": %u}\n", d.Width,
                     d.Height, m.RowPitch, (unsigned)d.Format, (unsigned)d.Format);
             fclose(f);
@@ -619,13 +639,13 @@ class ThreeViews {
         D3D11_MAPPED_SUBRESOURCE m{};
         if (FAILED(ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
         FILE* f = nullptr;
-        bool ok = fopen_s(&f, (base + ".bin").c_str(), "wb") == 0 && f;
+        bool ok = (f = Open(base + ".bin", L"wb")) != nullptr;
         if (ok) {
             fwrite(m.pData, 1, (size_t)m.RowPitch * d.Height, f);
             fclose(f);
         }
         ctx->Unmap(st.Get(), 0);
-        if (ok && fopen_s(&f, (base + ".json").c_str(), "wb") == 0 && f) {
+        if (ok && (f = Open(base + ".json", L"wb")) != nullptr) {
             fprintf(f, "{\"width\": %u, \"height\": %u, \"rowPitch\": %u, \"format\": %u, \"viewFormat\": %u}\n", d.Width,
                     d.Height, m.RowPitch, (unsigned)d.Format, (unsigned)sd.Format);
             fclose(f);
