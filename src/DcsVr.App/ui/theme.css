@@ -563,6 +563,8 @@ button.rail-version:hover{color:var(--soft)}
 /* What happens at launch: the short columns take only what they need, so Change does not wrap word by word. */
 .boost-table th:nth-child(3),.boost-table td:nth-child(3){width:1%;white-space:nowrap}
 .boost-table td:first-child{overflow-wrap:anywhere}
+.ran-table th:nth-child(3),.ran-table td:nth-child(3){width:auto;white-space:normal;overflow-wrap:anywhere}
+.ran-table td small.warn{color:var(--warn);font-weight:600}
 /* Perception: the notes above a card keep the same gap as the cards themselves. */
 #stabilityNeeds{margin:0 0 16px}
 /* What a card's feature still needs, under its heading; the eye distance note at the end of its card. */

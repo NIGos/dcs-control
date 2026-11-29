@@ -20,7 +20,7 @@ public sealed record DiagnosticEntry(string Name, string Source, long Bytes, boo
 
 /// <summary>Where the diagnostic package reads from. Null members are skipped.</summary>
 public sealed record DiagnosticSources(string? StateRoot, string? ManagedProfile, string? OptionsPath, string? DcsExecutable, RuntimeKind Runtime,
-    string? LocalAppData = null, string? RoamingAppData = null, string? SteamVrSettings = null);
+    string? LocalAppData = null, string? RoamingAppData = null, string? SteamVrSettings = null, string? ProgramData = null);
 
 /// <summary>The Diagnostics page: DLSS 5 focus diagnosis and the diagnostic package (a ZIP of the logs and settings
 /// needed to understand a problem, with the Windows user and PC names removed).</summary>
@@ -100,10 +100,46 @@ public static partial class Diagnostics
     /// <summary>A long log keeps its start too (the engine optimizations log their setup there, then grow every 10 s).</summary>
     private const long HeadLimit = 512L * 1024;
     private static readonly string[] TextExtensions = [".log", ".txt", ".json", ".ini", ".lua", ".cfg", ".csv", ".vrsettings", ".xml"];
+    /// <summary>All text in the package; the files after it are listed only.</summary>
+    internal const long PackageLimit = 150L * 1024 * 1024;
+    /// <summary>Each kind's share of the package (the key logs have only <see cref="PackageLimit"/>): a kind whose share is
+    /// full has its remaining files listed only.</summary>
+    internal static readonly IReadOnlyDictionary<string, long> DefaultKindBudgets = new Dictionary<string, long>(StringComparer.Ordinal)
+    {
+        ["crash"] = 16L * 1024 * 1024, ["dcs"] = 40L * 1024 * 1024, ["dcs-control"] = 16L * 1024 * 1024, ["profile"] = 40L * 1024 * 1024,
+        ["components"] = 20L * 1024 * 1024, ["headset"] = 30L * 1024 * 1024, ["other"] = 20L * 1024 * 1024,
+    };
+    /// <summary><see cref="DefaultKindBudgets"/>; tests lower it.</summary>
+    internal static IReadOnlyDictionary<string, long> KindBudgets { get; set; } = DefaultKindBudgets;
+
+    [GeneratedRegex(@"^ofxr-bridge-flight-\d{8}-\d{6}-pid\d+(?:\.prev)?\.log$", RegexOptions.IgnoreCase)] private static partial Regex OfxrFlightLogRegex();
+    internal static bool IsOfxrFlightLog(string name) => OfxrFlightLogRegex().IsMatch(name);
+    /// <summary>The newest <paramref name="keep"/> OFXR flight logs of the applied profile, with their .prev segments.</summary>
+    internal static HashSet<string> NewestOfxrLogs(string? profile, int keep)
+    {
+        var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var log in OfxrFlightLogs(profile).Where(f => !f.Name.EndsWith(".prev.log", StringComparison.OrdinalIgnoreCase)).Take(keep))
+        {
+            kept.Add(log.FullName);
+            kept.Add(LastFlight.OfxrPreviousSegment(log.FullName));
+        }
+        return kept;
+    }
+    internal static IEnumerable<string> OlderOfxrLogs(string profile, HashSet<string> kept) => OfxrFlightLogs(profile).Select(f => f.FullName).Where(f => !kept.Contains(f)).ToList();
+    private static List<FileInfo> OfxrFlightLogs(string? profile)
+    {
+        try
+        {
+            return profile is not null && Directory.Exists(profile)
+                ? new DirectoryInfo(profile).EnumerateFiles("ofxr-bridge-flight-*.log", SearchOption.AllDirectories).Where(f => IsOfxrFlightLog(f.Name)).OrderByDescending(f => f.LastWriteTimeUtc).ToList()
+                : [];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
 
     /// <summary>Writes the package to <paramref name="zipPath"/>: <paramref name="report"/> (the app's own report as
     /// JSON) plus logs and settings from the sources. Text only, each file cut to its last 8 MB, user and PC names removed.</summary>
-    public static IReadOnlyList<DiagnosticEntry> CreatePackage(DiagnosticSources sources, string report, string zipPath, HeadsetRuntimeInfo? headset = null)
+    public static IReadOnlyList<DiagnosticEntry> CreatePackage(DiagnosticSources sources, string report, string zipPath, HeadsetRuntimeInfo? headset = null, string? ranTable = null)
     {
         var entries = new List<DiagnosticEntry>();
         // Serial numbers are learnt from every file first, then removed everywhere: a serial is labelled in one log
@@ -133,26 +169,33 @@ public static partial class Diagnostics
                 using (var output = entry.Open()) output.Write(bytes);
                 entries.Add(new(name, redactor(source), bytes.Length, truncated));
             }
-            void File_(string name, string? path, long head = HeadLimit, long tail = TextLimit)
+            // Each kind of file has its own share of the package, so one kind (OFXR's large flight logs) can never push
+            // another (dcs.log) out: once a kind's share is full its remaining (older) files are listed only. The key
+            // logs go in first and have only the overall limit.
+            var used = new Dictionary<string, long>(StringComparer.Ordinal);
+            void File_(string name, string? path, long head = HeadLimit, long tail = TextLimit, string kind = "other")
             {
                 if (path is null || !File.Exists(path)) return;
                 if (learning ? !scanned.Add(name) : entries.Any(e => e.Name == name)) return;
                 // The package stays small enough to attach: once 150 MB of text is in, the remaining (older) files are listed only.
-                if (!learning && entries.Sum(e => e.Bytes) > 150L * 1024 * 1024) { entries.Add(new(name + " (left out: package size limit)", redactor(path), 0, true)); return; }
+                if (!learning && entries.Sum(e => e.Bytes) > PackageLimit) { entries.Add(new(name + " (left out: package size limit)", redactor(path), 0, true)); return; }
+                if (!learning && KindBudgets.TryGetValue(kind, out var budget) && used.GetValueOrDefault(kind) > budget) { entries.Add(new(name + $" (left out: {kind} share of the package is full)", redactor(path), 0, true)); return; }
                 try
                 {
                     var length = new FileInfo(path).Length;
+                    var before = entries.Count;
                     Text(name, path, HeadAndTail(path, head, tail), length > head + tail);
+                    if (entries.Count > before) used[kind] = used.GetValueOrDefault(kind) + entries[^1].Bytes;
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Text(name + ".unreadable.txt", path, e.Message); }
             }
-            void Folder(string prefix, string? folder, string pattern = "*", int newest = 20, SearchOption option = SearchOption.TopDirectoryOnly, string? except = null)
+            void Folder(string prefix, string? folder, string pattern = "*", int newest = 20, SearchOption option = SearchOption.TopDirectoryOnly, string? except = null, string kind = "other", Func<FileInfo, bool>? include = null)
             {
                 if (folder is null || !Directory.Exists(folder)) return;
                 IEnumerable<FileInfo> files;
-                try { files = new DirectoryInfo(folder).EnumerateFiles(pattern, option).Where(f => TextExtensions.Contains(f.Extension, StringComparer.OrdinalIgnoreCase) && !string.Equals(f.Name, except, StringComparison.OrdinalIgnoreCase)).OrderByDescending(f => f.LastWriteTimeUtc).Take(newest).ToList(); }
+                try { files = new DirectoryInfo(folder).EnumerateFiles(pattern, option).Where(f => TextExtensions.Contains(f.Extension, StringComparer.OrdinalIgnoreCase) && !string.Equals(f.Name, except, StringComparison.OrdinalIgnoreCase) && (include?.Invoke(f) ?? true)).OrderByDescending(f => f.LastWriteTimeUtc).Take(newest).ToList(); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
-                foreach (var file in files) File_(prefix + "/" + Path.GetRelativePath(folder, file.FullName).Replace('\\', '/'), file.FullName);
+                foreach (var file in files) File_(prefix + "/" + Path.GetRelativePath(folder, file.FullName).Replace('\\', '/'), file.FullName, kind: kind);
             }
 
             // Two passes over the same sources: the first only learns serial numbers, the second writes the package.
@@ -169,84 +212,126 @@ public static partial class Diagnostics
             var local = sources.LocalAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var roaming = sources.RoamingAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             var savedGamesRoot = sources.OptionsPath is { } o ? Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(o))) : null;
+            var quadViewsLog = Path.Combine(local, "Quad-Views-Foveated", "Quad-Views-Foveated.log");
+            var pupilLog = sources.ManagedProfile is null ? null : Path.Combine(sources.ManagedProfile, PupilShiftStatus.FolderName, PupilShiftStatus.LogName);
             Text("summary.txt", "DCS Control", Summary(headset, ToggleLines(
             [
                 ("DcsQvCull.prev.log", savedGamesRoot is null ? null : Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.prev.log")),
                 ("DcsQvCull.log", savedGamesRoot is null ? null : Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.log")),
-                ("PupilShift.log", sources.ManagedProfile is null ? null : Path.Combine(sources.ManagedProfile, PupilShiftStatus.FolderName, PupilShiftStatus.LogName)),
-                ("Quad-Views-Foveated.log", Path.Combine(local, "Quad-Views-Foveated", "Quad-Views-Foveated.log")),
-            ])));
+                ("PupilShift.log", pupilLog),
+                ("Quad-Views-Foveated.log", quadViewsLog),
+            ]), ranTable));
 
-            // DCS Control: the applied profile's deployed settings and component logs, and the app's own state.
-            Folder("dcs-control/applied-profile", sources.ManagedProfile, "*", 60, SearchOption.AllDirectories);
-            if (sources.StateRoot is { } state)
+            // The key logs first, so nothing else can push them out: DCS's, the engine module's, the app's, Pupil shift's,
+            // the Quad Views layer's (whether it ran or stepped aside, "layer will be bypassed", GitHub #20) and the CPU
+            // optimizations'.
+            var cpuOpt = Path.Combine("Scripts", "DcsQvCull", ConfigurationWriters.CpuOptDirectory);
+            if (savedGamesRoot is not null)
             {
-                foreach (var name in new[] { "draft.json", "app.log" }) File_("dcs-control/" + name, Path.Combine(state, name));
-                // Never the record of programs Free VRAM closed: it holds their full command lines.
-                Folder("dcs-control/boost", Path.Combine(state, "boost"), except: "closed.json");
-                // What the app changed and how restoring went; never the backed-up files themselves.
-                File_("dcs-control/originals/baseline.json", Path.Combine(state, "originals", "baseline.json"));
-                File_("dcs-control/originals/originals.log", Path.Combine(state, "originals", "originals.log"));
+                File_("dcs/Logs/dcs.log", Path.Combine(savedGamesRoot, "Logs", "dcs.log"), kind: "key");
+                File_("dcs/Scripts/DcsQvCull/DcsQvCull.log", Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.log"), kind: "key");
+            }
+            if (sources.StateRoot is { } keyState) File_("dcs-control/app.log", Path.Combine(keyState, "app.log"), kind: "key");
+            File_("dcs-control/applied-profile/" + PupilShiftStatus.FolderName + "/" + PupilShiftStatus.LogName, pupilLog, kind: "key");
+            File_("quad-views/Quad-Views-Foveated.log", quadViewsLog, kind: "key");
+            if (savedGamesRoot is not null) File_("dcs/" + Path.Combine(cpuOpt, ConfigurationWriters.CpuOptLog).Replace('\\', '/'), Path.Combine(savedGamesRoot, cpuOpt, ConfigurationWriters.CpuOptLog), kind: "key");
+
+            // Crashes: DCS's own crash reports (text, the newest 3), its minidumps and zipped crash logs by name only,
+            // Windows Error Reporting's reports of DCS.exe, and the Windows events of a graphics driver reset.
+            if (savedGamesRoot is not null)
+            {
+                var logs = Path.Combine(savedGamesRoot, "Logs");
+                try
+                {
+                    if (Directory.Exists(logs))
+                        foreach (var crash in new DirectoryInfo(logs).EnumerateFiles("*.crash").OrderByDescending(f => f.LastWriteTimeUtc).Take(3).ToList())
+                            File_("dcs/Logs/" + crash.Name, crash.FullName, kind: "crash");
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                Text("dcs/Logs/crash-files.txt", logs, learning ? "" : CrashFileList(logs));
+            }
+            var werRoots = new[] { sources.ProgramData ?? (sources.LocalAppData is null ? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData) : null), local }
+                .OfType<string>().Select(r => Path.Combine(r, "Microsoft", "Windows", "WER")).Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var (werName, werPath) in DcsWerReports(werRoots)) File_("windows/wer/" + werName + "/Report.wer", werPath, kind: "crash");
+            // Cheeky's crash log in DCS's %TEMP% (faults it contained, open item 7) and the copy it rolls over at 1 MiB:
+            // a fault storm repeats one line thousands of times, so only its start and last 1 MB.
+            var tempDir = sources.LocalAppData is { } fixedLocal ? Path.Combine(fixedLocal, "Temp") : Path.GetTempPath();
+            foreach (var name in new[] { "CheekyFoveatedDLSS_crash.log", "CheekyFoveatedDLSS_crash.prev.log" })
+                File_("temp/" + name, Path.Combine(tempDir, name), 64 * 1024, 1024 * 1024, kind: "crash");
+            if (!learning)
+            {
+                Text("windows/events.txt", "Windows event logs", EventsText());
+                Text("windows/tools.txt", "Windows", ToolsText());
+                Text("openxr.txt", "Windows registry", OpenXrRegistry() + "\n" + LayersText(RegisteredLayers().Select(l => DescribeLayerManifest(l.Hive, l.Kind, l.Enabled, l.Manifest))) + "\n" + XrEnvironmentText(XrEnvironment()));
             }
 
-            // The Quad Views layer's own log: whether it ran or stepped aside ("layer will be bypassed"), and why (GitHub #20).
-            File_("quad-views/Quad-Views-Foveated.log", Path.Combine(local, "Quad-Views-Foveated", "Quad-Views-Foveated.log"));
-            // DCS: its log, settings, the engine optimizations' log and reports, the hooks it loads.
-            if (sources.OptionsPath is { } options && Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(options))) is { } savedGames)
+            // DCS: its other logs, settings, the engine optimizations' reports, the hooks it loads.
+            if (sources.OptionsPath is { } options && savedGamesRoot is { } savedGames)
             {
-                File_("dcs/Logs/dcs.log", Path.Combine(savedGames, "Logs", "dcs.log"));
-                File_("dcs/Logs/dcs.log.old", Path.Combine(savedGames, "Logs", "dcs.log.old"));
-                File_("dcs/Config/options.lua", options);
-                File_("dcs/Config/autoexec.cfg", Path.Combine(savedGames, "Config", "autoexec.cfg"));
+                File_("dcs/Logs/dcs.log.old", Path.Combine(savedGames, "Logs", "dcs.log.old"), kind: "dcs");
+                File_("dcs/Config/options.lua", options, kind: "dcs");
+                File_("dcs/Config/autoexec.cfg", Path.Combine(savedGames, "Config", "autoexec.cfg"), kind: "dcs");
                 // The module's log of the session before the last DCS start (kept by it at each start), as for dcs.log.old.
-                foreach (var name in new[] { "DcsQvCull.log", "DcsQvCull.prev.log", "DcsQvCullPrefetch.log", "DcsQvCullPrefetch.prev.log" })
-                    File_("dcs/Scripts/DcsQvCull/" + name, Path.Combine(savedGames, "Scripts", "DcsQvCull", name));
-                var cpuOpt = Path.Combine("Scripts", "DcsQvCull", ConfigurationWriters.CpuOptDirectory);
-                foreach (var name in new[] { ConfigurationWriters.CpuOptIni, ConfigurationWriters.CpuOptLog })
-                    File_("dcs/" + Path.Combine(cpuOpt, name).Replace('\\', '/'), Path.Combine(savedGames, cpuOpt, name));
+                foreach (var name in new[] { "DcsQvCull.prev.log", "DcsQvCullPrefetch.log", "DcsQvCullPrefetch.prev.log" })
+                    File_("dcs/Scripts/DcsQvCull/" + name, Path.Combine(savedGames, "Scripts", "DcsQvCull", name), kind: "dcs");
+                File_("dcs/" + Path.Combine(cpuOpt, ConfigurationWriters.CpuOptIni).Replace('\\', '/'), Path.Combine(savedGames, cpuOpt, ConfigurationWriters.CpuOptIni), kind: "dcs");
                 // A second DCS started while the first held the log writes DcsQvCull.<pid>.log.
-                Folder("dcs/Scripts/DcsQvCull", Path.Combine(savedGames, "Scripts", "DcsQvCull"), "DcsQvCull.*.log", 4);
-                Folder("dcs/Scripts/DcsQvCull", Path.Combine(savedGames, "Scripts", "DcsQvCull"), "*", 10);
+                Folder("dcs/Scripts/DcsQvCull", Path.Combine(savedGames, "Scripts", "DcsQvCull"), "DcsQvCull.*.log", 4, kind: "dcs");
+                Folder("dcs/Scripts/DcsQvCull", Path.Combine(savedGames, "Scripts", "DcsQvCull"), "*", 10, kind: "dcs");
                 var hooks = Path.Combine(savedGames, "Scripts", "Hooks");
                 try { if (Directory.Exists(hooks)) Text("dcs/Scripts/Hooks.txt", hooks, string.Join("\n", Directory.EnumerateFiles(hooks).Select(Path.GetFileName))); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
+
+            // DCS Control: its own state, the setup's and the uninstaller's last logs, then the applied profile's deployed
+            // settings and component logs (only the newest 2 OFXR flight logs: about 8 MB each).
+            if (sources.StateRoot is { } state)
+            {
+                foreach (var name in new[] { "draft.json", "app.log.old" }) File_("dcs-control/" + name, Path.Combine(state, name), kind: "dcs-control");
+                // Never the record of programs Free VRAM closed: it holds their full command lines.
+                Folder("dcs-control/boost", Path.Combine(state, "boost"), except: "closed.json", kind: "dcs-control");
+                // What the app changed and how restoring went; never the backed-up files themselves.
+                File_("dcs-control/originals/baseline.json", Path.Combine(state, "originals", "baseline.json"), kind: "dcs-control");
+                File_("dcs-control/originals/originals.log", Path.Combine(state, "originals", "originals.log"), kind: "dcs-control");
+            }
+            foreach (var name in new[] { "DcsControl-Setup.log", "DcsControl-Uninstall.log" }) File_("temp/" + name, Path.Combine(tempDir, name), kind: "dcs-control");
+            var ofxrKept = NewestOfxrLogs(sources.ManagedProfile, 2);
+            Folder("dcs-control/applied-profile", sources.ManagedProfile, "*", 60, SearchOption.AllDirectories, kind: "profile",
+                include: f => !IsOfxrFlightLog(f.Name) || ofxrKept.Contains(f.FullName));
+            if (!learning && sources.ManagedProfile is { } managedProfile)
+                foreach (var left in OlderOfxrLogs(managedProfile, ofxrKept))
+                    entries.Add(new("dcs-control/applied-profile/" + Path.GetRelativePath(managedProfile, left).Replace('\\', '/') + " (left out: only the newest 2 OFXR flight logs go in)", redactor(left), 0, true));
+
             // 3D headphone audio: the HRTF sets in the library (names and facts; never a SOFA file or where it was) and the
             // module's audio lines of the last DCS start. The deployed .dcshrtf files are binary and stay out. Not written when
             // 3D audio never ran (the module logs no audio line while it is off) and the pilot has no set of their own.
             if (sources.StateRoot is { } audioState && AudioSummary(audioState, savedGamesRoot, personalSets) is { } audio) Text("dcs-control/audio.txt", "DCS Control", learning ? "" : audio);
             if (sources.DcsExecutable is { } exe && Path.GetDirectoryName(exe) is { } bin)
             {
-                Folder("dcs/bin/CheekyFoveatedDLSS", Path.Combine(bin, "CheekyFoveatedDLSS"));
-                File_("dcs/bin/CheekyFoveatedDLSS-Loader.log", Path.Combine(bin, "CheekyFoveatedDLSS-Loader.log"));
+                Folder("dcs/bin/CheekyFoveatedDLSS", Path.Combine(bin, "CheekyFoveatedDLSS"), kind: "components");
+                File_("dcs/bin/CheekyFoveatedDLSS-Loader.log", Path.Combine(bin, "CheekyFoveatedDLSS-Loader.log"), kind: "components");
                 Text("dcs/bin/modules.txt", bin, learning ? "" : BinaryVersions(bin));
             }
-            // Cheeky's crash log in DCS's %TEMP% (faults it contained, open item 7) and the copy it rolls over at 1 MiB:
-            // a fault storm repeats one line thousands of times, so only its start and last 1 MB.
-            var tempDir = sources.LocalAppData is { } fixedLocal ? Path.Combine(fixedLocal, "Temp") : Path.GetTempPath();
-            foreach (var name in new[] { "CheekyFoveatedDLSS_crash.log", "CheekyFoveatedDLSS_crash.prev.log" })
-                File_("temp/" + name, Path.Combine(tempDir, name), 64 * 1024, 1024 * 1024);
 
             // Headset software.
             if (sources.Runtime == RuntimeKind.SboysSteamVr)
             {
-                File_("steamvr/steamvr.vrsettings", sources.SteamVrSettings);
+                File_("steamvr/steamvr.vrsettings", sources.SteamVrSettings, kind: "headset");
                 if (sources.SteamVrSettings is { } settings && Path.GetDirectoryName(Path.GetDirectoryName(settings)) is { } steam)
-                    foreach (var name in new[] { "vrserver.txt", "vrcompositor.txt", "vrclient_DCS.txt" }) File_("steamvr/logs/" + name, Path.Combine(steam, "logs", name));
+                    foreach (var name in new[] { "vrserver.txt", "vrcompositor.txt", "vrclient_DCS.txt" }) File_("steamvr/logs/" + name, Path.Combine(steam, "logs", name), kind: "headset");
             }
             // Pimax's logs, except on the Quest 3 VD route: there they come from other sessions (a Pimax used another day)
             // and would mislead. Virtual Desktop's own logs are not collected: their location is not known here.
             if (sources.Runtime != RuntimeKind.VirtualDesktop)
             {
-                Folder("pimax/runtime", Path.Combine(local, "Pimax", "runtime"), "pvr_srv_log_*", 1);
-                File_("pimax/runtime/pvr_client_DCS_log.txt", Path.Combine(local, "Pimax", "runtime", "pvr_client_DCS_log.txt"));
-                File_("pimax/runtime/profile.json", Path.Combine(local, "Pimax", "runtime", "profile.json"));
-                Folder("pimax/PiService", Path.Combine(local, "Pimax", "PiService", "Log"), "PiService__*", 2);
-                File_("pimax/AppConfig/global.json", Path.Combine(roaming, "Pimax", "AppConfig", "global.json"));
+                Folder("pimax/runtime", Path.Combine(local, "Pimax", "runtime"), "pvr_srv_log_*", 1, kind: "headset");
+                File_("pimax/runtime/pvr_client_DCS_log.txt", Path.Combine(local, "Pimax", "runtime", "pvr_client_DCS_log.txt"), kind: "headset");
+                File_("pimax/runtime/profile.json", Path.Combine(local, "Pimax", "runtime", "profile.json"), kind: "headset");
+                Folder("pimax/PiService", Path.Combine(local, "Pimax", "PiService", "Log"), "PiService__*", 2, kind: "headset");
+                File_("pimax/AppConfig/global.json", Path.Combine(roaming, "Pimax", "AppConfig", "global.json"), kind: "headset");
             }
 
             if (learning) return;
-            Text("openxr.txt", "Windows registry", OpenXrRegistry());
             Text("system.txt", "Windows", SystemSummary());
             Text("README.txt", "DCS Control", Readme(entries));
             }
@@ -285,9 +370,10 @@ public static partial class Diagnostics
     }
 
     /// <summary>summary.txt: the headset software and the in-flight switches, so a reader starts there.</summary>
-    internal static string Summary(HeadsetRuntimeInfo? headset, IReadOnlyList<string> toggles) =>
-        $"DCS Control {ProductInfo.Version} diagnostic summary\n"
+    internal static string Summary(HeadsetRuntimeInfo? headset, IReadOnlyList<string> toggles, string? ranTable = null) =>
+        $"DCS Control {ProductInfo.VersionAndCommit} diagnostic summary\n"
         + (headset?.Line ?? "Headset/runtime: not read") + "\n\n"
+        + (ranTable is null ? "" : "Configured vs ran (the applied profile against the logs of the last DCS start; !! = they disagree):\n" + ranTable + "\n")
         + "In-flight switches (DcsQvCull.prev.log is the DCS session before DcsQvCull.log):\n"
         + (toggles.Count == 0 ? "  none in these logs\n" : string.Concat(toggles.Select(t => "  " + t + "\n")));
 
@@ -436,10 +522,10 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(\bhrtf(?:\\\\|[\\/]))([^\\/:*?""<>|\r\n]+?)(\.dcshrtf\b)", RegexOptions.IgnoreCase)] private static partial Regex HrtfPathRegex();
 
     private static string Readme(IReadOnlyList<DiagnosticEntry> entries) =>
-        $"DCS Control {ProductInfo.Version} diagnostic package, {DateTimeOffset.Now:yyyy-MM-dd HH:mm zzz}.\n"
-        + "Logs and settings of DCS, DCS Control's components and the headset software. The Windows user name, PC name and e-mail addresses are replaced by <user>, <pc> and <e-mail>; account tokens, account ids, Steam IDs and the headset's serial number by <token>, <id>, <steam id> and <serial>; network and MAC addresses by <ip> and <mac>; the names of your own HRTF sets by \"personal set 1\" and so on.\n"
-        + "Start with summary.txt: the headset software and the in-flight switches of these logs.\n"
-        + "Large logs are cut to their last 8 MB (marked below).\n\n"
+        $"DCS Control {ProductInfo.VersionAndCommit} diagnostic package, {DateTimeOffset.Now:yyyy-MM-dd HH:mm zzz}.\n"
+        + "Logs and settings of DCS, DCS Control's components and the headset software, DCS's crash reports, Windows Error Reporting's reports of DCS.exe and the graphics driver's Windows events. The Windows user name, PC name and e-mail addresses are replaced by <user>, <pc> and <e-mail>; account tokens, account ids, Steam IDs and the headset's serial number by <token>, <id>, <steam id> and <serial>; network and MAC addresses by <ip> and <mac>; the names of your own HRTF sets by \"personal set 1\" and so on.\n"
+        + "Start with summary.txt: the headset software, what the profile asks for against what ran, and the in-flight switches of these logs.\n"
+        + "Large logs are cut to their last 8 MB (marked below). The key logs go in first; each other kind of file has its own share of the package, and files past it are listed only.\n\n"
         + string.Join("\n", entries.Select(e => string.Create(CultureInfo.InvariantCulture, $"{e.Name}  ({e.Bytes:N0} bytes{(e.Truncated ? ", last part" : "")})  from {e.Source}")));
 
     /// <summary>Writes a report the pilot may attach to an issue (Diagnostic report, the CLI's <c>diagnostic</c>) with the
@@ -608,7 +694,7 @@ public static partial class Diagnostics
     private static string SystemSummary()
     {
         var builder = new StringBuilder();
-        builder.Append(CultureInfo.InvariantCulture, $"DCS Control {ProductInfo.Version}\nWindows {Environment.OSVersion.Version} ({(Environment.Is64BitOperatingSystem ? "64-bit" : "32-bit")})\nLogical processors {Environment.ProcessorCount}\n");
+        builder.Append(CultureInfo.InvariantCulture, $"DCS Control {ProductInfo.VersionAndCommit}\nWindows {Environment.OSVersion.Version} ({(Environment.Is64BitOperatingSystem ? "64-bit" : "32-bit")})\nLogical processors {Environment.ProcessorCount}\n");
         try
         {
             using var cpu = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0");

@@ -486,6 +486,7 @@ window.runWebSmoke = async function() {
     const nrWas = ui.profile.neuralRendering; edit('neuralRendering',true);
     ui.navigate('support'); await new Promise(r => setTimeout(r,300));
     check('Help & support explains DLSS 5 on the focus area from the last session and offers the diagnostic package and the text report',!$('dlssFocusCard').hidden && $('dlssFocusCard').closest('#page-support') && $('export').closest('#page-support') && $('diagnosticPackage').closest('#page-support') && $('dlssFocus').textContent.includes('No session') && $('diagnosticPackage').textContent.startsWith('Create diagnostic package') && $('page-support').textContent.includes('<user>'));
+    check('Help & support shows the configured vs ran table of the last DCS start, with Copy',$('ranCard').closest('#page-support') && $('ranTable').querySelector('table') && $('ranTable').textContent.includes('Quad Views') && $('ranTable').textContent.includes('DCS start') && $('copyRan').textContent === 'Copy');
     edit('neuralRendering',false); check('Help & support hides DLSS 5 on the focus area while DLSS 5 is off',$('dlssFocusCard').hidden); edit('neuralRendering',nrWas);
     { const was = {quad:ui.profile.quadViews, nr:ui.profile.neuralRendering, sr:ui.profile.foveatedDlss}; edit('quadViews','None'); edit('neuralRendering',false); edit('foveatedDlss',false);
       const why = $('stereoFocusControls').querySelector('.card-why');

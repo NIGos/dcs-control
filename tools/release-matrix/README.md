@@ -112,8 +112,10 @@ changed).
    with the start, state hashes compared (expected differences such as `originals\`, `boost\`, shader cache and DCS's
    own InstantActionGeneratorParams.lua / steam_authdata.bin are marked; anything else is UNEXPECTED), Pimax off
    (service procedure, StartType stays Automatic), the lock removed.
-7. It writes `results.json`, `REPORT.md` (a table per scene, plus the restore list) and `GATE.md`
-   (compare-matrix against `-Baseline`, or the cost rule alone).
+7. It writes `results.json`, `REPORT.md` (a table per scene, plus the restore list), `GATE.md` and `GATE.json`
+   (compare-matrix against `-Baseline`, or the cost rule alone). `scripts/upload-release.ps1` reads `results.json`
+   and the gate's verdict (`GATE.json`, or `GATE.md` of an older run) and uploads a version only after a run of it
+   that is not partial and passed.
 
 It never writes by hand under `Saved Games\DCS\Scripts` (the app installs the module, and the developer files are in
 the run folder). It leaves Export.lua as found and changes no Windows, driver, NVIDIA or Pimax Play settings apart

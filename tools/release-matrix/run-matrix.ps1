@@ -431,7 +431,7 @@ finally {
   $md.Add('## Restore'); $md.Add(''); foreach ($x in $rs) { $md.Add("- $x") }; foreach ($x in $manual) { $md.Add("- **BY HAND**: $x") }
   if ($stop) { $md.Add(''); $md.Add("Stopped: $stop") }
   if ($res.scenes.Count) {
-    $cmpArgs = @('-NoProfile', '-File', (Join-Path $Tool 'compare-matrix.ps1'), '-Current', (Join-Path $OutDir 'results.json'), '-Markdown', (Join-Path $OutDir 'GATE.md'), '-Quiet')
+    $cmpArgs = @('-NoProfile', '-File', (Join-Path $Tool 'compare-matrix.ps1'), '-Current', (Join-Path $OutDir 'results.json'), '-Markdown', (Join-Path $OutDir 'GATE.md'), '-Json', (Join-Path $OutDir 'GATE.json'), '-Quiet')
     if ($Baseline) { $cmpArgs += @('-Baseline', $Baseline) }
     & pwsh @cmpArgs; $gateRc = $LASTEXITCODE
     $md.Add(''); $md.Add("## Gate$(if ($Baseline) { " against $(Split-Path $Baseline -Leaf)" } else { ' (no baseline: cost rule only)' }): $(switch ($gateRc) { 0 { 'PASS' } 1 { 'FAIL' } default { "not judged (exit $gateRc)" } }) (GATE.md)")

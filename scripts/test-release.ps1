@@ -17,15 +17,23 @@ $installRoot=Join-Path $fixtureRoot 'installed-app'
 New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
 # The pilot's own DCS settings on this PC: hashed now and compared at the end. Nothing in a release test may change them.
 $pilotState=Join-Path $fixtureRoot 'pilot-settings.json'; & (Join-Path $PSScriptRoot 'pilot-settings.ps1') -Action Record -State $pilotState
-# With the signed DLSS 5 runtime at hand this is the full release run: the C# suite runs first with --require-all, so
-# a test that cannot run here (the runtime, this PC's options.lua, a missing tool) fails instead of being skipped.
-# Without -NeuralRuntime nothing changes: the suite is run on its own, and its skips are listed, not failed.
-if($NeuralRuntime){
+# The C# suite (DcsVr.Tests) runs first. A release to publish (-Publish) always runs it, and so does -NeuralRuntime.
+# With the signed DLSS 5 runtime at hand this is the full release run: --require-all, so a test that cannot run here
+# (the runtime, this PC's options.lua, a missing tool) fails instead of being skipped. Without -NeuralRuntime a failed
+# test fails the run and each skip is listed with its reason. The result goes into result.json and, with -Publish, into
+# the record scripts/upload-release.ps1 checks. A run with neither switch leaves the suite out, as before.
+$suiteResult=Join-Path $fixtureRoot 'csharp-suite.json'; $suite=$null
+if($Publish -or $NeuralRuntime){
     $previousNeural=$env:DCSVR_TEST_NEURAL_PATH; $previousOptions=$env:DCSVR_TEST_REAL_OPTIONS
-    $env:DCSVR_TEST_NEURAL_PATH=$NeuralRuntime; $env:DCSVR_TEST_REAL_OPTIONS='1'
+    if($NeuralRuntime){ $env:DCSVR_TEST_NEURAL_PATH=$NeuralRuntime; $env:DCSVR_TEST_REAL_OPTIONS='1' }
     try{
-        & (Join-Path $workspaceRoot '.tools/dotnet/dotnet.exe') run --project (Join-Path $workspaceRoot 'tests/DcsVr.Tests') -c Release -- $workspaceRoot --require-all
-        if($LASTEXITCODE -ne 0){throw 'The C# tests failed, or one of them could not run here (--require-all).'}
+        $suiteArgs=@($workspaceRoot,'--result',$suiteResult); if($NeuralRuntime){ $suiteArgs+='--require-all' }
+        & (Join-Path $workspaceRoot '.tools/dotnet/dotnet.exe') run --project (Join-Path $workspaceRoot 'tests/DcsVr.Tests') -c Release -- @suiteArgs
+        $suiteExit=$LASTEXITCODE
+        $suite=if(Test-Path -LiteralPath $suiteResult){ Get-Content -LiteralPath $suiteResult -Raw | ConvertFrom-Json }else{ $null }
+        foreach($skip in @($suite.skipped)){ if($skip){ Write-Warning "C# suite SKIP $($skip.test): $($skip.reason)" } }
+        if($suiteExit -ne 0 -or -not $suite){ throw $(if($NeuralRuntime){'The C# tests failed, or one of them could not run here (--require-all).'}else{"The C# tests failed$(if($suite){': ' + (@($suite.failed) -join ', ')})."}) }
+        Write-Output "C# suite: $($suite.passed) of $($suite.total) passed, $(@($suite.skipped | Where-Object { $_ } | ForEach-Object { $_.test } | Select-Object -Unique).Count) skipped$(if($NeuralRuntime){' (--require-all)'})."
     } finally { $env:DCSVR_TEST_NEURAL_PATH=$previousNeural; $env:DCSVR_TEST_REAL_OPTIONS=$previousOptions }
 }
 $cli=Join-Path $releaseRoot 'files/DcsVr.Cli.exe'
@@ -229,8 +237,8 @@ if(Test-Path -LiteralPath $buildBaseline){
     $recordedSettings=Get-Content -LiteralPath $buildBaseline -Raw | ConvertFrom-Json -AsHashtable
     foreach($file in $recordedSettings.Keys){ if(-not (Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $recordedSettings[$file]){Write-Warning "Changed since build-release.ps1 ran (by you, by DCS, or by the build): $file"} }
 }
-$result=@{passed=$true;fixtureRoot=$fixtureRoot;previousReleaseUpgradeChecked=$upgradeChecked;setupChecked=$true;archives=$archives;pilotSettingsUnchanged=@($pilot.unchanged);pilotSettingsChangedWhileDcsRan=@($pilot.changed);webViewChecks=$guiChecks.count;webViewRenders=$guiRenders.Count;neuralDeploymentCases=@($cases | Where-Object neural).Count;checks=@('release hashes','Windows PowerShell frontend','self-contained install','repeat install/update','installed CLI','actual WebView2 interaction and native bridge checks','Pimax and Sboys combined apply, apply over, back to stock DCS','optional signed NR hash and tuning deployment','installed launch contract without executing DCS','changed external runtime rejection','tampered focus adapter rejection','owned-file uninstall','unowned-file retention')}
+$result=@{passed=$true;fixtureRoot=$fixtureRoot;csharpSuite=$suite;commit=$(try{"$(& git -C $workspaceRoot rev-parse HEAD 2>$null)".Trim()}catch{$null});previousReleaseUpgradeChecked=$upgradeChecked;setupChecked=$true;archives=$archives;pilotSettingsUnchanged=@($pilot.unchanged);pilotSettingsChangedWhileDcsRan=@($pilot.changed);webViewChecks=$guiChecks.count;webViewRenders=$guiRenders.Count;neuralDeploymentCases=@($cases | Where-Object neural).Count;checks=@('release hashes','Windows PowerShell frontend','self-contained install','repeat install/update','installed CLI','actual WebView2 interaction and native bridge checks','Pimax and Sboys combined apply, apply over, back to stock DCS','optional signed NR hash and tuning deployment','installed launch contract without executing DCS','changed external runtime rejection','tampered focus adapter rejection','owned-file uninstall','unowned-file retention')}
 $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $fixtureRoot 'result.json') -Encoding utf8
 # Every check passed: with -Publish, the hashes of the files tested are recorded for scripts/upload-release.ps1.
-if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested }
+if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested -SuiteResult $suiteResult }
 Write-Output "PASS release fixture: $fixtureRoot"
