@@ -46,6 +46,25 @@ public static class LayerLocation
         return true;
     }
 
+    /// <summary>The ProgramData layer folders (DcsControl-&lt;this user's SID&gt;) that recorded paths lie in. The folder
+    /// is chosen again in every session (<see cref="For"/>): when its check fails later, the layers move, and the folder
+    /// an earlier session used is known only from the record. Back to stock DCS hands these to <see cref="RemoveUnused"/>
+    /// too, which removes one only when it is this user's own (<see cref="SafeFolder.Check"/>).</summary>
+    public static IReadOnlyList<LayerFolder> RecordedProgramData(IEnumerable<string> recordedPaths, string? userSid = null)
+    {
+        var name = ProgramDataPrefix + (userSid ?? CurrentUserSid());
+        var found = new List<LayerFolder>();
+        foreach (var recorded in recordedPaths)
+        {
+            string? folder;
+            try { folder = Path.GetDirectoryName(Path.GetFullPath(recorded)); }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+            while (folder is not null && !Path.GetFileName(folder).Equals(name, StringComparison.OrdinalIgnoreCase)) folder = Path.GetDirectoryName(folder);
+            if (folder is not null && !found.Any(f => f.Path.Equals(folder, StringComparison.OrdinalIgnoreCase))) found.Add(new(folder, LayerFolderKind.ProgramData));
+        }
+        return found;
+    }
+
     /// <summary>The layer folder for <paramref name="stateRoot"/> on this PC, for this Windows user.</summary>
     public static LayerFolder For(string stateRoot) =>
         Choose(Path.Combine(Path.GetFullPath(stateRoot), "managed"), ProgramDataRoot(), CurrentUserSid(), SafeFolder.Check, ShortPath);

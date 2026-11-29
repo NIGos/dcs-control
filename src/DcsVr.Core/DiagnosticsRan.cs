@@ -16,7 +16,8 @@ public sealed record AppIdentity(string Version, string? Commit, string? Manifes
 
 /// <summary>The bundled Quad Views layer's own log of the last DCS start (Quad-Views-Foveated.log, rewritten at each start).</summary>
 /// <param name="State">"ran" (it used the runtime), "bypassed" (the layer stepped aside: DCS did not ask for quad views
-/// with D3D11), "started" (loaded, nothing more logged) or "no-log".</param>
+/// with D3D11), "started" (loaded, nothing more logged), "other-app" (the log's instances are another program's, named
+/// in Application) or "no-log".</param>
 public sealed record QuadViewsRun(string State, string? Application, string? Runtime, bool? EyeTracking, DateTime? LogTime);
 
 /// <summary>Whether the last DCS session was started with Launch DCS (app.log's "DCS launch:" line).</summary>
@@ -77,15 +78,21 @@ public static partial class Diagnostics
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new("no-log", null, null, null, null); }
     }
 
-    /// <summary>The last OpenXR instance in the layer's log: "Application: …", then either "… layer will be bypassed"
-    /// (it stepped aside) or "Using OpenXR runtime: …" (it ran), and "Eye tracking is supported / not supported".</summary>
+    /// <summary>The last OpenXR instance of DCS in the layer's log: "Application: … (DCS.exe)", then either "… layer will be
+    /// bypassed" (it stepped aside) or "Using OpenXR runtime: …" (it ran), and "Eye tracking is supported / not
+    /// supported", up to the next instance. Another program's instances (a layer registered in Windows writes this log
+    /// for every OpenXR game) are never read as DCS's.</summary>
     public static QuadViewsRun ParseQuadViewsLog(IEnumerable<string> raw, DateTime? logTime = null)
     {
         var lines = raw.Select(l => l.TrimEnd('\r')).ToList();
-        var start = lines.FindLastIndex(l => l.Contains("Application: ", StringComparison.Ordinal));
-        if (start < 0 && lines.Count == 0) return new("no-log", null, null, null, logTime);
-        var block = lines.Skip(Math.Max(0, start)).ToList();
-        string? application = start >= 0 ? lines[start][(lines[start].IndexOf("Application: ", StringComparison.Ordinal) + 13)..].Trim() : null;
+        static string? App(string line) => line.IndexOf("Application: ", StringComparison.Ordinal) is var at and >= 0 ? line[(at + 13)..].Trim() : null;
+        var instances = Enumerable.Range(0, lines.Count).Where(i => App(lines[i]) is not null).ToList();
+        if (instances.Count == 0 && lines.Count == 0) return new("no-log", null, null, null, logTime);
+        var start = instances.LastOrDefault(i => IsDcsApplication(App(lines[i])!), -1);
+        if (instances.Count > 0 && start < 0) return new("other-app", App(lines[instances[^1]]), null, null, logTime);
+        var end = instances.FirstOrDefault(i => i > start, lines.Count);
+        var block = lines.Skip(Math.Max(0, start)).Take(end - Math.Max(0, start)).ToList();
+        string? application = start >= 0 ? App(lines[start]) : null;
         string? runtime = null; bool? eye = null; var bypassed = false;
         foreach (var line in block)
         {
@@ -95,6 +102,15 @@ public static partial class Diagnostics
             else if (line.Contains("Eye tracking is not supported", StringComparison.Ordinal)) eye = false;
         }
         return new(bypassed ? "bypassed" : runtime is not null ? "ran" : "started", application, runtime, eye, logTime);
+    }
+
+    /// <summary>"DCS World (DCS.exe)": the layer writes the executable's name in brackets after the application name.</summary>
+    internal static bool IsDcsApplication(string application)
+    {
+        var open = application.LastIndexOf('(');
+        var executable = open >= 0 && application.EndsWith(')') ? application[(open + 1)..^1].Trim() : null;
+        return executable is not null ? executable.Equals("DCS.exe", StringComparison.OrdinalIgnoreCase)
+            : application.StartsWith("DCS", StringComparison.OrdinalIgnoreCase);
     }
 
     [GeneratedRegex(@"^(?<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \S+ DCS launch: ")] private static partial Regex LaunchLineRegex();
@@ -173,9 +189,10 @@ public static partial class Diagnostics
             "ran" => "ran" + (quadViews.Runtime is { } rt ? " on " + rt : "") + (quadViews.EyeTracking is { } et ? et ? ", eye tracking supported" : ", eye tracking NOT supported" : ""),
             "bypassed" => "bypassed (\"layer will be bypassed\": DCS did not ask for quad views with D3D11)",
             "started" => "loaded, no runtime line",
+            "other-app" => "no DCS start in Quad-Views-Foveated.log (last written for " + quadViews.Application + ")",
             _ => "no Quad-Views-Foveated.log",
         } + (quadViews?.LogTime is { } qt ? $" [log {qt:yyyy-MM-dd HH:mm}]" : "");
-        rows.Add(new("Quad Views", quadWanted, quadRan, p?.QuadViews == QuadProvider.QuadViewsFoveated && quadViews?.State is "bypassed" or "no-log"
+        rows.Add(new("Quad Views", quadWanted, quadRan, p?.QuadViews == QuadProvider.QuadViewsFoveated && quadViews?.State is "bypassed" or "no-log" or "other-app"
             || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && quadViews?.EyeTracking == false));
 
         // Pupil shift and Depth boost: the pupil shift layer's log.
@@ -346,14 +363,15 @@ public static partial class Diagnostics
 
     // ---- Windows events --------------------------------------------------------------------------------------------
 
-    /// <summary>Runs one event query (log name, XPath) and returns the events as text, newest first; null when it
-    /// cannot run (tests replace it). wevtutil reads only.</summary>
+    /// <summary>Runs one event query (log name, XPath) and returns the events as wevtutil's XML (<c>/f:RenderedXml</c>: the
+    /// language-neutral System and EventData fields, with the message in the PC's language next to them), newest first;
+    /// null when it cannot run (tests replace it). wevtutil reads only.</summary>
     internal static Func<string, string, string?> EventQuery { get; set; } = (log, query) =>
     {
         try
         {
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "wevtutil.exe")) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8 };
-            foreach (var argument in new[] { "qe", log, "/q:" + query, "/f:text", "/c:300", "/rd:true" }) start.ArgumentList.Add(argument);
+            foreach (var argument in new[] { "qe", log, "/q:" + query, "/f:RenderedXml", "/c:300", "/rd:true" }) start.ArgumentList.Add(argument);
             using var process = Process.Start(start);
             if (process is null) return null;
             var error = process.StandardError.ReadToEndAsync();
@@ -372,30 +390,79 @@ public static partial class Diagnostics
         ("System", $"*[System[(Provider[@Name='nvlddmkm'] or Provider[@Name='amdkmdag'] or Provider[@Name='amdwddmg'] or Provider[@Name='Display']) and {LastWeek}]]"),
         ("Application", $"*[System[(Provider[@Name='Application Error'] or Provider[@Name='Application Hang'] or Provider[@Name='Windows Error Reporting']) and {LastWeek}]]"),
     ];
-    [GeneratedRegex(@"(?m)^\s*(?:User|User Name|Computer):.*\r?\n?")] private static partial Regex EventIdentityLineRegex();
     [GeneratedRegex(@"\bS-1-5-21(?:-\d+){3,4}\b")] private static partial Regex SidRegex();
-    [GeneratedRegex(@"\bLiveKernelEvent\b[\s\S]*?\bP1:\s*(?:141|117)\b", RegexOptions.IgnoreCase)] private static partial Regex LiveKernelRegex();
 
-    /// <summary>The events of one query's text that matter, newest first, at most <paramref name="keep"/>: every graphics
+    /// <summary>One event as wevtutil writes it in XML: the provider (never translated), the event id, its time and level,
+    /// its insertion strings (EventData / UserData, in order) and the rendered message when there is one. The computer
+    /// and the user's SID (System/Security) are not kept.</summary>
+    internal sealed record WindowsEvent(string Provider, string Id, string? Time, string? Level, IReadOnlyList<string> Data, string? Message);
+
+    /// <summary>The events of wevtutil's XML output (one &lt;Event&gt; after another, no root), in order. What does not
+    /// parse ends the list.</summary>
+    internal static IReadOnlyList<WindowsEvent> ParseEvents(string? xml)
+    {
+        var events = new List<WindowsEvent>();
+        if (string.IsNullOrWhiteSpace(xml)) return events;
+        var settings = new System.Xml.XmlReaderSettings { ConformanceLevel = System.Xml.ConformanceLevel.Fragment, DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null, CheckCharacters = false, IgnoreComments = true };
+        static System.Xml.Linq.XElement? Child(System.Xml.Linq.XElement? parent, string name) => parent?.Elements().FirstOrDefault(e => e.Name.LocalName == name);
+        try
+        {
+            using var reader = System.Xml.XmlReader.Create(new StringReader(xml), settings);
+            reader.MoveToContent();
+            while (!reader.EOF)
+            {
+                if (reader.NodeType != System.Xml.XmlNodeType.Element || reader.LocalName != "Event") { reader.Read(); continue; }
+                var element = (System.Xml.Linq.XElement)System.Xml.Linq.XNode.ReadFrom(reader);
+                var system = Child(element, "System");
+                var data = new List<string>();
+                // EventData's Data items in order; UserData holds one provider-defined element with the values inside.
+                foreach (var part in element.Elements().Where(e => e.Name.LocalName is "EventData" or "UserData"))
+                    foreach (var value in part.Descendants().Where(e => !e.HasElements && e.Name.LocalName != "Binary"))
+                        data.Add(value.Value.Trim());
+                var message = Child(Child(element, "RenderingInfo"), "Message")?.Value.Trim();
+                events.Add(new(Child(system, "Provider")?.Attribute("Name")?.Value ?? "", Child(system, "EventID")?.Value.Trim() ?? "",
+                    Child(system, "TimeCreated")?.Attribute("SystemTime")?.Value, Child(system, "Level")?.Value.Trim(), data, string.IsNullOrEmpty(message) ? null : message));
+            }
+        }
+        catch (System.Xml.XmlException) { }
+        return events;
+    }
+
+    /// <summary>A LiveKernelEvent 141 / 117 report of Windows Error Reporting (a GPU that stopped responding): its event
+    /// name is LiveKernelEvent and P1, three insertion strings later (after the response and the cab id), 141 or 117.</summary>
+    internal static bool IsGpuLiveKernelEvent(WindowsEvent e)
+    {
+        var name = e.Data.ToList().FindIndex(d => d.Equals("LiveKernelEvent", StringComparison.OrdinalIgnoreCase));
+        return name >= 0 && name + 3 < e.Data.Count && e.Data[name + 3] is "141" or "117";
+    }
+
+    /// <summary>The events of one query's XML that matter, newest first, at most <paramref name="keep"/>: every graphics
     /// driver and display event of the System log (nvlddmkm, amdkmdag, Display 4101: a driver reset); of the Application
     /// log the crashes and hangs of DCS.exe and the LiveKernelEvent 141 / 117 reports (a GPU that stopped responding).
-    /// The user, the user's SID and the PC lines are dropped.</summary>
-    internal static IReadOnlyList<string> FilterEvents(string log, string? text, int keep = 60)
+    /// Decided on the language-neutral fields only (provider, insertion strings), never on the translated message. The
+    /// user, the user's SID and the PC are left out.</summary>
+    internal static IReadOnlyList<string> FilterEvents(string log, string? xml, int keep = 60)
     {
-        if (string.IsNullOrWhiteSpace(text)) return [];
-        var events = Regex.Split(text, @"(?m)^(?=Event\[\d+\])").Where(e => e.TrimStart().StartsWith("Event[", StringComparison.Ordinal));
         var kept = new List<string>();
-        foreach (var raw in events)
+        foreach (var e in ParseEvents(xml))
         {
-            var source = Regex.Match(raw, @"(?m)^\s*Source:\s*(.+?)\s*$").Groups[1].Value;
-            var matters = log == "System" || source switch
+            var forDcs = e.Data.Any(d => d.Contains("DCS.exe", StringComparison.OrdinalIgnoreCase));
+            var matters = log == "System" || e.Provider switch
             {
-                "Application Error" or "Application Hang" => raw.Contains("DCS.exe", StringComparison.OrdinalIgnoreCase),
-                "Windows Error Reporting" => raw.Contains("DCS.exe", StringComparison.OrdinalIgnoreCase) || LiveKernelRegex().IsMatch(raw),
+                "Application Error" or "Application Hang" => forDcs,
+                "Windows Error Reporting" => forDcs || IsGpuLiveKernelEvent(e),
                 _ => false,
             };
             if (!matters) continue;
-            kept.Add(SidRegex().Replace(EventIdentityLineRegex().Replace(raw, ""), "<sid>").TrimEnd() + "\n");
+            var text = new StringBuilder();
+            text.Append(CultureInfo.InvariantCulture, $"Event[{kept.Count}]\n  Log Name: {log}\n  Source: {e.Provider}\n");
+            if (e.Time is not null) text.Append("  Date: ").Append(e.Time).Append('\n');
+            text.Append("  Event ID: ").Append(e.Id).Append('\n');
+            if (e.Level is not null) text.Append("  Level: ").Append(e.Level).Append('\n');
+            for (var i = 0; i < e.Data.Count; i++)
+                if (e.Data[i].Length > 0) text.Append(CultureInfo.InvariantCulture, $"  Data {i + 1}: {e.Data[i]}\n");
+            if (e.Message is not null) text.Append("  Description:\n").Append(e.Message.Replace("\r\n", "\n")).Append('\n');
+            kept.Add(SidRegex().Replace(text.ToString(), "<sid>"));
             if (kept.Count >= keep) break;
         }
         return kept;

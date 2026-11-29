@@ -361,7 +361,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     {
         using var hashes = Hashing.Scope();
         var originals = Originals;
-        EnsureDcsClosed(plan.Files.Select(f => f.Path).Append(plan.Executable).Concat(originals.Read().Files.Select(f => f.Path)), ManagedRoot);
+        var recorded = originals.Read().Files.Select(f => f.Path).ToArray();
+        EnsureDcsClosed(plan.Files.Select(f => f.Path).Append(plan.Executable).Concat(recorded), ManagedRoot, writes: () => Writes(plan, recorded));
         // An ASCII folder for the layers (LayerLocation): made with its restricted permissions before anything is written
         // into it, and said once in the log of this apply.
         if (LayerFolder.Moved && plan.Files.Any(f => SystemPaths.IsUnderOrSame(Path.GetFullPath(f.Path), ManagedRoot)))
@@ -391,6 +392,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         }
         return applied;
     }
+    /// <summary>The paths <see cref="Apply"/> changes (<see cref="OriginalsStore.Apply"/>): planned files that do not hold
+    /// their bytes already (options.lua is always written) and recorded paths this plan no longer uses (put back).</summary>
+    internal static IEnumerable<string> Writes(ApplyPlan plan, IEnumerable<string> recorded)
+    {
+        var planned = plan.Files.Select(f => Path.GetFullPath(f.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return plan.Files.Where(f => f.LuaChanges is not null || !OriginalsStore.HoldsAlready(Path.GetFullPath(f.Path), f.Source.Length, f.Source.Sha256)).Select(f => f.Path)
+            .Concat(recorded.Where(p => !planned.Contains(Path.GetFullPath(p))));
+    }
     /// <summary>The folder that holds the engine module's shader caches (<see cref="EngineShaderCache"/>): in the state
     /// folder, kept by Back to stock DCS.</summary>
     public string ShaderCacheRoot => EngineShaderCache.RootIn(StateRoot);
@@ -407,8 +416,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var originals = Originals;
         OriginalsDamagedException? damaged = null;
         IEnumerable<string> recorded;
-        try { recorded = originals.Read().Files.Select(f => f.Path); } catch (OriginalsDamagedException e) { damaged = e; recorded = []; }
-        EnsureDcsClosed(recorded.Concat(LeftoverFiles(dcsExecutable, optionsPath).Select(f => f.Path)).Append(ManagedRoot), ManagedRoot);
+        try { recorded = originals.Read().Files.Select(f => f.Path).ToArray(); } catch (OriginalsDamagedException e) { damaged = e; recorded = []; }
+        var leftoverPaths = LeftoverFiles(dcsExecutable, optionsPath).Select(f => f.Path).ToArray();
+        // Everything recorded and every leftover goes back or away: all of it is written.
+        EnsureDcsClosed(recorded.Concat(leftoverPaths).Append(ManagedRoot), ManagedRoot, writes: () => recorded.Concat(leftoverPaths));
         if (damaged is not null) return RestoreWithDamagedRecord(originals, damaged, dcsExecutable, optionsPath);
         var result = originals.RestoreOriginals();
         if (result.Complete && LeftoverFiles(dcsExecutable, optionsPath) is { Count: > 0 } leftovers)
@@ -420,16 +431,20 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // A saved runtime copy forgotten while this profile was applied is deleted once nothing installed uses it.
         if (result.Complete && !AppliedUsesSavedRuntime())
             try { SavedRuntime.RemoveForgotten(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        if (result.Complete) RemoveUnusedLayerFolder(originals);
+        if (result.Complete) RemoveUnusedLayerFolder(originals, recorded);
         return result;
     }
     /// <summary>The ASCII layer folder in ProgramData goes with Back to stock DCS once the record lists nothing in it (the
-    /// usual folder in the state root stays, as always).</summary>
-    private void RemoveUnusedLayerFolder(OriginalsStore originals)
+    /// usual folder in the state root stays, as always): this session's, and one an earlier session used that the record
+    /// named before the restore (<paramref name="recordedBefore"/>; the folder is chosen again in every session).</summary>
+    private void RemoveUnusedLayerFolder(OriginalsStore originals, IEnumerable<string>? recordedBefore = null)
     {
         IEnumerable<string> recorded;
         try { recorded = originals.Read().Files.Select(f => f.Path).ToArray(); } catch (OriginalsDamagedException) { return; }
-        if (LayerLocation.RemoveUnused(LayerFolder, recorded)) originals.AppendLog("Removed " + ManagedRoot + ", the OpenXR layer folder for DCS.");
+        var folders = new[] { LayerFolder }.Concat(LayerLocation.RecordedProgramData(recordedBefore ?? []))
+            .DistinctBy(f => Path.TrimEndingDirectorySeparator(Path.GetFullPath(f.Path)), StringComparer.OrdinalIgnoreCase);
+        foreach (var folder in folders)
+            if (LayerLocation.RemoveUnused(folder, recorded)) originals.AppendLog("Removed " + folder.Path + ", the OpenXR layer folder for DCS.");
     }
     /// <summary>Back to stock DCS when the record of originals cannot be read: nothing is guessed from it. DCS Control's own
     /// files (known by their bytes) are removed from the DCS shown and its Saved Games folder, then the damaged record is
@@ -452,21 +467,33 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// Saved Games DCS folders (the known folder, which may be redirected, and the default location), or in the
     /// app's managed folder under %LOCALAPPDATA%. Paths are compared in canonical form, so junctions, symbolic
     /// links, 8.3 names and moved installs are seen through. Without paths, or when a running DCS's location can't be
-    /// read, any DCS blocks. <paramref name="binHelpers"/>: DCS_updater.exe and DCS_server.exe of the same install
-    /// block too (writes to its bin folder).</summary>
-    public static void EnsureDcsClosed(IEnumerable<string>? paths = null, string? managedRoot = null, bool binHelpers = true)
+    /// read, any DCS blocks. <paramref name="binHelpers"/>: DCS_updater.exe of the same install blocks too (an update or
+    /// repair is changing that install). DCS_server.exe of the same install blocks only an action that writes into its
+    /// bin folder (<paramref name="writes"/>: the paths the action changes, read only while a server runs); launching DCS
+    /// next to it, or writing elsewhere, goes ahead.</summary>
+    public static void EnsureDcsClosed(IEnumerable<string>? paths = null, string? managedRoot = null, bool binHelpers = true, Func<IEnumerable<string>>? writes = null)
     {
         var running = DcsProcess.Running();
         var helpers = binHelpers ? DcsProcess.RunningHelpers() : [];
         if (running.Count == 0 && helpers.Count == 0) return;
         var targets = paths?.Where(p => !string.IsNullOrEmpty(p)).Select(SystemPaths.Canonical).ToArray();
-        // DCS_updater.exe or DCS_server.exe of the same install: its files (bin) are in use or about to change.
+        string[]? written = null;
         foreach (var helper in helpers)
         {
             string? install = null;
             try { if (helper.ImagePath is { } image) install = Path.GetDirectoryName(Path.GetDirectoryName(SystemPaths.Canonical(image))); }
             catch (Exception e) when (e is ArgumentException or IOException) { }
-            if (targets is null || install is null || targets.Any(t => SystemPaths.IsUnderOrSame(t, install)))
+            if (helper.Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase))
+            {
+                // An update or repair of the same install: its files are about to change.
+                if (targets is null || install is null || targets.Any(t => SystemPaths.IsUnderOrSame(t, install)))
+                    throw new InvalidOperationException(DcsProcess.HelperMessage(helper));
+                continue;
+            }
+            // The dedicated server holds files of its bin folder open: only a write there waits for it. Where it runs
+            // unknown: any write into a folder named bin.
+            written ??= writes is null ? [] : writes().Where(p => !string.IsNullOrEmpty(p)).Select(SystemPaths.Canonical).ToArray();
+            if (written.Any(w => install is null ? InBinFolder(w) : SystemPaths.IsUnderOrSame(w, Path.Combine(install, "bin"))))
                 throw new InvalidOperationException(DcsProcess.HelperMessage(helper));
         }
         if (running.Count == 0) return;
@@ -481,6 +508,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 throw new InvalidOperationException("Close DCS before applying or restoring the profile.");
         }
     }
+
+    private static bool InBinFolder(string path) =>
+        Path.GetDirectoryName(path)?.Split(Path.DirectorySeparatorChar).Any(part => part.Equals("bin", StringComparison.OrdinalIgnoreCase)) == true;
 
     /// <summary>True when <paramref name="target"/> may be in use by a DCS installed at <paramref name="dcsRoot"/>: inside
     /// that install, inside a Saved Games\DCS* folder, or inside the managed component folder. Compares canonical paths.</summary>
@@ -510,12 +540,26 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return Path.GetFullPath(output);
     }
 
+    /// <summary>The profiles folder of the applied profile, where the record puts it (the layer folder can move in a later
+    /// session, LayerLocation); this session's managed root\profiles without one.</summary>
+    public string ProfilesFolder()
+    {
+        try
+        {
+            if (Originals.ReadCurrent()?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("profile.json", StringComparison.OrdinalIgnoreCase)) is { } saved
+                && Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(saved.Path))) is { } folder) return folder;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or ArgumentException) { }
+        return Path.Combine(ManagedRoot, "profiles");
+    }
+
     private Process Start(ProcessStartInfo start)
     {
         // Each DCS start writes a new OFXR flight log (up to twice its size cap); only the latest ones are kept.
-        LastFlight.PruneOfxrLogs(Path.Combine(ManagedRoot, "profiles"));
+        var profiles = ProfilesFolder();
+        LastFlight.PruneOfxrLogs(profiles);
         // With the flight log on, the smooth cursor also leaves diagnostic captures next to it at each start.
-        LastFlight.PruneCursorCaptures(Path.Combine(ManagedRoot, "profiles"));
+        LastFlight.PruneCursorCaptures(profiles);
         CheekyTempLogs.Prune();  // Cheeky's per-process startup logs in %TEMP%: the newest 10 stay
         var process = Process.Start(start) ?? throw new IOException("DCS could not be launched.");
         if (start.ArgumentList.Count > 0) Originals.AppendLog("DCS started with " + string.Join(' ', start.ArgumentList) + " (its Saved Games folder).");
@@ -564,7 +608,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         draft ??= applied?.Profile ?? throw new InvalidOperationException("No profile is applied yet. Open DCS Control and launch from there once.");
         // Every file involved: everything DCS Control wrote, the selected DCS install and options, the managed folder.
         var leftovers = LeftoverFiles(inventory.DcsExecutable, inventory.OptionsPath);
-        EnsureDcsClosed(baseline.Files.Select(f => f.Path).Concat(leftovers.Select(f => f.Path)).Concat(new[] { inventory.DcsExecutable, inventory.OptionsPath, ManagedRoot }.OfType<string>()), ManagedRoot);
+        // A DCS_server.exe of this install never blocks Launch DCS here: only removing leftovers from its bin folder waits
+        // for it, and Apply below checks the files it really writes.
+        EnsureDcsClosed(baseline.Files.Select(f => f.Path).Concat(leftovers.Select(f => f.Path)).Concat(new[] { inventory.DcsExecutable, inventory.OptionsPath, ManagedRoot }.OfType<string>()), ManagedRoot,
+            writes: () => leftovers.Select(f => f.Path));
         // A lost record of originals: DCS Control's own unrecorded files go first (the pilot's dxgi.dll back from
         // dxgi2.dll), so this apply backs up what is really the pilot's instead of taking leftovers for originals.
         if (leftovers.Count > 0)
@@ -1264,7 +1311,14 @@ public sealed record ForeignDxgi(string Path, string? Product, string Sha256)
     public string Name => Product ?? "another program";
 }
 
-public sealed record AppliedProfile(TransactionJournal Journal, VrProfile Profile, string ProfilePath, string? Executable, string? OptionsPath, AppliedFovea? Fovea);
+public sealed record AppliedProfile(TransactionJournal Journal, VrProfile Profile, string ProfilePath, string? Executable, string? OptionsPath, AppliedFovea? Fovea)
+{
+    /// <summary>The applied profile's folder (managed root\profiles\&lt;id&gt;) where the record put it: the status pages
+    /// read the layers' logs here, also after the layer folder moved in a later session (LayerLocation).</summary>
+    public string Folder => Path.GetDirectoryName(Path.GetFullPath(ProfilePath))!;
+    /// <summary>The pupil shift layer's folder of this profile (<see cref="PupilShiftStatus.FolderName"/>).</summary>
+    public string PupilShiftFolder => Path.Combine(Folder, PupilShiftStatus.FolderName);
+}
 /// <summary>What Launch DCS (or Apply without launching) did to the installed configuration. SettingsRealigned: the
 /// profile's own DCS settings in options.lua were set back in place.</summary>
 public enum LaunchSyncKind { Unchanged, FoveaUpdated, Applied, SettingsRealigned }

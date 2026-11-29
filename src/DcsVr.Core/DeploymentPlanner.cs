@@ -188,7 +188,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 profile.UsesQuadFocus ? "Verified focus adapter binaries are unavailable." : "Cheeky package has not been imported.");
             AddLoader(cheeky);
             foreach (var file in new[] { "CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSSRuntime.dll" })
-                Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + file), FileContent.FromFile(PathPolicy.UnderRoot(cheeky, "CheekyFoveatedDLSS/" + file)), "Cheeky runtime", ownHashes: Variants("CheekyFoveatedDLSS/" + file));
+                Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + file), Component(PathPolicy.UnderRoot(cheeky, "CheekyFoveatedDLSS/" + file)), "Cheeky runtime", ownHashes: Variants("CheekyFoveatedDLSS/" + file));
             var cheekyIni = ConfigurationWriters.Cheeky(profile);
             Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/CheekyFoveatedDLSS.ini"), new UTF8Encoding(false).GetBytes(cheekyIni), "DLSS and gaze settings", iniValues: IniFile.Parse(cheekyIni));
             // Cheeky's loader and stereo runtime are byte-identical to its public release: this mark says DCS Control put
@@ -196,7 +196,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             AddText(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + Leftovers.OwnerMark), Leftovers.OwnerMarkText, "DCS Control's mark on its DLSS 5 files");
             var layerDll = components.CheekyLayerDll ?? throw new InvalidDataException("Cheeky OpenXR layer unavailable.");
             var deployedDll = PathPolicy.UnderRoot(profileRoot, "cheeky/CheekyOpenXRLayer.dll");
-            Add(deployedDll, FileContent.FromFile(layerDll), "Cheeky OpenXR layer");
+            Add(deployedDll, Component(layerDll), "Cheeky OpenXR layer");
             AddText(PathPolicy.UnderRoot(layersRoot, "cheeky.json"), ConfigurationWriters.LayerManifest("XR_APILAYER_CHEEKY_foveated_dlss", deployedDll, 1, "DCS Control · Cheeky gaze"), "Profile Cheeky manifest");
             layerNames.Add("XR_APILAYER_CHEEKY_foveated_dlss");
             environment["CHEEKY_OPENXR_LAYER_DISABLE"] = "1";
@@ -228,7 +228,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         {
             var engine = RequireDirectory(components.EngineDirectory, profile.EngineOptimizations ? "The DCS engine optimizations are unavailable." : profile.UsesDepthBoost ? "Depth boost's engine module is unavailable." : profile.UsesVisualRealism ? "Visual realism's engine module is unavailable." : profile.UsesBinauralAudio && !profile.UsesFarDepth ? "3D headphone audio's engine module is unavailable." : "Far depth's engine module is unavailable.");
             var module = Path.Combine(scripts, "DcsQvCull");
-            Add(Path.Combine(module, "DcsQvCull.dll"), FileContent.FromFile(Path.Combine(engine, "DcsQvCull.dll")), "DCS engine optimizations loader",
+            Add(Path.Combine(module, "DcsQvCull.dll"), Component(Path.Combine(engine, "DcsQvCull.dll")), "DCS engine optimizations loader",
                 // What the module writes while DCS runs; all of it goes with the module on restore. Its shader cache is
                 // no longer among it: that lives in the app's state folder (EngineShaderCache) and survives a restore;
                 // cache\*.qvc here covers what an earlier version, or a module without the key, left in this folder.
@@ -236,7 +236,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 runtimeLogs: [.. new[] { "DcsQvCull.log", "DcsQvCull.prev.log", "DcsQvCull.*.log", "DcsQvCullPrefetch.log", "DcsQvCullPrefetch.prev.log", "warmup.json", "warmup.json.tmp", "motion_*.csv", "rotation_*.csv", "timeline_*.csv", "events_*.csv", "fbc_*.csv", "run_profile.flag", "report_*.txt", "profile_*.txt", "bench_*.csv", "run_suite.flag", "run_motion.flag", "toggle_engine.flag", "recorders_emulated_lists.flag", Path.Combine("payload", "active_*.dll"), Path.Combine("cache", "*.qvc"), Path.Combine("cache", "*.qvc.*.tmp"), "gbrec_states*.jsonl", Path.Combine("tone_probe", "*.f32"), "DcsQvCull_water*.csv", "water_timing_*.csv", "early_census_*.csv", "three_views_timing_*.csv", "three_views.log",
                     // 3D headphone audio: its kill switch (deleted by the module when taken) and the per-sound CSV of LogVoices.
                     Binaural.KillFlag, "audio_*.csv" }.Select(name => Path.Combine(module, name))]);
-            Add(Path.Combine(module, "payload", "DcsQvCullPayload.dll"), FileContent.FromFile(Path.Combine(engine, "DcsQvCullPayload.dll")), "DCS engine optimizations");
+            Add(Path.Combine(module, "payload", "DcsQvCullPayload.dll"), Component(Path.Combine(engine, "DcsQvCullPayload.dll")), "DCS engine optimizations");
             // 3D headphone audio: the pilot's own HRTF sets next to the module (the generic one is inside it). Every set, so
             // another can be picked in flight; a profile whose set is gone from the library uses the generic one.
             string? hrtf = null;
@@ -256,14 +256,14 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                     throw new InvalidDataException("The experimental CPU optimizations are unavailable in this build.");
                 if (File.Exists(Path.Combine(scripts, "Hooks", "DcsCpuOpt.lua")))
                     throw new InvalidDataException("Remove the standalone DCS CPU Opt hook before using the experimental CPU optimizations.");
-                Add(Path.Combine(cpuOpt, ConfigurationWriters.CpuOptDll), FileContent.FromFile(bundled),
+                Add(Path.Combine(cpuOpt, ConfigurationWriters.CpuOptDll), Component(bundled),
                     "Experimental CPU optimizations", runtimeLogs: [Path.Combine(cpuOpt, ConfigurationWriters.CpuOptLog)]);
                 AddText(Path.Combine(cpuOpt, ConfigurationWriters.CpuOptIni), ConfigurationWriters.CpuOpt(profile),
                     "Experimental CPU optimization settings");
             }
             AddIni(Path.Combine(module, "DcsQvCull.ini"), ConfigurationWriters.DcsQvCull(profile, shaderCacheDirectory, EngineOptimizations.EmulatedListsMatter(module), hrtf), "DCS engine optimization settings");
             // Written last, removed first on restore: the hook never points at a module that is gone.
-            Add(Path.Combine(scripts, "Hooks", "DcsQvCull.lua"), FileContent.FromFile(Path.Combine(engine, "DcsQvCull.lua")), "DCS engine optimizations hook");
+            Add(Path.Combine(scripts, "Hooks", "DcsQvCull.lua"), Component(Path.Combine(engine, "DcsQvCull.lua")), "DCS engine optimizations hook");
         }
 
         if (profile.QuadViews == QuadProvider.QuadViewsFoveated)
@@ -285,7 +285,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 var node = System.Text.Json.Nodes.JsonNode.Parse(explicitManifest)!;
                 var sourceDll = node["api_layer"]!["library_path"]!.GetValue<string>();
                 var deployedDll = PathPolicy.UnderRoot(profileRoot, "quadviews/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll");
-                Add(deployedDll, FileContent.FromFile(sourceDll), "Software Quad Views provider");
+                Add(deployedDll, Component(sourceDll), "Software Quad Views provider");
                 node["api_layer"]!["library_path"] = deployedDll;
                 explicitManifest = node.ToJsonString(JsonData.Options);
                 var settings = PathPolicy.UnderRoot(profileRoot, "quadviews/settings.cfg");
@@ -308,7 +308,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 throw new InvalidDataException("Framegen needs the OFXR layer in components/ofxr. Rebuild the release with scripts/build-ofxr-djules75.ps1.");
             var ofxr = forkDll is null ? RequireDirectory(components.OfxrDirectory, "OFXR package has not been imported.") : null;
             var dll = PathPolicy.UnderRoot(profileRoot, "ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll");
-            Add(dll, FileContent.FromFile(forkDll ?? PathPolicy.UnderRoot(ofxr!, "ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll")), "OFXR framegen");
+            Add(dll, Component(forkDll ?? PathPolicy.UnderRoot(ofxr!, "ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll")), "OFXR framegen");
             AddIni(PathPolicy.UnderRoot(profileRoot, "ofxr/ofxr_bridge.ini"), ConfigurationWriters.Ofxr(profile, Path.GetDirectoryName(exe)), "Framegen settings");
             AddText(PathPolicy.UnderRoot(layersRoot, "ofxr.json"), ConfigurationWriters.LayerManifest("XR_APILAYER_XRFrameBridge_diagnostic", dll, forkDll is null ? 116 : 401, "DCS Control · OFXR Bridge"), "Profile OFXR manifest");
             layerNames.Add("XR_APILAYER_XRFrameBridge_diagnostic");
@@ -373,7 +373,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             var source = components.PupilShiftDll is { } built && File.Exists(built) ? built : throw new InvalidDataException("The pupil shift layer is unavailable.");
             var folder = PathPolicy.UnderRoot(profileRoot, "pupilshift");
             var dll = PathPolicy.UnderRoot(folder, "XR_APILAYER_DCSVR_pupil_shift.dll");
-            Add(dll, FileContent.FromFile(source), "Pupil shift OpenXR layer", runtimeLogs: [PathPolicy.UnderRoot(folder, "PupilShift.log")]);
+            // PupilShift.<pid>.log: written by a DCS started while an earlier one still held PupilShift.log.
+            Add(dll, Component(source), "Pupil shift OpenXR layer", runtimeLogs: [PathPolicy.UnderRoot(folder, "PupilShift.log"), Path.Combine(folder, "PupilShift.*.log")]);
             var pupilIni = ConfigurationWriters.PupilShift(profile, pupilIpd);
             Add(PathPolicy.UnderRoot(folder, "PupilShift.ini"), new UTF8Encoding(false).GetBytes(pupilIni), "Pupil shift settings", iniValues: IniFile.Parse(pupilIni));
             AddText(PathPolicy.UnderRoot(layersRoot, "pupil-shift.json"), ConfigurationWriters.LayerManifest("XR_APILAYER_DCSVR_pupil_shift", dll, 1, "DCS Control · pupil shift"), "Profile pupil shift manifest");
@@ -410,7 +411,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             // Another program's dxgi.dll (ReShade, an overlay) is backed up the first time and replaced; Restore
             // originals brings it back. Removed last on restore (reverse order), after Cheeky's own files.
             const string loader = "dxgi.dll";
-            Add(PathPolicy.UnderRoot(bin, loader), FileContent.FromFile(PathPolicy.UnderRoot(source, loader)), "Cheeky loader " + loader, ownHashes: Variants(loader),
+            Add(PathPolicy.UnderRoot(bin, loader), Component(PathPolicy.UnderRoot(source, loader)), "Cheeky loader " + loader, ownHashes: Variants(loader),
                 runtimeLogs: new[] { "CheekyFoveatedDLSS-Loader.log", "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Host.log", "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Standalone.log",
                     "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Host.prev.log", "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Standalone.prev.log" }
                     .Select(log => PathPolicy.UnderRoot(bin, log)).ToArray());
@@ -452,6 +453,11 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         layerName.Equals(HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) ? "Ultraleap hand tracking"
         : GazeBridge.IsGazeLayerName(layerName) ? "the eye-tracker bridge (" + layerName + ")" : null;
 
+    /// <summary>A component file to copy. One the release ships with its .sha256 (ControlService checks those before it
+    /// plans) is planned with exactly the hash that file names (<see cref="FileContent.FromFile(string, string)"/>): what
+    /// Apply writes is then the file that was checked, or nothing.</summary>
+    internal static FileContent Component(string path) =>
+        File.Exists(path + ".sha256") ? FileContent.FromFile(path, File.ReadAllText(path + ".sha256").Trim()) : FileContent.FromFile(path);
     internal static string RequireDirectory(string? path, string error) => path is not null && Directory.Exists(path) ? Path.GetFullPath(path) : throw new InvalidDataException(error);
     private static bool IsLayer(string path, string name)
     {

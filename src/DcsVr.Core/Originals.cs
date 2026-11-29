@@ -900,7 +900,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
 
     /// <summary>The file at <paramref name="full"/> holds bytes of this length and hash now (hashed now, or earlier while
     /// its size and times stayed the same): writing them again would change nothing.</summary>
-    private static bool HoldsAlready(string full, long length, string sha256)
+    internal static bool HoldsAlready(string full, long length, string sha256)
     {
         try { return new FileInfo(full) is { Exists: true } info && info.Length == length && Hashing.FileSha256Cached(full) == sha256; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }

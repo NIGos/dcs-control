@@ -193,7 +193,7 @@ static class HardwareTests
             Require(!File.ReadAllText(Path.Combine(workspace, "src", "DcsVr.Core", "TobiiDesktop.cs")).Contains("\"STATE\""), "no label parse is left");
         });
 
-        test("DCS_updater.exe and DCS_server.exe of the same install stop writes to DCS's bin folder, with a message that names them", () =>
+        test("DCS_updater.exe of the same install stops changes to it; DCS_server.exe only writes into its bin folder; both named in the message", () =>
         {
             var install = Path.Combine(root, "helpers/DCS World"); var bin = Path.Combine(install, "bin"); Directory.CreateDirectory(bin);
             var managed = Path.Combine(root, "helpers/managed"); var other = Path.Combine(root, "helpers/Other DCS/bin");
@@ -207,7 +207,15 @@ static class HardwareTests
                 ControlService.EnsureDcsClosed([Path.Combine(root, "helpers/Saved Games/DCS/Config/options.lua")], managed); // not its bin
                 ControlService.EnsureDcsClosed([Path.Combine(bin, "dxgi.dll")], managed, binHelpers: false); // launching writes nothing
                 DcsProcess.HelperProvider = () => [new(42, "DCS_server", Path.Combine(bin, "DCS_server.exe"))];
-                Throws<InvalidOperationException>(() => ControlService.EnsureDcsClosed([Path.Combine(bin, "nvngx_dlssnr.dll")], managed), e => e.Message.Contains("DCS_server.exe") && e.Message.Contains("dedicated server"));
+                // The dedicated server: launching (nothing written) and writes outside its bin folder go ahead.
+                ControlService.EnsureDcsClosed([Path.Combine(bin, "nvngx_dlssnr.dll"), Path.Combine(bin, "DCS.exe")], managed);
+                ControlService.EnsureDcsClosed(null, managed);
+                ControlService.EnsureDcsClosed([Path.Combine(bin, "DCS.exe")], managed, writes: () => [Path.Combine(root, "helpers/Saved Games/DCS/Config/options.lua"), Path.Combine(install, "Mods/x.lua")]);
+                ControlService.EnsureDcsClosed([Path.Combine(bin, "DCS.exe")], managed, writes: () => [Path.Combine(other, "dxgi.dll")]); // another install's bin
+                Throws<InvalidOperationException>(() => ControlService.EnsureDcsClosed([Path.Combine(bin, "DCS.exe")], managed, writes: () => [Path.Combine(bin, "nvngx_dlssnr.dll")]), e => e.Message.Contains("DCS_server.exe") && e.Message.Contains("dedicated server") && e.Message.Contains("bin folder"));
+                DcsProcess.HelperProvider = () => [new(44, "DCS_server", null)]; // where it runs is unknown: any bin folder
+                Throws<InvalidOperationException>(() => ControlService.EnsureDcsClosed(null, managed, writes: () => [Path.Combine(other, "dxgi.dll")]), e => e.Message.Contains("DCS_server.exe"));
+                ControlService.EnsureDcsClosed(null, managed, writes: () => [Path.Combine(root, "helpers/Saved Games/DCS/Config/options.lua")]);
                 DcsProcess.HelperProvider = () => [new(43, "DCS_updater", null)];
                 Throws<InvalidOperationException>(() => ControlService.EnsureDcsClosed([Path.Combine(other, "dxgi.dll")], managed), e => e.Message.Contains("DCS_updater.exe")); // where it runs is unknown
                 // Checks: an update or repair blocks, a dedicated server is a warning.
@@ -217,7 +225,8 @@ static class HardwareTests
                 var report = Readiness.Check(new VrProfile(), new InventorySnapshot { DcsExecutable = exe }, service);
                 Require(report.Checks.Single(c => c.Id == "dcs-helper-dcs_updater").State == CheckState.Error && !report.Checks.Any(c => c.Id == "dcs-helper-dcs_server") && !report.CanPrepare, string.Join("; ", report.Checks.Select(c => c.Id)));
                 DcsProcess.HelperProvider = () => [new(42, "DCS_server", Path.Combine(bin, "DCS_server.exe"))];
-                Require(Readiness.Check(new VrProfile(), new InventorySnapshot { DcsExecutable = exe }, service).Checks.Single(c => c.Id == "dcs-helper-dcs_server").State == CheckState.Warning, "server: a warning");
+                var serverCheck = Readiness.Check(new VrProfile(), new InventorySnapshot { DcsExecutable = exe }, service).Checks.Single(c => c.Id == "dcs-helper-dcs_server");
+                Require(serverCheck.State == CheckState.Warning && serverCheck.Detail.Contains("Launch DCS works next to it") && serverCheck.Detail.Contains("bin folder") && !serverCheck.Detail.Contains("Close it, then try again"), "server: a warning that says what it blocks: " + serverCheck.Detail);
             }
             finally { DcsProcess.HelperProvider = previous; }
         });

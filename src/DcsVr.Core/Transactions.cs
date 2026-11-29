@@ -20,9 +20,9 @@ public sealed record FileMutation(string Path, string? ExpectedSha256, FileConte
 /// The content of a plan entry. Generated files (settings, manifests, profile.json) hold their bytes. A copied
 /// component (a DLL, the engine hook, the DLSS 5 runtime) holds only its path, length and SHA-256 as planned: a plan
 /// that is never applied (Live mode builds several for each edit, the preview) reads nothing, and Apply reads the file
-/// when it writes it. Those bytes must hash to the planned SHA-256, or nothing is written from them: the file cannot be
-/// swapped between the checks the plan made (the component's .sha256, the DLSS 5 runtime's signature check) and the
-/// deployment.
+/// when it writes it. Those bytes must hash to the planned SHA-256, or nothing is written from them. The planned SHA-256
+/// is the one the checks used: a component's .sha256 (<see cref="FromFile(string, string)"/>), the DLSS 5 runtime's
+/// signature check (<see cref="Verified"/>). So the file cannot be swapped between those checks and the deployment.
 /// </summary>
 public sealed class FileContent
 {
@@ -40,6 +40,16 @@ public sealed class FileContent
     {
         var (sha, length) = Hashing.FileSha256AndLength(path);
         return new(path, sha, length);
+    }
+
+    /// <summary><see cref="FromFile(string)"/> for a component whose .sha256 names <paramref name="expectedSha256"/>: the
+    /// plan's hash is that one, or nothing is planned from the file (InvalidDataException).</summary>
+    public static FileContent FromFile(string path, string expectedSha256)
+    {
+        var content = FromFile(path);
+        if (!content.Sha256.Equals(expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException(Path.GetFileName(path) + " is modified or incomplete: it is not the file its .sha256 names.");
+        return content;
     }
 
     /// <summary>A file whose bytes were already checked and hashed to <paramref name="sha256"/> (the DLSS 5 runtime): what

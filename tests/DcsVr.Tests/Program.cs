@@ -2475,6 +2475,18 @@ Test("The diagnostic package collects DCS, component and headset logs as text, w
     // A serial that starts or ends with a letter is removed also where it touches a word; words and longer numbers stay.
     var glued = learnt("serial: PSX7TEST0042A | devPSX7TEST0042A | PSX7TEST0042Aplatmap | 9PSX7TEST0042A | Testing stays | test0042 stays");
     Require(glued == "serial: <serial> | dev<serial> | <serial>platmap | 9<serial> | Testing stays | test0042 stays", glued);
+    // A Pimax log of today: an empty label at a line's end, a date after a label, a real serial. Only the serial is learnt;
+    // today's date stays everywhere (the overnight package of 2026-11-29 had it as <serial> in every file).
+    var today = DateTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+    var dated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var pimaxLog = $"[{today} 03:04:38.120][info][PSRV] Light SN:\n{today} 03:04:38 [info] Optical Engine SN: \n{today}-03 next\nsn: {today}\n[{today} 03:04:39.001][info][PSRV] serial_number:PSX7TEST0042A\n";
+    Diagnostics.LearnSerials(pimaxLog, dated);
+    Require(dated.SetEquals(["PSX7TEST0042A"]), "only the real serial is learnt: " + string.Join(", ", dated));
+    var datedRedactor = Diagnostics.Redactor("pilot", @"C:\Users\pilot", "RIG-01", dated);
+    var redactedLog = datedRedactor(pimaxLog);
+    var summaryLine = datedRedactor($"DCS started {today} 03:42, last Launch DCS 2026-11-27 18:47; Date: {today}T03:43:32");
+    Require(!redactedLog.Contains("PSX7TEST0042A") && redactedLog.Contains("serial_number:<serial>") && redactedLog.Split(today).Length == 6 && redactedLog.Contains("sn: " + today), redactedLog);
+    Require(summaryLine == $"DCS started {today} 03:42, last Launch DCS 2026-11-27 18:47; Date: {today}T03:43:32", summaryLine);
 });
 Test("The diagnostic package adds crash reports, WER reports, Windows events, running tools, OpenXR manifests and XR_ variables, redacted", () =>
 {
@@ -2503,11 +2515,19 @@ Test("The diagnostic package adds crash reports, WER reports, Windows events, ru
     Make("diag-crash/state/app.log", "2026-11-29 10:00:00.000 0.7.2-preview DCS launch: Pimax");
     var layerManifest = Make("diag-crash/layers/XR_APILAYER_test.json", "{ \"file_format_version\": \"1.0.0\", \"api_layer\": { \"name\": \"XR_APILAYER_TEST_toolkit\", \"library_path\": \".\\\\toolkit.dll\", \"api_version\": \"1.0\", \"implementation_version\": \"7\", \"disable_environment\": \"DISABLE_TEST_TOOLKIT\" } }");
     Make("diag-crash/layers/toolkit.dll", "binary");
-    const string systemEvents = "Event[0]\r\n  Log Name: System\r\n  Source: nvlddmkm\r\n  Date: 2026-11-28T20:00:00.0000000Z\r\n  Event ID: 153\r\n  User: N/A\r\n  User Name: N/A\r\n  Computer: SOMEPC\r\n  Description: \r\nError occurred on GPUID: 100\r\n\r\nEvent[1]\r\n  Log Name: System\r\n  Source: Display\r\n  Date: 2026-11-28T19:00:00.0000000Z\r\n  Event ID: 4101\r\n  Description: \r\nDisplay driver nvlddmkm stopped responding and has successfully recovered.\r\n";
-    var applicationEvents = "Event[0]\r\n  Log Name: Application\r\n  Source: Application Error\r\n  Event ID: 1000\r\n  User: S-1-5-21-1111111111-2222222222-3333333333-1001\r\n  User Name: SOMEPC\\" + Environment.UserName + "\r\n  Computer: SOMEPC\r\n  Description: \r\nFaulting application name: DCS.exe, version: 2.9.32.30490\r\nFaulting module name: edCore.dll\r\nFaulting application path: " + profile + "\\Games\\DCS\\bin\\DCS.exe\r\n\r\n"
-        + "Event[1]\r\n  Log Name: Application\r\n  Source: Application Error\r\n  Event ID: 1000\r\n  Description: \r\nFaulting application name: test_main.exe\r\n\r\n"
-        + "Event[2]\r\n  Log Name: Application\r\n  Source: Windows Error Reporting\r\n  Event ID: 1001\r\n  Description: \r\nFault bucket LKD_0x141_Tdr:6_IMAGE_nvlddmkm.sys, type 0\r\nEvent Name: LiveKernelEvent\r\nResponse: Not available\r\n\r\nProblem signature:\r\nP1: 141\r\nP2: ffff\r\n\r\n"
-        + "Event[3]\r\n  Log Name: Application\r\n  Source: Windows Error Reporting\r\n  Event ID: 1001\r\n  Description: \r\nEvent Name: StoreAgentScanForUpdatesFailure0\r\nP1: 141\r\n";
+    // wevtutil /f:RenderedXml: the System and EventData fields are the same in every Windows language; the message is in
+    // the PC's (here German for the DCS crash, none at all for one report, as /f:xml writes them).
+    const string ns = "xmlns='http://schemas.microsoft.com/win/2004/08/events/event'";
+    string Event(string provider, int id, string time, string data, string? message = null, string channel = "Application") =>
+        $"<Event {ns}><System><Provider Name='{provider}'/><EventID Qualifiers='0'>{id}</EventID><Level>2</Level><TimeCreated SystemTime='{time}'/><Channel>{channel}</Channel><Computer>SOMEPC</Computer><Security UserID='S-1-5-21-1111111111-2222222222-3333333333-1001'/></System>"
+        + $"<EventData>{data}</EventData>" + (message is null ? "" : $"<RenderingInfo Culture='de-DE'><Message>{message}</Message><Level>Fehler</Level><Provider>{provider}</Provider></RenderingInfo>") + "</Event>\r\n";
+    var systemEvents = Event("nvlddmkm", 153, "2026-11-28T20:00:00.0000000Z", "<Data>\\Device\\Video3</Data><Data>Error occurred on GPUID: 100</Data>", channel: "System")
+        + Event("Display", 4101, "2026-11-28T19:00:00.0000000Z", "<Data>nvlddmkm</Data><Data></Data>", "Der Anzeigetreiber nvlddmkm reagiert nicht mehr und wurde wiederhergestellt.", "System");
+    var applicationEvents = Event("Application Error", 1000, "2026-11-28T18:00:00.0000000Z", "<Data>DCS.exe</Data><Data>2.9.32.30490</Data><Data>6720a0b2</Data><Data>edCore.dll</Data><Data>2.9.32.30490</Data><Data>c0000005</Data><Data>" + profile + "\\Games\\DCS\\bin\\DCS.exe</Data><Data>S-1-5-21-1111111111-2222222222-3333333333-1001</Data>",
+            "Name der fehlerhaften Anwendung: DCS.exe, Version: 2.9.32.30490\nName des fehlerhaften Moduls: edCore.dll")
+        + Event("Application Error", 1000, "2026-11-28T17:00:00.0000000Z", "<Data>test_main.exe</Data><Data>1.0</Data>", "Name der fehlerhaften Anwendung: test_main.exe")
+        + Event("Windows Error Reporting", 1001, "2026-11-28T16:00:00.0000000Z", "<Data>LKD_0x141_Tdr:6_IMAGE_nvlddmkm.sys</Data><Data>0</Data><Data>LiveKernelEvent</Data><Data>Nicht verfügbar</Data><Data>0</Data><Data>141</Data><Data>ffff</Data>")
+        + Event("Windows Error Reporting", 1001, "2026-11-28T15:00:00.0000000Z", "<Data>1234</Data><Data>5</Data><Data>StoreAgentScanForUpdatesFailure0</Data><Data>Nicht verfügbar</Data><Data>0</Data><Data>141</Data>", "Ereignisname: StoreAgentScanForUpdatesFailure0");
     var queries = new List<string>();
     var (eventQuery, processNames, layers, environment) = (Diagnostics.EventQuery, Diagnostics.ProcessNames, Diagnostics.RegisteredLayers, Diagnostics.XrEnvironment);
     try
@@ -2529,10 +2549,11 @@ Test("The diagnostic package adds crash reports, WER reports, Windows events, ru
         // Windows Error Reporting: DCS.exe's reports only (UTF-16), redacted.
         var report = Read("windows/wer/ReportArchive/AppCrash_DCS.exe_0123abcd_cab_01/Report.wer");
         Require(report.Contains("Sig[0].Value=DCS.exe") && report.Contains(@"C:\Users\<user>\Games") && !names.Any(n => n.Contains("other.exe", StringComparison.Ordinal)), report);
-        // Windows events: driver resets and DCS's crashes; never another program's, never the user, SID or PC lines.
+        // Windows events: driver resets and DCS's crashes, chosen by the fields every Windows language shares (a German PC
+        // here); never another program's, never the user, SID or PC.
         var events = Read("windows/events.txt");
         Require(queries.Count == 2 && queries.All(q => q.Contains("timediff(@SystemTime) <= 604800000", StringComparison.Ordinal)) && queries[0].Contains("nvlddmkm", StringComparison.Ordinal) && queries[0].Contains("amdkmdag", StringComparison.Ordinal) && queries[0].Contains("'Display'", StringComparison.Ordinal), string.Join(" | ", queries));
-        Require(events.Contains("Error occurred on GPUID") && events.Contains("Event ID: 4101") && events.Contains("Faulting application name: DCS.exe") && events.Contains("LiveKernelEvent")
+        Require(events.Contains("Error occurred on GPUID") && events.Contains("Event ID: 4101") && events.Contains("Data 1: DCS.exe") && events.Contains("Data 4: edCore.dll") && events.Contains("Name der fehlerhaften Anwendung: DCS.exe") && events.Contains("Data 8: <sid>") && events.Contains("LiveKernelEvent")
             && !events.Contains("test_main.exe") && !events.Contains("StoreAgent") && !events.Contains("S-1-5-21") && !events.Contains("SOMEPC") && !events.Contains("User Name") && !events.Contains(profile, StringComparison.OrdinalIgnoreCase), events);
         // Programs: names only, the known ones.
         var tools = Read("windows/tools.txt");
@@ -2549,8 +2570,51 @@ Test("The diagnostic package adds crash reports, WER reports, Windows events, ru
         Require(At("dcs/Logs/dcs.log") > 0 && At("dcs-control/app.log") > At("dcs/Logs/dcs.log") && At("dcs-control/app.log") < At("dcs/Logs/dcs.20261124-101010.crash") && At("dcs/Logs/dcs.20261124-101010.crash") < At("dcs/Config/options.lua")
             && At("dcs/Config/options.lua") < At("dcs-control/app.log.old"), string.Join(", ", entries.Select(e => e.Name)));
         Require(Diagnostics.FilterEvents("Application", null).Count == 0 && Diagnostics.FilterEvents("System", systemEvents, 1).Count == 1, "no events, and the cap");
+        string Wer(string p1) => Event("Windows Error Reporting", 1001, "2026-11-28T16:00:00Z", "<Data>b</Data><Data>0</Data><Data>LiveKernelEvent</Data><Data>x</Data><Data>0</Data><Data>" + p1 + "</Data>");
+        Require(Diagnostics.FilterEvents("Application", Wer("117")).Count == 1 && Diagnostics.FilterEvents("Application", Wer("1a8")).Count == 0 && Diagnostics.FilterEvents("Application", applicationEvents + "<Event broken").Count == 2, "P1 117 kept, 1a8 not; a cut-off tail ends the list");
     }
     finally { (Diagnostics.EventQuery, Diagnostics.ProcessNames, Diagnostics.RegisteredLayers, Diagnostics.XrEnvironment) = (eventQuery, processNames, layers, environment); }
+});
+Test("The diagnostic package removes the user's SID from the ProgramData layer folder in every kind of file it collects", () =>
+{
+    const string sid = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+    var layers = Path.Combine(root, "diag-sid", "ProgramData", LayerLocation.ProgramDataPrefix + sid);
+    var managed = Path.Combine(layers, "profiles", "sid-test");
+    var line = "OpenXR layers for DCS are in " + layers + "; layer " + Path.Combine(managed, "pupilshift", "XR_APILAYER_DCSVR_pupil_shift.dll");
+    var json = System.Text.Json.JsonSerializer.Serialize(line);
+    var options = Make("diag-sid/Saved Games/DCS/Config/options.lua", "options = { } -- " + line);
+    // One file of each kind the package collects: key logs, crash, DCS, DCS Control, applied profile, components, headset.
+    var files = new Dictionary<string, string>
+    {
+        ["dcs/Logs/dcs.log"] = Make("diag-sid/Saved Games/DCS/Logs/dcs.log", "XR_API_LAYER_PATH=" + line),
+        ["dcs/Scripts/DcsQvCull/DcsQvCull.log"] = Make("diag-sid/Saved Games/DCS/Scripts/DcsQvCull/DcsQvCull.log", line),
+        ["dcs/Logs/dcs.20261129-101010.crash"] = Make("diag-sid/Saved Games/DCS/Logs/dcs.20261129-101010.crash", "# crash\n" + line),
+        ["dcs/Logs/dcs.log.old"] = Make("diag-sid/Saved Games/DCS/Logs/dcs.log.old", line),
+        ["dcs/Config/options.lua"] = options,
+        ["dcs-control/app.log"] = Make("diag-sid/state/app.log", "2026-11-29 10:00:00.000 0.7.3 " + line),
+        ["dcs-control/originals/baseline.json"] = Make("diag-sid/state/originals/baseline.json", "{\"files\":[{\"path\":" + json + "}]}"),
+        ["dcs-control/originals/originals.log"] = Make("diag-sid/state/originals/originals.log", line),
+        ["temp/DcsControl-Setup.log"] = Make("diag-sid/local/Temp/DcsControl-Setup.log", line),
+        ["dcs-control/applied-profile/pupilshift/PupilShift.log"] = Make("diag-sid/ProgramData/" + LayerLocation.ProgramDataPrefix + sid + "/profiles/sid-test/pupilshift/PupilShift.log", line),
+        ["dcs-control/applied-profile/launch.json"] = Make("diag-sid/ProgramData/" + LayerLocation.ProgramDataPrefix + sid + "/profiles/sid-test/launch.json", "{\"environment\":{\"XR_API_LAYER_PATH\":" + json + "}}"),
+        ["dcs/bin/CheekyFoveatedDLSS-Loader.log"] = Make("diag-sid/game/bin/CheekyFoveatedDLSS-Loader.log", line),
+        ["pimax/runtime/pvr_client_DCS_log.txt"] = Make("diag-sid/local/Pimax/runtime/pvr_client_DCS_log.txt", line),
+        ["quad-views/Quad-Views-Foveated.log"] = Make("diag-sid/local/Quad-Views-Foveated/Quad-Views-Foveated.log", "Application: DCS World (DCS.exe)\n" + line),
+    };
+    var exe = Make("diag-sid/game/bin/DCS.exe", "fixture");
+    var zip = Path.Combine(root, "diag-sid/package.zip");
+    var entries = Diagnostics.CreatePackage(new(Path.Combine(root, "diag-sid/state"), managed, options, exe, RuntimeKind.Pimax, Path.Combine(root, "diag-sid/local"), Path.Combine(root, "diag-sid/roaming")),
+        "{\"layers\":" + json + "}", zip, null, "   Part  Configured  Ran\n   Layers  " + layers + "  ran\n");
+    using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
+    string Read(string name) { using var reader = new StreamReader((archive.GetEntry(name) ?? throw new Exception("missing " + name + ": " + string.Join(", ", archive.Entries.Select(e => e.FullName)))).Open()); return reader.ReadToEnd(); }
+    foreach (var name in files.Keys.Concat(["report.json", "summary.txt", "README.txt"]))
+    {
+        var text = Read(name);
+        Require(!text.Contains("1111111111-2222222222", StringComparison.Ordinal) && text.Contains(LayerLocation.ProgramDataPrefix + "<sid>", StringComparison.Ordinal), name + ": " + text);
+    }
+    Require(entries.All(e => !e.Source.Contains("1111111111", StringComparison.Ordinal) && !e.Name.Contains("1111111111", StringComparison.Ordinal)), "entry sources: " + string.Join(", ", entries.Select(e => e.Source)));
+    // The diagnostic report (WriteReport) uses the same redactor.
+    Require(Diagnostics.Redactor("pilot", @"C:\Users\pilot", "RIG-01")("folder " + layers) == "folder " + layers.Replace(sid, "<sid>"), "report redactor");
 });
 Test("The diagnostic package keeps the key logs whatever the size of the others: each kind has its share, and only the newest 2 OFXR flight logs go in", () =>
 {
@@ -2592,6 +2656,14 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     var bypassed = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "Using OpenXR runtime: Pimax 1.0.0", "Application: DCS World (DCS.exe)", "XR_APILAYER_MBUCCHIA_quad_views_foveated layer will be bypassed"]);
     var ran = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "Using OpenXR runtime: PimaxXR 1.2.3", "Using OpenXR system: Pimax Crystal", "Eye tracking is supported"]);
     Require(bypassed.State == "bypassed" && ran is { State: "ran", Runtime: "PimaxXR 1.2.3", EyeTracking: true } && Diagnostics.ReadQuadViewsLog(Path.Combine(root, "no-such.log")).State == "no-log", bypassed + " / " + ran);
+    // Another OpenXR game started after DCS (a layer registered in Windows logs every game): DCS's block still counts,
+    // and nothing of the other game's block is read into it. A log of another game only is no DCS start.
+    var afterOther = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "Using OpenXR runtime: PimaxXR 1.2.3", "Eye tracking is supported",
+        "Application: Other Sim (OtherSim.exe)", "Using OpenXR runtime: SteamVR/OpenXR", "Eye tracking is not supported", "XR_APILAYER_MBUCCHIA_quad_views_foveated layer will be bypassed"]);
+    var otherOnly = Diagnostics.ParseQuadViewsLog(["Application: Other Sim (OtherSim.exe)", "Using OpenXR runtime: SteamVR/OpenXR"]);
+    Require(afterOther is { State: "ran", Application: "DCS World (DCS.exe)", Runtime: "PimaxXR 1.2.3", EyeTracking: true } && otherOnly is { State: "other-app", Application: "Other Sim (OtherSim.exe)", Runtime: null }, afterOther + " / " + otherOnly);
+    var otherRow = Diagnostics.ConfiguredVsRan(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, null, null, null, otherOnly, null).Single(r => r.Part == "Quad Views");
+    Require(otherRow.Mismatch && otherRow.Ran.Contains("no DCS start") && otherRow.Ran.Contains("Other Sim"), otherRow.Ran);
     // Launch DCS: app.log's line from 5 min before to 2 min after the session start, in local time.
     var zone = TimeZoneInfo.CreateCustomTimeZone("test+1", TimeSpan.FromHours(1), "test+1", "test+1");
     var start = new DateTimeOffset(2026, 11, 29, 9, 0, 30, TimeSpan.Zero);
@@ -5804,6 +5876,88 @@ Test("Launch applies a draft when nothing is applied, then changes nothing while
     Require(f.Service.SyncApplied(null, f.Inventory) is { Kind: LaunchSyncKind.Unchanged }, "No draft (CLI launch) uses the applied profile");
     Require(f.Service.RestoreOriginals().Complete && File.ReadAllText(f.Options) == Lua);
     Throws<InvalidOperationException>(() => f.Service.SyncApplied(null, f.Inventory)); // the CLI has nothing to launch
+});
+Test("Launch DCS goes ahead next to a DCS_server.exe of the same install; only a write into its bin folder waits for it", () =>
+{
+    var f = SyncFixture("dedicated-server");
+    var bin = Path.GetDirectoryName(f.Inventory.DcsExecutable)!;
+    var previous = DcsProcess.HelperProvider;
+    try
+    {
+        DcsProcess.HelperProvider = () => [new(42, "DCS_server", Path.Combine(bin, "DCS_server.exe"))];
+        var draft = new VrProfile { FpsLimit = FpsLimitMode.Custom, RenderedFpsCap = 60 };
+        var (first, start) = f.Service.SyncAndPrepareLaunch(draft, f.Inventory);
+        Require(first.Kind == LaunchSyncKind.Applied && start.FileName == f.Inventory.DcsExecutable, "first launch applies next to the server: " + first.Message);
+        Require(f.Service.SyncAndPrepareLaunch(draft, f.Inventory).Sync.Kind == LaunchSyncKind.Unchanged, "and launches again unchanged");
+        Require(f.Service.SyncAndPrepareLaunch(draft with { RenderedFpsCap = 72 }, f.Inventory).Sync.Kind == LaunchSyncKind.Applied, "a changed draft outside bin is applied too");
+        // A plan that writes into DCS's bin folder waits for the server; one that holds the same bytes there already does not.
+        var dxgi = Path.Combine(bin, "dxgi.dll");
+        var plan = new ApplyPlan("bin-test", "bin test", [new FileMutation(dxgi, null, Encoding.UTF8.GetBytes("loader"), "test")], new Dictionary<string, string>(), f.Inventory.DcsExecutable!);
+        void ServerRefused(Action action) { try { action(); } catch (InvalidOperationException e) when (e.Message.Contains("DCS_server.exe")) { return; } throw new Exception("not refused for the server"); }
+        ServerRefused(() => f.Service.Apply(plan));
+        Require(!File.Exists(dxgi), "nothing written into bin");
+        DcsProcess.HelperProvider = () => [];
+        f.Service.Apply(plan);
+        DcsProcess.HelperProvider = () => [new(42, "DCS_server", Path.Combine(bin, "DCS_server.exe"))];
+        f.Service.Apply(plan); // dxgi.dll holds these bytes already: nothing is written there
+        ServerRefused(() => f.Service.RestoreOriginals()); // puts dxgi.dll back: a write into bin
+        DcsProcess.HelperProvider = () => [];
+        Require(f.Service.RestoreOriginals().Complete && !File.Exists(dxgi) && File.ReadAllText(f.Options) == Lua);
+    }
+    finally { DcsProcess.HelperProvider = previous; }
+});
+Test("A component shipped with a .sha256 is planned with that hash: a file that is not the one its .sha256 names is never planned", () =>
+{
+    var exe = Make("component-sha/game/bin/DCS.exe", "fixture"); var options = Make("component-sha/sg/DCS/Config/options.lua", Lua);
+    var runtime = Make("component-sha/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("component-sha/runtime.dll", "fixture");
+    var dll = Make("component-sha/components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll", "layer as checked");
+    var expected = Hashing.BytesSha256(Encoding.UTF8.GetBytes("layer as checked"));
+    File.WriteAllText(dll + ".sha256", expected + "\n");
+    var service = new ControlService(root, Path.Combine(root, "component-sha/state"));
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime };
+    var profile = new VrProfile { Id = "sha-test", QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, PupilShift = true };
+    var planner = new DeploymentPlanner(new(null, null, null, PupilShiftDll: dll));
+    var entry = planner.Build(profile, inventory, service.ManagedRoot).Files.Single(f => Path.GetFileName(f.Path) == PupilShiftStatus.LayerDll);
+    Require(entry.Source.Sha256 == expected && entry.Source.SourcePath == Path.GetFullPath(dll), "planned with the .sha256's hash");
+    // The file changed after its .sha256 was written (or after ControlService checked it): the planner refuses it itself.
+    File.WriteAllText(dll, "another layer");
+    Throws<InvalidDataException>(() => planner.Build(profile, inventory, service.ManagedRoot));
+    Throws<InvalidDataException>(() => FileContent.FromFile(dll, expected));
+    Require(FileContent.FromFile(dll, Hashing.BytesSha256(Encoding.UTF8.GetBytes("another layer")).ToUpperInvariant()).Length == "another layer".Length, "the hash is compared without case");
+    // A component without a .sha256 (a development build's output) is planned as it is, as before.
+    File.Delete(dll + ".sha256");
+    Require(planner.Build(profile, inventory, service.ManagedRoot).Files.Single(f => Path.GetFileName(f.Path) == PupilShiftStatus.LayerDll).Source.Length == "another layer".Length);
+});
+Test("Back to stock DCS removes PupilShift.<pid>.log, written by a second DCS start, with the pupil shift layer", () =>
+{
+    var exe = Make("pupil-pid-log/game/bin/DCS.exe", "fixture"); var options = Make("pupil-pid-log/sg/DCS/Config/options.lua", Lua);
+    var runtime = Make("pupil-pid-log/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("pupil-pid-log/runtime.dll", "fixture");
+    var dll = Make("pupil-pid-log/components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll", "layer");
+    var service = new ControlService(root, Path.Combine(root, "pupil-pid-log/state"));
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime };
+    var profile = new VrProfile { Id = "pid-log", QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, PupilShift = true };
+    service.Apply(new DeploymentPlanner(new(null, null, null, PupilShiftDll: dll)).Build(profile, inventory, service.ManagedRoot));
+    var folder = PupilShiftStatus.Folder(service.ManagedRoot, profile.Id);
+    foreach (var name in new[] { PupilShiftStatus.LogName, "PupilShift.4242.log" }) File.WriteAllText(Path.Combine(folder, name), "10:00:00.000 settings: enabled=1\n");
+    File.WriteAllText(Path.Combine(folder, "notes.txt"), "the pilot's own file");
+    Require(service.RestoreOriginals(exe, options).Complete, "restored");
+    Require(!File.Exists(Path.Combine(folder, "PupilShift.4242.log")) && !File.Exists(Path.Combine(folder, PupilShiftStatus.LogName)), "both logs go with the layer");
+    Require(File.Exists(Path.Combine(folder, "notes.txt")), "a file the layer never declared stays");
+});
+Test("Hashing the PC page's files never puts an older inventory back over a scan that finished meanwhile", () =>
+{
+    var older = new InventorySnapshot { DcsExecutable = "older" }; var newer = new InventorySnapshot { DcsExecutable = "newer" };
+    var field = older; var hashedFor = new List<string?>();
+    InventorySnapshot Hash(InventorySnapshot i) { hashedFor.Add(i.DcsExecutable); if (ReferenceEquals(i, older)) field = newer; return i with { OptionsPath = "hashed" }; }
+    var stored = WindowsInventory.HashLatestAsync(() => field, h => field = h, hash: Hash).GetAwaiter().GetResult();
+    Require(stored && field.DcsExecutable == "newer" && field.OptionsPath == "hashed" && hashedFor.SequenceEqual(["older", "newer"]), "the newer scan is hashed and kept: " + field.DcsExecutable + " " + string.Join(",", hashedFor));
+    // A new scan during every round: nothing is stored, the newest scan stays.
+    var scans = 0; field = older;
+    var none = WindowsInventory.HashLatestAsync(() => field, h => field = h, hash: i => { field = new InventorySnapshot { DcsExecutable = "scan " + ++scans }; return i with { OptionsPath = "hashed" }; }).GetAwaiter().GetResult();
+    Require(!none && field.DcsExecutable == "scan 2" && field.OptionsPath is null, "the newest scan stays: " + field.DcsExecutable);
+    // Nothing in between: the hashed inventory is stored.
+    field = older;
+    Require(WindowsInventory.HashLatestAsync(() => field, h => field = h, hash: i => i with { OptionsPath = "hashed" }).GetAwaiter().GetResult() && field is { DcsExecutable: "older", OptionsPath: "hashed" });
 });
 Test("baseline.json after an apply and a restore holds only members 0.5.10 knows (it refuses unknown ones)", () =>
 {

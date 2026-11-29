@@ -326,11 +326,18 @@ public static class DcsProcess
     public static Func<IReadOnlyList<RunningDcsHelper>> HelperProvider { get; set; } = ReadHelpers;
     public static IReadOnlyList<RunningDcsHelper> RunningHelpers() => HelperProvider();
 
-    /// <summary>What to tell the pilot when <paramref name="helper"/> keeps a write to DCS's bin folder from going ahead.</summary>
+    /// <summary>What to tell the pilot when <paramref name="helper"/> keeps an action from going ahead: the updater any
+    /// change to its install, the dedicated server a write into its bin folder.</summary>
     public static string HelperMessage(RunningDcsHelper helper) =>
         helper.Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase)
             ? "DCS_updater.exe is running: DCS is being updated or repaired. Let it finish, then try again."
-            : $"{helper.Name}.exe (DCS's dedicated server) is running. Close it, then try again.";
+            : $"{helper.Name}.exe (DCS's dedicated server) is running, and files in DCS's bin folder can't change while it runs. Close it, then try again.";
+
+    /// <summary>The Checks page's line for <paramref name="helper"/> (ControlService.EnsureDcsClosed decides what it blocks).</summary>
+    public static string HelperCheck(RunningDcsHelper helper) =>
+        helper.Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase)
+            ? HelperMessage(helper)
+            : $"{helper.Name}.exe (DCS's dedicated server) is running. Launch DCS works next to it; only a change to files in DCS's bin folder (DLSS 5's files) waits until it is closed.";
 
     private static IReadOnlyList<RunningDcsHelper> ReadHelpers()
     {

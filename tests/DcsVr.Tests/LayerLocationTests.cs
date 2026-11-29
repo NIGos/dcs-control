@@ -148,6 +148,32 @@ static class LayerLocationTests
             require(File.ReadAllText(options) == Lua && File.ReadAllText(service.Originals.LogPath).Contains("Removed " + moved), "options.lua back, and the removal logged");
         });
 
+        test("Layer folder: a later session whose folder moved reads the status where the record put the layers, and Back to stock still removes the old ProgramData folder", () =>
+        {
+            var me = WindowsIdentity.GetCurrent().User!;
+            var parent = RestrictedParent(root, "layer-folder/flip/programdata", me);
+            var moved = Path.GetFullPath(Path.Combine(parent, LayerLocation.ProgramDataPrefix + me.Value));
+            var state = Path.Combine(root, "layer-folder/flip/state");
+            var earlier = new ControlService(root, state) { LayerFolder = new(moved, LayerFolderKind.ProgramData, "OpenXR layers for DCS are in " + moved + ": test.") };
+            var exe = Make(root, "layer-folder/flip/game/bin/DCS.exe", "fixture"); var options = Make(root, "layer-folder/flip/sg/DCS/Config/options.lua", Lua);
+            var runtime = Make(root, "layer-folder/flip/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make(root, "layer-folder/flip/runtime.dll", "fixture");
+            var dll = Make(root, "layer-folder/flip/components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll", "layer");
+            var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime };
+            var profile = new VrProfile { Id = "flip-test", QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, PupilShift = true };
+            earlier.Apply(new DeploymentPlanner(new(null, null, null, PupilShiftDll: dll)).Build(profile, inventory, earlier.ManagedRoot));
+            File.WriteAllText(Path.Combine(PupilShiftStatus.Folder(moved, profile.Id), PupilShiftStatus.LogName), "10:00:02.000 stats: frames=90 shifted=90 restored=360 gaze x[-1.0..1.0] y[0.0..0.0] deg, max shift 0.20 mm; runtime left eye vs head x[-32.77..-32.77] z[0.00..0.00] mm; cant 6.1 deg, runtime IPD 65.5 mm, rendered IPD 64.0 mm\n");
+            // The next session's check of the ProgramData folder failed: it would put new layers in the usual folder.
+            var later = new ControlService(root, state) { LayerFolder = new(Path.Combine(Path.GetFullPath(state), "managed"), LayerFolderKind.Usual) };
+            var applied = later.ReadAppliedProfile()!;
+            require(applied.PupilShiftFolder.StartsWith(moved, StringComparison.OrdinalIgnoreCase) && PupilShiftStatus.Read(applied.PupilShiftFolder, false).Last is { CantDeg: 6.1 }, "the status is read where the record put the layer: " + applied.PupilShiftFolder);
+            require(later.ProfilesFolder() == Path.Combine(moved, "profiles") && applied.Folder == Path.Combine(moved, "profiles", profile.Id), "the profiles folder too: " + later.ProfilesFolder());
+            require(later.RestoreOriginals(exe, options).Complete && !Directory.Exists(moved), "Back to stock DCS removes the folder an earlier session used");
+            require(File.ReadAllText(later.Originals.LogPath).Contains("Removed " + moved) && later.ProfilesFolder() == Path.Combine(later.ManagedRoot, "profiles"), "logged; nothing applied afterwards");
+            // Only this user's folder name is taken from the record.
+            require(LayerLocation.RecordedProgramData([Path.Combine(parent, LayerLocation.ProgramDataPrefix + Sid, "profiles", "x", "profile.json"), Path.Combine(root, "elsewhere", "profile.json")], me.Value).Count == 0, "another SID's folder, or any other folder, is never named");
+            require(LayerLocation.RecordedProgramData([Path.Combine(moved, "profiles", "x", "a.json"), Path.Combine(moved, "profiles", "y", "b.json")], me.Value) is [{ Kind: LayerFolderKind.ProgramData } one] && one.Path == moved, "one folder for all its files");
+        });
+
         test("Layer folder: the Checks page names the cause when no ASCII folder can be used", () =>
         {
             var state = Path.Combine(root, "layer-folder/checks/state");

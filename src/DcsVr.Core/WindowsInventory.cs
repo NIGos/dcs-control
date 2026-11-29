@@ -197,6 +197,24 @@ public sealed class WindowsInventory
         };
     }
 
+    /// <summary>Hashes the files of the inventory <paramref name="current"/> holds now (<see cref="WithFileHashes"/>, off the
+    /// caller's thread) and stores the result with <paramref name="store"/> only while that inventory is still the current
+    /// one: a scan that came in meanwhile is never put back to the older inventory; its own files are hashed instead (at
+    /// most <paramref name="attempts"/> rounds). True when a hashed inventory was stored.</summary>
+    public static async Task<bool> HashLatestAsync(Func<InventorySnapshot> current, Action<InventorySnapshot> store, int attempts = 2, Func<InventorySnapshot, InventorySnapshot>? hash = null)
+    {
+        hash ??= WithFileHashes;
+        for (var round = 0; round < attempts; round++)
+        {
+            var scanned = current();
+            var hashed = await Task.Run(() => hash(scanned));
+            if (!ReferenceEquals(current(), scanned)) continue;
+            store(hashed);
+            return true;
+        }
+        return false;
+    }
+
     private static bool HasDcsExecutable(string directory) =>
         File.Exists(Path.Combine(directory, "bin/DCS.exe")) || File.Exists(Path.Combine(directory, "bin-mt/DCS.exe"));
 

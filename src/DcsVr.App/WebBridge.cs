@@ -460,7 +460,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         var options = _options ?? _inventory.OptionsPath; var dcs = _dcs ?? _inventory.DcsExecutable;
         if (flightSources is not null) return flightSources(dcs, options);
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return new(DcsLogPath(options), Path.Combine(local, "Pimax", "runtime"), Path.Combine(service.ManagedRoot, "profiles"),
+        return new(DcsLogPath(options), Path.Combine(local, "Pimax", "runtime"), service.ProfilesFolder(),
             Path.Combine(service.StateRoot, "boost", "status.json"), dcs is null ? null : Path.GetDirectoryName(dcs),
             Path.Combine(local, "Quad-Views-Foveated", "Quad-Views-Foveated.log"));
     }
@@ -572,7 +572,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     }
                     // The pupil shift layer's log in the applied profile's folder.
                     var pupilApplied = await Task.Run(service.ReadAppliedProfile);
-                    var pupilFolder = pupilApplied?.Profile.ForLaunch().UsesPerceptionLayer == true ? PupilShiftStatus.Folder(service.ManagedRoot, pupilApplied.Profile.Id) : null;
+                    var pupilFolder = pupilApplied?.Profile.ForLaunch().UsesPerceptionLayer == true ? pupilApplied.PupilShiftFolder : null;
                     return Reply(id, new { status = await Task.Run(() => PupilShiftStatus.Read(pupilFolder, DcsRunning())) });
                 }
                 catch (Exception e) { return JsonData.Serialize(new { id, ok = false, error = e.Message }); }
@@ -736,8 +736,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "inventoryHashes":
                     // The PC page's file list was opened: its files are hashed now, and at every later scan.
                     _fileHashes = true;
-                    var inventoryNow = _inventory;
-                    _inventory = await Task.Run(() => WindowsInventory.WithFileHashes(inventoryNow));
+                    // A rescan that finished while hashing is kept (never the older inventory put back over it).
+                    await WindowsInventory.HashLatestAsync(() => _inventory, hashed => _inventory = hashed);
                     return Reply(id, new { files = CurrentInventory.Files });
                 case "pimaxFovea":
                     // Read-only: Pimax Play's Quad View values as they are on disk now.
@@ -828,7 +828,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     var packageApplied = await Task.Run(service.ReadAppliedProfile);
                     var packageDcs = packageApplied?.Executable ?? _dcs ?? CurrentInventory.DcsExecutable;
                     var packageOptions = packageApplied?.OptionsPath ?? _options ?? CurrentInventory.OptionsPath;
-                    var packageSources = new DiagnosticSources(service.StateRoot, packageApplied is null ? null : Path.Combine(service.ManagedRoot, "profiles", packageApplied.Profile.Id),
+                    var packageSources = new DiagnosticSources(service.StateRoot, packageApplied?.Folder,
                         packageOptions, packageDcs, _profile.Runtime, SteamVrSettings: HeadsetRefresh.SteamVrSettings);
                     var packageFocus = await Task.Run(() => Diagnostics.DiagnoseDlssFocus(packageDcs is null ? null : Path.GetDirectoryName(packageDcs)));
                     var packageRefresh = await Task.Run(() => HeadsetRefresh.Detect(_profile.Runtime));
@@ -849,7 +849,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "pupilOpenLog":
                     EnsureInteractive();
                     var pupilLog = (await Task.Run(service.ReadAppliedProfile)) is { } applied && applied.Profile.ForLaunch().UsesPerceptionLayer
-                        ? Path.Combine(PupilShiftStatus.Folder(service.ManagedRoot, applied.Profile.Id), PupilShiftStatus.LogName) : null;
+                        ? Path.Combine(applied.PupilShiftFolder, PupilShiftStatus.LogName) : null;
                     if (pupilLog is null || !File.Exists(pupilLog)) throw new InvalidOperationException("No log yet: the layer writes it when DCS starts VR.");
                     using (var process = Process.Start(new ProcessStartInfo(pupilLog) { UseShellExecute = true })) { } break;
                 case "engineSuite":
@@ -1333,7 +1333,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         EngineStatus? engine = null;
         try { engine = options is null ? null : EngineOptimizations.Read(options, DcsLogPath(options), running, EngineOptimizations.AppliedAt(service.Originals.ReadCurrent(), options)); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        var pupil = applied is null ? null : PupilShiftStatus.Read(PupilShiftStatus.Folder(service.ManagedRoot, applied.Profile.Id), running);
+        var pupil = applied is null ? null : PupilShiftStatus.Read(applied.PupilShiftFolder, running);
         var quad = Diagnostics.ReadQuadViewsLog(sources.QuadViewsLog);
         var launch = Diagnostics.ReadLaunchEvidence(service.StateRoot, flight?.Start);
         return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch);
