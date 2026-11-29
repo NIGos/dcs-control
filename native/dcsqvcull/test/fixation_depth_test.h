@@ -848,6 +848,20 @@ void TestPipeline() {
   for (int f = 0; f < 4; ++f) frame(0.0, 0.55, order);
   Check(latest(d) && (d.flags & kDepthValid) && d.farShare == 1 && d.medianM == 20000 && d.histogram[15] > 0,
         "fixdepth: sky gaze -> far, 20 km");
+  {
+    // Review 2026-11-29 (2): no gaze reader: the cone pauses (no dispatch, one record that is not valid), installed as
+    // it was; the reader back: valid samples again.
+    const uint64_t cone0 = g_dispatches.load();
+    g_coneReader = false;
+    for (int f = 0; f < 4; ++f) frame(0.0, -0.45, order);
+    DepthIn dp{};
+    const bool paused = g_dispatches.load() == cone0 && latest(dp) && !(dp.flags & kDepthValid) && g_installed.load();
+    g_coneReader = true;
+    for (int f = 0; f < 6; ++f) frame(0.0, -0.45, order);
+    const bool resumed = g_dispatches.load() > cone0 && latest(d) && (d.flags & kDepthValid) && d.nearShare == 1;
+    Check(paused && resumed, "fixdepth: without a gaze reader the cone pauses (no dispatch, the block says not valid) "
+                             "and resumes with the reader (review 2026-11-29, item 2)");
+  }
   Check(sampledOnce && stateChecks >= 10 && stateSame,
         "fixdepth: DCS's CS shader/SRV/UAV/CB(+offsets), OM targets, VS b7, viewport identical across the dispatch");
   Check(ReadTex(dev, c, v[2].tex) == depthBefore && ReadTex(dev, c, v[3].tex) == depthBefore3,

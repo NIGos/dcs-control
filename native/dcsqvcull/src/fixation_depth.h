@@ -202,6 +202,18 @@ inline double CyclopeanTanX(double tanX, bool leftEye, double halfEyeM, double d
 }
 std::atomic<float> g_lastMedianM{0};  // the last valid cone median (m)
 std::atomic<uint64_t> g_cyclopeanSamples{0};
+// Review 2026-11-29 (6): the eye distance for that correction. GazeOut carries none. The pupil shift layer's BoostOut
+// (Local\DcsVrDepthBoost_v1 with the shared suffix; read-only here, opened by the worker tick) carries renderedIpdM,
+// the distance of the eyes DCS renders with, written at the same xrLocateViews as GazeOut while Depth boost is on: it
+// is used when its display time is within 1 s of the gaze's. Else the dual camera's eye pair (DCS's eye cameras,
+// CockpitTrueIpd) while it runs and is at most two frames old. Neither (Depth boost and the dual camera off): no
+// correction, each view samples along its own ray as in 0.7.2, counted and logged once. Before, the dual camera's
+// last pair was read whether or not it ran (its values stay after a stop).
+HANDLE g_eyeBoostMap = nullptr;
+std::atomic<void*> g_eyeBoostView{nullptr};
+ULONGLONG g_lastEyeBoostOpen = 0;
+std::atomic<uint64_t> g_cyclopeanNoEye{0}, g_cyclopeanFromBoost{0}, g_cyclopeanFromPair{0};
+bool g_cyclopeanNoEyeLogged = false;
 constexpr uint32_t kDepthValid = 1, kDepthReverseZ = 2, kDepthFocus = 4;
 // Added 2026-10-12 (existing bits unchanged, struct unchanged):
 // bit3: water in the cone (stencil composition WATER/UNDERWATER, written by
@@ -897,6 +909,11 @@ inline int FaultNote(EXCEPTION_POINTERS* ep, int site) {
 // or both (then they share the boundary callback, the in-pass capture and
 // the frame logic).
 std::atomic<bool> g_coneOn{true}, g_gridOn{false};
+// Whether the cone samples (the worker tick: a gaze reader publishes, a test gaze or GazeDof). Review 2026-11-29 (2):
+// apart from g_coneOn and never part of Tick's reinstall test, so a gap of the gaze reader only pauses the sampling
+// (before, each flip reinstalled fixation depth, and with it restarted the dual camera).
+std::atomic<bool> g_coneReader{true};
+inline bool ConeSampling() { return g_coneOn.load() && g_coneReader.load(std::memory_order_relaxed); }
 std::atomic<uint64_t> g_gridDispatches{0}, g_gridPublished{0}, g_gridValid{0}, g_gridLate{0}, g_gridRingFull{0};
 double g_gridUsSum = 0, g_gridUsMax = 0, g_gridCpuUsSum = 0;  // under g_statMutex
 uint64_t g_gridUsN = 0, g_gridCpuN = 0;
@@ -3189,6 +3206,29 @@ void Decide() {
   }
 }
 
+// Half the rendered eye distance for the cyclopean correction (g_eyeBoostView's comment): BoostOut's renderedIpdM when
+// its display time is within 1 s of the gaze's (*src 1), else the dual camera's eye pair when fresh (*src 2), else 0
+// (*src 0: no correction).
+inline double CyclopeanHalfEye(const ckipd::psh::BoostOut* b, int64_t gazeTime, bool pairFresh,
+                               const double eye[2][3], int* src) {
+  *src = 0;
+  if (b && gazeTime != 0 && b->displayTime != 0 && std::llabs(gazeTime - b->displayTime) < 1000000000ll &&
+      b->renderedIpdM > 0.03f && b->renderedIpdM < 0.2f) {
+    *src = 1;
+    return 0.5 * b->renderedIpdM;
+  }
+  if (pairFresh) {
+    double e2 = 0;
+    for (int k = 0; k < 3; ++k) e2 += (eye[1][k] - eye[0][k]) * (eye[1][k] - eye[0][k]);
+    const double d = std::sqrt(e2);
+    if (d > 0.03 && d < 0.2) {
+      *src = 2;
+      return 0.5 * d;
+    }
+  }
+  return 0;
+}
+
 void Sample(const Run& r, int rank, int w, int h, bool hmd, bool afterWater) {
   State& s = g_s;
   LARGE_INTEGER t0, t1;
@@ -3226,10 +3266,15 @@ void Sample(const Run& r, int rank, int w, int h, bool hmd, bool afterWater) {
   sl.gx = g.gazeTan[view][0];
   sl.gy = g.gazeTan[view][1];
   if (!(g.flags & kGazePerEye)) {  // one combined gaze: sample along the cyclopean ray (audit item 4)
-    double e2 = 0;
-    for (int k = 0; k < 3; ++k) e2 += (ckipd::g_dcsEye[1][k] - ckipd::g_dcsEye[0][k]) * (ckipd::g_dcsEye[1][k] - ckipd::g_dcsEye[0][k]);
+    ckipd::psh::BoostOut b{};
+    const void* bv = g_eyeBoostView.load(std::memory_order_relaxed);
+    const bool haveBoost = bv && ckipd::psh::seqlock_read(static_cast<const ckipd::psh::BoostOut*>(bv), b, 3);
+    int src = 0;
+    const double halfEye = CyclopeanHalfEye(haveBoost ? &b : nullptr, g.displayTime, ckipd::DcsEyePairFresh(),
+                                            ckipd::g_dcsEye, &src);
+    (src == 1 ? g_cyclopeanFromBoost : src == 2 ? g_cyclopeanFromPair : g_cyclopeanNoEye)++;
     const double before = sl.gx;
-    sl.gx = CyclopeanTanX(sl.gx, (view & 1u) == 0, 0.5 * std::sqrt(e2), g_lastMedianM.load(std::memory_order_relaxed));
+    sl.gx = CyclopeanTanX(sl.gx, (view & 1u) == 0, halfEye, g_lastMedianM.load(std::memory_order_relaxed));
     if (sl.gx != before) g_cyclopeanSamples++;
   }
   sl.vp = Viewport{r.vp.TopLeftX, r.vp.TopLeftY, r.vp.Width, r.vp.Height, r.vp.MinDepth, r.vp.MaxDepth};
@@ -3799,7 +3844,7 @@ void CloseRun() {
     if (hmd && cmask::Active()) cmask::NoteRun(r, idx, s.lastHmdCount, g_runMv);  // R70: with the run's MV target
     // R51 VrFx: every HMD view's run (GazeDof's depth; both effects' projection).
     if (hmd && idx >= 0 && idx <= 3 && vrfx::Wanted()) FxKeepRun(r, idx);
-    if (!g_coneOn.load()) target = false;
+    if (!ConeSampling()) target = false;
     if (target && !s.sampled) {
       s.sampled = true;
       if (!s.loggedSetup) {
@@ -5869,9 +5914,19 @@ void EndFrame() {
     if (tvexp::g_hasPend[i]) ReleaseRun(tvexp::g_pend[i]), tvexp::g_hasPend[i] = false;
     if (tvexp::g_hasDesc[i]) ReleaseRun(tvexp::g_postRun[i]), tvexp::g_hasDesc[i] = false;
   }
-  if (!s.sampled && g_coneOn.load()) {
+  if (!s.sampled && ConeSampling()) {
     g_noTarget++;
     QueueInvalid(nullptr, 2, false);
+  }
+  // The cone paused (no gaze reader): one record that is not valid, so the block never holds a stale depth meanwhile.
+  static bool pausedInvalid = false;
+  if (g_coneOn.load() && !ConeSampling()) {
+    if (!pausedInvalid && s.count < 3) {  // (the ring full: tried again next frame)
+      QueueInvalid(nullptr, 2, false);
+      pausedInvalid = true;
+    }
+  } else {
+    pausedInvalid = false;
   }
   s.decided = false;
   s.periphery = false;
@@ -6456,6 +6511,10 @@ void CloseMappings() {
   if (void* v = g_gazeView.exchange(nullptr)) UnmapViewOfFile(v);
   if (g_gazeMap) CloseHandle(g_gazeMap);
   g_gazeMap = nullptr;
+  if (void* v = g_eyeBoostView.exchange(nullptr)) UnmapViewOfFile(v);
+  if (g_eyeBoostMap) CloseHandle(g_eyeBoostMap);
+  g_eyeBoostMap = nullptr;
+  g_lastEyeBoostOpen = 0;
   g_gazeOwned = false;
   g_testWriterSeq = 0;
   g_testWriterYielded = false;
@@ -6912,6 +6971,23 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
   if (!g_gazeView.load() && now - g_lastOpen >= 1000) {
     g_lastOpen = now;
     OpenMappings();
+  }
+  // The cyclopean correction's eye distance (g_eyeBoostView): Depth boost's BoostOut, read-only, retried once a second.
+  if (g_coneOn.load() && !g_eyeBoostView.load() && (!g_lastEyeBoostOpen || now - g_lastEyeBoostOpen >= 1000)) {
+    g_lastEyeBoostOpen = now;
+    if (HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, ckipd::BoostName().c_str())) {
+      if (void* v = MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof(ckipd::psh::BoostOut))) {
+        g_eyeBoostMap = h;
+        g_eyeBoostView = v;
+      } else {
+        CloseHandle(h);
+      }
+    }
+  }
+  if (g_cyclopeanNoEye.load(std::memory_order_relaxed) && !g_cyclopeanNoEyeLogged) {
+    g_cyclopeanNoEyeLogged = true;
+    Log("fixation depth: one combined gaze but no eye distance (neither Depth boost nor the dual camera is on): each "
+        "view samples along its own ray");
   }
   if (dump && !dumpDir.empty() && g_dumpDir.empty()) {
     g_dumpDir = dumpDir;

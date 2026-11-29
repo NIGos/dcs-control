@@ -82,6 +82,8 @@ struct Scene {
   bool refsMove = false;    // every airframe item moves against the others (no rigid reference pair)
   bool rackMoved = false;   // the rack's key comes back 0.5 m from its place (a freed instance reused by another model)
   int releaseAt = 1 << 30, reuseAt = 1 << 30;
+  int lodAt = 1 << 30;     // from this frame the AIM-9 shows other items (a LOD change: ids 13 and 14)
+  bool reuseNear = false;  // from reuseAt the tank's key is another model inside the radius (ids 75, 76, not rigid)
   std::vector<RigidObs> root, other;
   void Build(int k, const Body& b) {
     root.clear();
@@ -107,8 +109,9 @@ struct Scene {
     double fallB[3] = {aim9b[0], aim9b[1] - (k >= releaseAt ? 0.3 * (k - releaseAt + 1) : 0.0), aim9b[2]};
     const double rackElsewhere[3] = {0.5, -0.6, 2.5};
     if (!hideWing) {
-      add(other, &s_k1, 11, released ? fall : aim9);
-      add(other, &s_k1, 12, released && fallAll ? fallB : aim9b);
+      const bool lod = k >= lodAt;
+      add(other, &s_k1, lod ? 13 : 11, released ? fall : aim9);
+      add(other, &s_k1, lod ? 14 : 12, released && fallAll ? fallB : aim9b);
       add(other, &s_k2, 21, amr);
       add(other, &s_k2, 22, amrb);
       add(other, &s_k3, 31, rackMoved ? rackElsewhere : rack);
@@ -117,8 +120,15 @@ struct Scene {
     add(other, &s_k5, 51, bombB);
     add(other, &s_k6, 61, pod);
     const double faraway[3] = {300, 50, 300};
-    add(other, &s_k7, 71, reused && k >= reuseAt ? faraway : tank);
-    add(other, &s_k7, 72, reused && k >= reuseAt ? faraway : tankb);
+    if (reuseNear && k >= reuseAt) {  // another model under the tank's key, 6 cm of jitter a frame, inside the radius
+      const double j = 0.06 * (k % 2 ? 1 : -1);
+      const double o1[3] = {tank[0] + j, tank[1], tank[2]}, o2[3] = {tankb[0], tankb[1] - j, tankb[2]};
+      add(other, &s_k7, 75, o1);
+      add(other, &s_k7, 76, o2);
+    } else {
+      add(other, &s_k7, 71, reused && k >= reuseAt ? faraway : tank);
+      add(other, &s_k7, 72, reused && k >= reuseAt ? faraway : tankb);
+    }
     // A wingman in close formation (perfectly rigid, 12 m to the right: its far items beyond the radius) and a
     // helicopter hovering inside the radius with 5 cm of jitter per frame.
     const double w1[3] = {0, 0, 9}, w2[3] = {0, 0, 16}, w3[3] = {-7, 0, 12.5};
@@ -225,6 +235,39 @@ void Test() {
     Check(before && gone && forgotten,
           "cockpit ipd ownship rigid-follow: a reused slot (the key turns up 300 m away) leaves at once; keys unseen "
           "for kForgetFrames are forgotten");
+  }
+  {
+    // Review 2026-11-29 (4): a LOD change swaps the AIM-9's items (its tracked item never seen again): it stays joined,
+    // and a jettison after that leaves the group within a few frames (before: only the radius was checked).
+    RigidTracker tr;
+    Scene sc;
+    sc.lodAt = 40;
+    sc.released = sc.fallAll = true;
+    sc.releaseAt = 70;
+    Run1(tr, sc, 0, 40, true);
+    const bool before = tr.IsJoined(&s_k1);
+    Run1(tr, sc, 40, 70, true);
+    const bool afterLod = tr.IsJoined(&s_k1) && tr.itemRepicks >= 1;
+    Run1(tr, sc, 70, 76, true);
+    const bool gone = !tr.IsJoined(&s_k1) && tr.IsJoined(&s_k2);
+    Check(before && afterLod && gone,
+          "cockpit ipd ownship rigid-follow: after a LOD change a store keeps its place in the group (it tracks an "
+          "item it shows now) and a jettison then leaves within 6 frames (review 2026-11-29, item 4)");
+  }
+  {
+    // A freed key reused by another model with other materials, inside the radius and not rigid: it leaves.
+    RigidTracker tr;
+    Scene sc;
+    sc.reuseNear = true;
+    sc.reuseAt = 40;
+    Run1(tr, sc, 0, 40, true);
+    const bool before = tr.IsJoined(&s_k7);
+    Run1(tr, sc, 40, 40 + RigidTracker::kItemRepickFrames + 6, true);
+    const bool gone = !tr.IsJoined(&s_k7);
+    Run1(tr, sc, 40 + RigidTracker::kItemRepickFrames + 6, 120, true);
+    Check(before && gone && !tr.IsJoined(&s_k7) && tr.IsJoined(&s_k6),
+          "cockpit ipd ownship rigid-follow: a reused key showing other materials inside the radius does not stay "
+          "joined (review 2026-11-29, item 4)");
   }
   {
     // Live 2026-11-28: the stores of the wing the head turned away from were forgotten and took 20 frames to join again.
@@ -4537,6 +4580,17 @@ void TestPipeline() {
       const bool recycled = !ownattach::ForRoot(rootKey).Contains(storeKey);
       ownattach::Record(next, storeKey, {&store, {&rack, &airframe}, 2});
       const bool rearmed = ownattach::ForRoot(rootKey) == attached;
+      // Review 2026-11-29 nit: the same records again leave g_groupGen (ForRootCached's key) as it is; a change bumps it.
+      const uint64_t gen0 = ownattach::g_groupGen.load();
+      ownattach::Record(next, rootKey, {&airframe});
+      ownattach::Record(next, storeKey, {&store, {&rack, &airframe}, 2});
+      const bool steadyGen = ownattach::g_groupGen.load() == gen0;
+      ownattach::Record(next, storeKey, {&store});  // a detach: ambiguous now
+      const uint64_t gen1 = ownattach::g_groupGen.load();
+      ownattach::Record(next, storeKey, {&store});  // still ambiguous: nothing new
+      const bool changeGen = gen1 > gen0 && ownattach::g_groupGen.load() == gen1;
+      Check(steadyGen && changeGen, "cockpit ipd ownship: the group generation moves only when a record changes the "
+                                    "group (review 2026-11-29 nit)");
       ownDecoy = false;
       ownattach::g_enabled = false;
       g_frameHeapGen.fetch_add(1);
@@ -6055,6 +6109,384 @@ void TestDumpWorkerStop() {
         "frame dump: the worker stop takes the thread out under the queue lock and joins it");
 }
 
+// Review 2026-11-29 (engine module): the restart, the near-count latch, the drain, the eye distance and the nits.
+// A helmet item for HelmetSwapRaw and ItemOriginRaw without the pipeline: one page of sbPositions elements.
+struct ReviewHelmet {
+  HName name;
+  HMat mat;
+  HItem item[3];
+  HRend rend[3];
+  void* vt[4] = {};
+  float elems[3 * 24] = {};
+  alignas(16) uint8_t page[0x30] = {};
+  alignas(16) uint8_t globals[0x100] = {};
+  uint8_t* pages = nullptr;
+  uint8_t* globalsPtr = nullptr;
+  uint8_t inst[3][8] = {};
+  void Build() {
+    strcpy_s(name.s, "//models/pilot_test_helmet.edm");
+    *reinterpret_cast<HName**>(mat.b + 0x20) = &name;
+    for (int k = 0; k < 3; ++k) {
+      rend[k].vt = vt;
+      rend[k].item = item[k].b;
+      *reinterpret_cast<HMat**>(item[k].b + 0x10) = &mat;
+      *reinterpret_cast<uint32_t*>(item[k].b + 0xd0) = 0;
+      *reinterpret_cast<uint32_t*>(item[k].b + 0xd4) = static_cast<uint32_t>(k);
+      *reinterpret_cast<uint8_t**>(item[k].b + 0x18) = inst[k];
+      float* f = elems + k * 24;  // a rotation, then the origin: 2 cm right of the eye midpoint, 8 cm behind it
+      f[0] = f[4] = f[8] = 1;
+      f[9] = 0.02f;
+      f[11] = -0.08f;
+    }
+    *reinterpret_cast<uint32_t*>(page + 4) = 96;
+    *reinterpret_cast<uint32_t*>(page + 0x14) = 3 * 96;
+    *reinterpret_cast<float**>(page + 0x18) = elems;
+    pages = page;
+    globalsPtr = globals;
+    *reinterpret_cast<uint8_t**>(globals + 0x80) = pages;
+  }
+};
+// Whether the item's origin (or transform) is read: true also when the read faults (it went out of bounds).
+bool ReviewReadsItem(const uint8_t* item, bool transform) {
+  double o[3];
+  ownattach::RigidXf x;
+  __try {
+    return transform ? ck::ItemXfRaw(item, &x) : ck::ItemOriginRaw(item, o);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return true;
+  }
+}
+// Live 2026-11-29 f16confirm round 1: the render thread stalled for ~30 s as the left-wing stores came into view (cause
+// unproven). The store matcher's worst case offline, per frame on the render thread: a 120000-entry world vector with
+// 64 airframe items, 4000 other models (300 near, their keys reused every frame: the rigid tracker full and churning),
+// the airframe moving; the scene-graph group with 4096 linked records none of which is a member; the member set full.
+double QpcUs(const LARGE_INTEGER& a, const LARGE_INTEGER& b) {
+  LARGE_INTEGER f{};
+  QueryPerformanceFrequency(&f);
+  return double(b.QuadPart - a.QuadPart) * 1e6 / double(f.QuadPart);
+}
+void ReviewStress() {
+  constexpr size_t kN = 120000, kRoot = 64, kOthers = 4000, kNear = 300;
+  struct SItem {
+    uint8_t b[0xe0] = {};
+  };
+  struct SRend {
+    void* vt;
+    uint64_t pad;
+    uint8_t* item;
+  };
+  std::vector<SItem> items(kN);
+  std::vector<SRend> rends(kN);
+  std::vector<uint8_t*> vec(kN);
+  std::vector<float> elems(kN * 12);
+  static uint8_t keys[kOthers + 1][8];
+  static uint8_t mats[16][0x40];
+  static void* srVt[4] = {};
+  alignas(16) static uint8_t page[0x30];
+  alignas(16) static uint8_t globals[0x100];
+  static uint8_t* pages = page;
+  static uint8_t* globalsPtr = globals;
+  *reinterpret_cast<uint32_t*>(page + 4) = 48;
+  *reinterpret_cast<uint32_t*>(page + 0x14) = static_cast<uint32_t>(kN * 48);
+  *reinterpret_cast<float**>(page + 0x18) = elems.data();
+  *reinterpret_cast<uint8_t**>(globals + 0x80) = pages;
+  *reinterpret_cast<uint8_t**>(globals + 0x88) = pages + 0x30;
+  auto* const oldGlobals = gbrec::g_env.globals;
+  gbrec::g_env.globals = &globalsPtr;
+  auto place = [&](size_t i, int frame) {
+    const double move = 1.33 * frame;  // 60 m/s at 45 fps
+    double x, y, z;
+    if (i < kRoot) {
+      x = -7.0 + 14.0 * double(i) / kRoot, y = 0, z = (i % 2 ? 4.0 : -4.0) * double(i % 5) / 4;
+    } else if (i % kOthers < kNear) {
+      x = double(i % 17) - 8, y = -1, z = double(i % 13) - 6;  // near: inside the radius, not rigid (see below)
+      x += 0.05 * ((frame + int(i)) % 3);
+    } else {
+      x = 400.0 + double(i % 1000), y = 0, z = 300.0;
+    }
+    float* f = &elems[i * 12];
+    f[0] = f[4] = f[8] = 1;
+    f[9] = float(x + move), f[10] = float(y), f[11] = float(z);
+  };
+  for (size_t i = 0; i < kN; ++i) {
+    rends[i] = SRend{srVt, 0, items[i].b};
+    vec[i] = reinterpret_cast<uint8_t*>(&rends[i]);
+    *reinterpret_cast<uint8_t**>(items[i].b + 0x10) = mats[i % 16];
+    *reinterpret_cast<uintptr_t*>(items[i].b + 0xc0) = 0x1000 + i % 64;  // the mesh (the item id)
+    *reinterpret_cast<uint32_t*>(items[i].b + 0xd0) = 0;
+    *reinterpret_cast<uint32_t*>(items[i].b + 0xd4) = static_cast<uint32_t>(i);
+  }
+  const ck::OwnLock own0 = ck::g_own;
+  const bool off0 = ck::g_ownNearOff.load();
+  ck::g_ownNearOff = false;
+  ck::g_own = ck::OwnLock{};
+  ck::g_own.key = keys[0];
+  ck::RigidReset();
+  const uint64_t cut0 = ck::g_ownNearCut.load();
+  double maxUs = 0, sumUs = 0;
+  constexpr int kFrames = 40;
+  for (int frame = 0; frame < kFrames; ++frame) {
+    for (size_t i = 0; i < kN; ++i) {
+      // The other models' keys reused every frame (a churn of instances): key index moves with the frame.
+      const size_t k = i < kRoot ? 0 : 1 + (i + size_t(frame) * 37) % kOthers;
+      *reinterpret_cast<uint8_t**>(items[i].b + 0x18) = keys[k];
+      place(i, frame);
+    }
+    ck::g_frame = 20000 + frame;
+    ck::g_dcsEye[0][0] = ck::g_dcsEye[1][0] = 1.33 * frame;
+    ck::g_dcsEye[0][2] = -0.032, ck::g_dcsEye[1][2] = 0.032;
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    ck::OwnNearCountGuarded(vec.data(), vec.data() + kN, srVt);
+    QueryPerformanceCounter(&t1);
+    const double us = QpcUs(t0, t1);
+    maxUs = std::max(maxUs, us);
+    sumUs += us;
+  }
+  const bool noFault = !ck::g_ownNearOff.load();
+  const uint64_t cuts = ck::g_ownNearCut.load() - cut0;
+  // The scene-graph group: 4096 linked records, none a member of the root (the whole list walked per rebuild).
+  const uint64_t heap = g_frameHeapGen.fetch_add(1) + 1;
+  ownattach::g_enabled = true;
+  static int rootNode = 0, other[ownattach::kMaxLinkedKeys];
+  static uint8_t linkKeys[ownattach::kMaxLinkedKeys][8];
+  ownattach::Record(heap, keys[0], {&rootNode});
+  for (size_t i = 0; i + 1 < ownattach::kMaxLinkedKeys; ++i) {
+    ownattach::Ancestry a{&other[i]};
+    for (size_t p = 0; p < ownattach::kMaxParents; ++p) a.parents[p] = &other[(i + p + 1) % ownattach::kMaxLinkedKeys];
+    a.count = ownattach::kMaxParents;
+    ownattach::Record(heap, linkKeys[i], a);
+  }
+  LARGE_INTEGER g0, g1;
+  QueryPerformanceCounter(&g0);
+  ownattach::Group grp;
+  for (int i = 0; i < 100; ++i) grp = ownattach::ForRoot(keys[0]);
+  QueryPerformanceCounter(&g1);
+  const double forRootUs = QpcUs(g0, g1) / 100;
+  // The member set full (kMaxOwnKeys members): a non-member lookup probes it to its end at worst.
+  ownattach::ClearMembers();
+  for (size_t i = 0; i < ownattach::kMaxOwnKeys; ++i) ownattach::AddMember(linkKeys[i]);
+  QueryPerformanceCounter(&g0);
+  size_t hits = 0;
+  for (size_t i = 0; i < 100000; ++i) hits += ownattach::IsMember(&other[i % ownattach::kMaxLinkedKeys]) ? 1 : 0;
+  QueryPerformanceCounter(&g1);
+  const double memberNs = QpcUs(g0, g1) * 1000 / 100000;
+  ownattach::ClearMembers();
+  ownattach::g_enabled = false;
+  g_frameHeapGen.fetch_add(1);
+  ck::g_own = own0;
+  ck::g_ownNearOff = off0;
+  ck::RigidReset();
+  ck::g_ownNearScanFrom = 0;
+  gbrec::g_env.globals = oldGlobals;
+  printf("     (store matcher worst case: near-model step max %.0f us mean %.0f us per frame over %d frames of %zu "
+         "entries, %llu frames cut at the bound; ForRoot over 4096 linked records %.1f us; member lookup %.0f ns)\n",
+         maxUs, sumUs / kFrames, kFrames, kN, static_cast<unsigned long long>(cuts), forRootUs, memberNs);
+  Check(noFault && maxUs < 5000 && forRootUs < 2000 && memberNs < 5000 && hits == 0 && cuts == kFrames,
+        "cockpit ipd ownship: the store matcher's render-thread cost per frame stays bounded on a worst-case scene "
+        "(120000 world entries, 4000 churning models, 4096 linked records, a full member set): every frame's scan "
+        "stops at the bound");
+}
+void TestReviewEngine() {
+  static ReviewHelmet rh;
+  rh.Build();
+  auto* const oldGlobals = gbrec::g_env.globals;
+  gbrec::g_env.globals = &rh.globalsPtr;
+  ResetCk();
+  ck::ClearHelmetMats();
+  const double eyes[2][3] = {{-0.032, 0, 0}, {0.032, 0, 0}};
+  memcpy(ck::g_dcsEye, eyes, sizeof(eyes));
+  auto pass = [&](int k) {
+    void* list[] = {&rh.rend[k]};
+    void* vec[] = {list, list + 1};
+    const bool switched = ck::HelmetSwapRaw(vec);
+    if (switched) ck::HelmetPassEnd();
+    return switched;
+  };
+  {
+    // Item 1: a long run with same-frame pairs, then a dual-camera restart (ResetRender, g_frame 0) with only stale
+    // pairs (two views, CockpitTrueIpdForward=0) and a new helmet instance: the fallback anchors it after
+    // kHelmetPairWait frames of the new run, not after the old run's length; the old instance's anchor is gone.
+    ck::g_frame = 5000;
+    ck::g_dcsEyeFrame[0] = ck::g_dcsEyeFrame[1] = 5000;
+    const bool longRun = pass(0);
+    ck::ResetRender();
+    memcpy(ck::g_dcsEye, eyes, sizeof(eyes));
+    uint64_t anchoredAt = 0, firstPass = 0;
+    bool oldForgotten = true;
+    for (uint64_t f = 1; f <= 400 && !anchoredAt; ++f) {
+      ck::g_frame = f;
+      ck::g_dcsEyeFrame[0] = ck::g_dcsEyeFrame[1] = f - 1;
+      if (f == 1) oldForgotten = !pass(0);
+      if (!firstPass) firstPass = f;
+      if (pass(1)) anchoredAt = f;
+    }
+    printf("     (restart: first pass at frame %llu, fallback anchor at frame %llu)\n",
+           static_cast<unsigned long long>(firstPass), static_cast<unsigned long long>(anchoredAt));
+    Check(longRun && oldForgotten && anchoredAt > firstPass && anchoredAt - firstPass <= ck::kHelmetPairWait + 1,
+          "cockpit ipd helmet: after a dual-camera restart with no same-frame pair the fallback anchors within 121 "
+          "frames of the new run; the frame stamps of the run before are gone (review 2026-11-29, item 1)");
+    const bool stampsReset = [&] {
+      ck::g_frame = 7000;
+      ck::g_dcsEyeFrame[0] = ck::g_dcsEyeFrame[1] = 7000;
+      ck::g_worldTraceNext[0] = 7030;
+      pass(2);
+      ck::ResetRender();
+      bool ok = ck::g_helmetPairSeen == ~0ull && ck::g_dcsEyeFrame[0] == ~0ull && ck::g_dcsEyeFrame[1] == ~0ull &&
+                ck::g_worldTraceNext[0] == 0;
+      for (const auto& h : ck::g_helmetInst) ok = ok && !h.key && h.anchorFrame == ~0ull && h.seenFrame == ~0ull;
+      return ok;
+    }();
+    Check(stampsReset, "cockpit ipd: ResetRender sets every frame stamp back (helmet pair, eye frames, helmet "
+                       "instances, world trace)");
+  }
+  {
+    // Nits: the bounds checks take elem + 1 in 64 bits (elem 0xffffffff wrapped to 0 and passed); the page count is
+    // read once per frame.
+    memcpy(ck::g_dcsEye, eyes, sizeof(eyes));
+    *reinterpret_cast<uint32_t*>(rh.item[0].b + 0xd4) = 0xffffffffu;
+    *reinterpret_cast<uint32_t*>(rh.page + 0x14) = 0xfffffff0u;  // a large used size: only the wrap passed
+    const bool origin = ReviewReadsItem(rh.item[0].b, false), xf = ReviewReadsItem(rh.item[0].b, true);
+    *reinterpret_cast<uint32_t*>(rh.item[0].b + 0xd4) = 0;
+    *reinterpret_cast<uint32_t*>(rh.page + 0x14) = 3 * 96;
+    Check(!origin && !xf, "cockpit ipd: an item whose element index is 0xffffffff is refused (64-bit bounds check)");
+    // Two pages in the table: the count read once per frame, again when the frame or the table changes.
+    alignas(16) static uint8_t twoPages[2 * 0x30];
+    memcpy(twoPages, rh.page, 0x30);
+    *reinterpret_cast<uint8_t**>(rh.globals + 0x80) = twoPages;
+    *reinterpret_cast<uint8_t**>(rh.globals + 0x88) = twoPages + 2 * 0x30;
+    ck::g_frame = 10;
+    const uint64_t r0 = ck::g_pageCountReads;
+    bool ok = true;
+    for (int i = 0; i < 100; ++i) ok = ok && ck::PageIndexOk(rh.globals, 1) && !ck::PageIndexOk(rh.globals, 2);
+    const bool once = ck::g_pageCountReads == r0 + 1;
+    ck::g_frame = 11;
+    ok = ok && ck::PageIndexOk(rh.globals, 0);
+    const bool perFrame = ck::g_pageCountReads == r0 + 2;
+    *reinterpret_cast<uint8_t**>(rh.globals + 0x80) = rh.page;  // the same frame, a reallocated table of one page
+    *reinterpret_cast<uint8_t**>(rh.globals + 0x88) = rh.page + 0x30;
+    ok = ok && !ck::PageIndexOk(rh.globals, 1);
+    const bool moved = ck::g_pageCountReads == r0 + 3;
+    *reinterpret_cast<uint8_t**>(rh.globals + 0x80) = rh.pages;
+    *reinterpret_cast<uint8_t**>(rh.globals + 0x88) = nullptr;
+    Check(ok && once && perFrame && moved, "cockpit ipd: the model page count is read once per frame (and again for "
+                                           "a reallocated table)");
+  }
+  {
+    // Item 3: a fault in OwnNearCount turns it off until the next RigidReset (a mission event, a lock or an unlock);
+    // after kOwnNearFaultCap faults in the session it stays off.
+    const bool off0 = ck::g_ownNearOff.load();
+    const uint64_t faults0 = ck::g_ownNearFaults.load();
+    const bool capLogged0 = ck::g_ownNearCapLogged;
+    ck::g_ownNearOff = false;
+    ck::g_ownNearFaults = 0;
+    ck::g_ownNearCapLogged = false;
+    static void* srVt[4] = {};
+    struct BadRend {
+      void* vt;
+      uint64_t pad;
+      uint8_t* item;
+    };
+    static BadRend bad{srVt, 0, reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0x10))};  // its item unreadable
+    uint8_t* list[] = {reinterpret_cast<uint8_t*>(&bad)};
+    bool clearedTwice = true;
+    for (int i = 0; i < 2; ++i) {
+      ck::OwnNearCountGuarded(list, list + 1, srVt);
+      const bool latched = ck::g_ownNearOff.load();
+      ck::RigidReset();
+      clearedTwice = clearedTwice && latched && !ck::g_ownNearOff.load();
+    }
+    ck::OwnNearCountGuarded(list, list + 1, srVt);
+    ck::RigidReset();
+    const bool capped = ck::g_ownNearOff.load() && ck::g_ownNearFaults.load() == 3 && ck::g_ownNearCapLogged;
+    ck::OwnNearCountGuarded(list, list + 1, srVt);  // off: not run, no fault
+    ck::RigidReset();
+    const bool stays = ck::g_ownNearOff.load() && ck::g_ownNearFaults.load() == 3;
+    ck::g_ownNearOff = off0;
+    ck::g_ownNearFaults = faults0;
+    ck::g_ownNearCapLogged = capLogged0;
+    Check(clearedTwice && capped && stays,
+          "cockpit ipd ownship: a fault in the store matching turns it off until the next mission event or lock; "
+          "after 3 faults in the session it stays off (review 2026-11-29, item 3)");
+  }
+  {
+    // Item 6: the cyclopean correction's eye distance: Depth boost's BoostOut (fresh), else the running dual camera's
+    // fresh pair, else none (no correction); never the dual camera's last pair after it stopped.
+    psh_BoostOut b{};
+    b.displayTime = 5000000000ll;
+    b.renderedIpdM = 0.070f;
+    int src = -1;
+    const double pair[2][3] = {{-0.032, 0, 0}, {0.032, 0, 0}};
+    const bool fromBoost = std::fabs(fixdepth::CyclopeanHalfEye(&b, 5000000000ll + 11000000, true, pair, &src) -
+                                     0.035) < 1e-6 && src == 1;
+    const bool staleBoost = std::fabs(fixdepth::CyclopeanHalfEye(&b, 5000000000ll + 2000000000ll, true, pair, &src) -
+                                      0.032) < 1e-9 && src == 2;
+    const bool none = fixdepth::CyclopeanHalfEye(nullptr, 1, false, pair, &src) == 0 && src == 0 &&
+                      fixdepth::CyclopeanTanX(0.1, true, 0, 2.0) == 0.1;
+    const bool on0 = ck::g_on.load();
+    ck::g_on = false;
+    ck::g_frame = 50;
+    ck::g_dcsEyeFrame[0] = ck::g_dcsEyeFrame[1] = 50;
+    const bool stopped = !ck::DcsEyePairFresh();
+    ck::g_on = true;
+    const bool running = ck::DcsEyePairFresh();
+    ck::g_frame = 60;
+    const bool old = !ck::DcsEyePairFresh();
+    ck::g_on = on0;
+    Check(fromBoost && staleBoost && none && stopped && running && old,
+          "fixation depth: one combined gaze takes the eye distance from Depth boost's BoostOut, else from the running "
+          "dual camera's fresh eye pair, else makes no correction (review 2026-11-29, item 6)");
+  }
+  {
+    // Item 5: CockpitTrueIpd 1 -> 0 (a drain starts) -> 2: the drain ends at once and DrainTick leaves mode 2.
+    const bool on0 = ck::g_on.load();
+    const int mode0 = ck::g_cfgMode.load();
+    const bool ok0 = ck::g_dcBoostOk.load();
+    const float sc0 = ck::g_dcScale.load();
+    ck::g_on = true;
+    ck::g_cfgMode = 1;
+    ck::g_dcBoostOk = true;
+    ck::g_dcScale = 1.4f;
+    ck::g_cfgMode = ck::DrainDecide(0, false);
+    const bool draining = ck::g_draining.load() && ck::g_cfgMode.load() == 1;
+    ck::g_cfgMode = ck::DrainDecide(2, false);
+    const bool ended = !ck::g_draining.load() && ck::g_cfgMode.load() == 2;
+    ck::g_dcScale = 1.0f;
+    ck::DrainTick();
+    const bool kept2 = ck::g_cfgMode.load() == 2 && !ck::g_draining.load();
+    ck::g_draining = false;
+    ck::g_on = on0;
+    ck::g_cfgMode = mode0;
+    ck::g_dcBoostOk = ok0;
+    ck::g_dcScale = sc0;
+    Check(draining && ended && kept2, "cockpit ipd: CockpitTrueIpd 1 -> 0 -> 2 inside the drain ends the drain at "
+                                      "once; mode 2 stays (review 2026-11-29, item 5)");
+  }
+  {
+    // Live 2026-11-29 boostctl: the pause flag at frame 1142; the frames' matched records 1.25 (1143), 1.25 (1144),
+    // 1.0 (1145). The shift is kept for 1143 and 1144 (DCS renders them at the boosted eye), 0 from 1145 on, also if a
+    // late boosted record follows; un-paused the hold starts over; a layer that never goes to x1: 0 after 500 ms.
+    ck::PauseHold p;
+    const bool f1142 = !ck::PauseKeepsShift(p, false, true, 1142);  // not paused: (the shift as usual)
+    const bool f1143 = ck::PauseKeepsShift(p, true, true, 1143);    // paused, record 1.25: kept
+    const bool f1144 = ck::PauseKeepsShift(p, true, true, 1144);    // record 1.25 (lag): kept
+    const bool f1145 = !ck::PauseKeepsShift(p, true, false, 1145);  // record 1.0: h 0
+    const bool f1146 = !ck::PauseKeepsShift(p, true, true, 1146);   // a late boosted record: still 0
+    const bool resumed = !ck::PauseKeepsShift(p, false, true, 1147);  // un-paused
+    const bool again = ck::PauseKeepsShift(p, true, true, 1200);      // a second pause holds again
+    const bool deadline = ck::PauseKeepsShift(p, true, true, 1200 + ck::kPauseHoldFrames - 1) &&
+                          !ck::PauseKeepsShift(p, true, true, 1200 + ck::kPauseHoldFrames);
+    Check(f1142 && f1143 && f1144 && f1145 && f1146 && resumed && again && deadline,
+          "cockpit ipd: on the explicit stop the shift stays while the frame's record is still boosted (frames 1143, "
+          "1144 at 1.25) and is 0 from the first record at x1 (1145) on, at most 10 frames (live 2026-11-29 "
+          "boostctl)");
+  }
+  ReviewStress();
+  ck::ClearHelmetMats();
+  ResetCk();
+  gbrec::g_env.globals = oldGlobals;
+}
+
 #include "ovl_cpu_test.h"  // R32: the symbology camera set on the CPU (DCS replica on WARP)
 #include "r128_test.h"     // R128: the dormant mode, whole-path exactness on that replica (WARP; HW variant)
 
@@ -6072,6 +6504,7 @@ void Run() {
   TestMatcher();
   TestUploadFilter();
   TestReviewFixes();
+  TestReviewEngine();
   TestBoostOut();
   TestOff();
   TestSplit(DXGI_FORMAT_R24G8_TYPELESS, false, false);
