@@ -47,6 +47,7 @@
 - **Helmet anchor** comes back after the dual camera restarts.
 - **The diagnostic package** hides your Windows account ID, no longer hides today's date as a "serial number", and reads Windows events on Windows in any language.
 - **Uninstall** also removes the ProgramData layer folder.
+- **Frame generation** keeps showing frames when it leaves 1X while a frame is still being prepared. Before, the headset could get no new frame for up to about 150 ms in that moment.
 
 # 0.7.2 preview
 
