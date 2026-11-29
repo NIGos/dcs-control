@@ -8,7 +8,7 @@
 
 ## Contents
 
-- [New in 0.7.2](#new-in-072), [New in 0.7.1](#new-in-071) and [New in 0.7](#new-in-07)
+- [New in 0.7.3](#new-in-073), [New in 0.7.2](#new-in-072), [New in 0.7.1](#new-in-071) and [New in 0.7](#new-in-07)
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install) and [Updates](#updates)
@@ -34,6 +34,15 @@
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [Reporting a problem](#reporting-a-problem)
 - [Support](#support)
+
+## New in 0.7.3
+
+- **Off near the ground** for Depth boost (under Advanced). Below this height the boost fades out, then comes back when you climb. 0 is off.
+- **Configured vs ran** on Help & support: what the profile asks for next to what ran at the last DCS start, with **Copy**.
+- **Checks** warns about frame generation or DLSS 5 on a card with 16 GB or less. It names known OpenXR add-ons: harmless ones get a short note, OpenXR Toolkit and motion compensation get their own warnings.
+- **Windows user names with accents or non-English letters**: the OpenXR layers now load. See [Quad Views, Pupil shift or frame generation don't start](#quad-views-pupil-shift-or-frame-generation-dont-start-user-name-with-accents).
+- **Dual camera**: stores, pods and the Apache monocle follow the aircraft in every view.
+- **Lighter app in flight**: in-flight changes no longer re-read large files, and the window uses less video memory while DCS runs.
 
 ## New in 0.7.2
 
@@ -468,11 +477,11 @@ When your eyes turn, each pupil moves a few millimetres, but DCS renders both ey
 
 #### Depth boost (experimental)
 
-More depth for the world outside, following where you look. The world is rendered with the eyes a little further apart, changing slowly, while the cockpit keeps your real eye distance; cockpit displays, lighting and the HUD are unchanged. It needs eye tracking (not on the Quest 3 VD route). Off by default; turn it off for landings.
+More depth for the world outside, following where you look. The world is rendered with the eyes a little further apart, changing slowly, while the cockpit keeps your real eye distance; cockpit displays, lighting and the HUD are unchanged. It needs eye tracking (not on the Quest 3 VD route). Off by default. For landings, set **Off near the ground**.
 
 - **Mode**: *Realistic* (default, recommended) adds depth beyond about 150 m, only where the headset shows less than your eyes would. *Enhanced* adds more, from 3 m on; it is not realistic: the world looks smaller.
 - **Strength**: Realistic ×1.25 by default (an eye distance of 64 mm becomes 80 mm far away); Enhanced ×1.4 (64 mm becomes 90 mm from 50 m on).
-- **Advanced** (folded): **Start distance** (150 m), **Full-strength distance** (400 m), **Cockpit distance** (1.5 m) and **Own aircraft at true depth** (on; helicopters and two-seaters: the other crew station stays at its real distance).
+- **Advanced** (folded): **Start distance** (150 m), **Full-strength distance** (400 m), **Cockpit distance** (1.5 m), **Own aircraft at true depth** (on; helicopters and two-seaters: the other crew station stays at its real distance; stores, pods and helmet sights follow the aircraft) and **Off near the ground** (0, off): below this height above the ground the boost fades out smoothly, and it comes back when you climb. It applies in flight.
 - **In-flight switch** (default Alt+Shift+F10): a low beep off, a high beep on. Its settings apply in flight.
 
 Details: [PERCEPTION.md](PERCEPTION.md#depth-boost).
@@ -554,11 +563,14 @@ The **Checks** page lists every finding once:
 - **Check yourself** — things only you can verify (refresh rate in Pimax Play/SteamVR, other FPS limiters, motion smoothing, eye calibration, image quality).
 - **OK** — folded.
 
+Among them: a card with 16 GB of video memory or less, with frame generation or DLSS 5 on, gets a note on what to turn off first. Other OpenXR add-ons are named: OpenKneeboard and other harmless layers get a short note, OpenXR Toolkit and motion compensation get their own warning, and unknown layers the general one.
+
 **Check this PC** adds the runtime, C++ runtime, drivers, write access and headset checks. **Save a text report** on the **Help & support** page saves a report file; the diagnostic package there holds it and the logs (see [Reporting a problem](#reporting-a-problem)). Below come the files Launch DCS will write and what was detected on this PC.
 
 ### Help & support
 
 - **Diagnostic package**: **Create diagnostic package…** saves one ZIP to attach to a report (see [Reporting a problem](#reporting-a-problem)); *What's in the package* lists its contents. **Save a text report** saves the settings, the checks and what was detected on this PC as one file.
+- **Configured vs ran**: after a flight, each feature the profile asks for next to what ran at the last DCS start, and whether DCS was started with Launch DCS. **Copy** puts the table on the clipboard for a report.
 - **Headset panel messages**: what the headset panel's messages mean.
 - **DLSS 5 on the focus area** (with DLSS 5 on): after a session, says whether DLSS 5 reached the Quad Views focus area and, when the panel said "DLSS 5: ON but not applied", why, in plain words, with what to check.
 - **Updates**: the automatic check, **Check now**, **What's new in this version** and **Go back** to the previous version (see [Updates](#updates)).
@@ -691,6 +703,7 @@ The headset panel shows "Engine Opt.: warming up 60%" (how far it is; the Engine
 
 ### VRAM is full (stutters, textures loading late)
 
+- On a card with 16 GB or less, Checks suggests what to turn off first: DLSS 5, then foveated frame generation or frame generation.
 - Turn on the **VRAM counter** (Keys & headset panel page) to see it in the headset.
 - On the CPU Boost page: **Free VRAM before flight**, **Smaller VR mirror window**, **Switch monitor mode during flight**. What Boost will do shows how much the listed programs hold now.
 - Frame generation reserves a fixed amount of memory, sized by the headset image it receives; it does not grow during a flight. DCS's own texture and terrain settings are the other big lever.
@@ -698,6 +711,10 @@ The headset panel shows "Engine Opt.: warming up 60%" (how far it is; the Engine
 ### Multiplayer and Integrity Check
 
 **At your own risk.** DCS Control is only tested in single player. With DLSS 5 or Foveated SR the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for frame generation in VR, Depth boost, Far depth, the Visual realism effects and 3D headphone audio (which also patches DCS's sound engine in memory while DCS runs, in multiplayer too). Integrity Check has not been tested. If a server refuses you, **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
+
+### Quad Views, Pupil shift or frame generation don't start (user name with accents)
+
+DCS's OpenXR loader can't read folders whose path has letters outside plain English, such as José, Łukasz or a Chinese name. From 0.7.3, when your Windows user folder has such letters, DCS Control puts its layers in `C:\ProgramData\DcsControl-<your account id>` instead, a folder only you, SYSTEM and administrators can change. The originals log says so once. **Back to stock DCS** removes that folder. If no safe folder can be made, Checks says why.
 
 ### DCS Control isn't in my list of OpenXR layers
 
