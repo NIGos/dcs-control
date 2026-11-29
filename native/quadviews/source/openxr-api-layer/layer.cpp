@@ -41,6 +41,7 @@
 #include "dcsvr_live.h"
 #include "dcsvr_threeviews.h"
 #include "dcsvr_bandmatch.h"
+#include "dcsvr_paths.h"
 
 #include <ProjectionVS.h>
 #include <ProjectionPS.h>
@@ -158,8 +159,8 @@ namespace openxr_api_layer {
                               TLArg(createInfo->applicationInfo.engineVersion, "EngineVersion"),
                               TLArg(createInfo->createFlags, "CreateFlags"));
             {
-                char path[_MAX_PATH];
-                GetModuleFileNameA(nullptr, path, sizeof(path));
+                // DCSVR paths: the executable's name read wide and kept as UTF-8 (the [exe:...] sections are UTF-8).
+                const std::string path = dcsvr::paths::Utf8(dcsvr::paths::ModulePath(nullptr));
                 std::string_view fullPath(path);
                 size_t offset = fullPath.rfind('\\');
                 if (offset != std::string::npos) {
@@ -3161,7 +3162,7 @@ namespace openxr_api_layer {
                               f == DXGI_FORMAT_B8G8R8X8_TYPELESS || f == DXGI_FORMAT_B8G8R8X8_UNORM || f == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
             const bool grey = f == DXGI_FORMAT_R8_UNORM || f == DXGI_FORMAT_R8_TYPELESS;
             if ((!rgba && !bgra && !grey) || desc.SampleDesc.Count != 1 || x + w > desc.Width || y + h > desc.Height || !w || !h) {
-                Log(fmt::format("DCSVR Far depth: coverage dump skipped {} (format {}, {}x{})\n", path.filename().string(), (uint32_t)f,
+                Log(fmt::format("DCSVR Far depth: coverage dump skipped {} (format {}, {}x{})\n", dcsvr::paths::ForLog(path.filename()), (uint32_t)f,
                                 desc.Width, desc.Height));
                 return false;
             }
@@ -3309,7 +3310,7 @@ namespace openxr_api_layer {
                     const bool c = dcsvrDumpBmp(m_dcsvrField[xr::StereoView::Left].coverage.Get(), 0, 0, (UINT)k.field[0], (UINT)k.field[1],
                                                 localAppData / "dcsvr-coverage-mask.bmp");
                     Log(fmt::format("DCSVR Far depth: coverage dump (pre-overlay {}, submitted {}, mask {}) in {}, read {}\n", a, b, c,
-                                    localAppData.string(), m_dcsvrCoverageEncoding ? "as its target" : "as the submitted image"));
+                                    dcsvr::paths::ForLog(localAppData), m_dcsvrCoverageEncoding ? "as its target" : "as the submitted image"));
                 }
                 if (m_dcsvrCoverageSampleFrames > 0 && m_dcsvrCoverageCount && m_dcsvrCoverageStaging && !m_dcsvrCoverageStagingTexels &&
                     m_dcsvrFarFrames >= m_dcsvrCoverageCopyFrame + (uint64_t)m_dcsvrCoverageSampleFrames) {
@@ -5142,7 +5143,7 @@ namespace openxr_api_layer {
 
         void LoadConfiguration(const std::filesystem::path& configPath) {
             // Look in %LocalAppData% first, then fallback to your installation folder.
-            Log(fmt::format("Trying to locate configuration file at '{}'...\n", configPath.string()));
+            Log(fmt::format("Trying to locate configuration file at '{}'...\n", dcsvr::paths::ForLog(configPath)));
             std::ifstream configFile;
             configFile.open(configPath);
             if (configFile.is_open()) {

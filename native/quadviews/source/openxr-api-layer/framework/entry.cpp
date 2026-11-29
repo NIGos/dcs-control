@@ -27,6 +27,7 @@
 #include "dispatch.h"
 #include "log.h"
 #include "version.h"
+#include "dcsvr_paths.h"
 
 namespace openxr_api_layer {
     // The path where the DLL is loaded from (eg: to load data files).
@@ -57,24 +58,18 @@ XrResult __declspec(dllexport) XRAPI_CALL
     TraceLoggingWrite(g_traceProvider, "xrNegotiateLoaderApiLayerInterface");
 
     // Retrieve the path of the DLL.
+    // DCSVR paths: by its wide path (dcsvr_paths.h), also with letters outside the ANSI code page.
     if (dllHome.empty()) {
-        HMODULE module;
-        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               (LPCSTR)&dllHome,
-                               &module)) {
-            char path[_MAX_PATH];
-            GetModuleFileNameA(module, path, sizeof(path));
-            dllHome = std::filesystem::path(path).parent_path();
-        }
+        dllHome = dcsvr::paths::ModuleFolder(&dllHome);
     }
 
-    localAppData = std::filesystem::path(getenv("LOCALAPPDATA")) / LayerPrettyName;
-    CreateDirectoryA(localAppData.string().c_str(), nullptr);
+    // DCSVR paths: %LOCALAPPDATA% read wide, the folder made and the log opened by their wide paths.
+    const std::filesystem::path userLocal = dcsvr::paths::LocalAppData();
+    localAppData = userLocal.empty() ? std::filesystem::path() : userLocal / LayerPrettyName;
 
     // Start logging to file.
     if (!logStream.is_open()) {
-        std::string logFile = (localAppData / (LayerPrettyName + ".log")).string();
-        logStream.open(logFile, std::ios_base::ate);
+        dcsvr::paths::OpenLog(logStream, localAppData, std::filesystem::path(LayerPrettyName + ".log").native());
     }
 
     DebugLog("--> xrNegotiateLoaderApiLayerInterface\n");
