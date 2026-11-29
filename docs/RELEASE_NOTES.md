@@ -41,6 +41,9 @@
 - **Engine timer cache** deferred until a feature needs it, which may help stutter with every part off (#34, #47).
 - **Desktop Tobii pause** now works on Windows in any language.
 - **Far depth with MSAA.** Far depth can't run while DCS uses MSAA, and the panel only said "waiting for engine". Checks now says so and asks for DLAA, DLSS or no anti-aliasing (#53).
+  - The headset panel shows "Far depth: off with MSAA".
+  - The same Checks warning names the color modes, Eye-focus blur and G vision, which MSAA also stops, and Depth boost's lighting.
+- **Choppy mirrors with frame generation.** Checks points out DCS's mirrors drawn every other frame and suggests Mirrors every frame (#55).
 - **DCS_server and DCS_updater** count as DCS running before files in DCS's folder are changed. An open DCS_server no longer blocks Launch DCS.
 - **Experimental sound optimization** reads the sound lists on DCS's sound thread. This removes a rare possible crash.
 - **In-flight changes with frame generation** reach the headset in under half a second (before: 1.6-2.8 s).

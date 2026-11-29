@@ -224,7 +224,8 @@ std::atomic<uint64_t> g_frames{0}, g_wantedFrames{0}, g_noLayer{0}, g_noExport{0
     g_preNoViewport{0}, g_preArms{0}, g_dropped{0}, g_postCopies{0}, g_postSkipWide{0}, g_postMissing{0},
     g_hdrPre{0}, g_hdrPost{0}, g_hdrNoSource{0}, g_hdrMismatch{0}, g_hdrNoPost{0}, g_hdrLearns{0}, g_hdrFallback{0},
     g_hdrBadFormat{0}, g_hdrToOverlay{0}, g_hdrToHdr{0}, g_hdrOverlayFrames{0}, g_hdrNoPair[4] = {},
-    g_notPushedReleases{0};
+    g_notPushedReleases{0}, g_msaaNotices{0};
+std::atomic<bool> g_msaaLogged{false};  // GitHub #53: "far depth: off, DCS uses MSAA" written once
 std::atomic<uint32_t> g_lastMask{0};
 std::atomic<bool> g_loggedFirst{false};
 std::mutex g_statMutex;
@@ -917,6 +918,36 @@ void DoPush(int view) {
         "flags 0x%x, generation %u; Quad Views result %u",
         d.hmdView, d.texWidth, d.texHeight, d.format, d.viewport[0], d.viewport[1], d.viewport[2], d.viewport[3],
         d.viewport[4], d.viewport[5], d.flags, d.generation, res);
+}
+
+// GitHub #53: DCS draws HMD view `view` (2 or 3) with MSAA depth, which is never copied. The view is still pushed, as a
+// notice (dcsvr_depth_export.h): sampleCount DCS's (> 1), texture DCS's own depth. Quad Views answers
+// DCSVR_DEPTH_PUSH_MSAA from sampleCount before it reads, holds or AddRefs anything, and its panel says why Far depth
+// is off. Render thread; logged once.
+void PushMsaaNotice(int view, ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& td) {
+  if (!tex || td.SampleDesc.Count < 2 || view < 2 || view > 3) return;
+  if (!g_msaaLogged.exchange(true))
+    Log("far depth: off, DCS uses MSAA (%ux): set Anti-aliasing to DLAA, DLSS or off in DCS", td.SampleDesc.Count);
+  DcsVrDepthView d{};
+  d.structSize = sizeof(d);
+  d.version = 1;
+  d.hmdView = static_cast<uint32_t>(view);
+  d.generation = g_gen;
+  d.format = static_cast<uint32_t>(td.Format);
+  d.texture = tex;
+  d.texWidth = td.Width;
+  d.texHeight = td.Height;
+  d.sampleCount = td.SampleDesc.Count;
+  const uint32_t res = QvPush(d);
+  g_framePushed |= 1u << view;
+  if (g_frameMod && (g_framePushed & g_frameWant) == g_frameWant) DropFrameModule();
+  if (res == ~0u) return;
+  g_pushes++;
+  g_msaaNotices++;
+  if (res == DCSVR_DEPTH_PUSH_ACCEPTED)
+    g_accepted++;  // never from Quad Views (sampleCount > 1)
+  else
+    g_rejected[std::min<uint32_t>(res, 7)]++;
 }
 
 // ---------------------------------------------------------------------------

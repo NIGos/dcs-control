@@ -1,0 +1,58 @@
+Far depth: off with MSAA (DCS Control, 2026-11-29; GitHub #53). With DCS's Anti-aliasing on MSAA the engine copies no
+depth, and the panel said "Far depth: waiting for engine" for the whole flight. The engine now pushes an MSAA notice
+that the bundled Quad Views refuses from its sample count; Quad Views then sets bit 6 of DcsVr_QuadViewsDisparityStatus2
+(kFarDepthMsaa), cleared by the next accepted focus push. The panel shows "Far depth: off with MSAA" (grey) in place of
+waiting while that bit is set and no depth is valid or held. The key's OFF and a running Far depth are shown as before;
+the older 32-bit status has no such bit.
+diff --git a/include/xrfg/diagnostic_overlay_model.hpp b/include/xrfg/diagnostic_overlay_model.hpp
+index 702042a..10a9de2 100644
+--- a/include/xrfg/diagnostic_overlay_model.hpp
++++ b/include/xrfg/diagnostic_overlay_model.hpp
+@@ -229,6 +229,9 @@ struct FarDepthStatus {
+     bool extended{};
+ };
+ inline constexpr std::uint64_t kFarDepthKeyOff = 1ULL << 4;
++// 0135 (GitHub #53): extended bit 6, the engine reports DCS's depth as MSAA, so
++// Far depth cannot run ("Far depth: off with MSAA" instead of waiting).
++inline constexpr std::uint64_t kFarDepthMsaa = 1ULL << 6;
+ inline constexpr std::uint64_t kFarDepthOn = 1ULL << 0;
+ inline constexpr std::uint64_t kFarDepthValid = 1ULL << 2;
+ inline constexpr std::uint64_t kFarDepthHeld = 1ULL << 3;
+diff --git a/src/core/diagnostic_overlay_model.cpp b/src/core/diagnostic_overlay_model.cpp
+index a344cde..ddcd7df 100644
+--- a/src/core/diagnostic_overlay_model.cpp
++++ b/src/core/diagnostic_overlay_model.cpp
+@@ -249,7 +249,12 @@ std::string format_far_depth_line(const DiagnosticInputs& in, DiagnosticColor& c
+         return key.empty() ? std::string("Far depth: OFF") : "Far depth: OFF (" + key + ")";
+     }
+     if (!(f.bits & kFarDepthOn)) return {};
+-    if (!(f.bits & (kFarDepthValid | kFarDepthHeld))) { color = DiagnosticColor::grey; return "Far depth: waiting for engine"; }
++    if (!(f.bits & (kFarDepthValid | kFarDepthHeld))) {
++        color = DiagnosticColor::grey;
++        // 0135 (#53): DCS's depth is MSAA, which Far depth cannot read: say so rather than wait.
++        if (f.extended && (f.bits & kFarDepthMsaa)) return "Far depth: off with MSAA";
++        return "Far depth: waiting for engine";
++    }
+     color = DiagnosticColor::green;
+     std::string text = "Far depth: ON";
+     if (!f.extended) return text;
+diff --git a/tests/diagnostic_overlay_tests.cpp b/tests/diagnostic_overlay_tests.cpp
+index 7a28268..1ad5ead 100644
+--- a/tests/diagnostic_overlay_tests.cpp
++++ b/tests/diagnostic_overlay_tests.cpp
+@@ -225,6 +225,15 @@ int main() {
+             require(far2((running & ~(0xFFULL << 32)) | (255ULL << 32), C::green) == "Far depth: ON, 88 fps", "coverage unknown");
+             require(far2(2ULL | (1ULL << 4), C::grey) == "Far depth: OFF (Alt+Shift+F8)", "switched off by its key");
+             require(far2(kFarDepthOn | 2ULL, C::grey) == "Far depth: waiting for engine", "no depth yet");
++            // 0135 (#53): the engine reports MSAA depth.
++            require(far2(kFarDepthOn | 2ULL | kFarDepthMsaa, C::grey) == "Far depth: off with MSAA", "MSAA reported");
++            require(far2(running | kFarDepthMsaa, C::green) == "Far depth: ON, 88 fps, HUD 12%", "depth valid wins over a stale MSAA bit");
++            require(far2(2ULL | (1ULL << 4) | kFarDepthMsaa, C::grey) == "Far depth: OFF (Alt+Shift+F8)", "the key's OFF first");
++            in.far_depth = {true, kFarDepthOn | kFarDepthMsaa, false};
++            {
++                C color{};
++                require(format_far_depth_line(in, color) == "Far depth: waiting for engine", "the older 32-bit status has no MSAA bit");
++            }
+             in.far_depth = {};
+             in.far_depth = {};
+         }

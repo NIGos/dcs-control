@@ -151,11 +151,19 @@ class DepthImport {
         const DWORD thread = m_thread.load(std::memory_order_relaxed);
         if (thread && thread != GetCurrentThreadId()) return DCSVR_DEPTH_PUSH_NOT_RENDER_THREAD;
         if (!(Wanted() & (1u << d->hmdView))) return DCSVR_DEPTH_PUSH_NOT_WANTED;
-        if (d->sampleCount != 1) return DCSVR_DEPTH_PUSH_MSAA;
+        // GitHub #53: the engine's MSAA notice (sampleCount > 1, DCS's own depth) is answered from sampleCount alone:
+        // that texture is never read, held or AddRef'd. A focus view's notice tells the panel why Far depth is off.
+        if (d->sampleCount != 1) {
+            if (d->hmdView >= 2) DepthMsaaReported().store(true, std::memory_order_relaxed);
+            return DCSVR_DEPTH_PUSH_MSAA;
+        }
         if (!DepthFormatSupported(d->format)) return DCSVR_DEPTH_PUSH_FORMAT;
         D3D11_TEXTURE2D_DESC td{};
         d->texture->GetDesc(&td);
-        if (td.SampleDesc.Count != 1) return DCSVR_DEPTH_PUSH_MSAA;
+        if (td.SampleDesc.Count != 1) {
+            if (d->hmdView >= 2) DepthMsaaReported().store(true, std::memory_order_relaxed);
+            return DCSVR_DEPTH_PUSH_MSAA;
+        }
         if (td.Format != (DXGI_FORMAT)d->format || !(td.BindFlags & D3D11_BIND_SHADER_RESOURCE)) return DCSVR_DEPTH_PUSH_FORMAT;
         // One slice, one mip: the field shader reads a Texture2D (an array would need another view dimension).
         if (d->arraySlice != 0 || td.ArraySize != 1 || td.MipLevels != 1) return DCSVR_DEPTH_PUSH_LAYOUT;
@@ -200,6 +208,7 @@ class DepthImport {
         latch.preOverlay = preOverlay;
         latch.fresh = true;
         ++m_accepted;
+        if (d->hmdView >= 2) DepthMsaaReported().store(false, std::memory_order_relaxed);
         return DCSVR_DEPTH_PUSH_ACCEPTED;
     }
 
@@ -232,6 +241,7 @@ class DepthImport {
         for (auto& v : m_views) Drop(v);
         m_lastTime = 0;
         m_last = {};
+        DepthMsaaReported().store(false, std::memory_order_relaxed);
         m_deferredN = 0;
         m_deferredAll = false;
         m_deferred.store(false, std::memory_order_release);

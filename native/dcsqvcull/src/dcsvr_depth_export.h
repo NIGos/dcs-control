@@ -89,6 +89,11 @@ constexpr uint32_t kDcsVrDepthViewSizeV11 = 264;  // the smallest push Quad View
 //                                                               right periphery (three views), pushed only by an engine
 //                                                               that renders three views
 //   uint32_t DcsVr_QuadViewsDepth(const DcsVrDepthView* d);     1 accepted, else a DcsVrDepthPushResult code
+//                                                               MSAA notice (GitHub #53): a wanted view DCS draws with
+//                                                               MSAA depth is pushed with sampleCount > 1 and texture
+//                                                               DCS's own depth; Quad Views answers
+//                                                               DCSVR_DEPTH_PUSH_MSAA from sampleCount alone (never
+//                                                               reads, holds or AddRefs that texture) and notes it
 //   void     DcsVr_QuadViewsDepthRelease(uint32_t generation);  drop every held texture of that generation
 typedef uint32_t (*PFN_DcsVr_QuadViewsDepthApi)();
 typedef uint32_t (*PFN_DcsVr_QuadViewsDepthWanted)();

@@ -2924,6 +2924,55 @@ void ImportChecks(bool forceWarp) {
               "M8 rejection codes: size (0), MSAA (4), format (3), foreign device (2), another thread (6)");
     }
     {
+        // GitHub #53: the engine's MSAA notice (DCS's own 4x depth, sampleCount 4) is refused from sampleCount alone,
+        // nothing held or AddRef'd; it sets bit 6 of the extended status until a focus push is accepted again.
+        D3D11_TEXTURE2D_DESC md{};
+        md.Width = 256, md.Height = 250, md.MipLevels = md.ArraySize = 1;
+        md.Format = DXGI_FORMAT_R24G8_TYPELESS;
+        md.SampleDesc.Count = 4;
+        md.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> dcsMs;
+        device->CreateTexture2D(&md, nullptr, &dcsMs);
+        auto ok = view(2, engineL.Get(), 12);
+        const bool cleared = imp.Push(&ok) == DCSVR_DEPTH_PUSH_ACCEPTED && !DepthMsaaReported().load();
+        DisparityStatusWord w;
+        w.on = w.enabled = true;
+        PublishDisparityStatus2(w);
+        const bool bitOff = (DisparityStatus2().load() & 0x40ull) == 0;
+        Check(cleared && bitOff, "M8 #53: an accepted focus push clears the MSAA report (bit 6 clear)");
+        if (dcsMs) {
+            DcsVrDepthView n{};
+            n.structSize = sizeof(n), n.version = 1, n.hmdView = 3, n.generation = 1;
+            n.format = DXGI_FORMAT_R24G8_TYPELESS, n.texture = dcsMs.Get(), n.texWidth = 256, n.texHeight = 250, n.sampleCount = 4;
+            const ULONG refs = RefCount(dcsMs.Get());
+            const uint32_t res = imp.Push(&n);
+            Check(res == DCSVR_DEPTH_PUSH_MSAA && RefCount(dcsMs.Get()) == refs && imp.View(3).texture.Get() != dcsMs.Get() &&
+                      DepthMsaaReported().load(),
+                  "M8 #53: the MSAA notice -> refused (4), DCS's texture not held, MSAA reported");
+            PublishDisparityStatus2(w);
+            const uint64_t s = DisparityStatus2().load();
+            Check((s & 0x40ull) && (s & 1ull) && !(s & 0x4ull), "M8 #53: extended status bit 6 (MSAA) with on and no depth");
+            n.sampleCount = 1;  // a push that claims one sample but hands an MSAA texture: refused from its description
+            Check(imp.Push(&n) == DCSVR_DEPTH_PUSH_MSAA && DepthMsaaReported().load(), "M8 #53: an MSAA texture behind sampleCount 1 also reported");
+            auto again = view(3, engineR.Get(), 12);
+            Check(imp.Push(&again) == DCSVR_DEPTH_PUSH_ACCEPTED && !DepthMsaaReported().load(), "M8 #53: single-sample depth again clears it");
+            n.sampleCount = 4;
+            n.hmdView = 0;  // a periphery view is not wanted here: no report from it
+            imp.Push(&n);
+            Check(!DepthMsaaReported().load(), "M8 #53: only focus views report MSAA");
+            DepthImport session;  // a second import (the one above keeps its latches for the tests below)
+            session.SetDevice(device.Get());
+            session.SetRenderThread(GetCurrentThreadId());
+            session.SetWanted(DepthImport::WantedFocus);
+            n.hmdView = 2;
+            const bool reported = session.Push(&n) == DCSVR_DEPTH_PUSH_MSAA && DepthMsaaReported().load();
+            session.ReleaseAll();
+            Check(reported && !DepthMsaaReported().load(), "M8 #53: the session end clears the MSAA report");
+        } else {
+            std::printf("SKIP M8 #53 MSAA notice: no 4x D24S8 texture on this device\n");
+        }
+    }
+    {
         // The engine releases its texture (a hot reload) while Quad Views holds it: still alive, released by Quad Views.
         ComPtr<ID3D11Texture2D> t = tex(device.Get(), DXGI_FORMAT_R32G8X24_TYPELESS, 1192, 1173);
         ID3D11Texture2D* raw = t.Get();
