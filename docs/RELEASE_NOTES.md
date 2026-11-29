@@ -10,7 +10,7 @@
 - **Configured vs ran** on Help & support. A table shows what was set and what actually ran in the last flight, with a Copy button. The same table goes into the diagnostic package.
 - **Video memory check.** Checks warns when frame generation or DLSS 5 is on with a card that has 16 GB or less, and suggests what to turn off first.
 - **Other OpenXR add-ons are named.** OpenKneeboard and other harmless layers get a short note. OpenXR Toolkit and motion compensation get their own warnings. Unknown layers keep the general warning.
-- **Launch in 2D**, next to Launch DCS. It starts DCS on the monitor and keeps your VR profile applied (also `DcsVr.Cli launch --2d`).
+- **Launch in 2D**, next to Launch DCS. It starts DCS on the monitor with your own window, frame cap and vertical sync, and keeps your VR profile applied (also `DcsVr.Cli launch --2d`).
 
 ## Changed
 

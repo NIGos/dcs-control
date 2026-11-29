@@ -2782,6 +2782,61 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     var text = Diagnostics.FormatRanTable(rows);
     Require(text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Split('\n').Any(l => l.StartsWith("   Engine Optimizations", StringComparison.Ordinal)), text);
 });
+Test("Configured vs ran after Launch in 2D: the VR layers were not expected to run, nothing else changes", () =>
+{
+    var zone = TimeZoneInfo.CreateCustomTimeZone("test+1", TimeSpan.FromHours(1), "test+1", "test+1");
+    var start = new DateTimeOffset(2026, 11, 29, 9, 0, 30, TimeSpan.Zero);
+    var line2d = "2026-11-29 10:00:00.000 0.7.3-preview DCS launch: " + Diagnostics.LaunchIn2DNote;
+    var vrLine = "2026-11-29 09:58:00.000 0.7.3-preview DCS launch: Pimax Play 2.0.5";
+    Require(Diagnostics.ParseLastLaunch([vrLine, line2d + "\r"], start, zone) is { State: "launch-dcs", In2D: true }, "the newest launch line is the 2D one");
+    Require(Diagnostics.ParseLastLaunch([line2d, vrLine.Replace("09:58", "10:01")], start, zone) is { State: "launch-dcs", In2D: false }, "a VR launch after it wins");
+    Require(Diagnostics.ParseLastLaunch([vrLine], start, zone) is { In2D: false } && Diagnostics.ParseLastLaunch([line2d], null, zone) is { State: "no-session", In2D: true }, "VR lines are not 2D");
+    var stateRoot = Path.Combine(root, "ran-2d-state"); Directory.CreateDirectory(stateRoot);
+    File.WriteAllText(Path.Combine(stateRoot, "app.log"), $"{start.ToLocalTime():yyyy-MM-dd HH:mm:ss.fff} 0.7.3-preview DCS launch: {Diagnostics.LaunchIn2DNote}\n");
+    Require(Diagnostics.ReadLaunchEvidence(stateRoot, start) is { State: "launch-dcs", In2D: true }, "read from app.log");
+    // Every VR layer on and, in its (older) logs, not running: after a VR launch all mismatches, after Launch in 2D none.
+    var profile = ProfilePresets.All[1] with { QuadViews = QuadProvider.QuadViewsFoveated, QuadViewsLayerDirectory = null, EngineOptimizations = true, BinauralAudio = true, FrameGen = FrameGeneration.Nvidia, NeuralRendering = false, FoveatedDlss = false, Desktop = false };
+    var flight = new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null,
+        Engine: new EngineFlight(0, 17, [], [], false, 0, 1800, false, 0, null, false), Audio: new AudioStatus("off", "Off: no HRTF set."));
+    var bypassed = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "XR_APILAYER_MBUCCHIA_quad_views_foveated layer will be bypassed"]);
+    string[] vrParts = ["Quad Views", "Pupil shift", "Depth boost", "Frame generation (OFXR)", "DLSS 5 / Foveated SR (Cheeky)"];
+    var vr = Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, new LaunchEvidence("launch-dcs", start, start));
+    var flat = Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, new LaunchEvidence("launch-dcs", start, start, In2D: true));
+    RanRow Row(IReadOnlyList<RanRow> rows, string part) => rows.Single(r => r.Part == part);
+    Require(Row(vr, "Quad Views").Mismatch && Row(vr, "Frame generation (OFXR)").Mismatch, "a VR launch still flags them");
+    Require(vrParts.All(p => Row(flat, p) is { Mismatch: false, Ran: Diagnostics.NotExpectedIn2D } && Row(flat, p).Configured == Row(vr, p).Configured), string.Join("; ", flat));
+    Require(Row(flat, "DCS start") is { Mismatch: false } s && s.Ran.StartsWith("Launch in 2D at", StringComparison.Ordinal), Row(flat, "DCS start").ToString());
+    Require(Row(flat, "Engine Optimizations") == Row(vr, "Engine Optimizations") && Row(flat, "Engine Optimizations").Mismatch && Row(flat, "3D audio") == Row(vr, "3D audio"), "engine and 3D audio run on the monitor too: unchanged");
+    var text = Diagnostics.FormatRanTable(flat);
+    Require(!text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Contains(Diagnostics.NotExpectedIn2D), text);
+});
+Test("Launch in 2D starts DCS with the pilot's own window, frame cap and vertical sync; the next Launch DCS sets the profile's back", () =>
+{
+    const string lua = "options = { VR = {enable=false}, graphics = { width=2560, height=1440, fullScreen=true, aspect=1.7777777777778, sync=true, maxFPS=144, Upscaling=\"DLSS\", }, miscellaneous = { launcher=true, }, }";
+    var exe = Make("launch-2d-window/bin/DCS.exe", "Never execute this fixture"); var options = Make("launch-2d-window/options.lua", lua);
+    var runtime = Make("launch-2d-window/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("launch-2d-window/runtime.dll", "Never load this fixture");
+    var service = new ControlService(root, Path.Combine(root, "launch-2d-window", "state"));
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime };
+    service.Apply(service.Preview(new VrProfile { SmallDcsWindow = true, DisableDcsVSync = true }, inventory));
+    string? Get(string key) => new LuaOptions(File.ReadAllText(options)).Get(key.Split('.'));
+    var installed = ControlService.MonitorSettings.ToDictionary(k => k, Get);
+    Require(Get("graphics.width") == "1280" && Get("graphics.fullScreen") == "false" && Get("graphics.sync") == "false" && Get("VR.enable") == "true", "the profile's values are installed");
+    service.PrepareLaunchApplied(in2D: true);
+    var written = service.PrepareMonitorStart();
+    Require(written.Count >= 4 && Get("graphics.width") == "2560" && Get("graphics.height") == "1440" && Get("graphics.fullScreen") == "true" && Get("graphics.sync") == "true" && Get("graphics.maxFPS") == "144", string.Join(", ", written) + " / " + File.ReadAllText(options));
+    Require(Get("VR.enable") == "true" && Get("miscellaneous.launcher") == "false" && Get("graphics.Upscaling") == "\"DLSS\"", "everything else the profile owns stays, VR.enable included");
+    Require(service.Originals.Read().State == "applied" && service.ReadAppliedProfile() is { Profile.SmallDcsWindow: true }, "the profile stays applied");
+    Require(service.PrepareMonitorStart().Count == 0, "a second call has nothing to write");
+    // The next Launch DCS: the profile's values come back in place, said as the 2D start's doing; then the contract holds.
+    var sync = service.SyncApplied(null, inventory);
+    Require(sync.Kind == LaunchSyncKind.SettingsRealigned && sync.Message.Contains("Launch in 2D"), sync.Kind + ": " + sync.Message);
+    Require(ControlService.MonitorSettings.All(k => Get(k) == installed[k]), File.ReadAllText(options));
+    service.PrepareLaunchApplied();
+    Require(service.SyncApplied(null, inventory).Kind == LaunchSyncKind.Unchanged, "nothing more to do");
+    // A 2D start, then Back to stock DCS: the pilot's own values, VR.enable off again.
+    service.PrepareMonitorStart();
+    Require(service.RestoreOriginals().Complete && Get("graphics.width") == "2560" && Get("graphics.fullScreen") == "true" && Get("graphics.sync") == "true" && Get("VR.enable") == "false" && Get("miscellaneous.launcher") == "true", File.ReadAllText(options));
+});
 Test("Build identity: the commit is in the informational version, the package's record and its files are checked, the CPU optimizations' crate has the product version", () =>
 {
     Require(ProductInfo.CommitOf("0.7.2-preview+399c117aef7bc8c7f27cb98d6c4696c45727248e") == "399c117aef7bc8c7f27cb98d6c4696c45727248e" && ProductInfo.CommitOf("0.7.2-preview") is null && ProductInfo.CommitOf("0.7.2-preview+local") is null, "commit parse");

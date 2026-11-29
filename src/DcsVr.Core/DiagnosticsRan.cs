@@ -22,7 +22,9 @@ public sealed record QuadViewsRun(string State, string? Application, string? Run
 
 /// <summary>Whether the last DCS session was started with Launch DCS (app.log's "DCS launch:" line).</summary>
 /// <param name="State">"launch-dcs", "other" (DCS started without Launch DCS shortly before), "no-session".</param>
-public sealed record LaunchEvidence(string State, DateTimeOffset? LaunchedAt, DateTimeOffset? SessionStart);
+/// <param name="In2D">That launch was Launch in 2D (<see cref="Diagnostics.LaunchIn2DNote"/>): DCS ran on the monitor, so
+/// the VR layers were not expected to run.</param>
+public sealed record LaunchEvidence(string State, DateTimeOffset? LaunchedAt, DateTimeOffset? SessionStart, bool In2D = false);
 
 /// <summary>One line of the "configured vs ran" table: what the applied profile asks for and what the logs of the
 /// last DCS start say actually ran.</summary>
@@ -113,21 +115,32 @@ public static partial class Diagnostics
             : application.StartsWith("DCS", StringComparison.OrdinalIgnoreCase);
     }
 
-    [GeneratedRegex(@"^(?<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \S+ DCS launch: ")] private static partial Regex LaunchLineRegex();
+    [GeneratedRegex(@"^(?<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \S+ DCS launch: (?<what>.*)$")] private static partial Regex LaunchLineRegex();
+
+    /// <summary>What app.log's "DCS launch:" line says for Launch in 2D (a VR launch names the headset software there).</summary>
+    public const string LaunchIn2DNote = "in 2D (--force_disable_VR)";
 
     /// <summary>Whether the DCS session that started at <paramref name="sessionStart"/> was started with Launch DCS: an
-    /// app.log "DCS launch:" line (local time) from 5 minutes before to 2 minutes after the session's start.</summary>
+    /// app.log "DCS launch:" line (local time) from 5 minutes before to 2 minutes after the session's start. A line with
+    /// <see cref="LaunchIn2DNote"/> was Launch in 2D.</summary>
     public static LaunchEvidence ParseLastLaunch(IEnumerable<string> appLog, DateTimeOffset? sessionStart, TimeZoneInfo? zone = null)
     {
         zone ??= TimeZoneInfo.Local;
-        var launches = new List<DateTimeOffset>();
+        var launches = new List<(DateTimeOffset At, bool In2D)>();
         foreach (var line in appLog)
-            if (LaunchLineRegex().Match(line) is { Success: true } m
+            if (LaunchLineRegex().Match(line.TrimEnd('\r')) is { Success: true } m
                 && DateTime.TryParseExact(m.Groups["time"].Value, "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
-                launches.Add(new DateTimeOffset(local, zone.GetUtcOffset(local)));
-        if (sessionStart is not { } start) return new("no-session", launches.Count > 0 ? launches.Max() : null, null);
-        var match = launches.Where(t => t >= start.AddMinutes(-5) && t <= start.AddMinutes(2)).OrderByDescending(t => t).FirstOrDefault();
-        return match == default ? new("other", launches.Where(t => t <= start).DefaultIfEmpty().Max() is var before && before != default ? before : null, start) : new("launch-dcs", match, start);
+                launches.Add((new DateTimeOffset(local, zone.GetUtcOffset(local)), m.Groups["what"].Value.StartsWith(LaunchIn2DNote, StringComparison.Ordinal)));
+        if (sessionStart is not { } start)
+        {
+            if (launches.Count == 0) return new("no-session", null, null);
+            var last = launches.MaxBy(l => l.At);
+            return new("no-session", last.At, null, last.In2D);
+        }
+        var matches = launches.Where(l => l.At >= start.AddMinutes(-5) && l.At <= start.AddMinutes(2)).OrderByDescending(l => l.At).ToList();
+        if (matches.Count > 0) return new("launch-dcs", matches[0].At, start, matches[0].In2D);
+        var before = launches.Where(l => l.At <= start).OrderByDescending(l => l.At).Select(l => (DateTimeOffset?)l.At).FirstOrDefault();
+        return new("other", before, start);
     }
 
     /// <summary><see cref="ParseLastLaunch"/> from the app's app.log (and app.log.old, which it rolls over to) in <paramref name="stateRoot"/>.</summary>
@@ -153,8 +166,15 @@ public static partial class Diagnostics
         var p = applied?.ForLaunch();
         string OnOff(bool on) => on ? "on" : "off";
         var noProfile = "no profile applied";
+        // Launch in 2D: DCS ran on the monitor and opened no OpenXR session, so the VR layers (Quad Views, pupil shift and
+        // Depth boost, OFXR, Cheeky) had nothing to do. Their rows say so instead of a mismatch; their logs, if any, are
+        // from an earlier VR flight. Engine Optimizations, the CPU optimizations and 3D audio run on the monitor too.
+        var in2D = launch is { State: "launch-dcs", In2D: true };
+        void AddVr(string part, string configured, string ran, bool mismatch) =>
+            rows.Add(in2D ? new(part, configured, NotExpectedIn2D, false) : new(part, configured, ran, mismatch));
         rows.Add(new("DCS start", "Launch DCS (gives DCS the profile's OpenXR settings)", launch?.State switch
         {
+            "launch-dcs" when in2D => $"Launch in 2D at {launch.LaunchedAt!.Value.ToLocalTime():yyyy-MM-dd HH:mm} (DCS on the monitor)",
             "launch-dcs" => $"Launch DCS at {launch.LaunchedAt!.Value.ToLocalTime():yyyy-MM-dd HH:mm}",
             "other" => $"not with Launch DCS (DCS started {launch.SessionStart!.Value.ToLocalTime():yyyy-MM-dd HH:mm}{(launch.LaunchedAt is { } before ? $", last Launch DCS {before.ToLocalTime():yyyy-MM-dd HH:mm}" : "")})",
             _ => "no DCS session in dcs.log",
@@ -192,26 +212,26 @@ public static partial class Diagnostics
             "other-app" => "no DCS start in Quad-Views-Foveated.log (last written for " + quadViews.Application + ")",
             _ => "no Quad-Views-Foveated.log",
         } + (quadViews?.LogTime is { } qt ? $" [log {qt:yyyy-MM-dd HH:mm}]" : "");
-        rows.Add(new("Quad Views", quadWanted, quadRan, p?.QuadViews == QuadProvider.QuadViewsFoveated && quadViews?.State is "bypassed" or "no-log" or "other-app"
-            || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && quadViews?.EyeTracking == false));
+        AddVr("Quad Views", quadWanted, quadRan, p?.QuadViews == QuadProvider.QuadViewsFoveated && quadViews?.State is "bypassed" or "no-log" or "other-app"
+            || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && quadViews?.EyeTracking == false);
 
         // Pupil shift and Depth boost: the pupil shift layer's log.
         var pupilWanted = p?.UsesPupilShift;
-        rows.Add(new("Pupil shift", pupilWanted is null ? noProfile : OnOff(pupilWanted.Value), pupil is null ? "no layer log" : $"{pupil.State}: {pupil.Summary}",
-            pupilWanted == true && pupil?.State is not ("working" or "waiting") || pupilWanted == false && pupil?.State == "working"));
+        AddVr("Pupil shift", pupilWanted is null ? noProfile : OnOff(pupilWanted.Value), pupil is null ? "no layer log" : $"{pupil.State}: {pupil.Summary}",
+            pupilWanted == true && pupil?.State is not ("working" or "waiting") || pupilWanted == false && pupil?.State == "working");
         var depthWanted = p?.UsesDepthBoost;
-        rows.Add(new("Depth boost", depthWanted is null ? noProfile : OnOff(depthWanted.Value), pupil?.Depth is { } d ? $"{d.State}: {d.Summary}" : "no depth line in the layer log",
-            depthWanted == true && pupil?.Depth is null or { State: "off" or "no-gaze" or "no-engine" or "engine-stopped" }));
+        AddVr("Depth boost", depthWanted is null ? noProfile : OnOff(depthWanted.Value), pupil?.Depth is { } d ? $"{d.State}: {d.Summary}" : "no depth line in the layer log",
+            depthWanted == true && pupil?.Depth is null or { State: "off" or "no-gaze" or "no-engine" or "engine-stopped" });
 
         // Frame generation (OFXR flight log of the session).
         var fgWanted = p is null ? noProfile : p.FrameGen == FrameGeneration.Off ? "off" : p.FrameGen + (p.FrameGenFactor == VrProfile.FrameGenAuto ? ", Auto" : $", {p.FrameGenFactor}x");
         var fgRan = flight?.Framegen is { } fg ? $"1x {fg.Seconds1x} s, 2x {fg.Seconds2x} s, 3x {fg.Seconds3x} s, {fg.Switches} switches" + (fg.Cadence ? ", only when needed" : "") : "no OFXR flight log for this session";
-        rows.Add(new("Frame generation (OFXR)", fgWanted, fgRan, p is not null && p.FrameGen != FrameGeneration.Off && flight is not null && flight.Framegen is null));
+        AddVr("Frame generation (OFXR)", fgWanted, fgRan, p is not null && p.FrameGen != FrameGeneration.Off && flight is not null && flight.Framegen is null);
 
         // DLSS 5 / Foveated SR (Cheeky).
         var cheekyWanted = p is null ? noProfile : p.NeuralRendering ? "DLSS 5" + (p.UsesQuadFocus ? " on the focus area" : "") : p.UsesFoveatedDlss ? "Foveated SR" : "off";
         var cheekyRan = flight?.Dlss5 is { } n ? n.State + (n.Version is { } v ? " " + v : "") + (n.Error is { } err ? ": " + err : "") + (n.OnAtExit is { } on ? on ? ", on at exit" : ", off at exit" : "") : "no Cheeky log for this session";
-        rows.Add(new("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran"));
+        AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran");
 
         // 3D audio (the module's audio lines).
         var audioWanted = p?.UsesBinauralAudio;
@@ -219,6 +239,9 @@ public static partial class Diagnostics
             audioWanted == true && flight is not null && flight.Audio?.State != "running" || audioWanted == false && flight?.Audio?.State == "running"));
         return rows;
     }
+
+    /// <summary>The "Ran" cell of a VR layer's row after Launch in 2D.</summary>
+    public const string NotExpectedIn2D = "not expected to run: DCS was started in 2D";
 
     /// <summary>The table as text (summary.txt, the Copy button): one aligned line per part, "!!" before a mismatch.</summary>
     public static string FormatRanTable(IReadOnlyList<RanRow> rows)

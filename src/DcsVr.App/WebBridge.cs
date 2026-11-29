@@ -912,8 +912,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     }
                     var (launched, dcsProcess) = await WithWriteAccess(() => service.SyncAndLaunch(_profile, CurrentInventory, in2D), () => LaunchSafety.ProfileFolders(_profile, CurrentInventory));
                     dcsProcess.Dispose();
-                    // The headset software is recorded for VR flights only: a flight on the monitor says nothing about it.
+                    // The headset software is recorded for VR flights only: a flight on the monitor says nothing about it. A
+                    // 2D start still writes its "DCS launch:" line, marked, so Configured vs ran knows the VR layers had nothing to do.
                     if (!in2D) await Task.Run(RememberHeadsetRuntime);
+                    else AppLog.Info("DCS launch: " + Diagnostics.LaunchIn2DNote);
                     _status = LaunchStatus(launched, in2D ? "DCS launched in 2D. Your VR profile stays applied." : "DCS launched."); _report = SyncReport(launched); break;
                 case "launchCheck":
                     var start = await Task.Run(() => service.PrepareLaunchApplied()); _report = "Launch contract verified: " + start.FileName; break;
