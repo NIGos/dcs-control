@@ -2480,7 +2480,12 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
         CHECK(contains(log, "head pose: VIEW space created") && contains(log, "head pose: shared memory"), "on: log VIEW space and shared memory", 0, 0, -1);
         CHECK(contains(log, qpc_case == 0 ? "head pose: publishing (display time in QPC: yes, extension added by the layer)"
                                           : "head pose: publishing (display time in QPC: no, the runtime does not offer the extension)"), "on: log publishing", 0, 0, -1);
-        CHECK(!contains(log, "refused") && !contains(log, "FAILED"), "on: nothing refused or failed in the log", 0, 0, -1);
+        // The once-a-second stats line counts gaze samples "refused as implausible": a slow run (a loaded machine) writes
+        // one, and its counter is not a refusal of the head pose.
+        std::string refusals = log;
+        for (const char* counter : {"refused as implausible", "last refused"})
+            for (std::size_t at; (at = refusals.find(counter)) != std::string::npos;) refusals.erase(at, std::strlen(counter));
+        CHECK(!contains(refusals, "refused") && !contains(refusals, "FAILED"), "on: nothing refused or failed in the log", 0, 0, -1);
     }
 
     // The VIEW space never locates: the head from the eye views (from_views), velocity derived from the previous entry.
