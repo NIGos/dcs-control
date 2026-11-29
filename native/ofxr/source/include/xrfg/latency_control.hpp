@@ -2421,8 +2421,9 @@ struct CaptureEpochStep {
 // 0131): a pair keeps a readiness fence only in the deeper pipeline, at 3X,
 // or while adaptive control is active (prepare_frame_generation), so there
 // the first synthetic read as written, nothing was observed and the 36 fps
-// case above was answered under Auto only. The detector and the lead now
-// read the same value from a field of their own
+// case above was answered under Auto only. With `leader_lead_fixed=1` (0133;
+// off by default, so that case stays 0.7.2's until a flight shows a gain)
+// the detector and the lead read the same value from a field of their own
 // (GeneratedFrameEndInfo::leader_ready), which nothing else reads.
 struct HandOverBlock {
     // Observations of a held call that lost its slot before the lead arms;

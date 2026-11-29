@@ -1712,20 +1712,25 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # own fence and the lead steps; on a runtime that returns at once
         # neither is ever written. Pacing tests ("adaptive" in the name).
         set(leader_fixed_armed "op=presenter_transition result=410 dur_us=0 a=[0-9]+ b=1")
+        # DCS Control (0133): both with `leader_lead_fixed=1`; "off" is the
+        # held runtime without that key (the default): nothing may arm, as in
+        # 0.7.2, and the rate is not judged.
         set(leader_fixed_cases
-            "held|dcs-leader-fixed|-DREQUIRE=${leader_fixed_armed}@@op=presenter_transition result=411 "
-            "free|dcs-leader-fixed-free|-DFORBID=op=presenter_transition result=41[01] ")
+            "held|dcs-leader-fixed|ofxr_bridge_leader_fixed.ini|-DREQUIRE=${leader_fixed_armed}@@op=presenter_transition result=411 "
+            "free|dcs-leader-fixed-free|ofxr_bridge_leader_fixed.ini|-DFORBID=op=presenter_transition result=41[01] "
+            "off|dcs-leader-fixed-off|ofxr_bridge_leader_fixed_off.ini|-DFORBID=op=presenter_transition result=41[01] ")
         foreach(leader_fixed_case IN LISTS leader_fixed_cases)
             string(REPLACE "|" ";" leader_fixed_fields "${leader_fixed_case}")
             list(GET leader_fixed_fields 0 leader_fixed_name)
             list(GET leader_fixed_fields 1 leader_fixed_mode)
-            list(GET leader_fixed_fields 2 leader_fixed_check)
+            list(GET leader_fixed_fields 2 leader_fixed_ini)
+            list(GET leader_fixed_fields 3 leader_fixed_check)
             add_test(
                 NAME xrfg_layer_adaptive_off_leader_fixed_${leader_fixed_name}
                 COMMAND "${CMAKE_COMMAND}"
                     "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
                     "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
-                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_leader_fixed.ini"
+                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${leader_fixed_ini}"
                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/leader-fixed-${leader_fixed_name}"
                     "-DMODE=${leader_fixed_mode}"
                     "-DFIXED=1"
@@ -2225,6 +2230,8 @@ set(XRFG_DCS_PACING_TESTS
         # 0131: 0078's detector at a fixed 2X with adaptive control off; judged by missed slots and rate.
         xrfg_layer_adaptive_off_leader_fixed_held
         xrfg_layer_adaptive_off_leader_fixed_free
+        # 0133: the same runtime without leader_lead_fixed=1 (the default): nothing arms.
+        xrfg_layer_adaptive_off_leader_fixed_off
         xrfg_layer_scene_change_triple
         xrfg_layer_scene_change_adaptive
         # 0096: one presenter stall expected, judged by count; a busy PC adds a second real one (seen in the

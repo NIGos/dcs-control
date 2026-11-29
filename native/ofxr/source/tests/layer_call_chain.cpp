@@ -514,8 +514,12 @@ bool g_c23_held_mode = false;
 //  - dcs-leader-fixed: that.
 //  - dcs-leader-fixed-free: the same application on a runtime that returns
 //    at once: nothing may arm.
+//  - dcs-leader-fixed-off (0133): dcs-leader-fixed's runtime with an ini
+//    without leader_lead_fixed=1 (the default): nothing may arm, as in
+//    0.7.2, and the rate and the held slots are not judged (they are lost).
 bool g_c23_fixed_mode = false;
 bool g_c23_fixed_free_mode = false;
+bool g_c23_fixed_off_mode = false;
 bool g_c23_limit_mode = false;
 bool g_c23_hitch_mode = false;
 bool g_c23_mode = false;
@@ -3907,7 +3911,10 @@ int call_chain_main(int argc, char** argv) {
         // DCS Control (0131).
         g_c23_fixed_free_mode =
             argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed-free") == 0;
-        g_c23_fixed_mode = g_c23_fixed_free_mode ||
+        // DCS Control (0133).
+        g_c23_fixed_off_mode =
+            argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed-off") == 0;
+        g_c23_fixed_mode = g_c23_fixed_free_mode || g_c23_fixed_off_mode ||
             (argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed") == 0);
         g_c23_mode = g_c23_held_mode || g_c23_limit_mode || g_c23_hitch_mode ||
             g_c23_fixed_mode;
@@ -6974,7 +6981,9 @@ int call_chain_main(int argc, char** argv) {
                 ? c23_fixed_judged_frames / c23_fixed_judged_seconds
                 : 0.0;
             const double fixed_full = 1.0e9 / static_cast<double>(kFakeDisplayPeriod) / 2.0;
-            if (g_c23_fixed_mode) {
+            // DCS Control (0133): not without leader_lead_fixed=1, where the
+            // detector never arms (its flight log is checked instead).
+            if (g_c23_fixed_mode && !g_c23_fixed_off_mode) {
                 valid = valid && fixed_fps >= fixed_full * 0.9 &&
                     held_long * 10 <= static_cast<std::uint32_t>(c23_fixed_judged_frames);
             }

@@ -1778,6 +1778,12 @@ struct SessionState {
     // `leader_block_*` are the presenter thread's own: the hand-over it just
     // made, judged when the runtime's next wait returns.
     bool leader_lead_enabled{};
+    // DCS Control (0133): `[ofxr] leader_lead_fixed` (off unless 1), read
+    // with `leader_lead_enabled` and only with it: 0131's own fence for the
+    // detector at a fixed 2X with adaptive control off. Off, no
+    // GeneratedFrameEndInfo::leader_ready is ever filled and that case is
+    // 0.7.2's.
+    bool leader_lead_fixed_enabled{};
     xrfg::latency::HandOverBlock hand_over_block;
     xrfg::latency::LeaderLead leader_lead;
     std::atomic<bool> leader_lead_armed{false};
@@ -7083,6 +7089,9 @@ XrResult layer_create_session_impl(
     // DCS Control (0078): see SessionState::leader_lead_enabled.
     state->leader_lead_enabled = !dispatch->steamvr_runtime &&
         xrfg::implicit_layer::read_leader_lead(current_layer_directory());
+    // DCS Control (0133): see SessionState::leader_lead_fixed_enabled.
+    state->leader_lead_fixed_enabled = state->leader_lead_enabled &&
+        xrfg::implicit_layer::read_leader_lead_fixed(current_layer_directory());
     // DCS Control (0081): see SessionState::release_offset_guard_enabled.
     state->release_offset_guard_enabled = !dispatch->steamvr_runtime &&
         xrfg::implicit_layer::read_release_offset_guard(current_layer_directory());
@@ -16633,6 +16642,7 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                         : ticket.fence_value;
                 }
             } else if (request_pair && state->session->leader_lead_enabled &&
+                       state->session->leader_lead_fixed_enabled && // 0133
                        state->session->frames_per_application_frame == 2) {
                 // DCS Control (0131): a fixed 2X at the shallow depth with
                 // adaptive control off keeps no readiness fence, so 0078's
@@ -16640,7 +16650,9 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                 // armed on a runtime that holds xrEndFrame for it (Pimax's
                 // own quad views: about every other frame lost its slot,
                 // 36 fps at 90 Hz). The same value, kept apart: only the
-                // detector and its lead read it.
+                // detector and its lead read it. DCS Control (0133): only
+                // with `leader_lead_fixed=1`; off, the detector never arms
+                // here, as in 0.7.2 (one flight armed it at 26 fps, no gain).
                 if (generation->interop) {
                     std::uint64_t published = 0;
                     if (SUCCEEDED(generation->interop->publication_fence(

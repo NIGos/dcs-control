@@ -166,9 +166,17 @@ struct ConfiguredNvidiaOptions {
 // synthetic's output and lose its slot, the application is released earlier
 // by what that output was late (xrfg::latency::LeaderLead). On unless set to
 // 0; nothing changes on a runtime that does not wait. Read once per session.
-// At a fixed 2X with adaptive control off too (0131; see
-// xrfg::latency::HandOverBlock).
+// At a fixed 2X with adaptive control off only with `leader_lead_fixed`
+// below (0131, 0133; see xrfg::latency::HandOverBlock).
 [[nodiscard]] bool read_leader_lead(
+    const std::filesystem::path& module_directory) noexcept;
+
+// DCS Control (0133). `[ofxr] leader_lead_fixed`: 0131's own fence for 0078's
+// detector at a fixed 2X with adaptive control off, at the shallow depth
+// (Pimax's own quad views). Off unless set to 1: off, that case is 0.7.2's
+// (the detector never arms there) until a flight shows a gain. Read once per
+// session; nothing without `leader_lead`.
+[[nodiscard]] bool read_leader_lead_fixed(
     const std::filesystem::path& module_directory) noexcept;
 
 // DCS Control (0079). `[ofxr] cadence_accountable`: adaptive cadence at the
