@@ -22,6 +22,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <sddl.h>
 #include <shobjidl.h>
 #include <tlhelp32.h>
 
@@ -208,8 +209,12 @@ bool Running(const wchar_t* name) {
 bool AppRunning() { return Running(L"DcsControl.exe") || Running(L"DcsVrControl.exe"); }
 // DCS itself, or one of DCS's own programs that keep its bin folder in use (an update or repair, the dedicated server),
 // as in the app (DcsProcess.BinHelperNames): the message that names it, or empty when none runs. <then> ends it.
-std::wstring DcsBusy(const std::wstring& then) {
+// <binHelpers>: only an uninstall that puts DCS back to stock writes to DCS's bin folder, so only it waits for the updater
+// and the server. The setup cannot tell which DCS install they belong to (the app compares their image paths), so the
+// install and an uninstall that leaves DCS as it is never wait for them: a server of another install stops neither.
+std::wstring DcsBusy(const std::wstring& then, bool binHelpers) {
     if (Running(L"DCS.exe")) return L"DCS is running. Close DCS, then " + then + L".";
+    if (!binHelpers) return std::wstring();
     if (Running(L"DCS_updater.exe")) return L"DCS_updater.exe is running: DCS is being updated or repaired. Let it finish, then " + then + L".";
     if (Running(L"DCS_server.exe")) return L"DCS_server.exe (DCS's dedicated server) is running. Close it, then " + then + L".";
     return std::wstring();
@@ -425,6 +430,27 @@ std::vector<std::wstring> StateFolders() {
     return {};
 }
 
+// The OpenXR layer folder the app uses instead of the state folder when that one is not plain ASCII (LayerLocation:
+// %ProgramData%\DcsControl-<this user's SID>). Only looked at, never deleted here; empty when it cannot be named.
+std::wstring LayerFolder() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return std::wstring();
+    std::vector<unsigned char> buffer(256);
+    DWORD needed = 0;
+    BOOL ok = GetTokenInformation(token, TokenUser, buffer.data(), static_cast<DWORD>(buffer.size()), &needed);
+    if (!ok && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        buffer.resize(needed);
+        ok = GetTokenInformation(token, TokenUser, buffer.data(), static_cast<DWORD>(buffer.size()), &needed);
+    }
+    CloseHandle(token);
+    wchar_t* sid = nullptr;
+    if (!ok || !ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &sid)) return std::wstring();
+    const std::wstring name = sid;
+    LocalFree(sid);
+    const std::wstring programData = KnownFolder(FOLDERID_ProgramData);
+    return programData.empty() ? std::wstring() : programData + L"\\DcsControl-" + name;
+}
+
 std::wstring Size(uint64_t bytes) {
     wchar_t text[64]{};
     StrFormatByteSizeW(static_cast<LONGLONG>(bytes), text, ARRAYSIZE(text));
@@ -489,7 +515,7 @@ void Install(const Options& options, Progress& progress) {
     // The launcher (DcsControl.exe at the top of the installation) exits right after the app.
     for (int attempt = 0; attempt < 60 && AppRunning(); ++attempt) Sleep(500);
     if (AppRunning()) return fail(L"DCS Control is running. Close it, then run the setup again.");
-    if (const auto busy = DcsBusy(L"run the setup again"); !busy.empty()) return fail(busy);
+    if (const auto busy = DcsBusy(L"run the setup again", false); !busy.empty()) return fail(busy);
 
     progress.Stage(L"Unpacking DCS Control " DCSC_VERSION_TEXT L"...");
     const std::wstring temp = TempFolder() + L"\\DcsControl-Setup-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
@@ -576,7 +602,11 @@ void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool
     WaitForParent(options, progress, L"the uninstaller");
     for (int attempt = 0; attempt < 20 && AppRunning(); ++attempt) Sleep(500);
     if (AppRunning()) return fail(L"DCS Control is running. Close it, then uninstall again.");
-    if (const auto busy = DcsBusy(L"uninstall again"); !busy.empty()) return fail(busy);
+    // The settings hold the backups of DCS's files and the record of the OpenXR layer folder in ProgramData
+    // (%ProgramData%\DcsControl-<SID>, LayerLocation): only the app's Back to stock removes that folder, with its own
+    // ownership, link and permission checks. Deleting the settings without it would leave the folder behind for good.
+    if (deleteState && !restoreDcs) return fail(L"Your profiles and settings are deleted only together with putting DCS back to stock. Nothing was uninstalled.");
+    if (const auto busy = DcsBusy(L"uninstall again", restoreDcs); !busy.empty()) return fail(busy);
     if (restoreDcs) {
         progress.Stage(L"Putting DCS back to stock...");
         const std::wstring cli = root + L"\\files\\DcsVr.Cli.exe";
@@ -603,6 +633,11 @@ void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool
         for (const std::wstring& folder : StateFolders()) DeleteTree(folder);
     }
     if (Exists(root)) progress.note = L"Files you added yourself are still in " + root + L".";
+    // Back to stock leaves the layer folder when it could not remove it (the CLI's result in the log says why).
+    if (const std::wstring layers = LayerFolder(); deleteState && !layers.empty() && IsFolder(layers)) {
+        Log(L"The OpenXR layer folder is still there: " + layers + L".");
+        progress.note += (progress.note.empty() ? L"" : L"\n") + std::wstring(L"DCS Control's OpenXR layer folder could not be removed: ") + layers + L". You can delete it yourself.";
+    }
     Log(L"Uninstalled from " + root + L".");
     progress.ok = true;
 }
@@ -752,7 +787,9 @@ void ShowPage(Page page) {
 // The first page's live checks: DCS and DCS Control closed, enough space. Install / Uninstall waits for them.
 void CheckChoices() {
     std::wstring warning;
-    if (const auto busy = DcsBusy(L"continue"); !busy.empty()) warning = busy;
+    // DCS's updater and server matter only when the uninstall puts DCS back to stock (deleting the settings does too).
+    const bool restoring = g_ui.options.uninstall && (Checked(kRestore) || Checked(kDelete));
+    if (const auto busy = DcsBusy(L"continue", restoring); !busy.empty()) warning = busy;
     else if (AppRunning()) warning = L"DCS Control is running. Close it to continue.";
     if (!g_ui.options.uninstall) {
         const std::wstring folder = FullPath(Text(kFolder));
@@ -851,8 +888,13 @@ void Start() {
     } else {
         Header(L"Removing DCS Control", g_ui.options.destination);
     }
-    // Read while the first page shows them: Checked() is false for a hidden control.
-    const bool restore = Checked(kRestore), remove = Checked(kDelete);
+    // Read while the first page shows them: Checked() is false for a hidden control. The choices are brought in step
+    // first (a click right after unticking Back to stock comes before the next check). Deleting the settings always
+    // puts DCS back to stock first: with nothing to restore (the box hidden) that only removes the unused OpenXR layer
+    // folder, by the app's own rules.
+    if (g_ui.options.uninstall) CheckChoices();
+    const bool remove = Checked(kDelete);
+    const bool restore = Checked(kRestore) || (remove && !IsWindowVisible(Item(kRestore)));
     g_ui.restoring = restore;
     ShowPage(Page::Work);
     g_ui.worker = std::thread([restore, remove]() {

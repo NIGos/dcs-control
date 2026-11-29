@@ -102,19 +102,26 @@ public static class LayerLocation
     }
 
     /// <summary>Back to stock DCS, once nothing recorded lives there any more: the ProgramData folder goes (also what the
-    /// layers wrote there at run time, logs included). Nothing else is ever removed. Returns true when it was removed.</summary>
-    public static bool RemoveUnused(LayerFolder folder, IEnumerable<string> recordedPaths)
+    /// layers wrote there at run time, logs included). Nothing else is ever removed. Returns true when it was removed.
+    /// <paramref name="problem"/> hears why a folder that should go stayed (not this user's own, a link, or a file in
+    /// use); a folder that still holds recorded files is not a problem.</summary>
+    public static bool RemoveUnused(LayerFolder folder, IEnumerable<string> recordedPaths, Action<string>? problem = null)
     {
         if (folder.Kind != LayerFolderKind.ProgramData || !Directory.Exists(folder.Path)) return false;
         if (recordedPaths.Any(p => SystemPaths.IsUnderOrSame(Path.GetFullPath(p), folder.Path))) return false;
-        if (!SafeFolder.Check(folder.Path).Usable) return false;  // not this user's own folder: left alone
+        string Kept(string why) => $"The OpenXR layer folder {folder.Path} was left in place: {why}.";
+        if (SafeFolder.Check(folder.Path) is { Usable: false } state) { problem?.Invoke(Kept(state.Problem ?? "it is not this user's own")); return false; }  // left alone
         try
         {
-            if (new DirectoryInfo(folder.Path).Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+            if (new DirectoryInfo(folder.Path).Attributes.HasFlag(FileAttributes.ReparsePoint)) { problem?.Invoke(Kept("it is a link to another folder")); return false; }
             Directory.Delete(folder.Path, recursive: true);  // links inside are removed as links, never followed
             return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            problem?.Invoke(Kept(e.Message.TrimEnd('.')));
+            return false;
+        }
     }
 
     private static string? ProgramDataRoot()

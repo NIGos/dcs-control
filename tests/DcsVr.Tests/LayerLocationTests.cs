@@ -174,6 +174,33 @@ static class LayerLocationTests
             require(LayerLocation.RecordedProgramData([Path.Combine(moved, "profiles", "x", "a.json"), Path.Combine(moved, "profiles", "y", "b.json")], me.Value) is [{ Kind: LayerFolderKind.ProgramData } one] && one.Path == moved, "one folder for all its files");
         });
 
+        test("Layer folder: Back to stock says when the ASCII folder could not be removed, and why", () =>
+        {
+            var me = WindowsIdentity.GetCurrent().User!;
+            var parent = RestrictedParent(root, "layer-folder/kept", me);
+            var folder = Path.Combine(parent, LayerLocation.ProgramDataPrefix + "busy");
+            SafeFolder.Create(folder);
+            var layer = new LayerFolder(folder, LayerFolderKind.ProgramData);
+            var heard = new List<string>();
+            // A file the layer still holds open (a log of a DCS that has not quite exited).
+            var log = Path.Combine(folder, "ofxr.log");
+            using (var open = new FileStream(log, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                require(!LayerLocation.RemoveUnused(layer, [], heard.Add) && Directory.Exists(folder), "a file in use keeps the folder");
+            require(heard.Count == 1 && heard[0].Contains(folder) && heard[0].Contains("left in place"), "and it is said: " + string.Join(" | ", heard));
+            // Recorded files still inside: expected, not a problem.
+            heard.Clear();
+            require(!LayerLocation.RemoveUnused(layer, [log], heard.Add) && heard.Count == 0, "a folder still in use by the record is not reported");
+            // A folder another account could change is left alone, and that is said too.
+            var planted = Path.Combine(parent, LayerLocation.ProgramDataPrefix + "open");
+            var openAcl = SafeFolder.Restricted(me);
+            openAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            if (!Directory.Exists(planted)) new DirectoryInfo(planted).Create(openAcl);
+            require(!LayerLocation.RemoveUnused(new(planted, LayerFolderKind.ProgramData), [], heard.Add) && Directory.Exists(planted) && heard.Count == 1 && heard[0].Contains("can change files"), "a folder that is not this user's own: " + string.Join(" | ", heard));
+            // Free again: removed, nothing said.
+            heard.Clear();
+            require(LayerLocation.RemoveUnused(layer, [], heard.Add) && !Directory.Exists(folder) && heard.Count == 0, "removed once the file is closed");
+        });
+
         test("Layer folder: the Checks page names the cause when no ASCII folder can be used", () =>
         {
             var state = Path.Combine(root, "layer-folder/checks/state");

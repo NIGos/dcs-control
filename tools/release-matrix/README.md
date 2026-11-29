@@ -114,8 +114,8 @@ changed).
    (service procedure, StartType stays Automatic), the lock removed.
 7. It writes `results.json`, `REPORT.md` (a table per scene, plus the restore list), `GATE.md` and `GATE.json`
    (compare-matrix against `-Baseline`, or the cost rule alone). `scripts/upload-release.ps1` reads `results.json`
-   and the gate's verdict (`GATE.json`, or `GATE.md` of an older run) and uploads a version only after a run of it
-   that is not partial and passed.
+   and the gate's verdict (`GATE.json`, or `GATE.md` of an older run) and uploads a version only when its newest run that
+   is not partial passed and flew the package's own `DcsVr.Core.dll` (`coreSha256`).
 
 It never writes by hand under `Saved Games\DCS\Scripts` (the app installs the module, and the developer files are in
 the run folder). It leaves Export.lua as found and changes no Windows, driver, NVIDIA or Pimax Play settings apart

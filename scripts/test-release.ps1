@@ -64,6 +64,106 @@ foreach($attempt in 1..2){
     if($LASTEXITCODE -ne 0){throw 'Application install/update fixture failed.'}
 }
 if(Test-Path -LiteralPath (Join-Path $installRoot 'files/packages/CustomHeadset-1.3.0-Pimax-UI.zip')){throw 'Upgrade retained the obsolete bundled Sboys archive.'}
+# The upgrade from the latest published release, 0.7.2-preview, with the state it leaves: a profile applied by its own CLI
+# (its record of originals, its applied profile and managed files), its draft, its app settings and a saved preset (the
+# formats of src/DcsVr.Core DraftStore, AppSettingsStore and PresetStore at v0.7.2-preview). This package is installed
+# over it; the state must come through unchanged, still read as applied, and Back to stock must put the game back, right
+# after the update and after this version applied again. The package is the published asset itself:
+# artifacts/release/published-0.7.2-preview/DcsControl-0.7.2-preview-win-x64 (unpacked), or the ZIP next to it, unpacked
+# here after its .sha256 and the digest below are checked. The script never downloads it; get the official asset with
+#   gh release download v0.7.2-preview --pattern 'DcsControl-0.7.2-preview-win-x64.zip*' --dir <a new empty folder>
+# and move the ZIP and its .sha256 into artifacts/release/published-0.7.2-preview.
+$latestPublished='0.7.2-preview'
+$latestPublishedZipSha256='f244f3cbb0215cd0e00e57099cd53fe760766c151bbc6b27bcabf5b6cd48ffad'  # GitHub's digest of the release asset
+$latestFolder=Join-Path $workspaceRoot "artifacts/release/published-$latestPublished"
+$latestRelease=Join-Path $latestFolder "DcsControl-$latestPublished-win-x64"
+$latestZip="$latestRelease.zip"
+if(-not (Test-Path -LiteralPath (Join-Path $latestRelease 'release-manifest.json'))){
+    if(-not (Test-Path -LiteralPath $latestZip)){throw "The upgrade fixture of $latestPublished is missing: $latestRelease or $latestZip (the published asset; see the comment above this check)."}
+    $zipHash=(Get-FileHash -LiteralPath $latestZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sidecar=if(Test-Path -LiteralPath "$latestZip.sha256"){((Get-Content -LiteralPath "$latestZip.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()}else{''}
+    if($zipHash -ne $sidecar -or $zipHash -ne $latestPublishedZipSha256){throw "$latestZip is not the published $latestPublished asset (SHA-256 $zipHash, .sha256 '$sidecar', published $latestPublishedZipSha256)."}
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($latestZip, $latestFolder)
+    if(-not (Test-Path -LiteralPath (Join-Path $latestRelease 'release-manifest.json'))){throw "$latestZip did not unpack into $latestRelease."}
+}
+$latestManifest=Get-Content -LiteralPath (Join-Path $latestRelease 'release-manifest.json') -Raw | ConvertFrom-Json
+if($latestManifest.version -ne $latestPublished){throw "$latestRelease is $($latestManifest.version), not $latestPublished."}
+$latestRoot=Join-Path $fixtureRoot "upgrade-$latestPublished"; $latestInstall=Join-Path $latestRoot 'installed-app'
+$latestCli=Join-Path $latestInstall 'files/DcsVr.Cli.exe'
+& $cli app-verify --source $latestRelease
+if($LASTEXITCODE -ne 0){throw "The published $latestPublished package does not verify."}
+# Its own installer, as a pilot of that version has it.
+& (Join-Path $latestRelease 'files/DcsVr.Cli.exe') app-install --source $latestRelease --destination $latestInstall --no-registered-state
+if($LASTEXITCODE -ne 0){throw "Installing the published $latestPublished failed."}
+$latestPresets=& $latestCli presets | ConvertFrom-Json
+if($LASTEXITCODE -ne 0){throw "The $latestPublished CLI did not export its presets."}
+$latestRuntimeDll=Join-Path $latestRoot 'fixture-runtime.dll'; $latestRuntime=Join-Path $latestRoot 'fixture-runtime.json'
+New-Item -ItemType Directory -Path $latestRoot -Force | Out-Null
+[IO.File]::WriteAllText($latestRuntimeDll,'Offline manifest target; never loaded.')
+@{runtime=@{library_path=$latestRuntimeDll}} | ConvertTo-Json | Set-Content -LiteralPath $latestRuntime -Encoding utf8
+# Two states made by 0.7.2: A goes Back to stock right after the update, B is applied again by this version first.
+$latestCases=foreach($name in 'restore-after-update','apply-then-restore'){
+    # Each case its own Saved Games folder (the engine files go next to options.lua's folder): the two never share one.
+    $game=Join-Path $latestRoot "$name/game"; $state=Join-Path $game 'state'
+    New-Item -ItemType Directory -Path (Join-Path $game 'bin') -Force | Out-Null
+    $exe=Join-Path $game 'bin/DCS.exe'; $lua=Join-Path $game 'options.lua'; $profileFile=Join-Path $game 'profile.json'
+    [IO.File]::WriteAllText($exe,'Offline DCS placeholder; never executed.')
+    [IO.File]::WriteAllText($lua,'options={graphics={Upscaling="DLSS",maxFPS=120},VR={enable=false}}')
+    $luaHash=(Get-FileHash -LiteralPath $lua).Hash
+    $profile=($latestPresets | Where-Object id -eq 'pimax-combined' | ConvertTo-Json -Depth 8) | ConvertFrom-Json
+    if(-not $profile){throw "The $latestPublished presets have no pimax-combined."}
+    # As in the cases below: no signed DLSS 5 runtime here, so the focus area gets Foveated SR.
+    $profile.neuralRendering=$false; $profile.foveatedDlss=$true
+    $profile.runtimeManifestPath=$latestRuntime; $profile.quadFocusScale=1.3
+    $profile | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $profileFile -Encoding utf8
+    $options=@('--profile',$profileFile,'--state',$state,'--dcs',$exe,'--options',$lua)
+    & $latestCli apply @options | Set-Content -LiteralPath (Join-Path $game "apply-$latestPublished.txt") -Encoding utf8
+    if($LASTEXITCODE -ne 0){throw "The $latestPublished CLI could not apply its own preset ($name)."}
+    # The app's own files of that version: the draft on screen, its settings and a saved preset.
+    $savedAt=(Get-Date).ToUniversalTime().ToString('o')
+    [ordered]@{profile=$profile; dcs=$exe; options=$lua; savedAt=$savedAt} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $state 'draft.json') -Encoding utf8
+    [ordered]@{checkForUpdates=$false; lastSeenVersion=$latestPublished; supportDue=$null; supportOff=$true; skippedVersion=$null} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $state 'settings.json') -Encoding utf8
+    New-Item -ItemType Directory -Path (Join-Path $state 'presets') -Force | Out-Null
+    $profile | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $state 'presets/My Pimax.json') -Encoding utf8
+    $status=& $latestCli status --state $state | ConvertFrom-Json
+    if($LASTEXITCODE -ne 0 -or $status.state -ne 'applied' -or $status.count -lt 5){throw "The $latestPublished apply did not record its originals ($name)."}
+    $kept=@{}; foreach($file in 'draft.json','settings.json','presets/My Pimax.json'){ $kept[$file]=(Get-FileHash -LiteralPath (Join-Path $state $file) -Algorithm SHA256).Hash }
+    [pscustomobject]@{Name=$name; Game=$game; State=$state; Exe=$exe; Lua=$lua; Profile=$profileFile; Options=$options; LuaHash=$luaHash; Count=$status.count; Files=@($status.files | ForEach-Object { $_.path } | Sort-Object); Kept=$kept}
+}
+# This package over it, as the updater installs it (with the pilot's state named), twice.
+foreach($attempt in 1..2){
+    & $cli app-install --source $releaseRoot --destination $latestInstall --state $latestCases[0].State
+    if($LASTEXITCODE -ne 0){throw "Updating $latestPublished to $version failed."}
+}
+$upgradedCli=Join-Path $latestInstall 'files/DcsVr.Cli.exe'
+$upgradedLedger=Get-Content -LiteralPath (Join-Path $latestInstall 'installation.json') -Raw | ConvertFrom-Json
+if($upgradedLedger.version -ne $version){throw "The update from $latestPublished did not install $version."}
+foreach($case in $latestCases){
+    foreach($file in $case.Kept.Keys){ if((Get-FileHash -LiteralPath (Join-Path $case.State $file) -Algorithm SHA256).Hash -ne $case.Kept[$file]){throw "The update from $latestPublished changed $file ($($case.Name))."} }
+    & $upgradedCli validate --profile (Join-Path $case.State 'presets/My Pimax.json') | Out-Null
+    if($LASTEXITCODE -ne 0){throw "$version does not read a preset saved by $latestPublished ($($case.Name))."}
+    $after=& $upgradedCli status --state $case.State | ConvertFrom-Json
+    if($LASTEXITCODE -ne 0 -or $after.state -ne 'applied' -or $after.count -ne $case.Count -or (@($after.files | ForEach-Object { $_.path } | Sort-Object) -join "`n") -ne ($case.Files -join "`n")){throw "$version does not read the record of originals of $latestPublished as it was ($($case.Name))."}
+    if($case.Name -eq 'apply-then-restore'){
+        & $upgradedCli apply @($case.Options) | Set-Content -LiteralPath (Join-Path $case.Game "apply-$version.txt") -Encoding utf8
+        if($LASTEXITCODE -ne 0){throw "$version could not apply over the $latestPublished profile."}
+        $reapplied=& $upgradedCli status --state $case.State | ConvertFrom-Json
+        if($reapplied.state -ne 'applied' -or $reapplied.count -lt 5){throw "$version's apply over $latestPublished left no applied record."}
+    }
+    & $upgradedCli restore --state $case.State --dcs $case.Exe --options $case.Lua | Set-Content -LiteralPath (Join-Path $case.Game 'restore.txt') -Encoding utf8
+    if($LASTEXITCODE -ne 0){throw "Back to stock DCS after the update from $latestPublished failed ($($case.Name))."}
+    if((& $upgradedCli status --state $case.State | ConvertFrom-Json).count -ne 0){throw "Back to stock DCS after the update from $latestPublished left recorded files ($($case.Name))."}
+    if((Get-FileHash -LiteralPath $case.Lua).Hash -ne $case.LuaHash){throw "options.lua did not come back after the update from $latestPublished ($($case.Name))."}
+    if(@(Get-ChildItem -LiteralPath (Join-Path $case.Game 'bin') -Recurse -File).Count -ne 1){throw "DCS's bin folder kept DCS Control's files after the update from $latestPublished ($($case.Name))."}
+    if(Test-Path -LiteralPath (Join-Path (Split-Path -Parent $case.Game) 'Scripts/DcsQvCull/DcsQvCull.dll')){throw "Back to stock DCS left the engine files of $latestPublished in Saved Games ($($case.Name))."}
+    foreach($file in 'draft.json','settings.json','presets/My Pimax.json'){ if(-not (Test-Path -LiteralPath (Join-Path $case.State $file))){throw "Back to stock DCS removed $file ($($case.Name))."} }
+}
+# A newer version keeps the replaced version's profile files for Go back (Rollback.Snapshot): only when it is newer.
+$isNewer=$version -ne $latestPublished
+if($isNewer -and -not @(Get-ChildItem -LiteralPath (Join-Path $latestCases[0].State 'versions') -Recurse -File -Filter 'draft.json' -ErrorAction SilentlyContinue).Count){throw "The update from $latestPublished kept no copy of its profile files for Go back."}
+& $cli app-uninstall --destination $latestInstall | Out-Null
+$latestUpgradeChecked=$true
 $installedCli=Join-Path $installRoot 'files/DcsVr.Cli.exe'
 & $installedCli inventory | Set-Content -LiteralPath (Join-Path $fixtureRoot 'inventory.json') -Encoding utf8
 if($LASTEXITCODE -ne 0){throw 'Installed self-contained CLI failed.'}
@@ -237,7 +337,7 @@ if(Test-Path -LiteralPath $buildBaseline){
     $recordedSettings=Get-Content -LiteralPath $buildBaseline -Raw | ConvertFrom-Json -AsHashtable
     foreach($file in $recordedSettings.Keys){ if(-not (Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $recordedSettings[$file]){Write-Warning "Changed since build-release.ps1 ran (by you, by DCS, or by the build): $file"} }
 }
-$result=@{passed=$true;fixtureRoot=$fixtureRoot;csharpSuite=$suite;commit=$(try{"$(& git -C $workspaceRoot rev-parse HEAD 2>$null)".Trim()}catch{$null});previousReleaseUpgradeChecked=$upgradeChecked;setupChecked=$true;archives=$archives;pilotSettingsUnchanged=@($pilot.unchanged);pilotSettingsChangedWhileDcsRan=@($pilot.changed);webViewChecks=$guiChecks.count;webViewRenders=$guiRenders.Count;neuralDeploymentCases=@($cases | Where-Object neural).Count;checks=@('release hashes','Windows PowerShell frontend','self-contained install','repeat install/update','installed CLI','actual WebView2 interaction and native bridge checks','Pimax and Sboys combined apply, apply over, back to stock DCS','optional signed NR hash and tuning deployment','installed launch contract without executing DCS','changed external runtime rejection','tampered focus adapter rejection','owned-file uninstall','unowned-file retention')}
+$result=@{passed=$true;fixtureRoot=$fixtureRoot;csharpSuite=$suite;commit=$(try{"$(& git -C $workspaceRoot rev-parse HEAD 2>$null)".Trim()}catch{$null});previousReleaseUpgradeChecked=$upgradeChecked;latestPublishedUpgradeChecked=$latestUpgradeChecked;latestPublished=$latestPublished;setupChecked=$true;archives=$archives;pilotSettingsUnchanged=@($pilot.unchanged);pilotSettingsChangedWhileDcsRan=@($pilot.changed);webViewChecks=$guiChecks.count;webViewRenders=$guiRenders.Count;neuralDeploymentCases=@($cases | Where-Object neural).Count;checks=@('release hashes','Windows PowerShell frontend','self-contained install','repeat install/update','update from the latest published release with its state, then back to stock DCS','installed CLI','actual WebView2 interaction and native bridge checks','Pimax and Sboys combined apply, apply over, back to stock DCS','optional signed NR hash and tuning deployment','installed launch contract without executing DCS','changed external runtime rejection','tampered focus adapter rejection','owned-file uninstall','unowned-file retention')}
 $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $fixtureRoot 'result.json') -Encoding utf8
 # Every check passed: with -Publish, the hashes of the files tested are recorded for scripts/upload-release.ps1.
 if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested -SuiteResult $suiteResult }

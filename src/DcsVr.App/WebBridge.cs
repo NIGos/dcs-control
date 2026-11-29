@@ -807,7 +807,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // A damaged record: only DCS Control's own files went, and the page says what could not be put back.
                     if (damagedRecord) { _status = restored.Complete ? "Back to stock DCS: DCS Control's own files are removed. Check DCS's settings: the damaged record could not say what they were before." : "Back to stock DCS could not finish with the damaged record."; _report = string.Join("\n", restored.Conflicts); break; }
                     _status = restored.Complete ? "Back to stock DCS: every file and setting DCS Control changed is back to its original. DCS runs as if the app had never been used." : "Some original files could not be restored; they are still listed on the Stock DCS page.";
-                    _report = restored.Complete ? "Every file DCS Control changed is back to its original; owned DCS settings in options.lua were set back, your other edits kept." : string.Join("\n", restored.Conflicts); break;
+                    // A complete result can still say something (an OpenXR layer folder that could not be removed).
+                    _report = restored.Complete ? string.Join("\n", ["Every file DCS Control changed is back to its original; owned DCS settings in options.lua were set back, your other edits kept.", .. restored.Conflicts]) : string.Join("\n", restored.Conflicts); break;
                 case "dlssFocus":
                     // Read-only: why DLSS 5 did or did not reach the focus area in the last session (Cheeky's log).
                     var focusFallback = _dcs ?? _inventory.DcsExecutable;

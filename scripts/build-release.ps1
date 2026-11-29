@@ -6,9 +6,11 @@
 # setup and the ZIP are then left unsigned, also when the signing key is here, so DCS Control's updater never installs
 # them and they cannot be published by mistake. It cannot be combined with -Sign.
 # -AllowDirty: with -Sign, build although the working tree has uncommitted changes or untracked files (see below).
+# -NoRestore: kept for old command lines; it does nothing (the ReadyToRun publish needs its own restore, see below).
 param([switch]$NoRestore, [switch]$Sign, [switch]$LocalOnly, [switch]$AllowDirty)
 $ErrorActionPreference = 'Stop'
 if ($LocalOnly -and $Sign) { throw '-LocalOnly and -Sign cannot be used together: a local-only package is never signed or published.' }
+if ($NoRestore) { Write-Warning '-NoRestore does nothing: the ReadyToRun publish restores its own packs (from .cache/nuget).' }
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 # A release to publish is built from a clean tree, at the commit that is then tagged: the committed sources are the
 # sources of the binaries, and the sources ZIP can be made from them. With -Sign, uncommitted changes or untracked
@@ -123,8 +125,10 @@ Copy-Item -LiteralPath $launcher -Destination (Join-Path $releaseRoot 'DcsContro
 foreach ($project in @('src/DcsVr.App','src/DcsVr.Cli')) {
     # ReadyToRun: the app's own assemblies are precompiled too (the runtime's already are), so the app and the CPU Boost
     # helper start without JIT-compiling them; about 4 MB more (checked 2026-11-29: 137 -> 141 MB for both projects).
+    # The publish always restores: ReadyToRun needs the win-x64 runtime and crossgen packs in the assets file, and a
+    # --no-restore publish after a plain restore fails with NETSDK1094 (-NoRestore is accepted and does nothing; with
+    # every package in .cache/nuget the restore needs no network).
     $publishOptions = @('-c','Release','-r','win-x64','--self-contained','true','-o',$payloadRoot,'-p:DebugType=None','-p:DebugSymbols=false','-p:PublishReadyToRun=true','--nologo')
-    if ($NoRestore) { $publishOptions += '--no-restore' }
     & $dotnet publish (Join-Path $workspaceRoot $project) @publishOptions
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
 }
@@ -390,7 +394,13 @@ $added = foreach ($sha in Get-ChildItem -LiteralPath $componentsRoot -Recurse -F
 }
 if ($added) {
     [IO.File]::WriteAllText($knownList, $knownText.TrimEnd("`r", "`n") + "`n" + (($added) -join "`n") + "`n")
-    Write-Warning "$(@($added).Count) new component hash(es) added to src/DcsVr.Core/KnownComponents.txt: commit them with this release."
+    # A release to publish is built at the commit that is tagged, and these lines belong in it: written now (the record
+    # step), a signed build stops here, before the ZIP, the setup and the signatures. Commit the file, then build with
+    # -Sign again; that build finds every hash known and goes on. A build without -Sign records them and goes on.
+    if ($Sign) {
+        throw "$(@($added).Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file, then build with -Sign again (nothing was packaged or signed)."
+    }
+    Write-Warning "$(@($added).Count) new component hash(es) added to src/DcsVr.Core/KnownComponents.txt: commit them before the signed build (build-release.ps1 -Sign refuses until they are committed)."
 }
 $releaseZip = $releaseRoot + '.zip'
 if (Test-Path -LiteralPath $releaseZip) { Remove-Item -LiteralPath $releaseZip }

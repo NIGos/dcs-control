@@ -90,8 +90,13 @@ the first one's file. The rig's scripts read it (`tools\rig`).
 - A release to publish is built with `scripts/build-release.ps1 -Sign` from a clean tree, at the commit that is then
   tagged. The script refuses a tree with uncommitted or untracked files (`-AllowDirty` overrides it, for a build that
   is not published) and writes the commit into `release-manifest.json`.
-- If the build adds lines to `src/DcsVr.Core/KnownComponents.txt`, commit them before the sources ZIP is made and
-  tag that commit.
+- New component hashes go into `src/DcsVr.Core/KnownComponents.txt` before the signed build, in this order: (1) build
+  (`scripts/build-release.ps1`, or `-Sign` itself) and it records the new lines; (2) commit the file; (3) build with
+  `-Sign` again, and tag that commit. When the file would gain lines, `build-release.ps1 -Sign` stops before packaging
+  (no ZIP, setup or signature) after writing them, so a signed package is never built from a commit that lacks them. A
+  build without `-Sign` writes them and goes on.
+- `-NoRestore` does nothing: the ReadyToRun publish restores its own runtime packs (`--no-restore` gave NETSDK1094).
+  With every package in `.cache\nuget` that restore needs no network.
 - The components (Quad Views, OFXR, Cheeky) are not rebuilt by a release: it takes them as built and refuses one
   that is older than its inputs (`scripts/build-stamp.ps1` lists the inputs of each). An edit to one of those files,
   a comment included, means a rebuild of that component and its tests.
@@ -105,9 +110,13 @@ the first one's file. The rig's scripts read it (`tools\rig`).
   exactly these files: that run records their hashes, the commit and the C# suite's result in
   `DcsControl-<version>-release-test.json`, and a file rebuilt, re-signed or changed since then (or a missing
   signature), a dirty or different commit, or a failed test stops the upload. It also refuses a tag other than
-  `v<version>`, release notes of another version, a version not newer than the latest published release, a release
-  that already has files (`-Replace` replaces them), and a version without a passing release flight matrix run
-  (`-MatrixResults` names one; `-MatrixWaiver "<why>"` uploads without and says so). `-CheckOnly` runs only the checks.
+  `v<version>`, a tag missing both here and on origin or pointing elsewhere in either place, release notes of another
+  version, a version not newer than the latest published release, a release that already has files (`-Replace`
+  replaces them and deletes the ones not published here; on a release already published it also needs
+  `-ReplacePublished`), and a version whose newest complete release flight matrix run did not pass or flew another
+  build's `DcsVr.Core.dll` (`-MatrixResults` names a run or a folder of runs; `-MatrixWaiver "<why>"` uploads anyway
+  and says so). `-CheckOnly` runs only the checks.
+- Create the GitHub release as a draft, upload into it, check it, then publish it on GitHub: the script never publishes.
 - After the upload, submit the setup and the ZIP to Microsoft's false-positive portal
   (<https://www.microsoft.com/en-us/wdsi/filesubmission>, "Software developer", "Incorrectly detected as malware"), so
   Defender stops flagging the new version (GitHub #42). Do it for every release.
