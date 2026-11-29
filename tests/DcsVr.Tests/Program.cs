@@ -2723,6 +2723,31 @@ Test("Pupil shift takes over DCS's custom IPD (same value, applied by the layer)
     var folder = Path.Combine(root, "pupil-ipd/status"); Make("pupil-ipd/status/" + PupilShiftStatus.LayerDll, "layer");
     Make("pupil-ipd/status/" + PupilShiftStatus.LogName, "10:00:02.000 stats: frames=90 shifted=90 restored=360 gaze x[-1.0..1.0] y[0.0..0.0] deg, max shift 0.20 mm; runtime left eye vs head x[-32.77..-32.77] z[0.00..0.00] mm; cant 6.1 deg, runtime IPD 65.5 mm, rendered IPD 64.0 mm\n");
     Require(PupilShiftStatus.Read(folder, false).Last is { CantDeg: 6.1, RuntimeIpdMm: 65.5, RenderedIpdMm: 64.0 });
+    // Blind-spot audit C6: a DCS started while an earlier one still held PupilShift.log writes PupilShift.<pid>.log; the
+    // newest of them is this session's.
+    var pidLog = Make("pupil-ipd/status/PupilShift.4242.log", "10:00:03.000 stats: frames=90 shifted=90 restored=360 gaze x[-1.0..1.0] y[0.0..0.0] deg, max shift 0.20 mm; runtime left eye vs head x[-32.77..-32.77] z[0.00..0.00] mm; cant 3.0 deg, runtime IPD 63.0 mm, rendered IPD 63.0 mm\n");
+    Make("pupil-ipd/status/PupilShift.old.log", "not a pid log");
+    File.SetLastWriteTimeUtc(Path.Combine(folder, PupilShiftStatus.LogName), DateTime.UtcNow.AddMinutes(-5));
+    File.SetLastWriteTimeUtc(Path.Combine(folder, "PupilShift.old.log"), DateTime.UtcNow.AddMinutes(1));
+    Require(Path.GetFullPath(PupilShiftStatus.LogFile(folder)) == Path.GetFullPath(pidLog) && PupilShiftStatus.Read(folder, false).Last is { CantDeg: 3.0, RuntimeIpdMm: 63.0 }, "the newer PupilShift.<pid>.log is read");
+    File.SetLastWriteTimeUtc(pidLog, DateTime.UtcNow.AddMinutes(-10));
+    Require(Path.GetFullPath(PupilShiftStatus.LogFile(folder)) == Path.GetFullPath(Path.Combine(folder, PupilShiftStatus.LogName)), "an older pid log is not");
+    Require(PupilShiftStatus.LogFile(Path.Combine(root, "pupil-ipd/missing")) == Path.Combine(root, "pupil-ipd/missing", PupilShiftStatus.LogName), "no folder: the usual name");
+});
+Test("Cheeky's per-process startup logs in TEMP are pruned to the newest ten (blind-spot audit C7)", () =>
+{
+    var temp = Path.Combine(root, "cheeky-temp");
+    Directory.CreateDirectory(temp);
+    for (var i = 0; i < 14; i++) Make($"cheeky-temp/CheekyOpenXR-{1000 + i}-{133000000000000000L + i * 1000}.log", "x");
+    Make("cheeky-temp/CheekyOpenXR-startup.log", "not a process log");
+    Make("cheeky-temp/CheekyFoveatedDLSS_crash.log", "rolled by Cheeky itself");
+    Make("cheeky-temp/other.log", "x");
+    using (var held = new FileStream(Path.Combine(temp, "CheekyOpenXR-1000-133000000000000000.log"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        Require(CheekyTempLogs.Prune(temp) == 3, "the four oldest go, but one in use stays");
+    var left = Directory.EnumerateFiles(temp).Select(Path.GetFileName).ToArray();
+    Require(left.Length == 14 && left.Contains("CheekyOpenXR-1000-133000000000000000.log") && left.Contains("CheekyOpenXR-1013-133000000000013000.log") &&
+        !left.Contains("CheekyOpenXR-1001-133000000000001000.log") && left.Contains("CheekyOpenXR-startup.log") && left.Contains("CheekyFoveatedDLSS_crash.log") && left.Contains("other.log"), string.Join(",", left));
+    Require(CheekyTempLogs.Prune(temp) == 1 && CheekyTempLogs.Prune(Path.Combine(root, "cheeky-temp-missing")) == 0, "once free it goes; a missing folder is no error");
 });
 Test("Depth boost deploys the pupil shift layer on its own, with its section, its switch and DCS's custom IPD taken over", () =>
 {
@@ -6659,9 +6684,10 @@ Test("Every value the profile checks accept is written inside the range its comp
             if (m.Groups[2].Value == "clamp" && args.Length == 3 && Bound(args[1]) is { } lo && Bound(args[2]) is { } hi) Range("QuadViews\t\t" + m.Groups[1].Value, lo, hi);
             else if (m.Groups[2].Value == "max" && args.Length == 2 && Bound(args[0]) is { } min) Range("QuadViews\t\t" + m.Groups[1].Value, min, double.MaxValue);
         }
-    // The pupil shift layer: std::clamp(ini_float(L"Key", default, path[, L"Section"]), lo, hi).
-    if (Read("native/pupil_shift/pupil_shift_layer.cpp") is { } pupil)
-        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(pupil, @"std::clamp\(ini_float\(L""(\w+)"",\s*[^,()]+,\s*path(?:,\s*L""(\w+)"")?\),\s*([-\d.]+f?),\s*([-\d.]+f?)\)"))
+    // The pupil shift layer: std::clamp(ini_float(L"Key", default, path[, L"Section"]), lo, hi), and in the settings it
+    // parses off the frame thread (settings_io.hpp) std::clamp(ini_float(get, L"Key", default[, L"Section"]), lo, hi).
+    foreach (var pupil in new[] { Read("native/pupil_shift/pupil_shift_layer.cpp"), Read("native/pupil_shift/settings_io.hpp") }.OfType<string>())
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(pupil, @"std::clamp\(ini_float\((?:get,\s*)?L""(\w+)"",\s*[^,()]+(?:,\s*path)?(?:,\s*L""(\w+)"")?\),\s*([-\d.]+f?),\s*([-\d.]+f?)\)"))
             if (Bound(m.Groups[3].Value) is { } lo && Bound(m.Groups[4].Value) is { } hi) Range("PupilShift\t" + (m.Groups[2].Success ? m.Groups[2].Value : "PupilShift") + "\t" + m.Groups[1].Value, lo, hi);
     // Visual realism in the engine module: the key read into a field, then the field clamped (color_grade.h SanitizeMode,
     // vrfx.h Sanitize).

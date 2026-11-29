@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 mod zlib_opt;
@@ -1125,7 +1125,6 @@ struct Config {
 
 struct HookState {
     mode: CullMode,
-    max_hz: i64,
     log_interval_sec: i64,
     log_path: PathBuf,
     addrs: Option<ResolvedAddrs>,
@@ -1140,10 +1139,8 @@ struct HookState {
     zlib_installed: bool,
     qpc_freq: i64,
     window_start_qpc: i64,
-    last_exec_qpc: i64,
-    calls_exec: u64,
-    calls_skip: u64,
-    total_qpc: u64,
+    /// The sound counters at the last log line (they only grow; a line reports the difference).
+    seen: SndCounters,
 }
 
 unsafe impl Send for HookState {}
@@ -1162,8 +1159,73 @@ static DLL_PINNED: AtomicBool = AtomicBool::new(false);
 static INIT_CALLS: AtomicU64 = AtomicU64::new(0);
 /// Number of `DcsCpuOpt_Shutdown` calls seen in this process (one per Lua state close / guard GC).
 static LUA_CLOSE_CALLS: AtomicU64 = AtomicU64::new(0);
-static mut SRC_EXEC_COUNT: u64 = 0;
-static mut SRC_CULL_COUNT: u64 = 0;
+// Blind-spot audit 2026-11-29 B2: the SND_process hook takes no lock and writes no file. Its counters are atomics
+// written by the one thread that runs SND_process (plain loads and stores, no locked instruction) and only ever grow;
+// DcsCpuOpt_Tick (DCS's Lua thread, once a second) writes the periodic line from their differences.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct SndCounters {
+    exec: u64,
+    skip: u64,
+    total_qpc: u64,
+    src_exec: u64,
+    src_cull: u64,
+}
+static SND_CALLS_EXEC: AtomicU64 = AtomicU64::new(0);
+static SND_CALLS_SKIP: AtomicU64 = AtomicU64::new(0);
+static SND_TOTAL_QPC: AtomicU64 = AtomicU64::new(0);
+static SRC_EXEC_COUNT: AtomicU64 = AtomicU64::new(0);
+static SRC_CULL_COUNT: AtomicU64 = AtomicU64::new(0);
+/// Cull60: the shortest time between two SND_process runs (QPC ticks); 0 = every call runs.
+static SND_MIN_DT_QPC: AtomicI64 = AtomicI64::new(0);
+static SND_LAST_EXEC_QPC: AtomicI64 = AtomicI64::new(0);
+
+/// One counter step from its only writer thread (no read-modify-write instruction needed).
+#[inline]
+fn bump(counter: &AtomicU64, n: u64) {
+    counter.store(counter.load(Ordering::Relaxed).wrapping_add(n), Ordering::Relaxed);
+}
+
+fn snd_counters() -> SndCounters {
+    SndCounters {
+        exec: SND_CALLS_EXEC.load(Ordering::Relaxed),
+        skip: SND_CALLS_SKIP.load(Ordering::Relaxed),
+        total_qpc: SND_TOTAL_QPC.load(Ordering::Relaxed),
+        src_exec: SRC_EXEC_COUNT.load(Ordering::Relaxed),
+        src_cull: SRC_CULL_COUNT.load(Ordering::Relaxed),
+    }
+}
+
+impl SndCounters {
+    fn since(self, before: SndCounters) -> SndCounters {
+        SndCounters {
+            exec: self.exec.wrapping_sub(before.exec),
+            skip: self.skip.wrapping_sub(before.skip),
+            total_qpc: self.total_qpc.wrapping_sub(before.total_qpc),
+            src_exec: self.src_exec.wrapping_sub(before.src_exec),
+            src_cull: self.src_cull.wrapping_sub(before.src_cull),
+        }
+    }
+}
+
+/// Cull60's rate cap at a call: true = skip this call (counted). No lock, no allocation.
+fn snd_gate(now: i64) -> bool {
+    let min_dt = SND_MIN_DT_QPC.load(Ordering::Relaxed);
+    if min_dt <= 0 {
+        return false;
+    }
+    if now - SND_LAST_EXEC_QPC.load(Ordering::Relaxed) < min_dt {
+        bump(&SND_CALLS_SKIP, 1);
+        return true;
+    }
+    SND_LAST_EXEC_QPC.store(now, Ordering::Relaxed);
+    false
+}
+
+/// A run of SND_process: counted with its duration.
+fn snd_account(dt_qpc: u64) {
+    bump(&SND_CALLS_EXEC, 1);
+    bump(&SND_TOTAL_QPC, dt_qpc);
+}
 static mut CACHED_FRAME: i32 = 0;
 static mut CULL_MASK: i32 = 15;
 static mut SAFE_MARGIN_M: f64 = 2000.0;
@@ -1370,27 +1432,24 @@ unsafe fn sample_engine_counts(addrs: &ResolvedAddrs) -> (i32, i32, i32, i32, us
 }
 
 fn flush_window(st: &mut HookState, now_qpc: i64, reason: &str) {
+    let now_counters = snd_counters();
+    let d = now_counters.since(st.seen);
+    st.seen = now_counters;
     let elapsed_s = (now_qpc - st.window_start_qpc) as f64 / st.qpc_freq as f64;
-    let total_ms = (st.total_qpc as f64 * 1000.0) / st.qpc_freq as f64;
+    let total_ms = (d.total_qpc as f64 * 1000.0) / st.qpc_freq as f64;
     let pct_core = if elapsed_s > 0.0 {
         (total_ms / (elapsed_s * 1000.0)) * 100.0
     } else {
         0.0
     };
-    let mean_us = if st.calls_exec > 0 {
-        (total_ms * 1000.0) / st.calls_exec as f64
+    let mean_us = if d.exec > 0 {
+        (total_ms * 1000.0) / d.exec as f64
     } else {
         0.0
     };
     let (snd_state, ctx_count, active_voices, sorted_voices, total_sources) =
         st.addrs.as_ref().map(|addrs| unsafe { sample_engine_counts(addrs) }).unwrap_or((-1, -1, -1, -1, 0));
-    let (src_exec, src_cull) = unsafe {
-        let e = SRC_EXEC_COUNT;
-        let c = SRC_CULL_COUNT;
-        SRC_EXEC_COUNT = 0;
-        SRC_CULL_COUNT = 0;
-        (e, c)
-    };
+    let (src_exec, src_cull) = (d.src_exec, d.src_cull);
     let cull_pct = if src_exec + src_cull > 0 {
         (src_cull as f64 * 100.0) / ((src_exec + src_cull) as f64)
     } else {
@@ -1457,8 +1516,8 @@ fn flush_window(st: &mut HookState, now_qpc: i64, reason: &str) {
         reason,
         st.mode.as_str(),
         elapsed_s,
-        st.calls_exec,
-        st.calls_skip,
+        d.exec,
+        d.skip,
         pct_core,
         mean_us,
         snd_state,
@@ -1474,9 +1533,6 @@ fn flush_window(st: &mut HookState, now_qpc: i64, reason: &str) {
     append_log(&st.log_path, &line);
 
     st.window_start_qpc = now_qpc;
-    st.calls_exec = 0;
-    st.calls_skip = 0;
-    st.total_qpc = 0;
 }
 
 extern "C" fn hook_update_source(src: *mut u8) {
@@ -1519,13 +1575,13 @@ extern "C" fn hook_update_source(src: *mut u8) {
                         let dz = sz - lz;
                         let safe_r = (max_r * 4.0).max(500.0) + SAFE_MARGIN_M;
                         if dx * dx + dz * dz > safe_r * safe_r {
-                            SRC_CULL_COUNT += 1;
+                            bump(&SRC_CULL_COUNT, 1);
                             return;
                         }
                     }
                 }
             }
-            SRC_EXEC_COUNT += 1;
+            bump(&SRC_EXEC_COUNT, 1);
         }
     }
 
@@ -1543,31 +1599,9 @@ extern "C" fn hook_snd_process() {
         return;
     }
 
-    let mut do_skip = false;
-    let now_before = qpc_now();
-
-    if let Ok(mut guard) = STATE.lock() {
-        if let Some(st) = guard.as_mut() {
-            if st.mode == CullMode::Cull60 {
-                let min_dt = st.qpc_freq / st.max_hz;
-                if now_before - st.last_exec_qpc < min_dt {
-                    do_skip = true;
-                } else {
-                    st.last_exec_qpc = now_before;
-                }
-            }
-            if do_skip {
-                st.calls_skip += 1;
-                if st.log_interval_sec > 0
-                    && (now_before - st.window_start_qpc) >= st.qpc_freq * st.log_interval_sec
-                {
-                    flush_window(st, now_before, "interval");
-                }
-            }
-        }
-    }
-
-    if do_skip {
+    // No lock and no file here (blind-spot audit B2): the rate cap and the counters are atomics; the log line is
+    // written by DcsCpuOpt_Tick.
+    if snd_gate(qpc_now()) {
         return;
     }
 
@@ -1583,19 +1617,7 @@ extern "C" fn hook_snd_process() {
     orig();
     let t1 = qpc_now();
     IN_SND_PROCESS.store(false, Ordering::Relaxed);
-    let dt = (t1 - t0).max(0) as u64;
-
-    if let Ok(mut guard) = STATE.lock() {
-        if let Some(st) = guard.as_mut() {
-            st.calls_exec += 1;
-            st.total_qpc += dt;
-            if st.log_interval_sec > 0
-                && (t1 - st.window_start_qpc) >= st.qpc_freq * st.log_interval_sec
-            {
-                flush_window(st, t1, "interval");
-            }
-        }
-    }
+    snd_account((t1 - t0).max(0) as u64);
 }
 
 unsafe fn patch_inline<const N: usize>(
@@ -1791,7 +1813,6 @@ fn install_hook() -> Result<String, String> {
         let mut guard = STATE.lock().unwrap();
         *guard = Some(HookState {
             mode: cfg.mode,
-            max_hz: cfg.max_hz,
             log_interval_sec: cfg.log_interval_sec,
             log_path: cfg.log_path.clone(),
             addrs,
@@ -1806,12 +1827,13 @@ fn install_hook() -> Result<String, String> {
             zlib_installed,
             qpc_freq: qpc_freq(),
             window_start_qpc: now,
-            last_exec_qpc: 0,
-            calls_exec: 0,
-            calls_skip: 0,
-            total_qpc: 0,
+            seen: snd_counters(),
         });
     }
+    SND_MIN_DT_QPC.store(
+        if cfg.mode == CullMode::Cull60 { qpc_freq() / cfg.max_hz.max(1) } else { 0 },
+        Ordering::Relaxed,
+    );
     HOOK_ACTIVE.store(true, Ordering::Release);
 
     let msg = format!(
@@ -1907,9 +1929,8 @@ pub extern "C" fn DcsCpuOpt_Tick(_lua_state: *mut c_void) -> i32 {
                     append_log(&st.log_path, &format!("event=zlib_init {}", msg));
                 }
             }
-            if st.addrs.is_none() && st.log_interval_sec > 0
-                && (t1 - st.window_start_qpc) >= st.qpc_freq * st.log_interval_sec
-            {
+            // The periodic line, with or without the sound hook (B2: never from inside SND_process any more).
+            if st.log_interval_sec > 0 && (t1 - st.window_start_qpc) >= st.qpc_freq * st.log_interval_sec {
                 flush_window(st, t1, "interval");
             }
         }
@@ -1973,6 +1994,41 @@ fn test_dcs_file(test: &str, name: &str) -> Option<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    // Blind-spot audit B2: the SND_process hook's gate and counters never wait on STATE (held here by "Tick" writing
+    // its line), and the periodic line reports the counters' differences.
+    #[test]
+    fn snd_hook_takes_no_lock_and_tick_reports_differences() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let saved = super::SND_MIN_DT_QPC.load(super::Ordering::Relaxed);
+        super::SND_MIN_DT_QPC.store(1000, super::Ordering::Relaxed);
+        super::SND_LAST_EXEC_QPC.store(0, super::Ordering::Relaxed);
+        let before = super::snd_counters();
+        let held = super::STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            // The sound thread: run at 10_000, skip 10_500, run 11_000, skip 11_999.
+            let r = [super::snd_gate(10_000), super::snd_gate(10_500), super::snd_gate(11_000), super::snd_gate(11_999)];
+            super::snd_account(30);
+            super::snd_account(40);
+            super::bump(&super::SRC_EXEC_COUNT, 5);
+            super::bump(&super::SRC_CULL_COUNT, 3);
+            let _ = tx.send(r);
+        });
+        let r = rx.recv_timeout(Duration::from_secs(5)).expect("the SND_process path waited on STATE");
+        drop(held);
+        assert_eq!(r, [false, true, false, true], "Cull60 gate: one run per min_dt");
+        let d = super::snd_counters().since(before);
+        assert_eq!(d, super::SndCounters { exec: 2, skip: 2, total_qpc: 70, src_exec: 5, src_cull: 3 });
+        // Wrapping differences stay right across a counter wrap.
+        let a = super::SndCounters { exec: u64::MAX, ..Default::default() };
+        let b = super::SndCounters { exec: 1, ..Default::default() };
+        assert_eq!(b.since(a).exec, 2);
+        super::SND_MIN_DT_QPC.store(0, super::Ordering::Relaxed);
+        assert!(!super::snd_gate(1) && !super::snd_gate(2), "no rate cap: every call runs");
+        super::SND_MIN_DT_QPC.store(saved, super::Ordering::Relaxed);
+    }
+
     #[test]
     fn refusal_reasons_name_the_thread_and_status_only_where_they_apply() {
         assert_eq!(super::refusal_text(4, 1234, 5), "thread suspension failed, thread_id=1234, status=0x00000005");

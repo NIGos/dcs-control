@@ -25,17 +25,29 @@ namespace {
 std::wstring g_dir;
 std::mutex g_logMutex;
 FILE* g_log = nullptr;
+// Blind-spot audit C5: DcsQvCull.log stops at about 32 MB in one session, with one "log capped" line, so a runaway
+// logger cannot fill the disk (Cheeky rolls its log at 8 MB). Under g_logMutex; reset when a log is opened.
+size_t g_logCapBytes = size_t{32} << 20;
+size_t g_logBytes = 0;
+bool g_logCapped = false;
 
 // R90: st = the time to stamp (the payload's asynchronous log path takes it when the line is logged); nullptr = now.
 void LogLineAt(const char* line, const SYSTEMTIME* at) {
   std::lock_guard<std::mutex> lock(g_logMutex);
-  if (!g_log) return;
+  if (!g_log || g_logCapped) return;
   SYSTEMTIME st;
   if (at)
     st = *at;
   else
     GetLocalTime(&st);
-  fprintf(g_log, "%02d:%02d:%02d.%03d %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, line);
+  const int n = fprintf(g_log, "%02d:%02d:%02d.%03d %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, line);
+  if (n > 0) g_logBytes += static_cast<size_t>(n);
+  if (g_logBytes >= g_logCapBytes) {
+    g_logCapped = true;
+    fprintf(g_log, "%02d:%02d:%02d.%03d loader: log capped at %zu MB: no more lines this session (DCS Control's log "
+            "limit; the next DCS start writes a new log)\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+            g_logCapBytes >> 20);
+  }
   fflush(g_log);
 }
 
@@ -580,6 +592,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     KeepPreviousLog(g_dir);
     std::wstring logPath;
     g_log = OpenLog(g_dir, &logPath);
+    g_logBytes = 0;
+    g_logCapped = false;
     g_api = DcsQvLoaderApi{kDcsQvLoaderApiVersion, &ApiPatch, &ApiOriginal, &ApiRestore, &LogLine, nullptr};
     static std::wstring dirCopy = g_dir;
     g_api.dir = dirCopy.c_str();

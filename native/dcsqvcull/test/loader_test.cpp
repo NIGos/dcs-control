@@ -136,6 +136,28 @@ int main() {
     Check(DoneWithVersion(kLoadOk, &retries) && retries == 0, "R62 loader: a load ends the version's retries");
   }
 
+  // Blind-spot audit C5: the session's log stops at the cap, with one "log capped" line; nothing after it.
+  {
+    const size_t capSave = g_logCapBytes;
+    g_logCapBytes = 1000;
+    g_logBytes = 0;
+    g_logCapped = false;
+    const std::string capped = Logged(g_dir, [&] {
+      for (int i = 0; i < 200; ++i) Logf("cap test line %03d", i);
+    });
+    size_t count = 0;
+    for (size_t at = capped.find("log capped"); at != std::string::npos; at = capped.find("log capped", at + 1)) ++count;
+    const size_t mark = capped.find("loader: log capped at");
+    Check(count == 1 && mark != std::string::npos && capped.find("cap test line", mark) == std::string::npos &&
+              capped.find("cap test line 000") != std::string::npos && capped.size() < 1000 + 200,
+          "C5 loader log: stops at the cap with one 'log capped' line");
+    g_logCapBytes = capSave;
+    g_logBytes = 0;
+    g_logCapped = false;
+    const std::string after = Logged(g_dir, [&] { Logf("cap test after reset"); });
+    Check(after.find("cap test after reset") != std::string::npos, "C5 loader log: a new log (reset) writes again");
+  }
+
   // R62 d3-dev-reload-stale-timestamp: the load waits for an unchanged write time and keeps the settled one.
   {
     const std::wstring f = g_dir + L"settle.dll";

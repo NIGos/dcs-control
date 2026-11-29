@@ -20,11 +20,27 @@ local function native(name)
   if okL and type(f) == 'function' then return f end
   return nil
 end
+-- A file at this path? lfs.attributes, else io.open: DCS's io.open takes the UTF-8 path to UTF-16 (proven offline on its
+-- lua.dll), so a Saved Games path with letters outside ASCII is found either way (blind-spot audit C2).
+local function isFile(p)
+  if type(lfs.attributes) == 'function' then
+    local okA, mode = pcall(lfs.attributes, p, 'mode')
+    if okA and mode == 'file' then return true end
+  end
+  if io and type(io.open) == 'function' then
+    local okO, h = pcall(io.open, p, 'rb')
+    if okO and h then
+      pcall(function() h:close() end)
+      return true
+    end
+  end
+  return false
+end
 local cpuOptTick
 local cpuOptDll = lfs.writedir() .. [[Scripts\DcsQvCull\cpu-opt\dcs_cpu_opt.dll]]
-if ok and type(lfs.attributes) == 'function' and lfs.attributes(cpuOptDll, 'mode') == 'file' then
+if ok and isFile(cpuOptDll) then
   local standalone = lfs.writedir() .. [[Scripts\Hooks\DcsCpuOpt.lua]]
-  if lfs.attributes(standalone, 'mode') == 'file' then
+  if isFile(standalone) then
     log.write('DcsQvCull', log.WARNING, 'Experimental CPU optimizations skipped because the standalone DCS CPU Opt hook is installed.')
   else
     local cpuOk, cpuErr = pcall(function()
