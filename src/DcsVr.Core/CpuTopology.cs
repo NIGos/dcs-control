@@ -29,6 +29,12 @@ public sealed partial record CpuTopology(
     /// topologies in tests). CPU Boost gives DCS this mask, never one built from the log's highest CPU index.</summary>
     public ulong AllCpusMask { get; init; }
 
+    /// <summary>The CPU has more than one kind of core (Intel performance and efficiency cores: different efficiency
+    /// classes), so the cores outside DCS's render set are slower ones. False on a CPU whose cores differ only in
+    /// performance rank (AMD, also a dual-CCD X3D: "all CPU cores have the same efficiency class"). Null when dcs.log
+    /// did not say; <see cref="Detect"/> then asks Windows.</summary>
+    public bool? MixedCoreTypes { get; init; }
+
     /// <summary>True when there is a usable ranking: without one, CPU Boost moves nothing by affinity.</summary>
     public bool HasRanking => Source != CoreRankingSource.None && RenderCores.Count > 0 && BackgroundCores.Count > 0;
 
@@ -41,7 +47,12 @@ public sealed partial record CpuTopology(
     public static CpuTopology Detect(string? dcsLogPath = null)
     {
         var system = ReadSystemAffinity();
-        return LimitToSystem(DetectUnlimited(dcsLogPath), system.Groups, system.Mask, Environment.ProcessorCount);
+        var topology = DetectUnlimited(dcsLogPath);
+        // dcs.log did not say whether the cores are of one kind: Windows' CPU sets do (efficiency classes).
+        if (topology.MixedCoreTypes is null)
+            try { topology = topology with { MixedCoreTypes = ReadCpuSets().Select(s => s.EfficiencyClass).Distinct().Count() > 1 }; }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or OutOfMemoryException) { }
+        return LimitToSystem(topology, system.Groups, system.Mask, Environment.ProcessorCount);
     }
 
     static CpuTopology DetectUnlimited(string? dcsLogPath)
@@ -99,6 +110,17 @@ public sealed partial record CpuTopology(
     private static partial Regex PerformanceClassLine();
     [GeneratedRegex(@"(common|render|IO|unavailable) cores: \{([\d, ]*)\}", RegexOptions.IgnoreCase)]
     private static partial Regex CoreSetLine();
+    // "all CPU cores have the same efficiency class 0" (AMD); a CPU with two kinds of cores says they differ, as it does
+    // for performance classes ("CPU cores have different performance classes: [0-6]"), or lists its efficiency classes.
+    [GeneratedRegex(@"same efficiency class", RegexOptions.IgnoreCase)] private static partial Regex SameEfficiencyLine();
+    [GeneratedRegex(@"different efficiency classes", RegexOptions.IgnoreCase)] private static partial Regex DifferentEfficiencyLine();
+    [GeneratedRegex(@"efficiency class (\d+): \{", RegexOptions.IgnoreCase)] private static partial Regex EfficiencyClassLine();
+
+    /// <summary>What a dcs.log CPU block says about the kinds of cores: true for two or more efficiency classes, false
+    /// for one, null when it does not say.</summary>
+    internal static bool? MixedFromLog(string text) =>
+        DifferentEfficiencyLine().IsMatch(text) || EfficiencyClassLine().Matches(text).Select(m => m.Groups[1].Value).Distinct().Count() > 1 ? true
+        : SameEfficiencyLine().IsMatch(text) ? false : null;
 
     static IReadOnlyList<int> ParseSet(string body) =>
         body.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -144,7 +166,7 @@ public sealed partial record CpuTopology(
         var vrRuntime = common.Count > 0 ? common : all.Where(c => !render.Contains(c)).ToArray();
         return new CpuTopology(CoreRankingSource.DcsLog,
             $"DCS classified {render.Count} render and {vrRuntime.Count} common logical CPUs across {classes.Count} performance classes",
-            logicalCount, render, vrRuntime, background);
+            logicalCount, render, vrRuntime, background) { MixedCoreTypes = MixedFromLog(text) };
     }
 
     /// <summary>Restricts a ranking to what affinity masks can express on this PC. Several processor groups (or more
@@ -209,7 +231,7 @@ public sealed partial record CpuTopology(
             var vrRuntime = all.Where(c => !render.Contains(c)).OrderBy(v => v).ToArray();
             return new CpuTopology(CoreRankingSource.Windows,
                 $"Windows reports {byEfficiency.Length} scheduling classes; {render.Length} performance CPUs reserved for DCS",
-                logicalCount, render, vrRuntime, background);
+                logicalCount, render, vrRuntime, background) { MixedCoreTypes = true };
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or OutOfMemoryException)
         {

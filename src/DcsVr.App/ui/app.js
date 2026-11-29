@@ -347,6 +347,13 @@ function featureNotes(p) {
   // The app keeps a verified copy of the runtime file, so it is asked for only when there is neither that copy nor a file of the profile's own.
   if (p.neuralRendering && !p.neuralRuntimePath && !state?.savedRuntime) notes.dlss.push(['needs','Runtime file missing.','neuralRuntimePath','Select file']);
   if ((p.cpuBoost && p.boostElevated) || (p.pauseTobiiDesktop && !p.desktop && !vdRoute(p))) notes.boost.push(['info','Asks for administrator rights (UAC) at launch.']);
+  // A card with 16 GB or less (C# VramAdvice): the lighter choice, here and in Guided setup. Nothing on larger cards.
+  const gb = state?.gpu?.lowVram && !p.desktop ? state.gpu.vramGb : null;
+  // Short like every note here (the smoke keeps them within 40 characters); Checks says the rest.
+  if (gb && p.neuralRendering) notes.dlss.push(['info',`${gb} GB card: DLSS 5 adds about 1.5 GB.`]);
+  if (gb && p.frameGen !== 'Off') notes.framegen.push(foveatedFgCan(p) && !p.frameGenFoveated
+    ? ['info',`${gb} GB card: Foveated FG saves 4-5 GB.`,'frameGenFoveated','Open']
+    : ['info',`${gb} GB card: may run short of memory.`]);
   return notes;
 }
 function noteHtml([kind,text,path,action]) { return `<div class="feature-note ${kind}"><span>${escape(text)}</span>${path ? `<button class="link-button" data-reveal="${path}"${action === 'Select file' ? ' data-browse-after="1"' : ''}>${escape(action)} →</button>` : ''}</div>`; }

@@ -1,0 +1,45 @@
+namespace DcsVr.Core;
+
+/// <summary>The command line Launch DCS gives DCS.exe. DCS reads and writes one folder under Saved Games: by default
+/// Saved Games\DCS, or Saved Games\DCS.&lt;variant&gt; when the install has a dcs_variant.txt ("openbeta" gives
+/// DCS.openbeta, <see cref="WindowsInventory.DcsVariantFolder"/>). <c>-w &lt;name&gt;</c> makes it use Saved
+/// Games\&lt;name&gt; instead (a folder name, not a path). When the pilot picked the options.lua of another folder under
+/// Saved Games, DCS would otherwise start with its default folder, without this profile's files.</summary>
+public static class LaunchArguments
+{
+    /// <summary>The Saved Games folder <c>-w</c> is relative to: the known folder DCS itself uses (it may be redirected
+    /// to another drive, and then %USERPROFILE%\Saved Games is not it). Replaceable for tests.</summary>
+    public static Func<IReadOnlyList<string>> SavedGamesRoots { get; set; } = () => [SystemPaths.SavedGames()];
+
+    /// <summary>The arguments for <paramref name="executable"/> (bin\DCS.exe) with the Saved Games folder that holds
+    /// <paramref name="paths"/> (the applied files: options.lua, the engine module...): <c>-w &lt;folder&gt;</c> when that
+    /// folder is not the one DCS uses by default, none otherwise, and none when no path is in a Saved Games folder (a
+    /// folder elsewhere cannot be named with -w).</summary>
+    public static IReadOnlyList<string> For(string executable, IEnumerable<string?> paths)
+    {
+        if (SavedGamesFolder(paths) is not { } folder) return [];
+        var install = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(executable)));
+        var standard = WindowsInventory.DcsVariantFolder(install) ?? "DCS";
+        return folder.Equals(standard, StringComparison.OrdinalIgnoreCase) ? [] : ["-w", folder];
+    }
+
+    /// <summary>The name of the folder directly under a Saved Games root that holds the first of <paramref name="paths"/>
+    /// inside one (Saved Games\DCS.server\Config\options.lua gives "DCS.server"); null when none is.</summary>
+    internal static string? SavedGamesFolder(IEnumerable<string?> paths)
+    {
+        var roots = SavedGamesRoots().Select(r => Path.TrimEndingDirectorySeparator(SystemPaths.Canonical(r))).ToArray();
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            var full = SystemPaths.Canonical(path);
+            foreach (var root in roots)
+            {
+                if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+                var first = full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar)[0];
+                // Only a folder with something in it: a file directly in Saved Games names no DCS folder.
+                if (first.Length > 0 && full.Length > root.Length + 1 + first.Length) return first;
+            }
+        }
+        return null;
+    }
+}

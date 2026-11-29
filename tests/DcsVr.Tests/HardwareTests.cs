@@ -1,0 +1,240 @@
+using DcsVr.Core;
+
+namespace DcsVr.Tests;
+
+/// <summary>Hardware and compatibility coverage from the 2026-11-29 blind-spot audit (reports C and D): video memory,
+/// other OpenXR layers, the Saved Games folder on DCS's command line, hybrid CPUs, the eye lead per refresh rate, the
+/// Tobii service state, DCS's updater and dedicated server, and workstation card names. Fake adapters, processes and
+/// CPU blocks only: nothing depends on the build machine's hardware.</summary>
+static class HardwareTests
+{
+    const long GiB = 1024L * 1024 * 1024;
+
+    // A hybrid Intel CPU (8 performance cores with two threads each, 16 efficiency cores) in the format DcsQvCull's
+    // parser reads from dcs.log's "CPU info" block, as DCS writes it for AMD (see Program.cs's 9800X3D block).
+    public const string IntelHybridCpuInfo =
+        "CPU cores: 24, threads: 32\nCPU: 13th Gen Intel(R) Core(TM) i9-13900K\n" +
+        "CPU cores have different efficiency classes: [0-1]\n" +
+        "logical cores with efficiency class 1: {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}\n" +
+        "logical cores with efficiency class 0: {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}\n" +
+        "CPU cores have different performance classes: [0-1]\n" +
+        "logical cores with performance class 1: {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}\n" +
+        "logical cores with performance class 0: {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}\n" +
+        "common cores: {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}\n" +
+        "render cores: {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}\nIO cores: {}\nunavailable cores: {}\n";
+
+    // A dual-CCD X3D (16 cores, 32 threads, two L3 caches): one kind of core, CPPC performance ranks only.
+    public const string DualCcdX3dCpuInfo =
+        "CPU cores: 16, threads: 32\nCPU: AMD Ryzen 9 7950X3D 16-Core Processor            [2x L3 caches]\n" +
+        "CPU has different cache sizes: 96 MB, 32 MB\nall CPU cores have the same efficiency class 0\n" +
+        "CPU cores have different performance classes: [0-3]\n" +
+        "logical cores with performance class 3: {16, 17, 18, 19, 20, 21, 22, 23}\n" +
+        "logical cores with performance class 2: {24, 25, 26, 27, 28, 29, 30, 31}\n" +
+        "logical cores with performance class 1: {0, 1, 2, 3, 4, 5, 6, 7}\n" +
+        "logical cores with performance class 0: {8, 9, 10, 11, 12, 13, 14, 15}\n" +
+        "common cores: {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}\n" +
+        "render cores: {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}\nIO cores: {}\nunavailable cores: {}\n";
+
+    public static void Register(Action<string, Action> test, Action<bool, string> require, string root, string workspace)
+    {
+        void Require(bool value, string message = "Assertion failed") => require(value, message);
+        string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }
+        static void Throws<T>(Action action, Func<T, bool>? check = null) where T : Exception
+        {
+            try { action(); }
+            catch (T e) { if (check is null || check(e)) return; throw new Exception("Unexpected " + typeof(T).Name + ": " + e.Message); }
+            throw new Exception("Expected " + typeof(T).Name);
+        }
+        T WithAdapters<T>(IReadOnlyList<GpuAdapter> adapters, Func<T> run)
+        {
+            var previous = GpuInfo.Adapters; GpuInfo.Adapters = () => adapters;
+            try { return run(); } finally { GpuInfo.Adapters = previous; }
+        }
+
+        test("Video memory: read from the driver key (qwMemorySize, then MemorySize), the biggest card is DCS's", () =>
+        {
+            var keyPath = @"Software\DcsControlTests\vram-" + Guid.NewGuid().ToString("N");
+            using (var display = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(keyPath))
+                try
+                {
+                    void Adapter(string sub, string name, string device, Action<Microsoft.Win32.RegistryKey> memory)
+                    { using var k = display.CreateSubKey(sub); k.SetValue("DriverDesc", name); k.SetValue("MatchingDeviceId", device); memory(k); }
+                    Adapter("0000", "NVIDIA GeForce RTX 4070 Ti", @"pci\ven_10de&dev_2782", k => { k.SetValue("HardwareInformation.qwMemorySize", 12 * GiB, Microsoft.Win32.RegistryValueKind.QWord); k.SetValue("HardwareInformation.MemorySize", unchecked((int)0xFFF00000), Microsoft.Win32.RegistryValueKind.DWord); });
+                    Adapter("0001", "AMD Radeon(TM) Graphics", @"pci\ven_1002&dev_164e", k => k.SetValue("HardwareInformation.MemorySize", BitConverter.GetBytes(512u * 1024 * 1024), Microsoft.Win32.RegistryValueKind.Binary));
+                    Adapter("0002", "Intel(R) UHD Graphics 770", @"pci\ven_8086&dev_4680", k => k.SetValue("HardwareInformation.MemorySize", 128 * 1024 * 1024, Microsoft.Win32.RegistryValueKind.DWord));
+                    Adapter("0003", "NVIDIA GeForce GTX 1060", @"pci\ven_10de&dev_1c03", _ => { });
+                    var adapters = GpuInfo.ReadAdapters(display, null);
+                    long? Memory(string name) => adapters.Single(a => a.Name == name).MemoryBytes;
+                    Require(Memory("NVIDIA GeForce RTX 4070 Ti") == 12 * GiB, "the QWORD wins over the capped DWORD");
+                    Require(Memory("AMD Radeon(TM) Graphics") == 512L * 1024 * 1024 && Memory("Intel(R) UHD Graphics 770") == 128L * 1024 * 1024, "binary and DWORD fallbacks");
+                    Require(Memory("NVIDIA GeForce GTX 1060") is null, "a driver that does not say: unknown");
+                    Require(GpuInfo.Pick(adapters)?.Name == "NVIDIA GeForce RTX 4070 Ti", "the card with the most memory of its own");
+                    Require(GpuInfo.Pick([new("Unknown card", "NVIDIA", null)]) is null && GpuInfo.Pick([]) is null, "nothing known: null");
+                }
+                finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(keyPath, false); }
+        });
+
+        test("Video memory: Checks warn with frame generation or DLSS 5 on 16 GB or less, with the lighter choice; nothing above 16 GB", () =>
+        {
+            var fg = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia };
+            GpuAdapter Card(long bytes, string name = "NVIDIA GeForce RTX 4070 Ti") => new(name, "NVIDIA", "32.0", bytes);
+            var twelve = VramAdvice.Check(fg, Card(12 * GiB));
+            Require(twelve is { Id: "vram", State: CheckState.Warning } && twelve.Detail.Contains("12 GB") && twelve.Detail.Contains("RTX 4070 Ti"), twelve?.Detail ?? "no check at 12 GB");
+            Require(twelve!.Detail.Contains("Foveated frame generation"), "bundled Quad Views on Pimax with NVIDIA frame generation: foveated is offered: " + twelve.Detail);
+            var neural = new VrProfile { QuadViews = QuadProvider.None, NeuralRendering = true, FoveatedDlss = true };
+            var sixteen = VramAdvice.Check(neural, Card(16 * GiB - 300L * 1024 * 1024));
+            Require(sixteen is { State: CheckState.Warning } && sixteen.Detail.Contains("16 GB") && sixteen.Detail.Contains("turn off DLSS 5") && !sixteen.Detail.Contains("frame generation ("), sixteen?.Detail ?? "no check at 16 GB");
+            var both = VramAdvice.Check(fg with { NeuralRendering = true, QuadFocusAdapter = true }, Card(8 * GiB));
+            Require(both is not null && both.Detail.Contains("Frame generation and DLSS 5 were") && both.Detail.IndexOf("DLSS 5 (", StringComparison.Ordinal) < both.Detail.IndexOf("Foveated", StringComparison.Ordinal), "DLSS 5 first, then frame generation: " + both?.Detail);
+            Require(VramAdvice.Check(fg with { Runtime = RuntimeKind.SboysSteamVr }, Card(12 * GiB))!.Detail.Contains("turn off frame generation (4-7 GB)"), "no foveated frame generation on Sboys: frame generation off");
+            Require(VramAdvice.Check(fg with { FrameGenFoveated = true }, Card(12 * GiB))!.Detail.Contains("turn off frame generation"), "foveated already on: frame generation off is next");
+            // Today's behaviour above 16 GB, with the features off, with the memory unknown and on Optimizations only.
+            Require(VramAdvice.Check(fg with { NeuralRendering = true }, Card(20 * GiB, "AMD Radeon RX 7900 XT")) is null && VramAdvice.Check(fg, Card(24 * GiB)) is null && VramAdvice.Check(fg, Card(32 * GiB)) is null, "above 16 GB: no check");
+            Require(VramAdvice.Check(new VrProfile(), Card(8 * GiB)) is null, "frame generation and DLSS 5 off: no check");
+            Require(VramAdvice.Check(fg, new("NVIDIA GeForce RTX 4070 Ti", "NVIDIA", "32.0")) is null && VramAdvice.Check(fg, null) is null, "memory unknown: no check");
+            Require(VramAdvice.Check(fg with { Desktop = true }, Card(8 * GiB)) is null, "Optimizations only runs neither");
+            Require(VramAdvice.Gb(12 * GiB) == 12 && VramAdvice.IsLow(16 * GiB) && !VramAdvice.IsLow(20 * GiB) && !VramAdvice.IsLow(null) && !VramAdvice.IsLow(0));
+            // In the Checks themselves, through the adapter DCS uses.
+            var service = new ControlService(root, Path.Combine(root, "vram-check/state"));
+            var low = WithAdapters([new("Intel(R) UHD Graphics 770", "Intel", "31.0", 128L * 1024 * 1024), Card(12 * GiB)], () => Readiness.Check(fg, new InventorySnapshot(), service));
+            Require(low.Checks.Any(c => c.Id == "vram" && c.Detail.Contains("RTX 4070 Ti")), "Checks: the warning names the card DCS uses");
+            var high = WithAdapters([Card(32 * GiB, "NVIDIA GeForce RTX 5090")], () => Readiness.Check(fg, new InventorySnapshot(), service));
+            Require(!high.Checks.Any(c => c.Id == "vram"), "Checks: none on a 32 GB card");
+        });
+
+        test("Other OpenXR layers: harmless ones pass, OpenXR Toolkit and motion compensation get their own line, others today's warning", () =>
+        {
+            LayerFact Layer(string name, string manifest = "layer.json") => new("HKLM", Path.Combine(root, "layers", manifest), true, name, null, true);
+            Require(OtherLayers.Classify(Layer("XR_APILAYER_FREDEMMOTT_OpenKneeboard")) == OtherLayerKind.Harmless && OtherLayers.Classify(Layer("XR_APILAYER_NOVENDOR_XRNeckSafer")) == OtherLayerKind.Harmless
+                && OtherLayers.Classify(Layer("XR_APILAYER_NOVENDOR_OBSMirror")) == OtherLayerKind.Harmless, "harmless");
+            Require(OtherLayers.Classify(Layer("XR_APILAYER_MBUCCHIA_toolkit")) == OtherLayerKind.OpenXrToolkit, "OpenXR Toolkit");
+            Require(OtherLayers.Classify(Layer("XR_APILAYER_NOVENDOR_motion_compensation")) == OtherLayerKind.MotionCompensation
+                && OtherLayers.Classify(Layer("XR_APILAYER_MOSY_VRHW", "MotionSystems_XVRMC64.json")) == OtherLayerKind.MotionCompensation
+                && OtherLayers.Classify(new("HKLM", Path.Combine(root, "MotionSystems_XVRMC64.json"), true, null, null, false)) == OtherLayerKind.MotionCompensation, "OXRMC and NLR MotionSystems (GitHub #23)");
+            Require(OtherLayers.Classify(Layer("XR_APILAYER_NOVENDOR_toolkit")) == OtherLayerKind.Unknown && OtherLayers.Classify(Layer("XR_APILAYER_CRASSIN_ReShade")) == OtherLayerKind.Unknown, "anything else: unknown");
+            var qv = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated };
+            var checks = OtherLayers.Checks(qv, [Layer("XR_APILAYER_FREDEMMOTT_OpenKneeboard"), Layer("XR_APILAYER_MBUCCHIA_toolkit"), Layer("XR_APILAYER_MOSY_VRHW", "MotionSystems_XVRMC64.json"), Layer("XR_APILAYER_SOMEONE_overlay")]).ToArray();
+            ReadinessCheck One(string id) => checks.Single(c => c.Id == id);
+            Require(One("layer-known") is { State: CheckState.Pass } known && known.Detail.StartsWith("OpenKneeboard is on", StringComparison.Ordinal), "harmless: a pass with a short line");
+            Require(One("layer-openxr-toolkit") is { State: CheckState.Warning } kit && kit.Detail.Contains("does not work with Quad Views") && kit.Detail.Contains("companion app"), "OpenXR Toolkit: its own warning");
+            Require(One("layer-motion-compensation") is { State: CheckState.Manual } motion && motion.Detail.Contains("XR_APILAYER_MOSY_VRHW") && motion.Detail.Contains("Pupil shift and frame generation"), "motion compensation: its own note");
+            Require(One("implicit-layers") is { State: CheckState.Warning } other && other.Detail.Contains("XR_APILAYER_SOMEONE_overlay") && !other.Detail.Contains("OpenKneeboard") && !other.Detail.Contains("toolkit"), "unknown: today's warning, only those");
+            Require(OtherLayers.Checks(qv, [Layer("XR_APILAYER_FREDEMMOTT_OpenKneeboard"), Layer("XR_APILAYER_NOVENDOR_OBSMirror")]).Single().Detail == "OpenKneeboard, OBS Mirror are on. They work alongside these settings.", "two harmless");
+            Require(!OtherLayers.Checks(qv with { Desktop = true }, [Layer("XR_APILAYER_MBUCCHIA_toolkit")]).Any(), "Optimizations only: the pilot's own layers");
+            Require(OtherLayers.Checks(qv with { QuadViews = QuadProvider.None }, [Layer("XR_APILAYER_MBUCCHIA_toolkit")]).Single().Detail.Contains("clash"), "stereo: the Toolkit can still clash");
+            // Through the Checks: nothing is turned off for DCS (no disable variable in the plan's environment is asked for).
+            var report = Readiness.Check(qv, new InventorySnapshot { Layers = [Layer("XR_APILAYER_FREDEMMOTT_OpenKneeboard"), Layer("XR_APILAYER_MBUCCHIA_toolkit")] }, new ControlService(root, Path.Combine(root, "layers-check/state")));
+            Require(report.Checks.Any(c => c.Id == "layer-known") && report.Checks.Any(c => c.Id == "layer-openxr-toolkit") && !report.Checks.Any(c => c.Id == "implicit-layers"), string.Join("; ", report.Checks.Select(c => c.Id)));
+        });
+
+        test("Launch DCS passes -w with the selected Saved Games folder when it is not DCS's default one", () =>
+        {
+            var previous = LaunchArguments.SavedGamesRoots;
+            var savedGames = Path.Combine(root, "launch-w/Saved Games");
+            LaunchArguments.SavedGamesRoots = () => [savedGames];
+            try
+            {
+                var stable = Make("launch-w/DCS World/bin/DCS.exe", "fixture");
+                var beta = Make("launch-w/DCS World OpenBeta/bin/DCS.exe", "fixture"); Make("launch-w/DCS World OpenBeta/dcs_variant.txt", "openbeta\r\n");
+                string Options(string folder) => Path.Combine(savedGames, folder, "Config", "options.lua");
+                var launch = new LaunchConfiguration(stable, new() { ["XR_ENABLE_API_LAYERS"] = "a" });
+                IReadOnlyList<string> Args(string exe, params string?[] paths) => [.. ControlService.BuildStartInfo(launch with { Executable = exe }, paths).ArgumentList];
+                Require(Args(stable, Options("DCS")).Count == 0, "the default folder: no argument, as before");
+                Require(Args(stable, Options("DCS.server")) is ["-w", "DCS.server"], "another folder: -w <its name>");
+                Require(Args(beta, Options("DCS.openbeta")).Count == 0, "an open beta's own folder (dcs_variant.txt): no argument");
+                Require(Args(beta, Options("DCS")) is ["-w", "DCS"], "an open beta pointed at Saved Games\\DCS");
+                Require(Args(stable, Path.Combine(root, "launch-w/managed/profile.json"), Path.Combine(savedGames, "DCS.test", "Scripts", "Hooks", "DcsQvCull.lua")) is ["-w", "DCS.test"], "the first applied file in Saved Games decides");
+                Require(Args(stable, Path.Combine(root, "elsewhere/Config/options.lua")).Count == 0 && Args(stable).Count == 0 && ControlService.BuildStartInfo(launch).ArgumentList.Count == 0, "outside Saved Games, or no files: nothing (-w names a folder there)");
+                var start = ControlService.BuildStartInfo(launch, [Options("DCS.server")]);
+                Require(start.FileName == stable && start.Environment["XR_ENABLE_API_LAYERS"] == "a" && !start.UseShellExecute, "the environment and the rest stay as they were");
+            }
+            finally { LaunchArguments.SavedGamesRoots = previous; }
+        });
+
+        test("CPU Boost keeps pi_server, PiPlayService and Tobii.Service off the efficiency cores of a hybrid CPU; a dual-CCD X3D as before", () =>
+        {
+            var snapshot = new BoostSnapshot([new(100, "DCS", 1, true), new(200, "pi_server", 1, true), new(201, "PiPlayService", 1, true), new(202, "pi_overlay", 1, true), new(203, "Tobii.Service", 1, true)], DcsPid: 100);
+            var profile = new VrProfile { CpuBoost = true };
+            var intel = CpuTopology.ParseDcsLog(IntelHybridCpuInfo);
+            Require(intel is { HasRanking: true, MixedCoreTypes: true } && intel.VrRuntimeCores.SequenceEqual(Enumerable.Range(16, 16)), "hybrid: parsed, two kinds of cores");
+            var plan = BoostPlanner.Compose(profile, intel!, snapshot);
+            var moved = plan.Processes.Where(p => p.Category == "VR runtime").Select(p => p.Name).ToArray();
+            Require(!moved.Contains("pi_server") && !moved.Contains("PiPlayService") && !moved.Contains("Tobii.Service") && moved.Contains("pi_overlay") && moved.Contains("PimaxClient"), string.Join(",", moved));
+            Require(plan.Notes.Any(n => n.Contains("performance and efficiency cores") && n.Contains("pi_server")), "the plan says why");
+            Require(!BoostPlanner.VrRuntimeServices(profile, intel).Contains("pi_server") && BoostPlanner.VrRuntimeServices(profile).Contains("pi_server"), "the helper confines the same list");
+            // A dual-CCD X3D: one kind of core, so the headset's services go to the common cores as before.
+            var x3d = CpuTopology.ParseDcsLog(DualCcdX3dCpuInfo);
+            Require(x3d is { HasRanking: true, MixedCoreTypes: false } && x3d.RenderCores.SequenceEqual(Enumerable.Range(0, 16)), "X3D: one kind of core");
+            var x3dPlan = BoostPlanner.Compose(profile, x3d!, snapshot);
+            Require(x3dPlan.Processes.Any(p => p.Name == "pi_server" && p.Category == "VR runtime") && x3dPlan.Processes.Any(p => p.Name == "Tobii.Service") && !x3dPlan.Notes.Any(n => n.Contains("efficiency cores")), "X3D: today's plan");
+            // A log that does not say: unknown (Detect asks Windows), and the plan stays as today.
+            Require(CpuTopology.MixedFromLog("logical cores with performance class 1: {0, 1}") is null && CpuTopology.MixedFromLog("all CPU cores have the same efficiency class 0") == false
+                && CpuTopology.MixedFromLog("logical cores with efficiency class 1: {0}\nlogical cores with efficiency class 0: {1}") == true, "the log's three answers");
+            // Limited to this PC's mask, the kind of core is kept.
+            Require(CpuTopology.LimitToSystem(intel!, 1, uint.MaxValue, 32).MixedCoreTypes == true, "kept through LimitToSystem");
+        });
+
+        test("The eye lead is in frames: today's values at 90 Hz, scaled at 72 and 120 Hz, today's when the rate is not a real one", () =>
+        {
+            VrProfile Tracked(double hz) => new() { HeadsetRefreshHz = hz };
+            (int Tail, int NoTail, int TwoX, int ThreeX) Leads(double hz) => (Tracked(hz).QuadSaccadeLeadMs, (Tracked(hz) with { QuadSaccadeTail = false }).QuadSaccadeLeadMs,
+                (Tracked(hz) with { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = 2 }).QuadSaccadeLeadMs, (Tracked(hz) with { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = 3 }).QuadSaccadeLeadMs);
+            Require(Leads(90) == (40, 25, 55, 85), "90 Hz: " + Leads(90));
+            Require(Leads(72) == (50, 31, 69, 106), "72 Hz: " + Leads(72));
+            Require(Leads(120) == (30, 19, 41, 64), "120 Hz: " + Leads(120));
+            Require(VrProfile.LeadAt(85, 0) == 85 && VrProfile.LeadAt(85, double.NaN) == 85 && VrProfile.LeadAt(25, 1000) == 25, "not a refresh rate: the 90 Hz values");
+            bool Line(string text, string line) => text.ReplaceLineEndings("\n").Split('\n').Any(l => l.Trim() == line);
+            Require(Line(ConfigurationWriters.QuadViews(Tracked(72) with { FrameGen = FrameGeneration.Nvidia }), "dcsvr_saccade_lead_ms=106")
+                && Line(ConfigurationWriters.QuadViews(Tracked(90) with { FrameGen = FrameGeneration.Nvidia }), "dcsvr_saccade_lead_ms=85"), "written to Quad Views");
+        });
+
+        test("Tobii pause reads the service state from Windows, not from sc.exe's translated text", () =>
+        {
+            Require(TobiiDesktop.StateName(4) == "RUNNING" && TobiiDesktop.StateName(1) == "STOPPED" && TobiiDesktop.StateName(3) == "STOP_PENDING" && TobiiDesktop.StateName(99) is null);
+            // The RPC service runs on every Windows, whatever its language; a name that is no service has no state.
+            Require(TobiiDesktop.State("RpcSs") == "RUNNING", "RpcSs: " + TobiiDesktop.State("RpcSs"));
+            Require(TobiiDesktop.State("DcsControlTests-no-such-service-" + Guid.NewGuid().ToString("N")[..8]) is null);
+            Require(!File.ReadAllText(Path.Combine(workspace, "src", "DcsVr.Core", "TobiiDesktop.cs")).Contains("\"STATE\""), "no label parse is left");
+        });
+
+        test("DCS_updater.exe and DCS_server.exe of the same install stop writes to DCS's bin folder, with a message that names them", () =>
+        {
+            var install = Path.Combine(root, "helpers/DCS World"); var bin = Path.Combine(install, "bin"); Directory.CreateDirectory(bin);
+            var managed = Path.Combine(root, "helpers/managed"); var other = Path.Combine(root, "helpers/Other DCS/bin");
+            var previous = DcsProcess.HelperProvider;
+            try
+            {
+                DcsProcess.HelperProvider = () => [new(41, "DCS_updater", Path.Combine(bin, "DCS_updater.exe"))];
+                Throws<InvalidOperationException>(() => ControlService.EnsureDcsClosed([Path.Combine(bin, "dxgi.dll")], managed), e => e.Message.Contains("DCS_updater.exe") && e.Message.Contains("updated or repaired"));
+                Throws<InvalidOperationException>(() => ControlService.EnsureDcsClosed(null, managed), e => e.Message.Contains("DCS_updater.exe"));
+                ControlService.EnsureDcsClosed([Path.Combine(other, "dxgi.dll")], managed); // another install's bin
+                ControlService.EnsureDcsClosed([Path.Combine(root, "helpers/Saved Games/DCS/Config/options.lua")], managed); // not its bin
+                ControlService.EnsureDcsClosed([Path.Combine(bin, "dxgi.dll")], managed, binHelpers: false); // launching writes nothing
+                DcsProcess.HelperProvider = () => [new(42, "DCS_server", Path.Combine(bin, "DCS_server.exe"))];
+                Throws<InvalidOperationException>(() => ControlService.EnsureDcsClosed([Path.Combine(bin, "nvngx_dlssnr.dll")], managed), e => e.Message.Contains("DCS_server.exe") && e.Message.Contains("dedicated server"));
+                DcsProcess.HelperProvider = () => [new(43, "DCS_updater", null)];
+                Throws<InvalidOperationException>(() => ControlService.EnsureDcsClosed([Path.Combine(other, "dxgi.dll")], managed), e => e.Message.Contains("DCS_updater.exe")); // where it runs is unknown
+                // Checks: an update or repair blocks, a dedicated server is a warning.
+                var exe = Make("helpers/DCS World/bin/DCS.exe", "fixture");
+                var service = new ControlService(root, Path.Combine(root, "helpers/state"));
+                DcsProcess.HelperProvider = () => [new(41, "DCS_updater", Path.Combine(bin, "DCS_updater.exe")), new(42, "DCS_server", Path.Combine(other, "DCS_server.exe"))];
+                var report = Readiness.Check(new VrProfile(), new InventorySnapshot { DcsExecutable = exe }, service);
+                Require(report.Checks.Single(c => c.Id == "dcs-helper-dcs_updater").State == CheckState.Error && !report.Checks.Any(c => c.Id == "dcs-helper-dcs_server") && !report.CanPrepare, string.Join("; ", report.Checks.Select(c => c.Id)));
+                DcsProcess.HelperProvider = () => [new(42, "DCS_server", Path.Combine(bin, "DCS_server.exe"))];
+                Require(Readiness.Check(new VrProfile(), new InventorySnapshot { DcsExecutable = exe }, service).Checks.Single(c => c.Id == "dcs-helper-dcs_server").State == CheckState.Warning, "server: a warning");
+            }
+            finally { DcsProcess.HelperProvider = previous; }
+        });
+
+        test("Workstation cards (RTX 4000 Ada, RTX 5000 Ada) are not read as GeForce RTX 40 or RTX 50", () =>
+        {
+            Require(WithAdapters([new("NVIDIA RTX 5000 Ada Generation", "NVIDIA", "32.0")], () => !GpuInfo.OnlyRtx50 && !GpuInfo.OnlyRtx20To40 && GpuInfo.HasNvidiaRtx && GpuInfo.RuntimeNote(false) is null && GpuInfo.PatchedRuntimeNote(true) is null), "RTX 5000 Ada");
+            Require(WithAdapters([new("NVIDIA RTX 4000 Ada Generation", "NVIDIA", "32.0")], () => !GpuInfo.OnlyRtx20To40 && !GpuInfo.OnlyRtx50 && GpuInfo.RuntimeNote(false) is null), "RTX 4000 Ada");
+            Require(WithAdapters([new("NVIDIA RTX 2000 Ada Generation", "NVIDIA", "32.0")], () => !GpuInfo.OnlyRtx20To40), "RTX 2000 Ada");
+            foreach (var name in new[] { "NVIDIA GeForce RTX 5050", "NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 5070 Ti Laptop GPU" })
+                Require(WithAdapters([new(name, "NVIDIA", "32.0")], () => GpuInfo.OnlyRtx50), name);
+            foreach (var name in new[] { "NVIDIA GeForce RTX 2050", "NVIDIA GeForce RTX 2080 Ti", "NVIDIA GeForce RTX 3050", "NVIDIA GeForce RTX 4090" })
+                Require(WithAdapters([new(name, "NVIDIA", "32.0")], () => GpuInfo.OnlyRtx20To40 && !GpuInfo.OnlyRtx50), name);
+        });
+    }
+}

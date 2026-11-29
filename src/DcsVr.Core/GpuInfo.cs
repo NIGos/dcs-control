@@ -5,7 +5,9 @@ namespace DcsVr.Core;
 
 /// <summary>A display adapter Windows has a driver for.</summary>
 /// <param name="Vendor">NVIDIA, AMD, Intel or Other (from the PCI vendor id).</param>
-public sealed record GpuAdapter(string Name, string Vendor, string? Driver);
+/// <param name="MemoryBytes">Its own video memory (the driver's HardwareInformation.qwMemorySize, else MemorySize); null
+/// when the driver does not say.</param>
+public sealed record GpuAdapter(string Name, string Vendor, string? Driver, long? MemoryBytes = null);
 
 /// <summary>
 /// The PC's graphics adapters present now, read once from the display class in the registry (no GPU API is loaded). DLSS 5,
@@ -38,11 +40,19 @@ public static partial class GpuInfo
         ?? (!modified && OnlyRtx20To40 ? "NVIDIA's original file runs only on RTX 50 cards, so DLSS 5 will not apply on this PC's " + string.Join(", ", Adapters().Where(IsNvidiaRtx).Select(a => a.Name)) + ". See \"RTX 20, 30 and 40 cards\" in the user guide." : null);
     /// <summary>"AMD Radeon RX 7900 XTX" (the names of the real adapters, for messages).</summary>
     public static string Names => string.Join(", ", Adapters().Select(a => a.Name));
+    /// <summary>The adapter DCS renders on, for its video memory: DCS uses the main graphics card, and next to a
+    /// processor's built-in graphics (a few hundred MB of its own) or a second, smaller card that is the one with the
+    /// most memory of its own. Null when no adapter reports its memory.</summary>
+    public static GpuAdapter? DcsAdapter => Pick(Adapters());
+    internal static GpuAdapter? Pick(IReadOnlyList<GpuAdapter> adapters) =>
+        adapters.Where(a => a.MemoryBytes is > 0).OrderByDescending(a => a.MemoryBytes).FirstOrDefault();
 
     [GeneratedRegex(@"\bRTX\b|\bTITAN RTX\b|\b(?:A|L)\d{2,4}\b|\bH100\b", RegexOptions.IgnoreCase)] private static partial Regex RtxRegex();
     [GeneratedRegex(@"VEN_([0-9A-F]{4})", RegexOptions.IgnoreCase)] private static partial Regex VendorRegex();
-    [GeneratedRegex(@"\bRTX\s*50\d0\b", RegexOptions.IgnoreCase)] private static partial Regex Rtx50Regex();
-    [GeneratedRegex(@"\bRTX\s*[234]0\d0\b", RegexOptions.IgnoreCase)] private static partial Regex Rtx20To40Regex();
+    // GeForce numbers only: RTX 2050 to 5090 have a third digit above 0. The workstation cards "RTX 2000/4000/5000 Ada"
+    // (Ada generation, like the GeForce RTX 40) and "RTX 4500/6000" are not GeForce RTX 50 or RTX 20-40 cards.
+    [GeneratedRegex(@"\bRTX\s*50[1-9]0\b", RegexOptions.IgnoreCase)] private static partial Regex Rtx50Regex();
+    [GeneratedRegex(@"\bRTX\s*[234]0[1-9]0\b", RegexOptions.IgnoreCase)] private static partial Regex Rtx20To40Regex();
 
     private static IReadOnlyList<GpuAdapter> ReadRegistry()
     {
@@ -75,9 +85,26 @@ public static partial class GpuInfo
             } : "Other";
             // Only real PCI adapters: virtual displays (remote desktop, TeamViewer, Parsec, IddCx) have no PCI vendor.
             if (vendor == "Other" && !device.StartsWith("pci", StringComparison.OrdinalIgnoreCase)) continue;
-            adapters.Add(new(description.Trim(), vendor, key.GetValue("DriverVersion") as string));
+            adapters.Add(new(description.Trim(), vendor, key.GetValue("DriverVersion") as string, MemorySize(key)));
         }
         return adapters;
+    }
+
+    /// <summary>The adapter's own video memory from its driver key: HardwareInformation.qwMemorySize (a QWORD, exact on
+    /// cards over 4 GB), else HardwareInformation.MemorySize (a DWORD or binary, which drivers cap at 4 GB). Null when
+    /// neither is there or it reads 0.</summary>
+    internal static long? MemorySize(RegistryKey key)
+    {
+        static long? Read(object? value) => value switch
+        {
+            long q => q,
+            int d => (uint)d,
+            byte[] { Length: >= 8 } b => BitConverter.ToInt64(b, 0),
+            byte[] { Length: >= 4 } b => BitConverter.ToUInt32(b, 0),
+            _ => null
+        };
+        var size = Read(key.GetValue("HardwareInformation.qwMemorySize")) ?? Read(key.GetValue("HardwareInformation.MemorySize"));
+        return size is > 0 ? size : null;
     }
 
     /// <summary>The display-class driver subkeys ("0000", ...) of the display devices present now (SetupAPI, present

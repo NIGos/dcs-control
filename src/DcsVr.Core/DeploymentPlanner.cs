@@ -360,8 +360,11 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 layerNames.Insert(layerNames.IndexOf("XR_APILAYER_MBUCCHIA_quad_views_foveated") + 1, hands.Name!);
             }
         }
-        // Pupil shift sits first, next to DCS: it changes only what DCS renders and puts the runtime's own poses and
-        // FOVs back on the submitted views, so every layer below sees the frame as if it were not there. The same layer
+        // Pupil shift is the first of the layers enabled here, the nearest to DCS among them. Layers registered in Windows
+        // that this profile neither moves nor turns off (OpenKneeboard, motion compensation...) still load above all of
+        // them, between DCS and Pupil shift.
+        // It changes only what DCS renders and puts the runtime's own poses and FOVs back on the submitted views, so
+        // every layer below it sees the frame as if it were not there. The same layer
         // carries Depth boost and publishes the gaze for Visual realism, so it is deployed for any of them. For 3D audio's
         // head pose alone it is optional: without the component 3D audio follows DCS's own head direction.
         if (profile.UsesPerceptionLayer && (profile.PerceptionLayerRequired || components.PupilShiftDll is { } optional && File.Exists(optional)))

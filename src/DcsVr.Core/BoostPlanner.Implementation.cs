@@ -53,16 +53,22 @@ public static partial class BoostPlanner
 
     /// <summary>VR runtime and headset services confined to the common cores, by headset route. Affinity only; their
     /// priority is left alone because the compositor must keep up. SteamVR's own compositor/vrserver are deliberately
-    /// absent (see the plan notes).</summary>
-    internal static IReadOnlyList<string> VrRuntimeServices(VrProfile profile) => profile.Runtime switch
+    /// absent (see the plan notes). On a CPU with two kinds of cores (<paramref name="topology"/>: Intel performance and
+    /// efficiency cores) the common cores are the efficiency cores, so the tracking and eye-tracking services
+    /// (<see cref="LatencyServices"/>) are left out: they stay on every CPU.</summary>
+    internal static IReadOnlyList<string> VrRuntimeServices(VrProfile profile, CpuTopology? topology = null) => profile.Runtime switch
     {
         RuntimeKind.Pimax =>
         [
-            "pi_server", "pi_overlay", "PiPlayService", "pi_vst", "PimaxClient",
-            "platform_runtime_*_service", "Tobii.Service"
+            .. new[] { "pi_server", "pi_overlay", "PiPlayService", "pi_vst", "PimaxClient", "platform_runtime_*_service", "Tobii.Service" }
+                .Where(s => topology?.MixedCoreTypes != true || !LatencyServices.Contains(s))
         ],
         _ => []
     };
+
+    /// <summary>The headset's tracking (pi_server, PiPlayService) and eye-tracking (Tobii.Service) services: never confined
+    /// to slower cores.</summary>
+    internal static readonly IReadOnlySet<string> LatencyServices = new HashSet<string>(["pi_server", "PiPlayService", "Tobii.Service"], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Builds the plan from a profile, a CPU ranking and a process snapshot, plus the video memory per process
     /// and the displays for the flight helpers. Pure: changes nothing.</summary>
@@ -122,7 +128,10 @@ public static partial class BoostPlanner
         else if (canMove && topology.VrRuntimeCores.Count == 0 && VrRuntimeServices(profile).Count > 0)
             notes.Add("Headset services stay on every CPU: this CPU has too few cores outside DCS's render cores to give them their own.");
         else if (canMove)
-            foreach (var pattern in VrRuntimeServices(profile))
+        {
+            if (topology.MixedCoreTypes == true && profile.Runtime == RuntimeKind.Pimax)
+                notes.Add($"This CPU has performance and efficiency cores: {string.Join(", ", LatencyServices.Order(StringComparer.OrdinalIgnoreCase))} stay on every CPU, so head and eye tracking never wait for an efficiency core.");
+            foreach (var pattern in VrRuntimeServices(profile, topology))
             {
                 var match = Resolve(pattern, out var skipped);
                 if (skipped) notes.Add($"Skipped {pattern} where it is DCS, an ancestor of DCS or a protected process; confining it could confine DCS.");
@@ -130,6 +139,7 @@ public static partial class BoostPlanner
                     $"Common cores ({Format(topology.VrRuntimeCores)}), priority unchanged",
                     Running: match is not null, NeedsAdministrator: match is { AccessibleForSetInfo: false }));
             }
+        }
 
         // Background apps.
         if (!profile.BoostMoveBackgroundApps)

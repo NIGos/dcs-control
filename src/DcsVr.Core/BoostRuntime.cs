@@ -623,7 +623,7 @@ public sealed class BoostRuntime
         var moveVr = _profile.BoostMoveVrRuntime && !_profile.Desktop && _vrMask != 0;
         var moveBackground = _profile.BoostMoveBackgroundApps && _bgMask != 0;
         if (!moveVr && !moveBackground) return;
-        var vrPatterns = moveVr ? BoostPlanner.VrRuntimeServices(_profile) : [];
+        var vrPatterns = moveVr ? BoostPlanner.VrRuntimeServices(_profile, _topology) : [];
         var backgroundPatterns = moveBackground ? _profile.BoostBackgroundApps.Where(n => !string.IsNullOrWhiteSpace(n)).ToArray() : [];
         var ourMasks = new[] { _vrMask, _bgMask };
 

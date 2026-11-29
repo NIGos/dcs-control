@@ -206,6 +206,14 @@ bool Running(const wchar_t* name) {
 }
 // DCS Control as it is named now and before 0.5.0 (DCS VR Control).
 bool AppRunning() { return Running(L"DcsControl.exe") || Running(L"DcsVrControl.exe"); }
+// DCS itself, or one of DCS's own programs that keep its bin folder in use (an update or repair, the dedicated server),
+// as in the app (DcsProcess.BinHelperNames): the message that names it, or empty when none runs. <then> ends it.
+std::wstring DcsBusy(const std::wstring& then) {
+    if (Running(L"DCS.exe")) return L"DCS is running. Close DCS, then " + then + L".";
+    if (Running(L"DCS_updater.exe")) return L"DCS_updater.exe is running: DCS is being updated or repaired. Let it finish, then " + then + L".";
+    if (Running(L"DCS_server.exe")) return L"DCS_server.exe (DCS's dedicated server) is running. Close it, then " + then + L".";
+    return std::wstring();
+}
 
 // Runs a program without a window, its output appended to <output> (the log by default); returns its exit code (or -1
 // when it did not start).
@@ -481,7 +489,7 @@ void Install(const Options& options, Progress& progress) {
     // The launcher (DcsControl.exe at the top of the installation) exits right after the app.
     for (int attempt = 0; attempt < 60 && AppRunning(); ++attempt) Sleep(500);
     if (AppRunning()) return fail(L"DCS Control is running. Close it, then run the setup again.");
-    if (Running(L"DCS.exe")) return fail(L"DCS is running. Close DCS, then run the setup again.");
+    if (const auto busy = DcsBusy(L"run the setup again"); !busy.empty()) return fail(busy);
 
     progress.Stage(L"Unpacking DCS Control " DCSC_VERSION_TEXT L"...");
     const std::wstring temp = TempFolder() + L"\\DcsControl-Setup-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
@@ -568,7 +576,7 @@ void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool
     WaitForParent(options, progress, L"the uninstaller");
     for (int attempt = 0; attempt < 20 && AppRunning(); ++attempt) Sleep(500);
     if (AppRunning()) return fail(L"DCS Control is running. Close it, then uninstall again.");
-    if (Running(L"DCS.exe")) return fail(L"DCS is running. Close DCS, then uninstall again.");
+    if (const auto busy = DcsBusy(L"uninstall again"); !busy.empty()) return fail(busy);
     if (restoreDcs) {
         progress.Stage(L"Putting DCS back to stock...");
         const std::wstring cli = root + L"\\files\\DcsVr.Cli.exe";
@@ -744,7 +752,7 @@ void ShowPage(Page page) {
 // The first page's live checks: DCS and DCS Control closed, enough space. Install / Uninstall waits for them.
 void CheckChoices() {
     std::wstring warning;
-    if (Running(L"DCS.exe")) warning = L"DCS is running. Close DCS to continue.";
+    if (const auto busy = DcsBusy(L"continue"); !busy.empty()) warning = busy;
     else if (AppRunning()) warning = L"DCS Control is running. Close it to continue.";
     if (!g_ui.options.uninstall) {
         const std::wstring folder = FullPath(Text(kFolder));
