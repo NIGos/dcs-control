@@ -453,6 +453,10 @@ public static class ProfileValidation
             var dlss = DcsUsesDlss(profile, inventory);
             if (profile.UsesPeripheryDlssPreset && dlss == false)
                 issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, "Periphery DLSS preset only works when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
+            // Far depth copies DCS's depth only without MSAA: with it the engine skips every view and the headset panel
+            // stays on "waiting for engine" (GitHub #53).
+            if (profile.UsesFarDepth && DcsUsesMsaa(inventory) == true)
+                issues.Add(new("far-depth-msaa", IssueSeverity.Warning, "Far depth doesn't work with MSAA. In DCS, set Anti-aliasing to DLAA, DLSS or off."));
             // Read only: the preset the NVIDIA App forces on DCS, worth knowing at Quad Views sizes. Shown only while DCS
             // uses DLSS in VR and the driver forces a preset; the app never changes NVIDIA settings.
             if (!profile.Desktop && dlss == true && NvidiaSettings.DlssPresetForDcs() is { Forced: true } forced)
@@ -467,6 +471,16 @@ public static class ProfileValidation
         profile.UsesCheeky ? true
         : inventory.DcsSettings.TryGetValue("graphics.Upscaling", out var raw) ? raw.Trim().Trim('"').Equals("DLSS", StringComparison.OrdinalIgnoreCase)
         : null;
+
+    /// <summary>DCS renders with MSAA: options.lua's graphics.AA = "MSAA" with graphics.MSAA above 0, or, in the older
+    /// layout without graphics.AA, graphics.MSAA above 0. null when options.lua does not say.</summary>
+    public static bool? DcsUsesMsaa(InventorySnapshot inventory)
+    {
+        static string? Value(InventorySnapshot i, string key) => i.DcsSettings.TryGetValue(key, out var raw) ? raw.Trim().Trim('"', '\'').Trim() : null;
+        var samples = Value(inventory, "graphics.MSAA") is { } count && double.TryParse(count, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : (double?)null;
+        if (Value(inventory, "graphics.AA") is { } aa) return aa.Equals("MSAA", StringComparison.OrdinalIgnoreCase) && samples > 0;
+        return samples is null ? null : samples > 0;
+    }
 
     /// <summary>The Checks note for a DLSS preset the NVIDIA App forces on DCS.</summary>
     public static string DlssPresetNote(VrProfile profile, DlssPresetSetting forced)
