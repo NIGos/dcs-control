@@ -29,7 +29,6 @@
 ## Fixed
 
 - **Windows user names with accents or other non-English letters** (for example José, Łukasz or a Chinese name). DCS could not load the OpenXR layers from that folder. That meant no Quad Views, Pupil shift or frame generation, and no error message. The layers now go to an ASCII folder under ProgramData that only you can change. Nothing changes for other users.
-- **Pimax native Quad Views at fixed 2X.** The leader lead now arms with adaptive control off (#23).
 - **Motion smoothing check.** It reads Pimax Smart Smoothing correctly (#37).
 - **Crash at start** with motion compensation, Pupil shift and Quad Views together (#43).
 - **DCS that had already exited.** It no longer counts as running, for example while OpenKneeboard still held it (#49).
@@ -39,7 +38,12 @@
 - **OpenXR startup** hardened, with clearer reasons when something is refused (#46).
 - **Engine timer cache** deferred until a feature needs it, which may help stutter with every part off (#34, #47).
 - **Desktop Tobii pause** now works on Windows in any language.
-- **DCS_server and DCS_updater** count as DCS running before files in DCS's folder are changed.
+- **DCS_server and DCS_updater** count as DCS running before files in DCS's folder are changed. An open DCS_server no longer blocks Launch DCS.
+- **Experimental sound optimization** reads the sound lists on DCS's sound thread. This removes a rare possible crash.
+- **In-flight changes with frame generation** reach the headset in under half a second (before: 1.6-2.8 s).
+- **Helmet anchor** comes back after the dual camera restarts.
+- **The diagnostic package** hides your Windows account ID, no longer hides today's date as a "serial number", and reads Windows events on Windows in any language.
+- **Uninstall** also removes the ProgramData layer folder.
 
 # 0.7.2 preview
 
