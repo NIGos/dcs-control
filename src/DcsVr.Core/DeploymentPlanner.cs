@@ -204,6 +204,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             {
                 var neural = Path.GetFullPath(profile.NeuralRuntimePath!);
                 if (!Path.GetFileName(neural).Equals("nvngx_dlssnr.dll", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The DLSS 5 runtime must be named nvngx_dlssnr.dll.");
+                // Moved or deleted since it was chosen (and no saved copy to fall back on): refused like a missing component.
+                if (!File.Exists(neural)) throw new InvalidDataException("The DLSS 5 runtime file is gone (" + neural + "). Select nvngx_dlssnr.dll again on the DLSS page.");
                 // The app's saved copy must still be the file that was verified and recorded when it was saved.
                 if (neuralSha256 is not null && Hashing.FileSha256Cached(neural) != neuralSha256)
                     throw new InvalidDataException("The saved copy of the DLSS 5 runtime changed since it was saved. Select nvngx_dlssnr.dll again.");
