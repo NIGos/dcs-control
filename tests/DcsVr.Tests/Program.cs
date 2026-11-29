@@ -4373,6 +4373,22 @@ Test("Applied launch contract validates without executing DCS", () =>
     Require(start.WorkingDirectory == Path.GetDirectoryName(f.Exe)); Require(start.Environment["XR_RUNTIME_JSON"] == f.Runtime);
     Require(!start.UseShellExecute && start.Environment["DCSVR_QUAD_FOCUS"] == "0");
 });
+Test("Launch in 2D: the same contract and environment, the profile stays applied, DCS gets --force_disable_VR", () =>
+{
+    var f = LaunchFixture("in-2d"); var before = f.Service.Originals.ReadCurrent()!.Entries.ToDictionary(e => e.Path, e => Hashing.FileSha256(e.Path));
+    var vr = f.Service.PrepareLaunchApplied(); var flat = f.Service.PrepareLaunchApplied(in2D: true);
+    Require(vr.FileName == flat.FileName && vr.WorkingDirectory == flat.WorkingDirectory && !flat.UseShellExecute, "same executable and folder");
+    Require(vr.Environment.Count == flat.Environment.Count && vr.Environment.All(p => flat.Environment[p.Key] == p.Value), "same environment");
+    Require(!vr.ArgumentList.Contains(LaunchArguments.ForceDisableVr) && flat.ArgumentList.Last() == LaunchArguments.ForceDisableVr, "only the 2D start gets the switch");
+    Require(!flat.ArgumentList.Contains(LaunchArguments.ForceEnableVr) && flat.ArgumentList.Count(a => a.StartsWith("--force_", StringComparison.Ordinal)) == 1, "never both force switches");
+    var inventory = new InventorySnapshot { DcsExecutable = f.Exe, OptionsPath = f.Options, PimaxRuntime = f.Runtime };
+    var (sync, start) = f.Service.SyncAndPrepareLaunch(null, inventory, in2D: true);
+    Require(sync.Kind == LaunchSyncKind.Unchanged && start.ArgumentList.Contains(LaunchArguments.ForceDisableVr), sync.Message);
+    Require(f.Service.Originals.Read().State == "applied" && before.All(p => Hashing.FileSha256(p.Key) == p.Value), "nothing rewritten, the profile stays applied");
+    Require(new LuaOptions(File.ReadAllText(f.Options)).Get("VR", "enable") == "true", "VR.enable stays as the profile wrote it");
+    // The same refusals as Launch DCS: a changed owned setting blocks the 2D start too.
+    AtomicFile.WriteText(f.Options, File.ReadAllText(f.Options).Replace("enable=true", "enable=false")); Throws<IOException>(() => f.Service.PrepareLaunchApplied(in2D: true));
+});
 Test("Launch accepts unrelated Lua edits and rejects owned-setting edits", () =>
 {
     var f = LaunchFixture("lua-edits"); AtomicFile.WriteText(f.Options, File.ReadAllText(f.Options).Replace("maxFPS=89", "maxFPS=120"));
@@ -5843,6 +5859,26 @@ Test("Boost helper command passes the DCS executable and log, hidden when elevat
         Require(BoostArguments.Parse(args.Skip(1).ToArray()) is { Error: null, DcsPid: 4242 } parsed && parsed.DcsExecutable == exe);
         Require(service.RestoreOriginals().Complete);
     }
+});
+
+Test("Launch in 2D starts the boost helper as for a monitor profile: CPU Boost and Free VRAM stay, monitor mode and Tobii pause do not", () =>
+{
+    var exe = Make("boost-2d/install/bin/DCS.exe", "Never execute this fixture"); var options = Make("boost-2d/sg/DCS/Config/options.lua", Lua);
+    var runtime = Make("boost-2d/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("boost-2d/runtime.dll", "Never load this fixture");
+    var cli = Make("boost-2d/cli/DcsVr.Cli.exe", "Never execute this fixture");
+    var service = new ControlService(root, Path.Combine(root, "boost-2d", "state"));
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime };
+    // CPU Boost with the desktop Tobii pause: the VR start is elevated for the pause; the 2D start leaves it out and is not.
+    service.Apply(service.Preview(new VrProfile { CpuBoost = true, BoostPrefetch = PrefetchFix.Off, PauseTobiiDesktop = true }, inventory));
+    var vr = service.BuildCpuBoostStart(4242, Path.GetDirectoryName(cli))!; var flat = service.BuildCpuBoostStart(4242, Path.GetDirectoryName(cli), in2D: true)!;
+    Require(vr.Verb == "runas" && !vr.ArgumentList.Contains(BoostArguments.MonitorOption), "VR: elevated for the Tobii pause, no --monitor");
+    Require(flat is { UseShellExecute: false, CreateNoWindow: true } && flat.ArgumentList.Contains(BoostArguments.MonitorOption), "2D: not elevated, --monitor");
+    Require(BoostArguments.Parse(flat.ArgumentList.Skip(1).ToArray()) is { Error: null, Monitor: true, DcsPid: 4242 }, "the helper reads --monitor");
+    Require(BoostArguments.Parse(vr.ArgumentList.Skip(1).ToArray()) is { Error: null, Monitor: false }, "and not without it");
+    // Only the flight monitor mode: nothing for the helper to do on the monitor, so none starts.
+    service.Apply(service.Preview(new VrProfile { LowerMonitor = true, BoostPrefetch = PrefetchFix.Off }, inventory));
+    Require(service.BuildCpuBoostStart(4242, Path.GetDirectoryName(cli)) is not null && service.BuildCpuBoostStart(4242, Path.GetDirectoryName(cli), in2D: true) is null, "monitor mode only: no helper in 2D");
+    Require(service.RestoreOriginals().Complete);
 });
 
 Test("Desktop Tobii pause: only the desktop tracker's services, never the headset's; the helper starts elevated for it", () =>

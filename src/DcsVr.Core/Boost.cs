@@ -7,14 +7,18 @@ namespace DcsVr.Core;
 /// <param name="DcsExecutable">The DCS.exe that was launched (launch.json). Used to find DCS again when the hinted PID
 /// exits, e.g. when the Steam edition restarts itself.</param>
 /// <param name="DcsLog">The dcs.log next to the applied options.lua, read for the CPU ranking.</param>
+/// <param name="Monitor">DCS was started on the monitor (Launch in 2D): the profile's VR-only parts are left out, as for a
+/// monitor profile (<see cref="VrProfile.Desktop"/>).</param>
 public sealed record BoostArguments(string? ProfilePath, int? DcsPid, string? StateRoot, bool Help, string? Error,
-    string? DcsExecutable = null, string? DcsLog = null)
+    string? DcsExecutable = null, string? DcsLog = null, bool Monitor = false)
 {
+    public const string MonitorOption = "--monitor";
+
     public static BoostArguments Parse(IReadOnlyList<string> args)
     {
         string? profile = null, state = null, error = null, exe = null, log = null;
         int? pid = null;
-        var help = false;
+        bool help = false, monitor = false;
         for (var i = 0; i < args.Count; i++)
         {
             string? Next() => i + 1 < args.Count ? args[++i] : null;
@@ -30,18 +34,20 @@ public sealed record BoostArguments(string? ProfilePath, int? DcsPid, string? St
                     else if (!int.TryParse(raw, out var value) || value <= 0) error ??= $"--dcs-pid must be a positive integer, not '{raw}'.";
                     else pid = value;
                     break;
+                case MonitorOption: monitor = true; break;
                 case "--help" or "-h" or "-?": help = true; break;
                 default: error ??= $"Unknown boost option '{args[i]}'."; break;
             }
         }
-        return new BoostArguments(profile, pid, state, help, error, exe, log);
+        return new BoostArguments(profile, pid, state, help, error, exe, log, monitor);
     }
 
-    public const string Usage = "Usage: DcsVr.Cli boost [--profile profile.json] [--dcs-pid N] [--dcs-exe DCS.exe] [--dcs-log dcs.log] [--state folder]\n" +
+    public const string Usage = "Usage: DcsVr.Cli boost [--profile profile.json] [--dcs-pid N] [--dcs-exe DCS.exe] [--dcs-log dcs.log] [--state folder] [--monitor]\n" +
         "Runs the boost helper while DCS is alive: CPU Boost (DCS priority and all CPUs, VR runtime and background apps\n" +
         "confined), Free VRAM before flight (listed programs closed, optionally reopened) and the flight monitor mode, per\n" +
         "the profile; everything restored when DCS exits. Started automatically when such a profile launches DCS.\n" +
         "--dcs-pid is a hint: if that process exits (DCS restarting itself), the DCS started from --dcs-exe is used.\n" +
+        "--monitor: DCS runs on the monitor (Launch in 2D); the monitor mode, Tobii pause and VR runtime moves are skipped.\n" +
         "Gives up with status \"timeout\" when no DCS has run long enough within 5 minutes.";
 }
 

@@ -11,16 +11,28 @@ public static class LaunchArguments
     /// to another drive, and then %USERPROFILE%\Saved Games is not it). Replaceable for tests.</summary>
     public static Func<IReadOnlyList<string>> SavedGamesRoots { get; set; } = () => [SystemPaths.SavedGames()];
 
+    /// <summary>DCS's own switch that starts it on the monitor whatever options.lua says (VR.enable stays as the profile
+    /// wrote it). Launch in 2D adds it; the opposite switch, <see cref="ForceEnableVr"/>, is never passed.</summary>
+    public const string ForceDisableVr = "--force_disable_VR";
+    /// <summary>DCS's switch that forces VR on. Named only so tests can check it never goes with <see cref="ForceDisableVr"/>.</summary>
+    public const string ForceEnableVr = "--force_enable_VR";
+
     /// <summary>The arguments for <paramref name="executable"/> (bin\DCS.exe) with the Saved Games folder that holds
     /// <paramref name="paths"/> (the applied files: options.lua, the engine module...): <c>-w &lt;folder&gt;</c> when that
     /// folder is not the one DCS uses by default, none otherwise, and none when no path is in a Saved Games folder (a
-    /// folder elsewhere cannot be named with -w).</summary>
-    public static IReadOnlyList<string> For(string executable, IEnumerable<string?> paths)
+    /// folder elsewhere cannot be named with -w). <paramref name="in2D"/> (Launch in 2D) adds <see cref="ForceDisableVr"/>
+    /// after it.</summary>
+    public static IReadOnlyList<string> For(string executable, IEnumerable<string?> paths, bool in2D = false)
     {
-        if (SavedGamesFolder(paths) is not { } folder) return [];
-        var install = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(executable)));
-        var standard = WindowsInventory.DcsVariantFolder(install) ?? "DCS";
-        return folder.Equals(standard, StringComparison.OrdinalIgnoreCase) ? [] : ["-w", folder];
+        var arguments = new List<string>(3);
+        if (SavedGamesFolder(paths) is { } folder)
+        {
+            var install = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(executable)));
+            var standard = WindowsInventory.DcsVariantFolder(install) ?? "DCS";
+            if (!folder.Equals(standard, StringComparison.OrdinalIgnoreCase)) arguments.AddRange(["-w", folder]);
+        }
+        if (in2D) arguments.Add(ForceDisableVr);
+        return arguments;
     }
 
     /// <summary>The name of the folder directly under a Saved Games root that holds the first of <paramref name="paths"/>

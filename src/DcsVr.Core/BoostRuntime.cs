@@ -287,6 +287,8 @@ public sealed class BoostRuntime
             if (parsed.ProfilePath is { } path) profile = JsonData.Deserialize<VrProfile>(File.ReadAllText(path));
             else if (applied is not null) profile = applied.Value.Profile;
             else { error.WriteLine("No profile was given and no applied profile was found under " + stateRoot); return 1; }
+            // Launch in 2D: the VR-only parts (monitor mode, Tobii pause, VR runtime moves) stay off, as for a monitor profile.
+            if (parsed.Monitor) profile = profile with { Desktop = true };
             dcsExecutable ??= applied?.Executable;
             dcsLog ??= DcsLogFromOptions(applied?.Options);
         }

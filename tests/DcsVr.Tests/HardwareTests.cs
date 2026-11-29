@@ -151,6 +151,33 @@ static class HardwareTests
             finally { LaunchArguments.SavedGamesRoots = previous; }
         });
 
+        test("Launch in 2D adds --force_disable_VR, keeps -w when it is needed and never passes both force switches", () =>
+        {
+            var previous = LaunchArguments.SavedGamesRoots;
+            var savedGames = Path.Combine(root, "launch-2d/Saved Games");
+            LaunchArguments.SavedGamesRoots = () => [savedGames];
+            try
+            {
+                var exe = Make("launch-2d/DCS World/bin/DCS.exe", "fixture");
+                string Options(string folder) => Path.Combine(savedGames, folder, "Config", "options.lua");
+                var launch = new LaunchConfiguration(exe, new() { ["XR_ENABLE_API_LAYERS"] = "a" });
+                IReadOnlyList<string> Args(bool in2D, params string?[] paths) => [.. ControlService.BuildStartInfo(launch, paths, in2D).ArgumentList];
+                Require(Args(true, Options("DCS")) is ["--force_disable_VR"], "the default folder: the switch alone");
+                Require(Args(true, Options("DCS.server")) is ["-w", "DCS.server", "--force_disable_VR"], "another folder: -w <its name>, then the switch");
+                Require(Args(true) is ["--force_disable_VR"] && Args(true, Path.Combine(root, "elsewhere/Config/options.lua")) is ["--force_disable_VR"], "no folder to name: the switch alone");
+                Require(Args(false, Options("DCS.server")) is ["-w", "DCS.server"] && Args(false, Options("DCS")).Count == 0, "Launch DCS: unchanged, no force switch");
+                foreach (var in2D in new[] { false, true })
+                    foreach (var paths in new[] { new[] { Options("DCS") }, new[] { Options("DCS.server") }, Array.Empty<string?>() })
+                    {
+                        var args = Args(in2D, paths);
+                        Require(!args.Contains(LaunchArguments.ForceEnableVr) && args.Count(a => a == LaunchArguments.ForceDisableVr) == (in2D ? 1 : 0), "at most one force switch, and never VR on: " + string.Join(" ", args));
+                    }
+                var start = ControlService.BuildStartInfo(launch, [Options("DCS.server")], in2D: true);
+                Require(start.FileName == exe && start.Environment["XR_ENABLE_API_LAYERS"] == "a" && !start.UseShellExecute, "the same executable and environment as Launch DCS");
+            }
+            finally { LaunchArguments.SavedGamesRoots = previous; }
+        });
+
         test("CPU Boost keeps pi_server, PiPlayService and Tobii.Service off the efficiency cores of a hybrid CPU; a dual-CCD X3D as before", () =>
         {
             var snapshot = new BoostSnapshot([new(100, "DCS", 1, true), new(200, "pi_server", 1, true), new(201, "PiPlayService", 1, true), new(202, "pi_overlay", 1, true), new(203, "Tobii.Service", 1, true)], DcsPid: 100);

@@ -134,7 +134,7 @@ try
             Console.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Deleted {0} compiled shader variants ({1:0.0} MB) in {2}. The engine module compiles them again in the first minutes of the next mission.", files, bytes / 1048576.0, service.ShaderCacheRoot));
             break;
         }
-        case "launch-check": Console.WriteLine("Verified installed launch contract: " + service.PrepareLaunchApplied().FileName); break;
+        case "launch-check": Console.WriteLine("Verified installed launch contract: " + service.PrepareLaunchApplied(args.Contains("--2d")).FileName); break;
         case "diagnostic":
         {
             var inventory = new WindowsInventory().Capture(Option("--dcs"), Option("--options"));
@@ -145,11 +145,13 @@ try
         case "launch":
         {
             // Same as the app's Launch DCS for the applied profile: Pimax Play's focus values are brought up to date
-            // (or the profile is applied again when its installed files changed), then DCS starts.
+            // (or the profile is applied again when its installed files changed), then DCS starts. --2d: the app's Launch in
+            // 2D, DCS on the monitor with the profile still applied (ControlService.SyncAndLaunch).
             var applied = service.ReadAppliedProfile();
             var inventory = new WindowsInventory().Capture(Option("--dcs") ?? applied?.Executable, Option("--options") ?? applied?.OptionsPath);
-            var (sync, process) = service.SyncAndLaunch(null, inventory);
-            using (process) Console.WriteLine(sync.Message + " DCS launched.");
+            var in2D = args.Contains("--2d");
+            var (sync, process) = service.SyncAndLaunch(null, inventory, in2D);
+            using (process) Console.WriteLine(sync.Message + (in2D ? " DCS launched in 2D." : " DCS launched."));
             break;
         }
         // The cockpit space listening test (tools/listening-test): [AudioTest] in the applied DcsQvCull.ini, Part A's
@@ -164,7 +166,7 @@ try
         default:
             // An unknown command is an error (a typo must not look like success to a script); "help" is not.
             if (command != "help") Console.Error.WriteLine("Unknown command: " + command);
-            Console.WriteLine("DCS Control " + ProductInfo.Version + "\nCommands: inventory, readiness, detect, presets, validate, preview, apply, live-apply, status, restore, diagnostic, inspect-binary, launch-check, launch, boost, tobii-resume, end-dcs, nvidia, clear-shader-cache, app-verify, app-install, app-uninstall, hrtf-convert, audio-test\nOptions: --profile file.json --dcs DCS.exe --options options.lua --state folder --distribution folder --out report.json\npreview leaves DCS and registry unchanged. apply writes the profile over whatever is installed; the first time it writes a path it backs up the original. live-apply writes now, also while DCS runs, only the settings DCS Control applies live (the engine module's, pupil shift layer's, Quad Views', OFXR's and Cheeky's files); the rest waits for the next launch. status lists the original files and the applied profile (with --leftovers also the count of DCS Control files in DCS the record does not list). restore puts every original back (owned options.lua settings only). launch first brings the applied profile up to date (Pimax Play focus values). hrtf-convert <in.sofa> <out.dcshrtf> [--name N] [--source S] [--generic] converts a SOFA HRTF file for 3D audio. audio-test runs the cockpit space listening test (audio-test help)."); if (command != "help") return 1; break;
+            Console.WriteLine("DCS Control " + ProductInfo.Version + "\nCommands: inventory, readiness, detect, presets, validate, preview, apply, live-apply, status, restore, diagnostic, inspect-binary, launch-check, launch, boost, tobii-resume, end-dcs, nvidia, clear-shader-cache, app-verify, app-install, app-uninstall, hrtf-convert, audio-test\nOptions: --profile file.json --dcs DCS.exe --options options.lua --state folder --distribution folder --out report.json --2d\npreview leaves DCS and registry unchanged. apply writes the profile over whatever is installed; the first time it writes a path it backs up the original. live-apply writes now, also while DCS runs, only the settings DCS Control applies live (the engine module's, pupil shift layer's, Quad Views', OFXR's and Cheeky's files); the rest waits for the next launch. status lists the original files and the applied profile (with --leftovers also the count of DCS Control files in DCS the record does not list). restore puts every original back (owned options.lua settings only). launch first brings the applied profile up to date (Pimax Play focus values); launch --2d starts DCS on the monitor and keeps the profile applied. hrtf-convert <in.sofa> <out.dcshrtf> [--name N] [--source S] [--generic] converts a SOFA HRTF file for 3D audio. audio-test runs the cockpit space listening test (audio-test help)."); if (command != "help") return 1; break;
     }
     return 0;
 }
