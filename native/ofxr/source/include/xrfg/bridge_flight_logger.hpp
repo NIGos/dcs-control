@@ -135,6 +135,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     // second-highest lateness, written less handed over (us, signed: two's
     // complement), c 0 held, 1 raised, 2 lowered, 3 a raise taken back, 4
     // disarmed. `[ofxr] leader_lead=0` turns both off.
+    // DCS Control (0138): 412, a slot of a steady 2X that found nothing
+    // queued re-presented at its deadline, three quarters of a period after
+    // its wait (`[ofxr] steady_2x_deadline`): a, b, c as 407's.
     // DCS Control (0079): 802, the application's hold waited one presenter
     // frame less than its frame's cadence, once, to put the release a slot
     // earlier (xrfg::latency::ReleaseRephase; adaptive cadence at the

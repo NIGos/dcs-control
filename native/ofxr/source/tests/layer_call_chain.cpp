@@ -485,6 +485,18 @@ bool g_cadence_stall_mode = false;
 // g_cadence_stall_mode. (No such scenario at a steady 2X: a frame there is
 // synthesized, submit_pair, and no prime is made to hold.)
 bool g_cadence_stall_left_mode = false;
+// DCS Control (0138): dcs-cadence-stall_two - the stall's shape at a steady 2X:
+// adaptive cadence held at 2 by the work it is given (12 ms: too much for 1X,
+// light for 3) with `adaptive_cadence=1`, or no cadence at all with a fixed
+// 2X ini; a second at 2X, then one pair held 150 ms inside the synthesizer
+// (XRFG_TEST_SLOW_PAIR, submit_pair: a driver call held inside synthesis),
+// then a second more. Checked as the stall is: the presenter keeps a
+// submission in every slot through the hold (presenter_transition 412).
+// dcs-cadence-steady_two - the same without the held pair: nothing
+// re-presented at its deadline (layer_adaptive_cadence_59.cmake). Both set
+// g_cadence_stall_mode.
+bool g_cadence_two_mode = false;
+bool g_cadence_two_stall_mode = false;
 bool g_cadence_jitter_shape = false; // either of the two
 // DCS Control (0073): while these scenarios are at 1X the test application does
 // not wait for its queue after each frame, as DCS does not: on WARP that wait
@@ -4056,7 +4068,11 @@ int call_chain_main(int argc, char** argv) {
             argc == 4 && std::strcmp(argv[3], "dcs-cadence-jitter") == 0;
         g_cadence_stall_left_mode = // DCS Control (0135)
             argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall_left") == 0;
-        g_cadence_stall_mode = g_cadence_stall_left_mode ||
+        g_cadence_two_stall_mode = // DCS Control (0138)
+            argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall_two") == 0;
+        g_cadence_two_mode = g_cadence_two_stall_mode ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-cadence-steady_two") == 0);
+        g_cadence_stall_mode = g_cadence_stall_left_mode || g_cadence_two_mode ||
             (argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall") == 0);
         // DCS Control (0060).
         g_cadence_idle_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-idle") == 0;
@@ -4115,6 +4131,10 @@ int call_chain_main(int argc, char** argv) {
             SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "1500,3500");
             SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_AFTER_US", "12000,12000");
             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME_ON_LEAVE", "1");
+        }
+        if (g_cadence_two_mode) { // DCS Control (0138)
+            SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "12000,12000");
+            SetEnvironmentVariableA("XRFG_TEST_SLOW_PAIR", "150");
         }
         // dcs-cadence-stall is dcs-cadence-jitter's shape from here on.
         g_cadence_jitter_shape = g_cadence_jitter_mode || g_cadence_stall_mode ||
@@ -6485,8 +6505,9 @@ int call_chain_main(int argc, char** argv) {
             for (int index = 0; sequence_succeeded && index < 150; ++index) {
                 sequence_succeeded = run_frame(true);
             }
-            const auto one_until =
-                std::chrono::steady_clock::now() + std::chrono::seconds(12);
+            // DCS Control (0138): the 2X variants never go to 1X.
+            const auto one_until = std::chrono::steady_clock::now() +
+                std::chrono::seconds(g_cadence_two_mode ? 0 : 12);
             while (sequence_succeeded &&
                    pending.predictedDisplayPeriod != kFakeDisplayPeriod &&
                    std::chrono::steady_clock::now() < one_until) {
@@ -6598,7 +6619,7 @@ int call_chain_main(int argc, char** argv) {
             g_begin_not_before_ns = 0;
             g_simulated_render_us = 0;
         }
-        if (g_cadence_stall_mode && c59_one_seen) {
+        if (g_cadence_stall_mode && (c59_one_seen || g_cadence_two_mode)) { // 0138
             // A second at 1X, then R110's 210 ms: one prime held 150 ms
             // inside the synthesizer (XRFG_TEST_SLOW_PRIME), then a second
             // more. The presenter's submissions are timed throughout.
@@ -6610,19 +6631,24 @@ int call_chain_main(int argc, char** argv) {
             while (sequence_succeeded && std::chrono::steady_clock::now() < one_until) {
                 sequence_succeeded = run_frame(true);
             }
-            c59_limited_held = pending.predictedDisplayPeriod == kFakeDisplayPeriod;
+            c59_limited_held = pending.predictedDisplayPeriod ==
+                (g_cadence_two_mode ? kFakeDisplayPeriod * 2 : kFakeDisplayPeriod); // 0138
             std::size_t presenter_from = 0;
             {
                 std::scoped_lock lock(g_presenter_end_mutex);
                 presenter_from = g_presenter_end_times.size();
             }
+            // DCS Control (0138): the 2X variants hold a pair, not a prime.
             if (HANDLE event = CreateEventW(nullptr, FALSE, FALSE,
-                    (L"XRFG_TEST_SLOW_PRIME_" + std::to_wstring(GetCurrentProcessId())).c_str());
+                    ((g_cadence_two_mode ? L"XRFG_TEST_SLOW_PAIR_" : L"XRFG_TEST_SLOW_PRIME_") +
+                     std::to_wstring(GetCurrentProcessId())).c_str());
                 event != nullptr) {
                 const double longest_before = g_cadence_longest_end_ms;
                 g_cadence_longest_end_ms = 0.0;
                 if (!g_cadence_stall_left_mode) {
-                    SetEvent(event);
+                    if (!g_cadence_two_mode || g_cadence_two_stall_mode) {
+                        SetEvent(event);
+                    }
                     for (int index = 0; sequence_succeeded && index < 2; ++index) {
                         sequence_succeeded = run_frame(true);
                     }
@@ -7164,9 +7190,16 @@ int call_chain_main(int argc, char** argv) {
             } else {
                 valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
                     violations == 0 && empty == 0 &&
-                    c59_one_seen && c59_limited_held &&
+                    (c59_one_seen || g_cadence_two_mode) && c59_limited_held && // 0138
                     (!g_cadence_stall_left_mode || c59_left) && // 0135
-                    c59_stall_end_ms >= 140.0 && c59_presenter_gap_ms < 25.0 &&
+                    (c59_stall_end_ms >= 140.0 ||
+                     (g_cadence_two_mode && !g_cadence_two_stall_mode)) && // 0138: steady
+                    // DCS Control (0138): XRFG_TEST_EXPECT_TWO_GAP (the
+                    // kill switch's test, steady_2x_deadline=0): the gap
+                    // 0138 closes is there, as before it.
+                    (GetEnvironmentVariableA("XRFG_TEST_EXPECT_TWO_GAP", nullptr, 0) != 0
+                         ? c59_presenter_gap_ms >= 100.0
+                         : c59_presenter_gap_ms < 25.0) &&
                     g_cadence_longest_end_ms < 50.0;
                 summary << "1X entered " << c59_one_seen << " held to the stall "
                         << c59_limited_held

@@ -1922,6 +1922,18 @@ inline constexpr Nanoseconds kResidualThresholdQuarters = 3; // 0.75 period
     return period > 0 ? period / 2 : 0;
 }
 
+// DCS Control (0138): the same at a steady 2X (`[ofxr] steady_2x_deadline`):
+// three quarters of the period. Later than 1X's half: at a fixed 2X first
+// synthetics are handed over up to 4.8 ms after their slot's wait (p99, a
+// reporter's Pimax at 90 Hz, see cadence_leader_missed), within half a period
+// of 11.1 ms in every second measured but not by much; three quarters (8.3 ms)
+// leaves 3.5 ms past that p99 and is still inside the slot, so a slot it
+// re-presents is not lost as well. Only a slot that finds nothing queued is
+// judged by it.
+[[nodiscard]] constexpr Nanoseconds steady_two_deadline(Nanoseconds period) noexcept {
+    return period > 0 ? period / 4 * 3 : 0;
+}
+
 // DCS Control (0060): whether the application has gone idle for the 1X
 // deadline: not inside an xrEndFrame, and none entered or left for more than
 // kCadenceIdlePeriods display periods. R112: DCS stopped submitting while

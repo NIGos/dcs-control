@@ -1649,7 +1649,11 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # (the teardown's 408).
         # DCS Control (0135): and stall_left, the stall's prime held as 1X is
         # left on the work.
-        foreach(cadence_case IN ITEMS exit jitter stall stall_left idle reidle pause close)
+        # DCS Control (0138): and stall_two / steady_two, the stall's shape at
+        # a steady 2X (adaptive cadence held at 2), with and without the held
+        # pair; their fixed-2X twins follow the loop.
+        foreach(cadence_case IN ITEMS exit jitter stall stall_left stall_two steady_two
+                idle reidle pause close)
             add_test(
                 NAME xrfg_layer_adaptive_cadence_${cadence_case}
                 COMMAND "${CMAKE_COMMAND}"
@@ -1662,6 +1666,34 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             set_tests_properties(xrfg_layer_adaptive_cadence_${cadence_case}
                 PROPERTIES TIMEOUT 120)
         endforeach()
+        # DCS Control (0138): the steady 2X deadline at a fixed 2X (no
+        # adaptive control), with and without the held pair.
+        foreach(fixed_two_case IN ITEMS stall steady)
+            add_test(
+                NAME xrfg_layer_fixed_two_${fixed_two_case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_fixed_two_deep_hold.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fixed-two-${fixed_two_case}"
+                    "-DMODE=dcs-cadence-${fixed_two_case}_two"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_cadence_59.cmake")
+            set_tests_properties(xrfg_layer_fixed_two_${fixed_two_case}
+                PROPERTIES TIMEOUT 120)
+        endforeach()
+        # DCS Control (0138): the kill switch, `steady_2x_deadline=0`: the
+        # held pair leaves the presenter waiting, as before 0138.
+        add_test(
+            NAME xrfg_layer_fixed_two_stall_off
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_fixed_two_deep_hold_off.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fixed-two-stall-off"
+                "-DMODE=dcs-cadence-stall_two"
+                "-DEXPECT_TWO_GAP=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_cadence_59.cmake")
+        set_tests_properties(xrfg_layer_fixed_two_stall_off PROPERTIES TIMEOUT 120)
         # DCS Control (0079): adaptive cadence at the shallow depth, which no
         # scenario above runs: dcs-cadence itself, and GitHub #23's flights
         # of 2026-11-15 (layer_cadence_23.cmake) - a runtime that holds
@@ -2218,6 +2250,11 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_adaptive_cadence_jitter
         xrfg_layer_adaptive_cadence_stall
         xrfg_layer_adaptive_cadence_stall_left
+        xrfg_layer_adaptive_cadence_stall_two
+        xrfg_layer_adaptive_cadence_steady_two
+        xrfg_layer_fixed_two_stall
+        xrfg_layer_fixed_two_steady
+        xrfg_layer_fixed_two_stall_off
         xrfg_layer_adaptive_cadence_idle
         xrfg_layer_adaptive_cadence_reidle
         xrfg_layer_adaptive_cadence_pause

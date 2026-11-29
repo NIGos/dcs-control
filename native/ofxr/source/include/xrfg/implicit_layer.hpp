@@ -179,6 +179,14 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_leader_lead_fixed(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0138). `[ofxr] steady_2x_deadline`: at a steady 2X on a
+// pipelined presenter with `pipelined_deep_hold`, a slot that finds nothing
+// queued three quarters of a period after its wait returned re-presents the
+// last real frame (presenter_transition 412), as 1X's deadline does (0059).
+// On unless set to 0; read once per session.
+[[nodiscard]] bool read_steady_2x_deadline(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS Control (0079). `[ofxr] cadence_accountable`: adaptive cadence at the
 // shallow depth, off SteamVR (GitHub #23). The application's release is
 // moved a slot earlier when first synthetics keep being handed over late

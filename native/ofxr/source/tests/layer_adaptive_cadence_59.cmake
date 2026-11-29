@@ -33,6 +33,11 @@ get_filename_component(cadence_ini_name "${CADENCE_INI}" NAME)
 file(RENAME "${WORK_DIR}/${cadence_ini_name}" "${WORK_DIR}/ofxr_bridge.ini")
 
 get_filename_component(layer_name "${LAYER_DLL}" NAME)
+# DCS Control (0138): the kill switch's test (steady_2x_deadline=0 in its
+# ini): the call chain expects the presenter's gap through the held pair.
+if(DEFINED EXPECT_TWO_GAP)
+    set(ENV{XRFG_TEST_EXPECT_TWO_GAP} 1)
+endif()
 execute_process(
     COMMAND "${CALL_CHAIN}"
         "${WORK_DIR}/${layer_name}"
@@ -82,6 +87,30 @@ elseif(MODE STREQUAL "dcs-cadence-stall")
     list(APPEND expected
         "op=presenter_transition result=407 "
         "op=slow_step result=7 ")
+elseif(MODE STREQUAL "dcs-cadence-stall_two")
+    # DCS Control (0138): a steady 2X (cadence held at 2, or none): no 1X;
+    # the slots of the held pair re-presented at their deadline (412).
+    set(expected "op=presenter_transition result=412 ")
+    if(DEFINED EXPECT_TWO_GAP)
+        set(expected "")
+        if(contents MATCHES "op=presenter_transition result=412 ")
+            message(FATAL_ERROR "steady_2x_deadline=0 and a slot re-presented at the 2X deadline")
+        endif()
+    endif()
+    if(contents MATCHES "op=adaptive_switch result=8 ")
+        message(FATAL_ERROR "The steady 2X scenario entered 1X")
+    endif()
+elseif(MODE STREQUAL "dcs-cadence-steady_two")
+    # DCS Control (0138): the same without the held pair: no slot
+    # re-presented at a deadline, 2X's or 1X's.
+    set(expected "")
+    foreach(forbidden IN ITEMS "op=presenter_transition result=412 "
+            "op=presenter_transition result=407 " "op=adaptive_switch result=8 ")
+        string(FIND "${contents}" "${forbidden}" forbidden_at)
+        if(NOT forbidden_at EQUAL -1)
+            message(FATAL_ERROR "The steady 2X scenario without a stall has: ${forbidden}")
+        endif()
+    endforeach()
 elseif(MODE STREQUAL "dcs-cadence-stall_left")
     # DCS Control (0135): 1X entered and left on the work (result=10), the
     # prime of the frame that decided it held and timed; the call chain

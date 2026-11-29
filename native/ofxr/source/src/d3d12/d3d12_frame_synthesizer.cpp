@@ -12011,6 +12011,27 @@ HRESULT D3D12FrameSynthesizer::submit_pair(
     std::optional<D3D12ExtraSynthetic> extra_synthetic) noexcept {
     try {
         std::scoped_lock lock(mutex_);
+        // DCS Control (0138): tests only, as XRFG_TEST_SLOW_PRIME for the
+        // prime: XRFG_TEST_SLOW_PAIR=<ms>, read once; each time the test
+        // signals the auto-reset event XRFG_TEST_SLOW_PAIR_<pid>, the next
+        // pair holds this lock <ms> first (a driver call held inside
+        // synthesis at 2X). Unset: one comparison.
+        static const std::pair<DWORD, HANDLE> slow_pair = [] {
+            char text[32]{};
+            if (GetEnvironmentVariableA("XRFG_TEST_SLOW_PAIR", text, sizeof(text)) == 0) {
+                return std::pair<DWORD, HANDLE>{0, nullptr};
+            }
+            const DWORD milliseconds =
+                static_cast<DWORD>(std::strtoul(text, nullptr, 10));
+            const std::wstring name =
+                L"XRFG_TEST_SLOW_PAIR_" + std::to_wstring(GetCurrentProcessId());
+            return std::pair<DWORD, HANDLE>{
+                milliseconds, CreateEventW(nullptr, FALSE, FALSE, name.c_str())};
+        }();
+        if (slow_pair.first != 0 && slow_pair.second != nullptr &&
+            WaitForSingleObject(slow_pair.second, 0) == WAIT_OBJECT_0) {
+            Sleep(slow_pair.first);
+        }
         if (impl_ == nullptr) {
             if (ticket != nullptr) {
                 *ticket = {};

@@ -1785,6 +1785,9 @@ struct SessionState {
     // GeneratedFrameEndInfo::leader_ready is ever filled and that case is
     // 0.7.2's.
     bool leader_lead_fixed_enabled{};
+    // DCS Control (0138): `[ofxr] steady_2x_deadline` (on unless 0), read at
+    // the session's creation; see steady_two_deadline_due_locked.
+    bool steady_two_deadline_enabled{};
     xrfg::latency::HandOverBlock hand_over_block;
     xrfg::latency::LeaderLead leader_lead;
     std::atomic<bool> leader_lead_armed{false};
@@ -7120,6 +7123,9 @@ XrResult layer_create_session_impl(
     // DCS Control (0078): see SessionState::leader_lead_enabled.
     state->leader_lead_enabled = !dispatch->steamvr_runtime &&
         xrfg::implicit_layer::read_leader_lead(current_layer_directory());
+    // DCS Control (0138): see SessionState::steady_two_deadline_enabled.
+    state->steady_two_deadline_enabled =
+        xrfg::implicit_layer::read_steady_2x_deadline(current_layer_directory());
     // DCS Control (0133): see SessionState::leader_lead_fixed_enabled.
     state->leader_lead_fixed_enabled = state->leader_lead_enabled &&
         xrfg::implicit_layer::read_leader_lead_fixed(current_layer_directory());
@@ -11024,6 +11030,41 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
         !cadence_application_idle_now(state); // DCS Control (0060)
 }
 
+// DCS Control (0138): 1X's deadline at a steady 2X (`[ofxr]
+// steady_2x_deadline`, xrfg::latency::steady_two_deadline). A pipelined
+// presenter keeps no last frame, so a slot that found nothing queued waited
+// for the application's frame however late it was: an application held in
+// its xrEndFrame (a driver call inside synthesis, submit_pair) left the
+// runtime with no submission for the whole hold (the call chain's
+// dcs-cadence-stall_two: 150 ms). Now such a slot re-presents the last real
+// frame - the 2X hold's copy, the one 0050's hold and 1X's deadline
+// re-present - three quarters of a period after its wait returned, and the
+// frame takes the next slot. The last real frame is also the last frame
+// shown: a frame's pair goes out synthetic first, then the real one, so a
+// slot with nothing queued always follows a real frame; re-presenting it is
+// a still image, where the last synthetic would step back in time.
+// Only at 2X: a fixed 2X, adaptive 2X/3X at 2, or adaptive cadence at 2 with
+// the frames told at 2 (1X has its own deadline; 3 and 3X re-present with
+// the deeper pipeline's own slots, and the hold's copy exists only up to
+// 2X); only with generation on, a frame to re-present and an application
+// that is not idle (cadence_application_idle_now, as 0060's).
+[[nodiscard]] bool steady_two_deadline_due_locked(SessionState& state) noexcept {
+    return state.steady_two_deadline_enabled &&
+        state.frames_per_application_frame.load(std::memory_order_relaxed) == 2 &&
+        state.menu_enabled.load(std::memory_order_relaxed) &&
+        !state.manual_control.stop_requested() &&
+        (!state.cadence_running.load(std::memory_order_relaxed) ||
+         (state.cadence_hold.load(std::memory_order_relaxed) == 2 &&
+          state.cadence_last_told.load(std::memory_order_relaxed) == 2)) &&
+        state.presenter_last_frame == nullptr &&
+        state.presenter_submissions.empty() &&
+        state.presenter_display_period > 0 &&
+        !state.presenter_stop_requested &&
+        XR_SUCCEEDED(state.presenter_failure) &&
+        hold_repeat_locked(state) != nullptr &&
+        !cadence_application_idle_now(state);
+}
+
 [[nodiscard]] bool triple_depth_slot_due_locked(const SessionState& state) noexcept {
     if (!state.triple_depth.pending || !state.deep_pipeline ||
         state.frames_per_application_frame <= 2 ||
@@ -11900,6 +11941,8 @@ void continuous_presenter_main(
         // slot can re-present the last real frame instead
         // (cadence_one_deadline_armed_locked).
         bool one_deadline_passed = false;
+        // DCS Control (0138): a steady 2X slot past its deadline.
+        bool two_deadline_passed = false;
         // DCS Control (0060): the deadline stood down for an idle
         // application (presenter_transition 408).
         bool one_idle_stood_down = false;
@@ -11941,12 +11984,20 @@ void continuous_presenter_main(
                                   .count() - activity_ns) / 1000)
                     : 0U;
             };
-            if (!composition_ready() && cadence_one_deadline_armed_locked(*state)) {
-                state->cadence_one_idle_logged = false; // DCS Control (0061)
+            // DCS Control (0138): or the steady 2X deadline, the same way.
+            const bool one_armed =
+                !composition_ready() && cadence_one_deadline_armed_locked(*state);
+            const bool two_armed = !one_armed && !composition_ready() &&
+                steady_two_deadline_due_locked(*state);
+            if (one_armed || two_armed) {
+                if (one_armed) {
+                    state->cadence_one_idle_logged = false; // DCS Control (0061)
+                }
+                const auto period_ns =
+                    static_cast<xrfg::latency::Nanoseconds>(state->presenter_display_period);
                 const auto deadline = wait_returned + std::chrono::nanoseconds(
-                    xrfg::latency::cadence_one_deadline(
-                        static_cast<xrfg::latency::Nanoseconds>(
-                            state->presenter_display_period)));
+                    one_armed ? xrfg::latency::cadence_one_deadline(period_ns)
+                              : xrfg::latency::steady_two_deadline(period_ns));
                 if (state->presenter_one_timer == nullptr) {
                     state->presenter_one_timer = CreateWaitableTimerExW(
                         nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -11987,13 +12038,17 @@ void continuous_presenter_main(
                         }
                     }
                     static_cast<void>(CancelWaitableTimer(state->presenter_one_timer));
-                    one_deadline_passed = !composition_ready() &&
+                    one_deadline_passed = one_armed && !composition_ready() &&
                         cadence_one_deadline_armed_locked(*state);
+                    two_deadline_passed = two_armed && !composition_ready() &&
+                        steady_two_deadline_due_locked(*state);
                 } else {
-                    one_deadline_passed =
-                        !state->presenter_condition.wait_until(
-                            lock, deadline, composition_ready) &&
+                    const bool timed_out = !state->presenter_condition.wait_until(
+                        lock, deadline, composition_ready);
+                    one_deadline_passed = one_armed && timed_out &&
                         cadence_one_deadline_armed_locked(*state);
+                    two_deadline_passed = two_armed && timed_out &&
+                        steady_two_deadline_due_locked(*state);
                 }
             }
             // DCS Control (0060): the deadline stood down for an idle
@@ -12012,7 +12067,7 @@ void continuous_presenter_main(
                         state->application_session_ending.load(std::memory_order_relaxed);
                 }
             }
-            if (!one_deadline_passed) {
+            if (!one_deadline_passed && !two_deadline_passed) { // 0138
                 state->presenter_condition.wait(lock, composition_ready);
             }
             // DCS Control (0061): the session's teardown ended this slot's
@@ -12196,6 +12251,7 @@ void continuous_presenter_main(
             // (407), and a move of adaptive cadence's told-time offset, both
             // recorded after the lock.
             bool one_repeat = false;
+            bool two_repeat = false; // DCS Control (0138)
             std::uint64_t one_repeat_epoch = 0;
             std::int64_t resync_moved = 0;
             std::uint32_t resync_level = 0;
@@ -12623,9 +12679,12 @@ void continuous_presenter_main(
                     // deadline: the last real frame again (the 2X hold's
                     // copy, marked in flight as 406 marks it), and the
                     // application's frame takes the next slot.
-                    if (repeated_frame == nullptr && one_deadline_passed) {
+                    // DCS Control (0138): or a steady 2X slot past its own.
+                    if (repeated_frame == nullptr &&
+                        (one_deadline_passed || two_deadline_passed)) {
                         if (auto repeat = hold_repeat_locked(*state)) {
-                            one_repeat = true;
+                            one_repeat = one_deadline_passed;
+                            two_repeat = two_deadline_passed;
                             one_repeat_epoch = repeat->capture_epoch;
                             state->hold_repeat_in_flight = repeat->capture_epoch;
                             repeated_frame = std::move(repeat);
@@ -12713,6 +12772,20 @@ void continuous_presenter_main(
             // presenter_transition 407, a= how long after the slot's wait it
             // went (us), b= the display period (us), c= the capture epoch of
             // the frame re-presented.
+            // DCS Control (0138): presenter_transition 412, a steady 2X slot
+            // re-presented at its deadline (steady_two_deadline_due_locked):
+            // the same a, b, c as 407. Counted missed above, as any slot that
+            // came with nothing queued.
+            if (two_repeat) {
+                xrfg::bridge_flight_logger().event(
+                    xrfg::BridgeFlightOperation::presenter_transition,
+                    412,
+                    static_cast<std::uint64_t>(
+                        std::max<std::int64_t>(0, wait_to_pop.count()) / 1000),
+                    static_cast<std::uint64_t>(
+                        state->presenter_display_period / 1000),
+                    one_repeat_epoch);
+            }
             if (one_repeat) {
                 if (state->adaptive_active.load()) {
                     state->cadence_missed_second.fetch_add(1);

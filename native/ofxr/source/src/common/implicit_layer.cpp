@@ -334,6 +334,12 @@ bool read_leader_lead_fixed(
     return read_ofxr_switch(module_directory, L"leader_lead_fixed", false);
 }
 
+// DCS Control (0138).
+bool read_steady_2x_deadline(
+    const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"steady_2x_deadline", true);
+}
+
 // DCS Control (0079).
 bool read_cadence_accountable(
     const std::filesystem::path& module_directory) noexcept {
