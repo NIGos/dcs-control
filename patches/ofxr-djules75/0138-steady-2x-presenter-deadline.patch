@@ -1,0 +1,596 @@
+A deadline for the presenter at a steady 2X (DCS Control, 2026-11-29; follows 0135). A pipelined presenter keeps no
+last frame, so a slot that found nothing queued waited for the application's frame without a bound (continuous_
+presenter_main, presenter_condition.wait on composition_ready): only adaptive cadence's 1X had a deadline (0059, 0135).
+An application held in its xrEndFrame at 2X - a driver call inside synthesis, submit_pair - left the runtime with no
+submission for the whole hold: 144-145 ms of 150 in the new scenarios below, 2 runs of 2 each, fixed 2X and adaptive
+cadence at 2 alike.
+- steady_two_deadline_due_locked: at a steady 2X (frames_per_application_frame 2; outside adaptive cadence, or with
+  cadence at 2 and the frames told at 2), generation on, a slot with nothing queued, the 2X hold's copy of the last
+  real frame there to re-present (hold_repeat_locked: `pipelined_deep_hold`, the deeper pipeline, a pipelined
+  presenter - the DCS Control default) and an application not idle (cadence_application_idle_now, 0060's rule). The
+  presenter's wait is then bounded at xrfg::latency::steady_two_deadline: three quarters of the period after the
+  slot's wait returned (1X's is a half). At a fixed 2X first synthetics are handed over up to 4.8 ms after their
+  slot's wait (p99, Pimax 90 Hz), so 8.3 ms leaves 3.5 ms past that and is still inside the slot. Past it the slot
+  re-presents the copy (presenter_transition 412, a/b/c as 407) and the frame takes the next slot; the slot counts as
+  missed, as a slot with nothing queued always has.
+- What is re-presented: the last real frame. A frame's pair goes out synthetic first, real second, so a slot that finds
+  nothing queued always follows a real frame: the last frame shown is real and re-presenting it is a still image.
+  The last synthetic would step back half a frame in time and then forward again; it also lives in the synthetic
+  ring, which the next pair is already writing.
+- Not at 3X or adaptive cadence 3 (the deeper pipeline's depth slots and the late-frame skip are theirs; the 2X hold's
+  copy does not exist there), not with the deeper pipeline or `pipelined_deep_hold` off (no copy: as before), not
+  with generation off or a non-pipelined presenter (a presenter that keeps its last frame re-presents it already),
+  not at 1X (its own deadline).
+- `[ofxr] steady_2x_deadline` (on unless 0), read at the session's creation (implicit_layer, read_ofxr_switch): the
+  kill switch. Not written by the app.
+- Tests: XRFG_TEST_SLOW_PAIR=<ms> holds the synthesizer's lock in submit_pair once per signal of the event
+  XRFG_TEST_SLOW_PAIR_<pid> (as XRFG_TEST_SLOW_PRIME, 0059). Call-chain modes dcs-cadence-stall_two (a second at 2X, a
+  pair held 150 ms, a second more; the presenter's longest gap under 25 ms, the held xrEndFrame 140 ms or more, 412
+  in the log) and dcs-cadence-steady_two (the same without the held pair; no 412, no 407, no 1X). Each twice:
+  xrfg_layer_adaptive_cadence_stall_two / _steady_two (adaptive cadence held at 2 by 12 ms of given work) and
+  xrfg_layer_fixed_two_stall / _steady (tests/ofxr_bridge_fixed_two_deep_hold.ini, a fixed 2X); plus
+  xrfg_layer_fixed_two_stall_off (steady_2x_deadline=0: the gap is there, over 100 ms, and no 412). All labelled
+  pacing. Before the change the two stall tests failed (gap 144-145 ms); after it 10 of 10 idle and 10 of 10 beside
+  14 busy loops at BelowNormal, each, gap 17-18 ms (one slot plus the deadline) with a 412 every 10 ms through the hold; the steady tests 10 of
+  10 and 10 of 10 with no 412.
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 410d12e..281aa33 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1649,7 +1649,11 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+         # (the teardown's 408).
+         # DCS Control (0135): and stall_left, the stall's prime held as 1X is
+         # left on the work.
+-        foreach(cadence_case IN ITEMS exit jitter stall stall_left idle reidle pause close)
++        # DCS Control (0138): and stall_two / steady_two, the stall's shape at
++        # a steady 2X (adaptive cadence held at 2), with and without the held
++        # pair; their fixed-2X twins follow the loop.
++        foreach(cadence_case IN ITEMS exit jitter stall stall_left stall_two steady_two
++                idle reidle pause close)
+             add_test(
+                 NAME xrfg_layer_adaptive_cadence_${cadence_case}
+                 COMMAND "${CMAKE_COMMAND}"
+@@ -1662,6 +1666,34 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+             set_tests_properties(xrfg_layer_adaptive_cadence_${cadence_case}
+                 PROPERTIES TIMEOUT 120)
+         endforeach()
++        # DCS Control (0138): the steady 2X deadline at a fixed 2X (no
++        # adaptive control), with and without the held pair.
++        foreach(fixed_two_case IN ITEMS stall steady)
++            add_test(
++                NAME xrfg_layer_fixed_two_${fixed_two_case}
++                COMMAND "${CMAKE_COMMAND}"
++                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_fixed_two_deep_hold.ini"
++                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fixed-two-${fixed_two_case}"
++                    "-DMODE=dcs-cadence-${fixed_two_case}_two"
++                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_cadence_59.cmake")
++            set_tests_properties(xrfg_layer_fixed_two_${fixed_two_case}
++                PROPERTIES TIMEOUT 120)
++        endforeach()
++        # DCS Control (0138): the kill switch, `steady_2x_deadline=0`: the
++        # held pair leaves the presenter waiting, as before 0138.
++        add_test(
++            NAME xrfg_layer_fixed_two_stall_off
++            COMMAND "${CMAKE_COMMAND}"
++                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_fixed_two_deep_hold_off.ini"
++                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fixed-two-stall-off"
++                "-DMODE=dcs-cadence-stall_two"
++                "-DEXPECT_TWO_GAP=1"
++                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_cadence_59.cmake")
++        set_tests_properties(xrfg_layer_fixed_two_stall_off PROPERTIES TIMEOUT 120)
+         # DCS Control (0079): adaptive cadence at the shallow depth, which no
+         # scenario above runs: dcs-cadence itself, and GitHub #23's flights
+         # of 2026-11-15 (layer_cadence_23.cmake) - a runtime that holds
+@@ -2218,6 +2250,11 @@ set(XRFG_DCS_PACING_TESTS
+         xrfg_layer_adaptive_cadence_jitter
+         xrfg_layer_adaptive_cadence_stall
+         xrfg_layer_adaptive_cadence_stall_left
++        xrfg_layer_adaptive_cadence_stall_two
++        xrfg_layer_adaptive_cadence_steady_two
++        xrfg_layer_fixed_two_stall
++        xrfg_layer_fixed_two_steady
++        xrfg_layer_fixed_two_stall_off
+         xrfg_layer_adaptive_cadence_idle
+         xrfg_layer_adaptive_cadence_reidle
+         xrfg_layer_adaptive_cadence_pause
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 53e62f4..e2190f4 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -135,6 +135,9 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // second-highest lateness, written less handed over (us, signed: two's
+     // complement), c 0 held, 1 raised, 2 lowered, 3 a raise taken back, 4
+     // disarmed. `[ofxr] leader_lead=0` turns both off.
++    // DCS Control (0138): 412, a slot of a steady 2X that found nothing
++    // queued re-presented at its deadline, three quarters of a period after
++    // its wait (`[ofxr] steady_2x_deadline`): a, b, c as 407's.
+     // DCS Control (0079): 802, the application's hold waited one presenter
+     // frame less than its frame's cadence, once, to put the release a slot
+     // earlier (xrfg::latency::ReleaseRephase; adaptive cadence at the
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 750f282..5250545 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -179,6 +179,14 @@ struct ConfiguredNvidiaOptions {
+ [[nodiscard]] bool read_leader_lead_fixed(
+     const std::filesystem::path& module_directory) noexcept;
+ 
++// DCS Control (0138). `[ofxr] steady_2x_deadline`: at a steady 2X on a
++// pipelined presenter with `pipelined_deep_hold`, a slot that finds nothing
++// queued three quarters of a period after its wait returned re-presents the
++// last real frame (presenter_transition 412), as 1X's deadline does (0059).
++// On unless set to 0; read once per session.
++[[nodiscard]] bool read_steady_2x_deadline(
++    const std::filesystem::path& module_directory) noexcept;
++
+ // DCS Control (0079). `[ofxr] cadence_accountable`: adaptive cadence at the
+ // shallow depth, off SteamVR (GitHub #23). The application's release is
+ // moved a slot earlier when first synthetics keep being handed over late
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index 19748e5..6c0f1a9 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -1922,6 +1922,18 @@ inline constexpr Nanoseconds kResidualThresholdQuarters = 3; // 0.75 period
+     return period > 0 ? period / 2 : 0;
+ }
+ 
++// DCS Control (0138): the same at a steady 2X (`[ofxr] steady_2x_deadline`):
++// three quarters of the period. Later than 1X's half: at a fixed 2X first
++// synthetics are handed over up to 4.8 ms after their slot's wait (p99, a
++// reporter's Pimax at 90 Hz, see cadence_leader_missed), within half a period
++// of 11.1 ms in every second measured but not by much; three quarters (8.3 ms)
++// leaves 3.5 ms past that p99 and is still inside the slot, so a slot it
++// re-presents is not lost as well. Only a slot that finds nothing queued is
++// judged by it.
++[[nodiscard]] constexpr Nanoseconds steady_two_deadline(Nanoseconds period) noexcept {
++    return period > 0 ? period / 4 * 3 : 0;
++}
++
+ // DCS Control (0060): whether the application has gone idle for the 1X
+ // deadline: not inside an xrEndFrame, and none entered or left for more than
+ // kCadenceIdlePeriods display periods. R112: DCS stopped submitting while
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index f6f89da..1cdf0a8 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -334,6 +334,12 @@ bool read_leader_lead_fixed(
+     return read_ofxr_switch(module_directory, L"leader_lead_fixed", false);
+ }
+ 
++// DCS Control (0138).
++bool read_steady_2x_deadline(
++    const std::filesystem::path& module_directory) noexcept {
++    return read_ofxr_switch(module_directory, L"steady_2x_deadline", true);
++}
++
+ // DCS Control (0079).
+ bool read_cadence_accountable(
+     const std::filesystem::path& module_directory) noexcept {
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index c0dbb66..616c2a9 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -12011,6 +12011,27 @@ HRESULT D3D12FrameSynthesizer::submit_pair(
+     std::optional<D3D12ExtraSynthetic> extra_synthetic) noexcept {
+     try {
+         std::scoped_lock lock(mutex_);
++        // DCS Control (0138): tests only, as XRFG_TEST_SLOW_PRIME for the
++        // prime: XRFG_TEST_SLOW_PAIR=<ms>, read once; each time the test
++        // signals the auto-reset event XRFG_TEST_SLOW_PAIR_<pid>, the next
++        // pair holds this lock <ms> first (a driver call held inside
++        // synthesis at 2X). Unset: one comparison.
++        static const std::pair<DWORD, HANDLE> slow_pair = [] {
++            char text[32]{};
++            if (GetEnvironmentVariableA("XRFG_TEST_SLOW_PAIR", text, sizeof(text)) == 0) {
++                return std::pair<DWORD, HANDLE>{0, nullptr};
++            }
++            const DWORD milliseconds =
++                static_cast<DWORD>(std::strtoul(text, nullptr, 10));
++            const std::wstring name =
++                L"XRFG_TEST_SLOW_PAIR_" + std::to_wstring(GetCurrentProcessId());
++            return std::pair<DWORD, HANDLE>{
++                milliseconds, CreateEventW(nullptr, FALSE, FALSE, name.c_str())};
++        }();
++        if (slow_pair.first != 0 && slow_pair.second != nullptr &&
++            WaitForSingleObject(slow_pair.second, 0) == WAIT_OBJECT_0) {
++            Sleep(slow_pair.first);
++        }
+         if (impl_ == nullptr) {
+             if (ticket != nullptr) {
+                 *ticket = {};
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 6602c5c..11ae126 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1785,6 +1785,9 @@ struct SessionState {
+     // GeneratedFrameEndInfo::leader_ready is ever filled and that case is
+     // 0.7.2's.
+     bool leader_lead_fixed_enabled{};
++    // DCS Control (0138): `[ofxr] steady_2x_deadline` (on unless 0), read at
++    // the session's creation; see steady_two_deadline_due_locked.
++    bool steady_two_deadline_enabled{};
+     xrfg::latency::HandOverBlock hand_over_block;
+     xrfg::latency::LeaderLead leader_lead;
+     std::atomic<bool> leader_lead_armed{false};
+@@ -7120,6 +7123,9 @@ XrResult layer_create_session_impl(
+     // DCS Control (0078): see SessionState::leader_lead_enabled.
+     state->leader_lead_enabled = !dispatch->steamvr_runtime &&
+         xrfg::implicit_layer::read_leader_lead(current_layer_directory());
++    // DCS Control (0138): see SessionState::steady_two_deadline_enabled.
++    state->steady_two_deadline_enabled =
++        xrfg::implicit_layer::read_steady_2x_deadline(current_layer_directory());
+     // DCS Control (0133): see SessionState::leader_lead_fixed_enabled.
+     state->leader_lead_fixed_enabled = state->leader_lead_enabled &&
+         xrfg::implicit_layer::read_leader_lead_fixed(current_layer_directory());
+@@ -11024,6 +11030,41 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
+         !cadence_application_idle_now(state); // DCS Control (0060)
+ }
+ 
++// DCS Control (0138): 1X's deadline at a steady 2X (`[ofxr]
++// steady_2x_deadline`, xrfg::latency::steady_two_deadline). A pipelined
++// presenter keeps no last frame, so a slot that found nothing queued waited
++// for the application's frame however late it was: an application held in
++// its xrEndFrame (a driver call inside synthesis, submit_pair) left the
++// runtime with no submission for the whole hold (the call chain's
++// dcs-cadence-stall_two: 150 ms). Now such a slot re-presents the last real
++// frame - the 2X hold's copy, the one 0050's hold and 1X's deadline
++// re-present - three quarters of a period after its wait returned, and the
++// frame takes the next slot. The last real frame is also the last frame
++// shown: a frame's pair goes out synthetic first, then the real one, so a
++// slot with nothing queued always follows a real frame; re-presenting it is
++// a still image, where the last synthetic would step back in time.
++// Only at 2X: a fixed 2X, adaptive 2X/3X at 2, or adaptive cadence at 2 with
++// the frames told at 2 (1X has its own deadline; 3 and 3X re-present with
++// the deeper pipeline's own slots, and the hold's copy exists only up to
++// 2X); only with generation on, a frame to re-present and an application
++// that is not idle (cadence_application_idle_now, as 0060's).
++[[nodiscard]] bool steady_two_deadline_due_locked(SessionState& state) noexcept {
++    return state.steady_two_deadline_enabled &&
++        state.frames_per_application_frame.load(std::memory_order_relaxed) == 2 &&
++        state.menu_enabled.load(std::memory_order_relaxed) &&
++        !state.manual_control.stop_requested() &&
++        (!state.cadence_running.load(std::memory_order_relaxed) ||
++         (state.cadence_hold.load(std::memory_order_relaxed) == 2 &&
++          state.cadence_last_told.load(std::memory_order_relaxed) == 2)) &&
++        state.presenter_last_frame == nullptr &&
++        state.presenter_submissions.empty() &&
++        state.presenter_display_period > 0 &&
++        !state.presenter_stop_requested &&
++        XR_SUCCEEDED(state.presenter_failure) &&
++        hold_repeat_locked(state) != nullptr &&
++        !cadence_application_idle_now(state);
++}
++
+ [[nodiscard]] bool triple_depth_slot_due_locked(const SessionState& state) noexcept {
+     if (!state.triple_depth.pending || !state.deep_pipeline ||
+         state.frames_per_application_frame <= 2 ||
+@@ -11900,6 +11941,8 @@ void continuous_presenter_main(
+         // slot can re-present the last real frame instead
+         // (cadence_one_deadline_armed_locked).
+         bool one_deadline_passed = false;
++        // DCS Control (0138): a steady 2X slot past its deadline.
++        bool two_deadline_passed = false;
+         // DCS Control (0060): the deadline stood down for an idle
+         // application (presenter_transition 408).
+         bool one_idle_stood_down = false;
+@@ -11941,12 +11984,20 @@ void continuous_presenter_main(
+                                   .count() - activity_ns) / 1000)
+                     : 0U;
+             };
+-            if (!composition_ready() && cadence_one_deadline_armed_locked(*state)) {
+-                state->cadence_one_idle_logged = false; // DCS Control (0061)
++            // DCS Control (0138): or the steady 2X deadline, the same way.
++            const bool one_armed =
++                !composition_ready() && cadence_one_deadline_armed_locked(*state);
++            const bool two_armed = !one_armed && !composition_ready() &&
++                steady_two_deadline_due_locked(*state);
++            if (one_armed || two_armed) {
++                if (one_armed) {
++                    state->cadence_one_idle_logged = false; // DCS Control (0061)
++                }
++                const auto period_ns =
++                    static_cast<xrfg::latency::Nanoseconds>(state->presenter_display_period);
+                 const auto deadline = wait_returned + std::chrono::nanoseconds(
+-                    xrfg::latency::cadence_one_deadline(
+-                        static_cast<xrfg::latency::Nanoseconds>(
+-                            state->presenter_display_period)));
++                    one_armed ? xrfg::latency::cadence_one_deadline(period_ns)
++                              : xrfg::latency::steady_two_deadline(period_ns));
+                 if (state->presenter_one_timer == nullptr) {
+                     state->presenter_one_timer = CreateWaitableTimerExW(
+                         nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+@@ -11987,13 +12038,17 @@ void continuous_presenter_main(
+                         }
+                     }
+                     static_cast<void>(CancelWaitableTimer(state->presenter_one_timer));
+-                    one_deadline_passed = !composition_ready() &&
++                    one_deadline_passed = one_armed && !composition_ready() &&
+                         cadence_one_deadline_armed_locked(*state);
++                    two_deadline_passed = two_armed && !composition_ready() &&
++                        steady_two_deadline_due_locked(*state);
+                 } else {
+-                    one_deadline_passed =
+-                        !state->presenter_condition.wait_until(
+-                            lock, deadline, composition_ready) &&
++                    const bool timed_out = !state->presenter_condition.wait_until(
++                        lock, deadline, composition_ready);
++                    one_deadline_passed = one_armed && timed_out &&
+                         cadence_one_deadline_armed_locked(*state);
++                    two_deadline_passed = two_armed && timed_out &&
++                        steady_two_deadline_due_locked(*state);
+                 }
+             }
+             // DCS Control (0060): the deadline stood down for an idle
+@@ -12012,7 +12067,7 @@ void continuous_presenter_main(
+                         state->application_session_ending.load(std::memory_order_relaxed);
+                 }
+             }
+-            if (!one_deadline_passed) {
++            if (!one_deadline_passed && !two_deadline_passed) { // 0138
+                 state->presenter_condition.wait(lock, composition_ready);
+             }
+             // DCS Control (0061): the session's teardown ended this slot's
+@@ -12196,6 +12251,7 @@ void continuous_presenter_main(
+             // (407), and a move of adaptive cadence's told-time offset, both
+             // recorded after the lock.
+             bool one_repeat = false;
++            bool two_repeat = false; // DCS Control (0138)
+             std::uint64_t one_repeat_epoch = 0;
+             std::int64_t resync_moved = 0;
+             std::uint32_t resync_level = 0;
+@@ -12623,9 +12679,12 @@ void continuous_presenter_main(
+                     // deadline: the last real frame again (the 2X hold's
+                     // copy, marked in flight as 406 marks it), and the
+                     // application's frame takes the next slot.
+-                    if (repeated_frame == nullptr && one_deadline_passed) {
++                    // DCS Control (0138): or a steady 2X slot past its own.
++                    if (repeated_frame == nullptr &&
++                        (one_deadline_passed || two_deadline_passed)) {
+                         if (auto repeat = hold_repeat_locked(*state)) {
+-                            one_repeat = true;
++                            one_repeat = one_deadline_passed;
++                            two_repeat = two_deadline_passed;
+                             one_repeat_epoch = repeat->capture_epoch;
+                             state->hold_repeat_in_flight = repeat->capture_epoch;
+                             repeated_frame = std::move(repeat);
+@@ -12713,6 +12772,20 @@ void continuous_presenter_main(
+             // presenter_transition 407, a= how long after the slot's wait it
+             // went (us), b= the display period (us), c= the capture epoch of
+             // the frame re-presented.
++            // DCS Control (0138): presenter_transition 412, a steady 2X slot
++            // re-presented at its deadline (steady_two_deadline_due_locked):
++            // the same a, b, c as 407. Counted missed above, as any slot that
++            // came with nothing queued.
++            if (two_repeat) {
++                xrfg::bridge_flight_logger().event(
++                    xrfg::BridgeFlightOperation::presenter_transition,
++                    412,
++                    static_cast<std::uint64_t>(
++                        std::max<std::int64_t>(0, wait_to_pop.count()) / 1000),
++                    static_cast<std::uint64_t>(
++                        state->presenter_display_period / 1000),
++                    one_repeat_epoch);
++            }
+             if (one_repeat) {
+                 if (state->adaptive_active.load()) {
+                     state->cadence_missed_second.fetch_add(1);
+diff --git a/tests/layer_adaptive_cadence_59.cmake b/tests/layer_adaptive_cadence_59.cmake
+index caea3ed..7931af1 100644
+--- a/tests/layer_adaptive_cadence_59.cmake
++++ b/tests/layer_adaptive_cadence_59.cmake
+@@ -33,6 +33,11 @@ get_filename_component(cadence_ini_name "${CADENCE_INI}" NAME)
+ file(RENAME "${WORK_DIR}/${cadence_ini_name}" "${WORK_DIR}/ofxr_bridge.ini")
+ 
+ get_filename_component(layer_name "${LAYER_DLL}" NAME)
++# DCS Control (0138): the kill switch's test (steady_2x_deadline=0 in its
++# ini): the call chain expects the presenter's gap through the held pair.
++if(DEFINED EXPECT_TWO_GAP)
++    set(ENV{XRFG_TEST_EXPECT_TWO_GAP} 1)
++endif()
+ execute_process(
+     COMMAND "${CALL_CHAIN}"
+         "${WORK_DIR}/${layer_name}"
+@@ -82,6 +87,30 @@ elseif(MODE STREQUAL "dcs-cadence-stall")
+     list(APPEND expected
+         "op=presenter_transition result=407 "
+         "op=slow_step result=7 ")
++elseif(MODE STREQUAL "dcs-cadence-stall_two")
++    # DCS Control (0138): a steady 2X (cadence held at 2, or none): no 1X;
++    # the slots of the held pair re-presented at their deadline (412).
++    set(expected "op=presenter_transition result=412 ")
++    if(DEFINED EXPECT_TWO_GAP)
++        set(expected "")
++        if(contents MATCHES "op=presenter_transition result=412 ")
++            message(FATAL_ERROR "steady_2x_deadline=0 and a slot re-presented at the 2X deadline")
++        endif()
++    endif()
++    if(contents MATCHES "op=adaptive_switch result=8 ")
++        message(FATAL_ERROR "The steady 2X scenario entered 1X")
++    endif()
++elseif(MODE STREQUAL "dcs-cadence-steady_two")
++    # DCS Control (0138): the same without the held pair: no slot
++    # re-presented at a deadline, 2X's or 1X's.
++    set(expected "")
++    foreach(forbidden IN ITEMS "op=presenter_transition result=412 "
++            "op=presenter_transition result=407 " "op=adaptive_switch result=8 ")
++        string(FIND "${contents}" "${forbidden}" forbidden_at)
++        if(NOT forbidden_at EQUAL -1)
++            message(FATAL_ERROR "The steady 2X scenario without a stall has: ${forbidden}")
++        endif()
++    endforeach()
+ elseif(MODE STREQUAL "dcs-cadence-stall_left")
+     # DCS Control (0135): 1X entered and left on the work (result=10), the
+     # prime of the frame that decided it held and timed; the call chain
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index 703c845..8236d7d 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -485,6 +485,18 @@ bool g_cadence_stall_mode = false;
+ // g_cadence_stall_mode. (No such scenario at a steady 2X: a frame there is
+ // synthesized, submit_pair, and no prime is made to hold.)
+ bool g_cadence_stall_left_mode = false;
++// DCS Control (0138): dcs-cadence-stall_two - the stall's shape at a steady 2X:
++// adaptive cadence held at 2 by the work it is given (12 ms: too much for 1X,
++// light for 3) with `adaptive_cadence=1`, or no cadence at all with a fixed
++// 2X ini; a second at 2X, then one pair held 150 ms inside the synthesizer
++// (XRFG_TEST_SLOW_PAIR, submit_pair: a driver call held inside synthesis),
++// then a second more. Checked as the stall is: the presenter keeps a
++// submission in every slot through the hold (presenter_transition 412).
++// dcs-cadence-steady_two - the same without the held pair: nothing
++// re-presented at its deadline (layer_adaptive_cadence_59.cmake). Both set
++// g_cadence_stall_mode.
++bool g_cadence_two_mode = false;
++bool g_cadence_two_stall_mode = false;
+ bool g_cadence_jitter_shape = false; // either of the two
+ // DCS Control (0073): while these scenarios are at 1X the test application does
+ // not wait for its queue after each frame, as DCS does not: on WARP that wait
+@@ -4056,7 +4068,11 @@ int call_chain_main(int argc, char** argv) {
+             argc == 4 && std::strcmp(argv[3], "dcs-cadence-jitter") == 0;
+         g_cadence_stall_left_mode = // DCS Control (0135)
+             argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall_left") == 0;
+-        g_cadence_stall_mode = g_cadence_stall_left_mode ||
++        g_cadence_two_stall_mode = // DCS Control (0138)
++            argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall_two") == 0;
++        g_cadence_two_mode = g_cadence_two_stall_mode ||
++            (argc == 4 && std::strcmp(argv[3], "dcs-cadence-steady_two") == 0);
++        g_cadence_stall_mode = g_cadence_stall_left_mode || g_cadence_two_mode ||
+             (argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall") == 0);
+         // DCS Control (0060).
+         g_cadence_idle_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-idle") == 0;
+@@ -4116,6 +4132,10 @@ int call_chain_main(int argc, char** argv) {
+             SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_AFTER_US", "12000,12000");
+             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME_ON_LEAVE", "1");
+         }
++        if (g_cadence_two_mode) { // DCS Control (0138)
++            SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "12000,12000");
++            SetEnvironmentVariableA("XRFG_TEST_SLOW_PAIR", "150");
++        }
+         // dcs-cadence-stall is dcs-cadence-jitter's shape from here on.
+         g_cadence_jitter_shape = g_cadence_jitter_mode || g_cadence_stall_mode ||
+             g_cadence_idle_mode || g_cadence_61_mode; // 0060, 0061
+@@ -6485,8 +6505,9 @@ int call_chain_main(int argc, char** argv) {
+             for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                 sequence_succeeded = run_frame(true);
+             }
+-            const auto one_until =
+-                std::chrono::steady_clock::now() + std::chrono::seconds(12);
++            // DCS Control (0138): the 2X variants never go to 1X.
++            const auto one_until = std::chrono::steady_clock::now() +
++                std::chrono::seconds(g_cadence_two_mode ? 0 : 12);
+             while (sequence_succeeded &&
+                    pending.predictedDisplayPeriod != kFakeDisplayPeriod &&
+                    std::chrono::steady_clock::now() < one_until) {
+@@ -6598,7 +6619,7 @@ int call_chain_main(int argc, char** argv) {
+             g_begin_not_before_ns = 0;
+             g_simulated_render_us = 0;
+         }
+-        if (g_cadence_stall_mode && c59_one_seen) {
++        if (g_cadence_stall_mode && (c59_one_seen || g_cadence_two_mode)) { // 0138
+             // A second at 1X, then R110's 210 ms: one prime held 150 ms
+             // inside the synthesizer (XRFG_TEST_SLOW_PRIME), then a second
+             // more. The presenter's submissions are timed throughout.
+@@ -6610,19 +6631,24 @@ int call_chain_main(int argc, char** argv) {
+             while (sequence_succeeded && std::chrono::steady_clock::now() < one_until) {
+                 sequence_succeeded = run_frame(true);
+             }
+-            c59_limited_held = pending.predictedDisplayPeriod == kFakeDisplayPeriod;
++            c59_limited_held = pending.predictedDisplayPeriod ==
++                (g_cadence_two_mode ? kFakeDisplayPeriod * 2 : kFakeDisplayPeriod); // 0138
+             std::size_t presenter_from = 0;
+             {
+                 std::scoped_lock lock(g_presenter_end_mutex);
+                 presenter_from = g_presenter_end_times.size();
+             }
++            // DCS Control (0138): the 2X variants hold a pair, not a prime.
+             if (HANDLE event = CreateEventW(nullptr, FALSE, FALSE,
+-                    (L"XRFG_TEST_SLOW_PRIME_" + std::to_wstring(GetCurrentProcessId())).c_str());
++                    ((g_cadence_two_mode ? L"XRFG_TEST_SLOW_PAIR_" : L"XRFG_TEST_SLOW_PRIME_") +
++                     std::to_wstring(GetCurrentProcessId())).c_str());
+                 event != nullptr) {
+                 const double longest_before = g_cadence_longest_end_ms;
+                 g_cadence_longest_end_ms = 0.0;
+                 if (!g_cadence_stall_left_mode) {
+-                    SetEvent(event);
++                    if (!g_cadence_two_mode || g_cadence_two_stall_mode) {
++                        SetEvent(event);
++                    }
+                     for (int index = 0; sequence_succeeded && index < 2; ++index) {
+                         sequence_succeeded = run_frame(true);
+                     }
+@@ -7164,9 +7190,16 @@ int call_chain_main(int argc, char** argv) {
+             } else {
+                 valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                     violations == 0 && empty == 0 &&
+-                    c59_one_seen && c59_limited_held &&
++                    (c59_one_seen || g_cadence_two_mode) && c59_limited_held && // 0138
+                     (!g_cadence_stall_left_mode || c59_left) && // 0135
+-                    c59_stall_end_ms >= 140.0 && c59_presenter_gap_ms < 25.0 &&
++                    (c59_stall_end_ms >= 140.0 ||
++                     (g_cadence_two_mode && !g_cadence_two_stall_mode)) && // 0138: steady
++                    // DCS Control (0138): XRFG_TEST_EXPECT_TWO_GAP (the
++                    // kill switch's test, steady_2x_deadline=0): the gap
++                    // 0138 closes is there, as before it.
++                    (GetEnvironmentVariableA("XRFG_TEST_EXPECT_TWO_GAP", nullptr, 0) != 0
++                         ? c59_presenter_gap_ms >= 100.0
++                         : c59_presenter_gap_ms < 25.0) &&
+                     g_cadence_longest_end_ms < 50.0;
+                 summary << "1X entered " << c59_one_seen << " held to the stall "
+                         << c59_limited_held
+diff --git a/tests/ofxr_bridge_fixed_two_deep_hold.ini b/tests/ofxr_bridge_fixed_two_deep_hold.ini
+new file mode 100644
+index 0000000..6babbb3
+--- /dev/null
++++ b/tests/ofxr_bridge_fixed_two_deep_hold.ini
+@@ -0,0 +1,20 @@
++[ofxr]
++; DCS Control (0138): a fixed 2X (no adaptive control) with the deeper
++; pipeline and its hold, DCS Control's default shape.
++enabled=1
++frame_generation=ofxr
++motion_vectors=off
++backend=fidelityfx
++nvidia_preset=medium
++nvidia_input_scale=50
++nvidia_bidirectional=0
++deep_pipeline=1
++triple_frame_gen=0
++adaptive_frame_gen=0
++pipelined_deep_hold=1
++
++[diagnostics]
++logging_enabled=1
++
++[overlay]
++position=upper_right
+diff --git a/tests/ofxr_bridge_fixed_two_deep_hold_off.ini b/tests/ofxr_bridge_fixed_two_deep_hold_off.ini
+new file mode 100644
+index 0000000..4239a46
+--- /dev/null
++++ b/tests/ofxr_bridge_fixed_two_deep_hold_off.ini
+@@ -0,0 +1,22 @@
++[ofxr]
++; DCS Control (0138): a fixed 2X (no adaptive control) with the deeper
++; pipeline and its hold, DCS Control's default shape.
++enabled=1
++frame_generation=ofxr
++motion_vectors=off
++backend=fidelityfx
++nvidia_preset=medium
++nvidia_input_scale=50
++nvidia_bidirectional=0
++deep_pipeline=1
++triple_frame_gen=0
++adaptive_frame_gen=0
++pipelined_deep_hold=1
++; DCS Control (0138): the steady 2X deadline off (its kill switch).
++steady_2x_deadline=0
++
++[diagnostics]
++logging_enabled=1
++
++[overlay]
++position=upper_right
