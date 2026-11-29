@@ -31,7 +31,7 @@
 
 - **Windows user names with accents or other non-English letters** (for example José, Łukasz or a Chinese name). DCS could not load the OpenXR layers from that folder. That meant no Quad Views, Pupil shift or frame generation, and no error message. The layers now go to an ASCII folder under ProgramData that only you can change. Nothing changes for other users.
 - **Motion smoothing check.** It reads Pimax Smart Smoothing correctly (#37).
-- **Crash at start** with motion compensation, Pupil shift and Quad Views together (#43).
+- **Crash at start** when 3D headphone audio or "Update head tracking between frames" loads Pupil shift with Quad Views and another OpenXR layer, such as motion compensation, OpenXR Toolkit or OpenKneeboard (#43, #52, #54).
 - **DCS that had already exited.** It no longer counts as running, for example while OpenKneeboard still held it (#49).
 - **ReShade and other graphics add-ons** are named in Checks (#50).
 - **Graphics cards** that were removed are no longer counted.
