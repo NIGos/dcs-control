@@ -258,16 +258,9 @@ public sealed record VrProfile
     /// generation only) 40 ms: flown in GitHub PR #26 on a Crystal Super at 72 FPS, 25 ms still showed the periphery at
     /// landings; tracker + one rendered frame + compositor is about 30-45 ms. With frame generation the values flown with
     /// it, with or without the tail: they are the latency, which the tail does not change.
-    /// These are the values at 90 Hz and they are frames, not fixed times: the latency is mostly frame periods (the
-    /// rendered frame, and with frame generation the wait for the next one), so the lead scales with the refresh rate
-    /// (<see cref="HeadsetRefreshHz"/>, the headset's own when read): 25/40/55/85 ms at 90 Hz, 31/50/69/106 at 72 Hz,
-    /// 19/30/41/64 at 120 Hz. A rate outside 50-240 Hz (not a real one) keeps the 90 Hz values.</summary>
-    public int QuadSaccadeLeadMs => LeadAt(FrameGen == FrameGeneration.Off ? (UsesQuadSaccadeTail ? 40 : 25) : FrameGenFactor == 2 ? 55 : 85, HeadsetRefreshHz);
-    /// <summary>The refresh rate the eye-lead values were tuned at.</summary>
-    public const double LeadTunedHz = 90;
-    /// <summary><paramref name="msAt90"/> (a lead tuned at 90 Hz) as the same number of frames at <paramref name="hz"/>.</summary>
-    public static int LeadAt(int msAt90, double hz) =>
-        double.IsFinite(hz) && hz is >= 50 and <= 240 ? (int)Math.Round(msAt90 * LeadTunedHz / hz, MidpointRounding.AwayFromZero) : msAt90;
+    /// The same at every refresh rate on purpose: how the lead should depend on it is unmeasured (only part of the
+    /// latency is frame periods, and 40 ms was flown at 72 FPS). Measure saccade landings at 72 and 120 Hz first.</summary>
+    public int QuadSaccadeLeadMs => FrameGen == FrameGeneration.Off ? (UsesQuadSaccadeTail ? 40 : 25) : FrameGenFactor == 2 ? 55 : 85;
     /// <summary>Eye-tracked bundled Quad Views with <see cref="QuadSaccadeLead"/>: the focus area
     /// stays ahead of the eyes until they land (dcsvr_saccade_tail; native/quadviews/dcsvr_gaze.h). The lead's saccade
     /// ends below 50 deg/s instead of 120 (saccades decelerate sharply just before they land), its leading edge never

@@ -174,18 +174,14 @@ static class HardwareTests
             Require(CpuTopology.LimitToSystem(intel!, 1, uint.MaxValue, 32).MixedCoreTypes == true, "kept through LimitToSystem");
         });
 
-        test("The eye lead is in frames: today's values at 90 Hz, scaled at 72 and 120 Hz, today's when the rate is not a real one", () =>
+        test("The eye lead keeps the flown values at every refresh rate (its dependence on the rate is unmeasured)", () =>
         {
             VrProfile Tracked(double hz) => new() { HeadsetRefreshHz = hz };
             (int Tail, int NoTail, int TwoX, int ThreeX) Leads(double hz) => (Tracked(hz).QuadSaccadeLeadMs, (Tracked(hz) with { QuadSaccadeTail = false }).QuadSaccadeLeadMs,
                 (Tracked(hz) with { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = 2 }).QuadSaccadeLeadMs, (Tracked(hz) with { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = 3 }).QuadSaccadeLeadMs);
-            Require(Leads(90) == (40, 25, 55, 85), "90 Hz: " + Leads(90));
-            Require(Leads(72) == (50, 31, 69, 106), "72 Hz: " + Leads(72));
-            Require(Leads(120) == (30, 19, 41, 64), "120 Hz: " + Leads(120));
-            Require(VrProfile.LeadAt(85, 0) == 85 && VrProfile.LeadAt(85, double.NaN) == 85 && VrProfile.LeadAt(25, 1000) == 25, "not a refresh rate: the 90 Hz values");
+            foreach (var hz in new[] { 72.0, 90, 120 }) Require(Leads(hz) == (40, 25, 55, 85), hz + " Hz: " + Leads(hz));
             bool Line(string text, string line) => text.ReplaceLineEndings("\n").Split('\n').Any(l => l.Trim() == line);
-            Require(Line(ConfigurationWriters.QuadViews(Tracked(72) with { FrameGen = FrameGeneration.Nvidia }), "dcsvr_saccade_lead_ms=106")
-                && Line(ConfigurationWriters.QuadViews(Tracked(90) with { FrameGen = FrameGeneration.Nvidia }), "dcsvr_saccade_lead_ms=85"), "written to Quad Views");
+            Require(Line(ConfigurationWriters.QuadViews(Tracked(72) with { FrameGen = FrameGeneration.Nvidia }), "dcsvr_saccade_lead_ms=85"), "written to Quad Views unchanged");
         });
 
         test("Tobii pause reads the service state from Windows, not from sc.exe's translated text", () =>
