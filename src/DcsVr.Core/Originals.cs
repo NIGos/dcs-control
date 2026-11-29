@@ -236,12 +236,14 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
                 var full = System.IO.Path.GetFullPath(file.Path);
                 PathPolicy.RejectReparsePoints(full, file.Root);
                 var released = new List<string>();
-                var bytes = file.LuaChanges is { } changes ? MergeSettings(full, original, changes, SettingsAt(settingsBefore, full), released) : file.Content;
-                var installed = Hashing.ContentSha256(bytes);
+                var merged = file.LuaChanges is { } changes ? MergeSettings(full, original, changes, SettingsAt(settingsBefore, full), released) : null;
+                var installed = merged is not null ? Hashing.ContentSha256(merged) : file.Source.Sha256;
                 // A file that already holds exactly these bytes (the 254 MB DLSS 5 runtime, OFXR, the engine module on a
-                // re-apply that changed one INI) is not written again; it is recorded exactly as a written one. options.lua
-                // always goes through the merge and the write.
-                if (file.LuaChanges is not null || !HoldsAlready(full, bytes.LongLength, installed)) AtomicFile.Write(full, bytes);
+                // re-apply that changed one INI) is not written again, nor is its source read; it is recorded exactly as a
+                // written one. options.lua always goes through the merge and the write. A copied file is read only here,
+                // streamed, never held whole, and replaces the file only when its bytes hash to the planned SHA-256 (FileContent.WriteTo).
+                if (merged is not null) AtomicFile.Write(full, merged);
+                else if (!HoldsAlready(full, file.Source.Length, installed)) file.Source.WriteTo(full);
                 // Settings set back are forgotten only once the file says so: a failed write keeps their originals.
                 foreach (var key in released) original.Settings!.Remove(key);
                 entries.Add(new() { Path = full, InstalledSha256 = installed, PreviousSha256 = original.OriginalSha256, LuaChanges = file.LuaChanges, IniValues = file.IniValues, RuntimeLogs = file.RuntimeLogs, Root = file.Root is null ? null : System.IO.Path.GetFullPath(file.Root), Applied = true });
@@ -494,7 +496,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         // pilot installed by hand, so they are backed up and come back. DCS Control's own unrecorded copies of those are
         // removed before an apply (ControlService.SyncApplied sweeps Leftovers first).
         if (settings is null && (file.OwnedLocation || !Leftovers.UpstreamHashes.Contains(hash)
-            && (hash == Hashing.ContentSha256(file.Content) || own.Contains(hash) || file.OwnHashes?.Contains(hash) == true)))
+            && (hash == file.Source.Sha256 || own.Contains(hash) || file.OwnHashes?.Contains(hash) == true)))
             return new() { Path = full, Root = root, Leftover = true };
         var backup = NextBackupName(baseline);
         AtomicFile.Write(System.IO.Path.Combine(Directory, backup), bytes);
@@ -892,7 +894,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         // After an interrupted apply the record is cleared; what that apply's predecessor installed is kept for this.
         if ((InstalledHashes(baseline) ?? Recorded(baseline.LastInstalled)) is not { } installed) return null;
         var now = Hashing.FileSha256(full);
-        if (now == Hashing.ContentSha256(file.Content) || file.OwnHashes?.Contains(now) == true) return null;
+        if (now == file.Source.Sha256 || file.OwnHashes?.Contains(now) == true) return null;
         return ReplacedAfterInstall(installed, full, now, original.OriginalSha256, own) ? now : null;
     }
 

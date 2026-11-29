@@ -75,7 +75,7 @@ public sealed record DepthBoostStatus(string State, string Summary, DepthBoostSe
 /// disabled (Pupil shift is off; the layer runs for Depth boost only).</param>
 /// <param name="Live">The log is being written now (DCS runs); otherwise it is the last flight's.</param>
 /// <param name="Depth">Depth boost, when the layer's log has its settings line.</param>
-public sealed record PupilShiftStatus(string State, string Summary, bool Live, string? LogPath, DateTime? LogTime, PupilShiftSecond? Last,
+public sealed partial record PupilShiftStatus(string State, string Summary, bool Live, string? LogPath, DateTime? LogTime, PupilShiftSecond? Last,
     PupilRange? SessionGazeX, PupilRange? SessionGazeY, double SessionMaxShiftMm, int SecondsWithGaze, int Seconds,
     int? RestoredViews, string? Hotkey, IReadOnlyList<string> Warnings, DepthBoostStatus? Depth = null)
 {
@@ -83,21 +83,23 @@ public sealed record PupilShiftStatus(string State, string Summary, bool Live, s
     public const string LogName = "PupilShift.log";
     public const string LayerDll = "XR_APILAYER_DCSVR_pupil_shift.dll";
 
-    private static readonly Regex Stats = new(@"stats: frames=(\d+) shifted=(\d+)(?: restored=(\d+))?(?: gaze x\[(-?[\d.]+)\.\.(-?[\d.]+)\] y\[(-?[\d.]+)\.\.(-?[\d.]+)\] deg, max shift ([\d.]+) mm)?(?:(?<off> \(correction off\))|(?<disabled> \(pupil shift disabled\)))?.*?runtime left eye vs head x\[(-?[\d.]+)\.\.(-?[\d.]+)\](?:.*?; cant (?<cant>[\d.]+) deg, runtime IPD (?<ripd>[\d.]+) mm, rendered IPD (?<ipd>[\d.]+) mm)?", RegexOptions.CultureInvariant);
-    private static readonly Regex EndFrame = new(@"end_frame: restored (\d+) projection views", RegexOptions.CultureInvariant);
-    private static readonly Regex Toggle = new(@"settings: enabled=(\d) .*?toggle=(\d+:\d)", RegexOptions.CultureInvariant);
-    private static readonly Regex DepthSettings = new(@"depth settings: enabled=(\d).*? key=(\d+:\d)(?: transition=(?<transition>\w+) transition_key=(?<tkey>\d+:\d))?", RegexOptions.CultureInvariant);
-    private static readonly Regex TransitionKey = new(@"hotkey: transition (?<transition>gradual|predictive)", RegexOptions.CultureInvariant);
-    private static readonly Regex PredictLine = new(@"predict: transition=predictive (?<effect>in effect|fallback gradual)(?:: (?<why>[^;]*?))? samples=", RegexOptions.CultureInvariant);
-    private static readonly Regex Counter = new(@"(?<k>saccades|predicted|steps|confirmed|contradicted|expired|short|no_grid|edge|ambiguous|outside|late)=(?<v>\d+)|mean_step (?<mean>[\d.]+) mm", RegexOptions.CultureInvariant);
-    private static readonly Regex DepthPath = new(@"depth: path (?<path>dual camera|legacy|waiting for the engine's dual camera)", RegexOptions.CultureInvariant);
-    private static readonly Regex DualCameraEvent = new(@"depth: engine dual camera (?<event>acknowledged|stopped|gone)", RegexOptions.CultureInvariant);
-    private static readonly Regex DepthLine =new(@"depth: (?<on>on|off \(switch\)) source=(?<source>\w+)(?: vergence=(?<verg>\w+))? fixation=(?<fix>\w+) distance (?<d>-?[\d.]+) m \[[^\]]*\] scale (?<s>[\d.]+) \[(?<smin>[\d.]+)\.\.(?<smax>[\d.]+)\] target (?<t>[\d.]+); frames=(?<f>\d+) near=(?<n>\d+) far=(?<far>\d+) unknown=\d+ no_gaze=(?<ng>\d+) boosted=(?<b>\d+)[^;]*;(?: scene mode=(?<mode>\w+) fresh=(?<fresh>\d+)[^;]*? edge=(?<edge>\d+)[^;]*? vetoes=(?<veto>\d+)[^;]*;)?(?: pvr[^;]*;)? IPD base (?<base>[\d.]+) mm, render (?<render>[\d.]+) mm", RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"stats: frames=(\d+) shifted=(\d+)(?: restored=(\d+))?(?: gaze x\[(-?[\d.]+)\.\.(-?[\d.]+)\] y\[(-?[\d.]+)\.\.(-?[\d.]+)\] deg, max shift ([\d.]+) mm)?(?:(?<off> \(correction off\))|(?<disabled> \(pupil shift disabled\)))?.*?runtime left eye vs head x\[(-?[\d.]+)\.\.(-?[\d.]+)\](?:.*?; cant (?<cant>[\d.]+) deg, runtime IPD (?<ripd>[\d.]+) mm, rendered IPD (?<ipd>[\d.]+) mm)?", RegexOptions.CultureInvariant)] private static partial Regex Stats();
+    [GeneratedRegex(@"end_frame: restored (\d+) projection views", RegexOptions.CultureInvariant)] private static partial Regex EndFrame();
+    [GeneratedRegex(@"settings: enabled=(\d) .*?toggle=(\d+:\d)", RegexOptions.CultureInvariant)] private static partial Regex Toggle();
+    [GeneratedRegex(@"depth settings: enabled=(\d).*? key=(\d+:\d)(?: transition=(?<transition>\w+) transition_key=(?<tkey>\d+:\d))?", RegexOptions.CultureInvariant)] private static partial Regex DepthSettings();
+    [GeneratedRegex(@"hotkey: transition (?<transition>gradual|predictive)", RegexOptions.CultureInvariant)] private static partial Regex TransitionKey();
+    [GeneratedRegex(@"predict: transition=predictive (?<effect>in effect|fallback gradual)(?:: (?<why>[^;]*?))? samples=", RegexOptions.CultureInvariant)] private static partial Regex PredictLine();
+    [GeneratedRegex(@"(?<k>saccades|predicted|steps|confirmed|contradicted|expired|short|no_grid|edge|ambiguous|outside|late)=(?<v>\d+)|mean_step (?<mean>[\d.]+) mm", RegexOptions.CultureInvariant)] private static partial Regex Counter();
+    [GeneratedRegex(@"depth: path (?<path>dual camera|legacy|waiting for the engine's dual camera)", RegexOptions.CultureInvariant)] private static partial Regex DepthPath();
+    [GeneratedRegex(@"depth: engine dual camera (?<event>acknowledged|stopped|gone)", RegexOptions.CultureInvariant)] private static partial Regex DualCameraEvent();
+    [GeneratedRegex(@"depth: (?<on>on|off \(switch\)) source=(?<source>\w+)(?: vergence=(?<verg>\w+))? fixation=(?<fix>\w+) distance (?<d>-?[\d.]+) m \[[^\]]*\] scale (?<s>[\d.]+) \[(?<smin>[\d.]+)\.\.(?<smax>[\d.]+)\] target (?<t>[\d.]+); frames=(?<f>\d+) near=(?<n>\d+) far=(?<far>\d+) unknown=\d+ no_gaze=(?<ng>\d+) boosted=(?<b>\d+)[^;]*;(?: scene mode=(?<mode>\w+) fresh=(?<fresh>\d+)[^;]*? edge=(?<edge>\d+)[^;]*? vetoes=(?<veto>\d+)[^;]*;)?(?: pvr[^;]*;)? IPD base (?<base>[\d.]+) mm, render (?<render>[\d.]+) mm", RegexOptions.CultureInvariant)] private static partial Regex DepthLine();
 
     /// <summary>The deployed layer's folder of an applied profile.</summary>
     public static string Folder(string managedRoot, string profileId) => PathPolicy.UnderRoot(managedRoot, "profiles/" + profileId + "/" + FolderName);
 
-    /// <summary>Reads the layer's log in <paramref name="folder"/> (null: no applied profile with pupil shift).</summary>
+    /// <summary>Reads the layer's log in <paramref name="folder"/> (null: no applied profile with pupil shift). The page asks
+    /// every few seconds while DCS writes a line a second: only what was added since the last call is read and parsed
+    /// (<see cref="LogFollower"/>), with the same result as parsing the whole log (<see cref="Parse"/>).</summary>
     public static PupilShiftStatus Read(string? folder, bool dcsRunning)
     {
         if (folder is null || !File.Exists(Path.Combine(folder, LayerDll)))
@@ -105,58 +107,96 @@ public sealed record PupilShiftStatus(string State, string Summary, bool Live, s
         var log = Path.Combine(folder, LogName);
         if (!File.Exists(log))
             return new("waiting", dcsRunning ? "Installed. DCS has not started VR yet." : "Installed. It reports here once DCS starts VR.", false, null, null, null, null, null, 0, 0, 0, null, null, []);
-        string[] lines;
-        try
-        {
-            using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
-            lines = reader.ReadToEnd().Split('\n');
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { lines = []; }
+        var parsed = Parsed(log);
         var time = File.GetLastWriteTime(log);
         // The layer writes once a second while DCS renders in VR.
         var live = dcsRunning && DateTime.Now - time < TimeSpan.FromSeconds(10);
-        PupilShiftSecond? last = null;
-        PupilRange? gazeX = null, gazeY = null;
-        double maxShift = 0;
-        int seconds = 0, withGaze = 0;
-        int? restored = null;
-        string? hotkey = null;
+        return parsed.Result(live, log, time);
+    }
+
+    /// <summary>The status for the whole text of a log, parsed at once: what <see cref="Read"/> gives for that file.</summary>
+    internal static PupilShiftStatus Parse(string text, bool live, string? log, DateTime? time)
+    {
+        var parser = new Parser();
+        foreach (var line in text.Split('\n')) parser.Feed(line);
+        return parser.Result(live, log, time);
+    }
+
+    private static readonly Dictionary<string, (LogFollower Follower, Parser Lines)> Logs = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The log parsed up to its end now: the lines added since the last call are fed to the parser kept for it.</summary>
+    private static Parser Parsed(string log)
+    {
+        lock (Logs)
+        {
+            var key = Path.GetFullPath(log);
+            if (!Logs.TryGetValue(key, out var kept))
+            {
+                if (Logs.Count >= 8) Logs.Clear();
+                kept = (new LogFollower(key), new Parser());
+            }
+            try
+            {
+                var update = kept.Follower.Read();
+                if (update.Reset) kept.Lines = new Parser();
+                foreach (var line in update.Lines) kept.Lines.Feed(line.Text);
+                Logs[key] = kept;
+                // The line being written counts as in a parse of the whole file, without being kept.
+                var now = kept.Lines.Clone();
+                now.Feed(update.Partial.Text);
+                return now;
+            }
+            // Unreadable now: nothing parsed, as before; the next call reads it from the start.
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Logs.Remove(key); return new Parser(); }
+        }
+    }
+
+    /// <summary>What the log's lines say so far (fed one line at a time, in order).</summary>
+    private sealed class Parser
+    {
+        PupilShiftSecond? last;
+        PupilRange? gazeX, gazeY;
+        double maxShift;
+        int seconds, withGaze;
+        int? restored;
+        string? hotkey;
         bool pupilEnabled = true;
         // Depth boost.
-        string? depthKey = null, transition = null, transitionKey = null, depthPath = null, engineEvent = null;
-        PredictiveSecond? predictive = null;
-        int predictiveSteps = 0, predictiveConfirmed = 0, predictiveContradicted = 0, predictiveSaccades = 0;
-        bool depthEnabled = false, depthProven = false, sceneSeen = false;
-        DepthBoostSecond? depthLast = null;
-        double depthMax = 1, boostedSeconds = 0, nearSeconds = 0, farSeconds = 0;
-        int depthSeconds = 0;
-        foreach (var line in lines)
+        string? depthKey, transition, transitionKey, depthPath, engineEvent;
+        PredictiveSecond? predictive;
+        int predictiveSteps, predictiveConfirmed, predictiveContradicted, predictiveSaccades;
+        bool depthEnabled, depthProven, sceneSeen;
+        DepthBoostSecond? depthLast;
+        double depthMax = 1, boostedSeconds, nearSeconds, farSeconds;
+        int depthSeconds;
+
+        public Parser Clone() => (Parser)MemberwiseClone();
+
+        public void Feed(string line)
         {
-            if (DepthSettings.Match(line) is { Success: true } ds)
+            if (DepthSettings().Match(line) is { Success: true } ds)
             {
                 depthEnabled = ds.Groups[1].Value == "1"; depthKey = ds.Groups[2].Value;
                 if (ds.Groups["transition"].Success) { transition = ds.Groups["transition"].Value; transitionKey = ds.Groups["tkey"].Value; }
-                continue;
+                return;
             }
-            if (TransitionKey.Match(line) is { Success: true } tk) { transition = tk.Groups["transition"].Value; continue; }
-            if (DepthPath.Match(line) is { Success: true } dp) { depthPath = dp.Groups["path"].Value switch { "dual camera" => "dual", "legacy" => "legacy", _ => "waiting" }; continue; }
-            if (DualCameraEvent.Match(line) is { Success: true } de) { engineEvent = de.Groups["event"].Value; continue; }
-            if (PredictLine.Match(line) is { Success: true } pl)
+            if (TransitionKey().Match(line) is { Success: true } tk) { transition = tk.Groups["transition"].Value; return; }
+            if (DepthPath().Match(line) is { Success: true } dp) { depthPath = dp.Groups["path"].Value switch { "dual camera" => "dual", "legacy" => "legacy", _ => "waiting" }; return; }
+            if (DualCameraEvent().Match(line) is { Success: true } de) { engineEvent = de.Groups["event"].Value; return; }
+            if (PredictLine().Match(line) is { Success: true } pl)
             {
                 var c = new Dictionary<string, int>();
                 double mean = 0;
-                foreach (Match cm in Counter.Matches(line))
+                foreach (Match cm in Counter().Matches(line))
                     if (cm.Groups["mean"].Success) mean = Num(cm.Groups["mean"].Value);
                     else c[cm.Groups["k"].Value] = c.GetValueOrDefault(cm.Groups["k"].Value) + Int(cm.Groups["v"].Value);
                 int C(string k) => c.GetValueOrDefault(k);
                 predictive = new(pl.Groups["effect"].Value == "in effect", pl.Groups["why"].Success ? pl.Groups["why"].Value.Trim() : null, C("saccades"), C("predicted"),
                     C("steps"), mean, C("confirmed"), C("contradicted"), C("expired"), C("short"), C("no_grid"), C("edge") + C("ambiguous") + C("outside"), C("late"));
                 predictiveSteps += predictive.Steps; predictiveConfirmed += predictive.Confirmed; predictiveContradicted += predictive.Contradicted; predictiveSaccades += predictive.Saccades;
-                continue;
+                return;
             }
-            if (Toggle.Match(line) is { Success: true } t) { pupilEnabled = t.Groups[1].Value != "0"; hotkey = t.Groups[2].Value; }
-            if (DepthLine.Match(line) is { Success: true } d)
+            if (Toggle().Match(line) is { Success: true } t) { pupilEnabled = t.Groups[1].Value != "0"; hotkey = t.Groups[2].Value; }
+            if (DepthLine().Match(line) is { Success: true } d)
             {
                 var depthSecond = new DepthBoostSecond(d.Groups["on"].Value == "on", d.Groups["source"].Value, d.Groups["fix"].Value, Num(d.Groups["d"].Value), Num(d.Groups["s"].Value),
                     Num(d.Groups["smax"].Value), Num(d.Groups["t"].Value), Int(d.Groups["f"].Value), Int(d.Groups["n"].Value), Int(d.Groups["far"].Value),
@@ -174,47 +214,51 @@ public sealed record PupilShiftStatus(string State, string Summary, bool Live, s
                 }
                 depthProven |= depthSecond.Source is "vergence" or "depth" || depthSecond.VergenceState == "vergence";
                 sceneSeen |= depthSecond.SceneFresh > 0;
-                continue;
+                return;
             }
-            if (EndFrame.Match(line) is { Success: true } e) restored = Math.Max(restored ?? 0, Int(e.Groups[1].Value));
-            if (Stats.Match(line) is not { Success: true } m) continue;
+            if (EndFrame().Match(line) is { Success: true } e) restored = Math.Max(restored ?? 0, Int(e.Groups[1].Value));
+            if (Stats().Match(line) is not { Success: true } m) return;
             var second = new PupilShiftSecond(Int(m.Groups[1].Value), Int(m.Groups[2].Value), m.Groups[3].Success ? Int(m.Groups[3].Value) : null,
                 m.Groups[4].Success ? new PupilRange(Num(m.Groups[4].Value), Num(m.Groups[5].Value)) : null, m.Groups[6].Success ? new PupilRange(Num(m.Groups[6].Value), Num(m.Groups[7].Value)) : null,
                 m.Groups[8].Success ? Num(m.Groups[8].Value) : 0, new PupilRange(Num(m.Groups[9].Value), Num(m.Groups[10].Value)), m.Groups["off"].Success,
                 m.Groups["cant"].Success ? Num(m.Groups["cant"].Value) : null, m.Groups["ripd"].Success ? Num(m.Groups["ripd"].Value) : null, m.Groups["ipd"].Success ? Num(m.Groups["ipd"].Value) : null);
             last = second; seconds++;
-            if (second.Shifted == 0 || second.GazeX is not { } x || second.GazeY is not { } y) continue;
+            if (second.Shifted == 0 || second.GazeX is not { } x || second.GazeY is not { } y) return;
             withGaze++;
             gazeX = gazeX is { } gx ? new PupilRange(Math.Min(gx.Min, x.Min), Math.Max(gx.Max, x.Max)) : x;
             gazeY = gazeY is { } gy ? new PupilRange(Math.Min(gy.Min, y.Min), Math.Max(gy.Max, y.Max)) : y;
             maxShift = Math.Max(maxShift, second.MaxShiftMm);
             if (second.Restored is { } r) restored = Math.Max(restored ?? 0, r);
         }
-        var warnings = new List<string>();
-        var span = gazeX is { } sx ? sx.Max - sx.Min : 0;
-        if (withGaze >= 30 && span < 5)
-            warnings.Add("The gaze barely moved during the flight (less than 5 degrees). The focus area may not follow your eyes: check eye tracking in Pimax Play.");
-        var runtimeEyeMoves = last is { } l && l.RuntimeEyeX.Max - l.RuntimeEyeX.Min > 0.5;
-        if (runtimeEyeMoves)
-            warnings.Add("The runtime moves the eye position itself with the gaze; the correction would be applied twice. Turn Pupil shift off and report it.");
-        var (state, summary) = last switch
+
+        public PupilShiftStatus Result(bool live, string? log, DateTime? time)
         {
-            _ when !pupilEnabled => ("disabled", "Pupil shift is off in this profile; the layer runs for Depth boost."),
-            null => ("waiting", "Loaded by DCS; no statistics yet."),
-            // After the flight, the whole flight counts: its last second (leaving VR, the switch pressed) says little.
-            _ when !live && withGaze > 0 && restored != 0 => ("working", string.Create(CultureInfo.InvariantCulture, $"Worked: each eye followed its pupil for {withGaze} of {seconds} seconds, up to {maxShift:0.0} mm.")),
-            { CorrectionOff: true } => ("off", "Loaded, switched off in flight."),
-            { Shifted: 0 } => ("no-gaze", "Loaded, but no gaze arrives: the profile needs eye-tracked Quad Views, and the headset's eye tracking must be on."),
-            _ when restored == 0 => ("not-restored", "Shifting, but no projection view was handed back to the runtime unchanged: report it."),
-            _ => ("working", string.Create(CultureInfo.InvariantCulture, $"Working: each eye follows its pupil, up to {maxShift:0.0} mm this flight.")),
-        };
-        var depth = depthEnabled || depthLast is not null ? ReadDepth(depthEnabled, depthLast, live, depthProven, sceneSeen, depthMax, boostedSeconds, nearSeconds, farSeconds, depthSeconds, depthKey, depthPath, engineEvent) with
-        {
-            Path = depthPath, EngineEvent = engineEvent,
-            Transition = transition, TransitionHotkey = transitionKey, Predictive = transition == "predictive" ? predictive : null,
-            PredictiveSteps = predictiveSteps, PredictiveConfirmed = predictiveConfirmed, PredictiveContradicted = predictiveContradicted, PredictiveSaccades = predictiveSaccades
-        } : null;
-        return new(state, (live ? "" : "Last flight · ") + summary, live, log, time, last, gazeX, gazeY, maxShift, withGaze, seconds, restored, hotkey, warnings, depth);
+            var warnings = new List<string>();
+            var span = gazeX is { } sx ? sx.Max - sx.Min : 0;
+            if (withGaze >= 30 && span < 5)
+                warnings.Add("The gaze barely moved during the flight (less than 5 degrees). The focus area may not follow your eyes: check eye tracking in Pimax Play.");
+            var runtimeEyeMoves = last is { } l && l.RuntimeEyeX.Max - l.RuntimeEyeX.Min > 0.5;
+            if (runtimeEyeMoves)
+                warnings.Add("The runtime moves the eye position itself with the gaze; the correction would be applied twice. Turn Pupil shift off and report it.");
+            var (state, summary) = last switch
+            {
+                _ when !pupilEnabled => ("disabled", "Pupil shift is off in this profile; the layer runs for Depth boost."),
+                null => ("waiting", "Loaded by DCS; no statistics yet."),
+                // After the flight, the whole flight counts: its last second (leaving VR, the switch pressed) says little.
+                _ when !live && withGaze > 0 && restored != 0 => ("working", string.Create(CultureInfo.InvariantCulture, $"Worked: each eye followed its pupil for {withGaze} of {seconds} seconds, up to {maxShift:0.0} mm.")),
+                { CorrectionOff: true } => ("off", "Loaded, switched off in flight."),
+                { Shifted: 0 } => ("no-gaze", "Loaded, but no gaze arrives: the profile needs eye-tracked Quad Views, and the headset's eye tracking must be on."),
+                _ when restored == 0 => ("not-restored", "Shifting, but no projection view was handed back to the runtime unchanged: report it."),
+                _ => ("working", string.Create(CultureInfo.InvariantCulture, $"Working: each eye follows its pupil, up to {maxShift:0.0} mm this flight.")),
+            };
+            var depth = depthEnabled || depthLast is not null ? ReadDepth(depthEnabled, depthLast, live, depthProven, sceneSeen, depthMax, boostedSeconds, nearSeconds, farSeconds, depthSeconds, depthKey, depthPath, engineEvent) with
+            {
+                Path = depthPath, EngineEvent = engineEvent,
+                Transition = transition, TransitionHotkey = transitionKey, Predictive = transition == "predictive" ? predictive : null,
+                PredictiveSteps = predictiveSteps, PredictiveConfirmed = predictiveConfirmed, PredictiveContradicted = predictiveContradicted, PredictiveSaccades = predictiveSaccades
+            } : null;
+            return new(state, (live ? "" : "Last flight · ") + summary, live, log, time, last, gazeX, gazeY, maxShift, withGaze, seconds, restored, hotkey, warnings, depth);
+        }
     }
 
     private static DepthBoostStatus ReadDepth(bool enabled, DepthBoostSecond? last, bool live, bool proven, bool sceneSeen, double max, double boosted, double near, double far, int seconds, string? hotkey, string? path = null, string? engineEvent = null)

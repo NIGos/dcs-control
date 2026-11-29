@@ -86,7 +86,7 @@ public sealed class ApplicationInstaller(string destination)
         var ledger = PathPolicy.UnderRoot(Root, "installation.json");
         var retainedPaths = payload.Select(f => PathPolicy.UnderRoot(Root, f.Path)).Append(ledger).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var obsolete in owned.Values.Where(e => !e.Deleted && !retainedPaths.Contains(e.Path) && File.Exists(e.Path)))
-            changes.Add(new(obsolete.Path, obsolete.InstalledSha256, [], "Remove obsolete owned application file", Delete: true, Root: Root));
+            changes.Add(new(obsolete.Path, obsolete.InstalledSha256, Array.Empty<byte>(), "Remove obsolete owned application file", Delete: true, Root: Root));
         var previousLedger = owned.GetValueOrDefault(ledger);
         if (File.Exists(ledger) && previousLedger is null) throw new IOException("Unowned installation ledger retained.");
         var ledgerBytes = Encoding.UTF8.GetBytes(JsonData.Serialize(manifest));

@@ -70,7 +70,10 @@ public sealed class WindowsInventory
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return null; }
     }
 
-    public InventorySnapshot Capture(string? executableOverride = null, string? optionsOverride = null)
+    /// <param name="hashFiles">Hash DCS.exe and the DLLs in its bin folder now (the CLI). The app passes false and fills the
+    /// hashes with <see cref="WithFileHashes"/> only when the PC page or the diagnostic package shows them: they are
+    /// hundreds of MB, read at every app start otherwise.</param>
+    public InventorySnapshot Capture(string? executableOverride = null, string? optionsOverride = null, bool hashFiles = true)
     {
         var observations = new List<string>();
         var installed = InstalledPrograms(observations);
@@ -117,9 +120,9 @@ public sealed class WindowsInventory
         var files = new List<FileFact>();
         if (executable is not null)
         {
-            files.Add(Fact(executable));
+            files.Add(Fact(executable, hashFiles));
             var bin = Path.GetDirectoryName(executable)!;
-            foreach (var file in new[] { "nvngx_dlss.dll", "nvngx_dlssnr.dll", "dxgi.dll", "version.dll", "openxr_loader.dll" }) files.Add(Fact(Path.Combine(bin, file)));
+            foreach (var file in new[] { "nvngx_dlss.dll", "nvngx_dlssnr.dll", "dxgi.dll", "version.dll", "openxr_loader.dll" }) files.Add(Fact(Path.Combine(bin, file), hashFiles));
         }
         var settings = new Dictionary<string, string>();
         if (options is not null)
@@ -139,7 +142,7 @@ public sealed class WindowsInventory
             try
             {
                 var autoexecText = File.ReadAllText(autoexecPath);
-                (autoexecFps, autoexecUnknown) = FramePacing.ReadAutoexec(autoexecText); files.Add(Fact(autoexecPath!));
+                (autoexecFps, autoexecUnknown) = FramePacing.ReadAutoexec(autoexecText); files.Add(Fact(autoexecPath!, hash: true));
                 hudAfterDlss = FramePacing.HudAfterDlss(autoexecText);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { autoexecUnknown = true; observations.Add("Cannot inspect autoexec.cfg: " + e.Message); }
@@ -170,11 +173,28 @@ public sealed class WindowsInventory
     }
 
     // The hash is shown on the PC page and goes into the diagnostic package only: hashed again when the file changed.
-    private static FileFact Fact(string path)
+    // Without hash, it stays null until WithFileHashes fills it.
+    private static FileFact Fact(string path, bool hash)
     {
         if (!File.Exists(path)) return new(path, false, null, null);
-        try { return new(path, true, FileVersionInfo.GetVersionInfo(path).FileVersion, Hashing.FileSha256Cached(path)); }
+        try { return new(path, true, FileVersionInfo.GetVersionInfo(path).FileVersion, hash ? Hashing.FileSha256Cached(path) : null); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new(path, true, null, null); }
+    }
+
+    /// <summary><paramref name="inventory"/> with the hash of each file it lists that has none yet: what
+    /// <see cref="Capture"/> with hashFiles gives (a file that cannot be read keeps none).</summary>
+    public static InventorySnapshot WithFileHashes(InventorySnapshot inventory)
+    {
+        if (inventory.Files.All(f => !f.Exists || f.Sha256 is not null)) return inventory;
+        return inventory with
+        {
+            Files = [.. inventory.Files.Select(f =>
+            {
+                if (!f.Exists || f.Sha256 is not null) return f;
+                try { return File.Exists(f.Path) ? f with { Sha256 = Hashing.FileSha256Cached(f.Path) } : f; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return f; }
+            })]
+        };
     }
 
     private static bool HasDcsExecutable(string directory) =>

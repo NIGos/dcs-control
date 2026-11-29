@@ -57,6 +57,20 @@ public static class NativeBinary
         VerifiedRuntimes[(sha, allowModified)] = verified;
         return verified;
     }
+    /// <summary>
+    /// <see cref="VerifyNeuralRuntime"/> for a file that a plan deploys, without keeping its bytes. When the file's hash
+    /// (cached while its size and times stay the same) is one whose content already passed, nothing is read. Otherwise
+    /// the file is read once, those bytes are checked (on their private copy) and dropped. Either way the result carries
+    /// the hash of verified content, and the deployment writes only bytes that hash to it again (<see cref="FileContent.Read"/>).
+    /// </summary>
+    public static FileContent VerifyNeuralRuntimeFile(string path, bool allowModified = false)
+    {
+        var (sha, length) = Hashing.FileSha256AndLength(path);
+        if (VerifiedRuntimes.ContainsKey((sha, allowModified))) return FileContent.Verified(path, sha, length);
+        var bytes = FileContent.ReadSource(path);
+        var verification = VerifyNeuralRuntime(bytes, allowModified);
+        return FileContent.Verified(path, verification.Sha256, bytes.LongLength);
+    }
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Sha256, bool AllowModified), BinaryInspection> VerifiedRuntimes = new();
     private static BinaryInspection VerifyNeuralRuntimeNow(byte[] bytes, string sha, bool allowModified)
     {

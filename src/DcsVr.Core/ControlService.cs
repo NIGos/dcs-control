@@ -65,7 +65,17 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// with these bytes is DCS Control's own, never another program's.</summary>
     private IReadOnlySet<string> OwnHashes()
     {
+        var hashes = new HashSet<string>(ComponentHashes(), StringComparer.OrdinalIgnoreCase);
+        if (SavedRuntime.Read()?.Sha256 is { } saved) hashes.Add(saved);
+        return hashes;
+    }
+    /// <summary>The distribution's component hashes (its .sha256 files) and every component an earlier version shipped,
+    /// read once: the distribution does not change while the app runs (an update starts a new process).</summary>
+    private IReadOnlySet<string> ComponentHashes()
+    {
+        if (componentHashes is { } known) return known;
         var hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var complete = true;
         try
         {
             var components = Path.Combine(DistributionRoot, "components");
@@ -73,12 +83,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 foreach (var file in Directory.EnumerateFiles(components, "*.sha256", SearchOption.AllDirectories))
                     if (File.ReadAllText(file).Trim() is { Length: 64 } hash) hashes.Add(hash.ToLowerInvariant());
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        if (SavedRuntime.Read()?.Sha256 is { } saved) hashes.Add(saved);
+        // Not kept when a file could not be read: the next call reads them again.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { complete = false; }
         // Every component an earlier version shipped: its files are ours too, whichever version left them.
         hashes.UnionWith(Leftovers.KnownComponentHashes);
+        if (complete) componentHashes = hashes;
         return hashes;
     }
+    private IReadOnlySet<string>? componentHashes;
 
     /// <summary>DCS Control's files in DCS's bin folders and in Saved Games that the record of originals does not list (the
     /// record was lost: a reinstalled Windows, a cleaned %LOCALAPPDATA%). Looks only in the DCS of
@@ -162,7 +174,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         try
         {
             if (!File.Exists(path)) return null;
-            var hash = Hashing.FileSha256(path);
+            var hash = Hashing.FileSha256Cached(path);
             if (IsOurLoader(path, hash)) return null;
             var info = FileVersionInfo.GetVersionInfo(path);
             var product = new[] { info.ProductName, info.FileDescription, info.CompanyName }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n))?.Trim();
@@ -174,7 +186,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// <summary>One of this app's DLSS 5 loaders, or the file the applied profile installed at <paramref name="path"/>.</summary>
     private bool IsOurLoader(string path, string hash)
     {
-        var ours = new[] { "components/cheeky/dxgi.dll", "components/cheeky-focus/dxgi.dll" }.Select(p => Path.Combine(DistributionRoot, p)).Where(File.Exists).Select(Hashing.FileSha256);
+        var ours = new[] { "components/cheeky/dxgi.dll", "components/cheeky-focus/dxgi.dll" }.Select(p => Path.Combine(DistributionRoot, p)).Where(File.Exists).Select(Hashing.FileSha256Cached);
         var installed = ReadAppliedProfile()?.Journal.Entries.Any(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase) && e.InstalledSha256 == hash) == true;
         return installed || ours.Contains(hash, StringComparer.OrdinalIgnoreCase);
     }
@@ -186,7 +198,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         if (inventory.DcsExecutable is not { } exe || Path.GetDirectoryName(exe) is not { } bin) return null;
         return GraphicsAddons.Detect(bin, path =>
         {
-            try { return IsOurLoader(path, Hashing.FileSha256(path)); }
+            try { return IsOurLoader(path, Hashing.FileSha256Cached(path)); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
         });
     }
@@ -237,8 +249,16 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var cache = new ComponentCache(Path.Combine(StateRoot, "cache"));
         cache.RemoveStaleStaging(TimeSpan.FromHours(1));
         var staged = new List<string>();
-        try { return Build(); }
-        // Payload bytes are already copied into the plan, so the verified extraction is no longer needed.
+        try
+        {
+            var built = Build();
+            if (staged.Count == 0) return built;
+            // Copied files are read when Apply writes them (FileContent), but a staged extraction goes away below: what the
+            // plan copies from one is read into the plan now (and checked against the planned hash).
+            bool Staged(string? source) => source is not null && staged.Any(d => source.StartsWith(Path.GetFullPath(d).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+            return built with { Files = [.. built.Files.Select(f => Staged(f.Source.SourcePath) ? f with { Source = f.Source.Loaded() } : f)] };
+        }
+        // Payload bytes from a staged package are copied into the plan, so the verified extraction is no longer needed.
         finally { foreach (var directory in staged) cache.RemoveStaging(directory); }
 
         ApplyPlan Build()
@@ -456,7 +476,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     public string Describe(ApplyPlan plan) => string.Join(Environment.NewLine, new[]
     {
         plan.Description, $"Launch: {plan.Executable}", "", "Files to apply (originals will be backed up):"
-    }.Concat(plan.Files.Select(f => $"{(f.ExpectedSha256 is null ? "+" : "~")} {f.Path}\n    {f.Purpose} · {f.Content.Length.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} byte"))
+    }.Concat(plan.Files.Select(f => $"{(f.ExpectedSha256 is null ? "+" : "~")} {f.Path}\n    {f.Purpose} · {f.Source.Length.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} byte"))
      .Concat(new[] { "", "DCS settings to apply:" }).Concat(plan.Files.SelectMany(f => f.LuaChanges ?? []).Select(c => $"{c.Path}: {c.PreviousRaw ?? "absent"} -> {c.InstalledRaw}"))
      .Concat(new[] { "", "Environment for the DCS process only:" }).Concat(plan.LaunchEnvironment.Select(p => $"{p.Key}={p.Value}")));
 
@@ -866,7 +886,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// <summary>The planned files Live mode never writes, each with what decides it (the owned options.lua settings, a
     /// component's owned INI values, otherwise the bytes): profile.json and pimax-fovea.json are left out (Launch DCS
     /// writes them anyway), as are the live files.</summary>
-    private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked) => Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, Hashing.ContentSha256(f.Content))), blocked);
+    private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked) => Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, f.Source.Sha256)), blocked);
     private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked) => Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, e.InstalledSha256)), blocked);
     /// <summary>A live file that could not be written live (<paramref name="blocked"/>) counts like any other file: a
     /// setting that changes it waits (Quad Views' edge blend that also turns Cheeky's edge fade on, for example).</summary>
@@ -935,7 +955,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             var wanted = next.Files.FirstOrDefault(f => Path.GetFileName(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
             var installed = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
             if (wanted is null && installed is null) continue;
-            if (wanted is null || installed is null || Hashing.ContentSha256(wanted.Content) != installed.InstalledSha256
+            if (wanted is null || installed is null || wanted.Source.Sha256 != installed.InstalledSha256
                 || !Path.GetFullPath(wanted.Path).Equals(Path.GetFullPath(installed.Path), StringComparison.OrdinalIgnoreCase))
             {
                 plan = next; reason = "this version of DCS Control writes updated settings";
@@ -947,7 +967,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             && (Path.GetExtension(f.Path).Equals(".dll", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(f.Path).Equals(".lua", StringComparison.OrdinalIgnoreCase))))
         {
             var installed = journal.Entries.FirstOrDefault(e => Path.GetFullPath(e.Path).Equals(Path.GetFullPath(wanted.Path), StringComparison.OrdinalIgnoreCase));
-            if (installed is null || Hashing.ContentSha256(wanted.Content) != installed.InstalledSha256)
+            if (installed is null || wanted.Source.Sha256 != installed.InstalledSha256)
             {
                 plan = next; reason = "this version of DCS Control installs updated components";
                 return true;

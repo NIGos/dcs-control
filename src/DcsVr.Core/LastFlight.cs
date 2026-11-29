@@ -209,13 +209,27 @@ public static partial class LastFlight
             // pvr_srv_log_YY-MM-DD-HH-MM-SS.txt starts at that local time; the one(s) open during the session.
             var files = Directory.EnumerateFiles(directory, "pvr_srv_log_*.txt").Select(f => new FileInfo(f))
                 .Where(f => f.LastWriteTimeUtc >= start.UtcDateTime && PimaxFileStart(f.Name) is { } s && s <= end).OrderBy(f => f.Name).ToArray();
+            // Pimax keeps writing its log after DCS exits, so the file cache below misses at every visit of the Overview: a
+            // finished session's result is kept (its seconds are all in the log by then).
+            var key = string.Join("|", [Path.GetFullPath(directory), start.UtcTicks.ToString(CultureInfo.InvariantCulture), end.UtcTicks.ToString(CultureInfo.InvariantCulture), pid?.ToString(CultureInfo.InvariantCulture) ?? "", .. files.TakeLast(2).Select(f => f.Name)]);
+            if (PimaxFinished.TryGetValue(key, out var known)) return known;
             var lines = new List<string>();
             foreach (var file in files.TakeLast(2))
                 lines.AddRange(Cached(file.FullName, () => ReadLines(file.FullName, MaxTail, l => l.Contains("rendering fps:", StringComparison.Ordinal))) ?? []);
-            return ParsePimax(lines, start, end, pid);
+            var frames = ParsePimax(lines, start, end, pid);
+            if (Finished(end))
+            {
+                if (PimaxFinished.Count >= 16) PimaxFinished.Clear();
+                PimaxFinished[key] = frames;
+            }
+            return frames;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
+    private static readonly ConcurrentDictionary<string, HeadsetFrames?> PimaxFinished = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>How long after its end a session counts as finished, when no DCS runs (its logs then no longer change).</summary>
+    internal static TimeSpan FinishedAfter = TimeSpan.FromMinutes(2);
+    private static bool Finished(DateTimeOffset end) => DateTimeOffset.UtcNow - end > FinishedAfter && !DcsProcess.AnyRunning();
     private static DateTimeOffset? PimaxFileStart(string name)
     {
         var m = PimaxFileRegex().Match(name);

@@ -30,18 +30,20 @@ public static class Hashing
         return hash;
     }
 
-    /// <summary>The bytes of a file whose content goes into a plan. Their hash (<see cref="ContentSha256"/>) comes with them:
-    /// the cached one when the file did not change while it was read, otherwise one pass over the bytes read.</summary>
-    public static byte[] ReadAllBytes(string path)
+    /// <summary><see cref="FileSha256Cached"/> with the length of the bytes hashed: a plan entry that copies the file
+    /// (<see cref="FileContent.FromFile"/>) records both without keeping the bytes. For a file written just now (never
+    /// cached) both are taken from one open stream; a file that changes meanwhile gets a pair that no longer matches, and
+    /// <see cref="FileContent.Read"/> then refuses it.</summary>
+    public static (string Sha256, long Length) FileSha256AndLength(string path)
     {
-        var before = Identity(path);
-        var bytes = File.ReadAllBytes(path);
-        if (before is { } id && Identity(path) == id)
+        if (Identity(path) is { } before)
         {
-            if (!Known.TryGetValue(id, out var hash)) Known[id] = hash = BytesSha256(bytes);
-            Contents.AddOrUpdate(bytes, hash);
+            var hash = FileSha256Cached(path);
+            if (Identity(path) == before) return (hash, before.Length);
         }
-        return bytes;
+        using var stream = File.OpenRead(path);
+        var length = stream.Length;
+        return (Convert.ToHexStringLower(SHA256.HashData(stream)), length);
     }
 
     /// <summary>SHA-256 of planned content, computed once per array. Plan contents are never changed after they are made.</summary>
@@ -92,15 +94,21 @@ public static class Hashing
 
 public static class AtomicFile
 {
-    public static void Write(string path, byte[] bytes)
+    /// <param name="durable">Written through to the disk before the rename (the default): false for a status file that
+    /// is rewritten often and may be lost in a power cut (CPU Boost's status.json); the replace stays atomic.</param>
+    public static void Write(string path, byte[] bytes, bool durable = true) => Write(path, stream => stream.Write(bytes), durable);
+
+    /// <summary>As <see cref="Write(string, byte[], bool)"/>, with the content written by <paramref name="fill"/> into the
+    /// temporary file: when it throws, nothing is replaced (a copied component whose bytes are checked as they stream).</summary>
+    public static void Write(string path, Action<Stream> fill, bool durable = true)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(directory);
         var temporary = Path.Combine(directory, ".dcs-vr-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.WriteThrough))
-            { stream.Write(bytes); stream.Flush(flushToDisk: true); }
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, durable ? FileOptions.WriteThrough : FileOptions.None))
+            { fill(stream); stream.Flush(flushToDisk: durable); }
             // A file the pilot made read-only (options.lua, typically) is replaced and stays read-only.
             var attributes = File.Exists(path) ? File.GetAttributes(path) : (FileAttributes?)null;
             var readOnly = attributes is { } a && a.HasFlag(FileAttributes.ReadOnly);
@@ -136,7 +144,7 @@ public static class AtomicFile
             { Thread.Sleep(50 * attempt); }
         }
     }
-    public static void WriteText(string path, string content) => Write(path, new UTF8Encoding(false).GetBytes(content));
+    public static void WriteText(string path, string content, bool durable = true) => Write(path, new UTF8Encoding(false).GetBytes(content), durable);
 }
 
 /// <summary>UTF-8 without a byte order mark that refuses invalid bytes instead of replacing them: options.lua is read

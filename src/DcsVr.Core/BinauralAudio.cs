@@ -330,11 +330,50 @@ public static partial class Binaural
         List<string>? lines = null;
         try
         {
-            if (installed && File.Exists(log))
-                lines = LastFlight.ReadLines(log, 8L * 1024 * 1024, l => l.Contains("audio: ", StringComparison.Ordinal) || l.Contains("loader started", StringComparison.Ordinal));
+            if (installed && File.Exists(log)) lines = AudioLogLines(log);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return ParseStatus(lines, installed, dcsRunning, enabled, deployedHrtf);
+    }
+
+    /// <summary>The module log's last 8 MB are read for the audio lines.</summary>
+    internal const long AudioLogWindow = 8L * 1024 * 1024;
+    internal static bool IsAudioLogLine(string line) => line.Contains("audio: ", StringComparison.Ordinal) || line.Contains("loader started", StringComparison.Ordinal);
+    private static readonly Dictionary<string, (LogFollower Follower, List<LogFollower.Line> Kept)> AudioLogs = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The audio lines of the module's log: those <c>LastFlight.ReadLines(log, AudioLogWindow, IsAudioLogLine)</c> returns
+    /// (the last 8 MB, the line cut at their start left out), without reading the log again at each refresh of the page
+    /// (every 5 s, while DCS writes the log): only what was added since the last call is read (<see cref="LogFollower"/>).
+    /// </summary>
+    internal static List<string> AudioLogLines(string log, long window = AudioLogWindow)
+    {
+        lock (AudioLogs)
+        {
+            var key = Path.GetFullPath(log) + "|" + window.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (!AudioLogs.TryGetValue(key, out var kept))
+            {
+                if (AudioLogs.Count >= 8) AudioLogs.Clear();
+                kept = (new LogFollower(Path.GetFullPath(log), window), []);
+            }
+            try
+            {
+                var update = kept.Follower.Read();
+                if (update.Reset) kept.Kept.Clear();
+                foreach (var raw in update.Lines)
+                    foreach (var line in LogFollower.ReaderLines(raw, complete: true))
+                        if (IsAudioLogLine(line.Text)) kept.Kept.Add(line);
+                // A line that starts at or before the window's first byte is cut there (or outside it): left out.
+                var floor = update.Length > window ? update.Length - window : -1;
+                kept.Kept.RemoveAll(l => l.Start <= floor);
+                AudioLogs[key] = kept;
+                var lines = kept.Kept.Select(l => l.Text).ToList();
+                foreach (var line in LogFollower.ReaderLines(update.Partial, complete: false))
+                    if (line.Start > floor && IsAudioLogLine(line.Text)) lines.Add(line.Text);
+                return lines;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { AudioLogs.Remove(key); throw; }
+        }
     }
 
     [GeneratedRegex(@"^([\w. -]+?) not found \(")] private static partial Regex NotFoundRegex();

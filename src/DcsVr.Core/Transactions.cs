@@ -6,7 +6,96 @@ public sealed record LuaValueChange(string Path, string? PreviousRaw, string Ins
 /// <param name="OwnHashes">Other bytes of DCS Control's own for this path (the other Cheeky loader variant, for
 /// example): an existing file with them is a leftover of ours, not another program's file.</param>
 /// <param name="OwnedLocation">The path lies in DCS Control's own folder: whatever is there is ours.</param>
-public sealed record FileMutation(string Path, string? ExpectedSha256, byte[] Content, string Purpose, IReadOnlyList<LuaValueChange>? LuaChanges = null, bool Delete = false, IReadOnlyDictionary<string, string>? IniValues = null, IReadOnlyList<string>? RuntimeLogs = null, string? Root = null, IReadOnlyCollection<string>? OwnHashes = null, bool OwnedLocation = false);
+/// <param name="Source">What the entry installs: bytes made by the plan, or a component file read only when it is written
+/// (<see cref="FileContent"/>).</param>
+public sealed record FileMutation(string Path, string? ExpectedSha256, FileContent Source, string Purpose, IReadOnlyList<LuaValueChange>? LuaChanges = null, bool Delete = false, IReadOnlyDictionary<string, string>? IniValues = null, IReadOnlyList<string>? RuntimeLogs = null, string? Root = null, IReadOnlyCollection<string>? OwnHashes = null, bool OwnedLocation = false)
+{
+    /// <summary>The bytes to install. For a copied file they are read now and must still be the planned ones
+    /// (<see cref="FileContent.Read"/>); use <see cref="FileContent.Sha256"/> and <see cref="FileContent.Length"/> when the
+    /// bytes themselves are not needed.</summary>
+    public byte[] Content => Source.Read();
+}
+
+/// <summary>
+/// The content of a plan entry. Generated files (settings, manifests, profile.json) hold their bytes. A copied
+/// component (a DLL, the engine hook, the DLSS 5 runtime) holds only its path, length and SHA-256 as planned: a plan
+/// that is never applied (Live mode builds several for each edit, the preview) reads nothing, and Apply reads the file
+/// when it writes it. Those bytes must hash to the planned SHA-256, or nothing is written from them: the file cannot be
+/// swapped between the checks the plan made (the component's .sha256, the DLSS 5 runtime's signature check) and the
+/// deployment.
+/// </summary>
+public sealed class FileContent
+{
+    private readonly byte[]? bytes;
+    private string? sha256;
+
+    private FileContent(byte[] bytes) { this.bytes = bytes; Length = bytes.LongLength; }
+    private FileContent(string path, string sha256, long length) { SourcePath = Path.GetFullPath(path); this.sha256 = sha256; Length = length; }
+
+    public static implicit operator FileContent(byte[] bytes) => new(bytes);
+
+    /// <summary>The file at <paramref name="path"/> as it is now: its hash (cached while its size and times stay the same,
+    /// <see cref="Hashing.FileSha256Cached"/>) and length, without keeping its bytes.</summary>
+    public static FileContent FromFile(string path)
+    {
+        var (sha, length) = Hashing.FileSha256AndLength(path);
+        return new(path, sha, length);
+    }
+
+    /// <summary>A file whose bytes were already checked and hashed to <paramref name="sha256"/> (the DLSS 5 runtime): what
+    /// is written from it must hash to that again.</summary>
+    internal static FileContent Verified(string path, string sha256, long length) => new(path, sha256, length);
+
+    /// <summary>The component file this content is read from when written; null for bytes the plan made.</summary>
+    public string? SourcePath { get; }
+    public long Length { get; }
+    /// <summary>SHA-256 of the bytes installed.</summary>
+    public string Sha256 => sha256 ??= Hashing.ContentSha256(bytes!);
+
+    /// <summary>The bytes: those the plan made, or the source file read now. A source file that no longer has the planned
+    /// length and SHA-256 is refused (IOException), so only the bytes the plan checked are ever written.</summary>
+    public byte[] Read()
+    {
+        if (bytes is not null) return bytes;
+        var read = ReadSource(SourcePath!);
+        if (read.LongLength != Length || Hashing.BytesSha256(read) != Sha256)
+            throw new IOException(SourcePath + " changed after the launch was planned; nothing was written from it. Launch again.");
+        return read;
+    }
+
+    /// <summary>Writes the content to <paramref name="path"/> (<see cref="AtomicFile"/>). A source file is copied through the
+    /// temporary file in 1 MB pieces and hashed on the way, never held whole in memory (the DLSS 5 runtime is 254 MB): the
+    /// file is replaced only when the bytes copied have the planned length and SHA-256, otherwise nothing is (IOException).</summary>
+    public void WriteTo(string path)
+    {
+        if (bytes is not null) { AtomicFile.Write(path, bytes); return; }
+        Interlocked.Increment(ref reads);
+        AtomicFile.Write(path, target =>
+        {
+            using var source = OpenFile(SourcePath!);
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            var buffer = new byte[1 << 20]; long copied = 0;
+            for (int read; (read = source.Read(buffer, 0, buffer.Length)) > 0; copied += read)
+            {
+                hash.AppendData(buffer, 0, read);
+                target.Write(buffer, 0, read);
+            }
+            if (copied != Length || Convert.ToHexStringLower(hash.GetHashAndReset()) != Sha256)
+                throw new IOException(SourcePath + " changed after the launch was planned; nothing was written from it. Launch again.");
+        });
+    }
+
+    /// <summary>This content with its bytes read now (and checked as in <see cref="Read"/>): for a source in a folder that
+    /// goes away once the plan is made (a staged package).</summary>
+    public FileContent Loaded() => bytes is not null ? this : new(Read()) { sha256 = Sha256 };
+
+    /// <summary>Test seam: how source files are opened and read, and how many were read so far.</summary>
+    internal static Func<string, Stream> OpenFile = path => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+    internal static Func<string, byte[]> ReadFile = File.ReadAllBytes;
+    internal static long Reads => Interlocked.Read(ref reads);
+    internal static byte[] ReadSource(string path) { Interlocked.Increment(ref reads); return ReadFile(path); }
+    private static long reads;
+}
 public sealed record ApplyPlan(string ProfileId, string Description, IReadOnlyList<FileMutation> Files, IReadOnlyDictionary<string, string> LaunchEnvironment, string Executable);
 public sealed record JournalEntry
 {
@@ -61,7 +150,7 @@ public sealed class TransactionStore(string stateDirectory)
         if (plan.Files.Select(f => Path.GetFullPath(f.Path)).Distinct(StringComparer.OrdinalIgnoreCase).Count() != plan.Files.Count)
             throw new InvalidDataException("The plan contains duplicate destinations.");
         foreach (var file in plan.Files) VerifyExpected(file);
-        if (plan.Files.Any(f => f.Delete && (f.ExpectedSha256 is null || f.Content.Length != 0 || f.LuaChanges is not null)))
+        if (plan.Files.Any(f => f.Delete && (f.ExpectedSha256 is null || f.Source.Length != 0 || f.LuaChanges is not null)))
             throw new InvalidDataException("Deletion requires a verified existing file and an empty payload.");
         var journal = new TransactionJournal { Id = Guid.NewGuid().ToString("N"), ProfileId = plan.ProfileId };
         var root = PathPolicy.UnderRoot(StateDirectory, journal.Id);
@@ -77,7 +166,7 @@ public sealed class TransactionStore(string stateDirectory)
                 if (Hashing.BytesSha256(original) != file.ExpectedSha256) throw new IOException("The file changed while preparing its backup.");
                 AtomicFile.Write(PathPolicy.UnderRoot(root, backup), original);
             }
-            journal.Entries.Add(new() { Path = Path.GetFullPath(file.Path), PreviousSha256 = file.ExpectedSha256, InstalledSha256 = Hashing.ContentSha256(file.Content), BackupFile = backup, LuaChanges = file.LuaChanges, IniValues = file.IniValues, RuntimeLogs = file.RuntimeLogs, Root = file.Root is null ? null : Path.GetFullPath(file.Root), Deleted = file.Delete });
+            journal.Entries.Add(new() { Path = Path.GetFullPath(file.Path), PreviousSha256 = file.ExpectedSha256, InstalledSha256 = file.Source.Sha256, BackupFile = backup, LuaChanges = file.LuaChanges, IniValues = file.IniValues, RuntimeLogs = file.RuntimeLogs, Root = file.Root is null ? null : Path.GetFullPath(file.Root), Deleted = file.Delete });
         }
         Save(root, journal);
         try
@@ -90,7 +179,7 @@ public sealed class TransactionStore(string stateDirectory)
                 VerifyExpected(file);
                 // Intent is persisted before replacement so an interrupted write is recoverable.
                 journal.Entries[index].Applied = true; Save(root, journal);
-                if (file.Delete) File.Delete(file.Path); else AtomicFile.Write(file.Path, file.Content);
+                if (file.Delete) File.Delete(file.Path); else file.Source.WriteTo(file.Path);
             }
             journal.Status = "applied"; Save(root, journal);
             return journal;

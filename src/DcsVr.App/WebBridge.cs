@@ -17,9 +17,21 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private volatile string? _writing;
     /// <summary>Launch, Apply or Back to stock DCS while it changes files: the window does not close in the middle.</summary>
     public string? Writing => _writing;
+    /// <summary>DCS started or exited, as the page's status poll sees it: the window lowers the browser's memory use while
+    /// DCS runs (WebWindow).</summary>
+    public event Action<bool>? DcsRunningChanged;
+    private bool? _dcsRunningSeen;
+    private void NoteDcsRunning(bool running)
+    {
+        if (_dcsRunningSeen == running) return;
+        _dcsRunningSeen = running;
+        DcsRunningChanged?.Invoke(running);
+    }
     private InventorySnapshot _inventory = new();
     private VrProfile _profile = new();
     private bool _shownApplied;
+    /// <summary>The PC page's file list was opened: later scans hash its files too.</summary>
+    private bool _fileHashes;
     /// <summary>On opening, the editor shows the profile that is applied (its saved profile.json), not a preset, so the
     /// settings on screen are the ones DCS will launch with.</summary>
     private void ShowAppliedProfile()
@@ -655,6 +667,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     if (offline && doc.RootElement.TryGetProperty("data", out var stuckData) && stuckData.ValueKind == JsonValueKind.Object
                         && stuckData.TryGetProperty("stuck", out var stuckNow)) _offlineStuck = stuckNow.ValueKind == JsonValueKind.String ? stuckNow.GetString() : null;
                     var runningNow = DcsRunning();
+                    NoteDcsRunning(runningNow);
                     // While DCS runs, the watch's own 8 s reading (one at a time: asking a DCS that does not answer waits
                     // up to 5 seconds), not a second one beside it; gone, the count starts again at once.
                     var stuckFor = runningNow ? DcsStuckLast(true) : DcsStuck(false);
@@ -720,6 +733,12 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     return Reply(id, new { profile = JsonData.ProfileNode(detection.Profile), detected = detection.Detected, notes = detection.Notes, active = detection.Active.Summary,
                         activeRoute = new { route = detection.Active.Route?.ToString(), summary = detection.Active.Summary }, headsetRefresh = detectedRefresh });
                 case "refresh": Invalidate(); await Capture(); _status = "PC rescanned."; break;
+                case "inventoryHashes":
+                    // The PC page's file list was opened: its files are hashed now, and at every later scan.
+                    _fileHashes = true;
+                    var inventoryNow = _inventory;
+                    _inventory = await Task.Run(() => WindowsInventory.WithFileHashes(inventoryNow));
+                    return Reply(id, new { files = CurrentInventory.Files });
                 case "pimaxFovea":
                     // Read-only: Pimax Play's Quad View values as they are on disk now.
                     await RefreshEyeResolution();
@@ -805,7 +824,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     EnsureInteractive();
                     var packageDialog = new SaveFileDialog { Filter = "Diagnostic package|*.zip", FileName = $"dcs-control-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
                     if (packageDialog.ShowDialog(owner) != true) break;
-                    await Capture(); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
+                    await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
                     var packageApplied = await Task.Run(service.ReadAppliedProfile);
                     var packageDcs = packageApplied?.Executable ?? _dcs ?? CurrentInventory.DcsExecutable;
                     var packageOptions = packageApplied?.OptionsPath ?? _options ?? CurrentInventory.OptionsPath;
@@ -981,7 +1000,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     if (import.ShowDialog(owner) == true) { _profile = service.LoadProfile(import.FileName, keepDeveloper: _profile.DeveloperOptions); lock (_draftLock) Presets.SetActive(null); Invalidate(); _status = "Settings imported. Save them as a preset to keep them by name."; } break;
                 case "export":
                     EnsureInteractive(); var export = new SaveFileDialog { Filter = "Diagnostic report|*.json", FileName = "dcs-control-report.json" };
-                    if (export.ShowDialog(owner) == true) { await Capture(); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
+                    if (export.ShowDialog(owner) == true) { await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
                         Diagnostics.WriteReport(export.FileName, JsonData.Serialize(new { schemaVersion = 1, version = ProductInfo.Version, inventory = CurrentInventory, profile = _profile, readiness = _readiness,
                             packages = PackageCatalog.All, originals = service.Originals.Status(), leftovers = Leftovers() })); _status = "Fresh diagnostic and readiness report exported."; } break;
                 case "importSboys":
@@ -1166,9 +1185,16 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         }
         return true;
     }
-    private async Task Capture()
+    /// <param name="hashFiles">With the hashes of DCS.exe and its bin DLLs (the diagnostic package, the text report). Without,
+    /// they are read only once the PC page's file list was opened (inventoryHashes): hundreds of MB at every start otherwise.</param>
+    private async Task Capture(bool hashFiles = false)
     {
-        _inventory = await Task.Run(() => capture is null ? new WindowsInventory().Capture(_dcs, _options) : capture(_dcs, _options));
+        var hash = hashFiles || _fileHashes;
+        _inventory = await Task.Run(() =>
+        {
+            var scanned = capture is null ? new WindowsInventory().Capture(_dcs, _options, hashFiles: false) : capture(_dcs, _options);
+            return hash ? WindowsInventory.WithFileHashes(scanned) : scanned;
+        });
         if (_options is null && _inventory.OptionsPath is { } found) { _options = found; _autoOptions = found; }
         _dcs ??= _inventory.DcsExecutable;
         await RefreshEyeResolution();
@@ -1199,7 +1225,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         try { return service.LeftoverFiles(CurrentInventory.DcsExecutable, CurrentInventory.OptionsPath); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return []; }
     }
-    private List<ValidationIssue> Issues(ActiveRouteState? route = null)
+    /// <param name="leftovers">Already read for the same refresh (<see cref="State"/>); read now when null.</param>
+    private List<ValidationIssue> Issues(ActiveRouteState? route = null, IReadOnlyList<LeftoverFile>? leftovers = null)
     {
         var activeRoute = route ?? ActiveRoute();
         // DCS running is read now: the scan's flag would keep "Close DCS" listed after DCS exits.
@@ -1210,8 +1237,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // The record of originals cannot be read: Launch and Apply refuse until Back to stock DCS starts a new one.
         if (service.Originals.Status() is { State: "damaged", Problem: { } damaged })
             issues.Insert(0, new("originals-damaged", IssueSeverity.Error, damaged.StartsWith(OriginalsStore.NewerMessage, StringComparison.Ordinal) ? OriginalsStore.NewerMessage : OriginalsStore.DamagedMessage));
-        if (Leftovers() is { Count: > 0 } leftovers)
-            issues.Insert(0, new("leftovers", IssueSeverity.Warning, $"DCS Control's files are in DCS without a record of what was there before ({string.Join(", ", leftovers.Take(3).Select(l => Path.GetFileName(l.Path)))}{(leftovers.Count > 3 ? $" and {leftovers.Count - 3} more" : "")}), for example after Windows was reinstalled. They stay active even when DCS starts from Steam. Back to stock DCS removes them."));
+        if ((leftovers ?? Leftovers()) is { Count: > 0 } found)
+            issues.Insert(0, new("leftovers", IssueSeverity.Warning, $"DCS Control's files are in DCS without a record of what was there before ({string.Join(", ", found.Take(3).Select(l => Path.GetFileName(l.Path)))}{(found.Count > 3 ? $" and {found.Count - 3} more" : "")}), for example after Windows was reinstalled. They stay active even when DCS starts from Steam. Back to stock DCS removes them."));
         // A helper ended mid-flight (Task Manager, a crash) left the desktop Tobii services stopped; starting them needs
         // administrator rights, so the pilot is asked.
         if (!offline && BoostRuntime.TobiiLeftPaused(service.StateRoot))
@@ -1228,7 +1255,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         var leftovers = Leftovers();
         var applied = originals.State == "applied" ? service.ReadAppliedProfile() : null;
         var activeRoute = ActiveRoute();
-        var issues = Issues(activeRoute);
+        var issues = Issues(activeRoute, leftovers);
         var launcherBlocked = LaunchSafety.LauncherRestartBlocked;
         // DCS started or closed since the last scan or Check this PC: its row and the "DCS is closed" check follow now.
         var dcsNow = DcsRunning();
@@ -1238,7 +1265,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         return new { version = ProductInfo.Version, profile = JsonData.ProfileNode(_profile), presets = PresetsView(), dcs = _dcs, options = _options, inventory = CurrentInventory with { DcsRunning = dcsNow }, pimax = PimaxView(),
             activeRoute = new { route = activeRoute.Route?.ToString(), summary = activeRoute.Summary },
             issues, cadence = Enum.IsDefined(_profile.FpsLimit) ? FramePacing.Describe(HeadsetRefresh.Resolve(_profile), CurrentInventory) : null, headsetRefresh = HeadsetRefresh.Detect(_profile.Runtime), foreignDxgi = service.ForeignDxgi(_profile, CurrentInventory), dcsCustomIpd = CurrentInventory.DcsSettings.GetValueOrDefault("VR.custom_IPD_enable") == "true" ? CurrentInventory.DcsSettings.GetValueOrDefault("VR.custom_IPD")?.Trim('"') : null, gpu = new { nvidiaRtx = GpuInfo.Unknown || GpuInfo.HasNvidiaRtx, names = GpuInfo.Names, vramGb = GpuInfo.DcsAdapter?.MemoryBytes is { } vramBytes ? VramAdvice.Gb(vramBytes) : (int?)null, lowVram = VramAdvice.IsLow(GpuInfo.DcsAdapter?.MemoryBytes), amdOnly = EngineOptimizations.AmdOnly(GpuInfo.Adapters()), autoEmulatedLists = EngineOptimizations.EmulatedListsAutoOn(), amdCpu = CpuInfo.IsAmd() }, status = _status, report = _report,
-            plan = _plan is null ? null : new { foveaStamp = _previewFoveaStamp, files = _plan.Files.Select(f => new { f.Path, f.Purpose, bytes = f.Content.Length, replaces = f.ExpectedSha256 is not null, f.LuaChanges }), environment = _plan.LaunchEnvironment },
+            plan = _plan is null ? null : new { foveaStamp = _previewFoveaStamp, files = _plan.Files.Select(f => new { f.Path, f.Purpose, bytes = f.Source.Length, replaces = f.ExpectedSha256 is not null, f.LuaChanges }), environment = _plan.LaunchEnvironment },
             // Recovery: one record of original files, restored with one action.
             originals = new { count = originals.Count + leftovers.Count, files = originals.Files.Concat(leftovers.Select(l => new OriginalItem(l.Path, l.RenameTo is null ? "remove" : "restore", false, l.Detail + "; not in the record of originals"))).ToArray(), state = originals.State, problem = originals.Problem, lastAction = originals.LastAction, lastActionAt = originals.LastActionAt, folder = originals.Folder },
             launchReady = applied is not null, appliedProfile = applied?.Journal.ProfileId, appliedName = applied?.Profile?.Name ?? applied?.Journal.ProfileId,

@@ -2246,13 +2246,23 @@ function renderEdits() {
   $('report').textContent = state.report;
   renderDashboard();
 }
+/** DCS.exe and the DLLs in its bin folder are hashed only once this list is open: hundreds of MB to read at every start
+ * otherwise. Asked once per scan; the reply brings the files with their hashes. */
+let inventoryHashing = false, inventoryHashesAsked = null;
+function requestInventoryHashes() {
+  const i = state?.inventory, list = $('inventoryFiles')?.closest('details');
+  if (!i || !list?.open || inventoryHashing || inventoryHashesAsked === i.capturedAt || !i.files.some(f => f.exists && !f.sha256)) return;
+  inventoryHashing = true; inventoryHashesAsked = i.capturedAt;
+  request('inventoryHashes').then(r => { if (state?.inventory === i) i.files = r.files; }).catch(() => {}).finally(() => { inventoryHashing = false; if (state?.inventory) renderInventory(); });
+}
 /** What was detected on this PC (redrawn after a rescan, not on every edit). */
 function renderInventory() {
   const i = state.inventory;
+  requestInventoryHashes();
   const info = [['DCS executable',i.dcsExecutable || 'Not detected'],['DCS settings file',i.optionsPath || 'Not detected'],['Pimax runtime',i.pimaxRuntime || 'Not detected'],['SteamVR runtime',i.steamVrRuntime || 'Not detected'],['Active OpenXR runtime',i.activeRuntime || 'Not detected'],['Pimax version',i.pimaxVersion || 'Not detected'],['Pimax Play Quad Views',state.pimax?.found ? state.pimax.summary : 'Settings not found'],['DCS',i.dcsRunning ? 'Running' : 'Closed'],['DCS frame limit',i.dcsSettings['graphics.maxFPS'] || 'Not detected'],['DCS desktop VSync',i.dcsSettings['graphics.sync'] || 'Not detected'],['autoexec.cfg frame limit',i.autoexecMaxFps || (i.autoexecPath ? 'Unknown · check the file' : 'No autoexec.cfg')],['RTSS',(i.limiterProcesses || []).join(', ') || 'Not running · check NVIDIA\'s frame limits yourself']];
   $('inventory').innerHTML = info.map(([k,v]) => `<dt>${k}</dt><dd>${escape(v)}</dd>`).join('');
   $('inventoryObservations').innerHTML = i.observations.map(note => `<p>${escape(note)}</p>`).join('');
-  $('inventoryFiles').innerHTML = i.files.map(file => `<div class="file"><b>${escape(file.path)}</b><p>${file.exists ? 'Present' : 'Missing'} · ${escape(file.version || 'No version')}<br><span>${escape(file.sha256 || 'No hash captured')}</span></p></div>`).join('') + i.layers.map(layer => `<div class="file"><b>${escape(layer.name || layer.manifestPath)}</b><p>${escape(layer.scope)} · ${layer.enabled ? 'Enabled' : 'Disabled'} · library ${layer.libraryExists ? 'present' : 'missing'}</p><span>${escape(layer.libraryPath)}</span></div>`).join('');
+  $('inventoryFiles').innerHTML = i.files.map(file => `<div class="file"><b>${escape(file.path)}</b><p>${file.exists ? 'Present' : 'Missing'} · ${escape(file.version || 'No version')}<br><span>${escape(file.sha256 || (inventoryHashing && file.exists ? 'Reading the hash…' : 'No hash captured'))}</span></p></div>`).join('') + i.layers.map(layer => `<div class="file"><b>${escape(layer.name || layer.manifestPath)}</b><p>${escape(layer.scope)} · ${layer.enabled ? 'Enabled' : 'Disabled'} · library ${layer.libraryExists ? 'present' : 'missing'}</p><span>${escape(layer.libraryPath)}</span></div>`).join('');
   if (!i.files.length && !i.layers.length) $('inventoryFiles').innerHTML = '<p class="fine">No files or OpenXR layers were found.</p>';
   $('inventoryTime').textContent = new Date(i.capturedAt).toLocaleTimeString('en-GB');
 }
@@ -2871,6 +2881,7 @@ $('presetList').addEventListener('click',async e => {
   const item = e.target.closest('[data-preset]'); if (!item) return; const name = item.dataset.preset;
   if (name === state.presets.active || await presetUse(name,'menu')) $('presetMenu').open = false;
 });
+$('inventoryFiles').closest('details').addEventListener('toggle', () => { requestInventoryHashes(); if (inventoryHashing) renderInventory(); });
 $('presetMenu').addEventListener('toggle',() => { if (!$('presetMenu').open && (presetEdit?.mode === 'menu' || presetMessage?.where === 'menu')) presetState(null); });
 document.addEventListener('click', e => { const menu = $('presetMenu'); if (menu.open && !menu.contains(e.target)) menu.open = false; });
 document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if ($('presetMenu').open) { if (presetEdit) presetState(null); else { $('presetMenu').open = false; $('presetButton').focus(); } } else if (presetEdit || presetArmed) presetState(null); });
