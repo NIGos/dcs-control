@@ -53,8 +53,13 @@ struct BenchState {
 BenchState g_bench;
 std::atomic<bool> g_benchAbort{false};
 
-// Called once per quad-view frame from the collect hook.
+// True from a bench's start to its end (RunBenchmark): the per-frame hooks below do nothing else (blind-spot audit
+// B3: no QueryThreadCycleTime and no lock on DCS's frames while nothing measures).
+std::atomic<bool> g_benchRunning{false};
+
+// Called once per quad-view frame from the collect hook; one relaxed load while no bench runs.
 void BenchOnFrame(int64_t qpcNow, uint64_t periph, uint64_t focus, uint64_t collectUs) {
+  if (!g_benchRunning.load(std::memory_order_relaxed)) return;
   DWORD tid = GetCurrentThreadId();
   ULONG64 cyc = 0;
   QueryThreadCycleTime(GetCurrentThread(), &cyc);
@@ -81,7 +86,6 @@ void BenchOnFrame(int64_t qpcNow, uint64_t periph, uint64_t focus, uint64_t coll
 
 // Called for every frame's main collect call (wiring.inc, after perfgov::OnCollect counted it); one relaxed load while
 // no bench runs.
-std::atomic<bool> g_benchRunning{false};
 void BenchOnWholeFrame(int64_t qpcNow, uint64_t collectUs) {
   if (!g_benchRunning.load(std::memory_order_relaxed)) return;
   DWORD tid = GetCurrentThreadId();
@@ -371,6 +375,7 @@ bool RunBenchmark(int mode, bool beeps) {
   {
     std::lock_guard<std::mutex> lock(g_bench.mutex);
     g_bench.lastWholeQpc = 0;  // no interval across two benches
+    g_bench.lastFrameQpc = 0;  // (the settle before the first block notes the first frame again)
   }
   if (g_benchHoldPrewarm) g_benchHoldPrewarm(true);
   g_benchRunning = true;

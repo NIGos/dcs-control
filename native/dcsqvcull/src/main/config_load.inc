@@ -474,6 +474,7 @@ void LoadConfig(bool initial) {
       return v < lo ? lo : v > hi ? hi : v;
     };
     c.recorderDetail = GetPrivateProfileIntW(L"Log", L"RecorderDetail", 0, ini.c_str()) != 0;
+    c.logCensus = GetPrivateProfileIntW(L"Log", L"Census", 1, ini.c_str()) != 0;  // blind-spot audit B3
     c.perfIntervalSec = clampInt(L"Log", L"PerfIntervalSec", 10, 0, 3600);
     c.vramIntervalSec = clampInt(L"Log", L"VramIntervalSec", 60, 0, 3600);
     c.reloadFrameTimes = GetPrivateProfileIntW(L"Log", L"ReloadFrameTimes", 0, ini.c_str()) != 0;  // R142

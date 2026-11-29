@@ -18,6 +18,7 @@ DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0
 General	PatchMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for an A/B in a dev ini
+Log	Census	diagnostic log lines (the 10-s collect census), default 1 ships; 0 skips its per-frame map lookup and lock
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
 Model	FocusTwinInstancer	tuning of FocusTwin
 Model	PeripheralLodScale	opt-in LOSSY prototype, default 0 = nothing installed; no app option

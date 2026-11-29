@@ -349,6 +349,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "r144_test.h"  // R144: Live mode phase 2 (AllocSlabs / Diagnostics live, settings.cfg followed live)
 #include "r146_test.h"  // R146: DCS's D3D11 context behind a device proxy (ReShade): detection, split filter guard
 #include "measure_kit_test.h"  // Perf audit 2026-11-10: the measurement kit's pure parts (measure_kit.h, bench.h)
+#include "bs_gating_test.h"  // blind-spot audit B3: bench / census hooks gated
 #include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
 #include "invariants_test.h"  // engine parts: all off = stock, kill switch = stock, app ini round trip, defaults
@@ -2121,6 +2122,7 @@ int main() {
   r101test::Run();  // R101: the learnt HUD field recovers after a bank
   r144test::Run();  // R144: after the allocator test (it reads the global allocate counters)
   mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)
+  bsgate::Run();  // blind-spot audit B3: bench / census gating
   pctest::Run();  // audit B6 periphery instance census
   estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)

@@ -1,5 +1,11 @@
+// [Log] Census (default 1, live): the collect census behind the 10-s "census over" lines; 0 = no map lookup and no
+// lock on each collect call (blind-spot audit B3).
+std::atomic<bool> g_censusOn{true};
+
 // R90: the keys of the hitch fixes that are not read where they act (LoadConfig, every config read).
 void ApplyR90Config() {
+  if (g_censusOn.exchange(g_cfg.logCensus) != g_cfg.logCensus)
+    Log("census: %s ([Log] Census=%d)", g_cfg.logCensus ? "on, a census line every 10 s" : "off", g_cfg.logCensus ? 1 : 0);
   qvpatch::g_mode = g_cfg.patchMode;
   SetAsyncLogWanted(g_cfg.asyncLog);  // R115 (L3): g_on only while a writer runs (log_writer.inc)
   shadowbatch::g_planWaitCapUs = static_cast<uint32_t>(g_cfg.shadowPlanWaitUs);
@@ -152,6 +158,7 @@ std::mutex g_censusMutex;
 std::map<uint64_t, CensusEntry> g_census;
 
 void CensusRecord(uint32_t count, const uint8_t* infos, uint64_t us) {
+  if (!g_censusOn.load(std::memory_order_relaxed)) return;
   uint32_t shadingMask = 0, aux = 0;
   if (infos && count <= kMaxCollectInfos) {
     for (uint32_t i = 0; i < count; ++i) {

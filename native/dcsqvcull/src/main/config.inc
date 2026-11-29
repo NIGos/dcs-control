@@ -260,6 +260,7 @@ struct Config {
   int shaderTimeCacheUs = 1000;
   // R30 field diagnostics (perf_mon.h) and the GPU-bound governor (gov.h).
   bool recorderDetail = false;   // [Log] RecorderDetail: the recorders' full 10-s blocks (else one line each)
+  bool logCensus = true;         // [Log] Census: the collect census and its 10-s lines (0 = not recorded per frame)
   int perfIntervalSec = 10;      // [Log] PerfIntervalSec: perf/features lines (0 = off)
   bool reloadFrameTimes = false;  // R142 [Log] ReloadFrameTimes: frame times around each ini reload (log line + CSV)
   int vramIntervalSec = 60;      // [Log] VramIntervalSec: vram line (0 = off)
