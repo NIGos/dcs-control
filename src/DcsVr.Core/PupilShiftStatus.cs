@@ -109,7 +109,8 @@ public sealed partial record PupilShiftStatus(string State, string Summary, bool
             var newest = new DirectoryInfo(folder).EnumerateFiles("PupilShift.*.log")
                 .Where(f => Regex.IsMatch(f.Name, @"^PupilShift\.[0-9]+\.log$", RegexOptions.CultureInvariant))
                 .Append(new FileInfo(log)).Where(f => f.Exists).MaxBy(f => f.LastWriteTimeUtc);
-            return newest?.FullName ?? log;
+            // Named under the folder as given (FileInfo.FullName would normalise its separators): the status names it.
+            return newest is null ? log : Path.Combine(folder, newest.Name);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return log; }
     }
