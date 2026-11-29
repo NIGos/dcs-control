@@ -47,6 +47,9 @@ public static class Readiness
         var grantable = writable.All(f => LaunchSafety.PermissionsDenyWrite(f) && LaunchSafety.CanGrant(f));
         Add("write-access", writable.Count == 0 ? CheckState.Pass : grantable ? CheckState.Warning : CheckState.Error, "Write access to game folders",
             writable.Count == 0 ? "DCS Control can write every file it needs." : "Not writable for your Windows user: " + string.Join(" ", writable.Select(f => f + ": " + LaunchSafety.WriteAdvice(f))));
+        // DCS's OpenXR loader opens only plain ASCII paths (LayerLocation): said when no ASCII folder could be found.
+        if (!profile.Desktop && service.LayerFolder.Kind == LayerFolderKind.Unavailable)
+            Add("layer-folder", CheckState.Warning, "OpenXR layers", service.LayerFolder.Note!);
         checks.AddRange(DxgiChecks(profile, service.ForeignDxgi(profile, inventory), service.GraphicsAddon(inventory)));
         var running = profile.Desktop ? new ActiveRouteState(null, "", default) : ActiveRouteProvider();
         if (running.Route is { } activeRoute && activeRoute != profile.Runtime)

@@ -1,0 +1,117 @@
+Quad Views' own folders and log by their wide paths (non-ASCII Windows user names).
+
+Upstream found the layer's folder with GetModuleFileNameA, read %LOCALAPPDATA%
+with getenv, made the log folder with CreateDirectoryA and opened the log with
+std::ofstream(std::string). Each goes through the ANSI code page: a letter it
+lacks became '?' and the log folder was never found, so a pilot whose Windows
+user name is Polish, Cyrillic or CJK flew without Quad-Views-Foveated.log
+("José" happened to work on Windows-1252). std::filesystem::path::string() also
+throws for such a letter, and LoadConfiguration called it to log every
+configuration file it tries, including %LOCALAPPDATA%\Quad-Views-Foveated\
+settings.cfg.
+
+The layer now uses native/quadviews/dcsvr_paths.h: dllHome from
+GetModuleHandleExW and GetModuleFileNameW, %LOCALAPPDATA% from
+GetEnvironmentVariableW (as before, the process's own value: the loader tests
+set it), the folder made with CreateDirectoryW and the log opened by its wide
+path. The executable's name (the [exe:...] sections) is kept as UTF-8, and
+paths written to the log go through dcsvr::paths::ForLog (UTF-8, '%' doubled
+for Log's vsnprintf). With no %LOCALAPPDATA% the layer runs without a log
+instead of crashing.
+
+Tested by tests/quadviews-paths (the helpers under Polish and CJK
+LOCALAPPDATA folders) and by scripts/test-loader.ps1 (the built DLL in the
+loader chain writes its log under such folders).
+diff --git a/openxr-api-layer/framework/entry.cpp b/openxr-api-layer/framework/entry.cpp
+index 195a304..2c3452c 100644
+--- a/openxr-api-layer/framework/entry.cpp
++++ b/openxr-api-layer/framework/entry.cpp
+@@ -27,6 +27,7 @@
+ #include "dispatch.h"
+ #include "log.h"
+ #include "version.h"
++#include "dcsvr_paths.h"
+ 
+ namespace openxr_api_layer {
+     // The path where the DLL is loaded from (eg: to load data files).
+@@ -57,24 +58,18 @@ XrResult __declspec(dllexport) XRAPI_CALL
+     TraceLoggingWrite(g_traceProvider, "xrNegotiateLoaderApiLayerInterface");
+ 
+     // Retrieve the path of the DLL.
++    // DCSVR paths: by its wide path (dcsvr_paths.h), also with letters outside the ANSI code page.
+     if (dllHome.empty()) {
+-        HMODULE module;
+-        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+-                               (LPCSTR)&dllHome,
+-                               &module)) {
+-            char path[_MAX_PATH];
+-            GetModuleFileNameA(module, path, sizeof(path));
+-            dllHome = std::filesystem::path(path).parent_path();
+-        }
++        dllHome = dcsvr::paths::ModuleFolder(&dllHome);
+     }
+ 
+-    localAppData = std::filesystem::path(getenv("LOCALAPPDATA")) / LayerPrettyName;
+-    CreateDirectoryA(localAppData.string().c_str(), nullptr);
++    // DCSVR paths: %LOCALAPPDATA% read wide, the folder made and the log opened by their wide paths.
++    const std::filesystem::path userLocal = dcsvr::paths::LocalAppData();
++    localAppData = userLocal.empty() ? std::filesystem::path() : userLocal / LayerPrettyName;
+ 
+     // Start logging to file.
+     if (!logStream.is_open()) {
+-        std::string logFile = (localAppData / (LayerPrettyName + ".log")).string();
+-        logStream.open(logFile, std::ios_base::ate);
++        dcsvr::paths::OpenLog(logStream, localAppData, std::filesystem::path(LayerPrettyName + ".log").native());
+     }
+ 
+     DebugLog("--> xrNegotiateLoaderApiLayerInterface\n");
+diff --git a/openxr-api-layer/layer.cpp b/openxr-api-layer/layer.cpp
+index dada69b..403aaa2 100644
+--- a/openxr-api-layer/layer.cpp
++++ b/openxr-api-layer/layer.cpp
+@@ -41,6 +41,7 @@
+ #include "dcsvr_live.h"
+ #include "dcsvr_threeviews.h"
+ #include "dcsvr_bandmatch.h"
++#include "dcsvr_paths.h"
+ 
+ #include <ProjectionVS.h>
+ #include <ProjectionPS.h>
+@@ -158,8 +159,8 @@ namespace openxr_api_layer {
+                               TLArg(createInfo->applicationInfo.engineVersion, "EngineVersion"),
+                               TLArg(createInfo->createFlags, "CreateFlags"));
+             {
+-                char path[_MAX_PATH];
+-                GetModuleFileNameA(nullptr, path, sizeof(path));
++                // DCSVR paths: the executable's name read wide and kept as UTF-8 (the [exe:...] sections are UTF-8).
++                const std::string path = dcsvr::paths::Utf8(dcsvr::paths::ModulePath(nullptr));
+                 std::string_view fullPath(path);
+                 size_t offset = fullPath.rfind('\\');
+                 if (offset != std::string::npos) {
+@@ -3161,7 +3162,7 @@ namespace openxr_api_layer {
+                               f == DXGI_FORMAT_B8G8R8X8_TYPELESS || f == DXGI_FORMAT_B8G8R8X8_UNORM || f == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
+             const bool grey = f == DXGI_FORMAT_R8_UNORM || f == DXGI_FORMAT_R8_TYPELESS;
+             if ((!rgba && !bgra && !grey) || desc.SampleDesc.Count != 1 || x + w > desc.Width || y + h > desc.Height || !w || !h) {
+-                Log(fmt::format("DCSVR Far depth: coverage dump skipped {} (format {}, {}x{})\n", path.filename().string(), (uint32_t)f,
++                Log(fmt::format("DCSVR Far depth: coverage dump skipped {} (format {}, {}x{})\n", dcsvr::paths::ForLog(path.filename()), (uint32_t)f,
+                                 desc.Width, desc.Height));
+                 return false;
+             }
+@@ -3309,7 +3310,7 @@ namespace openxr_api_layer {
+                     const bool c = dcsvrDumpBmp(m_dcsvrField[xr::StereoView::Left].coverage.Get(), 0, 0, (UINT)k.field[0], (UINT)k.field[1],
+                                                 localAppData / "dcsvr-coverage-mask.bmp");
+                     Log(fmt::format("DCSVR Far depth: coverage dump (pre-overlay {}, submitted {}, mask {}) in {}, read {}\n", a, b, c,
+-                                    localAppData.string(), m_dcsvrCoverageEncoding ? "as its target" : "as the submitted image"));
++                                    dcsvr::paths::ForLog(localAppData), m_dcsvrCoverageEncoding ? "as its target" : "as the submitted image"));
+                 }
+                 if (m_dcsvrCoverageSampleFrames > 0 && m_dcsvrCoverageCount && m_dcsvrCoverageStaging && !m_dcsvrCoverageStagingTexels &&
+                     m_dcsvrFarFrames >= m_dcsvrCoverageCopyFrame + (uint64_t)m_dcsvrCoverageSampleFrames) {
+@@ -5142,7 +5143,7 @@ namespace openxr_api_layer {
+ 
+         void LoadConfiguration(const std::filesystem::path& configPath) {
+             // Look in %LocalAppData% first, then fallback to your installation folder.
+-            Log(fmt::format("Trying to locate configuration file at '{}'...\n", configPath.string()));
++            Log(fmt::format("Trying to locate configuration file at '{}'...\n", dcsvr::paths::ForLog(configPath)));
+             std::ifstream configFile;
+             configFile.open(configPath);
+             if (configFile.is_open()) {

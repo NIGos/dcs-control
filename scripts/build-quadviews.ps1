@@ -28,7 +28,7 @@ $quadPatches = @(Get-ChildItem -LiteralPath (Join-Path $workspaceRoot 'patches/q
 if ($quadPatches.Count -eq 0) { throw 'No Quad Views patches found in patches/quadviews: the build would ship Quad Views without DCS Control''s changes.' }
 $ownSources = @('dcsvr_gaze.h', 'dcsvr_perception.h', 'dcsvr_temporal_cs.hlsl', 'dcsvr_depthwarp.h', 'dcsvr_depthwarp_cs.hlsl', 'dcsvr_coverage_cs.hlsl',
     'dcsvr_depthwarp_ps.hlsli', 'dcsvr_depth_import.h', 'dcsvr_depth_export.h', 'dcsvr_live.h', 'dcsvr_twolayer_ps.hlsl',
-    'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl')
+    'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl', 'dcsvr_paths.h')
 # What the patched tree is made from: every patch (name and LF text) and every own source, as one hash.
 function Get-QuadPatchInputs {
     $parts = @($quadPatches | ForEach-Object { 'patch ' + $_.Name + "`n" + [IO.File]::ReadAllText($_.FullName).Replace("`r`n", "`n") })
@@ -178,7 +178,7 @@ foreach ($builtText in @([Text.Encoding]::ASCII.GetString($builtBytes), [Text.En
 # build made, the tests' own sources and the scripts. DCSC_FORCE_TESTS=1 runs them. The record is kept next to the DLL,
 # so a full build (which deletes that folder) always runs them.
 . (Join-Path $PSScriptRoot 'test-cache.ps1')
-$testSources = @('tests/quadviews-composition', 'tests/quadviews-gaze', 'tests/quadviews-live', 'tests/perception', 'tests/threeviews', 'tests/depthwarp',
+$testSources = @('tests/quadviews-composition', 'tests/quadviews-gaze', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp',
     'scripts/build-depthwarp-test.ps1', 'native/quadviews' | ForEach-Object { Join-Path $workspaceRoot $_ })
 $testSources += @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas'), (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h'))
 # OFXR's foveated single layer (patches/ofxr-djules75/0099): its composition of the two layers is checked against this
@@ -214,6 +214,13 @@ $liveTest = Join-Path $workspaceRoot 'artifacts/native/qv-test/qv_live_test.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Quad Views live settings test build failed.' }
 & $liveTest
 if ($LASTEXITCODE -ne 0) { throw 'Quad Views live settings test failed.' }
+# The layer's own log and folders by their wide paths (patch 0040): the log opens and is written under Polish and
+# CJK LOCALAPPDATA folders, paths reach the log as UTF-8 without throwing (C++17, as the layer).
+$pathsTest = Join-Path $workspaceRoot 'artifacts/native/qv-test/qv_paths_test.exe'
+& (Join-Path $PSScriptRoot 'msvc.cmd') cl /nologo /std:c++17 /EHsc /O2 /W4 /WX "/Fe:$pathsTest" "/Fo:$(Split-Path -Parent $pathsTest)/" (Join-Path $workspaceRoot 'tests/quadviews-paths/qv_paths_test.cpp') "/I$(Join-Path $workspaceRoot 'native/quadviews')"
+if ($LASTEXITCODE -ne 0) { throw 'Quad Views paths test build failed.' }
+& $pathsTest (Join-Path $workspaceRoot 'artifacts/native/qv-test/paths')
+if ($LASTEXITCODE -ne 0) { throw 'Quad Views paths test failed.' }
 # Periphery stability: the shared maths, and the real shader on a D3D11 device (the GPU, else WARP) over synthetic
 # periphery sequences (shimmer, head turn, unexplained motion, resets, 2X/3X/Auto timing) with a timing at 814x804.
 $perceptionTest = Join-Path $workspaceRoot 'artifacts/native/qv-test/perception_test.exe'
