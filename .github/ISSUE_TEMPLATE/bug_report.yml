@@ -1,0 +1,81 @@
+name: Bug report
+description: Something does not work as it should in DCS Control or in DCS with it.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. The diagnostic package answers most questions at once: in DCS Control open
+        **Help & support**, choose **Create diagnostic package…** right after the flight that went wrong (before
+        starting DCS again), and attach the ZIP below. Your Windows user name, PC name, e-mail addresses and the
+        headset's serial number are removed from it.
+  - type: input
+    id: version
+    attributes:
+      label: DCS Control version
+      description: At the bottom of the left-hand menu (v0.7.2), or in the diagnostic package's summary.txt.
+      placeholder: "0.7.2 preview"
+    validations:
+      required: true
+  - type: input
+    id: headset
+    attributes:
+      label: Headset
+      placeholder: "Pimax Crystal Super, Quest 3, ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Headset route (OpenXR runtime)
+      options:
+        - Pimax Play
+        - Quest 3 with Virtual Desktop (VDXR)
+        - Sboys / SteamVR
+        - Meta Quest Link
+        - Varjo Base
+        - Other (say which below)
+    validations:
+      required: true
+  - type: input
+    id: dcs
+    attributes:
+      label: DCS World version
+      placeholder: "2.9.32.30490, Steam or standalone"
+  - type: dropdown
+    id: launch
+    attributes:
+      label: Was DCS started with Launch DCS in DCS Control?
+      description: DCS started another way (Steam, a shortcut, DCS's launcher) does not get the profile's OpenXR settings.
+      options:
+        - "Yes, with Launch DCS"
+        - "No, another way"
+        - "Not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: The steps that lead to it, and when it started (after an update, a new driver, a new headset software version?).
+    validations:
+      required: true
+  - type: textarea
+    id: package
+    attributes:
+      label: Diagnostic package
+      description: Drag the ZIP here. GitHub takes files up to 25 MB; for a larger one, share a link to it (OneDrive, Google Drive, Dropbox).
+      placeholder: "dcs-control-diagnostics-20261129-1430.zip"
+    validations:
+      required: true
+  - type: textarea
+    id: tools
+    attributes:
+      label: Other tools in use
+      description: Anything that runs with DCS or hooks the headset, for example OpenKneeboard, OpenXR Toolkit, motion compensation, SRS, VoiceAttack / VAICOM, OBS, RTSS, SimHub, TrackIR, Tacview, Process Lasso, XRNeckSafer, Ultraleap.
+      placeholder: "OpenKneeboard, SRS"
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, the mission or map, the graphics settings you changed.
