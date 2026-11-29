@@ -89,7 +89,7 @@ std::mutex mutex;
 std::wstring module_dir;
 Settings settings;
 DepthBoostSettings depth_settings;
-unsigned reload_counter{};
+
 // An in-flight switch, Toggle=virtual-key:modifiers (1 Ctrl, 2 Alt, 4 Shift; 0:0 off), the same format as DCS
 // Control's other in-flight keys. [PupilShift] Toggle (default Ctrl+Shift+F10) switches the pupil correction,
 // [DepthBoost] Toggle (default Alt+Shift+F10) Depth boost: separate keys, so each can be compared alone.
@@ -149,6 +149,7 @@ XrTime gaze_out_time{};
 // The gaze Depth boost used for a display time (world space), kept for the GazeOut block.
 struct DepthGaze { bool valid{}, per_eye{}, saccade{}; GazeSource source{GazeSource::none}; Vec3 world[2]{{0, 0, -1}, {0, 0, -1}}; Vec3 head_dir{0, 0, -1}; };
 DepthGaze depth_gaze;
+GazeSaccade published_saccade;  // the saccade flag of a PVR gaze published without Depth boost (write_gaze_out_locked)
 // The pupil correction's gaze filter, per eye (PupilGazeFilter), and the display time it last advanced.
 PupilGazeFilter pupil_filter;
 PupilLock pupil_lock;                       // when the pupil moves: during saccades only (PupilLock)
@@ -250,8 +251,13 @@ void log(const char* format, ...) {
         line.resize(static_cast<std::size_t>(head + body));
     }
     va_end(copy);
-    log_queue.push(std::move(line));
-    if (!log_async.load(std::memory_order_acquire)) log_queue.write(log_file);
+    // A line that says something failed is written at once, after everything queued before it (io::LogQueue::urgent):
+    // a crash right after it would otherwise take it with the queue (review of the 0.7.3 candidate, layers finding 3).
+    // Chosen over a vectored exception handler that flushes: such a handler sees every first-chance exception of DCS's
+    // process (handled ones too), would run file calls in a crashing process, possibly on a thread that holds the CRT's
+    // or the queue's lock, and must be removed before the DLL unloads. A synchronous line is rare (failures, retries at
+    // most about once a second) and needs none of that.
+    log_queue.log_line(std::move(line), log_file, log_async.load(std::memory_order_acquire));
 }
 
 // Instance creation only (never a frame): a single key read at once.
@@ -265,7 +271,7 @@ float ini_float(const wchar_t* key, float fallback, const std::wstring& path, co
 }
 
 // PupilShift.ini, checked and parsed off the render thread (settings_io.hpp): the I/O worker stats the file when a frame
-// asks (about once a second at 90 Hz, as before) and parses it when it changed; the next xrLocateViews takes the whole
+// asks (every 0.5 s of the clock, whatever the frame rate) and parses it when it changed; the next xrLocateViews takes the whole
 // result at once (apply_settings_locked), so the settings still change together on one frame.
 io::SettingsWatcher ini_watcher(
     [](FILETIME& time) {
@@ -306,9 +312,9 @@ void apply_settings_locked(const io::LoadedSettings& loaded) {
     depth_legacy = loaded.depth_legacy;
     min_agl_m = loaded.min_agl_m;
     depth_settings = d;
-    // Each eye's own gaze from Pimax's PVR whenever a gaze is published (Depth boost, or PublishGaze for Visual realism
-    // without it: perception audit 2026-11-28 item 4), not only with Depth boost.
-    pvr_wanted.store(pvr_wanted_setting && gaze_out_wanted(d.enabled, settings.simulate, settings.publish_gaze));
+    // Each eye's own gaze from Pimax's PVR whenever a tracked gaze is published (Depth boost, or PublishGaze for Visual
+    // realism without it: perception audit 2026-11-28 item 4), not only with Depth boost; never for SimulateGaze alone.
+    pvr_wanted.store(pvr_gaze_wanted(pvr_wanted_setting, d.enabled, settings.publish_gaze));
     // A changed Transition replaces the in-flight key's choice.
     const auto t = loaded.transition;
     if (t != ini_transition) transition_override = -1;
@@ -329,79 +335,78 @@ void apply_settings_locked(const io::LoadedSettings& loaded) {
 
 // ---- The I/O worker ------------------------------------------------------------------------------------------------
 // One small thread from the first instance to the last one's xrDestroyInstance: writes the queued log lines (every 50 ms,
-// one flush per batch) and checks PupilShift.ini when a frame asks. It holds a reference to this DLL and drops it as it
-// ends, so the loader unloading the layer cannot remove its code first.
-HANDLE io_thread{};
-HANDLE io_wake{};
-std::atomic<bool> io_run{};
+// one flush per batch) and checks PupilShift.ini when a frame asks. Each worker holds a reference to this DLL and drops
+// it as it ends (io::Worker), so the loader unloading the layer cannot remove its code first.
+io::Worker io_worker;
 std::atomic<unsigned> checks_requested{}, checks_done{};
 
-DWORD WINAPI io_main(LPVOID) {
-    while (io_run.load(std::memory_order_acquire)) {
-        WaitForSingleObject(io_wake, 50);
-        const unsigned wanted = checks_requested.load(std::memory_order_acquire);
-        if (wanted != checks_done.load(std::memory_order_relaxed)) {
-            ini_watcher.check();
-            checks_done.store(wanted, std::memory_order_release);
-        }
-        log_queue.write(log_file);
+void io_round() {
+    const unsigned wanted = checks_requested.load(std::memory_order_acquire);
+    if (wanted != checks_done.load(std::memory_order_relaxed)) {
+        ini_watcher.check();
+        checks_done.store(wanted, std::memory_order_release);
     }
-    HMODULE module{};
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        reinterpret_cast<LPCWSTR>(&io_main), &module);
-    FreeLibraryAndExitThread(module, 0);
+    log_queue.write(log_file);
 }
+void io_last() { log_queue.write(log_file); }  // what was queued until the worker was told to stop
 
 void io_start() {
-    if (io_thread) return;
-    if (!io_wake) io_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (io_worker.running()) return;
     HMODULE self{};
-    if (!io_wake || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&io_main), &self)) {
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&io_round), &self)) {
         log("io: the I/O worker could not start (%lu): the ini is checked and the log written on the frame thread\n", GetLastError());
         return;
     }
     checks_done.store(checks_requested.load());
-    io_run.store(true, std::memory_order_release);
-    io_thread = CreateThread(nullptr, 0, io_main, nullptr, 0, nullptr);
-    if (!io_thread) {
-        io_run.store(false);
+    if (!io_worker.start(&io_round, &io_last, self)) {
+        const DWORD error = GetLastError();
         FreeLibrary(self);
-        log("io: the I/O worker could not start (%lu): the ini is checked and the log written on the frame thread\n", GetLastError());
+        log("io: the I/O worker could not start (%lu): the ini is checked and the log written on the frame thread\n", error);
         return;
     }
-    SetThreadPriority(io_thread, THREAD_PRIORITY_BELOW_NORMAL);
     log_async.store(true, std::memory_order_release);
+    log("io: worker %u started\n", io_worker.started());
 }
 
-// The last xrDestroyInstance: the worker ends and everything queued is written (the log is complete at this point).
+// The last xrDestroyInstance: the worker is told to end and never waited for (this can run under the loader lock: review
+// of the 0.7.3 candidate, layers finding 4). Lines from here on are written by their caller; what is queued is written
+// here, waiting at most 100 ms for a write under way (a worker stuck in a file call: then that worker writes it as it
+// ends). A later instance starts a new worker at once.
 void io_stop() {
-    if (!io_thread) return;
-    log("io: worker stopped, log flushed\n");
+    if (!io_worker.running()) return;
+    log("io: worker told to stop; it writes what is queued as it ends\n");
     log_async.store(false, std::memory_order_release);
-    io_run.store(false, std::memory_order_release);
-    SetEvent(io_wake);
-    if (WaitForSingleObject(io_thread, 2000) == WAIT_OBJECT_0) {
-        CloseHandle(io_thread);
-        io_thread = nullptr;
-    }
-    // A worker stuck in a file call keeps its handle (no second one starts); the lines are written here either way.
-    log_queue.write(log_file);
+    io_worker.stop();
+    log_queue.try_write(log_file, std::chrono::milliseconds(100));  // bounded: a normal write ends in microseconds
 }
 
-// xrLocateViews, under the main lock: takes what the worker parsed, and asks for the next check every 90th call. No
-// file call here; without a worker (it could not start) the check runs here as before. New settings start with a new
-// display time only: DCS may locate one display time twice, and both calls must see the same settings.
+// xrLocateViews, under the main lock: takes what the worker parsed, and asks for the next check every 0.5 s of the
+// clock (io::CheckSchedule; QueryPerformanceCounter), whatever the frame rate. No file call here; without a worker (it
+// could not start) the check runs here as before. New settings start with a new display time only: DCS may locate one
+// display time twice, and both calls must see the same settings.
+// DCSVR_PUPIL_SHIFT_TEST_CLOCK=display (the harness only, read when the DLL loads): the clock is the located display
+// time, so a scripted run asks on the same frames however fast it runs.
 XrTime settings_time{};  // the newest display time settings were taken for (reset with each instance)
+io::CheckSchedule check_schedule;  // reset with each instance
+bool test_clock_display{};
+std::int64_t clock_ns(XrTime display_time) {
+    if (test_clock_display) return display_time;
+    static const std::int64_t frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart > 0 ? f.QuadPart : 1; }();
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    return static_cast<std::int64_t>(static_cast<double>(now.QuadPart) * 1e9 / static_cast<double>(frequency));
+}
 void take_settings_locked(XrTime display_time) {
     io::LoadedSettings loaded;
     const bool new_time = display_time > settings_time;
     if (new_time) settings_time = display_time;
     if (new_time && ini_watcher.try_take(loaded)) apply_settings_locked(loaded);
-    if (++reload_counter % 90 != 0) return;
-    if (io_thread && io_run.load(std::memory_order_relaxed)) {
+    if (!check_schedule.due(clock_ns(display_time))) return;
+    if (io_worker.running()) {
         checks_requested.fetch_add(1, std::memory_order_release);
-        SetEvent(io_wake);
-    } else if (new_time && ini_watcher.check() && ini_watcher.try_take(loaded)) {
+        io_worker.wake();
+    } else if (new_time && ini_watcher.try_check() && ini_watcher.try_take(loaded)) {
+        // Never waits on a worker still ending in a file call (review of the 0.7.3 candidate, layers finding 5).
         apply_settings_locked(loaded);
     }
 }
@@ -1155,8 +1160,15 @@ void write_boost_out_locked(XrTime time, float base_ipd_m, float rendered_ipd_m)
     out.baseIpdM = base_ipd_m;
     out.renderedIpdM = rendered_ipd_m;
     out.scale = base_ipd_m > 0.001f ? rendered_ipd_m / base_ipd_m : 1.0f;
+    const bool applied = std::fabs(out.scale - 1.0f) > 1e-4f;
+    if (!applied) {
+        // Nothing applied: exactly scale 1 and the base distance, not the views' measured distance a float rounding off
+        // it, so a reader waiting for scale 1 (the engine's dual camera after an explicit stop, 2026-11-29) always sees it.
+        out.scale = 1.0f;
+        out.renderedIpdM = base_ipd_m;
+    }
     out.flags = (depth_active() ? dcsvr_perception::boost_flags::enabled : 0u) |
-        (std::fabs(out.scale - 1.0f) > 1e-4f ? dcsvr_perception::boost_flags::applied : 0u);
+        (applied ? dcsvr_perception::boost_flags::applied : 0u);
     dcsvr_perception::seqlock_write(boost_block.get(), out);
     boost_last_base = base_ipd_m;
 }
@@ -1297,23 +1309,32 @@ void write_gaze_out_locked(XrTime time, const XrView* views, std::uint32_t n, Ve
     out.viewCount = n;
     Vec3 world[2]{};
     bool valid = false, per_eye = false;
+    // The saccade flag comes from the same source as the gaze (review of the 0.7.3 candidate, layers finding 2):
+    // Depth boost's estimator, PVR's own gaze (GazeSaccade), or the selected gaze's (Quad Views' flag); none simulated.
+    const bool pvr_branch = !settings.simulate && !depth_settings.enabled &&
+        settings.publish_gaze && pvr_sample.valid && n >= 2;
+    const bool pvr_saccade = published_saccade.update(time, pvr_branch, pvr_branch && pvr_sample.fresh, pvr_sample.head[0], pvr_sample.head[1]);
+    bool saccade = false;
     if (settings.simulate) {
         valid = true;
         for (int e = 0; e < 2; ++e) world[e] = rotate(to_quat(views[e].pose.orientation), normalized(simulated));
     } else if (depth_settings.enabled && depth_gaze.valid) {
         valid = true;
         per_eye = depth_gaze.per_eye;
+        saccade = fixation.saccade();
         world[0] = depth_gaze.world[0]; world[1] = depth_gaze.world[1];
-    } else if (!depth_settings.enabled && settings.publish_gaze && pvr_sample.valid && n >= 2) {
+    } else if (pvr_branch) {
         // PVR's per-eye gaze (each eye's own direction: the engine samples each view along its own eye's ray).
         valid = true;
         per_eye = true;
+        saccade = pvr_saccade;
         const Vec3 el = to_vec(views[0].pose.position), er = to_vec(views[1].pose.position);
         const HeadBasis head = head_basis(el, er, head_forward(to_quat(views[0].pose.orientation), to_quat(views[1].pose.orientation)));
         world[0] = pvr::head_to_world(head, pvr_sample.head[0]);
         world[1] = pvr::head_to_world(head, pvr_sample.head[1]);
     } else if (!depth_settings.enabled && settings.publish_gaze && eye_gaze.source != GazeSource::none) {
         valid = true;
+        saccade = eye_gaze.saccade;
         for (int e = 0; e < 2; ++e) world[e] = rotate(to_quat(views[e].pose.orientation), eye_gaze.local[e]);
     }
     for (std::uint32_t v = 0; v < n && v < 4; ++v) {
@@ -1328,7 +1349,7 @@ void write_gaze_out_locked(XrTime time, const XrView* views, std::uint32_t n, Ve
     }
     if (!valid) for (auto& g : out.gazeTan) g[0] = g[1] = 0;
     out.flags = (valid ? dcsvr_perception::gaze_flags::valid : 0u) |
-        (valid && !settings.simulate && (depth_settings.enabled ? fixation.saccade() : eye_gaze.saccade) ? dcsvr_perception::gaze_flags::saccade : 0u) |
+        (valid && saccade ? dcsvr_perception::gaze_flags::saccade : 0u) |
         (valid && !settings.simulate && per_eye ? dcsvr_perception::gaze_flags::per_eye : 0u);
     const float w = fixation.inverse_distance();
     out.vergenceM = depth_settings.enabled && fixation.source() == DepthSource::vergence && std::isfinite(w) ? (w < 0.001f ? 1000.0f : 1.0f / w) : 0.0f;
@@ -2555,8 +2576,10 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
             log("instance created for %s\n", info->applicationInfo.applicationName);
             live_instances.fetch_add(1);
             pvr_sampled_time.store(0);  // XrTime is comparable only within one instance
+            published_saccade.reset();
             if (loaded) apply_settings_locked(*loaded);
             settings_time = 0;  // XrTime is comparable only within one instance
+            check_schedule.reset();
             resolve_quad_views_locked();
             qv_checked_late = false;
             // Depth boost starts afresh with each instance; the shared-memory names may carry the harness's suffix.
@@ -2609,7 +2632,7 @@ extern "C" __declspec(dllexport) unsigned long long PupilShift_Ipd() noexcept { 
 // For the test harness: true while a frame has asked the I/O worker to check PupilShift.ini and it has not finished yet
 // (a published result is then taken by the next xrLocateViews). Reads two counters only.
 extern "C" __declspec(dllexport) int PupilShift_SettingsCheckPending() noexcept {
-    return io_thread && checks_requested.load(std::memory_order_acquire) != checks_done.load(std::memory_order_acquire) ? 1 : 0;
+    return io_worker.running() && checks_requested.load(std::memory_order_acquire) != checks_done.load(std::memory_order_acquire) ? 1 : 0;
 }
 
 extern "C" __declspec(dllexport) XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoaderApiLayerInterface(
@@ -2630,6 +2653,10 @@ extern "C" __declspec(dllexport) XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoade
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);
+        {
+            wchar_t clock[16]{};
+            test_clock_display = GetEnvironmentVariableW(L"DCSVR_PUPIL_SHIFT_TEST_CLOCK", clock, 16) > 0 && _wcsicmp(clock, L"display") == 0;
+        }
         wchar_t path[MAX_PATH]{};
         GetModuleFileNameW(module, path, MAX_PATH);
         module_dir = path;

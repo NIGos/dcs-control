@@ -77,6 +77,14 @@ int wmain(int argc, wchar_t** argv) {
     {
         std::ofstream log;
         Check(dcsvr::paths::LocalAppData().empty() && !dcsvr::paths::OpenLog(log, {}, L"Quad-Views-Foveated.log"), "no LOCALAPPDATA: no log");
+        // Patch 0041 (review of the 0.7.3 candidate, layers finding 7): no settings.cfg and no coverage dump either,
+        // instead of paths relative to the current folder.
+        const std::filesystem::path none;  // localAppData without %LOCALAPPDATA%
+        Check(dcsvr::paths::UserFile(none, L"settings.cfg").empty() && dcsvr::paths::UserFile(none, L"dcsvr-coverage-mask.bmp").empty(),
+              "no LOCALAPPDATA: no settings.cfg or dump path");
+        const std::filesystem::path folder(L"C:\\Users\\\u0141ukasz\\AppData\\Local\\Quad-Views-Foveated");
+        Check(dcsvr::paths::UserFile(folder, L"settings.cfg") == folder / L"settings.cfg" && dcsvr::paths::UserFile(folder, L"settings.cfg").is_absolute(),
+              "with LOCALAPPDATA: settings.cfg in Quad Views' folder");
     }
     // The layer's folder and the executable's name, wide.
     Check(dcsvr::paths::ModuleFolder(&g_failures) == dcsvr::paths::ModulePath(nullptr).parent_path(), "the module's folder by its wide path");

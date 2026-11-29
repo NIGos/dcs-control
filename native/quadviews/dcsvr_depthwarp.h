@@ -651,14 +651,23 @@ inline bool ReadBoostOut(const void* view, BoostOutBlock& out, int attempts = 4)
 // The block holds only the newest record, and the layer may have located the next display time before Quad Views
 // builds this one's field: the last few records read are kept, and a frame takes the one of its own display time,
 // else the newest one within BoostFreshNs of it (a record that far off describes no current frame).
+// A record without the enabled flag (Depth boost off, or switched off in flight: the layer's last record at a stop) says
+// nothing about the rendered IPD: Choose takes it as no record at all, so the old order applies (review of the 0.7.3
+// candidate, layers finding 6: its scale 1 and base IPD made Far depth use the layer's base IPD).
 struct BoostRecord {
     int64_t displayTime{0};
     float scale{1.f};
     float renderedIpdM{0.f};
+    bool enabled{true};
 };
 constexpr int64_t BoostFreshNs = 100'000'000;  // 100 ms
+constexpr uint32_t BoostFlagEnabled = 1u;
 class BoostHistory {
   public:
+    // A new session (its display times start over) and the end of one: nothing kept (layers finding 6).
+    void Clear() {
+        *this = BoostHistory{};
+    }
     void Push(const BoostOutBlock& b) {
         if (b.displayTime == 0) return;
         for (int i = 0; i < m_count; ++i)
@@ -675,20 +684,23 @@ class BoostHistory {
         for (int i = 0; i < m_count; ++i) {
             const BoostRecord& r = m_ring[i];
             if (r.displayTime == displayTime) {
+                if (!r.enabled) return false;  // this display time's record: Depth boost off
                 out = r;
                 return true;
             }
             const int64_t age = displayTime > r.displayTime ? displayTime - r.displayTime : r.displayTime - displayTime;
             if (age <= BoostFreshNs && (!newest || r.displayTime > newest->displayTime)) newest = &r;
         }
-        if (newest) out = *newest;
-        return newest != nullptr;
+        if (!newest || !newest->enabled) return false;  // the newest fresh record says Depth boost is off
+        out = *newest;
+        return true;
     }
 
   private:
     static constexpr int Size = 8;
     static BoostRecord Record(const BoostOutBlock& b) {
-        return {b.displayTime, std::isfinite(b.scale) && b.scale > 0.f ? b.scale : 1.f, std::isfinite(b.renderedIpdM) ? b.renderedIpdM : 0.f};
+        return {b.displayTime, std::isfinite(b.scale) && b.scale > 0.f ? b.scale : 1.f, std::isfinite(b.renderedIpdM) ? b.renderedIpdM : 0.f,
+                (b.flags & BoostFlagEnabled) != 0};
     }
     BoostRecord m_ring[Size]{};
     int m_next{0}, m_count{0};

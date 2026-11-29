@@ -1236,6 +1236,16 @@ Test("Recorded hotkeys: any key with modifiers as virtual-key:modifiers, legacy 
     Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "123:6" }).Any(i => i.Code == "hotkey-conflict"));
     Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "Off", DiagnosticOverlayKey = "Off" }).All(i => i.Code != "hotkey-conflict"));
 });
+Test("OFXR's lead at a fixed 2X (leader_lead_fixed, patch 0133) is written 0 by default, as 0.7.2 behaved, and 1 only from the profile file", () =>
+{
+    // Review of the 0.7.3 candidate, layers finding 1: off until a flight shows a gain; no control in the app.
+    foreach (var factor in new[] { 2, 3, VrProfile.FrameGenAuto })
+        Require(ConfigurationWriters.Ofxr(new VrProfile { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = factor }).Contains("\nleader_lead_fixed=0\n"), "off at " + factor);
+    Require(!new VrProfile().FrameGenLeaderLeadFixed && JsonData.Deserialize<VrProfile>("{\"id\":\"legacy\"}").FrameGenLeaderLeadFixed == false);
+    var on = ConfigurationWriters.Ofxr(new VrProfile { FrameGen = FrameGeneration.Nvidia, FrameGenLeaderLeadFixed = true });
+    Require(on.Contains("\nleader_lead_fixed=1\n") && on.IndexOf("leader_lead_fixed=1", StringComparison.Ordinal) < on.IndexOf("[diagnostics]", StringComparison.Ordinal), "in the [ofxr] section");
+    Require(!JsonData.Serialize(new VrProfile()).Contains("leaderLeadFixed", StringComparison.OrdinalIgnoreCase), "not in a profile file unless set");
+});
 Test("The OFXR VRAM counter is off by default and written as diag_vram", () =>
 {
     Require(!new VrProfile().DiagnosticVram && ConfigurationWriters.Ofxr(new VrProfile { FrameGen = FrameGeneration.Nvidia }).Contains("\ndiag_vram=0"));

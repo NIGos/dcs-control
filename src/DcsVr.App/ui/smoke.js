@@ -3,7 +3,7 @@ window.runWebSmoke = async function() {
   function check(name,value) { if (!value) throw new Error(name); checks.push(name); }
   // Every editable profile control, by path (in page order). Adding or removing a control means adding or removing it
   // here; a failure names the paths that differ. frameGenPipelinedDeepHold is deliberately absent: it follows the
-  // Smoothness buffer and stays in the profile file only.
+  // Smoothness buffer and stays in the profile file only, as does frameGenLeaderLeadFixed (off until a flight shows a gain).
   const PROFILE_FIELDS = [
     'quadViews','gaze','quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','quadTurbo','quadViewsLayerDirectory','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset',
     'quadHideFocusEdge','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpening','quadPeripheryContrast','quadSharpenTaper',

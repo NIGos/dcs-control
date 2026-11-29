@@ -43,7 +43,11 @@ Evidence: the same file, "What the captures cannot show" and "Verdicts, second f
 Where the cursor crosses the focus border there is no visible step: the focus layer's alpha is 0 there, the cursor
 shown is the periphery layer's, and the two halves differ by at most 5.7 composed pixels (under one periphery pixel).
 
-## 2. Pimax native quad views at a fixed 2X, adaptive control off, buffer off: 0078 arms only from 0131
+## 2. Pimax native quad views at a fixed 2X, adaptive control off, buffer off: 0078 does not arm (0131 is off)
+
+**Off by default (0133).** 0131's change runs only with `[ofxr] leader_lead_fixed=1`. The app writes `0`; the profile
+field `frameGenLeaderLeadFixed` has no control. Off, this case behaves as in 0.7.2: the detector never arms here. It
+stays off until a flight shows a gain.
 
 0078 moves the release earlier when the first synthetic frame is handed to the runtime before it is written. At a
 fixed 2X with adaptive control off and the buffer off a pair has no readiness fence, so nothing is observed, no record
@@ -60,7 +64,7 @@ Under Auto the case is answered by cadence 3; with the bundled Quad Views it doe
 
 A gain, not a cure: the lead goes at once to its ceiling (one display period, 11.1 ms) and the output is still
 written 6 to 10 ms after its hand-over, so about a third of the frames are lost instead of half. A real remedy needs
-more than one period of lead. Not in 0.6.6 to 0.7.2. As 0131 (rebased on 0130; the candidate's `leader_block_*` reset is already in 0090) the whole suite passed on 2026-11-28 (two load-sensitive cadence tests outside its path needed one retry), with the new pacing tests `xrfg_layer_adaptive_off_leader_fixed_held` / `_free`. Flown once as 0131 on 2026-11-28 (native quad views, fixed 2X, buffer off, F-16C at dusk with Depth boost, 120 s): 410 once, 411 131 times, every raise taken back (lateness 15-17 ms against the one-period ceiling), 26.0 fps, Pimax "Missed" 39.7 per second: it arms, it does not hold the rate. Since then the readiness probe reads adaptive control once per frame, so its latency report and the lead's samples never mix.
+more than one period of lead. Not in 0.6.6 to 0.7.2. As 0131 (rebased on 0130; the candidate's `leader_block_*` reset is already in 0090) the whole suite passed on 2026-11-28 (two load-sensitive cadence tests outside its path needed one retry), with the new pacing tests `xrfg_layer_adaptive_off_leader_fixed_held` / `_free`. Flown once as 0131 on 2026-11-28 (native quad views, fixed 2X, buffer off, F-16C at dusk with Depth boost, 120 s): 410 once, 411 131 times, every raise taken back (lateness 15-17 ms against the one-period ceiling), 26.0 fps, Pimax "Missed" 39.7 per second: it arms, it does not hold the rate. Since then the readiness probe reads adaptive control once per frame, so its latency report and the lead's samples never mix. With no gain shown, 0133 (2026-11-29) puts 0131 behind `leader_lead_fixed`, off by default; `xrfg_layer_adaptive_off_leader_fixed_off` checks that without the key nothing arms on the held runtime.
 Evidence: `artifacts\foveated\port\final\candidate-native-fixed-2x\README.md`;
 `artifacts\foveated\notes-r4\four-points-progress.md`, section A2; flights `verify067\a2_native_old`,
 `a2_native_new`, `a2_bundled_new`.
@@ -168,7 +172,8 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `parallel_eye_synthesis` | 0038 | `0` | experimental app option *Both eyes at once* (Framegen page, off by default; writes `1`); not flown yet |
 | `foveated_periphery_flow_scale` | 0080 | `100` | the reader accepts 50, 75 and 100; only 100 is written |
 
-**Written from a profile field that has no control in the app:** `pipelined_deep_hold`, `diag_vram`.
+**Written from a profile field that has no control in the app:** `pipelined_deep_hold`, `diag_vram`,
+`leader_lead_fixed` (0133, written `0`; see section 2).
 
 **Not independent:** `foveated_layers`, `foveated_uncovered_fill`, `warm_private_images` and
 `lazy_runtime_reclaim_ms` all follow the one foveated switch; `cursor_follow_mouse` always equals `smooth_cursor`.

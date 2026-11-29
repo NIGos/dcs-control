@@ -824,6 +824,7 @@ struct Options {
     int latency_frames{2};           // frames between the gaze a summary was taken for and its publication
     float stale_from{-1}, stale_to{-1};  // the engine publishes nothing in this window (seconds)
     int pvr{};                       // fake Pimax PVR client: 0 none, 1 the runtime calls through the table, 2 through copies
+    bool pvr_unwanted{};             // with pvr 1: the layer must not attach to the client (SimulateGaze alone)
     bool simulate{};                 // SimulateGaze=1 at (10, -5) degrees
     bool publish_gaze{};             // [PupilShift] PublishGaze=1 (GazeOut for the engine module's Visual realism)
     unsigned seed{12345};            // the tracker noise's generator
@@ -855,6 +856,8 @@ struct Summary {
     // source, edge and veto frames, GazeOut blocks checked; Pimax PVR: valid queries.
     double hold_range_mm{}, hold_span_mm{}, x1_return_s{-1}, max_step_mm{}, max_window_step_mm{}, max_scale{1};
     unsigned hold_changes{}, hold_segments{}, published{}, src_depth{}, src_vergence{}, edge_frames{}, veto_frames{}, gaze_out_checked{};
+    unsigned gaze_out_saccade{};  // GazeOut blocks with the saccade flag (layers finding 2)
+    unsigned boost_stop_checked{};  // BoostOut records checked after Depth boost was switched off
     // Local\DcsVrPupilFov_v1: entries checked at xrLocateViews and at xrEndFrame, frames read with enabled=0.
     unsigned fov_located{}, fov_submitted{}, fov_disabled{};
     bool has_scene{};
@@ -1150,6 +1153,7 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
     PupilGazeFilter expected_filter;
     PupilLock expected_lock;
     XrTime expected_filter_time = 0;
+    bool boost_was_written = false;  // the layer has written BoostOut in this run (it then writes it on every frame)
     for (int i = 0; i < frames; ++i) {
         const XrTime time = t0 + frame_ns * i;
         const float t = seconds_of(time);
@@ -1198,6 +1202,18 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
             CHECK(got_boost && bo.displayTime == time && std::fabs(bo.scale - st.scale) < 1e-3 && bo.baseIpdM > 0.03f &&
                       std::fabs(bo.renderedIpdM - bo.baseIpdM * bo.scale) < 1e-5f,
                   "BoostOut written for each located display time with the applied scale", got_boost ? bo.scale : -1.0, st.scale, t);
+            boost_was_written = boost_was_written || got_boost;
+        }
+        // Depth boost stopped (switched off live): a record for every display time all the same, scale 1 and not
+        // enabled, so the engine's dual camera, which holds its shift on an explicit stop until BoostOut shows scale 1,
+        // always completes the hand-off (2026-11-29).
+        if (!st.depth_enabled && boost_was_written && !eyes.lost) {
+            dcsvr_perception::BoostOut bo{};
+            const bool got_boost = dcsvr_perception::seqlock_read(engine_boost.get(), bo);
+            CHECK(got_boost && bo.displayTime == time && bo.scale == 1.0f && !(bo.flags & dcsvr_perception::boost_flags::enabled) &&
+                      bo.renderedIpdM == bo.baseIpdM,
+                  "BoostOut after a stop: a scale-1 record for each located display time", got_boost ? bo.scale : -1.0, 1, t);
+            ++sum.boost_stop_checked;
         }
         // GazeOut (written by the layer for this display time) and the engine module stand-in.
         dcsvr_perception::GazeOut go{};
@@ -1227,6 +1243,11 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
             if (o.pvr == 1 && st.depth_source && eyes.mode == GazeMode::tracked)
                 CHECK(got && (go.flags & dcsvr_perception::gaze_flags::per_eye), "GazeOut per-eye with Pimax PVR", go.flags, 0, t);
             if (o.pvr != 1 && got) CHECK(!(go.flags & dcsvr_perception::gaze_flags::per_eye), "GazeOut per-eye only with Pimax PVR", go.flags, 0, t);
+            // PublishGaze alone with Pimax PVR: PVR's per-eye gaze, its saccade flag from that gaze (layers finding 2).
+            // (Not on the first frame: the client is attached there and has no sample yet.)
+            if (o.pvr == 1 && o.publish_gaze && !st.depth_enabled && !o.simulate && eyes.mode == GazeMode::tracked && i > 0)
+                CHECK(got && (go.flags & dcsvr_perception::gaze_flags::per_eye), "PublishGaze: GazeOut per-eye with Pimax PVR", go.flags, 0, t);
+            if (got && (go.flags & dcsvr_perception::gaze_flags::saccade)) ++sum.gaze_out_saccade;
         }
         if (o.scene) {
             dcsvr_perception::DepthIn none{};
@@ -1568,11 +1589,18 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
         unsigned calls[5]{};
         fake_pvr.stats(calls);
         CHECK(calls[1] == 0, "PVR eye tracking queried only with the runtime's own handle", calls[1], 0, -1);
-        if (o.pvr == 1) CHECK(calls[0] > 0, "PVR eye tracking queried", calls[0], 0, -1);
+        if (o.pvr_unwanted) CHECK(calls[0] == 0, "SimulateGaze alone: the layer never queries PVR", calls[0], 0, -1);
+        else if (o.pvr == 1) CHECK(calls[0] > 0, "PVR eye tracking queried", calls[0], 0, -1);
         else CHECK(calls[0] == 0, "a runtime with its own copy of the table: the layer never queries PVR", calls[0], 0, -1);
         CHECK(calls[4] == 1, "the runtime's destroyHmd reaches the client", calls[4], 1, -1);
         for (int k = 0; k < 4; ++k) {
             const bool patched = fake_pvr.get(1, 32)->slots[pvr_slots[k]] != pvr_before[0][k] && fake_pvr.get(1, 25)->slots[pvr_slots[k]] != pvr_before[1][k];
+            if (o.pvr_unwanted) {
+                // SimulateGaze alone (layers finding 2): the layer never attaches, so no slot is patched.
+                CHECK(fake_pvr.get(1, 32)->slots[pvr_slots[k]] == pvr_before[0][k] && fake_pvr.get(1, 25)->slots[pvr_slots[k]] == pvr_before[1][k],
+                      "SimulateGaze alone: no PVR interface slot patched", k, 0, -1);
+                continue;
+            }
             if (pvr_slots[k] == pvr::slot_get_tracking_state) CHECK(!patched, "PVR get_tracking_state is never patched", k, 0, -1);
             else CHECK(patched, "PVR interface slots stay patched after xrDestroyInstance", k, 0, -1);
             CHECK(pvr_before[0][k] == fake_pvr.original(static_cast<std::uint32_t>(pvr_slots[k])), "PVR slots were the client's own before the run", k, 0, -1);
@@ -1607,10 +1635,17 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
     if (o.scene) CHECK(std::regex_search(text, std::regex("scene mode=\\w+ fresh=[1-9]")), "log: fresh depth summaries counted", 0, 0, -1);
     if (o.depth && !o.scene && !o.on_frame) CHECK(std::regex_search(text, std::regex("fresh=0 stale=0 moved=0 absent=[1-9]")), "log: no engine module: summaries absent", 0, 0, -1);
     if (o.depth || o.simulate || o.publish_gaze) CHECK(text.find("perception: shared memory") != std::string::npos && text.find("FAILED") == std::string::npos, "log: shared memory open", 0, 0, -1);
-    if (o.pvr == 1) {
+    if (o.pvr == 1 && o.pvr_unwanted) {
+        // SimulateGaze alone publishes its own direction: Pimax PVR is never attached (layers finding 2).
+        CHECK(text.find("pvr: Pimax PVR client found") == std::string::npos && text.find("pvr: the runtime's PVR session found") == std::string::npos,
+              "log: SimulateGaze alone does not attach Pimax PVR", 0, 0, -1);
+    } else if (o.pvr == 1) {
         CHECK(text.find("pvr: Pimax PVR client found (interface 1.32, 2 table(s), 6 slot(s) observed)") != std::string::npos, "log: PVR client found, both tables", 0, 0, -1);
         CHECK(text.find("pvr: the runtime's PVR session found") != std::string::npos, "log: PVR session found", 0, 0, -1);
-        CHECK(std::regex_search(text, std::regex("pvr valid=[1-9]\\d* invalid=[1-9]")), "log: PVR valid and invalid queries counted", 0, 0, -1);
+        // The query counts are in the depth line (Depth boost only).
+        if (o.depth) CHECK(std::regex_search(text, std::regex("pvr valid=[1-9]\\d* invalid=[1-9]")), "log: PVR valid and invalid queries counted", 0, 0, -1);
+        // PublishGaze alone: GazeOut's saccade flag from PVR's own gaze (the scripted saccades), not Quad Views' (none).
+        if (o.publish_gaze && !o.depth) CHECK(sum.gaze_out_saccade > 0, "PublishGaze with Pimax PVR: saccades flagged from PVR's gaze", sum.gaze_out_saccade, 1, -1);
         CHECK(text.find("pvr: session forgotten (6 interface slot(s) stay patched") != std::string::npos, "log: PVR session forgotten, slots stay patched", 0, 0, -1);
     } else if (o.pvr == 2) {
         CHECK(text.find("pvr: no runtime session seen through the interface table") != std::string::npos, "log: copied table, no session", 0, 0, -1);
@@ -2268,6 +2303,26 @@ void pose_stress(XrTime t, hp::Quat& q, hp::Vec3& p, hp::Vec3& w, hp::Vec3& v) {
 
 std::int64_t hp_qpc() { LARGE_INTEGER c{}; QueryPerformanceCounter(&c); return c.QuadPart; }
 
+// The layer's log file now (shared for reading, as the app reads it).
+std::string read_log_file(const fs::path& file) {
+    std::ifstream log(file);
+    return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+}
+// The last xrDestroyInstance's line: the worker is told to stop and not waited for (layers finding 4).
+constexpr const char* kIoStopLine = "io: worker told to stop; it writes what is queued as it ends\n";
+// True once the log ends with <line> (and has it once since the last instance's creation), within 2 s: the worker
+// writes what is queued as it ends, a round (50 ms) after it is told to.
+bool io_log_ends_with(const fs::path& file, const char* line) {
+    const std::string end = line;
+    const ULONGLONG start = GetTickCount64();
+    for (;;) {
+        const std::string text = read_log_file(file);
+        if (text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0) return true;
+        if (GetTickCount64() - start > 2000) return false;
+        Sleep(5);
+    }
+}
+
 struct HpRun {
     Layer layer;
     fs::path folder;
@@ -2300,14 +2355,10 @@ void hp_rewrite_ini(const HpRun& r, int publish) { std::ofstream ini(r.folder / 
 std::string hp_finish(HpRun& r) {
     CHECK(r.layer.destroy_session(kSession) == XR_SUCCESS, "head pose: xrDestroySession", 0, 0, -1);
     CHECK(r.layer.destroy_instance(r.layer.instance) == XR_SUCCESS, "head pose: xrDestroyInstance", 0, 0, -1);
-    {
-        // The last xrDestroyInstance flushes the queued log (the DLL is still loaded, its file still open): the
-        // worker's last line is already there, and it is the last line.
-        std::ifstream log(r.folder / "PupilShift.log");
-        const std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
-        const auto at = text.rfind("io: worker stopped, log flushed\n");
-        CHECK(at != std::string::npos && at + 32 == text.size(), "head pose: xrDestroyInstance flushes the log", static_cast<double>(text.size()), 0, -1);
-    }
+    // The last xrDestroyInstance tells the worker to stop without waiting for it (review of the 0.7.3 candidate, layers
+    // finding 4): the queue is written there or by the worker as it ends, within a round (50 ms), and the stop line is
+    // the last line (the DLL is still loaded, its file still open).
+    CHECK(io_log_ends_with(r.folder / "PupilShift.log", kIoStopLine), "head pose: xrDestroyInstance flushes the log", 0, 0, -1);
     FreeLibrary(r.layer.module);
     std::ifstream log(r.folder / "PupilShift.log");
     return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
@@ -2320,7 +2371,7 @@ XrResult hp_locate(const HpRun& r, XrTime t, std::array<XrView, 4>& views, std::
     XrViewState state{XR_TYPE_VIEW_STATE};
     for (auto& v : views) v = {XR_TYPE_VIEW};
     const XrResult result = r.layer.locate(kSession, &info, &state, 4, &n, views.data());
-    // The layer checks PupilShift.ini on its I/O worker when a frame asks (every 90th): wait for that check, so the
+    // The layer checks PupilShift.ini on its I/O worker when a frame asks (every 0.5 s): wait for that check, so the
     // frame that takes its result is the same on every run (the next one).
     using Pending = int (*)();
     if (const auto pending = reinterpret_cast<Pending>(GetProcAddress(r.layer.module, "PupilShift_SettingsCheckPending"))) {
@@ -2364,6 +2415,48 @@ bool hp_matches(const hp::Entry& e, PoseFn pose, bool with_qpc) {
     return ok && std::fabs(n - 1.0) < 1e-5;
 }
 constexpr std::uint32_t kAllFlags = 63;  // valid and tracked, both velocities; not from_views
+
+// The I/O worker across two instances in one load of the DLL (review of the 0.7.3 candidate, layers finding 4): the last
+// xrDestroyInstance tells the worker to stop and does not wait for it; the worker writes the queue as it ends; a later
+// instance starts a new worker, whose lines reach the file while the instance lives (queued lines are the worker's).
+void io_scenarios(const fs::path& dll, const fs::path& out) {
+    fake = Fake{};
+    fake.pose = pose_slow;
+    fake.time_offered = true;
+    HpRun r;
+    if (!hp_start(dll, out, "io_restart", 0, r)) return;
+    const fs::path file = r.folder / "PupilShift.log";
+    const auto created = [&] {
+        const std::string text = read_log_file(file);
+        int count = 0;
+        for (std::size_t at = text.find("instance created for"); at != std::string::npos; at = text.find("instance created for", at + 1)) ++count;
+        return count;
+    };
+    CHECK(r.layer.destroy_session(kSession) == XR_SUCCESS, "io: xrDestroySession", 0, 0, -1);
+    const ULONGLONG before = GetTickCount64();
+    CHECK(r.layer.destroy_instance(r.layer.instance) == XR_SUCCESS, "io: xrDestroyInstance", 0, 0, -1);
+    const ULONGLONG took = GetTickCount64() - before;
+    CHECK(took < 1000, "io: the last xrDestroyInstance does not wait for the worker", static_cast<double>(took), 1000, -1);
+    CHECK(io_log_ends_with(file, kIoStopLine), "io: the first worker writes the queue as it ends", 0, 0, -1);
+    // A second instance in the same load of the DLL (the first worker's reference may still hold it).
+    fake = Fake{};
+    fake.pose = pose_slow;
+    fake.time_offered = true;
+    Layer second;
+    if (!load_layer(r.folder / "XR_APILAYER_DCSVR_pupil_shift.dll", second)) {
+        fail("io: a second instance is created");
+        FreeLibrary(r.layer.module);
+        return;
+    }
+    CHECK(second.module == r.layer.module, "io: the second instance is in the same load of the DLL", 0, 0, -1);
+    bool started = false;
+    for (const ULONGLONG s = GetTickCount64(); !started && GetTickCount64() - s < 2000; Sleep(5)) started = contains(read_log_file(file), "io: worker 2 started\n");
+    CHECK(started, "io: a later instance starts a new worker, which writes the queued lines", 0, 0, -1);
+    CHECK(second.destroy_session(kSession) == XR_SUCCESS && second.destroy_instance(second.instance) == XR_SUCCESS, "io: the second instance ends", 0, 0, -1);
+    CHECK(io_log_ends_with(file, kIoStopLine) && created() == 2, "io: the second worker writes the queue as it ends", created(), 2, -1);
+    FreeLibrary(second.module);
+    FreeLibrary(r.layer.module);
+}
 
 void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
     const XrTime frame_ns = 11'111'111;
@@ -2525,9 +2618,10 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
         }
     }
 
-    // Live: Publish=0 at instance creation, 1 from frame 100, 0 again from frame 400. Every 90th xrLocateViews asks the
-    // layer's I/O worker to check the ini; the next xrLocateViews takes the result, publishing before it: entries for
-    // frames 181..450, then none (blind-spot audit B1: no file call on the frame thread). No time extension.
+    // Live: Publish=0 at instance creation, 1 from frame 100, 0 again from frame 400. Every 0.5 s of the layer's clock (here
+    // the display time, 11.1 ms a frame: frames 46, 92, 138, ...) xrLocateViews asks the I/O worker to check the ini; the
+    // next xrLocateViews takes the result, publishing before it: entries for frames 140..415, then none (blind-spot audit
+    // B1: no file call on the frame thread). No time extension.
     {
         fake = Fake{};
         fake.pose = pose_slow;
@@ -2543,7 +2637,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
                 if (i == 400) hp_rewrite_ini(r, 0);
                 hp_locate(r, t0 + (i + 1) * frame_ns, views, n);
                 if (!v.block) {
-                    if (v.open(r.suffix) && i < 180) early = true;
+                    if (v.open(r.suffix) && i < 140) early = true;
                     if (!v.block) continue;
                 }
                 if (v.block->writeCount != seen) {
@@ -2553,7 +2647,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
                 }
             }
             std::printf("head_pose_live: published at frames %d..%d (%llu entries)\n", first, last, static_cast<unsigned long long>(seen));
-            CHECK(!early && first == 181 && last == 450 && seen == 270, "live: publishing follows the ini on the frame after the worker's check (frames 181..450)", first, last, -1);
+            CHECK(!early && first == 140 && last == 415 && seen == 276, "live: publishing follows the ini on the frame after the worker's check (frames 140..415)", first, last, -1);
             if (v.block) CHECK(v.block->ring[(seen - 1) % hp::kRing].qpcDisplay == 0, "live: no display time in QPC (Publish was 0 at creation)", 0, 0, -1);
             CHECK(!time_enabled(), "live: no time extension added", 0, 0, -1);
             const std::string log = hp_finish(r);
@@ -2727,11 +2821,15 @@ int main(int argc, char** argv) {
     if (argc >= 5 && !load_fake_pvr(fs::absolute(argv[4]))) { std::printf("cannot load the fake PVR client %s\n", argv[4]); return 2; }
     if (argc < 5) std::printf("no fake PVR client given: the Pimax PVR scenarios are skipped\n");
     fs::create_directories(out);
+    // The layer asks for its ini check every 0.5 s of its clock: here the located display time (DCSVR_PUPIL_SHIFT_TEST_CLOCK,
+    // read when each layer DLL loads), so a scripted run asks on the same frames however fast it runs.
+    SetEnvironmentVariableW(L"DCSVR_PUPIL_SHIFT_TEST_CLOCK", L"display");
     // The head pose feed for binaural audio (Local\DcsVrHeadPose_v1). PUPIL_HARNESS_HEAD_POSE_ONLY=1: only these
     // (development).
     char head_env[8]{};
     const bool only_head_pose = GetEnvironmentVariableA("PUPIL_HARNESS_HEAD_POSE_ONLY", head_env, sizeof head_env) > 0 && head_env[0] == '1';
     head_pose_scenarios(dll, out);
+    io_scenarios(dll, out);
     if (only_head_pose) {
         if (!failure_kinds.empty()) for (const auto& [kind, count] : failure_kinds) std::printf("%6d %s\n", count, kind.c_str());
         std::printf("%d failure(s)\n", failures);
@@ -2813,6 +2911,14 @@ int main(int argc, char** argv) {
     Options pc = pv; pc.name = "pvr_copied_table"; pc.description = "the same, the runtime calls its own copy of the table: no session, no per-eye gaze";
     pc.pvr = 2;
     if (fake_pvr.module) results.push_back(run(dll, out, pc));
+    // Review of the 0.7.3 candidate, layers finding 2: PublishGaze alone (Visual realism) takes PVR's per-eye gaze and its
+    // saccade flag from that gaze; SimulateGaze alone never attaches PVR.
+    Options pp = pv; pp.name = "pvr_publish_gaze"; pp.description = "PublishGaze=1 alone with Pimax PVR: per-eye GazeOut, saccades flagged from PVR's gaze";
+    pp.depth = false; pp.pupil = false; pp.publish_gaze = true;
+    if (fake_pvr.module) results.push_back(run(dll, out, pp));
+    Options ps = pv; ps.name = "pvr_simulate_only"; ps.description = "SimulateGaze=1 alone with a Pimax PVR client present: PVR is not attached";
+    ps.depth = false; ps.pupil = false; ps.simulate = true; ps.pvr_unwanted = true;
+    if (fake_pvr.module) results.push_back(run(dll, out, ps));
     Options sg = a; sg.name = "simulate_gaze_out"; sg.description = "SimulateGaze (10, -5) deg: GazeOut carries it; Depth boost alone, Ipd=64";
     sg.simulate = true; sg.pupil = false;
     results.push_back(run(dll, out, sg));
@@ -2915,6 +3021,11 @@ int main(int argc, char** argv) {
     // Scenario-level expectations.
     auto get = [&](const char* name) -> const Summary& { for (const auto& r : results) if (r.name == name) return r; return results.front(); };
     scenario_name = "summary";
+    {
+        // Depth boost switched off live: BoostOut kept coming, scale 1, for the rest of the run (the engine's hand-off).
+        const auto& r = get("live_disable");
+        CHECK(r.boost_stop_checked >= 100, "live disable: BoostOut written with scale 1 on every frame after the stop", r.boost_stop_checked, 100, -1);
+    }
     for (const char* name : {"flight_pupil_depth", "flight_depth_only"}) {
         const auto& r = get(name);
         CHECK(r.source_proven, "per-eye vergence is proven", 0, 0, -1);
@@ -3031,7 +3142,7 @@ int main(int argc, char** argv) {
         const auto r6 = prun(p6);
         PredOptions p7 = p1; p7.name = "predict_live_switch"; p7.description = "gradual in the ini, switched to predictive live at 0.5 s (sampler starts, the step follows)";
         p7.transition = "gradual";
-        // The layer re-reads its ini every 90 frames: the switch at frame 22 is in effect by frame 90 (2 s), the saccade at 3.5 s.
+        // The layer re-reads its ini every 0.5 s: the switch at frame 22 is in effect by frame 47, the saccade at 3.5 s.
         p7.segments = cockpit_sky_script(20); p7.segments.front().seconds = 3.5f;
         p7.on_frame = [&p7](const fs::path& ini, int frame) { if (frame == 22) { std::ofstream f(ini, std::ios::binary | std::ios::trunc); f << predict_ini(p7, "predictive"); } };
         const auto r7 = prun(p7);

@@ -491,6 +491,8 @@ public static class ConfigurationWriters
         ; A distant aircraft's motion spread over its edge (patch 0130, NVIDIA path only; off until flown).
         dcs_motion_cover={NvidiaOption(p, p.FrameGenCover)}
         diag_vram={(p.DiagnosticVram ? 1 : 0)}
+        ; The late-first-frame lead at a fixed 2X with Auto off (patches 0131, 0133): off until a flight shows a gain.
+        leader_lead_fixed={(p.FrameGenLeaderLeadFixed ? 1 : 0)}
         ; Panel only (no frame generation): DCS's instance gets no extension it did not ask for.
         visibility_mask={(p.FrameGen == FrameGeneration.Off ? 0 : 1)}
         smooth_cursor={(p.SmoothCursor ? 1 : 0)}

@@ -70,6 +70,14 @@ inline std::filesystem::path LocalAppData() {
     return value;
 }
 
+// <folder>\<file> for a file of Quad Views' own folder under %LOCALAPPDATA% (settings.cfg, the coverage dumps); empty
+// when the folder is (no %LOCALAPPDATA%): the caller skips the file instead of using a path relative to the current
+// folder (review of the 0.7.3 candidate, layers finding 7).
+inline std::filesystem::path UserFile(const std::filesystem::path& folder, const wchar_t* file) {
+    if (folder.empty() || !file || !*file) return {};
+    return folder / file;
+}
+
 // Creates <folder> (its parent must exist, as %LOCALAPPDATA% does) and opens <folder>\<file> for the log, emptied as
 // upstream did (std::ios_base::ate on a std::ofstream). True when the log is open.
 inline bool OpenLog(std::ofstream& log, const std::filesystem::path& folder, const std::wstring& file) {

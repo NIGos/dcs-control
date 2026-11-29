@@ -370,6 +370,10 @@ struct Settings {
 // GazeOut (perception_shm.h) is written while Depth boost, SimulateGaze or PublishGaze asks for it. PublishGaze serves
 // the engine module's eye-focus blur and G vision without Depth boost; with all three off the layer opens no block.
 inline bool gaze_out_wanted(bool depth_boost, bool simulate, bool publish_gaze) { return depth_boost || simulate || publish_gaze; }
+// Pimax PVR's per-eye gaze is attached for what publishes a tracked gaze ([DepthBoost] PimaxPvrGaze=1 and Depth boost
+// or PublishGaze), never for SimulateGaze, which publishes its own fixed direction (review of the 0.7.3 candidate,
+// layers finding 2: Visual realism's simulated gaze alone attached the PVR hook).
+inline bool pvr_gaze_wanted(bool pimax_pvr_gaze, bool depth_boost, bool publish_gaze) { return pimax_pvr_gaze && (depth_boost || publish_gaze); }
 
 // ---- Depth boost -------------------------------------------------------------------------------------------------
 // A camera-based simplification of GazeStereo3D (Kellnhofer et al., SIGGRAPH 2016): while the eyes fixate far, the
@@ -608,6 +612,25 @@ private:
     int block_n_{}, constant_blocks_{};
     double sum_{}, sum2_{}, first_{};
     float yaw_min_{}, yaw_max_{}, pitch_min_{}, pitch_max_{};
+};
+
+// The saccade flag of the gaze GazeOut publishes from Pimax PVR's per-eye gaze without Depth boost (review of the 0.7.3
+// candidate, layers finding 2): from that same gaze, FixationEstimator's speed rule on its cyclopean direction in the
+// head's frame. Quad Views' flag (EyeGazes::saccade) belongs to Quad Views' gaze, and is false without one.
+class GazeSaccade {
+public:
+    // Once per display time. valid: PVR's sample is a gaze; fresh: a new sample time (a repeat holds the state).
+    // left / right: each eye's gaze in the head's frame. Returns the flag for this display time.
+    bool update(std::int64_t time, bool valid, bool fresh, Vec3 left, Vec3 right) {
+        if (!valid) estimator_.update(time, false, Vec3{0, 0, -1}, 0.0f, 1.5f);
+        else if (!fresh) estimator_.hold(time);
+        else estimator_.update(time, true, normalized(left + right), 0.0f, 1.5f);
+        return estimator_.saccade();
+    }
+    void reset() { estimator_ = FixationEstimator{}; }
+
+private:
+    FixationEstimator estimator_;
 };
 
 // ---- Fixation depth from the scene (docs/FIXATION_DEPTH.md) -----------------------------------------------------------

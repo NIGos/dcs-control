@@ -14,6 +14,8 @@ synthetic as written, so 0078 never armed on Pimax's own quad views.
   in 0090 and is left out here. As 0131 it was flown once on 2026-11-28 (native quad views, F-16 at dusk with Depth
   boost): 410 once, 411 131 times, every raise taken back (lateness 15-17 ms against a one-period ceiling), 26 fps.
   It arms; it does not hold the rate.
+- Since 0133 only with `[ofxr] leader_lead_fixed=1`, off by default (that case is then 0.7.2's) until a flight shows
+  a gain.
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 97ab563..e6a4dc2 100644
 --- a/CMakeLists.txt

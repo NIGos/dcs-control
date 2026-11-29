@@ -8,12 +8,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cwchar>
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <share.h>
 #include <string>
@@ -126,6 +129,30 @@ inline LoadedSettings parse_settings(const IniGet& get) {
     return L;
 }
 
+// When a frame asks the I/O worker to check PupilShift.ini: once per interval of the clock (0.5 s), whatever the frame
+// rate. Every 90th xrLocateViews, as before, was 2 s and more at 2X frame generation (live 2026-11-29: a Depth boost
+// change took 1.6-2.8 s to arrive). The first call after a reset only starts the clock. The frame thread asks; the check
+// itself stays on the worker.
+class CheckSchedule {
+public:
+    static constexpr std::int64_t kIntervalNs = 500'000'000;
+    bool due(std::int64_t now_ns) {
+        if (!started_) {
+            started_ = true;
+            next_ = now_ns + kIntervalNs;
+            return false;
+        }
+        if (now_ns < next_) return false;
+        next_ = now_ns + kIntervalNs;
+        return true;
+    }
+    void reset() { started_ = false; next_ = 0; }
+
+private:
+    bool started_{};
+    std::int64_t next_{};
+};
+
 // The file check and the parse run on the worker (check); the frame thread only takes a finished result (try_take).
 class SettingsWatcher {
 public:
@@ -135,19 +162,16 @@ public:
     // frame (a result the frame thread has not taken yet is replaced: the newest file wins). True when published.
     bool check() {
         std::lock_guard lock(check_mutex_);
-        FILETIME t{};
-        if (!stat_(t)) return false;
-        if (have_time_ && CompareFileTime(&t, &time_) == 0) return false;
-        time_ = t;
-        have_time_ = true;
-        LoadedSettings parsed = parse_settings(get_);
-        {
-            std::lock_guard pending(pending_mutex_);
-            pending_ = std::move(parsed);
-            has_pending_.store(true, std::memory_order_release);
-        }
-        published_.fetch_add(1, std::memory_order_relaxed);
-        return true;
+        return check_locked();
+    }
+
+    // The frame thread's check, without a worker (it could not start): the same, but never waits. A worker stuck in a
+    // file call holds check_mutex_ (review of the 0.7.3 candidate, layers finding 5): the frame skips the check then
+    // and asks again 0.5 s later (CheckSchedule). False when nothing was published or the lock was held.
+    bool try_check() {
+        std::unique_lock lock(check_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) return false;
+        return check_locked();
     }
 
     // Instance creation (not a frame): reads the file now, whatever its time; a result still pending is dropped (this
@@ -182,6 +206,22 @@ public:
     unsigned published() const { return published_.load(std::memory_order_relaxed); }
 
 private:
+    bool check_locked() {
+        FILETIME t{};
+        if (!stat_(t)) return false;
+        if (have_time_ && CompareFileTime(&t, &time_) == 0) return false;
+        time_ = t;
+        have_time_ = true;
+        LoadedSettings parsed = parse_settings(get_);
+        {
+            std::lock_guard pending(pending_mutex_);
+            pending_ = std::move(parsed);
+            has_pending_.store(true, std::memory_order_release);
+        }
+        published_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
     IniStat stat_;
     IniGet get_;
     std::mutex check_mutex_;
@@ -205,6 +245,30 @@ public:
     std::size_t write(FILE* file) {
         std::lock_guard write_lock(write_mutex_);
         return write_locked(file);
+    }
+    // The same, waiting at most <wait> for a write under way (a normal one takes microseconds); false (nothing written)
+    // when it is still under way then (a writer stuck in a file call): that writer, or the worker as it ends, writes
+    // what is queued. For the last xrDestroyInstance, which must not wait on a stuck worker (layers finding 4).
+    bool try_write(FILE* file, std::chrono::milliseconds wait = std::chrono::milliseconds(0)) {
+        std::unique_lock write_lock(write_mutex_, std::defer_lock);
+        if (!(wait.count() > 0 ? write_lock.try_lock_for(wait) : write_lock.try_lock())) return false;
+        write_locked(file);
+        return true;
+    }
+    // A line that says something failed is the one a crash right after it must not lose (review of the 0.7.3
+    // candidate, layers finding 3): it goes to the file at once, with everything queued before it, in order.
+    static bool urgent(const std::string& line) {
+        for (const char* mark : {"FAILED", "failed", "could not", "unavailable"})
+            if (line.find(mark) != std::string::npos) return true;
+        return false;
+    }
+    // One formatted line: queued; written now (with what is queued before it, in call order) when no worker writes the
+    // queue (async false) or the line is urgent. True when it was written now.
+    bool log_line(std::string line, FILE* file, bool async) {
+        const bool now = !async || urgent(line);
+        push(std::move(line));
+        if (now) write(file);
+        return now;
     }
     // At process exit other threads are gone and may have died holding a lock: try the locks, write without the CRT's
     // stream lock. False when a lock was held.
@@ -238,9 +302,79 @@ private:
         std::fflush(file);
         return lines.size();
     }
-    std::mutex write_mutex_;
+    std::timed_mutex write_mutex_;  // timed: try_write waits a bounded time
     std::mutex queue_mutex_;
     std::deque<std::string> queue_;
+};
+
+// The I/O worker's lifetime (review of the 0.7.3 candidate, layers finding 4). stop() never waits: the last
+// xrDestroyInstance can run under the loader lock (DCS's exit), where waiting for a thread can deadlock, and a worker
+// stuck in a file call used to cost a 2 s wait there and then kept any later worker from starting. stop() moves the
+// generation on and wakes the worker; it finishes its round, runs `last` (the final drain) and ends, dropping the module
+// reference it was started with (FreeLibraryAndExitThread), so the DLL is never unloaded under it. start() makes a new
+// worker at once, also while an earlier one is still ending: each runs only while the generation is its own.
+class Worker {
+public:
+    using Round = void (*)();
+    // round: one pass, every 50 ms or when woken; last: once as the worker ends. module: a reference to the DLL taken for
+    // this worker, dropped as it ends (null in tests). True when a worker runs; false when the thread could not start
+    // (the reference is then still the caller's).
+    bool start(Round round, Round last, HMODULE module, int priority = THREAD_PRIORITY_BELOW_NORMAL) {
+        if (running_.load(std::memory_order_acquire)) return true;
+        if (!wake_) wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!wake_) return false;
+        const unsigned own = generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        auto* context = new (std::nothrow) Context{this, own, round, last, module};
+        if (!context) return false;
+        HANDLE thread = CreateThread(nullptr, 0, &Worker::main, context, CREATE_SUSPENDED, nullptr);
+        if (!thread) {
+            delete context;
+            return false;
+        }
+        SetThreadPriority(thread, priority);
+        running_.store(true, std::memory_order_release);
+        started_.fetch_add(1, std::memory_order_relaxed);
+        ResumeThread(thread);
+        CloseHandle(thread);  // never waited for
+        return true;
+    }
+    // Tells the running worker to end; returns at once.
+    void stop() {
+        if (!running_.exchange(false, std::memory_order_acq_rel)) return;
+        generation_.fetch_add(1, std::memory_order_acq_rel);
+        if (wake_) SetEvent(wake_);
+    }
+    void wake() {
+        if (wake_) SetEvent(wake_);
+    }
+    bool running() const { return running_.load(std::memory_order_acquire); }
+    unsigned started() const { return started_.load(std::memory_order_relaxed); }
+    unsigned ended() const { return ended_.load(std::memory_order_acquire); }
+
+private:
+    struct Context {
+        Worker* worker;
+        unsigned own;
+        Round round, last;
+        HMODULE module;
+    };
+    static DWORD WINAPI main(LPVOID parameter) {
+        const Context c = *static_cast<Context*>(parameter);
+        delete static_cast<Context*>(parameter);
+        while (c.worker->generation_.load(std::memory_order_acquire) == c.own) {
+            WaitForSingleObject(c.worker->wake_, 50);
+            if (c.worker->generation_.load(std::memory_order_acquire) != c.own) break;
+            c.round();
+        }
+        c.last();
+        c.worker->ended_.fetch_add(1, std::memory_order_release);
+        if (c.module) FreeLibraryAndExitThread(c.module, 0);
+        return 0;
+    }
+    HANDLE wake_{};  // auto-reset, shared by every worker; never closed (it lives as long as the DLL)
+    std::atomic<unsigned> generation_{};
+    std::atomic<bool> running_{};
+    std::atomic<unsigned> started_{}, ended_{};
 };
 
 }  // namespace pupil_shift::io
