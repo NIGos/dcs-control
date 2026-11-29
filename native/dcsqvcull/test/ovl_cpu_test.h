@@ -1185,14 +1185,14 @@ void TestSignatures() {
   if (!mapped) {
     QvSkip("ovl cpu signatures: a DLL could not be mapped\n");
   } else {
-    // R147: one table per DCS build (2.9.30, 2.9.31); the installed DLLs must be exactly one of them.
+    // R147: one table per DCS build (2.9.30, 2.9.31, 2.9.32); the installed DLLs must be exactly one of them.
     int bi = -1;
     const char* why = oc::VerifySites(img, pref, &oc::PlainSlot, &bi);
     if (why) printf("     (signature: %s)\n", why);
     if (!why && bi >= 0) printf("     (signature: DCS %s sites)\n", oc::kBuilds[bi].name);
     Check(!why && bi >= 0 && bi < oc::kBuildCount,
           "ovl cpu signatures: every code range (with the record array walk and layout) and vtable target "
-          "matches one known DCS build's DLLs (2.9.30 or 2.9.31, as installed)");
+          "matches one known DCS build's DLLs (2.9.30, 2.9.31 or 2.9.32, as installed)");
     const oc::Build& b = oc::kBuilds[bi >= 0 ? bi : oc::kBuildCount - 1];
     Check(bi >= 0 &&
               sigscan::ImportSlotRva(img[oc::kModCockpit], "GraphicsVista.dll", oc::kRenderImport) == b.renderIat &&

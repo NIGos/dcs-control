@@ -83,10 +83,7 @@ public static partial class HeadsetRuntime
         {
             var log = Directory.Exists(folder) ? new DirectoryInfo(folder).GetFiles("pvr_srv_log_*.txt").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault() : null;
             if (log is null) return (null, null, null);
-            using var stream = new FileStream(log.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var head = new byte[Math.Min(stream.Length, 512 * 1024)];
-            stream.ReadExactly(head);
-            return ParseServerLog(System.Text.Encoding.UTF8.GetString(head));
+            return ParseServerLog(SharedFile.ReadHead(log.FullName, 512 * 1024));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return (null, null, null); }
     }

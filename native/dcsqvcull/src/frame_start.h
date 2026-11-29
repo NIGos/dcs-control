@@ -525,7 +525,7 @@ int32_t __stdcall H_WaitImage(void* sc, const void* info) {
 void* const kXrHook[kXrSlots] = {reinterpret_cast<void*>(&H_WaitFrame), reinterpret_cast<void*>(&H_BeginFrame),
                                   reinterpret_cast<void*>(&H_Acquire), reinterpret_cast<void*>(&H_WaitImage)};
 
-// The analysed Visualizer.dll builds (R147: DCS 2.9.30 and 2.9.31). 2.9.31 (PE 0x6ad87745) has the same OpenXR
+// The analysed Visualizer.dll builds (DCS 2.9.30, 2.9.31 from R147, 2.9.32). 2.9.31 (PE 0x6ad87745) has the same OpenXR
 // trampolines, getter and instance layout; its .text moved +0x2c790 and the instance static +0x2e010 (re-derived
 // offline from the 2.9.31 binary: unique byte matches, the getter's lea). DCS 2.9.32.30490 (PE 0x6afec037): the
 // trampolines and the getter are at 2.9.31's RVAs with the same bytes; only the instance static moved, -0x40 to

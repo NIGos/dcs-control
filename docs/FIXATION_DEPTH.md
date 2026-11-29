@@ -6,7 +6,8 @@ canopy frame, the glareshield edge against the sky, or an MFD bezel in front of 
 render IPD pump. This document describes how the fixation depth is measured, combined and filtered so that the effect
 is calm and never surprising. Status: the pupil shift layer's side is implemented and validated offline (unit tests and
 the end-to-end harness, below); the engine module's side (native/dcsqvcull) is built separately against the interface
-below. Not yet flown.
+below. Flown with Depth boost's dual camera since 0.5.9; the per-eye vergence (Pimax PVR, below) is still to be
+checked in a flight.
 
 Code: `native/pupil_shift/pupil_math.hpp` (`DepthMatcher`, `FixationDecider`, `far_scale`, the controller),
 `native/pupil_shift/perception_shm.h` (the shared-memory blocks, shared with the engine module),
@@ -315,7 +316,7 @@ frames on an edge and ambiguous, vetoes, depth trusted over vergence, state chan
 valid and invalid queries, queries with a bad eye, mean convergence distance (`pvr off` when not wanted, `pvr none`
 before the session is found). The `depth settings:` line has the mode, MaxScale, the far distances and `pvr=`.
 `[DepthBoost] Trace=1` adds one `dtrace:` line per display time (gaze, vergence, summary, decider, target and scale), for
-diagnostics only. `PupilShiftStatus` reads the new line and older ones; the Pupil shift page shows where the distance
+diagnostics only. `PupilShiftStatus` reads the new line and older ones; the Perception page shows where the distance
 comes from and, for Realistic without the scene depth, says that none arrived and points to the Engine Optimizations page
 (where the module's state shows).
 

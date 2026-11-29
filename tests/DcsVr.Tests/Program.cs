@@ -65,6 +65,8 @@ DcsVr.Tests.HardwareTests.Register(Test, Require, root, workspace);
 DcsVr.Tests.LayerLocationTests.Register(Test, Require, root);
 // Every preset, route and option: valid files, known keys, invariant culture, the round trip, Live mode (SettingsMatrixTests.cs).
 DcsVr.Tests.SettingsMatrixTests.Register(Test, Require, Skip, workspace, root);
+// Helpers merged by the technical-debt pass, each against a copy of the code it replaced (SharedHelperTests.cs).
+DcsVr.Tests.SharedHelperTests.Register(Test, Require, root);
 void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
 string DeferredOfxr = Path.Combine(workspace, "artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll");
 string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }

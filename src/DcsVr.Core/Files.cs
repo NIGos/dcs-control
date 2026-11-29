@@ -197,6 +197,35 @@ public static class PathPolicy
     }
 }
 
+/// <summary>The start or the end of a file another program may still be writing (a log), decoded as UTF-8. Opened
+/// shared for reading, writing and deletion; the length is taken once at open, so bytes appended meanwhile are not read
+/// and a file cut shorter meanwhile throws <see cref="EndOfStreamException"/> (an <see cref="IOException"/>). A cut
+/// character at either edge decodes as U+FFFD. Callers catch the usual IOException and UnauthorizedAccessException.</summary>
+internal static class SharedFile
+{
+    /// <summary>The first <paramref name="bytes"/> bytes (the whole file when it is shorter).</summary>
+    public static string ReadHead(string path, long bytes)
+    {
+        using var stream = Open(path);
+        var buffer = new byte[Math.Min(bytes, stream.Length)];
+        stream.ReadExactly(buffer);
+        return Encoding.UTF8.GetString(buffer);
+    }
+
+    /// <summary>The last <paramref name="bytes"/> bytes (the whole file when it is shorter).</summary>
+    public static string ReadTail(string path, long bytes)
+    {
+        using var stream = Open(path);
+        var length = Math.Min(bytes, stream.Length);
+        stream.Seek(-length, SeekOrigin.End);
+        var buffer = new byte[length];
+        stream.ReadExactly(buffer);
+        return Encoding.UTF8.GetString(buffer);
+    }
+
+    private static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+}
+
 public static class FileProblem
 {
     /// <summary>A file that could not be changed, as a refusal names it: Windows' own messages usually quote the path
