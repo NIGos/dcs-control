@@ -558,7 +558,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return Path.Combine(ManagedRoot, "profiles");
     }
 
-    private Process Start(ProcessStartInfo start)
+    private Process Start(ProcessStartInfo start, bool in2D = false)
     {
         // Each DCS start writes a new OFXR flight log (up to twice its size cap); only the latest ones are kept.
         var profiles = ProfilesFolder();
@@ -567,8 +567,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         LastFlight.PruneCursorCaptures(profiles);
         CheekyTempLogs.Prune();  // Cheeky's per-process startup logs in %TEMP%: the newest 10 stay
         var process = Process.Start(start) ?? throw new IOException("DCS could not be launched.");
-        if (start.ArgumentList.Count > 0) Originals.AppendLog("DCS started with " + string.Join(' ', start.ArgumentList) + " (its Saved Games folder).");
-        TryStartCpuBoost(process.Id);
+        if (start.ArgumentList.Count > 0) Originals.AppendLog("DCS started with " + string.Join(' ', start.ArgumentList) + (in2D ? " (on the monitor)." : " (its Saved Games folder)."));
+        TryStartCpuBoost(process.Id, in2D);
         return process;
     }
 
@@ -686,8 +686,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return new(LaunchSyncKind.Applied, message, result.Current, replacedProfile, notes);
     }
 
-    /// <summary><see cref="SyncApplied"/>, then the launch contract check. Starts nothing.</summary>
-    public (LaunchSync Sync, ProcessStartInfo Start) SyncAndPrepareLaunch(VrProfile? draft, InventorySnapshot inventory)
+    /// <summary><see cref="SyncApplied"/>, then the launch contract check. Starts nothing. <paramref name="in2D"/>: Launch in
+    /// 2D, the same checks and files, DCS told to start on the monitor (<see cref="LaunchArguments.ForceDisableVr"/>).</summary>
+    public (LaunchSync Sync, ProcessStartInfo Start) SyncAndPrepareLaunch(VrProfile? draft, InventorySnapshot inventory, bool in2D = false)
     {
         // Refused before anything is written: with the launcher kept, the game could not start (see LaunchSafety.CurrentJob).
         if ((draft ?? ReadAppliedProfile()?.Profile)?.KeepDcsLauncher == true && LaunchSafety.LauncherRestartBlocked) throw new InvalidOperationException(LaunchSafety.LauncherBlockedMessage);
@@ -695,14 +696,17 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // did not change in between (Hashing.Scope).
         using var hashes = Hashing.Scope();
         var sync = SyncApplied(draft, inventory);
-        return (sync, PrepareLaunchApplied());
+        return (sync, PrepareLaunchApplied(in2D));
     }
 
-    /// <summary>Launch DCS: <see cref="SyncApplied"/>, the launch contract check, then DCS and the CPU Boost helper.</summary>
-    public (LaunchSync Sync, Process Process) SyncAndLaunch(VrProfile? draft, InventorySnapshot inventory)
+    /// <summary>Launch DCS: <see cref="SyncApplied"/>, the launch contract check, then DCS and the CPU Boost helper.
+    /// <paramref name="in2D"/>: Launch in 2D. The profile is applied exactly as for a VR flight and stays applied (VR.enable
+    /// included), so the next Launch DCS needs no rewrite; only DCS's command line differs. The environment (the OpenXR
+    /// layer variables) is kept: DCS opens no OpenXR session on the monitor, so the layers are not loaded.</summary>
+    public (LaunchSync Sync, Process Process) SyncAndLaunch(VrProfile? draft, InventorySnapshot inventory, bool in2D = false)
     {
-        var (sync, start) = SyncAndPrepareLaunch(draft, inventory);
-        return (sync, Start(start));
+        var (sync, start) = SyncAndPrepareLaunch(draft, inventory, in2D);
+        return (sync, Start(start, in2D));
     }
 
     /// <summary>
@@ -1177,11 +1181,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
 
     /// <summary>Starts the CPU Boost helper as its own process (so it survives the app closing) when the applied
     /// profile asks for it. Failure to start it never fails the launch.</summary>
-    private void TryStartCpuBoost(int dcsPid)
+    private void TryStartCpuBoost(int dcsPid, bool in2D = false)
     {
         try
         {
-            var start = BuildCpuBoostStart(dcsPid);
+            var start = BuildCpuBoostStart(dcsPid, in2D: in2D);
             if (start is not null) Process.Start(start)?.Dispose();
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception) { }
@@ -1191,13 +1195,18 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// helper is missing. Passes the launched DCS PID (a hint: the Steam edition restarts itself), the launched
     /// executable (to find DCS again after such a restart) and the dcs.log next to the applied options.lua. Starts
     /// nothing.</summary>
-    internal ProcessStartInfo? BuildCpuBoostStart(int dcsPid, string? cliDirectory = null)
+    /// <param name="in2D">Launch in 2D: the helper runs as for a monitor profile (<see cref="VrProfile.Desktop"/>, its
+    /// <c>--monitor</c> option). CPU Boost and Free VRAM before flight are the pilot's choice for any flight and stay; the
+    /// flight monitor mode (it would shrink the game's own screen), the desktop Tobii pause (the monitor flight may use
+    /// that tracker) and confining the VR runtime are VR-only and are left out. The helper never waits for a headset.</param>
+    internal ProcessStartInfo? BuildCpuBoostStart(int dcsPid, string? cliDirectory = null, bool in2D = false)
     {
         var journal = Originals.ReadCurrent();
         JournalEntry? Entry(string file) => journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(file, StringComparison.OrdinalIgnoreCase));
         var profileEntry = Entry("profile.json");
         if (profileEntry is null || !File.Exists(profileEntry.Path)) return null;
         var profile = JsonData.Deserialize<VrProfile>(File.ReadAllText(profileEntry.Path));
+        if (in2D) profile = profile with { Desktop = true };
         if (!profile.UsesBoostHelper) return null;
         var directory = cliDirectory ?? AppContext.BaseDirectory;
         var cli = new[] { "DcsVr.Cli.exe", "DcsVr.Cli" }.Select(name => Path.Combine(directory, name)).FirstOrDefault(File.Exists);
@@ -1207,6 +1216,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         if (Entry("launch.json") is { } launchEntry && File.Exists(launchEntry.Path))
             arguments.AddRange(["--dcs-exe", JsonData.Deserialize<LaunchConfiguration>(File.ReadAllText(launchEntry.Path)).Executable]);
         if (BoostRuntime.DcsLogFromOptions(Entry("options.lua")?.Path) is { } log) arguments.AddRange(["--dcs-log", log]);
+        if (in2D) arguments.Add(BoostArguments.MonitorOption);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         // Elevation is requested only when the profile opts in, so services under other accounts can be moved. The
         // elevated helper is started hidden: closing a visible console would end it before it restores.
@@ -1215,8 +1225,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return start;
     }
 
-    /// <summary>Verifies the complete installed launch contract without executing the game.</summary>
-    public ProcessStartInfo PrepareLaunchApplied()
+    /// <summary>Verifies the complete installed launch contract without executing the game. <paramref name="in2D"/>: the
+    /// start info of Launch in 2D (the same checks; <see cref="LaunchArguments.ForceDisableVr"/> added).</summary>
+    public ProcessStartInfo PrepareLaunchApplied(bool in2D = false)
     {
         using var hashes = Hashing.Scope();
         var current = Originals.Read() is { State: "applied", Current: { } applied } ? applied : null;
@@ -1236,7 +1247,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             if (!LaunchSafety.SteamRunning()) throw new InvalidOperationException("Start Steam before launching the Steam edition of DCS.");
         }
         // The applied files tell which Saved Games folder this profile was written to (options.lua first).
-        return BuildStartInfo(launch, current.Entries.OrderBy(e => Path.GetFileName(e.Path).Equals("options.lua", StringComparison.OrdinalIgnoreCase) ? 0 : 1).Select(e => e.Path));
+        return BuildStartInfo(launch, current.Entries.OrderBy(e => Path.GetFileName(e.Path).Equals("options.lua", StringComparison.OrdinalIgnoreCase) ? 0 : 1).Select(e => e.Path), in2D);
     }
 
     /// <summary>The applied profile shows the DCS launcher (its saved draft has <see cref="VrProfile.KeepDcsLauncher"/>).</summary>
@@ -1283,11 +1294,12 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
 
     /// <param name="savedGamesPaths">The applied files; when they are in a Saved Games folder other than the one DCS uses
     /// by default, DCS is told that folder with -w (<see cref="LaunchArguments"/>).</param>
-    public static ProcessStartInfo BuildStartInfo(LaunchConfiguration launch, IEnumerable<string?>? savedGamesPaths = null)
+    /// <param name="in2D">Launch in 2D: DCS starts on the monitor (<see cref="LaunchArguments.ForceDisableVr"/>).</param>
+    public static ProcessStartInfo BuildStartInfo(LaunchConfiguration launch, IEnumerable<string?>? savedGamesPaths = null, bool in2D = false)
     {
         var start = new ProcessStartInfo(launch.Executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(launch.Executable)! };
         foreach (var value in launch.Environment) start.Environment[value.Key] = value.Value;
-        foreach (var argument in LaunchArguments.For(launch.Executable, savedGamesPaths ?? [])) start.ArgumentList.Add(argument);
+        foreach (var argument in LaunchArguments.For(launch.Executable, savedGamesPaths ?? [], in2D)) start.ArgumentList.Add(argument);
         return start;
     }
     public void SaveProfile(VrProfile profile, string path) => AtomicFile.WriteText(path, JsonData.Serialize(profile));

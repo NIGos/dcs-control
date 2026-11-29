@@ -127,7 +127,7 @@ window.runWebSmoke = async function() {
         await replaced(''); button.click(); document.body.click();
         check('With nothing on record, Go back looks the previous release up when asked',ui.updates.rollback.available && ui.updates.rollback.version === null && button.textContent === 'Go back to the previous version' && !button.disabled
           && text.textContent.includes('put back')); } }
-    check('One primary action: Launch DCS, with Review files, Apply without launching and Back to stock DCS as links',!$('preview') && !$('heroChips') && $('launch').classList.contains('launch') && $('reviewPlan').classList.contains('link-button') && $('apply').classList.contains('link-button') && $('apply').textContent === 'Apply without launching' && $('openRecovery').classList.contains('link-button') && !document.querySelector('.workflow').textContent.match(/Preview|Apply profile/));
+    check('One primary action: Launch DCS, with Review files, Apply without launching and Back to stock DCS as links',!$('preview') && !$('heroChips') && $('launch').classList.contains('launch') && $('reviewPlan').classList.contains('link-button') && $('apply').classList.contains('link-button') && $('apply').textContent === 'Apply without launching' && $('launch2d').classList.contains('link-button') && $('launch2d').textContent === 'Launch in 2D' && $('openRecovery').classList.contains('link-button') && !document.querySelector('.workflow').textContent.match(/Preview|Apply profile/));
     { const diff = listDiff(PROFILE_FIELDS,ui.fields.map(f => f.path));
       check('All editable profile controls available'+diff,!diff && document.querySelectorAll('#routeSwitch [data-route]').length === 4); }
     check('Quality presets, self-reported limiters and the unused Sboys folder are gone',!$('tuningPreset') && !$('undoTune') && !$('tuningDialog') && !$('budgets') && !['externalLimiter','externalLimiterFps','runtimeReprojection','sboysDriverDirectory'].some(p => ui.fields.some(f => f.path === p)));
@@ -641,12 +641,14 @@ window.runWebSmoke = async function() {
       $('apply').click(); await waitIdle();
       check(route+' Apply without launching applies the draft and starts nothing',ui.matchesApplied() && ui.state.originals.lastActionAt !== secondAt && ui.state.status.includes('Launch DCS so it receives') && !ui.state.status.includes('not started'));
       await ui.request('launchCheck'); check(route+' saved launch contract verified',true);
+      { const at2d = ui.state.originals.lastActionAt; $('launch2d').click(); await waitIdle();
+        check(route+' Launch in 2D keeps the applied profile and starts DCS with its monitor switch',ui.matchesApplied() && ui.state.originals.lastActionAt === at2d && ui.state.status.includes('not started in 2D') && ui.state.report.includes('--force_disable_VR') && !ui.state.report.includes('--force_enable_VR')); }
       // DCS running (reported by the 4 s poll): Launch, Apply and Restore lock.
       ui.state.dcsRunning = true; ui.refreshWorkflow();
       { const draftWas = ui.profile.frameGen; edit('frameGen',draftWas === 'Off' ? 'Nvidia' : 'Off');
         check(route+' while DCS runs the Overview names what was applied, not the draft',$('dashStatus').querySelector('.dash-main b').textContent === 'In DCS now · '+ui.runsWith(ui.state.appliedDraft) && ui.runsWith(ui.state.appliedDraft) !== ui.runsWith(ui.profile));
         edit('frameGen',draftWas); ui.refreshWorkflow(); }
-      check(route+' while DCS runs Launch, Apply and Restore are locked',$('statusTitle').textContent === 'DCS is running' && $('launch').disabled && $('apply').disabled && $('openRecovery').disabled && $('restoreOriginals').disabled);
+      check(route+' while DCS runs Launch, Launch in 2D, Apply and Restore are locked',$('statusTitle').textContent === 'DCS is running' && $('launch').disabled && $('launch2d').disabled && $('apply').disabled && $('openRecovery').disabled && $('restoreOriginals').disabled);
       ui.state.dcsRunning = false; ui.refreshWorkflow(); check(route+' Launch unlocks when DCS closes',!$('launch').disabled && $('statusTitle').textContent === 'Ready to fly');
       $('openRecovery').click(); check('Back to stock DCS opens Recovery',!$('page-recovery').hidden);
       $('restoreOriginals').click(); await waitIdle(); check(route+' Back to stock DCS recovered every original file',!ui.state.launchReady && ui.state.originals.count === 0 && $('openRecovery').hidden && $('originals').textContent.includes('No changes to put back'));

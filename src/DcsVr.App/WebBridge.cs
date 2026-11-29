@@ -702,9 +702,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             // The guided setup checks its candidate (replace=true): the page's own draft, paths and scan are kept from before.
             if (action == "checkReadiness" && data.TryGetProperty("replace", out var replace) && replace.ValueKind == JsonValueKind.True)
                 wizardBefore = (_profile, _dcs, _options, _inventory, _eyeResolution, _status);
-            if (action is "launch" or "apply" or "restore" or "grantWriteAccess") _writing = action;
+            if (action is "launch" or "launch2d" or "apply" or "restore" or "grantWriteAccess") _writing = action;
             // import and restore reply with the profile too: without the page's draft they would bring back an older one.
-            if (action is "preview" or "apply" or "launch" or "resetNeural" or "save" or "export" or "refresh" or "checkReadiness" or "import" or "restore" or "prepareSboys" or "importSboys" or "openSboys" or "detect" or "diagnosticPackage" or "grantWriteAccess" or "presetSave" or "presetRename" or "presetDelete" or "presetDuplicate") ReadDraft(data);
+            if (action is "preview" or "apply" or "launch" or "launch2d" or "resetNeural" or "save" or "export" or "refresh" or "checkReadiness" or "import" or "restore" or "prepareSboys" or "importSboys" or "openSboys" or "detect" or "diagnosticPackage" or "grantWriteAccess" or "presetSave" or "presetRename" or "presetDelete" or "presetDuplicate") ReadDraft(data);
             switch (action)
             {
                 case "ready":
@@ -896,22 +896,27 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     EnsureInteractive(); Directory.CreateDirectory(service.Originals.Directory);
                     using (var process = Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { service.Originals.Directory }, UseShellExecute = false })) { } break;
                 case "launch":
+                case "launch2d":
                     // One click: bring the installed profile in line with this draft (nothing, Pimax Play's focus values
                     // in place, or restore + apply), verify the launch contract, then start DCS and CPU Boost.
+                    // Launch in 2D does the same and adds DCS's --force_disable_VR: the profile stays applied (VR.enable
+                    // too), DCS starts on the monitor. No headset step runs for it (see ControlService.SyncAndLaunch).
+                    var in2D = action == "launch2d";
                     Invalidate(); await Capture();
                     if (offline)
                     {
                         // The offline verification host never starts the game: everything up to the process start runs.
-                        var (checkedSync, checkedStart) = await Task.Run(() => service.SyncAndPrepareLaunch(_profile, CurrentInventory));
-                        _status = LaunchStatus(checkedSync, "Offline verification: launch contract verified, DCS was not started.");
-                        _report = SyncReport(checkedSync) + "\nLaunch contract verified: " + checkedStart.FileName; break;
+                        var (checkedSync, checkedStart) = await Task.Run(() => service.SyncAndPrepareLaunch(_profile, CurrentInventory, in2D));
+                        _status = LaunchStatus(checkedSync, in2D ? "Offline verification: launch contract verified, DCS was not started in 2D." : "Offline verification: launch contract verified, DCS was not started.");
+                        _report = SyncReport(checkedSync) + "\nLaunch contract verified: " + checkedStart.FileName + (checkedStart.ArgumentList.Count > 0 ? " " + string.Join(' ', checkedStart.ArgumentList) : ""); break;
                     }
-                    var (launched, dcsProcess) = await WithWriteAccess(() => service.SyncAndLaunch(_profile, CurrentInventory), () => LaunchSafety.ProfileFolders(_profile, CurrentInventory));
+                    var (launched, dcsProcess) = await WithWriteAccess(() => service.SyncAndLaunch(_profile, CurrentInventory, in2D), () => LaunchSafety.ProfileFolders(_profile, CurrentInventory));
                     dcsProcess.Dispose();
-                    await Task.Run(RememberHeadsetRuntime);
-                    _status = LaunchStatus(launched, "DCS launched."); _report = SyncReport(launched); break;
+                    // The headset software is recorded for VR flights only: a flight on the monitor says nothing about it.
+                    if (!in2D) await Task.Run(RememberHeadsetRuntime);
+                    _status = LaunchStatus(launched, in2D ? "DCS launched in 2D. Your VR profile stays applied." : "DCS launched."); _report = SyncReport(launched); break;
                 case "launchCheck":
-                    var start = await Task.Run(service.PrepareLaunchApplied); _report = "Launch contract verified: " + start.FileName; break;
+                    var start = await Task.Run(() => service.PrepareLaunchApplied()); _report = "Launch contract verified: " + start.FileName; break;
                 case "resetNeural": _profile = RenoSettings.ResetAdvanced(_profile); Invalidate(); _status = "Advanced DLSS 5 image controls reset to their defaults."; break;
                 case "browse":
                     EnsureInteractive();

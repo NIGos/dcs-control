@@ -42,7 +42,7 @@ const pending = new Map(), fields = [], invalid = new Set();
 const clone = value => JSON.parse(JSON.stringify(value));
 let pendingDxgiAction = null;
 const dxgiAcknowledged = dxgi => { try { return localStorage.getItem('dxgiAck:'+dxgi.sha256) === '1'; } catch { return false; } };
-const NO_TIMEOUT = new Set(['browse','hrtfImport','save','import','export','importSboys','prepareSboys','diagnosticPackage','launch','apply','restore','grantWriteAccess','resumeTobii','updateInstall','updateRollback']);
+const NO_TIMEOUT = new Set(['browse','hrtfImport','save','import','export','importSboys','prepareSboys','diagnosticPackage','launch','launch2d','apply','restore','grantWriteAccess','resumeTobii','updateInstall','updateRollback']);
 const escape = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const empty = value => value.trim() || null;
 const num = value => String(Number(Number(value).toFixed(4)));
@@ -136,12 +136,12 @@ const stuckDcs = () => state?.dcsRunning && STUCK_WORDS[state.dcsStuck] ? state.
 // Ending DCS asks once, in place: unsaved progress in a DCS that is only loading would be lost.
 let endDcsArmed = false;
 const endDcsLabel = () => endDcsArmed ? 'End DCS? Click again' : 'End DCS';
-const WORKING = {launch:'Applying the settings and starting DCS…', apply:'Applying the settings without starting DCS…', preview:'Listing the files Launch DCS writes…', restore:'Putting the original files back…'};
+const WORKING = {launch:'Applying the settings and starting DCS…', launch2d:'Applying the settings and starting DCS on the monitor…', apply:'Applying the settings without starting DCS…', preview:'Listing the files Launch DCS writes…', restore:'Putting the original files back…'};
 async function run(action, extras = {}) {
-  if (invalid.size && ['preview','apply','launch','save','resetNeural','export','checkReadiness'].includes(action)) { const error = new Error('Correct the marked values first.'); showError(error); throw error; }
+  if (invalid.size && ['preview','apply','launch','launch2d','save','resetNeural','export','checkReadiness'].includes(action)) { const error = new Error('Correct the marked values first.'); showError(error); throw error; }
   // A second click while a command runs is ignored: Launch and Apply never run twice.
   if (busy) return; setBusy(true); $('statusTitle').textContent = 'Working'; $('status').textContent = WORKING[action] || 'Working…';
-  if (action === 'preview' || action === 'apply' || action === 'launch') plan = null;
+  if (action === 'preview' || action === 'apply' || action === 'launch' || action === 'launch2d') plan = null;
   // A pending edit goes with this command's draft; a "changed" already on its way is outdated by its reply.
   clearTimeout(changedTimer); changedTimer = null; changedGeneration++;
   try { const result = await request(action,draft(extras)); sync(result); if (action === 'preview') showPlan(); return result; }
@@ -1904,7 +1904,7 @@ let statusByMode = false;
 function updateWorkflow() {
   const hasInvalid = invalid.size > 0, mode = launchState(), applied = state?.appliedName || state?.appliedProfile;
   const blocked = busy || !profile || !state || ['invalid','running'].includes(mode);
-  $('launch').disabled = blocked;
+  $('launch').disabled = $('launch2d').disabled = blocked;
   // Apply without launching has nothing to do while the draft is the applied profile, unless Pimax Play changed.
   $('apply').disabled = blocked || (mode === 'ready' && !state.foveaChanged);
   $('reviewPlan').disabled = $('reviewPlanHere').disabled = busy || hasInvalid || !profile;
@@ -2708,7 +2708,7 @@ async function initialize() {
   buildFields(); buildFeatureList(); nameMoreButtons(); navigate('overview');
   // Launch and Apply ask once before setting another program's dxgi.dll aside (ReShade, an overlay).
   // The page is busy from the click on, so a double click launches once and nothing waits on an idle page in between.
-  ['launch','apply'].forEach(id => $(id).addEventListener('click',async () => {
+  ['launch','launch2d','apply'].forEach(id => $(id).addEventListener('click',async () => {
     if (busy) return; setBusy(true);
     let asked;
     try { asked = await askDxgiFresh(id, true); } catch (error) { setBusy(false); showError(error); return; }
