@@ -82,6 +82,13 @@ elseif(MODE STREQUAL "dcs-cadence-stall")
     list(APPEND expected
         "op=presenter_transition result=407 "
         "op=slow_step result=7 ")
+elseif(MODE STREQUAL "dcs-cadence-stall_left")
+    # DCS Control (0135): 1X entered and left on the work (result=10), the
+    # prime of the frame that decided it held and timed; the call chain
+    # checks the presenter's submissions through the hold.
+    list(APPEND expected
+        "op=adaptive_switch result=10 dur_us=0 a=1 b=2 c="
+        "op=slow_step result=7 ")
 elseif(MODE STREQUAL "dcs-cadence-idle" OR MODE STREQUAL "dcs-cadence-reidle" OR
        MODE STREQUAL "dcs-cadence-close")
     # DCS Control (0060): the 1X deadline stood down for the idle application.

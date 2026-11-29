@@ -467,6 +467,16 @@ bool g_cadence_jitter_mode = false;
 // keep a submission in every slot meanwhile (presenter_transition 407), no
 // other application xrEndFrame may take 50 ms.
 bool g_cadence_stall_mode = false;
+// DCS Control (0135): dcs-cadence-stall_left - dcs-cadence-stall's held prime
+// as 1X is left: a second into 1X the work adaptive cadence is given is made
+// heavy (XRFG_TEST_CADENCE_WORK_AFTER_US: 12 ms, over 95% of the period at 1X
+// and well inside two), and the layer holds the prime that follows the
+// decision to leave (XRFG_TEST_SLOW_PRIME_ON_LEAVE): the last 1X frame's, in
+// the xrEndFrame that decided, 150 ms. Checked as the stall is: the presenter
+// keeps a submission in every slot through the hold. Sets
+// g_cadence_stall_mode. (No such scenario at a steady 2X: a frame there is
+// synthesized, submit_pair, and no prime is made to hold.)
+bool g_cadence_stall_left_mode = false;
 bool g_cadence_jitter_shape = false; // either of the two
 // DCS Control (0073): while these scenarios are at 1X the test application does
 // not wait for its queue after each frame, as DCS does not: on WARP that wait
@@ -4034,8 +4044,10 @@ int call_chain_main(int argc, char** argv) {
         g_cadence_exit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-exit") == 0;
         g_cadence_jitter_mode =
             argc == 4 && std::strcmp(argv[3], "dcs-cadence-jitter") == 0;
-        g_cadence_stall_mode =
-            argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall") == 0;
+        g_cadence_stall_left_mode = // DCS Control (0135)
+            argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall_left") == 0;
+        g_cadence_stall_mode = g_cadence_stall_left_mode ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall") == 0);
         // DCS Control (0060).
         g_cadence_idle_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-idle") == 0;
         // DCS Control (0061).
@@ -4083,8 +4095,16 @@ int call_chain_main(int argc, char** argv) {
         // idle machine's (SessionState::test_cadence_cpu in the layer); the
         // missed slots are measured as before, so the exit on the held
         // primes is the layer's own.
-        if (g_cadence_stall_mode || g_cadence_exit_mode) {
+        // DCS Control (0135): XRFG_TEST_MEASURED_WORK=1: no work given, the
+        // measured work as before 0134 (by hand only; not for _left).
+        if (GetEnvironmentVariableA("XRFG_TEST_MEASURED_WORK", nullptr, 0) == 0 &&
+            (g_cadence_stall_mode || g_cadence_exit_mode)) {
             SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "1500,3500");
+        }
+        if (g_cadence_stall_left_mode) { // DCS Control (0135)
+            SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "1500,3500");
+            SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_AFTER_US", "12000,12000");
+            SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME_ON_LEAVE", "1");
         }
         // dcs-cadence-stall is dcs-cadence-jitter's shape from here on.
         g_cadence_jitter_shape = g_cadence_jitter_mode || g_cadence_stall_mode ||
@@ -6567,6 +6587,9 @@ int call_chain_main(int argc, char** argv) {
             // A second at 1X, then R110's 210 ms: one prime held 150 ms
             // inside the synthesizer (XRFG_TEST_SLOW_PRIME), then a second
             // more. The presenter's submissions are timed throughout.
+            // DCS Control (0135): _left the work made heavy instead, and
+            // frames until 1X is left (three seconds at most): the layer
+            // holds the prime of the frame that decided.
             const auto one_until =
                 std::chrono::steady_clock::now() + std::chrono::seconds(1);
             while (sequence_succeeded && std::chrono::steady_clock::now() < one_until) {
@@ -6581,11 +6604,31 @@ int call_chain_main(int argc, char** argv) {
             if (HANDLE event = CreateEventW(nullptr, FALSE, FALSE,
                     (L"XRFG_TEST_SLOW_PRIME_" + std::to_wstring(GetCurrentProcessId())).c_str());
                 event != nullptr) {
-                SetEvent(event);
                 const double longest_before = g_cadence_longest_end_ms;
                 g_cadence_longest_end_ms = 0.0;
-                for (int index = 0; sequence_succeeded && index < 2; ++index) {
-                    sequence_succeeded = run_frame(true);
+                if (!g_cadence_stall_left_mode) {
+                    SetEvent(event);
+                    for (int index = 0; sequence_succeeded && index < 2; ++index) {
+                        sequence_succeeded = run_frame(true);
+                    }
+                } else if (HANDLE heavy = CreateEventW(nullptr, TRUE, FALSE,
+                               (L"XRFG_TEST_CADENCE_WORK_" +
+                                std::to_wstring(GetCurrentProcessId())).c_str());
+                           heavy != nullptr) {
+                    SetEvent(heavy);
+                    const auto left_until =
+                        std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                    while (sequence_succeeded &&
+                           pending.predictedDisplayPeriod == kFakeDisplayPeriod &&
+                           std::chrono::steady_clock::now() < left_until) {
+                        sequence_succeeded = run_frame(true);
+                    }
+                    for (int index = 0; sequence_succeeded && index < 2; ++index) {
+                        sequence_succeeded = run_frame(true);
+                    }
+                    c59_left = pending.predictedDisplayPeriod == kFakeDisplayPeriod * 2;
+                    g_cadence_one_light = false; // 2 again, as dcs-cadence-exit
+                    CloseHandle(heavy); // the layer keeps its own
                 }
                 c59_stall_end_ms = g_cadence_longest_end_ms;
                 g_cadence_longest_end_ms = longest_before;
@@ -7105,11 +7148,15 @@ int call_chain_main(int argc, char** argv) {
                         << g_cadence_longest_end_ms << " ms";
             } else {
                 valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
-                    violations == 0 && empty == 0 && c59_one_seen && c59_limited_held &&
+                    violations == 0 && empty == 0 &&
+                    c59_one_seen && c59_limited_held &&
+                    (!g_cadence_stall_left_mode || c59_left) && // 0135
                     c59_stall_end_ms >= 140.0 && c59_presenter_gap_ms < 25.0 &&
                     g_cadence_longest_end_ms < 50.0;
                 summary << "1X entered " << c59_one_seen << " held to the stall "
-                        << c59_limited_held << ", the stalled prime's xrEndFrame "
+                        << c59_limited_held
+                        << (g_cadence_stall_left_mode ? (c59_left ? " left on the work 1" : " left on the work 0") : "")
+                        << ", the stalled prime's xrEndFrame "
                         << c59_stall_end_ms << " ms, longest gap between the presenter's "
                         << "submissions from it " << c59_presenter_gap_ms << " ms, empty "
                         << empty << ", longest xrEndFrame otherwise "

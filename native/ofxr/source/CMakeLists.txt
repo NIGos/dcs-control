@@ -1647,7 +1647,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # DCS Control (0061): an idle again after re-entering 1X (one 408
         # each), a 95 ms stall at 1X (re-presented, no 408) and a close at 1X
         # (the teardown's 408).
-        foreach(cadence_case IN ITEMS exit jitter stall idle reidle pause close)
+        # DCS Control (0135): and stall_left, the stall's prime held as 1X is
+        # left on the work.
+        foreach(cadence_case IN ITEMS exit jitter stall stall_left idle reidle pause close)
             add_test(
                 NAME xrfg_layer_adaptive_cadence_${cadence_case}
                 COMMAND "${CMAKE_COMMAND}"
@@ -2215,6 +2217,7 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_adaptive_cadence_exit
         xrfg_layer_adaptive_cadence_jitter
         xrfg_layer_adaptive_cadence_stall
+        xrfg_layer_adaptive_cadence_stall_left
         xrfg_layer_adaptive_cadence_idle
         xrfg_layer_adaptive_cadence_reidle
         xrfg_layer_adaptive_cadence_pause

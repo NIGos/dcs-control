@@ -1815,6 +1815,20 @@ struct SessionState {
     // (still measured), are unchanged.
     xrfg::latency::Nanoseconds test_cadence_cpu{-1};
     xrfg::latency::Nanoseconds test_cadence_gpu{-1};
+    // DCS Control (0135): tests only, with the above
+    // (XRFG_TEST_CADENCE_WORK_AFTER_US=<cpu>,<gpu>): this work instead once
+    // the test sets the manual-reset event XRFG_TEST_CADENCE_WORK_<pid>, so a
+    // scenario can leave 1X on the work at a moment it chooses. Never closed:
+    // a test process's one handle.
+    HANDLE test_cadence_after{};
+    // DCS Control (0135): tests only (XRFG_TEST_SLOW_PRIME_ON_LEAVE set when
+    // the session is created): when adaptive cadence leaves 1X, the
+    // synthesizer's XRFG_TEST_SLOW_PRIME_<pid> event is set, so the prime
+    // that follows the decision - the last 1X frame's, in the same
+    // xrEndFrame - is the one held (XRFG_TEST_SLOW_PRIME).
+    bool test_slow_prime_on_leave{};
+    xrfg::latency::Nanoseconds test_cadence_after_cpu{-1};
+    xrfg::latency::Nanoseconds test_cadence_after_gpu{-1};
     bool cadence_accountable_enabled{};
     std::atomic<std::uint32_t> leader_late_streak{0};
     xrfg::latency::ReleaseRephase release_rephase;
@@ -2059,6 +2073,13 @@ struct SessionState {
     // gone with their keys: synthetics are placed by the display times.
     std::atomic<bool> cadence_running{false};
     std::atomic<std::uint32_t> cadence_hold{2};
+    // DCS Control (0135): the cadence of the frame the application was told
+    // last (PendingApplicationFrame::frames: 1 at 1X; 0 outside adaptive
+    // cadence), written by its xrWaitFrame. cadence_hold is the decision for
+    // the next frame to be told; the frames already told keep theirs, and the
+    // presenter's slots are theirs until they are handed over (see
+    // cadence_one_deadline_due_locked).
+    std::atomic<std::uint32_t> cadence_last_told{0};
     xrfg::latency::CadenceController cadence_controller;
     // The hold of the application's last release, which its display time
     // counts from while that hold lasts (presenter_mutex). Outside adaptive
@@ -7121,6 +7142,22 @@ XrResult layer_create_session_impl(
                 state->test_cadence_gpu = gpu_us * 1000LL;
             }
         }
+        state->test_slow_prime_on_leave = // DCS Control (0135)
+            GetEnvironmentVariableW(L"XRFG_TEST_SLOW_PRIME_ON_LEAVE", nullptr, 0) != 0;
+        // DCS Control (0135): see SessionState::test_cadence_after_cpu.
+        wchar_t after[32]{};
+        if (state->test_cadence_cpu >= 0 &&
+            GetEnvironmentVariableW(L"XRFG_TEST_CADENCE_WORK_AFTER_US", after, 32) != 0) {
+            wchar_t* rest = nullptr;
+            const long cpu_us = std::wcstol(after, &rest, 10);
+            const long gpu_us = rest != nullptr && *rest == L',' ? std::wcstol(rest + 1, nullptr, 10) : -1;
+            if (cpu_us >= 0 && cpu_us < 1'000'000 && gpu_us >= 0 && gpu_us < 1'000'000) {
+                state->test_cadence_after = CreateEventW(nullptr, TRUE, FALSE,
+                    (L"XRFG_TEST_CADENCE_WORK_" + std::to_wstring(GetCurrentProcessId())).c_str());
+                state->test_cadence_after_cpu = cpu_us * 1000LL;
+                state->test_cadence_after_gpu = gpu_us * 1000LL;
+            }
+        }
     }
     {
         // DCS Control (0101): see SessionState::test_compose_refusals.
@@ -8023,6 +8060,8 @@ XrResult layer_wait_frame_impl(
                     ? state->unpaced_wait_streak + 1
                     : 0;
         }
+        // DCS Control (0135): see SessionState::cadence_last_told.
+        state->cadence_last_told.store(cadence_frames, std::memory_order_relaxed);
         state->pending_frames.push_back({
             frame_state->predictedDisplayTime,
             frame_state->predictedDisplayPeriod,
@@ -10943,9 +10982,19 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
 // queued, nothing the presenter keeps. presenter_mutex held.
 // DCS Control (0060): split - the slot's own conditions here, and the
 // application's activity (cadence_application_idle_now) beside them.
+// DCS Control (0135): and from the decision to leave 1X until the
+// application has been told a frame at the new cadence (cadence_last_told):
+// the frames told before that decision are 1X frames, and the one in the
+// xrEndFrame that decided still makes its 1X prime after it. Keyed by
+// cadence_hold alone, the deadline stood down at the decision, and a prime
+// held there (R110: 210 ms in the driver) left the presenter waiting for that
+// frame with nothing submitted - 142-163 ms in the call chain's
+// dcs-cadence-stall_left and, by chance, dcs-cadence-stall beside CPU load -
+// where at 1X it re-presents every slot through the same hold (407).
 [[nodiscard]] bool cadence_one_deadline_due_locked(const SessionState& state) noexcept {
     return state.cadence_running.load(std::memory_order_relaxed) &&
-        state.cadence_hold.load(std::memory_order_relaxed) == 1 &&
+        (state.cadence_hold.load(std::memory_order_relaxed) == 1 ||
+         state.cadence_last_told.load(std::memory_order_relaxed) == 1) &&
         state.presenter_last_frame == nullptr &&
         state.presenter_submissions.empty() &&
         state.presenter_display_period > 0 &&
@@ -18554,6 +18603,16 @@ void apply_cadence_step(
     // offset behind under each. A scene change resets
     // the resync itself.
     if (step.previous == 1 && step.level != 1) {
+        // DCS Control (0135): tests only, see
+        // SessionState::test_slow_prime_on_leave.
+        if (state.test_slow_prime_on_leave) {
+            if (const HANDLE slow = CreateEventW(nullptr, FALSE, FALSE,
+                    (L"XRFG_TEST_SLOW_PRIME_" + std::to_wstring(GetCurrentProcessId())).c_str());
+                slow != nullptr) {
+                SetEvent(slow);
+                CloseHandle(slow);
+            }
+        }
         try {
             std::scoped_lock lock(state.presenter_mutex);
             state.cadence_resync.left_one(
@@ -19530,8 +19589,12 @@ void sample_application_throughput(
                 // DCS Control (0134): tests only, see
                 // SessionState::test_cadence_cpu.
                 if (state.test_cadence_cpu >= 0) {
-                    state.cadence_controller.add_frame(
-                        at, state.test_cadence_cpu, state.test_cadence_gpu, 0);
+                    // DCS Control (0135): the second work once its event is set.
+                    const bool after = state.test_cadence_after != nullptr &&
+                        WaitForSingleObject(state.test_cadence_after, 0) == WAIT_OBJECT_0;
+                    state.cadence_controller.add_frame(at,
+                        after ? state.test_cadence_after_cpu : state.test_cadence_cpu,
+                        after ? state.test_cadence_after_gpu : state.test_cadence_gpu, 0);
                 } else {
                     state.cadence_controller.add_frame(at, cpu, gpu, synthesis_per_frame);
                 }
