@@ -249,7 +249,12 @@ std::string format_far_depth_line(const DiagnosticInputs& in, DiagnosticColor& c
         return key.empty() ? std::string("Far depth: OFF") : "Far depth: OFF (" + key + ")";
     }
     if (!(f.bits & kFarDepthOn)) return {};
-    if (!(f.bits & (kFarDepthValid | kFarDepthHeld))) { color = DiagnosticColor::grey; return "Far depth: waiting for engine"; }
+    if (!(f.bits & (kFarDepthValid | kFarDepthHeld))) {
+        color = DiagnosticColor::grey;
+        // 0137 (#53): DCS's depth is MSAA, which Far depth cannot read: say so rather than wait.
+        if (f.extended && (f.bits & kFarDepthMsaa)) return "Far depth: off with MSAA";
+        return "Far depth: waiting for engine";
+    }
     color = DiagnosticColor::green;
     std::string text = "Far depth: ON";
     if (!f.extended) return text;

@@ -225,6 +225,15 @@ int main() {
             require(far2((running & ~(0xFFULL << 32)) | (255ULL << 32), C::green) == "Far depth: ON, 88 fps", "coverage unknown");
             require(far2(2ULL | (1ULL << 4), C::grey) == "Far depth: OFF (Alt+Shift+F8)", "switched off by its key");
             require(far2(kFarDepthOn | 2ULL, C::grey) == "Far depth: waiting for engine", "no depth yet");
+            // 0137 (#53): the engine reports MSAA depth.
+            require(far2(kFarDepthOn | 2ULL | kFarDepthMsaa, C::grey) == "Far depth: off with MSAA", "MSAA reported");
+            require(far2(running | kFarDepthMsaa, C::green) == "Far depth: ON, 88 fps, HUD 12%", "depth valid wins over a stale MSAA bit");
+            require(far2(2ULL | (1ULL << 4) | kFarDepthMsaa, C::grey) == "Far depth: OFF (Alt+Shift+F8)", "the key's OFF first");
+            in.far_depth = {true, kFarDepthOn | kFarDepthMsaa, false};
+            {
+                C color{};
+                require(format_far_depth_line(in, color) == "Far depth: waiting for engine", "the older 32-bit status has no MSAA bit");
+            }
             in.far_depth = {};
             in.far_depth = {};
         }

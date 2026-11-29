@@ -229,6 +229,9 @@ struct FarDepthStatus {
     bool extended{};
 };
 inline constexpr std::uint64_t kFarDepthKeyOff = 1ULL << 4;
+// 0137 (GitHub #53): extended bit 6, the engine reports DCS's depth as MSAA, so
+// Far depth cannot run ("Far depth: off with MSAA" instead of waiting).
+inline constexpr std::uint64_t kFarDepthMsaa = 1ULL << 6;
 inline constexpr std::uint64_t kFarDepthOn = 1ULL << 0;
 inline constexpr std::uint64_t kFarDepthValid = 1ULL << 2;
 inline constexpr std::uint64_t kFarDepthHeld = 1ULL << 3;
