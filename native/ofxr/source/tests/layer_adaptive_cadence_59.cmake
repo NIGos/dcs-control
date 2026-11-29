@@ -69,6 +69,9 @@ if(MODE STREQUAL "dcs-cadence-exit")
     # second episode. Both are 0032's exits from 1X, unchanged; what this
     # scenario checks is the exit itself - the told times through it, in the
     # call chain, and the slots re-presented meanwhile.
+    # DCS Control (0134): the call chain now gives adaptive cadence the idle
+    # machine's work (XRFG_TEST_CADENCE_WORK_US), so the exit is the held
+    # primes' missed slots (9) whatever the machine's load; 10 is still taken.
     list(APPEND expected
         "op=presenter_transition result=407 ")
     if(NOT contents MATCHES "op=adaptive_switch result=(9|10) dur_us=0 a=1 b=2 c=")

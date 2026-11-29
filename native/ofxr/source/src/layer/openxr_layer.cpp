@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <share.h>
 #include <cstring>
+#include <cwchar>
 #include <deque>
 #include <filesystem>
 #include <iterator>
@@ -1805,6 +1806,15 @@ struct SessionState {
     // xrEndFrame past the slot arms it without a GPU slow enough to leave
     // the output unwritten (the call chain's dcs-cadence-held).
     bool test_leader_unwritten{};
+    // DCS Control (0134): tests only (XRFG_TEST_CADENCE_WORK_US=<cpu>,<gpu>
+    // set when the session is created; -1, unset, the product's): every
+    // application frame's work as adaptive cadence is given it is these
+    // (synthesis 0) in place of the measured, so a scenario about what the
+    // layer does at 1X and on leaving it gets there on a busy test machine
+    // as on an idle one. The rules judging that work, and the missed slots
+    // (still measured), are unchanged.
+    xrfg::latency::Nanoseconds test_cadence_cpu{-1};
+    xrfg::latency::Nanoseconds test_cadence_gpu{-1};
     bool cadence_accountable_enabled{};
     std::atomic<std::uint32_t> leader_late_streak{0};
     xrfg::latency::ReleaseRephase release_rephase;
@@ -7099,6 +7109,19 @@ XrResult layer_create_session_impl(
     // test_leader_unwritten.
     state->test_leader_unwritten =
         GetEnvironmentVariableW(L"XRFG_TEST_LEADER_UNWRITTEN", nullptr, 0) != 0;
+    {
+        // DCS Control (0134): see SessionState::test_cadence_cpu.
+        wchar_t work[32]{};
+        if (GetEnvironmentVariableW(L"XRFG_TEST_CADENCE_WORK_US", work, 32) != 0) {
+            wchar_t* rest = nullptr;
+            const long cpu_us = std::wcstol(work, &rest, 10);
+            const long gpu_us = rest != nullptr && *rest == L',' ? std::wcstol(rest + 1, nullptr, 10) : -1;
+            if (cpu_us >= 0 && cpu_us < 1'000'000 && gpu_us >= 0 && gpu_us < 1'000'000) {
+                state->test_cadence_cpu = cpu_us * 1000LL;
+                state->test_cadence_gpu = gpu_us * 1000LL;
+            }
+        }
+    }
     {
         // DCS Control (0101): see SessionState::test_compose_refusals.
         wchar_t refusals[16]{};
@@ -19504,7 +19527,14 @@ void sample_application_throughput(
             }
             // DCS Control (0032): the same evidence, with synthesis's part.
             if (state.cadence_running.load()) {
-                state.cadence_controller.add_frame(at, cpu, gpu, synthesis_per_frame);
+                // DCS Control (0134): tests only, see
+                // SessionState::test_cadence_cpu.
+                if (state.test_cadence_cpu >= 0) {
+                    state.cadence_controller.add_frame(
+                        at, state.test_cadence_cpu, state.test_cadence_gpu, 0);
+                } else {
+                    state.cadence_controller.add_frame(at, cpu, gpu, synthesis_per_frame);
+                }
             }
         } catch (...) {
         }
