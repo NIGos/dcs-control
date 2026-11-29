@@ -391,7 +391,7 @@ the last skip reason (`DisparitySkip`: 1 off, 2 depth, 3 gain), bits 24-31 an up
 - **on**: bit 0 with bit 2 or 3 (the gain may still be climbing: bits 8-15);
 - **waiting for engine**: bit 0 without bits 2 and 3;
 - **off with MSAA**: the same, with bit 6 of `DcsVr_QuadViewsDisparityStatus2` (the engine reports MSAA depth,
-  `dcsvr::DepthMsaaReported`; OFXR patch 0135);
+  `dcsvr::DepthMsaaReported`; OFXR patch 0137);
 - **off**: bit 0 clear (also 0 before the first frame, when disabled, and after the session).
 
 ## 6. Not done yet

@@ -12,7 +12,7 @@ index 702042a..10a9de2 100644
      bool extended{};
  };
  inline constexpr std::uint64_t kFarDepthKeyOff = 1ULL << 4;
-+// 0135 (GitHub #53): extended bit 6, the engine reports DCS's depth as MSAA, so
++// 0137 (GitHub #53): extended bit 6, the engine reports DCS's depth as MSAA, so
 +// Far depth cannot run ("Far depth: off with MSAA" instead of waiting).
 +inline constexpr std::uint64_t kFarDepthMsaa = 1ULL << 6;
  inline constexpr std::uint64_t kFarDepthOn = 1ULL << 0;
@@ -29,7 +29,7 @@ index a344cde..ddcd7df 100644
 -    if (!(f.bits & (kFarDepthValid | kFarDepthHeld))) { color = DiagnosticColor::grey; return "Far depth: waiting for engine"; }
 +    if (!(f.bits & (kFarDepthValid | kFarDepthHeld))) {
 +        color = DiagnosticColor::grey;
-+        // 0135 (#53): DCS's depth is MSAA, which Far depth cannot read: say so rather than wait.
++        // 0137 (#53): DCS's depth is MSAA, which Far depth cannot read: say so rather than wait.
 +        if (f.extended && (f.bits & kFarDepthMsaa)) return "Far depth: off with MSAA";
 +        return "Far depth: waiting for engine";
 +    }
@@ -44,7 +44,7 @@ index 7a28268..1ad5ead 100644
              require(far2((running & ~(0xFFULL << 32)) | (255ULL << 32), C::green) == "Far depth: ON, 88 fps", "coverage unknown");
              require(far2(2ULL | (1ULL << 4), C::grey) == "Far depth: OFF (Alt+Shift+F8)", "switched off by its key");
              require(far2(kFarDepthOn | 2ULL, C::grey) == "Far depth: waiting for engine", "no depth yet");
-+            // 0135 (#53): the engine reports MSAA depth.
++            // 0137 (#53): the engine reports MSAA depth.
 +            require(far2(kFarDepthOn | 2ULL | kFarDepthMsaa, C::grey) == "Far depth: off with MSAA", "MSAA reported");
 +            require(far2(running | kFarDepthMsaa, C::green) == "Far depth: ON, 88 fps, HUD 12%", "depth valid wins over a stale MSAA bit");
 +            require(far2(2ULL | (1ULL << 4) | kFarDepthMsaa, C::grey) == "Far depth: OFF (Alt+Shift+F8)", "the key's OFF first");
