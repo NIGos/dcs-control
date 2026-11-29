@@ -126,6 +126,34 @@ void Pure() {
         "prefetch: the window survives the 24-bit tick wrap");
   for (auto& e : pffix::g_table) e.store(0);
 
+  // #52: a batch of a few ranges is keyed on all of them; one range keeps its address as the key.
+  {
+    WIN32_MEMORY_RANGE_ENTRY a[3] = {{reinterpret_cast<void*>(0x40000), 4096},
+                                     {reinterpret_cast<void*>(0x50000), 4096},
+                                     {reinterpret_cast<void*>(0x60000), 8192}};
+    WIN32_MEMORY_RANGE_ENTRY b[3] = {a[0], {reinterpret_cast<void*>(0x90000), 4096}, a[2]};  // same first, count, bytes
+    WIN32_MEMORY_RANGE_ENTRY c[3] = {a[0], {a[1].VirtualAddress, 8192}, {a[2].VirtualAddress, 4096}};  // sizes moved
+    Check(!pffix::SeenRecently(pffix::RangeKey(a, 3), 3, 16384, 1000, 1000) &&
+              !pffix::SeenRecently(pffix::RangeKey(b, 3), 3, 16384, 1100, 1000) &&
+              !pffix::SeenRecently(pffix::RangeKey(c, 3), 3, 16384, 1150, 1000) &&
+              pffix::SeenRecently(pffix::RangeKey(a, 3), 3, 16384, 1200, 1000) &&
+              pffix::SeenRecently(pffix::RangeKey(b, 3), 3, 16384, 1200, 1000),
+          "prefetch: same first address, count and bytes but other later ranges is not a repeat (#52); each repeats");
+    Check(pffix::RangeKey(a, 1) == 0x40000, "prefetch: a single range keeps its address as the key");
+    WIN32_MEMORY_RANGE_ENTRY many[9], many2[9];
+    for (int i = 0; i < 9; ++i) {
+      many[i] = {reinterpret_cast<void*>(0x100000 + i * 0x1000), 4096};
+      many2[i] = {reinterpret_cast<void*>(0x100000 + i * 0x2000), 4096};
+    }
+    Check(pffix::RangeKey(many, 9) == pffix::RangeKey(many2, 9) && pffix::RangeKey(many, 8) != pffix::RangeKey(many2, 8),
+          "prefetch: up to kHashAllRanges (8) ranges hashed, a longer batch keys on its first address");
+  }
+  for (auto& e : pffix::g_table) e.store(0);
+  // #52: the streaming share of a cap window.
+  Check(!pffix::IsStreaming(600, 0) && !pffix::IsStreaming(600, 28) && !pffix::IsStreaming(600, 66) &&
+            pffix::IsStreaming(600, 67) && pffix::IsStreaming(600, 323),
+        "prefetch spin cap: a window with >= 10 % pass-throughs is streaming (4.5 % = 28 of 628 stays a spin)");
+
   // Install root and the candidate path rule.
   Check(pffix::RootOf(L"C:\\Games\\DCS World\\bin\\DCS.exe") == L"C:\\Games\\DCS World\\" &&
             pffix::RootOf(L"D:\\DCS\\bin-mt\\DCS.exe") == L"D:\\DCS\\" && pffix::RootOf(L"DCS.exe").empty(),
@@ -557,6 +585,127 @@ void TableBits() {
   for (auto& e : pffix::g_table) e.store(0);
 }
 
+// #52: the spin cap against a terrain worker streaming new ranges. Each run is its own thread (fresh thread-local cap
+// state) that is not the "render thread", so it may sleep. Key k: an address inside g_buffer and a size, all distinct.
+double NowMs() {
+  LARGE_INTEGER f, t;
+  QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&t);
+  return 1000.0 * double(t.QuadPart) / double(f.QuadPart);
+}
+double Median(std::vector<double> v) {
+  std::sort(v.begin(), v.end());
+  return v.empty() ? 0 : v[v.size() / 2];
+}
+uint64_t g_streamKey = 0;
+BOOL CallKey(uint64_t k) {
+  WIN32_MEMORY_RANGE_ENTRY r{g_buffer + (k % 1024) * 64, static_cast<SIZE_T>(64 * (1 + k / 1024))};
+  return pffix::Replacement(GetCurrentProcess(), 1, &r, 0);
+}
+struct StreamResult {
+  double cycleMs = 0;   // median cycle time after the warm-up cycle
+  uint64_t sleeps = 0;  // cap sleeps over the measured cycles
+  double passShare = 0;
+};
+// kRanges warm ranges, then cycles of kRanges calls of which newShare are ranges never seen (spread evenly).
+StreamResult StreamCycles(double newShare, bool legacy, int cycles = 3) {
+  constexpr int kRanges = 20000;
+  StreamResult out;
+  pffix::ClearTable(*pffix::g_tab.load());
+  pffix::g_testLegacyCap = legacy;
+  std::thread worker([&] {
+    const uint64_t base = g_streamKey;
+    uint64_t next = base + kRanges;
+    for (int i = 0; i < kRanges; ++i) CallKey(base + i);  // warm: every range passes once
+    const uint64_t sl0 = pffix::g_capSleeps.load(), c0 = Calls(), s0 = Skipped();
+    std::vector<double> ms;
+    for (int c = 0; c < cycles; ++c) {
+      double acc = 0;
+      const double t0 = NowMs();
+      for (int i = 0; i < kRanges; ++i) {
+        acc += newShare;
+        if (acc >= 1) {
+          acc -= 1;
+          CallKey(next++);
+        } else {
+          CallKey(base + i);
+        }
+      }
+      ms.push_back(NowMs() - t0);
+    }
+    out.cycleMs = Median(ms);
+    out.sleeps = pffix::g_capSleeps.load() - sl0;
+    const uint64_t calls = Calls() - c0;
+    out.passShare = calls ? double(calls - (Skipped() - s0)) / double(calls) : 0;
+    g_streamKey = next;
+  });
+  worker.join();
+  pffix::g_testLegacyCap = false;
+  return out;
+}
+void CapStreaming() {
+  const uint32_t cap0 = pffix::g_spinCap.load();
+  const unsigned bits0 = pffix::TableBits();
+  pffix::Apply(pffix::kSkip, 60000);
+  pffix::SetTableBits(22);  // collisions would add pass-throughs of their own (TableBits())
+  pffix::g_spinCap = 600;
+  pffix::g_noSleepTid = GetCurrentThreadId();  // this thread is the "render thread": the workers may sleep
+
+  // One sleep: a real ~1 ms (median of several, tolerant of a loaded machine), against Sleep(1) at this process's
+  // timer resolution (15.6 ms by default; less when something raised it).
+  double sleepMs = 0, legacyMs = 0;
+  std::thread([&] {
+    std::vector<double> a, b;
+    for (int i = 0; i < 15; ++i) {
+      double t0 = NowMs();
+      pffix::ShortSleep();
+      a.push_back(NowMs() - t0);
+      pffix::g_testLegacyCap = true;
+      t0 = NowMs();
+      pffix::ShortSleep();
+      b.push_back(NowMs() - t0);
+      pffix::g_testLegacyCap = false;
+    }
+    sleepMs = Median(a);
+    legacyMs = Median(b);
+  }).join();
+  printf("     (prefetch spin cap sleep: median %.2f ms; Sleep(1) as before: %.2f ms)\n", sleepMs, legacyMs);
+  Check(sleepMs >= 0.5 && sleepMs <= 2.0, "prefetch spin cap: one sleep lasts about 1 ms (high-resolution timer, #52)");
+
+  // A streaming worker: 20k ranges per cycle, 5-35 % new. Before (0.7.0-0.7.2: Sleep(1), no streaming exemption)
+  // against now.
+  const StreamResult old5 = StreamCycles(0.05, true), old35 = StreamCycles(0.35, true);
+  const StreamResult new5 = StreamCycles(0.05, false), new20 = StreamCycles(0.20, false),
+                     new35 = StreamCycles(0.35, false);
+  printf("     (prefetch streaming worker, 20k ranges/cycle: before 5 %% new %.1f ms/cycle (%llu sleeps), 35 %% new %.1f ms "
+         "(%llu); now 5 %% %.1f ms (%llu sleeps, %.1f %% passed), 20 %% %.1f ms (%llu), 35 %% %.1f ms (%llu))\n",
+         old5.cycleMs, static_cast<unsigned long long>(old5.sleeps), old35.cycleMs,
+         static_cast<unsigned long long>(old35.sleeps), new5.cycleMs, static_cast<unsigned long long>(new5.sleeps),
+         100 * new5.passShare, new20.cycleMs, static_cast<unsigned long long>(new20.sleeps), new35.cycleMs,
+         static_cast<unsigned long long>(new35.sleeps));
+  Check(new20.sleeps == 0 && new35.sleeps == 0 && old35.sleeps > 0,
+        "prefetch spin cap: a thread streaming 20-35 % new ranges is not capped (it was before)");
+  Check(new5.sleeps > 0 && new5.passShare < 0.10 && new5.cycleMs < 150,
+        "prefetch spin cap: 5 % new ranges stays capped, with ~1 ms sleeps: a 20k-range cycle well under 0.5 s");
+
+  // A pure-repeat spin (the case the cap was made for) is still capped: about one sleep per 600 skips.
+  uint64_t spinSleeps = 0;
+  std::thread([&] {
+    const uint64_t k = g_streamKey++;
+    CallKey(k);
+    const uint64_t sl0 = pffix::g_capSleeps.load();
+    for (int i = 0; i < 6000; ++i) CallKey(k);
+    spinSleeps = pffix::g_capSleeps.load() - sl0;
+  }).join();
+  Check(spinSleeps >= 1 && spinSleeps <= 10, "prefetch spin cap: a pure-repeat spin still sleeps (about 1 per 600 skips)");
+
+  pffix::g_noSleepTid = 0;
+  pffix::g_spinCap = cap0;
+  pffix::SetTableBits(bits0);
+  pffix::ClearTable(*pffix::g_tab.load());
+  pffix::Apply(pffix::kSkip, 1000);
+}
+
 void Run() {
   wchar_t tmp[MAX_PATH] = {};
   GetTempPathW(MAX_PATH, tmp);
@@ -574,6 +723,7 @@ void Run() {
   Pure();
   TableBits();
   Modes(imp, impKernel);
+  CapStreaming();
   Unload(imp, impKernel);
   OldFix(imp, impKernel);
   LogAndTick();

@@ -37,6 +37,7 @@
 - **Graphics cards** that were removed are no longer counted.
 - **Shadow material hook** restored on DCS 2.9.32 (#45).
 - **OpenXR startup** hardened, with clearer reasons when something is refused (#46).
+- **Terrain prefetch fix** could slow distant terrain streaming at high altitude, which showed as water patches on the ground (#52). Its pause is now a real 1 ms, and a thread that is loading new terrain is no longer paused.
 - **Engine timer cache** deferred until a feature needs it, which may help stutter with every part off (#34, #47).
 - **Desktop Tobii pause** now works on Windows in any language.
 - **DCS_server and DCS_updater** count as DCS running before files in DCS's folder are changed. An open DCS_server no longer blocks Launch DCS.
