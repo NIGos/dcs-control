@@ -154,6 +154,7 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `leader_lead` | 0078 | 1 | kill switch |
 | `cadence_accountable` | 0079 | 1 | kill switch |
 | `release_offset_guard` | 0081 | 1 | kill switch |
+| `steady_2x_deadline` | 0138 | 1 | kill switch: a steady 2X slot with nothing queued 3/4 of a period after its wait re-presents the last real frame (412); not yet flown |
 | `cockpit_parallax_limit` | 0034 | built in | tuning value, never exposed |
 | `late_frame_skip` | 0006 (off since 0009) | 0 | unshipped experiment: the late-skip path is permanently off, kept alive by its tests |
 | `foveated_uncovered_alpha` | 0080 | 0 | unshipped experiment |

@@ -1,0 +1,37 @@
+The 1X idle / pause / close scenarios given 0134's work (DCS Control, 2026-11-29). Baseline failures (idle / beside 14
+busy loops at BelowNormal, 10 runs each): xrfg_layer_adaptive_cadence_pause 2 / 10, _close 0 /
+3 ("missing 408": 1X already left when the session closed), _jitter, _idle and _reidle 0 / 0. Each failure: 1X left on
+the measured work (adaptive_switch result=10, p90 15-16 ms at 1X) before the scenario's own stretch, or, under the load,
+on missed slots. Test application only: dcs-cadence-idle, -reidle, -pause and -close are given the idle machine's work
+(XRFG_TEST_CADENCE_WORK_US=1500,3500), as exit and stall are since 0134; missed slots, the idle detection and the 408s
+stay measured. After: 50 of 50 idle (jitter included, unchanged), and under the load idle, reidle, close and jitter 40
+of 40 - pause 0 of 10: its frames at 1X are 58 a second under the load (the application waits for its queue before
+each capture), and 1X is left on the missed slots.
+Not done here: the wait before a capture, which dcs-cadence-exit has not had since 0134, is kept. Without it pause held
+1X under the load but failed 2 of 10 otherwise, and idle 2 / reidle 4 of 10 began to fail: with the application not
+waiting for its queue the layer lost captures under the load (generation_prepare result=5, missing_capture, 241
+records in 50 runs, none with the wait), each followed by a continuity reset that clears the 1X hold's copy, so the 1X
+deadline had nothing to re-present for the stall or idle right after it (no 407, no 408). That is the layer's own
+behaviour with an application that does not wait for its queue (as DCS does not), and is reported, not hidden.
+jitter is left as it is: its stretch is paced by its own limiter and judges hand-overs against measured work.
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index 8236d7d..aeae007 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -4123,8 +4123,15 @@ int call_chain_main(int argc, char** argv) {
+         // primes is the layer's own.
+         // DCS Control (0135): XRFG_TEST_MEASURED_WORK=1: no work given, the
+         // measured work as before 0134 (by hand only; not for _left).
++        // DCS Control (0139): and the scenarios that hold 1X for a second
++        // before their own stretch (idle, reidle, pause, close): the measured
++        // work at 1X left it on the work at the end of its first second
++        // (2026-11-29: pause 2 of 10 idle, close 3 of 10 beside CPU load).
++        // Beside the load pause still misses slots at 1X (its application
++        // waits for its queue before each capture; see 0139's header).
+         if (GetEnvironmentVariableA("XRFG_TEST_MEASURED_WORK", nullptr, 0) == 0 &&
+-            (g_cadence_stall_mode || g_cadence_exit_mode)) {
++            (g_cadence_stall_mode || g_cadence_exit_mode || g_cadence_idle_mode ||
++             g_cadence_61_mode)) {
+             SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "1500,3500");
+         }
+         if (g_cadence_stall_left_mode) { // DCS Control (0135)
