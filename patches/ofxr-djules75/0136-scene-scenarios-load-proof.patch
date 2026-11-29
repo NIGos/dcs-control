@@ -1,0 +1,89 @@
+The 3X and adaptive scene-change scenarios beside CPU load (DCS Control, 2026-11-29; the flaky-test round of the 0.7.3
+candidate). xrfg_layer_scene_change_triple failed 1 of 10 idle and 8 of 10 beside 14 busy loops at BelowNormal (0134's
+load), xrfg_layer_scene_change_adaptive 3 of 10 and 7 of 10. Test application only; the layer is not touched.
+- dcs-adaptive-scenes ("The scene change was not in 2X", or the call chain's final multiplier 3): its light 2X (4 ms)
+  went to 3X before the stall on missed slots (adaptive_switch result=3, p90 work 11-15 ms, well inside 2X's budget).
+  The slots were the test application's own: a thread made per frame for its xrWaitFrame waits for the loader lock as
+  it starts and ends (0004, 0059, 0134). Every dcs-*-scenes scenario now uses the persistent wait thread
+  (g_persistent_wait_mode, which 0134 gave dcs-triple-shrink only): 5 of 5 passed under the load with this alone.
+- dcs-triple-scenes ("Not every slot fresh in the light scene after the load": first synthetics handed over late in
+  the last seconds, now and then a slot re-presented): after the scene change the deeper pipeline is back at one
+  slot, where the light frames' first synthetics are written 1.5-3 ms before their hand-over once the 3X release
+  delay has settled (idle as well: the tuner keeps that margin). The test application waited for its queue before
+  each capture and after each frame; on WARP that is the layer's own work on the queue too, and beside the load it
+  pushed the frames past the slot their first synthetic needed: windows of 30 with 3-18 written after their
+  hand-over, 1-2 a second handed over late. Its light phases now wait for neither, as DCS does not and as 0073 /
+  0134 already did for the light application at 1X (the heavy phase never waited). With it, under the load, the
+  tail's windows look as they do idle (0 written late, the same depth events: a second slot only in the heavy phase,
+  where before the load took one in the first light phase already).
+Everything both scenarios check is unchanged.
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index fda265f..703c845 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -412,6 +412,14 @@ bool g_scenes_adaptive = false;
+ // slots back one by one. The light tail must still show every slot fresh
+ // and nothing out of order; layer_triple_shrink.cmake checks the 404s.
+ bool g_scenes_shrink = false;
++// DCS Control (0136): dcs-triple-scenes' application does not wait for its
++// queue, before a capture or after a frame, as DCS does not (0073's light
++// application at 1X; the heavy phase never did). On WARP those waits are the
++// layer's own work on the queue as well: beside CPU load (and now and then
++// idle) they put the light tail's frames past the slot their first synthetic
++// needed, at the one depth slot the scene change leaves - first synthetics
++// handed over late, which the tail's check counts.
++bool g_scenes_triple_light = false;
+ int g_late_gpu_ms = 0;
+ // dcs-presenter-stall (DCS Control, 0029): dcs-triple-deep's shape, then the
+ // runtime's xrWaitFrame on the presenter thread stalls once for
+@@ -4033,6 +4041,8 @@ int call_chain_main(int argc, char** argv) {
+             argc == 4 && std::strcmp(argv[3], "dcs-adaptive-scenes") == 0;
+         g_scenes_shrink =
+             argc == 4 && std::strcmp(argv[3], "dcs-triple-shrink") == 0;
++        g_scenes_triple_light = // DCS Control (0136)
++            argc == 4 && std::strcmp(argv[3], "dcs-triple-scenes") == 0;
+         g_scenes_mode = g_scenes_adaptive || g_scenes_shrink ||
+             (argc == 4 && std::strcmp(argv[3], "dcs-triple-scenes") == 0);
+         // DCS Control (0029).
+@@ -5188,7 +5198,7 @@ int call_chain_main(int argc, char** argv) {
+         // CPU-bound work (2026-11-29) it held the frames at 1X to 70 a second
+         // - slots missed, 1X left before the scenario's own exit in 5 runs of
+         // 10. Without it: 94 a second, none missed.
+-        const bool idle = g_two_layer_light ||
++        const bool idle = g_two_layer_light || g_scenes_triple_light || // 0136
+             (g_cadence_exit_mode && g_cadence_one_light) || wait_for_queue_idle();
+         g_two_layer_idle_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now() - idle_started).count(), std::memory_order_relaxed);
+@@ -5793,8 +5803,12 @@ int call_chain_main(int argc, char** argv) {
+         // 62 application frames in the 1.1 s 1X was held, every slot it
+         // missed its own) and gave dcs-triple-shrink's light frames slots
+         // re-presented and first synthetics late; with one thread neither.
++        // DCS Control (0136): and every dcs-*-scenes scenario, not only
++        // the shrink: the same loader lock gave dcs-adaptive-scenes' light
++        // 2X missed slots that took it to 3X before its stall, idle as well
++        // as beside CPU load (see also g_scenes_triple_light).
+         g_persistent_wait_mode = g_throughput_mode || g_cadence_jitter_shape ||
+-            g_two_layer_mode || g_cadence_exit_mode || g_scenes_shrink;
++            g_two_layer_mode || g_cadence_exit_mode || g_scenes_mode;
+         if (g_persistent_wait_mode) {
+             g_persistent_wait_thread = std::make_unique<PersistentWaitThread>();
+         }
+@@ -5924,7 +5938,8 @@ int call_chain_main(int argc, char** argv) {
+                         // longer than the fake runtime's 10 ms period, so an
+                         // application that waited for them here could not hold
+                         // 1X at all (xrEndFrame 20 ms against 12 ms with one).
+-                        (g_cadence_one_light || g_two_layer_mode || wait_for_queue_idle()); // 0073
++                        (g_cadence_one_light || g_two_layer_mode || g_scenes_triple_light || // 0073, 0136
++                         wait_for_queue_idle());
+                 }
+             } else {
+                 ok = XR_SUCCEEDED(begin_frame(session, &frame_begin_info)) &&
+@@ -6753,7 +6768,7 @@ int call_chain_main(int argc, char** argv) {
+         }
+         const std::size_t c59_to_mark = scene_mark();
+         g_cadence_time_ends = false;
+-        if (g_cadence_jitter_shape || g_cadence_exit_mode || g_scenes_shrink || // 0134
++        if (g_cadence_jitter_shape || g_cadence_exit_mode || g_scenes_mode || // 0134, 0136
+             (g_two_layer_mode && g_persistent_wait_thread)) {
+             sequence_succeeded = sequence_succeeded && wait_for_queue_idle();
+             g_persistent_wait_thread.reset();
