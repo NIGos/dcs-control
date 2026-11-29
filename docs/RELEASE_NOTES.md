@@ -51,6 +51,7 @@
 - **The diagnostic package** hides your Windows account ID, no longer hides today's date as a "serial number", and reads Windows events on Windows in any language.
 - **Uninstall** also removes the ProgramData layer folder.
 - **Frame generation** keeps showing frames when it leaves 1X while a frame is still being prepared. Before, the headset could get no new frame for up to about 150 ms in that moment.
+- **Frame generation at 2X** keeps the headset fed when DCS is late with a frame: the last frame is shown again instead of no new frame for up to about 150 ms.
 
 # 0.7.2 preview
 
