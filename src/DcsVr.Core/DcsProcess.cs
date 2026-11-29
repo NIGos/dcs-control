@@ -7,6 +7,9 @@ namespace DcsVr.Core;
 /// <param name="SessionId">Its Windows session; -1 when unknown (counted as this session's).</param>
 public sealed record RunningDcs(int Pid, string? ImagePath, int SessionId = -1);
 
+/// <summary>A running DCS_updater.exe or DCS_server.exe (<see cref="DcsProcess.BinHelperNames"/>): Name without ".exe".</summary>
+public sealed record RunningDcsHelper(int Pid, string Name, string? ImagePath);
+
 /// <summary>Crashed: DCS shows its own crash window in place of the game window (it answers Windows, so it is not NotResponding).</summary>
 public enum DcsHealth { NotRunning, Healthy, NoWindow, NotResponding, Crashed }
 
@@ -304,6 +307,43 @@ public static class DcsProcess
             try { return process.Threads.Count == 0; }
             catch (Exception f) when (f is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { return false; }
         }
+    }
+
+    /// <summary>DCS's other programs in its bin folder: the updater (also a repair) and the dedicated server. They hold
+    /// files of that bin folder open, or are about to replace them, so writing there waits for them as for DCS.exe. Not
+    /// "DCS running" anywhere else: End DCS never ends them, and they have no game window to judge.</summary>
+    public static readonly IReadOnlyList<string> BinHelperNames = ["DCS_updater", "DCS_server"];
+
+    /// <summary>The running <see cref="BinHelperNames"/> programs (not exited), with their image path when it can be
+    /// read. Replaceable for tests, like <see cref="Provider"/>.</summary>
+    public static Func<IReadOnlyList<RunningDcsHelper>> HelperProvider { get; set; } = ReadHelpers;
+    public static IReadOnlyList<RunningDcsHelper> RunningHelpers() => HelperProvider();
+
+    /// <summary>What to tell the pilot when <paramref name="helper"/> keeps a write to DCS's bin folder from going ahead.</summary>
+    public static string HelperMessage(RunningDcsHelper helper) =>
+        helper.Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase)
+            ? "DCS_updater.exe is running: DCS is being updated or repaired. Let it finish, then try again."
+            : $"{helper.Name}.exe (DCS's dedicated server) is running. Close it, then try again.";
+
+    private static IReadOnlyList<RunningDcsHelper> ReadHelpers()
+    {
+        var found = new List<RunningDcsHelper>();
+        foreach (var name in BinHelperNames)
+        {
+            Process[] processes;
+            try { processes = Process.GetProcessesByName(name); }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { continue; }
+            foreach (var process in processes)
+                using (process)
+                {
+                    if (HasExited(process)) continue;
+                    string? image = null;
+                    try { image = SystemPaths.ProcessImagePath(process.Id); }
+                    catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException) { }
+                    found.Add(new(process.Id, name, image));
+                }
+        }
+        return found;
     }
 
     private static IReadOnlyList<IDcsProcessEntry> ListSystem()

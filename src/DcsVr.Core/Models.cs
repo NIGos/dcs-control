@@ -257,7 +257,9 @@ public sealed record VrProfile
     /// frame generation, more with it (it waits for the next rendered frame), most in 3X. With the saccade tail (no frame
     /// generation only) 40 ms: flown in GitHub PR #26 on a Crystal Super at 72 FPS, 25 ms still showed the periphery at
     /// landings; tracker + one rendered frame + compositor is about 30-45 ms. With frame generation the values flown with
-    /// it, with or without the tail: they are the latency, which the tail does not change.</summary>
+    /// it, with or without the tail: they are the latency, which the tail does not change.
+    /// The same at every refresh rate on purpose: how the lead should depend on it is unmeasured (only part of the
+    /// latency is frame periods, and 40 ms was flown at 72 FPS). Measure saccade landings at 72 and 120 Hz first.</summary>
     public int QuadSaccadeLeadMs => FrameGen == FrameGeneration.Off ? (UsesQuadSaccadeTail ? 40 : 25) : FrameGenFactor == 2 ? 55 : 85;
     /// <summary>Eye-tracked bundled Quad Views with <see cref="QuadSaccadeLead"/>: the focus area
     /// stays ahead of the eyes until they land (dcsvr_saccade_tail; native/quadviews/dcsvr_gaze.h). The lead's saccade

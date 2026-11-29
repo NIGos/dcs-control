@@ -409,12 +409,24 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// Saved Games DCS folders (the known folder, which may be redirected, and the default location), or in the
     /// app's managed folder under %LOCALAPPDATA%. Paths are compared in canonical form, so junctions, symbolic
     /// links, 8.3 names and moved installs are seen through. Without paths, or when a running DCS's location can't be
-    /// read, any DCS blocks.</summary>
-    public static void EnsureDcsClosed(IEnumerable<string>? paths = null, string? managedRoot = null)
+    /// read, any DCS blocks. <paramref name="binHelpers"/>: DCS_updater.exe and DCS_server.exe of the same install
+    /// block too (writes to its bin folder).</summary>
+    public static void EnsureDcsClosed(IEnumerable<string>? paths = null, string? managedRoot = null, bool binHelpers = true)
     {
         var running = DcsProcess.Running();
-        if (running.Count == 0) return;
+        var helpers = binHelpers ? DcsProcess.RunningHelpers() : [];
+        if (running.Count == 0 && helpers.Count == 0) return;
         var targets = paths?.Where(p => !string.IsNullOrEmpty(p)).Select(SystemPaths.Canonical).ToArray();
+        // DCS_updater.exe or DCS_server.exe of the same install: its files (bin) are in use or about to change.
+        foreach (var helper in helpers)
+        {
+            string? install = null;
+            try { if (helper.ImagePath is { } image) install = Path.GetDirectoryName(Path.GetDirectoryName(SystemPaths.Canonical(image))); }
+            catch (Exception e) when (e is ArgumentException or IOException) { }
+            if (targets is null || install is null || targets.Any(t => SystemPaths.IsUnderOrSame(t, install)))
+                throw new InvalidOperationException(DcsProcess.HelperMessage(helper));
+        }
+        if (running.Count == 0) return;
         var savedGames = SystemPaths.SavedGamesCandidates();
         var managed = managedRoot ?? Path.Combine(DefaultStateRoot, "managed");
         foreach (var dcs in running)
@@ -462,6 +474,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // With the flight log on, the smooth cursor also leaves diagnostic captures next to it at each start.
         LastFlight.PruneCursorCaptures(Path.Combine(ManagedRoot, "profiles"));
         var process = Process.Start(start) ?? throw new IOException("DCS could not be launched.");
+        if (start.ArgumentList.Count > 0) Originals.AppendLog("DCS started with " + string.Join(' ', start.ArgumentList) + " (its Saved Games folder).");
         TryStartCpuBoost(process.Id);
         return process;
     }
@@ -1111,7 +1124,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     {
         using var hashes = Hashing.Scope();
         var current = Originals.Read() is { State: "applied", Current: { } applied } ? applied : null;
-        EnsureDcsClosed(current?.Entries.Select(e => e.Path), ManagedRoot);
+        // Launching writes nothing: a DCS_server.exe of this install may run next to the DCS it starts.
+        EnsureDcsClosed(current?.Entries.Select(e => e.Path), ManagedRoot, binHelpers: false);
         if (current is null) throw new InvalidOperationException("No profile is applied. Launch DCS from DCS Control to apply one.");
         // DCS is closed: a 3D audio kill-switch flag the module never took would start this session switched off.
         foreach (var module in current.Entries.Where(e => Path.GetFileName(e.Path).Equals("DcsQvCull.dll", StringComparison.OrdinalIgnoreCase)))
@@ -1125,7 +1139,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         {
             if (!LaunchSafety.SteamRunning()) throw new InvalidOperationException("Start Steam before launching the Steam edition of DCS.");
         }
-        return BuildStartInfo(launch);
+        // The applied files tell which Saved Games folder this profile was written to (options.lua first).
+        return BuildStartInfo(launch, current.Entries.OrderBy(e => Path.GetFileName(e.Path).Equals("options.lua", StringComparison.OrdinalIgnoreCase) ? 0 : 1).Select(e => e.Path));
     }
 
     /// <summary>The applied profile shows the DCS launcher (its saved draft has <see cref="VrProfile.KeepDcsLauncher"/>).</summary>
@@ -1170,10 +1185,13 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return launch;
     }
 
-    public static ProcessStartInfo BuildStartInfo(LaunchConfiguration launch)
+    /// <param name="savedGamesPaths">The applied files; when they are in a Saved Games folder other than the one DCS uses
+    /// by default, DCS is told that folder with -w (<see cref="LaunchArguments"/>).</param>
+    public static ProcessStartInfo BuildStartInfo(LaunchConfiguration launch, IEnumerable<string?>? savedGamesPaths = null)
     {
         var start = new ProcessStartInfo(launch.Executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(launch.Executable)! };
         foreach (var value in launch.Environment) start.Environment[value.Key] = value.Value;
+        foreach (var argument in LaunchArguments.For(launch.Executable, savedGamesPaths ?? [])) start.ArgumentList.Add(argument);
         return start;
     }
     public void SaveProfile(VrProfile profile, string path) => AtomicFile.WriteText(path, JsonData.Serialize(profile));

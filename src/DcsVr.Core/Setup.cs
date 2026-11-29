@@ -28,6 +28,11 @@ public static class Readiness
         Add("game", File.Exists(inventory.DcsExecutable) && File.Exists(inventory.OptionsPath) ? CheckState.Pass : CheckState.Error,
             "DCS and Saved Games", "Select DCS.exe and the options.lua for the Saved Games profile you will use.", "paths");
         Add("closed", inventory.DcsRunning ? CheckState.Error : CheckState.Pass, "DCS is closed", "Close DCS before applying or restoring files.");
+        // DCS's updater or dedicated server from this install: its bin folder is in use (ControlService.EnsureDcsClosed).
+        // An update or repair must finish first; a dedicated server only stops writes, launching next to it still works.
+        foreach (var helper in DcsProcess.RunningHelpers().Where(h => SameInstall(h.ImagePath, inventory.DcsExecutable)))
+            Add("dcs-helper-" + helper.Name.ToLowerInvariant(), helper.Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase) ? CheckState.Error : CheckState.Warning,
+                helper.Name + ".exe", DcsProcess.HelperMessage(helper));
         try
         {
             if (inventory.DcsExecutable is { } exe && File.Exists(exe)) LaunchSafety.EnsureNotElevated(exe);
@@ -99,10 +104,11 @@ public static class Readiness
         // Turned on or off in Windows after the last launch: the applied launch does not have it yet.
         if (service.RegisteredLayerChange(inventory) is { } layersChanged)
             Add("layers-changed", inventory.DcsRunning ? CheckState.Warning : CheckState.Manual, "OpenXR layers changed", layersChanged);
+        // Other programs' layers by name (OtherLayers): known harmless ones get a short line, OpenXR Toolkit and motion
+        // compensation their own, any other the general warning. None is turned off here.
         var foreign = inventory.Layers.Where(l => l.Enabled && !GazeBridge.IsManaged(l, profile) && !VectorXr.Is(l)
-            && !(handsMoved && string.Equals(l.Name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase))).Select(l => l.Name ?? Path.GetFileName(l.ManifestPath)).ToArray();
-        if (foreign.Length > 0 && !profile.Desktop)
-            Add("implicit-layers", CheckState.Warning, "Other VR add-ons (OpenXR layers)", "Other OpenXR add-ons are installed: " + string.Join(", ", foreign) + ". They load before this profile's add-ons and can change the image, eye tracking or frame timing. If something looks wrong, turn them off (for example with OpenXR API Layers GUI).");
+            && !(handsMoved && string.Equals(l.Name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
+        checks.AddRange(OtherLayers.Checks(profile, foreign));
         var manifest = HeadsetRoute.Manifest(profile, inventory);
         if (!profile.Desktop) try
         {
@@ -125,6 +131,8 @@ public static class Readiness
         if (profile.FrameGen == FrameGeneration.Nvidia)
             Add("optical-flow-driver", NativeBinary.IsX64(Path.Combine(Environment.SystemDirectory, "nvofapi64.dll")) ? CheckState.Pass : CheckState.Error,
                 "NVIDIA optical-flow driver", "NVIDIA Optical Flow frame generation needs NVIDIA's optical-flow driver, part of the NVIDIA graphics driver for RTX cards. Update the NVIDIA driver, or choose FidelityFX on the Frame generation page: it runs on any graphics card.", "nvidia");
+        // Frame generation and DLSS 5 on a card with 16 GB or less (VramAdvice): said plainly, with the lighter choice.
+        if (VramAdvice.Check(profile, GpuInfo.DcsAdapter) is { } vram) checks.Add(vram);
         if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop)
         {
             var driver = inventory.Drivers.FirstOrDefault(d => d.Name.Contains("customheadset", StringComparison.OrdinalIgnoreCase));
@@ -168,6 +176,18 @@ public static class Readiness
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or JsonException)
         { Add("deployment", CheckState.Error, "Files and components", e.Message); }
         return new(DateTimeOffset.UtcNow, profile.Id, checks);
+    }
+
+    /// <summary>Both programs run from the same DCS install (the folder above bin); an unknown path counts as the same.</summary>
+    internal static bool SameInstall(string? image, string? dcsExecutable)
+    {
+        if (image is null || dcsExecutable is null) return true;
+        try
+        {
+            string? Install(string exe) => Path.GetDirectoryName(Path.GetDirectoryName(SystemPaths.Canonical(exe)));
+            return string.Equals(Install(image), Install(dcsExecutable), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is ArgumentException or IOException) { return true; }
     }
 
     /// <summary>The dxgi.dll the profile's loader would set aside or chain (<paramref name="dxgi"/>) and ReShade or

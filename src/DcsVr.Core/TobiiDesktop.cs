@@ -77,14 +77,47 @@ public static class TobiiDesktop
         return errors;
     }
 
-    /// <summary>The service's state as sc.exe reports it ("RUNNING", "STOPPED", …); null when it cannot be queried.</summary>
-    public static string? State(string service)
+    /// <summary>The service's state ("RUNNING", "STOPPED", …, the names sc.exe prints); null when it cannot be queried.
+    /// Read from the Service Control Manager (QueryServiceStatusEx), not from sc.exe's text, which Windows translates
+    /// ("ÉTAT", "ESTADO"): on a French or Spanish Windows that parse found nothing, so Pause stopped nothing (C1).</summary>
+    public static string? State(string service) => QueryState(service) is { } state ? StateName(state) : null;
+
+    /// <summary>sc.exe's name for a SERVICE_STATUS dwCurrentState value; null for an unknown one.</summary>
+    internal static string? StateName(uint state) => state switch
     {
-        var (exit, output) = Sc("query", service);
-        if (exit != 0) return null;
-        var line = output.Split('\n').FirstOrDefault(l => l.TrimStart().StartsWith("STATE", StringComparison.OrdinalIgnoreCase));
-        return line?.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(3);
+        1 => "STOPPED", 2 => "START_PENDING", 3 => "STOP_PENDING", 4 => "RUNNING",
+        5 => "CONTINUE_PENDING", 6 => "PAUSE_PENDING", 7 => "PAUSED", _ => null
+    };
+
+    /// <summary>dwCurrentState of <paramref name="service"/>, with query rights only (no administrator rights needed).</summary>
+    private static uint? QueryState(string service)
+    {
+        var manager = OpenSCManagerW(null, null, ScManagerConnect);
+        if (manager == IntPtr.Zero) return null;
+        try
+        {
+            var handle = OpenServiceW(manager, service, ServiceQueryStatus);
+            if (handle == IntPtr.Zero) return null;
+            try
+            {
+                var buffer = new byte[36]; // SERVICE_STATUS_PROCESS: nine DWORDs
+                if (!QueryServiceStatusEx(handle, ScStatusProcessInfo, buffer, (uint)buffer.Length, out _)) return null;
+                return BitConverter.ToUInt32(buffer, 4); // dwServiceType @0, dwCurrentState @4
+            }
+            finally { CloseServiceHandle(handle); }
+        }
+        finally { CloseServiceHandle(manager); }
     }
+
+    private const uint ScManagerConnect = 0x0001, ServiceQueryStatus = 0x0004, ScStatusProcessInfo = 0;
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr OpenSCManagerW(string? machine, string? database, uint access);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr OpenServiceW(IntPtr manager, string service, uint access);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatusEx(IntPtr service, uint level, byte[] buffer, uint size, out uint needed);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CloseServiceHandle(IntPtr handle);
 
     private static (bool Ok, string Message) Control(string verb, string service, string target, bool wait = true)
     {

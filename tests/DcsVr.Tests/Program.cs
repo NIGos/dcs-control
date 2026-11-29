@@ -47,6 +47,7 @@ NvidiaSettings.MfaaForDcs = () => new(false, false);
 NvidiaSettings.DlssPresetForDcs = () => null; // no forced DLSS preset, whatever the build machine's NVIDIA App sets
 LaunchSafety.CurrentJob = () => default; // never the job object the test runner itself may run in
 DcsProcess.Provider = () => []; // never a DCS running on the build machine; the refusal tests set a fake one
+DcsProcess.HelperProvider = () => []; // nor its DCS_updater or DCS_server (HardwareTests set fake ones)
 // The diagnostic package reads Windows events, running programs, OpenXR layers and XR_* variables: never the build machine's.
 Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
 // A test that cannot run here calls Skip(reason) and returns: it is listed with its reason at the end of the run.
@@ -58,6 +59,8 @@ void Require(bool value, string message = "Assertion failed") { if (!value) thro
 DcsVr.Tests.HrtfTests.Register(Test, Require, workspace);
 // SOFA import: the reader, the hrtf-convert command and the generic set (SofaTests.cs).
 DcsVr.Tests.SofaTests.Register(Test, Require, Skip, workspace, root);
+// Hardware and compatibility: video memory, other OpenXR layers, -w, hybrid CPUs, eye lead, Tobii, DCS helpers (HardwareTests.cs).
+DcsVr.Tests.HardwareTests.Register(Test, Require, root, workspace);
 void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
 string DeferredOfxr = Path.Combine(workspace, "artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll");
 string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }
