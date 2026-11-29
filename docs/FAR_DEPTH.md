@@ -18,8 +18,8 @@ without those copies, Quad Views composes exactly as without Far depth and its s
 
 MSAA is not supported. With DCS's Anti-aliasing on MSAA (options.lua `graphics.AA = "MSAA"`, `graphics.MSAA` above 0)
 the depth target is multisampled, so the engine copies and pushes nothing (DcsQvCull.log: `far depth: skipped: ...
-MSAA n`, copies 0, pushes 0) and the panel stays on "waiting for engine" (GitHub #53). Checks warns about it
-(`far-depth-msaa`); the panel has no separate "MSAA" state.
+MSAA n`, copies 0). Since GitHub #53 the engine pushes an MSAA notice instead (duty 5), the panel shows "Far depth:
+off with MSAA", the engine logs `far depth: off, DCS uses MSAA` once, and Checks warns (`dcs-msaa`).
 
 ## 1. The curve
 
@@ -314,7 +314,10 @@ the flags, the Quad Views exports and the rejection codes.
    so no latch points at a copy with newer bytes.
 5. Never push a view whose identity is uncertain: no learned CopyToHMDPass ordinal, a MatchFov mismatch, a missed arm,
    the size-rank fallback, or MSAA. Not pushing skips the frame for both eyes: Quad Views bridges up to 2 such frames
-   with its held fields, so an occasional skip does not show.
+   with its held fields, so an occasional skip does not show. MSAA depth (GitHub #53) is not copied either, but the
+   view is pushed as a notice: `sampleCount` DCS's (> 1), `texture` DCS's own depth. Quad Views answers 4 (MSAA)
+   from `sampleCount` before it reads, holds or AddRefs anything, and sets bit 6 of its extended status until the next
+   accepted focus push (or the session end).
 6. On uninstall or device change, optionally call `DcsVr_QuadViewsDepthRelease(generation)` (it drops the textures of
    that generation), release only your own references, and change `generation`. Quad Views' references keep the
    textures alive.
@@ -387,6 +390,8 @@ the last skip reason (`DisparitySkip`: 1 off, 2 depth, 3 gain), bits 24-31 an up
 
 - **on**: bit 0 with bit 2 or 3 (the gain may still be climbing: bits 8-15);
 - **waiting for engine**: bit 0 without bits 2 and 3;
+- **off with MSAA**: the same, with bit 6 of `DcsVr_QuadViewsDisparityStatus2` (the engine reports MSAA depth,
+  `dcsvr::DepthMsaaReported`; OFXR patch 0135);
 - **off**: bit 0 clear (also 0 before the first frame, when disabled, and after the session).
 
 ## 6. Not done yet

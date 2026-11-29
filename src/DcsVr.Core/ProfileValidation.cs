@@ -453,10 +453,12 @@ public static class ProfileValidation
             var dlss = DcsUsesDlss(profile, inventory);
             if (profile.UsesPeripheryDlssPreset && dlss == false)
                 issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, "Periphery DLSS preset only works when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
-            // Far depth copies DCS's depth only without MSAA: with it the engine skips every view and the headset panel
-            // stays on "waiting for engine" (GitHub #53).
-            if (profile.UsesFarDepth && DcsUsesMsaa(inventory) == true)
-                issues.Add(new("far-depth-msaa", IssueSeverity.Warning, "Far depth doesn't work with MSAA. In DCS, set Anti-aliasing to DLAA, DLSS or off."));
+            // DCS's MSAA (GitHub #53): one warning for every part of this profile it stops or changes (MsaaWarning).
+            if (DcsUsesMsaa(inventory) == true && MsaaWarning(profile) is { } msaa)
+                issues.Add(new("dcs-msaa", IssueSeverity.Warning, msaa));
+            // DCS's mirrors every other frame (GitHub #55): generated frames repeat them, so they step.
+            if (!profile.Desktop && profile.FrameGen != FrameGeneration.Off && DcsMirrorsEveryOtherFrame(inventory))
+                issues.Add(new("dcs-mirrors-fg", IssueSeverity.Info, "DCS updates the mirrors every other frame, so with frame generation they look choppy. In DCS, turn on Mirrors every frame."));
             // Read only: the preset the NVIDIA App forces on DCS, worth knowing at Quad Views sizes. Shown only while DCS
             // uses DLSS in VR and the driver forces a preset; the app never changes NVIDIA settings.
             if (!profile.Desktop && dlss == true && NvidiaSettings.DlssPresetForDcs() is { Forced: true } forced)
@@ -481,6 +483,34 @@ public static class ProfileValidation
         if (Value(inventory, "graphics.AA") is { } aa) return aa.Equals("MSAA", StringComparison.OrdinalIgnoreCase) && samples > 0;
         return samples is null ? null : samples > 0;
     }
+
+    /// <summary>What DCS's MSAA does to this profile, in one warning; null when nothing it uses is affected. With MSAA the
+    /// engine module gets multisampled depth and HDR targets: Far depth copies no depth (far_depth.h), the tone-map swap
+    /// that carries the color modes, Eye-focus blur and G vision is refused (color_pass.h CheckBound), and Depth boost's
+    /// lighting pass is drawn once from the true eye instead of split at the cockpit (cockpit_ipd.h phase 2).</summary>
+    public static string? MsaaWarning(VrProfile profile)
+    {
+        var off = new List<string>();
+        if (profile.UsesFarDepth) off.Add("Far depth");
+        if (profile.UsesColorMode) off.Add(off.Count == 0 ? "Color modes" : "color modes");
+        if (profile.UsesGazeDof) off.Add("Eye-focus blur");
+        if (profile.UsesGVision) off.Add("G vision");
+        var text = "";
+        if (off.Count > 0)
+        {
+            var names = off.Count == 1 ? off[0] : string.Join(", ", off.Take(off.Count - 1)) + " and " + off[^1];
+            text = names + (off.Count == 1 && off[0] != "Color modes" ? " doesn't" : " don't") + " work with MSAA. ";
+        }
+        if (profile.UsesDepthBoost)
+            text += "With MSAA, Depth boost lights the world outside from your real eye position, so its shading can be slightly off. ";
+        return text.Length == 0 ? null : text + "In DCS, set Anti-aliasing to DLAA, DLSS or off.";
+    }
+
+    /// <summary>DCS draws the cockpit mirrors every other frame: options.lua's views.cockpit.mirrors true with
+    /// views.cockpit.mirrorsEveryFrame false. False when either is missing.</summary>
+    public static bool DcsMirrorsEveryOtherFrame(InventorySnapshot inventory) =>
+        inventory.DcsSettings.GetValueOrDefault("views.cockpit.mirrors")?.Trim() == "true"
+        && inventory.DcsSettings.GetValueOrDefault("views.cockpit.mirrorsEveryFrame")?.Trim() == "false";
 
     /// <summary>The Checks note for a DLSS preset the NVIDIA App forces on DCS.</summary>
     public static string DlssPresetNote(VrProfile profile, DlssPresetSetting forced)

@@ -3999,6 +3999,14 @@ void FarCapture(const Run& r, int idx, bool seaEnd) {
   }
   if (r.variant == 2 || r.variant == 3) {
     fdexport::g_skipMsaa++;
+    // GitHub #53: nothing is copied, but Quad Views is told why (a notice push its panel shows as "off with MSAA").
+    ID3D11Texture2D* t = nullptr;
+    if (r.tex && SUCCEEDED(r.tex->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t))) && t) {
+      D3D11_TEXTURE2D_DESC td{};
+      t->GetDesc(&td);
+      fdexport::PushMsaaNotice(idx, t, td);
+      t->Release();  // the DSV keeps it alive; Quad Views holds no reference to it
+    }
     return;
   }
   if (r.variant < 0 || !fdexport::FormatOk(r.rawFmt) || !r.tex) {
@@ -6713,10 +6721,10 @@ void FarLogStats() {
       u(fdexport::g_frames), u(fdexport::g_wantedFrames), fdexport::g_lastMask.load(), u(fdexport::g_copies), u(fdexport::g_afterWater), u(fdexport::g_fallback),
       u(fdexport::g_pushes), u(fdexport::g_accepted), u(fdexport::g_rejected[0]), u(fdexport::g_rejected[2]), u(fdexport::g_rejected[3]), u(fdexport::g_rejected[4]),
       u(fdexport::g_rejected[5]), u(fdexport::g_rejected[6]), u(fdexport::g_rejected[7]), u(fdexport::g_noLayer), u(fdexport::g_noExport), u(fdexport::g_badApi));
-  Log("far depth: skipped: no CPU projection %llu, arm missed %llu, identity %llu, FOV mismatch %llu, MSAA %llu, "
-      "format %llu; cPerView uploads seen %llu; textures created %llu, released %llu (layer release calls %llu), "
+  Log("far depth: skipped: no CPU projection %llu, arm missed %llu, identity %llu, FOV mismatch %llu, MSAA %llu "
+      "(notices pushed %llu), format %llu; cPerView uploads seen %llu; textures created %llu, released %llu (layer release calls %llu), "
       "generation %u, %d slot(s); state checks %llu, differences %llu; render thread %.1f us avg / %.1f max per view",
-      u(fdexport::g_skipNoProj), u(fdexport::g_skipArm), u(fdexport::g_skipIdentity), u(fdexport::g_skipMismatch), u(fdexport::g_skipMsaa), u(fdexport::g_skipFormat),
+      u(fdexport::g_skipNoProj), u(fdexport::g_skipArm), u(fdexport::g_skipIdentity), u(fdexport::g_skipMismatch), u(fdexport::g_skipMsaa), u(fdexport::g_msaaNotices), u(fdexport::g_skipFormat),
       u(fdexport::g_uploadsSeen), u(fdexport::g_texCreates), u(fdexport::g_releases), u(fdexport::g_releaseCalls), fdexport::g_gen, fdexport::g_slots.load(), u(fdexport::g_stateChecks),
       u(fdexport::g_stateDiffs), avg, mx);
   // 0.7 fardepth: copies remade only where they no longer fit, never without a flight frame (far_depth.h RemakeRing).

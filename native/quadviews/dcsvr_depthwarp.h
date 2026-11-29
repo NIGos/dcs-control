@@ -843,17 +843,24 @@ inline std::atomic<uint32_t>& DisparityStatus() {
 
 // The extended panel status (DcsVr_QuadViewsDisparityStatus2), 64 bits: bit 0 on (enabled and not switched off by the
 // key), bit 1 enabled in the settings, bit 2 the engine's depth valid this frame, bit 3 a held field bridged it, bit 4
-// switched off by the key, bit 5 the overlay coverage ran this frame, bits 8-15 the gain x 100, bits 16-31 frames warped
-// in the last second, bits 32-39 the coverage share in % (255 unknown), bits 40-47 frames held in the last second,
-// bits 48-55 an update counter.
+// switched off by the key, bit 5 the overlay coverage ran this frame, bit 6 the engine reports MSAA depth (GitHub #53:
+// a focus view's push refused for MSAA since the last accepted one, DepthMsaaReported; Far depth cannot run), bits 8-15
+// the gain x 100, bits 16-31 frames warped in the last second, bits 32-39 the coverage share in % (255 unknown), bits
+// 40-47 frames held in the last second, bits 48-55 an update counter.
 struct DisparityStatusWord {
-    bool on{false}, enabled{false}, depthValid{false}, held{false}, offByKey{false}, coverage{false};
+    bool on{false}, enabled{false}, depthValid{false}, held{false}, offByKey{false}, coverage{false}, msaa{false};
     float gain{0.f};
     uint32_t warpedPerSecond{0}, heldPerSecond{0}, coveragePercent{255};
 };
+// GitHub #53: set by DepthImport::Push when a focus view comes with MSAA depth (the engine's notice), cleared by an
+// accepted focus push and at the session end. Read into bit 6 of the extended status.
+inline std::atomic<bool>& DepthMsaaReported() {
+    static std::atomic<bool> msaa{false};
+    return msaa;
+}
 inline uint64_t PackDisparityStatus2(const DisparityStatusWord& w, uint32_t counter) {
     return uint64_t(w.on) | uint64_t(w.enabled) << 1 | uint64_t(w.depthValid) << 2 | uint64_t(w.held) << 3 | uint64_t(w.offByKey) << 4 |
-           uint64_t(w.coverage) << 5 | uint64_t(std::lround(std::clamp(w.gain, 0.f, 1.f) * 100.f)) << 8 |
+           uint64_t(w.coverage) << 5 | uint64_t(w.msaa) << 6 | uint64_t(std::lround(std::clamp(w.gain, 0.f, 1.f) * 100.f)) << 8 |
            uint64_t(std::min(w.warpedPerSecond, 0xFFFFu)) << 16 | uint64_t(std::min(w.coveragePercent, 255u)) << 32 |
            uint64_t(std::min(w.heldPerSecond, 255u)) << 40 | uint64_t(counter & 0xFFu) << 48;
 }
@@ -861,8 +868,9 @@ inline std::atomic<uint64_t>& DisparityStatus2() {
     static std::atomic<uint64_t> status{0};
     return status;
 }
-inline void PublishDisparityStatus2(const DisparityStatusWord& w) {
+inline void PublishDisparityStatus2(DisparityStatusWord w) {
     static uint32_t counter = 0;
+    w.msaa = w.msaa || DepthMsaaReported().load(std::memory_order_relaxed);
     DisparityStatus2().store(PackDisparityStatus2(w, ++counter), std::memory_order_relaxed);
 }
 

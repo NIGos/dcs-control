@@ -6703,7 +6703,7 @@ Test("Checks warn that Far depth does not work while DCS uses MSAA (GitHub #53)"
             if (lua.Get(key.Split('.')) is { } raw) settings[key] = raw;
         return new() { OptionsPath = @"C:\Games\Saved Games\DCS\Config\options.lua", DcsSettings = settings };
     }
-    bool Warned(VrProfile p, InventorySnapshot inv) => ProfileValidation.Validate(p, inv).Any(i => i.Code == "far-depth-msaa" && i.Severity == IssueSeverity.Warning && i.Message.Contains("MSAA"));
+    bool Warned(VrProfile p, InventorySnapshot inv) => ProfileValidation.Validate(p, inv).Any(i => i.Code == "dcs-msaa" && i.Severity == IssueSeverity.Warning && i.Message.Contains("MSAA"));
     var msaa = Lua("\t\t[\"AA\"] = \"MSAA\",\n\t\t[\"MSAA\"] = 2,\n\t\t[\"Upscaling\"] = \"OFF\",\n");
     Require(ProfileValidation.DcsUsesMsaa(msaa) == true && Warned(on, msaa), "AA = MSAA with MSAA 2 (the #53 options.lua): warned");
     Require(Warned(on, Lua("\t\t[\"MSAA\"] = 1,\n")), "the older layout without AA: MSAA above 0 warned");
@@ -6712,6 +6712,46 @@ Test("Checks warn that Far depth does not work while DCS uses MSAA (GitHub #53)"
         Require(!Warned(on, Lua(graphics)), "no warning: " + why);
     Require(ProfileValidation.DcsUsesMsaa(Lua("")) is null, "unknown when options.lua does not say");
     Require(!Warned(on with { FarDepth = false }, msaa) && !Warned(on with { Desktop = true }, msaa) && !Warned(on with { QuadViews = QuadProvider.PimaxNative }, msaa), "Far depth off (or not running): no warning");
+    // One warning for every affected part of the profile (the engine's MSAA limits), none for a profile without them.
+    string Msg(VrProfile p) => ProfileValidation.MsaaWarning(p) ?? "";
+    var bare = on with { FarDepth = false };
+    Require(ProfileValidation.MsaaWarning(bare) is null && ProfileValidation.MsaaWarning(new VrProfile()) is null, "nothing affected: no text");
+    Require(Msg(on) == "Far depth doesn't work with MSAA. In DCS, set Anti-aliasing to DLAA, DLSS or off.", "Far depth alone: " + Msg(on));
+    var color = bare with { ColorMode = ColorMode.Enhanced };
+    Require(color.UsesColorMode && Msg(color) == "Color modes don't work with MSAA. In DCS, set Anti-aliasing to DLAA, DLSS or off." && Warned(color, msaa), "color modes alone: " + Msg(color));
+    var gv = bare with { GVision = true };
+    Require(gv.UsesGVision && Msg(gv).StartsWith("G vision doesn't work with MSAA.", StringComparison.Ordinal), "G vision: " + Msg(gv));
+    var three = on with { ColorMode = ColorMode.Fix, GVision = true };
+    Require(Msg(three).StartsWith("Far depth, color modes and G vision don't work with MSAA.", StringComparison.Ordinal), "several in one sentence: " + Msg(three));
+    var boost = ProfilePresets.All.Select(p => p with { Desktop = false, DepthBoost = true, FarDepth = false, ColorMode = ColorMode.Off, ColorModeKey = "0:0", GazeDof = false, GVision = false }).FirstOrDefault(p => p.UsesDepthBoost);
+    if (boost is not null)
+    {
+        Require(Msg(boost) == "With MSAA, Depth boost lights the world outside from your real eye position, so its shading can be slightly off. In DCS, set Anti-aliasing to DLAA, DLSS or off." && Warned(boost, msaa), "Depth boost alone (partial): " + Msg(boost));
+        var dof = boost with { GazeDof = true };
+        if (dof.UsesGazeDof) Require(Msg(dof).StartsWith("Eye-focus blur doesn't work with MSAA. With MSAA, Depth boost", StringComparison.Ordinal), "Eye-focus blur and Depth boost: " + Msg(dof));
+        Require(!Warned(boost, Lua("\t\t[\"AA\"] = \"DLAA\",\n")), "Depth boost without MSAA: no warning");
+    }
+    else Require(false, "a preset with Depth boost able to run");
+    Require(ProfileValidation.Validate(three, msaa).Count(i => i.Code == "dcs-msaa") == 1, "one warning, not one per feature");
+});
+Test("Checks hint that DCS's mirrors every other frame look choppy with frame generation (GitHub #55)", () =>
+{
+    // views.cockpit.* as the #55 / #53 options.lua has them (a nested table under views).
+    InventorySnapshot Lua(string cockpit)
+    {
+        var lua = new LuaOptions("options = {\n\t[\"views\"] = {\n\t\t[\"cockpit\"] = {\n" + cockpit + "\t\t},\n\t},\n}\n"); var settings = new Dictionary<string, string>();
+        foreach (var key in new[] { "views.cockpit.mirrors", "views.cockpit.mirrorsEveryFrame" })
+            if (lua.Get(key.Split('.')) is { } raw) settings[key] = raw;
+        return new() { OptionsPath = @"C:\Games\Saved Games\DCS\Config\options.lua", DcsSettings = settings };
+    }
+    var fg = new VrProfile { FrameGen = FrameGeneration.FidelityFx };
+    bool Hinted(VrProfile p, InventorySnapshot inv) => ProfileValidation.Validate(p, inv).Any(i => i.Code == "dcs-mirrors-fg" && i.Severity == IssueSeverity.Info && i.Message.Contains("Mirrors every frame"));
+    var half = Lua("\t\t\t[\"mirrors\"] = true,\n\t\t\t[\"mirrorsEveryFrame\"] = false,\n\t\t\t[\"mirrorsResolution\"] = 3,\n");
+    Require(half.DcsSettings.Count == 2 && Hinted(fg, half) && Hinted(fg with { FrameGen = FrameGeneration.Nvidia }, half), "mirrors on, every other frame, frame generation on: hinted");
+    Require(!Hinted(fg with { FrameGen = FrameGeneration.Off }, half) && !Hinted(fg with { Desktop = true }, half), "no frame generation (or desktop): no hint");
+    foreach (var (cockpit, why) in new[] { ("\t\t\t[\"mirrors\"] = true,\n\t\t\t[\"mirrorsEveryFrame\"] = true,\n", "every frame"), ("\t\t\t[\"mirrors\"] = false,\n\t\t\t[\"mirrorsEveryFrame\"] = false,\n", "mirrors off"),
+        ("\t\t\t[\"mirrors\"] = true,\n", "every-frame key missing"), ("\t\t\t[\"mirrorsEveryFrame\"] = false,\n", "mirrors key missing"), ("", "no cockpit keys") })
+        Require(!Hinted(fg, Lua(cockpit)), "no hint: " + why);
 });
 Test("The in-headset panel without frame generation loads OFXR only to draw it: no generation, no D3D11 bridge", () =>
 {

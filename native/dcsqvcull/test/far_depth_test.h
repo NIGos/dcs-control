@@ -1130,6 +1130,60 @@ void TestPipeline() {
             lastPush(3).result == DCSVR_DEPTH_PUSH_ACCEPTED && (lastPush(2).d.flags & DCSVR_DEPTH_HAS_PRE_OVERLAY),
         "far depth pre-overlay: an MSAA target -> no HAS_PRE_OVERLAY, the depth pushed alone (accepted)");
   msaa3 = false;
+  // GitHub #53: DCS's depth itself MSAA (focus R): no copy, a notice push (DCS's sample count and texture) that Quad
+  // Views answers with MSAA without holding anything; logged once; back to normal pushes once the depth is not MSAA.
+  {
+    D3D11_TEXTURE2D_DESC md{};
+    md.Width = v[3].w;
+    md.Height = v[3].h;
+    md.MipLevels = md.ArraySize = 1;
+    md.Format = DXGI_FORMAT_R24G8_TYPELESS;
+    md.SampleDesc.Count = 4;
+    md.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Texture2D* msDepth = nullptr;
+    ID3D11DepthStencilView* msDsv = nullptr;
+    if (SUCCEEDED(dev->CreateTexture2D(&md, nullptr, &msDepth))) {
+      D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
+      dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+      dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+      dev->CreateDepthStencilView(msDepth, &dd, &msDsv);
+    }
+    if (!msDsv) {
+      QvSkip("far depth MSAA notice: WARP without a 4x MSAA D24S8 depth target\n");
+    } else {
+      ID3D11Texture2D* const keepTex = v[3].tex;
+      ID3D11DepthStencilView* const keepDsv = v[3].dsv;
+      v[3].tex = msDepth;
+      v[3].dsv = msDsv;
+      const uint64_t sk0 = fdexport::g_skipMsaa.load(), no0 = fdexport::g_msaaNotices.load(),
+                     cp0 = fdexport::g_copies.load(), rj0 = fdexport::g_rejected[DCSVR_DEPTH_PUSH_MSAA].load();
+      const ULONG refs0 = Refs(msDepth);
+      frame(order);
+      const Push n = lastPush(3);
+      bool heldMs = false;
+      {
+        std::lock_guard<std::mutex> lock(g_m);
+        heldMs = g_held[3] == msDepth;
+      }
+      Check(fdexport::g_skipMsaa.load() > sk0 && fdexport::g_msaaNotices.load() == no0 + 1 &&
+                fdexport::g_copies.load() == cp0 + 1 && n.d.sampleCount == 4 && n.d.texture == msDepth &&
+                n.d.hmdView == 3 && n.result == DCSVR_DEPTH_PUSH_MSAA &&
+                fdexport::g_rejected[DCSVR_DEPTH_PUSH_MSAA].load() == rj0 + 1 && !heldMs && Refs(msDepth) == refs0 &&
+                lastPush(2).result == DCSVR_DEPTH_PUSH_ACCEPTED && fdexport::g_msaaLogged.load(),
+            "far depth (#53): MSAA depth -> not copied, one notice push (4 samples, DCS's texture) answered MSAA, "
+            "nothing held, the other view as before, logged");
+      frame(order);
+      Check(fdexport::g_msaaNotices.load() == no0 + 2 && lastPush(3).result == DCSVR_DEPTH_PUSH_MSAA,
+            "far depth (#53): the notice every frame while DCS uses MSAA");
+      v[3].tex = keepTex;
+      v[3].dsv = keepDsv;
+      frame(order);
+      Check(fdexport::g_msaaNotices.load() == no0 + 2 && lastPush(3).result == DCSVR_DEPTH_PUSH_ACCEPTED &&
+                lastPush(3).d.sampleCount == 1,
+            "far depth (#53): single-sample depth again -> copied and accepted, no notice");
+    }
+    Rel(msDsv), Rel(msDepth);
+  }
   // Pre-overlay off: pushed right after the depth copy, no flag.
   fdexport::g_preOn = false;
   frame(order);
