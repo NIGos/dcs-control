@@ -6,17 +6,28 @@
 # The record also names the commit that was tested and the C# suite's result: a dirty commit, a commit other than the
 # package's own (release-manifest.json), or a suite with a failed test stops the upload too.
 # Before anything is uploaded it also checks:
-#   - -Tag is v<version> (the repository's tags: v0.7.2-preview), and a local tag of that name points at the tested commit;
+#   - -Tag is v<version> (the repository's tags: v0.7.2-preview). The tag exists here or on origin (git ls-remote,
+#     read only), and wherever it exists it points at the tested commit;
 #   - docs/RELEASE_NOTES.md starts with this version's heading ("# 0.7.2 preview");
-#   - a release flight matrix run of this version passed (tools/release-matrix: results.json of a run whose CLI is
-#     this version, not partial, and its gate PASS). -MatrixResults names the results.json; without it the newest
-#     matching run under artifacts/release-matrix/runs is used. -MatrixWaiver "<why>" uploads without one, and says so;
+#   - the newest complete release flight matrix run of this version passed (tools/release-matrix: results.json of a run
+#     whose CLI is this version, not partial, and its gate PASS), and it flew this package's DcsVr.Core.dll (its
+#     coreSha256). -MatrixResults names the results.json, or a folder of runs; without it the runs under
+#     artifacts/release-matrix/runs are used. -MatrixWaiver "<why>" uploads without a passing one: every matrix problem
+#     is then a warning that names the reason;
 #   - the version is newer than every published GitHub release other than -Tag (gh release list, read only);
-#   - the release -Tag has no assets yet. -Replace replaces them (gh --clobber); without it existing assets stop the upload.
+#   - the release -Tag has no assets yet. -Replace replaces them (gh --clobber) and deletes its assets that are not
+#     among the files published here; on a release that is already published (not a draft) it also needs
+#     -ReplacePublished, since pilots may be downloading those files. Without -Replace existing assets stop the upload.
+# The script never publishes a release: create it on GitHub as a draft, upload into it, check it, then publish it there.
+# Uploading into a release that is already published is allowed (the first upload of a release made public too early)
+# and warned about: its files appear one by one.
 # -CheckOnly: only the checks, nothing is uploaded (the GitHub checks run when -Tag is given). -ReleaseFolder: where
-# the files are (default artifacts/release). -GitHubFixture: a JSON file used instead of asking GitHub (tests only):
-# { "releases": [ { "tagName": "...", "isDraft": false } ], "assets": { "<tag>": [ "name", ... ] } }.
-param([string]$Tag, [string]$ReleaseFolder, [switch]$RecordTested, [switch]$CheckOnly, [switch]$Replace,
+# the files are (default artifacts/release). -GitHubFixture: a JSON file used instead of asking GitHub and origin (tests
+# only; with it the gh commands that would change GitHub are only printed, never run):
+# { "releases": [ { "tagName": "...", "isDraft": false } ], "assets": { "<tag>": [ "name", ... ] },
+#   "remoteTags": { "<tag>": "<commit>" }, "localTags": { "<tag>": "<commit>" } }. Without "localTags" the local tag is
+#   read from git as always; a tag missing from "remoteTags" is missing on origin.
+param([string]$Tag, [string]$ReleaseFolder, [switch]$RecordTested, [switch]$CheckOnly, [switch]$Replace, [switch]$ReplacePublished,
     [string]$Commit, [string]$SuiteResult, [string]$ManifestCommit, [string]$ReleaseNotes, [string]$MatrixResults,
     [string]$MatrixWaiver, [string]$GitHubFixture)
 $ErrorActionPreference = 'Stop'
@@ -100,35 +111,69 @@ function Get-MatrixVerdict([string]$results) {
     $gateJson = Join-Path $folder 'GATE.json'; $gateMd = Join-Path $folder 'GATE.md'
     $verdict = if (Test-Path -LiteralPath $gateJson) { (Get-Content -LiteralPath $gateJson -Raw | ConvertFrom-Json).verdict }
         elseif (Test-Path -LiteralPath $gateMd) { if ((Get-Content -LiteralPath $gateMd -Raw) -match '\*\*Verdict: PASS\*\*') { 'pass' } else { 'fail' } } else { $null }
-    [pscustomobject]@{ Path = $results; Version = [string]$r.package.cliVersion; Partial = [bool]$r.partial; Verdict = $verdict; Created = [string]$r.created; CoreSha256 = [string]$r.package.coreSha256 }
+    # ConvertFrom-Json reads an ISO time as a DateTime: kept in ISO form, so the newest run sorts first.
+    $created = if ($r.created -is [datetime] -or $r.created -is [datetimeoffset]) { $r.created.ToString('o') } else { [string]$r.created }
+    [pscustomobject]@{ Path = $results; Version = [string]$r.package.cliVersion; Partial = [bool]$r.partial; Verdict = $verdict; Created = $created; CoreSha256 = [string]$r.package.coreSha256 }
 }
 $matrixPattern = '(^|\s)' + [regex]::Escape($version) + '(\+[0-9A-Za-z.]+)?$'
-if ($MatrixWaiver) { Write-Warning "No release flight matrix check: $MatrixWaiver" }
-else {
-    $candidates = if ($MatrixResults) { @($MatrixResults) } else {
-        $common = try { "$(& git -C $workspaceRoot rev-parse --path-format=absolute --git-common-dir 2>$null)".Trim() } catch { '' }
-        $roots = @($workspaceRoot) + @(if ($common) { Split-Path -Parent $common }) | Select-Object -Unique
-        @(foreach ($r in $roots) { $runs = Join-Path $r 'artifacts/release-matrix/runs'; if (Test-Path -LiteralPath $runs) { Get-ChildItem -LiteralPath $runs -Directory | Where-Object { $_.Name -notlike '*-dry' } | ForEach-Object { Join-Path $_.FullName 'results.json' } | Where-Object { Test-Path -LiteralPath $_ } } })
+# The run that decides is the newest complete one of this version: an older pass does not outvote a newer failure. A
+# partial run decides nothing (it is listed when no complete run exists).
+function Test-Matrix {
+    $runFolders = if ($MatrixResults -and (Test-Path -LiteralPath $MatrixResults -PathType Container)) { @($MatrixResults) }
+        elseif ($MatrixResults) { @() }
+        else {
+            $common = try { "$(& git -C $workspaceRoot rev-parse --path-format=absolute --git-common-dir 2>$null)".Trim() } catch { '' }
+            $roots = @($workspaceRoot) + @(if ($common) { Split-Path -Parent $common }) | Select-Object -Unique
+            @(foreach ($r in $roots) { Join-Path $r 'artifacts/release-matrix/runs' })
+        }
+    $candidates = if ($MatrixResults -and -not $runFolders.Count) { @($MatrixResults) } else {
+        @(foreach ($runs in $runFolders) { if (Test-Path -LiteralPath $runs) { Get-ChildItem -LiteralPath $runs -Directory | Where-Object { $_.Name -notlike '*-dry' } | ForEach-Object { Join-Path $_.FullName 'results.json' } | Where-Object { Test-Path -LiteralPath $_ } } })
     }
     $runs = @(foreach ($c in $candidates) { if (-not (Test-Path -LiteralPath $c)) { throw "No matrix results at $c." }; try { Get-MatrixVerdict $c } catch { Write-Warning "Unreadable matrix results: $c ($_)" } })
     $mine = @($runs | Where-Object { $_.Version -match $matrixPattern } | Sort-Object Created -Descending)
     if (-not $mine.Count) { throw "No release flight matrix run of $version (tools/release-matrix/run-matrix.ps1 with this package's CLI). -MatrixResults names one; -MatrixWaiver `"<why>`" uploads without." }
-    $passed = @($mine | Where-Object { -not $_.Partial -and $_.Verdict -eq 'pass' }) | Select-Object -First 1
-    if (-not $passed) { throw "The release flight matrix of $version did not pass: $(($mine | ForEach-Object { "$($_.Path) ($(if ($_.Partial) { 'partial, ' })gate $(if ($_.Verdict) { $_.Verdict } else { 'not run' }))" }) -join '; ')" }
+    $describe = { param($run) "$($run.Path) ($(if ($run.Partial) { 'partial, ' })gate $(if ($run.Verdict) { $run.Verdict } else { 'not run' }), $($run.Created))" }
+    $newest = @($mine | Where-Object { -not $_.Partial }) | Select-Object -First 1
+    if (-not $newest) { throw "The release flight matrix of $version did not pass: no complete run, only $(($mine | ForEach-Object { & $describe $_ }) -join '; ')" }
+    if ($newest.Verdict -ne 'pass') { throw "The release flight matrix of $version did not pass: its newest complete run is $(& $describe $newest)." }
     $core = Join-Path $ReleaseFolder "DcsControl-$version-win-x64/files/DcsVr.Core.dll"
-    if ($passed.CoreSha256 -and (Test-Path -LiteralPath $core) -and (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant() -ne $passed.CoreSha256.ToLowerInvariant()) { Write-Warning "The matrix flew another build of $version (its DcsVr.Core.dll differs from this package's)." }
-    Write-Output "Release flight matrix passed: $($passed.Path) ($($passed.Created))."
+    if (-not $newest.CoreSha256) { Write-Warning "The matrix run $($newest.Path) names no DcsVr.Core.dll hash: whether it flew this build is not checked." }
+    elseif (-not (Test-Path -LiteralPath $core)) { Write-Warning "This package's DcsVr.Core.dll ($core) is not unpacked here: whether the matrix flew this build is not checked." }
+    elseif ((Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant() -ne $newest.CoreSha256.ToLowerInvariant()) {
+        throw "The release flight matrix flew another build of ${version}: the DcsVr.Core.dll of $($newest.Path) differs from this package's. Fly the matrix with this package, or -MatrixWaiver `"<why>`"."
+    }
+    Write-Output "Release flight matrix passed: $($newest.Path) ($($newest.Created))."
 }
+if ($MatrixWaiver) {
+    Write-Warning "Release flight matrix waived: $MatrixWaiver"
+    try { Test-Matrix } catch { Write-Warning "Waived ($MatrixWaiver): $($_.Exception.Message)" }
+}
+else { Test-Matrix }
 
 if ($CheckOnly -and -not $Tag) { return }
 if (-not $Tag) { throw "Name the GitHub release: -Tag v$version." }
 if ($Tag -ne "v$version") { throw "The tag $Tag is not this version's: v$version (scripts/version.ps1)." }
-$tagCommit = try { "$(& git -C $workspaceRoot rev-parse --verify --quiet "refs/tags/$Tag^{commit}" 2>$null)".Trim() } catch { '' }
+$fixture = if ($GitHubFixture) { Get-Content -LiteralPath $GitHubFixture -Raw | ConvertFrom-Json -AsHashtable } else { $null }
+# The tag here and on origin (read only). An annotated tag is followed to its commit (ls-remote's ^{} line).
+function Get-LocalTagCommit {
+    if ($fixture -and $fixture.Contains('localTags')) { return [string]$fixture.localTags[$Tag] }
+    try { "$(& git -C $workspaceRoot rev-parse --verify --quiet "refs/tags/$Tag^{commit}" 2>$null)".Trim() } catch { '' }
+}
+function Get-RemoteTagCommit {
+    if ($fixture) { return [string]$(if ($fixture.remoteTags) { $fixture.remoteTags[$Tag] }) }
+    $lines = @(& git -C $workspaceRoot ls-remote origin "refs/tags/$Tag" "refs/tags/$Tag^{}" 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw "git ls-remote origin failed ($LASTEXITCODE): the tag $Tag on origin could not be read." }
+    $refs = @{}; foreach ($line in $lines) { $sha, $ref = "$line" -split '\s+', 2; if ($ref) { $refs[$ref.Trim()] = $sha.Trim() } }
+    if ($refs.Contains("refs/tags/$Tag^{}")) { $refs["refs/tags/$Tag^{}"] } elseif ($refs.Contains("refs/tags/$Tag")) { $refs["refs/tags/$Tag"] } else { '' }
+}
+$tagCommit = Get-LocalTagCommit; $remoteTagCommit = Get-RemoteTagCommit
 if ($tagCommit -and $tagCommit -ne $tested.commit) { throw "The local tag $Tag points at $tagCommit, not at the tested commit $($tested.commit)." }
-if (-not $tagCommit) { Write-Warning "No local tag $Tag yet: tag the tested commit $($tested.commit)." }
+if ($remoteTagCommit -and $remoteTagCommit -ne $tested.commit) { throw "The tag $Tag on origin points at $remoteTagCommit, not at the tested commit $($tested.commit)." }
+if (-not $tagCommit -and -not $remoteTagCommit) { throw "There is no tag $Tag, here or on origin: tag the tested commit $($tested.commit) and push the tag." }
+if (-not $tagCommit) { Write-Warning "No local tag $Tag (origin has it at the tested commit)." }
+if (-not $remoteTagCommit) { Write-Warning "The tag $Tag is not on origin yet: push it (git push origin $Tag) before publishing the release." }
 
 # GitHub: the releases (read only) and the assets of this one.
-$fixture = if ($GitHubFixture) { Get-Content -LiteralPath $GitHubFixture -Raw | ConvertFrom-Json -AsHashtable } else { $null }
 $releases = if ($fixture) { @($fixture.releases) } else {
     $listed = & gh release list --limit 200 --json tagName,isDraft,isPrerelease,publishedAt
     if ($LASTEXITCODE -ne 0) { throw "gh release list failed ($LASTEXITCODE)." }
@@ -136,15 +181,37 @@ $releases = if ($fixture) { @($fixture.releases) } else {
 }
 $newer = @($releases | Where-Object { -not $_.isDraft -and $_.tagName -ne $Tag -and (Split-Version $_.tagName) -and -not (Test-Newer $version ($_.tagName -replace '^v', '')) })
 if ($newer.Count) { throw "$version is not newer than the published release$(if ($newer.Count -gt 1) { 's' }) $(($newer | ForEach-Object { $_.tagName }) -join ', '). Raise the version in Directory.Build.props." }
-$assets = if ($fixture) { @($fixture.assets[$Tag]) | Where-Object { $_ } } else {
-    $view = & gh release view $Tag --json assets 2>&1
+# This release's files and whether it is still a draft, through the same seam (the fixture's release entry, or gh).
+if ($fixture) {
+    $assets = @(@($fixture.assets[$Tag]) | Where-Object { $_ })
+    $entry = @($releases | Where-Object { $_.tagName -eq $Tag }) | Select-Object -First 1
+    if (-not $entry) { throw "The GitHub release $Tag was not found (fixture). Create it first." }
+    $isDraft = [bool]$entry.isDraft
+} else {
+    $view = & gh release view $Tag --json assets,isDraft 2>&1
     if ($LASTEXITCODE -ne 0) { throw "The GitHub release $Tag was not found (gh release view: $view). Create it first." }
-    @(($view | ConvertFrom-Json).assets | ForEach-Object { $_.name })
+    $viewed = $view | ConvertFrom-Json
+    $assets = @($viewed.assets | ForEach-Object { $_.name })
+    $isDraft = [bool]$viewed.isDraft
 }
-if (@($assets).Count -and -not $Replace) { throw "The release $Tag already has $(@($assets).Count) file(s) ($(@($assets) -join ', ')). -Replace replaces them." }
-Write-Output "GitHub: $Tag is newer than every published release$(if (@($assets).Count) { "; its $(@($assets).Count) file(s) will be replaced (-Replace)" } else { ' and has no files yet' })."
+$publishedNames = @($published | ForEach-Object { Split-Path -Leaf $_ })
+$stale = @($assets | Where-Object { $publishedNames -notcontains $_ })
+if ($assets.Count -and -not $Replace) { throw "The release $Tag already has $($assets.Count) file(s) ($($assets -join ', ')). -Replace replaces them." }
+if ($assets.Count -and -not $isDraft -and -not $ReplacePublished) {
+    throw "The release $Tag is already published and has $($assets.Count) file(s): pilots may be downloading them. -Replace -ReplacePublished replaces them anyway; a draft release is safer."
+}
+if (-not $isDraft) { Write-Warning "The release $Tag is already published: its files appear one by one while they upload. Upload into a draft and publish it last." }
+Write-Output "GitHub: $Tag is newer than every published release ($(if ($isDraft) { 'draft' } else { 'published' }))$(if ($assets.Count) { "; its $($assets.Count) file(s) will be replaced (-Replace)$(if ($stale.Count) { ", $($stale.Count) not published here deleted: $($stale -join ', ')" })" } else { ' and has no files yet' })."
 if ($CheckOnly) { return }
+# The commands that change GitHub. With the fixture they are only printed (tests).
+function Invoke-GitHub([string[]]$arguments) {
+    if ($fixture) { Write-Output "gh (fixture, not run): $($arguments -join ' ')"; return }
+    & gh @arguments
+    if ($LASTEXITCODE -ne 0) { throw "gh $($arguments[0..2] -join ' ') failed ($LASTEXITCODE)." }
+}
 $clobber = if ($Replace) { @('--clobber') } else { @() }
-& gh release upload $Tag @published @clobber
-if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)." }
-Write-Output "Uploaded to $Tag`: $(($published | ForEach-Object { Split-Path -Leaf $_ }) -join ', ')"
+Invoke-GitHub (@('release', 'upload', $Tag) + $published + $clobber)
+# Only after the new files are up: what this release had that is not published here goes (an asset of an earlier build).
+foreach ($name in $stale) { Invoke-GitHub @('release', 'delete-asset', $Tag, $name, '--yes') }
+Write-Output "Uploaded to $Tag`: $($publishedNames -join ', ')$(if ($stale.Count) { "; deleted: $($stale -join ', ')" })"
+if ($isDraft) { Write-Output "The release $Tag is still a draft: check it on GitHub, then publish it there." }

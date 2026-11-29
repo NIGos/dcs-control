@@ -1141,6 +1141,8 @@ struct HookState {
     window_start_qpc: i64,
     /// The sound counters at the last log line (they only grow; a line reports the difference).
     seen: SndCounters,
+    /// This window's engine sample has been asked of the sound thread.
+    sample_requested: bool,
 }
 
 unsafe impl Send for HookState {}
@@ -1397,7 +1399,74 @@ fn read_config() -> Config {
     }
 }
 
-/// Count total nodes across all context 0xb0 source lists.
+// The engine sample in the periodic line (state, contexts, voices, sources). Its walk reads the sound engine's source
+// lists, which SND_process changes, so only SND_process's own thread may walk them: right after the original returns
+// (review 2026-11-29 #1; B2 had moved it to the Lua thread). DcsCpuOpt_Tick asks for a sample with SAMPLE_WANTED, the
+// hook takes it and stores it here, and the next line prints the last one stored. No lock and no file in the hook.
+type EngineSample = (i32, i32, i32, i32, usize);
+/// The addresses the hook walks, set once when the sound hook is installed (a plain atomic load to read).
+static SAMPLE_ADDRS: std::sync::OnceLock<ResolvedAddrs> = std::sync::OnceLock::new();
+static SAMPLE_WANTED: AtomicBool = AtomicBool::new(false);
+/// Even = the values below are whole, odd = being written; 0 = no sample yet.
+static SAMPLE_SEQ: AtomicU64 = AtomicU64::new(0);
+static SAMPLE_STATE: AtomicI64 = AtomicI64::new(-1);
+static SAMPLE_CTX: AtomicI64 = AtomicI64::new(-1);
+static SAMPLE_ACTIVE: AtomicI64 = AtomicI64::new(-1);
+static SAMPLE_SORTED: AtomicI64 = AtomicI64::new(-1);
+static SAMPLE_SOURCES: AtomicU64 = AtomicU64::new(0);
+
+/// Lua thread: ask the sound thread for a sample at its next run.
+fn sample_request() {
+    SAMPLE_WANTED.store(true, Ordering::Release);
+}
+
+/// Sound thread, after SND_process: take a sample if one was asked for. Returns true when it did.
+fn sample_serve(walk: impl FnOnce() -> EngineSample) -> bool {
+    if !SAMPLE_WANTED.load(Ordering::Acquire) {
+        return false;
+    }
+    SAMPLE_WANTED.store(false, Ordering::Relaxed);
+    let (state, ctx, active, sorted, sources) = walk();
+    // The only writer: plain stores around an odd sequence number, so a reader can tell a half-written sample.
+    let seq = SAMPLE_SEQ.load(Ordering::Relaxed);
+    SAMPLE_SEQ.store(seq | 1, Ordering::Relaxed);
+    std::sync::atomic::fence(Ordering::Release);
+    SAMPLE_STATE.store(state as i64, Ordering::Relaxed);
+    SAMPLE_CTX.store(ctx as i64, Ordering::Relaxed);
+    SAMPLE_ACTIVE.store(active as i64, Ordering::Relaxed);
+    SAMPLE_SORTED.store(sorted as i64, Ordering::Relaxed);
+    SAMPLE_SOURCES.store(sources as u64, Ordering::Relaxed);
+    SAMPLE_SEQ.store((seq | 1) + 1, Ordering::Release);
+    true
+}
+
+/// Lua thread: the last sample the sound thread stored, or None when there is none yet (or it is being written).
+fn sample_last() -> Option<EngineSample> {
+    for _ in 0..3 {
+        let s1 = SAMPLE_SEQ.load(Ordering::Acquire);
+        if s1 == 0 {
+            return None;
+        }
+        if s1 & 1 == 1 {
+            std::hint::spin_loop();
+            continue;
+        }
+        let v = (
+            SAMPLE_STATE.load(Ordering::Relaxed) as i32,
+            SAMPLE_CTX.load(Ordering::Relaxed) as i32,
+            SAMPLE_ACTIVE.load(Ordering::Relaxed) as i32,
+            SAMPLE_SORTED.load(Ordering::Relaxed) as i32,
+            SAMPLE_SOURCES.load(Ordering::Relaxed) as usize,
+        );
+        std::sync::atomic::fence(Ordering::Acquire);
+        if SAMPLE_SEQ.load(Ordering::Relaxed) == s1 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Count total nodes across all context 0xb0 source lists. Only on SND_process's thread (see SAMPLE_WANTED).
 unsafe fn sample_engine_counts(addrs: &ResolvedAddrs) -> (i32, i32, i32, i32, usize) {
     let state = addrs
         .snd_state
@@ -1447,8 +1516,13 @@ fn flush_window(st: &mut HookState, now_qpc: i64, reason: &str) {
     } else {
         0.0
     };
-    let (snd_state, ctx_count, active_voices, sorted_voices, total_sources) =
-        st.addrs.as_ref().map(|addrs| unsafe { sample_engine_counts(addrs) }).unwrap_or((-1, -1, -1, -1, 0));
+    // Without the sound hook there is no sample (as before); with it, the last one the sound thread took.
+    let (snd_state, ctx_count, active_voices, sorted_voices, total_sources) = if st.addrs.is_some() {
+        sample_last().unwrap_or((-1, -1, -1, -1, 0))
+    } else {
+        (-1, -1, -1, -1, 0)
+    };
+    st.sample_requested = false;
     let (src_exec, src_cull) = (d.src_exec, d.src_cull);
     let cull_pct = if src_exec + src_cull > 0 {
         (src_cull as f64 * 100.0) / ((src_exec + src_cull) as f64)
@@ -1618,6 +1692,10 @@ extern "C" fn hook_snd_process() {
     let t1 = qpc_now();
     IN_SND_PROCESS.store(false, Ordering::Relaxed);
     snd_account((t1 - t0).max(0) as u64);
+    // The engine sample, on this thread and after the original, when the Lua thread asked for one.
+    if let Some(addrs) = SAMPLE_ADDRS.get() {
+        sample_serve(|| unsafe { sample_engine_counts(addrs) });
+    }
 }
 
 unsafe fn patch_inline<const N: usize>(
@@ -1715,6 +1793,7 @@ fn install_sound(cfg: &Config) -> Result<ResolvedAddrs, String> {
 
     let addrs = unsafe { resolve_from_snd_process(base, image_size, snd_target as usize)? };
     FRAME_COUNTER_ADDR.store(addrs.frame_counter as u64, Ordering::Release);
+    let _ = SAMPLE_ADDRS.set(addrs);
 
     if cfg.mode.uses_cull() {
         unsafe {
@@ -1828,6 +1907,7 @@ fn install_hook() -> Result<String, String> {
             qpc_freq: qpc_freq(),
             window_start_qpc: now,
             seen: snd_counters(),
+            sample_requested: false,
         });
     }
     SND_MIN_DT_QPC.store(
@@ -1929,7 +2009,16 @@ pub extern "C" fn DcsCpuOpt_Tick(_lua_state: *mut c_void) -> i32 {
                     append_log(&st.log_path, &format!("event=zlib_init {}", msg));
                 }
             }
-            // The periodic line, with or without the sound hook (B2: never from inside SND_process any more).
+            // The periodic line, with or without the sound hook (B2: never from inside SND_process any more). Two
+            // seconds before it, once per window, the sound thread is asked for the engine sample the line prints.
+            if st.addrs.is_some()
+                && !st.sample_requested
+                && st.log_interval_sec > 0
+                && (t1 - st.window_start_qpc) >= st.qpc_freq * (st.log_interval_sec - 2).max(0)
+            {
+                st.sample_requested = true;
+                sample_request();
+            }
             if st.log_interval_sec > 0 && (t1 - st.window_start_qpc) >= st.qpc_freq * st.log_interval_sec {
                 flush_window(st, t1, "interval");
             }
@@ -2027,6 +2116,44 @@ mod tests {
         super::SND_MIN_DT_QPC.store(0, super::Ordering::Relaxed);
         assert!(!super::snd_gate(1) && !super::snd_gate(2), "no rate cap: every call runs");
         super::SND_MIN_DT_QPC.store(saved, super::Ordering::Relaxed);
+    }
+
+    // Review 2026-11-29 #1: the engine sample is walked on the sound thread only when the Lua thread asked for it,
+    // without waiting on STATE, and the line prints the last sample stored.
+    #[test]
+    fn engine_sample_is_walked_on_the_sound_thread_only_when_asked() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let held = super::STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let start_seq = super::SAMPLE_SEQ.load(super::Ordering::Acquire);
+        let (tx, rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let (ready_tx, ready_rx) = mpsc::channel::<()>();
+        let sound = std::thread::spawn(move || {
+            let me = std::thread::current().id();
+            // No request yet: the walk does not run.
+            let walked_unasked = super::sample_serve(|| panic!("walked without a request"));
+            ready_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+            let mut walk_thread = None;
+            let served = super::sample_serve(|| {
+                walk_thread = Some(std::thread::current().id());
+                (1, 2, 3, 4, 567)
+            });
+            // Served once: the next run without a new request does not walk again.
+            let again = super::sample_serve(|| panic!("walked twice for one request"));
+            let _ = tx.send((walked_unasked, served, again, walk_thread == Some(me)));
+        });
+        ready_rx.recv_timeout(Duration::from_secs(5)).expect("the sound thread did not start");
+        super::sample_request();
+        go_tx.send(()).unwrap();
+        let r = rx.recv_timeout(Duration::from_secs(5)).expect("the sample hand-off waited on STATE");
+        drop(held);
+        sound.join().unwrap();
+        assert_eq!(r, (false, true, false, true));
+        assert_eq!(super::sample_last(), Some((1, 2, 3, 4, 567)), "the line prints the last sample stored");
+        let seq = super::SAMPLE_SEQ.load(super::Ordering::Acquire);
+        assert!(seq > start_seq && seq % 2 == 0, "a whole sample has an even sequence number");
     }
 
     #[test]

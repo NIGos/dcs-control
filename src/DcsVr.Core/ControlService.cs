@@ -420,16 +420,20 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // A saved runtime copy forgotten while this profile was applied is deleted once nothing installed uses it.
         if (result.Complete && !AppliedUsesSavedRuntime())
             try { SavedRuntime.RemoveForgotten(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        if (result.Complete) RemoveUnusedLayerFolder(originals);
+        // DCS is back to stock either way; a layer folder that could not go is said in the result (still complete).
+        if (result.Complete && RemoveUnusedLayerFolder(originals) is { } kept) result = result with { Conflicts = [.. result.Conflicts, kept] };
         return result;
     }
     /// <summary>The ASCII layer folder in ProgramData goes with Back to stock DCS once the record lists nothing in it (the
-    /// usual folder in the state root stays, as always).</summary>
-    private void RemoveUnusedLayerFolder(OriginalsStore originals)
+    /// usual folder in the state root stays, as always). Returns why it stayed when it should have gone (also logged).</summary>
+    private string? RemoveUnusedLayerFolder(OriginalsStore originals)
     {
         IEnumerable<string> recorded;
-        try { recorded = originals.Read().Files.Select(f => f.Path).ToArray(); } catch (OriginalsDamagedException) { return; }
-        if (LayerLocation.RemoveUnused(LayerFolder, recorded)) originals.AppendLog("Removed " + ManagedRoot + ", the OpenXR layer folder for DCS.");
+        try { recorded = originals.Read().Files.Select(f => f.Path).ToArray(); } catch (OriginalsDamagedException) { return null; }
+        string? kept = null;
+        if (LayerLocation.RemoveUnused(LayerFolder, recorded, why => kept = why)) originals.AppendLog("Removed " + ManagedRoot + ", the OpenXR layer folder for DCS.");
+        if (kept is not null) originals.AppendLog(kept);
+        return kept;
     }
     /// <summary>Back to stock DCS when the record of originals cannot be read: nothing is guessed from it. DCS Control's own
     /// files (known by their bytes) are removed from the DCS shown and its Saved Games folder, then the damaged record is
@@ -444,9 +448,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         originals.AppendLog($"Removed {leftovers.Count - problems.Count} of {leftovers.Count} DCS Control files found by their contents.");
         if (problems.Count > 0) return new(false, ["The record of original files is damaged. Some of DCS Control's files could not be removed:", .. problems]);
         var kept = originals.SetAsideDamaged();
-        RemoveUnusedLayerFolder(originals);
+        var keptLayers = RemoveUnusedLayerFolder(originals);
         return new(true, [$"The record of original files was damaged, so only DCS Control's own files were removed ({(leftovers.Count == 0 ? "none were found in DCS" : leftovers.Count == 1 ? "1 file" : leftovers.Count + " files")}). DCS settings it changed in options.lua and other programs' files it replaced were not put back: check them in DCS.",
-            kept is null ? "The record reads again." : "The damaged record is kept as " + kept + "; a new record starts."]);
+            kept is null ? "The record reads again." : "The damaged record is kept as " + kept + "; a new record starts.", .. keptLayers is null ? Array.Empty<string>() : [keptLayers]]);
     }
     /// <summary>Refuses while a running DCS could use the files involved: anything in that DCS's install, in the
     /// Saved Games DCS folders (the known folder, which may be redirected, and the default location), or in the
