@@ -1,0 +1,364 @@
+The cadence exit / stall and 3X shrink scenarios beside CPU load (DCS Control, 2026-11-29; the flaky-test round of the
+0.7.3 candidate). xrfg_layer_adaptive_cadence_exit, _stall and xrfg_layer_triple_deep_shrink passed 10 of 10 on an idle
+machine and failed 10 of 10 each beside 14 busy loops at BelowNormal, the class the build scripts run the tests at.
+Measured there (temporary records, not kept): the test application's frames took 100-150 ms of CPU and 145-210 ms of
+WARP time against 1-1.5 ms and 3 ms idle, with missed slots throughout, so 1X's entry test refused on every condition
+(CPU, GPU, missed slots) and no first synthetic had room to spare. The layer's gates were right; nothing in the layer
+changes how it decides. Three causes, each its own change:
+- The call chain's threads competed at the load's priority, WARP's included. BackgroundPriorityLift: while the
+  process's class is BelowNormal or Idle, each of its threads is raised one step from LOWEST..NORMAL, once (a sweep
+  every 50 ms, and the per-frame wait threads as they start). A normal thread runs at 7, above the 6 of background work
+  at that class and below the 8 of any Normal-class program. XRFG_TEST_NO_PRIORITY_LIFT=1 turns it off. Without it,
+  with everything below: 9 of 9 runs failed under the load.
+- A thread made per frame for the application's xrWaitFrame waits for the loader lock as it starts and ends: under
+  the load the frames at 1X fell to 38 a second and dcs-triple-shrink's light frames had slots re-presented. Exit and
+  shrink now use the persistent wait thread that dcs-cadence-jitter, -stall and the two-layer scenarios already use
+  (g_persistent_wait_mode). And dcs-cadence-exit's light application at 1X no longer waits for its queue before a
+  capture either (0073 had already dropped the wait after each frame; two layers at 1X skip both): with it the frames
+  at 1X stayed at 70 a second, without it 94.
+- What adaptive cadence judges is the application's measured work, which beside the load is 10-12 ms at 1X (over 95% of
+  the 10 ms period): 1X was left on the work after its first second, before the scenario's own exit. A test switch,
+  XRFG_TEST_CADENCE_WORK_US=<cpu>,<gpu> (read at the session's creation, as XRFG_TEST_LEADER_UNWRITTEN is; unset in
+  the product, one comparison per frame): every frame's work as cadence is given it is these, synthesis 0. The call
+  chain sets 1500,3500 (the idle machine's) for dcs-cadence-exit and -stall only. Missed slots are still measured, so
+  the exit on the held primes is the controller's own (result=9; layer_adaptive_cadence_59.cmake still takes 9 or 10).
+  Without it: exit failed 3 of 4 under the load and stall 2 of 4.
+Everything the three scenarios check after 1X is entered (or after the third depth slot) is unchanged.
+Found on the way, not changed here: with the measured work, dcs-cadence-stall twice left 1X on the work (result=10) at
+the moment its prime was held 150 ms, and the presenter then made no submission for the whole hold (161-163 ms; at 1X
+it re-presents every 10 ms through it, 407). The held prime keeps the synthesizer's lock, which the 2X path apparently
+waits on. No scenario holds a prime at 2X.
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 8e55bc4..42901e9 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -37,6 +37,7 @@
+ #include <cstdio>
+ #include <share.h>
+ #include <cstring>
++#include <cwchar>
+ #include <deque>
+ #include <filesystem>
+ #include <iterator>
+@@ -1805,6 +1806,15 @@ struct SessionState {
+     // xrEndFrame past the slot arms it without a GPU slow enough to leave
+     // the output unwritten (the call chain's dcs-cadence-held).
+     bool test_leader_unwritten{};
++    // DCS Control (0134): tests only (XRFG_TEST_CADENCE_WORK_US=<cpu>,<gpu>
++    // set when the session is created; -1, unset, the product's): every
++    // application frame's work as adaptive cadence is given it is these
++    // (synthesis 0) in place of the measured, so a scenario about what the
++    // layer does at 1X and on leaving it gets there on a busy test machine
++    // as on an idle one. The rules judging that work, and the missed slots
++    // (still measured), are unchanged.
++    xrfg::latency::Nanoseconds test_cadence_cpu{-1};
++    xrfg::latency::Nanoseconds test_cadence_gpu{-1};
+     bool cadence_accountable_enabled{};
+     std::atomic<std::uint32_t> leader_late_streak{0};
+     xrfg::latency::ReleaseRephase release_rephase;
+@@ -7099,6 +7109,19 @@ XrResult layer_create_session_impl(
+     // test_leader_unwritten.
+     state->test_leader_unwritten =
+         GetEnvironmentVariableW(L"XRFG_TEST_LEADER_UNWRITTEN", nullptr, 0) != 0;
++    {
++        // DCS Control (0134): see SessionState::test_cadence_cpu.
++        wchar_t work[32]{};
++        if (GetEnvironmentVariableW(L"XRFG_TEST_CADENCE_WORK_US", work, 32) != 0) {
++            wchar_t* rest = nullptr;
++            const long cpu_us = std::wcstol(work, &rest, 10);
++            const long gpu_us = rest != nullptr && *rest == L',' ? std::wcstol(rest + 1, nullptr, 10) : -1;
++            if (cpu_us >= 0 && cpu_us < 1'000'000 && gpu_us >= 0 && gpu_us < 1'000'000) {
++                state->test_cadence_cpu = cpu_us * 1000LL;
++                state->test_cadence_gpu = gpu_us * 1000LL;
++            }
++        }
++    }
+     {
+         // DCS Control (0101): see SessionState::test_compose_refusals.
+         wchar_t refusals[16]{};
+@@ -19504,7 +19527,14 @@ void sample_application_throughput(
+             }
+             // DCS Control (0032): the same evidence, with synthesis's part.
+             if (state.cadence_running.load()) {
+-                state.cadence_controller.add_frame(at, cpu, gpu, synthesis_per_frame);
++                // DCS Control (0134): tests only, see
++                // SessionState::test_cadence_cpu.
++                if (state.test_cadence_cpu >= 0) {
++                    state.cadence_controller.add_frame(
++                        at, state.test_cadence_cpu, state.test_cadence_gpu, 0);
++                } else {
++                    state.cadence_controller.add_frame(at, cpu, gpu, synthesis_per_frame);
++                }
+             }
+         } catch (...) {
+         }
+diff --git a/tests/layer_adaptive_cadence_59.cmake b/tests/layer_adaptive_cadence_59.cmake
+index 7169ce5..6aadec0 100644
+--- a/tests/layer_adaptive_cadence_59.cmake
++++ b/tests/layer_adaptive_cadence_59.cmake
+@@ -69,6 +69,9 @@ if(MODE STREQUAL "dcs-cadence-exit")
+     # second episode. Both are 0032's exits from 1X, unchanged; what this
+     # scenario checks is the exit itself - the told times through it, in the
+     # call chain, and the slots re-presented meanwhile.
++    # DCS Control (0134): the call chain now gives adaptive cadence the idle
++    # machine's work (XRFG_TEST_CADENCE_WORK_US), so the exit is the held
++    # primes' missed slots (9) whatever the machine's load; 10 is still taken.
+     list(APPEND expected
+         "op=presenter_transition result=407 ")
+     if(NOT contents MATCHES "op=adaptive_switch result=(9|10) dur_us=0 a=1 b=2 c=")
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index 5975ce9..0d1a283 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -1,4 +1,5 @@
+ #include <windows.h>
++#include <tlhelp32.h>
+ #include <d3d11_4.h>
+ #include <d3d12.h>
+ #include <dxgi1_6.h>
+@@ -1149,6 +1150,142 @@ std::int64_t pace_like_a_display() {
+ 
+ void precise_sleep(std::chrono::nanoseconds duration);
+ 
++// DCS Control (0134): this process's threads one step above other background
++// work. The scenarios here run in real time against the fake runtime's 10 ms
++// period, and their "GPU" is WARP, which renders on threads of this process.
++// The build scripts run the tests at BelowNormal; beside CPU-bound work at the
++// same class (another build, an agent's suite: 2026-11-29, 14 busy loops)
++// every thread here shared the CPUs with it, and the test application's frames
++// took 100-150 ms of CPU and 145-210 ms of GPU (1-1.5 ms and 3 ms idle): seven
++// frames a second, slots missed throughout, so dcs-cadence-exit / -stall never
++// reached 1X and dcs-triple-shrink never had a first synthetic to spare. The
++// layer's gates refused rightly: what was measured was the machine.
++//
++// While the process's class is BelowNormal or Idle, each of its threads is
++// raised one step, once, from THREAD_PRIORITY_LOWEST..NORMAL (WARP's workers
++// and the layer's threads by a sweep every 50 ms, the threads this file starts
++// per frame as they start: lift_current_thread). A normal thread then runs at
++// 7: above the 6 of background work at the same class, below the 8 of a
++// Normal-class program's, so the user's programs still come first. A thread
++// already above normal is left as it is, and the layer's own threads keep
++// their order. At Normal or above nothing changes; XRFG_TEST_NO_PRIORITY_LIFT=1
++// turns it off (to measure the difference). The test application only: the
++// layer is not touched.
++std::atomic<bool> g_priority_lift_active{false};
++// The threads raised, by id, so that none is raised twice (by the sweep and
++// by itself). An id that left the last snapshot is forgotten, so a thread
++// that reuses it is raised in turn.
++std::mutex g_priority_lift_mutex;
++std::vector<DWORD> g_priority_lifted;
++
++void lift_thread_once(DWORD id, HANDLE thread) noexcept {
++    try {
++        std::scoped_lock lock(g_priority_lift_mutex);
++        if (std::find(g_priority_lifted.begin(), g_priority_lifted.end(), id) !=
++            g_priority_lifted.end()) {
++            return;
++        }
++        g_priority_lifted.push_back(id);
++    } catch (...) {
++        return;
++    }
++    const int priority = GetThreadPriority(thread);
++    if (priority >= THREAD_PRIORITY_LOWEST && priority <= THREAD_PRIORITY_NORMAL) {
++        SetThreadPriority(thread, priority + 1);
++    }
++}
++
++void lift_current_thread() noexcept {
++    if (g_priority_lift_active.load(std::memory_order_acquire)) {
++        lift_thread_once(GetCurrentThreadId(), GetCurrentThread());
++    }
++}
++
++class BackgroundPriorityLift {
++public:
++    BackgroundPriorityLift() {
++        const DWORD priority_class = GetPriorityClass(GetCurrentProcess());
++        if ((priority_class != BELOW_NORMAL_PRIORITY_CLASS &&
++             priority_class != IDLE_PRIORITY_CLASS) ||
++            GetEnvironmentVariableA("XRFG_TEST_NO_PRIORITY_LIFT", nullptr, 0) != 0) {
++            return;
++        }
++        g_priority_lift_active.store(true, std::memory_order_release);
++        sweep(); // the main thread and whatever the loader started
++        thread_ = std::thread([this] { loop(); });
++    }
++    BackgroundPriorityLift(const BackgroundPriorityLift&) = delete;
++    BackgroundPriorityLift& operator=(const BackgroundPriorityLift&) = delete;
++    ~BackgroundPriorityLift() {
++        {
++            std::scoped_lock lock(mutex_);
++            stop_ = true;
++        }
++        condition_.notify_all();
++        if (thread_.joinable()) {
++            thread_.join();
++        }
++    }
++
++private:
++    void loop() {
++        std::unique_lock lock(mutex_);
++        while (!condition_.wait_for(lock, std::chrono::milliseconds(50), [&] { return stop_; })) {
++            lock.unlock();
++            sweep();
++            lock.lock();
++        }
++    }
++    void sweep() noexcept {
++        // The ids recorded before the snapshot: one of those missing from it
++        // has ended. One recorded after it (a thread raising itself
++        // meanwhile) is kept until the next sweep sees it.
++        std::vector<DWORD> before;
++        try {
++            std::scoped_lock lock(g_priority_lift_mutex);
++            before = g_priority_lifted;
++        } catch (...) {
++            return;
++        }
++        const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
++        if (snapshot == INVALID_HANDLE_VALUE) {
++            return;
++        }
++        const DWORD process = GetCurrentProcessId();
++        try {
++            std::vector<DWORD> present;
++            THREADENTRY32 entry{};
++            entry.dwSize = sizeof(entry);
++            for (BOOL more = Thread32First(snapshot, &entry); more;
++                 more = Thread32Next(snapshot, &entry)) {
++                if (entry.th32OwnerProcessID == process) {
++                    present.push_back(entry.th32ThreadID);
++                    if (const HANDLE thread = OpenThread(
++                            THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION,
++                            FALSE, entry.th32ThreadID);
++                        thread != nullptr) {
++                        lift_thread_once(entry.th32ThreadID, thread);
++                        CloseHandle(thread);
++                    }
++                }
++                entry.dwSize = sizeof(entry);
++            }
++            std::scoped_lock lock(g_priority_lift_mutex);
++            std::erase_if(g_priority_lifted, [&](DWORD id) {
++                return std::find(before.begin(), before.end(), id) != before.end() &&
++                    std::find(present.begin(), present.end(), id) == present.end();
++            });
++        } catch (...) {
++        }
++        CloseHandle(snapshot);
++    }
++
++    std::mutex mutex_;
++    std::condition_variable condition_;
++    bool stop_{};
++    std::thread thread_;
++};
++
+ // DCS VR Control (0004): the dcs-throughput scenarios' wait thread, made
+ // once. Run behaves as a std::thread running the job (join() included): on
+ // this thread when one is given, on a thread of its own otherwise.
+@@ -1218,6 +1355,7 @@ private:
+     std::thread thread_;
+ };
+ std::unique_ptr<PersistentWaitThread> g_persistent_wait_thread;
++bool g_persistent_wait_mode = false; // DCS Control (0134): the scenarios that use it
+ 
+ // DCS VR Control (0004): a GPU that takes a set time per frame, for the
+ // dcs-throughput scenarios. submit() puts a wait on the application's queue
+@@ -3720,6 +3858,8 @@ int null_next_fault_main(const char* layer_path, bool loader_available) {
+ // Two layers ("two:<scenario>"): the scenario as it is, then the fake
+ // runtime's counts of what reached it.
+ int main(int argc, char** argv) {
++    // DCS Control (0134): see BackgroundPriorityLift.
++    const BackgroundPriorityLift priority_lift;
+     if (argc == 4 && (std::strcmp(argv[3], "null-next-fault") == 0 ||
+                       std::strcmp(argv[3], "null-next-fault-noloader") == 0)) {
+         return null_next_fault_main(argv[1], std::strcmp(argv[3], "null-next-fault") == 0);
+@@ -3931,6 +4071,21 @@ int call_chain_main(int argc, char** argv) {
+         } else if (g_cadence_exit_mode) {
+             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "60");
+         }
++        // DCS Control (0134): what these two check is what the layer does at
++        // 1X and on leaving it - the told times, the slots re-presented at
++        // their deadline, the presenter's submissions through a held prime -
++        // not whether this machine's WARP is fast enough for 1X. Measured,
++        // the test application's work is 1-1.5 ms of CPU and 3-4 ms of GPU
++        // a frame on an idle machine and 10-12 ms at 1X beside CPU-bound
++        // work (2026-11-29, the threads raised: BackgroundPriorityLift), over
++        // 95% of the period: 1X was left on the work after its first second
++        // and the scenario never held it. The work cadence is given is the
++        // idle machine's (SessionState::test_cadence_cpu in the layer); the
++        // missed slots are measured as before, so the exit on the held
++        // primes is the layer's own.
++        if (g_cadence_stall_mode || g_cadence_exit_mode) {
++            SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "1500,3500");
++        }
+         // dcs-cadence-stall is dcs-cadence-jitter's shape from here on.
+         g_cadence_jitter_shape = g_cadence_jitter_mode || g_cadence_stall_mode ||
+             g_cadence_idle_mode || g_cadence_61_mode; // 0060, 0061
+@@ -5006,7 +5161,15 @@ int call_chain_main(int argc, char** argv) {
+         const auto idle_started = std::chrono::steady_clock::now();
+         // Two layers at 1X: the application does not wait for its queue
+         // before a capture (g_two_layer_light).
+-        const bool idle = g_two_layer_light || wait_for_queue_idle();
++        // DCS Control (0134): nor dcs-cadence-exit's light application at
++        // 1X (g_cadence_one_light), which 0073 already spared the wait after
++        // each frame, as DCS does not wait for its queue either: on WARP this
++        // one waits for the layer's own work on the queue as well, and beside
++        // CPU-bound work (2026-11-29) it held the frames at 1X to 70 a second
++        // - slots missed, 1X left before the scenario's own exit in 5 runs of
++        // 10. Without it: 94 a second, none missed.
++        const bool idle = g_two_layer_light ||
++            (g_cadence_exit_mode && g_cadence_one_light) || wait_for_queue_idle();
+         g_two_layer_idle_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now() - idle_started).count(), std::memory_order_relaxed);
+         const auto own_started = std::chrono::steady_clock::now();
+@@ -5604,7 +5767,15 @@ int call_chain_main(int argc, char** argv) {
+         // Two layers: the same (with two layers' work on the WARP device the
+         // loader lock a thread waits for when it starts and ends takes 10 ms
+         // of every frame, and no frame at 1X fits its period).
+-        if (g_throughput_mode || g_cadence_jitter_shape || g_two_layer_mode) {
++        // DCS Control (0134): and dcs-cadence-exit and dcs-triple-shrink.
++        // Beside CPU-bound work at the same priority the loader lock a new
++        // thread waits for took the frames at 1X to 38 a second (2026-11-29:
++        // 62 application frames in the 1.1 s 1X was held, every slot it
++        // missed its own) and gave dcs-triple-shrink's light frames slots
++        // re-presented and first synthetics late; with one thread neither.
++        g_persistent_wait_mode = g_throughput_mode || g_cadence_jitter_shape ||
++            g_two_layer_mode || g_cadence_exit_mode || g_scenes_shrink;
++        if (g_persistent_wait_mode) {
+             g_persistent_wait_thread = std::make_unique<PersistentWaitThread>();
+         }
+         XrFrameState pending{XR_TYPE_FRAME_STATE};
+@@ -5618,6 +5789,10 @@ int call_chain_main(int argc, char** argv) {
+             XrResult next_wait_result = XR_ERROR_RUNTIME_FAILURE;
+             std::atomic<bool> wait_started{false};
+             auto wait_next = [&] {
++                // DCS Control (0134): a thread of its own per frame in most
++                // scenarios, raised as it starts (BackgroundPriorityLift);
++                // the persistent one was raised once by the sweep.
++                lift_current_thread();
+                 g_application_wait_thread_id.store(
+                     GetCurrentThreadId(), std::memory_order_release);
+                 wait_started.store(true, std::memory_order_release);
+@@ -5639,7 +5814,7 @@ int call_chain_main(int argc, char** argv) {
+                 // of 20-100 ms a frame - the test application's own
+                 // throughput, which these scenarios set.
+                 PersistentWaitThread::Run wait_thread(
+-                    g_throughput_mode || g_cadence_jitter_shape || g_two_layer_mode // 0059
++                    g_persistent_wait_mode // 0059, 0134
+                         ? g_persistent_wait_thread.get()
+                         : nullptr,
+                     wait_next);
+@@ -6535,7 +6710,8 @@ int call_chain_main(int argc, char** argv) {
+         }
+         const std::size_t c59_to_mark = scene_mark();
+         g_cadence_time_ends = false;
+-        if (g_cadence_jitter_shape || (g_two_layer_mode && g_persistent_wait_thread)) {
++        if (g_cadence_jitter_shape || g_cadence_exit_mode || g_scenes_shrink || // 0134
++            (g_two_layer_mode && g_persistent_wait_thread)) {
+             sequence_succeeded = sequence_succeeded && wait_for_queue_idle();
+             g_persistent_wait_thread.reset();
+         }
