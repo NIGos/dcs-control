@@ -273,8 +273,10 @@ namespace openxr_api_layer {
                             if (GetEnvironmentVariableW(L"DCSVR_QUAD_SETTINGS", livePath.data(), liveLength)) {
                                 liveFiles.push_back(livePath.data());
                             }
-                        } else {
-                            liveFiles.push_back((localAppData / "settings.cfg").wstring());
+                        } else if (const auto userSettings = dcsvr::paths::UserFile(localAppData, L"settings.cfg");
+                                   !userSettings.empty()) {
+                            // DCSVR paths (0041): none without %LOCALAPPDATA% (not a path relative to the current folder).
+                            liveFiles.push_back(userSettings.wstring());
                         }
                         m_dcsvrLive = std::make_shared<dcsvr::live::Reloader>(
                             std::move(liveFiles),
@@ -291,8 +293,12 @@ namespace openxr_api_layer {
                         if (GetEnvironmentVariableW(L"DCSVR_QUAD_SETTINGS", profilePath.data(), profileLength)) {
                             LoadConfiguration(std::filesystem::path(profilePath.data()));
                         }
+                    } else if (const auto userSettings = dcsvr::paths::UserFile(localAppData, L"settings.cfg");
+                               !userSettings.empty()) {
+                        LoadConfiguration(userSettings);
                     } else {
-                        LoadConfiguration(localAppData / "settings.cfg");
+                        // DCSVR paths (0041): without %LOCALAPPDATA% there is no user settings.cfg to read.
+                        Log("No %%LOCALAPPDATA%%: the user settings.cfg is not read\n");
                     }
 
                     if (m_needDeferredSwapchainReleaseQuirk && m_useTurboMode) {
@@ -723,6 +729,8 @@ namespace openxr_api_layer {
                                 (m_dcsvrFarDepth.enabled ? dcsvr::DepthImport::WantedFocus : 0u) | dcsvr::DepthImport::WantedThreeViews);
                             m_dcsvrThreeViews.Reset();
                             m_dcsvrThreeViews.SetLog([](const std::string& s) { Log(s); });
+                            // DCSVR Far depth (0041): the Depth boost records of an earlier session never match this one.
+                            m_dcsvrBoostHistory.Clear();
                             if (m_dcsvrFarDepth.enabled) {
                                 Log("DCSVR Far depth: asking the engine for the depth of both focus views\n");
                             }
@@ -807,6 +815,7 @@ namespace openxr_api_layer {
                     dcsvr::SharedDepthImport().SetWanted(0u);
                     dcsvr::SharedDepthImport().ReleaseAll();
                     m_dcsvrThreeViews.Reset();  // DCSVR three views
+                    m_dcsvrBoostHistory.Clear();  // DCSVR Far depth (0041): the Depth boost records go with the session
                     m_dcsvrThreeViewsLeft.Reset();
                     // DCSVR two layers: the output pass is made again with the next session's device; kept, it held
                     // the ended session's device.
@@ -3154,6 +3163,10 @@ namespace openxr_api_layer {
         // DCSVR Far depth diagnostics: one texture region as a 24-bit BMP. 8-bit RGBA/BGRA families as colour, R8 as grey;
         // other formats are skipped (logged). Waits for the GPU: only for the one-shot dump.
         bool dcsvrDumpBmp(ID3D11Texture2D* texture, UINT x, UINT y, UINT w, UINT h, const std::filesystem::path& path) {
+            // DCSVR paths (0041): never a path relative to the current folder (no %LOCALAPPDATA%).
+            if (!path.is_absolute()) {
+                return false;
+            }
             D3D11_TEXTURE2D_DESC desc{};
             texture->GetDesc(&desc);
             const DXGI_FORMAT f = desc.Format;
@@ -3294,6 +3307,11 @@ namespace openxr_api_layer {
                 }
                 m_dcsvrCoverageStats.frames++;
                 // The diagnostic dump (dcsvr_far_depth_coverage_dump): 450 frames in, then 90 frames after each key-on.
+                if (m_dcsvrCoverageDump && m_dcsvrFarFrames >= m_dcsvrCoverageDumpAt && localAppData.empty()) {
+                    // DCSVR paths (0041): no %LOCALAPPDATA%, no folder for the dumps (never the current folder).
+                    m_dcsvrCoverageDump = false;
+                    Log("DCSVR Far depth: coverage dump skipped (no %%LOCALAPPDATA%%)\n");
+                }
                 if (m_dcsvrCoverageDump && m_dcsvrFarFrames >= m_dcsvrCoverageDumpAt) {
                     m_dcsvrCoverageDump = false;
                     const dcsvr::CoverageConstants& k = coverage[xr::StereoView::Left].constants;
