@@ -484,6 +484,48 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         return written;
     }
 
+    /// <summary>
+    /// Launch in 2D: puts the pilot's own values (the originals recorded at the first apply) of <paramref name="keys"/>
+    /// back in options.lua for this start, where the applied profile owns them. The record is left as it is on purpose:
+    /// the next Launch DCS sees the profile's values missing and sets them back with <see cref="RealignLuaValues"/>, and
+    /// Back to stock DCS finds the originals already there. Every other key and the file's formatting stay. Returns the
+    /// "file: key" pairs written; a file that cannot be parsed is left alone.
+    /// </summary>
+    public IReadOnlyList<string> SetOriginalsForMonitor(IReadOnlyCollection<string> keys)
+    {
+        using var exclusive = Lock();
+        var baseline = LoadCore();
+        if (baseline is not { State: "applied", Current: { } current }) return [];
+        var written = new List<string>();
+        foreach (var entry in current.Entries)
+        {
+            if (entry.LuaChanges is not { Count: > 0 } || !File.Exists(entry.Path)) continue;
+            var original = baseline.Files.FirstOrDefault(f => f.Settings is not null && SystemPaths.Canonical(f.Path).Equals(SystemPaths.Canonical(entry.Path), StringComparison.OrdinalIgnoreCase));
+            if (original?.Settings is not { } settings) continue;
+            PathPolicy.RejectReparsePoints(entry.Path, entry.Root);
+            try
+            {
+                var utf8 = StrictUtf8.Encoding;
+                var bytes = File.ReadAllBytes(entry.Path); var text = utf8.GetString(bytes);
+                var changed = new List<string>();
+                foreach (var change in entry.LuaChanges.Where(c => keys.Contains(c.Path) && settings.ContainsKey(c.Path)))
+                {
+                    var before = text;
+                    text = SetBack(text, change.Path, settings[change.Path]);
+                    if (before != text) changed.Add(change.Path);
+                }
+                if (changed.Count == 0) continue;
+                _ = new LuaOptions(text);
+                if (Hashing.FileSha256(entry.Path) != Hashing.BytesSha256(bytes)) continue;
+                AtomicFile.Write(entry.Path, utf8.GetBytes(text));
+                written.AddRange(changed.Select(c => System.IO.Path.GetFileName(entry.Path) + ": " + c));
+            }
+            catch (Exception error) when (error is InvalidDataException or DecoderFallbackException or ArgumentException) { }
+        }
+        if (written.Count > 0) Log("Launch in 2D: the pilot's own " + string.Join(", ", written) + " set for this start; the next Launch DCS sets the profile's values back.");
+        return written;
+    }
+
     private OriginalFile Capture(FileMutation file, string full, IReadOnlySet<string> own, OriginalsBaseline baseline)
     {
         var root = file.Root is null ? null : System.IO.Path.GetFullPath(file.Root);

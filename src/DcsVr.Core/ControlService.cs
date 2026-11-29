@@ -609,6 +609,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         using var hashes = Hashing.Scope();
         var originals = Originals;
         var baseline = originals.Read();
+        // Launch in 2D set the pilot's own window and frame settings for its start (SyncAndLaunch): whatever this sync does,
+        // the profile's values are what is installed afterwards.
+        var afterMonitor = File.Exists(MonitorFlagPath);
+        if (afterMonitor) TryDelete(MonitorFlagPath);
         var applied = baseline.State == "applied" ? ReadAppliedProfile() : null;
         draft ??= applied?.Profile ?? throw new InvalidOperationException("No profile is applied yet. Open DCS Control and launch from there once.");
         // Every file involved: everything DCS Control wrote, the selected DCS install and options, the managed folder.
@@ -666,7 +670,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                         {
                             journal = originals.ReadCurrent() ?? journal;
                             VerifyInstalled(journal);
-                            var settings = $"DCS had changed the profile's settings in options.lua ({string.Join(", ", realigned.Select(r => r[(r.IndexOf(": ", StringComparison.Ordinal) + 2)..]))}); they were set back.";
+                            var keys = realigned.Select(r => r[(r.IndexOf(": ", StringComparison.Ordinal) + 2)..]).ToArray();
+                            var settings = afterMonitor && keys.All(MonitorSettings.Contains)
+                                ? "The profile's window and frame settings are back in options.lua (Launch in 2D had set yours for the monitor)."
+                                : $"DCS had changed the profile's settings in options.lua ({string.Join(", ", keys)}); they were set back.";
                             return new(LaunchSyncKind.SettingsRealigned, fovea is null ? settings : fovea + " " + settings, journal);
                         }
                         catch (IOException again) { reason = again.Message.TrimEnd('.'); }
@@ -699,6 +706,19 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return (sync, PrepareLaunchApplied(in2D));
     }
 
+    /// <summary>The options.lua settings a VR profile writes for the headset that would spoil a flight on the monitor:
+    /// the small DCS window (<see cref="VrProfile.UsesSmallDcsWindow"/>: 1280×720, windowed, its aspect), the frame cap
+    /// matched to the headset's refresh rate and vertical sync off. Launch in 2D starts DCS with the pilot's own values
+    /// of these (<see cref="OriginalsStore.SetOriginalsForMonitor"/>).</summary>
+    public static readonly IReadOnlySet<string> MonitorSettings = new HashSet<string>(StringComparer.Ordinal)
+        { "graphics.width", "graphics.height", "graphics.fullScreen", "graphics.aspect", "graphics.maxFPS", "graphics.sync" };
+    /// <summary>Written by Launch in 2D when it set the pilot's own <see cref="MonitorSettings"/>; the next sync names it.</summary>
+    private string MonitorFlagPath => Path.Combine(Originals.Directory, "monitor-start.flag");
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     /// <summary>Launch DCS: <see cref="SyncApplied"/>, the launch contract check, then DCS and the CPU Boost helper.
     /// <paramref name="in2D"/>: Launch in 2D. The profile is applied exactly as for a VR flight and stays applied (VR.enable
     /// included), so the next Launch DCS needs no rewrite; only DCS's command line differs. The environment (the OpenXR
@@ -706,7 +726,23 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     public (LaunchSync Sync, Process Process) SyncAndLaunch(VrProfile? draft, InventorySnapshot inventory, bool in2D = false)
     {
         var (sync, start) = SyncAndPrepareLaunch(draft, inventory, in2D);
+        if (in2D) PrepareMonitorStart();
         return (sync, Start(start, in2D));
+    }
+
+    /// <summary>Launch in 2D, after the launch contract check and right before DCS starts: options.lua gets the pilot's
+    /// own <see cref="MonitorSettings"/> for this start, so DCS opens a normal monitor window with the pilot's frame cap
+    /// and vertical sync. The applied profile is not rewritten: the record keeps the profile's values, and the next Launch
+    /// DCS sets them back in place (SyncApplied's options.lua realign) before anything else. Back to stock DCS is
+    /// unaffected (the originals are already there). DCS started from Steam or a shortcut in between gets the pilot's
+    /// values for these settings, like any other change DCS makes to them. Returns the "file: key" pairs written.</summary>
+    internal IReadOnlyList<string> PrepareMonitorStart()
+    {
+        var written = Originals.SetOriginalsForMonitor(MonitorSettings);
+        if (written.Count > 0)
+            try { AtomicFile.WriteText(MonitorFlagPath, string.Join("\n", written)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return written;
     }
 
     /// <summary>
