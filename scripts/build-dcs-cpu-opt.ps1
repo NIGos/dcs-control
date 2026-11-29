@@ -2,6 +2,16 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $target = 'x86_64-pc-windows-msvc'
+# The crate's version (logged by the DLL at each start: "event=init version=...") is the product's: Cargo.toml and
+# Cargo.lock carry Directory.Build.props' VersionPrefix. Checked here, not rewritten, so a build never changes a tracked
+# file (a signed release is built from a clean tree). GitHub #41: the log said 0.7.0 in 0.7.1.
+$productVersion = (& (Join-Path $PSScriptRoot 'version.ps1')) -replace '-.*$', ''
+$crate = Join-Path $root 'native/dcs-cpu-opt'
+$crateVersion = if ((Get-Content -LiteralPath (Join-Path $crate 'Cargo.toml') -Raw) -match '(?ms)^\[package\][^\[]*?^version\s*=\s*"([^"]+)"') { $Matches[1] } else { $null }
+$lockVersion = if ((Get-Content -LiteralPath (Join-Path $crate 'Cargo.lock') -Raw) -match '(?m)^name = "dcs-cpu-opt"\r?\nversion = "([^"]+)"') { $Matches[1] } else { $null }
+if ($crateVersion -ne $productVersion -or $lockVersion -ne $productVersion) {
+    throw "native/dcs-cpu-opt is version $crateVersion (Cargo.toml) / $lockVersion (Cargo.lock), the product $productVersion (Directory.Build.props): set both to $productVersion."
+}
 . (Join-Path $PSScriptRoot 'test-cache.ps1')  # Get-DcsInstallForTests
 $previous = $env:CARGO_TARGET_DIR
 $previousDcs = $env:DCSC_CPU_OPT_DCS

@@ -1,0 +1,467 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace DcsVr.Core;
+
+/// <summary>Which build of DCS Control made a report: the version and commit it carries, its release record
+/// (installation.json of an installation, release-manifest.json of an unzipped release) and whether its files are
+/// still the ones that record lists (the CLI's app-verify, for the installed folder).</summary>
+/// <param name="Verify">"passed", "failed" or "not-checked" (no release record: a developer build).</param>
+/// <param name="Problems">The first files that are missing or changed.</param>
+public sealed record AppIdentity(string Version, string? Commit, string? ManifestVersion, string? ManifestCommit, string Verify, int Files, IReadOnlyList<string> Problems);
+
+/// <summary>The bundled Quad Views layer's own log of the last DCS start (Quad-Views-Foveated.log, rewritten at each start).</summary>
+/// <param name="State">"ran" (it used the runtime), "bypassed" (the layer stepped aside: DCS did not ask for quad views
+/// with D3D11), "started" (loaded, nothing more logged) or "no-log".</param>
+public sealed record QuadViewsRun(string State, string? Application, string? Runtime, bool? EyeTracking, DateTime? LogTime);
+
+/// <summary>Whether the last DCS session was started with Launch DCS (app.log's "DCS launch:" line).</summary>
+/// <param name="State">"launch-dcs", "other" (DCS started without Launch DCS shortly before), "no-session".</param>
+public sealed record LaunchEvidence(string State, DateTimeOffset? LaunchedAt, DateTimeOffset? SessionStart);
+
+/// <summary>One line of the "configured vs ran" table: what the applied profile asks for and what the logs of the
+/// last DCS start say actually ran.</summary>
+/// <param name="Mismatch">The two disagree (on in the profile, not running; or the other way round).</param>
+public sealed record RanRow(string Part, string Configured, string Ran, bool Mismatch);
+
+/// <summary>An OpenXR API layer registered on this PC, read from its manifest.</summary>
+public sealed record LayerManifest(string Hive, string Kind, bool Enabled, string ManifestPath, string? Name, string? Version, string? ImplementationVersion,
+    string? Library, string? DisableEnvironment, string? EnableEnvironment, string? Problem);
+
+public static partial class Diagnostics
+{
+    // ---- Build identity -------------------------------------------------------------------------------------------
+
+    /// <summary>The build that runs and its release record in <paramref name="appRoot"/>, with its files checked.</summary>
+    public static AppIdentity ReadAppIdentity(string? appRoot)
+    {
+        string? manifestPath = null;
+        foreach (var name in new[] { "installation.json", "release-manifest.json" })
+            if (appRoot is not null && File.Exists(Path.Combine(appRoot, name))) { manifestPath = Path.Combine(appRoot, name); break; }
+        if (manifestPath is null) return new(ProductInfo.Version, ProductInfo.Commit, null, null, "not-checked", 0, []);
+        ReleaseManifest manifest;
+        try { manifest = JsonData.Deserialize<ReleaseManifest>(File.ReadAllText(manifestPath)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        { return new(ProductInfo.Version, ProductInfo.Commit, null, null, "failed", 0, [Path.GetFileName(manifestPath) + " unreadable: " + e.Message]); }
+        var problems = new List<string>();
+        var checkedFiles = 0;
+        foreach (var file in manifest.Files ?? [])
+        {
+            // The command at the top of a downloaded release is not copied into an installation.
+            if (file.Path.Equals(ApplicationInstaller.InstallCommand, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(manifestPath) == "installation.json") continue;
+            checkedFiles++;
+            try
+            {
+                var path = PathPolicy.UnderRoot(appRoot!, file.Path);
+                if (!File.Exists(path)) { if (problems.Count < 10) problems.Add("missing: " + file.Path); else problems.Add(""); continue; }
+                if (new FileInfo(path).Length != file.Bytes || Hashing.FileSha256(path) != file.Sha256) { if (problems.Count < 10) problems.Add("changed: " + file.Path); else problems.Add(""); }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { if (problems.Count < 10) problems.Add("unreadable: " + file.Path); else problems.Add(""); }
+        }
+        var shown = problems.Where(p => p.Length > 0).ToList();
+        if (problems.Count > shown.Count) shown.Add($"and {problems.Count - shown.Count} more");
+        return new(ProductInfo.Version, ProductInfo.Commit, manifest.Version, manifest.Commit, problems.Count == 0 ? "passed" : "failed", checkedFiles, shown);
+    }
+
+    // ---- What ran -------------------------------------------------------------------------------------------------
+
+    /// <summary>Reads the bundled Quad Views layer's log (<see cref="ParseQuadViewsLog"/>).</summary>
+    public static QuadViewsRun ReadQuadViewsLog(string? path)
+    {
+        if (path is null || !File.Exists(path)) return new("no-log", null, null, null, null);
+        try { return ParseQuadViewsLog(Tail(path, 4L * 1024 * 1024).Split('\n'), File.GetLastWriteTime(path)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new("no-log", null, null, null, null); }
+    }
+
+    /// <summary>The last OpenXR instance in the layer's log: "Application: …", then either "… layer will be bypassed"
+    /// (it stepped aside) or "Using OpenXR runtime: …" (it ran), and "Eye tracking is supported / not supported".</summary>
+    public static QuadViewsRun ParseQuadViewsLog(IEnumerable<string> raw, DateTime? logTime = null)
+    {
+        var lines = raw.Select(l => l.TrimEnd('\r')).ToList();
+        var start = lines.FindLastIndex(l => l.Contains("Application: ", StringComparison.Ordinal));
+        if (start < 0 && lines.Count == 0) return new("no-log", null, null, null, logTime);
+        var block = lines.Skip(Math.Max(0, start)).ToList();
+        string? application = start >= 0 ? lines[start][(lines[start].IndexOf("Application: ", StringComparison.Ordinal) + 13)..].Trim() : null;
+        string? runtime = null; bool? eye = null; var bypassed = false;
+        foreach (var line in block)
+        {
+            if (line.Contains("layer will be bypassed", StringComparison.Ordinal)) bypassed = true;
+            if (line.IndexOf("Using OpenXR runtime: ", StringComparison.Ordinal) is var r and >= 0) runtime = line[(r + 22)..].Trim();
+            if (line.Contains("Eye tracking is supported", StringComparison.Ordinal)) eye = true;
+            else if (line.Contains("Eye tracking is not supported", StringComparison.Ordinal)) eye = false;
+        }
+        return new(bypassed ? "bypassed" : runtime is not null ? "ran" : "started", application, runtime, eye, logTime);
+    }
+
+    [GeneratedRegex(@"^(?<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \S+ DCS launch: ")] private static partial Regex LaunchLineRegex();
+
+    /// <summary>Whether the DCS session that started at <paramref name="sessionStart"/> was started with Launch DCS: an
+    /// app.log "DCS launch:" line (local time) from 5 minutes before to 2 minutes after the session's start.</summary>
+    public static LaunchEvidence ParseLastLaunch(IEnumerable<string> appLog, DateTimeOffset? sessionStart, TimeZoneInfo? zone = null)
+    {
+        zone ??= TimeZoneInfo.Local;
+        var launches = new List<DateTimeOffset>();
+        foreach (var line in appLog)
+            if (LaunchLineRegex().Match(line) is { Success: true } m
+                && DateTime.TryParseExact(m.Groups["time"].Value, "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
+                launches.Add(new DateTimeOffset(local, zone.GetUtcOffset(local)));
+        if (sessionStart is not { } start) return new("no-session", launches.Count > 0 ? launches.Max() : null, null);
+        var match = launches.Where(t => t >= start.AddMinutes(-5) && t <= start.AddMinutes(2)).OrderByDescending(t => t).FirstOrDefault();
+        return match == default ? new("other", launches.Where(t => t <= start).DefaultIfEmpty().Max() is var before && before != default ? before : null, start) : new("launch-dcs", match, start);
+    }
+
+    /// <summary><see cref="ParseLastLaunch"/> from the app's app.log (and app.log.old, which it rolls over to) in <paramref name="stateRoot"/>.</summary>
+    public static LaunchEvidence ReadLaunchEvidence(string? stateRoot, DateTimeOffset? sessionStart)
+    {
+        var lines = new List<string>();
+        if (stateRoot is not null)
+            foreach (var name in new[] { "app.log.old", "app.log" })
+            {
+                var path = Path.Combine(stateRoot, name);
+                try { if (File.Exists(path)) lines.AddRange(Tail(path, 2L * 1024 * 1024).Split('\n').Where(l => l.Contains("DCS launch: ", StringComparison.Ordinal))); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        return ParseLastLaunch(lines, sessionStart);
+    }
+
+    /// <summary>The applied profile against the logs of the last DCS start, one row per part. Every input is optional:
+    /// a part without its log says so.</summary>
+    public static IReadOnlyList<RanRow> ConfiguredVsRan(VrProfile? applied, FlightSummary? flight, EngineStatus? engine, PupilShiftStatus? pupil,
+        QuadViewsRun? quadViews, LaunchEvidence? launch)
+    {
+        var rows = new List<RanRow>();
+        var p = applied?.ForLaunch();
+        string OnOff(bool on) => on ? "on" : "off";
+        var noProfile = "no profile applied";
+        rows.Add(new("DCS start", "Launch DCS (gives DCS the profile's OpenXR settings)", launch?.State switch
+        {
+            "launch-dcs" => $"Launch DCS at {launch.LaunchedAt!.Value.ToLocalTime():yyyy-MM-dd HH:mm}",
+            "other" => $"not with Launch DCS (DCS started {launch.SessionStart!.Value.ToLocalTime():yyyy-MM-dd HH:mm}{(launch.LaunchedAt is { } before ? $", last Launch DCS {before.ToLocalTime():yyyy-MM-dd HH:mm}" : "")})",
+            _ => "no DCS session in dcs.log",
+        }, launch?.State == "other" && p is not null));
+
+        // Engine Optimizations: the module's own log of the flight, else the Engine page's reading.
+        var engineOn = p?.EngineOptimizations;
+        var engineRan = flight?.Engine is { } e
+            ? $"{e.On} of {e.Configured} on" + (e.TurnedOff.Count > 0 ? "; turned off for safety: " + string.Join(", ", e.TurnedOff) : "") + (e.NotStarted.Count > 0 ? "; never started: " + string.Join(", ", e.NotStarted) : "")
+                + (e.OffAtExit ? "; off with the in-flight key at the end" : "")
+            : engine is not null ? $"{engine.State}: {engine.Summary}" : "no module log";
+        rows.Add(new("Engine Optimizations", engineOn is null ? noProfile : OnOff(engineOn.Value), engineRan,
+            engineOn == true && (flight?.Engine is { On: 0 } || flight?.Engine is null && engine?.State is "not-installed" or "waiting")));
+
+        // Experimental CPU optimizations (DcsCpuOpt.log).
+        var cpuWanted = p is null ? null : new[] { (p.EngineCpuOptInflate, "Faster asset decompression"), (p.EngineCpuOptTerrain, "Faster terrain lookups"),
+            (p.EngineCpuOptGroundRoutes, "ground routes"), (p.EngineCpuOptLowPowerPacer, "low-power pacer"), (p.UsesCpuOptSoundCull, "sound culling") }.Where(x => x.Item1 && p.EngineOptimizations).Select(x => x.Item2).ToList();
+        var cpuParts = engine?.CpuOpt ?? [];
+        rows.Add(new("Experimental CPU optimizations", cpuWanted is null ? noProfile : cpuWanted.Count == 0 ? "off" : string.Join(", ", cpuWanted),
+            cpuParts.Count == 0 ? "no DcsCpuOpt.log since install" : string.Join("; ", cpuParts.Select(c => c.Name + ": " + c.State + (c.Reason is null ? "" : " (" + c.Reason + ")"))),
+            cpuWanted is { Count: > 0 } && cpuParts.Count > 0 && cpuParts.All(c => c.State != "on")));
+
+        // Quad Views: the bundled layer's own log; another provider has no log here.
+        var quadWanted = p is null ? noProfile : p.QuadViews switch
+        {
+            QuadProvider.None => "off",
+            QuadProvider.PimaxNative => "Pimax's own Quad Views",
+            _ => p.UsesBundledQuadViews ? "bundled Quad Views" : "Quad Views from another folder",
+        };
+        var quadRan = quadViews?.State switch
+        {
+            "ran" => "ran" + (quadViews.Runtime is { } rt ? " on " + rt : "") + (quadViews.EyeTracking is { } et ? et ? ", eye tracking supported" : ", eye tracking NOT supported" : ""),
+            "bypassed" => "bypassed (\"layer will be bypassed\": DCS did not ask for quad views with D3D11)",
+            "started" => "loaded, no runtime line",
+            _ => "no Quad-Views-Foveated.log",
+        } + (quadViews?.LogTime is { } qt ? $" [log {qt:yyyy-MM-dd HH:mm}]" : "");
+        rows.Add(new("Quad Views", quadWanted, quadRan, p?.QuadViews == QuadProvider.QuadViewsFoveated && quadViews?.State is "bypassed" or "no-log"
+            || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && quadViews?.EyeTracking == false));
+
+        // Pupil shift and Depth boost: the pupil shift layer's log.
+        var pupilWanted = p?.UsesPupilShift;
+        rows.Add(new("Pupil shift", pupilWanted is null ? noProfile : OnOff(pupilWanted.Value), pupil is null ? "no layer log" : $"{pupil.State}: {pupil.Summary}",
+            pupilWanted == true && pupil?.State is not ("working" or "waiting") || pupilWanted == false && pupil?.State == "working"));
+        var depthWanted = p?.UsesDepthBoost;
+        rows.Add(new("Depth boost", depthWanted is null ? noProfile : OnOff(depthWanted.Value), pupil?.Depth is { } d ? $"{d.State}: {d.Summary}" : "no depth line in the layer log",
+            depthWanted == true && pupil?.Depth is null or { State: "off" or "no-gaze" or "no-engine" or "engine-stopped" }));
+
+        // Frame generation (OFXR flight log of the session).
+        var fgWanted = p is null ? noProfile : p.FrameGen == FrameGeneration.Off ? "off" : p.FrameGen + (p.FrameGenFactor == VrProfile.FrameGenAuto ? ", Auto" : $", {p.FrameGenFactor}x");
+        var fgRan = flight?.Framegen is { } fg ? $"1x {fg.Seconds1x} s, 2x {fg.Seconds2x} s, 3x {fg.Seconds3x} s, {fg.Switches} switches" + (fg.Cadence ? ", only when needed" : "") : "no OFXR flight log for this session";
+        rows.Add(new("Frame generation (OFXR)", fgWanted, fgRan, p is not null && p.FrameGen != FrameGeneration.Off && flight is not null && flight.Framegen is null));
+
+        // DLSS 5 / Foveated SR (Cheeky).
+        var cheekyWanted = p is null ? noProfile : p.NeuralRendering ? "DLSS 5" + (p.UsesQuadFocus ? " on the focus area" : "") : p.UsesFoveatedDlss ? "Foveated SR" : "off";
+        var cheekyRan = flight?.Dlss5 is { } n ? n.State + (n.Version is { } v ? " " + v : "") + (n.Error is { } err ? ": " + err : "") + (n.OnAtExit is { } on ? on ? ", on at exit" : ", off at exit" : "") : "no Cheeky log for this session";
+        rows.Add(new("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran"));
+
+        // 3D audio (the module's audio lines).
+        var audioWanted = p?.UsesBinauralAudio;
+        rows.Add(new("3D audio", audioWanted is null ? noProfile : OnOff(audioWanted.Value), flight?.Audio is { } a ? $"{a.State}: {a.Summary}" : "no audio line in the module log",
+            audioWanted == true && flight is not null && flight.Audio?.State != "running" || audioWanted == false && flight?.Audio?.State == "running"));
+        return rows;
+    }
+
+    /// <summary>The table as text (summary.txt, the Copy button): one aligned line per part, "!!" before a mismatch.</summary>
+    public static string FormatRanTable(IReadOnlyList<RanRow> rows)
+    {
+        var part = Math.Max(4, rows.Count == 0 ? 0 : rows.Max(r => r.Part.Length));
+        var configured = Math.Min(40, Math.Max(10, rows.Count == 0 ? 0 : rows.Max(r => r.Configured.Length)));
+        var text = new StringBuilder();
+        text.Append("   ").Append("Part".PadRight(part)).Append("  ").Append("Configured".PadRight(configured)).Append("  Ran at the last DCS start\n");
+        foreach (var r in rows) text.Append(r.Mismatch ? "!! " : "   ").Append(r.Part.PadRight(part)).Append("  ").Append(r.Configured.PadRight(configured)).Append("  ").Append(r.Ran).Append('\n');
+        return text.ToString();
+    }
+
+    // ---- Other tools, OpenXR layers, XR_* variables ---------------------------------------------------------------
+
+    /// <summary>Programs that hook DCS, the headset or OpenXR, by process name (without .exe), with the name shown.</summary>
+    internal static readonly IReadOnlyDictionary<string, string> KnownTools = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["OpenKneeboard"] = "OpenKneeboard", ["OpenKneeboardApp"] = "OpenKneeboard",
+        ["ProcessLasso"] = "Process Lasso", ["ProcessGovernor"] = "Process Lasso",
+        ["SR-ClientRadio"] = "SRS (SimpleRadio)", ["SR-Server"] = "SRS server",
+        ["VAICOMPRO"] = "VAICOM", ["VoiceAttack"] = "VoiceAttack",
+        ["obs64"] = "OBS Studio", ["obs32"] = "OBS Studio", ["Streamlabs OBS"] = "Streamlabs",
+        ["RTSS"] = "RivaTuner Statistics Server", ["RTSSHooksLoader64"] = "RivaTuner Statistics Server", ["MSIAfterburner"] = "MSI Afterburner",
+        ["SimHubWPF"] = "SimHub", ["TrackIR5"] = "TrackIR", ["opentrack"] = "opentrack",
+        ["Tacview"] = "Tacview", ["Tacview64"] = "Tacview",
+        ["SimShaker for Aviators"] = "SimShaker for Aviators", ["SimShakerForAviators"] = "SimShaker for Aviators", ["SimShaker"] = "SimShaker", ["SimHaptic"] = "SimHaptic",
+        ["XRNeckSafer"] = "XRNeckSafer", ["companion"] = "OpenXR Toolkit companion (companion.exe)",
+        ["VirtualDesktop.Streamer"] = "Virtual Desktop Streamer", ["VirtualDesktop.Service"] = "Virtual Desktop Service",
+        ["steamlink"] = "Steam Link", ["SteamLink"] = "Steam Link", ["vrserver"] = "SteamVR", ["vrcompositor"] = "SteamVR compositor",
+        ["OVRServer_x64"] = "Meta Quest Link (Oculus runtime)", ["OculusClient"] = "Meta Quest Link app",
+        ["PimaxClient"] = "Pimax Play", ["pi_server"] = "Pimax runtime (pi_server)", ["PiServiceLauncher"] = "Pimax service",
+        ["VarjoHome"] = "Varjo Base", ["Varjo.HomeService"] = "Varjo Base", ["MixedRealityPortal"] = "Windows Mixed Reality",
+        ["LeapSvc"] = "Ultraleap tracking service", ["VectorXR"] = "VectorXR",
+        ["joystick_gremlin"] = "Joystick Gremlin", ["SimAppPro"] = "WinWing SimAppPro", ["VKBDevCfg-C"] = "VKB device config",
+        ["StreamDeck"] = "Elgato Stream Deck", ["Discord"] = "Discord (overlay)", ["Overwolf"] = "Overwolf (overlay)",
+        ["NVIDIA Share"] = "NVIDIA overlay", ["NVIDIA app"] = "NVIDIA app", ["fpsVR"] = "fpsVR", ["XSOverlay"] = "XSOverlay", ["OVR Toolkit"] = "OVR Toolkit",
+        ["OVRToolkit"] = "OVR Toolkit", ["Bandicam"] = "Bandicam", ["Medal"] = "Medal", ["XSplit.Core"] = "XSplit", ["Fraps"] = "Fraps",
+        ["OpenXR-MotionCompensation"] = "OpenXR Motion Compensation", ["OXRMC_Tracker"] = "OpenXR Motion Compensation",
+        ["Helios.ControlCenter"] = "Helios", ["ControlCenter"] = "Helios Control Center", ["DCS-BIOS"] = "DCS-BIOS",
+    };
+
+    /// <summary>Process names of this PC, without command lines (tests replace it).</summary>
+    internal static Func<IEnumerable<string>> ProcessNames { get; set; } = () =>
+    {
+        var names = new List<string>();
+        foreach (var process in Process.GetProcesses()) using (process) try { names.Add(process.ProcessName); } catch (InvalidOperationException) { }
+        return names;
+    };
+
+    /// <summary>The known VR-related tools among <paramref name="processNames"/>, by name only: "OpenKneeboard (OpenKneeboardApp.exe)".</summary>
+    internal static IReadOnlyList<string> RunningTools(IEnumerable<string> processNames) =>
+        processNames.Where(n => KnownTools.ContainsKey(n)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(n => $"{KnownTools[n]} ({n}.exe)").Order(StringComparer.OrdinalIgnoreCase).ToList();
+
+    private static string ToolsText()
+    {
+        IReadOnlyList<string> tools;
+        try { tools = RunningTools(ProcessNames()); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException) { return "Running programs could not be listed: " + e.Message + "\n"; }
+        return "VR-related programs running when the package was made (process names only, never command lines):\n"
+            + (tools.Count == 0 ? "  none of the known ones\n" : string.Concat(tools.Select(t => "  " + t + "\n")))
+            + "Known ones: " + string.Join(", ", KnownTools.Values.Distinct().Order(StringComparer.OrdinalIgnoreCase)) + ".\n";
+    }
+
+    /// <summary>The OpenXR layers registered for all users and this user (tests replace it).</summary>
+    internal static Func<IEnumerable<(string Hive, string Kind, string Manifest, bool Enabled)>> RegisteredLayers { get; set; } = () =>
+    {
+        var layers = new List<(string, string, string, bool)>();
+        foreach (var (hive, name) in new[] { (Registry.LocalMachine, "HKLM"), (Registry.CurrentUser, "HKCU") })
+            foreach (var kind in new[] { "Implicit", "Explicit" })
+                try
+                {
+                    using var key = hive.OpenSubKey(@"SOFTWARE\Khronos\OpenXR\1\ApiLayers\" + kind);
+                    foreach (var manifest in key?.GetValueNames() ?? []) layers.Add((name, kind, manifest, Equals(key!.GetValue(manifest), 0)));
+                }
+                catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
+        return layers;
+    };
+
+    /// <summary>A layer manifest's name, versions, library (as written, and resolved next to the manifest when
+    /// relative) and the variables that switch it off or on.</summary>
+    internal static LayerManifest DescribeLayerManifest(string hive, string kind, bool enabled, string manifest)
+    {
+        if (!File.Exists(manifest)) return new(hive, kind, enabled, manifest, null, null, null, null, null, null, "file missing");
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(manifest), new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            if (!document.RootElement.TryGetProperty("api_layer", out var layer) || layer.ValueKind != JsonValueKind.Object)
+                return new(hive, kind, enabled, manifest, null, null, null, null, null, null, "no api_layer object");
+            string? Text(JsonElement parent, string name) => parent.TryGetProperty(name, out var v) ? v.ValueKind == JsonValueKind.String ? v.GetString() : v.ToString() : null;
+            string? Variable(string name) => layer.TryGetProperty(name, out var v) ? v.ValueKind == JsonValueKind.Object ? string.Join(", ", v.EnumerateObject().Select(p => p.Name + (p.Value.ToString() is { Length: > 0 } value ? "=" + value : ""))) : v.ToString() : null;
+            var library = Text(layer, "library_path");
+            if (library is not null && !Path.IsPathRooted(library) && Path.GetDirectoryName(manifest) is { } folder) library = Path.GetFullPath(Path.Combine(folder, library));
+            var problem = library is not null && !File.Exists(library) ? "library missing" : null;
+            return new(hive, kind, enabled, manifest, Text(layer, "name"), Text(layer, "api_version"), Text(layer, "implementation_version"), library,
+                Variable("disable_environment"), Variable("enable_environment"), problem);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return new(hive, kind, enabled, manifest, null, null, null, null, null, null, "unreadable: " + e.Message); }
+    }
+
+    internal static string LayersText(IEnumerable<LayerManifest> layers)
+    {
+        var text = new StringBuilder("OpenXR API layers (the manifests' contents; paths have the user folder removed):\n");
+        var any = false;
+        foreach (var l in layers)
+        {
+            any = true;
+            text.Append(CultureInfo.InvariantCulture, $"- {l.Hive} {l.Kind} {(l.Enabled ? "enabled" : "disabled")}: {l.Name ?? "(no name)"}");
+            if (l.ImplementationVersion is not null) text.Append(" version ").Append(l.ImplementationVersion);
+            if (l.Version is not null) text.Append(" (API ").Append(l.Version).Append(')');
+            text.Append('\n').Append("    manifest ").Append(l.ManifestPath).Append('\n');
+            if (l.Library is not null) text.Append("    library ").Append(l.Library).Append('\n');
+            if (l.DisableEnvironment is not null) text.Append("    disable_environment ").Append(l.DisableEnvironment).Append('\n');
+            if (l.EnableEnvironment is not null) text.Append("    enable_environment ").Append(l.EnableEnvironment).Append('\n');
+            if (l.Problem is not null) text.Append("    problem: ").Append(l.Problem).Append('\n');
+        }
+        if (!any) text.Append("  none registered\n");
+        return text.ToString();
+    }
+
+    /// <summary>The XR_* environment variables: this user's, the machine's (registry) and the ones DCS Control itself
+    /// runs with (tests replace it).</summary>
+    internal static Func<IEnumerable<(string Scope, string Name, string Value)>> XrEnvironment { get; set; } = () =>
+    {
+        var found = new List<(string, string, string)>();
+        foreach (var (scope, target) in new[] { ("user", EnvironmentVariableTarget.User), ("system", EnvironmentVariableTarget.Machine), ("this app", EnvironmentVariableTarget.Process) })
+            try
+            {
+                foreach (System.Collections.DictionaryEntry v in Environment.GetEnvironmentVariables(target))
+                    if (v.Key is string name && name.StartsWith("XR_", StringComparison.OrdinalIgnoreCase)) found.Add((scope, name, v.Value as string ?? ""));
+            }
+            catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException) { }
+        return found;
+    };
+
+    internal static string XrEnvironmentText(IEnumerable<(string Scope, string Name, string Value)> variables)
+    {
+        var list = variables.OrderBy(v => v.Scope, StringComparer.Ordinal).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        return "XR_* environment variables (an XR_RUNTIME_JSON or XR_ENABLE_API_LAYERS set here changes what DCS loads):\n"
+            + (list.Count == 0 ? "  none\n" : string.Concat(list.Select(v => $"  {v.Scope}: {v.Name}={v.Value}\n")));
+    }
+
+    // ---- Windows events --------------------------------------------------------------------------------------------
+
+    /// <summary>Runs one event query (log name, XPath) and returns the events as text, newest first; null when it
+    /// cannot run (tests replace it). wevtutil reads only.</summary>
+    internal static Func<string, string, string?> EventQuery { get; set; } = (log, query) =>
+    {
+        try
+        {
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "wevtutil.exe")) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8 };
+            foreach (var argument in new[] { "qe", log, "/q:" + query, "/f:text", "/c:300", "/rd:true" }) start.ArgumentList.Add(argument);
+            using var process = Process.Start(start);
+            if (process is null) return null;
+            var error = process.StandardError.ReadToEndAsync();
+            var output = process.StandardOutput.ReadToEndAsync();
+            if (!process.WaitForExit(20000)) { try { process.Kill(true); } catch (InvalidOperationException) { } return null; }
+            return process.ExitCode == 0 ? output.Result : null;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException) { return null; }
+    };
+
+    private const string LastWeek = "TimeCreated[timediff(@SystemTime) <= 604800000]";
+    /// <summary>The two queries: graphics driver and display events of the System log; crashes, hangs and error reports
+    /// of the Application log.</summary>
+    internal static readonly (string Log, string Query)[] EventQueries =
+    [
+        ("System", $"*[System[(Provider[@Name='nvlddmkm'] or Provider[@Name='amdkmdag'] or Provider[@Name='amdwddmg'] or Provider[@Name='Display']) and {LastWeek}]]"),
+        ("Application", $"*[System[(Provider[@Name='Application Error'] or Provider[@Name='Application Hang'] or Provider[@Name='Windows Error Reporting']) and {LastWeek}]]"),
+    ];
+    [GeneratedRegex(@"(?m)^\s*(?:User|User Name|Computer):.*\r?\n?")] private static partial Regex EventIdentityLineRegex();
+    [GeneratedRegex(@"\bS-1-5-21(?:-\d+){3,4}\b")] private static partial Regex SidRegex();
+    [GeneratedRegex(@"\bLiveKernelEvent\b[\s\S]*?\bP1:\s*(?:141|117)\b", RegexOptions.IgnoreCase)] private static partial Regex LiveKernelRegex();
+
+    /// <summary>The events of one query's text that matter, newest first, at most <paramref name="keep"/>: every graphics
+    /// driver and display event of the System log (nvlddmkm, amdkmdag, Display 4101: a driver reset); of the Application
+    /// log the crashes and hangs of DCS.exe and the LiveKernelEvent 141 / 117 reports (a GPU that stopped responding).
+    /// The user, the user's SID and the PC lines are dropped.</summary>
+    internal static IReadOnlyList<string> FilterEvents(string log, string? text, int keep = 60)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return [];
+        var events = Regex.Split(text, @"(?m)^(?=Event\[\d+\])").Where(e => e.TrimStart().StartsWith("Event[", StringComparison.Ordinal));
+        var kept = new List<string>();
+        foreach (var raw in events)
+        {
+            var source = Regex.Match(raw, @"(?m)^\s*Source:\s*(.+?)\s*$").Groups[1].Value;
+            var matters = log == "System" || source switch
+            {
+                "Application Error" or "Application Hang" => raw.Contains("DCS.exe", StringComparison.OrdinalIgnoreCase),
+                "Windows Error Reporting" => raw.Contains("DCS.exe", StringComparison.OrdinalIgnoreCase) || LiveKernelRegex().IsMatch(raw),
+                _ => false,
+            };
+            if (!matters) continue;
+            kept.Add(SidRegex().Replace(EventIdentityLineRegex().Replace(raw, ""), "<sid>").TrimEnd() + "\n");
+            if (kept.Count >= keep) break;
+        }
+        return kept;
+    }
+
+    private static string EventsText()
+    {
+        var text = new StringBuilder("Windows events of the last 7 days: graphics driver and display (System log: nvlddmkm, amdkmdag, Display 4101 = the driver reset the GPU), crashes and hangs of DCS.exe and LiveKernelEvent 141 / 117 reports (Application log). Newest first.\n");
+        foreach (var (log, query) in EventQueries)
+        {
+            var events = FilterEvents(log, EventQuery(log, query));
+            text.Append(CultureInfo.InvariantCulture, $"\n==== {log}: {events.Count} event(s) ====\n");
+            foreach (var e in events) text.Append(e).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    // ---- Crash files ----------------------------------------------------------------------------------------------
+
+    /// <summary>The crash files DCS keeps in its Logs folder that are not text (minidumps, the zipped logs of crashed
+    /// sessions): name, size and time only.</summary>
+    internal static string CrashFileList(string? logs)
+    {
+        var text = new StringBuilder("DCS crash files in Saved Games\\DCS\\Logs (listed only, not included):\n");
+        try
+        {
+            var files = logs is not null && Directory.Exists(logs)
+                ? new DirectoryInfo(logs).EnumerateFiles().Where(f => f.Extension.Equals(".dmp", StringComparison.OrdinalIgnoreCase) || f.Name.StartsWith("dcs.log-", StringComparison.OrdinalIgnoreCase) && f.Extension.Equals(".zip", StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(f => f.LastWriteTimeUtc).Take(50).ToList()
+                : [];
+            if (files.Count == 0) text.Append("  none\n");
+            foreach (var f in files) text.Append(CultureInfo.InvariantCulture, $"  {f.Name}  {f.Length:N0} bytes  {f.LastWriteTime:yyyy-MM-dd HH:mm:ss}\n");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { text.Append("  unreadable: ").Append(e.Message).Append('\n'); }
+        return text.ToString();
+    }
+
+    /// <summary>The newest Windows Error Reporting reports of DCS.exe (crashes and hangs), for all users and this user:
+    /// each report folder's Report.wer.</summary>
+    internal static IReadOnlyList<(string Name, string Path)> DcsWerReports(IEnumerable<string?> werRoots, int newest = 4)
+    {
+        var reports = new List<(string Name, string Path, DateTime Time)>();
+        foreach (var root in werRoots.OfType<string>())
+            foreach (var kind in new[] { "ReportArchive", "ReportQueue" })
+            {
+                var folder = Path.Combine(root, kind);
+                try
+                {
+                    if (!Directory.Exists(folder)) continue;
+                    foreach (var report in new DirectoryInfo(folder).EnumerateDirectories("App*_DCS.exe_*"))
+                        if (File.Exists(Path.Combine(report.FullName, "Report.wer"))) reports.Add((kind + "/" + report.Name, Path.Combine(report.FullName, "Report.wer"), report.LastWriteTimeUtc));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        return reports.OrderByDescending(r => r.Time).Take(newest).Select(r => (r.Name, r.Path)).ToList();
+    }
+
+    // ---- Package size ---------------------------------------------------------------------------------------------
+
+    /// <summary>GitHub's limit for a file attached to an issue or comment.</summary>
+    public const long GitHubAttachmentLimit = 25L * 1000 * 1000;
+
+    /// <summary>The status line after the package was saved: its size, and a plain note when GitHub would not take it.</summary>
+    public static string PackageStatus(string fileName, int files, long bytes) =>
+        string.Create(CultureInfo.InvariantCulture, $"Diagnostic package saved: {fileName} ({files} files, {bytes / 1048576.0:0.0} MB). ")
+        + (bytes > GitHubAttachmentLimit
+            ? "It is larger than the 25 MB GitHub accepts as an attachment: share it through a file host (OneDrive, Google Drive, Dropbox) and post the link."
+            : "Attach it to your report.");
+}

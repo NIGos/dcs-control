@@ -8,7 +8,10 @@
     <!-- Single source for the product version. Scripts read VersionPrefix/VersionSuffix from this file. -->
     <VersionPrefix>0.7.2</VersionPrefix>
     <VersionSuffix>preview</VersionSuffix>
-    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- The commit goes into the informational version ("0.7.2-preview+<commit>", from the SDK's source control
+         information): diagnostic reports and the About line say which build ran. ProductInfo.Version stays the version
+         alone; ProductInfo.Commit is the commit. A build without git (the sources ZIP) has none. -->
+    <IncludeSourceRevisionInInformationalVersion>true</IncludeSourceRevisionInInformationalVersion>
     <Authors>DCS Control contributors</Authors>
     <Product>DCS Control</Product>
   </PropertyGroup>

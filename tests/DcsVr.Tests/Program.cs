@@ -7,7 +7,12 @@ if (args.FirstOrDefault() == "--environment-child") { Console.Write(Environment.
 // --require-all: a release run, where a test that cannot run is a failure, not a pass (scripts/test-release.ps1 with
 // -NeuralRuntime). Any other argument is the repository root.
 var requireAll = args.Contains("--require-all");
-var workspace = Path.GetFullPath(args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) ?? ".");
+// --result <path>: the run's summary (the JSON printed last) is also written there (scripts/test-release.ps1 records it).
+var resultIndex = Array.IndexOf(args, "--result"); var resultPath = resultIndex >= 0 && resultIndex + 1 < args.Length ? Path.GetFullPath(args[resultIndex + 1]) : null;
+// --only <text>: only the tests whose name contains the text (a developer's quick run; the summary says so, and
+// scripts/upload-release.ps1 never accepts such a run).
+var onlyIndex = Array.IndexOf(args, "--only"); var only = onlyIndex >= 0 && onlyIndex + 1 < args.Length ? args[onlyIndex + 1] : null;
+var workspace = Path.GetFullPath(args.Where((a, i) => !a.StartsWith("--", StringComparison.Ordinal) && (resultIndex < 0 || i != resultIndex + 1) && (onlyIndex < 0 || i != onlyIndex + 1)).FirstOrDefault() ?? ".");
 if (!File.Exists(Path.Combine(workspace, "Directory.Build.props"))) { Console.Error.WriteLine("Run from the repository root, or pass it as the first argument: " + workspace); return 2; }
 // Each run gets its own folder (runs may overlap); a failed run's is kept to inspect, but only the newest few: every run
 // used to leave one behind (80 GB of them). A run holds run.lock in its folder open, unshared, while it lives: a folder
@@ -42,6 +47,8 @@ NvidiaSettings.MfaaForDcs = () => new(false, false);
 NvidiaSettings.DlssPresetForDcs = () => null; // no forced DLSS preset, whatever the build machine's NVIDIA App sets
 LaunchSafety.CurrentJob = () => default; // never the job object the test runner itself may run in
 DcsProcess.Provider = () => []; // never a DCS running on the build machine; the refusal tests set a fake one
+// The diagnostic package reads Windows events, running programs, OpenXR layers and XR_* variables: never the build machine's.
+Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
 // A test that cannot run here calls Skip(reason) and returns: it is listed with its reason at the end of the run.
 var skipped = new List<(string Test, string Reason)>(); var currentTest = "";
 void Skip(string reason) { skipped.Add((currentTest, reason)); Console.WriteLine("SKIP " + currentTest + ": " + reason); }
@@ -543,17 +550,50 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
 {
     // test-release.ps1 takes back an earlier record when it starts and writes one only as its last step, with -Publish.
     var release = File.ReadAllText(Path.Combine(workspace, "scripts/test-release.ps1"));
-    var cleared = release.IndexOf("Remove-Item -LiteralPath $testedStamp", StringComparison.Ordinal); var recorded = release.IndexOf("if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested }", StringComparison.Ordinal);
+    var cleared = release.IndexOf("Remove-Item -LiteralPath $testedStamp", StringComparison.Ordinal); var recorded = release.IndexOf("if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested -SuiteResult $suiteResult }", StringComparison.Ordinal);
     Require(cleared > 0 && cleared < release.IndexOf("pilot-settings.ps1') -Action Record", StringComparison.Ordinal) && recorded > release.IndexOf("'result.json'", StringComparison.Ordinal)
         && release.LastIndexOf("-RecordTested", StringComparison.Ordinal) == release.IndexOf("-RecordTested", StringComparison.Ordinal), "cleared first, recorded last and only with -Publish");
+    // Every -Publish run runs the C# suite (with -NeuralRuntime also --require-all), before the package is checked.
+    var suiteRun = release.IndexOf("if($Publish -or $NeuralRuntime){", StringComparison.Ordinal);
+    Require(suiteRun > 0 && suiteRun < release.IndexOf("app-verify --source", StringComparison.Ordinal) && release.Contains("if($NeuralRuntime){ $suiteArgs+='--require-all' }") && release.Contains("'--result',$suiteResult"), "the suite runs with -Publish, --require-all only with the runtime");
     var script = Path.Combine(workspace, "scripts/upload-release.ps1"); var version = ProductInfo.Version;
+    Require(!File.ReadAllText(script).Contains("@published --clobber", StringComparison.Ordinal), "assets are replaced only with -Replace");
     var folder = Path.Combine(root, "upload-release"); Directory.CreateDirectory(folder);
     foreach (var name in new[] { $"DcsControl-{version}-Setup.exe", $"DcsControl-{version}-win-x64.zip" })
         foreach (var side in new[] { "", ".sha256", ".sig" }) File.WriteAllText(Path.Combine(folder, name + side), "fixture " + name + side);
-    (int Exit, string Output)? Run(string flag)
+    // The tested commit: the local tag's when this checkout has the version's tag (the script checks it), else any.
+    var tagCommit = "";
+    try
+    {
+        using var git = Process.Start(new ProcessStartInfo("git") { ArgumentList = { "-C", workspace, "rev-parse", "--verify", "--quiet", $"refs/tags/v{version}^{{commit}}" }, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true })!;
+        tagCommit = git.StandardOutput.ReadToEnd().Trim(); git.WaitForExit();
+    }
+    catch (System.ComponentModel.Win32Exception) { }
+    var commit = tagCommit.Length >= 40 ? tagCommit : new string('a', 40);
+    string Fixture(string name, string text) { var path = Path.Combine(folder, name); File.WriteAllText(path, text); return path; }
+    var passingSuite = Fixture("suite-pass.json", "{\"total\":10,\"passed\":9,\"failed\":[],\"requireAll\":false,\"skipped\":[{\"test\":\"A test\",\"reason\":\"no pwsh\"}]}");
+    var failingSuite = Fixture("suite-fail.json", "{\"total\":10,\"passed\":9,\"failed\":[\"Broken test\"],\"requireAll\":false,\"skipped\":[]}");
+    var onlySuite = Fixture("suite-only.json", "{\"total\":3,\"only\":\"Release\",\"passed\":3,\"failed\":[],\"requireAll\":false,\"skipped\":[]}");
+    var notes = Fixture("notes.md", $"# {version.Replace('-', ' ')}\n\n## Compatibility\n");
+    var oldNotes = Fixture("notes-old.md", "# 0.0.1 preview\n");
+    string Matrix(string name, string cli, bool partial, string? verdict)
+    {
+        var run = Directory.CreateDirectory(Path.Combine(folder, "matrix", name)).FullName;
+        File.WriteAllText(Path.Combine(run, "results.json"), $"{{\"schema\":1,\"partial\":{(partial ? "true" : "false")},\"created\":\"2026-11-29T10:00:00\",\"package\":{{\"cliVersion\":\"DCS Control {cli}\"}}}}");
+        if (verdict is not null) File.WriteAllText(Path.Combine(run, "GATE.json"), $"{{\"verdict\":\"{verdict}\",\"flags\":0}}");
+        return Path.Combine(run, "results.json");
+    }
+    var matrixPass = Matrix("pass", version, false, "pass"); var matrixFail = Matrix("fail", version, false, "fail");
+    var matrixPartial = Matrix("partial", version, true, "pass"); var matrixOther = Matrix("other", "0.0.1-preview", false, "pass");
+    string GitHub(string name, string releases, string assets = "{}") => Fixture(name, $"{{\"releases\":[{releases}],\"assets\":{assets}}}");
+    var ghOlder = GitHub("gh-older.json", $"{{\"tagName\":\"v0.0.1-preview\",\"isDraft\":false}},{{\"tagName\":\"v{version}\",\"isDraft\":false}}");
+    var ghNewer = GitHub("gh-newer.json", "{\"tagName\":\"v99.0.0-preview\",\"isDraft\":false}");
+    var ghDraft = GitHub("gh-draft.json", "{\"tagName\":\"v99.0.0-preview\",\"isDraft\":true}");
+    var ghAssets = GitHub("gh-assets.json", "{\"tagName\":\"v0.0.1-preview\",\"isDraft\":false}", $"{{\"v{version}\":[\"DcsControl-{version}-Setup.exe\"]}}");
+    (int Exit, string Output)? Run(params string[] flags)
     {
         ProcessStartInfo start = new("pwsh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-        foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-ReleaseFolder", folder, flag }) start.ArgumentList.Add(argument);
+        foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-ReleaseFolder", folder }.Concat(flags)) start.ArgumentList.Add(argument);
         try
         {
             using var run = Process.Start(start)!; var error = run.StandardError.ReadToEndAsync(); var output = run.StandardOutput.ReadToEnd();
@@ -561,14 +601,40 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
         }
         catch (System.ComponentModel.Win32Exception) { return null; }
     }
+    (int Exit, string Output) Check(params string[] extra) => Run(new[] { "-CheckOnly" }.Concat(extra.Contains("-ReleaseNotes") ? [] : new[] { "-ReleaseNotes", notes }).Concat(extra.Contains("-MatrixResults") ? [] : new[] { "-MatrixResults", matrixPass }).Concat(extra).ToArray())!.Value;
+    bool Record(string? suite = null, string? recordCommit = null, string? manifest = null) =>
+        Run(new[] { "-RecordTested", "-Commit", recordCommit ?? commit, "-ManifestCommit", manifest ?? recordCommit ?? commit }.Concat(suite is null ? [] : new[] { "-SuiteResult", suite }).ToArray()) is { Exit: 0 };
     if (Run("-CheckOnly") is not { } untested) { Skip("pwsh is not on PATH"); return; }
     Require(untested.Exit != 0 && untested.Output.Contains("No passing scripts/test-release.ps1 -Publish run", StringComparison.Ordinal), "no record, no upload: " + untested.Output);
-    Require(Run("-RecordTested") is { Exit: 0 } && Run("-CheckOnly") is { Exit: 0 } tested && tested.Output.Contains("are the ones test-release.ps1 -Publish passed", StringComparison.Ordinal), "the files tested pass");
+    Require(Record(passingSuite) && Check() is var tested && tested.Exit == 0 && tested.Output.Contains("are the ones test-release.ps1 -Publish passed", StringComparison.Ordinal)
+        && tested.Output.Contains("9 of 10 passed, 1 skipped", StringComparison.Ordinal) && tested.Output.Contains("SKIP A test: no pwsh", StringComparison.Ordinal), "the files tested pass, skips listed");
     File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip"), "rebuilt");
-    Require(Run("-CheckOnly") is { } rebuilt && rebuilt.Exit != 0 && rebuilt.Output.Contains($"DcsControl-{version}-win-x64.zip", StringComparison.Ordinal) && rebuilt.Output.Contains("Changed since", StringComparison.Ordinal), "a file changed since the test stops it");
-    Require(Run("-RecordTested") is { Exit: 0 } && Run("-CheckOnly") is { Exit: 0 }, "tested again, it passes");
+    Require(Check() is { } rebuilt && rebuilt.Exit != 0 && rebuilt.Output.Contains($"DcsControl-{version}-win-x64.zip", StringComparison.Ordinal) && rebuilt.Output.Contains("Changed since", StringComparison.Ordinal), "a file changed since the test stops it");
+    Require(Record(passingSuite) && Check() is { Exit: 0 }, "tested again, it passes");
+    // The record's commit and suite.
+    Require(Record() && Check() is var noSuite && noSuite.Exit != 0 && noSuite.Output.Contains("no C# suite result", StringComparison.Ordinal), "a record without the suite stops it");
+    Require(Record(failingSuite) && Check() is var failing && failing.Exit != 0 && failing.Output.Contains("The C# suite failed in the release test: Broken test", StringComparison.Ordinal), "a failed test stops it");
+    Require(Record(onlySuite) && Check() is var onlyRun && onlyRun.Exit != 0 && onlyRun.Output.Contains("ran only part of its tests", StringComparison.Ordinal), "a run of part of the suite stops it");
+    Require(Record(passingSuite, commit + "-dirty") && Check() is var dirty && dirty.Exit != 0 && dirty.Output.Contains("uncommitted changes", StringComparison.Ordinal), "a dirty tree stops it");
+    Require(Record(passingSuite, commit, new string('b', 40)) && Check() is var other && other.Exit != 0 && other.Output.Contains("release-manifest.json", StringComparison.Ordinal), "another commit's package stops it");
+    Require(Record(passingSuite) && Check() is { Exit: 0 }, "back to a good record");
+    // The notes heading and the flight matrix.
+    Require(Check("-ReleaseNotes", oldNotes) is var oldHeading && oldHeading.Exit != 0 && oldHeading.Output.Contains("not this version", StringComparison.Ordinal), "notes of another version stop it: " + oldHeading.Output);
+    Require(Check("-MatrixResults", matrixOther) is var noMatrix && noMatrix.Exit != 0 && noMatrix.Output.Contains($"No release flight matrix run of {version}", StringComparison.Ordinal), "a matrix of another version does not count: " + noMatrix.Output);
+    Require(Check("-MatrixResults", matrixFail) is var failedGate && failedGate.Exit != 0 && failedGate.Output.Contains("did not pass", StringComparison.Ordinal), "a failed gate stops it");
+    Require(Check("-MatrixResults", matrixPartial) is var partial && partial.Exit != 0 && partial.Output.Contains("partial", StringComparison.Ordinal), "a partial matrix stops it");
+    Require(Check("-MatrixResults", matrixOther, "-MatrixWaiver", "no headset this week") is var waived && waived.Exit == 0 && waived.Output.Contains("no headset this week", StringComparison.Ordinal), "a waiver is said, not silent");
+    // The tag, the published releases and the release's assets.
+    Require(Check("-Tag", "v0.0.1-preview", "-GitHubFixture", ghOlder) is var wrongTag && wrongTag.Exit != 0 && wrongTag.Output.Contains($"not this version's: v{version}", StringComparison.Ordinal), "another version's tag stops it: " + wrongTag.Output);
+    Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghOlder) is var older && older.Exit == 0 && older.Output.Contains("has no files yet", StringComparison.Ordinal), "newer than every published release, this one empty: " + older.Output);
+    Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghNewer) is var newer && newer.Exit != 0 && newer.Output.Contains("is not newer than the published release v99.0.0-preview", StringComparison.Ordinal), "an older version than a published release stops it: " + newer.Output);
+    Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghDraft) is { Exit: 0 }, "a draft is not published");
+    Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghAssets) is var assets && assets.Exit != 0 && assets.Output.Contains("already has 1 file(s)", StringComparison.Ordinal), "existing assets stop it: " + assets.Output);
+    Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghAssets, "-Replace") is var replace && replace.Exit == 0 && replace.Output.Contains("will be replaced", StringComparison.Ordinal), "-Replace replaces them");
+    if (tagCommit.Length >= 40)
+        Require(Record(passingSuite, new string('c', 40)) && Check("-Tag", $"v{version}", "-GitHubFixture", ghOlder) is var moved && moved.Exit != 0 && moved.Output.Contains("not at the tested commit", StringComparison.Ordinal), "a local tag at another commit stops it");
     File.Delete(Path.Combine(folder, $"DcsControl-{version}-Setup.exe.sig"));
-    Require(Run("-CheckOnly") is { } unsigned && unsigned.Exit != 0 && unsigned.Output.Contains("Missing release file", StringComparison.Ordinal), "an unsigned setup is never uploaded");
+    Require(Check() is { } unsigned && unsigned.Exit != 0 && unsigned.Output.Contains("Missing release file", StringComparison.Ordinal), "an unsigned setup is never uploaded");
 });
 Test("Published archives: a vendor runtime, the Sboys archive, a test fixture or an upstream binary in a ZIP stops the check", () =>
 {
@@ -2404,6 +2470,167 @@ Test("The diagnostic package collects DCS, component and headset logs as text, w
     // A serial that starts or ends with a letter is removed also where it touches a word; words and longer numbers stay.
     var glued = learnt("serial: PSX7TEST0042A | devPSX7TEST0042A | PSX7TEST0042Aplatmap | 9PSX7TEST0042A | Testing stays | test0042 stays");
     Require(glued == "serial: <serial> | dev<serial> | <serial>platmap | 9<serial> | Testing stays | test0042 stays", glued);
+});
+Test("The diagnostic package adds crash reports, WER reports, Windows events, running tools, OpenXR manifests and XR_ variables, redacted", () =>
+{
+    var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    var options = Make("diag-crash/Saved Games/DCS/Config/options.lua", "options = { }");
+    var logs = Path.Combine(root, "diag-crash/Saved Games/DCS/Logs");
+    Make("diag-crash/Saved Games/DCS/Logs/dcs.log", "=== Log opened by " + Environment.UserName);
+    for (var i = 1; i <= 4; i++)
+    {
+        var crash = Make($"diag-crash/Saved Games/DCS/Logs/dcs.2026112{i}-101010.crash", $"# crash {i}\nExceptionCode: C0000005 at {profile}\\Saved Games\\DCS\\bin\\x.dll\nedCore.dll +0x1234\n");
+        File.SetLastWriteTimeUtc(crash, DateTime.UtcNow.AddHours(-10 + i));
+    }
+    Make("diag-crash/Saved Games/DCS/Logs/dcs.20261124-101010.dmp", new string('M', 2048));
+    Make("diag-crash/Saved Games/DCS/Logs/dcs.log-20261124-101010.zip", "PK");
+    var exe = Make("diag-crash/game/bin/DCS.exe", "fixture");
+    var local = Path.Combine(root, "diag-crash/local");
+    var wer = Path.Combine(local, "Microsoft/Windows/WER/ReportArchive/AppCrash_DCS.exe_0123abcd_cab_01/Report.wer");
+    Directory.CreateDirectory(Path.GetDirectoryName(wer)!);
+    File.WriteAllText(wer, "Version=1\r\nEventType=APPCRASH\r\nSig[0].Value=DCS.exe\r\nAppPath=" + profile + "\\Games\\DCS\\bin\\DCS.exe\r\n", Encoding.Unicode);
+    var otherWer = Path.Combine(local, "Microsoft/Windows/WER/ReportArchive/AppCrash_other.exe_0123_cab_02/Report.wer");
+    Directory.CreateDirectory(Path.GetDirectoryName(otherWer)!); File.WriteAllText(otherWer, "other program", Encoding.Unicode);
+    Make("diag-crash/local/Temp/DcsControl-Setup.log", "setup into " + profile + "\\AppData\\Local\\Programs\\DcsControl");
+    Make("diag-crash/local/Temp/DcsControl-Uninstall.log", "uninstalled");
+    var state = Path.Combine(root, "diag-crash/state");
+    Make("diag-crash/state/app.log.old", "2026-11-28 10:00:00.000 0.7.2-preview earlier session of " + Environment.UserName);
+    Make("diag-crash/state/app.log", "2026-11-29 10:00:00.000 0.7.2-preview DCS launch: Pimax");
+    var layerManifest = Make("diag-crash/layers/XR_APILAYER_test.json", "{ \"file_format_version\": \"1.0.0\", \"api_layer\": { \"name\": \"XR_APILAYER_TEST_toolkit\", \"library_path\": \".\\\\toolkit.dll\", \"api_version\": \"1.0\", \"implementation_version\": \"7\", \"disable_environment\": \"DISABLE_TEST_TOOLKIT\" } }");
+    Make("diag-crash/layers/toolkit.dll", "binary");
+    const string systemEvents = "Event[0]\r\n  Log Name: System\r\n  Source: nvlddmkm\r\n  Date: 2026-11-28T20:00:00.0000000Z\r\n  Event ID: 153\r\n  User: N/A\r\n  User Name: N/A\r\n  Computer: SOMEPC\r\n  Description: \r\nError occurred on GPUID: 100\r\n\r\nEvent[1]\r\n  Log Name: System\r\n  Source: Display\r\n  Date: 2026-11-28T19:00:00.0000000Z\r\n  Event ID: 4101\r\n  Description: \r\nDisplay driver nvlddmkm stopped responding and has successfully recovered.\r\n";
+    var applicationEvents = "Event[0]\r\n  Log Name: Application\r\n  Source: Application Error\r\n  Event ID: 1000\r\n  User: S-1-5-21-1111111111-2222222222-3333333333-1001\r\n  User Name: SOMEPC\\" + Environment.UserName + "\r\n  Computer: SOMEPC\r\n  Description: \r\nFaulting application name: DCS.exe, version: 2.9.32.30490\r\nFaulting module name: edCore.dll\r\nFaulting application path: " + profile + "\\Games\\DCS\\bin\\DCS.exe\r\n\r\n"
+        + "Event[1]\r\n  Log Name: Application\r\n  Source: Application Error\r\n  Event ID: 1000\r\n  Description: \r\nFaulting application name: test_main.exe\r\n\r\n"
+        + "Event[2]\r\n  Log Name: Application\r\n  Source: Windows Error Reporting\r\n  Event ID: 1001\r\n  Description: \r\nFault bucket LKD_0x141_Tdr:6_IMAGE_nvlddmkm.sys, type 0\r\nEvent Name: LiveKernelEvent\r\nResponse: Not available\r\n\r\nProblem signature:\r\nP1: 141\r\nP2: ffff\r\n\r\n"
+        + "Event[3]\r\n  Log Name: Application\r\n  Source: Windows Error Reporting\r\n  Event ID: 1001\r\n  Description: \r\nEvent Name: StoreAgentScanForUpdatesFailure0\r\nP1: 141\r\n";
+    var queries = new List<string>();
+    var (eventQuery, processNames, layers, environment) = (Diagnostics.EventQuery, Diagnostics.ProcessNames, Diagnostics.RegisteredLayers, Diagnostics.XrEnvironment);
+    try
+    {
+        Diagnostics.EventQuery = (log, query) => { queries.Add(log + " " + query); return log == "System" ? systemEvents : applicationEvents; };
+        Diagnostics.ProcessNames = () => ["explorer", "OpenKneeboardApp", "obs64", "SR-ClientRadio", "svchost"];
+        Diagnostics.RegisteredLayers = () => [("HKLM", "Implicit", layerManifest, true), ("HKCU", "Implicit", Path.Combine(root, "diag-crash/layers/gone.json"), false)];
+        Diagnostics.XrEnvironment = () => [("user", "XR_RUNTIME_JSON", profile + "\\runtime.json"), ("system", "XR_ENABLE_API_LAYERS", "XR_APILAYER_x")];
+        var zip = Path.Combine(root, "diag-crash/package.zip");
+        var entries = Diagnostics.CreatePackage(new(state, null, options, exe, RuntimeKind.Pimax, local, Path.Combine(root, "diag-crash/roaming")), "{}", zip, null, "   Part  Configured  Ran\n!! Quad Views  bundled  bypassed\n");
+        using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
+        string Read(string name) { using var reader = new StreamReader((archive.GetEntry(name) ?? throw new Exception("missing " + name + ": " + string.Join(", ", archive.Entries.Select(e => e.FullName)))).Open()); return reader.ReadToEnd(); }
+        var names = archive.Entries.Select(e => e.FullName).ToList();
+        // The newest 3 crash reports, as text and redacted; minidumps and zipped crash logs only listed.
+        Require(names.Contains("dcs/Logs/dcs.20261124-101010.crash") && names.Contains("dcs/Logs/dcs.20261122-101010.crash") && !names.Contains("dcs/Logs/dcs.20261121-101010.crash"), "newest 3 .crash: " + string.Join(", ", names));
+        Require(Read("dcs/Logs/dcs.20261124-101010.crash").Contains(@"C:\Users\<user>\Saved Games") && !Read("dcs/Logs/dcs.20261124-101010.crash").Contains(profile, StringComparison.OrdinalIgnoreCase), "crash text redacted");
+        var listed = Read("dcs/Logs/crash-files.txt");
+        Require(listed.Contains("dcs.20261124-101010.dmp  2,048 bytes") && listed.Contains("dcs.log-20261124-101010.zip") && !names.Any(n => n.EndsWith(".dmp", StringComparison.Ordinal) || n.EndsWith(".zip", StringComparison.Ordinal)), listed);
+        // Windows Error Reporting: DCS.exe's reports only (UTF-16), redacted.
+        var report = Read("windows/wer/ReportArchive/AppCrash_DCS.exe_0123abcd_cab_01/Report.wer");
+        Require(report.Contains("Sig[0].Value=DCS.exe") && report.Contains(@"C:\Users\<user>\Games") && !names.Any(n => n.Contains("other.exe", StringComparison.Ordinal)), report);
+        // Windows events: driver resets and DCS's crashes; never another program's, never the user, SID or PC lines.
+        var events = Read("windows/events.txt");
+        Require(queries.Count == 2 && queries.All(q => q.Contains("timediff(@SystemTime) <= 604800000", StringComparison.Ordinal)) && queries[0].Contains("nvlddmkm", StringComparison.Ordinal) && queries[0].Contains("amdkmdag", StringComparison.Ordinal) && queries[0].Contains("'Display'", StringComparison.Ordinal), string.Join(" | ", queries));
+        Require(events.Contains("Error occurred on GPUID") && events.Contains("Event ID: 4101") && events.Contains("Faulting application name: DCS.exe") && events.Contains("LiveKernelEvent")
+            && !events.Contains("test_main.exe") && !events.Contains("StoreAgent") && !events.Contains("S-1-5-21") && !events.Contains("SOMEPC") && !events.Contains("User Name") && !events.Contains(profile, StringComparison.OrdinalIgnoreCase), events);
+        // Programs: names only, the known ones.
+        var tools = Read("windows/tools.txt");
+        Require(tools.Contains("OpenKneeboard (OpenKneeboardApp.exe)") && tools.Contains("OBS Studio (obs64.exe)") && tools.Contains("SRS (SimpleRadio) (SR-ClientRadio.exe)") && !tools.Contains("svchost") && !tools.Contains("explorer.exe"), tools);
+        // OpenXR: the manifests' contents and the XR_* variables.
+        var openxr = Read("openxr.txt");
+        Require(openxr.Contains("HKLM Implicit enabled: XR_APILAYER_TEST_toolkit version 7 (API 1.0)") && openxr.Contains("disable_environment DISABLE_TEST_TOOLKIT") && openxr.Contains(Path.GetFullPath(Path.Combine(root, "diag-crash", "layers", "toolkit.dll")).Replace(profile, @"C:\Users\<user>", StringComparison.OrdinalIgnoreCase))
+            && openxr.Contains("HKCU Implicit disabled: (no name)") && openxr.Contains("problem: file missing") && openxr.Contains(@"user: XR_RUNTIME_JSON=C:\Users\<user>\runtime.json") && openxr.Contains("system: XR_ENABLE_API_LAYERS=XR_APILAYER_x"), openxr);
+        // The setup's and uninstaller's logs, the app's older log; the configured-vs-ran table in summary.txt.
+        Require(Read("temp/DcsControl-Setup.log").Contains(@"C:\Users\<user>\AppData") && names.Contains("temp/DcsControl-Uninstall.log") && !Read("dcs-control/app.log.old").Contains(Environment.UserName, StringComparison.OrdinalIgnoreCase), "setup logs and app.log.old");
+        Require(Read("summary.txt").Contains("Configured vs ran") && Read("summary.txt").Contains("!! Quad Views  bundled  bypassed"), Read("summary.txt"));
+        // The key logs go in before anything else of DCS or DCS Control.
+        int At(string name) => entries.ToList().FindIndex(e => e.Name == name);
+        Require(At("dcs/Logs/dcs.log") > 0 && At("dcs-control/app.log") > At("dcs/Logs/dcs.log") && At("dcs-control/app.log") < At("dcs/Logs/dcs.20261124-101010.crash") && At("dcs/Logs/dcs.20261124-101010.crash") < At("dcs/Config/options.lua")
+            && At("dcs/Config/options.lua") < At("dcs-control/app.log.old"), string.Join(", ", entries.Select(e => e.Name)));
+        Require(Diagnostics.FilterEvents("Application", null).Count == 0 && Diagnostics.FilterEvents("System", systemEvents, 1).Count == 1, "no events, and the cap");
+    }
+    finally { (Diagnostics.EventQuery, Diagnostics.ProcessNames, Diagnostics.RegisteredLayers, Diagnostics.XrEnvironment) = (eventQuery, processNames, layers, environment); }
+});
+Test("The diagnostic package keeps the key logs whatever the size of the others: each kind has its share, and only the newest 2 OFXR flight logs go in", () =>
+{
+    var options = Make("diag-budget/Saved Games/DCS/Config/options.lua", "options = { }");
+    Make("diag-budget/Saved Games/DCS/Logs/dcs.log", "dcs log");
+    Make("diag-budget/Saved Games/DCS/Scripts/DcsQvCull/DcsQvCull.log", "module log");
+    Make("diag-budget/Saved Games/DCS/Scripts/DcsQvCull/cpu-opt/DcsCpuOpt.log", "event=init version=0.7.2");
+    var managed = Path.Combine(root, "diag-budget/managed/profiles/p1");
+    Make("diag-budget/managed/profiles/p1/pupilshift/PupilShift.log", "pupil");
+    Make("diag-budget/local/Quad-Views-Foveated/Quad-Views-Foveated.log", "Application: DCS World (DCS.exe)\nXR_APILAYER_MBUCCHIA_quad_views_foveated layer will be bypassed\n");
+    for (var i = 1; i <= 4; i++)
+    {
+        var log = Make($"diag-budget/managed/profiles/p1/ofxr/ofxr-bridge-flight-2026112{i}-101010-pid{i}.log", new string('o', 4096));
+        File.SetLastWriteTimeUtc(log, DateTime.UtcNow.AddHours(-10 + i));
+    }
+    for (var i = 0; i < 6; i++) File.SetLastWriteTimeUtc(Make($"diag-budget/managed/profiles/p1/settings-{i}.ini", new string('s', 4096)), DateTime.UtcNow.AddDays(-1));
+    var budgets = Diagnostics.KindBudgets;
+    try
+    {
+        // A small share for the applied profile: the files after it are listed, never the key logs.
+        Diagnostics.KindBudgets = new Dictionary<string, long>(budgets) { ["profile"] = 10 * 1024 };
+        var zip = Path.Combine(root, "diag-budget/package.zip");
+        var entries = Diagnostics.CreatePackage(new(null, managed, options, null, RuntimeKind.Pimax, Path.Combine(root, "diag-budget/local"), Path.Combine(root, "diag-budget/roaming")), "{}", zip);
+        using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
+        var names = archive.Entries.Select(e => e.FullName).ToHashSet();
+        foreach (var key in new[] { "dcs/Logs/dcs.log", "dcs/Scripts/DcsQvCull/DcsQvCull.log", "dcs/Scripts/DcsQvCull/cpu-opt/DcsCpuOpt.log", "dcs-control/applied-profile/pupilshift/PupilShift.log", "quad-views/Quad-Views-Foveated.log" })
+            Require(names.Contains(key), "key log " + key + ": " + string.Join(", ", names));
+        Require(!names.Contains("dcs-control/applied-profile/ofxr/ofxr-bridge-flight-20261121-101010-pid1.log") && !names.Contains("dcs-control/applied-profile/ofxr/ofxr-bridge-flight-20261122-101010-pid2.log")
+            && entries.Any(e => e.Name.StartsWith("dcs-control/applied-profile/ofxr/ofxr-bridge-flight-20261121-101010-pid1.log (left out: only the newest 2", StringComparison.Ordinal)), "older OFXR logs listed only: " + string.Join(", ", entries.Select(e => e.Name)));
+        Require(names.Contains("dcs-control/applied-profile/ofxr/ofxr-bridge-flight-20261124-101010-pid4.log"), "the newest OFXR log goes in");
+        Require(entries.Any(e => e.Name.Contains("(left out: profile share of the package is full)", StringComparison.Ordinal) && e.Bytes == 0) && names.Count(n => n.StartsWith("dcs-control/applied-profile/settings-", StringComparison.Ordinal)) < 6, "past its share, a kind's files are listed");
+    }
+    finally { Diagnostics.KindBudgets = budgets; }
+    Require(Diagnostics.PackageStatus("p.zip", 40, 3 * 1048576).Contains("(40 files, 3.0 MB). Attach it to your report.") && Diagnostics.PackageStatus("p.zip", 40, 30L * 1000 * 1000).Contains("larger than the 25 MB GitHub accepts"), "the size in the status line, with GitHub's limit");
+});
+Test("Configured vs ran: the applied profile against the logs of the last DCS start (Quad Views bypassed, Launch DCS, engine, audio)", () =>
+{
+    // Quad Views' own log: the last instance counts.
+    var bypassed = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "Using OpenXR runtime: Pimax 1.0.0", "Application: DCS World (DCS.exe)", "XR_APILAYER_MBUCCHIA_quad_views_foveated layer will be bypassed"]);
+    var ran = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "Using OpenXR runtime: PimaxXR 1.2.3", "Using OpenXR system: Pimax Crystal", "Eye tracking is supported"]);
+    Require(bypassed.State == "bypassed" && ran is { State: "ran", Runtime: "PimaxXR 1.2.3", EyeTracking: true } && Diagnostics.ReadQuadViewsLog(Path.Combine(root, "no-such.log")).State == "no-log", bypassed + " / " + ran);
+    // Launch DCS: app.log's line from 5 min before to 2 min after the session start, in local time.
+    var zone = TimeZoneInfo.CreateCustomTimeZone("test+1", TimeSpan.FromHours(1), "test+1", "test+1");
+    var start = new DateTimeOffset(2026, 11, 29, 9, 0, 30, TimeSpan.Zero);
+    var launchLine = "2026-11-29 10:00:00.000 0.7.2-preview DCS launch: Pimax Play 2.0.5";
+    Require(Diagnostics.ParseLastLaunch([launchLine], start, zone) is { State: "launch-dcs" } && Diagnostics.ParseLastLaunch([launchLine], start.AddHours(1), zone) is { State: "other", LaunchedAt: not null }
+        && Diagnostics.ParseLastLaunch([launchLine], null, zone).State == "no-session" && Diagnostics.ParseLastLaunch(["2026-11-29 10:00:00.000 0.7.2-preview other line"], start, zone).State == "other", "Launch DCS evidence");
+    var stateRoot = Path.Combine(root, "ran-state"); Directory.CreateDirectory(stateRoot);
+    File.WriteAllText(Path.Combine(stateRoot, "app.log.old"), $"{start.ToLocalTime():yyyy-MM-dd HH:mm:ss.fff} 0.7.2-preview DCS launch: Pimax\n");
+    Require(Diagnostics.ReadLaunchEvidence(stateRoot, start).State == "launch-dcs", "app.log.old is read too");
+    // The table: Quad Views on but bypassed, engine on with 15 of 17, 3D audio on but off in flight, no profile rows.
+    var profile = ProfilePresets.All[1] with { QuadViews = QuadProvider.QuadViewsFoveated, QuadViewsLayerDirectory = null, EngineOptimizations = true, BinauralAudio = true, FrameGen = FrameGeneration.Off, NeuralRendering = false, FoveatedDlss = false, Desktop = false };
+    var flight = new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null,
+        Engine: new EngineFlight(15, 17, ["Shadow recorder"], [], false, 0, 1800, false, 0, null, false), Audio: new AudioStatus("off", "Off: no HRTF set."));
+    var rows = Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, new LaunchEvidence("other", null, start));
+    RanRow Row(string part) => rows.Single(r => r.Part == part);
+    Require(Row("Quad Views") is { Configured: "bundled Quad Views", Mismatch: true } q && q.Ran.Contains("layer will be bypassed"), Row("Quad Views").ToString());
+    Require(Row("Engine Optimizations") is { Configured: "on", Mismatch: false } e && e.Ran.StartsWith("15 of 17 on; turned off for safety: Shadow recorder", StringComparison.Ordinal), Row("Engine Optimizations").ToString());
+    Require(Row("3D audio") is { Configured: "on", Mismatch: true } && Row("DCS start") is { Mismatch: true } s && s.Ran.StartsWith("not with Launch DCS", StringComparison.Ordinal), Row("DCS start").ToString());
+    Require(Row("Frame generation (OFXR)") is { Configured: "off", Mismatch: false } && Row("DLSS 5 / Foveated SR (Cheeky)") is { Configured: "off", Mismatch: false }, "off and not running agree");
+    var none = Diagnostics.ConfiguredVsRan(null, null, null, null, null, null);
+    Require(none.Count == rows.Count && none.All(r => !r.Mismatch) && none.Single(r => r.Part == "Pupil shift").Configured == "no profile applied", "without a profile nothing is a mismatch");
+    var text = Diagnostics.FormatRanTable(rows);
+    Require(text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Split('\n').Any(l => l.StartsWith("   Engine Optimizations", StringComparison.Ordinal)), text);
+});
+Test("Build identity: the commit is in the informational version, the package's record and its files are checked, the CPU optimizations' crate has the product version", () =>
+{
+    Require(ProductInfo.CommitOf("0.7.2-preview+399c117aef7bc8c7f27cb98d6c4696c45727248e") == "399c117aef7bc8c7f27cb98d6c4696c45727248e" && ProductInfo.CommitOf("0.7.2-preview") is null && ProductInfo.CommitOf("0.7.2-preview+local") is null, "commit parse");
+    Require(!ProductInfo.Version.Contains('+') && (ProductInfo.Commit is null ? ProductInfo.VersionAndCommit == ProductInfo.Version : ProductInfo.VersionAndCommit.StartsWith(ProductInfo.Version + " (", StringComparison.Ordinal)), ProductInfo.VersionAndCommit);
+    Require(File.ReadAllText(Path.Combine(workspace, "Directory.Build.props")).Contains("<IncludeSourceRevisionInInformationalVersion>true</IncludeSourceRevisionInInformationalVersion>"), "the SDK stamps the commit");
+    // The crate's version is the product's (GitHub #41), and the build script checks it instead of rewriting files.
+    var prefix = ProductInfo.Version.Split('-')[0];
+    var crate = File.ReadAllText(Path.Combine(workspace, "native/dcs-cpu-opt/Cargo.toml")); var lockFile = File.ReadAllText(Path.Combine(workspace, "native/dcs-cpu-opt/Cargo.lock"));
+    Require(System.Text.RegularExpressions.Regex.IsMatch(crate, "name = \"dcs-cpu-opt\"\\r?\\nversion = \"" + System.Text.RegularExpressions.Regex.Escape(prefix) + "\"") && System.Text.RegularExpressions.Regex.IsMatch(lockFile, "name = \"dcs-cpu-opt\"\\r?\\nversion = \"" + System.Text.RegularExpressions.Regex.Escape(prefix) + "\""), "Cargo.toml and Cargo.lock carry " + prefix);
+    var build = File.ReadAllText(Path.Combine(workspace, "scripts/build-dcs-cpu-opt.ps1"));
+    Require(build.Contains("version.ps1") && build.Contains("$crateVersion -ne $productVersion -or $lockVersion -ne $productVersion") && build.IndexOf("throw \"native/dcs-cpu-opt is version", StringComparison.Ordinal) < build.IndexOf("cargo test", StringComparison.Ordinal), "checked before cargo runs");
+    // The installed app's record (installation.json): its commit and every file checked, as app-verify does.
+    var app = Path.Combine(root, "identity-app"); Directory.CreateDirectory(Path.Combine(app, "files"));
+    File.WriteAllText(Path.Combine(app, "files/a.txt"), "payload");
+    var manifest = new ReleaseManifest(1, "DcsControl", "0.7.2-preview", [new("files/a.txt", Hashing.FileSha256(Path.Combine(app, "files/a.txt")), 7), new(ApplicationInstaller.InstallCommand, "00", 1)], "0123abc");
+    File.WriteAllText(Path.Combine(app, "installation.json"), JsonData.Serialize(manifest));
+    Require(Diagnostics.ReadAppIdentity(app) is { Verify: "passed", Files: 1, ManifestCommit: "0123abc", ManifestVersion: "0.7.2-preview" } passed && passed.Version == ProductInfo.Version, "the installed files pass");
+    File.WriteAllText(Path.Combine(app, "files/a.txt"), "changed");
+    Require(Diagnostics.ReadAppIdentity(app) is { Verify: "failed" } failed && failed.Problems.SequenceEqual(["changed: files/a.txt"]), "a changed file fails");
+    Require(Diagnostics.ReadAppIdentity(Path.Combine(root, "identity-none")) is { Verify: "not-checked", ManifestCommit: null } && Diagnostics.ReadAppIdentity(null).Verify == "not-checked", "a developer build has no record");
 });
 Test("The diagnostic package removes a headset serial everywhere, also where it is bare and was written before its label, and network addresses", () =>
 {
@@ -8982,6 +9209,7 @@ Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its
     Require(f.Service.SyncApplied(edited, inventory).Kind == LaunchSyncKind.Unchanged, "Cheeky's own save is not an edit");
     Require(f.Service.RestoreOriginals().Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" });
 });
+if (only is not null) { tests.RemoveAll(t => !t.Name.Contains(only, StringComparison.OrdinalIgnoreCase)); Console.WriteLine($"--only \"{only}\": {tests.Count} test(s)"); }
 foreach (var (name, action) in tests)
 {
     currentTest = name; var skips = skipped.Count;
@@ -8996,8 +9224,9 @@ Console.WriteLine($"{tests.Count - failed.Count - skippedTests.Count} passed, {f
 foreach (var (test, reason) in skipped) Console.WriteLine("  SKIP " + test + ": " + reason);
 if (skipped.Count > 0) Console.WriteLine(new string('!', 72));
 if (requireAll) failed.AddRange(skippedTests);
-var report = new { total = tests.Count, passed = tests.Count - failed.Count - (requireAll ? 0 : skippedTests.Count), failed, requireAll, durationSeconds = timer.Elapsed.TotalSeconds, fixtureDirectory = root, skipped = skipped.Select(s => new { test = s.Test, reason = s.Reason }).ToArray() };
+var report = new { total = tests.Count, only, passed = tests.Count - failed.Count - (requireAll ? 0 : skippedTests.Count), failed, requireAll, durationSeconds = timer.Elapsed.TotalSeconds, fixtureDirectory = root, skipped = skipped.Select(s => new { test = s.Test, reason = s.Reason }).ToArray() };
 Console.WriteLine(JsonData.Serialize(report));
+if (resultPath is not null) AtomicFile.WriteText(resultPath, JsonData.Serialize(report));
 // A fully passing run leaves nothing behind (each run used to add a fixture folder); a failing one keeps it to look at.
 if (failed.Count == 0) try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
 else AtomicFile.WriteText(Path.Combine(root, "result.json"), JsonData.Serialize(report));

@@ -1199,7 +1199,7 @@ function navigate(id) {
   if (id === 'foveation' && profile) renderStabilityNeeds();
   if (id === 'visual' && profile) renderVisualNeeds();
   if (id === 'audio' && profile) { renderAudioNeeds(); refreshAudio(); }
-  if (id === 'support' && profile) refreshDlssFocus();
+  if (id === 'support' && profile) { refreshDlssFocus(); refreshRan(); }
   if (id === 'guide') renderGuide();
   if (id === 'overview' && profile) loadFlight();
 }
@@ -1610,6 +1610,27 @@ async function refreshDlssFocus() {
       + (rows.length ? `<dl class="pimax-values">${rows.map(([k,v]) => `<dt>${escape(k)}</dt><dd>${escape(v)}</dd>`).join('')}</dl>` : '')
       + (r.evidence.length ? `<details class="advanced"><summary>Log lines<small>From CheekyFoveatedDLSS-Standalone.log</small></summary><pre class="log-lines">${escape(r.evidence.join('\n'))}</pre></details>` : '');
   } catch (error) { if (mine === dlssFocusSequence) box.innerHTML = `<p class="fine">${escape(error.message)}</p>`; }
+}
+let ranSequence = 0, ranText = '';
+/** The applied profile against the logs of the last DCS start, with a Copy button for reports. */
+async function refreshRan() {
+  const mine = ++ranSequence, box = $('ranTable'); if (!box) return;
+  try {
+    const r = await request('configuredVsRan'); if (mine !== ranSequence) return;
+    ranText = r.text || '';
+    box.innerHTML = `<table class="boost-table ran-table"><thead><tr><th>Part</th><th>Configured</th><th>Last DCS start</th></tr></thead><tbody>${(r.rows || []).map(row =>
+      `<tr><td><b>${escape(row.part)}</b>${row.mismatch ? '<small class="warn">Check</small>' : ''}</td><td>${escape(row.configured)}</td><td>${escape(row.ran)}</td></tr>`).join('')}</tbody></table>`;
+  } catch (error) { if (mine === ranSequence) box.innerHTML = `<p class="fine">${escape(error.message)}</p>`; }
+}
+/** Copies the table as text; the clipboard API first, the selection copy where it is refused. */
+async function copyRan() {
+  if (!ranText) await refreshRan();
+  try { await navigator.clipboard.writeText(ranText); }
+  catch {
+    const area = document.createElement('textarea'); area.value = ranText; area.setAttribute('readonly',''); area.style.position = 'fixed'; area.style.opacity = '0';
+    document.body.appendChild(area); area.select(); try { document.execCommand('copy'); } finally { area.remove(); }
+  }
+  const button = $('copyRan'); if (button) { button.textContent = 'Copied'; setTimeout(() => { button.textContent = 'Copy'; }, 1500); }
 }
 // ---- CPU Boost plan ---------------------------------------------------------------------------------------------
 let boostTimer, boostSequence = 0;
@@ -2695,6 +2716,8 @@ async function initialize() {
   $('refreshAudio').addEventListener('click',() => refreshAudio());
   $('audioToggleNow').addEventListener('click',() => toggleAudioNow());
   $('refreshDlssFocus').addEventListener('click',() => refreshDlssFocus());
+  $('refreshRan').addEventListener('click',() => refreshRan());
+  $('copyRan').addEventListener('click',() => copyRan().catch(()=>{}));
   $('diagnosticPackage').addEventListener('click',() => run('diagnosticPackage').catch(()=>{}));
   $('pupilLog').addEventListener('click',() => request('pupilOpenLog').catch(showError));
   $('searchOpen').addEventListener('click',openSearch); $('searchClose').addEventListener('click',() => $('searchDialog').close()); $('searchInput').addEventListener('input',renderSearch); $('searchInput').addEventListener('keydown',e => { if (e.key === 'Enter') { e.preventDefault(); revealSetting(searchResults[0]); } });

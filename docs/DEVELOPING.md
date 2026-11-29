@@ -95,11 +95,19 @@ the first one's file. The rig's scripts read it (`tools\rig`).
 - The components (Quad Views, OFXR, Cheeky) are not rebuilt by a release: it takes them as built and refuses one
   that is older than its inputs (`scripts/build-stamp.ps1` lists the inputs of each). An edit to one of those files,
   a comment included, means a rebuild of that component and its tests.
-- Test a release to publish with `scripts/test-release.ps1 -Publish`: it fails on an unsigned setup or ZIP. Without
-  `-Publish` (a local or `-LocalOnly` package) an unsigned package only warns.
+- A new version is set in `Directory.Build.props` (`VersionPrefix`), in `native/dcs-cpu-opt/Cargo.toml` and
+  `Cargo.lock` (the same number: `scripts/build-dcs-cpu-opt.ps1` refuses a different one) and in the first heading of
+  `docs/RELEASE_NOTES.md` ("# 0.7.2 preview").
+- Test a release to publish with `scripts/test-release.ps1 -Publish`: it fails on an unsigned setup or ZIP, and it
+  always runs the C# suite (a failed test fails the run; skips are listed; with `-NeuralRuntime` also
+  `--require-all`). Without `-Publish` (a local or `-LocalOnly` package) an unsigned package only warns.
 - Upload with `scripts/upload-release.ps1 -Tag v<version>`. It refuses unless `test-release.ps1 -Publish` passed for
-  exactly these files: that run records their hashes in `DcsControl-<version>-release-test.json`, and a file rebuilt,
-  re-signed or changed since then (or a missing signature) stops the upload. `-CheckOnly` runs only the check.
+  exactly these files: that run records their hashes, the commit and the C# suite's result in
+  `DcsControl-<version>-release-test.json`, and a file rebuilt, re-signed or changed since then (or a missing
+  signature), a dirty or different commit, or a failed test stops the upload. It also refuses a tag other than
+  `v<version>`, release notes of another version, a version not newer than the latest published release, a release
+  that already has files (`-Replace` replaces them), and a version without a passing release flight matrix run
+  (`-MatrixResults` names one; `-MatrixWaiver "<why>"` uploads without and says so). `-CheckOnly` runs only the checks.
 - After the upload, submit the setup and the ZIP to Microsoft's false-positive portal
   (<https://www.microsoft.com/en-us/wdsi/filesubmission>, "Software developer", "Incorrectly detected as malware"), so
   Defender stops flagging the new version (GitHub #42). Do it for every release.

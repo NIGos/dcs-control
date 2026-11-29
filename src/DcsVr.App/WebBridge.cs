@@ -797,6 +797,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         var exe = service.ReadAppliedProfile()?.Executable ?? focusFallback;
                         return Diagnostics.DiagnoseDlssFocus(exe is null ? null : Path.GetDirectoryName(exe));
                     }) });
+                case "configuredVsRan":
+                    // Read-only: the applied profile against the logs of the last DCS start, with the table as text to copy.
+                    var ranRows = await Task.Run(ConfiguredVsRanNow);
+                    return Reply(id, new { rows = ranRows, text = $"DCS Control {ProductInfo.VersionAndCommit}: configured vs ran at the last DCS start (!! = they disagree)\n" + Diagnostics.FormatRanTable(ranRows) });
                 case "diagnosticPackage":
                     EnsureInteractive();
                     var packageDialog = new SaveFileDialog { Filter = "Diagnostic package|*.zip", FileName = $"dcs-control-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
@@ -810,12 +814,17 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     var packageFocus = await Task.Run(() => Diagnostics.DiagnoseDlssFocus(packageDcs is null ? null : Path.GetDirectoryName(packageDcs)));
                     var packageRefresh = await Task.Run(() => HeadsetRefresh.Detect(_profile.Runtime));
                     var packageHeadset = await Task.Run(() => HeadsetRuntime.Read(CurrentInventory.PimaxVersion, CurrentInventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, service.StateRoot, _profile.Runtime));
+                    // Which build this is (version, commit, its release record, its files checked as app-verify does) and
+                    // what the applied profile asks for against what the logs say ran.
+                    var packageBuild = await Task.Run(() => Diagnostics.ReadAppIdentity(offline ? null : AppRoot));
+                    var packageRan = await Task.Run(ConfiguredVsRanNow);
                     var packageReport = JsonData.Serialize(new { schemaVersion = 1, version = ProductInfo.Version, created = DateTimeOffset.Now, summary = packageHeadset.Line, headsetRuntime = packageHeadset, dcsRunning = DcsRunning(),
                         draft = _profile, applied = packageApplied?.Profile, inventory = CurrentInventory, issues = ProfileValidation.Validate(_profile, CurrentInventory), readiness = _readiness,
                         lastFlight = await Task.Run(() => { try { return LastFlight.Read(FlightSourcesNow()); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; } }),
-                        dlssFocus = packageFocus, headsetRefresh = packageRefresh, originals = service.Originals.Status(), leftovers = Leftovers(), packages = PackageCatalog.All });
-                    var packaged = await Task.Run(() => Diagnostics.CreatePackage(packageSources, packageReport, packageDialog.FileName, packageHeadset));
-                    _status = $"Diagnostic package saved: {Path.GetFileName(packageDialog.FileName)} ({packaged.Count} files). Attach it to your report.";
+                        dlssFocus = packageFocus, headsetRefresh = packageRefresh, originals = service.Originals.Status(), leftovers = Leftovers(), packages = PackageCatalog.All,
+                        build = packageBuild, configuredVsRan = packageRan });
+                    var packaged = await Task.Run(() => Diagnostics.CreatePackage(packageSources, packageReport, packageDialog.FileName, packageHeadset, Diagnostics.FormatRanTable(packageRan)));
+                    _status = Diagnostics.PackageStatus(Path.GetFileName(packageDialog.FileName), packaged.Count, new FileInfo(packageDialog.FileName).Length);
                     using (var process = Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select,", packageDialog.FileName }, UseShellExecute = false })) { }
                     break;
                 case "pupilOpenLog":
@@ -1284,6 +1293,24 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// <summary>The options.lua the engine optimizations belong to: the applied profile's when one is applied (its files
     /// are what DCS runs with), otherwise the selected or detected one.</summary>
     private string? EngineOptionsPath() => service.ReadAppliedProfile()?.OptionsPath ?? _options ?? _inventory.OptionsPath;
+    /// <summary>The applied profile against the logs of the last DCS start (Help &amp; support's table, summary.txt).
+    /// Read-only; every log is optional.</summary>
+    private IReadOnlyList<RanRow> ConfiguredVsRanNow()
+    {
+        var applied = service.ReadAppliedProfile();
+        var running = DcsRunning();
+        FlightSummary? flight = null;
+        var sources = FlightSourcesNow();
+        try { flight = LastFlight.Read(sources); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        var options = EngineOptionsPath();
+        EngineStatus? engine = null;
+        try { engine = options is null ? null : EngineOptimizations.Read(options, DcsLogPath(options), running, EngineOptimizations.AppliedAt(service.Originals.ReadCurrent(), options)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        var pupil = applied is null ? null : PupilShiftStatus.Read(PupilShiftStatus.Folder(service.ManagedRoot, applied.Profile.Id), running);
+        var quad = Diagnostics.ReadQuadViewsLog(sources.QuadViewsLog);
+        var launch = Diagnostics.ReadLaunchEvidence(service.StateRoot, flight?.Start);
+        return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch);
+    }
     /// <summary>Saved Games\DCS\Logs\dcs.log next to the selected options.lua (Saved Games\DCS\Config\options.lua).</summary>
     private static string DcsLogPath(string? options) =>
         options is not null && Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(options))) is { } profileRoot

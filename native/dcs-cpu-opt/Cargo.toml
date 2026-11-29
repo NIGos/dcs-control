@@ -1,6 +1,6 @@
 [package]
 name = "dcs-cpu-opt"
-version = "0.7.0"
+version = "0.7.2"
 edition = "2021"
 description = "Behavior-preserving CPU optimizations for DCS World (ed_sound, Visualizer MWAITX pacer, edterrain4 lookup, Transport route projection, edCore zip inflate via strict libdeflate)"
 
