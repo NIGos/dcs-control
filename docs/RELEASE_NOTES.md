@@ -39,6 +39,7 @@
 - **OpenXR startup** hardened, with clearer reasons when something is refused (#46).
 - **Engine timer cache** deferred until a feature needs it, which may help stutter with every part off (#34, #47).
 - **Desktop Tobii pause** now works on Windows in any language.
+- **Far depth with MSAA.** Far depth can't run while DCS uses MSAA, and the panel only said "waiting for engine". Checks now says so and asks for DLAA, DLSS or no anti-aliasing (#53).
 - **DCS_server and DCS_updater** count as DCS running before files in DCS's folder are changed. An open DCS_server no longer blocks Launch DCS.
 - **Experimental sound optimization** reads the sound lists on DCS's sound thread. This removes a rare possible crash.
 - **In-flight changes with frame generation** reach the headset in under half a second (before: 1.6-2.8 s).

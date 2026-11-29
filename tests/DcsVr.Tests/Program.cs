@@ -6691,6 +6691,28 @@ Test("Far depth is off by default and switches the engine's depth export and Qua
     Require(ProfileValidation.IsSavedGamesOptions(@"C:\Games\Saved Games\DCS.openbeta\Config\options.lua") && !ProfileValidation.IsSavedGamesOptions(@"D:\options.lua") && !ProfileValidation.IsSavedGamesOptions(@"D:\backup\options.lua"), "Saved Games location");
     Require(ProfileValidation.Validate(new VrProfile(), new InventorySnapshot { OptionsPath = @"D:\backup\options.lua" }).Any(i => i.Code == "options-location" && i.Severity == IssueSeverity.Warning), "warned");
 });
+Test("Checks warn that Far depth does not work while DCS uses MSAA (GitHub #53)", () =>
+{
+    var on = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, EngineOptimizations = true, FarDepth = true };
+    Require(on.UsesFarDepth, "Far depth runs");
+    // The settings read from options.lua the way the inventory reads them (graphics.AA, graphics.MSAA).
+    InventorySnapshot Lua(string graphics)
+    {
+        var lua = new LuaOptions("options = {\n\t[\"graphics\"] = {\n" + graphics + "\t},\n}\n"); var settings = new Dictionary<string, string>();
+        foreach (var key in new[] { "graphics.AA", "graphics.MSAA", "graphics.Upscaling" })
+            if (lua.Get(key.Split('.')) is { } raw) settings[key] = raw;
+        return new() { OptionsPath = @"C:\Games\Saved Games\DCS\Config\options.lua", DcsSettings = settings };
+    }
+    bool Warned(VrProfile p, InventorySnapshot inv) => ProfileValidation.Validate(p, inv).Any(i => i.Code == "far-depth-msaa" && i.Severity == IssueSeverity.Warning && i.Message.Contains("MSAA"));
+    var msaa = Lua("\t\t[\"AA\"] = \"MSAA\",\n\t\t[\"MSAA\"] = 2,\n\t\t[\"Upscaling\"] = \"OFF\",\n");
+    Require(ProfileValidation.DcsUsesMsaa(msaa) == true && Warned(on, msaa), "AA = MSAA with MSAA 2 (the #53 options.lua): warned");
+    Require(Warned(on, Lua("\t\t[\"MSAA\"] = 1,\n")), "the older layout without AA: MSAA above 0 warned");
+    foreach (var (graphics, why) in new[] { ("\t\t[\"AA\"] = \"DLAA\",\n\t\t[\"MSAA\"] = 2,\n", "DLAA (MSAA count left over)"), ("\t\t[\"AA\"] = \"MSAA\",\n\t\t[\"MSAA\"] = 0,\n", "MSAA 0"),
+        ("\t\t[\"AA\"] = \"OFF\",\n\t\t[\"MSAA\"] = 2,\n\t\t[\"Upscaling\"] = \"DLSS\",\n", "DLSS"), ("\t\t[\"MSAA\"] = 0,\n", "older layout, MSAA 0"), ("", "options.lua does not say") })
+        Require(!Warned(on, Lua(graphics)), "no warning: " + why);
+    Require(ProfileValidation.DcsUsesMsaa(Lua("")) is null, "unknown when options.lua does not say");
+    Require(!Warned(on with { FarDepth = false }, msaa) && !Warned(on with { Desktop = true }, msaa) && !Warned(on with { QuadViews = QuadProvider.PimaxNative }, msaa), "Far depth off (or not running): no warning");
+});
 Test("The in-headset panel without frame generation loads OFXR only to draw it: no generation, no D3D11 bridge", () =>
 {
     var panelOnly = new VrProfile { FrameGen = FrameGeneration.Off, HeadsetPanel = true };

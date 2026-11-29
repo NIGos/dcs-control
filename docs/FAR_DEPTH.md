@@ -16,6 +16,11 @@ before/after copies of the symbology passes (export v1.1, section 5, duty 8): HU
 depth capture without depth, and the engine rule is that the warp must not move them (section 2). Without depth, or
 without those copies, Quad Views composes exactly as without Far depth and its status reads "waiting for engine".
 
+MSAA is not supported. With DCS's Anti-aliasing on MSAA (options.lua `graphics.AA = "MSAA"`, `graphics.MSAA` above 0)
+the depth target is multisampled, so the engine copies and pushes nothing (DcsQvCull.log: `far depth: skipped: ...
+MSAA n`, copies 0, pushes 0) and the panel stays on "waiting for engine" (GitHub #53). Checks warns about it
+(`far-depth-msaa`); the panel has no separate "MSAA" state.
+
 ## 1. The curve
 
 For range R along the ray and rendered IPD I (pupil shift's rendered IPD, Depth boost included; the layer reads it
