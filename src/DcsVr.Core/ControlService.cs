@@ -461,6 +461,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         LastFlight.PruneOfxrLogs(Path.Combine(ManagedRoot, "profiles"));
         // With the flight log on, the smooth cursor also leaves diagnostic captures next to it at each start.
         LastFlight.PruneCursorCaptures(Path.Combine(ManagedRoot, "profiles"));
+        CheekyTempLogs.Prune();  // Cheeky's per-process startup logs in %TEMP%: the newest 10 stay
         var process = Process.Start(start) ?? throw new IOException("DCS could not be launched.");
         TryStartCpuBoost(process.Id);
         return process;
