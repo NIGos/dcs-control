@@ -4123,8 +4123,15 @@ int call_chain_main(int argc, char** argv) {
         // primes is the layer's own.
         // DCS Control (0135): XRFG_TEST_MEASURED_WORK=1: no work given, the
         // measured work as before 0134 (by hand only; not for _left).
+        // DCS Control (0139): and the scenarios that hold 1X for a second
+        // before their own stretch (idle, reidle, pause, close): the measured
+        // work at 1X left it on the work at the end of its first second
+        // (2026-11-29: pause 2 of 10 idle, close 3 of 10 beside CPU load).
+        // Beside the load pause still misses slots at 1X (its application
+        // waits for its queue before each capture; see 0139's header).
         if (GetEnvironmentVariableA("XRFG_TEST_MEASURED_WORK", nullptr, 0) == 0 &&
-            (g_cadence_stall_mode || g_cadence_exit_mode)) {
+            (g_cadence_stall_mode || g_cadence_exit_mode || g_cadence_idle_mode ||
+             g_cadence_61_mode)) {
             SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "1500,3500");
         }
         if (g_cadence_stall_left_mode) { // DCS Control (0135)
