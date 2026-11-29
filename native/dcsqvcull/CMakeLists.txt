@@ -12,6 +12,11 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 # and KnownComponents.txt see an unchanged payload as unchanged. Nothing compares this module's own timestamp.
 set(DCSQV_OPTS /W4 /O2 /wd4201 /Brepro $<$<COMPILE_LANGUAGE:CXX>:/EHsc /permissive->)
 set(DCSQV_DEFS WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+# Shelved research code (src/build_flags.h): off in the shipped build; a developer build turns it back on
+# (scripts/build-dcsqvcull.ps1 -Research / -SrvTrim) and the parts' own tests build and run with it.
+option(DCSQV_DEV_RESEARCH "Build the shelved research parts (focus twin, per-eye live captures, VRS probe, three views, periphery LOD capture)" OFF)
+option(DCSQV_DEV_SRVTRIM "Build the shelved setShaderResources tail trim ([Model] SrvTailTrim)" OFF)
+set(DCSQV_FLAG_DEFS DCSQV_DEV_RESEARCH=$<BOOL:${DCSQV_DEV_RESEARCH}> DCSQV_DEV_SRVTRIM=$<BOOL:${DCSQV_DEV_SRVTRIM}>)
 
 # Stable loader, loaded once by the Lua hook; hot-reloads the payload.
 add_library(DcsQvCull SHARED src/loader.cpp)
@@ -58,7 +63,7 @@ target_compile_definitions(DcsQvCullPayload PRIVATE ${DCSQV_DEFS})
 target_include_directories(DcsQvCullPayload PRIVATE ${DCSQV_BINAURAL_INCLUDE})
 target_link_libraries(DcsQvCullPayload PRIVATE DcsQvBinauralCore)
 target_link_options(DcsQvCullPayload PRIVATE /Brepro)
-target_compile_definitions(DcsQvCullPayload PRIVATE DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
+target_compile_definitions(DcsQvCullPayload PRIVATE DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
 
 # Offline checks (frustum decoding, Scene.dll export lookup, timer cache, partition boost, kill switch, suite report).
 # The audio module's scenarios link a stand-in BinauralCore (test/audio_fake_core.cpp: a core whose output and refusals
@@ -67,7 +72,7 @@ target_compile_definitions(DcsQvCullPayload PRIVATE DCSQV_HAVE_BINAURAL_CORE=1 D
 enable_testing()
 add_executable(DcsQvCullTests test/test_main.cpp src/d3d_vtbl.c test/audio_fake_core.cpp test/audio_rt_alloc.cpp)
 target_compile_options(DcsQvCullTests PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-target_compile_definitions(DcsQvCullTests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
+target_compile_definitions(DcsQvCullTests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
 target_include_directories(DcsQvCullTests PRIVATE ${DCSQV_BINAURAL_INCLUDE})
 target_link_libraries(DcsQvCullTests PRIVATE user32 kernel32)
 # The profiler check looks for its own module name in the samples.
@@ -94,7 +99,7 @@ set_tests_properties(DcsQvCullTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 fail
 # radio centred, no allocation on the audio threads.
 add_executable(DcsQvCullAudioE2ETests test/audio_e2e_test.cpp src/d3d_vtbl.c test/audio_rt_alloc.cpp)
 target_compile_options(DcsQvCullAudioE2ETests PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-target_compile_definitions(DcsQvCullAudioE2ETests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
+target_compile_definitions(DcsQvCullAudioE2ETests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
 target_include_directories(DcsQvCullAudioE2ETests PRIVATE ${DCSQV_BINAURAL_DIR}/test ${DCSQV_BINAURAL_DIR}/src)
 target_link_libraries(DcsQvCullAudioE2ETests PRIVATE DcsQvBinauralCore user32 kernel32)
 set_target_properties(DcsQvCullAudioE2ETests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)

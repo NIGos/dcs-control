@@ -55,6 +55,7 @@ void Run() {
     Check(plod::KindRaw(&f) == plod::kOther && plod::KindRaw(&g) == plod::kOther, "plod: near names are other");
     Check(plod::KindRaw(reinterpret_cast<void*>(0x10)) == plod::kOther, "plod: unreadable pass object is other");
   }
+#if DCSQV_DEV_RESEARCH  // the table capture's own parts (build_flags.h)
   // Factor scaling.
   {
     alignas(16) uint8_t src[plod::kOptBytes], dst[plod::kOptBytes];
@@ -82,6 +83,7 @@ void Run() {
     double key[5];
     Check(plod::ReadKey(src, key) && key[0] == 1.5 && key[2] == static_cast<double>(f48), "plod: factor key read");
   }
+#endif
   // Key 0: nothing installed.
   {
     plod::Apply(0);

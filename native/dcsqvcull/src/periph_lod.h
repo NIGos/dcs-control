@@ -111,6 +111,12 @@ int KindOf(void* pass) {
 // Capture
 // ---------------------------------------------------------------------------
 
+// The LOD prototype's own half (build_flags.h): the vt[24] hook and its table capture are compiled only with
+// DCSQV_DEV_RESEARCH. The shipped build keeps everything else in this file unchanged: the pass kinds (fixation_depth.h,
+// measure_kit.h, ...), the boundary callback chain (InstallCallback / OnBoundary / g_probe, used by measure_kit.h and
+// per_eye_live.h), the swap and image parts it runs; Install refuses once with "not in this build", so g_ready never
+// turns on and OnBoundary never swaps, exactly as with the key at 0.
+#if DCSQV_DEV_RESEARCH
 bool ReadKey(const void* opt, double key[5]) {
   __try {
     const uint8_t* o = static_cast<const uint8_t*>(opt);
@@ -195,6 +201,7 @@ void DescribeObj(void* obj, char* vt, size_t vcap, char* upd, size_t ucap) {
   } __except (EXCEPTION_EXECUTE_HANDLER) {
   }
 }
+#endif  // DCSQV_DEV_RESEARCH
 
 void ReleaseCopies() {
   for (int i = 0; i < 3; ++i) {
@@ -279,6 +286,7 @@ void Put(bool scaled) {
   }
 }
 
+#if DCSQV_DEV_RESEARCH  // the table capture (see above)
 void Capture(void* self, void* opt, void* c, void* d, int pct, const double key[5]) {
   static int logs = 0;
   const bool log = logs++ < 8;
@@ -395,6 +403,7 @@ uint64_t __fastcall Hook(void* self, void* opt, void* c, void* d) {
   Capture(self, opt, c, d, pct, key);
   return r;
 }
+#endif  // DCSQV_DEV_RESEARCH
 
 // ---------------------------------------------------------------------------
 // Image capture (suite)
@@ -633,7 +642,15 @@ void OnBoundary(void* pass, bool begin, int depth) {
 // Control (config thread / suite thread)
 // ---------------------------------------------------------------------------
 
+#if !DCSQV_DEV_RESEARCH
+bool g_notBuiltLogged = false;  // the "not in this build" line, once per payload
+#endif
 bool Install() {
+#if !DCSQV_DEV_RESEARCH
+  if (!g_notBuiltLogged) Log("periph lod: not in this build ([Model] PeripheralLodScale ignored)");
+  g_notBuiltLogged = true;
+  return false;
+#else
   if (g_slot) return true;
   HMODULE m = GetModuleHandleW(L"edterrainGraphics41.dll");
   if (!m) return false;
@@ -649,6 +666,7 @@ bool Install() {
   if (!HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr)) return false;
   g_slot = slot;
   return true;
+#endif  // DCSQV_DEV_RESEARCH
 }
 
 // The boundary callback (also used by uav_overlap.h).

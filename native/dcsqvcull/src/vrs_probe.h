@@ -70,6 +70,10 @@
 // fixdepth (InD3d11, GazeOut, GazeName, ckipd's frame dump), ftwin (focus_twin_math.h), Log, g_benchAbort, g_engineOff.
 #pragma once
 
+// Closed after R141 (build_flags.h): compiled only with DCSQV_DEV_RESEARCH. The shipped build has the stand-in at the
+// end of this file: [Suite] VrsProbe is still read every config tick and logged once as "not in this build" when set;
+// g_keyBlock stays 0, so neither the suite nor the worker ever starts the probe. pass_timing.h's g_vrsPre stays null.
+#if DCSQV_DEV_RESEARCH
 #include <intrin.h>  // _ReturnAddress
 
 #include "nvapi_vrs_min.h"
@@ -1909,3 +1913,18 @@ void Shutdown() {
 }
 
 }  // namespace vrsp
+#else   // !DCSQV_DEV_RESEARCH: the stand-in (the names config_load, the suite, the worker and the stop path use)
+namespace vrsp {
+std::atomic<int> g_keyBlock{0};  // always 0: the probe never starts
+bool g_notBuiltLogged = false;   // the "not in this build" line, once per payload
+void ReadConfig(const wchar_t* ini) {
+  if (!g_notBuiltLogged && static_cast<int>(GetPrivateProfileIntW(L"Suite", L"VrsProbe", 0, ini)) > 0) {
+    g_notBuiltLogged = true;
+    Log("vrs probe: not in this build ([Suite] VrsProbe ignored)");
+  }
+}
+void SuitePhase(std::atomic<uint64_t>&) {}
+void NoteFrames(uint64_t) {}
+void Shutdown() {}
+}  // namespace vrsp
+#endif  // DCSQV_DEV_RESEARCH

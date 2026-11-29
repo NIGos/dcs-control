@@ -273,7 +273,9 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "pass_flush_test.h"
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
+#if DCSQV_DEV_SRVTRIM
 #include "srv_tail_trim_test.h"
+#endif
 #include "fx_skip_test.h"  // A3: FX pass Apply repeat counter and lean Apply (pure parts; real dx11backend Apply vs lean)
 #include "status_word_test.h"
 #include "prefetch_fix_test.h"
@@ -333,14 +335,21 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "r99_test.h"       // R99: the pose hook by displayTime; the symbology replay stage's cost
 #include "r101_test.h"      // R101: the learnt HUD field recovers after a bank (aging, recent fallback)
 #include "r122_test.h"      // R122: the optional per-view DLSS preset (fake NGX / NvAPI)
+#if DCSQV_DEV_RESEARCH
 #include "focus_twin_test.h"  // R123: the focus twin (census TerrainContexts; WARP pipeline vs stock, byte-exact)
+#endif
 #include "r126_test.h"       // R126: lossless overhead speed-ups (each against the code it replaced)
 #include "r130_test.h"       // R130: read-only DLSS feature lifetime instrumentation (fake NGX core)
 #include "r132_test.h"       // R132: opt-in release of idle DLSS sets (fake NGX core)
 #include "r133_test.h"       // R133: the recorder's motion vectors (exec-time freshness rig, the verify's bracket, dump)
 #include "per_eye_pass_test.h"  // per-eye pass stage 0 (exact focus rows, the vertex-shader clone on WARP, the census)
+#if DCSQV_DEV_RESEARCH
 #include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
+#endif
+#if DCSQV_DEV_RESEARCH
 #include "vrs_probe_test.h"  // R139: the measure-only VRS probe (keys, schedule, ring map, NvAPI binding, WARP + fake NvAPI)
+#endif
+#include "shelved_build_test.h"  // the shelved research code behind DCSQV_DEV_RESEARCH / DCSQV_DEV_SRVTRIM (stand-ins)
 #include "r111_test.h"      // R111: [Color] PanelGamut (sRGB -> DCI-P3 compensation for a wide-gamut panel)
 #include "log_phrases_test.h"  // R107: the log phrases DCS Control parses stay in the source byte-exact
 #include "ini_keys_test.h"  // R107: every key the app writes is still read (live or retired)
@@ -447,7 +456,9 @@ int main() {
     return g_fail ? 1 : 0;
   }
   if (getenv("QV_R123_ONLY")) {  // R123: only the focus twin tests
+#if DCSQV_DEV_RESEARCH
     r123test::Run();
+#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -469,7 +480,9 @@ int main() {
   }
   if (getenv("QV_PEP_ONLY")) {  // only the per-eye pass tests (QV_PEP_ARCHIVE=<folder>: also the census of that folder)
     peptest::Run();
+#if DCSQV_DEV_RESEARCH
     pepltest::Run();
+#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -485,7 +498,9 @@ int main() {
     return g_fail ? 1 : 0;
   }
   if (getenv("QV_VRS_ONLY")) {  // R139: only the VRS probe tests
+#if DCSQV_DEV_RESEARCH
     vrstest::Run();
+#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -595,7 +610,9 @@ int main() {
   }
   // QV_SRVTRIM_ONLY=1: only the setShaderResources tail trim tests (R15 F2).
   if (getenv("QV_SRVTRIM_ONLY")) {
+#if DCSQV_DEV_SRVTRIM
     strtest::Run();
+#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2030,7 +2047,9 @@ int main() {
   // A5 forward split ([Suite] ForwardSplit): categories, views, window difference, line, fake items.
   fstest::Run();
   // setShaderResources identical-tail trim (R15 F2): fake caches vs the 0x1ac20 transcription, real device via fake sites.
+#if DCSQV_DEV_SRVTRIM
   strtest::Run();
+#endif
   // FX pass Apply repeat counter and lean Apply (A3): refusal reasons, compares, real dx11backend Apply vs lean.
   fxstest::Run();
   // DcsQvCull_Status word (status_word.h): bit layout, feature counting, loader/payload handover.
@@ -2076,14 +2095,21 @@ int main() {
   cmtest::Run();
   r111test::Run();  // R111: PanelGamut (after the R42 tests: same WARP rig helpers)
   r122test::Run();  // R122: per-view DLSS preset ([DLSS] keys; fake NGX core and NvAPI, no driver call)
+#if DCSQV_DEV_RESEARCH
   r123test::Run();  // R123: focus twin ([Model] FocusTwin; census TerrainContexts, WARP pipeline byte-exact vs stock)
+#endif
   r126test::Run();  // R126: lossless overhead speed-ups (cost scopes on the TSC, MatchWorld)
   r130test::Run();  // R130: DLSS feature lifetime instrumentation ([DLSS] Instrument; fake NGX core, read-only)
   r132test::Run();  // R132: opt-in release of idle DLSS sets ([DLSS] ReleaseIdleSets; fake NGX core)
   r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
+#if DCSQV_DEV_RESEARCH
   vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)
+#endif
   peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
+#if DCSQV_DEV_RESEARCH
   pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
+#endif
+  shelvedtest::Run();  // the shelved research code: stand-ins in the shipped build (build_flags.h)
   vfxtest::Run();
   // R39 [Threads]: worker placement off DCS's exclusive render core (all keys default 0), census queries.
   tptest::Run();

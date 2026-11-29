@@ -66,9 +66,13 @@
 // g_collectTap / ViewInfo (views.inc).
 #pragma once
 
-#include "focus_twin_math.h"
+// Shelved on 2026-11-11 (R151; build_flags.h): compiled only with DCSQV_DEV_RESEARCH. The shipped build has the
+// stand-in at the end of this file: the [Model] / [Suite] FocusTwin* keys are still read (config_load.inc), Tick logs
+// "not in this build" once when the key asks for it, and nothing is hooked.
+extern "C" int DcsQv_ContextSlotCount(void);  // in every build: early_shaders_test.h uses this declaration too
 
-extern "C" int DcsQv_ContextSlotCount(void);
+#if DCSQV_DEV_RESEARCH
+#include "focus_twin_math.h"
 
 namespace ftwin {
 
@@ -4068,3 +4072,21 @@ void Shutdown() {
 }
 
 }  // namespace ftwin
+#else   // !DCSQV_DEV_RESEARCH: the stand-in (the names the worker, the parts table and the stop path use)
+namespace ftwin {
+std::atomic<int> g_state{0};  // never installed
+std::atomic<bool> g_active{false};
+std::atomic<bool> g_shadowKey{false}, g_tapBaseline{false}, g_earlyStop{true}, g_patchesKey{true};
+std::atomic<int> g_auditEvery{64}, g_trustNeeded{4}, g_island{16}, g_chunk{64}, g_verifyEvery{0}, g_instKey{0};
+std::atomic<double> g_predTol{5e-5};
+bool g_notBuiltLogged = false;  // the "not in this build" line, once per payload
+void Tick(int key, bool engineOff, bool benchRunning, uint64_t) {
+  if (key == 1 && !engineOff && !benchRunning && !g_notBuiltLogged) {
+    g_notBuiltLogged = true;
+    Log("focus twin: not in this build ([Model] FocusTwin ignored)");
+  }
+  g_active = false;
+}
+void Shutdown() { g_active = false; }
+}  // namespace ftwin
+#endif  // DCSQV_DEV_RESEARCH

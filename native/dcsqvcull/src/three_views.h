@@ -23,6 +23,12 @@
 // the GPU frame period (the layer's fill included: it follows the flag).
 #pragma once
 
+// Parked since the 2026-11-21 headset test (build_flags.h): this file (the decision half: Tick, the terrain chain's
+// planes, the timing phase) is compiled only with DCSQV_DEV_RESEARCH. The shipped build has the stand-in at the end:
+// the [Views] keys are still read (config_load.inc), Tick logs "not in this build" once when ThreeViews is on, and
+// tvc::g_cfgOn / g_engaged never turn on. Kept in every build: tvc (views.inc) and fixation_depth.h's tvexp / tvfill
+// (three_views_fill.h), which sit inside the shipped collect hook and Depth boost's pass boundary and stay dormant.
+#if DCSQV_DEV_RESEARCH
 namespace tviews {
 
 // ---------------------------------------------------------------------------
@@ -606,3 +612,22 @@ void TimingPhase(int pairs, int frames, std::atomic<uint64_t>& fc, double tscHz,
 }
 
 }  // namespace tviews
+#else   // !DCSQV_DEV_RESEARCH: the stand-in (the names the worker, the suite and the stop path use)
+namespace tviews {
+namespace vstrip {
+bool CbOnTable() { return false; }  // never installed
+}  // namespace vstrip
+bool g_notBuiltLogged = false;  // the "not in this build" line, once per payload
+void Tick(bool cfgOn, double, int, int, bool, bool, bool) {
+  if (cfgOn && !g_notBuiltLogged) {
+    g_notBuiltLogged = true;
+    Log("three views: not in this build ([Views] ThreeViews ignored)");
+  }
+}
+void Shutdown() {}
+void LogStatus() {}
+void TimingPhase(int, int, std::atomic<uint64_t>&, double, const std::wstring&) {
+  Log("  three views timing: not in this build; phase skipped");
+}
+}  // namespace tviews
+#endif  // DCSQV_DEV_RESEARCH
