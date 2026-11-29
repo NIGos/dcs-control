@@ -37,6 +37,7 @@
 - **Graphics cards** that were removed are no longer counted.
 - **Shadow material hook** restored on DCS 2.9.32 (#45).
 - **OpenXR startup** hardened, with clearer reasons when something is refused (#46).
+- **Terrain prefetch fix** could slow distant terrain streaming at high altitude, which showed as water patches on the ground (#52). Its pause is now a real 1 ms, and a thread that is loading new terrain is no longer paused.
 - **Engine timer cache** deferred until a feature needs it, which may help stutter with every part off (#34, #47).
 - **Desktop Tobii pause** now works on Windows in any language.
 - **Far depth with MSAA.** Far depth can't run while DCS uses MSAA, and the panel only said "waiting for engine". Checks now says so and asks for DLAA, DLSS or no anti-aliasing (#53).

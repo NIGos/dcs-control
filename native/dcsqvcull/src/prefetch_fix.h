@@ -16,10 +16,11 @@
 // the executable's folder) are touched; never this payload, an older payload
 // generation, or the old dxgi2 fix's own module.
 //
-// Replacement: a call over the same (first address, range count, total
-// bytes) as one seen less than WindowMs ago returns TRUE without the system
-// call. 256 back-to-back skips on one thread within 10 ms yield one tick
-// (spin guard). Observe = every call passes through (counted).
+// Replacement: a call over the same ranges (every range's address and size for
+// a batch of up to kHashAllRanges ranges, else the first address; plus the
+// range count and total bytes) as one seen less than WindowMs ago returns TRUE
+// without the system call. 256 back-to-back skips on one thread within 10 ms
+// sleep about 1 ms (spin guard). Observe = every call passes through (counted).
 //
 // Lifetime (hot reload, kill switch, Mode=off):
 //   * Every patched slot is recorded and restored on uninstall to the real
@@ -162,27 +163,84 @@ thread_local uint64_t t_spinStart = 0;
 // every ~22 calls. DCS's callers then loop about 6x faster with skip than with every call in the kernel (derived from
 // the mixed A/B: ~7.6 M calls/s in skip blocks, ~1.2 M/s in observe blocks), and the render thread read +1.30 ms per
 // frame (bench 33, observe -> skip). With a cap N, a thread that skipped N calls within kSpinWindowMs (pass-throughs
-// in between do not reset it) sleeps 1 ms, so it skips at most about N per ms. Never on g_noSleepTid (the render
+// in between do not reset it, unless they were kStreamingPassPct of its calls: #52) sleeps 1 ms, so it skips at most
+// about N per ms. Never on g_noSleepTid (the render
 // thread), and not at all while it is unknown (0): a hint is never worth a stall there.
 std::atomic<uint32_t> g_spinCap{0};
 std::atomic<DWORD> g_noSleepTid{0};
 std::atomic<uint64_t> g_capSleeps{0};
+std::atomic<uint64_t> g_capStreaming{0};  // cap windows ended without a sleep: the thread was streaming new ranges
 thread_local uint32_t t_capSkips = 0;
+thread_local uint32_t t_capPasses = 0;  // pass-throughs (new ranges) since the cap window opened
 thread_local uint64_t t_capStart = 0;
-// One skip under the cap (pure but for Sleep): true when this call slept.
+
+// #52: a cap window whose pass-throughs are at least this share of its calls is a thread streaming new ranges (high
+// altitude: many distinct tiles in view, ~65 % skipped in the reporter's log), not a spin over the same ones: its count
+// restarts without a sleep. The spin the cap was made for passed ~4.5 % (Germany low level, 2026-11-23) and stays
+// capped. A constant: it separates the two cases, it is not a tuning knob ([Prefetch] SpinCap=0 turns the cap off).
+constexpr uint32_t kStreamingPassPct = 10;
+inline bool IsStreaming(uint32_t skips, uint32_t passes) {
+  return uint64_t(passes) * 100 >= uint64_t(kStreamingPassPct) * (uint64_t(skips) + passes);
+}
+
+// Test hook: the 0.7.0-0.7.2 behaviour (Sleep(1), no streaming exemption), for the before/after test only.
+std::atomic<bool> g_testLegacyCap{false};
+
+// A real ~1 ms sleep. DCS runs at the default 15.6 ms timer resolution ([Scene] FineTimerResolution=0, config.inc),
+// where Sleep(1) lasts up to a full tick: the cap's "1 ms" was up to 15.6 ms per sleep, so a terrain worker going
+// through many ranges per cycle was held ~0.5 s (#52). A high-resolution waitable timer per thread (timer_cache.h,
+// profiler.h), closed when the thread exits; Sleep(1) when it cannot be created.
+struct SleepTimer {
+  HANDLE h = nullptr;
+  bool tried = false;
+  ~SleepTimer() {
+    if (h) CloseHandle(h);
+  }
+};
+inline void ShortSleep() {
+  if (!g_testLegacyCap.load(std::memory_order_relaxed)) {
+    thread_local SleepTimer t;
+    if (!t.tried) {
+      t.tried = true;
+      t.h = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    }
+    if (t.h) {
+      LARGE_INTEGER due;
+      due.QuadPart = -10000;  // 1 ms, relative
+      if (SetWaitableTimer(t.h, &due, 0, nullptr, nullptr, FALSE) && WaitForSingleObject(t.h, 100) == WAIT_OBJECT_0)
+        return;
+    }
+  }
+  Sleep(1);
+}
+
+// One skip under the cap (pure but for the sleep): true when this call slept.
 inline bool CapSkip(uint64_t now, uint32_t cap) {
   if (!cap) return false;
-  if (t_capSkips == 0) t_capStart = now;
+  if (t_capSkips == 0) {
+    t_capStart = now;
+    t_capPasses = 0;
+  }
   if (++t_capSkips < cap) return false;
+  const uint32_t passes = t_capPasses;
+  t_capSkips = 0;
+  t_capPasses = 0;
+  if (!g_testLegacyCap.load(std::memory_order_relaxed) && IsStreaming(cap, passes)) {
+    g_capStreaming.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
   // Until the render thread is known (pass timing not installed yet, or at all) nobody sleeps: it might be the caller.
   const DWORD rt = g_noSleepTid.load(std::memory_order_relaxed);
   const bool slept = rt != 0 && now - t_capStart < kSpinWindowMs && GetCurrentThreadId() != rt;
   if (slept) {
     g_capSleeps.fetch_add(1, std::memory_order_relaxed);
-    Sleep(1);
+    ShortSleep();
   }
-  t_capSkips = 0;
   return slept;
+}
+// A pass-through on this thread: counted toward the open cap window's share (none open: nothing to count).
+inline void CapPass() {
+  if (t_capSkips) ++t_capPasses;
 }
 
 // The thread the cap never sleeps, from the payload worker once per second. quadTid: the thread of the last
@@ -232,6 +290,21 @@ inline bool SeenRecently(ULONG_PTR address, ULONG_PTR count, ULONG_PTR bytes, ui
   return false;
 }
 
+// #52: the address part of a batch's key. Up to kHashAllRanges ranges, every range's address and size are folded in,
+// so two batches with the same first address, count and total bytes but different later ranges are not one repeat;
+// a single range keeps its address as is (the same key as before). Longer batches keep the first address only (the
+// loop stays bounded on the hot path). Pure.
+constexpr ULONG_PTR kHashAllRanges = 8;
+inline ULONG_PTR RangeKey(const WIN32_MEMORY_RANGE_ENTRY* e, ULONG_PTR count) {
+  ULONG_PTR k = reinterpret_cast<ULONG_PTR>(e[0].VirtualAddress);
+  if (count > kHashAllRanges) return k;
+  for (ULONG_PTR i = 1; i < count; ++i) {
+    k = (k ^ (k >> 29)) * 0xBF58476D1CE4E5B9ull;
+    k ^= reinterpret_cast<ULONG_PTR>(e[i].VirtualAddress) + e[i].NumberOfBytes * 0x94D049BB133111EBull;
+  }
+  return k;
+}
+
 BOOL WINAPI Replacement(HANDLE process, ULONG_PTR count, PWIN32_MEMORY_RANGE_ENTRY entries, ULONG flags) {
   Stripe& s = MyStripe();
   s.calls.fetch_add(1);
@@ -240,20 +313,20 @@ BOOL WINAPI Replacement(HANDLE process, ULONG_PTR count, PWIN32_MEMORY_RANGE_ENT
     ULONG_PTR bytes = 0;
     for (ULONG_PTR i = 0; i < count; ++i) bytes += entries[i].NumberOfBytes;
     const uint64_t now = GetTickCount64();
-    if (SeenRecently(reinterpret_cast<ULONG_PTR>(entries[0].VirtualAddress), count, bytes, now,
-                     g_windowMs.load(std::memory_order_relaxed))) {
+    if (SeenRecently(RangeKey(entries, count), count, bytes, now, g_windowMs.load(std::memory_order_relaxed))) {
       s.skipped.fetch_add(1, std::memory_order_relaxed);
       // A caller spinning on these calls would turn a dropped prefetch into a
-      // user-mode spin: yield one tick, only for back-to-back skips.
+      // user-mode spin: sleep about 1 ms, only for back-to-back skips.
       if (t_skipRun++ == 0) t_spinStart = now;
       bool slept = CapSkip(now, g_spinCap.load(std::memory_order_relaxed));
       if (t_skipRun >= kSpinSkips) {
-        if (!slept && now - t_spinStart < kSpinWindowMs) Sleep(1);
+        if (!slept && now - t_spinStart < kSpinWindowMs) ShortSleep();
         t_skipRun = 0;
       }
       s.exits.fetch_add(1, std::memory_order_release);
       return TRUE;
     }
+    CapPass();
   }
   t_skipRun = 0;
   const BOOL r = reinterpret_cast<PrefetchFn>(Dec(g_realEnc.load(std::memory_order_relaxed)))(process, count,
@@ -989,12 +1062,17 @@ void Tick() {
     char line[256];
     FormatStats(line, sizeof(line), calls - g_logCalls0, skipped - g_logSkipped0, (now - g_lastLogMs) / 1000.0);
     LogFileLine(line);
-    static uint64_t sleeps0 = 0;  // SpinCap: its sleeps in the module log (the prefetch log's format is parsed)
+    // SpinCap: its sleeps and its streaming windows (#52: ended without a sleep) in the module log (the prefetch log's
+    // format is parsed).
+    static uint64_t sleeps0 = 0, streaming0 = 0;
     const uint64_t sleeps = g_capSleeps.load(std::memory_order_relaxed);
-    if (g_spinCap.load(std::memory_order_relaxed) && sleeps != sleeps0)
-      Log("prefetch: spin cap %u: %.0f sleeps/s, %s", g_spinCap.load(), (sleeps - sleeps0) / ((now - g_lastLogMs) / 1000.0),
-          line);
+    const uint64_t streaming = g_capStreaming.load(std::memory_order_relaxed);
+    const double sec = (now - g_lastLogMs) / 1000.0;
+    if (g_spinCap.load(std::memory_order_relaxed) && (sleeps != sleeps0 || streaming != streaming0))
+      Log("prefetch: spin cap %u: %.0f sleeps/s, %.0f streaming windows/s, %s", g_spinCap.load(),
+          (sleeps - sleeps0) / sec, (streaming - streaming0) / sec, line);
     sleeps0 = sleeps;
+    streaming0 = streaming;
     g_logCalls0 = calls;
     g_logSkipped0 = skipped;
     g_lastLogMs = now;
