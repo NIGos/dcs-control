@@ -64,7 +64,7 @@ public sealed class DcsStuckWatch : IDisposable
     /// <summary>Reads DCS now. <paramref name="running"/>: what the caller already knows, so the processes are not listed twice.</summary>
     public DcsHealth? Read(bool? running = null)
     {
-        var health = (running ?? DcsProcess.AnyRunning()) ? DcsProcess.Health() : DcsHealth.NotRunning;
+        var health = running is { } known ? known ? DcsProcess.Health() : DcsHealth.NotRunning : DcsProcess.HealthIfRunning();
         lock (_tracker) return _last = _tracker.Update(health, _now());
     }
 
@@ -132,6 +132,13 @@ public static class DcsProcess
     /// <summary>How the running DCS looks from outside. Replaceable for tests, like <see cref="Provider"/>.</summary>
     public static Func<DcsHealth> HealthProvider { get; set; } = ReadHealth;
     public static DcsHealth Health() => HealthProvider();
+
+    /// <summary><see cref="Health"/>, or NotRunning without a running DCS, from one listing of the processes when both
+    /// readers are the system's own: <see cref="ReadHealth"/> lists them itself and says NotRunning when no DCS runs, so
+    /// <see cref="AnyRunning"/> before it would list them twice (every 8 s, DcsStuckWatch).</summary>
+    public static DcsHealth HealthIfRunning() =>
+        Equals(Provider, (Func<IReadOnlyList<RunningDcs>>)ReadRunning) && Equals(HealthProvider, (Func<DcsHealth>)ReadHealth) ? ReadHealth()
+        : AnyRunning() ? Health() : DcsHealth.NotRunning;
 
     /// <summary>Ends every DCS.exe (the user asked for it, for a DCS that is stuck) and waits a moment for them to go.
     /// Replaceable for tests, like <see cref="Provider"/>.</summary>

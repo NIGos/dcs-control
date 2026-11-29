@@ -188,7 +188,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 profile.UsesQuadFocus ? "Verified focus adapter binaries are unavailable." : "Cheeky package has not been imported.");
             AddLoader(cheeky);
             foreach (var file in new[] { "CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSSRuntime.dll" })
-                Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + file), Hashing.ReadAllBytes(PathPolicy.UnderRoot(cheeky, "CheekyFoveatedDLSS/" + file)), "Cheeky runtime", ownHashes: Variants("CheekyFoveatedDLSS/" + file));
+                Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + file), FileContent.FromFile(PathPolicy.UnderRoot(cheeky, "CheekyFoveatedDLSS/" + file)), "Cheeky runtime", ownHashes: Variants("CheekyFoveatedDLSS/" + file));
             var cheekyIni = ConfigurationWriters.Cheeky(profile);
             Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/CheekyFoveatedDLSS.ini"), new UTF8Encoding(false).GetBytes(cheekyIni), "DLSS and gaze settings", iniValues: IniFile.Parse(cheekyIni));
             // Cheeky's loader and stereo runtime are byte-identical to its public release: this mark says DCS Control put
@@ -196,7 +196,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             AddText(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + Leftovers.OwnerMark), Leftovers.OwnerMarkText, "DCS Control's mark on its DLSS 5 files");
             var layerDll = components.CheekyLayerDll ?? throw new InvalidDataException("Cheeky OpenXR layer unavailable.");
             var deployedDll = PathPolicy.UnderRoot(profileRoot, "cheeky/CheekyOpenXRLayer.dll");
-            Add(deployedDll, Hashing.ReadAllBytes(layerDll), "Cheeky OpenXR layer");
+            Add(deployedDll, FileContent.FromFile(layerDll), "Cheeky OpenXR layer");
             AddText(PathPolicy.UnderRoot(layersRoot, "cheeky.json"), ConfigurationWriters.LayerManifest("XR_APILAYER_CHEEKY_foveated_dlss", deployedDll, 1, "DCS Control · Cheeky gaze"), "Profile Cheeky manifest");
             layerNames.Add("XR_APILAYER_CHEEKY_foveated_dlss");
             environment["CHEEKY_OPENXR_LAYER_DISABLE"] = "1";
@@ -204,18 +204,19 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             {
                 var neural = Path.GetFullPath(profile.NeuralRuntimePath!);
                 if (!Path.GetFileName(neural).Equals("nvngx_dlssnr.dll", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The DLSS 5 runtime must be named nvngx_dlssnr.dll.");
-                // Read once, then verify signature, architecture and version on a private copy of those bytes, so the
-                // selected file cannot be swapped between the checks and the deployment. Bytes with the hash of content
-                // already verified are not checked again (NativeBinary.VerifyNeuralRuntime), and their hash is the cached
-                // one of the unchanged file (Hashing.ReadAllBytes): a plan build no longer re-reads and re-hashes the 254 MB.
-                var neuralBytes = Hashing.ReadAllBytes(neural);
                 // The app's saved copy must still be the file that was verified and recorded when it was saved.
-                if (neuralSha256 is not null && Hashing.ContentSha256(neuralBytes) != neuralSha256)
+                if (neuralSha256 is not null && Hashing.FileSha256Cached(neural) != neuralSha256)
                     throw new InvalidDataException("The saved copy of the DLSS 5 runtime changed since it was saved. Select nvngx_dlssnr.dll again.");
-                // A file the user chose (the saved copy or the path in the profile) may be NVIDIA's runtime patched for
-                // RTX 20, 30 and 40 cards; Detect only ever picks validly signed files.
-                NativeBinary.VerifyNeuralRuntime(neuralBytes, allowModified: true);
-                Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/nvngx_dlssnr.dll"), neuralBytes, "User-supplied DLSS 5 runtime");
+                // Signature, architecture and version are checked on a private copy of the bytes read, once per content
+                // (NativeBinary.VerifyNeuralRuntimeFile): a plan of a file whose cached hash already passed reads nothing,
+                // so a Live edit no longer reads the 254 MB. The plan entry carries the verified hash, and Apply writes
+                // only bytes it reads and hashes to that again: the selected file cannot be swapped between the checks and
+                // the deployment. A file the user chose (the saved copy or the path in the profile) may be NVIDIA's
+                // runtime patched for RTX 20, 30 and 40 cards; Detect only ever picks validly signed files.
+                var verified = NativeBinary.VerifyNeuralRuntimeFile(neural, allowModified: true);
+                if (neuralSha256 is not null && verified.Sha256 != neuralSha256)
+                    throw new InvalidDataException("The saved copy of the DLSS 5 runtime changed since it was saved. Select nvngx_dlssnr.dll again.");
+                Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/nvngx_dlssnr.dll"), verified, "User-supplied DLSS 5 runtime");
             }
         }
 
@@ -227,7 +228,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         {
             var engine = RequireDirectory(components.EngineDirectory, profile.EngineOptimizations ? "The DCS engine optimizations are unavailable." : profile.UsesDepthBoost ? "Depth boost's engine module is unavailable." : profile.UsesVisualRealism ? "Visual realism's engine module is unavailable." : profile.UsesBinauralAudio && !profile.UsesFarDepth ? "3D headphone audio's engine module is unavailable." : "Far depth's engine module is unavailable.");
             var module = Path.Combine(scripts, "DcsQvCull");
-            Add(Path.Combine(module, "DcsQvCull.dll"), Hashing.ReadAllBytes(Path.Combine(engine, "DcsQvCull.dll")), "DCS engine optimizations loader",
+            Add(Path.Combine(module, "DcsQvCull.dll"), FileContent.FromFile(Path.Combine(engine, "DcsQvCull.dll")), "DCS engine optimizations loader",
                 // What the module writes while DCS runs; all of it goes with the module on restore. Its shader cache is
                 // no longer among it: that lives in the app's state folder (EngineShaderCache) and survives a restore;
                 // cache\*.qvc here covers what an earlier version, or a module without the key, left in this folder.
@@ -235,7 +236,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 runtimeLogs: [.. new[] { "DcsQvCull.log", "DcsQvCull.prev.log", "DcsQvCull.*.log", "DcsQvCullPrefetch.log", "DcsQvCullPrefetch.prev.log", "warmup.json", "warmup.json.tmp", "motion_*.csv", "rotation_*.csv", "timeline_*.csv", "events_*.csv", "fbc_*.csv", "run_profile.flag", "report_*.txt", "profile_*.txt", "bench_*.csv", "run_suite.flag", "run_motion.flag", "toggle_engine.flag", "recorders_emulated_lists.flag", Path.Combine("payload", "active_*.dll"), Path.Combine("cache", "*.qvc"), Path.Combine("cache", "*.qvc.*.tmp"), "gbrec_states*.jsonl", Path.Combine("tone_probe", "*.f32"), "DcsQvCull_water*.csv", "water_timing_*.csv", "early_census_*.csv", "three_views_timing_*.csv", "three_views.log",
                     // 3D headphone audio: its kill switch (deleted by the module when taken) and the per-sound CSV of LogVoices.
                     Binaural.KillFlag, "audio_*.csv" }.Select(name => Path.Combine(module, name))]);
-            Add(Path.Combine(module, "payload", "DcsQvCullPayload.dll"), Hashing.ReadAllBytes(Path.Combine(engine, "DcsQvCullPayload.dll")), "DCS engine optimizations");
+            Add(Path.Combine(module, "payload", "DcsQvCullPayload.dll"), FileContent.FromFile(Path.Combine(engine, "DcsQvCullPayload.dll")), "DCS engine optimizations");
             // 3D headphone audio: the pilot's own HRTF sets next to the module (the generic one is inside it). Every set, so
             // another can be picked in flight; a profile whose set is gone from the library uses the generic one.
             string? hrtf = null;
@@ -255,14 +256,14 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                     throw new InvalidDataException("The experimental CPU optimizations are unavailable in this build.");
                 if (File.Exists(Path.Combine(scripts, "Hooks", "DcsCpuOpt.lua")))
                     throw new InvalidDataException("Remove the standalone DCS CPU Opt hook before using the experimental CPU optimizations.");
-                Add(Path.Combine(cpuOpt, ConfigurationWriters.CpuOptDll), Hashing.ReadAllBytes(bundled),
+                Add(Path.Combine(cpuOpt, ConfigurationWriters.CpuOptDll), FileContent.FromFile(bundled),
                     "Experimental CPU optimizations", runtimeLogs: [Path.Combine(cpuOpt, ConfigurationWriters.CpuOptLog)]);
                 AddText(Path.Combine(cpuOpt, ConfigurationWriters.CpuOptIni), ConfigurationWriters.CpuOpt(profile),
                     "Experimental CPU optimization settings");
             }
             AddIni(Path.Combine(module, "DcsQvCull.ini"), ConfigurationWriters.DcsQvCull(profile, shaderCacheDirectory, EngineOptimizations.EmulatedListsMatter(module), hrtf), "DCS engine optimization settings");
             // Written last, removed first on restore: the hook never points at a module that is gone.
-            Add(Path.Combine(scripts, "Hooks", "DcsQvCull.lua"), Hashing.ReadAllBytes(Path.Combine(engine, "DcsQvCull.lua")), "DCS engine optimizations hook");
+            Add(Path.Combine(scripts, "Hooks", "DcsQvCull.lua"), FileContent.FromFile(Path.Combine(engine, "DcsQvCull.lua")), "DCS engine optimizations hook");
         }
 
         if (profile.QuadViews == QuadProvider.QuadViewsFoveated)
@@ -284,7 +285,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 var node = System.Text.Json.Nodes.JsonNode.Parse(explicitManifest)!;
                 var sourceDll = node["api_layer"]!["library_path"]!.GetValue<string>();
                 var deployedDll = PathPolicy.UnderRoot(profileRoot, "quadviews/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll");
-                Add(deployedDll, Hashing.ReadAllBytes(sourceDll), "Software Quad Views provider");
+                Add(deployedDll, FileContent.FromFile(sourceDll), "Software Quad Views provider");
                 node["api_layer"]!["library_path"] = deployedDll;
                 explicitManifest = node.ToJsonString(JsonData.Options);
                 var settings = PathPolicy.UnderRoot(profileRoot, "quadviews/settings.cfg");
@@ -307,7 +308,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 throw new InvalidDataException("Framegen needs the OFXR layer in components/ofxr. Rebuild the release with scripts/build-ofxr-djules75.ps1.");
             var ofxr = forkDll is null ? RequireDirectory(components.OfxrDirectory, "OFXR package has not been imported.") : null;
             var dll = PathPolicy.UnderRoot(profileRoot, "ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll");
-            Add(dll, Hashing.ReadAllBytes(forkDll ?? PathPolicy.UnderRoot(ofxr!, "ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll")), "OFXR framegen");
+            Add(dll, FileContent.FromFile(forkDll ?? PathPolicy.UnderRoot(ofxr!, "ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll")), "OFXR framegen");
             AddIni(PathPolicy.UnderRoot(profileRoot, "ofxr/ofxr_bridge.ini"), ConfigurationWriters.Ofxr(profile, Path.GetDirectoryName(exe)), "Framegen settings");
             AddText(PathPolicy.UnderRoot(layersRoot, "ofxr.json"), ConfigurationWriters.LayerManifest("XR_APILAYER_XRFrameBridge_diagnostic", dll, forkDll is null ? 116 : 401, "DCS Control · OFXR Bridge"), "Profile OFXR manifest");
             layerNames.Add("XR_APILAYER_XRFrameBridge_diagnostic");
@@ -369,7 +370,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             var source = components.PupilShiftDll is { } built && File.Exists(built) ? built : throw new InvalidDataException("The pupil shift layer is unavailable.");
             var folder = PathPolicy.UnderRoot(profileRoot, "pupilshift");
             var dll = PathPolicy.UnderRoot(folder, "XR_APILAYER_DCSVR_pupil_shift.dll");
-            Add(dll, Hashing.ReadAllBytes(source), "Pupil shift OpenXR layer", runtimeLogs: [PathPolicy.UnderRoot(folder, "PupilShift.log")]);
+            Add(dll, FileContent.FromFile(source), "Pupil shift OpenXR layer", runtimeLogs: [PathPolicy.UnderRoot(folder, "PupilShift.log")]);
             var pupilIni = ConfigurationWriters.PupilShift(profile, pupilIpd);
             Add(PathPolicy.UnderRoot(folder, "PupilShift.ini"), new UTF8Encoding(false).GetBytes(pupilIni), "Pupil shift settings", iniValues: IniFile.Parse(pupilIni));
             AddText(PathPolicy.UnderRoot(layersRoot, "pupil-shift.json"), ConfigurationWriters.LayerManifest("XR_APILAYER_DCSVR_pupil_shift", dll, 1, "DCS Control · pupil shift"), "Profile pupil shift manifest");
@@ -396,7 +397,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         void AddText(string path, string content, string purpose) => Add(path, new UTF8Encoding(false).GetBytes(content), purpose);
         // Read by GetPrivateProfileString, which takes a file without a BOM as the ANSI code page: UTF-16 with a BOM keeps
         // paths with accented or Cyrillic letters (the DCS folder, Saved Games) intact.
-        void AddIni(string path, string content, string purpose) => Add(path, [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(content)], purpose);
+        void AddIni(string path, string content, string purpose) => Add(path, (byte[])[.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(content)], purpose);
         // The same file in both Cheeky builds (upstream and focus adapter): either one already there is ours.
         string[] Variants(string relative) => new[] { components.CheekyDirectory, components.QuadFocusDirectory }
             .Where(d => d is not null && File.Exists(Path.Combine(d, relative))).Select(d => Hashing.FileSha256Cached(Path.Combine(d!, relative))).ToArray();
@@ -406,7 +407,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             // Another program's dxgi.dll (ReShade, an overlay) is backed up the first time and replaced; Restore
             // originals brings it back. Removed last on restore (reverse order), after Cheeky's own files.
             const string loader = "dxgi.dll";
-            Add(PathPolicy.UnderRoot(bin, loader), Hashing.ReadAllBytes(PathPolicy.UnderRoot(source, loader)), "Cheeky loader " + loader, ownHashes: Variants(loader),
+            Add(PathPolicy.UnderRoot(bin, loader), FileContent.FromFile(PathPolicy.UnderRoot(source, loader)), "Cheeky loader " + loader, ownHashes: Variants(loader),
                 runtimeLogs: new[] { "CheekyFoveatedDLSS-Loader.log", "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Host.log", "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Standalone.log",
                     "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Host.prev.log", "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Standalone.prev.log" }
                     .Select(log => PathPolicy.UnderRoot(bin, log)).ToArray());
@@ -415,7 +416,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             if (chainedDxgi is not null)
                 Add(PathPolicy.UnderRoot(bin, "dxgi2.dll"), chainedDxgi, "Your own dxgi.dll (ReShade, an overlay), loaded after the DLSS 5 loader");
         }
-        void Add(string path, byte[] content, string purpose, IReadOnlyList<LuaValueChange>? luaChanges = null, IReadOnlyDictionary<string, string>? iniValues = null, IReadOnlyList<string>? runtimeLogs = null, IReadOnlyCollection<string>? ownHashes = null)
+        void Add(string path, FileContent content, string purpose, IReadOnlyList<LuaValueChange>? luaChanges = null, IReadOnlyDictionary<string, string>? iniValues = null, IReadOnlyList<string>? runtimeLogs = null, IReadOnlyCollection<string>? ownHashes = null)
         {
             // Every destination lives below a folder the user selected or the app owns; links below it are refused
             // now and again at apply/restore time, links above it (moved installs) are accepted.

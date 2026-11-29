@@ -34,6 +34,7 @@ public sealed class BoostRuntime
     private readonly int? _dcsPid;
     private readonly string? _dcsLog;
     private readonly string _boostDir;
+    private BoostStatusFile? _statusFile;
     private readonly BoostLedger _ledger = new();
     private readonly List<string> _errors = [];
     private readonly List<string> _closed = [];
@@ -945,7 +946,7 @@ public sealed class BoostRuntime
             Restored = restored,
             Errors = _errors.ToArray()
         };
-        try { AtomicFile.WriteText(Path.Combine(_boostDir, "status.json"), JsonData.Serialize(status)); }
+        try { (_statusFile ??= new(Path.Combine(_boostDir, "status.json"))).Write(status); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 

@@ -39,10 +39,28 @@ internal sealed class WebWindow : Window
             try
             {
                 var service = new ControlService(AppContext.BaseDirectory, ControlService.DefaultStateRoot);
-                var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(service.StateRoot, "webview"));
+                // Composited in software: the page is plain text and controls, and the browser's GPU process otherwise keeps
+                // graphics memory on the card DCS renders with (offline check 2026-11-29, the web smoke at 1320 x 920:
+                // 488 MB dedicated with GPU compositing, 13 MB without; all 619 interface checks pass either way).
+                var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(service.StateRoot, "webview"),
+                    new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments));
                 await _view.EnsureCoreWebView2Async(environment);
                 _view.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = true;
                 _bridge = new WebBridge(service, this);
+                // While DCS runs the browser keeps less memory (also on the graphics card DCS renders with); back to
+                // normal once DCS has exited.
+                _bridge.DcsRunningChanged += running => Dispatcher.InvokeAsync(() =>
+                {
+                    try
+                    {
+                        if (_view.CoreWebView2 is not { } core) return;
+                        var level = running ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+                        if (core.MemoryUsageTargetLevel == level) return;
+                        core.MemoryUsageTargetLevel = level;
+                        AppLog.Info("Browser memory target: " + (running ? "low while DCS runs." : "normal."));
+                    }
+                    catch (Exception e) when (e is InvalidOperationException or COMException) { /* Closing or recreating the browser. */ }
+                });
                 WebHost.Configure(_view.CoreWebView2, _bridge);
                 _view.CoreWebView2.Navigate(WebHost.Address);
             }
@@ -97,6 +115,8 @@ internal sealed class WebWindow : Window
 internal static class WebHost
 {
     public const string Address = "https://dcs-vr.example/index.html";
+    /// <summary>The browser's command line (see WebWindow): no GPU compositing.</summary>
+    public const string BrowserArguments = "--disable-gpu-compositing";
     public static void Configure(CoreWebView2 core, WebBridge bridge)
     {
         // .example avoids the mDNS lookup delay WebView2 documents for .local host names.

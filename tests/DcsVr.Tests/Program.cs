@@ -302,28 +302,28 @@ Test("Explicit manifest rejects missing library", () => Throws<InvalidDataExcept
 Test("Transaction restores bytes exactly and removes new files", () =>
 {
     var old = Make("transaction/original", "old\r\nexact"); var fresh = Path.Combine(root, "transaction/new"); var store = new TransactionStore(Path.Combine(root, "journals/normal"));
-    var j = store.Apply(new("fixture", "Test", [new(old, Hashing.FileSha256(old), Encoding.UTF8.GetBytes("new"), "test"), new(fresh, null, [1, 2], "new")], new Dictionary<string, string>(), "fixture"));
+    var j = store.Apply(new("fixture", "Test", [new(old, Hashing.FileSha256(old), Encoding.UTF8.GetBytes("new"), "test"), new(fresh, null, new byte[] { 1, 2 }, "new")], new Dictionary<string, string>(), "fixture"));
     Require(File.ReadAllText(old) == "new"); Require(store.Restore(j.Id).Complete); Require(File.ReadAllText(old) == "old\r\nexact"); Require(!File.Exists(fresh)); Require(store.Restore(j.Id).Complete);
 });
 Test("Transaction rolls back partial failure", () =>
 {
     var first = Make("rollback/first", "old"); var second = Path.Combine(root, "rollback/second"); var store = new TransactionStore(Path.Combine(root, "journals/rollback"));
-    Throws<IOException>(() => store.Apply(new("fixture", "Test", [new(first, Hashing.FileSha256(first), [4], "one"), new(second, null, [5], "two")], new Dictionary<string, string>(), "fixture"), i => { if (i == 1) throw new IOException("Injected failure"); }));
+    Throws<IOException>(() => store.Apply(new("fixture", "Test", [new(first, Hashing.FileSha256(first), new byte[] { 4 }, "one"), new(second, null, new byte[] { 5 }, "two")], new Dictionary<string, string>(), "fixture"), i => { if (i == 1) throw new IOException("Injected failure"); }));
     Require(File.ReadAllText(first) == "old"); Require(!File.Exists(second)); Require(store.List()[0].Status == "restored");
 });
 Test("Transaction protects edits after installation", () =>
 {
-    var path = Make("conflict/file", "old"); var store = new TransactionStore(Path.Combine(root, "journals/conflict")); var j = store.Apply(new("fixture", "Test", [new(path, Hashing.FileSha256(path), [4], "one")], new Dictionary<string, string>(), "fixture"));
+    var path = Make("conflict/file", "old"); var store = new TransactionStore(Path.Combine(root, "journals/conflict")); var j = store.Apply(new("fixture", "Test", [new(path, Hashing.FileSha256(path), new byte[] { 4 }, "one")], new Dictionary<string, string>(), "fixture"));
     AtomicFile.WriteText(path, "user-edit"); var r = store.Restore(j.Id); Require(!r.Complete && r.Conflicts.Count == 1); Require(File.ReadAllText(path) == "user-edit");
 });
 Test("Transaction detects changes since preview", () =>
 {
     var path = Make("race/file", "old"); var hash = Hashing.FileSha256(path); AtomicFile.WriteText(path, "edit"); var store = new TransactionStore(Path.Combine(root, "journals/race"));
-    Throws<IOException>(() => store.Apply(new("fixture", "Test", [new(path, hash, [4], "one")], new Dictionary<string, string>(), "fixture"))); Require(File.ReadAllText(path) == "edit");
+    Throws<IOException>(() => store.Apply(new("fixture", "Test", [new(path, hash, new byte[] { 4 }, "one")], new Dictionary<string, string>(), "fixture"))); Require(File.ReadAllText(path) == "edit");
 });
 Test("Transaction detects altered backup", () =>
 {
-    var path = Make("corrupt/file", "old"); var store = new TransactionStore(Path.Combine(root, "journals/corrupt")); var j = store.Apply(new("fixture", "Test", [new(path, Hashing.FileSha256(path), [4], "one")], new Dictionary<string, string>(), "fixture"));
+    var path = Make("corrupt/file", "old"); var store = new TransactionStore(Path.Combine(root, "journals/corrupt")); var j = store.Apply(new("fixture", "Test", [new(path, Hashing.FileSha256(path), new byte[] { 4 }, "one")], new Dictionary<string, string>(), "fixture"));
     AtomicFile.WriteText(Path.Combine(store.StateDirectory, j.Id, j.Entries[0].BackupFile!), "corrupt"); Throws<InvalidDataException>(() => store.Restore(j.Id)); Require(File.ReadAllBytes(path).SequenceEqual(new byte[] { 4 }));
 });
 Test("Transaction rejects unsafe restore ID", () => Throws<InvalidDataException>(() => new TransactionStore(root).Restore("../other")));
@@ -378,7 +378,7 @@ Test("Hashing: cached hashes follow a change of size or time and never cache a f
     Require(Hashing.FileSha256Cached(path) == Sha("other content"));
     File.WriteAllText(path, "third content"); File.SetLastWriteTimeUtc(path, old.AddMinutes(2));
     Require(Hashing.FileSha256Cached(path) == Sha("third content"), "Another write time: hashed again");
-    var bytes = Hashing.ReadAllBytes(path);
+    var bytes = File.ReadAllBytes(path);
     Require(Hashing.ContentSha256(bytes) == Sha("third content") && Hashing.ContentSha256([1, 2, 3]) == Hashing.BytesSha256([1, 2, 3]), "Content hashes");
     using (Hashing.Scope())
     {
@@ -1808,7 +1808,7 @@ Test("A restore resumed after a conflict removes the empty folder of a created f
     File.WriteAllText(file, "[A]\nX=1\n");
     Require(store.Restore(journal.Id).Complete && !Directory.Exists(folder) && Directory.Exists(bin));
 });
-Test("Transaction rejects duplicate mutations", () => { var f = new FileMutation(Path.Combine(root, "same"), null, [1], "test"); Throws<InvalidDataException>(() => new TransactionStore(Path.Combine(root, "journals/duplicates")).Apply(new("test", "test", [f, f], new Dictionary<string, string>(), "fixture"))); });
+Test("Transaction rejects duplicate mutations", () => { var f = new FileMutation(Path.Combine(root, "same"), null, new byte[] { 1 }, "test"); Throws<InvalidDataException>(() => new TransactionStore(Path.Combine(root, "journals/duplicates")).Apply(new("test", "test", [f, f], new Dictionary<string, string>(), "fixture"))); });
 Test("Per-process OpenXR environment reaches child, parent unchanged", () =>
 {
     var parent = Environment.GetEnvironmentVariable("XR_RUNTIME_JSON"); var launch = new LaunchConfiguration(Environment.ProcessPath!, new() { ["XR_RUNTIME_JSON"] = "fixture-runtime.json", ["XR_ENABLE_API_LAYERS"] = "layer-a;layer-b" });
@@ -4653,7 +4653,7 @@ Test("Restore removes declared component logs only, never other files", () =>
     var loader = Path.Combine(bin, "dxgi.dll"); var host = Path.Combine(bin, "Comp/Host.dll");
     var logs = new[] { Path.Combine(bin, "Comp-Loader.log"), Path.Combine(bin, "Comp/Comp-Host.log"), Path.Combine(bin, "Comp/not-a-log.txt") };
     var store = new OriginalsStore(Path.Combine(root, "runtime-logs/state"));
-    store.Apply(new ApplyPlan("logs", "logs", [new(loader, null, [1], "loader", RuntimeLogs: logs), new(host, null, [2], "host")], new Dictionary<string, string>(), "DCS.exe"));
+    store.Apply(new ApplyPlan("logs", "logs", [new(loader, null, new byte[] { 1 }, "loader", RuntimeLogs: logs), new(host, null, new byte[] { 2 }, "host")], new Dictionary<string, string>(), "DCS.exe"));
     File.WriteAllText(logs[0], "runtime"); File.WriteAllText(logs[1], "runtime"); File.WriteAllText(logs[2], "not a log");
     Require(store.RestoreOriginals().Complete);
     Require(!File.Exists(loader) && !File.Exists(logs[0]) && !File.Exists(logs[1]) && File.Exists(logs[2]) && File.Exists(keep));
@@ -8534,6 +8534,238 @@ Test("Live: a live change is written at once while DCS runs, only to its files, 
     Require(sync.Kind == LaunchSyncKind.Applied && ControlService.SameDraft(f.Service.ReadAppliedProfile()!.Profile, edited), sync.Message);
     Require(f.Service.SyncApplied(edited, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "Up to date afterwards");
 });
+Test("Plans: a copied component is planned by its hash and read only when written; one swapped after planning is refused", () =>
+{
+    var source = Make("filecontent/component.dll", "MZ component v1"); var old = DateTime.UtcNow.AddMinutes(-10);
+    File.SetLastWriteTimeUtc(source, old); File.SetCreationTimeUtc(source, old);
+    var reads = FileContent.Reads;
+    var planned = FileContent.FromFile(source);
+    Require(FileContent.Reads == reads && planned.SourcePath == Path.GetFullPath(source) && planned.Length == new FileInfo(source).Length && planned.Sha256 == Hashing.FileSha256(source), "planned without its bytes");
+    Require(Encoding.UTF8.GetString(planned.Read()) == "MZ component v1" && FileContent.Reads == reads + 1, "read when written");
+    FileContent inline = Encoding.UTF8.GetBytes("[A]\nX=1\n");
+    Require(inline.SourcePath is null && inline.Length == 8 && inline.Sha256 == Hashing.BytesSha256(Encoding.UTF8.GetBytes("[A]\nX=1\n")), "generated bytes");
+    // Other bytes of the same length, the times put back: whatever a cached hash says, the bytes read are checked.
+    File.WriteAllText(source, "MZ component v2"); File.SetLastWriteTimeUtc(source, old); File.SetCreationTimeUtc(source, old);
+    Throws<IOException>(() => planned.Read());
+    var bin = Path.Combine(root, "filecontent/bin"); Directory.CreateDirectory(bin); var target = Path.Combine(bin, "component.dll");
+    var store = new OriginalsStore(Path.Combine(root, "filecontent/state"));
+    Throws<IOException>(() => store.Apply(Plan("swap", new FileMutation(target, null, planned, "fixture", Root: bin))));
+    Require(!File.Exists(target), "nothing written from the swapped file");
+    // The transaction store (the application installer) checks it the same way.
+    Throws<IOException>(() => new TransactionStore(Path.Combine(root, "filecontent/journals")).Apply(Plan("swap", new FileMutation(target, null, planned, "fixture", Root: bin))));
+    Require(!File.Exists(target), "nor through the transaction store");
+    // Planned again (the file written now, as an update writes it): written byte for byte.
+    File.SetLastWriteTimeUtc(source, old.AddMinutes(1));
+    store.Apply(Plan("again", new FileMutation(target, null, FileContent.FromFile(source), "fixture", Root: bin)));
+    Require(File.ReadAllText(target) == "MZ component v2", "the bytes planned");
+    // A large component is streamed: Apply does not hold its bytes (the DLSS 5 runtime is 254 MB).
+    var large = Path.Combine(root, "filecontent/large.dll");
+    using (var stream = File.Create(large)) { var block = new byte[1 << 20]; new Random(9).NextBytes(block); for (var i = 0; i < 48; i++) stream.Write(block); }
+    var largePlan = Plan("large", new FileMutation(Path.Combine(bin, "large.dll"), null, FileContent.FromFile(large), "fixture", Root: bin));
+    var allocated = GC.GetAllocatedBytesForCurrentThread();
+    store.Apply(largePlan);
+    allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+    Require(allocated < 8L * 1024 * 1024 && Hashing.FileSha256(Path.Combine(bin, "large.dll")) == Hashing.FileSha256(large), $"{allocated / 1048576} MB allocated to write a 48 MB component");
+    // A refused DLSS 5 runtime is refused again at the next plan (only passes are kept).
+    var junk = Make("filecontent/nvngx_dlssnr.dll", "MZ not a real runtime");
+    Throws<InvalidDataException>(() => NativeBinary.VerifyNeuralRuntimeFile(junk, allowModified: true));
+    Throws<InvalidDataException>(() => NativeBinary.VerifyNeuralRuntimeFile(junk, allowModified: true));
+});
+Test("Live: an edit reads none of the copied components; a launch deploys them byte for byte; one swapped after its plan is refused", () =>
+{
+    var f = E2e("live-noread"); var draft = LiveDraft(); var inventory = E2eInventory(f);
+    var reads = FileContent.Reads;
+    Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied);
+    Require(FileContent.Reads > reads, "the first launch reads the components it writes");
+    var plan = f.Service.Preview(draft, inventory);
+    var copied = plan.Files.Where(p => p.Source.SourcePath is not null).ToArray();
+    Require(copied.Length >= 4 && copied.All(p => p.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || p.Path.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)), "the components are copied files: " + string.Join(", ", copied.Select(c => Path.GetFileName(c.Path))));
+    foreach (var component in copied)
+        Require(File.ReadAllBytes(component.Path).AsSpan().SequenceEqual(File.ReadAllBytes(component.Source.SourcePath!)) && Hashing.FileSha256(component.Path) == component.Source.Sha256, "deployed byte for byte: " + component.Path);
+    // In flight: every plan Live mode builds for the edit reads none of them.
+    reads = FileContent.Reads;
+    var result = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { ColorFixSaturation = 1.2 }, inventory));
+    Require(result.Written.Count == 1 && FileContent.Reads == reads, $"{FileContent.Reads - reads} component files read for a live edit: {result.Message}");
+    // A launch that writes nothing new reads none of them either.
+    Require(f.Service.SyncApplied(draft with { ColorFixSaturation = 1.2 }, inventory).Kind == LaunchSyncKind.Applied && FileContent.Reads == reads, "unchanged components are not read again");
+    // The engine loader swapped in the distribution after the plan was made (its .sha256 too): refused when written.
+    var g = E2e("swap-after-plan"); var swapInventory = E2eInventory(g);
+    var swapPlan = g.Service.Preview(draft, swapInventory);
+    var loader = Path.Combine(g.Service.DistributionRoot, "components/dcsqvcull/DcsQvCull.dll");
+    File.WriteAllText(loader, "MZ another loader, same size?"); File.WriteAllText(loader + ".sha256", Hashing.FileSha256(loader));
+    var deployed = swapPlan.Files.Single(p => p.Source.SourcePath == Path.GetFullPath(loader)).Path;
+    Throws<IOException>(() => g.Service.Apply(swapPlan));
+    Require(!File.Exists(deployed) || Hashing.FileSha256(deployed) != Hashing.FileSha256(loader), "the swapped loader is not deployed");
+});
+Test("CPU Boost status.json is written only when what it says changes, and still atomically", () =>
+{
+    var path = Path.Combine(root, "boost-status/status.json"); var file = new BoostStatusFile(path);
+    var status = new BoostStatus { State = "active", DcsPid = 42, Changed = ["DCS (PID 42): priority High"] };
+    Require(file.Write(status) && File.Exists(path), "the first status");
+    var text = File.ReadAllText(path);
+    Require(!file.Write(status with { UpdatedAt = status.UpdatedAt.AddSeconds(15) }) && File.ReadAllText(path) == text, "the same status 15 s later: not written");
+    Require(file.Write(status with { Changed = ["DCS (PID 42): priority High", "pi_server (PID 7): High, affinity 0xF"] }) && File.ReadAllText(path).Contains("pi_server", StringComparison.Ordinal), "a change is written");
+    Require(file.Write(status with { State = "restored", Restored = 1, Changed = ["DCS (PID 42): priority High", "pi_server (PID 7): High, affinity 0xF"] })
+        && LastFlight.ParseBoostStatus(File.ReadAllText(path)) is { DcsPid: 42, Result: { State: "restored", Restored: 1, Moved: 1 } }, "the app reads it as before");
+    File.Delete(path);
+    Require(file.Write(status with { State = "restored", Restored = 1, Changed = ["DCS (PID 42): priority High", "pi_server (PID 7): High, affinity 0xF"] }) && File.Exists(path), "written again when the file is gone");
+    Require(Directory.GetFiles(Path.GetDirectoryName(path)!).Length == 1, "no temporary file left");
+});
+Test("Pupil shift status: reading the log as it grows gives exactly what parsing the whole log gives", () =>
+{
+    var folder = Path.Combine(root, "pupil-follow"); Directory.CreateDirectory(folder); File.WriteAllText(Path.Combine(folder, PupilShiftStatus.LayerDll), "layer");
+    var log = Path.Combine(folder, PupilShiftStatus.LogName);
+    var text = PupilLogSample(3000, 7);
+    string Json(PupilShiftStatus s) => JsonData.Serialize(s with { LogTime = null });
+    // Written in uneven pieces, cut inside lines and inside "\r\n": after each piece the follower's status is the whole file's.
+    File.WriteAllText(log, ""); var rnd = new Random(3); var at = 0; var checks = 0;
+    while (at < text.Length)
+    {
+        var piece = Math.Min(text.Length - at, rnd.Next(1, 9000));
+        File.AppendAllText(log, text.Substring(at, piece)); at += piece;
+        if (rnd.Next(4) != 0 && at < text.Length) continue;
+        var whole = PupilShiftStatus.Parse(File.ReadAllText(log), false, log, null);
+        Require(Json(PupilShiftStatus.Read(folder, false)) == Json(whole), $"after {at} of {text.Length} characters");
+        checks++;
+    }
+    Require(checks > 5 && PupilShiftStatus.Read(folder, false) is { Seconds: > 1000, Depth: { Seconds: > 500 } }, "a long flight was read");
+    // A new session rewrites the log (shorter, or as long with other lines): read from its start again.
+    var next = PupilLogSample(40, 11); File.WriteAllText(log, next);
+    Require(Json(PupilShiftStatus.Read(folder, false)) == Json(PupilShiftStatus.Parse(next, false, log, null)), "a new, shorter log");
+    var same = PupilLogSample(80, 12).PadRight(next.Length, ' ')[..next.Length]; File.WriteAllText(log, same);
+    Require(Json(PupilShiftStatus.Read(folder, false)) == Json(PupilShiftStatus.Parse(same, false, log, null)), "a log of the same length with other lines");
+    // A byte order mark at the start is not text, as StreamReader has it.
+    File.WriteAllText(log, next, new UTF8Encoding(true));
+    Require(Json(PupilShiftStatus.Read(folder, false)) == Json(PupilShiftStatus.Parse(next, false, log, null)), "with a BOM");
+});
+Test("3D audio status: the module log's audio lines read as the log grows are exactly the ones a full read of its last part gives", () =>
+{
+    var log = Path.Combine(root, "audio-follow/DcsQvCull.log"); Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+    var rnd = new Random(5); var sb = new StringBuilder();
+    for (var i = 0; i < 20000; i++)
+    {
+        var t = $"{i / 3600 % 24:00}:{i / 60 % 60:00}:{i % 60:00}.{i % 1000:000}";
+        sb.Append(rnd.Next(9) switch
+        {
+            0 => $"{t} audio: running, {rnd.Next(60)} sounds, p99 0.{rnd.Next(99):00} ms per block (budget 25% of a block), limit 48",
+            1 => $"{t} DcsQvCull loader started from DcsQvCull.dll",
+            2 => $"{t} audio: on (48000 Hz stereo, HRTF default: 2562 directions, head radius 9.1 cm, near field on, at most 48 sounds)",
+            3 => $"{t} audio: CPU budget: at most {rnd.Next(10, 48)} sounds now",
+            4 => $"{t} stats: frame {i} timer=cache boost=on",
+            5 => $"{t} audio: cockpit space: Normal (jet auto, aircraft F-16C_50)\r{t} audio: kill switch (key): binaural OFF",
+            _ => $"{t} features: 18 of 18 configured on; AllocSlabs=on BigPages=on FrameHeap=on",
+        });
+        sb.Append(rnd.Next(5) == 0 ? "\n" : "\r\n");
+    }
+    var text = sb.ToString();
+    const long window = 64 * 1024; // as the 8 MB window, smaller: the log grows past it many times
+    File.WriteAllText(log, ""); var at = 0; var checks = 0;
+    while (at < text.Length)
+    {
+        var piece = Math.Min(text.Length - at, rnd.Next(1, 30000));
+        File.AppendAllText(log, text.Substring(at, piece)); at += piece;
+        if (rnd.Next(3) != 0 && at < text.Length) continue;
+        var expected = LastFlight.ReadLines(log, window, Binaural.IsAudioLogLine);
+        var followed = Binaural.AudioLogLines(log, window);
+        Require(followed.SequenceEqual(expected), $"after {at} of {text.Length} characters: {followed.Count} lines, {expected.Count} expected");
+        checks++;
+    }
+    Require(checks > 5 && new FileInfo(log).Length > 10 * window, "the log grew past the window");
+    Require(Binaural.AudioLogLines(log).SequenceEqual(LastFlight.ReadLines(log, Binaural.AudioLogWindow, Binaural.IsAudioLogLine)), "the 8 MB window, the whole log inside it");
+    // DCS started again: the module begins a new log.
+    File.WriteAllText(log, "10:00:00.000 DcsQvCull loader started from DcsQvCull.dll\r\n10:00:01.000 audio: on (48000 Hz stereo, HRTF default: 2562 directions)\r\n");
+    Require(Binaural.AudioLogLines(log, window).SequenceEqual(LastFlight.ReadLines(log, window, Binaural.IsAudioLogLine)), "a new log");
+});
+Test("Last flight: a finished session's headset frames are kept although Pimax keeps writing its log; not while DCS runs", () =>
+{
+    var dir = Path.Combine(root, "pimax-finished"); Directory.CreateDirectory(dir);
+    var start = DateTimeOffset.Now.AddHours(-2); var end = start.AddMinutes(30);
+    var invariant = System.Globalization.CultureInfo.InvariantCulture;
+    var file = Path.Combine(dir, "pvr_srv_log_" + start.AddMinutes(-5).ToLocalTime().ToString("yy-MM-dd-HH-mm-ss", invariant) + ".txt");
+    string Line(DateTimeOffset t, double a) => $"[{t.ToLocalTime().ToString("yy-MM-dd HH:mm:ss.fff", invariant)}][1][info][PSRV] 4242 Normal rendering fps:(a:{a.ToString(invariant)},c:90.000) Missed:(a:0,c:0,bl:0) Discard:(a:0)";
+    File.WriteAllLines(file, Enumerable.Range(0, 60).Select(i => Line(start.AddSeconds(60 + i), 89.5)));
+    var dcsLog = Path.Combine(dir, "dcs.log");
+    File.WriteAllText(dcsLog, $"=== Log opened UTC {start.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", invariant)}\n{end.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.fff", invariant)} INFO    APP (Main): render thread has stopped\n");
+    var previous = DcsProcess.Provider;
+    try
+    {
+        DcsProcess.Provider = () => [new(4242, "DCS.exe")];
+        Require(LastFlight.Read(new(dcsLog, dir))!.Headset is { Seconds: 60 }, "read while DCS runs");
+        File.AppendAllLines(file, [Line(start.AddSeconds(200), 45)]);
+        Require(LastFlight.Read(new(dcsLog, dir))!.Headset is { Seconds: 61 }, "not kept while DCS runs");
+        DcsProcess.Provider = () => [];
+        var kept = LastFlight.Read(new(dcsLog, dir))!.Headset; Require(kept is { Seconds: 61 }, "DCS closed");
+        // Pimax goes on writing (later lines, and here even one inside the session): the finished session is not read again.
+        File.AppendAllLines(file, [Line(start.AddSeconds(300), 45), Line(end.AddMinutes(20), 90)]);
+        Require(LastFlight.Read(new(dcsLog, dir))!.Headset == kept, "kept for the finished session");
+    }
+    finally { DcsProcess.Provider = previous; }
+});
+Test("DcsStuckWatch reads the processes once per reading", () =>
+{
+    var (source, provider, health) = (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider);
+    var listings = 0;
+    try
+    {
+        DcsProcess.Source = () => { listings++; return []; };
+        DcsProcess.Provider = DcsProcess.ReadRunning; DcsProcess.HealthProvider = DcsProcess.ReadHealth;
+        using var watch = new DcsStuckWatch(Timeout.InfiniteTimeSpan);
+        Require(watch.Read() is null && listings == 1, $"{listings} listings for one reading");
+        // Readers replaced (tests, the page's own answer): as before, running first.
+        DcsProcess.Provider = () => []; DcsProcess.HealthProvider = () => DcsHealth.NoWindow;
+        Require(watch.Read() is null, "not running: no health asked");
+    }
+    finally { (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider) = (source, provider, health); }
+});
+Test("Inventory: the app scans without hashing DCS.exe and its DLLs; the hashes are filled in when shown, as a hashing scan has them", () =>
+{
+    var game = Path.Combine(root, "inventory-lazy/bin"); Directory.CreateDirectory(game);
+    var exe = Make("inventory-lazy/bin/DCS.exe", "MZ not DCS"); Make("inventory-lazy/bin/dxgi.dll", "MZ a dxgi"); var options = Make("inventory-lazy/sg/Config/options.lua", "options={}");
+    var lazy = new WindowsInventory().Capture(exe, options, hashFiles: false);
+    var full = new WindowsInventory().Capture(exe, options);
+    Require(lazy.Files.Where(f => f.Exists).All(f => f.Sha256 is null) && full.Files.Where(f => f.Exists).All(f => f.Sha256 is not null), "hashed only on request");
+    var filled = WindowsInventory.WithFileHashes(lazy);
+    Require(filled.Files.Select(f => (f.Path, f.Exists, f.Version, f.Sha256)).SequenceEqual(full.Files.Select(f => (f.Path, f.Exists, f.Version, f.Sha256))), "the same as a hashing scan");
+    Require(ReferenceEquals(WindowsInventory.WithFileHashes(filled), filled), "nothing to fill: the same snapshot");
+});
+// A long PupilShift.log of every line kind the Pupil shift page reads (and some it does not), "\r\n" and "\n" mixed.
+string PupilLogSample(int seconds, int seed)
+{
+    var rnd = new Random(seed); var inv = System.Globalization.CultureInfo.InvariantCulture; var sb = new StringBuilder();
+    string T(int s) => $"{10 + s / 3600:00}:{s / 60 % 60:00}:{s % 60:00}.{rnd.Next(1000):000}";
+    string F(double v, string format = "0.00") => v.ToString(format, inv);
+    void Add(string line) => sb.Append(line).Append(rnd.Next(3) == 0 ? "\n" : "\r\n");
+    Add($"{T(0)} XR_APILAYER_DCSVR_pupil_shift loaded");
+    Add($"{T(0)} settings: enabled={(seed % 5 == 0 ? 0 : 1)} eye_radius=10.5mm virtual_image=1.50m max_gaze=35deg simulate=0 (0.0, 0.0) toggle=121:5 ipd=64.0mm");
+    Add($"{T(0)} depth settings: enabled=1 mode=realistic max_scale=1.25 far=150..400m near=1.50m up=5.0mm/s down=40.0mm/s saccade_step=4.0mm recover=800ms hold=500ms pvr=1 key=121:6 transition=gradual transition_key=120:6 predict min=8.0deg");
+    for (var s = 1; s <= seconds; s++)
+    {
+        var shifted = rnd.Next(6) == 0 ? 0 : rnd.Next(60, 91);
+        var gx = rnd.NextDouble() * 30 - 15; var gy = rnd.NextDouble() * 20 - 10; var eye = -32.7 - rnd.NextDouble() * (rnd.Next(50) == 0 ? 1 : 0.1);
+        Add($"{T(s)} stats: frames=90 shifted={shifted}" + (rnd.Next(4) == 0 ? "" : $" restored={rnd.Next(0, 361)}")
+            + (shifted > 0 ? $" gaze x[{F(gx)}..{F(gx + rnd.NextDouble() * 5)}] y[{F(gy)}..{F(gy + rnd.NextDouble() * 3)}] deg, max shift {F(rnd.NextDouble())} mm" : "")
+            + (rnd.Next(30) == 0 ? " (correction off)" : "") + $"; runtime left eye vs head x[{F(eye)}..{F(-32.7)}] z[0.00..0.00] mm"
+            + (rnd.Next(2) == 0 ? $"; cant {F(6 + rnd.NextDouble(), "0.0")} deg, runtime IPD 65.5 mm, rendered IPD {F(64 + rnd.NextDouble() * 6, "0.0")} mm" : ""));
+        var scale = 1 + rnd.NextDouble() * 0.25; var frames = rnd.Next(10) == 0 ? 0 : 90; var near = rnd.Next(frames + 1);
+        Add($"{T(s)} depth: {(rnd.Next(40) == 0 ? "off (switch)" : "on")} source={new[] { "depth", "vergence", "probing", "none", "constant" }[rnd.Next(5)]}"
+            + (rnd.Next(3) == 0 ? "" : $" vergence={new[] { "vergence", "probing", "constant" }[rnd.Next(3)]}") + $" fixation={new[] { "near", "far", "unknown" }[rnd.Next(3)]} distance {F(rnd.NextDouble() * 999)} m [0.70..999.00]"
+            + $" scale {F(scale, "0.000")} [1.000..{F(scale + 0.01, "0.000")}] target {F(scale, "0.000")}; frames={frames} near={near} far={frames - near} unknown=0 no_gaze={(rnd.Next(3) == 0 ? frames : 0)} boosted={rnd.Next(frames + 1)} saccades=2 rejected=9;"
+            + (rnd.Next(2) == 0 ? $" scene mode={(rnd.Next(2) == 0 ? "realistic" : "enhanced")} fresh={rnd.Next(46)} stale=2 moved=1 absent=0 edge={rnd.Next(5)} ambiguous=3 vetoes={rnd.Next(3)} depth_over=0;" : "")
+            + $" IPD base 64.0 mm, render {F(64 * scale, "0.0")} mm");
+        switch (rnd.Next(25))
+        {
+            case 0: Add($"{T(s)} predict: transition=predictive in effect samples=500 rate 500 Hz saccades={rnd.Next(5)} dropped=0 predicted={rnd.Next(4)} steps={rnd.Next(4)} mean_step {F(rnd.NextDouble() * 10)} mm confirmed={rnd.Next(3)} contradicted={rnd.Next(2)} expired=0 skipped short={rnd.Next(2)} no_grid=0 edge={rnd.Next(2)} ambiguous=0 outside=0 late=0 same=0; gain 1.02"); break;
+            case 1: Add($"{T(s)} predict: transition=predictive fallback gradual: no usable Pimax PVR client (per-eye gaze) samples=0 rate 0 Hz saccades=0 predicted=0 steps=0 mean_step 0.00 mm confirmed=0"); break;
+            case 2: Add($"{T(s)} hotkey: transition {(rnd.Next(2) == 0 ? "predictive" : "gradual")}"); break;
+            case 3: Add($"{T(s)} depth: path {new[] { "dual camera (the engine draws the cockpit)", "legacy (Legacy=1)", "waiting for the engine's dual camera (x1)" }[rnd.Next(3)]}"); break;
+            case 4: Add($"{T(s)} depth: engine dual camera {new[] { "acknowledged", "stopped (pause key)", "gone" }[rnd.Next(3)]}"); break;
+            case 5: Add($"{T(s)} end_frame: restored {rnd.Next(5)} projection views"); break;
+            case 6: Add($"{T(s)} some other line the page does not read: x[1..2]"); break;
+            case 7: Add(""); break;
+        }
+    }
+    return sb.ToString();
+}
 Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
 {
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
