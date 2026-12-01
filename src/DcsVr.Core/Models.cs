@@ -977,14 +977,10 @@ public sealed record InventorySnapshot
 /// <param name="Label">The interface's label: it names the trouble it removes.</param>
 /// <param name="Help">The interface's one-line help.</param>
 /// <param name="SummaryName">Its name in the module's "dlss repair: summary" line; null: none (auto exposure).</param>
-/// <param name="LogCounters">Its own work counters in that line (the engine module since f2fadf9: applied, lightinj,
-/// vapourdraws and vapourdepth, glassdraws): with one of them present, the part worked when any of them is above 0.</param>
-/// <param name="StateIsOwnWork">Without such a counter, the line's on/idle is the part's own work (edge trails: from
-/// "applied"; light motion: from the injection it drives). False: that state comes from the total injection count, which
-/// any injection part makes, so the part is reported as not confirmed instead of as worked.</param>
+/// <param name="LogCounters">Its own work counters in that line (key=value tokens): the part worked when any of them is above 0.</param>
 public sealed record DlssPart(string Json, Func<VrProfile, bool> Get, Func<VrProfile, bool, VrProfile> Set, bool PreviewDefault,
     string IniKey, string IniOn, string? IniOff, string IniComment, bool Live, string Label, string Help,
-    string? SummaryName, IReadOnlyList<string> LogCounters, bool StateIsOwnWork)
+    string? SummaryName, IReadOnlyList<string> LogCounters)
 {
     /// <summary>Its value in a new profile.</summary>
     public bool Default => Get(new VrProfile());
@@ -998,24 +994,24 @@ public static class DlssParts
         new("dlssAutoExposure", p => p.DlssAutoExposure, (p, v) => p with { DlssAutoExposure = v }, false,
             "ForceAutoExposure", "1", null, "DLSS works out the exposure itself", false,
             "DLSS auto exposure", "DLSS sets the exposure itself instead of taking it from DCS.",
-            null, [], false),
+            null, []),
         new("dlssEdgeRepair", p => p.DlssEdgeRepair, (p, v) => p with { DlssEdgeRepair = v }, true,
             "EdgeRepair", "1", null, "Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame", true,
             "Canopy frame and aircraft trails", "Removes the trail of copies that canopy frames and aircraft leave behind when you turn your head.",
-            "edge trails", ["applied"], true),
+            "edge trails", ["applied"]),
         // Written 0 while DLSS improvements run without it: the module's default follows EdgeRepair (an ini from before the key).
         new("dlssLightMotion", p => p.DlssLightMotion, (p, v) => p with { DlssLightMotion = v }, true,
             "EdgeRepairLightMotion", "1", "0", "Lights and afterburner flames take the motion of the aircraft they sit on", true,
             "Light and afterburner trails", "Lights and afterburner flames move with the aircraft instead of leaving dots behind.",
-            "light motion", ["lightinj"], true),
+            "light motion", ["lightinj"]),
         new("dlssEdgeRepairEffects", p => p.DlssEdgeRepairEffects, (p, v) => p with { DlssEdgeRepairEffects = v }, true,
             "EdgeRepairParticles", "25", null, "Wing vapour and LERX vortices take the motion of their aircraft", true,
             "Wing vapour trails", "Wing vapour and LERX vortices move with the aircraft instead of smearing behind it.",
-            "vapour and smoke", ["vapourdraws", "vapourdepth"], false),
+            "wing vapour", ["vapourdraws", "vapourdepth"]),
         new("dlssEdgeRepairGlass", p => p.DlssEdgeRepairGlass, (p, v) => p with { DlssEdgeRepairGlass = v }, true,
             "EdgeRepairGlass", "10", null, "The edges of the cockpit glass move with the cockpit, not with the world outside", true,
             "Cockpit glass trails", "The edges of the canopy and HUD glass move with the cockpit when you turn your head.",
-            "cockpit glass", ["glassdraws"], false),
+            "cockpit glass", ["glassdraws"]),
     ];
 
     /// <summary>The parts as the interface builds its Parts fold from them (window.dcsCatalog.dlssParts): those that work in
@@ -1095,7 +1091,9 @@ public static class JsonData
     /// <item>Without it and with none of those on: the new defaults. The switch was off (nothing of it ran), and turning it
     /// on gives the recommended set (this also covers a preview profile at every default, whose off parts had other
     /// defaults then).</item>
-    /// </list></summary>
+    /// </list>
+    /// Remove after 0.8 (noted 2026-12-01), with <see cref="OldDlssKeys"/> and <see cref="DlssPart.PreviewDefault"/>: only
+    /// the unreleased 0.7.4 trial builds wrote these profiles.</summary>
     public static VrProfile MigrateDlssImprovements(VrProfile profile, JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object) return profile;

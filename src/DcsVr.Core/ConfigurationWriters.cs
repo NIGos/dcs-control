@@ -461,6 +461,19 @@ public static class ConfigurationWriters
     /// <summary>A frame generation Fine-tune option: as <see cref="NvidiaOption"/>, and 0 while Canopy frame and aircraft
     /// trails runs for a pilot (<see cref="VrProfile.UsesFrameGenFineTune"/>; the profile keeps the choice).</summary>
     private static int FineTune(VrProfile p, bool on) => NvidiaOption(p, on && p.UsesFrameGenFineTune);
+    /// <summary>The Fine-tune options' OFXR keys (section-qualified, as <see cref="IniFile.Parse"/> names them) and their
+    /// profile switches, as <see cref="Ofxr"/> writes them.</summary>
+    internal static IReadOnlyList<(string Key, string Field, Func<VrProfile, bool> Get)> FineTuneKeys { get; } =
+    [
+        ("ofxr.dcs_motion_sky_occlusion", "frameGenSkyOcclusion", p => p.FrameGenSkyOcclusion), ("ofxr.nvidia_edge_choice", "frameGenEdgeChoice", p => p.FrameGenEdgeChoice),
+        ("ofxr.dcs_motion_mask_band", "frameGenMaskBand", p => p.FrameGenMaskBand), ("ofxr.dcs_motion_hud_guard", "frameGenHudGuard", p => p.FrameGenHudGuard),
+        ("ofxr.dcs_motion_cover", "frameGenCover", p => p.FrameGenCover),
+    ];
+    /// <summary>The Fine-tune keys' values for <paramref name="p"/> with the options running or not (<paramref name="runs"/>,
+    /// in place of <see cref="VrProfile.UsesFrameGenFineTune"/>): Live mode writes them as the engine module runs the
+    /// edge repair, which can differ from the draft while the engine file waits.</summary>
+    internal static Dictionary<string, string> FineTuneValues(VrProfile p, bool runs) =>
+        FineTuneKeys.ToDictionary(k => k.Key, k => NvidiaOption(p, runs && k.Get(p)).ToString(CultureInfo.InvariantCulture), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>OFXR's ini. <paramref name="cursorTemplates"/> is the folder holding DCS's Visualizer.dll (DCS.exe's own),
     /// where the smooth cursor finds the cursor images if the running game has not loaded them.</summary>

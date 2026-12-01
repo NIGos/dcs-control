@@ -849,11 +849,10 @@ function buildFields() {
   field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps HUD and helmet symbols sharper during fast motion.', 'Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
   field(c,'smoothCursor','Smooth mouse cursor','Interpolates cursor position in generated frames. Click positions are unchanged.','toggle',null,p => p.frameGen !== 'Off');
   // Generated-frame quality options (OFXR 0104), NVIDIA only, all off until flown: one fold, a toggle each, hidden
-  // with FidelityFX as the Optical flow fold is. Hidden too while Canopy frame and aircraft trails runs (DLSS page), unless
-  // the profile has developerOptions: then the real frames are clean and these showed no visible difference in flight
-  // (2026-11-30; OFXR gets them as 0 then, VrProfile.UsesFrameGenFineTune, and the profile keeps the pilot's choices).
-  // The fold is gone when all its settings are (data-hide).
-  { const nvidia = p => p.frameGen === 'Nvidia', fineTuneHidden = p => p.frameGen === 'FidelityFx' || (!p.developerOptions && usesDlssPart(p,'dlssEdgeRepair')), ones = ['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand'];
+  // with FidelityFX as the Optical flow fold is. Hidden too while they do not run (usesFrameGenFineTune: Canopy frame and
+  // aircraft trails on the DLSS page runs, without developerOptions); OFXR gets them as 0 then, and the profile keeps the
+  // pilot's choices. The fold is gone when all its settings are (data-hide).
+  { const nvidia = p => p.frameGen === 'Nvidia', fineTuneHidden = p => p.frameGen === 'FidelityFx' || !usesFrameGenFineTune(p), ones = ['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand'];
     more = disclosure(c,'<span class="tag">EXPERIMENTAL</span> Fine-tune','Reduces artifacts around your aircraft in external views. NVIDIA only. Off by default.',p => { const n = nvidia(p) ? ones.filter(k => p[k]).length : 0; return n ? n+' on' : 'All off'; }); more.dataset.hide = 'flow'; more.id = 'frameGenFineTune';
     toggles = toggleList(more);
     field(toggles,'frameGenSkyOcclusion','Reduce aircraft trails against the sky',['Reduces ghosting behind aircraft against the sky, especially at night.', 'The HUD and smoke keep their usual blend.'],'toggle',null,nvidia,'',fineTuneHidden);
@@ -1406,6 +1405,9 @@ const usesDlssImprovements = p => Boolean(p.dlssImprovements && p.engineOptimiza
 const usesDlssPart = (p, part) => Boolean(p[part] && usesDlssImprovements(p));
 /** A part of DLSS improvements runs (VrProfile.UsesAnyDlssImprovement). */
 const usesAnyDlssImprovement = p => DLSS_PARTS.some(k => Boolean(p[k])) && usesDlssImprovements(p);
+/** The frame generation Fine-tune options run (VrProfile.UsesFrameGenFineTune): while Canopy frame and aircraft trails
+ *  does not, or with Developer options. */
+const usesFrameGenFineTune = p => Boolean(p.developerOptions) || !usesDlssPart(p, 'dlssEdgeRepair');
 // ---- Visual realism (VrProfile.UsesColorMode, UsesGazeDof, UsesGVision, UsesVisualRealism) ---------------------------
 /** The color mode key is set: it can switch to any mode in flight, so both modes' values are in use. */
 const usesColorKey = p => Boolean(!p.desktop && parseKey(p.colorModeKey ?? 'Off')?.[0]);
