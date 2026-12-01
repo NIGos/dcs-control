@@ -22,7 +22,7 @@ struct Frame {
   Frame(int w_, int h_) : w(w_), h(h_), z(w_ * h_, 0.01f), mv(w_ * h_), light(w_ * h_, 0.f), luma(w_ * h_, 0.1f) {}
 };
 constexpr float kRatio = 1.5f;  // [DLSS] EdgeRepairDepthRatio 150
-inline bool Front(float z, float zref) { return z > zref * kRatio + 1e-7f; }
+inline bool Front(float z, float zref) { return drep::FrontRaw(z, zref, kRatio); }
 inline uint32_t CutLimit(int w, int h) { return static_cast<uint32_t>(w) * static_cast<uint32_t>(h) * 3u / 10u; }
 
 // kAgeShader on the CPU. prevAge: the previous frame's packed ages (low byte age, high byte emitter age).

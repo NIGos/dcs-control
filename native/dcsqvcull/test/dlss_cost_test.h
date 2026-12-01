@@ -50,9 +50,9 @@ float HalfRound(float f) {
   return sign ? -r : r;
 }
 // The shaders' test (DREP_DEPTH_FRONT) on R32 reversed Z, and on the stored copies (times 2^15, rounded to half).
-bool FrontR32(float z, float zr, float r) { return z > zr * r + 1e-7f; }
-float Stored(float z) { return HalfRound(z * 32768.f); }
-bool FrontStored(float zs, float zrs, float r) { return zs > zrs * r + 1e-7f * 32768.f; }
+bool FrontR32(float z, float zr, float r) { return drep::FrontRaw(z, zr, r); }
+float Stored(float z) { return HalfRound(z * ::dmask::kDepthScale); }
+bool FrontStored(float zs, float zrs, float r) { return drep::FrontScaled(zs, zrs, r); }
 
 // The ratio test on the stored depths against the R32 one: a different answer only where z lies within 0.15 % of the
 // threshold zref * ratio + 1e-7. Plain R16F reversed Z (unscaled) fails it: far terrain sits in the half's denormals.
@@ -240,7 +240,7 @@ void Warp() {
     const int nx = cur ^ 1, pv = cur;
     drep::Params prm{};
     prm.size[0] = w, prm.size[1] = h, prm.mvBase[0] = mx, prm.mvBase[1] = my, prm.mvScale[0] = 1.f, prm.mvScale[1] = 1.f;
-    const bool lit = frame >= 3;  // the emitter mask (flag 32: the emitter ages, the gated light clamp)
+    const bool lit = frame >= 3;  // the emitter mask (flag::kEmitterAges: the emitter ages, the gated light clamp)
     prm.flags = drep::AfterFlags(frame >= 2, 1, lit, lit, false);
     prm.frames = 6, prm.flatFrames = 24;
     prm.ratio[0] = static_cast<float>(w) / outW, prm.ratio[1] = static_cast<float>(h) / outH;
@@ -276,10 +276,10 @@ void Warp() {
           bool anyAge = false, anyEm = false;
           for (UINT y = ty * 8; y < std::min(h, ty * 8 + 8); ++y)
             for (UINT x = tx * 8; x < std::min(w, tx * 8 + 8); ++x)
-              anyAge = anyAge || (ag[y * w + x] & 255u) < 24u, anyEm = anyEm || (ag[y * w + x] >> 8) < 32u;
+              anyAge = anyAge || (ag[y * w + x] & 255u) < 24u, anyEm = anyEm || (ag[y * w + x] >> 8) < drep::kEmitterWindow;
           const uint8_t bits = ti[ty * drep::TileCount(w) + tx];
-          tileErr += anyAge != ((bits & 1u) != 0) || anyEm != ((bits & 2u) != 0);
-          tilesOn += (bits & 1u) != 0, emitterTiles += (bits & 2u) != 0, ++tilesAll;
+          tileErr += anyAge != ((bits & drep::kTileAge) != 0) || anyEm != ((bits & drep::kTileEmitter) != 0);
+          tilesOn += (bits & drep::kTileAge) != 0, emitterTiles += (bits & drep::kTileEmitter) != 0, ++tilesAll;
         }
     }
     tD.Free(), tMv.Free(), tC.Free(), outA.Free(), outB.Free();

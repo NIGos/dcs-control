@@ -10,6 +10,12 @@
 
 namespace dmask {
 
+// Depths the DLSS repair and injection keep as half floats (the repair's depth copies, the alpha-effect mask's effect
+// depth) hold reversed Z times 2^15: far depths (z ~ 1e-9 .. 1e-6) then stay normal halfs and z <= 1 stays below
+// 65504. One value, as C++ and as HLSL text (every shader that encodes or decodes such a depth uses DEPTH_SCALE).
+#define DMASK_DEPTH_SCALE "32768.0"
+constexpr float kDepthScale = 32768.0f;
+
 // [DLSS] EdgeRepairLightMask (fixation_depth.h writes it, dlss_repair.h reads it): per HMD view the exact mask of this
 // frame's emitter draws (DCS's draws in its transparent passes with an additive blend: lights, flares, flames), at the
 // size of the colour target they draw into; the DLSS hook finds a view's mask by that target (DLSS's Color input).
@@ -146,14 +152,23 @@ inline bool IsMissileFlame(const AlphaDrawSig& s) {
 inline bool IsComposeDraw(bool plainDraw, uint32_t count, const AlphaDrawSig& s) {
   return plainDraw && count <= 4 && !s.gs && !s.hs && (s.topology == kTopoTriList || s.topology == kTopoTriStrip);
 }
-// The replay kinds of fixation_depth.h (g_lmKind: which mask a draw of a transparent pass is drawn again into).
-constexpr int kRkNone = 0, kRkEmitter = 1, kRkPremult = 2, kRkAlpha = 3, kRkGlass = 4;
+// The replay kinds of fixation_depth.h (g_lmKind: which mask a draw of a transparent pass is drawn again into). The
+// alpha-effect kinds equal their blend kinds (ReplayKindOfAlphaBlend).
+enum ReplayKind : int { kRkNone = 0, kRkEmitter = 1, kRkPremult = 2, kRkAlpha = 3, kRkGlass = 4 };
 // B1 (review 2026-12-01 PM): the alpha-effect mask (transmittance and the effect depth, kFxDepthPsSrc) is made, kept and
 // drawn into for the alpha effects alone (kinds 2 and 3). The cockpit glass (kind 4) has its own mask: never the alpha
 // effects' (its depth there gave the effects seen through the canopy the cockpit's motion; with the glass on and the
 // effects off the mask was made and released every frame).
 constexpr bool IsAlphaEffectKind(int kind) { return kind == kRkPremult || kind == kRkAlpha; }
 static_assert(kRkPremult == kBkPremult && kRkAlpha == kBkAlpha, "replay kinds 2 / 3 are the blend kinds");
+// The replay kind of an alpha-effect draw (blend kind kBkPremult / kBkAlpha) of class cls (ClassifyAlphaDraw): world
+// effects are not replayed.
+constexpr ReplayKind ReplayKindOfAlphaBlend(int blendKind, int cls) {
+  return cls == kFxWorld ? kRkNone : blendKind == kBkPremult ? kRkPremult : kRkAlpha;
+}
+// The alpha-effect mask's blend state index (fixation_depth.h g_pmBlend): premultiplied 0 / plain alpha 1, + 2 for the
+// unknown-kind channel (green).
+constexpr int AlphaBlendIndex(int kind, int fxChannel) { return (kind == kRkPremult ? 0 : 1) + 2 * fxChannel; }
 
 // The emitter mask's pixel shader (C4): coverage 1 and the effect's own depth (SV_Position.z, DCS's depth convention:
 // reversed Z, bigger = nearer), blended MAX so the nearest emitter of a pixel stays. Compiled by the worker
@@ -173,7 +188,7 @@ inline std::vector<uint8_t> g_lmPsBlob;  // written once by the worker before g_
 // alpha, the first replay) marks the texel as an effect at least EdgeRepairParticles opaque, so the wider depth only
 // changes which neighbour such a texel picks, never which texels are injected.
 inline const char kFxDepthPsSrc[] =
-    "float4 main(float4 pos : SV_Position) : SV_Target { return float4(0.0, 0.0, pos.z * 32768.0, 0.0); }\n";
+    "float4 main(float4 pos : SV_Position) : SV_Target { return float4(0.0, 0.0, pos.z * " DMASK_DEPTH_SCALE ", 0.0); }\n";
 inline std::vector<uint8_t> g_fxDepthPsBlob;
 // The alpha-effect mask's format: 4 bytes a texel (transmittance in red / green, the effect depth in blue; R8G8_UNORM
 // before C5). DXGI_FORMAT_R11G11B10_FLOAT, as a number so this header needs no dxgi include.

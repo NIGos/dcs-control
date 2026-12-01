@@ -147,7 +147,7 @@ struct Feature {
   BenchParam p;
   bool Make(const void* handle) {
     h = handle;
-    drep::RememberSizes(h, kW, kH, kOW, kOH, 8u);  // 8: depth inverted (reversed Z, read as is)
+    drep::RememberSizes(h, kW, kH, kOW, kOH, drep::kNgxCreateDepthInverted);  // reversed Z, read as is
     color = MakeTex(DXGI_FORMAT_R32G32B32A32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
     depth = MakeTex(DXGI_FORMAT_R32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
     mv = MakeTex(DXGI_FORMAT_R32G32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
@@ -495,7 +495,7 @@ uint32_t SmallFloat(float v, int mb) {
   return (static_cast<uint32_t>(e) << mb) | m;
 }
 uint32_t PartTexel(float attached, float unknown, float ownZ) {
-  return SmallFloat(attached, 6) | (SmallFloat(unknown, 6) << 11) | (SmallFloat(ownZ * 32768.f, 5) << 22);
+  return SmallFloat(attached, 6) | (SmallFloat(unknown, 6) << 11) | (SmallFloat(ownZ * dmask::kDepthScale, 5) << 22);
 }
 uint16_t Half(float v) {  // float to IEEE half (normal values; enough for the masks' 0..1)
   if (v == 0.f) return 0;
@@ -770,7 +770,7 @@ void ReplayGlassOverVapour() {
     auto texel = [&](int x, int y, float* tx, float* ty, float* z) {
       const uint32_t b = pm[static_cast<size_t>(y) * kW + x];
       *tx = SmallFloatValue(b & 2047u, 6), *ty = SmallFloatValue((b >> 11) & 2047u, 6);
-      *z = SmallFloatValue(b >> 22, 5) / 32768.f;
+      *z = SmallFloatValue(b >> 22, 5) / dmask::kDepthScale;
     };
     float inX = 0, inY = 0, inZ = 0, outX = 0, outY = 0, outZ = 0;
     if (!pm.empty()) texel(kInX, kInY, &inX, &inY, &inZ), texel(kOutX, kOutY, &outX, &outY, &outZ);
@@ -872,7 +872,7 @@ void EmitterGate() {
   const int gl = kGlY * kW + kGlX;
   int glazeAged = 0;
   for (int y = kGzY0; y < kGzY1 && !r1.emitterAge.empty(); ++y)
-    for (int x = kGzX0; x < kGzX1; ++x) glazeAged += r1.emitterAge[y * kW + x] < 32u;
+    for (int x = kGzX0; x < kGzX1; ++x) glazeAged += r1.emitterAge[y * kW + x] < drep::kEmitterWindow;
   printf("  DLSS bench emitter gate: mask found: %d clamped near the light, %d over the glazing, %d elsewhere (glazing texels "
          "with an emitter age %d); mask missed: %d / %d / %d; no mask expected: %d / %d / %d\n",
          c1.nearLight, c1.glazing, c1.other, glazeAged, c2.nearLight, c2.glazing, c2.other, c3.nearLight, c3.glazing, c3.other);

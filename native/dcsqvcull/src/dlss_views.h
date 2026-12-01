@@ -81,6 +81,7 @@ namespace dlssv {
 // ---- NGX / NvAPI constants (the DLSS SDK 310.9.16 headers and NvApiDriverSettings.h) ------------------------------
 constexpr int kFeatureSuperSampling = 1;       // NVSDK_NGX_Feature_SuperSampling
 constexpr int kNgxSuccess = 1;                 // NVSDK_NGX_Result_Success
+constexpr uint32_t kNgxCreateAutoExposure = 64u;  // NVSDK_NGX_DLSS_Feature_Flags_AutoExposure ([DLSS] ForceAutoExposure)
 constexpr int kNgxFeatureNotFound = static_cast<int>(0xBAD00004);  // NVSDK_NGX_Result_FAIL_FeatureNotFound (R132)
 constexpr uint32_t kDrsSrPreset = 0x10E41DF3;  // NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION_ID (read by the snippet)
 constexpr uint32_t kDrsSrOverride = 0x10E41E01;  // NGX_DLSS_SR_OVERRIDE_ID (the "latest DLL" swap, read by the core)
@@ -2206,13 +2207,14 @@ int __cdecl CreateHook(void* ctx, int feature, NgxParam* params, void** handle) 
   const int driverPreset = HiddenThisSession() ? NameableForced() : 0;
   Decide(params, periph, focus, killed, driverPreset, CurrentSizes(), &d);
   char flagsNote[96] = {};
-  uint32_t createFlags = 8u;  // [DLSS] EdgeRepair: the flags DLSS was created with (default: depth inverted, as DCS)
+  // [DLSS] EdgeRepair: the flags DLSS was created with (default: depth inverted, as DCS creates it).
+  uint32_t createFlags = life::drep::kNgxCreateDepthInverted;
   try {  // fg-ghosting: DCS's creation flags (IsHDR 1, MVLowRes 2, MVJittered 4, DepthInverted 8, Sharpen 32, AutoExposure 64)
     bool fok = false;
     const uint32_t flags = GetU(params, "DLSS.Feature.Create.Flags", &fok);
     uint32_t now = flags;
-    if (fok && g_autoExposure.load(std::memory_order_relaxed) && !(flags & 64u)) {
-      now = flags | 64u;
+    if (fok && g_autoExposure.load(std::memory_order_relaxed) && !(flags & kNgxCreateAutoExposure)) {
+      now = flags | kNgxCreateAutoExposure;
       params->Set("DLSS.Feature.Create.Flags", static_cast<int>(now));
     }
     if (fok) createFlags = now;

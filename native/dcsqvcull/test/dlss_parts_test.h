@@ -122,55 +122,63 @@ void KillSwitchKeepsLmCfg() {
 // drawn, from "mask expected" and not from a mask found; flag 512 (Repair() leaves the lit emitters to DLSS) only while
 // the lights' motion is injected.
 void AfterFlag32() {
+  namespace F = drep::flag;
   auto flagsFor = [](const RepairDecision& d, bool injDead, bool evaluating = true) {
     // As Tick stores them: g_emOn = emWanted, g_lmOn = lmWanted while DLSS evaluates, g_lightOn = lightsOn, g_injOn = injNow.
     const bool expected = drep::AfterMaskExpected(d.lmWanted && evaluating, d.emWanted);
     return drep::AfterFlags(true, 1, expected, drep::AfterEmittersInjected(d.lightsOn, d.injNow, injDead), false);
   };
   const uint32_t both = flagsFor(Decide(Cfg(1, 1)), false);
-  Check((both & 32u) && (both & 512u), "DLSS After: flags 32 and 512 while the repair and the light injection run");
+  Check((both & F::kEmitterAges) && (both & F::kLeaveLitEmitters), "DLSS After: flags 32 and 512 while the repair and the light injection run");
   const uint32_t alone = flagsFor(Decide(Cfg(1, 0)), false);
-  Check((alone & 32u) && !(alone & 512u),
+  Check((alone & F::kEmitterAges) && !(alone & F::kLeaveLitEmitters),
         "DLSS After: lights off with the repair on -> the clamp stays gated (32), the emitters are repaired (no 512)");
   const uint32_t part = flagsFor(Decide(Cfg(1, 0, 25)), false);
-  Check((part & 32u) && !(part & 512u), "DLSS After: the injection without the lights (Particles=25) -> 32 without 512");
+  Check((part & F::kEmitterAges) && !(part & F::kLeaveLitEmitters), "DLSS After: the injection without the lights (Particles=25) -> 32 without 512");
   const uint32_t dead = flagsFor(Decide(Cfg(1, 1), false, true), true);
-  Check((dead & 32u) && !(dead & 512u), "DLSS After: after an injection fault the clamp stays gated, the emitters are repaired");
+  Check((dead & F::kEmitterAges) && !(dead & F::kLeaveLitEmitters), "DLSS After: after an injection fault the clamp stays gated, the emitters are repaired");
   RepairConfig noMask = Cfg(1, 1);
   noMask.lightMask = false;
-  Check(!(flagsFor(Decide(noMask), false) & (32u | 512u)), "DLSS After: EdgeRepairLightMask=0 -> no emitter mask: ungated clamp");
-  Check(!(flagsFor(Decide(Cfg(1, 1)), false, false) & 32u), "DLSS After: no DLSS evaluation yet (masks idle) -> no flag 32");
+  Check(!(flagsFor(Decide(noMask), false) & (F::kEmitterAges | F::kLeaveLitEmitters)), "DLSS After: EdgeRepairLightMask=0 -> no emitter mask: ungated clamp");
+  Check(!(flagsFor(Decide(Cfg(1, 1)), false, false) & F::kEmitterAges), "DLSS After: no DLSS evaluation yet (masks idle) -> no flag 32");
   // B2: the flags do not depend on a mask being found this frame (After binds none: the age pass reads 0, no emitter).
-  Check(drep::AfterFlags(true, 1, drep::AfterMaskExpected(true, true), false, false) == (1u | 32u),
+  Check(drep::AfterFlags(true, 1, drep::AfterMaskExpected(true, true), false, false) == (F::kAgeValid | F::kEmitterAges),
         "DLSS After: a frame whose mask was missed keeps flag 32 (gated by the emitter ages, not ungated)");
   bool table = true;
   for (int m = 0; m < 8; ++m) {
     const bool lightOn = m & 1, injOn = m & 2, injDead = m & 4;
     table = table && drep::AfterEmittersInjected(lightOn, injOn, injDead) == (lightOn && injOn && !injDead);
     table = table && drep::AfterMaskExpected(m & 1, m & 2) == ((m & 3) == 3);
-    table = table && !(drep::AfterFlags(true, 1, false, lightOn, false) & 512u);  // 512 never without the mask
+    table = table && !(drep::AfterFlags(true, 1, false, lightOn, false) & F::kLeaveLitEmitters);  // 512 never without the mask
   }
   Check(table, "DLSS After: 512 only with the lights on, the injection on, no injection fault and the mask expected");
-  Check(drep::AfterFlags(true, 1, false, false, false) == 1u && drep::AfterFlags(false, 2, false, false, false) == 2u &&
-            drep::AfterFlags(false, 3, false, false, true) == (4u | 8u) &&
-            drep::AfterFlags(true, 1, true, true, true) == (1u | 32u | 512u | 8u),
+  Check(drep::AfterFlags(true, 1, false, false, false) == F::kAgeValid &&
+            drep::AfterFlags(false, 2, false, false, false) == F::kPaint &&
+            drep::AfterFlags(false, 3, false, false, true) == (F::kClip | F::kDepthNotInverted) &&
+            drep::AfterFlags(true, 1, true, true, true) ==
+                (F::kAgeValid | F::kEmitterAges | F::kLeaveLitEmitters | F::kDepthNotInverted),
         "DLSS After: the other flags as before (1 age valid, 2 paint, 4 clip, 8 depth not inverted)");
 }
 
 void InjectFlagsCheck() {
   // D1 (review 2026-12-01 PM): only the combinations Before can make (the alpha-effect and glass masks come with the
   // emitter mask: FindLightMask), and no flag 16 (dead: it was set whenever 32 was not).
-  Check(drep::InjectFlags(false, true, false, true, false) == (32u | 256u | 64u),
+  namespace F = drep::flag;
+  Check(drep::InjectFlags(false, true, false, true, false) == (F::kInjExactMask | F::kInjNoLights | F::kInjAlphaFx),
         "DLSS Before: particles only (lights off) -> the emitter mask 32, no lights 256, alpha effects 64");
-  Check(drep::InjectFlags(false, true, false, false, true) == (32u | 256u | 128u),
+  Check(drep::InjectFlags(false, true, false, false, true) == (F::kInjExactMask | F::kInjNoLights | F::kInjGlass),
         "DLSS Before: glass only with the emitter mask -> 32, no lights 256, glass 128");
-  Check(drep::InjectFlags(true, true, true, true, true) == (8u | 32u | 64u | 128u),
+  Check(drep::InjectFlags(true, true, true, true, true) ==
+            (F::kDepthNotInverted | F::kInjExactMask | F::kInjAlphaFx | F::kInjGlass),
         "DLSS Before: lights with every mask -> 8, 32, 64, 128 and no 256");
-  Check(drep::InjectFlags(false, false, true, false, false) == 0u && drep::InjectFlags(true, false, true, false, false) == 8u,
+  Check(drep::InjectFlags(false, false, true, false, false) == 0u &&
+            drep::InjectFlags(true, false, true, false, false) == F::kDepthNotInverted,
         "DLSS Before: lights without a mask -> the brightness fallback, no mask flag (8 only for depth not inverted)");
-  bool no16 = true;
-  for (int m = 0; m < 32; ++m) no16 = no16 && !(drep::InjectFlags(m & 1, m & 2, m & 4, m & 8, m & 16) & 16u);
-  Check(no16, "DLSS Before D1: flag 16 is never set");
+  // Every flag InjectFlags sets is one of the injection's (or the shared depth flag).
+  const uint32_t injBits = F::kDepthNotInverted | F::kInjExactMask | F::kInjAlphaFx | F::kInjGlass | F::kInjNoLights;
+  bool onlyInj = true;
+  for (int m = 0; m < 32; ++m) onlyInj = onlyInj && !(drep::InjectFlags(m & 1, m & 2, m & 4, m & 8, m & 16) & ~injBits);
+  Check(onlyInj, "DLSS Before D1: InjectFlags sets only the injection's named flags (no stray bit such as the old 16)");
   // D2: EdgeRepairInject: 0 off, else the brightness fallback's ratio clamped to 110..2000 (config loader and Before).
   Check(drep::InjectKey(0) == 0 && drep::InjectKey(-5) == 0 && drep::InjectKey(1) == 110 && drep::InjectKey(50) == 110 &&
             drep::InjectKey(300) == 300 && drep::InjectKey(2000) == 2000 && drep::InjectKey(5000) == 2000,
@@ -433,7 +441,7 @@ struct Scene {
   UINT I(UINT x, UINT y) const { return y * kW + x; }
   void Obj(UINT x, UINT y, float zz, float mx, float my) { z[I(x, y)] = zz, mv[2 * I(x, y)] = mx, mv[2 * I(x, y) + 1] = my; }
   // An alpha effect at (x, y): ch 0 attached, 1 unknown kind; its transmittance and own depth (reversed Z, 0 = none).
-  void Fx(UINT x, UINT y, int ch, float t, float ownZ) { part[4 * I(x, y) + ch] = t, part[4 * I(x, y) + 2] = ownZ * 32768.f; }
+  void Fx(UINT x, UINT y, int ch, float t, float ownZ) { part[4 * I(x, y) + ch] = t, part[4 * I(x, y) + 2] = ownZ * ::dmask::kDepthScale; }
 };
 template <class T>
 void Rel(T*& p) {

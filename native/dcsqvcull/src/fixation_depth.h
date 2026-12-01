@@ -5204,7 +5204,7 @@ bool g_lmPass = false;     // a transparent pass of an HMD view is open with the
 bool g_lmArmOwn = false;
 int g_lmView = -1;
 bool g_lmReplay = false;   // DrawPre: the draw in flight is drawn again into a mask (g_lmKind 1..4)
-int g_lmKind = 0;          // 1 emitter (additive), 2 premultiplied alpha (ONE / SRC_ALPHA), 3 alpha (SRC_ALPHA / INV), 4 cockpit glass (ONE / SRC1_COLOR)
+::dmask::ReplayKind g_lmKind = ::dmask::kRkNone;  // emitter (additive), premultiplied / plain alpha effect, cockpit glass
 int g_lmFxCh = 0;          // kinds 2 / 3: the transmittance channel, 0 (red) attached to an aircraft, 1 (green) unknown kind
 // C5: after a kind 2 / 3 replay, the draw is issued once more into the same mask's blue channel with dmask::kFxDepthPsSrc
 // (the effect's own depth, blended MAX); set by LightReplayBegin when that replay is ready, cleared by the next Begin.
@@ -5497,7 +5497,7 @@ inline ::dmask::RtBlend RtBlendOf(const D3D11_RENDER_TARGET_BLEND_DESC& r) {
   return b;
 }
 void LightMaskDraw(int kind, UINT count) {
-  g_lmKind = 0;
+  g_lmKind = ::dmask::kRkNone;
   g_lmReplay = false;
   g_lmDepthNext = false;
   ID3D11BlendState* bs = nullptr;
@@ -5512,8 +5512,8 @@ void LightMaskDraw(int kind, UINT count) {
   if (g_lmCockpit) {  // TransparentCockpitPass: only the glass (glass_material.fx's enableGlassAlphaBlend)
     if (r.BlendEnable && r.SrcBlend == D3D11_BLEND_ONE && r.DestBlend == D3D11_BLEND_SRC1_COLOR &&
         r.DestBlendAlpha == D3D11_BLEND_INV_SRC_ALPHA && ::dmask::GlassMasksOn())
-      g_lmKind = 4;
-    g_lmReplay = g_lmKind != 0;
+      g_lmKind = ::dmask::kRkGlass;
+    g_lmReplay = g_lmKind != ::dmask::kRkNone;
     return;
   }
   // The blend kind (dmask::BlendKindOf: emitters additive or dest SRC1_COLOR without the ship wakes' foam; premultiplied
@@ -5521,11 +5521,11 @@ void LightMaskDraw(int kind, UINT count) {
   const int bk = ::dmask::BlendKindOf(RtBlendOf(r));
   const bool emOn = ::dmask::g_emOn.load(std::memory_order_relaxed);  // neither the repair nor the lights: not drawn
   if (bk == ::dmask::kBkEmitter) {
-    g_lmKind = emOn ? 1 : 0;
+    g_lmKind = emOn ? ::dmask::kRkEmitter : ::dmask::kRkNone;
   } else if (bk == ::dmask::kBkOver) {
     // C8: a missile's flame (missileFlame.fx, ONE / INV_SRC_ALPHA in TransparentPass) is an emitter; cbuExplosion.fx's
     // puffs share the blend but not the shape (dmask::IsMissileFlame) and stay out.
-    if (emOn && !g_lmDecal && ::dmask::IsMissileFlame(AlphaDrawSigNow(bk))) g_lmKind = 1;
+    if (emOn && !g_lmDecal && ::dmask::IsMissileFlame(AlphaDrawSigNow(bk))) g_lmKind = ::dmask::kRkEmitter;
   } else if ((bk == ::dmask::kBkPremult || bk == ::dmask::kBkAlpha) && !g_lmDecal && ::dmask::PartMasksOn()) {
     const ::dmask::AlphaDrawSig sg = AlphaDrawSigNow(bk);
     // C7: only a full-screen compose is left out (a Draw of <= 4 vertices on triangles, no GS / HS): a LERX patch draw
@@ -5535,11 +5535,11 @@ void LightMaskDraw(int kind, UINT count) {
       // DCS's camera-only motion), attached ones go into red (full reach), unknown kinds into green (short reach).
       const int cls = ::dmask::ClassifyAlphaDraw(sg);
       ::dmask::g_pmClass[cls].fetch_add(1, std::memory_order_relaxed);
-      g_lmKind = cls == ::dmask::kFxWorld ? 0 : bk;
+      g_lmKind = ::dmask::ReplayKindOfAlphaBlend(bk, cls);
       g_lmFxCh = cls == ::dmask::kFxUnknown ? 1 : 0;
     }
   }
-  g_lmReplay = g_lmKind != 0;
+  g_lmReplay = g_lmKind != ::dmask::kRkNone;
 }
 // Right after DCS's emitter draw: the mask bound in place of DCS's targets (same DSV), our pixel shader, no blend; the
 // caller issues the same draw again; LightReplayEnd puts DCS's state back.
@@ -5759,7 +5759,7 @@ bool LightReplayBegin() {
     ID3D11RenderTargetView* mine = g_pmRtv[v];
     g_lmBound = true;
     g_omOrig(s.ctx, 1, &mine, sv.dsv);
-    s.ctx->OMSetBlendState(g_pmBlend[(g_lmKind == 2 ? 0 : 1) + 2 * g_lmFxCh], nullptr, 0xffffffffu);
+    s.ctx->OMSetBlendState(g_pmBlend[::dmask::AlphaBlendIndex(g_lmKind, g_lmFxCh)], nullptr, 0xffffffffu);
     ::dmask::g_pmDraws.fetch_add(1, std::memory_order_relaxed);
     return true;
   }

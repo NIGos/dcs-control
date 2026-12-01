@@ -33,23 +33,29 @@
 
 namespace drep {
 
+// DLSS's creation flag NVSDK_NGX_DLSS_Feature_Flags_DepthInverted (DCS sets it: reversed Z). Not a shader flag: the
+// shaders get the opposite, flag::kDepthNotInverted (DepthNotInverted below).
+constexpr uint32_t kNgxCreateDepthInverted = 8u;
 struct Sizes {
   const void* h = nullptr;
   uint32_t inW = 0, inH = 0, outW = 0, outH = 0;
-  uint32_t flags = 0;  // DLSS's creation flags (8: depth inverted)
-  int cls = 0;         // the view's class at its creation (dlssv::Class: 0 unknown, 1 periphery, 2 focus)
+  uint32_t createFlags = 0;  // DLSS's creation flags (NVSDK_NGX_DLSS_Feature_Flags_*: kNgxCreateDepthInverted)
+  int cls = 0;               // the view's class at its creation (dlssv::Class: 0 unknown, 1 periphery, 2 focus)
 };
+// Whether the view's depth must be turned into reversed Z (created without kNgxCreateDepthInverted). Unknown sizes: no.
+inline bool DepthNotInverted(const Sizes* sz) { return sz && !(sz->createFlags & kNgxCreateDepthInverted); }
 inline Sizes g_sizes[32];
 inline std::atomic<int> g_sizeNext{0};
-inline void RememberSizes(const void* h, uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, uint32_t flags, int cls = 0) {
+inline void RememberSizes(const void* h, uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, uint32_t createFlags,
+                          int cls = 0) {
   if (!h || !outW || !outH) return;
   for (Sizes& s : g_sizes)
     if (s.h == h) {
-      s.inW = inW, s.inH = inH, s.outW = outW, s.outH = outH, s.flags = flags, s.cls = cls;
+      s.inW = inW, s.inH = inH, s.outW = outW, s.outH = outH, s.createFlags = createFlags, s.cls = cls;
       return;
     }
   Sizes& s = g_sizes[g_sizeNext.fetch_add(1) & 31];
-  s.inW = inW, s.inH = inH, s.outW = outW, s.outH = outH, s.flags = flags, s.cls = cls;
+  s.inW = inW, s.inH = inH, s.outW = outW, s.outH = outH, s.createFlags = createFlags, s.cls = cls;
   s.h = h;
 }
 inline const Sizes* FindSizes(const void* h) {
@@ -57,6 +63,43 @@ inline const Sizes* FindSizes(const void* h) {
     if (s.h == h) return &s;
   return nullptr;
 }
+
+// The passes' shader flags (Params::flags, the shaders' gFlags) and the constants the shaders and the CPU side share:
+// one list each, from which both the C++ constants (drep::flag::k*, drep::k*) and the HLSL #defines are made, so a
+// bit cannot mean one thing in a shader and another in AfterFlags / InjectFlags or a test.
+#define DREP_STR2(x) #x
+#define DREP_STR(x) DREP_STR2(x)
+// X(C++ name, HLSL name, value). After = the age, tone and blend passes (After()); Before = the injection (Before()).
+#define DREP_FLAG_LIST(X)                                                                                         \
+  X(kAgeValid, F_AGE_VALID, 1)                   /* After: the previous ages hold the last frame's (history) */   \
+  X(kPaint, F_PAINT, 2)                          /* After: [DLSS] EdgeRepair=2, repaired pixels painted */         \
+  X(kClip, F_CLIP, 4)                            /* After: [DLSS] EdgeRepair=3, clip into the colour box */        \
+  X(kDepthNotInverted, F_DEPTH_NOT_INVERTED, 8)  /* both: DCS's depth is not reversed Z (read as 1 - z) */         \
+  X(kEmitterAges, F_EMITTER_AGES, 32)            /* After: emitter ages run, they gate the light clamp */          \
+  X(kLeaveLitEmitters, F_LEAVE_LIT_EMITTERS, 512) /* After: Repair() leaves the emitters' lit texels to DLSS */    \
+  X(kInjExactMask, F_INJ_EXACT_MASK, 32)         /* Before: the view's exact emitter mask (else the fallback) */  \
+  X(kInjAlphaFx, F_INJ_ALPHA_FX, 64)             /* Before: the alpha-effect mask */                               \
+  X(kInjGlass, F_INJ_GLASS, 128)                 /* Before: the cockpit-glass mask */                              \
+  X(kInjNoLights, F_INJ_NO_LIGHTS, 256)          /* Before: no light is an emitter ([DLSS] EdgeRepairLightMotion off) */
+#define DREP_FLAG_CONST(cpp, hlsl, v) constexpr uint32_t cpp = v##u;
+#define DREP_FLAG_DEFINE(cpp, hlsl, v) "#define " #hlsl " " #v "u\n"
+namespace flag {
+DREP_FLAG_LIST(DREP_FLAG_CONST)
+}
+#define DREP_FLAGS DREP_FLAG_LIST(DREP_FLAG_DEFINE)
+// The age pass's 8x8 tile bits (DREP_TILES) and the emitter window (DREP_SHARED), as the CPU side reads them.
+#define DREP_CONST_LIST(X)                \
+  X(kTileAge, TILE_AGE, 1)                \
+  X(kTileEmitter, TILE_EMITTER, 2)        \
+  X(kEmitterWindow, EMITTER_WINDOW, 32)
+DREP_CONST_LIST(DREP_FLAG_CONST)
+#define DREP_CONSTS DREP_CONST_LIST(DREP_FLAG_DEFINE)
+// The depth copies' scale (dmask::kDepthScale, 2^15) and the lit-emitter ratio (kLitRatio), as HLSL text.
+#define DREP_SCALES "#define DEPTH_SCALE " DMASK_DEPTH_SCALE "\n#define LIT_RATIO " DREP_STR(DREP_LIT_RATIO) "\n"
+// A lit emitter-mask texel is brighter than kLitRatio times the mean of its ring (radius 3, 8 directions): the test of
+// the age pass (emitter ages), the blend (Repair() leaves lit emitters) and the injection (an exact-mask emitter).
+#define DREP_LIT_RATIO 1.5
+constexpr float kLitRatio = static_cast<float>(DREP_LIT_RATIO);
 
 // The constant buffer of every repair shader (drep::Params, 112 bytes; reach / partThr / glassThr: [DLSS]
 // EdgeRepairInjectReach, EdgeRepairParticles, EdgeRepairGlass).
@@ -66,7 +109,7 @@ inline const Sizes* FindSizes(const void* h) {
   "  float2 gRatio; float2 gJitter; int2 gColorBase; int2 gOutBase; int2 gOutSize; float gStrength; uint gFlatFrames;\n" \
   "  int2 gDepthBase; float gZRatio; float gLightRatio;\n"                                                    \
   "  float gInjRatio; uint gReach; uint gPartThr; uint gGlassThr;\n"                                          \
-  "};\n"
+  "};\n" DREP_FLAGS DREP_CONSTS DREP_SCALES
 // Depth source: the view's depth copies (dz) hold the reversed Z (bigger = nearer) times 2^15, in R16_FLOAT (cost
 // round 2026-12-01: half the bytes of R32). A texel is in front of the reference when it is nearer by the ratio (an
 // object, a strut, the aircraft in F2): z > zref * gZRatio + 1e-7, the same test on the scaled values (a power of two
@@ -74,18 +117,16 @@ inline const Sizes* FindSizes(const void* h) {
 // steps of 6 %); times 2^15 everything from 2e-9 up is a normal half (z <= 1 stays below 65504), each value within
 // 2^-11 (0.05 %) of the R32 one, so the test can differ from R32 only where z lies within ~0.1 % of
 // zref * gZRatio + 1e-7 (gZRatio >= 1.05); checked in dlss_cost_test.h. Depths below 1e-7 are never in front.
-#define DREP_DEPTH_FRONT "#define FRONT(z, zref) ((z) > (zref) * gZRatio + 1e-7 * 32768.0)\n"
+#define DREP_DEPTH_FRONT                                                            \
+  "#define FRONT_SCALED(z, zref) ((z) > (zref) * gZRatio + 1e-7 * DEPTH_SCALE)\n"   \
+  "#define FRONT_RAW(z, zref) ((z) > (zref) * gZRatio + 1e-7)\n"
+// The same two tests on the CPU (the tests' references): FrontRaw on DCS's reversed Z, FrontScaled on stored depths.
+inline bool FrontRaw(float z, float zref, float ratio) { return z > zref * ratio + 1e-7f; }
+inline bool FrontScaled(float zs, float zrefs, float ratio) { return zs > zrefs * ratio + 1e-7f * ::dmask::kDepthScale; }
 // DCS's depth (DLSS's Depth input, its subrect) as stored in dz: reversed Z (flag 8: not inverted, so 1 - z), times
 // 2^15, rounded to half (so the age pass compares exactly what the next frame and the blend read back).
 #define DREP_DEPTH_STORE                                                                                       \
-  "float DepthStored(float z) { return f16tof32(f32tof16(((gFlags & 8u) ? 1.0 - z : z) * 32768.0)); }\n"
-// Tile cull (cost round 2026-12-01): the age pass marks each 8x8 tile of the view (a group is a tile) with bit 1 when
-// a texel's age is below max(gFlatFrames, gFrames) (Repair() gives up on footprints whose youngest age is not) and bit
-// 2 when a texel's emitter age is below EMITTER_WINDOW (the gated light clamp). The bits are a superset: the blend
-// only skips work where the bits of its footprint's tiles are clear, and still decides exactly where they are set.
-#define DREP_TILES                                                                                             \
-  "#define TILE_AGE 1u\n"                                                                                     \
-  "#define TILE_EMITTER 2u\n"
+  "float DepthStored(float z) { return f16tof32(f32tof16(((gFlags & F_DEPTH_NOT_INVERTED) ? 1.0 - z : z) * DEPTH_SCALE)); }\n"
 // What the age pass and the blend share: the packed age texel (low byte: the age; high byte, flag 32: the emitter age,
 // frames since this world texel was under a lit emitter-mask texel, carried with the world's motion like the age), the
 // camera-cut limit (a view with more than this fraction of its texels uncovered at once was cut, not uncovered: DCS does
@@ -94,8 +135,16 @@ inline const Sizes* FindSizes(const void* h) {
 #define DREP_SHARED                                                                                           \
   "#define AGE_OF(v) ((v) & 255u)\n"                                                                          \
   "#define EMITTER_AGE_OF(v) ((v) >> 8)\n"                                                                    \
-  "#define CUT_LIMIT ((uint)gSize.x * (uint)gSize.y * 3u / 10u)\n"                                             \
-  "#define EMITTER_WINDOW 32u\n"
+  "#define CUT_LIMIT ((uint)gSize.x * (uint)gSize.y * 3u / 10u)\n"
+// The lit-emitter test (DREP_LIT_RATIO): needs gColor, gColorBase and gSize declared before it.
+#define DREP_LIT                                                                                                  \
+  "static const int2 kDir8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};\n" \
+  "float LumaAt(int2 s) {\n"                                                                                     \
+  "  return dot(gColor.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)).rgb, float3(0.2126, 0.7152, 0.0722));\n" \
+  "}\n"                                                                                                          \
+  "float RingSum(int2 p) { float r = 0.0; [unroll] for (int k = 0; k < 8; ++k) r += LumaAt(p + kDir8[k] * 3); return r; }\n" \
+  "bool IsLit(float l, float ringSum) { return l > LIT_RATIO * ringSum * 0.125 + 1e-4; }\n"                     \
+  "bool LitAt(int2 p) { const float ring = RingSum(p); return IsLit(LumaAt(p), ring); }\n"
 // Pass 1 (render resolution, one thread a texel of the view): the age.
 // C1 (review 2026-12-01): a texel counts as uncovered only when a nearer object is beside it now, close enough to have
 // left it since the last frame (within its motion against this texel + 2 px): a wire, a mast or a distant aircraft that
@@ -103,8 +152,8 @@ inline const Sizes* FindSizes(const void* h) {
 // pure turn) uncovers nothing. C7: a previous position outside the view (the screen edge, Quad Views' focus border) has
 // no history (no age, nothing uncovered); the count of uncovered texels (u1) tells the blend and the next frame a cut.
 // Cost round 2026-12-01: the pass also writes this frame's depth copy (u2: the copy pass folded in; it reads DCS's
-// depth, t0) and the tiles (u3, DREP_TILES).
-inline const char kAgeShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_DEPTH_STORE DREP_SHARED DREP_TILES R"(
+// depth, t0) and the tiles (u3,).
+inline const char kAgeShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_DEPTH_STORE DREP_SHARED R"(
 Texture2D<float> gDepth : register(t0);     // DCS's depth (DLSS's Depth input, at gDepthBase)
 Texture2D<float> gPrevMask : register(t1);  // the previous frame's dz
 Texture2D<uint> gAgePrev : register(t2);
@@ -116,21 +165,16 @@ RWTexture2D<uint> gAge : register(u0);
 RWBuffer<uint> gCut : register(u1);         // this frame's count (cleared before the pass)
 RWTexture2D<float> gDz : register(u2);      // this frame's dz
 RWTexture2D<uint> gTiles : register(u3);    // the tiles' bits (one texel a group)
+)" DREP_LIT R"(
 groupshared uint gsN, gsT;
 bool In(int2 s) { return all(s >= int2(0, 0)) && all(s < gSize); }
 float ZNow(int2 s) { return DepthStored(gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0))); }
 // C2 (2026-12-01): a lit emitter-mask texel, the test Repair() uses (brighter than 1.5x the ring of radius 3 around it).
 // The mask covers every additive / dual-source draw whole, external glazing too: only its lit texels start an emitter
 // age, so a canopy does not gate the light clamp on for EMITTER_WINDOW frames.
-float LumaAt(int2 s) {
-  return dot(gColor.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
-}
 bool LitEmitter(int2 p) {
-  if (!(gFlags & 32u) || gLight.Load(int3(gColorBase + p, 0)) <= 0.5) return false;
-  const int2 d8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
-  float ring = 0.0;
-  [unroll] for (int k = 0; k < 8; ++k) ring += LumaAt(p + d8[k] * 3);
-  return LumaAt(p) > 1.5 * ring * 0.125 + 1e-4;
+  if (!(gFlags & F_EMITTER_AGES) || gLight.Load(int3(gColorBase + p, 0)) <= 0.5) return false;
+  return LitAt(p);
 }
 // The probe radii (render px): dense near the texel, where a thin occluder's reach is checked to the pixel; sparse out
 // to 64 px, where a big occluder (the aircraft in F2) leaves a wide strip.
@@ -149,26 +193,25 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     const bool inPrev = In(qi);  // else: outside the previous view, no history
     // Something nearer stood where this was (exact: slopes).
     const float zq = inPrev ? gPrevMask.Load(int3(qi, 0)) : 0.0;
-    bool uncovered = inPrev && FRONT(zq, zc);
+    bool uncovered = inPrev && FRONT_SCALED(zq, zc);
     if (uncovered) {
       // The nearer object that left it must be beside it now: the nearest ring of probes holding a nearer texel within
       // its reach (its motion against this texel + 2 px, measured from the previous probe: the edge lies between) decides;
       // uncovered only where that object moves against the world (parallax). Nothing within reach: not uncovered.
       uncovered = false;
-      const int2 dirs[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
       bool decided = false;
       int rPrev = 0;
       [loop] for (int ri = 0; ri < 12 && !decided; ++ri) {
         const int r = kRadii[ri];
         [unroll] for (int k = 0; k < 8; ++k) {
-          const int2 s = p + dirs[k] * r;
-          if (!In(s) || !FRONT(ZNow(s), zc)) continue;
+          const int2 s = p + kDir8[k] * r;
+          if (!In(s) || !FRONT_SCALED(ZNow(s), zc)) continue;
           const float2 rel = mv - gMv.Load(int3(gMvBase + s, 0)) * gMvScale;  // its motion away from this texel
           const float par = length(rel), dl = k >= 4 ? 1.41421356 : 1.0;
           if (float(rPrev) * dl > par + 2.0) continue;  // too far to have left this texel
           // A moving object counts only if it moved off this texel toward the probe (within ~40 degrees): the jitter's
           // flicker on an edge along its motion (a strut's top moving sideways) uncovers nothing.
-          if (par >= 0.5 && dot(float2(dirs[k]), rel) < 0.75 * dl * par) continue;
+          if (par >= 0.5 && dot(float2(kDir8[k]), rel) < 0.75 * dl * par) continue;
           decided = true;
           if (par >= 0.5) uncovered = true;
         }
@@ -180,7 +223,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     // trailing edge whose MV lands on last frame's uncovered strip under the jitter; it must never be young, else the
     // blend takes it as the world and overwrites the object's edge).
     uint prev = 0xFFFFu;
-    if ((gFlags & 1u) && inPrev && gCutPrev[0] <= CUT_LIMIT && !FRONT(zc, zq)) prev = gAgePrev.Load(int3(qi, 0));
+    if ((gFlags & F_AGE_VALID) && inPrev && gCutPrev[0] <= CUT_LIMIT && !FRONT_SCALED(zc, zq)) prev = gAgePrev.Load(int3(qi, 0));
     const uint a = uncovered ? 0u : min(AGE_OF(prev) + 1u, 255u);
     const uint e = LitEmitter(p) ? 0u : min(EMITTER_AGE_OF(prev) + 1u, 255u);
     gAge[p] = a | (e << 8);
@@ -320,16 +363,17 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 // Cost round 2026-12-01: DREP_INPLACE reads DLSS's output in place (a typed UAV load: the device loads its format,
 // InPlaceBlendOk) instead of from a copy (each thread reads only its own pixel before it writes it); the tiles (t6)
 // skip Repair() and the light clamp where their bits are clear; the clamp's 4x4 lumas come from group memory.
-inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TILES DREP_TONE_DEFS R"(
+inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TONE_DEFS R"(
 #ifndef DREP_INPLACE
 Texture2D<float4> gOld : register(t0);   // the copy of DLSS's output (origin 0)
 #endif
 Texture2D<float4> gColor : register(t1);
 Texture2D<uint> gAge : register(t2);
-Texture2D<float> gMask : register(t3);  // this frame's dz (FRONT only)
+Texture2D<float> gMask : register(t3);  // this frame's dz (FRONT_SCALED only)
 Texture2D<float> gLight : register(t4);  // flag 512: the exact emitter mask (emitters are left to DLSS and its injected motion)
 Buffer<uint> gCut : register(t5);        // the age pass's count of uncovered texels (this frame)
-Texture2D<uint> gTiles : register(t6);   // the age pass's tile bits (DREP_TILES)
+Texture2D<uint> gTiles : register(t6);   // the age pass's tile bits (TILE_AGE, TILE_EMITTER)
+)" DREP_LIT R"(
 RWTexture2D<float4> gOut : register(u0);
 #ifdef DREP_TONE
 // A2 (DLSS 5): the tone pass's per-tile sums (DREP_TONE_TILE, t7); the group's colour transfers (ToneFit), shared by
@@ -391,9 +435,6 @@ float CR(float x) {  // Catmull-Rom weight
   x = abs(x);
   return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : (x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0);
 }
-float LumaAt(int2 s) {
-  return dot(gColor.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
-}
 // The weight of one render texel's age: flat backgrounds (sea, cloud, haze: DLSS never drops the copies there, they come
 // back once the window ends) full weight up to gFlatFrames with a 4-frame fade at its end; else the short window, fading.
 float AgeWeight(uint a, bool flat) {
@@ -421,14 +462,11 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
   // An emitter (plume, light): left to DLSS and its injected motion (flag 512: only while the lights' motion is
   // injected). The mask covers the whole sprite of an additive draw, so only its lit texels count (brighter than the ring
   // around them, as the injection decides).
-  if ((gFlags & 512u) && gLight.Load(int3(gColorBase + c0, 0)) > 0.5) {
-    const int2 d8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
-    float ring = 0.0;
-    [unroll] for (int k = 0; k < 8; ++k) ring += LumaAt(c0 + d8[k] * 3);
-    if (LumaAt(c0) > 1.5 * ring * 0.125 + 1e-4) return false;
+  if ((gFlags & F_LEAVE_LIT_EMITTERS) && gLight.Load(int3(gColorBase + c0, 0)) > 0.5) {
+    if (LitAt(c0)) return false;
   }
   const float zref = gMask.Load(int3(young, 0));
-#define FG(t) FRONT(gMask.Load(int3(t, 0)), zref)
+#define FG(t) FRONT_SCALED(gMask.Load(int3(t, 0)), zref)
   // The ring within a render pixel of a nearer object is left to DLSS: there its output blends strut and world on purpose
   // (antialiasing); the trail lies beyond it.
   // Feather: a render pixel further out the repair acts at half weight (softer steps where it meets DLSS's edge).
@@ -479,7 +517,7 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
       if (wa <= 0.0) return false;
       w *= wa;
     }
-    if (gFlags & 4u) {
+    if (gFlags & F_CLIP) {
       // Clip mode: DLSS's output kept where it agrees with the current frame's world around the pixel (its
       // antialiasing stays), clipped into that world's colour box (mean +- sigma of the 3x3 world texels, as TAA's
       // variance clipping) where it carries another colour (the strut's history). Around the nearest texel c0.
@@ -508,7 +546,7 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
       cur = k > 1.0 ? m1 + d / k : old.rgb;  // clip toward the mean (AABB clip)
     }
   }
-  if (gFlags & 2u) cur = float3(1.0, 0.0, 1.0);  // paint (diagnosis): magenta where mode 1 acts, at its weight
+  if (gFlags & F_PAINT) cur = float3(1.0, 0.0, 1.0);  // paint (diagnosis): magenta where mode 1 acts, at its weight
   res = lerp(old.rgb, cur, w);
   return true;
 }
@@ -535,7 +573,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
   uint bits = 0u;
   if (inside)
     [unroll] for (int k = 0; k < 4; ++k) bits |= gTiles.Load(int3(clamp(b + int2(k & 1, k >> 1), int2(0, 0), gSize - 1) >> 3, 0));
-  const bool clampMay = inside && gLightRatio > 0.0 && (!(gFlags & 32u) || (bits & TILE_EMITTER));
+  const bool clampMay = inside && gLightRatio > 0.0 && (!(gFlags & F_EMITTER_AGES) || (bits & TILE_EMITTER));
   if (clampMay) gsNeed = 1u;
 #ifdef DREP_TONE
   if (inside && ((bits & TILE_AGE) || clampMay)) gsToneNeed = 1u;
@@ -577,7 +615,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
   // With the emitter mask (flag 32) only where an emitter was lit within EMITTER_WINDOW frames (the youngest emitter age
   // of the 2x2 texels around the position): elsewhere DLSS's own stabilisation (sun glints, specular) is kept.
   bool lightNear = true;
-  if ((gFlags & 32u) && clampMay) {  // (no emitter in the footprint's tiles: not near, clampMay is false)
+  if ((gFlags & F_EMITTER_AGES) && clampMay) {  // (no emitter in the footprint's tiles: not near, clampMay is false)
     uint e = 255u;
     [unroll] for (int k = 0; k < 4; ++k)
       e = min(e, EMITTER_AGE_OF(gAge.Load(int3(clamp(b + int2(k & 1, k >> 1), int2(0, 0), gSize - 1), 0))));
@@ -607,7 +645,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
       if (lo > cap) {
         old.rgb *= cap / lo;
         changed = true;
-        if (gFlags & 2u) old.rgb = float3(0.0, 1.0, 0.0);  // painted (diagnosis): green
+        if (gFlags & F_PAINT) old.rgb = float3(0.0, 1.0, 0.0);  // painted (diagnosis): green
       }
     }
   }
@@ -657,7 +695,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 //    with the factor-4 window stays, and without a depth only the 1.5x rule (as before);
 //  - C6: the reach (EdgeRepairInjectReach, and the short 8 px) scales with the view's render width (InjectReach): gReach
 //    holds the long reach in its low 16 bits and the short one in its high 16 bits.
-inline const char kInjectShader[] = DREP_CBUF R"(
+inline const char kInjectShader[] = DREP_CBUF DREP_DEPTH_FRONT R"(
 Texture2D<float4> gColor : register(t0);
 Texture2D<float> gDepth : register(t1);
 Texture2D<float2> gMv : register(t2);
@@ -665,16 +703,17 @@ Texture2D<float2> gLight : register(t3);  // flag 32: the exact emitter mask (.x
 Texture2D<float3> gPart : register(t4);   // flag 64: transmittance (1 = none) through DCS's alpha effects, .x attached, .y unknown
                                           // kind; .z the nearest effect's own depth x 2^15 (0 = none, or a 2-channel mask)
 RWTexture2D<float2> gOut : register(u0);
+)" DREP_LIT R"(
 // An alpha effect at least gPartThr percent opaque (wing vapour, smoke, contrail): no motion of its own in DCS's vectors.
 float3 PartT(int2 s) { return gPart.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
-bool Part(int2 s) { return (gFlags & 64u) && 1.0 - PartT(s).x >= gPartThr * 0.01; }   // attached to an aircraft
-bool PartU(int2 s) { return (gFlags & 64u) && 1.0 - PartT(s).y >= gPartThr * 0.01; }  // of an unknown kind
+bool Part(int2 s) { return (gFlags & F_INJ_ALPHA_FX) && 1.0 - PartT(s).x >= gPartThr * 0.01; }   // attached to an aircraft
+bool PartU(int2 s) { return (gFlags & F_INJ_ALPHA_FX) && 1.0 - PartT(s).y >= gPartThr * 0.01; }  // of an unknown kind
 float2 LM(int2 s) { return gLight.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
 Texture2D<float> gGlass : register(t5);  // flag 128: transmittance through the cockpit's glass (1 = none), same origin
 float G(int2 s) { return gGlass.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
 // An edge of the cockpit glass (its tint steps by gGlassThr percent within 2 render px): it moves with the cockpit.
 bool GlassEdge(int2 s) {
-  if (!(gFlags & 128u)) return false;
+  if (!(gFlags & F_INJ_GLASS)) return false;
   const float t = G(s), th = gGlassThr * 0.01;
   const int2 d4[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
   [unroll] for (int k = 0; k < 4; ++k)
@@ -682,49 +721,43 @@ bool GlassEdge(int2 s) {
       if (abs(G(s + d4[k] * r) - t) >= th) return true;
   return false;
 }
-bool OnGlass(int2 s) { return (gFlags & 128u) && G(s) < 0.98; }
-bool OnMask(int2 s) { return (!(gFlags & 256u) && LM(s).x >= 0.5) || Part(s) || OnGlass(s); }
-// D2 (review 2026-12-01 PM): an exact-mask texel is a lit emitter above 1.5x its ring, fixed (the age pass's LitEmitter
-// and Repair() use the same test); [DLSS] EdgeRepairInject's ratio (gInjRatio) tunes only the brightness fallback.
-static const float kLitRatio = 1.5;
+bool OnGlass(int2 s) { return (gFlags & F_INJ_GLASS) && G(s) < 0.98; }
+bool OnMask(int2 s) { return (!(gFlags & F_INJ_NO_LIGHTS) && LM(s).x >= 0.5) || Part(s) || OnGlass(s); }
 float Z(int2 s) {
   float z = gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0));
-  return (gFlags & 8u) ? 1.0 - z : z;
+  return (gFlags & F_DEPTH_NOT_INVERTED) ? 1.0 - z : z;
 }
-float L(int2 s) { return dot(gColor.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)).rgb, float3(0.2126, 0.7152, 0.0722)); }
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= (uint)gSize.x || id.y >= (uint)gSize.y) return;
   int2 p = int2(id.xy);
   float2 mv = gMv.Load(int3(gMvBase + p, 0));
-  const int2 dirs[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
-  const bool lights = !(gFlags & 256u);
+  const bool lights = !(gFlags & F_INJ_NO_LIGHTS);
   // The masks first (cost round 2026-12-01): with the exact mask the ring's lumas are read only on its lit texels.
-  const float2 lm = (gFlags & 32u) ? LM(p) : float2(0.0, 0.0);
-  const bool ringNeeded = !(gFlags & 32u) || (lights && lm.x > 0.5);
+  const float2 lm = (gFlags & F_INJ_EXACT_MASK) ? LM(p) : float2(0.0, 0.0);
+  const bool ringNeeded = !(gFlags & F_INJ_EXACT_MASK) || (lights && lm.x > 0.5);
   float ring = 0.0;
-  const float lc = ringNeeded ? L(p) : 0.0;
+  const float lc = ringNeeded ? LumaAt(p) : 0.0;
   uint bright = 0;  // ring samples as bright as half this texel: a light is a point or a strip (at most 2), the sky
   if (ringNeeded) {  // behind a frame or wing vapour is an area (more): those keep DCS's vector
     [unroll] for (int k = 0; k < 8; ++k) {
-      const float l = L(p + dirs[k] * 3);
+      const float l = LumaAt(p + kDir8[k] * 3);
       ring += l;
       if (l > 0.5 * lc) ++bright;
     }
   }
-  ring *= 0.125;
   bool lightEm = false, partEm = false, unknownEm = false, glassEm = false;
   float ze = 0.0;  // the emitter's / effect's own depth as reversed Z (0: none known, the first nearer texel is taken)
-  if (gFlags & 32u) {
-    lightEm = ringNeeded && lc > kLitRatio * ring + 1e-4;
-    const float3 pt = (gFlags & 64u) ? PartT(p) : float3(1.0, 1.0, 0.0);
-    partEm = (gFlags & 64u) && 1.0 - pt.x >= gPartThr * 0.01;
-    unknownEm = (gFlags & 64u) && 1.0 - pt.y >= gPartThr * 0.01;
+  if (gFlags & F_INJ_EXACT_MASK) {
+    lightEm = ringNeeded && IsLit(lc, ring);
+    const float3 pt = (gFlags & F_INJ_ALPHA_FX) ? PartT(p) : float3(1.0, 1.0, 0.0);
+    partEm = (gFlags & F_INJ_ALPHA_FX) && 1.0 - pt.x >= gPartThr * 0.01;
+    unknownEm = (gFlags & F_INJ_ALPHA_FX) && 1.0 - pt.y >= gPartThr * 0.01;
     glassEm = GlassEdge(p);
-    if (lightEm && lm.y > 0.0) ze = (gFlags & 8u) ? 1.0 - lm.y : lm.y;
-    else if ((partEm || unknownEm) && pt.z > 0.0) ze = (gFlags & 8u) ? 1.0 - pt.z * (1.0 / 32768.0) : pt.z * (1.0 / 32768.0);
+    if (lightEm && lm.y > 0.0) ze = (gFlags & F_DEPTH_NOT_INVERTED) ? 1.0 - lm.y : lm.y;
+    else if ((partEm || unknownEm) && pt.z > 0.0) ze = (gFlags & F_DEPTH_NOT_INVERTED) ? 1.0 - pt.z * (1.0 / DEPTH_SCALE) : pt.z * (1.0 / DEPTH_SCALE);
   } else {  // the brightness fallback (no emitter mask for this view)
-    lightEm = lights && lc > gInjRatio * ring + 1e-4 && bright <= 2u;
+    lightEm = lights && lc > gInjRatio * ring * 0.125 + 1e-4 && bright <= 2u;
   }
   // C5: an effect of an unknown kind alone, without its own depth: DCS's vector (it may be world-anchored, and the
   // nearer texel beside it may be the cockpit).
@@ -735,7 +768,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // the long reach) along a direction only while the samples stay on the emitter (an afterburner plume carries its
     // aircraft's motion to its tip; a flare that left the aircraft does not touch it). An unknown kind alone: short.
     const int reachLong = (int)(gReach & 0xFFFFu), reachShort = (int)(gReach >> 16);
-    const bool longReach = (gFlags & 32u) && (lightEm || partEm || glassEm);
+    const bool longReach = (gFlags & F_INJ_EXACT_MASK) && (lightEm || partEm || glassEm);
     const int reach = longReach ? reachLong : reachShort;
     const bool glassOnly = glassEm && !lightEm && !partEm && !unknownEm;  // a glass edge: cockpit texels only
     const bool pick = ze > 0.0;  // the candidate closest to the emitter's depth
@@ -747,12 +780,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop] for (int r = 1; r <= reach && !(found && (!pick || best < 0.15)); r *= 2)
       [unroll] for (int k2 = 0; k2 < 8; ++k2) {
         if (!alive[k2] || (found && !pick)) continue;
-        int2 s = clamp(p + dirs[k2] * r, int2(0, 0), gSize - 1);
+        int2 s = clamp(p + kDir8[k2] * r, int2(0, 0), gSize - 1);
         const float zs = Z(s);
         const float d = pick ? abs(log2(max(zs, 1e-30) / ze)) : 0.0;
         // In front by EdgeRepairDepthRatio, or (C4) at the emitter's own depth and only slightly nearer than the
         // background behind it.
-        const bool front = zs > zc * gZRatio + 1e-7;
+        const bool front = FRONT_RAW(zs, zc);
         const bool atEm = pick && d <= 0.5 && zs > zc * 1.05 + 1e-7;
         if (front || atEm) {
           if (glassOnly && OnGlass(s)) continue;  // the world seen through the glass
@@ -819,7 +852,7 @@ struct ViewState {
   ID3D11Buffer* cut[2] = {};
   ID3D11ShaderResourceView* cutSrv[2] = {};
   ID3D11UnorderedAccessView* cutUav[2] = {};
-  // The age pass's 8x8 tiles (R8_UINT, TileCount of the render size: DREP_TILES).
+  // The age pass's 8x8 tiles (R8_UINT, TileCount of the render size:).
   ID3D11Texture2D* tiles = nullptr;
   ID3D11ShaderResourceView* tilesSrv = nullptr;
   ID3D11UnorderedAccessView* tilesUav = nullptr;
@@ -927,17 +960,17 @@ inline uint64_t RepairBytes(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH
 inline bool AfterMaskExpected(bool lmOn, bool emOn) { return lmOn && emOn; }
 inline bool AfterEmittersInjected(bool lightOn, bool injOn, bool injDead) { return lightOn && injOn && !injDead; }
 inline uint32_t AfterFlags(bool ageValid, int mode, bool maskExpected, bool emittersInjected, bool depthNotInverted) {
-  return (ageValid ? 1u : 0u) | (mode == 2 ? 2u : 0u) | (mode == 3 ? 4u : 0u) | (maskExpected ? 32u : 0u) |  // 1 replace, 3 clip, 2 paint
-         (maskExpected && emittersInjected ? 512u : 0u) |
-         (depthNotInverted ? 8u : 0u);  // depth not inverted: the copy turns it into reversed Z
+  return (ageValid ? flag::kAgeValid : 0u) | (mode == 2 ? flag::kPaint : 0u) | (mode == 3 ? flag::kClip : 0u) |
+         (maskExpected ? flag::kEmitterAges : 0u) | (maskExpected && emittersInjected ? flag::kLeaveLitEmitters : 0u) |
+         (depthNotInverted ? flag::kDepthNotInverted : 0u);
 }
 // Before: 32 the exact emitter mask (else the brightness fallback; D1, review 2026-12-01 PM: its old flag 16 was set
 // whenever 32 was not, so it is gone and the fallback's point test is unconditional), 256 no light is an emitter (the
 // alpha effects and the glass only), 64 the alpha-effect mask, 128 the cockpit-glass mask. 64 and 128 come only with
 // 32 (FindLightMask hands the alpha-effect and glass masks off the view's emitter-mask entry).
 inline uint32_t InjectFlags(bool depthNotInverted, bool haveLight, bool lights, bool havePart, bool haveGlass) {
-  return (depthNotInverted ? 8u : 0u) | (haveLight ? 32u : 0u) | (lights ? 0u : 256u) | (havePart ? 64u : 0u) |
-         (haveGlass ? 128u : 0u);
+  return (depthNotInverted ? flag::kDepthNotInverted : 0u) | (haveLight ? flag::kInjExactMask : 0u) |
+         (lights ? 0u : flag::kInjNoLights) | (havePart ? flag::kInjAlphaFx : 0u) | (haveGlass ? flag::kInjGlass : 0u);
 }
 // [DLSS] EdgeRepairInject (D2, review 2026-12-01 PM): 0 turns the whole injection off; any other value is the
 // brightness fallback's ratio in percent, 110..2000 (default 300). The config loader and Before clamp alike.
@@ -1839,7 +1872,7 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     prm.flags = AfterFlags(v.ageValid, mode, maskExpected,
                            AfterEmittersInjected(::dmask::g_lightOn.load(std::memory_order_relaxed), g_injOn.load(std::memory_order_relaxed),
                                                  g_injDead.load(std::memory_order_relaxed)),
-                           in.sz && !(in.sz->flags & 8u));
+                           DepthNotInverted(in.sz));
     prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
     prm.zRatio = static_cast<float>(std::clamp(g_zRatio.load(std::memory_order_relaxed), 105, 1000)) / 100.f;
     const int lr = g_lightRatio.load(std::memory_order_relaxed);
@@ -1865,7 +1898,7 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
           vi, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(h)), IsCheekyStandIn(h) ? ", Cheeky stand-in" : "",
           in.sz && in.sz->cls == 1 ? "periphery" : in.sz && in.sz->cls == 2 ? "focus" : "view class unknown", w, hh, in.bx,
           in.by, v.color.desc.Format, in.mx, in.my, v.mv.desc.Format, sx, sy, outW, outH, ox, oy, od.Format, jx, jy,
-          prm.frames, v.depth.desc.Format, in.dx, in.dy, in.sz ? in.sz->flags : 0u,
+          prm.frames, v.depth.desc.Format, in.dx, in.dy, in.sz ? in.sz->createFlags : 0u,
           inPlace ? "in place (typed UAV load)" : "from a copy (the device cannot load its format from a UAV)",
           dlss5 ? (tone ? "on (toned)" : "on (left alone)") : "off");
     }
@@ -2025,7 +2058,7 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
     // 32: the exact emitter mask of this view (else the compact brightness test, 16); 256 without the lights. The
     // alpha-effect and glass masks (64, 128) come with their view's emitter mask (FindLightMask: the registry entry they
     // hang off), whether or not the lights' motion is injected.
-    prm.flags = InjectFlags(in.sz && !(in.sz->flags & 8u), lightSrv != nullptr, lights, partSrv != nullptr, glassSrv != nullptr);
+    prm.flags = InjectFlags(DepthNotInverted(in.sz), lightSrv != nullptr, lights, partSrv != nullptr, glassSrv != nullptr);
     prm.zRatio = static_cast<float>(std::clamp(g_zRatio.load(std::memory_order_relaxed), 105, 1000)) / 100.f;
     prm.injRatio = static_cast<float>(InjectKey(ratio)) / 100.f;  // ratio > 0 here: 110..2000
     prm.reach = InjectReach(g_injReach.load(std::memory_order_relaxed), w);
@@ -2042,8 +2075,8 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
       CsState& st = g_held.st;
       Save(c, st);
       g_held.c = c, g_held.saved = true;
-      ID3D11ShaderResourceView* s[6] = {in.colorSrv, in.depthSrv, in.mvSrv, lightSrv, (prm.flags & 64u) ? partSrv : nullptr,
-                                        (prm.flags & 128u) ? glassSrv : nullptr};
+      ID3D11ShaderResourceView* s[6] = {in.colorSrv, in.depthSrv, in.mvSrv, lightSrv, (prm.flags & flag::kInjAlphaFx) ? partSrv : nullptr,
+                                        (prm.flags & flag::kInjGlass) ? glassSrv : nullptr};
       ID3D11ShaderResourceView* none[6] = {};
       ID3D11UnorderedAccessView* noUav = nullptr;
       Timing* tm = BeginTiming(dev, c, false);
