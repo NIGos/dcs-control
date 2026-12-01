@@ -942,11 +942,19 @@ DWORD WINAPI SuiteThread(void*) {
     ok = RunBenchmark(21, false);
     Chime(1000, 60);
   }
+#if DCSQV_DEV_RESEARCH
   if (ok && g_cfg.suiteBenchTexTable && texbind::g_attached.load() && g_texDedupeOn.load() && !g_benchAbort) {
     Log("-- A/B: texture dedupe table, 16-byte entries vs previous 24-byte entries --");
     ok = RunBenchmark(20, false);
     Chime(1000, 60);
   }
+#else
+  if (g_cfg.suiteBenchTexTable) {  // the 24-byte table's A/B is research-build only (tex_bind.h)
+    static bool told = false;
+    if (!told) Log("[Suite] BenchTexTable: not in this build");
+    told = true;
+  }
+#endif
   if (ok && g_cfg.suiteBenchShadowTex && shadowtex::Install() && !g_benchAbort) {
     Log("-- shadow-caster texture sets with the skip on (5 s) --");
     {

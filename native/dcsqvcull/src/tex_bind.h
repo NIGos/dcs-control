@@ -138,8 +138,9 @@ uint64_t __fastcall Hook(void* tex, uint64_t packedSize) {
   return g_orig(tex, packedSize);
 }
 
+#if DCSQV_DEV_RESEARCH
 // Previous fast path (24-byte entries keyed by the cached time's bits), kept
-// for the A/B against the 16-byte table (bench mode 20).
+// for the A/B against the 16-byte table (bench mode 20; research build only).
 struct FastEntryV1 {
   void* tex;
   uint64_t size;
@@ -163,6 +164,10 @@ void UseCompactTable(bool on) {
   if (!g_orig || !g_attached.load()) return;
   HookSlot(g_slot, reinterpret_cast<void*>(on ? &Hook : &HookV1), nullptr);
 }
+#else
+// The shipped build has only the 16-byte table ([Suite] BenchTexTable: "not in this build", main/suite.inc).
+void UseCompactTable(bool) {}
+#endif
 
 bool Install(double tscHz) {
   if (g_orig) return true;
@@ -184,7 +189,7 @@ bool Install(double tscHz) {
     return false;
   }
   g_attached = true;
-  Log("texture binds: counting DX11Texture streaming requests (slot 23)");
+  Log("texture binds: %s DX11Texture streaming requests (slot 23)", g_dedupe.load() ? "deduplicating" : "counting");
   return true;
 }
 

@@ -786,12 +786,33 @@ inline int NameableForced() {
   return f >= 1 && f <= 26 ? static_cast<int>(f) : 0;
 }
 // "DLSS was shown no driver preset in this process": our counter, or the process environment (it survives payload
-// hot reloads; process-local, gone with DCS).
+// hot reloads). An environment variable is inherited by child processes (and a user can set it globally), so the
+// value is tagged with the process: "1:<pid>" counts only in that process. Transition: a bare "1" (DCS Control's
+// OpenXR layer, dcsvr_drs_preset_filter.h, before it tags the pid) counts only while that layer is loaded here.
 const wchar_t* const kHiddenEnv = L"DCSQV_DLSS_DRIVER_PRESET_HIDDEN";
+const wchar_t* const kPresetFilterLayer = L"XR_APILAYER_DCSVR_pupil_shift.dll";
+inline bool HiddenEnvValueOk(const wchar_t* v, DWORD pid, bool layerLoaded) {
+  if (!v || v[0] != L'1') return false;
+  if (v[1] == 0) return layerLoaded;  // bare "1": the layer's (transition)
+  if (v[1] != L':' || !v[2]) return false;
+  wchar_t* end = nullptr;
+  const unsigned long p = wcstoul(v + 2, &end, 10);
+  return end && *end == 0 && p == pid;
+}
+inline bool HiddenEnvSet() {
+  wchar_t v[32] = {};
+  const DWORD n = GetEnvironmentVariableW(kHiddenEnv, v, 32);
+  if (!n || n >= 32) return false;
+  return HiddenEnvValueOk(v, GetCurrentProcessId(), GetModuleHandleW(kPresetFilterLayer) != nullptr);
+}
+inline void PublishHiddenEnv() {
+  wchar_t v[32];
+  swprintf_s(v, L"1:%lu", static_cast<unsigned long>(GetCurrentProcessId()));
+  SetEnvironmentVariableW(kHiddenEnv, v);
+}
 inline bool HiddenThisSession() {
   if (g_hiddenReads.load() > 0) return true;
-  wchar_t v[4] = {};
-  return GetEnvironmentVariableW(kHiddenEnv, v, 4) > 0;
+  return HiddenEnvSet();
 }
 
 std::string OverrideText() {
@@ -1910,6 +1931,11 @@ inline void LogInputs(const NgxParam* p) {
 
 int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
   g_inFlight.fetch_add(1, std::memory_order_seq_cst);
+  {  // DCS evaluates DLSS: the masks are worth drawing (Tick)
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    drep::g_lastEvalQpc.store(q.QuadPart, std::memory_order_relaxed);
+  }
   if (GuardAny()) {  // R132 guard after: a handle we released never reaches NGX
     bool hit = false;
     __try {
@@ -2261,7 +2287,7 @@ int __cdecl GetSettingHook(void* session, void* profile, uint32_t id, void* sett
   if (g_testGetSettingObs) g_testGetSettingObs(id, hide);
   if (hide) {
     g_hiddenReads.fetch_add(1, std::memory_order_relaxed);
-    SetEnvironmentVariableW(kHiddenEnv, L"1");
+    PublishHiddenEnv();
     return kNvapiSettingNotFound;
   }
   return g_getSettingOrig.load(std::memory_order_acquire)(session, profile, id, setting);
@@ -2448,8 +2474,7 @@ bool TryInstallGetSetting() {
   if (ngxUp && r == -6) {
     g_getSettingState = -2;
     // R126: DCS Control's OpenXR layer hosts the same filter (it loads before NGX) and says so in the environment.
-    wchar_t hosted[4] = {};
-    if (GetEnvironmentVariableW(kHiddenEnv, hosted, 4) == 1 && hosted[0] == L'1')
+    if (HiddenEnvSet())
       Log("dlss views: IgnoreDriverPreset: driver preset filter hosted by the OpenXR layer (%ls=1); nothing installed "
           "here",
           kHiddenEnv);
@@ -2533,9 +2558,40 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
     life::drep::Stop(life::drep::g_why[0] ? life::drep::g_why : "shader compile failed");
   }
   const bool repairNow = repairOn && life::drep::g_blobs.load() && !life::drep::g_dead.load();
-  // The masks are drawn only while the repair and its injection run (a dead repair or injection: no replays).
-  ::dmask::g_lmOn.store(rc.lightMask && repairNow && rc.inject > 0 && !life::drep::g_injDead.load(), std::memory_order_relaxed);
+  // The masks are drawn only while the repair and its injection run (a dead repair or injection: no replays), and
+  // only while DCS evaluates DLSS (the app writes EdgeRepair also when DCS does not upscale with DLSS: nothing would
+  // read them). Until the first evaluation the injection uses its brightness fallback. g_lmCfg stays without the
+  // evaluation and the faults, so fixation depth is not reinstalled when DLSS starts or stops.
+  const bool lmWanted = rc.lightMask && repairNow && rc.inject > 0 && !life::drep::g_injDead.load();
+  bool evalRecent = false;
+  {
+    LARGE_INTEGER q, f;
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&f);
+    const int64_t last = life::drep::g_lastEvalQpc.load(std::memory_order_relaxed);
+    evalRecent = last != 0 && q.QuadPart - last < 2 * f.QuadPart;
+  }
+  {
+    static int lastIdle = -1;  // -1: masks not wanted
+    const int idle = lmWanted ? (evalRecent ? 0 : 1) : -1;
+    if (idle != lastIdle) {
+      if (idle == 1) Log("dlss repair: masks idle (no DLSS evaluation)");
+      else if (idle == 0 && lastIdle == 1) Log("dlss repair: masks drawn again (DLSS evaluating)");
+      lastIdle = idle;
+    }
+  }
+  ::dmask::g_lmOn.store(lmWanted && evalRecent, std::memory_order_relaxed);
   ::dmask::g_lmCfg.store(rc.lightMask && repairOn && rc.inject > 0, std::memory_order_relaxed);  // without the faults
+  // [23] A latched fault (dead repair or injection) with the masks configured: fixation depth stays installed (no
+  // reinstall churn), but the mask textures go: released on the render thread at the next pass boundary
+  // (fixation_depth.h OnBoundaryBody). EnsureMaskTarget recreates them if the masks come back.
+  if (::dmask::g_lmCfg.load(std::memory_order_relaxed) && (life::drep::g_dead.load() || life::drep::g_injDead.load())) {
+    static bool released = false;
+    if (!released) {
+      released = true;
+      ::dmask::g_lmReleaseReq.store(true, std::memory_order_release);
+    }
+  }
   g_diagLogs.store(instrument, std::memory_order_relaxed);
   if (repairNow != life::drep::g_on.load()) {
     life::drep::g_on.store(repairNow);

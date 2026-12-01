@@ -142,8 +142,19 @@ Slot* Find(void* obj, bool insert) {
   return nullptr;
 }
 
+// Off ([Scene] CostWeights 0, the kill switch, a contained fault): Hook and Getter pass straight through (no rdtsc,
+// no table insert) and Apply is not called (main/wiring.inc), so epoch and aging hold. The table is kept: a live
+// re-enable starts from the stored costs and measures again.
+// g_faulted: Apply faulted (SafeApplyWeights); latched for the payload's life, so a later ini reload cannot restart
+// the code that faulted (the hooks pass through: g_on is cleared with it).
+std::atomic<bool> g_faulted{false};
+
 template <int N>
 void __fastcall Hook(void* self, uint32_t count, void* infos, void* flags, void* outs, void* probe) {
+  if (!g_on.load(std::memory_order_relaxed) || g_faulted.load(std::memory_order_relaxed)) {
+    g_targets[N].collect(self, count, infos, flags, outs, probe);
+    return;
+  }
   uint64_t t0 = __rdtsc();
   g_targets[N].collect(self, count, infos, flags, outs, probe);
   float c = static_cast<float>(__rdtsc() - t0);
@@ -167,6 +178,7 @@ std::atomic<uint64_t> g_getterCalls{0}, g_getterRewritten{0};
 
 template <int N>
 float __fastcall Getter(void* self) {
+  if (!g_on.load(std::memory_order_relaxed) || g_faulted.load(std::memory_order_relaxed)) return g_targets[N].getter(self);
   float w = g_targets[N].getter(self);
   uint8_t* ret = static_cast<uint8_t*>(_ReturnAddress());
   if (ret < g_sceneLo || ret >= g_sceneHi) return w;

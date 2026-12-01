@@ -37,6 +37,15 @@ namespace pcensus {
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_fault{false};
 std::atomic<bool> g_stopping{false};  // Shutdown asks the render thread for its arms out
+// Render-thread calls inside our hooks / boundary body (H_Draw, H_Dispatch, OnBoundary): Shutdown frees our objects
+// and DCS's buffers only once it reads 0 (after the table slots and the callback are out); else the release is
+// deferred (g_releasePending) and retried by Tick, and a re-install waits for it.
+std::atomic<int> g_rtBusy{0};
+std::atomic<bool> g_releasePending{false};
+struct BusyScope {
+  BusyScope() { g_rtBusy.fetch_add(1, std::memory_order_seq_cst); }
+  ~BusyScope() { g_rtBusy.fetch_sub(1, std::memory_order_release); }
+};
 // Core-rect constants of R38 (QVFR defaults; were [D3D] PeriphInstCoreMargin / Edge / Shape, retired).
 constexpr int kMarginPx = 16;
 constexpr float kCoreR = 0.6f;  // 1 - 2 x smoothen_focus_view_edges 0.2
@@ -765,6 +774,8 @@ void LearnDispatch(ID3D11DeviceContext* c);
 void PreDraw(ID3D11DeviceContext* c);
 
 void STDMETHODCALLTYPE H_Draw(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT off) {
+  // Counted before any arm is read (Shutdown clears the arms, then waits for 0; no C++ object here: __try below).
+  g_rtBusy.fetch_add(1, std::memory_order_seq_cst);
   if (c == g_ctx && !t_inside && b && b == g_d.args && (g_rt.armDraw & (kArmBegin | kArmFocus | kArmCount)) &&
       !g_fault.load(std::memory_order_relaxed)) {
     t_inside = true;
@@ -776,8 +787,8 @@ void STDMETHODCALLTYPE H_Draw(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT off)
     t_inside = false;
   }
   reinterpret_cast<DrawIndFn>(g_origDraw)(c, b, off);
-  if (c != g_ctx || t_inside || g_fault.load(std::memory_order_relaxed)) return;
-  if ((g_rt.armDraw & kArmLearn) && !g_drawLearned.load(std::memory_order_relaxed)) {
+  if (c == g_ctx && !t_inside && !g_fault.load(std::memory_order_relaxed) && (g_rt.armDraw & kArmLearn) &&
+      !g_drawLearned.load(std::memory_order_relaxed)) {
     t_inside = true;
     __try {
       LearnDraw(c, b);
@@ -786,8 +797,10 @@ void STDMETHODCALLTYPE H_Draw(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT off)
     }
     t_inside = false;
   }
+  g_rtBusy.fetch_sub(1, std::memory_order_release);
 }
 void STDMETHODCALLTYPE H_Dispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z) {
+  g_rtBusy.fetch_add(1, std::memory_order_seq_cst);
   if (c == g_ctx && g_rt.armDispatch && !t_inside && !g_dispatchLearned.load(std::memory_order_relaxed)) {
     t_inside = true;
     __try {
@@ -797,6 +810,7 @@ void STDMETHODCALLTYPE H_Dispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z
     }
     t_inside = false;
   }
+  g_rtBusy.fetch_sub(1, std::memory_order_release);
   reinterpret_cast<DispFn>(g_origDisp)(c, x, y, z);
 }
 // ExecuteCommandList / Flush toggle d3d11's draw entries; the SRV setter (not toggled) puts the draw hook back with
@@ -1401,6 +1415,8 @@ void BoundarySeh(void* pass, bool begin) {
 void OnBoundary(void* pass, bool begin, int depth) {
   if (depth != 0 || !g_ctx || g_fault.load(std::memory_order_relaxed)) return;
   if (GetCurrentThreadId() != ptiming::g_topTid.load(std::memory_order_relaxed)) return;
+  BusyScope busy;
+  if (!g_installed.load(std::memory_order_acquire)) return;  // Shutdown took the callback out meanwhile
   BoundarySeh(pass, begin);
 }
 
@@ -1471,7 +1487,12 @@ void LogCensus(double sec) {
         g_fault.load() ? 1 : 0);
 }
 
-void Shutdown() {
+void ReleaseAfterStop();
+
+// Takes the census out. The release of our objects and DCS's buffers (ReleaseAfterStop) runs only once no
+// render-thread call is inside our hooks or boundary body (g_rtBusy 0); else it is deferred (g_releasePending) and
+// retried by Tick: a leak until then, never a release under the render thread. Returns true when released.
+bool Shutdown() {
   if (g_installed.load()) {
     // The render thread withdraws its arms at its next pass boundary.
     g_stopping = true;
@@ -1479,15 +1500,32 @@ void Shutdown() {
     g_installed = false;
     ptiming::BoundaryFn me = &OnBoundary;
     ptiming::g_pcBoundary.compare_exchange_strong(me, nullptr);
-    Sleep(50);  // a boundary already inside finishes
+    Sleep(50);  // a boundary that loaded the callback but had not entered yet
     g_stopping = false;
   }
+  // Arms off first (a hook entered from now on does no work, and H_VsSrv no longer puts the draw hook back), then the
+  // table slots back (no new hook entries).
+  g_rt.armDraw = 0;
+  g_rt.armDispatch = false;
+  std::atomic_thread_fence(std::memory_order_seq_cst);
   if (g_vt && SlotsKnown()) {
     if (g_vt[g_slotDraw] == reinterpret_cast<void*>(&H_Draw)) d3ds::WriteTablePointer(&g_vt[g_slotDraw], g_origDraw);
     if (g_vt[g_slotVsSrv] == reinterpret_cast<void*>(&H_VsSrv))
       d3ds::WriteTablePointer(&g_vt[g_slotVsSrv], g_origVsSrv);
     if (g_vt[g_slotDisp] == reinterpret_cast<void*>(&H_Dispatch)) d3ds::WriteTablePointer(&g_vt[g_slotDisp], g_origDisp);
   }
+  for (int i = 0; i < 200 && g_rtBusy.load(std::memory_order_acquire) != 0; ++i) Sleep(1);
+  if (g_rtBusy.load(std::memory_order_acquire) != 0) {
+    if (!g_releasePending.exchange(true))
+      Log("periph census: off (release deferred: render thread still in a pass)");
+    return false;
+  }
+  ReleaseAfterStop();
+  return true;
+}
+
+void ReleaseAfterStop() {
+  g_releasePending = false;
   g_rt.armDraw = 0;
   g_rt.armDispatch = false;
   std::lock_guard<std::mutex> lock(g_mu);
@@ -1511,6 +1549,12 @@ void Shutdown() {
 // during a benchmark), one line every N s; at 0 the last partial window is logged and everything is taken out.
 void Tick(int sec, bool benchRunning) {
   static ULONGLONG last = 0;
+  // A deferred release (Shutdown): retried while no render-thread call is inside; a re-install waits for it.
+  if (g_releasePending.load() && !g_installed.load()) {
+    if (g_rtBusy.load(std::memory_order_acquire) != 0) return;
+    ReleaseAfterStop();
+    Log("periph census: deferred release done");
+  }
   if (sec <= 0) {
     if (g_installed.load()) {
       if (last) LogCensus((GetTickCount64() - last) / 1000.0);

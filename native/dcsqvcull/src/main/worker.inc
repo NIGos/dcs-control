@@ -18,6 +18,9 @@ inline uint32_t EarlyShadersMask(bool engineOff, uint32_t configured) { return e
 // The worker's once-a-second engine applies (kill switch, retries until DCS's modules are there; not in PerceptionOnly).
 // A function of its own so the offline invariant tests (test/invariants_test.h) can run it with the kill switch on.
 void TickEngineParts() {
+  // Frame heap and pacer: an install that found a module not loaded yet left the state at 0 ("not yet"): retried.
+  if (g_frameHeapOn.load() && frameheap::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyFrameHeap();
+  if (g_pacerLowPowerOn.load() && pacer::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyPacer();
   if (g_shadowTexSkipOn.load() && (shadowtex::g_state.load() == 0 || shadowinst::g_state.load() == 0) &&
       !g_benchRunningFlag.load())
     ApplyShadowTexSkip();
@@ -57,7 +60,7 @@ void TickEngineParts() {
   if (g_cfg.suiteChainDeriveCensus || chainderive::g_state.load())
     chainderive::Tick(g_cfg.suiteChainDeriveCensus, g_cfg.suiteChainDeriveCensusMB);
   // Audit B6 periphery instance census (measure only, default 0: nothing installed).
-  if (g_cfg.suitePeriphCensus || pcensus::g_installed.load())
+  if (g_cfg.suitePeriphCensus || pcensus::g_installed.load() || pcensus::g_releasePending.load())
     pcensus::Tick(g_cfg.suitePeriphCensus, g_benchRunningFlag.load());
   // 0.7 early shaders (default 0: nothing installed): SSAO water skip, hot-air idle skip (kill switch: off), census.
   // While a benchmark / suite runs the mask is held as it was (like every other feature's Apply above), so a
@@ -99,7 +102,28 @@ void TickEngineParts() {
   }
 }
 
+DWORD WINAPI WorkerThread(void*);
+
+// A contained fault ended a payload thread mid-session (exit_guard.h qvexit::g_onFault). The worker's death leaves
+// nothing to publish the status word or poll the kill switch: the words are detached (0 = "not running" for the
+// app) and the engine latched off. Flags only: SetEngineOff's code-site writes are not run from here, since the
+// unwind may have left a lock held (exit_guard.h); the flag-gated hooks pass through (as after DcsQvPayload_Stop).
+void OnPayloadThreadFault(const void* body) {
+  if (body != reinterpret_cast<const void*>(&WorkerThread)) return;
+  g_statusSink.Detach();
+  g_dualStatusSink.Detach();
+  g_collectMissing = true;
+  g_engineOff = true;
+  g_partitionBoost = false;
+  g_allocSlabsOn = false;
+  g_texDedupeOn = false;
+  g_costWeightsOn = false;
+  g_frameHeapOn = false;
+  Log("payload: the worker thread died; status words detached, engine optimizations latched OFF for this session");
+}
+
 DWORD WINAPI WorkerThread(void*) {
+  qvexit::g_onFault.store(&OnPayloadThreadFault, std::memory_order_release);
   reloc::g_log = [](const char* line) { Log("%s", line); };
   reloc::g_slotRead = [](void** slot) { return SlotOriginal(slot); };
   LARGE_INTEGER f;
@@ -131,10 +155,8 @@ DWORD WINAPI WorkerThread(void*) {
           ps.files, ps.dirs, ps.bytes / 1048576.0, static_cast<unsigned long long>(GetTickCount64() - t0),
           prune::kKeepFiles, static_cast<unsigned>(prune::kQvcCapBytes >> 20), prune::kQvcCapFiles);
   }
-  LoadConfig(true);
-  ChainFastAtStart();
-  perfmon::Start();  // R30 L3: the env line (DCS, CPU, OpenXR runtime and layers, streamers)
-  g_dumpsLeft = g_cfg.dumpViews;
+  // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (the pacer installs
+  // with g_tscHz), so a 0 there latched a too-early install.
   {
     LARGE_INTEGER a, b;
     QueryPerformanceCounter(&a);
@@ -143,11 +165,25 @@ DWORD WINAPI WorkerThread(void*) {
     QueryPerformanceCounter(&b);
     g_tscHz = (__rdtsc() - t0) / ((b.QuadPart - a.QuadPart) * g_qpcToUs / 1e6);
   }
+  LoadConfig(true);
+  ChainFastAtStart();
+  perfmon::Start();  // R30 L3: the env line (DCS, CPU, OpenXR runtime and layers, streamers)
+  g_dumpsLeft = g_cfg.dumpViews;
   const bool po = g_perceptionOnly.load();  // latched by LoadConfig(true)
   if (!Install()) {  // the collect hook (observer only in PerceptionOnly: HookCollect)
-    if (!po || g_stop.load()) return 0;
-    Log("perception only: continuing without the collect hook (no measured eye separation, no camera cut "
-        "detection)");
+    if (g_stop.load()) return 0;
+    if (po) {
+      Log("perception only: continuing without the collect hook (no measured eye separation, no camera cut "
+          "detection)");
+    } else {
+      // Without the collect hook the engine is latched off for the session (the kill switch, an ini engine key and
+      // the ticks keep it off); everything else the worker drives (depth boost, colour, 3D audio, DLSS views, the
+      // status word, the hotkeys) keeps running.
+      g_collectMissing = true;
+      SetEngineOff(true);
+      Log("engine: the collect hook is not installed; engine optimizations OFF for this session (the other features "
+          "keep running)");
+    }
   }
   if (po) {
     // Perception only: nothing of the engine. DCS's device for the depth
@@ -155,7 +191,7 @@ DWORD WINAPI WorkerThread(void*) {
     // it) and the NGModel globals for the cockpit ipd, retried each second.
     pdev::Install();
     PerceptionGlobalsTick();
-  } else {
+  } else if (!g_collectMissing.load()) {
     if (g_cfg.diagnostics) InstallDiagnostics();
     if (g_cfg.allocSlabs) allocslab::Prepare();
     if (g_cfg.costWeights) partw::Install();
@@ -328,6 +364,11 @@ DWORD WINAPI WorkerThread(void*) {
       lastCfg = now;
       ftl::TaskScope ts(ftl::kTConfig);
       LoadConfig(false);
+      // An ini reload during a benchmark / suite held its Apply chain (config_load.inc): applied once now.
+      if (!po && !g_benchRunningFlag.load() && g_applyPending.exchange(false)) {
+        Log("config: applying the ini changes held while the benchmark ran");
+        ApplyLoadedConfig(g_cfg);
+      }
       {
         // 3D audio turned on Live while its control thread is not running (it starts only with [Audio] Binaural=1):
         // looked at only when the ini was reloaded, the thread started once.
@@ -549,10 +590,16 @@ DWORD WINAPI WorkerThread(void*) {
       uint64_t shNoLight = g_shadowStats.skipNoLight.exchange(0);
       uint64_t shNoRecv = g_shadowStats.skipReceiver.exchange(0);
       if (calls == 0) continue;
+      char classifyFaults[64] = "";  // only once the view classification faulted (HookCollect)
+      if (const uint64_t cf = g_classifyFaults.load(std::memory_order_relaxed))
+        snprintf(classifyFaults, sizeof(classifyFaults), " classify_faults=%llu%s", static_cast<unsigned long long>(cf),
+                 g_classifyFaulted.load() ? " (latched off)" : "");
       Log("stats: %s%s boost=%s cull=%s engine=%s slabs=%s texdedupe=%s timer=%s refresh/s=%.0f keep=%.2f saccades/s=%.1f calls/s=%.1f quad/s=%.1f maxViews=%llu "
           "patched/quad=%.2f collect_ms/quad=%.3f collect_ms/s(all)=%.1f periph_rend/quad=%.0f "
-          "focus_rend/quad=%.0f shadow=%s%s shadow_rend/quad=%.0f planes/frame=%.2f skips(light/receiver)=%llu/%llu",
-          g_enabled.load() ? "ON" : "OFF", g_faulted.load() ? " FAULTED" : "", g_engineOff.load() ? "off" : "on",
+          "focus_rend/quad=%.0f shadow=%s%s shadow_rend/quad=%.0f planes/frame=%.2f skips(light/receiver)=%llu/%llu%s",
+          g_enabled.load() ? "ON" : "OFF", g_faulted.load() ? " FAULTED" : "",
+          // HookCollect's own condition for the boost (scene layout verified, a plausible stock thread limit)
+          (g_partitionBoost.load() && g_sceneLayout.load() == 1 && g_defaultThreadsMax.load() - 1u < 32u) ? "on" : "off",
           g_enabled.load() ? "on" : "off", g_engineOff.load() ? "off" : "on", g_allocSlabsOn.load() ? "on" : "off", g_texDedupeOn.load() ? "on" : "off", timercache::g_on.load() ? "cache" : "real", tRefresh / secs, EffectiveKeep(),
           sac / secs, calls / secs,
           q / secs, static_cast<unsigned long long>(mv), q ? double(pv) / q : 0.0,
@@ -560,7 +607,7 @@ DWORD WINAPI WorkerThread(void*) {
           q ? double(fr) / q : 0.0, g_shadowTight.load() ? "tight" : "dcs",
           g_shadowDebugInvert.load() ? "+invert" : "", q ? double(shRend) / q : 0.0,
           shFrames ? double(shPlanes) / shFrames : 0.0, static_cast<unsigned long long>(shNoLight),
-          static_cast<unsigned long long>(shNoRecv));
+          static_cast<unsigned long long>(shNoRecv), classifyFaults);
     }
   }
   Log("payload: worker stopped");

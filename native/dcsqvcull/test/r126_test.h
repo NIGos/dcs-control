@@ -185,10 +185,10 @@ void TestDlssLines() {
     QvSkip("R126 dlss views lines: no executable memory\n");
     return;
   }
-  wchar_t saved[8] = {};
-  const DWORD hadEnv = GetEnvironmentVariableW(kHiddenEnv, saved, 8);
+  wchar_t saved[32] = {};
+  const DWORD hadEnv = GetEnvironmentVariableW(kHiddenEnv, saved, 32);
   NewGeneration();  // (a new process: clears the variable)
-  SetEnvironmentVariableW(kHiddenEnv, L"1");  // DCS Control's layer hosts the filter
+  PublishHiddenEnv();  // DCS Control's layer hosts the filter (pid-tagged value)
   g_drsState = 1;
   g_drs.state = 1, g_drs.appPresetSet = true, g_drs.appPreset = 13;
   g_testGetSettingTarget = lateGs;
@@ -213,6 +213,16 @@ void TestDlssLines() {
             line.find("; caller test_main.exe+0x") != std::string::npos && line.find("; handle 0x") != std::string::npos,
         "R126: the create line keeps its prefix and adds the caller (module + offset) and the handle");
   Stop();
+  // The hidden-preset variable counts only in the process that published it (inherited by children, or set globally:
+  // ignored); a bare "1" only while DCS Control's OpenXR layer (its publisher before the pid tag) is loaded.
+  const DWORD me = GetCurrentProcessId();
+  wchar_t mine[32], other[32];
+  swprintf_s(mine, L"1:%lu", static_cast<unsigned long>(me));
+  swprintf_s(other, L"1:%lu", static_cast<unsigned long>(me + 4));
+  Check(HiddenEnvValueOk(mine, me, false) && !HiddenEnvValueOk(other, me, false) && !HiddenEnvValueOk(L"0", me, true) &&
+            !HiddenEnvValueOk(L"1", me, false) && HiddenEnvValueOk(L"1", me, true) && !HiddenEnvValueOk(L"", me, true) &&
+            !HiddenEnvValueOk(L"1:", me, false),
+        "R126: the hidden-preset variable counts only pid-tagged for this process (a bare 1 only with the layer loaded)");
   if (hadEnv)
     SetEnvironmentVariableW(kHiddenEnv, saved);
   else

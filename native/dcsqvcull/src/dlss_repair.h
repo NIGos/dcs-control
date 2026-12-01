@@ -419,6 +419,9 @@ inline std::atomic<uint64_t> g_applied{0}, g_skipped{0};
 inline std::atomic<bool> g_dead{false};
 // A fault in Before(): the injection off for the session (the worker's tick no longer turns it back on).
 inline std::atomic<bool> g_injDead{false};
+// QPC of the last DLSS evaluation seen by the evaluate hook (render thread; 0 = none yet): the worker's tick draws the
+// masks only while DCS evaluates DLSS (dlss_views.h Tick).
+inline std::atomic<int64_t> g_lastEvalQpc{0};
 // The worker turned the repair off: the next evaluation (render thread) releases every object of it.
 inline std::atomic<bool> g_releasePending{false};
 // Shaders: compiled by the worker (no device), created on the render thread.

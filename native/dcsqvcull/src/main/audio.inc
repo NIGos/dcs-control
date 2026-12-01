@@ -1539,10 +1539,14 @@ void ControlTick() {
   }
   // Retired bindings: freed 2 s after their last block; then every set no live binding holds is released (the old
   // binding's sets at another rate, or ones it retired that the current binding never had).
+  // Freed only once no call can still hold them: g_inflight seen at 0 after the retirement (a wrapper counts itself
+  // before it loads g_binding, so every later call sees the new binding or retired=true).
   bool freed = false;
+  if (g_inflight.load(std::memory_order_acquire) == 0)
+    for (audr::Binding* b : g_retiredBindings) b->retireSeen = true;
   for (size_t i = 0; i < g_retiredBindings.size();) {
     audr::Binding* b = g_retiredBindings[i];
-    if (Qpc() - b->lastUseQpc.load() > 2 * QpcFreq()) {
+    if (b->retireSeen && Qpc() - b->lastUseQpc.load() > 2 * QpcFreq()) {
       FreeBinding(b);
       g_retiredBindings.erase(g_retiredBindings.begin() + static_cast<ptrdiff_t>(i));
       freed = true;

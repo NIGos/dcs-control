@@ -42,6 +42,12 @@ inline void NoteStart() {
                                     std::memory_order_release);
 }
 
+// Called by Report for a fault contained mid-session (not during DCS shutdown), with the thread body that died.
+// The containment ends the thread by an SEH unwind, which under /EHsc skips C++ destructors: a lock_guard held at
+// the fault stays locked. Rule: no mutex the render thread also takes may be held across code that can fault on a
+// payload thread (use a __try / __finally that releases it when such a section is needed).
+std::atomic<void (*)(const void* body)> g_onFault{nullptr};
+
 inline bool Exiting() { return g_exiting.load(std::memory_order_acquire); }
 // True the first time (the caller does the one-time quiesce).
 inline bool Begin() { return !g_exiting.exchange(true, std::memory_order_acq_rel); }
@@ -119,6 +125,10 @@ inline void Report(const void* body, const Fault& f) {
   Log("thread %s: exception 0x%08lx at %s (address 0x%llX)%s; this thread exits, DCS keeps running", fn, f.code, at,
       static_cast<unsigned long long>(f.target),
       exiting ? " during DCS shutdown" : "");
+  // Mid-session (not at DCS's exit): the payload's own reaction to a dead thread (main/worker.inc: the worker's
+  // death detaches the status words and latches the engine off). Runs on the faulting thread after its unwind.
+  if (!exiting)
+    if (void (*on)(const void*) = g_onFault.load(std::memory_order_acquire)) on(body);
 }
 
 constexpr DWORD kFaultExit = 0xDEADu;

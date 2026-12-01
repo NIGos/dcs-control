@@ -233,11 +233,18 @@ void PublishQuadViews(const uint8_t* infos, const std::vector<ViewInfo>& views, 
   }
 }
 
+// View classification faults (SehPrepare): the count for the stats line, the run of consecutive faults (render thread
+// only) and the session latch that skips the classification after kClassifyFaultLatch in a row (HookCollect).
+std::atomic<uint64_t> g_classifyFaults{0};
+std::atomic<bool> g_classifyFaulted{false};
+uint32_t s_classifyFaultRun = 0;
+
 // Separate function: __try cannot share a frame with C++ objects.
 void SafeApplyWeights(uint8_t* view) {
   __try {
     partw::Apply(view);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    partw::g_faulted = true;  // latched: an ini reload re-arms g_costWeightsOn, never this
     g_costWeightsOn = false;
   }
 }
@@ -300,9 +307,21 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
   int pairs = 0;
   int patched = 0;
   bool classified = false;
-  if (count >= 4 && count <= kMaxCollectInfos && infos && havePatchBuf) {
+  // After kClassifyFaultLatch faults in a row the classification is latched off for the session: DCS's call runs
+  // with its own arguments (no SEH fault per call, no log line per frame). g_faulted keeps the FAULTED status.
+  constexpr uint32_t kClassifyFaultLatch = 3;
+  if (count >= 4 && count <= kMaxCollectInfos && infos && havePatchBuf && !g_classifyFaulted.load(std::memory_order_relaxed)) {
     classified = SehPrepare(count, infos, patches, patchBuf.size(), &pairs, &patched, &views);
-    if (!classified) Log("ERROR: exception while preparing views; optimisation disabled");
+    if (!classified) {
+      const uint64_t n = g_classifyFaults.fetch_add(1, std::memory_order_relaxed) + 1;
+      static std::atomic<bool> once{false};
+      if (!once.exchange(true)) Log("ERROR: exception while preparing views; optimisation disabled");
+      if (++s_classifyFaultRun >= kClassifyFaultLatch && !g_classifyFaulted.exchange(true))
+        Log("ERROR: %llu exceptions while preparing views (%u in a row); view classification off for this session",
+            static_cast<unsigned long long>(n), kClassifyFaultLatch);
+    } else {
+      s_classifyFaultRun = 0;
+    }
   } else if (count > kMaxCollectInfos) {
     static std::atomic<bool> once{false};
     if (!once.exchange(true)) Log("collect: a call with %u collections (above %u) is not classified", count, kMaxCollectInfos);
@@ -311,7 +330,11 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
   if (!po) {  // never installed in PerceptionOnly; skipped outright
     if (allocslab::g_state.load(std::memory_order_relaxed) > 0) allocslab::OnCollect();
     if (directupload::g_state.load(std::memory_order_relaxed) > 0) directupload::OnCollect();
-    if (partw::g_orig) SafeApplyWeights(static_cast<uint8_t*>(self));
+    // Cost weights: only while on (the census request of a motion profile runs it once while off too); never again
+    // after a contained fault (partw::g_faulted).
+    if (partw::g_orig && !partw::g_faulted.load(std::memory_order_relaxed) &&
+        (g_costWeightsOn.load(std::memory_order_relaxed) || partw::g_censusRequest.load(std::memory_order_relaxed)))
+      SafeApplyWeights(static_cast<uint8_t*>(self));
   }
 
   LARGE_INTEGER t0, t1;
@@ -732,7 +755,9 @@ void ApplyGBufferBatch() {
 // mission restart), so the recorders stay off. Logged once per recorder.
 inline bool RecycleGuardReadyFor(int frameHeapState) { return frameHeapState == 1; }
 bool RecycleGuardReady(const char* who) {
-  if (RecycleGuardReadyFor(frameheap::g_state.load())) return true;
+  const int heapState = frameheap::g_state.load();
+  if (RecycleGuardReadyFor(heapState)) return true;
+  if (heapState >= 0) return false;  // not yet (a module still loading) or installing: retried, nothing logged
   static std::atomic<int> logged{0};
   const int bit = who[0] == 's' ? 1 : 2;
   if (!(logged.fetch_or(bit) & bit))

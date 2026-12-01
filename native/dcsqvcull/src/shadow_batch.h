@@ -694,7 +694,31 @@ void Learn(void** vec, void* ctx) {
       return;
     }
   }
-  if (g_learnedCount == kMaxCascades) return;
+  if (g_learnedCount == kMaxCascades) {
+    // Full: reuse a cascade whose graph stopped rendering (not drawn for kForget renders), with its Plan allocation
+    // and g_plans pointer unchanged (the planner threads see no pointer change). Only an idle plan, or a done one
+    // nobody will consume (stale), is claimed; a queued, building or in-use one is left alone. The render thread is
+    // the only writer of g_learned.
+    for (int k = 0; k < g_learnedCount; ++k) {
+      Learned& l = g_learned[k];
+      if (g_renderGen - l.seen <= kForget) continue;
+      Plan* p = l.plan;
+      int st = kIdle;
+      if (!p->state.compare_exchange_strong(st, kIdle, std::memory_order_acq_rel)) {
+        st = kDone;
+        if (!p->state.compare_exchange_strong(st, kIdle, std::memory_order_acq_rel)) continue;
+      }
+      p->vec = nullptr;  // never matches a pass before it is queued for the new cascade
+      l = {rg, idx, g_renderGen, p};
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        Log("shadow plans: reused a stale cascade slot (render graph %p, collection %u)", rg, idx);
+      }
+      return;
+    }
+    return;
+  }
   void* mem = VirtualAlloc(nullptr, sizeof(Plan), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
   if (!mem) return;
   Plan* p = new (mem) Plan;

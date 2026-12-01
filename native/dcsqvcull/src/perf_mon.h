@@ -399,6 +399,7 @@ std::string Pct(double v) {
 // ---------------------------------------------------------------------------
 int64_t g_qpc0 = 0;
 double g_lastSecT = 0, g_lastPerfT = 0, g_lastVramT = 0, g_lastFeatT = -1e9, g_lastFeatFullT = -1e9;
+double g_dcsAdapterRetryT = 0;  // Tick: the last try for DCS's adapter after the first-adapter fallback
 double g_lastEnvT = -1e9, g_lastRollT = 0;
 perfgov::CapTracker g_capTrack;
 uint64_t g_framesCapAt = 0;
@@ -943,19 +944,11 @@ ProcCounts ReadProcCounts() {
   PROCESS_MEMORY_COUNTERS_EX pmc{};
   if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc)))
     c.privateMb = pmc.PrivateUsage / 1048576.0;
-  // Threads: the process entry of a process snapshot (no per-thread walk).
-  const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snap != INVALID_HANDLE_VALUE) {
-    PROCESSENTRY32W pe{};
-    pe.dwSize = sizeof(pe);
-    const DWORD self = GetCurrentProcessId();
-    for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe))
-      if (pe.th32ProcessID == self) {
-        c.threads = pe.cntThreads;
-        break;
-      }
-    CloseHandle(snap);
-  }
+  // Threads: this process's own thread list (NtGetNextThread, patch_threads.h). Not a Toolhelp process snapshot:
+  // that is a system-wide SystemProcessInformation query (every thread of every process), the snapshot R90 removed
+  // from thread placement and code-site patching for its 4-12 ms render-frame spikes. A failed walk: no count.
+  const int n = qvpatch::ForEachProcessThread(THREAD_QUERY_LIMITED_INFORMATION, [](HANDLE) { return false; });
+  if (n > 0) c.threads = static_cast<unsigned long>(n);
   c.ok = c.handles > 0 && c.threads > 0 && c.privateMb > 0;
   return c;
 }
@@ -1026,6 +1019,22 @@ void Tick() {
       LogGpuEnv();
       g_lastVramT = t;
       return;
+    }
+  }
+  // Fell back to the first adapter: DCS's device tried again every 5 s, so the GPU verdict and the VRAM line move to
+  // DCS's adapter once a feature exposes it (a hybrid or multi-GPU PC: the first adapter may not be DCS's).
+  if (g_gpuLogged && !g_ad.fromDcs && t - g_dcsAdapterRetryT >= 5) {
+    g_dcsAdapterRetryT = t;
+    const LUID was = g_ad.desc.AdapterLuid;
+    if (OpenDcsAdapter()) {
+      const LUID now = g_ad.desc.AdapterLuid;
+      if (now.LowPart != was.LowPart || now.HighPart != was.HighPart) {
+        if (KmtOpen(now)) g_gpuSource = 1;
+        Log("perf: GPU statistics moved to DCS's adapter (LUID %08lx:%08lx -> %08lx:%08lx)",
+            static_cast<unsigned long>(was.HighPart), was.LowPart, static_cast<unsigned long>(now.HighPart),
+            now.LowPart);
+      }
+      LogGpuEnv();  // the gpu line again, now naming DCS's device
     }
   }
   SampleSecond(t);

@@ -61,27 +61,46 @@ void __fastcall HookReset(void* heap) {
 
 std::atomic<int> g_state{0};
 
+// State: 0 not installed (also "not yet": a module still missing, retried by the Apply paths and the recorders'
+// once-a-second retry), 2 installing (guard against a concurrent install), 1 installed, -1 a real mismatch (an
+// export or an import slot missing in a loaded module), latched for the session.
 bool Install() {
-  if (g_state.load() != 0) return g_state.load() > 0;
-  g_state = -1;
+  int s = g_state.load();
+  if (s != 0) return s == 1;
+  constexpr const char* kGet = "?quick_get_memory@?$TFrameMemoryHeap@$00@@QEAAPEAX_K@Z";
+  constexpr const char* kReset = "?reset_memory@?$TFrameMemoryHeap@$00@@QEAAXXZ";
+  const wchar_t* resetUsers[] = {L"Scene.dll", L"GraphicsVista.dll", L"Visualizer.dll"};
+  // Every precondition first, nothing hooked: a module not loaded yet leaves the state at 0.
   auto* ed = GetModuleHandleW(L"edCore.dll");
-  if (!ed) return false;
-  auto get = reinterpret_cast<GetFn>(GetProcAddress(ed, "?quick_get_memory@?$TFrameMemoryHeap@$00@@QEAAPEAX_K@Z"));
-  auto reset = reinterpret_cast<ResetFn>(GetProcAddress(ed, "?reset_memory@?$TFrameMemoryHeap@$00@@QEAAXXZ"));
-  if (!get || !reset) return false;
+  HMODULE users[3] = {};
+  for (int i = 0; i < 3; ++i) users[i] = GetModuleHandleW(resetUsers[i]);
+  if (!ed || !users[0] || !users[1] || !users[2]) return false;
+  if (!g_state.compare_exchange_strong(s, 2)) return s == 1;
+  auto get = reinterpret_cast<GetFn>(GetProcAddress(ed, kGet));
+  auto reset = reinterpret_cast<ResetFn>(GetProcAddress(ed, kReset));
+  void** resetSlots[3] = {};
+  for (int i = 0; i < 3; ++i) resetSlots[i] = timercache::FindImport(users[i], "edCore.dll", kReset);
+  if (!get || !reset || !resetSlots[0] || !resetSlots[1] || !resetSlots[2]) {
+    Log("frame heap: edCore.dll exports or a reset_memory import not found (get %d, reset %d, imports %d/%d/%d); "
+        "not installed",
+        get ? 1 : 0, reset ? 1 : 0, resetSlots[0] ? 1 : 0, resetSlots[1] ? 1 : 0, resetSlots[2] ? 1 : 0);
+    g_state = -1;
+    return false;
+  }
   g_orig = get;
   g_origReset = reset;
-  const wchar_t* resetUsers[] = {L"Scene.dll", L"GraphicsVista.dll", L"Visualizer.dll"};
   void* const resetHooks[] = {reinterpret_cast<void*>(&HookReset<0>), reinterpret_cast<void*>(&HookReset<1>),
                               reinterpret_cast<void*>(&HookReset<2>)};
   int resets = 0;
   for (int i = 0; i < 3; ++i) {
-    HMODULE m = GetModuleHandleW(resetUsers[i]);
-    void** slot = m ? timercache::FindImport(m, "edCore.dll", "?reset_memory@?$TFrameMemoryHeap@$00@@QEAAXXZ") : nullptr;
-    if (slot && HookSlot(slot, resetHooks[i], nullptr)) ++resets;
+    if (!HookSlot(resetSlots[i], resetHooks[i], nullptr)) break;
+    ++resets;
   }
   if (resets != 3) {
+    // All three or none: the slots hooked so far go back (the generation would miss the other resets).
+    for (int i = 0; i < resets; ++i) UnhookSlot(resetSlots[i], reinterpret_cast<void*>(reset));
     Log("frame heap: could not hook every reset_memory import (%d/3); not installed", resets);
+    g_state = -1;
     return false;
   }
   const wchar_t* getUsers[] = {L"NGModel.dll", L"Scene.dll", L"GraphicsVista.dll", L"GraphicsCore.dll", L"Visualizer.dll"};

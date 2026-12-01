@@ -62,25 +62,14 @@ DWORD WINAPI Updater(void*) {
   return 0;
 }
 
-// Finds the IAT slot of `dll!func` in `module`.
+// Finds the IAT slot of `dll!func` in `module` (nullptr: not imported). Through sigscan::ImportSlotRva, which checks
+// every pointer against the image and falls back to FirstThunk when OriginalFirstThunk is 0 (third-party images,
+// e.g. the Pimax PVR client in frame_start.h).
 void** FindImport(HMODULE module, const char* dll, const char* func) {
-  auto base = reinterpret_cast<uint8_t*>(module);
-  auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-  auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-  const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-  if (!dir.VirtualAddress) return nullptr;
-  for (auto imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); imp->Name; ++imp) {
-    if (_stricmp(reinterpret_cast<const char*>(base + imp->Name), dll) != 0) continue;
-    auto names = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + imp->OriginalFirstThunk);
-    auto slots = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + imp->FirstThunk);
-    for (; names->u1.AddressOfData; ++names, ++slots) {
-      if (IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal)) continue;
-      auto byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
-      if (strcmp(reinterpret_cast<const char*>(byName->Name), func) == 0)
-        return reinterpret_cast<void**>(&slots->u1.Function);
-    }
-  }
-  return nullptr;
+  auto* base = reinterpret_cast<uint8_t*>(module);
+  if (!base) return nullptr;
+  const uint32_t rva = sigscan::ImportSlotRva(base, dll, func);
+  return rva ? reinterpret_cast<void**>(base + rva) : nullptr;
 }
 
 // An install that started the updater and then could not patch the slot (review L6): the updater stops (it calls

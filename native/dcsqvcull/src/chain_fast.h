@@ -1625,7 +1625,11 @@ void Apply(uint32_t mask) {
     const uint32_t found = KindsWithPair() & mask;
     char b[200];
     if (active == static_cast<int>(mask)) {
-      Status("on");
+      // Without the live split filter the CSSetShader hook is re-armed only by the 1 s worker loop: the swap is
+      // almost never active (R34: about 3 of 560 dispatches per second), so "on" would mislead.
+      Status(sfilt::Live() ? "on"
+                           : "partial (re-armed once per second only: [D3D] SplitFilter off or left stock by "
+                             "ProxyGuard)");
     } else if (g_identDone && !g_identOn.load()) {  // the bind-time identification is over: what it found stays
       if (!found)
         snprintf(b, sizeof(b), "off (unknown build: DCS's terrain compute kernels were not identified; they run stock)");

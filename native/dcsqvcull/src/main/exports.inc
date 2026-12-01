@@ -170,13 +170,32 @@ extern "C" __declspec(dllexport) void DcsQvPayload_AudioState(double canopy, int
 // slot but not yet the matching get/alloc slot, a reset no longer bumps the
 // old generation, and the old hook served a pre-reset slab that the original
 // then handed out again (two objects at one address).
+// The stock collect-thread limit back into DCSScene (a fault, e.g. the scene gone at DCS's exit, is contained).
+void SehRestoreThreadsMax(void* scene, uint32_t v) {
+  __try {
+    *reinterpret_cast<volatile uint32_t*>(static_cast<uint8_t*>(scene) + kSceneCollectThreadsMax) = v;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+
 void PassThroughAfterStop() {
   timercache::g_on = false;  // until the new payload re-patches, pass through
+  // The task-queue clock's stub stays patched in edCore: its flag off, so it falls through to the real ED_get_time
+  // (this payload's cached time stops with its updater). A next payload with TaskQueueClock=1 finds the stub and
+  // sets the flag again (edtime.h Install, reuse path).
+  edtime::SetOn(false);
   g_frameHeapOn = false;
   g_allocSlabsOn = false;
   // R63: our reset hook may still run until the next payload repoints the slot: from its next reset it puts the
   // stock page size back and returns the retired pages (shared list) instead of retiring more.
   bigpages::g_wanted = false;
+  // Partition boost: our collect hook stays patched until the next payload repoints the slot, and takes its
+  // "boost off" branch from now on; DCS's stock collect-thread limit goes back now, so the next payload records
+  // the stock value as DCS's default (not our boosted 8 or a CollectThreadsMax override).
+  g_partitionBoost = false;
+  const uint32_t def = g_defaultThreadsMax.load();
+  if (void* scene = g_scene.load(); scene && g_sceneLayout.load() == 1 && def >= 1 && def <= 32)
+    SehRestoreThreadsMax(scene, def);
 }
 
 extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {

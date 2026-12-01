@@ -644,7 +644,7 @@ void IgnoreDriver() {
   Check(off0 == 13 && r5 == 0, "R122 IgnoreDriverPreset then key 0: the driver's M restored explicitly, the filter passes");
   // A new payload generation keeps that knowledge (process environment).
   NewGeneration();
-  SetEnvironmentVariableW(kHiddenEnv, L"1");
+  PublishHiddenEnv();  // the pid-tagged value (an inherited or global "1" no longer counts)
   g_drsState = 1;
   g_drs.state = 1, g_drs.appPresetSet = true, g_drs.appPreset = 13;
   g_testCreateTarget = fakeCreate;

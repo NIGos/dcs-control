@@ -150,13 +150,15 @@ bool PatchSite(uint8_t* site, const uint8_t* bytes) {
 
 bool Install(double tscHz, int timeoutUs) {
   if (g_state.load() != 0) return g_state.load() > 0;
+  // Not yet (Visualizer.dll not loaded, the TSC not calibrated): g_state stays 0, retried by the next Apply. Only a
+  // real mismatch below latches -1 for the session.
+  auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
+  if (!base || !(tscHz > 0)) return false;
   g_state = -1;
   if (!HasMonitorx()) {
     Log("pacer: CPU has no MONITORX/MWAITX; skipped");
     return false;
   }
-  auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Visualizer.dll"));
-  if (!base) return false;
   uint8_t* site = nullptr;
   uint32_t siteRva = 0;
   uint8_t cur[8];

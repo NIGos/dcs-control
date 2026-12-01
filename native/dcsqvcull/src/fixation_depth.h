@@ -6950,6 +6950,13 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
     fdexport::g_releaseReq = false;
     fdexport::g_releaseDone = true;
   }
+  // The DLSS masks after a latched repair / injection fault (dlss_masks.h g_lmReleaseReq): outside a mask pass only.
+  if (::dmask::g_lmReleaseReq.load(std::memory_order_acquire) && !g_lmPass && !g_lmArmOwn &&
+      !::dmask::g_lmOn.load(std::memory_order_relaxed)) {
+    LightMaskRelease();
+    ::dmask::g_lmReleaseReq.store(false, std::memory_order_release);
+    Log("dlss repair: mask textures released (the repair or its injection is off for this session)");
+  }
   if (g_traceLeft.load(std::memory_order_relaxed) > 0 && depth <= 1) TraceStep(pass, begin, depth);
   if (depth == 0 && ckipd::Active()) ckipd::Poll();  // BoostOut / GazeOut records
   OnBoundaryInner(pass, begin);
@@ -7190,9 +7197,8 @@ void Uninstall(bool keepExports = true) {
   }
   // Slots never mapped: nothing outstanding on our side (queries and copies
   // complete on their own). Unmap is never pending: we unmap at once.
-  if (g_cmp.rtv) g_cmp.rtv->Release();
-  g_cmp = Cmp{};
-  g_cmpPassView = -1;
+  // g_cmp (DCS's RTV AddRef'd by DrawPre, released by DrawPost's CmpFinish) goes only after the draw hooks drained
+  // (below): released here, a draw between DrawPre and DrawPost used and released it again.
   g_trOpen = false;
   g_hdrArmOwn = false;
   // R58: g_cpDrawView (the tone-map draw in flight) is cleared only after the hooks drained below: cleared here, a
@@ -7206,7 +7212,16 @@ void Uninstall(bool keepExports = true) {
   // entered later only forwards. Then our entries go (draw entries too).
   g_rearmOk = false;
   for (int i = 0; i < 200 && g_hookBusy.load(); ++i) Sleep(1);
-  if (g_hookBusy.load()) Log("fixation depth: a context hook was still running at the uninstall (200 ms)");
+  if (g_hookBusy.load()) {
+    // Extended (bounded) wait; still busy after it: the objects a context hook can touch are kept (a leak, never a
+    // use after free), as dlss_views.h Stop does.
+    Log("fixation depth: a context hook was still running at the uninstall (200 ms); waiting up to 2 s");
+    for (int i = 0; i < 1800 && g_hookBusy.load(); ++i) Sleep(1);
+  }
+  const bool drained = g_hookBusy.load() == 0;
+  if (!drained)
+    Log("fixation depth: a context hook still running at the uninstall: its objects kept (a leak, never a use after "
+        "free)");
   g_cpDrawView = -1;  // R58: after the drain (see above)
   g_cpAct = 0;
   g_stTmView = -1;  // R94
@@ -7215,20 +7230,27 @@ void Uninstall(bool keepExports = true) {
   g_etrArmOwn = false;  // the effects trace
   DisarmOm();  // a pass that began before the callback went out (draw entries too)
   g_rearmOk = true;  // nothing of ours is armed now (g_armTable null): a re-arm needs a new arm first
-  if (g_tinyCb) g_tinyCb->Release();
-  g_tinyCb = nullptr;
+  // After the drain and DisarmOm: no DrawPre / DrawPost between them any more (drained), else dropped unreleased.
+  if (g_cmp.rtv && drained) g_cmp.rtv->Release();
+  g_cmp = Cmp{};
+  g_cmpPassView = -1;
+  // Not drained: the pointers below are dropped without a Release (the hook may still use them).
+  auto drop = [drained](auto*& p) {
+    if (p && drained) p->Release();
+    p = nullptr;
+  };
+  drop(g_tinyCb);
   g_tinyDev = nullptr;
   g_usNormal = g_us1Normal = nullptr;
+  if (!drained)
+    for (HdrSrc& h : g_hdr) h.res = nullptr;  // HdrRelease below then releases nothing
   HdrRelease();
   g_overlayArm = false;
-  if (g_passDsv) g_passDsv->Release();
-  g_passDsv = nullptr;
+  drop(g_passDsv);
   cmask::Uninstall(keepExports);  // R65: after the callback drained: the block inactive; R85: the shared set held or released
   fdexport::DropFrameModule();  // R91: a frame's Quad Views module reference whose frame end did not come
-  if (g_passMv) g_passMv->Release();  // R70: the MV targets of DCS held for the motion export
-  g_passMv = nullptr;
-  if (g_runMv) g_runMv->Release();
-  g_runMv = nullptr;
+  drop(g_passMv);  // R70: the MV targets of DCS held for the motion export
+  drop(g_runMv);
   g_maskWith = false;
   g_depthWith = false;
   g_motionWith = false;
@@ -7240,6 +7262,20 @@ void Uninstall(bool keepExports = true) {
   for (auto& fr : g_lmFrame) fr = ~0ull;
   EffectsTraceCloseClass();  // the effects trace: its open class's target reference
   g_etrPass = false;
+  if (!drained) {  // the light / alpha / glass masks, their views, blend states and pixel shader kept (see above)
+    AcquireSRWLockExclusive(&::dmask::g_lmLock);
+    for (int v = 0; v < 4; ++v) {
+      g_lmSrv[v] = nullptr, g_lmRtv[v] = nullptr, g_lmTex[v] = nullptr;
+      g_pmSrv[v] = nullptr, g_pmRtv[v] = nullptr, g_pmTex[v] = nullptr;
+      g_gmSrv[v] = nullptr, g_gmRtv[v] = nullptr, g_gmTex[v] = nullptr;
+    }
+    ReleaseSRWLockExclusive(&::dmask::g_lmLock);
+    for (auto*& b : g_pmBlend) b = nullptr;
+    g_gmBlend = nullptr;
+    g_lmPs = nullptr;
+    g_lmBlend = nullptr;
+    g_lmSaved = LmSaved{};
+  }
   LightMaskRelease();
   symtr::Reset();  // R94: its copies and the targets it holds (before the device reference goes)
   ReleaseD3D();

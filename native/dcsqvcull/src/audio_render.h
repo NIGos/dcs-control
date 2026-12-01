@@ -738,6 +738,9 @@ struct Binding {
   Rs rs[audv::kSlots];
   std::atomic<int64_t> lastUseQpc{0};
   std::atomic<bool> retired{false};
+  // Control thread only: after the retirement, no wrapper call was in flight at some moment (g_inflight == 0), so
+  // no real-time call still holds this binding (each wrapper counts itself before it loads g_binding).
+  bool retireSeen = false;
   // budget (render thread only)
   uint32_t secBlocks = 0, secOver = 0, secHalf = 0;
   int64_t secStart = 0;

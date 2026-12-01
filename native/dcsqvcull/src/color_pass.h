@@ -1371,15 +1371,16 @@ inline void ResetLogStep(ID3D11DeviceContext* c, Objects* o) {
 }
 
 // Saves the CS state we touch, runs `fn`, restores it.
-// (R50: CS t0-t1, u0-u2, b0-b2, s0: the glare chain uses them all.)
+// (CS t0-t2, u0-u2, b0-b2, s0: the superset of the glare chain (R50: t0-t1, u0-u2, b0-b2, s0) and the GazeDof prep
+// (R51: t0-t2, u0-u1, b0).)
 template <class F>
 inline void WithCs(ID3D11DeviceContext* c, F fn) {
   ID3D11ComputeShader* cs = nullptr;
   ID3D11ClassInstance* inst[8] = {};
   UINT ni = 8;
   c->CSGetShader(&cs, inst, &ni);
-  ID3D11ShaderResourceView* srv[2] = {};
-  c->CSGetShaderResources(0, 2, srv);
+  ID3D11ShaderResourceView* srv[3] = {};
+  c->CSGetShaderResources(0, 3, srv);
   ID3D11UnorderedAccessView* uav[3] = {};
   c->CSGetUnorderedAccessViews(0, 3, uav);
   ID3D11Buffer* cb[3] = {};
@@ -1388,7 +1389,7 @@ inline void WithCs(ID3D11DeviceContext* c, F fn) {
   c->CSGetSamplers(0, 1, &smp);
   fn();
   c->CSSetShader(cs, ni ? inst : nullptr, ni);
-  c->CSSetShaderResources(0, 2, srv);
+  c->CSSetShaderResources(0, 3, srv);
   const UINT keep[3] = {static_cast<UINT>(-1), static_cast<UINT>(-1), static_cast<UINT>(-1)};
   c->CSSetUnorderedAccessViews(0, 3, uav, keep);
   c->CSSetConstantBuffers(0, 3, cb);
@@ -1699,37 +1700,17 @@ inline bool FxViewPre(ID3D11DeviceContext* c, int v, Objects* o, const Bound& b)
     }
   }
   if (cb.dofOn > 0) {
-    ID3D11ComputeShader* cs = nullptr;
-    ID3D11ClassInstance* inst[8] = {};
-    UINT ni = 8;
-    c->CSGetShader(&cs, inst, &ni);
-    ID3D11ShaderResourceView* srv[3] = {};
-    c->CSGetShaderResources(0, 3, srv);
-    ID3D11UnorderedAccessView* uav[2] = {};
-    c->CSGetUnorderedAccessViews(0, 2, uav);
-    ID3D11Buffer* cb0 = nullptr;
-    c->CSGetConstantBuffers(0, 1, &cb0);
-    ID3D11ShaderResourceView* ns[3] = {b.srv[0], g_fxView[v].depth, o->stateSrv};
-    ID3D11UnorderedAccessView* nu[2] = {o->prepUav, o->tileUav};
-    const UINT keep[2] = {static_cast<UINT>(-1), static_cast<UINT>(-1)};
-    c->CSSetShader(o->prep, nullptr, 0);
-    c->CSSetShaderResources(0, 3, ns);
-    c->CSSetUnorderedAccessViews(0, 2, nu, keep);
-    c->CSSetConstantBuffers(0, 1, &o->fxCb);
-    c->Dispatch(static_cast<UINT>(cb.tilesX), static_cast<UINT>(cb.tilesY), 1);
-    g_fxPrep++;
-    c->CSSetShader(cs, ni ? inst : nullptr, ni);
-    c->CSSetShaderResources(0, 3, srv);
-    c->CSSetUnorderedAccessViews(0, 2, uav, keep);
-    c->CSSetConstantBuffers(0, 1, &cb0);
-    if (cs) cs->Release();
-    for (UINT i = 0; i < ni && i < 8; ++i)
-      if (inst[i]) inst[i]->Release();
-    for (auto* s : srv)
-      if (s) s->Release();
-    for (auto* u : uav)
-      if (u) u->Release();
-    if (cb0) cb0->Release();
+    WithCs(c, [&] {  // the CS state saved and restored by WithCs (its superset covers t0-t2, u0-u1, b0)
+      ID3D11ShaderResourceView* ns[3] = {b.srv[0], g_fxView[v].depth, o->stateSrv};
+      ID3D11UnorderedAccessView* nu[2] = {o->prepUav, o->tileUav};
+      const UINT keep[2] = {static_cast<UINT>(-1), static_cast<UINT>(-1)};
+      c->CSSetShader(o->prep, nullptr, 0);
+      c->CSSetShaderResources(0, 3, ns);
+      c->CSSetUnorderedAccessViews(0, 2, nu, keep);
+      c->CSSetConstantBuffers(0, 1, &o->fxCb);
+      c->Dispatch(static_cast<UINT>(cb.tilesX), static_cast<UINT>(cb.tilesY), 1);
+      g_fxPrep++;
+    });
   }
   c->PSGetShaderResources(vrfx::kPsFxSrvSlot, 3, f.oldSrv);
   c->PSGetConstantBuffers(vrfx::kPsFxCbSlot, 1, &f.oldCb);

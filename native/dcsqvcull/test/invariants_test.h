@@ -755,7 +755,7 @@ void Run() {
     };
     const std::string load = ReadText(SrcDir() + L"main\\config_load.inc"),
                       engine = ReadText(SrcDir() + L"main\\engine.inc"), worker = ReadText(SrcDir() + L"main\\worker.inc");
-    const bool order = before(load, "void LoadConfig(bool initial) {", "ApplyTimerConfig();", "ApplyTaskClock();") &&
+    const bool order = before(load, "void ApplyLoadedConfig(const Config& c) {", "ApplyTimerConfig();", "ApplyTaskClock();") &&
                        before(engine, "void SetEngineOff(bool off) {", "ApplyTimerConfig();", "ApplyTaskClock();") &&
                        before(worker, "DWORD WINAPI WorkerThread(void*) {", "ApplyTimerConfig(true);", "ApplyTaskClock();");
     printf("     (#47: no consumer %d still none %d not before start %d live install %d once %d order %d)\n", noConsumer,
@@ -763,7 +763,7 @@ void Run() {
     Check(noConsumer && stillNone && notBeforeStart && liveInstall && once,
           "timer cache (#47): not installed without a consumer; a consumer switched on after the start installs it "
           "once (the deferred live install), never from a config read before the start installs");
-    Check(order, "timer cache (#47): ApplyTimerConfig runs before ApplyTaskClock in LoadConfig, SetEngineOff and the "
+    Check(order, "timer cache (#47): ApplyTimerConfig runs before ApplyTaskClock in LoadConfig's apply, SetEngineOff and the "
                  "worker's start installs");
   }
   {

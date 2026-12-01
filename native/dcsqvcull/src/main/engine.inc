@@ -120,7 +120,8 @@ uint64_t ComputeStatus() {
       {g_texDedupeOn.load() && texbind::g_attached.load(), g_cfg.texDedupe && !texbind::g_orig && dx11,
        g_cfg.texDedupe},
       {g_cbSkipOn.load() && cbskip::g_attached.load(), g_cfg.cbSkip && !cbskip::g_orig && dx11, g_cfg.cbSkip},
-      {g_costWeightsOn.load() && partw::g_orig, g_cfg.costWeights && !partw::g_orig, g_cfg.costWeights},
+      {g_costWeightsOn.load() && partw::g_orig && !partw::g_faulted.load(),
+       (g_cfg.costWeights && !partw::g_orig) || partw::g_faulted.load(), g_cfg.costWeights},
       {g_partitionBoost.load() && g_sceneLayout.load() == 1 && threadsDef >= 1 && threadsDef <= 32,
        threadsDef > 32 || g_sceneLayout.load() < 0, g_cfg.partitionBoost},
       {shadowinst::g_on.load() && shadowinst::g_state.load() == 1, shadowinst::g_state.load() == -1,
@@ -139,6 +140,13 @@ uint64_t ComputeStatus() {
   };
   static_assert(sizeof(f) / sizeof(f[0]) == sizeof(g_featLast) / sizeof(g_featLast[0]), "features line: 18 entries");
   memcpy(g_featLast, f, sizeof(f));
+  // Engine latched off for the session (worker.inc: the collect hook is missing or the worker died): every
+  // configured feature is reported latched, none active.
+  if (g_collectMissing.load()) {
+    qvstatus::Feature g[sizeof(f) / sizeof(f[0])];
+    for (size_t i = 0; i < sizeof(f) / sizeof(f[0]); ++i) g[i] = {false, f[i].configured, f[i].configured};
+    return qvstatus::Compose(g, sizeof(g) / sizeof(g[0]), true, true);
+  }
   const uint64_t w = qvstatus::Compose(f, sizeof(f) / sizeof(f[0]), true, g_engineOff.load());
   return qvstatus::WithWarmProgress(
       qvstatus::WithExtras(w, g_warming.load(), static_cast<uint32_t>(g_govStage.load()),
@@ -215,6 +223,11 @@ void ColorTick() {
 
 bool ToggleEngine() {
   if (g_perceptionOnly.load() || g_benchRunningFlag.load()) return false;
+  if (g_collectMissing.load()) {  // latched off for the session (worker.inc): the collect hook is not installed
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true)) Log("hotkey: engine optimizations stay OFF (latched off for this session, see above)");
+    return false;
+  }
   bool off = !g_engineOff.load();
   const uint64_t w0 = qvpatch::g_writes.load(), h0 = qvpatch::g_heldUsTotal.load();
   qvpatch::g_heldUsMax = 0;

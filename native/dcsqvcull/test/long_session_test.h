@@ -532,6 +532,8 @@ void CostWeights() {
   g_targets[0].getter = &FakeWeight;
   g_sceneLo = nullptr;
   g_sceneHi = reinterpret_cast<uint8_t*>(~uintptr_t{0});
+  const bool on0 = g_on.load();
+  g_on = true;  // CostWeights on: off, Hook and Getter pass straight through (no measure)
   for (Slot& s : g_table) {
     s.obj.store(nullptr);
     s.cost.store(0);
@@ -597,6 +599,7 @@ void CostWeights() {
 #endif
   g_targets[0].collect = c0;
   g_targets[0].getter = g0;
+  g_on = on0;  // [Scene] CostWeights as before the test
   g_sceneLo = lo0;
   g_sceneHi = hi0;
   g_scale = 0.f;

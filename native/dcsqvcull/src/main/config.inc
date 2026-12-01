@@ -411,6 +411,14 @@ void ApplyR90Config();  // R90: PatchMode, [Log] Async (main.cpp, after patch_th
 std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_debugHole{false};
 std::atomic<bool> g_faulted{false};
+// The collect hook could not be installed outside PerceptionOnly (Scene.dll missing after 5 min, exports renamed,
+// vtable slot moved, VirtualProtect failure), or the worker thread died on a contained fault: the engine is latched
+// off for the session (the kill switch, an ini engine key and the worker's ticks never turn it back on); the rest of
+// the payload keeps running (worker.inc).
+std::atomic<bool> g_collectMissing{false};
+// Set while an ini reload's Apply chain was skipped because a benchmark / suite ran (config_load.inc): applied once
+// by the worker's 1 s config tick after the benchmark ends.
+std::atomic<bool> g_applyPending{false};
 FILETIME g_iniTime{};
 std::atomic<bool> g_benchRunningFlag{false};
 std::atomic<bool> g_partitionBoost{false};  // see HookCollect

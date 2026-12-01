@@ -134,13 +134,21 @@ std::atomic<ID3D11ComputeShader*> g_stock[kKinds][kMaxStock];  // DCS's identifi
 std::atomic<int> g_nStock[kKinds];
 std::atomic<ID3D11ComputeShader*> g_grassVar{nullptr};  // on DCS's device
 std::vector<uint8_t> g_grassCode;
+// Clear variants by object count N (compiled per N, bit-identical to DCS's). Each slot holds an immutable record,
+// published whole (one pointer, so the render thread never pairs one N with another's shader). A full table
+// replaces the slot whose N went unhit longest; the replaced record (and its shader) is retired, released only at
+// Shutdown (a few tiny shaders per map change, never a release under the render thread). cs null: compiled or
+// tested badly, that N stays stock (not compiled again).
 struct ClearVar {
   UINT n = 0;
   ID3D11ComputeShader* cs = nullptr;
 };
 constexpr int kMaxClear = 8;
-ClearVar g_clear[kMaxClear];
-std::atomic<int> g_nClear{0};
+std::atomic<ClearVar*> g_clear[kMaxClear] = {};
+std::atomic<ULONGLONG> g_clearHit[kMaxClear] = {};  // GetTickCount64 of the slot's last use (render thread)
+std::vector<ClearVar*> g_clearRetired;              // worker only; released at Shutdown
+std::atomic<int> g_nClear{0};                       // slots in use
+std::atomic<uint64_t> g_clearReplaced{0};           // table full: an unhit slot replaced
 std::atomic<UINT> g_wantN{0};
 std::atomic<uint64_t> g_subs[kKinds], g_rearms{0}, g_probed{0};
 std::atomic<uint64_t> g_viaChainProbe{0};  // dispatches seen through chain_fast.h's identification probe
@@ -175,11 +183,20 @@ inline int KindOf(ID3D11ComputeShader* s) {
   }
   return -1;
 }
-inline ID3D11ComputeShader* ClearVariant(UINT n) {
-  const int c = g_nClear.load(std::memory_order_acquire);
-  for (int i = 0; i < c; ++i)
-    if (g_clear[i].n == n) return g_clear[i].cs;
+// The record for N (nullptr: not compiled yet); notes the slot's use.
+inline const ClearVar* ClearEntry(UINT n) {
+  for (int i = 0; i < kMaxClear; ++i) {
+    const ClearVar* e = g_clear[i].load(std::memory_order_acquire);
+    if (e && e->n == n) {
+      g_clearHit[i].store(GetTickCount64(), std::memory_order_relaxed);
+      return e;
+    }
+  }
   return nullptr;
+}
+inline ID3D11ComputeShader* ClearVariant(UINT n) {
+  const ClearVar* e = ClearEntry(n);
+  return e ? e->cs : nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -679,7 +696,29 @@ bool ClearSelfTest(ID3D11Device* d, ID3D11DeviceContext* c, const std::vector<ui
 }
 void PrepareClear() {
   const UINT n = g_wantN.exchange(0);
-  if (!n || ClearVariant(n) || g_nClear.load() >= kMaxClear || !chainfast::g_dcsDev) return;
+  if (!n || ClearEntry(n) || !chainfast::g_dcsDev) return;
+  // The slot this N goes to: a free one, else the one unhit longest (a full table no longer leaves every new N
+  // stock for the rest of the session).
+  int slot = -1;
+  for (int i = 0; i < kMaxClear && slot < 0; ++i)
+    if (!g_clear[i].load(std::memory_order_acquire)) slot = i;
+  if (slot < 0) {
+    slot = 0;
+    for (int i = 1; i < kMaxClear; ++i)
+      if (g_clearHit[i].load(std::memory_order_relaxed) < g_clearHit[slot].load(std::memory_order_relaxed)) slot = i;
+  }
+  auto publish = [slot](UINT nn, ID3D11ComputeShader* cs) {
+    ClearVar* rec = new ClearVar{nn, cs};
+    g_clearHit[slot].store(GetTickCount64(), std::memory_order_relaxed);
+    if (ClearVar* old = g_clear[slot].exchange(rec, std::memory_order_acq_rel)) {
+      g_clearRetired.push_back(old);  // the render thread may still hold its shader this frame: released at Shutdown
+      const uint64_t r = g_clearReplaced.fetch_add(1, std::memory_order_relaxed) + 1;
+      Log("shader fast: clear table full: the variant for %u groups (unused longest) replaced by %u (%llu replaced)",
+          old->n, nn, static_cast<unsigned long long>(r));
+    } else {
+      g_nClear.fetch_add(1, std::memory_order_release);
+    }
+  };
   std::vector<uint8_t> code;
   const std::string src = ClearSrc(n);
   bool ok = chainfast::Compile(src.c_str(), "qv_sf_clear", code, &g_err);
@@ -693,16 +732,10 @@ void PrepareClear() {
   if (!ok) {
     Log("shader fast: clear variant for %u groups not usable (that clear stays stock)", n);
     if (v) v->Release();
-    ClearVar& e = g_clear[g_nClear.load()];
-    e.n = n;
-    e.cs = nullptr;  // remembered as failed: ClearVariant returns null, no retry
-    g_nClear.fetch_add(1, std::memory_order_release);
+    publish(n, nullptr);  // remembered as failed: ClearVariant returns null, no retry
     return;
   }
-  ClearVar& e = g_clear[g_nClear.load()];
-  e.n = n;
-  e.cs = v;
-  g_nClear.fetch_add(1, std::memory_order_release);
+  publish(n, v);
   Log("shader fast: clear variant for %u groups ready (%u groups of 64, self test against the CPU reference "
       "passed)",
       n, (n + 63) / 64);
@@ -926,9 +959,10 @@ bool TryDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z, DispFn next) {
     gx = kGrassRows;
   } else {
     if (y != 1 || z != 1 || x < kClearMin) return false;
-    var = ClearVariant(x);
+    const ClearVar* e = ClearEntry(x);
+    var = e ? e->cs : nullptr;
     if (!var) {
-      g_wantN.store(x, std::memory_order_relaxed);
+      if (!e) g_wantN.store(x, std::memory_order_relaxed);  // not compiled yet (a failed N stays stock)
       return false;
     }
     gx = (x + 63) / 64;
@@ -1051,7 +1085,9 @@ void Apply(uint32_t mask) {
   const uint32_t found = g_found.load() & mask;
   char b[200];
   if (act == static_cast<int>(mask)) {
-    Status("on");
+    // Without the live split filter the hooks are re-armed only by the 1 s worker loop (chain_fast.h, R34).
+    Status(sfilt::Live() ? "on"
+                         : "partial (re-armed once per second only: [D3D] SplitFilter off or left stock by ProxyGuard)");
   } else if (g_identDone && !g_identOn.load()) {  // the identification window is over: what it found stays
     if (!found)
       snprintf(b, sizeof(b), "off (unknown build: DCS's grass and clear kernels were not identified; they run stock)");
@@ -1135,8 +1171,16 @@ void Shutdown() {
     g_nStock[k] = 0;
   }
   if (ID3D11ComputeShader* v = g_grassVar.exchange(nullptr)) v->Release();
-  for (int i = 0; i < g_nClear.load(); ++i)
-    if (g_clear[i].cs) g_clear[i].cs->Release(), g_clear[i].cs = nullptr;
+  for (int i = 0; i < kMaxClear; ++i)
+    if (ClearVar* e = g_clear[i].exchange(nullptr)) {
+      if (e->cs) e->cs->Release();
+      delete e;
+    }
+  for (ClearVar* e : g_clearRetired) {
+    if (e->cs) e->cs->Release();
+    delete e;
+  }
+  g_clearRetired.clear();
   g_nClear = 0;
   if (FpJob* j = g_fpJob.exchange(nullptr)) {
     j->ReleaseGpu();

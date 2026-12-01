@@ -26,6 +26,10 @@ struct LightMask {
 inline LightMask g_lm[4];
 inline std::atomic<bool> g_lmOn{false};  // the masks are drawn now (EdgeRepair and its injection running, the key on)
 inline std::atomic<bool> g_lmCfg{false};  // the masks are configured (the same without the faults): fixation depth installs for it
+// A latched repair / injection fault with the masks still configured (dlss_views.h Tick): fixation depth stays
+// installed, its mask textures are released on the render thread at the next boundary outside a mask pass
+// (fixation_depth.h OnBoundaryBody), recreated lazily if the masks come back.
+inline std::atomic<bool> g_lmReleaseReq{false};
 // The DLSS hook AddRefs a mask's views under the shared lock; fixation_depth.h's LightMaskRelease (config thread) nulls
 // and releases them under the exclusive one, so an evaluation never binds a view that was just destroyed.
 inline SRWLOCK g_lmLock = SRWLOCK_INIT;

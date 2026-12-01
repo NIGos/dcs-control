@@ -6,6 +6,7 @@ std::vector<inidiff::Change> g_lastIniChanges;
 bool g_lastIniEngineChange = false;
 std::atomic<uint64_t> g_iniReloads{0};  // non-initial reloads (tests)
 void ArmReloadFrameTimes(const std::string& when, const std::vector<inidiff::Change>& changes);
+void ApplyLoadedConfig(const Config& c);
 
 std::string LocalTimeText() {
   SYSTEMTIME st;
@@ -714,7 +715,10 @@ void LoadConfig(bool initial) {
   }
   // R142: only an engine key's new value turns the kill switch back ON (before: any new mtime did, so DCS Control's
   // Live write of a colour key re-enabled the optimizations the pilot had switched off in flight).
-  if (!initial && engineKeyChanged && g_engineOff.exchange(false)) {
+  // The collect hook missing (worker.inc: g_collectMissing): latched off for the session, no key turns it back on.
+  if (!initial && engineKeyChanged && g_collectMissing.load()) {
+    Log("hotkey: engine optimizations stay OFF (latched off for this session: the collect hook is not installed)");
+  } else if (!initial && engineKeyChanged && g_engineOff.exchange(false)) {
     OnEngineSwitch();
     std::string keys;
     for (const inidiff::Change& ch : g_lastIniChanges)
@@ -723,7 +727,19 @@ void LoadConfig(bool initial) {
   } else if (!initial && reloadChanged && g_engineOff.load()) {
     Log("hotkey: engine optimizations stay OFF (the ini reload changed no engine key)");
   }
-  if (g_benchRunningFlag.load()) return;  // the benchmark owns the toggle while it runs
+  // The benchmark owns the toggle while it runs: the Apply chain is held and run once by the worker's config tick
+  // after the benchmark ends (g_applyPending), so a change made during a suite is not lost.
+  if (g_benchRunningFlag.load()) {
+    g_applyPending = true;
+    return;
+  }
+  g_applyPending = false;
+  ApplyLoadedConfig(c);
+}
+
+// The Apply chain of an ini (re)load outside PerceptionOnly: every engine flag and Apply* from the configuration and
+// the kill switch. LoadConfig's tail, and the worker's held apply after a benchmark (g_applyPending).
+void ApplyLoadedConfig(const Config& c) {
   ApplyDiagnostics(c.diagnostics);  // R144: a live 0 -> 1 installs the measurement hooks (not an engine key)
   g_enabled = c.enabled;
   g_debugHole = c.debugHole;
