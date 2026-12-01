@@ -1,7 +1,8 @@
 #Requires -Version 7
 # Checks the files of this version that get published, without starting anything. scripts/test-release.ps1 runs it last.
-#   - Neither archive (the release ZIP, and the sources ZIP when there is one) holds a private key or the build
-#     machine's user profile path, in UTF-8 or UTF-16, in any file or in a ZIP inside it.
+#   - Neither archive (the release ZIP, and the sources ZIP when there is one) holds a private key, the build
+#     machine's user profile path, or a hit of the personal-data patterns (scripts/personal-data-patterns.ps1), in
+#     UTF-8 or UTF-16, in any file or in a ZIP inside it.
 #   - The setup is the setup program followed by exactly this release ZIP and the trailer it checks before unpacking.
 #   - The setup's and the ZIP's signatures verify with the public key the app embeds (src/DcsVr.Core/Updates.cs), as
 #     the updater checks them. An unsigned developer build passes with a warning; -Signed makes it fail.
@@ -31,15 +32,41 @@ foreach ($form in $userProfile, $userProfile.Replace('\', '/')) {
     $needles.Add(@{ Text = $latin1.GetString([Text.Encoding]::Unicode.GetBytes($form)); What = 'the build machine''s user profile path (UTF-16)'; Comparison = [StringComparison]::OrdinalIgnoreCase })
 }
 $needles.Add(@{ Text = 'PRIVATE' + ' KEY'; What = 'a private key'; Comparison = [StringComparison]::Ordinal })
+# The personal-data patterns of the pre-commit check (scripts/personal-data-patterns.ps1: e-mail, Steam ID, SteamLibrary
+# path, and the local file's user name, PC name and serials): files generated at build time never pass that hook.
+. (Join-Path $PSScriptRoot 'personal-data-patterns.ps1')
+$personal = Get-PersonalDataPatterns
+if (-not $personal.HasLocal) { Write-Warning "No local personal-data patterns ($($personal.LocalFile)): the published files are checked with the generic ones only." }
+$personalRegexes = [ordered]@{}
+foreach ($patternName in $personal.Patterns.Keys) {
+    $personalRegexes[$patternName] = [regex]::new($personal.Patterns[$patternName], [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled')
+}
+# An entry's path as the allow list names it: as it is, and without its archive's top folder (manager/, the release
+# folder), so a repository path in scripts/personal-data-allow.txt covers its copy in either archive.
+function Test-PersonalAllowed([string]$patternName, [string]$entryName) {
+    $inner = if ($entryName.Contains('/')) { $entryName.Substring($entryName.IndexOf('/') + 1) } else { $entryName }
+    (Test-PersonalDataAllowed $personal $patternName $entryName) -or (Test-PersonalDataAllowed $personal $patternName $inner)
+}
 function Read-Entry($entry) {
     $stream = $entry.Open()
     try { $buffer = [IO.MemoryStream]::new(); $stream.CopyTo($buffer); return ,$buffer.ToArray() } finally { $stream.Dispose() }
 }
-function Assert-Clean([string]$name, [byte[]]$bytes) {
+function Assert-Clean([string]$name, [byte[]]$bytes, [string]$entryName) {
     if ($bytes.Length -eq 0) { return }
     $text = $latin1.GetString($bytes)
     foreach ($needle in $needles) {
         if ($text.IndexOf([string]$needle.Text, [StringComparison]$needle.Comparison) -ge 0) { throw "$name holds $($needle.What)." }
+    }
+    # The patterns over the Latin-1 text, and over a UTF-16 reading when the bytes have NULs (UTF-16 text, binaries).
+    $texts = @($text); if ([Array]::IndexOf($bytes, [byte]0) -ge 0) { $texts += [Text.Encoding]::Unicode.GetString($bytes) }
+    if (-not $entryName) { $entryName = $name }
+    # Upstream trees in the sources ZIP are third parties' published sources: their authors' e-mail addresses are theirs
+    # to publish. Every other pattern still applies there.
+    $upstream = $entryName.StartsWith('upstream/', [StringComparison]::OrdinalIgnoreCase)
+    foreach ($patternName in $personalRegexes.Keys) {
+        if ($upstream -and $patternName -eq 'email') { continue }
+        if (Test-PersonalAllowed $patternName $entryName) { continue }
+        foreach ($candidate in $texts) { if ($personalRegexes[$patternName].IsMatch($candidate)) { throw "$name holds personal data ($patternName, scripts/personal-data-patterns.ps1). Remove it, or allow a false positive in scripts/personal-data-allow.txt." } }
     }
 }
 # Names that must not be in a published archive, whatever the bytes. $kind: 'release' or 'sources'.
@@ -61,11 +88,11 @@ function Test-Archive([string]$path, [string]$kind) {
             $bytes = Read-Entry $entry
             $name = (Split-Path -Leaf $path) + ': ' + $entry.FullName
             Assert-Distributable $name $entry.FullName $kind
-            Assert-Clean $name $bytes
+            Assert-Clean $name $bytes $entry.FullName
             $entries++
             if ($entry.FullName.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase)) {
                 $inner = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($bytes, $false), [IO.Compression.ZipArchiveMode]::Read)
-                try { foreach ($nested in $inner.Entries) { if (-not $nested.FullName.EndsWith('/')) { Assert-Distributable ($name + '/' + $nested.FullName) $nested.FullName $kind; Assert-Clean ($name + '/' + $nested.FullName) (Read-Entry $nested); $entries++ } } }
+                try { foreach ($nested in $inner.Entries) { if (-not $nested.FullName.EndsWith('/')) { Assert-Distributable ($name + '/' + $nested.FullName) $nested.FullName $kind; Assert-Clean ($name + '/' + $nested.FullName) (Read-Entry $nested) ($entry.FullName + '/' + $nested.FullName); $entries++ } } }
                 finally { $inner.Dispose() }
             }
         }

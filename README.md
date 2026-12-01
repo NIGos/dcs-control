@@ -25,7 +25,9 @@ Everything the app changes in DCS is backed up and comes back with one button, *
 
 ## What's new in 0.7
 
-**New in 0.7.4:** Remove edge trails clears the trail of copies behind canopy frames and aircraft at dusk and at night, with fixes for wing vapour, smoke and the cockpit glass; DLSS auto exposure; periphery preset M again. [Release notes](docs/RELEASE_NOTES.md#074-preview).
+**New in 0.7.4:** Remove edge trails clears the trail of copies behind canopy frames and aircraft at dusk and at night, with fixes for wing vapour, smoke and the cockpit glass; DLSS auto exposure; periphery preset M again; a renamed `nvngx_dlss.dll` is refused for DLSS 5 (#56), and fixes for Quad Views, frame generation and the engine module. [Release notes](docs/RELEASE_NOTES.md#074-preview).
+
+**New in 0.7.3:** **Launch in 2D**, **Configured vs ran** on Help & support, **Off near the ground** for Depth boost, and fixes, among them OpenXR layers for Windows user names with accents or other non-English letters. [Release notes](docs/RELEASE_NOTES.md#073-preview).
 
 **New in 0.7.2:** five optional CPU optimizations from Rolln-dev, clearer settings, and fixes for 3D audio and moved installations. [Release notes](docs/RELEASE_NOTES.md#072-preview).
 
@@ -62,7 +64,7 @@ Not on a Pimax or a Quest 3? Choose **Optimizations only**: DCS runs exactly as 
 **For Pimax headsets (Pimax Play, or SteamVR with Sboys), and a Quest 3 through Virtual Desktop**
 
 - **Quad Views (foveated rendering):** sharp where you look, lighter in the periphery, eye-tracked. It uses the focus area you set in Pimax Play, at the percentages Pimax Play shows (Horizontal FOV 25% = a sharp area 25% of the view wide). Keep Quad Views on in Pimax Play: the bundled Quad Views takes over from it for DCS. **Hide the focus edge** keeps the edge of the focus area quiet when your eyes move.
-- **DLSS 5 (DLSS-NR neural rendering)** on the focus area only, optionally just its central part to save GPU time, with an in-flight key to compare. **DLSS presets** choose the DLSS model for the focus area, and optionally a lighter one for the periphery (about 0.3 ms faster).
+- **DLSS 5 (DLSS-NR neural rendering)** on the focus area only, optionally just its central part to save GPU time, with an in-flight key to compare. **DLSS presets** choose the DLSS model for the focus area, and optionally another for the periphery (E or F lighter, M fewer trails but heavier). **Remove edge trails** clears the trail of copies behind canopy frames and aircraft at dusk and at night.
 - **Frame generation (OFXR):** DCS renders at the headset's refresh rate and frames are generated only while it falls behind (2× or 3×, picked automatically), so there is no added latency while DCS keeps up. **Sharp HUD** (experimental) keeps HUD symbols from smearing in generated frames; **Foveated frame generation** (experimental) halves the GPU time of generated frames.
 - **Perception** (experimental, off by default): Pupil shift, Depth boost, Far depth and Periphery stability, for more natural depth and steadier edges.
 - **Visual realism** (off by default): color fixes for DCS in VR, a correction for the Crystal Super's wide-gamut panels, night vision, light glare, eye-focus blur (experimental) and G vision loss, each for 0.04-0.18 ms of GPU time.

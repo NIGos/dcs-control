@@ -84,8 +84,10 @@ digest = hashlib.sha256(destination.read_bytes()).hexdigest()
 destination.with_suffix('.zip.sha256').write_text(digest + '\n', encoding='ascii')
 print(f'{destination}: {len(added)} source files, {destination.stat().st_size:,} bytes')
 
-# The sources ZIP is made after the release test, so the check of the published files runs again here, now with this
-# archive in it: no private key and no user profile path in it, and every tracked file as it is in this checkout.
+# Release order: build-release.ps1 -Sign, then this script, then test-release.ps1 -Publish (it records the hashes of
+# every published file, this archive included, for upload-release.ps1, which refuses a release without it). The check
+# of the published files runs here too, with this archive in it: no private key, no user profile path, no personal
+# data, and every tracked file as it is in this checkout.
 version = product_version()
 if all((destination.parent / name).exists() for name in (f'DcsControl-{version}-win-x64.zip', f'DcsControl-{version}-Setup.exe')):
     verified = subprocess.run(['pwsh', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(root / 'scripts/verify-release-archives.ps1')])

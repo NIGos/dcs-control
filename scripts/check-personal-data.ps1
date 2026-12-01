@@ -16,39 +16,12 @@
 param([switch]$All, [string[]]$Paths)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$patterns = [ordered]@{
-    # Any Windows user folder written as a path is fine (docs use %USERPROFILE%); an e-mail address is not.
-    'email'          = '\b[\w.+-]+@(gmail|outlook|hotmail|live|yahoo|icloud|proton)\.\w+\b'
-    'steam-library'  = '\b[A-Z]:[\\/]+SteamLibrary\b'
-    # Any Steam ID (SteamID64): Steam's API prints the pilot's into DCS's output, which the rig runs capture.
-    'steam-id'       = '(?<!\d)7656119\d{10}(?!\d)'
-}
-$allow = @()
-$allowFile = Join-Path $PSScriptRoot 'personal-data-allow.txt'
-if (Test-Path -LiteralPath $allowFile) {
-    $allow = @(Get-Content -LiteralPath $allowFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object {
-        $name, $glob = $_ -split '\s+', 2
-        [pscustomobject]@{ Name = $name; Glob = $glob.Replace('\', '/') }
-    })
-}
-$localFile = if ($env:DCSC_PERSONAL_PATTERNS) { $env:DCSC_PERSONAL_PATTERNS } else { Join-Path $env:USERPROFILE '.dcs-control\personal-data.txt' }
-if (Test-Path -LiteralPath $localFile) {
-    foreach ($line in Get-Content -LiteralPath $localFile) {
-        $line = $line.Trim(); if (-not $line -or $line.StartsWith('#')) { continue }
-        $kind, $name, $value = $line -split '\s+', 3
-        if (-not $value) { throw "personal-data patterns: bad line in the local file: $line" }
-        if ($kind -eq 'pattern') { $patterns[$name] = $value }
-        elseif ($kind -eq 'allow') { $allow += [pscustomobject]@{ Name = $name; Glob = $value.Replace('\', '/') } }
-        else { throw "personal-data patterns: unknown entry '$kind' in the local file (pattern or allow)" }
-    }
-}
-else { Write-Host "WARNING: no local personal-data patterns ($localFile): only the generic ones are checked." }
-# The checker and its allow list name only generic patterns; the local file is not in the repository.
-$allow += [pscustomobject]@{ Name = '*'; Glob = 'scripts/check-personal-data.ps1' }
-function Test-Allowed([string]$name, [string]$path) {
-    foreach ($entry in $allow) { if (($entry.Name -eq '*' -or $entry.Name -eq $name) -and $path -like $entry.Glob) { return $true } }
-    return $false
-}
+# The patterns and the allow list: scripts/personal-data-patterns.ps1 (verify-release-archives.ps1 reads the same).
+. (Join-Path $PSScriptRoot 'personal-data-patterns.ps1')
+$personal = Get-PersonalDataPatterns
+$patterns = $personal.Patterns
+if (-not $personal.HasLocal) { Write-Host "WARNING: no local personal-data patterns ($($personal.LocalFile)): only the generic ones are checked." }
+function Test-Allowed([string]$name, [string]$path) { Test-PersonalDataAllowed $personal $name $path }
 
 $mode = @('--cached')
 if ($Paths) {

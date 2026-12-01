@@ -327,6 +327,8 @@ try{
 # (when there is one) is this checkout.
 $archives=& (Join-Path $PSScriptRoot 'verify-release-archives.ps1') -Signed:$Publish
 if(-not $Publish -and $archives.signedFiles -lt 2){Write-Warning 'UNSIGNED PACKAGE: not for publishing. A release to publish is tested with -Publish, which refuses it.'}
+# A release to publish carries its corresponding source: made after the build, before this test (scripts/package-sources.py).
+if($Publish -and -not $archives.sourcesChecked){throw "No sources ZIP next to the release: make it now (py -3 scripts/package-sources.py), then run test-release.ps1 -Publish again."}
 # The pilot's own DCS settings are as they were when this run began (scripts/pilot-settings.ps1). DCS itself rewrites
 # options.lua when it runs: with a DCS that ran during the run a difference is a warning, otherwise it fails.
 $pilot=& (Join-Path $PSScriptRoot 'pilot-settings.ps1') -Action Compare -State $pilotState

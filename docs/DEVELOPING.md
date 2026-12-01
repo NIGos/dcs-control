@@ -103,6 +103,11 @@ the first one's file. The rig's scripts read it (`tools\rig`).
 - A new version is set in `Directory.Build.props` (`VersionPrefix`), in `native/dcs-cpu-opt/Cargo.toml` and
   `Cargo.lock` (the same number: `scripts/build-dcs-cpu-opt.ps1` refuses a different one) and in the first heading of
   `docs/RELEASE_NOTES.md` ("# 0.7.2 preview").
+- A build without `-Sign` (or with `-LocalOnly`) is never signed, also when the signing key is here; it writes
+  `DcsControl-<version>-build.json` next to the files, and `upload-release.ps1` uploads only the files of a `-Sign`
+  build.
+- Make the sources ZIP after the signed build and before the release test: `py -3 scripts/package-sources.py`. The
+  release test with `-Publish` fails without it, and the upload refuses a release without it.
 - Test a release to publish with `scripts/test-release.ps1 -Publish`: it fails on an unsigned setup or ZIP, and it
   always runs the C# suite (a failed test fails the run; skips are listed; with `-NeuralRuntime` also
   `--require-all`). Without `-Publish` (a local or `-LocalOnly` package) an unsigned package only warns.
@@ -113,9 +118,10 @@ the first one's file. The rig's scripts read it (`tools\rig`).
   `v<version>`, a tag missing both here and on origin or pointing elsewhere in either place, release notes of another
   version, a version not newer than the latest published release, a release that already has files (`-Replace`
   replaces them and deletes the ones not published here; on a release already published it also needs
-  `-ReplacePublished`), and a version whose newest complete release flight matrix run did not pass or flew another
-  build's `DcsVr.Core.dll` (`-MatrixResults` names a run or a folder of runs; `-MatrixWaiver "<why>"` uploads anyway
-  and says so). `-CheckOnly` runs only the checks.
+  `-ReplacePublished`), and a version whose newest complete release flight matrix run did not pass, flew another
+  build's `DcsVr.Core.dll` or another engine payload than the package's, or was flown without `-Baseline`
+  (`-MatrixResults` names a run or a folder of runs; `-MatrixWaiver "<why>"` uploads anyway and says so). Versions
+  follow the updater's rules (`ReleaseVersion`). `-CheckOnly` runs only the checks.
 - Create the GitHub release as a draft, upload into it, check it, then publish it on GitHub: the script never publishes.
 - After the upload, submit the setup and the ZIP to Microsoft's false-positive portal
   (<https://www.microsoft.com/en-us/wdsi/filesubmission>, "Software developer", "Incorrectly detected as malware"), so

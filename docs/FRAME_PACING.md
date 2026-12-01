@@ -58,8 +58,9 @@ In the first flight with 0010 (2026-10-06) only 87 of 8286 pairs were redrawn: 6
 ## Generated-frame quality options
 
 OFXR patches 0104 (the options) and 0105 (their tests): four `[ofxr]` keys, one per option, NVIDIA Optical Flow only, all
-0 by default (the Frame generation page, Image quality, **Fine-tune**; hidden with FidelityFX; since 2026-11-30 shown
-only with Developer options, and a pilot's profile loads them off: the engine module's [DLSS] EdgeRepair removes the trail
+0 by default; with `dcs_motion_cover` (0130) the page has five options (the Frame generation page, Image quality,
+**Fine-tune**; hidden with FidelityFX; since 0.7.4 shown only with `"developerOptions": true` in the profile, and a
+pilot's profile loads them off: the engine module's [DLSS] EdgeRepair removes the trail
 they were for, and an A/B in flight showed no difference with them). With every key at 0 each
 generated frame is the same, byte for byte, as without the patches (the NVIDIA occlusion fixtures' 112 output hashes
 against the build without them; the DCS motion fixtures check that an option that cannot act on a scene leaves it
@@ -71,12 +72,12 @@ OFXR has their live contract (the marker `DCSC-OFXR-LIVE-FG/2` in the DLL, patch
 
 | Key (app setting) | What it does |
 |---|---|
-| `dcs_motion_sky_occlusion` (Clean edges against the sky) | On DCS's motion vectors, a sky pixel whose two samples differ by more than a quarter of the brighter one (linear light), where the two frames do not agree at the pixel itself and a G-buffer surface is found around it: the surface's own composition where its vector puts it here, else the frame whose end DCS's class map calls sky. The sky's own colour check compares encoded values, as on Quad Views' focus layer. Content DCS draws after its G-buffer (HUD, labels, smoke, contrails) is never forced. |
-| `dcs_motion_hud_guard` (Keep the HUD steady over the sky) | On an sRGB swapchain (read in linear light), DCS's motion vectors judge a sky pixel's two samples, and 0057's guard for content drawn after the G-buffer, on encoded values, as on Quad Views' focus layer. In linear light a HUD stroke or a dark aircraft over the night sky passed as sky and was smeared with its vector. Surfaces keep the linear-light check. |
+| `dcs_motion_sky_occlusion` (Reduce aircraft trails against the sky) | On DCS's motion vectors, a sky pixel whose two samples differ by more than a quarter of the brighter one (linear light), where the two frames do not agree at the pixel itself and a G-buffer surface is found around it: the surface's own composition where its vector puts it here, else the frame whose end DCS's class map calls sky. The sky's own colour check compares encoded values, as on Quad Views' focus layer. Content DCS draws after its G-buffer (HUD, labels, smoke, contrails) is never forced. |
+| `dcs_motion_hud_guard` (Stabilize the HUD against the sky) | On an sRGB swapchain (read in linear light), DCS's motion vectors judge a sky pixel's two samples, and 0057's guard for content drawn after the G-buffer, on encoded values, as on Quad Views' focus layer. In linear light a HUD stroke or a dark aircraft over the night sky passed as sky and was smeared with its vector. Surfaces keep the linear-light check. |
 | `nvidia_edge_choice` (Sharper moving edges) | Where the four flow vectors around a pixel spread over 1.5 px and the two frames differ at the pixel, the vector whose two ends agree best of the four and their mix. |
 | `dcs_motion_focus` (profile `FrameGenFocusMotion`, no page control; patch 0128) | Start-only, off. With an engine module that exports the focus views' own MVs and depth (motion contract revision 4), the focus area is resampled from them at 4 px instead of from the periphery's MVs. Without that export, or with the key off, nothing changes. Fixtures and cost are in docs/FOCUS_MOTION.md. |
-| `dcs_motion_cover` (profile `FrameGenCover`, no page control; patch 0130) | Off until flown. On DCS's motion vectors a distant aircraft is smaller than DCS's motion texel and most of it reads as the sky: its vector and class are spread one texel over its edge (a sky cell next to a model texel takes the model's), and a sky pixel with an aircraft within about 16 px is composed along the aircraft's own vector before the sky's is accepted (else, where the two frames differ, the frame whose end is sky alone). With the depth plane of the focus view a farther surface gives way too. A pair with only this key on binds a `_cover` twin (this code alone, the plain composition's register count). Live in OFXR; the app writes it at the start. Fixtures, numbers and the live A/B: docs/FOCUS_MOTION.md "Aircraft cover". |
-| `dcs_motion_mask_band` (Cleaner world beside the cockpit) | DCS's motion vectors also inside the cockpit mask's blocks where DCS's class map says world at the pixel and at both of the vector's ends, with the strict colour check on encoded values. |
+| `dcs_motion_cover` (Keep distant aircraft whole, profile `FrameGenCover`, start-only; patch 0130) | Off until flown. On DCS's motion vectors a distant aircraft is smaller than DCS's motion texel and most of it reads as the sky: its vector and class are spread one texel over its edge (a sky cell next to a model texel takes the model's), and a sky pixel with an aircraft within about 16 px is composed along the aircraft's own vector before the sky's is accepted (else, where the two frames differ, the frame whose end is sky alone). With the depth plane of the focus view a farther surface gives way too. A pair with only this key on binds a `_cover` twin (this code alone, the plain composition's register count). Live in OFXR; the app writes it at the start. Fixtures, numbers and the live A/B: docs/FOCUS_MOTION.md "Aircraft cover". |
+| `dcs_motion_mask_band` (Reduce artifacts at cockpit edges) | DCS's motion vectors also inside the cockpit mask's blocks where DCS's class map says world at the pixel and at both of the vector's ends, with the strict colour check on encoded values. |
 
 Flown (validation round 08, `runs\20261125-1851`: DCS's external camera F2 circling an F-16 at 20 degrees a second, live
 toggles in ABBA blocks, day, dusk and night; error in the 2-16 px band outside the aircraft's silhouette against a
@@ -84,8 +85,8 @@ motion-compensated reference, ratio on / off with a 95 % bootstrap interval): th
 halo down at dusk to 0.63 [0.51, 0.80] (trailing edge 0.68, leading edge 0.52) and by day on the leading edge to 0.74
 [0.63, 0.88] (the whole band 0.79 [0.65, 0.955]); at night every error was below one luma code. Composition and pack per
 pair +3 to +6 us. In the cockpit view by day they can carry a crossing aircraft's faint trailing copy ahead of it. The
-app's Fine-tune fold (Developer options) says it in one line: cleaner edges around your aircraft in the external view,
-little effect in the cockpit. All four stay off by default.
+app's Fine-tune fold (development profiles only since 0.7.4) says it in one line: cleaner edges around your aircraft in
+the external view, little effect in the cockpit. All five page options stay off by default.
 
 Offline evidence (error against the true middle frame, mean absolute error in 8-bit sRGB codes; the DCS motion fixtures
 at 640x480 on the RTX card, `XRFG_TEST_DCS_MOTION=1`, `XRFG_TEST_FG_QUALITY=<bits>` for one option):

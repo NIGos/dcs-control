@@ -303,7 +303,8 @@ public sealed partial class Updates
     public string SetupsRoot => Path.Combine(_stateRoot, "setups");
 
     /// <summary>The kept setup of <paramref name="version"/> when its signature still verifies; a copy that does not is
-    /// deleted and null is returned (going back then downloads it again).</summary>
+    /// deleted and null is returned (going back then downloads it again). A copy that cannot be read right now (an
+    /// antivirus scan holding it open) is kept and null is returned.</summary>
     public string? KeptSetup(string? version)
     {
         if (ReleaseVersion.Parse(version) is not { } v) return null;
@@ -312,8 +313,9 @@ public sealed partial class Updates
         {
             if (!Directory.Exists(folder)) return null;
             var setup = Directory.EnumerateFiles(folder, "*.exe").FirstOrDefault(f => SetupName().IsMatch(Path.GetFileName(f)));
-            if (setup is not null && VerifyFile(setup)) return setup;
-            Directory.Delete(folder, true);
+            var check = setup is null ? KeptCheck.Invalid : CheckKept(setup);
+            if (check == KeptCheck.Valid) return setup;
+            if (check == KeptCheck.Invalid) Directory.Delete(folder, true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return null;
@@ -368,6 +370,24 @@ public sealed partial class Updates
             return Verify(stream, signature, _publicKeyPem);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
+    }
+
+    private enum KeptCheck { Valid, Invalid, Unreadable }
+
+    /// <summary><see cref="VerifyFile"/> for a kept setup, telling a bad or missing signature (Invalid) apart from a file
+    /// that cannot be read right now (Unreadable), so only the first deletes the copy.</summary>
+    private KeptCheck CheckKept(string path)
+    {
+        try
+        {
+            if (!File.Exists(path + ".sig")) return KeptCheck.Invalid;
+            var signature = ParseSignature(File.ReadAllBytes(path + ".sig"));
+            using var stream = File.OpenRead(path);
+            return Verify(stream, signature, _publicKeyPem) ? KeptCheck.Valid : KeptCheck.Invalid;
+        }
+        catch (InvalidDataException) { return KeptCheck.Invalid; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return KeptCheck.Invalid; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return KeptCheck.Unreadable; }
     }
 
     /// <summary>A .sig file: the base64 of the 64-byte IEEE P1363 signature (r‖s).</summary>

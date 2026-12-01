@@ -6,7 +6,7 @@
 
 ## Added
 
-- **Remove edge trails** (DLSS page, DLSS card). When you turn your head, canopy frames and aircraft could leave a trail of copies on the world behind them, mostly at dusk and at night. The world they have just uncovered is now rebuilt from the current frame, right after DCS's DLSS. Formation lights, navigation lights and afterburner flames move with their aircraft instead of staying behind as dots. It works in flight and costs about 0.2–0.3 ms of GPU time per frame.
+- **Remove edge trails** (DLSS page, DLSS card). When you turn your head, canopy frames and aircraft could leave a trail of copies on the world behind them, mostly at dusk and at night. The world they have just uncovered is now rebuilt from the current frame, right after DCS's DLSS. Formation lights, navigation lights and afterburner flames move with their aircraft instead of staying behind as dots. It works in flight (once this version has launched DCS; with an older engine module it waits for the next launch) and costs about 0.2–0.3 ms of GPU time per frame.
 - **Fix vapour and smoke trails**, with Remove edge trails. Wing vapour, smoke and contrails have no motion of their own in DCS, so they moved with the sky behind them. They now move with the aircraft they touch.
 - **Fix cockpit glass trails**, with Remove edge trails. The edges of the canopy and HUD glass, and rain on the canopy, move with the cockpit. The darker shadow that lagged behind the HUD glass when you turned your head is gone.
 - **DLSS auto exposure**. DLSS works out the exposure itself instead of taking it from DCS. It can reduce trails at dusk and at night. It applies at the next mission.
@@ -15,8 +15,22 @@
 ## Changed
 
 - **Periphery DLSS preset** offers **M** again: fewer trails behind canopy frames, at a higher GPU cost than E or F.
-- **Frame generation Fine-tune** is shown only with Developer options. With Remove edge trails the real frames are clean, and these options made no visible difference in flight. A profile that had them on loads them off.
+- **Frame generation Fine-tune** is no longer on the page. With Remove edge trails the real frames are clean, and these options made no visible difference in flight. A profile that had them on loads them off.
 - The DLSS card on the DLSS page holds the presets and the trail fixes.
+
+## Fixed
+
+- **A renamed `nvngx_dlss.dll`** (DLSS Super Resolution) is refused as the DLSS 5 runtime, with a message that says what the file is. Before, it was accepted and NVIDIA rejected every DLSS 5 frame (0xBAD00005) (#56).
+  - The DLSS 5 diagnosis no longer says "Applied" when DLSS 5 stopped after repeated failures. For 0xBAD00005 it names the likely wrong file, and it shows the real version of the deployed file.
+- **Crash at VR start** when the headset runtime or another OpenXR layer reported eye tracking that could not start. Quad Views now uses fixed focus instead.
+- **Crash at start** when a DCS setting or the name of an OpenXR add-on contained a `%`.
+- **Frame generation 2X/3X** no longer switches by itself when `ofxr_bridge.ini` is briefly held by another program, such as a virus scanner.
+- **Engine module:**
+  - When it cannot hook DCS, only the CPU optimizations switch off. Pupil shift, Depth boost, colour, 3D audio and live changes keep working. An error inside the module switches it off for the flight instead of risking DCS.
+  - DCS's own thread limit for preparing the scene comes back when the optimizations stop.
+  - Its performance line no longer takes a snapshot of every process on the PC (a possible stutter source, #34).
+  - The GPU readings come from the card DCS renders on, on PCs with more than one graphics adapter.
+  - Rare crashes when a part stops or DCS exits were removed (Pupil shift, 3D audio, DLSS masks).
 
 # 0.7.3 preview
 

@@ -76,8 +76,10 @@ if ($Action -eq 'Install' -and $InstallPrerequisites) {
         catch { Write-Output ("$($prerequisite.Name) was not installed: " + $_.Exception.Message) }
     }
 }
-Write-Output $(if (Get-WebViewVersion) { 'WebView2 Runtime detected.' } else { 'WebView2 Runtime missing. Install the Evergreen Runtime from https://developer.microsoft.com/microsoft-edge/webview2/ before opening the GUI.' })
-if ($needsCpp -and -not $InstallPrerequisites) { Write-Output 'Visual C++ x64 runtime 14.50 or newer is required. Run Install DCS Control.cmd to obtain official prerequisites.' }
+if ($Action -eq 'Install') {
+    Write-Output $(if (Get-WebViewVersion) { 'WebView2 Runtime detected.' } else { 'WebView2 Runtime missing. Install the Evergreen Runtime from https://developer.microsoft.com/microsoft-edge/webview2/ before opening the GUI.' })
+    if ($needsCpp -and -not $InstallPrerequisites) { Write-Output 'Visual C++ x64 runtime 14.50 or newer is missing. Get it from Microsoft: https://aka.ms/vc14/vc_redist.x64.exe' }
+}
 if ($Action -eq 'Uninstall' -and $RestoreDcs) {
     # Without this, the engine hook in Saved Games\DCS\Scripts\Hooks and the DLSS 5 loader in DCS's bin stay active after
     # the app is gone. Run from the installation itself: Back to stock DCS needs its components to know its own files.
@@ -133,7 +135,10 @@ if ($Action -eq 'Uninstall') {
     $standard = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs/DcsControl')).TrimEnd('\','/')
     $registered = if ($UninstallKey -eq $realUninstallKey -and (Test-Path -LiteralPath $UninstallKey)) { (Get-ItemProperty -LiteralPath $UninstallKey -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation }
     $ownInstall = $UninstallKey -eq $realUninstallKey -and ($installRoot -eq $standard -or ($registered -and $applicationRoots -contains [IO.Path]::GetFullPath($registered).TrimEnd('\','/')))
-    $setups = Join-Path $env:LOCALAPPDATA 'DcsControl\setups'
+    # The state folder the app uses (ControlService.StateRootIn): the pre-rename DcsVrControl one while DcsControl is absent.
+    $currentState = Join-Path $env:LOCALAPPDATA 'DcsControl'; $legacyState = Join-Path $env:LOCALAPPDATA 'DcsVrControl'
+    $stateRoot = if (-not (Test-Path -LiteralPath $currentState) -and (Test-Path -LiteralPath $legacyState)) { $legacyState } else { $currentState }
+    $setups = Join-Path $stateRoot 'setups'
     if ($ownInstall -and (Test-Path -LiteralPath $setups)) { Remove-Item -LiteralPath $setups -Recurse -Force -ErrorAction SilentlyContinue }
 }
 if ($NoShortcut -or $Action -eq 'Verify') { exit 0 }

@@ -1,20 +1,24 @@
 #Requires -Version 7
-# Uploads this version's published files (the setup, the release ZIP, the sources ZIP when there is one, and their
+# Uploads this version's published files (the setup, the release ZIP, the sources ZIP, which is required, and their
 # .sha256 / .sig files) to the GitHub release -Tag with gh. It refuses unless scripts/test-release.ps1 -Publish passed
 # for exactly these files: that run records their hashes in DcsControl-<version>-release-test.json next to them
 # (-RecordTested, called by test-release.ps1 only), and a file built, signed or changed since then stops the upload.
 # The record also names the commit that was tested and the C# suite's result: a dirty commit, a commit other than the
 # package's own (release-manifest.json), or a suite with a failed test stops the upload too.
 # Before anything is uploaded it also checks:
+#   - the setup and the ZIP are those of a build-release.ps1 -Sign build (DcsControl-<version>-build.json): a
+#     developer build signed by hand afterwards is refused;
 #   - -Tag is v<version> (the repository's tags: v0.7.2-preview). The tag exists here or on origin (git ls-remote,
 #     read only), and wherever it exists it points at the tested commit;
 #   - docs/RELEASE_NOTES.md starts with this version's heading ("# 0.7.2 preview");
 #   - the newest complete release flight matrix run of this version passed (tools/release-matrix: results.json of a run
-#     whose CLI is this version, not partial, and its gate PASS), and it flew this package's DcsVr.Core.dll (its
-#     coreSha256). -MatrixResults names the results.json, or a folder of runs; without it the runs under
+#     whose CLI is this version, not partial, and its gate PASS against a -Baseline), and it flew this package's
+#     DcsVr.Core.dll (its coreSha256) and engine payload (payloadSha256, installed by the package). -MatrixResults
+#     names the results.json, or a folder of runs; without it the runs under
 #     artifacts/release-matrix/runs are used. -MatrixWaiver "<why>" uploads without a passing one: every matrix problem
 #     is then a warning that names the reason;
-#   - the version is newer than every published GitHub release other than -Tag (gh release list, read only);
+#   - the version is one the updater reads, and newer than every published GitHub release other than -Tag (gh release
+#     list, read only), by the updater's rules (scripts/release-version.ps1);
 #   - the release -Tag has no assets yet. -Replace replaces them (gh --clobber) and deletes its assets that are not
 #     among the files published here; on a release that is already published (not a draft) it also needs
 #     -ReplacePublished, since pilots may be downloading those files. Without -Replace existing assets stop the upload.
@@ -48,18 +52,10 @@ function Get-SourceCommit {
     $changes = @(& git -C $workspaceRoot status --porcelain 2>$null)
     if ($changes.Count) { "$head-dirty" } else { $head }
 }
-# 0.7.2-preview -> ([version]0.7.2, 'preview'); null when it is not a version.
-function Split-Version([string]$text) {
-    if ($text -notmatch '^v?(?<n>\d+(?:\.\d+){1,3})(?:-(?<s>[0-9A-Za-z.-]+))?$') { return $null }
-    , @([version]$Matches.n, [string]$Matches.s)
-}
-# Whether $a is newer than $b: by number, and at the same number a final release is newer than its preview.
-function Test-Newer([string]$a, [string]$b) {
-    $x = Split-Version $a; $y = Split-Version $b
-    if (-not $x -or -not $y) { throw "Not a version: $(if (-not $x) { $a } else { $b })" }
-    if ($x[0] -ne $y[0]) { return $x[0] -gt $y[0] }
-    return (-not $x[1]) -and [bool]$y[1]
-}
+# The updater's version rules (ReleaseVersion): a tag the app ignores is never uploaded, and "newer" is what it means
+# by newer (0.7.4-preview.2 above 0.7.4-preview.1, a release above its previews).
+. (Join-Path $PSScriptRoot 'release-version.ps1')
+function Test-Newer([string]$a, [string]$b) { (Compare-ReleaseVersion $a $b) -gt 0 }
 
 if ($RecordTested) {
     if (-not $Commit) { $Commit = Get-SourceCommit }
@@ -75,8 +71,14 @@ if ($RecordTested) {
     Write-Output "Recorded the tested release files: $stamp"
     return
 }
+if (-not (ConvertTo-ReleaseVersion $version)) { throw "The version $version (Directory.Build.props) is not one DCS Control's updater reads: it would never offer this release." }
 foreach ($name in "DcsControl-$version-Setup.exe", "DcsControl-$version-Setup.exe.sig", "DcsControl-$version-win-x64.zip", "DcsControl-$version-win-x64.zip.sig") {
     if (-not (Test-Path -LiteralPath (Join-Path $ReleaseFolder $name))) { throw "Missing release file: $name. A release is uploaded signed (build-release.ps1 -Sign)." }
+}
+# The corresponding source goes with every release (distribution-policy.json names it): made after the build, before
+# test-release.ps1 -Publish (py -3 scripts/package-sources.py).
+foreach ($name in "DcsControl-$version-sources.zip", "DcsControl-$version-sources.zip.sha256") {
+    if (-not (Test-Path -LiteralPath (Join-Path $ReleaseFolder $name))) { throw "Missing release file: $name. Make it after the build and before test-release.ps1 -Publish (py -3 scripts/package-sources.py)." }
 }
 if (-not (Test-Path -LiteralPath $stamp)) { throw "No passing scripts/test-release.ps1 -Publish run for $version ($stamp is missing). Run it first." }
 $tested = Get-Content -LiteralPath $stamp -Raw | ConvertFrom-Json -AsHashtable
@@ -85,6 +87,17 @@ $now = Get-Hashes
 $changed = @($now.Keys | Where-Object { $tested.files[$_] -ne $now[$_] }) + @($tested.files.Keys | Where-Object { -not $now.Contains($_) })
 if ($changed.Count) { throw "Changed since test-release.ps1 -Publish passed (run it again): $($changed -join ', ')" }
 Write-Output "The release files are the ones test-release.ps1 -Publish passed ($($tested.testedAt))."
+# Built with -Sign (forced native tests, clean tree), and these are that build's files: a developer build signed by
+# hand afterwards carries valid signatures but skipped those gates.
+$buildRecord = Join-Path $ReleaseFolder "DcsControl-$version-build.json"
+if (-not (Test-Path -LiteralPath $buildRecord)) { throw "No build record ($buildRecord): build the release with build-release.ps1 -Sign." }
+$built = Get-Content -LiteralPath $buildRecord -Raw | ConvertFrom-Json -AsHashtable
+if ($built.version -ne $version -or $built.signedRelease -ne $true) { throw "The package was not built with build-release.ps1 -Sign ($buildRecord): a developer build is never published, also when signed afterwards." }
+$builtZip = Join-Path $ReleaseFolder "DcsControl-$version-win-x64.zip"; $builtSetup = Join-Path $ReleaseFolder "DcsControl-$version-Setup.exe"
+if ([string]$built.zipSha256 -ne (Get-FileHash -LiteralPath $builtZip -Algorithm SHA256).Hash.ToLowerInvariant() -or
+    [string]$built.setupSha256 -ne (Get-FileHash -LiteralPath $builtSetup -Algorithm SHA256).Hash.ToLowerInvariant()) {
+    throw "The setup or the ZIP is not the one build-release.ps1 -Sign made ($buildRecord): build the release with -Sign again."
+}
 
 # The commit tested, and the package's own: one clean commit.
 if (-not $tested.commit) { throw "$stamp names no commit: test this release again with this version of test-release.ps1." }
@@ -113,7 +126,11 @@ function Get-MatrixVerdict([string]$results) {
         elseif (Test-Path -LiteralPath $gateMd) { if ((Get-Content -LiteralPath $gateMd -Raw) -match '\*\*Verdict: PASS\*\*') { 'pass' } else { 'fail' } } else { $null }
     # ConvertFrom-Json reads an ISO time as a DateTime: kept in ISO form, so the newest run sorts first.
     $created = if ($r.created -is [datetime] -or $r.created -is [datetimeoffset]) { $r.created.ToString('o') } else { [string]$r.created }
-    [pscustomobject]@{ Path = $results; Version = [string]$r.package.cliVersion; Partial = [bool]$r.partial; Verdict = $verdict; Created = $created; CoreSha256 = [string]$r.package.coreSha256 }
+    # The baseline the gate compared with: GATE.json names it (null: cost rule only); GATE.md says "Baseline: none".
+    $baseline = if (Test-Path -LiteralPath $gateJson) { $gate = Get-Content -LiteralPath $gateJson -Raw | ConvertFrom-Json; if ($gate.PSObject.Properties['baseline']) { $gate.baseline } else { $null } }
+        elseif (Test-Path -LiteralPath $gateMd) { if ((Get-Content -LiteralPath $gateMd -Raw) -match '(?m)^Baseline: none') { $null } else { 'named in GATE.md' } } else { $null }
+    [pscustomobject]@{ Path = $results; Version = [string]$r.package.cliVersion; Partial = [bool]$r.partial; Verdict = $verdict; Created = $created; CoreSha256 = [string]$r.package.coreSha256
+        PayloadSha256 = [string]$r.package.payloadSha256; PayloadFrom = [string]$r.package.payloadFrom; Baseline = $baseline }
 }
 $matrixPattern = '(^|\s)' + [regex]::Escape($version) + '(\+[0-9A-Za-z.]+)?$'
 # The run that decides is the newest complete one of this version: an older pass does not outvote a newer failure. A
@@ -142,6 +159,18 @@ function Test-Matrix {
     elseif ((Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant() -ne $newest.CoreSha256.ToLowerInvariant()) {
         throw "The release flight matrix flew another build of ${version}: the DcsVr.Core.dll of $($newest.Path) differs from this package's. Fly the matrix with this package, or -MatrixWaiver `"<why>`"."
     }
+    # The engine payload is what the matrix measures: the run must have flown the package's own DcsQvCullPayload.dll.
+    $payload = Join-Path $ReleaseFolder "DcsControl-$version-win-x64/files/components/dcsqvcull/DcsQvCullPayload.dll"
+    if ($newest.PayloadFrom -and $newest.PayloadFrom -ne 'installed by the package') {
+        throw "The release flight matrix of $version flew an engine payload the package did not install ($($newest.PayloadFrom)): fly it with this package, or -MatrixWaiver `"<why>`"."
+    }
+    if (-not $newest.PayloadSha256) { Write-Warning "The matrix run $($newest.Path) names no engine payload hash: whether it flew this payload is not checked." }
+    elseif (-not (Test-Path -LiteralPath $payload)) { Write-Warning "This package's DcsQvCullPayload.dll ($payload) is not unpacked here: whether the matrix flew this payload is not checked." }
+    elseif ((Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash.ToLowerInvariant() -ne $newest.PayloadSha256.ToLowerInvariant()) {
+        throw "The release flight matrix flew another engine payload than this package's DcsQvCullPayload.dll ($($newest.Path)). Fly the matrix with this package, or -MatrixWaiver `"<why>`"."
+    }
+    # A run without -Baseline judged only the cost rule: a regression against the last release went unchecked.
+    if (-not $newest.Baseline) { throw "The release flight matrix run $($newest.Path) was flown without -Baseline (cost rule only): fly it with -Baseline set to the previous release's results.json, or -MatrixWaiver `"<why>`"." }
     Write-Output "Release flight matrix passed: $($newest.Path) ($($newest.Created))."
 }
 if ($MatrixWaiver) {
@@ -179,7 +208,7 @@ $releases = if ($fixture) { @($fixture.releases) } else {
     if ($LASTEXITCODE -ne 0) { throw "gh release list failed ($LASTEXITCODE)." }
     @($listed | ConvertFrom-Json -AsHashtable)
 }
-$newer = @($releases | Where-Object { -not $_.isDraft -and $_.tagName -ne $Tag -and (Split-Version $_.tagName) -and -not (Test-Newer $version ($_.tagName -replace '^v', '')) })
+$newer = @($releases | Where-Object { -not $_.isDraft -and $_.tagName -ne $Tag -and (ConvertTo-ReleaseVersion $_.tagName) -and -not (Test-Newer $version ($_.tagName -replace '^v', '')) })
 if ($newer.Count) { throw "$version is not newer than the published release$(if ($newer.Count -gt 1) { 's' }) $(($newer | ForEach-Object { $_.tagName }) -join ', '). Raise the version in Directory.Build.props." }
 # This release's files and whether it is still a draft, through the same seam (the fixture's release entry, or gh).
 if ($fixture) {

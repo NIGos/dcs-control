@@ -52,5 +52,7 @@ $lines.Add('|---|---|---|---|---|')
 foreach ($x in ($f | Sort-Object { -[int]$_.flag }, { $_.scene }, { $_.part }, { $_.rule })) { $lines.Add("| $($x.scene) | $($x.part) | $($x.rule) | $(if ($x.flag) { '**FLAG**' } else { '' }) | $($x.text) |") }
 if (-not $Quiet) { $lines | ForEach-Object { Write-Host $_ } }
 if ($Markdown) { [IO.File]::WriteAllLines($Markdown, $lines) }
-if ($Json) { [IO.File]::WriteAllText($Json, ([ordered]@{ verdict = $(if ($flags.Count) { 'fail' } else { 'pass' }); flags = $flags.Count; warnings = $warn; findings = $f } | ConvertTo-Json -Depth 6)) }
+# The baseline compared with (null: cost rule only): scripts/upload-release.ps1 refuses a run without one.
+$baselineInfo = if ($base) { [ordered]@{ label = [string]$base.label; cliVersion = [string]$base.package.cliVersion; created = $(if ($base.created -is [datetime]) { $base.created.ToString('o') } else { [string]$base.created }) } } else { $null }
+if ($Json) { [IO.File]::WriteAllText($Json, ([ordered]@{ verdict = $(if ($flags.Count) { 'fail' } else { 'pass' }); flags = $flags.Count; baseline = $baselineInfo; warnings = $warn; findings = $f } | ConvertTo-Json -Depth 6)) }
 exit $(if ($flags.Count) { 1 } else { 0 })
