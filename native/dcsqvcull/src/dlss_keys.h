@@ -1,7 +1,8 @@
 // The [DLSS] keys of the edge repair and the injection (dlss_repair.h, dlss_masks.h): name, default and range in one
-// table. main/config.inc takes its Config defaults from it, main/config_load.inc reads and clamps every key through it,
-// dlss_views.h's RepairConfig and dlss_repair.h's tuning start from its defaults, and the tests check all of them
-// against it. Pure (no include: main.cpp includes the standard headers before its namespace).
+// table, and the one holder of their values (Values). main/config.inc holds them in Config::dlss, main/config_load.inc
+// reads every key through Values::Set (the one clamp), the worker hands that same Values to dlssv::Tick
+// (dlss_repair_tick.h RepairConfig) and the passes' tuning snapshot is one too (dlss_repair.h Tuning). Pure (no
+// include: main.cpp includes the standard headers before its namespace).
 #pragma once
 
 namespace dkeys {
@@ -21,10 +22,10 @@ enum Id : int {
   kEdgeRepairDepthRatio,   // percent: in front = nearer by this factor
   kEdgeRepairFlatFrames,   // 0 off: the long window on flat backgrounds
   kEdgeRepairLights,       // percent, 0 off: the light clamp after DLSS
-  kEdgeRepairLightMask,    // the exact masks of DCS's emitter, alpha-effect and glass draws
+  kEdgeRepairLightMask,    // dev key: every mask of DCS's draws (emitter, alpha effect, glass); 0 none is drawn
   kEdgeRepairInjectReach,  // render px along the emitter mask at the reference width
   kEdgeRepairInject,       // 0 off (no injection), else the brightness fallback's ratio, percent
-  kEdgeRepairLightMotion,  // 0 off, 1 on, -1 as EdgeRepair
+  kEdgeRepairLightMotion,  // 0 off, 1 on: lights and afterburner flames take their object's motion
   kEdgeRepairParticles,    // percent opacity, 0 off
   kEdgeRepairGlass,        // percent transmittance step, 0 off
   kCount
@@ -39,7 +40,7 @@ inline constexpr Key kKeys[kCount] = {
     {L"EdgeRepairLightMask", 1, 0, 1, kBool},
     {L"EdgeRepairInjectReach", 64, 8, 256, kRange},
     {L"EdgeRepairInject", 300, 110, 2000, kOffOrRange},
-    {L"EdgeRepairLightMotion", -1, -1, 1, kRange},
+    {L"EdgeRepairLightMotion", 0, 0, 1, kBool},
     {L"EdgeRepairParticles", 0, 0, 100, kRange},
     {L"EdgeRepairGlass", 0, 0, 100, kRange},
 };
@@ -51,15 +52,45 @@ constexpr bool NameIs(Id k, const wchar_t* n) {
   while (*a && *a == *n) ++a, ++n;
   return *a == *n;
 }
-// The setting of an ini value of key k.
+// The setting of an ini value of key k (the only clamp: Values::Set).
 constexpr int Clamp(Id k, int v) {
   const Key& d = kKeys[k];
   if (d.kind == kBool) return v != 0 ? 1 : 0;
   if (d.kind == kOffOrRange && v <= 0) return 0;
   return v < d.min ? d.min : v > d.max ? d.max : v;
 }
+constexpr bool DefaultsInRange() {
+  for (int i = 0; i < kCount; ++i)
+    if (Clamp(static_cast<Id>(i), kKeys[i].def) != kKeys[i].def) return false;
+  return true;
+}
+static_assert(DefaultsInRange(), "every [DLSS] default is a value its key can hold");
 static_assert(Clamp(kEdgeRepairInject, 0) == 0 && Clamp(kEdgeRepairInject, 50) == 110 && Clamp(kEdgeRepairInject, 9999) == 2000,
               "EdgeRepairInject: 0 off, else 110..2000");
-static_assert(Clamp(kEdgeRepairLightMask, -3) == 1 && Clamp(kEdgeRepairLightMotion, -7) == -1, "bool / signed keys");
+static_assert(Clamp(kEdgeRepairLightMask, -3) == 1 && Clamp(kEdgeRepairLightMotion, -7) == 1, "switch keys: any non-zero is on");
+
+// The [DLSS] values, indexed by Id, from the table's defaults. Every value goes in through Set, which clamps it into its
+// key's range: a value read back never needs clamping again.
+class Values {
+ public:
+  constexpr Values() : v_{} {
+    for (int i = 0; i < kCount; ++i) v_[i] = kKeys[i].def;
+  }
+  constexpr int operator[](Id k) const { return v_[k]; }
+  constexpr bool On(Id k) const { return v_[k] != 0; }
+  constexpr Values& Set(Id k, int v) {
+    v_[k] = Clamp(k, v);
+    return *this;
+  }
+  constexpr bool operator==(const Values& o) const {
+    for (int i = 0; i < kCount; ++i)
+      if (v_[i] != o.v_[i]) return false;
+    return true;
+  }
+  constexpr bool operator!=(const Values& o) const { return !(*this == o); }
+
+ private:
+  int v_[kCount];
+};
 
 }  // namespace dkeys

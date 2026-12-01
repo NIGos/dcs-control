@@ -7,19 +7,19 @@
 //   2. A box moving over a still background with exact motion vectors: age 0 exactly where the box stood in the previous
 //      frame and no longer does (CPU reference), a strip of the motion's width behind it; repaired output pixels only
 //      behind the box, within the repair window; nothing on its edges parallel to the motion (the vertical jitter alone).
-//      No output pixel with the box in its footprint is repaired (a defect found on 6e8aac7, fixed in b5aa1f8).
+//      No output pixel with the box in its footprint is repaired (the box's own texels never take a young age).
 //   3. A 0.3-px line under jitter, static camera: no pixel aged 0, none repaired.
 //   4. The injection: an emitter-mask pixel beside a nearer object takes its motion; with the lights off (flag 256) it
 //      keeps DCS's; particles only (lights off, the alpha-effect mask) inject on the particle pixels only; a particle
 //      away from any object keeps its own; every other texel keeps DCS's vector. An emitter whose own depth (the mask's
 //      .y) lies far behind the nearer object keeps DCS's vector; masks of another frame (frame id) are not used. The
-//      masks are made as fixation_depth.h makes them (fixdepth::EnsureMaskTarget: R16G16_FLOAT, R11G11B10_FLOAT). C5: an
+//      masks are made as fixation_depth.h makes them (fixdepth::EnsureMaskTarget: R16G16_FLOAT, R11G11B10_FLOAT). An
 //      effect of an unknown kind takes the nearer object at its own depth (the mask's .z), and without a depth keeps DCS's.
-//   4b. B1 (review 2026-12-01 PM): the mask replays themselves (fixation_depth.h): the cockpit glass drawn over a vapour
+//   4b. The mask replays themselves (fixation_depth.h): the cockpit glass drawn over a vapour
 //      texel changes neither the vapour's depth nor its transmittance in the alpha-effect mask; the glass alone (effects
 //      off) makes no alpha-effect mask.
 //   5. The light clamp's emitter gate with the repair alone: an emitter age starts on a lit light only, not on glazing in
-//      the mask (C2); the clamp acts at the light only, also in a frame whose mask was missed (B2), everywhere without it.
+//      the mask; the clamp acts at the light only, also in a frame whose mask was missed, everywhere without it.
 // QV_DLSS_BENCH_ONLY=1: only these.
 #pragma once
 #include <map>
@@ -127,7 +127,7 @@ Result RunAfter(Feature& ft, const Frame& fr) {
     for (int x = 0; x < kOW; ++x) {
       const float* px = &o[(static_cast<size_t>(y) * kOW + x) * 4];
       if (px[0] != 0.f || px[1] != 0.f || px[2] != 0.f)
-        r.repaired.emplace_back((x + 0.5f) * kW / static_cast<float>(kOW), (y + 0.5f) * kH / static_cast<float>(kOH));
+        r.repaired.emplace_back(RenderPos(x, kW, kOW), RenderPos(y, kH, kOH));
     }
   if (r.applied)
     if (drep::ViewState* v = ft.Slot(); v && v->age[v->cur]) {
@@ -145,7 +145,7 @@ Result RunAfter(Feature& ft, const Frame& fr) {
 struct SavedGlobals {
   bool on = drep::g_on.load(), injOn = drep::g_injOn.load(), dead = drep::g_dead.load(), injDead = drep::g_injDead.load();
   drep::Tuning tuning = drep::g_tuning.Load();
-  bool lmOn = dmask::g_lmOn.load(), lightOn = dmask::g_lightOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load();
+  bool lmOn = dmask::g_masksOn.load(), lightOn = dmask::g_lightOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load();
   int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
   dmask::ViewMasks lm0 = dmask::g_viewMasks[0];
   bool firstLogged = drep::g_firstLogged, badLogged = drep::g_badLogged;
@@ -153,7 +153,7 @@ struct SavedGlobals {
     drep::ReleaseAll();
     drep::g_on = on, drep::g_injOn = injOn, drep::g_dead = dead, drep::g_injDead = injDead;
     drep::g_tuning.Store(tuning);
-    dmask::g_lmOn = lmOn, dmask::g_lightOn = lightOn, dmask::g_pmThr = pm, dmask::g_glThr = gl;
+    dmask::g_masksOn = lmOn, dmask::g_lightOn = lightOn, dmask::g_pmThr = pm, dmask::g_glThr = gl;
     dmask::g_emOn = emOn, dmask::g_fxOn = fxOn;
     dmask::g_viewMasks[0] = lm0;
     drep::g_firstLogged = firstLogged, drep::g_badLogged = badLogged;
@@ -164,9 +164,9 @@ struct SavedGlobals {
 void RepairDefaults() {
   drep::g_on = true, drep::g_injOn = false, drep::g_dead = false, drep::g_injDead = false;
   drep::Tuning t;  // the keys' defaults (dlss_keys.h), mode 1
-  t.mode = 1;
+  t.Set(::dkeys::kEdgeRepair, 1);
   drep::g_tuning.Store(t);
-  dmask::g_lmOn = false, dmask::g_emOn = false;
+  dmask::g_masksOn = false, dmask::g_emOn = false;
 }
 
 // A static frame: background, a box [bx0, bx1) x [by0, by1) moving by (vx, 0) a frame (its motion vector -vx), an
@@ -236,7 +236,7 @@ void MovingBox() {
   }
   constexpr int N = 9;
   constexpr float v = 4.f, w = 16.f, by0 = 20.25f, by1 = 44.25f;
-  const int frames = drep::g_tuning.Load().frames;
+  const int frames = drep::g_tuning.Load()[::dkeys::kEdgeRepairFrames];
   // Interior rows (away from the top and bottom edges, which the vertical jitter moves): the trailing strip. Edge rows:
   // the box's edges parallel to the motion; above / below where it stood in both frames they are uncovered by the jitter
   // alone (nothing is disoccluded there): counted apart.
@@ -255,8 +255,8 @@ void MovingBox() {
     if (r.applied && !r.age.empty()) {
       // CPU reference of age 0: the box stood here in the previous frame (behind the background now), not any more
       // (the box's own motion differs from the background's by v >= 0.5: no parallax exemption). Exact in the interior
-      // rows; in the edge rows parallel to the motion the age pass may leave out what the jitter alone uncovered (C1:
-      // the box beside it moved along that edge, not off the texel), never add a texel the box did not leave.
+      // rows; in the edge rows parallel to the motion the age pass may leave out what the jitter alone uncovered (the
+      // box beside it moved along that edge, not off the texel), never add a texel the box did not leave.
       for (int y = 0; y < kH; ++y) {
         int rowAge0 = 0;
         for (int x = 0; x < kW; ++x) {
@@ -291,7 +291,7 @@ void MovingBox() {
         // The bilinear footprint of the pixel's jittered input position (the texels the blend reads its ages and depth
         // reference from): a box texel in it means the box was the depth reference (with the world as reference, a nearer
         // texel within a render pixel makes the blend give up): the repair acted on the occluder itself.
-        const int bx = static_cast<int>(std::floor(px - fr.jx - 0.5f)), by = static_cast<int>(std::floor(py - fr.jy - 0.5f));
+        const int bx = static_cast<int>(std::floor(InputPos(px, fr.jx))), by = static_cast<int>(std::floor(InputPos(py, fr.jy)));
         bool anyBox = false;
         for (int k4 = 0; k4 < 4; ++k4) {
           const int tx = std::clamp(bx + (k4 & 1), 0, kW - 1), ty = std::clamp(by + (k4 >> 1), 0, kH - 1);
@@ -335,11 +335,10 @@ void MovingBox() {
   Check(stripRows > 0 && stripBad == 0, "DLSS bench: moving box, the uncovered strip is behind the box and as wide as the motion (+-1)");
   Check(framesWithRepair == N - 1, "DLSS bench: moving box, the uncovered background is repaired every frame");
   Check(outside == 0, "DLSS bench: moving box, no repaired output pixel ahead of the box or outside its trailing window");
-  // Found on 6e8aac7 (252 pixels: the box's texels carried young ages along their own motion and became the blend's
-  // depth reference), fixed in b5aa1f8 (a newly covered texel takes no age history): now a check.
+  // A newly covered texel takes no age history, so the box's own texels never become the blend's depth reference.
   Check(occluderRepaired == 0, "DLSS bench: moving box, no output pixel repaired with the box in its footprint");
-  // The edges parallel to the motion flicker with the vertical jitter only: nothing is uncovered there (C1, merged with
-  // dlss/repair-quality; before it, 125 output pixels in this scene).
+  // The edges parallel to the motion flicker with the vertical jitter only: nothing is uncovered there (the
+  // age pass's parallax test).
   Check(edgeRepaired == 0 && edgeAge0 == 0, "DLSS bench: moving box, its edges parallel to the motion are not repaired (jitter only)");
   ft.Free();
 }
@@ -366,7 +365,6 @@ void SubPixelLine() {
          "(max %d in one frame)\n",
          N, applied, age0, repaired, maxFrame);
   Check(applied == N - 1, "DLSS bench: sub-pixel line, every frame after the first runs the repair passes");
-  // Before dlss/repair-quality: 1440 output pixels over 16 frames (max 96 in one).
   Check(repaired == 0 && age0 == 0, "DLSS bench: sub-pixel line under jitter, static camera: no output pixel repaired");
   ft.Free();
 }
@@ -414,10 +412,10 @@ std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk
   drep::g_on = false, drep::g_injOn = true, drep::g_dead = false, drep::g_injDead = false;
   {
     drep::Tuning t = drep::g_tuning.Load();
-    t.injRatio = 300, t.injReach = 64, t.zRatio = 150;
+    t.Set(::dkeys::kEdgeRepairInject, 300).Set(::dkeys::kEdgeRepairInjectReach, 64).Set(::dkeys::kEdgeRepairDepthRatio, 150);
     drep::g_tuning.Store(t);
   }
-  dmask::g_lmOn = true, dmask::g_lightOn = ic.lights, dmask::g_pmThr = ic.partThr, dmask::g_glThr = 0;
+  dmask::g_masksOn = true, dmask::g_lightOn = ic.lights, dmask::g_pmThr = ic.partThr, dmask::g_glThr = 0;
   // The view's masks as fixation_depth.h registers them: by DLSS's Color input, this frame's (frame id and QPC).
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
@@ -455,11 +453,11 @@ void Injection() {
     }
   fr.Px(kEmX, kEmY, 8.f, kBgZ, 0.f, 0.f);  // the light: bright, background depth and motion (DCS writes neither)
   const int em = kEmY * kW + kEmX;
-  lightMask[em * 2] = Half(1.f), lightMask[em * 2 + 1] = Half(kObjZ);   // a navigation light on the aircraft
-  farLight[em * 2] = Half(1.f), farLight[em * 2 + 1] = Half(0.01f);     // a distant light 50x farther than the aircraft
+  lightMask[em * 2] = ToHalf(1.f), lightMask[em * 2 + 1] = ToHalf(kObjZ);   // a navigation light on the aircraft
+  farLight[em * 2] = ToHalf(1.f), farLight[em * 2 + 1] = ToHalf(0.01f);     // a distant light 50x farther than the aircraft
   partMask[kPaY * kW + kPaX] = PartTexel(0.2f, 1.f, 0.f);  // attached (.x), 80 % opaque, no depth of its own
   partMask[kLoneY * kW + kLoneX] = PartTexel(0.2f, 1.f, 0.f);
-  // C5: effects of an unknown kind right of the box: one with its own depth at the box's, one without a depth.
+  // effects of an unknown kind right of the box: one with its own depth at the box's, one without a depth.
   constexpr int kFxX = kBoxX1 + 1, kFxY = 28, kFxNoZY = 34;
   fxMask[kFxY * kW + kFxX] = PartTexel(1.f, 0.2f, kObjZ * 0.98f);
   fxMask[kFxNoZY * kW + kFxX] = PartTexel(1.f, 0.2f, 0.f);
@@ -503,7 +501,7 @@ void Injection() {
     Check(!mv.empty() && isBox(mv, kEmX, kEmY), "DLSS bench: an emitter-mask texel beside a nearer object takes the object's motion");
     Check(only(ch, {{kEmX, kEmY}}), "DLSS bench: injection (lights only): no other texel's vector changes (particles off)");
   }
-  {  // C3: the emitter's own depth 50x farther than the nearer object beside it (beyond the factor 4): DCS's vector.
+  {  // the emitter's own depth 50x farther than the nearer object beside it (beyond the factor 4): DCS's vector.
     const std::vector<float> mv = RunBefore({true, 0}, fr, mkFar, &handed, &restored);
     std::vector<std::pair<int, int>> ch;
     if (!mv.empty()) diff(mv, &ch);
@@ -528,13 +526,13 @@ void Injection() {
     Check(handed && only(ch, {{kEmX, kEmY}, {kPaX, kPaY}}) && isBox(mv, kEmX, kEmY) && isBox(mv, kPaX, kPaY),
           "DLSS bench: lights and particles on: the emitter and the touching particle, nothing else");
   }
-  {  // C5, lights off: an unknown-kind effect with its own depth beside the box takes its motion; one without keeps DCS's.
+  {  // Lights off: an unknown-kind effect with its own depth beside the box takes its motion; one without keeps DCS's.
     const std::vector<float> mv = RunBefore({false, 25}, fr, mkFx, &handed, &restored);
     std::vector<std::pair<int, int>> ch;
     if (!mv.empty()) diff(mv, &ch);
     printf("  DLSS bench injection effect depth: handed %d, %zu texels changed\n", handed, ch.size());
     Check(handed && only(ch, {{kFxX, kFxY}}) && isBox(mv, kFxX, kFxY),
-          "DLSS bench C5: an unknown-kind effect with its own depth (R11G11B10 mask .z) takes the box's motion; one without keeps DCS's");
+          "DLSS bench: an unknown-kind effect with its own depth (R11G11B10 mask .z) takes the box's motion; one without keeps DCS's");
   }
   {  // Lights off, no alpha-effect or glass mask: nothing to inject, DCS's vectors stay (no copy handed).
     RunBefore({false, 0}, fr, mk, &handed, &restored);
@@ -547,7 +545,7 @@ void Injection() {
   mk.Free(), mkFar.Free(), mkFx.Free();
 }
 
-// ---- B1 (review 2026-12-01 PM): the replays themselves (fixation_depth.h LightMaskDraw / LightReplayBegin / End) -------
+// ---- the replays themselves (fixation_depth.h MaskDraw / MaskReplayBegin / End) -------
 // DCS's draws issued on WARP as FD_DRAW_BODY issues them (its draw, then the replays): a vapour quad of an unknown kind
 // (premultiplied, no GS / HS: the green channel, 80 % opaque) at reversed Z 0.01 in TransparentPass, then the cockpit
 // glass (ONE / SRC1_COLOR, transmittance 0.5) at Z 0.9 over part of it in TransparentCockpitPass. The vapour's texel under
@@ -604,7 +602,7 @@ void ReplayGlassOverVapour() {
   }
   Rel(vsB), Rel(vpB), Rel(gpB);
   if (!ok) {
-    Check(false, "DLSS bench B1: the replay scene's shaders and states (WARP)");
+    Check(false, "DLSS bench: the replay scene's shaders and states (WARP)");
   } else {
     namespace fd = fixdepth;
     // Fixation depth's render-thread state as a transparent pass of HMD view 0 sets it (restored afterwards).
@@ -615,8 +613,8 @@ void ReplayGlassOverVapour() {
     const bool fxOn0 = dmask::g_fxOn.load();
     fd::g_s.dev = dev, fd::g_s.ctx = c, fd::g_s.frame = 77;
     fd::g_omOrig = &BenchOmSet;
-    fd::g_lmView = 0, fd::g_lmBroken = false, fd::g_lmDecal = false;
-    dmask::g_lmOn = true, dmask::g_emOn = false, dmask::g_fxOn = true;
+    fd::g_mkView = 0, fd::g_mkBroken = false, fd::g_mkDecal = false;
+    dmask::g_masksOn = true, dmask::g_emOn = false, dmask::g_fxOn = true;
     const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kW), static_cast<float>(kH), 0.f, 1.f};
     c->RSSetViewports(1, &vp);
     c->RSSetState(rs);
@@ -627,23 +625,23 @@ void ReplayGlassOverVapour() {
     c->OMSetRenderTargets(1, &rtv, nullptr);
     // DCS's draw, then the replays exactly as FD_DRAW_BODY issues them.
     auto draw = [&](bool cockpit, ID3D11BlendState* bs, ID3D11PixelShader* ps, float x0, float y0, float x1, float y1, float z) {
-      if (fd::g_lmCockpit != cockpit) fd::LightTargetDrop();  // a pass boundary
-      fd::g_lmCockpit = cockpit;
+      if (fd::g_mkCockpit != cockpit) fd::MaskTargetDrop();  // a pass boundary
+      fd::g_mkCockpit = cockpit;
       const float r[8] = {x0, y0, x1, y1, z, 0.f, 0.f, 0.f};
       c->UpdateSubresource(cb, 0, nullptr, r, 0, 0);
       c->OMSetBlendState(bs, nullptr, 0xffffffffu);
       c->PSSetShader(ps, nullptr, 0);
-      fd::LightMaskDraw(fd::fdexport::kDkDraw, 6);
+      fd::MaskDraw(fd::fdexport::kDkDraw, 6);
       c->Draw(6, 0);
-      if (fd::g_lmReplay && fd::LightReplayBegin()) {
+      if (fd::g_mkReplay && fd::MaskReplayBegin()) {
         c->Draw(6, 0);
-        fd::LightReplayEnd();
-        if (fd::g_lmDepthNext && fd::LightReplayBegin()) {
+        fd::MaskReplayEnd();
+        if (fd::g_mkDepthNext && fd::MaskReplayBegin()) {
           c->Draw(6, 0);
-          fd::LightReplayEnd();
+          fd::MaskReplayEnd();
         }
       }
-      fd::g_lmReplay = false, fd::g_lmDepthNext = false;
+      fd::g_mkReplay = false, fd::g_mkDepthNext = false;
     };
     constexpr float kVapZ = 0.01f, kGlassZ = 0.9f;
     constexpr int kInX = 30, kInY = 30, kOutX = 12, kOutY = 30;  // vapour under the glass / vapour outside it
@@ -655,8 +653,8 @@ void ReplayGlassOverVapour() {
     const bool glassReplayed = dmask::g_gmDraws.load() == gm0 + 1;
     std::vector<uint32_t> pm;
     std::vector<uint8_t> gm;
-    if (fd::g_pmTex[0]) pm = ReadTex<uint32_t>(fd::g_pmTex[0], kW, kH, 1);
-    if (fd::g_gmTex[0]) gm = ReadTex<uint8_t>(fd::g_gmTex[0], kW, kH, 1);
+    if (fd::g_pmMask.tex[0]) pm = ReadTex<uint32_t>(fd::g_pmMask.tex[0], kW, kH, 1);
+    if (fd::g_gmMask.tex[0]) gm = ReadTex<uint8_t>(fd::g_gmMask.tex[0], kW, kH, 1);
     dlssgold::AddV("bench.replay", pm), dlssgold::AddV("bench.replay", gm);
     auto texel = [&](int x, int y, float* tx, float* ty, float* z) {
       const uint32_t b = pm[static_cast<size_t>(y) * kW + x];
@@ -665,29 +663,27 @@ void ReplayGlassOverVapour() {
     };
     float inX = 0, inY = 0, inZ = 0, outX = 0, outY = 0, outZ = 0;
     if (!pm.empty()) texel(kInX, kInY, &inX, &inY, &inZ), texel(kOutX, kOutY, &outX, &outY, &outZ);
-    printf("  DLSS bench B1 replays: vapour under the glass: transmittance %.3f / %.3f, depth %.5f; outside: %.3f / %.3f, depth "
+    printf("  DLSS bench replays: vapour under the glass: transmittance %.3f / %.3f, depth %.5f; outside: %.3f / %.3f, depth "
            "%.5f; glass mask there %d / 255, glass replayed %d\n",
            inX, inY, inZ, outX, outY, outZ, gm.empty() ? -1 : gm[kInY * kW + kInX], glassReplayed);
-    Check(!pm.empty() && std::fabs(outY - 0.2f) < 0.01f && std::fabs(outZ / kVapZ - 1.f) < 0.03f,
-          "DLSS bench B1: the vapour's replays write its transmittance (green 0.2) and its own depth into the alpha-effect mask");
-    Check(!pm.empty() && std::fabs(inY - 0.2f) < 0.01f && inX == 1.f && std::fabs(inZ / kVapZ - 1.f) < 0.03f,
-          "DLSS bench B1: the cockpit glass over a vapour texel changes neither its depth nor its transmittance in the "
+    // (What each mask holds for each kind of draw is dlss_validate_test.h's replay harness, through the draw hooks; here
+    // the overlap of the glass and an effect.)
+    Check(glassReplayed && !pm.empty() && std::fabs(outY - 0.2f) < 0.01f && std::fabs(inY - 0.2f) < 0.01f && inX == 1.f &&
+              std::fabs(inZ / kVapZ - 1.f) < 0.03f,
+          "DLSS bench: the cockpit glass over a vapour texel changes neither its depth nor its transmittance in the "
           "alpha-effect mask");
-    Check(glassReplayed && !gm.empty() && std::abs(static_cast<int>(gm[kInY * kW + kInX]) - 128) <= 1 &&
-              gm[kOutY * kW + kOutX] == 255,
-          "DLSS bench B1: the glass is recorded in its own mask (transmittance 0.5 under it, 1 beside it)");
     // 2. Effects off, glass on: the glass alone never makes an alpha-effect mask.
-    fd::LightMaskRelease();
-    fd::LightTargetDrop();
+    fd::MaskRelease();
+    fd::MaskTargetDrop();
     dmask::g_pmThr = 0;
     draw(true, glassBs, glassPs, 24.f, 24.f, 56.f, 56.f, kGlassZ);
-    const bool noPm = !fd::g_pmTex[0] && !fd::g_pmTex[1] && !fd::g_pmTex[2] && !fd::g_pmTex[3];
-    Check(noPm && fd::g_gmTex[0] != nullptr, "DLSS bench B1: glass on, effects off -> the glass mask only, no alpha-effect mask");
+    const bool noPm = !fd::g_pmMask.tex[0] && !fd::g_pmMask.tex[1] && !fd::g_pmMask.tex[2] && !fd::g_pmMask.tex[3];
+    Check(noPm && fd::g_gmMask.tex[0] != nullptr, "DLSS bench: glass on, effects off -> the glass mask only, no alpha-effect mask");
     // Everything back: the masks released (under their lock), the replay target dropped, the globals restored.
     c->ClearState();
-    fd::LightMaskRelease();
-    fd::LightTargetDrop();
-    fd::g_lmCockpit = false, fd::g_lmView = -1;
+    fd::MaskRelease();
+    fd::MaskTargetDrop();
+    fd::g_mkCockpit = false, fd::g_mkView = -1;
     fd::g_s.dev = dev0, fd::g_s.ctx = ctx0, fd::g_s.frame = frame0;
     fd::g_omOrig = om0;
     dmask::g_fxOn = fxOn0;
@@ -696,7 +692,7 @@ void ReplayGlassOverVapour() {
   Rel(rtv), Rel(rt), Rel(rs), Rel(glassBs), Rel(vapBs), Rel(cb), Rel(glassPs), Rel(vapPs), Rel(vs);
 }
 
-// ---- the light clamp's emitter gate (A3 / B2 / C2, 2026-12-01) ------------------------------------------------------
+// ---- the light clamp's emitter gate ------------------------------------------------------
 // The repair alone (lights not injected), static camera, DLSS's output bright everywhere (20: above every cap but the
 // emitter's). The emitter mask (made as fixation_depth.h makes it) covers a lit navigation light at (kGlX, kGlY) and a
 // glazing area at the world's brightness. Frames: 0 seeds; 1 mask found; 2 the mask missed (not registered this frame);
@@ -721,14 +717,14 @@ void EmitterGate() {
       fr.Px(x, y, Bg(x, y), kBgZ, 0.f, 0.f);
       if (x >= kGzX0 && x < kGzX1 && y >= kGzY0 && y < kGzY1) {  // the canopy: the world behind it, tinted to 0.4
         fr.Px(x, y, 0.4f, kBgZ, 0.f, 0.f);
-        mask[(y * kW + x) * 2] = Half(1.f), mask[(y * kW + x) * 2 + 1] = Half(0.9f);
+        mask[(y * kW + x) * 2] = ToHalf(1.f), mask[(y * kW + x) * 2 + 1] = ToHalf(0.9f);
       }
     }
   fr.Px(kGlX, kGlY, 8.f, kBgZ, 0.f, 0.f);
-  mask[(kGlY * kW + kGlX) * 2] = Half(1.f), mask[(kGlY * kW + kGlX) * 2 + 1] = Half(kObjZ);
+  mask[(kGlY * kW + kGlX) * 2] = ToHalf(1.f), mask[(kGlY * kW + kGlX) * 2 + 1] = ToHalf(kObjZ);
   g_rig.c->UpdateSubresource(mk.lt, 0, nullptr, mask.data(), kW * 4, 0);
   ft.outFill = 20.f;
-  drep::g_on = true, drep::g_injOn = false, dmask::g_lightOn = false, dmask::g_lmOn = true;
+  drep::g_on = true, drep::g_injOn = false, dmask::g_lightOn = false, dmask::g_masksOn = true;
   // Output pixels below the fill (clamped): near the light (render position within 3 px), over the glazing, elsewhere.
   struct Count {
     int nearLight = 0, glazing = 0, other = 0;
@@ -750,7 +746,7 @@ void EmitterGate() {
     for (int y = 0; y < kOH && !o.empty(); ++y)
       for (int x = 0; x < kOW; ++x) {
         if (o[(static_cast<size_t>(y) * kOW + x) * 4] >= 20.f) continue;
-        const float px = (x + 0.5f) * kW / static_cast<float>(kOW), py = (y + 0.5f) * kH / static_cast<float>(kOH);
+        const float px = RenderPos(x, kW, kOW), py = RenderPos(y, kH, kOH);
         if (std::fabs(px - (kGlX + 0.5f)) <= 3.f && std::fabs(py - (kGlY + 0.5f)) <= 3.f) ++c.nearLight;
         else if (px >= kGzX0 - 2 && px < kGzX1 + 2 && py >= kGzY0 - 2 && py < kGzY1 + 2) ++c.glazing;
         else ++c.other;
@@ -768,11 +764,11 @@ void EmitterGate() {
          "with an emitter age %d); mask missed: %d / %d / %d; no mask expected: %d / %d / %d\n",
          c1.nearLight, c1.glazing, c1.other, glazeAged, c2.nearLight, c2.glazing, c2.other, c3.nearLight, c3.glazing, c3.other);
   Check(r1.applied && !r1.emitterAge.empty() && r1.emitterAge[gl] == 0 && glazeAged == 0,
-        "DLSS bench C2: the age pass starts an emitter age on the lit light only, not on the glazing in the mask");
+        "DLSS bench: the age pass starts an emitter age on the lit light only, not on the glazing in the mask");
   Check(c1.nearLight > 0 && c1.glazing == 0 && c1.other == 0,
         "DLSS bench: with the mask the light clamp acts at the light only (not over the glazing, not elsewhere)");
   Check(r2.applied && !r2.emitterAge.empty() && r2.emitterAge[gl] == 1 && c2.nearLight > 0 && c2.glazing == 0 && c2.other == 0,
-        "DLSS bench B2: a frame whose mask was missed keeps the clamp gated (emitter age 1 at the light, nothing elsewhere)");
+        "DLSS bench: a frame whose mask was missed keeps the clamp gated (emitter age 1 at the light, nothing elsewhere)");
   Check(r3.applied && c3.other > 0 && c3.glazing > 0,
         "DLSS bench: without the emitter coverage drawn (no mask expected) the clamp is ungated (the scene discriminates)");
   ft.outFill = 0.f;
@@ -781,7 +777,7 @@ void EmitterGate() {
   RepairDefaults();
 }
 
-// ---- the injection's neighbour pick through drep::Before (C2-C6, D1 / D2) ------------------------------------------------
+// ---- the injection's neighbour pick through drep::Before ------------------------------------------------
 // One row of a view (kIW x kIH scene) as the injection reads it: depth, DCS's motion, colour, the emitter mask (.x
 // coverage, .y the emitter's own depth), the alpha-effect mask (.x attached, .y unknown kind transmittance, .z the
 // effect's own depth x kDepthScale) and the glass mask. The view's render width is the test's (the reach scales with
@@ -832,9 +828,9 @@ std::vector<float> InjectThroughBefore(const IScene& sc, int w = static_cast<int
     p.r["Color"] = AsRes(tc), p.r["MotionVectors"] = AsRes(tm), p.r["Depth"] = AsRes(tz);
     drep::g_on = false, drep::g_injOn = true, drep::g_dead = false, drep::g_injDead = false;
     drep::Tuning t = drep::g_tuning.Load();
-    t.injRatio = injRatio, t.injReach = 64, t.zRatio = 150;
+    t.Set(::dkeys::kEdgeRepairInject, injRatio).Set(::dkeys::kEdgeRepairInjectReach, 64).Set(::dkeys::kEdgeRepairDepthRatio, 150);
     drep::g_tuning.Store(t);
-    dmask::g_lmOn = true, dmask::g_lightOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10;
+    dmask::g_masksOn = true, dmask::g_lightOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10;
     LARGE_INTEGER q;
     QueryPerformanceCounter(&q);
     dmask::ViewMasks& vm = dmask::g_viewMasks[0];
@@ -873,11 +869,11 @@ void InjectionPick() {
     Check(Compile(::dmask::kLmPsSrc, sizeof(::dmask::kLmPsSrc) - 1, "ps_5_0", &code), "DLSS masks: the emitter mask's PS compiles from HLSL (ps_5_0)");
     Rel(code);
     Check(Compile(::dmask::kFxDepthPsSrc, sizeof(::dmask::kFxDepthPsSrc) - 1, "ps_5_0", &code),
-          "DLSS masks C5: the alpha effects' depth PS compiles from HLSL (ps_5_0)");
+          "DLSS masks: the alpha effects' depth PS compiles from HLSL (ps_5_0)");
     Rel(code);
   }
   const int y = 8;
-  {  // C4: a light at 100 m-ish (z 0.01); a canopy strut at r 1 (z 0.5), its aircraft at r 4 (z 0.0105).
+  {  // a light at 100 m-ish (z 0.01); a canopy strut at r 1 (z 0.5), its aircraft at r 4 (z 0.0105).
     IScene sc;
     const int p = 20;
     sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;
@@ -885,61 +881,61 @@ void InjectionPick() {
     sc.Obj(p + 1, y, 0.5f, 9.f, 9.f);
     sc.Obj(p + 4, y, 0.0105f, 3.f, 1.f);
     std::vector<float> o = InjectThroughBefore(sc);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C4: the light takes its aircraft's motion (depth closest), not the nearer strut's");
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection: the light takes its aircraft's motion (depth closest), not the nearer strut's");
     Check(Is(o, 40, y, 0.5f, 0.f), "DLSS injection: a background texel keeps DCS's motion");
     sc.light[2 * sc.I(p, y) + 1] = 0.f;  // no emitter depth: the first nearer texel
     o = InjectThroughBefore(sc);
-    Check(Is(o, p, y, 9.f, 9.f), "DLSS injection C4: without the emitter's depth the first nearer texel");
+    Check(Is(o, p, y, 9.f, 9.f), "DLSS injection: without the emitter's depth the first nearer texel");
     sc.light[2 * sc.I(p, y) + 1] = 0.01f;  // only the strut near: 50x the light's depth, refused
     sc.Obj(p + 4, y, 1e-4f, 0.5f, 0.f);
     o = InjectThroughBefore(sc);
-    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: a nearer texel far from the light's depth (strut, 50x) is not its object");
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection: a nearer texel far from the light's depth (strut, 50x) is not its object");
   }
-  {  // C2: vapour over the sky, its aircraft 16 px along the mask.
+  {  // vapour over the sky, its aircraft 16 px along the mask.
     IScene sc;
     const int p = 20;
     for (int x = p; x < p + 16; ++x) sc.Fx(x, y, 0, 0.5f, 0.f);  // attached, 50 % opaque, no depth
     sc.Obj(p + 16, y, 0.01f, 3.f, 1.f);
     std::vector<float> o = InjectThroughBefore(sc);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C2: an attached effect reaches its aircraft 16 px along the mask");
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection: an attached effect reaches its aircraft 16 px along the mask");
     for (int x = p; x < p + 16; ++x) sc.Fx(x, y, 0, 1.f, 0.f), sc.Fx(x, y, 1, 0.5f, 0.0105f);  // unknown kind, own depth
     o = InjectThroughBefore(sc);
     Check(Is(o, p, y, 0.5f, 0.f) && Is(o, p + 8, y, 3.f, 1.f) && Is(o, p + 12, y, 3.f, 1.f),
-          "DLSS injection C2: an effect of an unknown kind reaches 8 px only (keeps DCS's motion 16 px away, takes it 8 and 4 px away)");
-    // C6: at the periphery's width (604 px) the short reach is 4 px: 8 px away keeps DCS's motion, 4 px away takes it.
+          "DLSS injection: an effect of an unknown kind reaches 8 px only (keeps DCS's motion 16 px away, takes it 8 and 4 px away)");
+    // at the periphery's width (604 px) the short reach is 4 px: 8 px away keeps DCS's motion, 4 px away takes it.
     o = InjectThroughBefore(sc, 604);
     Check(Is(o, p + 8, y, 0.5f, 0.f) && Is(o, p + 12, y, 3.f, 1.f),
-          "DLSS injection C6: at the periphery's width the unknown kind's reach is 4 px (8 px away stays, 4 px away takes it)");
-    for (int x = p; x < p + 16; ++x) sc.Fx(x, y, 1, 0.5f, 0.f);  // C5: unknown kind without its own depth
+          "DLSS injection: at the periphery's width the unknown kind's reach is 4 px (8 px away stays, 4 px away takes it)");
+    for (int x = p; x < p + 16; ++x) sc.Fx(x, y, 1, 0.5f, 0.f);  // unknown kind without its own depth
     o = InjectThroughBefore(sc);
     Check(Is(o, p + 12, y, 0.5f, 0.f) && Is(o, p + 15, y, 0.5f, 0.f),
-          "DLSS injection C5: an effect of an unknown kind without its own depth keeps DCS's motion");
+          "DLSS injection: an effect of an unknown kind without its own depth keeps DCS's motion");
     for (int x = p; x < p + 16; ++x) sc.Fx(x, y, 1, 1.f, 0.f);  // a world effect: not in the mask
     o = InjectThroughBefore(sc);
-    Check(Is(o, p + 12, y, 0.5f, 0.f), "DLSS injection C2: a world-anchored effect (not replayed) keeps DCS's motion");
+    Check(Is(o, p + 12, y, 0.5f, 0.f), "DLSS injection: a world-anchored effect (not replayed) keeps DCS's motion");
   }
-  {  // C5: alpha effects carry their own depth: a canopy strut (z 0.5) right beside vapour at z 0.01, its aircraft 8 px on.
+  {  // alpha effects carry their own depth: a canopy strut (z 0.5) right beside vapour at z 0.01, its aircraft 8 px on.
     IScene sc;
     const int p = 20;
     sc.Obj(p - 1, y, 0.5f, 9.f, 9.f);
     for (int x = p; x < p + 8; ++x) sc.Fx(x, y, 0, 0.5f, 0.01f);
     sc.Obj(p + 8, y, 0.0101f, 3.f, 1.f);
     std::vector<float> o = InjectThroughBefore(sc);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C5: attached vapour with its depth takes its aircraft's motion, not the strut's beside it");
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection: attached vapour with its depth takes its aircraft's motion, not the strut's beside it");
     for (int x = p; x < p + 8; ++x) sc.Fx(x, y, 0, 0.5f, 0.f);
     o = InjectThroughBefore(sc);
-    Check(Is(o, p, y, 9.f, 9.f), "DLSS injection C5: the same vapour without a depth takes the first nearer texel");
+    Check(Is(o, p, y, 9.f, 9.f), "DLSS injection: the same vapour without a depth takes the first nearer texel");
     // An effect of an unknown kind (smoke at z 0.01) beside the cockpit frame only (z 0.5, 50x nearer): DCS's motion.
     IScene sk;
     sk.Obj(p + 1, y, 0.5f, 9.f, 9.f);
     sk.Fx(p, y, 1, 0.5f, 0.01f);
     o = InjectThroughBefore(sk);
-    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C5: smoke of an unknown kind never takes the cockpit frame beside it");
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection: smoke of an unknown kind never takes the cockpit frame beside it");
     sk.Obj(p + 1, y, 0.0111f, 3.f, 1.f);  // an aircraft at the smoke's depth instead (x 1.11)
     o = InjectThroughBefore(sk);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C5: an effect of an unknown kind takes an object at its own depth");
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection: an effect of an unknown kind takes an object at its own depth");
   }
-  {  // C4: a taxi light near the ground: the ground behind it at z 0.009, the light at 0.01, its aircraft at 0.0101
+  {  // a taxi light near the ground: the ground behind it at z 0.009, the light at 0.01, its aircraft at 0.0101
     // (1.12x nearer than the ground: below EdgeRepairDepthRatio's 1.5x).
     IScene sc;
     for (float& zz : sc.z) zz = 0.009f;
@@ -949,15 +945,15 @@ void InjectionPick() {
     sc.Obj(p + 2, y, 0.0101f, 3.f, 1.f);
     sc.Obj(p - 2, y, 0.0092f, 0.7f, 0.f);  // ground slightly nearer (1.02x): not an object
     std::vector<float> o = InjectThroughBefore(sc);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C4: a light near the ground takes its aircraft's motion (log2 window + 1.05x)");
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection: a light near the ground takes its aircraft's motion (log2 window + 1.05x)");
     sc.light[2 * sc.I(p, y) + 1] = 0.f;  // no emitter depth: the 1.5x rule alone
     o = InjectThroughBefore(sc);
-    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: without the light's depth only the 1.5x rule (DCS's motion here)");
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection: without the light's depth only the 1.5x rule (DCS's motion here)");
     sc.light[2 * sc.I(p, y) + 1] = 0.02f;  // the light 2x nearer than the aircraft: outside the 0.5 window, below 1.5x
     o = InjectThroughBefore(sc);
-    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: a neighbour outside the log2 0.5 window and not 1.5x nearer is refused");
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection: a neighbour outside the log2 0.5 window and not 1.5x nearer is refused");
   }
-  {  // D1 / D2: the exact mask's lit test is a fixed kLitRatio; EdgeRepairInject tunes the fallback only.
+  {  // the exact mask's lit test is a fixed kLitRatio; EdgeRepairInject tunes the fallback only.
     IScene sc;
     const int p = 20;
     sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 0.2f;  // 2x its ring (0.1)
@@ -966,20 +962,20 @@ void InjectionPick() {
     const int w = static_cast<int>(drep::kReachRefWidth);
     Check(Is(InjectThroughBefore(sc, w, kEmitterMaskOnly, 300), p, y, 3.f, 1.f) &&
               Is(InjectThroughBefore(sc, w, kEmitterMaskOnly, 2000), p, y, 3.f, 1.f),
-          "DLSS injection D2: an exact-mask light 2x its ring is an emitter whatever EdgeRepairInject's ratio (3 or 20)");
+          "DLSS injection: an exact-mask light 2x its ring is an emitter whatever EdgeRepairInject's ratio (3 or 20)");
     Check(Is(InjectThroughBefore(sc, w, kNoMask, 300), p, y, 0.5f, 0.f),
-          "DLSS injection D2: the same light by the brightness fallback (ratio 3) is not bright enough: DCS's motion");
+          "DLSS injection: the same light by the brightness fallback (ratio 3) is not bright enough: DCS's motion");
     sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;  // a point light
-    Check(Is(InjectThroughBefore(sc, w, kNoMask, 300), p, y, 3.f, 1.f), "DLSS injection D1: the fallback (no mask) injects a bright point light");
+    Check(Is(InjectThroughBefore(sc, w, kNoMask, 300), p, y, 3.f, 1.f), "DLSS injection: the fallback (no mask) injects a bright point light");
     // Ring samples at 5.5: above half the light (5), the ring's mean still below a third of it (the ratio holds).
     for (int dx : {-3, 3})  // two ring samples that bright: still a strip
       for (int c = 0; c < 3; ++c) sc.col[4 * sc.I(p + dx, y) + c] = 5.5f;
     const bool strip = Is(InjectThroughBefore(sc, w, kNoMask, 300), p, y, 3.f, 1.f);
     for (int c = 0; c < 3; ++c) sc.col[4 * sc.I(p, y - 3) + c] = 5.5f;  // a third: an area (the sky behind a frame)
     const bool area = Is(InjectThroughBefore(sc, w, kNoMask, 300), p, y, 0.5f, 0.f);
-    Check(strip && area, "DLSS injection D1: the fallback's point test is unconditional (2 bright ring samples inject, 3 keep DCS's)");
+    Check(strip && area, "DLSS injection: the fallback's point test is unconditional (2 bright ring samples inject, 3 keep DCS's)");
   }
-  {  // C3: the canopy frame at x <= 17 (z 0.5, not glass); glass from x 18 on; a formation aircraft through it at x 21.
+  {  // the canopy frame at x <= 17 (z 0.5, not glass); glass from x 18 on; a formation aircraft through it at x 21.
     IScene sc;
     for (int yy = 0; yy < kIH; ++yy)
       for (int x = 0; x < kIW; ++x) {
@@ -988,11 +984,11 @@ void InjectionPick() {
       }
     sc.Obj(21, y, 0.01f, 3.f, 1.f);
     std::vector<float> o = InjectThroughBefore(sc);
-    Check(Is(o, 19, y, 9.f, 9.f), "DLSS injection C3: a glass edge takes the frame's motion, not the aircraft seen through the glass");
+    Check(Is(o, 19, y, 9.f, 9.f), "DLSS injection: a glass edge takes the frame's motion, not the aircraft seen through the glass");
     for (int yy = 0; yy < kIH; ++yy)
       for (int x = 0; x <= 17; ++x) sc.Obj(x, yy, 1e-4f, 0.5f, 0.f);  // no frame near: the world through the glass only
     o = InjectThroughBefore(sc);
-    Check(Is(o, 19, y, 0.5f, 0.f), "DLSS injection C3: a glass edge with only world behind the glass keeps DCS's motion");
+    Check(Is(o, 19, y, 0.5f, 0.f), "DLSS injection: a glass edge with only world behind the glass keeps DCS's motion");
   }
 }
 

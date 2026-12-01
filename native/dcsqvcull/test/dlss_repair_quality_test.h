@@ -1,4 +1,4 @@
-// The DLSS edge repair's quality fixes (review 2026-12-01: C1, C5, C7) on a CPU reference of src\dlss_repair.h's age
+// The DLSS edge repair's quality on a CPU reference of src\dlss_repair.h's age
 // pass and blend weight (no GPU). The reference mirrors kAgeShader / kBlendShader line by line: a change to one of them
 // changes the other. Scenes: a still camera with Halton jitter and thin occluders (a 0.3-px wire, a 2-px aircraft): no
 // repaired texel; a moving strut: the strip it leaves and nothing else; a cut; a pan off the view's edge; the bilinear
@@ -24,9 +24,9 @@ struct Frame {
   std::vector<float> light, luma;
   Frame(int w_, int h_) : w(w_), h(h_), z(w_ * h_, 0.01f), mv(w_ * h_), light(w_ * h_, 0.f), luma(w_ * h_, 0.1f) {}
 };
-constexpr float kRatio = 1.5f;  // [DLSS] EdgeRepairDepthRatio 150
+constexpr float kRatio = ::dkeys::Def(::dkeys::kEdgeRepairDepthRatio) / 100.f;  // the shipped EdgeRepairDepthRatio
 inline bool Front(float z, float zref) { return drep::FrontRaw(z, zref, kRatio); }
-inline uint32_t CutLimit(int w, int h) { return static_cast<uint32_t>(w) * static_cast<uint32_t>(h) * 3u / 10u; }
+inline uint32_t CutLimit(int w, int h) { return drep::CutLimit(static_cast<uint32_t>(w), static_cast<uint32_t>(h)); }
 
 // kAgeShader on the CPU. prevAge: the previous frame's packed ages (low byte age, high byte emitter age).
 struct AgeOut {
@@ -78,7 +78,7 @@ inline AgeOut AgeRefImpl(const Frame& cur, const std::vector<float>& prevZ, cons
       // A texel nearer than what stood at its previous position (newly covered) takes no history.
       if (ageValid && inPrev && prevCut <= CutLimit(w, h) && !(coveredNoHistory && front(zc, zq))) prev = prevAge[qy * w + qx];
       const uint32_t a = uncovered ? 0u : std::min((prev & 255u) + 1u, 255u);
-      // C2: only a lit mask texel (brighter than 1.5x the ring of radius 3: LitEmitter) starts an emitter age.
+      // Only a lit mask texel (brighter than 1.5x the ring of radius 3: LitEmitter) starts an emitter age.
       bool lit = haveLight && cur.light[i] > 0.5f;
       if (lit) {
         float ring = 0.f;
@@ -145,7 +145,7 @@ inline bool GpuAgeRun(const Frame& cur, const std::vector<float>& prevZ, const s
     drep::Params p{};
     p.size[0] = w, p.size[1] = h, p.mvScale[0] = p.mvScale[1] = 1.f;
     p.flags = (ageValid ? drep::flag::kAgeValid : 0u) | (haveLight ? drep::flag::kEmitterAges : 0u);
-    p.frames = 6, p.flatFrames = 24, p.zRatio = kRatio;
+    p.frames = ::dkeys::Def(::dkeys::kEdgeRepairFrames), p.flatFrames = ::dkeys::Def(::dkeys::kEdgeRepairFlatFrames), p.zRatio = kRatio;
     g_rig.c->UpdateSubresource(g_gpu.cb, 0, nullptr, &p, 0, 0);
     g_rig.c->CSSetShader(g_gpu.cs, nullptr, 0);
     g_rig.c->CSSetConstantBuffers(0, 1, &g_gpu.cb);
@@ -178,9 +178,9 @@ inline bool GpuAgeRun(const Frame& cur, const std::vector<float>& prevZ, const s
 // The CPU reference of the age pass. With WARP (g_gpu.on) every call also runs the shader on the same inputs and
 // counts any texel (or count) where it differs from the stored-depth reference.
 inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const std::vector<uint16_t>& prevAge, uint32_t prevCut,
-                     bool ageValid, bool haveLight, bool coveredNoHistory = true) {
-  AgeOut raw = AgeRefImpl(cur, prevZ, prevAge, prevCut, ageValid, haveLight, coveredNoHistory, false);
-  if (g_gpu.on && coveredNoHistory) {
+                     bool ageValid, bool haveLight) {
+  AgeOut raw = AgeRefImpl(cur, prevZ, prevAge, prevCut, ageValid, haveLight, true, false);
+  if (g_gpu.on) {
     const AgeOut ref = AgeRefImpl(cur, prevZ, prevAge, prevCut, ageValid, haveLight, true, true);
     AgeOut gpu;
     if (GpuAgeRun(cur, prevZ, prevAge, prevCut, ageValid, haveLight, &gpu)) {
@@ -197,47 +197,15 @@ inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const st
   }
   return raw;
 }
-// The age pass before the review (nearest occluder within 4 px decides, edge clamp): the thin-occluder check must fail
-// on it, so the scene really exercises C1.
-inline std::vector<uint8_t> AgeOld(const Frame& cur, const std::vector<float>& prevZ, const std::vector<uint8_t>& prevAge, bool ageValid) {
-  static const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
-  const int w = cur.w, h = cur.h;
-  auto cl = [](int v, int n) { return std::clamp(v, 0, n - 1); };
-  std::vector<uint8_t> out(w * h);
-  for (int y = 0; y < h; ++y)
-    for (int x = 0; x < w; ++x) {
-      const int i = y * w + x;
-      const float zc = cur.z[i];
-      const V2 mv = cur.mv[i];
-      const int qx = cl(static_cast<int>(std::floor(x + 0.5f + mv.x)), w), qy = cl(static_cast<int>(std::floor(y + 0.5f + mv.y)), h);
-      bool uncovered = Front(prevZ[qy * w + qx], zc);
-      if (uncovered) {
-        float best = 1e9f;
-        V2 mvc = mv;
-        for (int r = 1; r <= 4; r *= 2)
-          for (int k = 0; k < 8; ++k) {
-            const int sx = cl(x + dirs[k][0] * r, w), sy = cl(y + dirs[k][1] * r, h);
-            if (Front(cur.z[sy * w + sx], zc) && static_cast<float>(r) < best) best = static_cast<float>(r), mvc = cur.mv[sy * w + sx];
-          }
-        if (best < 1e8f && std::hypot(mv.x - mvc.x, mv.y - mvc.y) < 0.5f) uncovered = false;
-      }
-      uint32_t a = 255u;
-      if (ageValid) a = prevAge[qy * w + qx];
-      out[i] = static_cast<uint8_t>(uncovered ? 0u : std::min(a + 1u, 255u));
-    }
-  return out;
-}
-
 // kBlendShader's age weight at a continuous render position p (render px), jitter j: bilinear between the four render
-// texels of the jittered footprint (nearest = false), or the age at the nearest unjittered texel as before (true).
+// texels of the jittered footprint.
 inline float AgeWeightRef(uint32_t a, bool flat, uint32_t frames, uint32_t flatFrames) {
   if (flat && flatFrames > frames) return std::clamp((static_cast<float>(flatFrames) - static_cast<float>(a)) / 4.f, 0.f, 1.f);
   return a < frames ? 1.f - static_cast<float>(a) / static_cast<float>(frames) : 0.f;
 }
-inline float BlendWeightRef(const std::vector<uint16_t>& age, int w, int h, V2 p, V2 j, uint32_t frames, bool nearest) {
+inline float BlendWeightRef(const std::vector<uint16_t>& age, int w, int h, V2 p, V2 j, uint32_t frames) {
   auto at = [&](int x, int y) { return static_cast<uint32_t>(age[std::clamp(y, 0, h - 1) * w + std::clamp(x, 0, w - 1)] & 255u); };
-  if (nearest) return AgeWeightRef(at(static_cast<int>(p.x), static_cast<int>(p.y)), false, frames, 0);
-  const float sx = p.x - j.x - 0.5f, sy = p.y - j.y - 0.5f;
+  const float sx = dlssrig::InputPos(p.x, j.x), sy = dlssrig::InputPos(p.y, j.y);
   const int bx = static_cast<int>(std::floor(sx)), by = static_cast<int>(std::floor(sy));
   const float fx = sx - bx, fy = sy - by;
   auto W = [&](int x, int y) { return AgeWeightRef(at(x, y), false, frames, 0); };
@@ -249,16 +217,15 @@ inline float BlendWeightRef(const std::vector<uint16_t>& age, int w, int h, V2 p
 inline V2 Jitter(int t) { return {dlssrig::Halton(t % 16 + 1, 2) - 0.5f, dlssrig::Halton(t % 16 + 1, 3) - 0.5f}; }
 
 constexpr int W = 96, H = 64;
-constexpr uint32_t kFrames = 6;  // [DLSS] EdgeRepairFrames default
-// Runs a still-camera scene of nFrames through both age passes; returns the young texels (age < kFrames) summed over
-// the frames after the first (new, old).
+constexpr uint32_t kFrames = ::dkeys::Def(::dkeys::kEdgeRepairFrames);  // the shipped EdgeRepairFrames
+// Runs a still-camera scene of nFrames through the age pass; returns the young texels (age < kFrames) summed over the
+// frames after the first.
 template <class Cover>
-std::pair<int, int> StillYoung(Cover cover, int nFrames = 48) {
+int StillYoung(Cover cover, int nFrames = 48) {
   std::vector<float> prevZ;
   std::vector<uint16_t> age;
-  std::vector<uint8_t> ageOld;
   uint32_t cut = 0;
-  int yNew = 0, yOld = 0;
+  int yNew = 0;
   for (int t = 0; t < nFrames; ++t) {
     const V2 j = Jitter(t);
     Frame f(W, H);
@@ -267,15 +234,14 @@ std::pair<int, int> StillYoung(Cover cover, int nFrames = 48) {
         if (cover(x + 0.5f + j.x, y + 0.5f + j.y)) f.z[y * W + x] = 0.1f;  // texel i samples the scene at i + 0.5 + J
     if (t > 0) {
       AgeOut o = AgeRef(f, prevZ, age, cut, t > 1, false);
-      std::vector<uint8_t> ao = AgeOld(f, prevZ, ageOld, t > 1);
-      for (int i = 0; i < W * H; ++i) yNew += (o.age[i] & 255u) < kFrames, yOld += ao[i] < kFrames && t > kFrames;
-      age = std::move(o.age), cut = o.cut, ageOld = std::move(ao);
+      for (int i = 0; i < W * H; ++i) yNew += (o.age[i] & 255u) < kFrames;
+      age = std::move(o.age), cut = o.cut;
     } else {
-      age.assign(W * H, 0xFFFF), ageOld.assign(W * H, 255);
+      age.assign(W * H, 0xFFFF);
     }
     prevZ = f.z;
   }
-  return {yNew, yOld};
+  return yNew;
 }
 
 inline void StillCamera() {
@@ -287,17 +253,14 @@ inline void StillCamera() {
   auto speck = [](float x, float y) { return std::fabs(x - 60.2f) < 0.6f && std::fabs(y - 44.7f) < 0.3f; };
   // A thick strut (its edge flickers by a texel with the jitter).
   auto strut = [](float x, float y) { return x > 30.4f && x < 42.4f; };
-  const auto a = StillYoung(wireH), b = StillYoung(wireD), c = StillYoung(disc), d = StillYoung(speck), e = StillYoung(strut);
+  const int a = StillYoung(wireH), b = StillYoung(wireD), c = StillYoung(disc), d = StillYoung(speck), e = StillYoung(strut);
   char m[200];
-  snprintf(m, sizeof m, "DLSS repair C1: still camera + Halton jitter, 0.3-px wire -> 0 repaired texels (horizontal %d, slanted %d)", a.first, b.first);
-  Check(a.first == 0 && b.first == 0, m);
-  snprintf(m, sizeof m, "DLSS repair C1: the pre-review age pass did repair the wire (horizontal %d, slanted %d young texels: the scene exercises C1)",
-           a.second, b.second);
-  Check(a.second > 0 || b.second > 0, m);
-  snprintf(m, sizeof m, "DLSS repair C1: still camera, 2-px aircraft and sub-pixel speck -> 0 repaired texels (%d, %d)", c.first, d.first);
-  Check(c.first == 0 && d.first == 0, m);
-  snprintf(m, sizeof m, "DLSS repair C1: still camera, thick strut with a flickering edge -> 0 repaired texels (%d)", e.first);
-  Check(e.first == 0, m);
+  snprintf(m, sizeof m, "DLSS repair: still camera + Halton jitter, 0.3-px wire -> 0 repaired texels (horizontal %d, slanted %d)", a, b);
+  Check(a == 0 && b == 0, m);
+  snprintf(m, sizeof m, "DLSS repair: still camera, 2-px aircraft and sub-pixel speck -> 0 repaired texels (%d, %d)", c, d);
+  Check(c == 0 && d == 0, m);
+  snprintf(m, sizeof m, "DLSS repair: still camera, thick strut with a flickering edge -> 0 repaired texels (%d)", e);
+  Check(e == 0, m);
 }
 
 // A 16-px strut moving 4 render px a frame right against a still world (parallax): the texels it uncovers (its trailing
@@ -305,9 +268,8 @@ inline void StillCamera() {
 inline void MovingStrut() {
   std::vector<float> prevZ;
   std::vector<uint16_t> age;
-  std::vector<uint16_t> ageOld;  // the rule before the fix: newly covered texels keep their history
   uint32_t cut = 0;
-  int zeros = 0, stray = 0, frames = 0, strutYoung = 0, strutYoungOld = 0;
+  int zeros = 0, stray = 0, frames = 0, strutYoung = 0;
   float prevX0 = 0.f;
   for (int t = 0; t < 19; ++t) {
     const V2 j = Jitter(t);
@@ -323,10 +285,8 @@ inline void MovingStrut() {
       }
     if (t > 0) {
       AgeOut o = AgeRef(f, prevZ, age, cut, t > 1, false);
-      AgeOut oo = AgeRef(f, prevZ, ageOld, cut, t > 1, false, false);
       for (int i = 0; i < W * H; ++i)  // the strut's own texels (its edge in the blend's footprint) must never be young
-        if (f.z[i] > 0.05f) strutYoung += (o.age[i] & 255u) < kFrames, strutYoungOld += (oo.age[i] & 255u) < kFrames;
-      ageOld = std::move(oo.age);
+        if (f.z[i] > 0.05f) strutYoung += (o.age[i] & 255u) < kFrames;
       ++frames;
       for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x)
@@ -339,19 +299,17 @@ inline void MovingStrut() {
       age = std::move(o.age), cut = o.cut;
     } else {
       age.assign(W * H, 0xFFFF);
-      ageOld = age;
     }
     prevZ = f.z, prevX0 = x0;
   }
   char m[200];
-  snprintf(m, sizeof m, "DLSS repair C1: moving strut (4 px/frame) -> its trailing strip uncovered (%d texels in %d frames, >= 1 row-strip a frame)",
+  snprintf(m, sizeof m, "DLSS repair: moving strut (4 px/frame) -> its trailing strip uncovered (%d texels in %d frames, >= 1 row-strip a frame)",
            zeros, frames);
   Check(zeros >= frames * 40, m);
-  snprintf(m, sizeof m, "DLSS repair C1: moving strut -> nothing uncovered outside the strip (%d)", stray);
+  snprintf(m, sizeof m, "DLSS repair: moving strut -> nothing uncovered outside the strip (%d)", stray);
   Check(stray == 0, m);
-  snprintf(m, sizeof m, "DLSS repair: moving strut -> its own texels never young (newly covered: no history) (%d; before the fix %d)",
-           strutYoung, strutYoungOld);
-  Check(strutYoung == 0 && strutYoungOld > 0, m);
+  snprintf(m, sizeof m, "DLSS repair: moving strut -> its own texels never young (newly covered: no history) (%d)", strutYoung);
+  Check(strutYoung == 0, m);
 }
 
 // A cut: half the view uncovered at once -> the count passes the limit (the blend repairs nothing), and the next frame
@@ -369,7 +327,7 @@ inline void CameraCut() {
   std::vector<uint16_t> age(W * H, 0xFFFF);
   AgeOut o = AgeRef(b, prevZ, age, 0, true, false);
   char m[200];
-  snprintf(m, sizeof m, "DLSS repair C7: cut frame -> uncovered count %u above the limit %u (the blend repairs nothing)", o.cut, CutLimit(W, H));
+  snprintf(m, sizeof m, "DLSS repair: cut frame -> uncovered count %u above the limit %u (the blend repairs nothing)", o.cut, CutLimit(W, H));
   Check(o.cut > CutLimit(W, H), m);
   // The frame after: the same scene, still. Without the guard the cut's zeros would age 1, 2, ... (a repair window).
   Frame c = b;
@@ -377,12 +335,12 @@ inline void CameraCut() {
   AgeOut n = AgeRef(c, b.z, o.age, o.cut, true, false);
   int young = 0;
   for (uint16_t v : n.age) young += (v & 255u) < kFrames;
-  snprintf(m, sizeof m, "DLSS repair C7: the frame after a cut takes no history from it (%d young texels)", young);
+  snprintf(m, sizeof m, "DLSS repair: the frame after a cut takes no history from it (%d young texels)", young);
   Check(young == 0, m);
   AgeOut n2 = AgeRef(c, b.z, o.age, CutLimit(W, H), true, false);  // a count at the limit is no cut: history kept
   young = 0;
   for (uint16_t v : n2.age) young += (v & 255u) < kFrames;
-  Check(young > 0, "DLSS repair C7: a count at the limit is not a cut (the history carries)");
+  Check(young > 0, "DLSS repair: a count at the limit is not a cut (the history carries)");
 }
 
 // A pan whose previous positions fall outside the view (the screen edge, Quad Views' focus border): no history there
@@ -402,35 +360,28 @@ inline void OffViewHistory() {
     inner += (o.age[y * W + 10] & 255u) == 3u;
   }
   char m[200];
-  snprintf(m, sizeof m, "DLSS repair C7: previous position outside the view -> no history, nothing uncovered (%d texels not 255)", edgeYoung);
+  snprintf(m, sizeof m, "DLSS repair: previous position outside the view -> no history, nothing uncovered (%d texels not 255)", edgeYoung);
   Check(edgeYoung == 0, m);
-  Check(inner == H, "DLSS repair C7: inside the view the history still carries (age 2 -> 3)");
-  std::vector<uint8_t> ageOld(W * H, 2);
-  std::vector<uint8_t> ao = AgeOld(f, prevZ, ageOld, true);
-  int oldZero = 0;
-  for (int y = 0; y < H; ++y)
-    for (int x = W - 3; x < W; ++x) oldZero += ao[y * W + x] == 0;
-  snprintf(m, sizeof m, "DLSS repair C7: the pre-review edge clamp did uncover the edge texels (%d: the scene exercises it)", oldZero);
-  Check(oldZero > 0, m);
+  Check(inner == H, "DLSS repair: inside the view the history still carries (age 2 -> 3)");
 }
 
-// The weight between render texels: bilinear (no step of a whole age a texel), the nearest lookup had steps of 1/frames.
+// The weight between render texels: bilinear, at most half an age's step per output pixel at 2x (a whole age, 1 /
+// frames, would be a render-resolution step).
 inline void BilinearWeight() {
   std::vector<uint16_t> age(W * H, 255);
   for (int y = 0; y < H; ++y)
     for (int x = 0; x < 8; ++x) age[y * W + 20 + x] = static_cast<uint16_t>(x);  // a fading strip: ages 0..7
   const V2 j = {0.31f, -0.17f};
-  float maxStepNew = 0.f, maxStepOld = 0.f, prevNew = -1.f, prevOld = -1.f;
+  float maxStep = 0.f, prev = -1.f;
   for (int ox = 44; ox < 54; ++ox) {  // output pixels at 2x the render resolution (ratio 0.5), inside the strip
-    const V2 p = {(ox + 0.5f) * 0.5f, 30.25f};
-    const float wn = BlendWeightRef(age, W, H, p, j, kFrames, false), wo = BlendWeightRef(age, W, H, p, j, kFrames, true);
-    if (prevNew >= 0.f) maxStepNew = std::max(maxStepNew, std::fabs(wn - prevNew)), maxStepOld = std::max(maxStepOld, std::fabs(wo - prevOld));
-    prevNew = wn, prevOld = wo;
+    const V2 p = {dlssrig::RenderPos(ox, 1.f, 2.f), 30.25f};
+    const float wn = BlendWeightRef(age, W, H, p, j, kFrames);
+    if (prev >= 0.f) maxStep = std::max(maxStep, std::fabs(wn - prev));
+    prev = wn;
   }
   char m[200];
-  snprintf(m, sizeof m, "DLSS repair C5: bilinear age weight steps at most half an age per output pixel at 2x (%.3f; nearest: %.3f)",
-           maxStepNew, maxStepOld);
-  Check(maxStepNew <= 0.5f / kFrames + 1e-4f && maxStepOld >= 1.f / kFrames - 1e-4f, m);
+  snprintf(m, sizeof m, "DLSS repair: bilinear age weight steps at most half an age per output pixel at 2x (%.3f)", maxStep);
+  Check(maxStep > 0.f && maxStep <= 0.5f / kFrames + 1e-4f, m);
 }
 
 // The emitter age: 0 where the mask is lit, carried with the world's motion (the trail DLSS keeps), 255 elsewhere.
@@ -452,14 +403,14 @@ inline void EmitterAge() {
   int lit = 0;
   for (uint16_t v : age) lit += (v >> 8) < 255u;
   char m[200];
-  snprintf(m, sizeof m, "DLSS repair C7: emitter age carried along the world's motion (trail ages 4..0, %d texels lit lately)", lit);
+  snprintf(m, sizeof m, "DLSS repair: emitter age carried along the world's motion (trail ages 4..0, %d texels lit lately)", lit);
   Check(trail && lit == 5, m);
   // Without the mask (flag 32 off) nothing is marked: the light clamp then stays ungated (the blend's lightNear).
   Frame f(W, H);
   f.light[0] = 1.f;
   AgeOut o = AgeRef(f, prevZ, std::vector<uint16_t>(W * H, 0xFFFF), 0, false, false);
-  Check((o.age[0] >> 8) == 255u, "DLSS repair C7: without the emitter mask no emitter age is set");
-  // C2 (2026-12-01): external glazing (a canopy's dual-source draw) covers a whole area of the mask at the world's
+  Check((o.age[0] >> 8) == 255u, "DLSS repair: without the emitter mask no emitter age is set");
+  // External glazing (a canopy's dual-source draw) covers a whole area of the mask at the world's
   // brightness: no emitter age there; a light inside it (brighter than its ring) still starts one.
   Frame g(W, H);
   for (int y = 10; y < 40; ++y)
@@ -469,7 +420,7 @@ inline void EmitterAge() {
   int glazed = 0;
   for (int i = 0; i < W * H; ++i) glazed += (gz.age[i] >> 8) == 0u;
   char m2[200];
-  snprintf(m2, sizeof m2, "DLSS repair C2: glazing in the emitter mask starts no emitter age, its light does (%d texels at 0)", glazed);
+  snprintf(m2, sizeof m2, "DLSS repair: glazing in the emitter mask starts no emitter age, its light does (%d texels at 0)", glazed);
   Check(glazed == 1 && (gz.age[25 * W + 45] >> 8) == 0u, m2);
 }
 

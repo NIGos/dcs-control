@@ -103,18 +103,12 @@ struct Config {
   bool dlssInstrument = false;           // [DLSS] Instrument (R130, dev: read-only DLSS feature lifetime counters and summaries; 0 = nothing installed)
   bool dlssReleaseIdleSets = false;      // [DLSS] ReleaseIdleSets (R132, opt-in: release DCS's never-again-evaluated DLSS sets; 0 = nothing installed)
   bool dlssForceAutoExposure = false;    // [DLSS] ForceAutoExposure (DLSS computes the exposure itself; applies at the next feature creation)
-  int dlssEdgeRepair = dkeys::Def(dkeys::kEdgeRepair);                // [DLSS] EdgeRepair (dlss_repair.h: the world just uncovered by the cockpit, after DLSS, from the current frame; 1 = replace from the current frame, 3 = clip into its colour box, 2 = painted, diagnosis)
-  int dlssEdgeRepairFrames = dkeys::Def(dkeys::kEdgeRepairFrames);          // [DLSS] EdgeRepairFrames (1..60: frames an uncovered pixel is repaired, fading)
-  int dlssEdgeRepairStrength = dkeys::Def(dkeys::kEdgeRepairStrength);      // [DLSS] EdgeRepairStrength (0..100 %)
-  int dlssEdgeRepairDepthRatio = dkeys::Def(dkeys::kEdgeRepairDepthRatio);    // [DLSS] EdgeRepairDepthRatio (percent: in front = nearer by this factor, 105..1000)
-  int dlssEdgeRepairFlatFrames = dkeys::Def(dkeys::kEdgeRepairFlatFrames);     // [DLSS] EdgeRepairFlatFrames (0..120, 0 = off: on flat backgrounds the repair goes on this many frames)
-  int dlssEdgeRepairLights = dkeys::Def(dkeys::kEdgeRepairLights);        // [DLSS] EdgeRepairLights (percent, 0 = off: output brighter than this times the input around it is brought down)
-  bool dlssEdgeRepairLightMask = dkeys::Def(dkeys::kEdgeRepairLightMask) != 0;   // [DLSS] EdgeRepairLightMask (the injection uses the exact mask of DCS's emitter draws; without it, a brightness test of points and strips)
-  int dlssEdgeRepairGlass = dkeys::Def(dkeys::kEdgeRepairGlass);           // [DLSS] EdgeRepairGlass (percent transmittance step 0..100, 0 off): cockpit glass edges take the cockpit's motion (needs EdgeRepairInject > 0 and EdgeRepairLightMask; runs without EdgeRepair)
-  int dlssEdgeRepairParticles = dkeys::Def(dkeys::kEdgeRepairParticles);       // [DLSS] EdgeRepairParticles (percent opacity 0..100, 0 off): alpha effects take their object's motion (needs EdgeRepairInject > 0 and EdgeRepairLightMask; runs without EdgeRepair)
-  int dlssEdgeRepairInjectReach = dkeys::Def(dkeys::kEdgeRepairInjectReach);    // [DLSS] EdgeRepairInjectReach (8..256 render px along the emitter mask to the object it sits on)
-  int dlssEdgeRepairInject = dkeys::Def(dkeys::kEdgeRepairInject);        // [DLSS] EdgeRepairInject (0 = off: no injection before DLSS; else the brightness fallback's ratio, percent 110..2000, for a view without the exact emitter mask)
-  int dlssEdgeRepairLightMotion = dkeys::Def(dkeys::kEdgeRepairLightMotion);    // [DLSS] EdgeRepairLightMotion (0 off, 1 on, -1 = as EdgeRepair: lights and afterburner flames take their object's motion before DLSS; needs EdgeRepairInject > 0)
+  // [DLSS] EdgeRepair* (dlss_keys.h: one value per dkeys::Id, each clamped by the loader as it reads it): EdgeRepair
+  // (dlss_repair.h: the world just uncovered by the cockpit, after DLSS; 1 replace from the current frame, 3 clip into
+  // its colour box, 2 painted, diagnosis), its tunings Frames, Strength, DepthRatio, FlatFrames, Lights, and the
+  // injection before DLSS: Inject (0 off), InjectReach, LightMask (every mask of DCS's draws), LightMotion (lights and
+  // afterburner flames), Particles (attached alpha effects), Glass (cockpit glass edges).
+  dkeys::Values dlss;
   int dlssReleaseAfterEvals = 300;       // [DLSS] ReleaseAfterEvals (R132: N evaluations of each newest-set handle before a release; 100..1000000)
   bool cascadeCache = false;             // [Shadows] CascadeCache (cascade_cache.h, R33: PROTOTYPE far-cascade static depth cache; 0 = off, nothing installed)
   uint32_t cascadeCacheMask = 0xc;       // [Shadows] CascadeCacheMask: cascades by CascadeShadowPass number (bit 2 = about 70-370 m, bit 3 = about 370-1500 m; bit 0 always refreshes: its unsnapped box is never seen)

@@ -1789,13 +1789,13 @@ void DrawRearm() {
   }
 }
 void OvlDrawSeh(ID3D11DeviceContext* c);  // below (cockpit ipd: an overlay pass's draw, probe)
-extern bool g_lmReplay;  // [DLSS] EdgeRepairLightMask (below)
-extern bool g_lmDepthNext;
-extern bool g_lmArmOwn;
-bool LightReplayBeginSeh();
-void LightReplayEndSeh();
-int64_t LightCostStart();                  // [DLSS] Instrument: the replay's CPU time (0: not timed)
-void LightCostAdd(int64_t t0, bool replay);
+extern bool g_mkReplay;  // [DLSS] EdgeRepairLightMask (below)
+extern bool g_mkDepthNext;
+extern bool g_mkArmOwn;
+bool MaskReplayBeginSeh();
+void MaskReplayEndSeh();
+int64_t MaskCostStart();                  // [DLSS] Instrument: the replay's CPU time (0: not timed)
+void MaskCostAdd(int64_t t0, bool replay);
 #define FD_DRAW_BODY(KIND, FN, COUNT, INST, ...)                      \
   HookBusy busy;                                                       \
   ckipd::CostScopeIf cost(ckipd::kCostDraw, ckipd::g_on.load(std::memory_order_relaxed)); \
@@ -1804,20 +1804,20 @@ void LightCostAdd(int64_t t0, bool replay);
   if (c == g_s.ctx && ckipd::t_cls == ckipd::kClsOvl) OvlDrawSeh(c);  \
   const int act = ours ? DrawPreSeh(KIND, COUNT, INST) : 0;            \
   reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                    \
-  if (ours && g_lmReplay) {                                            \
-    const int64_t lmT0 = LightCostStart();                             \
-    if (LightReplayBeginSeh()) {                                       \
+  if (ours && g_mkReplay) {                                            \
+    const int64_t lmT0 = MaskCostStart();                             \
+    if (MaskReplayBeginSeh()) {                                       \
       reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                \
-      LightReplayEndSeh();                                             \
-      if (g_lmDepthNext && LightReplayBeginSeh()) {                    \
+      MaskReplayEndSeh();                                             \
+      if (g_mkDepthNext && MaskReplayBeginSeh()) {                    \
         reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);              \
-        LightReplayEndSeh();                                           \
+        MaskReplayEndSeh();                                           \
       }                                                                \
     }                                                                  \
-    LightCostAdd(lmT0, true);                                          \
+    MaskCostAdd(lmT0, true);                                          \
   }                                                                    \
-  g_lmReplay = false;                                                  \
-  g_lmDepthNext = false;                                               \
+  g_mkReplay = false;                                                  \
+  g_mkDepthNext = false;                                               \
   if (ours) DrawPostSeh(act);
 bool SplitDrawSeh(ID3D11DeviceContext* c, UINT n, UINT sv);  // below (cockpit ipd phase 2)
 void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
@@ -1832,7 +1832,7 @@ void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
     const bool ours = !g_fault.load(std::memory_order_relaxed);
     const int act = ours ? DrawPreSeh(fdexport::kDkDraw, n, 1) : 0;
     reinterpret_cast<DrawFnT>(g_dOrig[fdexport::kDkDraw])(c, n, sv);
-    g_lmReplay = false;  // not replayed on this path
+    g_mkReplay = false;  // not replayed on this path
     if (ours) DrawPostSeh(act);
     return;
   }
@@ -5060,7 +5060,7 @@ uint64_t g_etrFrame = ~0ull;
 int g_etrView = 0;  // the traced HMD view: the lowest bit of SymbologyTraceViews (4 = view 2, the left focus view)
 void EffectsTraceDisarm() {
   if (g_etrArmOwn && !g_trOpen && !g_overlayArm && !g_hdrArmOwn && !g_dumpPass && !g_tpArmOwn && !g_spArmOwn &&
-      !g_fgArmOwn && !g_cpArmOwn && !g_cpLearnArmOwn && !g_stArmOwn && !g_lmArmOwn)
+      !g_fgArmOwn && !g_cpArmOwn && !g_cpLearnArmOwn && !g_stArmOwn && !g_mkArmOwn)
     DisarmOm();
   g_etrArmOwn = false;
 }
@@ -5200,29 +5200,42 @@ void EffectsTraceDraw(int kind, UINT count, UINT inst, ID3D11RenderTargetView* r
 // draws (whole sprites, depth-tested), nothing guessed from colours; the shaders count only its lit texels. The DLSS
 // hook gives those pixels the motion of the object they sit on, the neighbour nearest the emitter's own depth
 // (dlss_repair.h, injection). DCS's own draw and image are untouched.
-bool g_lmPass = false;     // a transparent pass of an HMD view is open with the draw arm
-bool g_lmArmOwn = false;
-int g_lmView = -1;
-bool g_lmReplay = false;   // DrawPre: the draw in flight is drawn again into a mask (g_lmKind 1..4)
-::dmask::ReplayKind g_lmKind = ::dmask::kRkNone;  // emitter (additive), premultiplied / plain alpha effect, cockpit glass
-int g_lmFxCh = 0;          // kinds 2 / 3: the transmittance channel, 0 (red) attached to an aircraft, 1 (green) unknown kind
+bool g_mkPass = false;     // a transparent pass of an HMD view is open with the draw arm
+bool g_mkArmOwn = false;
+int g_mkView = -1;
+bool g_mkReplay = false;   // DrawPre: the draw in flight is drawn again into a mask (g_mkKind 1..4)
+::dmask::ReplayKind g_mkKind = ::dmask::kRkNone;  // emitter (additive), premultiplied / plain alpha effect, cockpit glass
+int g_mkFxCh = 0;          // kinds 2 / 3: the transmittance channel, 0 (red) attached to an aircraft, 1 (green) unknown kind
 // After a kind 2 / 3 replay, the draw is issued once more into the same mask's blue channel with dmask::kFxDepthPsSrc
-// (the effect's own depth, blended MAX); set by LightReplayBegin when that replay is ready, cleared by the next Begin.
-bool g_lmDepthNext = false;
+// (the effect's own depth, blended MAX); set by MaskReplayBegin when that replay is ready, cleared by the next Begin.
+bool g_mkDepthNext = false;
 ID3D11PixelShader* g_fxDepthPs = nullptr;
 ID3D11BlendState* g_fxDepthBlend = nullptr;
 bool g_fxDepthOff = false;  // its shader or blend could not be made: the effects carry no depth (no effect-depth replay)
-bool g_lmDecal = false;    // the open pass is TransparentDecalPass (terrain decals: no alpha effects there)
-ID3D11Texture2D* g_pmTex[4] = {};
-ID3D11RenderTargetView* g_pmRtv[4] = {};
-ID3D11ShaderResourceView* g_pmSrv[4] = {};
+bool g_mkDecal = false;    // the open pass is TransparentDecalPass (terrain decals: no alpha effects there)
+// One mask's textures and views per HMD view (the emitter, alpha-effect and glass masks are one each).
+struct MaskSet {
+  ID3D11Texture2D* tex[4] = {};
+  ID3D11RenderTargetView* rtv[4] = {};
+  ID3D11ShaderResourceView* srv[4] = {};
+  void Release(int v) {
+    if (srv[v]) srv[v]->Release(), srv[v] = nullptr;
+    if (rtv[v]) rtv[v]->Release(), rtv[v] = nullptr;
+    if (tex[v]) tex[v]->Release(), tex[v] = nullptr;
+  }
+  void Release() {
+    for (int v = 0; v < 4; ++v) Release(v);
+  }
+  // Forgets the objects without releasing them (a device that went away: fixation depth's undrained stop).
+  void Forget() { *this = MaskSet{}; }
+  bool Any() const { return tex[0] || tex[1] || tex[2] || tex[3]; }
+};
+MaskSet g_pmMask;  // [DLSS] EdgeRepairParticles: the alpha effects' transmittance and depth
 // transmittance *= the draw's: [0] premultiplied (dest SRC_ALPHA), [1] alpha (INV); + 2: into green (unknown kind)
 ID3D11BlendState* g_pmBlend[4] = {};
 // [DLSS] EdgeRepairGlass: the cockpit glass's transmittance (kind 4), red *= the glass's dual-source SRC1 colour.
-bool g_lmCockpit = false;  // the open pass is TransparentCockpitPass (only the glass is recorded there)
-ID3D11Texture2D* g_gmTex[4] = {};
-ID3D11RenderTargetView* g_gmRtv[4] = {};
-ID3D11ShaderResourceView* g_gmSrv[4] = {};
+bool g_mkCockpit = false;  // the open pass is TransparentCockpitPass (only the glass is recorded there)
+MaskSet g_gmMask;
 ID3D11BlendState* g_gmBlend = nullptr;
 // A per-view mask target of the given size and format, cleared to `clear` (per channel) whenever it is (re)created:
 // {0 0 0 0} the emitter mask (R16G16_FLOAT); {1 1 0 0} the alpha effects' (R11G11B10_FLOAT: transmittance 1 in red /
@@ -5260,81 +5273,69 @@ bool EnsureMaskTarget(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture
   const float c[4] = {clear, clear, clear, clear};
   return EnsureMaskTarget(dev, ctx, tex, rtv, srv, w, h, c, fmt, created);
 }
-// The alpha-effect mask's clear (also its per-frame clear, LightMaskBoundary): transmittance 1, no effect depth.
+// The alpha-effect mask's clear (also its per-frame clear, MaskBoundary): transmittance 1, no effect depth.
 constexpr float kPartMaskClear[4] = {1.f, 1.f, 0.f, 0.f};
 // The replays' colour target: DCS's RTV 0, its texture's description and the viewport origin,
-// resolved at a pass's first replay and kept to the pass's end (LightTargetDrop at its boundaries). The RTV is held
+// resolved at a pass's first replay and kept to the pass's end (MaskTargetDrop at its boundaries). The RTV is held
 // so its address cannot come back as another target inside the pass; res is identity only (the RTV keeps it).
-struct LmTarget {
+struct MaskTarget {
   ID3D11RenderTargetView* rtv = nullptr;
   ID3D11Resource* res = nullptr;
   D3D11_TEXTURE2D_DESC td{};
   bool tex2d = false;
   uint32_t vx = 0, vy = 0;
 };
-LmTarget g_lmTarget;
-void LightTargetDrop() {
-  if (g_lmTarget.rtv) g_lmTarget.rtv->Release();
-  g_lmTarget = LmTarget{};
+MaskTarget g_mkTarget;
+void MaskTargetDrop() {
+  if (g_mkTarget.rtv) g_mkTarget.rtv->Release();
+  g_mkTarget = MaskTarget{};
 }
 // [DLSS] Instrument: the replays' CPU time on the render thread (dlss_masks.h ReplayCost), per pass kind.
-int64_t LightCostStart() {
+int64_t MaskCostStart() {
   if (!::dmask::g_instr.load(std::memory_order_relaxed)) return 0;
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
   return q.QuadPart;
 }
-void LightCostAdd(int64_t t0, bool replay) {
+void MaskCostAdd(int64_t t0, bool replay) {
   if (!t0) return;
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
-  ::dmask::ReplayCost& r = ::dmask::g_rc[::dmask::ReplayPassIndex(g_lmDecal, g_lmCockpit)];
+  ::dmask::ReplayCost& r = ::dmask::g_rc[::dmask::ReplayPassIndex(g_mkDecal, g_mkCockpit)];
   (replay ? r.replays : r.seen).fetch_add(1, std::memory_order_relaxed);
   (replay ? r.replayTicks : r.seenTicks).fetch_add(static_cast<uint64_t>(q.QuadPart - t0), std::memory_order_relaxed);
 }
-uint64_t g_lmFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};
-uint64_t g_lmSizeFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};  // the frame whose replays set the view's mask size
-bool g_lmSizeLogged = false;
-ID3D11Texture2D* g_lmTex[4] = {};
-ID3D11RenderTargetView* g_lmRtv[4] = {};
-ID3D11ShaderResourceView* g_lmSrv[4] = {};
+uint64_t g_mkFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+uint64_t g_mkSizeFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};  // the frame whose replays set the view's mask size
+bool g_mkSizeLogged = false;
+MaskSet g_lmMask;  // the emitter mask
 ID3D11PixelShader* g_lmPs = nullptr;
 ID3D11BlendState* g_lmBlend = nullptr;
-bool g_lmBroken = false;
-// Diagnostics only: why the DLSS masks stopped for the session (g_lmBroken) or a mask texture could
+bool g_mkBroken = false;
+// Diagnostics only: why the DLSS masks stopped for the session (g_mkBroken) or a mask texture could
 // not be made; the first few lines of a session (render thread).
-int g_lmFailLogs = 0;
-void LmFailLog(const char* what) {
-  if (g_lmFailLogs >= 6) return;
-  ++g_lmFailLogs;
+int g_mkFailLogs = 0;
+void MaskFailLog(const char* what) {
+  if (g_mkFailLogs >= 6) return;
+  ++g_mkFailLogs;
   Log("dlss masks: %s", what);
 }
-void LmMaskTexFailLog(const char* which, UINT w, UINT h) {
-  if (g_lmFailLogs >= 6) return;
-  ++g_lmFailLogs;
+void MaskTexFailLog(const char* which, UINT w, UINT h) {
+  if (g_mkFailLogs >= 6) return;
+  ++g_mkFailLogs;
   Log("dlss masks: the %s mask (%ux%u) could not be created: no %s mask for that view this frame", which, w, h, which);
 }
-void LightMaskDisarm() {
-  if (g_lmArmOwn && !g_trOpen && !g_overlayArm && !g_hdrArmOwn && !g_dumpPass && !g_tpArmOwn && !g_spArmOwn &&
+void MaskDisarm() {
+  if (g_mkArmOwn && !g_trOpen && !g_overlayArm && !g_hdrArmOwn && !g_dumpPass && !g_tpArmOwn && !g_spArmOwn &&
       !g_fgArmOwn && !g_cpArmOwn && !g_cpLearnArmOwn && !g_stArmOwn && !g_etrArmOwn)
     DisarmOm();
-  g_lmArmOwn = false;
+  g_mkArmOwn = false;
 }
-void LightMaskRelease() {
-  AcquireSRWLockExclusive(&::dmask::g_lmLock);  // no DLSS evaluation holds a mask view unreferenced now
-  for (int v = 0; v < 4; ++v) {
-    ::dmask::g_viewMasks[v] = ::dmask::ViewMasks{};
-    if (g_lmSrv[v]) g_lmSrv[v]->Release(), g_lmSrv[v] = nullptr;
-    if (g_lmRtv[v]) g_lmRtv[v]->Release(), g_lmRtv[v] = nullptr;
-    if (g_lmTex[v]) g_lmTex[v]->Release(), g_lmTex[v] = nullptr;
-    if (g_pmSrv[v]) g_pmSrv[v]->Release(), g_pmSrv[v] = nullptr;
-    if (g_pmRtv[v]) g_pmRtv[v]->Release(), g_pmRtv[v] = nullptr;
-    if (g_pmTex[v]) g_pmTex[v]->Release(), g_pmTex[v] = nullptr;
-    if (g_gmSrv[v]) g_gmSrv[v]->Release(), g_gmSrv[v] = nullptr;
-    if (g_gmRtv[v]) g_gmRtv[v]->Release(), g_gmRtv[v] = nullptr;
-    if (g_gmTex[v]) g_gmTex[v]->Release(), g_gmTex[v] = nullptr;
-  }
-  ReleaseSRWLockExclusive(&::dmask::g_lmLock);
+void MaskRelease() {
+  AcquireSRWLockExclusive(&::dmask::g_masksLock);  // no DLSS evaluation holds a mask view unreferenced now
+  for (auto& vm : ::dmask::g_viewMasks) vm = ::dmask::ViewMasks{};
+  g_lmMask.Release(), g_pmMask.Release(), g_gmMask.Release();
+  ReleaseSRWLockExclusive(&::dmask::g_masksLock);
   for (auto*& b : g_pmBlend) if (b) b->Release(), b = nullptr;
   if (g_gmBlend) g_gmBlend->Release(), g_gmBlend = nullptr;
   if (g_lmPs) g_lmPs->Release(), g_lmPs = nullptr;
@@ -5344,64 +5345,55 @@ void LightMaskRelease() {
   g_fxDepthOff = false;
 }
 // [DLSS] EdgeRepairParticles / EdgeRepairGlass turned 0 (or the injection stopped, dmask::g_fxOn): the
-// part's masks are no longer drawn nor cleared (LightMaskBoundary) and go here, at a pass boundary outside a mask pass,
+// part's masks are no longer drawn nor cleared (MaskBoundary) and go here, at a pass boundary outside a mask pass,
 // under the registry's exclusive lock (no evaluation holds their views unreferenced). Recreated at the part's next draw.
-void LightPartMasksDrop() {
-  if (g_lmPass || g_lmArmOwn) return;
-  const bool pmDrop = (g_pmTex[0] || g_pmTex[1] || g_pmTex[2] || g_pmTex[3]) && !::dmask::PartMasksOn();
-  const bool gmDrop = (g_gmTex[0] || g_gmTex[1] || g_gmTex[2] || g_gmTex[3]) && !::dmask::GlassMasksOn();
+void MaskPartsDrop() {
+  if (g_mkPass || g_mkArmOwn) return;
+  const bool pmDrop = g_pmMask.Any() && !::dmask::PartMasksOn();
+  const bool gmDrop = g_gmMask.Any() && !::dmask::GlassMasksOn();
   if (!pmDrop && !gmDrop) return;
-  AcquireSRWLockExclusive(&::dmask::g_lmLock);
+  AcquireSRWLockExclusive(&::dmask::g_masksLock);
   for (int v = 0; v < 4; ++v) {
-    if (pmDrop) {
-      ::dmask::g_viewMasks[v].psrv = nullptr;
-      if (g_pmSrv[v]) g_pmSrv[v]->Release(), g_pmSrv[v] = nullptr;
-      if (g_pmRtv[v]) g_pmRtv[v]->Release(), g_pmRtv[v] = nullptr;
-      if (g_pmTex[v]) g_pmTex[v]->Release(), g_pmTex[v] = nullptr;
-    }
-    if (gmDrop) {
-      ::dmask::g_viewMasks[v].gsrv = nullptr;
-      if (g_gmSrv[v]) g_gmSrv[v]->Release(), g_gmSrv[v] = nullptr;
-      if (g_gmRtv[v]) g_gmRtv[v]->Release(), g_gmRtv[v] = nullptr;
-      if (g_gmTex[v]) g_gmTex[v]->Release(), g_gmTex[v] = nullptr;
-    }
+    if (pmDrop) ::dmask::g_viewMasks[v].psrv = nullptr, g_pmMask.Release(v);
+    if (gmDrop) ::dmask::g_viewMasks[v].gsrv = nullptr, g_gmMask.Release(v);
   }
-  ReleaseSRWLockExclusive(&::dmask::g_lmLock);
-  Log("dlss repair: %s%s%s mask textures released (the part is off)", pmDrop ? "vapour and smoke" : "",
-      pmDrop && gmDrop ? " and " : "", gmDrop ? "cockpit glass" : "");
+  ReleaseSRWLockExclusive(&::dmask::g_masksLock);
+  namespace P = ::dlssv::life::drep::part;
+  Log("dlss repair: %s%s%s mask textures released (the part is off)", pmDrop ? P::Name(P::kWingVapour) : "",
+      pmDrop && gmDrop ? " and " : "", gmDrop ? P::Name(P::kCockpitGlass) : "");
 }
-void LightMaskBoundary(void* pass, bool begin, int k) {
+void MaskBoundary(void* pass, bool begin, int k) {
   State& s = g_s;
   if (k != plod::kOther) return;
   char n[48];
   PassName(pass, n, sizeof(n));
   const bool cockpit = strcmp(n, "TransparentCockpitPass") == 0;
   const bool transparent = strcmp(n, "TransparentPass") == 0 || strcmp(n, "TransparentDecalPass") == 0 ||
-                           (cockpit && (::dmask::GlassMasksOn() || g_lmPass));
+                           (cockpit && (::dmask::GlassMasksOn() || g_mkPass));
   if (!transparent) return;
-  LightTargetDrop();  // the replays' cached target lives within one pass
-  if (begin) g_lmDecal = strcmp(n, "TransparentDecalPass") == 0, g_lmCockpit = cockpit;
+  MaskTargetDrop();  // the replays' cached target lives within one pass
+  if (begin) g_mkDecal = strcmp(n, "TransparentDecalPass") == 0, g_mkCockpit = cockpit;
   if (!begin) {
-    if (g_lmPass) {
-      g_lmPass = false;
-      g_lmView = -1;
-      LightMaskDisarm();
+    if (g_mkPass) {
+      g_mkPass = false;
+      g_mkView = -1;
+      MaskDisarm();
     }
     return;
   }
   const int v = s.hmdOrd;
-  if (v < 0 || v > 3 || !s.ctx || g_lmBroken || !::dmask::g_lmOn.load(std::memory_order_relaxed)) return;
-  if (g_lmFrame[v] != s.frame) {  // the view's first transparent pass of this frame: its mask starts empty
-    g_lmFrame[v] = s.frame;
-    if (g_pmRtv[v] && ::dmask::PartMasksOn())  // a part turned off is not cleared (released at a boundary)
-      s.ctx->ClearRenderTargetView(g_pmRtv[v], kPartMaskClear);  // transmittance 1 (nothing drawn), no effect depth
-    if (g_gmRtv[v] && ::dmask::GlassMasksOn()) {
+  if (v < 0 || v > 3 || !s.ctx || g_mkBroken || !::dmask::g_masksOn.load(std::memory_order_relaxed)) return;
+  if (g_mkFrame[v] != s.frame) {  // the view's first transparent pass of this frame: its mask starts empty
+    g_mkFrame[v] = s.frame;
+    if (g_pmMask.rtv[v] && ::dmask::PartMasksOn())  // a part turned off is not cleared (released at a boundary)
+      s.ctx->ClearRenderTargetView(g_pmMask.rtv[v], kPartMaskClear);  // transmittance 1 (nothing drawn), no effect depth
+    if (g_gmMask.rtv[v] && ::dmask::GlassMasksOn()) {
       const float one[4] = {1.f, 1.f, 1.f, 1.f};
-      s.ctx->ClearRenderTargetView(g_gmRtv[v], one);
+      s.ctx->ClearRenderTargetView(g_gmMask.rtv[v], one);
     }
-    if (g_lmRtv[v]) {
+    if (g_lmMask.rtv[v]) {
       const float z[4] = {};
-      s.ctx->ClearRenderTargetView(g_lmRtv[v], z);
+      s.ctx->ClearRenderTargetView(g_lmMask.rtv[v], z);
       LARGE_INTEGER q;
       QueryPerformanceCounter(&q);
       ::dmask::g_viewMasks[v].qpc = q.QuadPart;
@@ -5410,22 +5402,23 @@ void LightMaskBoundary(void* pass, bool begin, int k) {
       ::dmask::g_lmFrames.fetch_add(1, std::memory_order_relaxed);
     }
   }
-  if (g_lmPass) return;
-  if (!g_armTable) g_lmArmOwn = ArmOm(true);
+  if (g_mkPass) return;
+  if (!g_armTable) g_mkArmOwn = ArmOm(true);
   ArmDraws();
   if (!g_drawArmed) {
-    LightMaskDisarm();
+    MaskDisarm();
     return;
   }
-  g_lmPass = true;
-  g_lmView = v;
+  g_mkPass = true;
+  g_mkView = v;
   if (::dmask::g_instr.load(std::memory_order_relaxed))
-    ::dmask::g_rc[::dmask::ReplayPassIndex(g_lmDecal, g_lmCockpit)].passes.fetch_add(1, std::memory_order_relaxed);
+    ::dmask::g_rc[::dmask::ReplayPassIndex(g_mkDecal, g_mkCockpit)].passes.fetch_add(1, std::memory_order_relaxed);
 }
 // DrawPre, in such a pass: is this draw an emitter (additive blend RT0), or, with [DLSS] EdgeRepairParticles, an alpha
-// effect (premultiplied ONE / SRC_ALPHA: DCS's vapour and smoke particles and wingtip contrails, Bazar\shaders\
-// ParticleSystem2; plain SRC_ALPHA / INV_SRC_ALPHA: model cards such as the F-4E's wing vapour, LERX vortices, smoke)?
-// Or a missile's flame (ONE / INV_SRC_ALPHA, an emitter). A full-screen Draw (3 or 4 vertices on triangles, no GS /
+// effect (premultiplied ONE / SRC_ALPHA: Bazar\shaders\ParticleSystem2's clusters such as the overwing vapour; plain
+// SRC_ALPHA / INV_SRC_ALPHA: model cards such as the F-4E's wing vapour, LERX vortices)? Or a missile's flame
+// (ONE / INV_SRC_ALPHA, an emitter). Smoke, exhaust and contrails share those blends but are world-anchored: classified
+// and counted, never replayed (below). A full-screen Draw (3 or 4 vertices on triangles, no GS /
 // HS: dmask::IsComposeDraw) is a compose, never an effect of its own; TransparentDecalPass is left out (its
 // alpha draws are terrain decals: a fg-particles cockpit trace showed one tinting 100k px of ground). An alpha effect
 // is replayed only when attached to an aircraft or of an unknown kind (dmask::ClassifyAlphaDraw, each its own channel).
@@ -5496,10 +5489,10 @@ inline ::dmask::RtBlend RtBlendOf(const D3D11_RENDER_TARGET_BLEND_DESC& r) {
   b.src = r.SrcBlend, b.dst = r.DestBlend, b.op = r.BlendOp, b.srcA = r.SrcBlendAlpha, b.dstA = r.DestBlendAlpha;
   return b;
 }
-void LightMaskDraw(int kind, UINT count) {
-  g_lmKind = ::dmask::kRkNone;
-  g_lmReplay = false;
-  g_lmDepthNext = false;
+void MaskDraw(int kind, UINT count) {
+  g_mkKind = ::dmask::kRkNone;
+  g_mkReplay = false;
+  g_mkDepthNext = false;
   ID3D11BlendState* bs = nullptr;
   float f[4];
   UINT m = 0;
@@ -5509,11 +5502,9 @@ void LightMaskDraw(int kind, UINT count) {
   bs->GetDesc(&d);
   bs->Release();
   const D3D11_RENDER_TARGET_BLEND_DESC& r = d.RenderTarget[0];
-  if (g_lmCockpit) {  // TransparentCockpitPass: only the glass (glass_material.fx's enableGlassAlphaBlend)
-    if (r.BlendEnable && r.SrcBlend == D3D11_BLEND_ONE && r.DestBlend == D3D11_BLEND_SRC1_COLOR &&
-        r.DestBlendAlpha == D3D11_BLEND_INV_SRC_ALPHA && ::dmask::GlassMasksOn())
-      g_lmKind = ::dmask::kRkGlass;
-    g_lmReplay = g_lmKind != ::dmask::kRkNone;
+  if (g_mkCockpit) {  // TransparentCockpitPass: only the glass (dmask::IsGlassBlend)
+    if (::dmask::IsGlassBlend(RtBlendOf(r)) && ::dmask::GlassMasksOn()) g_mkKind = ::dmask::kRkGlass;
+    g_mkReplay = g_mkKind != ::dmask::kRkNone;
     return;
   }
   // The blend kind (dmask::BlendKindOf: emitters additive or dest SRC1_COLOR without the ship wakes' foam; premultiplied
@@ -5521,12 +5512,12 @@ void LightMaskDraw(int kind, UINT count) {
   const int bk = ::dmask::BlendKindOf(RtBlendOf(r));
   const bool emOn = ::dmask::g_emOn.load(std::memory_order_relaxed);  // neither the repair nor the lights: not drawn
   if (bk == ::dmask::kBkEmitter) {
-    g_lmKind = emOn ? ::dmask::kRkEmitter : ::dmask::kRkNone;
+    g_mkKind = emOn ? ::dmask::kRkEmitter : ::dmask::kRkNone;
   } else if (bk == ::dmask::kBkOver) {
     // A missile's flame (missileFlame.fx, ONE / INV_SRC_ALPHA in TransparentPass) is an emitter; cbuExplosion.fx's
     // puffs share the blend but not the shape (dmask::IsMissileFlame) and stay out.
-    if (emOn && !g_lmDecal && ::dmask::IsMissileFlame(AlphaDrawSigNow(bk))) g_lmKind = ::dmask::kRkEmitter;
-  } else if ((bk == ::dmask::kBkPremult || bk == ::dmask::kBkAlpha) && !g_lmDecal && ::dmask::PartMasksOn()) {
+    if (emOn && !g_mkDecal && ::dmask::IsMissileFlame(AlphaDrawSigNow(bk))) g_mkKind = ::dmask::kRkEmitter;
+  } else if ((bk == ::dmask::kBkPremult || bk == ::dmask::kBkAlpha) && !g_mkDecal && ::dmask::PartMasksOn()) {
     const ::dmask::AlphaDrawSig sg = AlphaDrawSigNow(bk);
     // Only a full-screen compose is left out (a Draw of <= 4 vertices on triangles, no GS / HS): a LERX patch draw
     // or a GS draw of a few vapour points is an effect.
@@ -5535,20 +5526,22 @@ void LightMaskDraw(int kind, UINT count) {
       // DCS's camera-only motion), attached ones go into red (full reach), unknown kinds into green (short reach).
       const int cls = ::dmask::ClassifyAlphaDraw(sg);
       ::dmask::g_pmClass[cls].fetch_add(1, std::memory_order_relaxed);
-      g_lmKind = ::dmask::ReplayKindOfAlphaBlend(bk, cls);
-      g_lmFxCh = cls == ::dmask::kFxUnknown ? 1 : 0;
+      g_mkKind = ::dmask::ReplayKindOfAlphaBlend(bk, cls);
+      g_mkFxCh = cls == ::dmask::kFxUnknown ? 1 : 0;
     }
   }
-  g_lmReplay = g_lmKind != ::dmask::kRkNone;
+  g_mkReplay = g_mkKind != ::dmask::kRkNone;
 }
 // Right after DCS's emitter draw: the mask bound in place of DCS's targets (same DSV), our pixel shader, no blend; the
-// caller issues the same draw again; LightReplayEnd puts DCS's state back.
-struct LmSaved {
+// caller issues the same draw again; MaskReplayEnd puts DCS's state back.
+struct MaskSaved {
   ID3D11RenderTargetView* rtv[8] = {};
   ID3D11DepthStencilView* dsv = nullptr;
   // DCS's output-merger UAVs (OMSetRenderTargetsAndUnorderedAccessViews): the replay's own bind unbinds them, so they
-  // are put back with the targets (a plain OMSetRenderTargets restore dropped them: dlss_validate_test.h).
-  ID3D11UnorderedAccessView* uav[8] = {};  // slots 0..7 (D3D11_PS_CS_UAV_REGISTER_COUNT)
+  // are put back with the targets (dlss_validate_test.h). Every slot the device has: 64 on feature level 11.1
+  // (D3D11_1_UAV_SLOT_COUNT), else 8 (D3D11_PS_CS_UAV_REGISTER_COUNT); nUav of them were read.
+  ID3D11UnorderedAccessView* uav[D3D11_1_UAV_SLOT_COUNT] = {};
+  UINT nUav = 0;
   ID3D11BlendState* bs = nullptr;
   float bf[4] = {};
   UINT bm = 0;
@@ -5556,11 +5549,11 @@ struct LmSaved {
   ID3D11ClassInstance* inst[256] = {};
   UINT nInst = 256;
 };
-LmSaved g_lmSaved;
-bool g_lmBound = false;  // DCS's targets / blend / PS are swapped for the replay (LightReplayEnd puts them back)
-// Releases what g_lmSaved holds without binding anything (a fault before the swap or during the restore).
-void LightSavedDrop() {
-  LmSaved& sv = g_lmSaved;
+MaskSaved g_mkSaved;
+bool g_mkBound = false;  // DCS's targets / blend / PS are swapped for the replay (MaskReplayEnd puts them back)
+// Releases what g_mkSaved holds without binding anything (a fault before the swap or during the restore).
+void MaskSavedDrop() {
+  MaskSaved& sv = g_mkSaved;
   for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
   if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
   for (auto*& u : sv.uav) if (u) u->Release(), u = nullptr;
@@ -5569,48 +5562,52 @@ void LightSavedDrop() {
   for (UINT i = 0; i < sv.nInst && i < 256; ++i) if (sv.inst[i]) sv.inst[i]->Release(), sv.inst[i] = nullptr;
   sv.nInst = 0;
 }
-// DCS's output-merger UAVs, kept with its targets for LightReplayEnd (every slot null when none, the usual case).
-void LightSaveUavs(ID3D11DeviceContext* c, LmSaved& sv) { c->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 8, sv.uav); }
+// DCS's output-merger UAVs, kept with its targets for MaskReplayEnd (every slot null when none, the usual case).
+void MaskSaveUavs(ID3D11DeviceContext* c, MaskSaved& sv) {
+  ID3D11Device* d = g_s.dev;  // the context's device (fixation depth's)
+  sv.nUav = d && d->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
+  c->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, sv.nUav, sv.uav);
+}
 // The second replay of an alpha effect: the same mask, blue only, the effect's own depth (MAX). DCS's targets, blend
-// and PS are saved as for the first; LightReplayEnd puts them back.
-bool LightReplayFxDepthBegin() {
+// and PS are saved as for the first; MaskReplayEnd puts them back.
+bool MaskReplayFxDepthBegin() {
   State& s = g_s;
-  const int v = g_lmView;
-  if (v < 0 || v > 3 || !s.ctx || !g_omOrig || g_lmBroken || !g_fxDepthPs || !g_fxDepthBlend || !g_pmRtv[v]) return false;
-  LmSaved& sv = g_lmSaved;
-  sv = LmSaved{};
+  const int v = g_mkView;
+  if (v < 0 || v > 3 || !s.ctx || !g_omOrig || g_mkBroken || !g_fxDepthPs || !g_fxDepthBlend || !g_pmMask.rtv[v]) return false;
+  MaskSaved& sv = g_mkSaved;
+  sv = MaskSaved{};
   s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
-  LightSaveUavs(s.ctx, sv);
+  MaskSaveUavs(s.ctx, sv);
   s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
   s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
-  ID3D11RenderTargetView* mine = g_pmRtv[v];
-  g_lmBound = true;
+  ID3D11RenderTargetView* mine = g_pmMask.rtv[v];
+  g_mkBound = true;
   g_omOrig(s.ctx, 1, &mine, sv.dsv);
   s.ctx->OMSetBlendState(g_fxDepthBlend, nullptr, 0xffffffffu);
   s.ctx->PSSetShader(g_fxDepthPs, nullptr, 0);
   ::dmask::g_pmDepthDraws.fetch_add(1, std::memory_order_relaxed);
   return true;
 }
-bool LightReplayBegin() {
-  g_lmReplay = false;
-  if (g_lmDepthNext) {
-    g_lmDepthNext = false;
-    return LightReplayFxDepthBegin();
+bool MaskReplayBegin() {
+  g_mkReplay = false;
+  if (g_mkDepthNext) {
+    g_mkDepthNext = false;
+    return MaskReplayFxDepthBegin();
   }
   State& s = g_s;
-  const int v = g_lmView;
-  if (v < 0 || v > 3 || !s.ctx || !s.dev || !g_omOrig || g_lmBroken) return false;
-  LmSaved& sv = g_lmSaved;
-  sv = LmSaved{};
+  const int v = g_mkView;
+  if (v < 0 || v > 3 || !s.ctx || !s.dev || !g_omOrig || g_mkBroken) return false;
+  MaskSaved& sv = g_mkSaved;
+  sv = MaskSaved{};
   s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
   if (!sv.rtv[0]) {
     for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
     if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
     return false;
   }
-  LmTarget& tg = g_lmTarget;
+  MaskTarget& tg = g_mkTarget;
   if (tg.rtv != sv.rtv[0]) {  // the pass's first replay (or DCS bound another target): resolved once, kept
-    LightTargetDrop();
+    MaskTargetDrop();
     ID3D11Resource* r = nullptr;
     sv.rtv[0]->GetResource(&r);
     D3D11_RESOURCE_DIMENSION dim{};
@@ -5631,10 +5628,10 @@ bool LightReplayBegin() {
   bool ok = tg.tex2d && td.SampleDesc.Count == 1;
   // The emitter mask's pixel shader: the worker compiles it with the repair's shaders, before the masks can turn on
   // (not there yet: no replay this draw, nothing broken).
-  if (ok && !g_lmPs && !::dmask::g_lmPsReady.load(std::memory_order_acquire)) ok = false;
+  if (ok && !g_lmPs && !::dmask::g_masksPsReady.load(std::memory_order_acquire)) ok = false;
   if (ok && (!g_lmPs || !g_lmBlend)) {
     if (!g_lmPs && FAILED(s.dev->CreatePixelShader(::dmask::g_lmPsBlob.data(), ::dmask::g_lmPsBlob.size(), nullptr, &g_lmPs)))
-      g_lmBroken = true;
+      g_mkBroken = true;
     // MAX on both channels: coverage stays 1, the depth (reversed Z) of the nearest emitter of the pixel stays.
     D3D11_BLEND_DESC bd{};
     D3D11_RENDER_TARGET_BLEND_DESC& t = bd.RenderTarget[0];
@@ -5642,16 +5639,16 @@ bool LightReplayBegin() {
     t.SrcBlend = t.DestBlend = D3D11_BLEND_ONE, t.BlendOp = D3D11_BLEND_OP_MAX;
     t.SrcBlendAlpha = t.DestBlendAlpha = D3D11_BLEND_ONE, t.BlendOpAlpha = D3D11_BLEND_OP_MAX;
     t.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN;
-    if (!g_lmBlend && FAILED(s.dev->CreateBlendState(&bd, &g_lmBlend))) g_lmBroken = true;
-    ok = !g_lmBroken;
-    if (!ok) LmFailLog("off for the session: the emitter mask's pixel shader or blend state could not be created");
+    if (!g_lmBlend && FAILED(s.dev->CreateBlendState(&bd, &g_lmBlend))) g_mkBroken = true;
+    ok = !g_mkBroken;
+    if (!ok) MaskFailLog("off for the session: the emitter mask's pixel shader or blend state could not be created");
   }
   // A view's replays of one frame go into targets of one size, the first one's. A replay into a target
   // of another size in the same frame (a half-size effects buffer, should DCS draw one) is skipped, not given new mask
   // textures (the three would be recreated, and the view's earlier replays of the frame lost, at each switch).
-  if (ok && g_lmTex[v] && g_lmSizeFrame[v] == s.frame && (::dmask::g_viewMasks[v].w != td.Width || ::dmask::g_viewMasks[v].h != td.Height)) {
-    if (!g_lmSizeLogged) {
-      g_lmSizeLogged = true;
+  if (ok && g_lmMask.tex[v] && g_mkSizeFrame[v] == s.frame && (::dmask::g_viewMasks[v].w != td.Width || ::dmask::g_viewMasks[v].h != td.Height)) {
+    if (!g_mkSizeLogged) {
+      g_mkSizeLogged = true;
       Log("dlss repair: mask replays of view %d skipped into a %ux%u target (the frame's masks are %ux%u; once)", v, td.Width,
           td.Height, ::dmask::g_viewMasks[v].w, ::dmask::g_viewMasks[v].h);
     }
@@ -5659,14 +5656,14 @@ bool LightReplayBegin() {
   }
   if (ok) {
     ::dmask::ViewMasks& lm = ::dmask::g_viewMasks[v];
-    g_lmSizeFrame[v] = s.frame;
-    if (!g_lmTex[v] || lm.w != td.Width || lm.h != td.Height) {
+    g_mkSizeFrame[v] = s.frame;
+    if (!g_lmMask.tex[v] || lm.w != td.Width || lm.h != td.Height) {
       lm.srv = lm.psrv = lm.gsrv = nullptr;  // the alpha / glass masks follow at their next draw, at the new size
       lm.qpc = 0;
-      if (!EnsureMaskTarget(s.dev, s.ctx, g_lmTex[v], g_lmRtv[v], g_lmSrv[v], td.Width, td.Height, 0.f,
+      if (!EnsureMaskTarget(s.dev, s.ctx, g_lmMask.tex[v], g_lmMask.rtv[v], g_lmMask.srv[v], td.Width, td.Height, 0.f,
                             DXGI_FORMAT_R16G16_FLOAT)) {
         ok = false;
-        LmMaskTexFailLog("emitter", td.Width, td.Height);
+        MaskTexFailLog("emitter", td.Width, td.Height);
       } else {
         lm.w = td.Width, lm.h = td.Height;
         LARGE_INTEGER q;
@@ -5677,12 +5674,12 @@ bool LightReplayBegin() {
     }
     if (ok) {
       lm.color = res;
-      lm.srv = g_lmSrv[v];
+      lm.srv = g_lmMask.srv[v];
       lm.vx = tg.vx, lm.vy = tg.vy;
     }
     // [DLSS] EdgeRepairParticles: the transmittance mask, same size (created at the view's first alpha effect). The
     // alpha effects only (kinds 2 and 3), never the glass (kind 4, its own mask below).
-    if (ok && ::dmask::IsAlphaEffectKind(g_lmKind)) {
+    if (ok && ::dmask::IsAlphaEffectKind(g_mkKind)) {
       if (!g_pmBlend[0] || !g_pmBlend[1] || !g_pmBlend[2] || !g_pmBlend[3]) {
         for (int i = 0; i < 4; ++i) {
           if (g_pmBlend[i]) continue;
@@ -5693,10 +5690,10 @@ bool LightReplayBegin() {
           t.BlendOp = D3D11_BLEND_OP_ADD;
           t.SrcBlendAlpha = D3D11_BLEND_ZERO, t.DestBlendAlpha = D3D11_BLEND_ONE, t.BlendOpAlpha = D3D11_BLEND_OP_ADD;
           t.RenderTargetWriteMask = i < 2 ? D3D11_COLOR_WRITE_ENABLE_RED : D3D11_COLOR_WRITE_ENABLE_GREEN;
-          if (FAILED(s.dev->CreateBlendState(&bd, &g_pmBlend[i]))) g_lmBroken = true;
+          if (FAILED(s.dev->CreateBlendState(&bd, &g_pmBlend[i]))) g_mkBroken = true;
         }
-        ok = !g_lmBroken;
-        if (!ok) LmFailLog("off for the session: the alpha-effect mask's blend states could not be created");
+        ok = !g_mkBroken;
+        if (!ok) MaskFailLog("off for the session: the alpha-effect mask's blend states could not be created");
       }
       // The effect-depth replay's shader and blend (MAX into blue). Optional: without them no depth, nothing broken.
       if (ok && !g_fxDepthOff && (!g_fxDepthPs || !g_fxDepthBlend)) {
@@ -5716,16 +5713,16 @@ bool LightReplayBegin() {
       }
       // R11G11B10_FLOAT: transmittance red / green, the effects' depth blue, cleared 1 1 0 at
       // every creation (by EnsureMaskTarget itself, also when the new texture has the old one's address).
-      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_pmTex[v], g_pmRtv[v], g_pmSrv[v], td.Width, td.Height, kPartMaskClear,
+      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_pmMask.tex[v], g_pmMask.rtv[v], g_pmMask.srv[v], td.Width, td.Height, kPartMaskClear,
                                   static_cast<DXGI_FORMAT>(::dmask::kPartMaskFormat))) {
         ok = false;
-        LmMaskTexFailLog("alpha-effect", td.Width, td.Height);
+        MaskTexFailLog("alpha-effect", td.Width, td.Height);
       }
-      lm.psrv = ok ? g_pmSrv[v] : nullptr;
-      g_lmDepthNext = ok && !g_fxDepthOff && g_fxDepthPs && g_fxDepthBlend;
+      lm.psrv = ok ? g_pmMask.srv[v] : nullptr;
+      g_mkDepthNext = ok && !g_fxDepthOff && g_fxDepthPs && g_fxDepthBlend;
     }
     // [DLSS] EdgeRepairGlass: the cockpit glass's transmittance, same size.
-    if (ok && g_lmKind == ::dmask::kRkGlass) {
+    if (ok && g_mkKind == ::dmask::kRkGlass) {
       if (!g_gmBlend) {
         D3D11_BLEND_DESC bd{};
         D3D11_RENDER_TARGET_BLEND_DESC& t = bd.RenderTarget[0];
@@ -5733,16 +5730,16 @@ bool LightReplayBegin() {
         t.SrcBlend = D3D11_BLEND_ZERO, t.DestBlend = D3D11_BLEND_SRC1_COLOR, t.BlendOp = D3D11_BLEND_OP_ADD;
         t.SrcBlendAlpha = D3D11_BLEND_ZERO, t.DestBlendAlpha = D3D11_BLEND_ONE, t.BlendOpAlpha = D3D11_BLEND_OP_ADD;
         t.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
-        if (FAILED(s.dev->CreateBlendState(&bd, &g_gmBlend))) g_lmBroken = true;
-        ok = !g_lmBroken;
-        if (!ok) LmFailLog("off for the session: the glass mask's blend state could not be created");
+        if (FAILED(s.dev->CreateBlendState(&bd, &g_gmBlend))) g_mkBroken = true;
+        ok = !g_mkBroken;
+        if (!ok) MaskFailLog("off for the session: the glass mask's blend state could not be created");
       }
-      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_gmTex[v], g_gmRtv[v], g_gmSrv[v], td.Width, td.Height, 1.f,
+      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_gmMask.tex[v], g_gmMask.rtv[v], g_gmMask.srv[v], td.Width, td.Height, 1.f,
                                   DXGI_FORMAT_R8_UNORM)) {
         ok = false;
-        LmMaskTexFailLog("glass", td.Width, td.Height);
+        MaskTexFailLog("glass", td.Width, td.Height);
       }
-      lm.gsrv = ok ? g_gmSrv[v] : nullptr;
+      lm.gsrv = ok ? g_gmMask.srv[v] : nullptr;
     }
   }
   if (!ok) {
@@ -5750,45 +5747,46 @@ bool LightReplayBegin() {
     if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
     return false;
   }
-  LightSaveUavs(s.ctx, sv);
+  MaskSaveUavs(s.ctx, sv);
   s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
   s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
-  if (g_lmKind == ::dmask::kRkGlass) {
+  if (g_mkKind == ::dmask::kRkGlass) {
     // The cockpit glass: DCS's own pixel shader again (its second output is the glass's transmittance colour).
-    ID3D11RenderTargetView* mine = g_gmRtv[v];
-    g_lmBound = true;
+    ID3D11RenderTargetView* mine = g_gmMask.rtv[v];
+    g_mkBound = true;
     g_omOrig(s.ctx, 1, &mine, sv.dsv);
     s.ctx->OMSetBlendState(g_gmBlend, nullptr, 0xffffffffu);
     ::dmask::g_gmDraws.fetch_add(1, std::memory_order_relaxed);
     return true;
   }
-  if (::dmask::IsAlphaEffectKind(g_lmKind)) {
+  if (::dmask::IsAlphaEffectKind(g_mkKind)) {
     // An alpha effect: DCS's own pixel shader again (its alpha is the coverage), only the transmittance blend changes.
-    ID3D11RenderTargetView* mine = g_pmRtv[v];
-    g_lmBound = true;
+    ID3D11RenderTargetView* mine = g_pmMask.rtv[v];
+    g_mkBound = true;
     g_omOrig(s.ctx, 1, &mine, sv.dsv);
-    s.ctx->OMSetBlendState(g_pmBlend[::dmask::AlphaBlendIndex(g_lmKind, g_lmFxCh)], nullptr, 0xffffffffu);
+    s.ctx->OMSetBlendState(g_pmBlend[::dmask::AlphaBlendIndex(g_mkKind, g_mkFxCh)], nullptr, 0xffffffffu);
     ::dmask::g_pmDraws.fetch_add(1, std::memory_order_relaxed);
     return true;
   }
-  ID3D11RenderTargetView* mine = g_lmRtv[v];
-  g_lmBound = true;
+  ID3D11RenderTargetView* mine = g_lmMask.rtv[v];
+  g_mkBound = true;
   g_omOrig(s.ctx, 1, &mine, sv.dsv);  // DCS's own entry: not recorded as DCS's bind
   s.ctx->OMSetBlendState(g_lmBlend, nullptr, 0xffffffffu);
   s.ctx->PSSetShader(g_lmPs, nullptr, 0);
   ::dmask::g_lmDraws.fetch_add(1, std::memory_order_relaxed);
   return true;
 }
-void LightReplayEnd() {
+void MaskReplayEnd() {
   State& s = g_s;
-  LmSaved& sv = g_lmSaved;
+  MaskSaved& sv = g_mkSaved;
   UINT n = 0;
   for (UINT i = 0; i < 8; ++i) if (sv.rtv[i]) n = i + 1;
-  UINT u0 = 8, u1 = 0;  // DCS's UAV slots [u0, u1) (none: the plain targets restore)
-  for (UINT i = 0; i < 8; ++i)
+  UINT u0 = sv.nUav, u1 = 0;  // DCS's UAV slots [u0, u1) (none: the plain targets restore)
+  for (UINT i = 0; i < sv.nUav; ++i)
     if (sv.uav[i]) u0 = u0 < i ? u0 : i, u1 = i + 1;
   if (u1) {
-    const UINT keep[8] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};  // append / consume counters left as they are
+    UINT keep[D3D11_1_UAV_SLOT_COUNT];  // append / consume counters left as they are
+    for (UINT& k : keep) k = ~0u;
     if (g_omUavOrig) g_omUavOrig(s.ctx, n, sv.rtv, sv.dsv, u0, u1 - u0, sv.uav + u0, keep);
     else s.ctx->OMSetRenderTargetsAndUnorderedAccessViews(n, sv.rtv, sv.dsv, u0, u1 - u0, sv.uav + u0, keep);
   } else {
@@ -5803,34 +5801,34 @@ void LightReplayEnd() {
   if (sv.ps) sv.ps->Release(), sv.ps = nullptr;
   for (UINT i = 0; i < sv.nInst && i < 256; ++i) if (sv.inst[i]) sv.inst[i]->Release(), sv.inst[i] = nullptr;
   sv.nInst = 0;
-  g_lmBound = false;
+  g_mkBound = false;
 }
-void LightSavedDropSeh() {
+void MaskSavedDropSeh() {
   __try {
-    LightSavedDrop();
+    MaskSavedDrop();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
   }
-  g_lmSaved = LmSaved{};
-  g_lmBound = false;
+  g_mkSaved = MaskSaved{};
+  g_mkBound = false;
 }
-void LightReplayEndSeh() {
+void MaskReplayEndSeh() {
   __try {
-    LightReplayEnd();
+    MaskReplayEnd();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
-    g_lmBroken = true;
-    LmFailLog("off for the session: a fault while putting DCS's state back after a mask replay");
-    LightSavedDropSeh();  // what the restore did not reach: released, not leaked
+    g_mkBroken = true;
+    MaskFailLog("off for the session: a fault while putting DCS's state back after a mask replay");
+    MaskSavedDropSeh();  // what the restore did not reach: released, not leaked
   }
 }
-bool LightReplayBeginSeh() {
+bool MaskReplayBeginSeh() {
   __try {
-    return LightReplayBegin();
+    return MaskReplayBegin();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
-    g_lmBroken = true;
-    LmFailLog("off for the session: a fault in a mask replay");
+    g_mkBroken = true;
+    MaskFailLog("off for the session: a fault in a mask replay");
   }
-  if (g_lmBound) LightReplayEndSeh();  // DCS's state was swapped: put it back
-  else LightSavedDropSeh();
+  if (g_mkBound) MaskReplayEndSeh();  // DCS's state was swapped: put it back
+  else MaskSavedDropSeh();
   return false;
 }
 // R46: s.hmdOrd counts CopyToHMDPass ends since a frame start this install saw (EndFrame). Fixation depth installs
@@ -6024,7 +6022,7 @@ void ColorPostSeh(int v, int act) {
 int DrawPre(int kind, UINT count, UINT inst) {
   State& s = g_s;
   if (!s.ctx || (!g_cmp.pending && !g_trOpen && g_hdrLearnView < 0 && g_tpView < 0 && g_spView < 0 && g_cpView < 0 &&
-                 g_cpLearnView < 0 && g_fgView < 0 && g_stTmView < 0 && !g_etrPass && !g_lmPass))
+                 g_cpLearnView < 0 && g_fgView < 0 && g_stTmView < 0 && !g_etrPass && !g_mkPass))
     return 0;
   ID3D11RenderTargetView* rtv = nullptr;
   s.ctx->OMGetRenderTargets(1, &rtv, nullptr);
@@ -6042,10 +6040,10 @@ int DrawPre(int kind, UINT count, UINT inst) {
   if (g_tpView >= 0) ToneProbeDraw(vp);
   if (g_stTmView >= 0) SymTraceToneDraw(vp);  // R94: before the colour pass's pixel shader swap below
   if (g_etrPass) EffectsTraceDraw(kind, count, inst, rtv, vp);  // fg-ghosting effects trace
-  if (g_lmPass) {  // [DLSS] EdgeRepairLightMask: an emitter is drawn again into the mask after it
-    const int64_t lmT0 = LightCostStart();
-    LightMaskDraw(kind, count);
-    LightCostAdd(lmT0, false);
+  if (g_mkPass) {  // [DLSS] EdgeRepairLightMask: an emitter is drawn again into the mask after it
+    const int64_t lmT0 = MaskCostStart();
+    MaskDraw(kind, count);
+    MaskCostAdd(lmT0, false);
   }
   if (g_spView >= 0) SwapProbeDraw(vp);
   if (g_fgView >= 0) FgDraw(vp);  // R71: CockpitFgDump
@@ -7026,8 +7024,8 @@ void OnBoundaryInner(void* pass, bool begin) {
   if ((symtr::g_on.load(std::memory_order_relaxed) && symtrcfg::g_fx.load(std::memory_order_relaxed) > 0) || g_etrPass ||
       g_etrArmOwn)
     EffectsTraceBoundary(pass, begin, k);  // fg-ghosting effects trace (dev, measure only)
-  if (::dmask::g_lmOn.load(std::memory_order_relaxed) || g_lmPass || g_lmArmOwn)
-    LightMaskBoundary(pass, begin, k);  // [DLSS] EdgeRepairLightMask
+  if (::dmask::g_masksOn.load(std::memory_order_relaxed) || g_mkPass || g_mkArmOwn)
+    MaskBoundary(pass, begin, k);  // [DLSS] EdgeRepairLightMask
   if (cpass::Wanted() || g_cpView >= 0 || g_cpLearnView >= 0 || g_cpArmOwn || g_cpLearnArmOwn || cpass::g_tp.open)
     ColorBoundary(pass, begin, k);  // R42 colour modes
   if (ckipd::g_dumpActive && k == plod::kOther && s.hmdOrd >= 0 && s.hmdOrd <= 3) {  // CockpitTrueIpdFrameDump
@@ -7129,13 +7127,13 @@ void OnBoundaryInner(void* pass, bool begin) {
         if (g_dumpArm) DisarmOm();
         g_dumpArm = false;
       }
-      if (g_lmPass || g_lmArmOwn) {  // [DLSS] EdgeRepair's masks: a transparent pass whose end did not come
-        g_lmPass = false;
-        g_lmView = -1;
-        g_lmReplay = false;
-        g_lmDepthNext = false;
-        LightMaskDisarm();
-        LightTargetDrop();
+      if (g_mkPass || g_mkArmOwn) {  // [DLSS] EdgeRepair's masks: a transparent pass whose end did not come
+        g_mkPass = false;
+        g_mkView = -1;
+        g_mkReplay = false;
+        g_mkDepthNext = false;
+        MaskDisarm();
+        MaskTargetDrop();
       }
       if (g_etrPass || g_etrArmOwn) {  // the effects trace: the same
         EffectsTraceCloseClass();
@@ -7259,14 +7257,14 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
     fdexport::g_releaseReq = false;
     fdexport::g_releaseDone = true;
   }
-  // The DLSS masks after a latched injection fault (dlss_masks.h g_lmReleaseReq): outside a mask pass only.
-  if (::dmask::g_lmReleaseReq.load(std::memory_order_acquire) && !g_lmPass && !g_lmArmOwn &&
-      !::dmask::g_lmOn.load(std::memory_order_relaxed)) {
-    LightMaskRelease();
-    ::dmask::g_lmReleaseReq.store(false, std::memory_order_release);
+  // The DLSS masks after a latched injection fault (dlss_masks.h g_masksReleaseReq): outside a mask pass only.
+  if (::dmask::g_masksReleaseReq.load(std::memory_order_acquire) && !g_mkPass && !g_mkArmOwn &&
+      !::dmask::g_masksOn.load(std::memory_order_relaxed)) {
+    MaskRelease();
+    ::dmask::g_masksReleaseReq.store(false, std::memory_order_release);
     Log("dlss repair: mask textures released (the injection is off for this session)");
   }
-  LightPartMasksDrop();  // B5: an alpha-effect / glass mask whose part is off (cheap: four pointer tests each)
+  MaskPartsDrop();  // B5: an alpha-effect / glass mask whose part is off (cheap: four pointer tests each)
   if (g_traceLeft.load(std::memory_order_relaxed) > 0 && depth <= 1) TraceStep(pass, begin, depth);
   if (depth == 0 && ckipd::Active()) ckipd::Poll();  // BoostOut / GazeOut records
   OnBoundaryInner(pass, begin);
@@ -7536,7 +7534,7 @@ void Uninstall(bool keepExports = true) {
   g_cpAct = 0;
   g_stTmView = -1;  // R94
   g_stArmOwn = false;
-  g_lmArmOwn = false;   // [DLSS] EdgeRepairLightMask
+  g_mkArmOwn = false;   // [DLSS] EdgeRepairLightMask
   g_etrArmOwn = false;  // the effects trace
   DisarmOm();  // a pass that began before the callback went out (draw entries too)
   g_rearmOk = true;  // nothing of ours is armed now (g_armTable null): a re-arm needs a new arm first
@@ -7565,33 +7563,29 @@ void Uninstall(bool keepExports = true) {
   g_depthWith = false;
   g_motionWith = false;
   g_symWith = false;  // R95
-  g_lmPass = false;  // [DLSS] EdgeRepairLightMask: the masks, their views and the pixel shader (registry cleared first)
-  g_lmReplay = false;
-  g_lmDepthNext = false;
-  g_lmView = -1;
-  g_lmCockpit = g_lmDecal = false;
-  for (auto& fr : g_lmFrame) fr = ~0ull;
-  if (drained) LightTargetDrop();  // the replays' held colour target (not drained: left, as the masks below)
-  else g_lmTarget = LmTarget{};
+  g_mkPass = false;  // [DLSS] EdgeRepairLightMask: the masks, their views and the pixel shader (registry cleared first)
+  g_mkReplay = false;
+  g_mkDepthNext = false;
+  g_mkView = -1;
+  g_mkCockpit = g_mkDecal = false;
+  for (auto& fr : g_mkFrame) fr = ~0ull;
+  if (drained) MaskTargetDrop();  // the replays' held colour target (not drained: left, as the masks below)
+  else g_mkTarget = MaskTarget{};
   EffectsTraceCloseClass();  // the effects trace: its open class's target reference
   g_etrPass = false;
   if (!drained) {  // the light / alpha / glass masks, their views, blend states and pixel shader kept (see above)
-    AcquireSRWLockExclusive(&::dmask::g_lmLock);
-    for (int v = 0; v < 4; ++v) {
-      g_lmSrv[v] = nullptr, g_lmRtv[v] = nullptr, g_lmTex[v] = nullptr;
-      g_pmSrv[v] = nullptr, g_pmRtv[v] = nullptr, g_pmTex[v] = nullptr;
-      g_gmSrv[v] = nullptr, g_gmRtv[v] = nullptr, g_gmTex[v] = nullptr;
-    }
-    ReleaseSRWLockExclusive(&::dmask::g_lmLock);
+    AcquireSRWLockExclusive(&::dmask::g_masksLock);
+    g_lmMask.Forget(), g_pmMask.Forget(), g_gmMask.Forget();
+    ReleaseSRWLockExclusive(&::dmask::g_masksLock);
     for (auto*& b : g_pmBlend) b = nullptr;
     g_gmBlend = nullptr;
     g_lmPs = nullptr;
     g_lmBlend = nullptr;
     g_fxDepthPs = nullptr;
     g_fxDepthBlend = nullptr;
-    g_lmSaved = LmSaved{};
+    g_mkSaved = MaskSaved{};
   }
-  LightMaskRelease();
+  MaskRelease();
   symtr::Reset();  // R94: its copies and the targets it holds (before the device reference goes)
   ReleaseD3D();
   CloseMappings();
@@ -7776,8 +7770,8 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
   const bool symOn = cmask::SymWanted();  // R95: [Perception] SymbologyExport (cmask::ConfigureSymbology)
   const bool tvOn = tvc::g_cfgOn.load();  // 0.7 three views: the periphery depth capture and the pass callback
   // The DLSS injection's masks ([DLSS] EdgeRepairLightMask) need the pass hooks too. Their configuration, not the run state: a fault that stops the
-  // injection only stops the drawing (LightMaskBoundary checks g_lmOn), it does not reinstall fixation depth.
-  const bool lmOn = ::dmask::g_lmCfg.load(std::memory_order_relaxed);
+  // injection only stops the drawing (MaskBoundary checks g_masksOn), it does not reinstall fixation depth.
+  const bool lmOn = ::dmask::g_masksCfg.load(std::memory_order_relaxed);
   const bool on = coneOn || gridOn || farOn || ckOn || maskOn || cpass::Wanted() || tvOn || lmOn;  // R42: the colour modes use the pass hooks too
   // A change of which outputs are on: reinstall (mappings and state follow).
   static bool tvWith = false;
@@ -7786,7 +7780,7 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
       (coneOn != g_coneOn.load() || gridOn != g_gridOn.load() || farOn != fdexport::g_on.load() || ckOn != g_ckWith ||
        maskOn != g_maskWith || depthOn != g_depthWith || motionOn != g_motionWith || symOn != g_symWith ||
        tvOn != tvWith || lmOn != lmWith))
-    Uninstall();  // (lmOn going off: LightMaskRelease frees the masks)
+    Uninstall();  // (lmOn going off: MaskRelease frees the masks)
   tvWith = tvOn;
   lmWith = lmOn;
   g_coneOn = coneOn;

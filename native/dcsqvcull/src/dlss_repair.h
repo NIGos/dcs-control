@@ -22,7 +22,7 @@
 // failure turns the repair off for the session (logged once).
 // Before() runs ahead of NGX (the injection: DLSS gets a copy of DCS's motion vectors, RestoreParams() puts DCS's back);
 // After() repairs DLSS's output once NGX returned. The two run apart: the repair with EdgeRepair, the
-// injection with any of EdgeRepairLightMotion (lights and flames; default: as EdgeRepair), EdgeRepairParticles and
+// injection with any of EdgeRepairLightMotion (lights and flames; 0 / 1, default 0), EdgeRepairParticles and
 // EdgeRepairGlass; a fault of one leaves the other running.
 // Modes: EdgeRepair=1 replaces DLSS's output with the Catmull-Rom sample (flown 2026-11-30: removes the trail in the
 // cockpit at dusk and behind the aircraft in a night F2 orbit; slight render-resolution steps on some edges); 3 clips
@@ -70,6 +70,8 @@ inline const Sizes* FindSizes(const void* h) {
 #define DREP_STR2(x) #x
 #define DREP_STR(x) DREP_STR2(x)
 // X(C++ name, HLSL name, value). After = the age, tone and blend passes (After()); Before = the injection (Before()).
+// Each flag has a bit of its own (only kDepthNotInverted is both passes'): a bit never means one thing to one pass and
+// another to the other (static_assert below).
 #define DREP_FLAG_LIST(X)                                                                                         \
   X(kAgeValid, F_AGE_VALID, 1)                   /* After: the previous ages hold the last frame's (history) */   \
   X(kPaint, F_PAINT, 2)                          /* After: [DLSS] EdgeRepair=2, repaired pixels painted */         \
@@ -77,7 +79,7 @@ inline const Sizes* FindSizes(const void* h) {
   X(kDepthNotInverted, F_DEPTH_NOT_INVERTED, 8)  /* both: DCS's depth is not reversed Z (read as 1 - z) */         \
   X(kEmitterAges, F_EMITTER_AGES, 32)            /* After: emitter ages run, they gate the light clamp */          \
   X(kLeaveLitEmitters, F_LEAVE_LIT_EMITTERS, 512) /* After: Repair() leaves the emitters' lit texels to DLSS */    \
-  X(kInjExactMask, F_INJ_EXACT_MASK, 32)         /* Before: the view's exact emitter mask (else the fallback) */  \
+  X(kInjExactMask, F_INJ_EXACT_MASK, 1024)       /* Before: the view's exact emitter mask (else the fallback) */  \
   X(kInjAlphaFx, F_INJ_ALPHA_FX, 64)             /* Before: the alpha-effect mask */                               \
   X(kInjGlass, F_INJ_GLASS, 128)                 /* Before: the cockpit-glass mask */                              \
   X(kInjNoLights, F_INJ_NO_LIGHTS, 256)          /* Before: no light is an emitter ([DLSS] EdgeRepairLightMotion off) */
@@ -85,7 +87,18 @@ inline const Sizes* FindSizes(const void* h) {
 #define DREP_FLAG_DEFINE(cpp, hlsl, v) "#define " #hlsl " " #v "u\n"
 namespace flag {
 DREP_FLAG_LIST(DREP_FLAG_CONST)
+constexpr uint32_t kAfterOwn = kAgeValid | kPaint | kClip | kEmitterAges | kLeaveLitEmitters;
+constexpr uint32_t kBeforeOwn = kInjExactMask | kInjAlphaFx | kInjGlass | kInjNoLights;
+static_assert((kAfterOwn & kBeforeOwn) == 0 && ((kAfterOwn | kBeforeOwn) & kDepthNotInverted) == 0, "drep flags: own bits per pass");
 }
+// The parts of the DLSS improvements, as the worker decides them (dlss_repair_tick.h DecideRepair: RepairDecision::parts)
+// and as the 'parts running' and summary lines name them (the app reads those names).
+namespace part {
+enum : int { kEdgeTrails = 1, kLightMotion = 2, kWingVapour = 4, kCockpitGlass = 8 };
+inline const char* Name(int bit) {
+  return bit == kEdgeTrails ? "edge trails" : bit == kLightMotion ? "light motion" : bit == kWingVapour ? "wing vapour" : "cockpit glass";
+}
+}  // namespace part
 #define DREP_FLAGS DREP_FLAG_LIST(DREP_FLAG_DEFINE)
 // The age pass marks each 8x8 tile of the view (a group is a tile) with kTileAge when a texel's age is below
 // max(gFlatFrames, gFrames) (Repair() gives up on footprints whose youngest age is not) and kTileEmitter when a
@@ -94,7 +107,8 @@ DREP_FLAG_LIST(DREP_FLAG_CONST)
 #define DREP_CONST_LIST(X)                \
   X(kTileAge, TILE_AGE, 1)                \
   X(kTileEmitter, TILE_EMITTER, 2)        \
-  X(kEmitterWindow, EMITTER_WINDOW, 32)
+  X(kEmitterWindow, EMITTER_WINDOW, 32)  \
+  X(kCutTenths, CUT_TENTHS, 3)
 DREP_CONST_LIST(DREP_FLAG_CONST)
 #define DREP_CONSTS DREP_CONST_LIST(DREP_FLAG_DEFINE)
 // The depth copies' scale (dmask::kDepthScale, 2^15) and the lit-emitter ratio (kLitRatio), as HLSL text.
@@ -130,15 +144,21 @@ inline bool FrontScaled(float zs, float zrefs, float ratio) { return zs > zrefs 
 // 2^15, rounded to half (so the age pass compares exactly what the next frame and the blend read back).
 #define DREP_DEPTH_STORE                                                                                       \
   "float DepthStored(float z) { return f16tof32(f32tof16(((gFlags & F_DEPTH_NOT_INVERTED) ? 1.0 - z : z) * DEPTH_SCALE)); }\n"
-// What the age pass and the blend share: the packed age texel (low byte: the age; high byte, flag 32: the emitter age,
+// What the age pass and the blend share: the packed age texel (low byte: the age; high byte, F_EMITTER_AGES: the emitter age,
 // frames since this world texel was under a lit emitter-mask texel, carried with the world's motion like the age), the
-// camera-cut limit (a view with more than this fraction of its texels uncovered at once was cut, not uncovered: DCS does
+// camera-cut limit (a view with more than CUT_TENTHS / 10 = kCutTenths / 10 of its texels uncovered at once was cut, not uncovered: DCS does
 // not always set Reset on an F-key cut) and the emitter window (the light clamp acts only where an emitter was lit
 // within this many frames: there DLSS's history holds the trail of a light that writes no motion).
 #define DREP_SHARED                                                                                           \
   "#define AGE_OF(v) ((v) & 255u)\n"                                                                          \
   "#define EMITTER_AGE_OF(v) ((v) >> 8)\n"                                                                    \
-  "#define CUT_LIMIT ((uint)gSize.x * (uint)gSize.y * 3u / 10u)\n"
+  "#define CUT_LIMIT ((uint)gSize.x * (uint)gSize.y * CUT_TENTHS / 10u)\n"
+// The output pixel's input position, one definition for the tone pass, the blend and Repair(): output pixel o is the
+// render position p = (o + 0.5) * gRatio (continuous, unjittered); the jittered input's texel-centre space is
+// p - gJitter - 0.5 (its depth and the ages share it). The tests' CPU references use dlssrig::RenderPos / InputPos.
+#define DREP_INPUT_POS                                                     \
+  "float2 RenderPos(uint2 o) { return (float2(o) + 0.5) * gRatio; }\n" \
+  "float2 InputPos(float2 p) { return p - gJitter - 0.5; }\n"
 // The lit-emitter test (DREP_LIT_RATIO): needs gColor, gColorBase and gSize declared before it.
 #define DREP_LIT                                                                                                  \
   "static const int2 kDir8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};\n" \
@@ -160,7 +180,7 @@ Texture2D<float> gDepth : register(t0);     // DCS's depth (DLSS's Depth input, 
 Texture2D<float> gPrevMask : register(t1);  // the previous frame's dz
 Texture2D<uint> gAgePrev : register(t2);
 Texture2D<float2> gMv : register(t3);
-Texture2D<float> gLight : register(t4);     // flag 32: this frame's emitter mask, at the colour's origin
+Texture2D<float> gLight : register(t4);     // F_EMITTER_AGES: this frame's emitter mask, at the colour's origin
 Buffer<uint> gCutPrev : register(t5);       // the previous frame's count of uncovered texels
 Texture2D<float4> gColor : register(t6);    // DCS's colour (DLSS's Color input, at gColorBase): the emitters' lit test
 RWTexture2D<uint> gAge : register(u0);
@@ -240,10 +260,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 )";
 
 // DLSS 5. With Cheeky's DLSS 5 (DLSS-NR) the Output DCS hands NGX holds, once the evaluation
-// returns, the neural-rendered image: its colours and local contrast differ from DLSS's input. The repair kept running
-// (the user's call: off, the trails come back), but blended the raw input into it (a strip of untoned colour) and the
-// light clamp compared DLSS 5's brightness with the raw input's (it darkened what DLSS 5 brightened). So, with DLSS 5
-// (Dlss5Output: Cheeky's status block says NR is on, for this view), the repair rebuilds in DLSS 5's tones:
+// returns, the neural-rendered image: its colours and local contrast differ from DLSS's input. The repair keeps running
+// there (off, the trails come back), but the raw input blended into it would be a strip of untoned colour, and a light
+// clamp against the raw input's brightness would darken what DLSS 5 brightened. So, with DLSS 5 (Dlss5Output: Cheeky's
+// status block says NR is on, for this view), the repair rebuilds in DLSS 5's tones:
 //  1. the tone pass (kToneShader, before the blend, one group per 8x8 output tile) pairs every output pixel that the
 //     repair leaves alone (its render texel's age at or past the repair window: not uncovered, so DLSS 5's value there
 //     is DLSS 5's rendering of the same world) with the current frame's input at its unjittered position (bilinear),
@@ -258,12 +278,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 //     (TONE_SHRINK: a tile of one colour fixes a gain, not a curve; b clamped to 0.25..4). A value goes through the
 //     3x3 fit when it lies within that window's inputs (mean +- 2 sigma + TONE_REACH, log2), else the 7x7's: never
 //     extrapolated (beside a wide strip the 3x3 window may hold only the occluder, whose colour says nothing about the
-//     world's; measured on WARP: 44 % error before, under 1 % mean after). The repaired pixel's current-frame sample
-//     (and clip mode's colour box) goes through it, and the light clamp's reference (the brightest input texel around)
-//     too: the clamp never darkens what DLSS 5 brightened. No transfer covers the value: the pixel is left as DLSS 5
-//     made it (no repair, no clamp).
+//     world's; the WARP test's mean error stays under 1 %). The repaired pixel's current-frame sample (and clip mode's
+//     colour box) goes through it, and the light clamp's reference (the brightest input texel around) too: the clamp
+//     never darkens what DLSS 5 brightened. No transfer covers the value: the pixel is left as DLSS 5 made it (no
+//     repair, no clamp).
 // Without DLSS 5 nothing of this runs: the plain blend is compiled from the same source without DREP_TONE (the tone
-// code is preprocessed away: the same bytecode as before) and no tone pass is dispatched.
+// code is preprocessed away, its bytecode holds none of it) and no tone pass is dispatched.
 #define DREP_TONE_DEFS                                                                                          \
   "#define DREP_TONE_TILE struct ToneTile { float n; float3 sx; float3 sy; float3 sxx; float3 sxy; };\n"        \
   "#define TONE_MIN 8.0\n"                                                                                     \
@@ -273,7 +293,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
   "#define TONE_REACH 0.35\n"                                                                                  \
   "#define TONE_SLOPE(vx, cxy) clamp(1.0 + ((cxy) - (vx)) / ((vx) + TONE_SHRINK), 0.25, 4.0)\n"
 constexpr uint32_t kToneTileBytes = 52;  // DREP_TONE_TILE (13 floats)
-inline const char kToneShader[] = DREP_CBUF DREP_SHARED DREP_TONE_DEFS R"(
+inline const char kToneShader[] = DREP_CBUF DREP_SHARED DREP_TONE_DEFS DREP_INPUT_POS R"(
 #ifdef DREP_INPLACE
 RWTexture2D<float4> gOut : register(u0);  // DLSS 5's output, read only (typed UAV load)
 #else
@@ -305,7 +325,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 #else
     const float3 o = gOld.Load(int3(id.xy, 0)).rgb;
 #endif
-    const float2 s = (float2(id.xy) + 0.5) * gRatio - gJitter - 0.5;  // the input's texel-centre space (as the blend)
+    const float2 s = InputPos(RenderPos(id.xy));  // the input's texel-centre space (as the blend)
     const int2 b = int2(floor(s));
     const float2 f = s - float2(b);
     const float3 c00 = ColorAt(b), c10 = ColorAt(b + int2(1, 0)), c01 = ColorAt(b + int2(0, 1)), c11 = ColorAt(b + int2(1, 1));
@@ -361,11 +381,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 // Every lookup of the render texels (the ages, the ring, the emitter mask) is made at the
 // output pixel's jittered input position, as the Catmull-Rom sample; the weight is the ages' weights interpolated
 // bilinearly between the render texels (no render-resolution steps at the window's ends). A cut (the age pass's
-// count) repairs nothing; the light clamp acts only where an emitter was lit lately (flag 32: the emitter age).
+// count) repairs nothing; the light clamp acts only where an emitter was lit lately (F_EMITTER_AGES: the emitter age).
 // DREP_INPLACE reads DLSS's output in place (a typed UAV load: the device loads its format,
 // InPlaceBlendOk) instead of from a copy (each thread reads only its own pixel before it writes it); the tiles (t6)
 // skip Repair() and the light clamp where their bits are clear; the clamp's 4x4 lumas come from group memory.
-inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TONE_DEFS R"(
+inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TONE_DEFS DREP_INPUT_POS R"(
 #ifndef DREP_INPLACE
 Texture2D<float4> gOld : register(t0);   // the copy of DLSS's output (origin 0)
 #endif
@@ -446,7 +466,7 @@ float AgeWeight(uint a, bool flat) {
 // The edge repair of one output pixel: false where it does not act.
 bool Repair(float2 p, float4 old, bool cut, out float3 res) {
   res = old.rgb;
-  const float2 s = p - gJitter - 0.5;  // texel-centre space of the jittered input (its depth and the ages share it)
+  const float2 s = InputPos(p);
   const int2 b = int2(floor(s));
   const float2 f = s - float2(b);
   // The ages of the bilinear footprint; the youngest texel is the world the pixel shows (the depth reference).
@@ -559,7 +579,7 @@ float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 // side. A window outside it (float rounding; a ratio above about 1.3) reads the colour directly: the same values.
 groupshared float gsL[16 * 16];
 groupshared uint gsNeed;
-int2 ClampBase(uint2 i) { return int2(floor((float2(i) + 0.5) * gRatio - gJitter - 0.5)); }
+int2 ClampBase(uint2 i) { return int2(floor(InputPos(RenderPos(i)))); }
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
   if (gi == 0) gsNeed = 0;
@@ -568,8 +588,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 #endif
   GroupMemoryBarrierWithGroupSync();
   const bool inside = id.x < (uint)gOutSize.x && id.y < (uint)gOutSize.y;
-  float2 p = (float2(id.xy) + 0.5) * gRatio;  // render pixels, continuous
-  const float2 s = p - gJitter - 0.5;
+  const float2 p = RenderPos(id.xy);  // render pixels, continuous
+  const float2 s = InputPos(p);
   const int2 b = int2(floor(s));
   // The tile bits of the footprint's 2x2 texels (the ages Repair() reads, the emitter ages the clamp's gate reads).
   uint bits = 0u;
@@ -614,7 +634,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
   // tracers) has its history moved with the background, and its past positions stay as dots. An output pixel brighter
   // than gLightRatio times the brightest input texel around its unjittered position (4x4, this frame) has no light
   // behind it now: it is brought down to that. The light where it is now is in this frame's input and stays.
-  // With the emitter mask (flag 32) only where an emitter was lit within EMITTER_WINDOW frames (the youngest emitter age
+  // With the emitter mask (F_EMITTER_AGES) only where an emitter was lit within EMITTER_WINDOW frames (the youngest emitter age
   // of the 2x2 texels around the position): elsewhere DLSS's own stabilisation (sun glints, specular) is kept.
   bool lightNear = true;
   if ((gFlags & F_EMITTER_AGES) && clampMay) {  // (no emitter in the footprint's tiles: not near, clampMay is false)
@@ -663,7 +683,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 // Injection (before DLSS, [DLSS] EdgeRepairInject, 0 = off): emitters that write no motion and no depth of their own
 // (formation, navigation and strobe lights, afterburner flames), DCS's alpha effects and the cockpit glass's edges take
 // the motion of the object they sit on. Which texels are emitters:
-//  - flag 32, the exact emitter mask of the view: a mask texel lit above its ring (radius 3: brighter than
+//  - F_INJ_EXACT_MASK, the exact emitter mask of the view: a mask texel lit above its ring (radius 3: brighter than
 //    kLitRatio = 1.5 times the ring's mean, the same lit test as the age pass's LitEmitter and Repair());
 //  - without it (no mask for the view this frame): the brightness fallback, a texel brighter than gInjRatio times the
 //    ring's mean ([DLSS] EdgeRepairInject / 100, default 3) with at most 2 ring samples half as bright (a point or a
@@ -701,12 +721,12 @@ inline const char kInjectShader[] = DREP_CBUF DREP_DEPTH_FRONT R"(
 Texture2D<float4> gColor : register(t0);
 Texture2D<float> gDepth : register(t1);
 Texture2D<float2> gMv : register(t2);
-Texture2D<float2> gLight : register(t3);  // flag 32: the exact emitter mask (.x coverage, .y the emitter's own depth), at the colour's origin
+Texture2D<float2> gLight : register(t3);  // F_INJ_EXACT_MASK: the exact emitter mask (.x coverage, .y the emitter's own depth), at the colour's origin
 Texture2D<float3> gPart : register(t4);   // flag 64: transmittance (1 = none) through DCS's alpha effects, .x attached, .y unknown
                                           // kind; .z the nearest effect's own depth x 2^15 (0 = none, or a 2-channel mask)
 RWTexture2D<float2> gOut : register(u0);
 )" DREP_LIT R"(
-// An alpha effect at least gPartThr percent opaque (wing vapour, smoke, contrail): no motion of its own in DCS's vectors.
+// A replayed alpha effect at least gPartThr percent opaque (wing vapour, LERX vortex): no motion of its own in DCS's vectors.
 float3 PartT(int2 s) { return gPart.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
 bool Part(int2 s) { return (gFlags & F_INJ_ALPHA_FX) && 1.0 - PartT(s).x >= gPartThr * 0.01; }   // attached to an aircraft
 bool PartU(int2 s) { return (gFlags & F_INJ_ALPHA_FX) && 1.0 - PartT(s).y >= gPartThr * 0.01; }  // of an unknown kind
@@ -816,7 +836,7 @@ struct Params {
   int32_t depthBase[2];
   float zRatio;
   float lightRatio;  // [DLSS] EdgeRepairLights / 100 (0: off)
-  float injRatio;    // [DLSS] EdgeRepairInject / 100: the brightness fallback's ratio (InjectKey; the exact mask: kLitRatio)
+  float injRatio;    // [DLSS] EdgeRepairInject / 100: the brightness fallback's ratio (110..2000 %; the exact mask: kLitRatio)
   uint32_t reach;  // [DLSS] EdgeRepairInjectReach scaled by the view (InjectReach: long | short << 16)
   uint32_t partThr, glassThr;  // [DLSS] EdgeRepairParticles, EdgeRepairGlass
 };
@@ -893,27 +913,20 @@ struct ViewState {
 // pass (Before: [DLSS] EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass) runs. Each without the other.
 inline std::atomic<bool> g_on{false};
 inline std::atomic<bool> g_injOn{false};
-// The passes' tunings ([DLSS] keys, dlss_keys.h) as one snapshot: the worker stores them together (dlssv::Tick), an
-// load is consistent (no mix of two ticks' values within one load; After, Before and EvalHook each load once, and the
-// values only change on an ini edit). A sequence lock over
-// atomic fields: one writer (the worker; the tests on their own thread), readers retry while a store is in progress
-// (eight ints, about once a second). Race-free in the C++ memory model: every field is an atomic, the sequence orders.
-struct Tuning {
-  int mode = ::dkeys::Def(::dkeys::kEdgeRepair);                  // EdgeRepair: 0 off, 1 replace, 2 paint, 3 clip
-  int frames = ::dkeys::Def(::dkeys::kEdgeRepairFrames);          // EdgeRepairFrames
-  int strength = ::dkeys::Def(::dkeys::kEdgeRepairStrength);      // EdgeRepairStrength (percent)
-  int zRatio = ::dkeys::Def(::dkeys::kEdgeRepairDepthRatio);      // EdgeRepairDepthRatio (percent: in front = nearer by it)
-  int lightRatio = ::dkeys::Def(::dkeys::kEdgeRepairLights);      // EdgeRepairLights (percent, 0 off): the light clamp
-  int flatFrames = ::dkeys::Def(::dkeys::kEdgeRepairFlatFrames);  // EdgeRepairFlatFrames (0 off): flat backgrounds' window
-  int injRatio = ::dkeys::Def(::dkeys::kEdgeRepairInject);        // EdgeRepairInject (0 off; else the fallback's ratio)
-  int injReach = ::dkeys::Def(::dkeys::kEdgeRepairInjectReach);   // EdgeRepairInjectReach (render px at kReachRefWidth)
-};
+// The passes' tunings: the [DLSS] values (dlss_keys.h), each clamped when it was set.
+using Tuning = ::dkeys::Values;
+// The tunings as one snapshot: the worker stores them together (dlssv::Tick), a load is consistent (no mix of two
+// ticks' values within one load; After, Before and EvalHook each load once, and the values only change on an ini
+// edit). A sequence lock over atomic fields: one writer (the worker; the tests on their own thread), readers retry
+// while a store is in progress (a dozen ints, about once a second). Race-free in the C++ memory model: every field is
+// an atomic, the sequence orders.
 class TuningBox {
  public:
-  static constexpr int kN = 8;
+  static constexpr int kN = ::dkeys::kCount;
   TuningBox() { Store(Tuning{}); }
   void Store(const Tuning& t) {
-    const int v[kN] = {t.mode, t.frames, t.strength, t.zRatio, t.lightRatio, t.flatFrames, t.injRatio, t.injReach};
+    int v[kN];
+    for (int i = 0; i < kN; ++i) v[i] = t[static_cast<::dkeys::Id>(i)];
     const uint32_t s0 = seq_.load(std::memory_order_relaxed);
     seq_.store(s0 + 1, std::memory_order_relaxed);  // odd: a store in progress
     std::atomic_thread_fence(std::memory_order_release);
@@ -933,8 +946,7 @@ class TuningBox {
       if (seq_.load(std::memory_order_relaxed) == s0) break;
     }
     Tuning t;
-    t.mode = v[0], t.frames = v[1], t.strength = v[2], t.zRatio = v[3], t.lightRatio = v[4], t.flatFrames = v[5];
-    t.injRatio = v[6], t.injReach = v[7];
+    for (int i = 0; i < kN; ++i) t.Set(static_cast<::dkeys::Id>(i), v[i]);  // (stored clamped: Set keeps them as they are)
     return t;
   }
 
@@ -943,10 +955,6 @@ class TuningBox {
   std::atomic<int> f_[kN] = {};
 };
 inline TuningBox g_tuning;
-// A tuning clamped into its key's range (dlss_keys.h), as the config loader clamps it; the passes clamp again so a
-// value stored by a test or another caller is held to the same range.
-inline int KeyClamp(::dkeys::Id k, int v) { return ::dkeys::Clamp(k, v); }
-inline int KeyMax(::dkeys::Id k) { return ::dkeys::kKeys[k].max; }
 // The light clamp's ratio when on (EdgeRepairLights > 0): at least 1.1x (the key itself allows 1..109 percent, read
 // as 110).
 constexpr int kLightRatioOnMin = 110;
@@ -996,6 +1004,8 @@ inline std::atomic<bool> g_instr{false};
 
 // Pure (dlss_cost_test.h). The tiles of a render size (8x8, one an age-pass group).
 inline uint32_t TileCount(uint32_t n) { return (n + 7u) / 8u; }
+// The camera-cut limit of a w x h view (DREP_SHARED CUT_LIMIT): more uncovered texels than this at once is a cut.
+inline uint32_t CutLimit(uint32_t w, uint32_t h) { return w * h * kCutTenths / 10u; }
 // The blend reads DLSS's output in place (no copy) when the device loads the output's format from a typed UAV
 // (D3D11_FEATURE_D3D11_OPTIONS2 TypedUAVLoadAdditionalFormats, then the format's D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD;
 // R32_FLOAT / R32_UINT / R32_SINT load on every D3D11 device) and the in-place shader was made.
@@ -1004,8 +1014,8 @@ inline bool InPlaceBlendOk(DXGI_FORMAT f, bool additionalFormats, UINT support2,
   if (f == DXGI_FORMAT_R32_FLOAT || f == DXGI_FORMAT_R32_UINT || f == DXGI_FORMAT_R32_SINT) return true;
   return additionalFormats && (support2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
 }
-// The bytes the repair keeps per feature (VRAM estimate for the tests): two ages (R16_UINT), two depth copies (R16F;
-// R32F before 2026-12-01), the tiles (R8), the two cut counters, and the output copy when the blend cannot read in place.
+// The bytes the repair keeps per feature (VRAM estimate for the tests): two ages (R16_UINT), two depth copies (R16F),
+// the tiles (R8), the two cut counters, and the output copy when the blend cannot read in place.
 inline uint64_t RepairBytes(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH, uint32_t outBpp, bool inPlace) {
   const uint64_t px = static_cast<uint64_t>(w) * h;
   return 2 * px * 2 + 2 * px * 2 + static_cast<uint64_t>(TileCount(w)) * TileCount(h) + 2 * 4 +
@@ -1034,9 +1044,6 @@ inline uint32_t InjectFlags(bool depthNotInverted, bool haveLight, bool lights, 
   return (depthNotInverted ? flag::kDepthNotInverted : 0u) | (haveLight ? flag::kInjExactMask : 0u) |
          (lights ? 0u : flag::kInjNoLights) | (havePart ? flag::kInjAlphaFx : 0u) | (haveGlass ? flag::kInjGlass : 0u);
 }
-// [DLSS] EdgeRepairInject: 0 turns the whole injection off; any other value is the
-// brightness fallback's ratio in percent, 110..2000 (default 300). The config loader and Before clamp alike.
-inline int InjectKey(int v) { return ::dkeys::Clamp(::dkeys::kEdgeRepairInject, v); }
 // The injection's reach in render px, scaled by the view's render width against a reference so
 // that views of different render density reach about the same angle: [DLSS] EdgeRepairInjectReach (8..256, default 64)
 // and the short reach (8) hold at kReachRefWidth = 1176 px, the focus views' render width with the user's Quad Views
@@ -1044,11 +1051,12 @@ inline int InjectKey(int v) { return ::dkeys::Clamp(::dkeys::kEdgeRepairInject, 
 // The width is all the DLSS hook knows of a view: within one Quad Views setup the focus covers a smaller angle than the
 // periphery, so its density ratio is larger than its width ratio (the scaling narrows the gap, it does not close it);
 // a stereo or 2D view (no foveated split) is taken by its width alone. Scale clamped to [0.25, 4]; long reach
-// 2..1024, short 2..long. Packed for the shader: long in the low 16 bits, short in the high 16 bits.
+// 2..1024, short 2..long. Packed for the shader: long in the low 16 bits, short in the high 16 bits. key: the key's
+// value as Tuning holds it (8..256).
 constexpr uint32_t kReachRefWidth = 1176;
 inline uint32_t InjectReach(int key, uint32_t renderW) {
   const double s = std::clamp(renderW ? static_cast<double>(renderW) / kReachRefWidth : 1.0, 0.25, 4.0);
-  const int longR = std::clamp(static_cast<int>(std::lround(KeyClamp(::dkeys::kEdgeRepairInjectReach, key) * s)), 2, 1024);
+  const int longR = std::clamp(static_cast<int>(std::lround(key * s)), 2, 1024);
   const int shortR = std::clamp(static_cast<int>(std::lround(8.0 * s)), 2, longR);
   return static_cast<uint32_t>(longR) | (static_cast<uint32_t>(shortR) << 16);
 }
@@ -1215,13 +1223,13 @@ inline bool Compile() {
         g_optWhy);
   // The emitter mask's replay pixel shader (fixation_depth.h creates it at its first replay): before g_blobs, so the
   // masks (which need g_blobs) never run without it.
-  if (!::dmask::g_lmPsReady.load()) {
+  if (!::dmask::g_masksPsReady.load()) {
     if (!one(::dmask::kLmPsSrc, sizeof(::dmask::kLmPsSrc) - 1, "dlss_mask_emitter_ps", ::dmask::g_lmPsBlob, "ps_5_0"))
       return false;
     // The alpha effects' depth (optional: without it the effects carry no depth and keep the depth-less pick).
     one(::dmask::kFxDepthPsSrc, sizeof(::dmask::kFxDepthPsSrc) - 1, "dlss_mask_fxdepth_ps", ::dmask::g_fxDepthPsBlob,
         "ps_5_0", nullptr, true);
-    ::dmask::g_lmPsReady.store(true, std::memory_order_release);
+    ::dmask::g_masksPsReady.store(true, std::memory_order_release);
   }
   g_blobs = true;
   return true;
@@ -1442,7 +1450,7 @@ inline void FindViewMasks(const void* color, uint32_t bx, uint32_t by, uint32_t 
   *light = nullptr;
   if (part) *part = nullptr;
   if (glass) *glass = nullptr;
-  if (!::dmask::g_lmOn.load(std::memory_order_relaxed)) return;
+  if (!::dmask::g_masksOn.load(std::memory_order_relaxed)) return;
   LARGE_INTEGER q, f;
   QueryPerformanceCounter(&q);
   QueryPerformanceFrequency(&f);
@@ -1452,7 +1460,7 @@ inline void FindViewMasks(const void* color, uint32_t bx, uint32_t by, uint32_t 
   // The shared lock is released on every way out, a fault in an AddRef included (the
   // exception goes on to the caller's SEH: Before / After run under it; the views AddRef'd so far are held in its
   // outputs and released by the caller). No C++ object with a destructor lives in this frame (SEH unwinding).
-  AcquireSRWLockShared(&::dmask::g_lmLock);
+  AcquireSRWLockShared(&::dmask::g_masksLock);
   __try {
     // This frame's mask (by fixation depth's frame number; the 100 ms age only guards a frame counter that stopped).
     const int bi = ::dmask::PickViewMasks(::dmask::g_viewMasks, 4, color, bx, by, w, hh, cur, q.QuadPart, f.QuadPart);
@@ -1474,7 +1482,7 @@ inline void FindViewMasks(const void* color, uint32_t bx, uint32_t by, uint32_t 
       }
     }
   } __finally {
-    ReleaseSRWLockShared(&::dmask::g_lmLock);
+    ReleaseSRWLockShared(&::dmask::g_masksLock);
   }
 }
 
@@ -1938,16 +1946,17 @@ inline Params AfterParams(const AfterPlan& pl, const Tuning& tu, float jx, float
   prm.size[0] = static_cast<int32_t>(in.w), prm.size[1] = static_cast<int32_t>(in.hh);
   prm.mvBase[0] = static_cast<int32_t>(in.mx), prm.mvBase[1] = static_cast<int32_t>(in.my);
   prm.mvScale[0] = sx, prm.mvScale[1] = sy;
-  prm.flags = AfterFlags(v.ageValid, tu.mode, maskExpected,
+  namespace K = ::dkeys;
+  prm.flags = AfterFlags(v.ageValid, tu[K::kEdgeRepair], maskExpected,
                          AfterEmittersInjected(::dmask::g_lightOn.load(std::memory_order_relaxed), g_injOn.load(std::memory_order_relaxed),
                                                g_injDead.load(std::memory_order_relaxed)),
                          DepthNotInverted(in.sz));
   prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
-  prm.zRatio = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairDepthRatio, tu.zRatio)) / 100.f;
-  const int lr = tu.lightRatio;
-  prm.lightRatio = lr > 0 ? static_cast<float>(std::clamp(lr, kLightRatioOnMin, KeyMax(::dkeys::kEdgeRepairLights))) / 100.f : 0.f;
-  prm.frames = static_cast<uint32_t>(KeyClamp(::dkeys::kEdgeRepairFrames, tu.frames));
-  prm.flatFrames = static_cast<uint32_t>(KeyClamp(::dkeys::kEdgeRepairFlatFrames, tu.flatFrames));
+  prm.zRatio = static_cast<float>(tu[K::kEdgeRepairDepthRatio]) / 100.f;
+  const int lr = tu[K::kEdgeRepairLights];
+  prm.lightRatio = lr > 0 ? static_cast<float>(std::max(lr, kLightRatioOnMin)) / 100.f : 0.f;
+  prm.frames = static_cast<uint32_t>(tu[K::kEdgeRepairFrames]);
+  prm.flatFrames = static_cast<uint32_t>(tu[K::kEdgeRepairFlatFrames]);
   prm.ratio[0] = static_cast<float>(in.w) / static_cast<float>(pl.outW);
   prm.ratio[1] = static_cast<float>(in.hh) / static_cast<float>(pl.outH);
   // gJitter is the sample's offset from the texel centre (the shaders read the unjittered position p at texel p - gJitter
@@ -1959,7 +1968,7 @@ inline Params AfterParams(const AfterPlan& pl, const Tuning& tu, float jx, float
   prm.colorBase[0] = static_cast<int32_t>(in.bx), prm.colorBase[1] = static_cast<int32_t>(in.by);
   prm.outBase[0] = static_cast<int32_t>(pl.ox), prm.outBase[1] = static_cast<int32_t>(pl.oy);
   prm.outSize[0] = static_cast<int32_t>(pl.outW), prm.outSize[1] = static_cast<int32_t>(pl.outH);
-  prm.strength = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairStrength, tu.strength)) / 100.f;
+  prm.strength = static_cast<float>(tu[K::kEdgeRepairStrength]) / 100.f;
   return prm;
 }
 
@@ -1972,7 +1981,7 @@ inline void LogFirstView(const AfterPlan& pl, const void* h, const Params& prm, 
   g_firstLogged = true;
   const EvalInputs& in = pl.in;
   Log("dlss repair: first view %d (handle 0x%llx%s, %s): render %ux%u (color at %u,%u fmt %d, mv at %u,%u fmt %d, mv "
-      "scale %.2f,%.2f), output %ux%u at %u,%u fmt %d, jitter %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags "
+      "scale %.2f,%.2f), output %ux%u at %u,%u fmt %d, Jitter.Offset %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags "
       "0x%x; output read %s; DLSS 5 %s",
       pl.vi, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(h)), IsCheekyStandIn(h) ? ", Cheeky stand-in" : "",
       in.sz && in.sz->cls == 1 ? "periphery" : in.sz && in.sz->cls == 2 ? "focus" : "view class unknown", in.w, in.hh, in.bx,
@@ -2085,7 +2094,7 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     // the emitter ages gate the light clamp; a missing mask reads 0). kLeaveLitEmitters only while the lights' motion
     // is injected (the repair then leaves those emitters to DLSS); otherwise the lights are repaired like the rest.
     ID3D11ShaderResourceView*& light = g_held.mask[0];
-    const bool maskExpected = AfterMaskExpected(::dmask::g_lmOn.load(std::memory_order_relaxed),
+    const bool maskExpected = AfterMaskExpected(::dmask::g_masksOn.load(std::memory_order_relaxed),
                                                 ::dmask::g_emOn.load(std::memory_order_relaxed));
     if (maskExpected)
       FindViewMasks(static_cast<const void*>(pl.in.colorR), pl.in.bx, pl.in.by, pl.in.w, pl.in.hh, &light, nullptr, nullptr);
@@ -2116,7 +2125,7 @@ struct Saved {
 inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
   sv->set = false;
   const Tuning tu = g_tuning.Load();
-  const int ratio = tu.injRatio;
+  const int ratio = tu[::dkeys::kEdgeRepairInject];  // 0 off, else 110..2000
   // The injection runs without the repair ([DLSS] EdgeRepair): its own switch (g_injOn) and its own fault (g_injDead).
   if (!g_injOn.load(std::memory_order_relaxed) || g_injDead.load(std::memory_order_relaxed) || ratio <= 0 || !ctxv || !p) return;
   ID3D11DeviceContext* c = static_cast<ID3D11DeviceContext*>(ctxv);
@@ -2140,7 +2149,7 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
   ID3D11ShaderResourceView*& lightSrv = g_held.mask[0];
   ID3D11ShaderResourceView*& partSrv = g_held.mask[1];
   ID3D11ShaderResourceView*& glassSrv = g_held.mask[2];
-  if (::dmask::g_lmOn.load(std::memory_order_relaxed)) {
+  if (::dmask::g_masksOn.load(std::memory_order_relaxed)) {
     FindViewMasks(static_cast<const void*>(in.colorR), in.bx, in.by, w, hh, &lightSrv, &partSrv, &glassSrv);
     (lightSrv ? g_lmMatched : g_lmUnmatched).fetch_add(1, std::memory_order_relaxed);
   }
@@ -2184,13 +2193,13 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
     prm.mvBase[0] = static_cast<int32_t>(in.mx), prm.mvBase[1] = static_cast<int32_t>(in.my);
     prm.colorBase[0] = static_cast<int32_t>(in.bx), prm.colorBase[1] = static_cast<int32_t>(in.by);
     prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
-    // 32: the exact emitter mask of this view (else the compact brightness test, 16); 256 without the lights. The
-    // alpha-effect and glass masks (64, 128) come with their view's emitter mask (FindViewMasks: the registry entry they
-    // hang off), whether or not the lights' motion is injected.
+    // kInjExactMask: the exact emitter mask of this view (else the brightness fallback); kInjNoLights without the
+    // lights. The alpha-effect and glass masks (kInjAlphaFx, kInjGlass) come with their view's emitter mask
+    // (FindViewMasks: the registry entry they hang off), whether or not the lights' motion is injected.
     prm.flags = InjectFlags(DepthNotInverted(in.sz), lightSrv != nullptr, lights, partSrv != nullptr, glassSrv != nullptr);
-    prm.zRatio = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairDepthRatio, tu.zRatio)) / 100.f;
-    prm.injRatio = static_cast<float>(InjectKey(ratio)) / 100.f;  // ratio > 0 here: 110..2000
-    prm.reach = InjectReach(tu.injReach, w);
+    prm.zRatio = static_cast<float>(tu[::dkeys::kEdgeRepairDepthRatio]) / 100.f;
+    prm.injRatio = static_cast<float>(ratio) / 100.f;  // ratio > 0 here: 110..2000
+    prm.reach = InjectReach(tu[::dkeys::kEdgeRepairInjectReach], w);
     if (partSrv) {  // the opacity (percent) from which an alpha effect takes its object's motion
       prm.partThr = static_cast<uint32_t>(std::clamp(::dmask::g_pmThr.load(std::memory_order_relaxed), 1, 100));
     }

@@ -18,7 +18,7 @@ DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
 DLSS	EdgeRepairFrames	tuning of EdgeRepair
 DLSS	EdgeRepairInject	tuning of the injection before DLSS (0 turns the whole injection off; otherwise the brightness fallback's ratio in percent, 110..2000, used only for a view without the exact emitter mask, whose lit test is a fixed 1.5x); the app's light, Particles and Glass switches need it > 0 (default 300, pinned in invariants_test.h)
 DLSS	EdgeRepairInjectReach	tuning of EdgeRepairInject (reach along the emitter mask)
-DLSS	EdgeRepairLightMask	tuning of EdgeRepairInject (exact masks of DCS's emitter, alpha-effect and glass draws); the app's Particles and Glass switches need it on (default 1, pinned)
+DLSS	EdgeRepairLightMask	dev switch of every mask of DCS's draws (emitter, alpha effect, glass) for the repair's light clamp gate and the injection; the app's Particles and Glass switches need it on (default 1, pinned)
 DLSS	EdgeRepairLights	tuning of EdgeRepair (light trails after DLSS, percent; 0 off)
 DLSS	EdgeRepairStrength	tuning of EdgeRepair
 DLSS	Instrument	measure only (R130 read-only DLSS lifetime counters, dev ini)

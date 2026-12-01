@@ -215,26 +215,26 @@ void LoadConfig(bool initial) {
     c.dlssInstrument = GetPrivateProfileIntW(L"DLSS", L"Instrument", 0, ini.c_str()) != 0;  // R130 (dev, read-only)
     c.dlssReleaseIdleSets = GetPrivateProfileIntW(L"DLSS", L"ReleaseIdleSets", 0, ini.c_str()) != 0;  // R132 (opt-in)
     c.dlssForceAutoExposure = GetPrivateProfileIntW(L"DLSS", L"ForceAutoExposure", 0, ini.c_str()) != 0;
-    // [DLSS] edge repair and injection: every key read and clamped through its row of dkeys::kKeys (dlss_keys.h). The
-    // section and name stay literal here (scripts/check-written-keys.ps1 reads them); QV_DLSS_KEY checks the name
-    // against the table's row at compile time.
-    auto dlssKey = [&](dkeys::Id k, const wchar_t* section, const wchar_t* name) {
-      return dkeys::Clamp(k, static_cast<int>(GetPrivateProfileIntW(section, name, dkeys::kKeys[k].def, ini.c_str())));
-    };
-#define QV_DLSS_KEY(id, section, name) \
-  ([&] { static_assert(dkeys::NameIs(dkeys::id, name), "[DLSS] key name differs from dlss_keys.h"); return dlssKey(dkeys::id, section, name); }())
-    c.dlssEdgeRepair = QV_DLSS_KEY(kEdgeRepair, L"DLSS", L"EdgeRepair");
-    c.dlssEdgeRepairFrames = QV_DLSS_KEY(kEdgeRepairFrames, L"DLSS", L"EdgeRepairFrames");
-    c.dlssEdgeRepairStrength = QV_DLSS_KEY(kEdgeRepairStrength, L"DLSS", L"EdgeRepairStrength");
-    c.dlssEdgeRepairDepthRatio = QV_DLSS_KEY(kEdgeRepairDepthRatio, L"DLSS", L"EdgeRepairDepthRatio");
-    c.dlssEdgeRepairFlatFrames = QV_DLSS_KEY(kEdgeRepairFlatFrames, L"DLSS", L"EdgeRepairFlatFrames");
-    c.dlssEdgeRepairGlass = QV_DLSS_KEY(kEdgeRepairGlass, L"DLSS", L"EdgeRepairGlass");
-    c.dlssEdgeRepairParticles = QV_DLSS_KEY(kEdgeRepairParticles, L"DLSS", L"EdgeRepairParticles");
-    c.dlssEdgeRepairInjectReach = QV_DLSS_KEY(kEdgeRepairInjectReach, L"DLSS", L"EdgeRepairInjectReach");
-    c.dlssEdgeRepairLightMask = QV_DLSS_KEY(kEdgeRepairLightMask, L"DLSS", L"EdgeRepairLightMask") != 0;
-    c.dlssEdgeRepairInject = QV_DLSS_KEY(kEdgeRepairInject, L"DLSS", L"EdgeRepairInject");  // 0 off, else 110..2000 (drep::InjectKey)
-    c.dlssEdgeRepairLightMotion = QV_DLSS_KEY(kEdgeRepairLightMotion, L"DLSS", L"EdgeRepairLightMotion");
-    c.dlssEdgeRepairLights = QV_DLSS_KEY(kEdgeRepairLights, L"DLSS", L"EdgeRepairLights");
+    // [DLSS] edge repair and injection: every key read into c.dlss through its row of dkeys::kKeys (dlss_keys.h;
+    // Values::Set clamps it). The section and name stay literal here (scripts/check-written-keys.ps1 reads them);
+    // QV_DLSS_KEY checks the name against the table's row at compile time.
+#define QV_DLSS_KEY(id, section, name)                                                                         \
+  [&] {                                                                                                        \
+    static_assert(dkeys::NameIs(dkeys::id, name), "[DLSS] key name differs from dlss_keys.h");                 \
+    c.dlss.Set(dkeys::id, static_cast<int>(GetPrivateProfileIntW(section, name, dkeys::Def(dkeys::id), ini.c_str()))); \
+  }()
+    QV_DLSS_KEY(kEdgeRepair, L"DLSS", L"EdgeRepair");
+    QV_DLSS_KEY(kEdgeRepairFrames, L"DLSS", L"EdgeRepairFrames");
+    QV_DLSS_KEY(kEdgeRepairStrength, L"DLSS", L"EdgeRepairStrength");
+    QV_DLSS_KEY(kEdgeRepairDepthRatio, L"DLSS", L"EdgeRepairDepthRatio");
+    QV_DLSS_KEY(kEdgeRepairFlatFrames, L"DLSS", L"EdgeRepairFlatFrames");
+    QV_DLSS_KEY(kEdgeRepairGlass, L"DLSS", L"EdgeRepairGlass");
+    QV_DLSS_KEY(kEdgeRepairParticles, L"DLSS", L"EdgeRepairParticles");
+    QV_DLSS_KEY(kEdgeRepairInjectReach, L"DLSS", L"EdgeRepairInjectReach");
+    QV_DLSS_KEY(kEdgeRepairLightMask, L"DLSS", L"EdgeRepairLightMask");
+    QV_DLSS_KEY(kEdgeRepairInject, L"DLSS", L"EdgeRepairInject");  // 0 off, else 110..2000
+    QV_DLSS_KEY(kEdgeRepairLightMotion, L"DLSS", L"EdgeRepairLightMotion");
+    QV_DLSS_KEY(kEdgeRepairLights, L"DLSS", L"EdgeRepairLights");
 #undef QV_DLSS_KEY
     c.dlssReleaseAfterEvals = (std::max)(100, (std::min)(1000000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"ReleaseAfterEvals", 300, ini.c_str()))));
   }
