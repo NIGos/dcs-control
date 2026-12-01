@@ -961,6 +961,15 @@ inline std::atomic<const char*> g_injWhy{"a fault in the injection pass"};  // s
 // QPC of the last DLSS evaluation seen by the evaluate hook (render thread; 0 = none yet): the worker's tick draws the
 // masks only while DCS evaluates DLSS (dlss_views.h Tick).
 inline std::atomic<int64_t> g_lastEvalQpc{0};
+// The clock of the evaluations' and slots' times (g_lastEvalQpc, a slot's lastUse and lastQpc, the worker's idle test):
+// QueryPerformanceCounter; tests put a clock of their own in g_testQpc (QPC ticks; null: the QPC).
+inline int64_t (*g_testQpc)() = nullptr;
+inline int64_t NowQpc() {
+  if (g_testQpc) return g_testQpc();
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  return q.QuadPart;
+}
 // The worker turned the repair or the injection off: the next evaluation (render thread) releases what neither uses
 // (ReleaseUnused).
 inline std::atomic<bool> g_releasePending{false};
@@ -1408,15 +1417,15 @@ inline bool IdleFreeSeh(bool release, bool slots, int64_t now, int64_t freq, int
 // Worker (about once a second). inFlight: dlssv::life::g_inFlight, read here under the lock.
 inline void IdleTick(const std::atomic<int>& inFlight) {
   if (!TryAcquireSRWLockExclusive(&g_evalLock)) return;  // an evaluation holds it: the render thread is at work
-  LARGE_INTEGER q, f;
-  QueryPerformanceCounter(&q);
+  LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
-  const IdleWork w = IdleDecide(q.QuadPart, g_lastEvalQpc.load(std::memory_order_relaxed), f.QuadPart,
+  const int64_t now = NowQpc();
+  const IdleWork w = IdleDecide(now, g_lastEvalQpc.load(std::memory_order_relaxed), f.QuadPart,
                                 inFlight.load(std::memory_order_seq_cst), g_releasePending.load(), AnySlotHeld());
   int freed = 0;
   bool ok = true;
   if (w.release) g_releasePending.store(false);
-  if (w.release || w.freeSlots) ok = IdleFreeSeh(w.release, w.freeSlots, q.QuadPart, f.QuadPart, &freed);
+  if (w.release || w.freeSlots) ok = IdleFreeSeh(w.release, w.freeSlots, now, f.QuadPart, &freed);
   ReleaseSRWLockExclusive(&g_evalLock);
   if (freed) g_idleFreed.fetch_add(static_cast<uint64_t>(freed), std::memory_order_relaxed);
   if (!ok) Log("dlss repair: a fault while freeing idle DLSS state on the worker (left as it was)");
@@ -2046,7 +2055,7 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
   ID3D11DeviceContext* c = static_cast<ID3D11DeviceContext*>(ctxv);
   if (c->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
   LARGE_INTEGER now, f;
-  QueryPerformanceCounter(&now);
+  now.QuadPart = NowQpc();
   QueryPerformanceFrequency(&f);
   FreeIdleSlots(now.QuadPart, f.QuadPart);
   AfterPlan pl;
@@ -2112,7 +2121,7 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
   c->GetDevice(&dev);
   if (!dev) return;
   LARGE_INTEGER now, freq;
-  QueryPerformanceCounter(&now);
+  now.QuadPart = NowQpc();
   QueryPerformanceFrequency(&freq);
   FreeIdleSlots(now.QuadPart, freq.QuadPart);  // (After does it too; with the repair off, only here)
   ViewState& v = g_v[SlotOf(h)];
