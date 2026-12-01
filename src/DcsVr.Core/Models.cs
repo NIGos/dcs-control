@@ -58,32 +58,27 @@ public sealed record VrProfile
     /// <summary>Developer options (0.7): shows the settings that are for working on DCS Control, not for flying: Turbo mode,
     /// the Alternative Quad Views provider, DLSS 5's Depth convention and Motion scale X/Y, the Observe choice of the terrain
     /// prefetch fix, the Engine page's Developer options and the frame generation Fine-tune options while Canopy frame and
-    /// aircraft trails runs (without it a pilot has them too). Not in the interface: set "developerOptions": true in the
+    /// aircraft trails runs (without it a pilot has them too: <see cref="UsesFrameGenFineTune"/>). Not in the interface: set "developerOptions": true in the
     /// profile by hand. Without it those settings load at their safe values (<see cref="ForPilots"/>), whatever a draft or
     /// preset says. Written only when on, so a profile without it is what earlier versions read.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool DeveloperOptions { get; init; }
     /// <summary>The profile with the developer-only settings at their safe values (<see cref="DeveloperOptions"/> off):
     /// Turbo off, the bundled Quad Views, DLSS 5 depth and motion as the game gives them, the terrain prefetch fix Observe
     /// read as Off, the Engine page's Developer options at their defaults (Developer mode off, measurement hooks off,
-    /// timer refresh 1000 us), and the frame generation Fine-tune options off while DLSS improvements' Canopy frame and
-    /// aircraft trails runs (<see cref="UsesDlssEdgeRepair"/>; the page hides them then). The developer paths are kept:
-    /// they do nothing without Developer mode.</summary>
-    public VrProfile ForPilots()
+    /// timer refresh 1000 us). The frame generation Fine-tune options stay as the pilot chose them: they only run while
+    /// Canopy frame and aircraft trails does not (<see cref="UsesFrameGenFineTune"/>). The developer paths are kept: they
+    /// do nothing without Developer mode.</summary>
+    public VrProfile ForPilots() => DeveloperOptions ? this : this with
     {
-        if (DeveloperOptions) return this;
-        var pilot = this with
-        {
-            QuadTurbo = false, QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
-            BoostPrefetch = BoostPrefetch == PrefetchFix.Observe ? PrefetchFix.Off : BoostPrefetch,
-            EngineDevMode = false, EngineDiagnosticHooks = false, EngineTimerRefreshUs = 1000,
-        };
-        // Frame generation Fine-tune: with Canopy frame and aircraft trails the real frames are clean and these showed no
-        // visible gain in flight (2026-11-30), so they are off while it runs; without it they are the pilot's again.
-        return !UsesDlssEdgeRepair ? pilot : pilot with
-        {
-            FrameGenSkyOcclusion = false, FrameGenCover = false, FrameGenHudGuard = false, FrameGenEdgeChoice = false, FrameGenMaskBand = false,
-        };
-    }
+        QuadTurbo = false, QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
+        BoostPrefetch = BoostPrefetch == PrefetchFix.Observe ? PrefetchFix.Off : BoostPrefetch,
+        EngineDevMode = false, EngineDiagnosticHooks = false, EngineTimerRefreshUs = 1000,
+    };
+    /// <summary>The frame generation Fine-tune options run (OFXR's keys written as chosen): always with Developer options,
+    /// otherwise while DLSS improvements' Canopy frame and aircraft trails does not run (<see cref="UsesDlssEdgeRepair"/>).
+    /// With it the real frames are clean and these showed no visible gain in flight (2026-11-30), so OFXR gets them as 0
+    /// and the page hides them; the profile keeps the pilot's choices, which run again once it is off.</summary>
+    [JsonIgnore] public bool UsesFrameGenFineTune => DeveloperOptions || !UsesDlssEdgeRepair;
     /// <summary>A profile or preset file opened in the interface: unless the pilot's current profile already has Developer
     /// options, it comes without them and without the developer paths (a shared file could otherwise make DCS load any
     /// library). The CLI's --profile keeps them: rigs and developers set the file by hand.</summary>
@@ -1002,7 +997,7 @@ public static class DlssParts
     [
         new("dlssAutoExposure", p => p.DlssAutoExposure, (p, v) => p with { DlssAutoExposure = v }, false,
             "ForceAutoExposure", "1", null, "DLSS works out the exposure itself", false,
-            "DLSS auto exposure", "DLSS sets the exposure itself instead of taking it from DCS. It can reduce trails behind canopy frames at dusk and at night.",
+            "DLSS auto exposure", "DLSS sets the exposure itself instead of taking it from DCS.",
             null, [], false),
         new("dlssEdgeRepair", p => p.DlssEdgeRepair, (p, v) => p with { DlssEdgeRepair = v }, true,
             "EdgeRepair", "1", null, "Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame", true,
@@ -1014,8 +1009,8 @@ public static class DlssParts
             "Light and afterburner trails", "Lights and afterburner flames move with the aircraft instead of leaving dots behind.",
             "light motion", ["lightinj"], true),
         new("dlssEdgeRepairEffects", p => p.DlssEdgeRepairEffects, (p, v) => p with { DlssEdgeRepairEffects = v }, true,
-            "EdgeRepairParticles", "25", null, "Wing vapour, smoke and contrails take the motion of the aircraft they touch", true,
-            "Vapour and smoke trails", "Wing vapour and LERX vortices move with the aircraft instead of smearing behind it.",
+            "EdgeRepairParticles", "25", null, "Wing vapour and LERX vortices take the motion of their aircraft", true,
+            "Wing vapour trails", "Wing vapour and LERX vortices move with the aircraft instead of smearing behind it.",
             "vapour and smoke", ["vapourdraws", "vapourdepth"], false),
         new("dlssEdgeRepairGlass", p => p.DlssEdgeRepairGlass, (p, v) => p with { DlssEdgeRepairGlass = v }, true,
             "EdgeRepairGlass", "10", null, "The edges of the cockpit glass move with the cockpit, not with the world outside", true,
@@ -1091,7 +1086,7 @@ public static class JsonData
     /// <list type="bullet">
     /// <item>With "dlssImprovements" (the 0.7.4 preview builds from 30ed7cc, and this version): a part that is not written
     /// takes its <see cref="DlssPart.PreviewDefault"/>, the default of the builds that wrote a part only when it differed
-    /// from it. So a profile saved with the switch on and Vapour and smoke trails and Cockpit glass trails at their old
+    /// from it. So a profile saved with the switch on and Wing vapour trails and Cockpit glass trails at their old
     /// default keeps them on, although a new profile has them off. This version writes every part with the switch, so
     /// nothing is missing then.</item>
     /// <item>Without it, and with one of the separate switches of the first 0.7.4 preview builds on (off by default,

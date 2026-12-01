@@ -233,14 +233,16 @@ Test("OFXR per-frame records only on request, with a larger log", () =>
     // Off, they are not in the profile file; on, they are (0.7.0 refuses keys it does not know: the test below checks a whole default profile).
     var qualitySaved = JsonData.Serialize(nvidia);
     Require(!qualitySaved.Contains("frameGenSkyOcclusion") && !qualitySaved.Contains("frameGenEdgeChoice") && !qualitySaved.Contains("frameGenMaskBand") && !qualitySaved.Contains("frameGenHudGuard"), qualitySaved);
-    // With developer options they round-trip; without them they load off only while Canopy frame and aircraft trails runs
-    // (VrProfile.ForPilots), and round-trip otherwise.
+    // They round-trip, with or without developer options; while Canopy frame and aircraft trails runs a pilot's OFXR gets
+    // them as 0 (VrProfile.UsesFrameGenFineTune).
     var qualityOn = JsonData.Deserialize<VrProfile>(JsonData.Serialize(nvidia with { DeveloperOptions = true, FrameGenSkyOcclusion = true, FrameGenEdgeChoice = true, FrameGenMaskBand = true, FrameGenHudGuard = true, FrameGenCover = true }));
     Require(qualityOn is { FrameGenSkyOcclusion: true, FrameGenEdgeChoice: true, FrameGenMaskBand: true, FrameGenHudGuard: true, FrameGenCover: true }, "the quality options round-trip when on, with developer options");
     var qualityAll = nvidia with { FrameGenSkyOcclusion = true, FrameGenEdgeChoice = true, FrameGenMaskBand = true, FrameGenHudGuard = true, FrameGenCover = true };
     Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(qualityAll)) is { FrameGenSkyOcclusion: true, FrameGenEdgeChoice: true, FrameGenMaskBand: true, FrameGenHudGuard: true, FrameGenCover: true }, "a pilot without the edge repair keeps them");
     var qualityPilot = JsonData.Deserialize<VrProfile>(JsonData.Serialize(qualityAll with { EngineOptimizations = true, DlssImprovements = true }));
-    Require(qualityPilot is { FrameGenSkyOcclusion: false, FrameGenEdgeChoice: false, FrameGenMaskBand: false, FrameGenHudGuard: false, FrameGenCover: false }, "with the edge repair running and without developer options they load off");
+    Require(qualityPilot is { FrameGenSkyOcclusion: true, FrameGenEdgeChoice: true, FrameGenMaskBand: true, FrameGenHudGuard: true, FrameGenCover: true }
+        && quality.All(q => ConfigurationWriters.Ofxr(qualityPilot).Contains("\n" + q.Key + "=0\n")) && ConfigurationWriters.Ofxr(qualityPilot).Contains("\ndcs_motion_cover=0\n"),
+        "with the edge repair running and without developer options they stay in the profile and are written 0");
     // OFXR 0128: the focus view's own MVs, off by default, 1 only with NVIDIA frame generation, in the profile only when on.
     Require(ConfigurationWriters.Ofxr(nvidia).Contains("\ndcs_motion_focus=0\n") && ConfigurationWriters.Ofxr(nvidia with { FrameGenFocusMotion = true }).Contains("\ndcs_motion_focus=1\n")
         && ConfigurationWriters.Ofxr(nvidia with { FrameGen = FrameGeneration.FidelityFx, FrameGenFocusMotion = true }).Contains("\ndcs_motion_focus=0\n") && !new VrProfile().FrameGenFocusMotion
@@ -2998,8 +3000,16 @@ Test("Last flight reads the module's DLSS summary lines; Configured vs ran has a
     RanRow DlssRow(DlssRepairFlight? d) => Diagnostics.ConfiguredVsRan(profile, new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null,
         Engine: engine, DlssRepair: d), null, null, null, null).Single(r => r.Part == "DLSS improvements");
     var ok = DlssRow(new(["edge trails", "light motion", "vapour and smoke", "cockpit glass"], [], 500, 0, 480, 0, 0, 0, null, 1));
-    Require(ok is { Configured: "edge trails, light motion, vapour and smoke, cockpit glass", Mismatch: false } && ok.Ran.StartsWith("worked: edge trails", StringComparison.Ordinal)
-        && ok.Ran.Contains("500 repairs"), ok.ToString());
+    Require(ok is { Configured: "Canopy frame and aircraft trails, Light and afterburner trails, Wing vapour trails, Cockpit glass trails", Mismatch: false } && ok.Ran.StartsWith("worked: edge trails", StringComparison.Ordinal)
+        && ok.Ran.Contains("500 repairs") && !ok.Ran.Contains("auto exposure"), ok.ToString());
+    // Auto exposure: listed as configured (the page's label, after the parts that work in flight), its Ran says when it applies.
+    var withExposure = Diagnostics.ConfiguredVsRan(profile with { DlssAutoExposure = true }, new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null,
+        Engine: engine, DlssRepair: new(["edge trails"], [], 5, 0, 0, 0, 0, 0, null, 1)), null, null, null, null).Single(r => r.Part == "DLSS improvements");
+    Require(withExposure.Configured.EndsWith("Cockpit glass trails, DLSS auto exposure", StringComparison.Ordinal) && withExposure.Ran.StartsWith("worked: edge trails", StringComparison.Ordinal)
+        && withExposure.Ran.EndsWith("; DLSS auto exposure: applies at mission start", StringComparison.Ordinal) && !withExposure.Mismatch, withExposure.ToString());
+    var exposureOnly = Diagnostics.ConfiguredVsRan(profile with { DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false },
+        new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null, Engine: engine), null, null, null, null).Single(r => r.Part == "DLSS improvements");
+    Require(exposureOnly is { Configured: "DLSS auto exposure", Ran: "DLSS auto exposure: applies at mission start", Mismatch: false }, exposureOnly.ToString());
     Require(DlssRow(null) is { Mismatch: true } missing && missing.Ran == "no DLSS summary in the module log", "configured, no summary: a mismatch");
     var faulted = DlssRow(dr);
     Require(faulted.Mismatch && faulted.Ran.Contains("400 in DLSS 5 tones, 5 left to DLSS 5") && faulted.Ran.EndsWith("injection off: a fault in the injection pass (exception 0xC0000005)", StringComparison.Ordinal), faulted.Ran);
@@ -3506,7 +3516,7 @@ Test("The occlusion fill of the 0.7.1 development builds is gone: a profile with
     {
         var loaded = JsonData.Deserialize<VrProfile>(json);
         var saved = JsonData.Serialize(loaded);
-        // The HUD guard is kept: a pilot without Canopy frame and aircraft trails has the Fine-tune options (VrProfile.ForPilots).
+        // The HUD guard is kept: the profile keeps the Fine-tune options (VrProfile.UsesFrameGenFineTune).
         Require(!saved.Contains("OcclusionFill", StringComparison.OrdinalIgnoreCase) && loaded.FrameGenHudGuard == json.Contains("frameGenHudGuard"), json + " -> " + saved);
     }
 });
@@ -3571,7 +3581,7 @@ Test("DLSS improvements: one switch, off by default; the recommended set (edge a
     Require(every.Contains("\n[DLSS]\n; DLSS works out the exposure itself (applies at the next mission load).\nForceAutoExposure=1\n"
         + "; Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame (live).\nEdgeRepair=1\n"
         + "; Lights and afterburner flames take the motion of the aircraft they sit on (live).\nEdgeRepairLightMotion=1\n"
-        + "; Wing vapour, smoke and contrails take the motion of the aircraft they touch (live).\nEdgeRepairParticles=25\n"
+        + "; Wing vapour and LERX vortices take the motion of their aircraft (live).\nEdgeRepairParticles=25\n"
         + "; The edges of the cockpit glass move with the cockpit, not with the world outside (live).\nEdgeRepairGlass=10"), "every part, in the list's order:\n" + every);
     // The page's fold: the parts that work in flight first, auto exposure (next mission) last.
     var catalog = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(DlssParts.Catalog)).RootElement.EnumerateArray().Select(x => x.GetProperty("json").GetString()).ToArray();
@@ -3684,19 +3694,31 @@ Test("DLSS improvements: a profile from the 0.7.4 preview builds with the switch
     var untouched = Load("{\"engineOptimizations\":true}");
     Require(!untouched.DlssImprovements && Parts(untouched) == "dlssEdgeRepair,dlssLightMotion", "no DLSS key at all: the new defaults");
 });
-Test("Frame generation Fine-tune: off for pilots only while Canopy frame and aircraft trails runs", () =>
+Test("Frame generation Fine-tune: kept in the profile, written 0 to OFXR for pilots only while Canopy frame and aircraft trails runs", () =>
 {
     var fine = new VrProfile { FrameGen = FrameGeneration.Nvidia, EngineOptimizations = true, FrameGenSkyOcclusion = true, FrameGenCover = true, FrameGenHudGuard = true, FrameGenEdgeChoice = true, FrameGenMaskBand = true };
+    string[] keys = ["dcs_motion_sky_occlusion", "nvidia_edge_choice", "dcs_motion_mask_band", "dcs_motion_hud_guard", "dcs_motion_cover"];
     bool AllOn(VrProfile p) => p.FrameGenSkyOcclusion && p.FrameGenCover && p.FrameGenHudGuard && p.FrameGenEdgeChoice && p.FrameGenMaskBand;
-    bool AllOff(VrProfile p) => !p.FrameGenSkyOcclusion && !p.FrameGenCover && !p.FrameGenHudGuard && !p.FrameGenEdgeChoice && !p.FrameGenMaskBand;
     VrProfile Load(VrProfile p) => JsonData.Deserialize<VrProfile>(JsonData.Serialize(p));
-    Require(AllOn(fine.ForPilots()) && AllOn(Load(fine)), "DLSS improvements off: the pilot keeps them");
-    Require(AllOn(Load(fine with { DlssImprovements = true, DlssEdgeRepair = false })), "the switch on without Canopy frame and aircraft trails: kept");
-    Require(AllOn(Load(fine with { DlssImprovements = true, EngineOptimizations = false })), "the edge repair not running (no Engine Optimizations): kept");
-    Require(AllOff((fine with { DlssImprovements = true }).ForPilots()) && AllOff(Load(fine with { DlssImprovements = true })), "Canopy frame and aircraft trails runs: off");
-    Require(AllOn(Load(fine with { DlssImprovements = true, DeveloperOptions = true })), "a developer keeps them");
-    var ini = ConfigurationWriters.Ofxr(fine).ReplaceLineEndings("\n");
-    Require(ini.Contains("\ndcs_motion_sky_occlusion=1"), "written for a pilot without the edge repair");
+    string Ini(VrProfile p) => ConfigurationWriters.Ofxr(p.ForLaunch()).ReplaceLineEndings("\n");
+    bool Written(VrProfile p, int value) => keys.All(k => Ini(p).Contains($"\n{k}={value}\n"));
+    var repair = fine with { DlssImprovements = true };
+    Require(repair.UsesDlssEdgeRepair, "the edge repair runs");
+    Require(AllOn(fine.ForPilots()) && AllOn(Load(fine)) && Written(fine, 1), "DLSS improvements off: the pilot's choices, written as chosen");
+    Require(AllOn(Load(fine with { DlssImprovements = true, DlssEdgeRepair = false })) && Written(fine with { DlssImprovements = true, DlssEdgeRepair = false }, 1),
+        "the switch on without Canopy frame and aircraft trails: kept and written");
+    Require(AllOn(Load(fine with { DlssImprovements = true, EngineOptimizations = false })) && Written(fine with { DlssImprovements = true, EngineOptimizations = false }, 1),
+        "the edge repair not running (no Engine Optimizations): kept and written");
+    // Canopy frame and aircraft trails runs: the profile keeps every choice (also through a save and a load), OFXR gets 0.
+    var loaded = Load(repair);
+    Require(AllOn(repair.ForPilots()) && AllOn(loaded) && Written(repair, 0) && Written(loaded, 0), "Canopy frame and aircraft trails runs: kept, written 0");
+    // Turned off again: the pilot's previous choices run again.
+    var back = loaded with { DlssEdgeRepair = false };
+    Require(AllOn(back) && Written(back, 1) && Written(Load(back), 1), "Canopy frame and aircraft trails off: the previous choices are written again");
+    // A developer profile is unchanged: written as chosen with the edge repair too.
+    var dev = repair with { DeveloperOptions = true };
+    Require(AllOn(Load(dev)) && dev.UsesFrameGenFineTune && Written(dev, 1) && Written(Load(dev), 1), "a developer keeps them, written as chosen");
+    Require(Written(repair with { FrameGen = FrameGeneration.FidelityFx }, 0) && Written(fine with { FrameGen = FrameGeneration.FidelityFx }, 0), "NVIDIA only, as before");
 });
 Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it runs, the focus preset fallback, and off every file as before", () =>
 {

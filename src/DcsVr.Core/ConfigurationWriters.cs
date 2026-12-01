@@ -458,6 +458,9 @@ public static class ConfigurationWriters
 
     /// <summary>1 for an OFXR quality option that is on with NVIDIA frame generation, else 0.</summary>
     private static int NvidiaOption(VrProfile p, bool on) => on && p.FrameGen == FrameGeneration.Nvidia ? 1 : 0;
+    /// <summary>A frame generation Fine-tune option: as <see cref="NvidiaOption"/>, and 0 while Canopy frame and aircraft
+    /// trails runs for a pilot (<see cref="VrProfile.UsesFrameGenFineTune"/>; the profile keeps the choice).</summary>
+    private static int FineTune(VrProfile p, bool on) => NvidiaOption(p, on && p.UsesFrameGenFineTune);
 
     /// <summary>OFXR's ini. <paramref name="cursorTemplates"/> is the folder holding DCS's Visualizer.dll (DCS.exe's own),
     /// where the smooth cursor finds the cursor images if the running game has not loaded them.</summary>
@@ -500,14 +503,14 @@ public static class ConfigurationWriters
         ; DCS's own motion vectors for terrain, aircraft, water and sky, checked against the colours (NVIDIA path only).
         dcs_motion={(p.FrameGen == FrameGeneration.Nvidia ? 1 : 0)}
         ; Generated-frame quality options (patch 0104, NVIDIA path only; off by default until flown).
-        dcs_motion_sky_occlusion={NvidiaOption(p, p.FrameGenSkyOcclusion)}
-        nvidia_edge_choice={NvidiaOption(p, p.FrameGenEdgeChoice)}
-        dcs_motion_mask_band={NvidiaOption(p, p.FrameGenMaskBand)}
-        dcs_motion_hud_guard={NvidiaOption(p, p.FrameGenHudGuard)}
+        dcs_motion_sky_occlusion={FineTune(p, p.FrameGenSkyOcclusion)}
+        nvidia_edge_choice={FineTune(p, p.FrameGenEdgeChoice)}
+        dcs_motion_mask_band={FineTune(p, p.FrameGenMaskBand)}
+        dcs_motion_hud_guard={FineTune(p, p.FrameGenHudGuard)}
         ; The focus view's own motion vectors in the focus area (patch 0128, NVIDIA path only; off until flown).
         dcs_motion_focus={NvidiaOption(p, p.FrameGenFocusMotion)}
         ; A distant aircraft's motion spread over its edge (patch 0130, NVIDIA path only; off until flown).
-        dcs_motion_cover={NvidiaOption(p, p.FrameGenCover)}
+        dcs_motion_cover={FineTune(p, p.FrameGenCover)}
         diag_vram={(p.DiagnosticVram ? 1 : 0)}
         ; The late-first-frame lead at a fixed 2X with Auto off (patches 0131, 0133): off until a flight shows a gain.
         leader_lead_fixed={(p.FrameGenLeaderLeadFixed ? 1 : 0)}

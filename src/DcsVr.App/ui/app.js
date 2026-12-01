@@ -851,7 +851,8 @@ function buildFields() {
   // Generated-frame quality options (OFXR 0104), NVIDIA only, all off until flown: one fold, a toggle each, hidden
   // with FidelityFX as the Optical flow fold is. Hidden too while Canopy frame and aircraft trails runs (DLSS page), unless
   // the profile has developerOptions: then the real frames are clean and these showed no visible difference in flight
-  // (2026-11-30; VrProfile.ForPilots turns them off then). The fold is gone when all its settings are (data-hide).
+  // (2026-11-30; OFXR gets them as 0 then, VrProfile.UsesFrameGenFineTune, and the profile keeps the pilot's choices).
+  // The fold is gone when all its settings are (data-hide).
   { const nvidia = p => p.frameGen === 'Nvidia', fineTuneHidden = p => p.frameGen === 'FidelityFx' || (!p.developerOptions && usesDlssPart(p,'dlssEdgeRepair')), ones = ['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand'];
     more = disclosure(c,'<span class="tag">EXPERIMENTAL</span> Fine-tune','Reduces artifacts around your aircraft in external views. NVIDIA only. Off by default.',p => { const n = nvidia(p) ? ones.filter(k => p[k]).length : 0; return n ? n+' on' : 'All off'; }); more.dataset.hide = 'flow'; more.id = 'frameGenFineTune';
     toggles = toggleList(more);
@@ -2413,8 +2414,8 @@ const FEATURE_GUIDE = [
    needs:'Quad Views, Engine Optimizations and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'dlss', name:'DLSS improvements', impact:'Calmer image', on:p => usesAnyDlssImprovement(p),
    gives:'Cleaner DLSS when you move: no trail of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
-   expect:'Cleaner edges, mostly at dusk and at night. More parts (vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission.',
-   cost:'About 0.3 ms of GPU time per frame.',
+   expect:'Cleaner edges, mostly at dusk and at night. More parts (wing vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission.',
+   cost:'About 0.3 ms per frame on an RTX 5090.',
    needs:'Engine Optimizations, VR and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'osd', name:'Headset panel', impact:'Status', vr:true, on:usesHeadsetPanel,
    gives:'A small panel in the headset: FPS and what each feature is doing right now.',

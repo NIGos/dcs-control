@@ -394,7 +394,7 @@ window.runWebSmoke = async function() {
         check('Smooth small moves and Steady periphery through eye jumps say why they are greyed out',glide?.[0] === 'Needs Focus movement: Eye tracked.' && history?.[0] === 'Turn on Periphery stability to use this.' && history[1] === 'peripheryStability'
           && parts.every(k => why(k,hideOff)?.[0] === 'Turn on Hide the focus edge to use this.')); }
       // DLSS improvements: one switch on the DLSS card beside the presets, its five parts in its fold, greyed out while it
-      // is off (saying why) and counted by it; each part runs on its own: Vapour and smoke trails alone, with Remove edge
+      // is off (saying why) and counted by it; each part runs on its own: Wing vapour trails alone, with Canopy frame and aircraft
       // trails off, stays usable and counted.
       { const fold = $('dlssParts'), value = () => fold.querySelector(':scope > summary > .fold-value').textContent, parts = ui.DLSS_PARTS;
         const keep = ['engineOptimizations','desktop','dlssImprovements',...parts], was = Object.fromEntries(keep.map(k => [k, ui.profile[k]]));
@@ -408,7 +408,7 @@ window.runWebSmoke = async function() {
         check('DLSS improvements: one switch beside the DLSS presets, its five parts in its fold, greyed out while it is off, each usable on its own',off && alone && master);
         // The parts, their labels and help come from C# (DlssParts.All, window.dcsCatalog); the labels name the trouble.
         check('DLSS improvements\' parts come from the app\'s list with labels that name the trouble; edge and light trails on by default',window.dcsCatalog?.dlssParts?.length === 5 && parts.join() === 'dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass,dlssAutoExposure'
-          && ['Canopy frame and aircraft trails','Light and afterburner trails','Vapour and smoke trails','Cockpit glass trails','DLSS auto exposure'].every((l,i) => $('setting-'+parts[i]).textContent.includes(l))
+          && ['Canopy frame and aircraft trails','Light and afterburner trails','Wing vapour trails','Cockpit glass trails','DLSS auto exposure'].every((l,i) => $('setting-'+parts[i]).textContent.includes(l))
           && !$('page-dlss').textContent.includes('Remove edge trails') && !$('page-dlss').textContent.includes('rain on the canopy')
           && window.dcsCatalog.dlssParts.filter(x => x.default).map(x => x.json).join() === 'dlssEdgeRepair,dlssLightMotion'); }
       { const cards = ['engineControls','pupilControls','stabilityControls','farDepthControls','panelControls','packageCard','updatesCard','dlssFocusCard'];
