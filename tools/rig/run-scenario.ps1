@@ -40,7 +40,7 @@
 # applied profile folder under <runs>\<run>\live with the scenario's ini / settings.cfg edits and with the capture
 # layer appended LAST to XR_ENABLE_API_LAYERS / XR_API_LAYER_PATH (the app's own files are never edited); DCS started
 # from the copy's launch.json into the mission; FLY clicked and confirmed in dcs.log; the timed schedule; logs
-# collected; verdict.py on every capture (after DCS has closed).
+# collected (also when the flight failed, before the restore); verdict.py on every capture (after DCS has closed).
 # In `finally`: DCS closed, cursor clip released, stock restored with the installed CLI's `restore`, the screen-off key
 # put back to the value read before -Prep changed it, PimaxClient closed only when it was not open before the run,
 # user state compared by hash with the backup and with the copy taken at the start of this run, quiet lock removed.
@@ -798,20 +798,30 @@ function Do-Action([string]$RunDir, $Rec, $A) {
 function Stop-RigFlight([string]$RunDir, $Rec, [string]$CopyDir) {
   Stop-FgSampler
   if ($Rec.autostartFlag) { Remove-Item -LiteralPath $Rec.autostartFlag -Force -ErrorAction SilentlyContinue }   # disarmed before DCS closes
-  $t0 = [datetime]$Rec.started
   $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($p) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(90000)) { Note "$($Rec.run) DCS did not close in 90 s: killed"; $Rec['killed'] = $true; $p | Stop-Process -Force -Confirm:$false } else { Note "$($Rec.run) DCS closed normally" } } else { Note "$($Rec.run) DCS was not running at stop"; $Rec['goneAtStop'] = $true }
   Start-Sleep 8
+  Save-FlightLogs $RunDir $Rec $CopyDir
+}
+# The flight's logs into its run folder (read only at the source): DcsQvCull.log, the module's report_* / bench_* / csv side
+# files of this flight, dcs.log, the Quad Views and Pimax logs, the OFXR flight logs. Called by Stop-RigFlight and, when a
+# flight failed before it (a schedule throw, "the suite did not end"), by the flight's cleanup: always before the stock
+# restore, which removes the module folder. Once per flight ($Rec.logsKept).
+function Save-FlightLogs([string]$RunDir, $Rec, [string]$CopyDir) {
+  if ($Rec['logsKept']) { return }
+  $Rec['logsKept'] = $true
+  $t0 = if ($Rec.started) { [datetime]$Rec.started } else { (Get-Item -LiteralPath $RunDir).CreationTime }
   Copy-Item -LiteralPath $QvLog -Destination (Join-Path $RunDir 'DcsQvCull.log') -Force -ErrorAction SilentlyContinue
   # the engine's suite reports and side files of this flight, copied (read only there) before the restore can remove them
   $modDir = Split-Path $QvLog -Parent; $md = Join-Path $RunDir 'module'
-  $kept = @(Get-ChildItem -LiteralPath $modDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(report_.*\.txt|.*\.csv|DcsQvCullPrefetch\.log)$' -and $_.LastWriteTime -gt $t0 })
+  $kept = @(Get-ChildItem -LiteralPath $modDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(report_.*\.txt|bench_.*|.*\.csv|DcsQvCullPrefetch\.log)$' -and $_.LastWriteTime -gt $t0 })
   if ($kept.Count) { New-Item -ItemType Directory -Force $md | Out-Null; $kept | Copy-Item -Destination $md -Force; Note "$($Rec.run) module files kept: $(($kept | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ')" }
   $crash = @(Get-ChildItem -LiteralPath (Join-Path $SavedGamesDcs 'Logs') -Filter 'dcs.*.crash' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $t0 })
   if ($crash.Count) { $Rec['crash'] = $crash[0].Name; Note "$($Rec.run) DCS CRASH file written during this flight: $($crash[0].Name)" }
   Copy-Item -LiteralPath $DcsLog -Destination (Join-Path $RunDir 'dcs.log') -Force -ErrorAction SilentlyContinue
   foreach ($q in @(Get-ChildItem $env:LOCALAPPDATA -Filter '*quad*views*' -Directory -ErrorAction SilentlyContinue)) { Get-ChildItem $q.FullName -Filter *.log | ForEach-Object { Copy-Item $_.FullName (Join-Path $RunDir ('qv_' + $_.Name)) -Force } }
   Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Pimax\runtime\pvr_srv_log_*.txt') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName (Join-Path $RunDir 'pvr_srv_log.txt') -Force }
+  if (-not $CopyDir) { return }   # failed before the profile copy existed: no OFXR folder
   $ofxr = Join-Path $CopyDir 'ofxr'
   foreach ($x in @(Get-ChildItem -LiteralPath $ofxr -Filter 'ofxr-bridge-flight-*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $t0 })) { Move-Item -LiteralPath $x.FullName -Destination (Join-Path $RunDir $x.Name) -Force; Note "$($Rec.run) flight log $($x.Name) $($x.Length) bytes moved to the run folder" }
   $extra = @(Get-ChildItem -LiteralPath $ofxr -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(cursor-capture-|hud-).*\.(bmp|txt)$' })
@@ -834,6 +844,7 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
   $run = Join-Path $Runs $RunName; New-Item -ItemType Directory -Force $run | Out-Null
   $rec = [ordered]@{ run = $RunName; scenario = $Sc.name; arm = $ArmDef.name; option = $Option; composedWidth = 5424; hudInView = $null; poseAtBriefing = $null; flyButtonSeen = $null; ofxrInstalledSha256 = $null; ofxrFlownSha256 = $null; ofxrFlownFrom = $null; stretches = @(); pid = $null; started = $null; layers = $null; briefing = $null; fly = $null; flyConfirmed = $false; window = $null; captures = @(); applied = $null }
   $save = { Write-Utf8 (Join-Path $run 'run.json') ($rec | ConvertTo-Json -Depth 6) }
+  $copy = $null
   try {
     # profile = the user's backup draft + scenario overrides + arm overrides + the option
     $prof = (Get-Content -LiteralPath (Join-Path $Backup 'draft.json') -Raw | ConvertFrom-Json).profile
@@ -887,6 +898,8 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
     $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($p) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(90000)) { $p | Stop-Process -Force -Confirm:$false }; Start-Sleep 8; Note "$RunName DCS closed in the cleanup" }
     [Rig.W]::ClipCursor([IntPtr]::Zero) | Out-Null
+    # a flight that failed before Stop-RigFlight: its logs still go into the run folder, before the restore removes the module
+    if (-not $rec['logsKept'] -and $rec.started) { try { Save-FlightLogs $run $rec $copy; Note "$RunName logs kept in the cleanup (the flight failed before its stop)" } catch { Note "$RunName logs NOT kept in the cleanup: $_" } }
     & $save
   }
 }
