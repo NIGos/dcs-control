@@ -138,6 +138,8 @@ $matrixPattern = '(^|\s)' + [regex]::Escape($version) + '(\+[0-9A-Za-z.]+)?$'
 # The run that decides is the newest complete one of this version: an older pass does not outvote a newer failure. A
 # partial run decides nothing (it is listed when no complete run exists).
 function Test-Matrix {
+    # -MatrixResults may name a run's results.json, a run folder (results.json inside it) or a folder of runs.
+    if ($MatrixResults -and (Test-Path -LiteralPath (Join-Path $MatrixResults 'results.json') -PathType Leaf)) { $MatrixResults = Join-Path $MatrixResults 'results.json' }
     $runFolders = if ($MatrixResults -and (Test-Path -LiteralPath $MatrixResults -PathType Container)) { @($MatrixResults) }
         elseif ($MatrixResults) { @() }
         else {
