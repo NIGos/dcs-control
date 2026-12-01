@@ -78,7 +78,7 @@ void Decisions() {
   }
   {
     const RepairDecision d = DecideRepair(Cfg(1, 1, 25, 10), true, true, false, false);
-    Check(!d.repairOn && !d.injOn && !d.repairNow && !d.injNow && !d.lmCfg && !d.lmWanted && d.parts == 0,
+    Check(!d.repairOn && !d.injOn && !d.repairNow && !d.injNow && !d.lmWanted && d.parts == 0,
           "DLSS parts: the kill switch turns every part off");
     const RepairDecision n = DecideRepair(Cfg(1, 1, 25), false, false, false, false);
     Check(n.repairOn && n.injOn && !n.repairNow && !n.injNow && n.lmCfg && !n.lmWanted && n.parts == 0,
@@ -99,6 +99,23 @@ void Decisions() {
     Check(ml.injNow && ml.lightsOn && !ml.lmCfg && !ml.lmWanted && ml.parts == 2,
           "DLSS parts: LightMask=0 with LightMotion=1 -> lights by the brightness test, no masks, no particle / glass part");
   }
+}
+
+// A1 (review 2026-12-01): the engine kill switch never changes g_lmCfg (fixation depth installs for it: a change
+// reinstalls Depth boost, Far depth and the exports); the masks stop drawing through lmWanted / injNow instead.
+void KillSwitchKeepsLmCfg() {
+  const RepairConfig cases[] = {Cfg(1, 1, 25, 10), Cfg(1, -1), Cfg(0, 0, 25), Cfg(0, 0, 0, 10), Cfg(1, 0), Cfg(0, -1)};
+  bool same = true, stops = true;
+  for (const RepairConfig& rc : cases) {
+    const RepairDecision on = DecideRepair(rc, false, true, false, false), off = DecideRepair(rc, true, true, false, false);
+    same = same && on.lmCfg == off.lmCfg;
+    stops = stops && !off.lmWanted && !off.emWanted && !off.fxWanted && !off.injNow && !off.repairNow && off.parts == 0;
+  }
+  Check(same, "DLSS parts A1: toggling the engine kill switch leaves lmCfg unchanged (no fixation depth reinstall)");
+  Check(stops, "DLSS parts A1: with the kill switch the masks are not drawn (lmWanted off) and no part runs");
+  Check(DecideRepair(Cfg(1, 1, 25, 10), true, true, false, false).lmCfg && DecideRepair(Cfg(1, 0), true, true, false, false).lmCfg &&
+            !DecideRepair(Cfg(0, -1), true, true, false, false).lmCfg,
+        "DLSS parts A1: lmCfg follows the keys only (masks configured with the repair, the lights or effects; none with every part off)");
 }
 
 // After (A3 / B2, 2026-12-01): flag 32 (the emitter ages, the light clamp's gate) whenever the emitter coverage is
@@ -439,6 +456,7 @@ void InjectWarp() {
 void Run() {
   printf("-- DLSS parts: repair / injection independence (pure decisions) --\n");
   Decisions();
+  KillSwitchKeepsLmCfg();
   AfterFlag32();
   InjectFlagsCheck();
   ReleaseOrder();

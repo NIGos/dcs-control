@@ -345,6 +345,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "dlss_shader_bench_test.h"  // the DLSS repair / injection shaders run on WARP through drep::After / Before
 #include "dlss_repair_quality_test.h"  // the DLSS repair's quality fixes (C1 thin occluders, C5 weight, C7 cuts / border / emitter age; CPU reference)
 #include "dlss_cost_test.h"  // the DLSS repair's cost round: tiles, in-place read, depth precision, shaders on WARP
+#include "dlss_lifecycle_test.h"  // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
 #include "r133_test.h"       // R133: the recorder's motion vectors (exec-time freshness rig, the verify's bracket, dump)
 #include "per_eye_pass_test.h"  // per-eye pass stage 0 (exact focus rows, the vertex-shader clone on WARP, the census)
 #if DCSQV_DEV_RESEARCH
@@ -517,11 +518,13 @@ int main() {
     dlsspartstest::Run();
     drqtest::Run();
     dlsscosttest::Run();
+    dlsslifetest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
   if (getenv("QV_DLSS_BENCH_ONLY")) {  // only the DLSS shader bench (WARP; QV_DLSS_BENCH_STRICT=1: the sub-pixel line too)
     dlssbench::Run();
+    dlsslifetest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2121,6 +2124,7 @@ int main() {
   dlssbench::Run();  // the DLSS repair / injection shaders on WARP (synthetic frames through drep::After / Before)
   drqtest::Run();  // the DLSS repair's quality fixes on a CPU reference of its age pass and weight (+ the shaders compile)
   dlsscosttest::Run();   // the DLSS repair's cost round (tiles, in-place read, R16F depth, shaders on WARP)
+  dlsslifetest::Run();   // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
   r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
 #if DCSQV_DEV_RESEARCH
   vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)

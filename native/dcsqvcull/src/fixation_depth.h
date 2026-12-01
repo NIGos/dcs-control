@@ -5277,6 +5277,19 @@ ID3D11ShaderResourceView* g_lmSrv[4] = {};
 ID3D11PixelShader* g_lmPs = nullptr;
 ID3D11BlendState* g_lmBlend = nullptr;
 bool g_lmBroken = false;
+// Diagnostics only (review 2026-12-01): why the DLSS masks stopped for the session (g_lmBroken) or a mask texture could
+// not be made; the first few lines of a session (render thread).
+int g_lmFailLogs = 0;
+void LmFailLog(const char* what) {
+  if (g_lmFailLogs >= 6) return;
+  ++g_lmFailLogs;
+  Log("dlss masks: %s", what);
+}
+void LmMaskTexFailLog(const char* which, UINT w, UINT h) {
+  if (g_lmFailLogs >= 6) return;
+  ++g_lmFailLogs;
+  Log("dlss masks: the %s mask (%ux%u) could not be created: no %s mask for that view this frame", which, w, h, which);
+}
 void LightMaskDisarm() {
   if (g_lmArmOwn && !g_trOpen && !g_overlayArm && !g_hdrArmOwn && !g_dumpPass && !g_tpArmOwn && !g_spArmOwn &&
       !g_fgArmOwn && !g_cpArmOwn && !g_cpLearnArmOwn && !g_stArmOwn && !g_etrArmOwn)
@@ -5548,6 +5561,7 @@ bool LightReplayBegin() {
     t.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN;
     if (!g_lmBlend && FAILED(s.dev->CreateBlendState(&bd, &g_lmBlend))) g_lmBroken = true;
     ok = !g_lmBroken;
+    if (!ok) LmFailLog("off for the session: the emitter mask's pixel shader or blend state could not be created");
   }
   // B3 (2026-12-01): a view's replays of one frame go into targets of one size, the first one's. A replay into a target
   // of another size in the same frame (a half-size effects buffer, should DCS draw one) is skipped, not given new mask
@@ -5569,6 +5583,7 @@ bool LightReplayBegin() {
       if (!EnsureMaskTarget(s.dev, s.ctx, g_lmTex[v], g_lmRtv[v], g_lmSrv[v], td.Width, td.Height, 0.f,
                             DXGI_FORMAT_R16G16_FLOAT)) {
         ok = false;
+        LmMaskTexFailLog("emitter", td.Width, td.Height);
       } else {
         lm.w = td.Width, lm.h = td.Height;
         LARGE_INTEGER q;
@@ -5597,10 +5612,13 @@ bool LightReplayBegin() {
           if (FAILED(s.dev->CreateBlendState(&bd, &g_pmBlend[i]))) g_lmBroken = true;
         }
         ok = !g_lmBroken;
+        if (!ok) LmFailLog("off for the session: the alpha-effect mask's blend states could not be created");
       }
       if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_pmTex[v], g_pmRtv[v], g_pmSrv[v], td.Width, td.Height, 1.f,
-                                  DXGI_FORMAT_R8G8_UNORM))
+                                  DXGI_FORMAT_R8G8_UNORM)) {
         ok = false;
+        LmMaskTexFailLog("alpha-effect", td.Width, td.Height);
+      }
       lm.psrv = ok ? g_pmSrv[v] : nullptr;
     }
     // [DLSS] EdgeRepairGlass: the cockpit glass's transmittance, same size.
@@ -5614,10 +5632,13 @@ bool LightReplayBegin() {
         t.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
         if (FAILED(s.dev->CreateBlendState(&bd, &g_gmBlend))) g_lmBroken = true;
         ok = !g_lmBroken;
+        if (!ok) LmFailLog("off for the session: the glass mask's blend state could not be created");
       }
       if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_gmTex[v], g_gmRtv[v], g_gmSrv[v], td.Width, td.Height, 1.f,
-                                  DXGI_FORMAT_R8_UNORM))
+                                  DXGI_FORMAT_R8_UNORM)) {
         ok = false;
+        LmMaskTexFailLog("glass", td.Width, td.Height);
+      }
       lm.gsrv = ok ? g_gmSrv[v] : nullptr;
     }
   }
@@ -5683,6 +5704,7 @@ void LightReplayEndSeh() {
     LightReplayEnd();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_lmBroken = true;
+    LmFailLog("off for the session: a fault while putting DCS's state back after a mask replay");
     LightSavedDropSeh();  // what the restore did not reach: released, not leaked
   }
 }
@@ -5691,6 +5713,7 @@ bool LightReplayBeginSeh() {
     return LightReplayBegin();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_lmBroken = true;
+    LmFailLog("off for the session: a fault in a mask replay");
   }
   if (g_lmBound) LightReplayEndSeh();  // DCS's state was swapped: put it back
   else LightSavedDropSeh();

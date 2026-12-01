@@ -37,18 +37,19 @@ struct Sizes {
   const void* h = nullptr;
   uint32_t inW = 0, inH = 0, outW = 0, outH = 0;
   uint32_t flags = 0;  // DLSS's creation flags (8: depth inverted)
+  int cls = 0;         // the view's class at its creation (dlssv::Class: 0 unknown, 1 periphery, 2 focus)
 };
 inline Sizes g_sizes[32];
 inline std::atomic<int> g_sizeNext{0};
-inline void RememberSizes(const void* h, uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, uint32_t flags) {
+inline void RememberSizes(const void* h, uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, uint32_t flags, int cls = 0) {
   if (!h || !outW || !outH) return;
   for (Sizes& s : g_sizes)
     if (s.h == h) {
-      s.inW = inW, s.inH = inH, s.outW = outW, s.outH = outH, s.flags = flags;
+      s.inW = inW, s.inH = inH, s.outW = outW, s.outH = outH, s.flags = flags, s.cls = cls;
       return;
     }
   Sizes& s = g_sizes[g_sizeNext.fetch_add(1) & 31];
-  s.inW = inW, s.inH = inH, s.outW = outW, s.outH = outH, s.flags = flags;
+  s.inW = inW, s.inH = inH, s.outW = outW, s.outH = outH, s.flags = flags, s.cls = cls;
   s.h = h;
 }
 inline const Sizes* FindSizes(const void* h) {
@@ -193,6 +194,124 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 }
 )";
 
+// A2 (review 2026-12-01): DLSS 5. With Cheeky's DLSS 5 (DLSS-NR) the Output DCS hands NGX holds, once the evaluation
+// returns, the neural-rendered image: its colours and local contrast differ from DLSS's input. The repair kept running
+// (the user's call: off, the trails come back), but blended the raw input into it (a strip of untoned colour) and the
+// light clamp compared DLSS 5's brightness with the raw input's (it darkened what DLSS 5 brightened). So, with DLSS 5
+// (Dlss5Output: Cheeky's status block says NR is on, for this view), the repair rebuilds in DLSS 5's tones:
+//  1. the tone pass (kToneShader, before the blend, one group per 8x8 output tile) pairs every output pixel that the
+//     repair leaves alone (its render texel's age at or past the repair window: not uncovered, so DLSS 5's value there
+//     is DLSS 5's rendering of the same world) with the current frame's input at its unjittered position (bilinear),
+//     in log2 space per channel (a multiplicative, perceptual space: an exposure or gain is an offset, a gamma or
+//     contrast curve a slope). Pixels whose input footprint holds an edge (its four texels' lumas apart by more than
+//     TONE_EDGE: the bilinear sample mixes two surfaces DLSS 5 keeps sharp) are left out. It fits log2 luma out = a +
+//     b * log2 luma in over the tile, keeps the pixels within TONE_GATE (half a stop) of that fit (antialiasing, a
+//     strut's trail, specular, DLSS 5's own detail), and stores the inliers' per-channel least-squares sums (n, sum x,
+//     sum y, sum x^2, sum x*y);
+//  2. the blend (DREP_TONE) adds the sums of the 3x3 tiles around its tile and of the 7x7 (24 and 56 output px) and
+//     fits per channel log2 out = a + b * log2 in for each, the slope shrunk toward 1 when the inputs span little
+//     (TONE_SHRINK: a tile of one colour fixes a gain, not a curve; b clamped to 0.25..4). A value goes through the
+//     3x3 fit when it lies within that window's inputs (mean +- 2 sigma + TONE_REACH, log2), else the 7x7's: never
+//     extrapolated (beside a wide strip the 3x3 window may hold only the occluder, whose colour says nothing about the
+//     world's; measured on WARP: 44 % error before, under 1 % mean after). The repaired pixel's current-frame sample
+//     (and clip mode's colour box) goes through it, and the light clamp's reference (the brightest input texel around)
+//     too: the clamp never darkens what DLSS 5 brightened. No transfer covers the value: the pixel is left as DLSS 5
+//     made it (no repair, no clamp).
+// Without DLSS 5 nothing of this runs: the plain blend is compiled from the same source without DREP_TONE (the tone
+// code is preprocessed away: the same bytecode as before) and no tone pass is dispatched.
+#define DREP_TONE_DEFS                                                                                          \
+  "#define DREP_TONE_TILE struct ToneTile { float n; float3 sx; float3 sy; float3 sxx; float3 sxy; };\n"        \
+  "#define TONE_MIN 8.0\n"                                                                                     \
+  "#define TONE_GATE 0.5\n"                                                                                    \
+  "#define TONE_SHRINK 0.01\n"                                                                                 \
+  "#define TONE_EDGE 1.25\n"                                                                                   \
+  "#define TONE_REACH 0.35\n"                                                                                  \
+  "#define TONE_SLOPE(vx, cxy) clamp(1.0 + ((cxy) - (vx)) / ((vx) + TONE_SHRINK), 0.25, 4.0)\n"
+constexpr uint32_t kToneTileBytes = 52;  // DREP_TONE_TILE (13 floats)
+inline const char kToneShader[] = DREP_CBUF DREP_SHARED DREP_TONE_DEFS R"(
+#ifdef DREP_INPLACE
+RWTexture2D<float4> gOut : register(u0);  // DLSS 5's output, read only (typed UAV load)
+#else
+Texture2D<float4> gOld : register(t0);    // the copy of DLSS 5's output (origin 0)
+#endif
+Texture2D<float4> gColor : register(t1);
+Texture2D<uint> gAge : register(t2);      // this frame's ages
+DREP_TONE_TILE
+RWStructuredBuffer<ToneTile> gToneOut : register(u1);
+groupshared float gsR[64 * 13];
+float3 ColorAt(int2 t) { return gColor.Load(int3(gColorBase + clamp(t, int2(0, 0), gSize - 1), 0)).rgb; }
+float LumaT(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+// The group's sum of k floats per thread (gsR[gi * 13 + j]) into thread 0's; every thread passes every barrier.
+void Reduce(uint gi, uint k) {
+  [unroll] for (uint s = 32u; s > 0u; s >>= 1u) {
+    if (gi < s)
+      for (uint j = 0u; j < k; ++j) gsR[gi * 13u + j] += gsR[(gi + s) * 13u + j];
+    GroupMemoryBarrierWithGroupSync();
+  }
+}
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+  bool valid = false;
+  float3 x = 0.0, y = 0.0;
+  float xl = 0.0, yl = 0.0;
+  if (id.x < (uint)gOutSize.x && id.y < (uint)gOutSize.y) {
+#ifdef DREP_INPLACE
+    const float3 o = gOut[gOutBase + int2(id.xy)].rgb;
+#else
+    const float3 o = gOld.Load(int3(id.xy, 0)).rgb;
+#endif
+    const float2 s = (float2(id.xy) + 0.5) * gRatio - gJitter - 0.5;  // the input's texel-centre space (as the blend)
+    const int2 b = int2(floor(s));
+    const float2 f = s - float2(b);
+    const float3 c00 = ColorAt(b), c10 = ColorAt(b + int2(1, 0)), c01 = ColorAt(b + int2(0, 1)), c11 = ColorAt(b + int2(1, 1));
+    const float3 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+    const int2 c0 = clamp(int2(floor(s + 0.5)), int2(0, 0), gSize - 1);
+    const uint a = AGE_OF(gAge.Load(int3(c0, 0)));
+    const float li = LumaT(c), lo = LumaT(o);
+    // An edge in the input's footprint (its texels' lumas apart by more than TONE_EDGE): the bilinear sample mixes two
+    // surfaces DLSS 5 keeps apart; not a pair of the same colour.
+    const float4 l4 = float4(LumaT(c00), LumaT(c10), LumaT(c01), LumaT(c11));
+    const float lmin = min(min(l4.x, l4.y), min(l4.z, l4.w)), lmax = max(max(l4.x, l4.y), max(l4.z, l4.w));
+    valid = a >= max(gFlatFrames, gFrames) && li > 1e-5 && lo > 1e-5 && lmax <= TONE_EDGE * lmin + 1e-5 && all(c >= 0.0) &&
+            all(o >= 0.0) && all(c < 65504.0) && all(o < 65504.0);
+    if (valid) {
+      x = log2(max(c, 1e-5)), y = log2(max(o, 1e-5));
+      xl = log2(li), yl = log2(lo);
+    }
+  }
+  const uint B = gi * 13u;
+  // Pass 1: the luma fit over every valid pixel of the tile.
+  gsR[B + 0u] = valid ? 1.0 : 0.0, gsR[B + 1u] = xl, gsR[B + 2u] = yl, gsR[B + 3u] = xl * xl, gsR[B + 4u] = xl * yl;
+  GroupMemoryBarrierWithGroupSync();
+  Reduce(gi, 5u);
+  const float n1 = gsR[0];
+  float a1 = 0.0, b1 = 1.0;
+  if (n1 >= 1.0) {
+    const float mx = gsR[1] / n1, my = gsR[2] / n1;
+    b1 = TONE_SLOPE(max(gsR[3] / n1 - mx * mx, 0.0), gsR[4] / n1 - mx * my);
+    a1 = my - b1 * mx;
+  }
+  GroupMemoryBarrierWithGroupSync();  // every thread read the sums before they are overwritten
+  // Pass 2: the inliers' per-channel sums.
+  const bool inl = valid && abs(yl - (a1 + b1 * xl)) <= TONE_GATE;
+  const float w = inl ? 1.0 : 0.0;
+  gsR[B + 0u] = w;
+  [unroll] for (uint k = 0u; k < 3u; ++k) {
+    gsR[B + 1u + k] = w * x[k], gsR[B + 4u + k] = w * y[k], gsR[B + 7u + k] = w * x[k] * x[k], gsR[B + 10u + k] = w * x[k] * y[k];
+  }
+  GroupMemoryBarrierWithGroupSync();
+  Reduce(gi, 13u);
+  if (gi == 0u) {
+    ToneTile t;
+    t.n = gsR[0];
+    t.sx = float3(gsR[1], gsR[2], gsR[3]), t.sy = float3(gsR[4], gsR[5], gsR[6]);
+    t.sxx = float3(gsR[7], gsR[8], gsR[9]), t.sxy = float3(gsR[10], gsR[11], gsR[12]);
+    const int2 nt = (gOutSize + 7) / 8;
+    gToneOut[int(gid.y) * nt.x + int(gid.x)] = t;
+  }
+}
+)";
+
 // Pass 2 (output resolution, one thread an output pixel of the view): the blend.
 // C5 (review 2026-12-01): every lookup of the render texels (the ages, the ring, the emitter mask) is made at the
 // output pixel's jittered input position, as the Catmull-Rom sample; the weight is the ages' weights interpolated
@@ -201,7 +320,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 // Cost round 2026-12-01: DREP_INPLACE reads DLSS's output in place (a typed UAV load: the device loads its format,
 // InPlaceBlendOk) instead of from a copy (each thread reads only its own pixel before it writes it); the tiles (t6)
 // skip Repair() and the light clamp where their bits are clear; the clamp's 4x4 lumas come from group memory.
-inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TILES R"(
+inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TILES DREP_TONE_DEFS R"(
 #ifndef DREP_INPLACE
 Texture2D<float4> gOld : register(t0);   // the copy of DLSS's output (origin 0)
 #endif
@@ -212,6 +331,62 @@ Texture2D<float> gLight : register(t4);  // flag 512: the exact emitter mask (em
 Buffer<uint> gCut : register(t5);        // the age pass's count of uncovered texels (this frame)
 Texture2D<uint> gTiles : register(t6);   // the age pass's tile bits (DREP_TILES)
 RWTexture2D<float4> gOut : register(u0);
+#ifdef DREP_TONE
+// A2 (DLSS 5): the tone pass's per-tile sums (DREP_TONE_TILE, t7); the group's colour transfers (ToneFit), shared by
+// its 64 pixels: [0] from the 3x3 tiles around its tile (24x24 output px), [1] from the 7x7 (56x56).
+DREP_TONE_TILE
+StructuredBuffer<ToneTile> gTone : register(t7);
+groupshared float gsTt[49 * 13];  // the 7x7 tiles' sums (row-major from -3,-3; zeros outside the view)
+groupshared float3 gsTa[2], gsTb[2], gsTm[2], gsTr[2];  // per window: a, b, the inputs' mean and reach (log2)
+groupshared uint gsTok[2], gsToneNeed;
+// Thread gi < 49 loads one of the 7x7 tiles around the group's.
+void ToneLoad(uint gi, int2 t) {
+  if (gi >= 49u) return;
+  const int2 nt = (gOutSize + 7) / 8, q = t + int2(int(gi % 7u) - 3, int(gi / 7u) - 3);
+  ToneTile s = (ToneTile)0;
+  if (all(q >= 0) && all(q < nt)) s = gTone[q.y * nt.x + q.x];
+  const uint o = gi * 13u;
+  gsTt[o] = s.n;
+  [unroll] for (uint k = 0u; k < 3u; ++k)
+    gsTt[o + 1u + k] = s.sx[k], gsTt[o + 4u + k] = s.sy[k], gsTt[o + 7u + k] = s.sxx[k], gsTt[o + 10u + k] = s.sxy[k];
+}
+// Thread 0: both windows' fits (per channel log2 out = a + b * log2 in) and the input range each one covers (its mean
+// +- 2 sigma + TONE_REACH): a transfer is used only inside it, never extrapolated (an occluder's colour beside the strip
+// says nothing about the world's).
+void ToneFit() {
+  [unroll] for (uint w = 0u; w < 2u; ++w) {
+    float n = 0.0;
+    float3 sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+    for (uint i = 0u; i < 49u; ++i) {
+      if (w == 0u && (abs(int(i % 7u) - 3) > 1 || abs(int(i / 7u) - 3) > 1)) continue;
+      const uint o = i * 13u;
+      n += gsTt[o];
+      sx += float3(gsTt[o + 1u], gsTt[o + 2u], gsTt[o + 3u]), sy += float3(gsTt[o + 4u], gsTt[o + 5u], gsTt[o + 6u]);
+      sxx += float3(gsTt[o + 7u], gsTt[o + 8u], gsTt[o + 9u]), sxy += float3(gsTt[o + 10u], gsTt[o + 11u], gsTt[o + 12u]);
+    }
+    gsTok[w] = n >= TONE_MIN ? 1u : 0u;
+    const float m = max(n, 1.0);
+    const float3 mx = sx / m, my = sy / m, vx = max(sxx / m - mx * mx, 0.0);
+    const float3 b = TONE_SLOPE(vx, sxy / m - mx * my);
+    gsTa[w] = my - b * mx, gsTb[w] = b, gsTm[w] = mx, gsTr[w] = 2.0 * sqrt(vx) + TONE_REACH;
+  }
+}
+// The transfer of a colour (per channel: the 3x3 fit where it covers the value, else the 7x7's); ok false when neither
+// does (no transfer known: the caller leaves DLSS 5's pixel alone). Below 1e-5 linear to 0.
+float3 Tone(float3 c, out bool ok) {
+  ok = true;
+  float3 r = 0.0;
+  [unroll] for (uint k = 0u; k < 3u; ++k) {
+    const float x = log2(max(c[k], 1e-5));
+    uint w = 2u;
+    if (gsTok[1] != 0u && abs(x - gsTm[1][k]) <= gsTr[1][k]) w = 1u;
+    if (gsTok[0] != 0u && abs(x - gsTm[0][k]) <= gsTr[0][k]) w = 0u;
+    if (w == 2u) ok = false;
+    else r[k] = exp2(gsTa[w][k] + gsTb[w][k] * x) * saturate(c[k] * 1e5);
+  }
+  return r;
+}
+#endif
 float CR(float x) {  // Catmull-Rom weight
   x = abs(x);
   return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : (x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0);
@@ -279,6 +454,11 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
       }
     if (wsum < 0.05) return false;  // no world texel near: leave DLSS's
     cur = max(acc / wsum, 0.0);
+#ifdef DREP_TONE
+    bool toneOk;
+    cur = Tone(cur, toneOk);  // the current frame as DLSS 5 would show it
+    if (!toneOk) return false;  // no transfer known for this colour here: left as DLSS 5 made it
+#endif
     {  // flat: the 4x4 world texels within 6 % of their mean luminance
       float l1 = 0.0, l2 = 0.0, ln = 0.0;
       [unroll] for (int fj = -1; fj <= 2; ++fj)
@@ -316,6 +496,11 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
       m1 /= n;
       float3 sig = sqrt(max(m2 / n - m1 * m1, 0.0));
       float3 hi = m1 + sig;
+#ifdef DREP_TONE
+      bool hiOk, m1Ok;
+      hi = Tone(hi, hiOk), m1 = Tone(m1, m1Ok);  // the box in DLSS 5's tones (old is DLSS 5's)
+      if (!hiOk || !m1Ok) return false;
+#endif
       float3 d = old.rgb - m1;
       float3 ext = max(hi - m1, 1e-5);
       float3 rr = abs(d) / ext;
@@ -338,6 +523,9 @@ int2 ClampBase(uint2 i) { return int2(floor((float2(i) + 0.5) * gRatio - gJitter
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
   if (gi == 0) gsNeed = 0;
+#ifdef DREP_TONE
+  if (gi == 0) gsToneNeed = 0;
+#endif
   GroupMemoryBarrierWithGroupSync();
   const bool inside = id.x < (uint)gOutSize.x && id.y < (uint)gOutSize.y;
   float2 p = (float2(id.xy) + 0.5) * gRatio;  // render pixels, continuous
@@ -349,6 +537,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     [unroll] for (int k = 0; k < 4; ++k) bits |= gTiles.Load(int3(clamp(b + int2(k & 1, k >> 1), int2(0, 0), gSize - 1) >> 3, 0));
   const bool clampMay = inside && gLightRatio > 0.0 && (!(gFlags & 32u) || (bits & TILE_EMITTER));
   if (clampMay) gsNeed = 1u;
+#ifdef DREP_TONE
+  if (inside && ((bits & TILE_AGE) || clampMay)) gsToneNeed = 1u;
+#endif
   GroupMemoryBarrierWithGroupSync();
   int2 lb = int2(0, 0), le = int2(0, 0);  // the group's luma rectangle: origin, size (0: none)
   if (gsNeed) {
@@ -363,6 +554,15 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     }
   }
   GroupMemoryBarrierWithGroupSync();
+#ifdef DREP_TONE
+  if (gsToneNeed) ToneLoad(gi, int2(gid.xy));
+  GroupMemoryBarrierWithGroupSync();
+  if (gi == 0) {
+    gsTok[0] = gsTok[1] = 0u;
+    if (gsToneNeed) ToneFit();
+  }
+  GroupMemoryBarrierWithGroupSync();
+#endif
   if (!inside || (!(bits & TILE_AGE) && !clampMay)) return;  // nothing can change this pixel
 #ifdef DREP_INPLACE
   float4 old = gOut[gOutBase + int2(id.xy)];
@@ -397,6 +597,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
           [unroll] for (int i = -1; i <= 2; ++i)
             m = max(m, Luma(gColor.Load(int3(gColorBase + clamp(b + int2(i, j), int2(0, 0), gSize - 1), 0)).rgb));
       }
+#ifdef DREP_TONE
+      // The reference in DLSS 5's tones (never darken what DLSS 5 brightened); no transfer known: no clamp.
+      bool mOk;
+      const float3 mt = Tone(float3(m, m, m), mOk);
+      m = mOk ? Luma(mt) : 1e30;
+#endif
       float cap = m * gLightRatio + 1e-4;
       if (lo > cap) {
         old.rgb *= cap / lo;
@@ -606,6 +812,12 @@ struct ViewState {
   const void* handle = nullptr;
   uint64_t used = 0;
   int64_t lastUse = 0;  // QPC of its last evaluation: a slot idle for 2 s gives its textures back
+  // A2: the tone pass's per-tile sums (DLSS 5 only; kToneTileBytes each, TileCount of the output size).
+  ID3D11Buffer* tone = nullptr;
+  ID3D11ShaderResourceView* toneSrv = nullptr;
+  ID3D11UnorderedAccessView* toneUav = nullptr;
+  uint32_t toneN = 0;
+  uint32_t loggedGen = 0;  // the mission generation its 'first view' line was logged in (0: not yet)
 };
 
 // Config (worker), counters (any thread). g_on: the repair pass (After, [DLSS] EdgeRepair) runs; g_injOn: the injection
@@ -636,8 +848,18 @@ inline std::atomic<bool> g_releasePending{false};
 // Shaders: compiled by the worker (no device), created on the render thread. g_blendInBlob: the blend reading DLSS's
 // output in place (DREP_INPLACE; empty when it does not compile: the copy path then).
 inline std::vector<uint8_t> g_ageBlob, g_blendBlob, g_blendInBlob, g_injBlob;
+// A2 (DLSS 5): the tone pass and the toned blend, each over the copy and in place (optional: without them the repair
+// leaves DLSS 5's output alone).
+inline std::vector<uint8_t> g_toneBlob, g_toneInBlob, g_blendToneBlob, g_blendToneInBlob;
 inline std::atomic<bool> g_blobs{false};
+// Diagnostics (review 2026-12-01): totals for the always-on summary (the Instrument line's in-place / copy counts are
+// reset by its 30 s line), DLSS 5 evaluations toned / left out, the mission generation ('first view' again after a
+// mission change) and the summary request (dlssv::life::NoteMissionEvent).
+inline std::atomic<uint64_t> g_inPlaceAll{0}, g_copyAll{0}, g_toned{0}, g_toneMissed{0};
+inline std::atomic<uint32_t> g_missionGen{1};
+inline std::atomic<bool> g_summaryReq{false};
 inline char g_why[192] = {};  // the first reason it stopped (logged once); written before g_dead is set, read after
+inline char g_optWhy[256] = {};  // the first optional shader that did not compile (worker)
 // [DLSS] Instrument (worker): the passes' GPU timestamps (Before's injection, each pass of After) are taken only then.
 inline std::atomic<bool> g_instr{false};
 
@@ -702,6 +924,7 @@ inline ID3D11ComputeShader* g_blendCs = nullptr;
 inline ID3D11ComputeShader* g_blendInCs = nullptr;  // null: no in-place blend on this device (the copy path)
 inline int g_typedLoad = -1;  // the device's TypedUAVLoadAdditionalFormats (-1: not asked yet)
 inline ID3D11ComputeShader* g_injCs = nullptr;
+inline ID3D11ComputeShader *g_toneCs = nullptr, *g_toneInCs = nullptr, *g_blendToneCs = nullptr, *g_blendToneInCs = nullptr;
 inline ID3D11Buffer* g_cb = nullptr;
 inline ViewState g_v[8];  // the DLSS features (by handle; four with Quad Views, two in stereo)
 inline uint64_t g_useClock = 0;
@@ -810,6 +1033,9 @@ inline bool Compile() {
       out.assign(b, b + code->GetBufferSize());
     } else if (optional) {
       out.clear();
+      if (!g_optWhy[0])
+        strncpy_s(g_optWhy, (std::string(name) + ": " + (err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : "compile failed")).c_str(),
+                  _TRUNCATE);
     } else if (!g_why[0]) {
       const std::string why = std::string("shader ") + name + ": " +
                               (err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : "compile failed");
@@ -826,6 +1052,16 @@ inline bool Compile() {
   // The in-place blend (a typed UAV load of DLSS's output): optional, the copy path without it.
   const D3D_SHADER_MACRO inPlace[] = {{"DREP_INPLACE", "1"}, {nullptr, nullptr}};
   one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_inplace", g_blendInBlob, "cs_5_0", inPlace, true);
+  // A2 (DLSS 5): the tone pass and the toned blend, both read paths; optional.
+  const D3D_SHADER_MACRO tone[] = {{"DREP_TONE", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO toneIn[] = {{"DREP_TONE", "1"}, {"DREP_INPLACE", "1"}, {nullptr, nullptr}};
+  one(kToneShader, sizeof(kToneShader) - 1, "dlss_repair_tone", g_toneBlob, "cs_5_0", nullptr, true);
+  one(kToneShader, sizeof(kToneShader) - 1, "dlss_repair_tone_inplace", g_toneInBlob, "cs_5_0", inPlace, true);
+  one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_tone", g_blendToneBlob, "cs_5_0", tone, true);
+  one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_tone_inplace", g_blendToneInBlob, "cs_5_0", toneIn, true);
+  if (g_toneBlob.empty() || g_blendToneBlob.empty())
+    Log("dlss repair: the DLSS 5 colour transfer shaders did not compile (%s): with DLSS 5 the repair leaves its output alone",
+        g_optWhy);
   // The emitter mask's replay pixel shader (fixation_depth.h creates it at its first replay): before g_blobs, so the
   // masks (which need g_blobs) never run without it.
   if (!::dmask::g_lmPsReady.load()) {
@@ -852,10 +1088,35 @@ inline void StopAll(const char* why) {
   Stop(why);
 }
 
+// The faults EvalHook catches (diagnostics, review 2026-12-01): counted, the last code kept; the latches' reasons
+// carry the code (the worker logs them). CatchFault is the __except filter (it only records).
+inline std::atomic<uint64_t> g_faultN{0};
+inline std::atomic<uint32_t> g_faultCode{0};
+inline int CatchFault(unsigned long code) {
+  g_faultN.fetch_add(1, std::memory_order_relaxed);
+  g_faultCode.store(static_cast<uint32_t>(code), std::memory_order_relaxed);
+  return 1;  // EXCEPTION_EXECUTE_HANDLER
+}
+inline char g_injFaultWhy[96] = {};
+inline void InjFault() {  // render thread, after a fault in Before
+  if (g_injDead.load()) return;
+  snprintf(g_injFaultWhy, sizeof(g_injFaultWhy), "a fault in the injection pass (exception 0x%08X)",
+           static_cast<unsigned>(g_faultCode.load(std::memory_order_relaxed)));
+  g_injWhy.store(g_injFaultWhy);
+  g_injDead.store(true);
+}
+inline void RepairFault() {  // render thread, after a fault in After
+  char why[96];
+  snprintf(why, sizeof(why), "a fault in the repair pass (exception 0x%08X)",
+           static_cast<unsigned>(g_faultCode.load(std::memory_order_relaxed)));
+  Stop(why);
+}
+
 inline bool EnsureBase(ID3D11Device* dev) {
   if (g_dev == dev && g_ageCs && g_blendCs && g_injCs && g_cb) return true;
   if (!g_blobs.load()) return false;
   Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb);
+  Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs);
   g_dev = dev;
   g_typedLoad = -1;
   for (ViewState& v : g_v) v.inPlace = -1;  // decided again on this device
@@ -869,6 +1130,11 @@ inline bool EnsureBase(ID3D11Device* dev) {
   if (!g_blendInBlob.empty() &&
       FAILED(dev->CreateComputeShader(g_blendInBlob.data(), g_blendInBlob.size(), nullptr, &g_blendInCs)))
     g_blendInCs = nullptr;
+  // A2 (DLSS 5), optional: a shader the device refuses leaves its path without the transfer.
+  auto opt = [dev](const std::vector<uint8_t>& b, ID3D11ComputeShader** cs) {
+    if (!b.empty() && FAILED(dev->CreateComputeShader(b.data(), b.size(), nullptr, cs))) *cs = nullptr;
+  };
+  opt(g_toneBlob, &g_toneCs), opt(g_toneInBlob, &g_toneInCs), opt(g_blendToneBlob, &g_blendToneCs), opt(g_blendToneInBlob, &g_blendToneInCs);
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = sizeof(Params);
   bd.Usage = D3D11_USAGE_DYNAMIC;
@@ -888,6 +1154,8 @@ inline void FreeView(ViewState& v) {
   Rel(v.tilesUav), Rel(v.tilesSrv), Rel(v.tiles);
   Rel(v.injUav), Rel(v.inj);
   Rel(v.oldSrv), Rel(v.old);
+  Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
+  v.toneN = 0;
   FreeCache(v.color), FreeCache(v.mv), FreeCache(v.depth), FreeCache(v.out);
   v.injW = v.injH = v.oldW = v.oldH = 0;
   v.injFmt = v.oldFmt = v.inPlaceFmt = DXGI_FORMAT_UNKNOWN;
@@ -907,6 +1175,7 @@ inline void ReleaseAll() {
     v.lastUse = 0;
   }
   Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb);
+  Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs);
   FreeTiming();
   g_dev = nullptr;
   g_typedLoad = -1;
@@ -924,6 +1193,8 @@ inline void ReleaseUnused(bool repairOn, bool injOn) {
       for (int k = 0; k < 2; ++k) Rel(v.cutUav[k]), Rel(v.cutSrv[k]), Rel(v.cut[k]);
       Rel(v.tilesUav), Rel(v.tilesSrv), Rel(v.tiles);
       Rel(v.oldSrv), Rel(v.old);
+      Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
+      v.toneN = 0;
       FreeCache(v.out);
       v.w = v.h = v.oldW = v.oldH = 0;
       v.oldFmt = DXGI_FORMAT_UNKNOWN;
@@ -940,17 +1211,73 @@ inline void ReleaseUnused(bool repairOn, bool injOn) {
 
 // A slot whose feature has not been evaluated for 2 s (a mission change: DCS creates new features and never releases
 // the old ones) gives its textures and its views of DCS's textures back (render thread, at most once a second).
-inline void FreeIdleSlots(int64_t now, int64_t freq) {
-  static int64_t lastCheck = 0;
-  if (now - lastCheck < freq) return;
-  lastCheck = now;
+inline int FreeIdleNow(int64_t now, int64_t freq) {
+  int n = 0;
   for (ViewState& v : g_v)
     if (v.handle && v.lastUse && now - v.lastUse > 2 * freq) {
       FreeView(v);
       v.handle = nullptr;
       v.used = 0;
       v.lastUse = 0;
+      ++n;
     }
+  return n;
+}
+inline void FreeIdleSlots(int64_t now, int64_t freq) {
+  static int64_t lastCheck = 0;
+  if (now - lastCheck < freq) return;
+  lastCheck = now;
+  FreeIdleNow(now, freq);
+}
+
+// B1 (review 2026-12-01): with DLSS not evaluating (the main menu, a long load) nothing above ever ran, so idle slots
+// and a pending release kept their VRAM. The worker does it then: no evaluation for more than 2 s and none inside NGX
+// (g_inFlight 0, read under g_evalLock: EvalHook counts itself in first, then takes the lock around its own use of
+// this state, ReleaseUnused / Before and After, so it waits while the worker frees). Release only (free-threaded).
+inline SRWLOCK g_evalLock = SRWLOCK_INIT;
+struct IdleWork {
+  bool release = false;    // the pending release (a pass turned off)
+  bool freeSlots = false;  // the slots idle for 2 s
+};
+// Pure (dlss_lifecycle_test.h): what the worker frees now.
+inline IdleWork IdleDecide(int64_t now, int64_t lastEval, int64_t freq, int inFlight, bool releasePending, bool anySlot) {
+  IdleWork w;
+  if (inFlight != 0 || freq <= 0) return w;
+  if (lastEval != 0 && now - lastEval <= 2 * freq) return w;  // DLSS evaluates: the render thread does it
+  w.release = releasePending;
+  w.freeSlots = anySlot;
+  return w;
+}
+inline bool AnySlotHeld() {
+  for (const ViewState& v : g_v)
+    if (v.handle) return true;
+  return false;
+}
+inline std::atomic<uint64_t> g_idleFreed{0};  // slots the worker freed (diagnostics)
+inline bool IdleFreeSeh(bool release, bool slots, int64_t now, int64_t freq, int* freed) {
+  __try {
+    if (release) ReleaseUnused(g_on.load(), g_injOn.load());
+    if (slots) *freed = FreeIdleNow(now, freq);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+// Worker (about once a second). inFlight: dlssv::life::g_inFlight, read here under the lock.
+inline void IdleTick(const std::atomic<int>& inFlight) {
+  if (!TryAcquireSRWLockExclusive(&g_evalLock)) return;  // an evaluation holds it: the render thread is at work
+  LARGE_INTEGER q, f;
+  QueryPerformanceCounter(&q);
+  QueryPerformanceFrequency(&f);
+  const IdleWork w = IdleDecide(q.QuadPart, g_lastEvalQpc.load(std::memory_order_relaxed), f.QuadPart,
+                                inFlight.load(std::memory_order_seq_cst), g_releasePending.load(), AnySlotHeld());
+  int freed = 0;
+  bool ok = true;
+  if (w.release) g_releasePending.store(false);
+  if (w.release || w.freeSlots) ok = IdleFreeSeh(w.release, w.freeSlots, q.QuadPart, f.QuadPart, &freed);
+  ReleaseSRWLockExclusive(&g_evalLock);
+  if (freed) g_idleFreed.fetch_add(static_cast<uint64_t>(freed), std::memory_order_relaxed);
+  if (!ok) Log("dlss repair: a fault while freeing idle DLSS state on the worker (left as it was)");
 }
 
 // The fresh masks of the view DLSS evaluates (fixation_depth.h): by its colour target; two views sharing one target,
@@ -1026,7 +1353,9 @@ inline bool EnsureView(ID3D11Device* dev, ViewState& v, uint32_t w, uint32_t h) 
   return true;
 }
 // Whether the blend reads this feature's output in place (render thread; asked once per device and output format).
+inline bool g_testForceCopy = false;  // tests: the copy path on a device that reads in place
 inline bool InPlaceFor(ID3D11Device* dev, ViewState& v, DXGI_FORMAT f) {
+  if (g_testForceCopy) return false;
   if (v.inPlace >= 0 && v.inPlaceFmt == f) return v.inPlace != 0;
   if (g_typedLoad < 0) {
     D3D11_FEATURE_DATA_D3D11_OPTIONS2 o2{};
@@ -1103,8 +1432,104 @@ inline int SlotOf(const void* h) {
   g_v[lru].used = ++g_useClock;
   g_v[lru].havePrev = false;
   g_v[lru].ageValid = false;
+  g_v[lru].loggedGen = 0;  // a new feature: its own 'first view' line
   return lru;
 }
+
+// A2: the tone pass's per-tile sums for an output of outW x outH (render thread).
+inline bool EnsureTone(ID3D11Device* dev, ViewState& v, uint32_t outW, uint32_t outH) {
+  const uint32_t n = TileCount(outW) * TileCount(outH);
+  if (v.tone && v.toneN == n) return true;
+  Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
+  v.toneN = 0;
+  D3D11_BUFFER_DESC bd{};
+  bd.ByteWidth = kToneTileBytes * n, bd.Usage = D3D11_USAGE_DEFAULT;
+  bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+  bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, bd.StructureByteStride = kToneTileBytes;
+  D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+  sd.Format = DXGI_FORMAT_UNKNOWN, sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, sd.Buffer.NumElements = n;
+  D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+  ud.Format = DXGI_FORMAT_UNKNOWN, ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, ud.Buffer.NumElements = n;
+  if (FAILED(dev->CreateBuffer(&bd, nullptr, &v.tone)) || FAILED(dev->CreateShaderResourceView(v.tone, &sd, &v.toneSrv)) ||
+      FAILED(dev->CreateUnorderedAccessView(v.tone, &ud, &v.toneUav))) {
+    Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
+    return false;
+  }
+  v.toneN = n;
+  return true;
+}
+
+// A2: whether DLSS's Output holds DLSS 5 (Cheeky's DLSS-NR) after this evaluation. The signal is Cheeky's status block
+// (patches/cheeky/dcs_status_block.hpp, Local\DcsVrControlStatus-<pid>, published from DCS's Present every 100 ms):
+// flags 1 (NR on: the setting and the in-flight DLSS 5 key), 8 (attached to DCS's device), fresh (published within
+// 2 s). With flag 2 (DCSVR_QUAD_FOCUS: NR on the Quad Views focus pair only) a view counts when it is a focus view: a
+// Cheeky stand-in handle (the deferred focus feature) or a feature created at the focus size (or of no known size); a
+// periphery view keeps the plain repair. A view counted wrongly is harmless the one way (the transfer is estimated from
+// the output itself: an untoned output gives the identity, within the fit's noise) and the bug the other way, so an
+// unknown class counts.
+struct CheekyStatusHead {  // the first fields of DcsVrStatusV1 (128 bytes, magic 'DVRS', version 1)
+  uint32_t magic, version, size, sequence;
+  uint64_t publishMs;
+  uint32_t pid, flags;
+};
+static_assert(sizeof(CheekyStatusHead) == 32 && offsetof(CheekyStatusHead, flags) == 28, "Cheeky status block layout");
+constexpr uint32_t kCheekyStatusMagic = 0x53525644u, kCheekyNrOn = 1u, kCheekyQuadFocus = 2u, kCheekyAttached = 8u;
+inline bool Dlss5Output(bool statusOk, uint32_t flags, uint64_t ageMs, bool standIn, int cls) {
+  if (!statusOk || ageMs > 2000 || !(flags & kCheekyNrOn) || !(flags & kCheekyAttached)) return false;
+  return !(flags & kCheekyQuadFocus) || standIn || cls != 1 /*dlssv::kPeriph*/;
+}
+inline HANDLE g_cheekyMap = nullptr;
+inline std::atomic<const volatile uint8_t*> g_cheekyView{nullptr};
+// Worker (each tick until found): Cheeky creates the block when it attaches; opened read-only.
+inline void OpenCheekyStatus() {
+  if (g_cheekyView.load()) return;
+  wchar_t name[64];
+  swprintf_s(name, L"Local\\DcsVrControlStatus-%lu", GetCurrentProcessId());
+  HANDLE m = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+  if (!m) return;
+  void* p = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 128);
+  if (!p) {
+    CloseHandle(m);
+    return;
+  }
+  g_cheekyMap = m;
+  g_cheekyView.store(static_cast<const volatile uint8_t*>(p));
+  Log("dlss repair: Cheeky's status block found: with DLSS 5 on, the repair rebuilds in DLSS 5's tones");
+}
+// Payload stop, with no evaluation in flight (under g_evalLock).
+inline void CloseCheekyStatus() {
+  const volatile uint8_t* p = g_cheekyView.exchange(nullptr);
+  if (p) UnmapViewOfFile(const_cast<uint8_t*>(p));
+  if (g_cheekyMap) CloseHandle(g_cheekyMap), g_cheekyMap = nullptr;
+}
+// Tests: a block of their own in place of Cheeky's (null: none).
+inline const CheekyStatusHead* g_testCheeky = nullptr;
+// The block's flags and age (seqlock: an even sequence unchanged around the copy).
+inline bool ReadCheekyStatus(uint32_t* flags, uint64_t* ageMs) {
+  CheekyStatusHead h{};
+  if (g_testCheeky) {
+    h = *g_testCheeky;
+  } else {
+    const volatile uint8_t* p = g_cheekyView.load(std::memory_order_acquire);
+    if (!p) return false;
+    bool ok = false;
+    for (int i = 0; i < 8 && !ok; ++i) {
+      const uint32_t s0 = *reinterpret_cast<const volatile uint32_t*>(p + 12);
+      if (s0 & 1u) continue;
+      std::atomic_thread_fence(std::memory_order_acquire);
+      for (size_t k = 0; k < sizeof(h); ++k) reinterpret_cast<uint8_t*>(&h)[k] = p[k];
+      std::atomic_thread_fence(std::memory_order_acquire);
+      ok = *reinterpret_cast<const volatile uint32_t*>(p + 12) == s0;
+    }
+    if (!ok) return false;
+  }
+  if (h.magic != kCheekyStatusMagic || h.version != 1 || h.size != 128) return false;
+  *flags = h.flags;
+  const uint64_t now = GetTickCount64();
+  *ageMs = now >= h.publishMs ? now - h.publishMs : 0;
+  return true;
+}
+inline int g_dlss5Logged = -1;  // render thread: the last DLSS 5 state logged (-1: none yet)
 
 struct CsState {
   UINT cbFirst = 0, cbNum = 0;  // CS b0's constant range (cbRange: bound with a range)
@@ -1242,17 +1667,19 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
   ViewState& v = g_v[vi];
   v.lastUse = now.QuadPart;
   const uint32_t w = in.w, hh = in.hh;
-  bool ok = EnsureBase(dev) && EnsureView(dev, v, w, hh) && ResolveViews(dev, v, in);
+  const bool base = EnsureBase(dev), texs = base && EnsureView(dev, v, w, hh);
+  bool ok = texs && ResolveViews(dev, v, in);
   ID3D11UnorderedAccessView* outUav = ok ? CachedUav(dev, v.out, reinterpret_cast<ID3D11Resource*>(outR)) : nullptr;
   const D3D11_TEXTURE2D_DESC& od = v.out.desc;
   ok = ok && outUav && ox + outW <= od.Width && oy + outH <= od.Height;
   if (!ok && !g_badLogged) {
     g_badLogged = true;
-    Log("dlss repair: view %d not usable: color fmt %d %ux%u (srv %d), mv fmt %d %ux%u (srv %d), depth fmt %d %ux%u (srv %d), "
-        "output fmt %d %ux%u bind 0x%x (uav %d), out %ux%u at %u,%u, render %ux%u at %u,%u",
-        vi, v.color.desc.Format, v.color.desc.Width, v.color.desc.Height, in.colorSrv != nullptr, v.mv.desc.Format,
-        v.mv.desc.Width, v.mv.desc.Height, in.mvSrv != nullptr, v.depth.desc.Format, v.depth.desc.Width, v.depth.desc.Height,
-        in.depthSrv != nullptr, od.Format, od.Width, od.Height, od.BindFlags, outUav != nullptr, outW, outH, ox, oy, w, hh, in.bx, in.by);
+    Log("dlss repair: view %d not usable: shaders %d, own textures %d (%ux%u); color fmt %d %ux%u (srv %d), mv fmt %d %ux%u "
+        "(srv %d), depth fmt %d %ux%u (srv %d), output fmt %d %ux%u bind 0x%x (uav %d), out %ux%u at %u,%u, render %ux%u at %u,%u",
+        vi, base, texs, w, hh, v.color.desc.Format, v.color.desc.Width, v.color.desc.Height, in.colorSrv != nullptr,
+        v.mv.desc.Format, v.mv.desc.Width, v.mv.desc.Height, in.mvSrv != nullptr, v.depth.desc.Format, v.depth.desc.Width,
+        v.depth.desc.Height, in.depthSrv != nullptr, od.Format, od.Width, od.Height, od.BindFlags, outUav != nullptr, outW,
+        outH, ox, oy, w, hh, in.bx, in.by);
   }
   // The blend reads DLSS's output in place where the device can (no copy: about 83 MB less with Quad Views); else
   // from the copy, made on first need (a copy left from another format goes).
@@ -1270,8 +1697,35 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.old)) || FAILED(dev->CreateShaderResourceView(v.old, nullptr, &v.oldSrv))) {
       Rel(v.oldSrv), Rel(v.old);
       ok = false;
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        Log("dlss repair: the copy of DLSS's output (fmt %d %ux%u) could not be created: those evaluations are left as they are",
+            od.Format, outW, outH);
+      }
     } else {
       v.oldW = outW, v.oldH = outH, v.oldFmt = od.Format;
+    }
+  }
+  // A2: DLSS 5 in this view's output (Cheeky's status block): the toned path (tone pass + DREP_TONE blend), or, where
+  // its shaders or its buffer cannot be had, no blend at all (DLSS 5's output left alone; the ages still run).
+  bool dlss5 = false, tone = false;
+  if (ok) {
+    uint32_t cf = 0;
+    uint64_t age = 0;
+    const bool st = ReadCheekyStatus(&cf, &age);
+    dlss5 = Dlss5Output(st, cf, age, IsCheekyStandIn(h), in.sz ? in.sz->cls : 0);
+    if (dlss5)
+      tone = (inPlace ? g_toneInCs && g_blendToneInCs : g_toneCs && g_blendToneCs) && EnsureTone(dev, v, outW, outH);
+    else if (v.tone)
+      Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone), v.toneN = 0;  // DLSS 5 off: its VRAM back
+    const int state = dlss5 ? (tone ? 2 : 1) : 0;
+    if (state != g_dlss5Logged) {
+      if (g_dlss5Logged >= 0 || state)
+        Log("dlss repair: %s", state == 2 ? "DLSS 5 in the output (Cheeky NR on): repaired pixels and the light clamp in DLSS 5's tones (local colour transfer)"
+                               : state == 1 ? "DLSS 5 in the output but the colour transfer is not available: its output is left alone"
+                                            : "DLSS 5 off: the plain repair");
+      g_dlss5Logged = state;
     }
   }
   if (ok) {
@@ -1313,13 +1767,20 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     prm.outBase[0] = static_cast<int32_t>(ox), prm.outBase[1] = static_cast<int32_t>(oy);
     prm.outSize[0] = static_cast<int32_t>(outW), prm.outSize[1] = static_cast<int32_t>(outH);
     prm.strength = static_cast<float>(std::clamp(g_strength.load(std::memory_order_relaxed), 0, 100)) / 100.f;
-    if (!g_firstLogged) {
+    // Once per feature handle, and again after a mission change (dlssv::life::NoteMissionEvent).
+    const uint32_t gen = g_missionGen.load(std::memory_order_relaxed);
+    if (v.loggedGen != gen) {
+      v.loggedGen = gen;
       g_firstLogged = true;
-      Log("dlss repair: first view %d: render %ux%u (color at %u,%u fmt %d, mv at %u,%u fmt %d, mv scale %.2f,%.2f), output "
-          "%ux%u at %u,%u fmt %d, jitter %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags 0x%x; output read %s",
-          vi, w, hh, in.bx, in.by, v.color.desc.Format, in.mx, in.my, v.mv.desc.Format, sx, sy, outW, outH, ox, oy, od.Format,
-          jx, jy, prm.frames, v.depth.desc.Format, in.dx, in.dy, in.sz ? in.sz->flags : 0u,
-          inPlace ? "in place (typed UAV load)" : "from a copy (the device cannot load its format from a UAV)");
+      Log("dlss repair: first view %d (handle 0x%llx%s, %s): render %ux%u (color at %u,%u fmt %d, mv at %u,%u fmt %d, mv "
+          "scale %.2f,%.2f), output %ux%u at %u,%u fmt %d, jitter %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags "
+          "0x%x; output read %s; DLSS 5 %s",
+          vi, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(h)), IsCheekyStandIn(h) ? ", Cheeky stand-in" : "",
+          in.sz && in.sz->cls == 1 ? "periphery" : in.sz && in.sz->cls == 2 ? "focus" : "view class unknown", w, hh, in.bx,
+          in.by, v.color.desc.Format, in.mx, in.my, v.mv.desc.Format, sx, sy, outW, outH, ox, oy, od.Format, jx, jy,
+          prm.frames, v.depth.desc.Format, in.dx, in.dy, in.sz ? in.sz->flags : 0u,
+          inPlace ? "in place (typed UAV load)" : "from a copy (the device cannot load its format from a UAV)",
+          dlss5 ? (tone ? "on (toned)" : "on (left alone)") : "off");
     }
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(c->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -1329,7 +1790,7 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
       Save(c, st);
       g_held.c = c, g_held.saved = true;
       Timing* tm = BeginTiming(dev, c, true);
-      ID3D11ShaderResourceView* none[7] = {};
+      ID3D11ShaderResourceView* none[8] = {};
       ID3D11UnorderedAccessView* noUav[4] = {};
       const int cur = v.cur ^ 1, prv = v.cur;
       c->CSSetConstantBuffers(0, 1, &g_cb);
@@ -1350,24 +1811,39 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
         c->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
         MarkTiming(c, tm, kSegAge);
       }
-      if (histOk) {
+      if (histOk && dlss5 && !tone) {
+        g_toneMissed.fetch_add(1, std::memory_order_relaxed);  // DLSS 5 without the transfer: its output left alone
+      } else if (histOk) {
         // Pass 2: the blend, over DLSS's output in place or over its copy (t5: the count, a cut repairs nothing; t6: the tiles).
         if (!inPlace) {
           const D3D11_BOX box = {ox, oy, 0, ox + outW, oy + outH, 1};
           c->CopySubresourceRegion(v.old, 0, 0, 0, 0, reinterpret_cast<ID3D11Resource*>(outR), 0, &box);
           MarkTiming(c, tm, kSegCopy);
         }
-        ID3D11ShaderResourceView* s2[7] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur],
-                                           v.tilesSrv};
-        c->CSSetShader(inPlace ? g_blendInCs : g_blendCs, nullptr, 0);
+        if (tone) {
+          // A2: the tone pass (DLSS 5's output against the current frame, per 8x8 output tile), read by the toned blend (t7).
+          ID3D11ShaderResourceView* st3[3] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur]};
+          ID3D11UnorderedAccessView* ut3[2] = {inPlace ? outUav : nullptr, v.toneUav};
+          c->CSSetShader(inPlace ? g_toneInCs : g_toneCs, nullptr, 0);
+          c->CSSetUnorderedAccessViews(0, 2, ut3, nullptr);
+          c->CSSetShaderResources(0, 3, st3);
+          c->Dispatch((outW + 7) / 8, (outH + 7) / 8, 1);
+          c->CSSetShaderResources(0, 3, none);
+          c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
+        }
+        ID3D11ShaderResourceView* s2[8] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur],
+                                           v.tilesSrv, tone ? v.toneSrv : nullptr};
+        c->CSSetShader(tone ? (inPlace ? g_blendToneInCs : g_blendToneCs) : (inPlace ? g_blendInCs : g_blendCs), nullptr, 0);
         c->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
-        c->CSSetShaderResources(0, 7, s2);
+        c->CSSetShaderResources(0, tone ? 8 : 7, s2);
         c->Dispatch((outW + 7) / 8, (outH + 7) / 8, 1);
-        c->CSSetShaderResources(0, 7, none);
+        c->CSSetShaderResources(0, tone ? 8 : 7, none);
         c->CSSetUnorderedAccessViews(0, 1, noUav, nullptr);
         MarkTiming(c, tm, kSegBlend);
         g_applied.fetch_add(1, std::memory_order_relaxed);
         (inPlace ? g_inPlaceN : g_copyN).fetch_add(1, std::memory_order_relaxed);
+        (inPlace ? g_inPlaceAll : g_copyAll).fetch_add(1, std::memory_order_relaxed);
+        if (tone) g_toned.fetch_add(1, std::memory_order_relaxed);
       }
       EndTiming(c, tm);
       Restore(c, st);
@@ -1424,7 +1900,17 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
     ReleaseHeld();
     return;
   }
-  bool ok = EnsureBase(dev) && ResolveViews(dev, v, in);
+  const bool base = EnsureBase(dev);
+  bool ok = base && ResolveViews(dev, v, in);
+  static bool viewsLogged = false, copyLogged = false;  // (render thread; once each per session)
+  if (!ok && !viewsLogged) {
+    viewsLogged = true;
+    Log("dlss repair: injection: DCS's textures cannot be read for this view (shaders %d; color fmt %d %ux%u srv %d, mv fmt "
+        "%d %ux%u srv %d, depth fmt %d %ux%u srv %d, render %ux%u): DCS's vectors kept",
+        base, v.color.desc.Format, v.color.desc.Width, v.color.desc.Height, in.colorSrv != nullptr, v.mv.desc.Format,
+        v.mv.desc.Width, v.mv.desc.Height, in.mvSrv != nullptr, v.depth.desc.Format, v.depth.desc.Width, v.depth.desc.Height,
+        in.depthSrv != nullptr, w, hh);
+  }
   const DXGI_FORMAT mvFmt = v.mv.desc.Format;
   if (ok && (!v.inj || v.injW != w || v.injH != hh || v.injFmt != mvFmt)) {
     Rel(v.injUav), Rel(v.inj);
@@ -1435,6 +1921,10 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
     if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.inj)) || FAILED(dev->CreateUnorderedAccessView(v.inj, nullptr, &v.injUav))) {
       Rel(v.injUav), Rel(v.inj);
       ok = false;
+      if (!copyLogged) {
+        copyLogged = true;
+        Log("dlss repair: injection: its motion-vector copy (fmt %d %ux%u) could not be created: DCS's vectors kept", mvFmt, w, hh);
+      }
     } else {
       v.injW = w, v.injH = hh, v.injFmt = mvFmt;
     }

@@ -1949,6 +1949,9 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
       return RefuseEval(h);
     }
   }
+  // B1: the repair's state is shared with the worker's idle release (drep::IdleTick): held around our use of it, not
+  // across NGX. (Counted in g_inFlight first: the worker frees only with none in flight.)
+  AcquireSRWLockExclusive(&drep::g_evalLock);
   if (drep::g_releasePending.load(std::memory_order_acquire)) {
     drep::g_releasePending.store(false);
     __try {
@@ -1970,24 +1973,28 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
       !drep::g_injDead.load(std::memory_order_relaxed)) {
     __try {
       drep::Before(ctx, h, const_cast<NgxParam*>(p), &injSaved);  // [DLSS] EdgeRepairInject: emitters' motion
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-      drep::ReleaseHeldSeh();       // what Before held, and DCS's compute state put back
-      drep::g_injDead.store(true);  // a fault: injection off for the session (the tick honours it); DCS's parameters
-                                    // are still put back below when Before had recorded them
+    } __except (drep::CatchFault(GetExceptionCode())) {
+      drep::ReleaseHeldSeh();  // what Before held, and DCS's compute state put back
+      // A fault: injection off for the session (the tick honours it and logs the code); DCS's parameters are still put
+      // back below when Before had recorded them.
+      drep::InjFault();
     }
   }
+  ReleaseSRWLockExclusive(&drep::g_evalLock);
   const int r = EvalOrig()(ctx, h, p, cb);
   __try {
     drep::RestoreParams(const_cast<NgxParam*>(p), injSaved);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } __except (drep::CatchFault(GetExceptionCode())) {
   }
   if (r == kNgxSuccess && drep::g_on.load(std::memory_order_relaxed)) {
+    AcquireSRWLockExclusive(&drep::g_evalLock);
     __try {
       drep::After(ctx, h, p);  // [DLSS] EdgeRepair
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (drep::CatchFault(GetExceptionCode())) {
       drep::ReleaseHeldSeh();  // what After held, and DCS's compute state put back
-      drep::Stop("a fault in the repair pass");  // off for the session (logged once)
+      drep::RepairFault();     // off for the session (logged once, with the exception code)
     }
+    ReleaseSRWLockExclusive(&drep::g_evalLock);
   }
   g_inFlight.fetch_sub(1, std::memory_order_seq_cst);
   if (g_on.load(std::memory_order_relaxed)) {
@@ -2121,6 +2128,9 @@ void Tick(bool key, bool killed, bool release = false, int releaseAfter = static
 void NoteMissionEvent() {
   g_gateGen.fetch_add(1, std::memory_order_acq_rel);
   g_changeGen.fetch_add(1, std::memory_order_acq_rel);
+  // [DLSS] EdgeRepair diagnostics: the summary line (worker tick) and each view's 'first view' line again.
+  drep::g_missionGen.fetch_add(1, std::memory_order_acq_rel);
+  drep::g_summaryReq.store(true, std::memory_order_release);
 }
 // R132: DCS is shutting down (quiesce) or the payload stops: never another release.
 void NoteNoMore(const char* why) {
@@ -2234,7 +2244,7 @@ int __cdecl CreateHook(void* ctx, int feature, NgxParam* params, void** handle) 
   }
   if (r == kNgxSuccess && handle) {  // [DLSS] EdgeRepair: the feature's sizes, by its handle
     void* nh = nullptr;
-    if (SafeRead(handle, &nh, sizeof(nh)) && nh) life::drep::RememberSizes(nh, d.inW, d.inH, d.outW, d.outH, createFlags);
+    if (SafeRead(handle, &nh, sizeof(nh)) && nh) life::drep::RememberSizes(nh, d.inW, d.inH, d.outW, d.outH, createFlags, d.cls);
   }
   try {
     char tail[MAX_PATH + 260] = {};
@@ -2560,7 +2570,8 @@ struct RepairDecision {
   bool repairOn = false, lightsOn = false, injOn = false;  // from the keys and the kill switch (no faults)
   bool repairNow = false, injNow = false;                  // what runs: the shaders made and no fault latched
   bool lmWanted = false;  // the masks are drawn (while DCS evaluates DLSS): the repair or the injection runs with LightMask
-  bool lmCfg = false;     // the masks are configured (without the faults): fixation depth installs for it
+  bool lmCfg = false;     // the masks are configured (without the faults, without the kill switch): fixation depth
+                          // installs for it
   // A3 / B2 (2026-12-01), the parts apart: the emitter coverage (dmask::g_emOn) is drawn for the repair (its light clamp's
   // emitter-age gate) or the lights' injection; the alpha-effect and glass masks (dmask::g_fxOn) only for the injection.
   bool emWanted = false, fxWanted = false;
@@ -2576,7 +2587,10 @@ inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool 
   d.emWanted = rc.lightMask && (d.repairNow || (d.injNow && d.lightsOn));
   d.fxWanted = rc.lightMask && d.injNow;
   d.lmWanted = d.emWanted || d.fxWanted;
-  d.lmCfg = rc.lightMask && (d.injOn || d.repairOn);
+  // A1 (review 2026-12-01): from the keys alone, without the kill switch: the engine key must not reinstall fixation
+  // depth (Depth boost, Far depth and the exports restarted on every press). The masks stop drawing through
+  // emWanted / fxWanted (they need repairNow / injNow, which the kill switch clears).
+  d.lmCfg = rc.lightMask && (rc.mode != 0 || d.lightsOn || RepairMasksWanted(rc));
   d.parts = (d.repairNow ? 1 : 0) | (d.injNow && d.lightsOn ? 2 : 0) | (d.injNow && rc.lightMask && rc.particles > 0 ? 4 : 0) |
             (d.injNow && rc.lightMask && rc.glass > 0 ? 8 : 0);
   return d;
@@ -2609,6 +2623,40 @@ inline void LogRepairCost(int64_t qpf) {
       us[dr::kSegInject], n[dr::kSegInject], us[dr::kSegAge], n[dr::kSegAge], us[dr::kSegCopy], n[dr::kSegCopy],
       us[dr::kSegBlend], n[dr::kSegBlend], static_cast<unsigned long long>(dr::g_inPlaceN.exchange(0)),
       static_cast<unsigned long long>(dr::g_copyN.exchange(0)), rp[0], rp[1], rp[2]);
+}
+// Diagnostics (review 2026-12-01): one always-on line per mission change and at the payload stop, once a part ran this
+// session: each part's state (on: it worked since the last line; idle: running, nothing to do, e.g. no DLSS evaluation;
+// off), the counts since the last line as key=value (the app's Last flight reads them: LastFlight.ParseDlssRepair) and
+// the latched faults. applied / skipped: repair blends and evaluations it could not read; injected: evaluations with
+// DLSS's vectors replaced; masks: evaluations with / without this frame's emitter mask; inplace / copy: blends over
+// DLSS's output in place or over a copy; toned / tonemissed: DLSS 5 evaluations rebuilt in its tones / left alone;
+// attached / unknown / world: alpha-effect draws by class; freed: idle slots the worker freed; faults: caught exceptions.
+inline std::atomic<int> g_partsNow{0};
+inline std::atomic<bool> g_partsEver{false};
+inline void LogRepairSummary(const char* why) {
+  namespace dr = life::drep;
+  if (!g_partsEver.load()) return;
+  enum { kApplied, kSkipped, kInjected, kMatched, kUnmatched, kInPlace, kCopy, kToned, kMissed, kAtt, kUnk, kWorld, kFreed, kFaults, kN };
+  const uint64_t now[kN] = {dr::g_applied.load(), dr::g_skipped.load(), dr::g_injected.load(), dr::g_lmMatched.load(),
+                            dr::g_lmUnmatched.load(), dr::g_inPlaceAll.load(), dr::g_copyAll.load(), dr::g_toned.load(),
+                            dr::g_toneMissed.load(), ::dmask::g_pmClass[::dmask::kFxAttached].load(),
+                            ::dmask::g_pmClass[::dmask::kFxUnknown].load(), ::dmask::g_pmClass[::dmask::kFxWorld].load(),
+                            dr::g_idleFreed.load(), dr::g_faultN.load()};
+  static uint64_t last[kN] = {};
+  unsigned long long d[kN];
+  for (int i = 0; i < kN; ++i) d[i] = static_cast<unsigned long long>(now[i] - last[i]), last[i] = now[i];
+  const int parts = g_partsNow.load();
+  auto st = [parts](int bit, unsigned long long work) { return !(parts & bit) ? "off" : work ? "on" : "idle"; };
+  char faults[320] = {};
+  if (d[kFaults]) snprintf(faults, sizeof(faults), " lastfault=0x%08X", static_cast<unsigned>(dr::g_faultCode.load()));
+  if (dr::g_dead.load()) strncat_s(faults, "; repair off: ", _TRUNCATE), strncat_s(faults, dr::g_why, _TRUNCATE);
+  if (dr::g_injDead.load()) strncat_s(faults, "; injection off: ", _TRUNCATE), strncat_s(faults, dr::g_injWhy.load(), _TRUNCATE);
+  Log("dlss repair: summary (%s): edge trails %s, light motion %s, vapour and smoke %s, cockpit glass %s; applied=%llu "
+      "skipped=%llu injected=%llu masks=%llu/%llu inplace=%llu copy=%llu toned=%llu tonemissed=%llu attached=%llu "
+      "unknown=%llu world=%llu freed=%llu faults=%llu%s",
+      why, st(1, d[kApplied]), st(2, d[kInjected]), st(4, d[kInjected]), st(8, d[kInjected]), d[kApplied], d[kSkipped],
+      d[kInjected], d[kMatched], d[kUnmatched], d[kInPlace], d[kCopy], d[kToned], d[kMissed], d[kAtt], d[kUnk], d[kWorld],
+      d[kFreed], d[kFaults], faults);
 }
 void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = false, bool release = false,
           int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{}) {
@@ -2681,8 +2729,13 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
   // A pass turned off: the next evaluation releases what it alone used (EvalHook, ReleaseUnused). The new states
   // first, then the request (SetPassStates).
   life::drep::SetPassStates(repairNow, injNow);
-  {  // One line whenever the set of DLSS parts that run changes.
-    static int lastParts = -1;
+  g_partsNow.store(d.parts);
+  if (d.parts) g_partsEver.store(true);
+  if (life::drep::g_summaryReq.exchange(false)) LogRepairSummary("mission change");
+  if (repairNow) life::drep::OpenCheekyStatus();  // A2: DLSS 5's signal (until Cheeky's block is found)
+  life::drep::IdleTick(life::g_inFlight);          // B1: idle slots and a pending release, also without evaluations
+  {  // One line whenever the set of DLSS parts that run changes (D1: none while every part stays off).
+    static int lastParts = 0;
     const int parts = d.parts;
     if (parts != lastParts) {
       lastParts = parts;
@@ -2783,10 +2836,16 @@ void Stop() {
   life::drep::g_on.store(false);
   life::drep::g_injOn.store(false);
   for (int i = 0; i < 500 && life::g_inFlight.load(std::memory_order_seq_cst) != 0; ++i) Sleep(1);
+  LogRepairSummary("payload stop");  // (only when a part ran this session)
+  // B1: never beside the worker's idle release or our own use in EvalHook (both hold the lock only briefly, never
+  // across NGX).
+  AcquireSRWLockExclusive(&life::drep::g_evalLock);
   if (life::g_inFlight.load(std::memory_order_seq_cst) == 0) {
     life::drep::ReleaseHeldSeh();
     life::drep::ReleaseAll();
   }
+  life::drep::CloseCheekyStatus();  // (After reads it only under the lock, and g_on is off now)
+  ReleaseSRWLockExclusive(&life::drep::g_evalLock);
 }
 
 }  // namespace dlssv

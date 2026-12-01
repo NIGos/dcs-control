@@ -247,6 +247,19 @@ public static partial class Diagnostics
         var cheekyRan = flight?.Dlss5 is { } n ? n.State + (n.Version is { } v ? " " + v : "") + (n.Error is { } err ? ": " + err : "") + (n.Rejected > 0 ? ", some frames skipped" : "") + (n.OnAtExit is { } on ? on ? ", on at exit" : ", off at exit" : "") : "no Cheeky log for this session";
         AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran");
 
+        // DLSS improvements (the module's "dlss repair: summary" lines). ForceAutoExposure leaves no summary of its own.
+        var dlssParts = p is null ? null : new[] { (p.UsesDlssEdgeRepair, "edge trails"), (p.UsesDlssLightMotion, "light motion"),
+            (p.UsesDlssEdgeRepairEffects, "vapour and smoke"), (p.UsesDlssEdgeRepairGlass, "cockpit glass") }.Where(x => x.Item1).Select(x => x.Item2).ToList();
+        var dr = flight?.DlssRepair;
+        var dlssRan = dr is null ? "no DLSS summary in the module log"
+            : (dr.Worked.Count > 0 ? "worked: " + string.Join(", ", dr.Worked) : "nothing worked")
+              + (dr.Idle.Count > 0 ? "; on, idle: " + string.Join(", ", dr.Idle) : "")
+              + string.Create(CultureInfo.InvariantCulture, $"; {dr.Repaired} repairs, {dr.Injected} motion fixes")
+              + (dr.Toned + dr.ToneMissed > 0 ? string.Create(CultureInfo.InvariantCulture, $", {dr.Toned} in DLSS 5 tones") + (dr.ToneMissed > 0 ? $", {dr.ToneMissed} left to DLSS 5" : "") : "")
+              + (dr.Faults is { } fault ? "; " + fault : dr.FaultCount > 0 ? $"; {dr.FaultCount} faults" : "");
+        AddVr("DLSS improvements", dlssParts is null ? noProfile : dlssParts.Count == 0 ? "off" : string.Join(", ", dlssParts), dlssRan,
+            dlssParts is { Count: > 0 } && flight is not null && (dr is null ? flight.Engine is not null : dr.Worked.Count == 0 || dr.Faults is not null));
+
         // 3D audio (the module's audio lines).
         var audioWanted = p?.UsesBinauralAudio;
         rows.Add(new("3D audio", audioWanted is null ? noProfile : OnOff(audioWanted.Value), flight?.Audio is { } a ? $"{a.State}: {a.Summary}" : "no audio line in the module log",

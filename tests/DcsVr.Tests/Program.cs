@@ -2961,6 +2961,38 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     var text = Diagnostics.FormatRanTable(rows);
     Require(text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Split('\n').Any(l => l.StartsWith("   Engine Optimizations", StringComparison.Ordinal)), text);
 });
+Test("Last flight reads the module's DLSS summary lines; Configured vs ran has a DLSS improvements row", () =>
+{
+    const string S = "dlss repair: summary (mission change): ";
+    var lines = new[]
+    {
+        "08:00:00.000 DcsQvCull loader started from x", "08:01:00.000 " + S + "edge trails on, light motion on, vapour and smoke off, cockpit glass off; applied=9 skipped=0 injected=9 masks=9/0 inplace=9 copy=0 toned=0 tonemissed=0 attached=0 unknown=0 world=0 freed=0 faults=0",
+        "09:00:00.000 DcsQvCull loader started from x",
+        "09:01:00.000 " + S + "edge trails idle, light motion idle, vapour and smoke idle, cockpit glass off; applied=0 skipped=0 injected=0 masks=0/0 inplace=0 copy=0 toned=0 tonemissed=0 attached=0 unknown=0 world=0 freed=2 faults=0",
+        "09:20:00.000 dlss repair: summary (payload stop): edge trails on, light motion on, vapour and smoke idle, cockpit glass off; applied=1200 skipped=3 injected=1100 masks=1000/100 inplace=1200 copy=0 toned=400 tonemissed=5 attached=10 unknown=2 world=50 freed=0 faults=1 lastfault=0xC0000005; injection off: a fault in the injection pass (exception 0xC0000005)",
+        "garbage", "09:21:00.000 dlss repair: summary (broken): edge trails maybe",
+    };
+    var dr = LastFlight.ParseDlssRepair(lines);
+    Require(dr is { Repaired: 1200, Skipped: 3, Injected: 1100, Toned: 400, ToneMissed: 5, FaultCount: 1, Summaries: 2 }
+        && dr.Worked.SequenceEqual(["edge trails", "light motion"]) && dr.Idle.SequenceEqual(["vapour and smoke"])
+        && dr.Faults == "injection off: a fault in the injection pass (exception 0xC0000005)", dr?.ToString() ?? "null");
+    Require(LastFlight.ParseDlssRepair(["08:00:00.000 DcsQvCull loader started from x", "08:01:00.000 perf: fps=80.0 verdict=CPU"]) is null, "no summary, no record");
+    var start = new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
+    var profile = ProfilePresets.All[1] with { EngineOptimizations = true, DlssImprovements = true, Desktop = false };
+    var engine = new EngineFlight(17, 17, [], [], false, 0, 1800, false, 0, null, false);
+    RanRow DlssRow(DlssRepairFlight? d) => Diagnostics.ConfiguredVsRan(profile, new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null,
+        Engine: engine, DlssRepair: d), null, null, null, null).Single(r => r.Part == "DLSS improvements");
+    var ok = DlssRow(new(["edge trails", "light motion", "vapour and smoke", "cockpit glass"], [], 500, 0, 480, 0, 0, 0, null, 1));
+    Require(ok is { Configured: "edge trails, light motion, vapour and smoke, cockpit glass", Mismatch: false } && ok.Ran.StartsWith("worked: edge trails", StringComparison.Ordinal)
+        && ok.Ran.Contains("500 repairs"), ok.ToString());
+    Require(DlssRow(null) is { Mismatch: true } missing && missing.Ran == "no DLSS summary in the module log", "configured, no summary: a mismatch");
+    var faulted = DlssRow(dr);
+    Require(faulted.Mismatch && faulted.Ran.Contains("400 in DLSS 5 tones, 5 left to DLSS 5") && faulted.Ran.EndsWith("injection off: a fault in the injection pass (exception 0xC0000005)", StringComparison.Ordinal), faulted.Ran);
+    var idle = DlssRow(new([], ["edge trails"], 0, 0, 0, 0, 0, 0, null, 1));
+    Require(idle is { Mismatch: true } && idle.Ran.StartsWith("nothing worked; on, idle: edge trails", StringComparison.Ordinal), idle.Ran);
+    var offRow = Diagnostics.ConfiguredVsRan(profile with { DlssImprovements = false }, null, null, null, null, null).Single(r => r.Part == "DLSS improvements");
+    Require(offRow is { Configured: "off", Mismatch: false }, offRow.ToString());
+});
 Test("The CLI's launch records its DCS launch line in app.log as the app does; the report hides HRTF set names", () =>
 {
     var state = Path.Combine(root, "cli-launch-record"); Directory.CreateDirectory(state);

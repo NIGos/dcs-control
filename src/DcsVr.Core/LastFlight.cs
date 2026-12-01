@@ -20,7 +20,7 @@ public sealed record FlightSources(string? DcsLog, string? PimaxLogDirectory = n
 /// <summary>A summary of the last DCS session, read from logs after DCS exits. Parts without a source are null.</summary>
 public sealed record FlightSummary(DateTimeOffset Start, DateTimeOffset End, bool Closed, int? DcsPid, HeadsetFrames? Headset, FramegenShare? Framegen,
     FrameTimes? FrameTime, NeuralState? Dlss5, BoostResult? Boost, PrefetchResult? Prefetch, EyeTrackingState? EyeTracking = null, FrameCap? Cap = null,
-    EngineFlight? Engine = null, AudioStatus? Audio = null)
+    EngineFlight? Engine = null, AudioStatus? Audio = null, DlssRepairFlight? DlssRepair = null)
 {
     public TimeSpan Duration => End - Start;
 }
@@ -89,6 +89,18 @@ public sealed record FrameCap(double? Fps, double? RefreshHz, int CappedReports,
 /// <param name="WarmupUnfinished">A warm-up was still compiling when the log ends.</param>
 /// <param name="RecordersEmulated">No driver command lists, but Multi-threading without driver support (RecordersEmulatedLists, automatic on AMD-only graphics) ran the recorders on
 /// the lists Windows emulates (the module's "DriverCommandLists=0 (recorders on emulated lists)"): they count as usual.</param>
+/// <summary>DLSS improvements in the flight, from the module's "dlss repair: summary" lines (one per mission change and at
+/// the end): the parts that did work, and the counts summed over the flight.</summary>
+/// <param name="Worked">Parts that did work in at least one summary ("edge trails", "light motion", "vapour and smoke",
+/// "cockpit glass").</param>
+/// <param name="Idle">Parts that were on but had nothing to do in every summary (no DLSS evaluation, for example).</param>
+/// <param name="Repaired">Evaluations the edge repair blended into.</param>
+/// <param name="Injected">Evaluations whose motion vectors were corrected before DLSS.</param>
+/// <param name="Toned">Evaluations repaired in DLSS 5's tones; <paramref name="ToneMissed"/> left alone with DLSS 5.</param>
+/// <param name="Faults">The faults text of the last summary that had one (a part off for the session), else null.</param>
+public sealed record DlssRepairFlight(IReadOnlyList<string> Worked, IReadOnlyList<string> Idle, long Repaired, long Skipped, long Injected,
+    long Toned, long ToneMissed, long FaultCount, string? Faults, int Summaries);
+
 public sealed record EngineFlight(int On, int Configured, IReadOnlyList<string> TurnedOff, IReadOnlyList<string> NotStarted, bool RecordersUnavailable,
     int OffSeconds, int Seconds, bool OffAtExit, int Toggles, int? WarmupSeconds, bool WarmupUnfinished, bool RecordersEmulated = false);
 
@@ -123,7 +135,8 @@ public static partial class LastFlight
             ReadEyeTracking(sources.QuadViewsLog, start, end),
             moduleLines is null ? null : ParseFrameCap(moduleLines),
             moduleLines is null ? null : ParseEngine(moduleLines),
-            moduleLines is null ? null : ParseAudio(moduleLines));
+            moduleLines is null ? null : ParseAudio(moduleLines),
+            moduleLines is null ? null : ParseDlssRepair(moduleLines));
     }
 
     /// <summary>3D headphone audio in the session (<see cref="Binaural.ParseStatus"/>): on (sounds, cost), off with the
@@ -608,7 +621,8 @@ public static partial class LastFlight
     private static bool IsModuleLine(string l) => l.Contains(" perf: fps=", StringComparison.Ordinal) || l.Contains("governor: capped at", StringComparison.Ordinal)
         || l.Contains("loader started", StringComparison.Ordinal) || l.Contains(" features: ", StringComparison.Ordinal)
         || l.Contains(" hotkey: engine optimizations ", StringComparison.Ordinal) || l.Contains(" warmup: ", StringComparison.Ordinal)
-        || l.Contains("DriverCommandLists=0", StringComparison.Ordinal) || l.Contains(" audio: ", StringComparison.Ordinal);
+        || l.Contains("DriverCommandLists=0", StringComparison.Ordinal) || l.Contains(" audio: ", StringComparison.Ordinal)
+        || l.Contains(" dlss repair: summary (", StringComparison.Ordinal);
 
     /// <summary>"perf: fps=35.4 … verdict=capped 36.0 fps = 72/2 (…)" every 10 s, and "governor: capped at 36.0 fps
     /// (72 Hz / 2)"; only the lines after the last loader start count (one DCS session). Null without reports.</summary>
@@ -732,6 +746,47 @@ public static partial class LastFlight
     [GeneratedRegex(@"(\w+)=(on|off|latched|idle)(?:\(([^)]*)\))?")] private static partial Regex FeatureStateRegex();
     [GeneratedRegex(@"^hotkey: engine optimizations (?:back )?(ON|OFF)\b")] private static partial Regex EngineHotkeyRegex();
     [GeneratedRegex(@"^warmup: done after (\d+(?:\.\d+)?) s\b")] private static partial Regex WarmupDoneRegex();
+
+    // ---- DLSS improvements in the flight ---------------------------------------------------------------------------
+
+    private static readonly string[] DlssParts = ["edge trails", "light motion", "vapour and smoke", "cockpit glass"];
+
+    /// <summary>The module's "HH:mm:ss.fff dlss repair: summary (why): edge trails on|idle|off, light motion …, vapour and
+    /// smoke …, cockpit glass …; applied=N skipped=N injected=N … toned=N tonemissed=N … faults=N[ lastfault=0x…][; repair
+    /// off: …][; injection off: …]" lines after the last loader start. Null without one (the parts off, or an older module).</summary>
+    public static DlssRepairFlight? ParseDlssRepair(IEnumerable<string> lines)
+    {
+        var worked = new HashSet<string>(StringComparer.Ordinal); var on = new HashSet<string>(StringComparer.Ordinal);
+        long repaired = 0, skipped = 0, injected = 0, toned = 0, missed = 0, faults = 0; string? faultText = null; var summaries = 0;
+        foreach (var line in lines)
+        {
+            if (line.Contains("loader started", StringComparison.Ordinal))
+            {
+                worked.Clear(); on.Clear(); repaired = skipped = injected = toned = missed = faults = 0; faultText = null; summaries = 0;
+                continue;
+            }
+            var m = DlssSummaryRegex().Match(line);
+            if (!m.Success) continue;
+            summaries++;
+            for (var i = 0; i < DlssParts.Length; i++)
+            {
+                var state = m.Groups[i + 1].Value;
+                if (state == "on") { worked.Add(DlssParts[i]); on.Add(DlssParts[i]); }
+                else if (state == "idle") on.Add(DlssParts[i]);
+            }
+            var counts = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach (Match kv in DlssCountRegex().Matches(m.Groups[5].Value))
+                if (long.TryParse(kv.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var v)) counts[kv.Groups[1].Value] = v;
+            long Get(string key) => counts.TryGetValue(key, out var v) ? v : 0;
+            repaired += Get("applied"); skipped += Get("skipped"); injected += Get("injected"); toned += Get("toned"); missed += Get("tonemissed"); faults += Get("faults");
+            if (m.Groups[6].Value.Trim().TrimStart(';', ' ') is { Length: > 0 } rest) faultText = rest;
+        }
+        if (summaries == 0) return null;
+        return new([.. DlssParts.Where(worked.Contains)], [.. DlssParts.Where(p => on.Contains(p) && !worked.Contains(p))], repaired, skipped, injected,
+            toned, missed, faults, faultText, summaries);
+    }
+    [GeneratedRegex(@"dlss repair: summary \([^)]*\): edge trails (\w+), light motion (\w+), vapour and smoke (\w+), cockpit glass (\w+); ((?:\w+=\S+ ?)*)(.*)$")] private static partial Regex DlssSummaryRegex();
+    [GeneratedRegex(@"(\w+)=(\d+)")] private static partial Regex DlssCountRegex();
 
     // ---- Reading ---------------------------------------------------------------------------------------------------
 
