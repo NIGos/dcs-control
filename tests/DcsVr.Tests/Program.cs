@@ -2656,6 +2656,9 @@ Test("The DLSS 5 runtime must be DLSS-NR, not another NVIDIA DLSS DLL renamed (G
     Require(issues.Any(i => i.Code == "neural-runtime-identity" && i.Severity == IssueSeverity.Error && i.Message.Contains("DLSS-NR")), string.Join("; ", issues.Select(i => i.Code)));
     Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = true, NeuralRuntimePath = good }).Any(i => i.Code == "neural-runtime-identity"));
     Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = false, NeuralRuntimePath = bad }).Any(i => i.Code == "neural-runtime-identity"));
+    // Preset load and import skip the file read; a remote path is never opened.
+    Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = true, NeuralRuntimePath = bad }, checkRuntimeIdentity: false).Any(i => i.Code == "neural-runtime-identity"), "checkRuntimeIdentity: false still read the file");
+    Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = true, NeuralRuntimePath = @"\\dcsvr-test-no-such-host\share\nvngx_dlssnr.dll" }).Any(i => i.Code == "neural-runtime-identity"), "a remote runtime path was checked");
     // A saved profile naming the wrong file still opens (preset, import, CLI --profile): the problem is on the Checks list.
     var wrongFile = Path.Combine(root, "neural-identity", "wrong-runtime.json");
     var loader = new ControlService(root, Path.Combine(root, "neural-identity/state"));

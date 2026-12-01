@@ -57,11 +57,11 @@ public static class ProfileValidation
         // The messages are English with numbers like the fields show them ("0.1", not an Italian Windows' "0,1").
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
-        try { return ValidateInvariant(profile, inventory); }
+        try { return ValidateInvariant(profile, inventory, checkRuntimeIdentity); }
         finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
     }
 
-    private static IReadOnlyList<ValidationIssue> ValidateInvariant(VrProfile profile, InventorySnapshot? inventory)
+    private static IReadOnlyList<ValidationIssue> ValidateInvariant(VrProfile profile, InventorySnapshot? inventory, bool checkRuntimeIdentity)
     {
         // What will run: Optimizations only is never held back by the VR settings it keeps for later.
         profile = profile.ForLaunch();
@@ -429,7 +429,9 @@ public static class ProfileValidation
             Error("neural-runtime", "DLSS 5 needs NVIDIA's runtime file, nvngx_dlssnr.dll. Select it on the DLSS page: DCS Control keeps a verified copy, so you select it only once.");
         // A selected or saved copy that is another NVIDIA DLL renamed (GitHub #56; one saved before this check too): reported
         // here instead of NVIDIA's runtime rejecting every frame in flight. Only a file that exists is read.
-        else if (profile.NeuralRendering && NativeBinary.NeuralIdentityProblem(profile.NeuralRuntimePath!) is { } identity)
+        // Only a local path is read (a remote one is never opened from here); loading a preset or an import skips the
+        // check (checkRuntimeIdentity false), since it may stream the whole file.
+        else if (profile.NeuralRendering && checkRuntimeIdentity && !IsRemotePath(profile.NeuralRuntimePath!.Trim()) && NativeBinary.NeuralIdentityProblem(profile.NeuralRuntimePath!) is { } identity)
             Error("neural-runtime-identity", identity + " Select it on the DLSS page.");
         if (inventory is not null)
         {
