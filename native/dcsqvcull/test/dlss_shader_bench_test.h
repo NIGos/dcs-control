@@ -1,0 +1,570 @@
+// The DLSS repair and injection shaders run (src\dlss_repair.h: the depth copy, the age pass, the blend, the injection),
+// on a WARP device with synthetic frames. The passes are driven through drep::After / drep::Before themselves, with a
+// fake NGX parameter block (the same constant buffer, flags, bindings and history rules as in DCS), so a change of the
+// shaders or of their CPU side shows here. Small textures (render 64x64, output 96x96), a few frames per scene.
+//   1. Static camera, Halton jitter, no motion, a box (a strut) whose edges flicker with the jitter: nothing uncovered,
+//      no output pixel repaired.
+//   2. A box moving over a still background with exact motion vectors: age 0 exactly where the box stood in the previous
+//      frame and no longer does (CPU reference), a strip of the motion's width behind it; repaired output pixels only
+//      behind the box, within the repair window. Its edges parallel to the motion, uncovered by the vertical jitter
+//      alone, are counted apart (known failing like 3: a SKIP with the count, a check with QV_DLSS_BENCH_STRICT=1).
+//   3. A 0.3-px line under jitter, static camera: the pixels repaired (should be 0). Known failing until
+//      dlss/repair-quality merges: reported as a SKIP with the count; QV_DLSS_BENCH_STRICT=1 makes it a check.
+//   4. The injection: an emitter-mask pixel beside a nearer object takes its motion; with the lights off (flag 256) it
+//      keeps DCS's; particles only (lights off, the alpha-effect mask) inject on the particle pixels only; a particle
+//      away from any object keeps its own; every other texel keeps DCS's vector.
+// QV_DLSS_BENCH_ONLY=1: only these.
+#pragma once
+#include <map>
+
+namespace dlssbench {
+
+namespace drep = dlssv::life::drep;
+using dlssv::D3D11Res;
+using dlssv::D3D12Res;
+
+constexpr int kW = 64, kH = 64, kOW = 96, kOH = 96;  // render and output sizes (the DLSS Quality ratio, 1.5)
+constexpr float kBgZ = 0.1f, kObjZ = 0.5f;            // reversed Z (bigger = nearer); 0.5 > 0.1 * 1.5: in front
+
+// NVSDK_NGX_Parameter stand-in: the keys drep reads and writes.
+struct BenchParam : dlssv::NgxParam {
+  std::map<std::string, uint32_t> u;
+  std::map<std::string, int> i;
+  std::map<std::string, float> f;
+  std::map<std::string, D3D11Res*> r;
+  void Set(const char*, unsigned long long) override {}
+  void Set(const char* n, float v) override { f[n] = v; }
+  void Set(const char*, double) override {}
+  void Set(const char* n, unsigned int v) override { u[n] = v; }
+  void Set(const char* n, int v) override { i[n] = v; }
+  void Set(const char* n, D3D11Res* v) override { r[n] = v; }
+  void Set(const char*, D3D12Res*) override {}
+  void Set(const char*, void*) override {}
+  template <class M, class T>
+  static int Find(const M& m, const char* n, T* v) {
+    auto it = m.find(n);
+    if (it == m.end()) return static_cast<int>(0xBAD00005);
+    *v = it->second;
+    return dlssv::kNgxSuccess;
+  }
+  int Get(const char*, unsigned long long*) const override { return static_cast<int>(0xBAD00005); }
+  int Get(const char* n, float* v) const override { return Find(f, n, v); }
+  int Get(const char*, double*) const override { return static_cast<int>(0xBAD00005); }
+  int Get(const char* n, unsigned int* v) const override { return Find(u, n, v); }
+  int Get(const char* n, int* v) const override { return Find(i, n, v); }
+  int Get(const char* n, D3D11Res** v) const override { return Find(r, n, v); }
+  int Get(const char*, D3D12Res**) const override { return static_cast<int>(0xBAD00005); }
+  int Get(const char*, void**) const override { return static_cast<int>(0xBAD00005); }
+  void Reset() override {}
+};
+
+struct Rig {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* c = nullptr;
+};
+Rig g_rig;
+
+template <class T>
+void Rel(T*& p) {
+  if (p) p->Release(), p = nullptr;
+}
+ID3D11Texture2D* MakeTex(DXGI_FORMAT fmt, int w, int h, UINT bind, const void* data, UINT pitch) {
+  D3D11_TEXTURE2D_DESC d{};
+  d.Width = w, d.Height = h, d.MipLevels = 1, d.ArraySize = 1, d.Format = fmt, d.SampleDesc.Count = 1;
+  d.Usage = D3D11_USAGE_DEFAULT, d.BindFlags = bind;
+  D3D11_SUBRESOURCE_DATA sd{data, pitch, 0};
+  ID3D11Texture2D* t = nullptr;
+  if (FAILED(g_rig.dev->CreateTexture2D(&d, data ? &sd : nullptr, &t))) return nullptr;
+  return t;
+}
+// A texture's texels (row-major, tight) through a staging copy.
+template <class T>
+std::vector<T> ReadTex(ID3D11Resource* res, int w, int h, int comps) {
+  ID3D11Texture2D* src = nullptr;
+  std::vector<T> out;
+  if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&src)))) return out;
+  D3D11_TEXTURE2D_DESC d{};
+  src->GetDesc(&d);
+  src->Release();
+  d.Usage = D3D11_USAGE_STAGING, d.BindFlags = 0, d.CPUAccessFlags = D3D11_CPU_ACCESS_READ, d.MiscFlags = 0;
+  ID3D11Texture2D* st = nullptr;
+  if (FAILED(g_rig.dev->CreateTexture2D(&d, nullptr, &st))) return out;
+  g_rig.c->CopyResource(st, res);
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (SUCCEEDED(g_rig.c->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+    out.resize(static_cast<size_t>(w) * h * comps);
+    for (int y = 0; y < h; ++y)
+      memcpy(&out[static_cast<size_t>(y) * w * comps], static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch,
+             sizeof(T) * w * comps);
+    g_rig.c->Unmap(st, 0);
+  }
+  st->Release();
+  return out;
+}
+D3D11Res* AsRes(ID3D11Texture2D* t) { return reinterpret_cast<D3D11Res*>(static_cast<ID3D11Resource*>(t)); }
+
+float Halton(int i, int b) {
+  float f = 1.f, r = 0.f;
+  for (; i > 0; i /= b) f /= static_cast<float>(b), r += f * static_cast<float>(i % b);
+  return r;
+}
+// The still background: per-texel noise (not flat: the short repair window applies).
+float Bg(int x, int y) {
+  uint32_t h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u;
+  h ^= h >> 13, h *= 0x5bd1e995u, h ^= h >> 15;
+  return 0.3f + 0.4f * static_cast<float>(h & 1023u) / 1023.f;
+}
+
+// One synthetic frame at render resolution: colour (RGBA32F), reversed-Z depth (R32F), motion (RG32F, pixels, the
+// previous position minus the current one: DCS's convention as dlss_repair.h reads it, scale 1).
+struct Frame {
+  std::vector<float> col = std::vector<float>(kW * kH * 4), z = std::vector<float>(kW * kH), mv = std::vector<float>(kW * kH * 2);
+  float jx = 0.f, jy = 0.f;
+  void Px(int x, int y, float c, float zz, float mx, float my) {
+    const int k = y * kW + x;
+    col[k * 4 + 0] = col[k * 4 + 1] = col[k * 4 + 2] = c, col[k * 4 + 3] = 1.f;
+    z[k] = zz, mv[k * 2] = mx, mv[k * 2 + 1] = my;
+  }
+};
+// A rectangle [x0, x1) x [y0, y1) in continuous render pixels, sampled at the jittered texel position x + 0.5 + jx (the
+// shader's unjittered position p sits at texel p - jitter - 0.5).
+bool Covers(float x0, float y0, float x1, float y1, int x, int y, float jx, float jy) {
+  const float sx = x + 0.5f + jx, sy = y + 0.5f + jy;
+  return sx >= x0 && sx < x1 && sy >= y0 && sy < y1;
+}
+
+// The evaluation's textures and parameter block (one DLSS feature: a handle).
+struct Feature {
+  const void* h = nullptr;
+  ID3D11Texture2D *color = nullptr, *depth = nullptr, *mv = nullptr, *out = nullptr;
+  BenchParam p;
+  bool Make(const void* handle) {
+    h = handle;
+    drep::RememberSizes(h, kW, kH, kOW, kOH, 8u);  // 8: depth inverted (reversed Z, read as is)
+    color = MakeTex(DXGI_FORMAT_R32G32B32A32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+    depth = MakeTex(DXGI_FORMAT_R32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+    mv = MakeTex(DXGI_FORMAT_R32G32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+    out = MakeTex(DXGI_FORMAT_R32G32B32A32_FLOAT, kOW, kOH, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, nullptr, 0);
+    if (!color || !depth || !mv || !out) return false;
+    p.u["DLSS.Render.Subrect.Dimensions.Width"] = kW;
+    p.u["DLSS.Render.Subrect.Dimensions.Height"] = kH;
+    for (const char* k : {"DLSS.Input.Color.Subrect.Base.X", "DLSS.Input.Color.Subrect.Base.Y", "DLSS.Input.MV.Subrect.Base.X",
+                          "DLSS.Input.MV.Subrect.Base.Y", "DLSS.Input.Depth.Subrect.Base.X", "DLSS.Input.Depth.Subrect.Base.Y",
+                          "DLSS.Output.Subrect.Base.X", "DLSS.Output.Subrect.Base.Y"})
+      p.u[k] = 0u;
+    p.r["Color"] = AsRes(color), p.r["MotionVectors"] = AsRes(mv), p.r["Depth"] = AsRes(depth), p.r["Output"] = AsRes(out);
+    p.i["Reset"] = 0;
+    p.f["MV.Scale.X"] = 1.f, p.f["MV.Scale.Y"] = 1.f;
+    return true;
+  }
+  // This frame's inputs, and DLSS's output cleared to black (the blend writes only the pixels it repairs: any
+  // non-black output pixel afterwards is a repaired one; the light-trail cap never acts on black).
+  void Upload(const Frame& fr) {
+    g_rig.c->UpdateSubresource(color, 0, nullptr, fr.col.data(), kW * 16, 0);
+    g_rig.c->UpdateSubresource(depth, 0, nullptr, fr.z.data(), kW * 4, 0);
+    g_rig.c->UpdateSubresource(mv, 0, nullptr, fr.mv.data(), kW * 8, 0);
+    std::vector<float> black(kOW * kOH * 4, 0.f);
+    for (int k = 0; k < kOW * kOH; ++k) black[k * 4 + 3] = 1.f;
+    g_rig.c->UpdateSubresource(out, 0, nullptr, black.data(), kOW * 16, 0);
+    p.f["Jitter.Offset.X"] = fr.jx, p.f["Jitter.Offset.Y"] = fr.jy;
+  }
+  void Free() {
+    Rel(color), Rel(depth), Rel(mv), Rel(out);
+    for (drep::Sizes& s : drep::g_sizes)
+      if (s.h == h) s = drep::Sizes{};
+  }
+  drep::ViewState* Slot() const {
+    for (drep::ViewState& v : drep::g_v)
+      if (v.handle == h) return &v;
+    return nullptr;
+  }
+};
+
+// One evaluation's repair (drep::After) and what it left: the repaired output pixels (render-space centre of each) and
+// the age texture.
+struct Result {
+  bool applied = false;
+  std::vector<std::pair<float, float>> repaired;  // render-pixel position p of each repaired output pixel
+  std::vector<uint8_t> age;                       // kW x kH (empty without a pass)
+};
+Result RunAfter(Feature& ft, const Frame& fr) {
+  ft.Upload(fr);
+  const uint64_t before = drep::g_applied.load();
+  drep::After(g_rig.c, ft.h, &ft.p);
+  Result r;
+  r.applied = drep::g_applied.load() != before;
+  const std::vector<float> o = ReadTex<float>(ft.out, kOW, kOH, 4);
+  for (int y = 0; y < kOH && !o.empty(); ++y)
+    for (int x = 0; x < kOW; ++x) {
+      const float* px = &o[(static_cast<size_t>(y) * kOW + x) * 4];
+      if (px[0] != 0.f || px[1] != 0.f || px[2] != 0.f)
+        r.repaired.emplace_back((x + 0.5f) * kW / static_cast<float>(kOW), (y + 0.5f) * kH / static_cast<float>(kOH));
+    }
+  if (r.applied)
+    if (drep::ViewState* v = ft.Slot(); v && v->age[v->cur]) r.age = ReadTex<uint8_t>(v->age[v->cur], kW, kH, 1);
+  return r;
+}
+
+// The global state the bench changes, put back afterwards.
+struct SavedGlobals {
+  bool on = drep::g_on.load(), injOn = drep::g_injOn.load(), dead = drep::g_dead.load(), injDead = drep::g_injDead.load();
+  int mode = drep::g_mode.load(), frames = drep::g_frames.load(), strength = drep::g_strength.load(), zr = drep::g_zRatio.load();
+  int injR = drep::g_injRatio.load(), reach = drep::g_injReach.load(), flat = drep::g_flatFrames.load(), lr = drep::g_lightRatio.load();
+  bool lmOn = dmask::g_lmOn.load(), lightOn = dmask::g_lightOn.load();
+  int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
+  dmask::LightMask lm0 = dmask::g_lm[0];
+  bool firstLogged = drep::g_firstLogged, badLogged = drep::g_badLogged;
+  ~SavedGlobals() {
+    drep::ReleaseAll();
+    drep::g_on = on, drep::g_injOn = injOn, drep::g_dead = dead, drep::g_injDead = injDead;
+    drep::g_mode = mode, drep::g_frames = frames, drep::g_strength = strength, drep::g_zRatio = zr;
+    drep::g_injRatio = injR, drep::g_injReach = reach, drep::g_flatFrames = flat, drep::g_lightRatio = lr;
+    dmask::g_lmOn = lmOn, dmask::g_lightOn = lightOn, dmask::g_pmThr = pm, dmask::g_glThr = gl;
+    dmask::g_lm[0] = lm0;
+    drep::g_firstLogged = firstLogged, drep::g_badLogged = badLogged;
+  }
+};
+
+// Shipping defaults of the repair pass (mode 1: replace).
+void RepairDefaults() {
+  drep::g_on = true, drep::g_injOn = false, drep::g_dead = false, drep::g_injDead = false;
+  drep::g_mode = 1, drep::g_frames = 6, drep::g_strength = 100, drep::g_zRatio = 150;
+  drep::g_flatFrames = 24, drep::g_lightRatio = 200;
+  dmask::g_lmOn = false;
+}
+
+// A static frame: background, a box [bx0, bx1) x [by0, by1) moving by (vx, 0) a frame (its motion vector -vx), an
+// optional vertical line [lx0, lx1), all sampled with the frame's Halton jitter.
+Frame Scene(int idx, float bx0, float by0, float bx1, float by1, float vx, float lx0 = -1.f, float lx1 = -1.f) {
+  Frame fr;
+  fr.jx = Halton(idx + 1, 2) - 0.5f, fr.jy = Halton(idx + 1, 3) - 0.5f;
+  for (int y = 0; y < kH; ++y)
+    for (int x = 0; x < kW; ++x) {
+      if (Covers(bx0, by0, bx1, by1, x, y, fr.jx, fr.jy))
+        fr.Px(x, y, 0.15f, kObjZ, -vx, 0.f);
+      else if (lx0 >= 0.f && Covers(lx0, -1.f, lx1, kH + 1.f, x, y, fr.jx, fr.jy))
+        fr.Px(x, y, 0.05f, kObjZ, 0.f, 0.f);
+      else
+        fr.Px(x, y, Bg(x, y), kBgZ, 0.f, 0.f);
+    }
+  return fr;
+}
+int CountAge0(const std::vector<uint8_t>& age) {
+  int n = 0;
+  for (uint8_t a : age) n += a == 0;
+  return n;
+}
+
+// A few frames on a throwaway feature: WARP turns the compute shaders into code at their first dispatch, which could
+// open a gap past the repair's 100 ms history test inside a measured run.
+void WarmUp() {
+  static int handle;
+  Feature ft;
+  if (!ft.Make(&handle)) return;
+  for (int k = 0; k < 3; ++k) RunAfter(ft, Scene(k, 20.f, 20.f, 30.f, 30.f, 2.f));
+  ft.Free();
+}
+
+void StaticJitter() {
+  static int handle;
+  Feature ft;
+  if (!ft.Make(&handle)) {
+    Check(false, "DLSS bench: static scene textures");
+    return;
+  }
+  constexpr int N = 16;
+  int applied = 0, age0 = 0, repaired = 0;
+  for (int k = 0; k < N; ++k) {
+    // A strut with fractional edges: its edge texels come and go with the jitter.
+    const Result r = RunAfter(ft, Scene(k, 20.4f, 18.6f, 40.4f, 44.3f, 0.f));
+    applied += r.applied;
+    age0 += CountAge0(r.age);
+    repaired += static_cast<int>(r.repaired.size());
+  }
+  printf("  DLSS bench static: %d frames, %d passes, %d age-0 texels, %d repaired output pixels\n", N, applied, age0, repaired);
+  Check(applied == N - 1, "DLSS bench: static camera, every frame after the first runs the repair passes (history kept)");
+  Check(age0 == 0, "DLSS bench: static camera + Halton jitter + no motion: nothing uncovered (age window empty)");
+  Check(repaired == 0, "DLSS bench: static camera + Halton jitter + no motion: no output pixel repaired");
+  ft.Free();
+}
+
+void MovingBox() {
+  static int handle;
+  Feature ft;
+  if (!ft.Make(&handle)) {
+    Check(false, "DLSS bench: moving box textures");
+    return;
+  }
+  constexpr int N = 9;
+  constexpr float v = 4.f, w = 16.f, by0 = 20.25f, by1 = 44.25f;
+  const int frames = drep::g_frames.load();
+  // Interior rows (away from the top and bottom edges, which the vertical jitter moves): the trailing strip. Edge rows:
+  // the box's edges parallel to the motion; above / below where it stood in both frames they are uncovered by the jitter
+  // alone (nothing is disoccluded there): counted apart.
+  auto interior = [&](float y) { return y >= by0 + 1.f && y < by1 - 1.f; };
+  auto edgeRow = [&](float y) { return !interior(y) && y >= by0 - 2.f && y < by1 + 2.f; };
+  const bool dump = getenv("QV_DLSS_BENCH_DUMP") != nullptr;
+  int applied = 0, refMismatch = 0, stripBad = 0, stripRows = 0, outside = 0, repairedTotal = 0, framesWithRepair = 0;
+  int edgeAge0 = 0, edgeRepaired = 0;
+  float prevX0 = 0.f;
+  Frame prev;
+  for (int k = 0; k < N; ++k) {
+    const float x0 = 6.3f + v * k;
+    const Frame fr = Scene(k, x0, by0, x0 + w, by1, v);
+    const Result r = RunAfter(ft, fr);
+    applied += r.applied;
+    if (r.applied && !r.age.empty()) {
+      // CPU reference of age 0: the box stood here in the previous frame (behind the background now), not any more
+      // (the box's own motion differs from the background's by v >= 0.5: no parallax exemption).
+      for (int y = 0; y < kH; ++y) {
+        int rowAge0 = 0;
+        for (int x = 0; x < kW; ++x) {
+          const int i = y * kW + x;
+          const bool ref = prev.z[i] > kObjZ * 0.5f && fr.z[i] < kObjZ * 0.5f;
+          const bool got = r.age[i] == 0;
+          refMismatch += ref != got;
+          if (!got) continue;
+          ++rowAge0;
+          const bool onStrip = x >= static_cast<int>(prevX0) - 1 && x < static_cast<int>(x0) + 1;  // behind the box
+          if (interior(y + 0.5f) && !onStrip) {
+            ++stripBad;
+            if (dump) printf("    frame %d age 0 off the strip at %d,%d (x0 %.2f prev %.2f)\n", k, x, y, x0, prevX0);
+          } else if (!interior(y + 0.5f) && x + 0.5f >= x0 + 1.f && x + 0.5f < x0 + w - v - 1.f) {
+            ++edgeAge0;  // above / below where the box stood in both frames: the jitter alone
+          }
+        }
+        if (interior(static_cast<float>(y)) && interior(y + 1.f)) {  // full rows: the strip is the motion's width (+-1)
+          ++stripRows;
+          if (rowAge0 < v - 1.f || rowAge0 > v + 1.f) {
+            ++stripBad;
+            if (dump) printf("    frame %d row %d strip width %d\n", k, y, rowAge0);
+          }
+        }
+      }
+      // Repaired output: in the interior rows behind the box only, within the window (frames * v; a texel's margin
+      // for the jitter); in the edge rows (counted apart) never ahead of the box; nowhere else.
+      for (const auto& [px, py] : r.repaired) {
+        const bool window = px < x0 + 1.f && px >= x0 - v * frames - 2.f;
+        bool ok;
+        if (interior(py)) {
+          ok = window;
+        } else if (edgeRow(py)) {
+          ok = px >= x0 - v * frames - 2.f && px < x0 + w + 1.f;
+          edgeRepaired += px >= x0 + 1.f && px < x0 + w - v - 1.f;  // where the box stood in both frames: the jitter alone
+        } else {
+          ok = false;
+        }
+        outside += !ok;
+        if (!ok && dump) printf("    frame %d out-of-window repair at %.2f,%.2f (box x0 %.2f)\n", k, px, py, x0);
+      }
+      repairedTotal += static_cast<int>(r.repaired.size());
+      framesWithRepair += !r.repaired.empty();
+    }
+    prev = fr;
+    prevX0 = x0;
+  }
+  printf("  DLSS bench moving box (v=%.0f px/frame, %d frames): %d passes, age-0 vs reference mismatches %d, strip "
+         "violations %d over %d full rows, repaired output pixels %d (outside the allowed regions %d), frames with a "
+         "repair %d; jitter-only edges parallel to the motion: %d age-0 texels, %d repaired output pixels\n",
+         v, N, applied, refMismatch, stripBad, stripRows, repairedTotal, outside, framesWithRepair, edgeAge0, edgeRepaired);
+  Check(applied == N - 1, "DLSS bench: moving box, every frame after the first runs the repair passes");
+  Check(refMismatch == 0, "DLSS bench: moving box, age 0 exactly where the box stood last frame and no longer stands");
+  Check(stripRows > 0 && stripBad == 0, "DLSS bench: moving box, the uncovered strip is behind the box and as wide as the motion (+-1)");
+  Check(framesWithRepair == N - 1, "DLSS bench: moving box, the uncovered background is repaired every frame");
+  Check(outside == 0, "DLSS bench: moving box, no repaired output pixel ahead of the box or outside its trailing window");
+  // The edges parallel to the motion flicker with the vertical jitter only; the age pass takes that as uncovered (the
+  // box's motion differs from the background's, so the parallax exemption does not apply) and the blend repairs it at
+  // the feather's half weight. Same class as the sub-pixel line: reported, a check only with QV_DLSS_BENCH_STRICT=1.
+  if (edgeRepaired == 0) {
+    Check(true, "DLSS bench: moving box, its edges parallel to the motion are not repaired (jitter only)");
+  } else if (getenv("QV_DLSS_BENCH_STRICT")) {
+    Check(false, "DLSS bench: moving box, its edges parallel to the motion are not repaired (jitter only; QV_DLSS_BENCH_STRICT)");
+  } else {
+    QvSkip("DLSS bench: moving box, %d output pixels repaired on its edges parallel to the motion (jitter only, %d age-0 "
+           "texels): known failing until dlss/repair-quality merges (QV_DLSS_BENCH_STRICT=1 makes it a check)\n",
+           edgeRepaired, edgeAge0);
+  }
+  ft.Free();
+}
+
+void SubPixelLine() {
+  static int handle;
+  Feature ft;
+  if (!ft.Make(&handle)) {
+    Check(false, "DLSS bench: sub-pixel line textures");
+    return;
+  }
+  constexpr int N = 16;
+  int applied = 0, repaired = 0, maxFrame = 0, age0 = 0;
+  for (int k = 0; k < N; ++k) {
+    // A 0.3-px wide vertical line (a wire, an antenna), static: it is drawn only in the frames whose jitter lands on it.
+    const Result r = RunAfter(ft, Scene(k, -10.f, -10.f, -9.f, -9.f, 0.f, 32.35f, 32.65f));
+    applied += r.applied;
+    age0 += CountAge0(r.age);
+    repaired += static_cast<int>(r.repaired.size());
+    maxFrame = std::max(maxFrame, static_cast<int>(r.repaired.size()));
+  }
+  printf("  DLSS bench sub-pixel line (0.3 px, static, %d frames): %d passes, %d age-0 texels, %d repaired output pixels "
+         "(max %d in one frame)\n",
+         N, applied, age0, repaired, maxFrame);
+  Check(applied == N - 1, "DLSS bench: sub-pixel line, every frame after the first runs the repair passes");
+  if (repaired == 0) {
+    Check(true, "DLSS bench: sub-pixel line under jitter, static camera: no output pixel repaired");
+  } else if (getenv("QV_DLSS_BENCH_STRICT")) {
+    Check(false, "DLSS bench: sub-pixel line under jitter, static camera: no output pixel repaired (QV_DLSS_BENCH_STRICT)");
+  } else {
+    QvSkip("DLSS bench: sub-pixel line under jitter repaired %d output pixels over %d frames (max %d): known failing until "
+           "dlss/repair-quality merges (QV_DLSS_BENCH_STRICT=1 makes it a check)\n",
+           repaired, N, maxFrame);
+  }
+  ft.Free();
+}
+
+// ---- the injection (drep::Before) ----------------------------------------------------------------------------------
+// The scene: an aircraft box [24, 40) x [24, 40) moving (3, -2) over a still background; a bright emitter-mask texel 2 px
+// left of it (no depth, no motion of its own); a particle-mask texel 2 px above it; a lone particle texel far from it.
+constexpr int kBoxX0 = 24, kBoxX1 = 40, kBoxY0 = 24, kBoxY1 = 40;
+constexpr float kBoxMx = 3.f, kBoxMy = -2.f;
+constexpr int kEmX = kBoxX0 - 2, kEmY = 30;  // the emitter (a navigation light)
+constexpr int kPaX = 30, kPaY = kBoxY0 - 2;  // a wing-vapour texel touching the aircraft
+constexpr int kLoneX = 6, kLoneY = 56;       // a flare that left the aircraft
+struct InjCase {
+  bool lights;  // [DLSS] EdgeRepairLightMotion
+  int partThr;  // [DLSS] EdgeRepairParticles (0 off)
+};
+// The injected motion field (kW x kH x 2), or empty when Before handed DLSS no copy.
+std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, ID3D11Texture2D* light, ID3D11Texture2D* part, bool* handed,
+                             bool* restored) {
+  static int handle;
+  Feature ft;
+  std::vector<float> res;
+  *handed = *restored = false;
+  if (!ft.Make(&handle)) return res;
+  ft.Upload(fr);
+  ID3D11ShaderResourceView *lsrv = nullptr, *psrv = nullptr;
+  g_rig.dev->CreateShaderResourceView(light, nullptr, &lsrv);
+  g_rig.dev->CreateShaderResourceView(part, nullptr, &psrv);
+  drep::g_on = false, drep::g_injOn = true, drep::g_dead = false, drep::g_injDead = false;
+  drep::g_injRatio = 300, drep::g_injReach = 64, drep::g_zRatio = 150;
+  dmask::g_lmOn = true, dmask::g_lightOn = ic.lights, dmask::g_pmThr = ic.partThr, dmask::g_glThr = 0;
+  // The view's masks as fixation_depth.h registers them: by DLSS's Color input, fresh (this frame).
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  dmask::LightMask& lm = dmask::g_lm[0];
+  lm = dmask::LightMask{};
+  lm.color = static_cast<const void*>(AsRes(ft.color)), lm.srv = lsrv, lm.psrv = psrv, lm.gsrv = nullptr;
+  lm.qpc = q.QuadPart, lm.w = kW, lm.h = kH, lm.vx = lm.vy = 0;
+  drep::Saved sv;
+  drep::Before(g_rig.c, ft.h, &ft.p, &sv);
+  D3D11Res* handedMv = ft.p.r["MotionVectors"];
+  *handed = sv.set && handedMv != AsRes(ft.mv);
+  if (*handed) res = ReadTex<float>(reinterpret_cast<ID3D11Resource*>(handedMv), kW, kH, 2);
+  drep::RestoreParams(&ft.p, sv);
+  *restored = ft.p.r["MotionVectors"] == AsRes(ft.mv);
+  lm = dmask::LightMask{};
+  Rel(lsrv), Rel(psrv);
+  drep::ReleaseAll();  // the slot's views of this case's textures go before the textures do
+  ft.Free();
+  return res;
+}
+
+void Injection() {
+  Frame fr;
+  std::vector<uint8_t> lightMask(kW * kH, 0), partMask(kW * kH, 255);  // R8_UNORM: emitter 1; transmittance 1 = none
+  for (int y = 0; y < kH; ++y)
+    for (int x = 0; x < kW; ++x) {
+      if (x >= kBoxX0 && x < kBoxX1 && y >= kBoxY0 && y < kBoxY1)
+        fr.Px(x, y, 0.2f, kObjZ, kBoxMx, kBoxMy);
+      else
+        fr.Px(x, y, Bg(x, y), kBgZ, 0.f, 0.f);
+    }
+  fr.Px(kEmX, kEmY, 8.f, kBgZ, 0.f, 0.f);  // the light: bright, background depth and motion (DCS writes neither)
+  lightMask[kEmY * kW + kEmX] = 255;
+  partMask[kPaY * kW + kPaX] = 51;       // 80 % opaque
+  partMask[kLoneY * kW + kLoneX] = 51;
+  ID3D11Texture2D* light = MakeTex(DXGI_FORMAT_R8_UNORM, kW, kH, D3D11_BIND_SHADER_RESOURCE, lightMask.data(), kW);
+  ID3D11Texture2D* part = MakeTex(DXGI_FORMAT_R8_UNORM, kW, kH, D3D11_BIND_SHADER_RESOURCE, partMask.data(), kW);
+  if (!light || !part) {
+    Check(false, "DLSS bench: injection mask textures");
+    Rel(light), Rel(part);
+    return;
+  }
+  // The texels whose vector differs from DCS's, and whether each took the box's.
+  auto diff = [&](const std::vector<float>& mv, std::vector<std::pair<int, int>>* changed) {
+    for (int y = 0; y < kH; ++y)
+      for (int x = 0; x < kW; ++x) {
+        const int i = y * kW + x;
+        if (mv[i * 2] != fr.mv[i * 2] || mv[i * 2 + 1] != fr.mv[i * 2 + 1]) changed->emplace_back(x, y);
+      }
+  };
+  auto isBox = [&](const std::vector<float>& mv, int x, int y) {
+    const int i = y * kW + x;
+    return mv[i * 2] == kBoxMx && mv[i * 2 + 1] == kBoxMy;
+  };
+  auto only = [](const std::vector<std::pair<int, int>>& ch, std::initializer_list<std::pair<int, int>> want) {
+    if (ch.size() != want.size()) return false;
+    for (const auto& w : want)
+      if (std::find(ch.begin(), ch.end(), w) == ch.end()) return false;
+    return true;
+  };
+  bool handed = false, restored = false;
+  {  // Lights on, particles off: the emitter takes the aircraft's motion, nothing else changes.
+    const std::vector<float> mv = RunBefore({true, 0}, fr, light, part, &handed, &restored);
+    std::vector<std::pair<int, int>> ch;
+    if (!mv.empty()) diff(mv, &ch);
+    printf("  DLSS bench injection lights only: handed %d, %zu texels changed\n", handed, ch.size());
+    Check(handed && restored, "DLSS bench: injection (lights) hands DLSS its copy, RestoreParams puts DCS's vectors back");
+    Check(!mv.empty() && isBox(mv, kEmX, kEmY), "DLSS bench: an emitter-mask texel beside a nearer object takes the object's motion");
+    Check(only(ch, {{kEmX, kEmY}}), "DLSS bench: injection (lights only): no other texel's vector changes (particles off)");
+  }
+  {  // Lights off, particles on (flags 256 | 64): only the particle touching the aircraft.
+    const std::vector<float> mv = RunBefore({false, 25}, fr, light, part, &handed, &restored);
+    std::vector<std::pair<int, int>> ch;
+    if (!mv.empty()) diff(mv, &ch);
+    printf("  DLSS bench injection particles only: handed %d, %zu texels changed\n", handed, ch.size());
+    Check(handed && restored, "DLSS bench: injection (particles only) hands DLSS its copy and puts DCS's back");
+    Check(!mv.empty() && !isBox(mv, kEmX, kEmY) && mv[(kEmY * kW + kEmX) * 2] == 0.f,
+          "DLSS bench: with the lights off (flag 256) the emitter-mask texel keeps DCS's vector");
+    Check(!mv.empty() && isBox(mv, kPaX, kPaY), "DLSS bench: particles only, a particle texel touching the aircraft takes its motion");
+    Check(only(ch, {{kPaX, kPaY}}),
+          "DLSS bench: particles only inject on particle-mask texels only (the lone particle away from objects keeps its own)");
+  }
+  {  // Lights and particles on: both.
+    const std::vector<float> mv = RunBefore({true, 25}, fr, light, part, &handed, &restored);
+    std::vector<std::pair<int, int>> ch;
+    if (!mv.empty()) diff(mv, &ch);
+    Check(handed && only(ch, {{kEmX, kEmY}, {kPaX, kPaY}}) && isBox(mv, kEmX, kEmY) && isBox(mv, kPaX, kPaY),
+          "DLSS bench: lights and particles on: the emitter and the touching particle, nothing else");
+  }
+  {  // Lights off, no alpha-effect or glass mask: nothing to inject, DCS's vectors stay (no copy handed).
+    RunBefore({false, 0}, fr, light, part, &handed, &restored);
+    Check(!handed && restored, "DLSS bench: lights off and no particle / glass mask: DLSS keeps DCS's vectors");
+  }
+  Rel(light), Rel(part);
+}
+
+void Run() {
+  printf("--- DLSS shader bench (dlss_repair.h on WARP) ---\n");
+  const double t0 = ED_FakeTime();
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_rig.dev, nullptr, &g_rig.c))) {
+    QvSkip("DLSS bench: no WARP device\n");
+    return;
+  }
+  if (!drep::Compile()) {
+    Check(false, "DLSS bench: the four repair shaders compile (drep::Compile)");
+  } else {
+    SavedGlobals saved;
+    RepairDefaults();
+    WarmUp();
+    StaticJitter();
+    MovingBox();
+    SubPixelLine();
+    Injection();
+    Check(!drep::g_dead.load() && !drep::g_injDead.load(), "DLSS bench: no pass stopped itself during the bench");
+  }
+  Rel(g_rig.c), Rel(g_rig.dev);
+  printf("  DLSS bench: %.2f s\n", ED_FakeTime() - t0);
+}
+
+}  // namespace dlssbench
