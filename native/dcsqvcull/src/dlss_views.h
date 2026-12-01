@@ -2631,32 +2631,52 @@ inline void LogRepairCost(int64_t qpf) {
 // DLSS's vectors replaced; masks: evaluations with / without this frame's emitter mask; inplace / copy: blends over
 // DLSS's output in place or over a copy; toned / tonemissed: DLSS 5 evaluations rebuilt in its tones / left alone;
 // attached / unknown / world: alpha-effect draws by class; freed: idle slots the worker freed; faults: caught exceptions.
+// B6 (review 2026-12-01 PM): each part's on / idle by its own work, not by the total injections: light motion by the
+// injections run with the lights on (lightinj), vapour and smoke by its mask replays (vapourdraws, the transmittance;
+// vapourdepth, the C5 depth replays), cockpit glass by the glass mask's replays (glassdraws). Those four counts are added
+// after faults=N (and after lastfault=0x... when present), before the '; ... off: ...' texts.
 inline std::atomic<int> g_partsNow{0};
 inline std::atomic<bool> g_partsEver{false};
+// The parts' work since the last line (pure: dlss_parts_test.h), from the per-part deltas.
+struct SummaryWork {
+  bool edge = false, lights = false, vapour = false, glass = false;
+};
+inline SummaryWork SummaryWorkOf(uint64_t applied, uint64_t lightInj, uint64_t pmDraws, uint64_t pmDepth, uint64_t gmDraws) {
+  SummaryWork w;
+  w.edge = applied != 0, w.lights = lightInj != 0, w.vapour = pmDraws != 0 || pmDepth != 0, w.glass = gmDraws != 0;
+  return w;
+}
+inline const char* SummaryState(int parts, int bit, bool work) { return !(parts & bit) ? "off" : work ? "on" : "idle"; }
 inline void LogRepairSummary(const char* why) {
   namespace dr = life::drep;
   if (!g_partsEver.load()) return;
-  enum { kApplied, kSkipped, kInjected, kMatched, kUnmatched, kInPlace, kCopy, kToned, kMissed, kAtt, kUnk, kWorld, kFreed, kFaults, kN };
+  enum { kApplied, kSkipped, kInjected, kMatched, kUnmatched, kInPlace, kCopy, kToned, kMissed, kAtt, kUnk, kWorld, kFreed, kFaults,
+         kLightInj, kPmDraws, kPmDepth, kGmDraws, kN };
   const uint64_t now[kN] = {dr::g_applied.load(), dr::g_skipped.load(), dr::g_injected.load(), dr::g_lmMatched.load(),
                             dr::g_lmUnmatched.load(), dr::g_inPlaceAll.load(), dr::g_copyAll.load(), dr::g_toned.load(),
                             dr::g_toneMissed.load(), ::dmask::g_pmClass[::dmask::kFxAttached].load(),
                             ::dmask::g_pmClass[::dmask::kFxUnknown].load(), ::dmask::g_pmClass[::dmask::kFxWorld].load(),
-                            dr::g_idleFreed.load(), dr::g_faultN.load()};
+                            dr::g_idleFreed.load(), dr::g_faultN.load(), dr::g_injLights.load(), ::dmask::g_pmDraws.load(),
+                            ::dmask::g_pmDepthDraws.load(), ::dmask::g_gmDraws.load()};
   static uint64_t last[kN] = {};
   unsigned long long d[kN];
   for (int i = 0; i < kN; ++i) d[i] = static_cast<unsigned long long>(now[i] - last[i]), last[i] = now[i];
+  const SummaryWork w = SummaryWorkOf(d[kApplied], d[kLightInj], d[kPmDraws], d[kPmDepth], d[kGmDraws]);
   const int parts = g_partsNow.load();
-  auto st = [parts](int bit, unsigned long long work) { return !(parts & bit) ? "off" : work ? "on" : "idle"; };
   char faults[320] = {};
   if (d[kFaults]) snprintf(faults, sizeof(faults), " lastfault=0x%08X", static_cast<unsigned>(dr::g_faultCode.load()));
+  char perPart[128];
+  snprintf(perPart, sizeof(perPart), " lightinj=%llu vapourdraws=%llu vapourdepth=%llu glassdraws=%llu", d[kLightInj], d[kPmDraws],
+           d[kPmDepth], d[kGmDraws]);
+  strncat_s(faults, perPart, _TRUNCATE);
   if (dr::g_dead.load()) strncat_s(faults, "; repair off: ", _TRUNCATE), strncat_s(faults, dr::g_why, _TRUNCATE);
   if (dr::g_injDead.load()) strncat_s(faults, "; injection off: ", _TRUNCATE), strncat_s(faults, dr::g_injWhy.load(), _TRUNCATE);
   Log("dlss repair: summary (%s): edge trails %s, light motion %s, vapour and smoke %s, cockpit glass %s; applied=%llu "
       "skipped=%llu injected=%llu masks=%llu/%llu inplace=%llu copy=%llu toned=%llu tonemissed=%llu attached=%llu "
       "unknown=%llu world=%llu freed=%llu faults=%llu%s",
-      why, st(1, d[kApplied]), st(2, d[kInjected]), st(4, d[kInjected]), st(8, d[kInjected]), d[kApplied], d[kSkipped],
-      d[kInjected], d[kMatched], d[kUnmatched], d[kInPlace], d[kCopy], d[kToned], d[kMissed], d[kAtt], d[kUnk], d[kWorld],
-      d[kFreed], d[kFaults], faults);
+      why, SummaryState(parts, 1, w.edge), SummaryState(parts, 2, w.lights), SummaryState(parts, 4, w.vapour),
+      SummaryState(parts, 8, w.glass), d[kApplied], d[kSkipped], d[kInjected], d[kMatched], d[kUnmatched], d[kInPlace], d[kCopy],
+      d[kToned], d[kMissed], d[kAtt], d[kUnk], d[kWorld], d[kFreed], d[kFaults], faults);
 }
 void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = false, bool release = false,
           int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{}) {

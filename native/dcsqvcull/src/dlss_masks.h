@@ -146,6 +146,14 @@ inline bool IsMissileFlame(const AlphaDrawSig& s) {
 inline bool IsComposeDraw(bool plainDraw, uint32_t count, const AlphaDrawSig& s) {
   return plainDraw && count <= 4 && !s.gs && !s.hs && (s.topology == kTopoTriList || s.topology == kTopoTriStrip);
 }
+// The replay kinds of fixation_depth.h (g_lmKind: which mask a draw of a transparent pass is drawn again into).
+constexpr int kRkNone = 0, kRkEmitter = 1, kRkPremult = 2, kRkAlpha = 3, kRkGlass = 4;
+// B1 (review 2026-12-01 PM): the alpha-effect mask (transmittance and the effect depth, kFxDepthPsSrc) is made, kept and
+// drawn into for the alpha effects alone (kinds 2 and 3). The cockpit glass (kind 4) has its own mask: never the alpha
+// effects' (its depth there gave the effects seen through the canopy the cockpit's motion; with the glass on and the
+// effects off the mask was made and released every frame).
+constexpr bool IsAlphaEffectKind(int kind) { return kind == kRkPremult || kind == kRkAlpha; }
+static_assert(kRkPremult == kBkPremult && kRkAlpha == kBkAlpha, "replay kinds 2 / 3 are the blend kinds");
 
 // The emitter mask's pixel shader (C4): coverage 1 and the effect's own depth (SV_Position.z, DCS's depth convention:
 // reversed Z, bigger = nearer), blended MAX so the nearest emitter of a pixel stays. Compiled by the worker
@@ -159,6 +167,11 @@ inline std::vector<uint8_t> g_lmPsBlob;  // written once by the worker before g_
 // far effects (z ~ 1e-6) as normal values, within 2^-6 relative (|log2| error < 0.03). 0 = no effect drawn there.
 // Compiled by the worker with kLmPsSrc (both before g_lmPsReady; empty when it does not compile: no depth, the
 // injection then treats the effects as before).
+// Known limit (B5, review 2026-12-01 PM): the shader writes the depth of every texel the effect's geometry covers, its
+// transparent quad edges included (DCS's own pixel shader is not run, so nothing clips on the texture's alpha). The depth
+// channel thus reaches a little beyond the visible effect; the injection uses it only where the transmittance (DCS's own
+// alpha, the first replay) marks the texel as an effect at least EdgeRepairParticles opaque, so the wider depth only
+// changes which neighbour such a texel picks, never which texels are injected.
 inline const char kFxDepthPsSrc[] =
     "float4 main(float4 pos : SV_Position) : SV_Target { return float4(0.0, 0.0, pos.z * 32768.0, 0.0); }\n";
 inline std::vector<uint8_t> g_fxDepthPsBlob;

@@ -112,7 +112,7 @@ struct Config {
   int dlssEdgeRepairGlass = 0;           // [DLSS] EdgeRepairGlass (percent transmittance step 0..100, 0 off): cockpit glass edges take the cockpit's motion (needs EdgeRepairInject > 0 and EdgeRepairLightMask; runs without EdgeRepair)
   int dlssEdgeRepairParticles = 0;       // [DLSS] EdgeRepairParticles (percent opacity 0..100, 0 off): alpha effects take their object's motion (needs EdgeRepairInject > 0 and EdgeRepairLightMask; runs without EdgeRepair)
   int dlssEdgeRepairInjectReach = 64;    // [DLSS] EdgeRepairInjectReach (8..256 render px along the emitter mask to the object it sits on)
-  int dlssEdgeRepairInject = 300;        // [DLSS] EdgeRepairInject (percent, 0 = off: emitters take their object's motion before DLSS)
+  int dlssEdgeRepairInject = 300;        // [DLSS] EdgeRepairInject (0 = off: no injection before DLSS; else the brightness fallback's ratio, percent 110..2000, for a view without the exact emitter mask)
   int dlssEdgeRepairLightMotion = -1;    // [DLSS] EdgeRepairLightMotion (0 off, 1 on, -1 = as EdgeRepair: lights and afterburner flames take their object's motion before DLSS; needs EdgeRepairInject > 0)
   int dlssReleaseAfterEvals = 300;       // [DLSS] ReleaseAfterEvals (R132: N evaluations of each newest-set handle before a release; 100..1000000)
   bool cascadeCache = false;             // [Shadows] CascadeCache (cascade_cache.h, R33: PROTOTYPE far-cascade static depth cache; 0 = off, nothing installed)

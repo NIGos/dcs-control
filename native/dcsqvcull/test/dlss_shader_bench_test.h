@@ -15,6 +15,9 @@
 //      .y) lies far behind the nearer object keeps DCS's vector; masks of another frame (frame id) are not used. The
 //      masks are made as fixation_depth.h makes them (fixdepth::EnsureMaskTarget: R16G16_FLOAT, R11G11B10_FLOAT). C5: an
 //      effect of an unknown kind takes the nearer object at its own depth (the mask's .z), and without a depth keeps DCS's.
+//   4b. B1 (review 2026-12-01 PM): the mask replays themselves (fixation_depth.h): the cockpit glass drawn over a vapour
+//      texel changes neither the vapour's depth nor its transmittance in the alpha-effect mask; the glass alone (effects
+//      off) makes no alpha-effect mask.
 //   5. The light clamp's emitter gate with the repair alone: an emitter age starts on a lit light only, not on glazing in
 //      the mask (C2); the clamp acts at the light only, also in a frame whose mask was missed (B2), everywhere without it.
 // QV_DLSS_BENCH_ONLY=1: only these.
@@ -466,7 +469,7 @@ struct Masks {
   ID3D11ShaderResourceView *lsrv = nullptr, *psrv = nullptr;
   bool Make() {
     return fixdepth::EnsureMaskTarget(g_rig.dev, g_rig.c, lt, lrtv, lsrv, kW, kH, 0.f, DXGI_FORMAT_R16G16_FLOAT) &&
-           fixdepth::EnsureMaskTarget(g_rig.dev, g_rig.c, pt, prtv, psrv, kW, kH, 1.f,
+           fixdepth::EnsureMaskTarget(g_rig.dev, g_rig.c, pt, prtv, psrv, kW, kH, fixdepth::kPartMaskClear,
                                       static_cast<DXGI_FORMAT>(dmask::kPartMaskFormat));
   }
   void Free() { Rel(lsrv), Rel(lrtv), Rel(lt), Rel(psrv), Rel(prtv), Rel(pt); }
@@ -640,6 +643,159 @@ void Injection() {
   mk.Free(), mkFar.Free(), mkFx.Free();
 }
 
+// ---- B1 (review 2026-12-01 PM): the replays themselves (fixation_depth.h LightMaskDraw / LightReplayBegin / End) -------
+// DCS's draws issued on WARP as FD_DRAW_BODY issues them (its draw, then the replays): a vapour quad of an unknown kind
+// (premultiplied, no GS / HS: the green channel, 80 % opaque) at reversed Z 0.01 in TransparentPass, then the cockpit
+// glass (ONE / SRC1_COLOR, transmittance 0.5) at Z 0.9 over part of it in TransparentCockpitPass. The vapour's texel under
+// the glass must keep the vapour's own depth and transmittance in the alpha-effect mask (the glass is recorded in its
+// own mask only); with the effects off and the glass on, no alpha-effect mask is made at all.
+float SmallFloatValue(uint32_t bits, int mb) {  // an unsigned small float (5-bit exponent, bias 15) of `mb` mantissa bits
+  const uint32_t e = bits >> mb, m = bits & ((1u << mb) - 1u);
+  if (!e) return std::ldexp(static_cast<float>(m) / static_cast<float>(1u << mb), -14);
+  return std::ldexp(1.f + static_cast<float>(m) / static_cast<float>(1u << mb), static_cast<int>(e) - 15);
+}
+void STDMETHODCALLTYPE BenchOmSet(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d) {
+  c->OMSetRenderTargets(n, r, d);
+}
+void ReplayGlassOverVapour() {
+  ID3D11Device* dev = g_rig.dev;
+  ID3D11DeviceContext* c = g_rig.c;
+  // A quad [x0, x1) x [y0, y1) in render pixels at reversed Z z (VS b0), 6 vertices: not a compose (IsComposeDraw).
+  static const char kVs[] =
+      "cbuffer R : register(b0) { float4 rect; float4 zz; };\n"
+      "float4 main(uint id : SV_VertexID) : SV_Position {\n"
+      "  const float2 c[6] = {float2(0,0), float2(1,0), float2(0,1), float2(1,0), float2(1,1), float2(0,1)};\n"
+      "  float2 p = lerp(rect.xy, rect.zw, c[id]) / float2(64.0, 64.0);\n"
+      "  return float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, zz.x, 1.0); }\n";
+  static const char kVapourPs[] = "float4 main(float4 p : SV_Position) : SV_Target { return float4(0.5, 0.5, 0.5, 0.2); }\n";
+  static const char kGlassPs[] =
+      "struct O { float4 c : SV_Target0; float4 t : SV_Target1; };\n"
+      "O main(float4 p : SV_Position) { O o; o.c = float4(0.1, 0.1, 0.1, 0.5); o.t = float4(0.5, 0.5, 0.5, 0.5); return o; }\n";
+  ID3DBlob *vsB = nullptr, *vpB = nullptr, *gpB = nullptr;
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11PixelShader *vapPs = nullptr, *glassPs = nullptr;
+  ID3D11Buffer* cb = nullptr;
+  ID3D11BlendState *vapBs = nullptr, *glassBs = nullptr;
+  ID3D11RasterizerState* rs = nullptr;
+  ID3D11Texture2D* rt = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  bool ok = dlsspartstest::injwarp::Compile(kVs, sizeof(kVs) - 1, "vs_5_0", &vsB) &&
+            dlsspartstest::injwarp::Compile(kVapourPs, sizeof(kVapourPs) - 1, "ps_5_0", &vpB) &&
+            dlsspartstest::injwarp::Compile(kGlassPs, sizeof(kGlassPs) - 1, "ps_5_0", &gpB);
+  ok = ok && SUCCEEDED(dev->CreateVertexShader(vsB->GetBufferPointer(), vsB->GetBufferSize(), nullptr, &vs)) &&
+       SUCCEEDED(dev->CreatePixelShader(vpB->GetBufferPointer(), vpB->GetBufferSize(), nullptr, &vapPs)) &&
+       SUCCEEDED(dev->CreatePixelShader(gpB->GetBufferPointer(), gpB->GetBufferSize(), nullptr, &glassPs));
+  if (ok) {
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 32, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_BLEND_DESC b{};
+    D3D11_RENDER_TARGET_BLEND_DESC& t = b.RenderTarget[0];
+    t.BlendEnable = TRUE, t.BlendOp = t.BlendOpAlpha = D3D11_BLEND_OP_ADD, t.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    t.SrcBlend = D3D11_BLEND_ONE, t.DestBlend = D3D11_BLEND_SRC_ALPHA, t.SrcBlendAlpha = D3D11_BLEND_ZERO,
+    t.DestBlendAlpha = D3D11_BLEND_SRC_ALPHA;  // ParticleSystem2's premultiplied blend
+    D3D11_BLEND_DESC g = b;
+    g.RenderTarget[0].DestBlend = D3D11_BLEND_SRC1_COLOR, g.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE,
+    g.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;  // glass_material.fx's enableGlassAlphaBlend
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID, rd.CullMode = D3D11_CULL_NONE, rd.DepthClipEnable = TRUE;
+    rt = MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, kW, kH, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+    ok = rt && SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &cb)) && SUCCEEDED(dev->CreateBlendState(&b, &vapBs)) &&
+         SUCCEEDED(dev->CreateBlendState(&g, &glassBs)) && SUCCEEDED(dev->CreateRasterizerState(&rd, &rs)) &&
+         SUCCEEDED(dev->CreateRenderTargetView(rt, nullptr, &rtv));
+  }
+  Rel(vsB), Rel(vpB), Rel(gpB);
+  if (!ok) {
+    Check(false, "DLSS bench B1: the replay scene's shaders and states (WARP)");
+  } else {
+    namespace fd = fixdepth;
+    // Fixation depth's render-thread state as a transparent pass of HMD view 0 sets it (restored afterwards).
+    ID3D11Device* const dev0 = fd::g_s.dev;
+    ID3D11DeviceContext* const ctx0 = fd::g_s.ctx;
+    const uint64_t frame0 = fd::g_s.frame;
+    const fd::OmFn om0 = fd::g_omOrig;
+    const bool fxOn0 = dmask::g_fxOn.load();
+    fd::g_s.dev = dev, fd::g_s.ctx = c, fd::g_s.frame = 77;
+    fd::g_omOrig = &BenchOmSet;
+    fd::g_lmView = 0, fd::g_lmBroken = false, fd::g_lmDecal = false;
+    dmask::g_lmOn = true, dmask::g_emOn = false, dmask::g_fxOn = true;
+    const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kW), static_cast<float>(kH), 0.f, 1.f};
+    c->RSSetViewports(1, &vp);
+    c->RSSetState(rs);
+    c->IASetInputLayout(nullptr);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->VSSetShader(vs, nullptr, 0);
+    c->VSSetConstantBuffers(0, 1, &cb);
+    c->OMSetRenderTargets(1, &rtv, nullptr);
+    // DCS's draw, then the replays exactly as FD_DRAW_BODY issues them.
+    auto draw = [&](bool cockpit, ID3D11BlendState* bs, ID3D11PixelShader* ps, float x0, float y0, float x1, float y1, float z) {
+      if (fd::g_lmCockpit != cockpit) fd::LightTargetDrop();  // a pass boundary
+      fd::g_lmCockpit = cockpit;
+      const float r[8] = {x0, y0, x1, y1, z, 0.f, 0.f, 0.f};
+      c->UpdateSubresource(cb, 0, nullptr, r, 0, 0);
+      c->OMSetBlendState(bs, nullptr, 0xffffffffu);
+      c->PSSetShader(ps, nullptr, 0);
+      fd::LightMaskDraw(fd::fdexport::kDkDraw, 6);
+      c->Draw(6, 0);
+      if (fd::g_lmReplay && fd::LightReplayBegin()) {
+        c->Draw(6, 0);
+        fd::LightReplayEnd();
+        if (fd::g_lmDepthNext && fd::LightReplayBegin()) {
+          c->Draw(6, 0);
+          fd::LightReplayEnd();
+        }
+      }
+      fd::g_lmReplay = false, fd::g_lmDepthNext = false;
+    };
+    constexpr float kVapZ = 0.01f, kGlassZ = 0.9f;
+    constexpr int kInX = 30, kInY = 30, kOutX = 12, kOutY = 30;  // vapour under the glass / vapour outside it
+    // 1. Effects and glass on: the vapour [8, 48) x [8, 48), the glass [24, 56) x [24, 56) over part of it.
+    dmask::g_pmThr = 25, dmask::g_glThr = 25;
+    draw(false, vapBs, vapPs, 8.f, 8.f, 48.f, 48.f, kVapZ);
+    const uint64_t gm0 = dmask::g_gmDraws.load();
+    draw(true, glassBs, glassPs, 24.f, 24.f, 56.f, 56.f, kGlassZ);
+    const bool glassReplayed = dmask::g_gmDraws.load() == gm0 + 1;
+    std::vector<uint32_t> pm;
+    std::vector<uint8_t> gm;
+    if (fd::g_pmTex[0]) pm = ReadTex<uint32_t>(fd::g_pmTex[0], kW, kH, 1);
+    if (fd::g_gmTex[0]) gm = ReadTex<uint8_t>(fd::g_gmTex[0], kW, kH, 1);
+    auto texel = [&](int x, int y, float* tx, float* ty, float* z) {
+      const uint32_t b = pm[static_cast<size_t>(y) * kW + x];
+      *tx = SmallFloatValue(b & 2047u, 6), *ty = SmallFloatValue((b >> 11) & 2047u, 6);
+      *z = SmallFloatValue(b >> 22, 5) / 32768.f;
+    };
+    float inX = 0, inY = 0, inZ = 0, outX = 0, outY = 0, outZ = 0;
+    if (!pm.empty()) texel(kInX, kInY, &inX, &inY, &inZ), texel(kOutX, kOutY, &outX, &outY, &outZ);
+    printf("  DLSS bench B1 replays: vapour under the glass: transmittance %.3f / %.3f, depth %.5f; outside: %.3f / %.3f, depth "
+           "%.5f; glass mask there %d / 255, glass replayed %d\n",
+           inX, inY, inZ, outX, outY, outZ, gm.empty() ? -1 : gm[kInY * kW + kInX], glassReplayed);
+    Check(!pm.empty() && std::fabs(outY - 0.2f) < 0.01f && std::fabs(outZ / kVapZ - 1.f) < 0.03f,
+          "DLSS bench B1: the vapour's replays write its transmittance (green 0.2) and its own depth into the alpha-effect mask");
+    Check(!pm.empty() && std::fabs(inY - 0.2f) < 0.01f && inX == 1.f && std::fabs(inZ / kVapZ - 1.f) < 0.03f,
+          "DLSS bench B1: the cockpit glass over a vapour texel changes neither its depth nor its transmittance in the "
+          "alpha-effect mask");
+    Check(glassReplayed && !gm.empty() && std::abs(static_cast<int>(gm[kInY * kW + kInX]) - 128) <= 1 &&
+              gm[kOutY * kW + kOutX] == 255,
+          "DLSS bench B1: the glass is recorded in its own mask (transmittance 0.5 under it, 1 beside it)");
+    // 2. Effects off, glass on: the glass alone never makes an alpha-effect mask.
+    fd::LightMaskRelease();
+    fd::LightTargetDrop();
+    dmask::g_pmThr = 0;
+    draw(true, glassBs, glassPs, 24.f, 24.f, 56.f, 56.f, kGlassZ);
+    const bool noPm = !fd::g_pmTex[0] && !fd::g_pmTex[1] && !fd::g_pmTex[2] && !fd::g_pmTex[3];
+    Check(noPm && fd::g_gmTex[0] != nullptr, "DLSS bench B1: glass on, effects off -> the glass mask only, no alpha-effect mask");
+    // Everything back: the masks released (under their lock), the replay target dropped, the globals restored.
+    c->ClearState();
+    fd::LightMaskRelease();
+    fd::LightTargetDrop();
+    fd::g_lmCockpit = false, fd::g_lmView = -1;
+    fd::g_s.dev = dev0, fd::g_s.ctx = ctx0, fd::g_s.frame = frame0;
+    fd::g_omOrig = om0;
+    dmask::g_fxOn = fxOn0;
+    for (dmask::LightMask& lm : dmask::g_lm) lm = dmask::LightMask{};
+  }
+  Rel(rtv), Rel(rt), Rel(rs), Rel(glassBs), Rel(vapBs), Rel(cb), Rel(glassPs), Rel(vapPs), Rel(vs);
+}
+
 // ---- the light clamp's emitter gate (A3 / B2 / C2, 2026-12-01) ------------------------------------------------------
 // The repair alone (lights not injected), static camera, DLSS's output bright everywhere (20: above every cap but the
 // emitter's). The emitter mask (made as fixation_depth.h makes it) covers a lit navigation light at (kGlX, kGlY) and a
@@ -742,6 +898,7 @@ void Run() {
     MovingBox();
     SubPixelLine();
     Injection();
+    ReplayGlassOverVapour();
     EmitterGate();
     Check(!drep::g_dead.load() && !drep::g_injDead.load(), "DLSS bench: no pass stopped itself during the bench");
   }

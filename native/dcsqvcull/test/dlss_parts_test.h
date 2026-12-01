@@ -158,13 +158,50 @@ void AfterFlag32() {
 }
 
 void InjectFlagsCheck() {
-  Check(drep::InjectFlags(false, false, false, true, false) == (16u | 256u | 64u),
-        "DLSS Before: particles only -> brightness fallback 16, no lights 256, alpha effects 64");
+  // D1 (review 2026-12-01 PM): only the combinations Before can make (the alpha-effect and glass masks come with the
+  // emitter mask: FindLightMask), and no flag 16 (dead: it was set whenever 32 was not).
+  Check(drep::InjectFlags(false, true, false, true, false) == (32u | 256u | 64u),
+        "DLSS Before: particles only (lights off) -> the emitter mask 32, no lights 256, alpha effects 64");
   Check(drep::InjectFlags(false, true, false, false, true) == (32u | 256u | 128u),
         "DLSS Before: glass only with the emitter mask -> 32, no lights 256, glass 128");
   Check(drep::InjectFlags(true, true, true, true, true) == (8u | 32u | 64u | 128u),
         "DLSS Before: lights with every mask -> 8, 32, 64, 128 and no 256");
-  Check(drep::InjectFlags(false, false, true, false, false) == 16u, "DLSS Before: lights without a mask -> 16 only");
+  Check(drep::InjectFlags(false, false, true, false, false) == 0u && drep::InjectFlags(true, false, true, false, false) == 8u,
+        "DLSS Before: lights without a mask -> the brightness fallback, no mask flag (8 only for depth not inverted)");
+  bool no16 = true;
+  for (int m = 0; m < 32; ++m) no16 = no16 && !(drep::InjectFlags(m & 1, m & 2, m & 4, m & 8, m & 16) & 16u);
+  Check(no16, "DLSS Before D1: flag 16 is never set");
+  // D2: EdgeRepairInject: 0 off, else the brightness fallback's ratio clamped to 110..2000 (config loader and Before).
+  Check(drep::InjectKey(0) == 0 && drep::InjectKey(-5) == 0 && drep::InjectKey(1) == 110 && drep::InjectKey(50) == 110 &&
+            drep::InjectKey(300) == 300 && drep::InjectKey(2000) == 2000 && drep::InjectKey(5000) == 2000,
+        "DLSS Before D2: EdgeRepairInject -> {0} or 110..2000 (default 300 unchanged)");
+}
+
+// B1 (review 2026-12-01 PM): the alpha-effect mask is for replay kinds 2 and 3 only; the glass (4) never makes, keeps or
+// draws into it.
+void ReplayKindCheck() {
+  Check(::dmask::IsAlphaEffectKind(::dmask::kRkPremult) && ::dmask::IsAlphaEffectKind(::dmask::kRkAlpha),
+        "DLSS masks B1: premultiplied and plain alpha effects (kinds 2, 3) use the alpha-effect mask");
+  Check(!::dmask::IsAlphaEffectKind(::dmask::kRkNone) && !::dmask::IsAlphaEffectKind(::dmask::kRkEmitter) &&
+            !::dmask::IsAlphaEffectKind(::dmask::kRkGlass) && !::dmask::IsAlphaEffectKind(::dmask::kBkOver) &&
+            !::dmask::IsAlphaEffectKind(-1),
+        "DLSS masks B1: the cockpit glass (kind 4), emitters (1), 'over' (5) and none never use the alpha-effect mask");
+}
+
+// B6 (review 2026-12-01 PM): the summary's part states from each part's own work.
+void SummaryWorkCheck() {
+  using dlssv::SummaryState;
+  using dlssv::SummaryWorkOf;
+  const dlssv::SummaryWork glassOnly = SummaryWorkOf(0, 0, 0, 0, 12);  // injections ran for the glass alone
+  Check(!glassOnly.edge && !glassOnly.lights && !glassOnly.vapour && glassOnly.glass,
+        "DLSS summary B6: glass replays alone -> only the glass worked (not the lights nor the vapour)");
+  const dlssv::SummaryWork lights = SummaryWorkOf(5, 7, 0, 0, 0);
+  Check(lights.edge && lights.lights && !lights.vapour && !lights.glass, "DLSS summary B6: light injections -> light motion only");
+  Check(SummaryWorkOf(0, 0, 0, 3, 0).vapour && SummaryWorkOf(0, 0, 4, 0, 0).vapour,
+        "DLSS summary B6: vapour by its transmittance or its depth replays");
+  Check(strcmp(SummaryState(0, 4, true), "off") == 0 && strcmp(SummaryState(4, 4, false), "idle") == 0 &&
+            strcmp(SummaryState(4 | 8, 4, true), "on") == 0,
+        "DLSS summary B6: off without the part, idle on without work, on with work");
 }
 
 // The worker stores the new states before the release request, so the render thread (clears the request, then reads
@@ -457,12 +494,13 @@ bool Make(Rig& r) {
   td.Usage = D3D11_USAGE_STAGING, td.BindFlags = 0, td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   return SUCCEEDED(r.dev->CreateTexture2D(&td, nullptr, &r.rb));
 }
-// The injected motion of the scene (flags as Before sets them with every mask), out[2 * (y * kW + x)].
-std::vector<float> Run(Rig& r, const Scene& sc, uint32_t reach = drep::InjectReach(64, drep::kReachRefWidth)) {
+// The injected motion of the scene (flags as Before sets them, by default with every mask), out[2 * (y * kW + x)].
+std::vector<float> Run(Rig& r, const Scene& sc, uint32_t reach = drep::InjectReach(64, drep::kReachRefWidth),
+                       uint32_t flags = drep::InjectFlags(false, true, true, true, true), float injRatio = 3.f) {
   drep::Params p{};
   p.size[0] = kW, p.size[1] = kH;
-  p.flags = drep::InjectFlags(false, true, true, true, true);
-  p.zRatio = 1.5f, p.injRatio = 3.f, p.reach = reach, p.partThr = 25, p.glassThr = 10;
+  p.flags = flags;
+  p.zRatio = 1.5f, p.injRatio = injRatio, p.reach = reach, p.partThr = 25, p.glassThr = 10;
   r.ctx->UpdateSubresource(r.cb, 0, nullptr, &p, 0, 0);
   ID3D11ShaderResourceView* s[6] = {Tex(r.dev, DXGI_FORMAT_R32G32B32A32_FLOAT, sc.col.data(), 4),
                                     Tex(r.dev, DXGI_FORMAT_R32_FLOAT, sc.z.data(), 1),
@@ -590,6 +628,29 @@ void InjectWarp() {
     o = Run(r, sc);
     Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: a neighbour outside the log2 0.5 window and not 1.5x nearer is refused");
   }
+  {  // D1 / D2 (review 2026-12-01 PM): the exact mask's lit test is a fixed 1.5x; EdgeRepairInject tunes the fallback only.
+    Scene sc;
+    const UINT p = 20;
+    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 0.2f;  // 2x its ring (0.1)
+    sc.light[2 * sc.I(p, y)] = 1.f, sc.light[2 * sc.I(p, y) + 1] = 0.f;
+    sc.Obj(p + 1, y, 0.5f, 3.f, 1.f);
+    const uint32_t exact = drep::InjectFlags(false, true, true, false, false), fallback = drep::InjectFlags(false, false, true, false, false);
+    const uint32_t r64 = drep::InjectReach(64, drep::kReachRefWidth);
+    Check(Is(Run(r, sc, r64, exact, 3.f), p, y, 3.f, 1.f) && Is(Run(r, sc, r64, exact, 20.f), p, y, 3.f, 1.f),
+          "DLSS injection D2: an exact-mask light 2x its ring is an emitter whatever EdgeRepairInject's ratio (3 or 20)");
+    Check(Is(Run(r, sc, r64, fallback, 3.f), p, y, 0.5f, 0.f),
+          "DLSS injection D2: the same light by the brightness fallback (ratio 3) is not bright enough: DCS's motion");
+    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;  // a point light
+    Check(Is(Run(r, sc, r64, fallback, 3.f), p, y, 3.f, 1.f),
+          "DLSS injection D1: the fallback (no mask, no flag) injects a bright point light");
+    // Ring samples at 5.5: above half the light (5), the ring's mean still below a third of it (the ratio holds).
+    for (int dx : {-3, 3})  // two ring samples that bright: still a strip
+      for (int c = 0; c < 3; ++c) sc.col[4 * sc.I(p + dx, y) + c] = 5.5f;
+    const bool strip = Is(Run(r, sc, r64, fallback, 3.f), p, y, 3.f, 1.f);
+    for (int c = 0; c < 3; ++c) sc.col[4 * sc.I(p, y - 3) + c] = 5.5f;  // a third: an area (the sky behind a frame)
+    const bool area = Is(Run(r, sc, r64, fallback, 3.f), p, y, 0.5f, 0.f);
+    Check(strip && area, "DLSS injection D1: the fallback's point test is unconditional (2 bright ring samples inject, 3 keep DCS's)");
+  }
   {  // C3: the canopy frame at x <= 17 (z 0.5, not glass); glass from x 18 on; a formation aircraft through it at x 21.
     Scene sc;
     for (UINT yy = 0; yy < kH; ++yy)
@@ -613,6 +674,8 @@ void Run() {
   KillSwitchKeepsLmCfg();
   AfterFlag32();
   InjectFlagsCheck();
+  ReplayKindCheck();
+  SummaryWorkCheck();
   ReleaseOrder();
   AlphaClassCheck();
   BlendKindCheck();

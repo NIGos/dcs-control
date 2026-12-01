@@ -79,24 +79,44 @@ void IdleTickFrees() {
 // ---- A2: the signal ------------------------------------------------------------------------------------------------
 void Dlss5Signal() {
   using drep::Dlss5Output;
-  Check(Dlss5Output(true, 1u | 8u, 100, false, 0) && Dlss5Output(true, 1u | 8u, 100, false, 1),
-        "DLSS 5 signal: NR on, attached, fresh, no quad focus -> every view");
-  Check(!Dlss5Output(false, 1u | 8u, 0, true, 2), "DLSS 5 signal: no status block -> never (the plain repair)");
-  Check(!Dlss5Output(true, 8u, 0, true, 2) && !Dlss5Output(true, 1u, 0, true, 2),
+  constexpr uint32_t kEv = 180;  // DLSS-NR evaluations per second (two views at 90 Hz)
+  Check(Dlss5Output(true, 1u | 8u, kEv, 100, false, 0) && Dlss5Output(true, 1u | 8u, kEv, 100, false, 1),
+        "DLSS 5 signal: NR on, attached, evaluating, fresh, no quad focus -> every view");
+  Check(!Dlss5Output(false, 1u | 8u, kEv, 0, true, 2), "DLSS 5 signal: no status block -> never (the plain repair)");
+  Check(!Dlss5Output(true, 8u, kEv, 0, true, 2) && !Dlss5Output(true, 1u, kEv, 0, true, 2),
         "DLSS 5 signal: NR off (the DLSS 5 key) or Cheeky not attached -> the plain repair");
-  Check(!Dlss5Output(true, 1u | 8u, 2500, true, 2), "DLSS 5 signal: a block not published for 2.5 s -> the plain repair");
-  Check(Dlss5Output(true, 1u | 2u | 8u, 0, true, 1) && Dlss5Output(true, 1u | 2u | 8u, 0, false, 2) &&
-            Dlss5Output(true, 1u | 2u | 8u, 0, false, 0) && !Dlss5Output(true, 1u | 2u | 8u, 0, false, 1),
-        "DLSS 5 signal: quad focus -> a stand-in, a focus or an unknown view; never a periphery view");
-  drep::CheekyStatusHead h{drep::kCheekyStatusMagic, 1u, 128u, 2u, GetTickCount64(), GetCurrentProcessId(), 1u | 8u};
-  uint32_t fl = 0;
+  Check(!Dlss5Output(true, 1u | 8u, kEv, 2500, true, 2), "DLSS 5 signal: a block not published for 2.5 s -> the plain repair");
+  // B3 (review 2026-12-01 PM): NR on but not evaluating (failing, no NGX feature yet) -> the plain repair, every class.
+  Check(!Dlss5Output(true, 1u | 8u, 0, 0, false, 0) && !Dlss5Output(true, 1u | 8u, 0, 0, true, 2) &&
+            !Dlss5Output(true, 1u | 2u | 8u, 0, 0, true, 2),
+        "DLSS 5 signal B3: NR on with 0 evaluations per second -> the plain repair");
+  // B3: quad focus -> a stand-in or a known focus view only; never a periphery view nor a view of no known class.
+  Check(Dlss5Output(true, 1u | 2u | 8u, kEv, 0, true, 1) && Dlss5Output(true, 1u | 2u | 8u, kEv, 0, true, 0) &&
+            Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 2) && !Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 1) &&
+            !Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 0),
+        "DLSS 5 signal B3: quad focus -> a stand-in or a focus view; never a periphery or an unknown view");
+  drep::CheekyStatusHead h{drep::kCheekyStatusMagic, 1u, 128u, 2u, GetTickCount64(), GetCurrentProcessId(), 1u | 8u, 0u, kEv};
+  uint32_t fl = 0, ev = 0;
   uint64_t age = 99;
   drep::g_testCheeky = &h;
-  const bool ok = drep::ReadCheekyStatus(&fl, &age);
+  const bool ok = drep::ReadCheekyStatus(&fl, &ev, &age);
   h.version = 2;
-  const bool badVersion = drep::ReadCheekyStatus(&fl, &age);
+  const bool badVersion = drep::ReadCheekyStatus(&fl, &ev, &age);
   drep::g_testCheeky = nullptr;
-  Check(ok && fl == 9u && age < 1000 && !badVersion, "DLSS 5 signal: the status block's flags and age read; another version refused");
+  Check(ok && fl == 9u && ev == kEv && age < 1000 && !badVersion,
+        "DLSS 5 signal: the status block's flags, NR evaluations per second (offset 36) and age read; another version refused");
+  // B2: the state logged per view class: quad focus alternating periphery (plain) and focus (toned) every frame logs
+  // the focus once (the first plain state is not news), and a later change of either class once more.
+  int logged[3] = {-1, -1, -1}, lines = 0;
+  for (int f = 0; f < 100; ++f) {
+    lines += drep::Dlss5LogChange(logged, drep::Dlss5LogClass(false, 1), 0);
+    lines += drep::Dlss5LogChange(logged, drep::Dlss5LogClass(true, 0), 2);  // the focus as Cheeky's stand-in
+    lines += drep::Dlss5LogChange(logged, drep::Dlss5LogClass(false, 2), 2);
+  }
+  const int steady = lines;
+  for (int f = 0; f < 50; ++f) lines += drep::Dlss5LogChange(logged, drep::Dlss5LogClass(false, 2), 0);  // the DLSS 5 key off
+  Check(steady == 1 && lines == 2,
+        "DLSS 5 B2: per-class state: quad focus flips every frame log once, a real change once more (no per-frame lines)");
 }
 
 // ---- A2: the colour transfer on WARP ---------------------------------------------------------------------------------
@@ -278,7 +298,7 @@ void ToneWarp() {
   for (const bool copy : {false, true}) {
     drep::g_testForceCopy = copy;  // DLSS's output read in place (WARP can), then through the copy
     const std::string m = copy ? " [over a copy]" : " [in place]";
-    drep::CheekyStatusHead on{drep::kCheekyStatusMagic, 1u, 128u, 2u, GetTickCount64(), GetCurrentProcessId(), 1u | 8u};
+    drep::CheekyStatusHead on{drep::kCheekyStatusMagic, 1u, 128u, 2u, GetTickCount64(), GetCurrentProcessId(), 1u | 8u, 0u, 180u};
     drep::CheekyStatusHead keyOff = on;
     keyOff.flags = 8u;  // Cheeky attached, DLSS 5 key off
     // 1. The plain run (no DLSS 5 signal) over DLSS 5's image: its blend weights, and the bug the transfer fixes.

@@ -5224,11 +5224,14 @@ ID3D11Texture2D* g_gmTex[4] = {};
 ID3D11RenderTargetView* g_gmRtv[4] = {};
 ID3D11ShaderResourceView* g_gmSrv[4] = {};
 ID3D11BlendState* g_gmBlend = nullptr;
-// A per-view mask target of the given size and format, cleared to `clear` when (re)created (0: the emitter mask,
-// R16G16_FLOAT; 1: transmittance, R11G11B10_FLOAT for the alpha effects (their depth in blue, cleared to 0 by the
-// caller), R8_UNORM for the glass).
+// A per-view mask target of the given size and format, cleared to `clear` (per channel) whenever it is (re)created:
+// {0 0 0 0} the emitter mask (R16G16_FLOAT); {1 1 0 0} the alpha effects' (R11G11B10_FLOAT: transmittance 1 in red /
+// green, no effect depth in blue); {1 1 1 1} the glass's (R8_UNORM). B4 (review 2026-12-01 PM): the clear is made here, at
+// each creation, not by the caller comparing texture addresses (a texture recreated at the same address skipped it).
 bool EnsureMaskTarget(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D*& tex, ID3D11RenderTargetView*& rtv,
-                      ID3D11ShaderResourceView*& srv, UINT w, UINT h, float clear, DXGI_FORMAT fmt) {
+                      ID3D11ShaderResourceView*& srv, UINT w, UINT h, const float (&clear)[4], DXGI_FORMAT fmt,
+                      bool* created = nullptr) {
+  if (created) *created = false;
   D3D11_TEXTURE2D_DESC cd{};
   if (tex) tex->GetDesc(&cd);
   if (tex && rtv && srv && cd.Width == w && cd.Height == h && cd.Format == fmt) return true;
@@ -5247,10 +5250,18 @@ bool EnsureMaskTarget(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture
     if (tex) tex->Release(), tex = nullptr;
     return false;
   }
-  const float c[4] = {clear, clear, clear, clear};
-  ctx->ClearRenderTargetView(rtv, c);
+  ctx->ClearRenderTargetView(rtv, clear);
+  if (created) *created = true;
   return true;
 }
+// The same, one clear value for every channel.
+bool EnsureMaskTarget(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D*& tex, ID3D11RenderTargetView*& rtv,
+                      ID3D11ShaderResourceView*& srv, UINT w, UINT h, float clear, DXGI_FORMAT fmt, bool* created = nullptr) {
+  const float c[4] = {clear, clear, clear, clear};
+  return EnsureMaskTarget(dev, ctx, tex, rtv, srv, w, h, c, fmt, created);
+}
+// The alpha-effect mask's clear (also its per-frame clear, LightMaskBoundary): transmittance 1, no effect depth (C5).
+constexpr float kPartMaskClear[4] = {1.f, 1.f, 0.f, 0.f};
 // The replays' colour target (cost round 2026-12-01): DCS's RTV 0, its texture's description and the viewport origin,
 // resolved at a pass's first replay and kept to the pass's end (LightTargetDrop at its boundaries). The RTV is held
 // so its address cannot come back as another target inside the pass; res is identity only (the RTV keeps it).
@@ -5382,10 +5393,8 @@ void LightMaskBoundary(void* pass, bool begin, int k) {
   if (v < 0 || v > 3 || !s.ctx || g_lmBroken || !::dmask::g_lmOn.load(std::memory_order_relaxed)) return;
   if (g_lmFrame[v] != s.frame) {  // the view's first transparent pass of this frame: its mask starts empty
     g_lmFrame[v] = s.frame;
-    if (g_pmRtv[v] && ::dmask::PartMasksOn()) {  // B5: a part turned off is not cleared (released at a boundary)
-      const float clr[4] = {1.f, 1.f, 0.f, 0.f};  // transmittance 1 (nothing drawn), the effects' depth 0 (none: C5)
-      s.ctx->ClearRenderTargetView(g_pmRtv[v], clr);
-    }
+    if (g_pmRtv[v] && ::dmask::PartMasksOn())  // B5: a part turned off is not cleared (released at a boundary)
+      s.ctx->ClearRenderTargetView(g_pmRtv[v], kPartMaskClear);  // transmittance 1 (nothing drawn), no effect depth (C5)
     if (g_gmRtv[v] && ::dmask::GlassMasksOn()) {
       const float one[4] = {1.f, 1.f, 1.f, 1.f};
       s.ctx->ClearRenderTargetView(g_gmRtv[v], one);
@@ -5664,8 +5673,9 @@ bool LightReplayBegin() {
       lm.srv = g_lmSrv[v];
       lm.vx = tg.vx, lm.vy = tg.vy;
     }
-    // [DLSS] EdgeRepairParticles: the transmittance mask, same size (created at the view's first alpha effect).
-    if (ok && g_lmKind >= 2) {
+    // [DLSS] EdgeRepairParticles: the transmittance mask, same size (created at the view's first alpha effect). B1: the
+    // alpha effects only (kinds 2 and 3), never the glass (kind 4, its own mask below).
+    if (ok && ::dmask::IsAlphaEffectKind(g_lmKind)) {
       if (!g_pmBlend[0] || !g_pmBlend[1] || !g_pmBlend[2] || !g_pmBlend[3]) {
         for (int i = 0; i < 4; ++i) {
           if (g_pmBlend[i]) continue;
@@ -5697,22 +5707,18 @@ bool LightReplayBegin() {
           if (FAILED(s.dev->CreateBlendState(&bd, &g_fxDepthBlend))) g_fxDepthOff = true;
         }
       }
-      // R11G11B10_FLOAT (C5; R8G8_UNORM before): transmittance red / green, the effects' depth blue, cleared 1 1 0.
-      ID3D11Texture2D* const pmOld = g_pmTex[v];
-      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_pmTex[v], g_pmRtv[v], g_pmSrv[v], td.Width, td.Height, 1.f,
+      // R11G11B10_FLOAT (C5; R8G8_UNORM before): transmittance red / green, the effects' depth blue, cleared 1 1 0 at
+      // every creation (B4: by EnsureMaskTarget itself, also when the new texture has the old one's address).
+      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_pmTex[v], g_pmRtv[v], g_pmSrv[v], td.Width, td.Height, kPartMaskClear,
                                   static_cast<DXGI_FORMAT>(::dmask::kPartMaskFormat))) {
         ok = false;
         LmMaskTexFailLog("alpha-effect", td.Width, td.Height);
-      }
-      if (ok && g_pmTex[v] != pmOld) {  // just made (EnsureMaskTarget cleared every channel to 1): no depth yet
-        const float clr[4] = {1.f, 1.f, 0.f, 0.f};
-        s.ctx->ClearRenderTargetView(g_pmRtv[v], clr);
       }
       lm.psrv = ok ? g_pmSrv[v] : nullptr;
       g_lmDepthNext = ok && !g_fxDepthOff && g_fxDepthPs && g_fxDepthBlend;
     }
     // [DLSS] EdgeRepairGlass: the cockpit glass's transmittance, same size.
-    if (ok && g_lmKind == 4) {
+    if (ok && g_lmKind == ::dmask::kRkGlass) {
       if (!g_gmBlend) {
         D3D11_BLEND_DESC bd{};
         D3D11_RENDER_TARGET_BLEND_DESC& t = bd.RenderTarget[0];
@@ -5739,7 +5745,7 @@ bool LightReplayBegin() {
   }
   s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
   s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
-  if (g_lmKind == 4) {
+  if (g_lmKind == ::dmask::kRkGlass) {
     // The cockpit glass: DCS's own pixel shader again (its second output is the glass's transmittance colour).
     ID3D11RenderTargetView* mine = g_gmRtv[v];
     g_lmBound = true;
@@ -5748,7 +5754,7 @@ bool LightReplayBegin() {
     ::dmask::g_gmDraws.fetch_add(1, std::memory_order_relaxed);
     return true;
   }
-  if (g_lmKind >= 2) {
+  if (::dmask::IsAlphaEffectKind(g_lmKind)) {
     // An alpha effect: DCS's own pixel shader again (its alpha is the coverage), only the transmittance blend changes.
     ID3D11RenderTargetView* mine = g_pmRtv[v];
     g_lmBound = true;
