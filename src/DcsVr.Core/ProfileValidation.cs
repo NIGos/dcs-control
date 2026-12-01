@@ -52,7 +52,7 @@ public static class ProfileValidation
         try { return Path.GetPathRoot(path) is { Length: > 0 } root && new DriveInfo(root).DriveType == DriveType.Network; }
         catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { return false; }
     }
-    public static IReadOnlyList<ValidationIssue> Validate(VrProfile profile, InventorySnapshot? inventory = null)
+    public static IReadOnlyList<ValidationIssue> Validate(VrProfile profile, InventorySnapshot? inventory = null, bool checkRuntimeIdentity = true)
     {
         // The messages are English with numbers like the fields show them ("0.1", not an Italian Windows' "0,1").
         var culture = System.Globalization.CultureInfo.CurrentCulture;

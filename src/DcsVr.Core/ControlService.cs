@@ -1401,7 +1401,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var p = ProfileValidation.ResolveFeatures(loaded.ForImport(keepDeveloper));
         // A missing or wrong DLSS 5 runtime file is shown on the Checks list instead of blocking the load, so the profile
         // can be opened and the file chosen again on the DLSS page.
-        var errors = ProfileValidation.Validate(p).Where(i => i.Severity == IssueSeverity.Error && i.Code is not ("neural-runtime" or "neural-runtime-identity")).ToArray();
+        var errors = ProfileValidation.Validate(p, checkRuntimeIdentity: false).Where(i => i.Severity == IssueSeverity.Error && i.Code is not ("neural-runtime" or "neural-runtime-identity")).ToArray();
         if (errors.Length > 0) throw new InvalidDataException(string.Join("\n", errors.Select(e => e.Message)));
         return p;
     }

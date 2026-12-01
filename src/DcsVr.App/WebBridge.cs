@@ -849,8 +849,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // what the applied profile asks for against what the logs say ran.
                     var packageBuild = await Task.Run(() => Diagnostics.ReadAppIdentity(offline ? null : AppRoot));
                     var packageRan = await Task.Run(ConfiguredVsRanNow);
+                    var packageIssues = await Task.Run(() => ProfileValidation.Validate(_profile, CurrentInventory));  // reads the runtime file (identity check)
                     var packageReport = JsonData.Serialize(new { schemaVersion = 1, version = ProductInfo.Version, created = DateTimeOffset.Now, summary = packageHeadset.Line, headsetRuntime = packageHeadset, dcsRunning = DcsRunning(),
-                        draft = _profile, applied = packageApplied?.Profile, inventory = CurrentInventory, issues = ProfileValidation.Validate(_profile, CurrentInventory), readiness = _readiness,
+                        draft = _profile, applied = packageApplied?.Profile, inventory = CurrentInventory, issues = packageIssues, readiness = _readiness,
                         lastFlight = await Task.Run(() => { try { return LastFlight.Read(FlightSourcesNow()); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; } }),
                         dlssFocus = packageFocus, headsetRefresh = packageRefresh, originals = service.Originals.Status(), leftovers = Leftovers(), packages = PackageCatalog.All,
                         build = packageBuild, configuredVsRan = packageRan });
