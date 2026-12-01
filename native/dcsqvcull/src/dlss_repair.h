@@ -69,51 +69,99 @@ inline const Sizes* FindSizes(const void* h) {
 // Depth source: t0 / t1 hold this frame's / the previous frame's depth as reversed Z (bigger = nearer). A texel is in
 // front of the reference when it is nearer by the ratio (an object, a strut, the aircraft in F2).
 #define DREP_DEPTH_FRONT "#define FRONT(z, zref) ((z) > (zref) * gZRatio + 1e-7)\n"
+// What the age pass and the blend share: the packed age texel (low byte: the age; high byte, flag 32: the emitter age,
+// frames since this world texel was under a lit emitter-mask texel, carried with the world's motion like the age), the
+// camera-cut limit (a view with more than this fraction of its texels uncovered at once was cut, not uncovered: DCS does
+// not always set Reset on an F-key cut) and the emitter window (the light clamp acts only where an emitter was lit
+// within this many frames: there DLSS's history holds the trail of a light that writes no motion).
+#define DREP_SHARED                                                                                           \
+  "#define AGE_OF(v) ((v) & 255u)\n"                                                                          \
+  "#define EMITTER_AGE_OF(v) ((v) >> 8)\n"                                                                    \
+  "#define CUT_LIMIT ((uint)gSize.x * (uint)gSize.y * 3u / 10u)\n"                                             \
+  "#define EMITTER_WINDOW 32u\n"
 // Pass 1 (render resolution, one thread a texel of the view): the age.
-inline const char kAgeShader[] = DREP_CBUF DREP_DEPTH_FRONT R"(
+// C1 (review 2026-12-01): a texel counts as uncovered only when a nearer object is beside it now, close enough to have
+// left it since the last frame (within its motion against this texel + 2 px): a wire, a mast or a distant aircraft that
+// drops out of the jittered depth in some phases (nothing nearer beside it now) or moves with the world (a still head, a
+// pure turn) uncovers nothing. C7: a previous position outside the view (the screen edge, Quad Views' focus border) has
+// no history (no age, nothing uncovered); the count of uncovered texels (u1) tells the blend and the next frame a cut.
+inline const char kAgeShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED R"(
 Texture2D<float> gMask : register(t0);      // this frame's depth (reversed Z)
 Texture2D<float> gPrevMask : register(t1);  // the previous frame's
 Texture2D<uint> gAgePrev : register(t2);
 Texture2D<float2> gMv : register(t3);
+Texture2D<float> gLight : register(t4);     // flag 32: this frame's emitter mask, at the colour's origin
+Buffer<uint> gCutPrev : register(t5);       // the previous frame's count of uncovered texels
 RWTexture2D<uint> gAge : register(u0);
+RWBuffer<uint> gCut : register(u1);         // this frame's count (cleared before the pass)
+groupshared uint gsN;
+bool In(int2 s) { return all(s >= int2(0, 0)) && all(s < gSize); }
+// The probe radii (render px): dense near the texel, where a thin occluder's reach is checked to the pixel; sparse out
+// to 64 px, where a big occluder (the aircraft in F2) leaves a wide strip.
+static const int kRadii[12] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
-  if (id.x >= (uint)gSize.x || id.y >= (uint)gSize.y) return;
-  int2 p = int2(id.xy);
-  const float zc = gMask.Load(int3(p, 0));
-#define FG_NOW(s) FRONT(gMask.Load(int3(s, 0)), zc)
-#define FG_PREV(s) FRONT(gPrevMask.Load(int3(s, 0)), zc)
-  float2 mv = gMv.Load(int3(gMvBase + p, 0)) * gMvScale;
-  float2 q = float2(p) + 0.5 + mv;
-  int2 qi = int2(floor(q));
-  bool uncovered = false;
-  uncovered = FG_PREV(clamp(qi, int2(0, 0), gSize - 1));  // something nearer stood where this was (exact: slopes)
-  if (uncovered) {
-    // Only where the world moves against the cockpit beside it (parallax): with the two moving alike (a pure turn, a
-    // still head) the edge's flicker by the jitter uncovers nothing.
-    const int2 dirs[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
-    float best = 1e9;
-    float2 mvc = mv;
-    [unroll] for (int r = 1; r <= 4; r *= 2)
-      [unroll] for (int k = 0; k < 8; ++k) {
-        int2 s = clamp(p + dirs[k] * r, int2(0, 0), gSize - 1);
-        if (FG_NOW(s) && float(r) < best) { best = float(r); mvc = gMv.Load(int3(gMvBase + s, 0)) * gMvScale; }
+void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+  if (gi == 0) gsN = 0;
+  GroupMemoryBarrierWithGroupSync();
+  if (id.x < (uint)gSize.x && id.y < (uint)gSize.y) {
+    int2 p = int2(id.xy);
+    const float zc = gMask.Load(int3(p, 0));
+    float2 mv = gMv.Load(int3(gMvBase + p, 0)) * gMvScale;
+    float2 q = float2(p) + 0.5 + mv;
+    int2 qi = int2(floor(q));
+    const bool inPrev = In(qi);  // else: outside the previous view, no history
+    // Something nearer stood where this was (exact: slopes).
+    bool uncovered = inPrev && FRONT(gPrevMask.Load(int3(qi, 0)), zc);
+    if (uncovered) {
+      // The nearer object that left it must be beside it now: the nearest ring of probes holding a nearer texel within
+      // its reach (its motion against this texel + 2 px, measured from the previous probe: the edge lies between) decides;
+      // uncovered only where that object moves against the world (parallax). Nothing within reach: not uncovered.
+      uncovered = false;
+      const int2 dirs[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
+      bool decided = false;
+      int rPrev = 0;
+      [loop] for (int ri = 0; ri < 12 && !decided; ++ri) {
+        const int r = kRadii[ri];
+        [unroll] for (int k = 0; k < 8; ++k) {
+          const int2 s = p + dirs[k] * r;
+          if (!In(s) || !FRONT(gMask.Load(int3(s, 0)), zc)) continue;
+          const float2 rel = mv - gMv.Load(int3(gMvBase + s, 0)) * gMvScale;  // its motion away from this texel
+          const float par = length(rel), dl = k >= 4 ? 1.41421356 : 1.0;
+          if (float(rPrev) * dl > par + 2.0) continue;  // too far to have left this texel
+          // A moving object counts only if it moved off this texel toward the probe (within ~40 degrees): the jitter's
+          // flicker on an edge along its motion (a strut's top moving sideways) uncovers nothing.
+          if (par >= 0.5 && dot(float2(dirs[k]), rel) < 0.75 * dl * par) continue;
+          decided = true;
+          if (par >= 0.5) uncovered = true;
+        }
+        rPrev = r;
       }
-    if (best < 1e8 && length(mv - mvc) < 0.5) uncovered = false;
+    }
+    // History: the previous frame's ages (flag 1), unless that frame was a cut (its ages start over as old).
+    uint prev = 0xFFFFu;
+    if ((gFlags & 1u) && inPrev && gCutPrev[0] <= CUT_LIMIT) prev = gAgePrev.Load(int3(qi, 0));
+    const uint a = uncovered ? 0u : min(AGE_OF(prev) + 1u, 255u);
+    const uint e = ((gFlags & 32u) && gLight.Load(int3(gColorBase + p, 0)) > 0.5) ? 0u : min(EMITTER_AGE_OF(prev) + 1u, 255u);
+    gAge[p] = a | (e << 8);
+    if (uncovered) InterlockedAdd(gsN, 1u);
   }
-  uint a = 255u;
-  if (gFlags & 1u) a = gAgePrev.Load(int3(clamp(qi, int2(0, 0), gSize - 1), 0));
-  gAge[p] = uncovered ? 0u : min(a + 1u, 255u);
+  GroupMemoryBarrierWithGroupSync();
+  if (gi == 0 && gsN) InterlockedAdd(gCut[0], gsN);
 }
 )";
 
 // Pass 2 (output resolution, one thread an output pixel of the view): the blend.
-inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT R"(
+// C5 (review 2026-12-01): every lookup of the render texels (the ages, the ring, the emitter mask) is made at the
+// output pixel's jittered input position, as the Catmull-Rom sample; the weight is the ages' weights interpolated
+// bilinearly between the render texels (no render-resolution steps at the window's ends). C7: a cut (the age pass's
+// count) repairs nothing; the light clamp acts only where an emitter was lit lately (flag 32: the emitter age).
+inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED R"(
 Texture2D<float4> gOld : register(t0);
 Texture2D<float4> gColor : register(t1);
 Texture2D<uint> gAge : register(t2);
 Texture2D<float> gMask : register(t3);  // this frame's depth (reversed Z)
 Texture2D<float> gLight : register(t4);  // flag 32: the exact emitter mask (emitters are left to DLSS and its injected motion)
+Buffer<uint> gCut : register(t5);        // the age pass's count of uncovered texels (this frame)
 RWTexture2D<float4> gOut : register(u0);
 float CR(float x) {  // Catmull-Rom weight
   x = abs(x);
@@ -122,23 +170,39 @@ float CR(float x) {  // Catmull-Rom weight
 float LumaAt(int2 s) {
   return dot(gColor.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
 }
+// The weight of one render texel's age: flat backgrounds (sea, cloud, haze: DLSS never drops the copies there, they come
+// back once the window ends) full weight up to gFlatFrames with a 4-frame fade at its end; else the short window, fading.
+float AgeWeight(uint a, bool flat) {
+  if (flat && gFlatFrames > gFrames) return saturate((float(gFlatFrames) - float(a)) / 4.0);
+  return a < gFrames ? 1.0 - float(a) / float(gFrames) : 0.0;
+}
 // The edge repair of one output pixel: false where it does not act.
-bool Repair(float2 p, int2 pi, float4 old, out float3 res) {
+bool Repair(float2 p, float4 old, bool cut, out float3 res) {
   res = old.rgb;
+  const float2 s = p - gJitter - 0.5;  // texel-centre space of the jittered input (its depth and the ages share it)
+  const int2 b = int2(floor(s));
+  const float2 f = s - float2(b);
+  // The ages of the bilinear footprint; the youngest texel is the world the pixel shows (the depth reference).
+  int2 t4[4] = {b, b + int2(1, 0), b + int2(0, 1), b + int2(1, 1)};
+  uint a4[4];
+  uint amin = 255u;
+  const int2 c0 = clamp(int2(floor(s + 0.5)), int2(0, 0), gSize - 1);  // the nearest render texel
+  int2 young = c0;  // on a tie
+  [unroll] for (int k = 0; k < 4; ++k) {
+    t4[k] = clamp(t4[k], int2(0, 0), gSize - 1);
+    a4[k] = AGE_OF(gAge.Load(int3(t4[k], 0)));
+    if (a4[k] < amin) { amin = a4[k]; young = t4[k]; }
+  }
+  if (amin >= max(gFlatFrames, gFrames) || cut) return false;
   // An emitter (plume, light): left to DLSS and its injected motion. The mask covers the whole sprite of an additive
   // draw, so only its lit texels count (brighter than the ring around them, as the injection decides).
-  if ((gFlags & 32u) && gLight.Load(int3(gColorBase + pi, 0)) > 0.5) {
+  if ((gFlags & 32u) && gLight.Load(int3(gColorBase + c0, 0)) > 0.5) {
     const int2 d8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
     float ring = 0.0;
-    [unroll] for (int k = 0; k < 8; ++k) ring += LumaAt(pi + d8[k] * 3);
-    if (LumaAt(pi) > 1.5 * ring * 0.125 + 1e-4) return false;
+    [unroll] for (int k = 0; k < 8; ++k) ring += LumaAt(c0 + d8[k] * 3);
+    if (LumaAt(c0) > 1.5 * ring * 0.125 + 1e-4) return false;
   }
-  uint a = gAge.Load(int3(pi, 0));
-  // Flat backgrounds (sea, cloud, haze): DLSS never drops the copies there, they come back once the window ends; there
-  // the repair goes on up to gFlatFrames (the current frame loses no detail there).
-  const bool late = a >= gFrames;
-  if (late && a >= max(gFlatFrames, gFrames)) return false;
-  const float zref = gMask.Load(int3(pi, 0));
+  const float zref = gMask.Load(int3(young, 0));
 #define FG(t) FRONT(gMask.Load(int3(t, 0)), zref)
   // The ring within a render pixel of a nearer object is left to DLSS: there its output blends strut and world on purpose
   // (antialiasing); the trail lies beyond it.
@@ -146,16 +210,13 @@ bool Repair(float2 p, int2 pi, float4 old, out float3 res) {
   float feather = 1.0;
   [unroll] for (int ey = -2; ey <= 2; ++ey)
     [unroll] for (int ex = -2; ex <= 2; ++ex)
-      if (FG(clamp(int2(floor(p - 0.5)) + int2(ex, ey), int2(0, 0), gSize - 1))) {
+      if (FG(clamp(b + int2(ex, ey), int2(0, 0), gSize - 1))) {
         if (abs(ex) <= 1 && abs(ey) <= 1) return false;
         feather = 0.5;
       }
   float w = gStrength * feather;  // its age curve below, once flatness is known
   float3 cur = 0.0;
   {
-    float2 s = p - gJitter - 0.5;  // texel-centre space of the jittered input
-    int2 b = int2(floor(s));
-    float2 f = s - float2(b);
     float3 acc = 0.0;
     float wsum = 0.0;
     [unroll] for (int j = -1; j <= 2; ++j)
@@ -182,16 +243,16 @@ bool Repair(float2 p, int2 pi, float4 old, out float3 res) {
         l1 /= ln;
         flat = sqrt(max(l2 / ln - l1 * l1, 0.0)) <= 0.06 * l1 + 1e-5;
       }
-      if (late && !flat) return false;
-      // Flat: full weight through the long window (DLSS keeps the copies there), a 4-frame fade at its end. Else the
-      // short window, fading.
-      w *= (flat && gFlatFrames > gFrames) ? saturate(float(gFlatFrames - a) / 4.0) : 1.0 - float(a) / float(gFrames);
+      // The ages' weights, bilinear between the render texels (all four are world: the ring above).
+      const float wa = lerp(lerp(AgeWeight(a4[0], flat), AgeWeight(a4[1], flat), f.x),
+                            lerp(AgeWeight(a4[2], flat), AgeWeight(a4[3], flat), f.x), f.y);
+      if (wa <= 0.0) return false;
+      w *= wa;
     }
     if (gFlags & 4u) {
       // Clip mode: DLSS's output kept where it agrees with the current frame's world around the pixel (its
       // antialiasing stays), clipped into that world's colour box (mean +- sigma of the 3x3 world texels, as TAA's
-      // variance clipping) where it carries another colour (the strut's history).
-      int2 c0 = int2(floor(s + 0.5));
+      // variance clipping) where it carries another colour (the strut's history). Around the nearest texel c0.
       float3 m1 = 0.0, m2 = 0.0;
       float n = 0.0;
       [unroll] for (int y = -1; y <= 1; ++y)
@@ -222,18 +283,26 @@ float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= (uint)gOutSize.x || id.y >= (uint)gOutSize.y) return;
   float2 p = (float2(id.xy) + 0.5) * gRatio;  // render pixels, continuous
-  int2 pi = clamp(int2(p), int2(0, 0), gSize - 1);
   float4 old = gOld.Load(int3(id.xy, 0));
   bool changed = false;
+  const float2 s = p - gJitter - 0.5;
+  const int2 b = int2(floor(s));
   // Light trails ([DLSS] EdgeRepairLights): a light that writes no motion of its own (formation lights, afterburner,
   // tracers) has its history moved with the background, and its past positions stay as dots. An output pixel brighter
   // than gLightRatio times the brightest input texel around its unjittered position (4x4, this frame) has no light
   // behind it now: it is brought down to that. The light where it is now is in this frame's input and stays.
-  if (gLightRatio > 0.0) {
+  // With the emitter mask (flag 32) only where an emitter was lit within EMITTER_WINDOW frames (the youngest emitter age
+  // of the 2x2 texels around the position): elsewhere DLSS's own stabilisation (sun glints, specular) is kept.
+  bool lightNear = true;
+  if (gFlags & 32u) {
+    uint e = 255u;
+    [unroll] for (int k = 0; k < 4; ++k)
+      e = min(e, EMITTER_AGE_OF(gAge.Load(int3(clamp(b + int2(k & 1, k >> 1), int2(0, 0), gSize - 1), 0))));
+    lightNear = e < EMITTER_WINDOW;
+  }
+  if (gLightRatio > 0.0 && lightNear) {
     float lo = Luma(old.rgb);
     if (lo > 1e-4) {
-      float2 s = p - gJitter - 0.5;
-      int2 b = int2(floor(s));
       float m = 0.0;
       [unroll] for (int j = -1; j <= 2; ++j)
         [unroll] for (int i = -1; i <= 2; ++i)
@@ -247,7 +316,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   float3 res;
-  if (Repair(p, pi, old, res)) {
+  if (Repair(p, old, gCut[0] > CUT_LIMIT, res)) {
     old.rgb = res;
     changed = true;
   }
@@ -425,6 +494,10 @@ struct ViewState {
   ID3D11Texture2D* dz[2] = {};
   ID3D11ShaderResourceView* dzSrv[2] = {};
   ID3D11UnorderedAccessView* dzUav[2] = {};
+  // The age pass's count of uncovered texels (one R32_UINT each, indexed like age): the camera-cut guard.
+  ID3D11Buffer* cut[2] = {};
+  ID3D11ShaderResourceView* cutSrv[2] = {};
+  ID3D11UnorderedAccessView* cutUav[2] = {};
   uint32_t w = 0, h = 0;
   int cur = 0;
   int64_t lastQpc = 0;   // the last repaired evaluation (history gap test)
@@ -655,6 +728,7 @@ inline bool EnsureBase(ID3D11Device* dev) {
 inline void FreeView(ViewState& v) {
   for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]);
   for (int k = 0; k < 2; ++k) Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
+  for (int k = 0; k < 2; ++k) Rel(v.cutUav[k]), Rel(v.cutSrv[k]), Rel(v.cut[k]);
   Rel(v.injUav), Rel(v.inj);
   Rel(v.oldSrv), Rel(v.old);
   FreeCache(v.color), FreeCache(v.mv), FreeCache(v.depth), FreeCache(v.out);
@@ -688,6 +762,7 @@ inline void ReleaseUnused(bool repairOn, bool injOn) {
   for (ViewState& v : g_v) {
     if (!repairOn) {
       for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]), Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
+      for (int k = 0; k < 2; ++k) Rel(v.cutUav[k]), Rel(v.cutSrv[k]), Rel(v.cut[k]);
       Rel(v.oldSrv), Rel(v.old);
       FreeCache(v.out);
       v.w = v.h = v.oldW = v.oldH = 0;
@@ -759,16 +834,28 @@ inline void FindLightMask(const void* color, uint32_t bx, uint32_t by, uint32_t 
   ReleaseSRWLockShared(&::dmask::g_lmLock);
 }
 
-// The feature's textures: the ages and the two depth copies, at its render size.
+// The feature's textures: the ages (R16_UINT: the age and the emitter age, DREP_SHARED), the two depth copies, at its
+// render size, and the two cut counters.
 inline bool EnsureView(ID3D11Device* dev, ViewState& v, uint32_t w, uint32_t h) {
-  if (v.w == w && v.h == h && v.age[0] && v.dz[0]) return true;
+  if (v.w == w && v.h == h && v.age[0] && v.dz[0] && v.cut[0]) return true;
   for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]), Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
+  for (int k = 0; k < 2; ++k) Rel(v.cutUav[k]), Rel(v.cutSrv[k]), Rel(v.cut[k]);
   v.w = v.h = 0, v.havePrev = false, v.ageValid = false;
+  D3D11_BUFFER_DESC bd{};
+  bd.ByteWidth = 4, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SHADER_RESOURCE_VIEW_DESC bs{};
+  bs.Format = DXGI_FORMAT_R32_UINT, bs.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, bs.Buffer.NumElements = 1;
+  D3D11_UNORDERED_ACCESS_VIEW_DESC bu{};
+  bu.Format = DXGI_FORMAT_R32_UINT, bu.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, bu.Buffer.NumElements = 1;
+  for (int k = 0; k < 2; ++k)
+    if (FAILED(dev->CreateBuffer(&bd, nullptr, &v.cut[k])) || FAILED(dev->CreateShaderResourceView(v.cut[k], &bs, &v.cutSrv[k])) ||
+        FAILED(dev->CreateUnorderedAccessView(v.cut[k], &bu, &v.cutUav[k])))
+      return false;
   D3D11_TEXTURE2D_DESC d{};
   d.Width = w, d.Height = h, d.MipLevels = 1, d.ArraySize = 1, d.SampleDesc.Count = 1, d.Usage = D3D11_USAGE_DEFAULT;
   d.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
   for (int k = 0; k < 2; ++k) {
-    d.Format = DXGI_FORMAT_R8_UINT;
+    d.Format = DXGI_FORMAT_R16_UINT;
     if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.age[k])) || FAILED(dev->CreateShaderResourceView(v.age[k], nullptr, &v.ageSrv[k])) ||
         FAILED(dev->CreateUnorderedAccessView(v.age[k], nullptr, &v.ageUav[k])))
       return false;
@@ -856,7 +943,7 @@ struct CsState {
   UINT nInst = 256;
   ID3D11Buffer* cb = nullptr;
   ID3D11ShaderResourceView* srv[8] = {};
-  ID3D11UnorderedAccessView* uav = nullptr;
+  ID3D11UnorderedAccessView* uav[2] = {};  // u0, u1 (the age pass binds both)
 };
 inline void Save(ID3D11DeviceContext* c, CsState& s) {
   c->CSGetShader(&s.cs, s.inst, &s.nInst);
@@ -869,7 +956,7 @@ inline void Save(ID3D11DeviceContext* c, CsState& s) {
     c->CSGetConstantBuffers(0, 1, &s.cb);
   }
   c->CSGetShaderResources(0, 8, s.srv);
-  c->CSGetUnorderedAccessViews(0, 1, &s.uav);
+  c->CSGetUnorderedAccessViews(0, 2, s.uav);
 }
 inline void Restore(ID3D11DeviceContext* c, CsState& s) {
   c->CSSetShader(s.cs, s.nInst ? s.inst : nullptr, s.nInst);
@@ -881,9 +968,9 @@ inline void Restore(ID3D11DeviceContext* c, CsState& s) {
     c->CSSetConstantBuffers(0, 1, &s.cb);
   }
   c->CSSetShaderResources(0, 8, s.srv);
-  UINT keep = static_cast<UINT>(-1);
-  c->CSSetUnorderedAccessViews(0, 1, &s.uav, &keep);
-  Rel(s.cs), Rel(s.cb), Rel(s.uav);
+  UINT keep[2] = {static_cast<UINT>(-1), static_cast<UINT>(-1)};
+  c->CSSetUnorderedAccessViews(0, 2, s.uav, keep);
+  Rel(s.cs), Rel(s.cb), Rel(s.uav[0]), Rel(s.uav[1]);
   for (UINT i = 0; i < s.nInst && i < 256; ++i) Rel(s.inst[i]);
   for (auto*& v : s.srv) Rel(v);
 }
@@ -1058,7 +1145,7 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
       Save(c, st);
       g_held.c = c, g_held.saved = true;
       Timing* tm = BeginTiming(dev, c);
-      ID3D11ShaderResourceView* none[5] = {};
+      ID3D11ShaderResourceView* none[6] = {};
       ID3D11UnorderedAccessView* noUav = nullptr;
       const int cur = v.cur ^ 1, prv = v.cur;
       c->CSSetConstantBuffers(0, 1, &g_cb);
@@ -1071,22 +1158,27 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
       c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
       // Pass 1: the age (needs the previous frame's depth; the first frame only seeds it).
       if (histOk) {
-        ID3D11ShaderResourceView* s1[4] = {v.dzSrv[cur], v.dzSrv[prv], v.ageSrv[prv], in.mvSrv};
+        // u1: this frame's count of uncovered texels (from 0); t5: the previous frame's (a cut there: no history).
+        const UINT zero[4] = {};
+        c->ClearUnorderedAccessViewUint(v.cutUav[cur], zero);
+        ID3D11ShaderResourceView* s1[6] = {v.dzSrv[cur], v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv]};
+        ID3D11UnorderedAccessView* u1[2] = {v.ageUav[cur], v.cutUav[cur]};
+        ID3D11UnorderedAccessView* noUav2[2] = {};
         c->CSSetShader(g_ageCs, nullptr, 0);
-        c->CSSetUnorderedAccessViews(0, 1, &v.ageUav[cur], nullptr);
-        c->CSSetShaderResources(0, 4, s1);
+        c->CSSetUnorderedAccessViews(0, 2, u1, nullptr);
+        c->CSSetShaderResources(0, 6, s1);
         c->Dispatch((w + 7) / 8, (hh + 7) / 8, 1);
-        c->CSSetShaderResources(0, 4, none);
-        c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
-        // Pass 2: the blend over a copy of DLSS's output.
+        c->CSSetShaderResources(0, 6, none);
+        c->CSSetUnorderedAccessViews(0, 2, noUav2, nullptr);
+        // Pass 2: the blend over a copy of DLSS's output (t5: the count, a cut repairs nothing).
         const D3D11_BOX box = {ox, oy, 0, ox + outW, oy + outH, 1};
         c->CopySubresourceRegion(v.old, 0, 0, 0, 0, reinterpret_cast<ID3D11Resource*>(outR), 0, &box);
-        ID3D11ShaderResourceView* s2[5] = {v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light};
+        ID3D11ShaderResourceView* s2[6] = {v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur]};
         c->CSSetShader(g_blendCs, nullptr, 0);
         c->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
-        c->CSSetShaderResources(0, 5, s2);
+        c->CSSetShaderResources(0, 6, s2);
         c->Dispatch((outW + 7) / 8, (outH + 7) / 8, 1);
-        c->CSSetShaderResources(0, 5, none);
+        c->CSSetShaderResources(0, 6, none);
         c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
         g_applied.fetch_add(1, std::memory_order_relaxed);
       }
