@@ -122,6 +122,8 @@ struct Scene {
   float x0;         // the strut's start (render px)
   float texAmp = 1.f;  // the hangar inside's spatial texture amplitude (1: strong; small: a flat dark inside)
   float noise = 0.f;   // per-frame render noise in the input (relative, per channel, the world only)
+  float worldScale = 1.f;  // the world's brightness (dusk: 0.012)
+  float strutLum = 2.6f;   // the strut's brightness (dusk: darker than the world, or alike)
 };
 constexpr int kW = 768, kH = 512, kOW = 1324, kOH = 882;  // render / output (ratio 1.72, the focus views')
 constexpr float kRx = static_cast<float>(kOW) / kW, kRy = static_cast<float>(kOH) / kH;
@@ -160,6 +162,7 @@ Rgb World(const Scene& s, float u, float y) {
 Smp Sample(const Scene& s, float x, float y, int t) {
   Smp r{};
   r.c = World(s, x + s.vb * t, y);
+  r.c.r *= s.worldScale, r.c.g *= s.worldScale, r.c.b *= s.worldScale;
   r.z = 0.1f / 3000.f, r.mx = s.vb, r.my = 0.f, r.occ = false;
   if (s.kind == kStrut) {
     const float xs = s.x0 - s.vs * t + 0.10f * (y - kH * 0.5f), hw = 7.f;
@@ -167,7 +170,7 @@ Smp Sample(const Scene& s, float x, float y, int t) {
     if (std::fabs(l) < hw) {
       const float shade = 0.85f + 0.15f * std::cos(l / hw * 1.5f);
       const float tex = 0.12f * (VNoise(l * 0.7f, y * 0.15f, 11u) - 0.5f);
-      const float k = 2.6f * (shade + tex);
+      const float k = s.strutLum * (shade + tex);
       r.c = {k, k * 1.0f, k * 0.95f};
       r.z = 0.1f / 0.7f, r.mx = s.vs, r.occ = true;
     }
@@ -337,6 +340,8 @@ void ResetModule() {
   drep::ReleaseAll();
   for (drep::Sizes& s : drep::g_sizes) s = drep::Sizes{};
 }
+int g_envFlat = -1;  // DREP_FLATFRAMES (dlssrig::ApplyVariantEnv)
+bool g_instr = false;  // DAY_INSTR: print the passes' GPU time per run
 Metrics Run(const SceneData& d, const Variant& va) {
   Metrics m;
   NgxParam* p = nullptr;
@@ -376,10 +381,14 @@ Metrics Run(const SceneData& d, const Variant& va) {
   dmask::g_masksOn = !va.clampUngated, dmask::g_emOn = !va.clampUngated, dmask::g_lightOn = false;
   drep::Tuning tu;
   tu.Set(::dkeys::kEdgeRepair, 1);
+  if (g_envFlat >= 0) tu.Set(::dkeys::kEdgeRepairFlatFrames, g_envFlat);
   if (va.flatFrames >= 0) tu.Set(::dkeys::kEdgeRepairFlatFrames, va.flatFrames);
   if (va.frames >= 0) tu.Set(::dkeys::kEdgeRepairFrames, va.frames);
   drep::g_tuning.Store(tu);
   drep::g_testCheeky = va.tone ? &g_cheeky : nullptr;
+  drep::g_instr = g_instr && va.repair;
+  for (int k = 0; k < drep::kSegCount; ++k) drep::g_segUs[k] = 0, drep::g_segN[k] = 0;
+  drep::g_gpuUs = 0, drep::g_gpuN = 0;
   std::vector<float> prevE;  // per pixel: log errors r, g, b, chroma error r, g (5 floats), NaN where not measured
   for (int t = 0; t < kFrames; ++t) {
     g_c->UpdateSubresource(color, 0, nullptr, d.col[t].data(), kW * 8, 0);
@@ -454,6 +463,15 @@ Metrics Run(const SceneData& d, const Variant& va) {
       }
     }
     prevE.swap(E);
+  }
+  if (g_instr && va.repair) {  // DAY_INSTR: the passes' GPU time (D3D11 timestamps, the module's own)
+    drep::PollTiming(g_c);
+    g_c->Flush();
+    Sleep(50);
+    drep::PollTiming(g_c);
+    auto us = [](int k) { const uint64_t n = drep::g_segN[k].load(); return n ? static_cast<double>(drep::g_segUs[k].load()) / n : 0.0; };
+    printf("  timing %s: age %.1f us, blend (with tone pass) %.1f us, whole %.1f us (%llu frames)\n", va.name, us(drep::kSegAge), us(drep::kSegBlend),
+           drep::g_gpuN.load() ? static_cast<double>(drep::g_gpuUs.load()) / drep::g_gpuN.load() : 0.0, static_cast<unsigned long long>(drep::g_gpuN.load()));
   }
   drep::g_testCheeky = nullptr;
   g_ngx.release(h);
@@ -691,7 +709,16 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
   drep::g_testHistoryGap = INT64_MAX;
+  g_envFlat = dlssrig::ApplyVariantEnv();
+  char envb[256];
+  size_t envn = 0;
+  const bool fast = getenv_s(&envn, envb, sizeof envb, "DAY_FAST") == 0 && envn > 0;
+  g_instr = getenv_s(&envn, envb, sizeof envb, "DAY_INSTR") == 0 && envn > 0;
+  std::string sceneFilter;
+  if (getenv_s(&envn, envb, sizeof envb, "DAY_SCENES") == 0 && envn > 0) sceneFilter = std::string(",") + envb + ",";
   const Scene scenes[] = {
+      {"dusk_strut_rgb", kStrut, false, 3.f, 4.5f, 600.f, 1.f, 0.f, 0.012f, 0.010f},
+      {"dusk_alike_rgb", kStrut, false, 3.f, 4.5f, 600.f, 1.f, 0.f, 0.012f, 0.016f},
       {"strut_dark_flatnoise", kStrut, true, 3.f, 4.5f, 600.f, 0.25f, 0.06f},
       {"aircraft_dark_flatnoise", kAircraft, true, 3.f, 0.f, 0.f, 0.25f, 0.06f},
       {"strut_dark_flat", kStrut, true, 3.f, 4.5f, 600.f, 0.25f, 0.f},
@@ -731,16 +758,25 @@ int wmain(int argc, wchar_t** argv) {
     per.preset = 5, per.cls = 1, per.repair = true;
     vs.push_back(per);
   }
+  if (fast) {  // DAY_FAST: the four runs the sweep compares
+    std::vector<Variant> keep;
+    for (const Variant& v : vs)
+      if (!strcmp(v.name, "dlss auto (build)") || !strcmp(v.name, "auto+repair (build)") || !strcmp(v.name, "dlss5 sim (no repair)") ||
+          !strcmp(v.name, "dlss5 sim+toned repair (build)"))
+        keep.push_back(v);
+    vs.swap(keep);
+  }
   Header();
   for (const Scene& sc : scenes) {
     if (quick && strcmp(sc.name, "strut_dark_flatnoise") != 0) continue;
+    if (!sceneFilter.empty() && sceneFilter.find(std::string(",") + sc.name + ",") == std::string::npos) continue;
     const auto t0 = GetTickCount64();
     const SceneData d = Build(sc);
     printf("scene %s built in %llu ms\n", sc.name, static_cast<unsigned long long>(GetTickCount64() - t0));
     std::vector<dh::Metrics> ms;
     for (const Variant& v : vs) {
       ms.push_back(Run(d, v));
-      Row(sc.name, v.name, ms.back(), sc.hangar);
+      Row(sc.name, v.name, ms.back(), sc.hangar || sc.worldScale < 0.1f);
     }
     // Feedback check: DLSS's own output (before the repair) with and without the repair after it.
     auto sigDiff = [&](size_t a, size_t b) {
@@ -749,7 +785,7 @@ int wmain(int argc, wchar_t** argv) {
         mx = std::max(mx, std::fabs(ms[a].rawSig[t] - ms[b].rawSig[t]) / std::max(1.0, std::fabs(ms[a].rawSig[t])));
       return mx;
     };
-    Out("<!-- %s: DLSS's own output (before any repair), max relative signature difference per frame: auto vs auto repeat %.3g "
+    if (!fast) Out("<!-- %s: DLSS's own output (before any repair), max relative signature difference per frame: auto vs auto repeat %.3g "
         "(run-to-run); auto vs auto+repair %.3g; dlss5 sim vs dlss5+repair %.3g -->\n",
         sc.name, sigDiff(1, 2), sigDiff(1, 3), sigDiff(6, 7));
     // Strips around the occluder's trailing side at kCrop0.

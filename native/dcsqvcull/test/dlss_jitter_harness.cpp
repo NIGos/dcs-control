@@ -340,6 +340,8 @@ void ResetModule() {
   drep::ReleaseAll();
   for (drep::Sizes& s : drep::g_sizes) s = drep::Sizes{};
 }
+int g_envFlat = -1;  // DREP_FLATFRAMES (dlssrig::ApplyVariantEnv)
+bool g_fast = false;  // JIT_FAST: no flipped-sign runs
 Metrics Run(const Scene& sc, const SceneData& d, const Variant& va, unsigned preset) {
   Metrics m;
   NgxParam* p = nullptr;
@@ -384,6 +386,7 @@ Metrics Run(const Scene& sc, const SceneData& d, const Variant& va, unsigned pre
   drep::g_on = va.repair, drep::g_injOn = false, drep::g_dead = false, drep::g_injDead = false;
   drep::Tuning tu;  // the keys' defaults; EdgeRepair=1 (what the app writes)
   tu.Set(::dkeys::kEdgeRepair, 1);
+  if (g_envFlat >= 0) tu.Set(::dkeys::kEdgeRepairFlatFrames, g_envFlat);
   drep::g_tuning.Store(tu);
   std::vector<float> prev;
   for (int t = 0; t < kFrames; ++t) {
@@ -664,6 +667,8 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
   drep::g_testHistoryGap = INT64_MAX;  // the harness reads every output back: no frame gap resets the ages
+  g_envFlat = dlssrig::ApplyVariantEnv();
+  { char fb[8]; size_t fn = 0; g_fast = getenv_s(&fn, fb, sizeof fb, "JIT_FAST") == 0 && fn > 0; }
   dmask::g_masksOn = false, dmask::g_emOn = false, dmask::g_lightOn = false;
   const Scene scenes[] = {
       {"dusk_strut", kStrut, 0.018f, 0.034f, 0.030f, 0.045f, 0.014f, 0.003f, 3.f, 4.5f, 600.f},
@@ -698,8 +703,8 @@ int wmain(int argc, wchar_t** argv) {
       if (mb.failed) return false;  // a preset this DLSS does not take
       const hh::Metrics mr = Run(sc, d, rep, pc.v);
       Row(sn, pc.name, rep.name, mr);
-      const hh::Metrics mf = Run(sc, d, flip, pc.v);
-      Row(sn, pc.name, flip.name, mf);
+      const hh::Metrics mf = g_fast ? hh::Metrics{} : Run(sc, d, flip, pc.v);
+      if (!g_fast) Row(sn, pc.name, flip.name, mf);
       const std::string png = od + "\\crop_" + sn + "_" + pc.name + ".png";
       if (sc.kind != kLines) {
         // The crop around the occluder at kCropFrame (its centre at 62 % of the height).
@@ -719,7 +724,7 @@ int wmain(int argc, wchar_t** argv) {
       const bool dusk = strcmp(sc.name, "dusk_strut") == 0, alike = strcmp(sc.name, "dusk_strut_alike") == 0;
       if (dusk || alike || sc.kind == kAircraft) runSet(pc, 0.1f, " (exposure 0.1)");
       if (dusk) runSet(pc, 8.f, " (exposure 8)");
-      if (sc.kind == kLines) {  // DLSS's own convention: plain DLSS fed the opposite sign
+      if (sc.kind == kLines && !g_fast) {  // DLSS's own convention: plain DLSS fed the opposite sign
         Variant pos{"dlss (jitter sign +1)"};
         pos.jitterSign = 1.f;
         Row(sc.name, pc.name, pos.name, Run(sc, d, pos, pc.v));

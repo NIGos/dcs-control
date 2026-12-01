@@ -176,3 +176,22 @@ struct BenchParam : dlssv::NgxParam {
 };
 
 }  // namespace dlssrig
+
+// The real-DLSS harnesses' variant hook (dlss_jitter_harness.cpp, dlss_day_harness.cpp): the flat window's variant from
+// the environment, so one build sweeps them. DREP_FLATMODE (fm:: bits), DREP_GATEK (sigma), DREP_ACCUMN (frames),
+// DREP_FLATFRAMES ([DLSS] EdgeRepairFlatFrames; -1 or unset: the key's default). Returns the flat frames (-1: default).
+namespace dlssrig {
+inline int ApplyVariantEnv() {
+  char b[32];
+  size_t n = 0;
+  auto get = [&](const char* k) -> const char* { return getenv_s(&n, b, sizeof b, k) == 0 && n > 0 ? b : nullptr; };
+  if (const char* v = get("DREP_FLATMODE")) dlssv::life::drep::g_flatMode = static_cast<uint32_t>(strtoul(v, nullptr, 0));
+  if (const char* v = get("DREP_GATEK")) dlssv::life::drep::g_gateK = static_cast<float>(atof(v));
+  if (const char* v = get("DREP_ACCUMN")) dlssv::life::drep::g_accumN = static_cast<uint32_t>(strtoul(v, nullptr, 0));
+  int ff = -1;
+  if (const char* v = get("DREP_FLATFRAMES")) ff = atoi(v);
+  printf("variant: flat mode %u, gate %.2f sigma, accumulation %u frames, flat frames %d\n", dlssv::life::drep::g_flatMode.load(),
+         dlssv::life::drep::g_gateK.load(), dlssv::life::drep::g_accumN.load(), ff);
+  return ff;
+}
+}  // namespace dlssrig
