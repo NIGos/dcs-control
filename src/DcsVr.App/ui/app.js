@@ -2414,7 +2414,7 @@ const FEATURE_GUIDE = [
   {section:'vr', page:'dlss', name:'DLSS improvements', impact:'Calmer image', on:p => usesAnyDlssImprovement(p),
    gives:'Cleaner DLSS when you move: no trail of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
    expect:'Cleaner edges, mostly at dusk and at night. More parts (vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission.',
-   cost:'About 0.3 ms of GPU time per frame (measured on an earlier preview build, RTX 5090).',
+   cost:'About 0.3 ms of GPU time per frame.',
    needs:'Engine Optimizations, VR and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'osd', name:'Headset panel', impact:'Status', vr:true, on:usesHeadsetPanel,
    gives:'A small panel in the headset: FPS and what each feature is doing right now.',

@@ -3006,9 +3006,9 @@ Test("Last flight reads the module's DLSS summary lines; Configured vs ran has a
     var idle = DlssRow(new([], ["edge trails"], 0, 0, 0, 0, 0, 0, null, 1));
     Require(idle is { Mismatch: true } && idle.Ran.StartsWith("nothing worked; on, idle: edge trails", StringComparison.Ordinal), idle.Ran);
     var notConfirmed = DlssRow(new([], [], 0, 0, 40, 0, 0, 0, null, 1, ["vapour and smoke"]));
-    Require(notConfirmed is { Mismatch: false } && notConfirmed.Ran.StartsWith("none confirmed; on, not confirmed by this module's log: vapour and smoke", StringComparison.Ordinal) && !notConfirmed.Ran.Contains("worked:"), notConfirmed.Ran);
+    Require(notConfirmed is { Mismatch: false } && notConfirmed.Ran.StartsWith("none confirmed; on, no activity logged: vapour and smoke", StringComparison.Ordinal) && !notConfirmed.Ran.Contains("worked:"), notConfirmed.Ran);
     var mixed = DlssRow(older);
-    Require(mixed.Ran.StartsWith("worked: edge trails, light motion; on, not confirmed by this module's log: vapour and smoke, cockpit glass", StringComparison.Ordinal), mixed.Ran);
+    Require(mixed.Ran.StartsWith("worked: edge trails, light motion; on, no activity logged: vapour and smoke, cockpit glass", StringComparison.Ordinal), mixed.Ran);
     var offRow = Diagnostics.ConfiguredVsRan(profile with { DlssImprovements = false }, null, null, null, null, null).Single(r => r.Part == "DLSS improvements");
     Require(offRow is { Configured: "off", Mismatch: false }, offRow.ToString());
 });

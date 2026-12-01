@@ -254,7 +254,7 @@ public static partial class Diagnostics
         // A part reported only through the total injection count (an older module) is "not confirmed", never "worked".
         var dlssRan = dr is null ? "no DLSS summary in the module log"
             : (dr.Worked.Count > 0 ? "worked: " + string.Join(", ", dr.Worked) : unconfirmed.Count > 0 ? "none confirmed" : "nothing worked")
-              + (unconfirmed.Count > 0 ? "; on, not confirmed by this module's log: " + string.Join(", ", unconfirmed) : "")
+              + (unconfirmed.Count > 0 ? "; on, no activity logged: " + string.Join(", ", unconfirmed) : "")
               + (dr.Idle.Count > 0 ? "; on, idle: " + string.Join(", ", dr.Idle) : "")
               + string.Create(CultureInfo.InvariantCulture, $"; {dr.Repaired} repairs, {dr.Injected} motion fixes")
               + (dr.Toned + dr.ToneMissed > 0 ? string.Create(CultureInfo.InvariantCulture, $", {dr.Toned} in DLSS 5 tones") + (dr.ToneMissed > 0 ? $", {dr.ToneMissed} left to DLSS 5" : "") : "")

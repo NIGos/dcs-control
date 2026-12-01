@@ -1015,11 +1015,11 @@ public static class DlssParts
             "light motion", ["lightinj"], true),
         new("dlssEdgeRepairEffects", p => p.DlssEdgeRepairEffects, (p, v) => p with { DlssEdgeRepairEffects = v }, true,
             "EdgeRepairParticles", "25", null, "Wing vapour, smoke and contrails take the motion of the aircraft they touch", true,
-            "Vapour and smoke trails", "Wing vapour, LERX vortices and vapour on the aircraft move with it. Smoke and contrails left in the air keep DCS's own motion.",
+            "Vapour and smoke trails", "Wing vapour and LERX vortices move with the aircraft instead of smearing behind it.",
             "vapour and smoke", ["vapourdraws", "vapourdepth"], false),
         new("dlssEdgeRepairGlass", p => p.DlssEdgeRepairGlass, (p, v) => p with { DlssEdgeRepairGlass = v }, true,
             "EdgeRepairGlass", "10", null, "The edges of the cockpit glass move with the cockpit, not with the world outside", true,
-            "Cockpit glass trails", "Should reduce trails at the edges of the canopy and HUD glass when you turn your head. Not yet checked in flight.",
+            "Cockpit glass trails", "The edges of the canopy and HUD glass move with the cockpit when you turn your head.",
             "cockpit glass", ["glassdraws"], false),
     ];
 

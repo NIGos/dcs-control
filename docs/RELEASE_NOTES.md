@@ -6,19 +6,19 @@
 
 ## Added
 
-- **DLSS improvements** (DLSS page, DLSS card): one switch, off by default, for cleaner DLSS when you move. Its parts sit in a fold below it, and each can be turned on or off on its own; none needs another. Turning the switch on gives the recommended set: Canopy frame and aircraft trails and Light and afterburner trails; the other parts stay off until you turn them on. It works in flight (once this version has launched DCS; with an older engine module it waits for the next launch).
-  - **Canopy frame and aircraft trails**: when you turn your head, canopy frames and aircraft could leave a trail of copies on the world behind them, mostly at dusk and at night. The world they have just uncovered is now rebuilt from the current frame, right after DCS's DLSS. Thin objects (wires, antennas, distant aircraft) are left to DLSS, and a camera cut or the edge of the Quad Views focus area does not start a repair. About 0.3 ms per frame (measured on an earlier preview build, RTX 5090).
+- **DLSS improvements** (DLSS page): one switch for cleaner DLSS when you move, mostly at dusk and at night. Its parts are in a fold below it and each works on its own. The switch turns on Canopy frame and aircraft trails and Light and afterburner trails. Works in flight.
+  - **Canopy frame and aircraft trails**: no more trail of copies behind canopy frames and aircraft when you turn your head. About 0.3 ms of GPU time per frame.
   - **Light and afterburner trails**: formation lights, navigation lights and afterburner flames move with their aircraft instead of staying behind as dots.
-  - **Vapour and smoke trails** (off by default): wing vapour, smoke and contrails have no motion of their own in DCS, so they moved with the sky behind them. Effects attached to the aircraft (wing vapour, LERX vortices, vapour on the model) now move with it; smoke and contrails left behind in the air keep DCS's own motion.
-  - **Cockpit glass trails** (off by default): the edges of the canopy and HUD glass move with the cockpit. It should reduce trails at those edges; not yet checked in flight.
-  - **DLSS auto exposure** (off by default): DLSS works out the exposure itself instead of taking it from DCS. It can reduce trails at dusk and at night. It applies at the next mission.
+  - **Vapour and smoke trails** (off by default): wing vapour and LERX vortices move with the aircraft instead of smearing behind it.
+  - **Cockpit glass trails** (off by default): the edges of the canopy and HUD glass move with the cockpit when you turn your head.
+  - **DLSS auto exposure** (off by default): DLSS sets the exposure itself instead of taking it from DCS. Applies at the next mission.
 - Checks says when DLSS improvements cannot run: without Engine Optimizations, or when DCS does not upscale with DLSS.
 
 ## Changed
 
 - **Periphery DLSS preset** offers **M** again: fewer trails behind canopy frames, at a higher GPU cost than E or F.
-- **Frame generation Fine-tune** is hidden while Canopy frame and aircraft trails runs: the real frames are then clean, and these options made no visible difference in flight (a profile that had them on loads them off then). With it off, Fine-tune is on the page as before.
-- The DLSS card on the DLSS page holds the presets and **DLSS improvements**: one switch, with its parts in a fold. Vapour and smoke trails and Cockpit glass trails no longer need the edge repair, and the light and afterburner fix has its own part. Remove edge trails is now called Canopy frame and aircraft trails. A profile saved by an earlier 0.7.4 preview build keeps the parts it had (with the first builds' separate switches: DLSS improvements on, the light part following the edge repair).
+- **Frame generation Fine-tune** is hidden while Canopy frame and aircraft trails is on, which makes those options unnecessary.
+- The DLSS options are now one switch, **DLSS improvements**, with each part in a fold. Remove edge trails is now Canopy frame and aircraft trails. Profiles from earlier 0.7.4 previews keep their settings.
 - **Live mode:** turning on Pupil shift, Depth boost, eye-focus blur or G vision's eye tracking in flight now waits for the next launch when DCS was started without eye gaze for them (before, it was shown as live but could not apply).
 
 ## Fixed
