@@ -2690,8 +2690,31 @@ inline void LogRepairSummary(const char* why) {
       SummaryState(parts, 8, w.glass), d[kApplied], d[kSkipped], d[kInjected], d[kMatched], d[kUnmatched], d[kInPlace], d[kCopy],
       d[kToned], d[kMissed], d[kAtt], d[kUnk], d[kWorld], d[kFreed], d[kFaults], faults);
 }
-void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = false, bool release = false,
-          int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{}) {
+// [DLSS] Instrument: the repair's and the injection's counters and cost, one line each every 30 s (worker).
+inline void LogRepairCounters(bool instrument) {
+  static int64_t lastLog = 0;
+  LARGE_INTEGER q, f;
+  QueryPerformanceCounter(&q);
+  QueryPerformanceFrequency(&f);
+  if (instrument && q.QuadPart - lastLog > f.QuadPart * 30) {
+    lastLog = q.QuadPart;
+    const uint64_t us = life::drep::g_gpuUs.exchange(0), nT = life::drep::g_gpuN.exchange(0);
+    Log("dlss repair: applied %llu, skipped %llu, injected %llu (emitter mask %llu, without %llu; %llu emitter draws in %llu frames, %llu alpha-effect draws (seen: %llu attached, %llu unknown, %llu world not replayed), %llu glass draws); GPU %.1f us per evaluation (%llu timed)",
+        static_cast<unsigned long long>(life::drep::g_applied.load()), static_cast<unsigned long long>(life::drep::g_skipped.load()),
+        static_cast<unsigned long long>(life::drep::g_injected.load()), static_cast<unsigned long long>(life::drep::g_lmMatched.load()),
+        static_cast<unsigned long long>(life::drep::g_lmUnmatched.load()), static_cast<unsigned long long>(::dmask::g_lmDraws.load()),
+        static_cast<unsigned long long>(::dmask::g_lmFrames.load()), static_cast<unsigned long long>(::dmask::g_pmDraws.load()),
+        static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxAttached].load()),
+        static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxUnknown].load()),
+        static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxWorld].load()),
+        static_cast<unsigned long long>(::dmask::g_gmDraws.load()), nT ? static_cast<double>(us) / static_cast<double>(nT) : 0.0,
+        static_cast<unsigned long long>(nT));
+    LogRepairCost(f.QuadPart);
+  }
+}
+// Worker tick, the edge repair and the injection (dlss_repair.h): the passes' tunings and states, their masks, the
+// fault latches' lines, the idle release, the parts line, and the CreateFeature / evaluate hooks while either runs.
+inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) {
   // [DLSS] EdgeRepair and the injection (dlss_repair.h): the CreateFeature and evaluate hooks, for either.
   const RepairDecision want = DecideRepair(rc, engineOff, false, false, false);  // the keys' part (no faults)
   const bool repairOn = want.repairOn, lightsOn = want.lightsOn, injOn = want.injOn;
@@ -2772,29 +2795,13 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
     }
   }
   if (repairNow || injNow) {
-    // The counters every 30 s: [DLSS] Instrument (diagnosis) only.
-    static int64_t lastLog = 0;
-    LARGE_INTEGER q, f;
-    QueryPerformanceCounter(&q);
-    QueryPerformanceFrequency(&f);
-    if (instrument && q.QuadPart - lastLog > f.QuadPart * 30) {
-      lastLog = q.QuadPart;
-      const uint64_t us = life::drep::g_gpuUs.exchange(0), nT = life::drep::g_gpuN.exchange(0);
-      Log("dlss repair: applied %llu, skipped %llu, injected %llu (emitter mask %llu, without %llu; %llu emitter draws in %llu frames, %llu alpha-effect draws (seen: %llu attached, %llu unknown, %llu world not replayed), %llu glass draws); GPU %.1f us per evaluation (%llu timed)",
-          static_cast<unsigned long long>(life::drep::g_applied.load()), static_cast<unsigned long long>(life::drep::g_skipped.load()),
-          static_cast<unsigned long long>(life::drep::g_injected.load()), static_cast<unsigned long long>(life::drep::g_lmMatched.load()),
-          static_cast<unsigned long long>(life::drep::g_lmUnmatched.load()), static_cast<unsigned long long>(::dmask::g_lmDraws.load()),
-          static_cast<unsigned long long>(::dmask::g_lmFrames.load()), static_cast<unsigned long long>(::dmask::g_pmDraws.load()),
-          static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxAttached].load()),
-          static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxUnknown].load()),
-          static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxWorld].load()),
-          static_cast<unsigned long long>(::dmask::g_gmDraws.load()), nT ? static_cast<double>(us) / static_cast<double>(nT) : 0.0,
-          static_cast<unsigned long long>(nT));
-      LogRepairCost(f.QuadPart);
-    }
+    LogRepairCounters(instrument);  // every 30 s, [DLSS] Instrument only
     if (g_createState.load() == 0) TryInstallCreate();
     if (g_createState.load() == 1) life::Install();
   }
+}
+// Worker tick, [DLSS] ForceAutoExposure (the CreateFeature hook alone; applies at the next mission load).
+inline void TickAutoExposure(bool autoExposure, bool engineOff) {
   g_autoExposure.store(autoExposure && !engineOff, std::memory_order_relaxed);
   if (autoExposure != g_autoExpLogged) {
     g_autoExpLogged = autoExposure;
@@ -2802,6 +2809,10 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
   }
   // ForceAutoExposure needs only the CreateFeature hook.
   if (autoExposure && !engineOff && g_createState.load() == 0) TryInstallCreate();
+}
+// Worker tick, the per-view presets (R122: PeripheryPreset, FocusPreset, IgnoreDriverPreset) and the lifetime
+// instrumentation / idle-set release (R130 / R132): their hooks, logs and the view sizes.
+inline void TickPresets(int periph, int focus, bool ignore, bool engineOff, bool instrument, bool release, int releaseAfter) {
   if ((periph < 0 || focus < 0) && !g_badKeyLogged) {
     g_badKeyLogged = true;
     Log("dlss views: [DLSS] %s is not a preset this build accepts (0, A-F, J-M or their NGX numbers); treated as 0",
@@ -2848,6 +2859,12 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
     RefreshSizes();
   } catch (...) {
   }
+}
+void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = false, bool release = false,
+          int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{}) {
+  TickRepair(rc, engineOff, instrument);
+  TickAutoExposure(autoExposure, engineOff);
+  TickPresets(periph, focus, ignore, engineOff, instrument, release, releaseAfter);
 }
 
 // Payload stop: both hooks pass-through (the patches and their pages stay for the next payload).

@@ -229,7 +229,7 @@ struct SavedGlobals {
   drep::Tuning tuning = drep::g_tuning.Load();
   bool lmOn = dmask::g_lmOn.load(), lightOn = dmask::g_lightOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load();
   int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
-  dmask::LightMask lm0 = dmask::g_lm[0];
+  dmask::ViewMasks lm0 = dmask::g_viewMasks[0];
   bool firstLogged = drep::g_firstLogged, badLogged = drep::g_badLogged;
   ~SavedGlobals() {
     drep::ReleaseAll();
@@ -237,7 +237,7 @@ struct SavedGlobals {
     drep::g_tuning.Store(tuning);
     dmask::g_lmOn = lmOn, dmask::g_lightOn = lightOn, dmask::g_pmThr = pm, dmask::g_glThr = gl;
     dmask::g_emOn = emOn, dmask::g_fxOn = fxOn;
-    dmask::g_lm[0] = lm0;
+    dmask::g_viewMasks[0] = lm0;
     drep::g_firstLogged = firstLogged, drep::g_badLogged = badLogged;
   }
 };
@@ -528,8 +528,8 @@ std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk
   // The view's masks as fixation_depth.h registers them: by DLSS's Color input, this frame's (frame id and QPC).
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
-  dmask::LightMask& lm = dmask::g_lm[0];
-  lm = dmask::LightMask{};
+  dmask::ViewMasks& lm = dmask::g_viewMasks[0];
+  lm = dmask::ViewMasks{};
   lm.color = static_cast<const void*>(AsRes(ft.color)), lm.srv = mk.lsrv, lm.psrv = mk.psrv, lm.gsrv = nullptr;
   lm.qpc = q.QuadPart, lm.w = kW, lm.h = kH, lm.vx = lm.vy = 0;
   lm.frame = dmask::g_frame.load() - (staleFrame ? 1u : 0u);
@@ -541,7 +541,7 @@ std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk
   dlssgold::AddV("bench.inject", res);
   drep::RestoreParams(&ft.p, sv);
   *restored = ft.p.r["MotionVectors"] == AsRes(ft.mv);
-  lm = dmask::LightMask{};
+  lm = dmask::ViewMasks{};
   drep::ReleaseAll();  // the slot's views of this case's textures go before the textures do
   ft.Free();
   return res;
@@ -803,7 +803,7 @@ void ReplayGlassOverVapour() {
     fd::g_s.dev = dev0, fd::g_s.ctx = ctx0, fd::g_s.frame = frame0;
     fd::g_omOrig = om0;
     dmask::g_fxOn = fxOn0;
-    for (dmask::LightMask& lm : dmask::g_lm) lm = dmask::LightMask{};
+    for (dmask::ViewMasks& lm : dmask::g_viewMasks) lm = dmask::ViewMasks{};
   }
   Rel(rtv), Rel(rt), Rel(rs), Rel(glassBs), Rel(vapBs), Rel(cb), Rel(glassPs), Rel(vapPs), Rel(vs);
 }
@@ -849,14 +849,14 @@ void EmitterGate() {
     dmask::g_emOn = emOn;
     LARGE_INTEGER q;
     QueryPerformanceCounter(&q);
-    dmask::LightMask& lm = dmask::g_lm[0];
-    lm = dmask::LightMask{};
+    dmask::ViewMasks& lm = dmask::g_viewMasks[0];
+    lm = dmask::ViewMasks{};
     if (registered) {
       lm.color = static_cast<const void*>(AsRes(ft.color)), lm.srv = mk.lsrv, lm.qpc = q.QuadPart, lm.w = kW, lm.h = kH;
       lm.frame = dmask::g_frame.load();
     }
     *res = RunAfter(ft, fr);
-    lm = dmask::LightMask{};
+    lm = dmask::ViewMasks{};
     Count c;
     const std::vector<float> o = ReadTex<float>(ft.out, kOW, kOH, 4);
     for (int y = 0; y < kOH && !o.empty(); ++y)

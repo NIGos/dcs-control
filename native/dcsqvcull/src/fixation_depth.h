@@ -5323,7 +5323,7 @@ void LightMaskDisarm() {
 void LightMaskRelease() {
   AcquireSRWLockExclusive(&::dmask::g_lmLock);  // no DLSS evaluation holds a mask view unreferenced now
   for (int v = 0; v < 4; ++v) {
-    ::dmask::g_lm[v] = ::dmask::LightMask{};
+    ::dmask::g_viewMasks[v] = ::dmask::ViewMasks{};
     if (g_lmSrv[v]) g_lmSrv[v]->Release(), g_lmSrv[v] = nullptr;
     if (g_lmRtv[v]) g_lmRtv[v]->Release(), g_lmRtv[v] = nullptr;
     if (g_lmTex[v]) g_lmTex[v]->Release(), g_lmTex[v] = nullptr;
@@ -5354,13 +5354,13 @@ void LightPartMasksDrop() {
   AcquireSRWLockExclusive(&::dmask::g_lmLock);
   for (int v = 0; v < 4; ++v) {
     if (pmDrop) {
-      ::dmask::g_lm[v].psrv = nullptr;
+      ::dmask::g_viewMasks[v].psrv = nullptr;
       if (g_pmSrv[v]) g_pmSrv[v]->Release(), g_pmSrv[v] = nullptr;
       if (g_pmRtv[v]) g_pmRtv[v]->Release(), g_pmRtv[v] = nullptr;
       if (g_pmTex[v]) g_pmTex[v]->Release(), g_pmTex[v] = nullptr;
     }
     if (gmDrop) {
-      ::dmask::g_lm[v].gsrv = nullptr;
+      ::dmask::g_viewMasks[v].gsrv = nullptr;
       if (g_gmSrv[v]) g_gmSrv[v]->Release(), g_gmSrv[v] = nullptr;
       if (g_gmRtv[v]) g_gmRtv[v]->Release(), g_gmRtv[v] = nullptr;
       if (g_gmTex[v]) g_gmTex[v]->Release(), g_gmTex[v] = nullptr;
@@ -5404,8 +5404,8 @@ void LightMaskBoundary(void* pass, bool begin, int k) {
       s.ctx->ClearRenderTargetView(g_lmRtv[v], z);
       LARGE_INTEGER q;
       QueryPerformanceCounter(&q);
-      ::dmask::g_lm[v].qpc = q.QuadPart;
-      ::dmask::g_lm[v].frame = s.frame;
+      ::dmask::g_viewMasks[v].qpc = q.QuadPart;
+      ::dmask::g_viewMasks[v].frame = s.frame;
       ::dmask::g_frame.store(s.frame, std::memory_order_relaxed);
       ::dmask::g_lmFrames.fetch_add(1, std::memory_order_relaxed);
     }
@@ -5642,16 +5642,16 @@ bool LightReplayBegin() {
   // B3 (2026-12-01): a view's replays of one frame go into targets of one size, the first one's. A replay into a target
   // of another size in the same frame (a half-size effects buffer, should DCS draw one) is skipped, not given new mask
   // textures (the three would be recreated, and the view's earlier replays of the frame lost, at each switch).
-  if (ok && g_lmTex[v] && g_lmSizeFrame[v] == s.frame && (::dmask::g_lm[v].w != td.Width || ::dmask::g_lm[v].h != td.Height)) {
+  if (ok && g_lmTex[v] && g_lmSizeFrame[v] == s.frame && (::dmask::g_viewMasks[v].w != td.Width || ::dmask::g_viewMasks[v].h != td.Height)) {
     if (!g_lmSizeLogged) {
       g_lmSizeLogged = true;
       Log("dlss repair: mask replays of view %d skipped into a %ux%u target (the frame's masks are %ux%u; once)", v, td.Width,
-          td.Height, ::dmask::g_lm[v].w, ::dmask::g_lm[v].h);
+          td.Height, ::dmask::g_viewMasks[v].w, ::dmask::g_viewMasks[v].h);
     }
     ok = false;
   }
   if (ok) {
-    ::dmask::LightMask& lm = ::dmask::g_lm[v];
+    ::dmask::ViewMasks& lm = ::dmask::g_viewMasks[v];
     g_lmSizeFrame[v] = s.frame;
     if (!g_lmTex[v] || lm.w != td.Width || lm.h != td.Height) {
       lm.srv = lm.psrv = lm.gsrv = nullptr;  // the alpha / glass masks follow at their next draw, at the new size
@@ -6759,7 +6759,7 @@ void EndFrame() {
   if (cmask::g_on.load(std::memory_order_relaxed)) cmask::OnEndFrame();  // R65: a frame xrEndFrame did not commit
   ++s.verifyCounter;
   ++s.frame;
-  ::dmask::g_frame.store(s.frame, std::memory_order_relaxed);  // [DLSS] masks: last frame's no longer match (FindLightMask)
+  ::dmask::g_frame.store(s.frame, std::memory_order_relaxed);  // [DLSS] masks: last frame's no longer match (FindViewMasks)
   g_frames++;
   symtr::EndFrame();  // R94: the traced frame's text out, its copies polled, the next frame's role (cheap while idle)
   Poll();

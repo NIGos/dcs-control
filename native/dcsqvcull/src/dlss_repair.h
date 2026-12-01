@@ -666,7 +666,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 //  - without it (no mask for the view this frame): the brightness fallback, a texel brighter than gInjRatio times the
 //    ring's mean ([DLSS] EdgeRepairInject / 100, default 3) with at most 2 ring samples half as bright (a point or a
 //    strip, not an area such as the sky behind a frame);
-//  - flag 64 / 128: the alpha-effect and glass masks (they come with the emitter mask: FindLightMask).
+//  - flag 64 / 128: the alpha-effect and glass masks (they come with the emitter mask: FindViewMasks).
 // An emitter texel takes the motion vector of a nearer texel (by gZRatio, or at its own depth: C4 below) within the short
 // reach in any direction, or further along the mask (the long reach, gReach): DLSS then carries the light's history with
 // the aircraft instead of leaving it on the background. Everything else: DCS's vector.
@@ -1014,7 +1014,7 @@ inline uint32_t AfterFlags(bool ageValid, int mode, bool maskExpected, bool emit
 // Before: 32 the exact emitter mask (else the brightness fallback; D1, review 2026-12-01 PM: its old flag 16 was set
 // whenever 32 was not, so it is gone and the fallback's point test is unconditional), 256 no light is an emitter (the
 // alpha effects and the glass only), 64 the alpha-effect mask, 128 the cockpit-glass mask. 64 and 128 come only with
-// 32 (FindLightMask hands the alpha-effect and glass masks off the view's emitter-mask entry).
+// 32 (FindViewMasks hands the alpha-effect and glass masks off the view's emitter-mask entry).
 inline uint32_t InjectFlags(bool depthNotInverted, bool haveLight, bool lights, bool havePart, bool haveGlass) {
   return (depthNotInverted ? flag::kDepthNotInverted : 0u) | (haveLight ? flag::kInjExactMask : 0u) |
          (lights ? 0u : flag::kInjNoLights) | (havePart ? flag::kInjAlphaFx : 0u) | (haveGlass ? flag::kInjGlass : 0u);
@@ -1420,9 +1420,9 @@ inline void IdleTick(const std::atomic<int>& inFlight) {
 }
 
 // The fresh masks of the view DLSS evaluates (fixation_depth.h): by its colour target; two views sharing one target,
-// the nearest viewport origin, on a tie the mask cleared last (dmask::PickLightMask). AddRef'd under the masks' shared
+// the nearest viewport origin, on a tie the mask cleared last (dmask::PickViewMasks). AddRef'd under the masks' shared
 // lock (the caller releases them after its dispatch).
-inline void FindLightMask(const void* color, uint32_t bx, uint32_t by, uint32_t w, uint32_t hh, ID3D11ShaderResourceView** light,
+inline void FindViewMasks(const void* color, uint32_t bx, uint32_t by, uint32_t w, uint32_t hh, ID3D11ShaderResourceView** light,
                           ID3D11ShaderResourceView** part, ID3D11ShaderResourceView** glass) {
   *light = nullptr;
   if (part) *part = nullptr;
@@ -1440,9 +1440,9 @@ inline void FindLightMask(const void* color, uint32_t bx, uint32_t by, uint32_t 
   AcquireSRWLockShared(&::dmask::g_lmLock);
   __try {
     // This frame's mask (by fixation depth's frame number; the 100 ms age only guards a frame counter that stopped).
-    const int bi = ::dmask::PickLightMask(::dmask::g_lm, 4, color, bx, by, w, hh, cur, q.QuadPart, f.QuadPart);
+    const int bi = ::dmask::PickViewMasks(::dmask::g_viewMasks, 4, color, bx, by, w, hh, cur, q.QuadPart, f.QuadPart);
     if (bi >= 0) {
-      const ::dmask::LightMask* best = &::dmask::g_lm[bi];
+      const ::dmask::ViewMasks* best = &::dmask::g_viewMasks[bi];
       // Each output set only once its reference is taken (a fault leaves no unreferenced view for the caller to release).
       ID3D11ShaderResourceView* sv = static_cast<ID3D11ShaderResourceView*>(best->srv);
       sv->AddRef();
@@ -1800,7 +1800,242 @@ inline bool ResolveViews(ID3D11Device* dev, ViewState& v, EvalInputs& in) {
          in.mx + in.w <= md.Width && in.my + in.hh <= md.Height && in.dx + in.w <= dd.Width && in.dy + in.hh <= dd.Height;
 }
 
-// After a successful DLSS evaluation (render thread). Plain pointers and COM only (the caller wraps it in SEH).
+// What After resolved for one evaluation (render thread): DCS's inputs and their views, the feature's slot, DLSS's
+// output (its UAV, subrect and size), whether the blend reads that output in place, and DLSS 5 in it.
+struct AfterPlan {
+  EvalInputs in;
+  int vi = -1;
+  ViewState* v = nullptr;
+  D3D11Res* outR = nullptr;
+  ID3D11UnorderedAccessView* outUav = nullptr;
+  uint32_t ox = 0, oy = 0, outW = 0, outH = 0;
+  bool inPlace = false;  // the blend reads DLSS's output in place (InPlaceFor), else from v->old
+  bool dlss5 = false;    // DLSS 5 in this view's output (Dlss5Output)
+  bool tone = false;     // DLSS 5 rebuilt in its tones (the tone pass and the toned blend are available)
+};
+
+// The output copy the blend reads where it cannot read DLSS's output in place: made on first need, at the output's size
+// and format; a copy left from another size or format goes. False when it cannot be created (logged once).
+inline bool EnsureOutputCopy(ID3D11Device* dev, ViewState& v, uint32_t outW, uint32_t outH, DXGI_FORMAT fmt) {
+  if (v.old && v.oldW == outW && v.oldH == outH && v.oldFmt == fmt) return true;
+  Rel(v.oldSrv), Rel(v.old);
+  D3D11_TEXTURE2D_DESC d{};
+  d.Width = outW, d.Height = outH, d.MipLevels = 1, d.ArraySize = 1, d.SampleDesc.Count = 1, d.Usage = D3D11_USAGE_DEFAULT;
+  d.Format = fmt;
+  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.old)) || FAILED(dev->CreateShaderResourceView(v.old, nullptr, &v.oldSrv))) {
+    Rel(v.oldSrv), Rel(v.old);
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      Log("dlss repair: the copy of DLSS's output (fmt %d %ux%u) could not be created: those evaluations are left as they are",
+          fmt, outW, outH);
+    }
+    return false;
+  }
+  v.oldW = outW, v.oldH = outH, v.oldFmt = fmt;
+  return true;
+}
+
+// DLSS 5 in this view's output (Cheeky's status block, Dlss5Output) and whether the toned path is available (its
+// shaders and the slot's tone buffer); without DLSS 5 the slot's tone buffer goes. Each view class's state is logged
+// at its changes (Dlss5LogChange).
+inline void DecideDlss5(ID3D11Device* dev, const void* h, AfterPlan& pl) {
+  ViewState& v = *pl.v;
+  uint32_t cf = 0, nrEvals = 0;
+  uint64_t age = 0;
+  const bool st = ReadCheekyStatus(&cf, &nrEvals, &age);
+  const bool standIn = IsCheekyStandIn(h);
+  const int cls = pl.in.sz ? pl.in.sz->cls : 0;
+  pl.dlss5 = Dlss5Output(st, cf, nrEvals, age, standIn, cls);
+  if (pl.dlss5)
+    pl.tone = (pl.inPlace ? g_toneInCs && g_blendToneInCs : g_toneCs && g_blendToneCs) && EnsureTone(dev, v, pl.outW, pl.outH);
+  else if (v.tone)
+    Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone), v.toneN = 0;  // DLSS 5 off: its VRAM back
+  const int state = pl.dlss5 ? (pl.tone ? 2 : 1) : 0;
+  const int logCls = Dlss5LogClass(standIn, cls);
+  if (Dlss5LogChange(g_dlss5Logged, logCls, state))
+    Log("dlss repair: %s views: %s", logCls == 2 ? "focus" : logCls == 1 ? "periphery" : "unknown",
+        state == 2 ? "DLSS 5 in the output (Cheeky NR on): repaired pixels and the light clamp in DLSS 5's tones (local colour transfer)"
+        : state == 1 ? "DLSS 5 in the output but the colour transfer is not available: its output is left alone"
+                     : "DLSS 5 off: the plain repair");
+}
+
+// After, step 1 (resolve): DCS's parameters and textures, the slot, the shaders and textures of the repair, DLSS's
+// output and how the blend reads it, DLSS 5. False: this evaluation is left as DLSS made it (counted as skipped when
+// its parameters are missing; a view that cannot be used is logged once). g_held.dev holds the device once it is had.
+inline bool ResolveAfter(ID3D11DeviceContext* c, const void* h, const NgxParam* p, int64_t now, AfterPlan& pl) {
+  EvalInputs& in = pl.in;
+  p->Get("Output", &pl.outR);
+  p->Get("DLSS.Output.Subrect.Base.X", &pl.ox);
+  p->Get("DLSS.Output.Subrect.Base.Y", &pl.oy);
+  const bool have = ReadInputs(h, p, in);
+  pl.outW = in.sz ? in.sz->outW : 0, pl.outH = in.sz ? in.sz->outH : 0;
+  if (!pl.outW || !pl.outH) {
+    p->Get("OutWidth", &pl.outW);
+    p->Get("OutHeight", &pl.outH);
+  }
+  if (!have || !pl.outR || !pl.outW || !pl.outH) {
+    g_skipped.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  ID3D11Device*& dev = g_held.dev;
+  c->GetDevice(&dev);
+  if (!dev) return false;
+  pl.vi = SlotOf(h);
+  ViewState& v = g_v[pl.vi];
+  pl.v = &v;
+  v.lastUse = now;
+  const uint32_t w = in.w, hh = in.hh, outW = pl.outW, outH = pl.outH, ox = pl.ox, oy = pl.oy;
+  const bool base = EnsureBase(dev), texs = base && EnsureView(dev, v, w, hh);
+  bool ok = texs && ResolveViews(dev, v, in);
+  pl.outUav = ok ? CachedUav(dev, v.out, reinterpret_cast<ID3D11Resource*>(pl.outR)) : nullptr;
+  const D3D11_TEXTURE2D_DESC& od = v.out.desc;
+  ok = ok && pl.outUav && ox + outW <= od.Width && oy + outH <= od.Height;
+  if (!ok && !g_badLogged) {
+    g_badLogged = true;
+    Log("dlss repair: view %d not usable: shaders %d, own textures %d (%ux%u); color fmt %d %ux%u (srv %d), mv fmt %d %ux%u "
+        "(srv %d), depth fmt %d %ux%u (srv %d), output fmt %d %ux%u bind 0x%x (uav %d), out %ux%u at %u,%u, render %ux%u at %u,%u",
+        pl.vi, base, texs, w, hh, v.color.desc.Format, v.color.desc.Width, v.color.desc.Height, in.colorSrv != nullptr,
+        v.mv.desc.Format, v.mv.desc.Width, v.mv.desc.Height, in.mvSrv != nullptr, v.depth.desc.Format, v.depth.desc.Width,
+        v.depth.desc.Height, in.depthSrv != nullptr, od.Format, od.Width, od.Height, od.BindFlags, pl.outUav != nullptr, outW,
+        outH, ox, oy, w, hh, in.bx, in.by);
+  }
+  // The blend reads DLSS's output in place where the device can (no copy: about 83 MB less with Quad Views), else
+  // from the slot's copy; reading in place, a copy left from before goes.
+  pl.inPlace = ok && InPlaceFor(dev, v, od.Format);
+  if (pl.inPlace && v.old) {
+    Rel(v.oldSrv), Rel(v.old);
+    v.oldW = v.oldH = 0, v.oldFmt = DXGI_FORMAT_UNKNOWN;
+  }
+  if (ok && !pl.inPlace) ok = EnsureOutputCopy(dev, v, outW, outH, od.Format);
+  if (ok) DecideDlss5(dev, h, pl);
+  return ok;
+}
+
+// After, step 2 (bind): the passes' constant buffer for this evaluation (the tuning, DCS's subrects, jitter and MV
+// scale, the flags).
+inline Params AfterParams(const AfterPlan& pl, const Tuning& tu, float jx, float jy, float sx, float sy, bool maskExpected) {
+  const EvalInputs& in = pl.in;
+  const ViewState& v = *pl.v;
+  Params prm{};
+  prm.size[0] = static_cast<int32_t>(in.w), prm.size[1] = static_cast<int32_t>(in.hh);
+  prm.mvBase[0] = static_cast<int32_t>(in.mx), prm.mvBase[1] = static_cast<int32_t>(in.my);
+  prm.mvScale[0] = sx, prm.mvScale[1] = sy;
+  prm.flags = AfterFlags(v.ageValid, tu.mode, maskExpected,
+                         AfterEmittersInjected(::dmask::g_lightOn.load(std::memory_order_relaxed), g_injOn.load(std::memory_order_relaxed),
+                                               g_injDead.load(std::memory_order_relaxed)),
+                         DepthNotInverted(in.sz));
+  prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
+  prm.zRatio = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairDepthRatio, tu.zRatio)) / 100.f;
+  const int lr = tu.lightRatio;
+  prm.lightRatio = lr > 0 ? static_cast<float>(std::clamp(lr, kLightRatioOnMin, KeyMax(::dkeys::kEdgeRepairLights))) / 100.f : 0.f;
+  prm.frames = static_cast<uint32_t>(KeyClamp(::dkeys::kEdgeRepairFrames, tu.frames));
+  prm.flatFrames = static_cast<uint32_t>(KeyClamp(::dkeys::kEdgeRepairFlatFrames, tu.flatFrames));
+  prm.ratio[0] = static_cast<float>(in.w) / static_cast<float>(pl.outW);
+  prm.ratio[1] = static_cast<float>(in.hh) / static_cast<float>(pl.outH);
+  prm.jitter[0] = jx;  // the shader samples the unjittered position at p - gJitter (DLSS's jitter sign, measured 2026-11-30)
+  prm.jitter[1] = jy;
+  prm.colorBase[0] = static_cast<int32_t>(in.bx), prm.colorBase[1] = static_cast<int32_t>(in.by);
+  prm.outBase[0] = static_cast<int32_t>(pl.ox), prm.outBase[1] = static_cast<int32_t>(pl.oy);
+  prm.outSize[0] = static_cast<int32_t>(pl.outW), prm.outSize[1] = static_cast<int32_t>(pl.outH);
+  prm.strength = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairStrength, tu.strength)) / 100.f;
+  return prm;
+}
+
+// The 'first view' line: once per feature handle, and again after a mission change (dlssv::life::NoteMissionEvent).
+inline void LogFirstView(const AfterPlan& pl, const void* h, const Params& prm, float jx, float jy, float sx, float sy) {
+  ViewState& v = *pl.v;
+  const uint32_t gen = g_missionGen.load(std::memory_order_relaxed);
+  if (v.loggedGen == gen) return;
+  v.loggedGen = gen;
+  g_firstLogged = true;
+  const EvalInputs& in = pl.in;
+  Log("dlss repair: first view %d (handle 0x%llx%s, %s): render %ux%u (color at %u,%u fmt %d, mv at %u,%u fmt %d, mv "
+      "scale %.2f,%.2f), output %ux%u at %u,%u fmt %d, jitter %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags "
+      "0x%x; output read %s; DLSS 5 %s",
+      pl.vi, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(h)), IsCheekyStandIn(h) ? ", Cheeky stand-in" : "",
+      in.sz && in.sz->cls == 1 ? "periphery" : in.sz && in.sz->cls == 2 ? "focus" : "view class unknown", in.w, in.hh, in.bx,
+      in.by, v.color.desc.Format, in.mx, in.my, v.mv.desc.Format, sx, sy, pl.outW, pl.outH, pl.ox, pl.oy, v.out.desc.Format, jx,
+      jy, prm.frames, v.depth.desc.Format, in.dx, in.dy, in.sz ? in.sz->createFlags : 0u,
+      pl.inPlace ? "in place (typed UAV load)" : "from a copy (the device cannot load its format from a UAV)",
+      pl.dlss5 ? (pl.tone ? "on (toned)" : "on (left alone)") : "off");
+}
+
+// After, step 3 (dispatch), with the constant buffer mapped: the age pass, then (with history) the output copy, the
+// tone pass and the blend. DCS's compute state is saved before and put back after (g_held while ours is bound).
+// light: the view's emitter mask (null: none found; the age pass then reads 0, no emitter).
+inline void DispatchAfter(ID3D11DeviceContext* c, ID3D11Device* dev, const AfterPlan& pl, ID3D11ShaderResourceView* light,
+                          bool histOk) {
+  ViewState& v = *pl.v;
+  const EvalInputs& in = pl.in;
+  const bool inPlace = pl.inPlace, tone = pl.tone;
+  ID3D11UnorderedAccessView* outUav = pl.outUav;
+  CsState& st = g_held.st;
+  Save(c, st);
+  g_held.c = c, g_held.saved = true;
+  Timing* tm = BeginTiming(dev, c, true);
+  ID3D11ShaderResourceView* none[8] = {};
+  ID3D11UnorderedAccessView* noUav[4] = {};
+  const int cur = v.cur ^ 1, prv = v.cur;
+  c->CSSetConstantBuffers(0, 1, &g_cb);
+  // Pass 1: this frame's depth into dz[cur] (dz[prv] holds the previous frame's), the ages, the count of uncovered
+  // texels (u1, from 0; t5: the previous frame's, a cut there: no history) and the tiles. Without history (the first
+  // frame, a gap, a reset) only the depth counts: the ages and the count are not read next frame (ageValid false).
+  {
+    const UINT zero[4] = {};
+    c->ClearUnorderedAccessViewUint(v.cutUav[cur], zero);
+    ID3D11ShaderResourceView* s1[7] = {in.depthSrv, v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv], in.colorSrv};
+    ID3D11UnorderedAccessView* u1[4] = {v.ageUav[cur], v.cutUav[cur], v.dzUav[cur], v.tilesUav};
+    c->CSSetShader(g_ageCs, nullptr, 0);
+    c->CSSetUnorderedAccessViews(0, 4, u1, nullptr);
+    c->CSSetShaderResources(0, 7, s1);
+    c->Dispatch(TileCount(in.w), TileCount(in.hh), 1);
+    c->CSSetShaderResources(0, 7, none);
+    c->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
+    MarkTiming(c, tm, kSegAge);
+  }
+  if (histOk && pl.dlss5 && !tone) {
+    g_toneMissed.fetch_add(1, std::memory_order_relaxed);  // DLSS 5 without the transfer: its output left alone
+  } else if (histOk) {
+    // Pass 2: the blend, over DLSS's output in place or over its copy (t5: the count, a cut repairs nothing; t6: the tiles).
+    if (!inPlace) {
+      const D3D11_BOX box = {pl.ox, pl.oy, 0, pl.ox + pl.outW, pl.oy + pl.outH, 1};
+      c->CopySubresourceRegion(v.old, 0, 0, 0, 0, reinterpret_cast<ID3D11Resource*>(pl.outR), 0, &box);
+      MarkTiming(c, tm, kSegCopy);
+    }
+    if (tone) {
+      // The tone pass (DLSS 5's output against the current frame, per 8x8 output tile), read by the toned blend (t7).
+      ID3D11ShaderResourceView* st3[3] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur]};
+      ID3D11UnorderedAccessView* ut3[2] = {inPlace ? outUav : nullptr, v.toneUav};
+      c->CSSetShader(inPlace ? g_toneInCs : g_toneCs, nullptr, 0);
+      c->CSSetUnorderedAccessViews(0, 2, ut3, nullptr);
+      c->CSSetShaderResources(0, 3, st3);
+      c->Dispatch((pl.outW + 7) / 8, (pl.outH + 7) / 8, 1);
+      c->CSSetShaderResources(0, 3, none);
+      c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
+    }
+    ID3D11ShaderResourceView* s2[8] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur],
+                                       v.tilesSrv, tone ? v.toneSrv : nullptr};
+    c->CSSetShader(tone ? (inPlace ? g_blendToneInCs : g_blendToneCs) : (inPlace ? g_blendInCs : g_blendCs), nullptr, 0);
+    c->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
+    c->CSSetShaderResources(0, tone ? 8 : 7, s2);
+    c->Dispatch((pl.outW + 7) / 8, (pl.outH + 7) / 8, 1);
+    c->CSSetShaderResources(0, tone ? 8 : 7, none);
+    c->CSSetUnorderedAccessViews(0, 1, noUav, nullptr);
+    MarkTiming(c, tm, kSegBlend);
+    g_applied.fetch_add(1, std::memory_order_relaxed);
+    (inPlace ? g_inPlaceN : g_copyN).fetch_add(1, std::memory_order_relaxed);
+    (inPlace ? g_inPlaceAll : g_copyAll).fetch_add(1, std::memory_order_relaxed);
+    if (tone) g_toned.fetch_add(1, std::memory_order_relaxed);
+  }
+  EndTiming(c, tm);
+  Restore(c, st);
+  g_held.saved = false, g_held.st = CsState{};
+}
+
+// After a successful DLSS evaluation (render thread): resolve, bind, dispatch. Plain pointers and COM only (the caller
+// wraps it in SEH); what it holds is released at its end (ReleaseHeld), or by the caller's fault handler.
 inline void After(void* ctxv, const void* h, const NgxParam* p) {
   ReleaseHeld();
   if (!g_on.load(std::memory_order_relaxed) || g_dead.load(std::memory_order_relaxed) || !ctxv || !p) return;
@@ -1810,214 +2045,38 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
   QueryPerformanceCounter(&now);
   QueryPerformanceFrequency(&f);
   FreeIdleSlots(now.QuadPart, f.QuadPart);
-  EvalInputs in;
-  D3D11Res* outR = nullptr;
-  uint32_t ox = 0, oy = 0;
-  p->Get("Output", &outR);
-  p->Get("DLSS.Output.Subrect.Base.X", &ox);
-  p->Get("DLSS.Output.Subrect.Base.Y", &oy);
-  const bool have = ReadInputs(h, p, in);
-  uint32_t outW = in.sz ? in.sz->outW : 0, outH = in.sz ? in.sz->outH : 0;
-  if (!outW || !outH) {
-    p->Get("OutWidth", &outW);
-    p->Get("OutHeight", &outH);
-  }
-  if (!have || !outR || !outW || !outH) {
-    g_skipped.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-  ID3D11Device*& dev = g_held.dev;
-  c->GetDevice(&dev);
-  if (!dev) return;
-  const int vi = SlotOf(h);
-  ViewState& v = g_v[vi];
-  v.lastUse = now.QuadPart;
-  const uint32_t w = in.w, hh = in.hh;
-  const bool base = EnsureBase(dev), texs = base && EnsureView(dev, v, w, hh);
-  bool ok = texs && ResolveViews(dev, v, in);
-  ID3D11UnorderedAccessView* outUav = ok ? CachedUav(dev, v.out, reinterpret_cast<ID3D11Resource*>(outR)) : nullptr;
-  const D3D11_TEXTURE2D_DESC& od = v.out.desc;
-  ok = ok && outUav && ox + outW <= od.Width && oy + outH <= od.Height;
-  if (!ok && !g_badLogged) {
-    g_badLogged = true;
-    Log("dlss repair: view %d not usable: shaders %d, own textures %d (%ux%u); color fmt %d %ux%u (srv %d), mv fmt %d %ux%u "
-        "(srv %d), depth fmt %d %ux%u (srv %d), output fmt %d %ux%u bind 0x%x (uav %d), out %ux%u at %u,%u, render %ux%u at %u,%u",
-        vi, base, texs, w, hh, v.color.desc.Format, v.color.desc.Width, v.color.desc.Height, in.colorSrv != nullptr,
-        v.mv.desc.Format, v.mv.desc.Width, v.mv.desc.Height, in.mvSrv != nullptr, v.depth.desc.Format, v.depth.desc.Width,
-        v.depth.desc.Height, in.depthSrv != nullptr, od.Format, od.Width, od.Height, od.BindFlags, outUav != nullptr, outW,
-        outH, ox, oy, w, hh, in.bx, in.by);
-  }
-  // The blend reads DLSS's output in place where the device can (no copy: about 83 MB less with Quad Views); else
-  // from the copy, made on first need (a copy left from another format goes).
-  const bool inPlace = ok && InPlaceFor(dev, v, od.Format);
-  if (inPlace && v.old) {
-    Rel(v.oldSrv), Rel(v.old);
-    v.oldW = v.oldH = 0, v.oldFmt = DXGI_FORMAT_UNKNOWN;
-  }
-  if (ok && !inPlace && (!v.old || v.oldW != outW || v.oldH != outH || v.oldFmt != od.Format)) {
-    Rel(v.oldSrv), Rel(v.old);
-    D3D11_TEXTURE2D_DESC d{};
-    d.Width = outW, d.Height = outH, d.MipLevels = 1, d.ArraySize = 1, d.SampleDesc.Count = 1, d.Usage = D3D11_USAGE_DEFAULT;
-    d.Format = od.Format;
-    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.old)) || FAILED(dev->CreateShaderResourceView(v.old, nullptr, &v.oldSrv))) {
-      Rel(v.oldSrv), Rel(v.old);
-      ok = false;
-      static bool logged = false;
-      if (!logged) {
-        logged = true;
-        Log("dlss repair: the copy of DLSS's output (fmt %d %ux%u) could not be created: those evaluations are left as they are",
-            od.Format, outW, outH);
-      }
-    } else {
-      v.oldW = outW, v.oldH = outH, v.oldFmt = od.Format;
-    }
-  }
-  // A2: DLSS 5 in this view's output (Cheeky's status block): the toned path (tone pass + DREP_TONE blend), or, where
-  // its shaders or its buffer cannot be had, no blend at all (DLSS 5's output left alone; the ages still run).
-  bool dlss5 = false, tone = false;
+  AfterPlan pl;
+  const bool ok = ResolveAfter(c, h, p, now.QuadPart, pl);
+  if (!g_held.dev) return;  // (no device: nothing held)
   if (ok) {
-    uint32_t cf = 0, nrEvals = 0;
-    uint64_t age = 0;
-    const bool st = ReadCheekyStatus(&cf, &nrEvals, &age);
-    const bool standIn = IsCheekyStandIn(h);
-    const int cls = in.sz ? in.sz->cls : 0;
-    dlss5 = Dlss5Output(st, cf, nrEvals, age, standIn, cls);
-    if (dlss5)
-      tone = (inPlace ? g_toneInCs && g_blendToneInCs : g_toneCs && g_blendToneCs) && EnsureTone(dev, v, outW, outH);
-    else if (v.tone)
-      Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone), v.toneN = 0;  // DLSS 5 off: its VRAM back
-    const int state = dlss5 ? (tone ? 2 : 1) : 0;
-    const int logCls = Dlss5LogClass(standIn, cls);
-    if (Dlss5LogChange(g_dlss5Logged, logCls, state))
-      Log("dlss repair: %s views: %s", logCls == 2 ? "focus" : logCls == 1 ? "periphery" : "unknown",
-          state == 2 ? "DLSS 5 in the output (Cheeky NR on): repaired pixels and the light clamp in DLSS 5's tones (local colour transfer)"
-          : state == 1 ? "DLSS 5 in the output but the colour transfer is not available: its output is left alone"
-                       : "DLSS 5 off: the plain repair");
-  }
-  if (ok) {
+    ViewState& v = *pl.v;
     const Tuning tu = g_tuning.Load();
     int reset = 0;
     p->Get("Reset", &reset);
+    // History: the previous evaluation of this feature less than 100 ms ago, no reset.
     const bool histOk = v.havePrev && !reset && now.QuadPart - v.lastQpc < f.QuadPart / 10;
     float jx = 0.f, jy = 0.f, sx = 1.f, sy = 1.f;
     p->Get("Jitter.Offset.X", &jx);
     p->Get("Jitter.Offset.Y", &jy);
     p->Get("MV.Scale.X", &sx);
     p->Get("MV.Scale.Y", &sy);
-    // This view's emitter mask, as Before finds it (AddRef'd), whenever the emitter coverage is drawn (flag 32: the
-    // emitter ages gate the light clamp; a missing mask reads 0). Flag 512 only while the lights' motion is injected
-    // (the repair then leaves those emitters to DLSS); otherwise the lights are repaired like everything else.
+    // The view's emitter mask, as Before finds it (AddRef'd), whenever the emitter coverage is drawn (kEmitterAges:
+    // the emitter ages gate the light clamp; a missing mask reads 0). kLeaveLitEmitters only while the lights' motion
+    // is injected (the repair then leaves those emitters to DLSS); otherwise the lights are repaired like the rest.
     ID3D11ShaderResourceView*& light = g_held.mask[0];
     const bool maskExpected = AfterMaskExpected(::dmask::g_lmOn.load(std::memory_order_relaxed),
                                                 ::dmask::g_emOn.load(std::memory_order_relaxed));
-    if (maskExpected) FindLightMask(static_cast<const void*>(in.colorR), in.bx, in.by, w, hh, &light, nullptr, nullptr);
-    Params prm{};
-    prm.size[0] = static_cast<int32_t>(w), prm.size[1] = static_cast<int32_t>(hh);
-    prm.mvBase[0] = static_cast<int32_t>(in.mx), prm.mvBase[1] = static_cast<int32_t>(in.my);
-    prm.mvScale[0] = sx, prm.mvScale[1] = sy;
-    const int mode = tu.mode;
-    prm.flags = AfterFlags(v.ageValid, mode, maskExpected,
-                           AfterEmittersInjected(::dmask::g_lightOn.load(std::memory_order_relaxed), g_injOn.load(std::memory_order_relaxed),
-                                                 g_injDead.load(std::memory_order_relaxed)),
-                           DepthNotInverted(in.sz));
-    prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
-    prm.zRatio = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairDepthRatio, tu.zRatio)) / 100.f;
-    const int lr = tu.lightRatio;
-    prm.lightRatio = lr > 0 ? static_cast<float>(std::clamp(lr, kLightRatioOnMin, KeyMax(::dkeys::kEdgeRepairLights))) / 100.f : 0.f;
-    prm.frames = static_cast<uint32_t>(KeyClamp(::dkeys::kEdgeRepairFrames, tu.frames));
-    prm.flatFrames = static_cast<uint32_t>(KeyClamp(::dkeys::kEdgeRepairFlatFrames, tu.flatFrames));
-    prm.ratio[0] = static_cast<float>(w) / static_cast<float>(outW);
-    prm.ratio[1] = static_cast<float>(hh) / static_cast<float>(outH);
-    prm.jitter[0] = jx;  // the shader samples the unjittered position at p - gJitter (DLSS's jitter sign, measured 2026-11-30)
-    prm.jitter[1] = jy;
-    prm.colorBase[0] = static_cast<int32_t>(in.bx), prm.colorBase[1] = static_cast<int32_t>(in.by);
-    prm.outBase[0] = static_cast<int32_t>(ox), prm.outBase[1] = static_cast<int32_t>(oy);
-    prm.outSize[0] = static_cast<int32_t>(outW), prm.outSize[1] = static_cast<int32_t>(outH);
-    prm.strength = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairStrength, tu.strength)) / 100.f;
-    // Once per feature handle, and again after a mission change (dlssv::life::NoteMissionEvent).
-    const uint32_t gen = g_missionGen.load(std::memory_order_relaxed);
-    if (v.loggedGen != gen) {
-      v.loggedGen = gen;
-      g_firstLogged = true;
-      Log("dlss repair: first view %d (handle 0x%llx%s, %s): render %ux%u (color at %u,%u fmt %d, mv at %u,%u fmt %d, mv "
-          "scale %.2f,%.2f), output %ux%u at %u,%u fmt %d, jitter %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags "
-          "0x%x; output read %s; DLSS 5 %s",
-          vi, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(h)), IsCheekyStandIn(h) ? ", Cheeky stand-in" : "",
-          in.sz && in.sz->cls == 1 ? "periphery" : in.sz && in.sz->cls == 2 ? "focus" : "view class unknown", w, hh, in.bx,
-          in.by, v.color.desc.Format, in.mx, in.my, v.mv.desc.Format, sx, sy, outW, outH, ox, oy, od.Format, jx, jy,
-          prm.frames, v.depth.desc.Format, in.dx, in.dy, in.sz ? in.sz->createFlags : 0u,
-          inPlace ? "in place (typed UAV load)" : "from a copy (the device cannot load its format from a UAV)",
-          dlss5 ? (tone ? "on (toned)" : "on (left alone)") : "off");
-    }
+    if (maskExpected)
+      FindViewMasks(static_cast<const void*>(pl.in.colorR), pl.in.bx, pl.in.by, pl.in.w, pl.in.hh, &light, nullptr, nullptr);
+    const Params prm = AfterParams(pl, tu, jx, jy, sx, sy, maskExpected);
+    LogFirstView(pl, h, prm, jx, jy, sx, sy);
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(c->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
       memcpy(m.pData, &prm, sizeof(prm));
       c->Unmap(g_cb, 0);
-      CsState& st = g_held.st;
-      Save(c, st);
-      g_held.c = c, g_held.saved = true;
-      Timing* tm = BeginTiming(dev, c, true);
-      ID3D11ShaderResourceView* none[8] = {};
-      ID3D11UnorderedAccessView* noUav[4] = {};
-      const int cur = v.cur ^ 1, prv = v.cur;
-      c->CSSetConstantBuffers(0, 1, &g_cb);
-      // Pass 1: this frame's depth into dz[cur] (dz[prv] holds the previous frame's; the copy pass folded in), the ages,
-      // the count of uncovered texels (u1, from 0; t5: the previous frame's, a cut there: no history) and the tiles.
-      // Without history (the first frame, a gap, a reset) only the depth counts: the ages and the count are not read
-      // next frame (flag 1 off: ageValid).
-      {
-        const UINT zero[4] = {};
-        c->ClearUnorderedAccessViewUint(v.cutUav[cur], zero);
-        ID3D11ShaderResourceView* s1[7] = {in.depthSrv, v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv], in.colorSrv};
-        ID3D11UnorderedAccessView* u1[4] = {v.ageUav[cur], v.cutUav[cur], v.dzUav[cur], v.tilesUav};
-        c->CSSetShader(g_ageCs, nullptr, 0);
-        c->CSSetUnorderedAccessViews(0, 4, u1, nullptr);
-        c->CSSetShaderResources(0, 7, s1);
-        c->Dispatch(TileCount(w), TileCount(hh), 1);
-        c->CSSetShaderResources(0, 7, none);
-        c->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
-        MarkTiming(c, tm, kSegAge);
-      }
-      if (histOk && dlss5 && !tone) {
-        g_toneMissed.fetch_add(1, std::memory_order_relaxed);  // DLSS 5 without the transfer: its output left alone
-      } else if (histOk) {
-        // Pass 2: the blend, over DLSS's output in place or over its copy (t5: the count, a cut repairs nothing; t6: the tiles).
-        if (!inPlace) {
-          const D3D11_BOX box = {ox, oy, 0, ox + outW, oy + outH, 1};
-          c->CopySubresourceRegion(v.old, 0, 0, 0, 0, reinterpret_cast<ID3D11Resource*>(outR), 0, &box);
-          MarkTiming(c, tm, kSegCopy);
-        }
-        if (tone) {
-          // A2: the tone pass (DLSS 5's output against the current frame, per 8x8 output tile), read by the toned blend (t7).
-          ID3D11ShaderResourceView* st3[3] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur]};
-          ID3D11UnorderedAccessView* ut3[2] = {inPlace ? outUav : nullptr, v.toneUav};
-          c->CSSetShader(inPlace ? g_toneInCs : g_toneCs, nullptr, 0);
-          c->CSSetUnorderedAccessViews(0, 2, ut3, nullptr);
-          c->CSSetShaderResources(0, 3, st3);
-          c->Dispatch((outW + 7) / 8, (outH + 7) / 8, 1);
-          c->CSSetShaderResources(0, 3, none);
-          c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
-        }
-        ID3D11ShaderResourceView* s2[8] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur],
-                                           v.tilesSrv, tone ? v.toneSrv : nullptr};
-        c->CSSetShader(tone ? (inPlace ? g_blendToneInCs : g_blendToneCs) : (inPlace ? g_blendInCs : g_blendCs), nullptr, 0);
-        c->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
-        c->CSSetShaderResources(0, tone ? 8 : 7, s2);
-        c->Dispatch((outW + 7) / 8, (outH + 7) / 8, 1);
-        c->CSSetShaderResources(0, tone ? 8 : 7, none);
-        c->CSSetUnorderedAccessViews(0, 1, noUav, nullptr);
-        MarkTiming(c, tm, kSegBlend);
-        g_applied.fetch_add(1, std::memory_order_relaxed);
-        (inPlace ? g_inPlaceN : g_copyN).fetch_add(1, std::memory_order_relaxed);
-        (inPlace ? g_inPlaceAll : g_copyAll).fetch_add(1, std::memory_order_relaxed);
-        if (tone) g_toned.fetch_add(1, std::memory_order_relaxed);
-      }
-      EndTiming(c, tm);
-      Restore(c, st);
-      g_held.saved = false, g_held.st = CsState{};
-      v.cur = cur;  // dz[cur] is this frame's depth (the ages in age[cur] only when the pass ran: ageValid)
-      v.ageValid = histOk;  // a gap or a reset: no pass this frame, the ages start over as old (255) next frame
+      DispatchAfter(c, g_held.dev, pl, light, histOk);
+      v.cur ^= 1;            // dz[cur] is this frame's depth (the ages in age[cur] only when the blend ran: ageValid)
+      v.ageValid = histOk;   // a gap or a reset: the ages start over as old (255) next frame
       v.havePrev = true;
       v.lastQpc = now.QuadPart;
     }
@@ -2061,7 +2120,7 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
   ID3D11ShaderResourceView*& partSrv = g_held.mask[1];
   ID3D11ShaderResourceView*& glassSrv = g_held.mask[2];
   if (::dmask::g_lmOn.load(std::memory_order_relaxed)) {
-    FindLightMask(static_cast<const void*>(in.colorR), in.bx, in.by, w, hh, &lightSrv, &partSrv, &glassSrv);
+    FindViewMasks(static_cast<const void*>(in.colorR), in.bx, in.by, w, hh, &lightSrv, &partSrv, &glassSrv);
     (lightSrv ? g_lmMatched : g_lmUnmatched).fetch_add(1, std::memory_order_relaxed);
   }
   // Lights off and no alpha-effect or glass mask for this view this frame: nothing to inject, DCS's vectors stay.
@@ -2105,7 +2164,7 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
     prm.colorBase[0] = static_cast<int32_t>(in.bx), prm.colorBase[1] = static_cast<int32_t>(in.by);
     prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
     // 32: the exact emitter mask of this view (else the compact brightness test, 16); 256 without the lights. The
-    // alpha-effect and glass masks (64, 128) come with their view's emitter mask (FindLightMask: the registry entry they
+    // alpha-effect and glass masks (64, 128) come with their view's emitter mask (FindViewMasks: the registry entry they
     // hang off), whether or not the lights' motion is injected.
     prm.flags = InjectFlags(DepthNotInverted(in.sz), lightSrv != nullptr, lights, partSrv != nullptr, glassSrv != nullptr);
     prm.zRatio = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairDepthRatio, tu.zRatio)) / 100.f;

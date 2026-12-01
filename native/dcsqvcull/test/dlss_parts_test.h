@@ -204,7 +204,7 @@ void KeyTableCheck() {
 
 void InjectFlagsCheck() {
   // D1 (review 2026-12-01 PM): only the combinations Before can make (the alpha-effect and glass masks come with the
-  // emitter mask: FindLightMask), and no flag 16 (dead: it was set whenever 32 was not).
+  // emitter mask: FindViewMasks), and no flag 16 (dead: it was set whenever 32 was not).
   namespace F = drep::flag;
   Check(drep::InjectFlags(false, true, false, true, false) == (F::kInjExactMask | F::kInjNoLights | F::kInjAlphaFx),
         "DLSS Before: particles only (lights off) -> the emitter mask 32, no lights 256, alpha effects 64");
@@ -437,7 +437,7 @@ void ReachCheck() {
         "DLSS reach C6: the key stays clamped to 8..256; an unknown width (0) is the reference");
 }
 
-// FindLightMask's freshness: this frame's mask only (frame id), 100 ms as the stopped-counter guard.
+// FindViewMasks's freshness: this frame's mask only (frame id), 100 ms as the stopped-counter guard.
 void MaskFreshCheck() {
   const int64_t f = 10000000;
   Check(::dmask::MaskFresh(7, 7, 1000, 1000 + f / 100, f), "DLSS masks: cleared this frame, 10 ms ago -> used");
@@ -445,26 +445,26 @@ void MaskFreshCheck() {
   Check(!::dmask::MaskFresh(7, 7, 1000, 1000 + f / 5, f), "DLSS masks: this frame's id but 200 ms old (counter stopped) -> not used");
   Check(!::dmask::MaskFresh(7, 7, 0, 1000, f) && !::dmask::MaskFresh(~0ull, 0, 1000, 1000, f),
         "DLSS masks: never cleared -> not used");
-  // B4: which view's mask (dmask::PickLightMask).
+  // B4: which view's mask (dmask::PickViewMasks).
   int srvA = 0, colA = 0, colB = 0;
   auto mk = [&](const void* color, uint32_t vx, int64_t qpc, uint64_t frame = 7) {
-    ::dmask::LightMask m;
+    ::dmask::ViewMasks m;
     m.color = color, m.srv = &srvA, m.qpc = qpc, m.frame = frame, m.w = 2000, m.h = 1000, m.vx = vx, m.vy = 0;
     return m;
   };
   const int64_t now = 1000 + f / 100;
   {
-    const ::dmask::LightMask l[4] = {mk(&colA, 0, 1000), mk(&colA, 0, 1500), mk(&colA, 1000, 1200), mk(&colB, 0, 1900)};
-    Check(::dmask::PickLightMask(l, 4, &colA, 0, 0, 1000, 1000, 7, now, f) == 1,
+    const ::dmask::ViewMasks l[4] = {mk(&colA, 0, 1000), mk(&colA, 0, 1500), mk(&colA, 1000, 1200), mk(&colB, 0, 1900)};
+    Check(::dmask::PickViewMasks(l, 4, &colA, 0, 0, 1000, 1000, 7, now, f) == 1,
           "DLSS masks B4: two views at the same origin of one target -> the mask cleared last");
-    const ::dmask::LightMask r[2] = {mk(&colA, 0, 1500), mk(&colA, 0, 1000)};
-    Check(::dmask::PickLightMask(r, 2, &colA, 0, 0, 1000, 1000, 7, now, f) == 0,
+    const ::dmask::ViewMasks r[2] = {mk(&colA, 0, 1500), mk(&colA, 0, 1000)};
+    Check(::dmask::PickViewMasks(r, 2, &colA, 0, 0, 1000, 1000, 7, now, f) == 0,
           "DLSS masks B4: the tie is decided by the clear time, not the slot order");
-    Check(::dmask::PickLightMask(l, 4, &colA, 1000, 0, 1000, 1000, 7, now, f) == 2,
+    Check(::dmask::PickViewMasks(l, 4, &colA, 1000, 0, 1000, 1000, 7, now, f) == 2,
           "DLSS masks: two views side by side in one target -> the nearest viewport origin");
-    Check(::dmask::PickLightMask(l, 4, &colB, 0, 0, 1000, 1000, 7, now, f) == 3 &&
-              ::dmask::PickLightMask(l, 4, &colB, 0, 0, 1000, 1000, 8, now, f) == -1 &&
-              ::dmask::PickLightMask(l, 4, &colB, 1500, 0, 1000, 1000, 7, now, f) == -1,
+    Check(::dmask::PickViewMasks(l, 4, &colB, 0, 0, 1000, 1000, 7, now, f) == 3 &&
+              ::dmask::PickViewMasks(l, 4, &colB, 0, 0, 1000, 1000, 8, now, f) == -1 &&
+              ::dmask::PickViewMasks(l, 4, &colB, 1500, 0, 1000, 1000, 7, now, f) == -1,
           "DLSS masks: by the colour target; another frame's mask or one too small for the subrect -> none");
   }
 }

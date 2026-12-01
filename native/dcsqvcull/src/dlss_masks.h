@@ -19,7 +19,7 @@ constexpr float kDepthScale = 32768.0f;
 // [DLSS] EdgeRepairLightMask (fixation_depth.h writes it, dlss_repair.h reads it): per HMD view the exact mask of this
 // frame's emitter draws (DCS's draws in its transparent passes with an additive blend: lights, flares, flames), at the
 // size of the colour target they draw into; the DLSS hook finds a view's mask by that target (DLSS's Color input).
-struct LightMask {
+struct ViewMasks {
   const void* color = nullptr;  // DCS's colour target the emitters drew into (identity only)
   void* srv = nullptr;          // ID3D11ShaderResourceView* of the mask (R16G16_FLOAT: .x 1 where an emitter drew, .y
                                 // the nearest emitter's own depth there, SV_Position.z as DCS's depth stores it; 0 0 =
@@ -44,16 +44,16 @@ inline std::atomic<uint64_t> g_frame{0};
 inline bool MaskFresh(uint64_t maskFrame, uint64_t curFrame, int64_t maskQpc, int64_t nowQpc, int64_t freq) {
   return maskFrame == curFrame && maskQpc != 0 && nowQpc - maskQpc >= 0 && nowQpc - maskQpc < freq / 10;
 }
-// The mask of the view DLSS evaluates (dlss_repair.h FindLightMask): this frame's masks drawn into DLSS's Color input,
+// The mask of the view DLSS evaluates (dlss_repair.h FindViewMasks): this frame's masks drawn into DLSS's Color input,
 // large enough for its subrect, the nearest viewport origin. B4 (2026-12-01): two views sharing one target at the same
 // origin (the second overwrites the first's colour there, so DCS evaluates the first before the second draws): the mask
 // cleared last, the view whose colour the target holds now. -1: none.
-inline int PickLightMask(const LightMask* lms, int n, const void* color, uint32_t bx, uint32_t by, uint32_t w, uint32_t hh,
+inline int PickViewMasks(const ViewMasks* lms, int n, const void* color, uint32_t bx, uint32_t by, uint32_t w, uint32_t hh,
                          uint64_t curFrame, int64_t nowQpc, int64_t freq) {
   int best = -1;
   int64_t bestD = INT64_MAX;
   for (int i = 0; i < n; ++i) {
-    const LightMask& lm = lms[i];
+    const ViewMasks& lm = lms[i];
     if (!lm.srv || lm.color != color || !MaskFresh(lm.frame, curFrame, lm.qpc, nowQpc, freq) || lm.w < bx + w || lm.h < by + hh)
       continue;
     const int64_t dx = static_cast<int64_t>(bx) - lm.vx, dy = static_cast<int64_t>(by) - lm.vy;
@@ -194,7 +194,7 @@ inline std::vector<uint8_t> g_fxDepthPsBlob;
 // before C5). DXGI_FORMAT_R11G11B10_FLOAT, as a number so this header needs no dxgi include.
 constexpr int kPartMaskFormat = 26;
 inline std::atomic<bool> g_lmPsReady{false};
-inline LightMask g_lm[4];
+inline ViewMasks g_viewMasks[4];
 inline std::atomic<bool> g_lmOn{false};  // the masks are drawn now (the repair or the injection running, the key on)
 inline std::atomic<bool> g_lmCfg{false};  // the masks are configured (the same without the faults): fixation depth installs for it
 // [DLSS] EdgeRepairLightMotion: lights and afterburner flames take their object's motion (the injection's flag 256 off).
