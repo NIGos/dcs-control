@@ -342,6 +342,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "r130_test.h"       // R130: read-only DLSS feature lifetime instrumentation (fake NGX core)
 #include "r132_test.h"       // R132: opt-in release of idle DLSS sets (fake NGX core)
 #include "dlss_parts_test.h"  // the DLSS parts on their own: repair / injection decisions, flags, release order (pure)
+#include "dlss_repair_quality_test.h"  // the DLSS repair's quality fixes (C1 thin occluders, C5 weight, C7 cuts / border / emitter age; CPU reference)
 #include "r133_test.h"       // R133: the recorder's motion vectors (exec-time freshness rig, the verify's bracket, dump)
 #include "per_eye_pass_test.h"  // per-eye pass stage 0 (exact focus rows, the vertex-shader clone on WARP, the census)
 #if DCSQV_DEV_RESEARCH
@@ -510,8 +511,9 @@ int main() {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_DLSS_PARTS_ONLY")) {  // only the DLSS parts decision tests (pure)
+  if (getenv("QV_DLSS_PARTS_ONLY")) {  // only the DLSS parts decision tests (pure) and the repair's CPU reference
     dlsspartstest::Run();
+    drqtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2108,6 +2110,7 @@ int main() {
   r130test::Run();  // R130: DLSS feature lifetime instrumentation ([DLSS] Instrument; fake NGX core, read-only)
   r132test::Run();  // R132: opt-in release of idle DLSS sets ([DLSS] ReleaseIdleSets; fake NGX core)
   dlsspartstest::Run();  // the DLSS parts on their own ([DLSS] EdgeRepair vs the injection; pure, no GPU)
+  drqtest::Run();  // the DLSS repair's quality fixes on a CPU reference of its age pass and weight (+ the shaders compile)
   r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
 #if DCSQV_DEV_RESEARCH
   vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)
