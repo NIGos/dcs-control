@@ -79,10 +79,10 @@ const EnginePart kEngineParts[] = {
     QV_PART("DLSS per-view preset", "[DLSS] PeripheryPreset, IgnoreDriverPreset",
             dlssv::ParsePreset(c.dlssPeripheryPreset.c_str()) > 0, nullptr, kGateWorkerLoop),
     QV_PART("DLSS idle set release", "[DLSS] ReleaseIdleSets", c.dlssReleaseIdleSets, nullptr, kGateWorkerLoop),
-    QV_PART("DLSS edge repair", "[DLSS] EdgeRepair", c.dlssEdgeRepair != 0, nullptr, kGateWorkerLoop),
-    // The injection before DLSS runs on its own keys (EdgeRepairLightMotion -1 follows EdgeRepair: that row covers it).
+    QV_PART("DLSS edge repair", "[DLSS] EdgeRepair", c.dlss.On(dkeys::kEdgeRepair), nullptr, kGateWorkerLoop),
+    // The injection before DLSS runs on its own keys, without the edge repair.
     QV_PART("DLSS motion injection", "[DLSS] EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass",
-            c.dlssEdgeRepairLightMotion > 0 || c.dlssEdgeRepairParticles > 0 || c.dlssEdgeRepairGlass > 0, nullptr, kGateWorkerLoop),
+            c.dlss.On(dkeys::kEdgeRepairLightMotion) || c.dlss.On(dkeys::kEdgeRepairParticles) || c.dlss.On(dkeys::kEdgeRepairGlass), nullptr, kGateWorkerLoop),
     QV_PART("DLSS auto exposure", "[DLSS] ForceAutoExposure", c.dlssForceAutoExposure, nullptr, kGateWorkerLoop),
     QV_PART("worker placement", "[Threads] WorkerPlacement", c.workerPlacement != 0, nullptr, kGateWorkerLoop),
     QV_PART("three views", "[Views] ThreeViews", c.threeViews, nullptr, kGateWorkerLoop),

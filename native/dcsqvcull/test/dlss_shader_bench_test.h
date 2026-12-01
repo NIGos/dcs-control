@@ -145,7 +145,7 @@ Result RunAfter(Feature& ft, const Frame& fr) {
 struct SavedGlobals {
   bool on = drep::g_on.load(), injOn = drep::g_injOn.load(), dead = drep::g_dead.load(), injDead = drep::g_injDead.load();
   drep::Tuning tuning = drep::g_tuning.Load();
-  bool lmOn = dmask::g_lmOn.load(), lightOn = dmask::g_lightOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load();
+  bool lmOn = dmask::g_masksOn.load(), lightOn = dmask::g_lightOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load();
   int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
   dmask::ViewMasks lm0 = dmask::g_viewMasks[0];
   bool firstLogged = drep::g_firstLogged, badLogged = drep::g_badLogged;
@@ -153,7 +153,7 @@ struct SavedGlobals {
     drep::ReleaseAll();
     drep::g_on = on, drep::g_injOn = injOn, drep::g_dead = dead, drep::g_injDead = injDead;
     drep::g_tuning.Store(tuning);
-    dmask::g_lmOn = lmOn, dmask::g_lightOn = lightOn, dmask::g_pmThr = pm, dmask::g_glThr = gl;
+    dmask::g_masksOn = lmOn, dmask::g_lightOn = lightOn, dmask::g_pmThr = pm, dmask::g_glThr = gl;
     dmask::g_emOn = emOn, dmask::g_fxOn = fxOn;
     dmask::g_viewMasks[0] = lm0;
     drep::g_firstLogged = firstLogged, drep::g_badLogged = badLogged;
@@ -164,9 +164,9 @@ struct SavedGlobals {
 void RepairDefaults() {
   drep::g_on = true, drep::g_injOn = false, drep::g_dead = false, drep::g_injDead = false;
   drep::Tuning t;  // the keys' defaults (dlss_keys.h), mode 1
-  t.mode = 1;
+  t.Set(::dkeys::kEdgeRepair, 1);
   drep::g_tuning.Store(t);
-  dmask::g_lmOn = false, dmask::g_emOn = false;
+  dmask::g_masksOn = false, dmask::g_emOn = false;
 }
 
 // A static frame: background, a box [bx0, bx1) x [by0, by1) moving by (vx, 0) a frame (its motion vector -vx), an
@@ -236,7 +236,7 @@ void MovingBox() {
   }
   constexpr int N = 9;
   constexpr float v = 4.f, w = 16.f, by0 = 20.25f, by1 = 44.25f;
-  const int frames = drep::g_tuning.Load().frames;
+  const int frames = drep::g_tuning.Load()[::dkeys::kEdgeRepairFrames];
   // Interior rows (away from the top and bottom edges, which the vertical jitter moves): the trailing strip. Edge rows:
   // the box's edges parallel to the motion; above / below where it stood in both frames they are uncovered by the jitter
   // alone (nothing is disoccluded there): counted apart.
@@ -414,10 +414,10 @@ std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk
   drep::g_on = false, drep::g_injOn = true, drep::g_dead = false, drep::g_injDead = false;
   {
     drep::Tuning t = drep::g_tuning.Load();
-    t.injRatio = 300, t.injReach = 64, t.zRatio = 150;
+    t.Set(::dkeys::kEdgeRepairInject, 300).Set(::dkeys::kEdgeRepairInjectReach, 64).Set(::dkeys::kEdgeRepairDepthRatio, 150);
     drep::g_tuning.Store(t);
   }
-  dmask::g_lmOn = true, dmask::g_lightOn = ic.lights, dmask::g_pmThr = ic.partThr, dmask::g_glThr = 0;
+  dmask::g_masksOn = true, dmask::g_lightOn = ic.lights, dmask::g_pmThr = ic.partThr, dmask::g_glThr = 0;
   // The view's masks as fixation_depth.h registers them: by DLSS's Color input, this frame's (frame id and QPC).
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
@@ -547,7 +547,7 @@ void Injection() {
   mk.Free(), mkFar.Free(), mkFx.Free();
 }
 
-// ---- B1 (review 2026-12-01 PM): the replays themselves (fixation_depth.h LightMaskDraw / LightReplayBegin / End) -------
+// ---- B1 (review 2026-12-01 PM): the replays themselves (fixation_depth.h MaskDraw / MaskReplayBegin / End) -------
 // DCS's draws issued on WARP as FD_DRAW_BODY issues them (its draw, then the replays): a vapour quad of an unknown kind
 // (premultiplied, no GS / HS: the green channel, 80 % opaque) at reversed Z 0.01 in TransparentPass, then the cockpit
 // glass (ONE / SRC1_COLOR, transmittance 0.5) at Z 0.9 over part of it in TransparentCockpitPass. The vapour's texel under
@@ -615,8 +615,8 @@ void ReplayGlassOverVapour() {
     const bool fxOn0 = dmask::g_fxOn.load();
     fd::g_s.dev = dev, fd::g_s.ctx = c, fd::g_s.frame = 77;
     fd::g_omOrig = &BenchOmSet;
-    fd::g_lmView = 0, fd::g_lmBroken = false, fd::g_lmDecal = false;
-    dmask::g_lmOn = true, dmask::g_emOn = false, dmask::g_fxOn = true;
+    fd::g_mkView = 0, fd::g_mkBroken = false, fd::g_mkDecal = false;
+    dmask::g_masksOn = true, dmask::g_emOn = false, dmask::g_fxOn = true;
     const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kW), static_cast<float>(kH), 0.f, 1.f};
     c->RSSetViewports(1, &vp);
     c->RSSetState(rs);
@@ -627,23 +627,23 @@ void ReplayGlassOverVapour() {
     c->OMSetRenderTargets(1, &rtv, nullptr);
     // DCS's draw, then the replays exactly as FD_DRAW_BODY issues them.
     auto draw = [&](bool cockpit, ID3D11BlendState* bs, ID3D11PixelShader* ps, float x0, float y0, float x1, float y1, float z) {
-      if (fd::g_lmCockpit != cockpit) fd::LightTargetDrop();  // a pass boundary
-      fd::g_lmCockpit = cockpit;
+      if (fd::g_mkCockpit != cockpit) fd::MaskTargetDrop();  // a pass boundary
+      fd::g_mkCockpit = cockpit;
       const float r[8] = {x0, y0, x1, y1, z, 0.f, 0.f, 0.f};
       c->UpdateSubresource(cb, 0, nullptr, r, 0, 0);
       c->OMSetBlendState(bs, nullptr, 0xffffffffu);
       c->PSSetShader(ps, nullptr, 0);
-      fd::LightMaskDraw(fd::fdexport::kDkDraw, 6);
+      fd::MaskDraw(fd::fdexport::kDkDraw, 6);
       c->Draw(6, 0);
-      if (fd::g_lmReplay && fd::LightReplayBegin()) {
+      if (fd::g_mkReplay && fd::MaskReplayBegin()) {
         c->Draw(6, 0);
-        fd::LightReplayEnd();
-        if (fd::g_lmDepthNext && fd::LightReplayBegin()) {
+        fd::MaskReplayEnd();
+        if (fd::g_mkDepthNext && fd::MaskReplayBegin()) {
           c->Draw(6, 0);
-          fd::LightReplayEnd();
+          fd::MaskReplayEnd();
         }
       }
-      fd::g_lmReplay = false, fd::g_lmDepthNext = false;
+      fd::g_mkReplay = false, fd::g_mkDepthNext = false;
     };
     constexpr float kVapZ = 0.01f, kGlassZ = 0.9f;
     constexpr int kInX = 30, kInY = 30, kOutX = 12, kOutY = 30;  // vapour under the glass / vapour outside it
@@ -677,17 +677,17 @@ void ReplayGlassOverVapour() {
               gm[kOutY * kW + kOutX] == 255,
           "DLSS bench B1: the glass is recorded in its own mask (transmittance 0.5 under it, 1 beside it)");
     // 2. Effects off, glass on: the glass alone never makes an alpha-effect mask.
-    fd::LightMaskRelease();
-    fd::LightTargetDrop();
+    fd::MaskRelease();
+    fd::MaskTargetDrop();
     dmask::g_pmThr = 0;
     draw(true, glassBs, glassPs, 24.f, 24.f, 56.f, 56.f, kGlassZ);
     const bool noPm = !fd::g_pmTex[0] && !fd::g_pmTex[1] && !fd::g_pmTex[2] && !fd::g_pmTex[3];
     Check(noPm && fd::g_gmTex[0] != nullptr, "DLSS bench B1: glass on, effects off -> the glass mask only, no alpha-effect mask");
     // Everything back: the masks released (under their lock), the replay target dropped, the globals restored.
     c->ClearState();
-    fd::LightMaskRelease();
-    fd::LightTargetDrop();
-    fd::g_lmCockpit = false, fd::g_lmView = -1;
+    fd::MaskRelease();
+    fd::MaskTargetDrop();
+    fd::g_mkCockpit = false, fd::g_mkView = -1;
     fd::g_s.dev = dev0, fd::g_s.ctx = ctx0, fd::g_s.frame = frame0;
     fd::g_omOrig = om0;
     dmask::g_fxOn = fxOn0;
@@ -728,7 +728,7 @@ void EmitterGate() {
   mask[(kGlY * kW + kGlX) * 2] = Half(1.f), mask[(kGlY * kW + kGlX) * 2 + 1] = Half(kObjZ);
   g_rig.c->UpdateSubresource(mk.lt, 0, nullptr, mask.data(), kW * 4, 0);
   ft.outFill = 20.f;
-  drep::g_on = true, drep::g_injOn = false, dmask::g_lightOn = false, dmask::g_lmOn = true;
+  drep::g_on = true, drep::g_injOn = false, dmask::g_lightOn = false, dmask::g_masksOn = true;
   // Output pixels below the fill (clamped): near the light (render position within 3 px), over the glazing, elsewhere.
   struct Count {
     int nearLight = 0, glazing = 0, other = 0;
@@ -832,9 +832,9 @@ std::vector<float> InjectThroughBefore(const IScene& sc, int w = static_cast<int
     p.r["Color"] = AsRes(tc), p.r["MotionVectors"] = AsRes(tm), p.r["Depth"] = AsRes(tz);
     drep::g_on = false, drep::g_injOn = true, drep::g_dead = false, drep::g_injDead = false;
     drep::Tuning t = drep::g_tuning.Load();
-    t.injRatio = injRatio, t.injReach = 64, t.zRatio = 150;
+    t.Set(::dkeys::kEdgeRepairInject, injRatio).Set(::dkeys::kEdgeRepairInjectReach, 64).Set(::dkeys::kEdgeRepairDepthRatio, 150);
     drep::g_tuning.Store(t);
-    dmask::g_lmOn = true, dmask::g_lightOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10;
+    dmask::g_masksOn = true, dmask::g_lightOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10;
     LARGE_INTEGER q;
     QueryPerformanceCounter(&q);
     dmask::ViewMasks& vm = dmask::g_viewMasks[0];

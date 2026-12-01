@@ -292,7 +292,7 @@ void ToneWarp() {
     RepairDefaults();
     {
       drep::Tuning t = drep::g_tuning.Load();
-      t.flatFrames = 0;  // the short window only (the weight then comes from the age alone)
+      t.Set(::dkeys::kEdgeRepairFlatFrames, 0);  // the short window only (the weight then comes from the age alone)
       drep::g_tuning.Store(t);
     }
     WarmUp();

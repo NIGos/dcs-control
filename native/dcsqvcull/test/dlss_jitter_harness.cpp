@@ -383,7 +383,7 @@ Metrics Run(const Scene& sc, const SceneData& d, const Variant& va, unsigned pre
   g_dev->CreateTexture2D(&ed, &ei, &expo);
   drep::g_on = va.repair, drep::g_injOn = false, drep::g_dead = false, drep::g_injDead = false;
   drep::Tuning tu;  // the keys' defaults; EdgeRepair=1 (what the app writes)
-  tu.mode = 1;
+  tu.Set(::dkeys::kEdgeRepair, 1);
   drep::g_tuning.Store(tu);
   std::vector<float> prev;
   for (int t = 0; t < kFrames; ++t) {
@@ -664,7 +664,7 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
   drep::g_testHistoryGap = INT64_MAX;  // the harness reads every output back: no frame gap resets the ages
-  dmask::g_lmOn = false, dmask::g_emOn = false, dmask::g_lightOn = false;
+  dmask::g_masksOn = false, dmask::g_emOn = false, dmask::g_lightOn = false;
   const Scene scenes[] = {
       {"dusk_strut", kStrut, 0.018f, 0.034f, 0.030f, 0.045f, 0.014f, 0.003f, 3.f, 4.5f, 600.f},
       {"dusk_strut_alike", kStrut, 0.018f, 0.034f, 0.030f, 0.045f, 0.023f, 0.004f, 3.f, 4.5f, 600.f},

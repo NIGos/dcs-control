@@ -1,9 +1,9 @@
 // The DLSS improvements validated offline through their real entry points (2026-12-01, the robustness review's
 // "Missing tests"; no DCS, no headset):
-//   1. Mask replay harness on WARP: DCS's transparent passes opened through fixation_depth.h's LightMaskBoundary (the
+//   1. Mask replay harness on WARP: DCS's transparent passes opened through fixation_depth.h's MaskBoundary (the
 //      real arm: OMSetRenderTargets / viewport / draw entries of the context's table), DCS's draws issued through the
-//      table (DhDraw / DhDrawIndexed / DhDrawInstanced / DhDrawIndexedInstanced, FD_DRAW_BODY: LightMaskDraw, the
-//      replays, LightReplayEnd), in the shapes DCS binds them: additive emitters (SRC_ALPHA / ONE; a glass-material lens ONE / SRC1_COLOR; a ship wake's SRC1_COLOR with alpha ONE / ZERO, not an emitter;
+//      table (DhDraw / DhDrawIndexed / DhDrawInstanced / DhDrawIndexedInstanced, FD_DRAW_BODY: MaskDraw, the
+//      replays, MaskReplayEnd), in the shapes DCS binds them: additive emitters (SRC_ALPHA / ONE; a glass-material lens ONE / SRC1_COLOR; a ship wake's SRC1_COLOR with alpha ONE / ZERO, not an emitter;
 //      one partly behind DCS's depth), a missile flame (ONE / INV_SRC_ALPHA, 1-point patches, HS + GS), overwing vapour
 //      (premultiplied, GS, point list, structured VS t0 of stride 64), a world cluster (the same shape, stride 136: not
 //      replayed), a LERX vortex (plain alpha, 36-byte vertices, HS on 2-point patches, DS, GS), a model material
@@ -18,8 +18,8 @@
 //      patched EvaluateFeature (EvalHook: Before, NGX, After) over frames; a mission change (new handles, the old idle)
 //      frees the old slots on the render thread after 2 s of a test clock (drep::g_testQpc), the menu (no evaluation)
 //      frees the rest on the worker; each part toggled live (EdgeRepair, LightMotion, Particles, Glass,
-//      ForceAutoExposure) changes exactly its flags and resources and never reinstalls a hook nor flips g_lmCfg (no
-//      fixation depth reinstall); the kill switch passes evaluations through and frees the state, g_lmCfg unchanged;
+//      ForceAutoExposure) changes exactly its flags and resources and never reinstalls a hook nor flips g_masksCfg (no
+//      fixation depth reinstall); the kill switch passes evaluations through and frees the state, g_masksCfg unchanged;
 //      Cheeky's DLSS 5 block present / absent / stale / 0 evaluations / NR off / quad focus turns the tone pass on / off.
 //   3. The off path equals 0.7.3: DCS Control's every-Engine-option-off ini (app_ini/engine_all_off.ini, unchanged since
 //      v0.7.3-preview) through LoadConfig and the worker's TickEngineParts: no NGX hook (the fake core's code untouched),
@@ -520,7 +520,7 @@ void DrawChecked(ID3D11DeviceContext* c, const Scene& s, const Draw& d, DrawChec
     if (!objs[i]) continue;
     const long dr = static_cast<long>(rb[i]) - static_cast<long>(ra[i]);
     if (objs[i] == static_cast<IUnknown*>(s.rtv) && i == 0) {
-      // The pass holds DCS's RTV 0 from its first replay to its end (LmTarget): +1 once, never more.
+      // The pass holds DCS's RTV 0 from its first replay to its end (MaskTarget): +1 once, never more.
       *rtvHold += dr;
       if (dr < 0 || *rtvHold > 1) ck->rtvHoldOk = false, ck->bad += std::string(" [rtv hold: ") + d.name + "]";
       continue;
@@ -536,24 +536,24 @@ struct FdSaved {
   ID3D11DeviceContext* ctx = fd::g_s.ctx;
   uint64_t frame = fd::g_s.frame;
   int hmdOrd = fd::g_s.hmdOrd;
-  bool lmOn = dmask::g_lmOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load(), instr = dmask::g_instr.load();
+  bool lmOn = dmask::g_masksOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load(), instr = dmask::g_instr.load();
   int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
-  bool broken = fd::g_lmBroken;
-  int failLogs = fd::g_lmFailLogs;
+  bool broken = fd::g_mkBroken;
+  int failLogs = fd::g_mkFailLogs;
   ~FdSaved() {
-    fd::LightMaskRelease();
-    fd::LightTargetDrop();
-    fd::g_lmCockpit = false, fd::g_lmDecal = false, fd::g_lmView = -1, fd::g_lmPass = false;
+    fd::MaskRelease();
+    fd::MaskTargetDrop();
+    fd::g_mkCockpit = false, fd::g_mkDecal = false, fd::g_mkView = -1, fd::g_mkPass = false;
     fd::g_s.dev = dev, fd::g_s.ctx = ctx, fd::g_s.frame = frame, fd::g_s.hmdOrd = hmdOrd;
-    dmask::g_lmOn = lmOn, dmask::g_emOn = emOn, dmask::g_fxOn = fxOn, dmask::g_instr = instr;
+    dmask::g_masksOn = lmOn, dmask::g_emOn = emOn, dmask::g_fxOn = fxOn, dmask::g_instr = instr;
     dmask::g_pmThr = pm, dmask::g_glThr = gl;
-    fd::g_lmBroken = broken, fd::g_lmFailLogs = failLogs;
+    fd::g_mkBroken = broken, fd::g_mkFailLogs = failLogs;
     for (dmask::ViewMasks& lm : dmask::g_viewMasks) lm = dmask::ViewMasks{};
   }
 };
 
 // The pass boundaries as OnBoundaryInner calls them for an "other" pass.
-void Boundary(FakePass& p, bool begin) { fd::LightMaskBoundary(&p, begin, plod::kOther); }
+void Boundary(FakePass& p, bool begin) { fd::MaskBoundary(&p, begin, plod::kOther); }
 
 // A blend state that cannot be created: ID3D11Device::CreateBlendState (vtable slot 20) answers E_OUTOFMEMORY.
 int g_bsFails = 0;
@@ -593,7 +593,7 @@ void ReplayHarness() {
     CloseWarp();
     return;
   }
-  if (fd::g_armTable || fd::g_lmPass || fd::g_drawArmed || fd::ForeignTableHooks()) {
+  if (fd::g_armTable || fd::g_mkPass || fd::g_drawArmed || fd::ForeignTableHooks()) {
     Check(false, "DLSS replay harness: no in-pass arm held when it starts (another test left one)");
     CloseWarp();
     return;
@@ -614,8 +614,8 @@ void ReplayHarness() {
                               DcsQv_ContextSlot("DrawIndexedInstanced")};
     const int omSlot = DcsQv_ContextSlot("OMSetRenderTargets");
     fd::g_s.dev = dev, fd::g_s.ctx = c, fd::g_s.hmdOrd = 0;
-    fd::g_lmBroken = false, fd::g_lmFailLogs = 0;
-    fd::LightMaskRelease();
+    fd::g_mkBroken = false, fd::g_mkFailLogs = 0;
+    fd::MaskRelease();
     dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10, dmask::g_instr = true;
     FakePass tp("TransparentPass"), cp("TransparentCockpitPass");
     const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kRw), static_cast<float>(kRh), 0.f, 1.f};
@@ -623,7 +623,7 @@ void ReplayHarness() {
     // One frame of DCS's: the opaque block (depth 0.5, written), then the transparent pass and the cockpit pass.
     auto frame = [&](uint64_t f, bool masks, DrawCheck* ck, bool* armed) {
       fd::g_s.frame = f;
-      dmask::g_lmOn = masks;
+      dmask::g_masksOn = masks;
       const float clear[4] = {0.05f, 0.1f, 0.15f, 1.f};
       c->ClearRenderTargetView(sc.rtv, clear);
       c->ClearDepthStencilView(sc.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.f, 0);
@@ -636,7 +636,7 @@ void ReplayHarness() {
       c->Draw(6, 0);
       int hold = 0;
       Boundary(tp, true);
-      *armed = fd::g_lmPass && fd::g_drawArmed && vt[drawSlots[0]] == fd::DrawHookOf(0);
+      *armed = fd::g_mkPass && fd::g_drawArmed && vt[drawSlots[0]] == fd::DrawHookOf(0);
       for (const Draw& d : sc.transparent) DrawChecked(c, sc, d, ck, &hold);
       Boundary(tp, false);
       hold = 0;
@@ -676,7 +676,7 @@ void ReplayHarness() {
     printf("  replay harness: masks off armed %d, on armed %d; per draw: state same %d, refs balanced %d, RTV hold %d%s\n",
            armedOff, armedOn, on.stateSame, on.refsBalanced, on.rtvHoldOk, on.bad.c_str());
     Check(!armedOff && armedOn && tableBack,
-          "DLSS replay harness: LightMaskBoundary arms the draw entries only with the masks on, and the pass end gives the "
+          "DLSS replay harness: MaskBoundary arms the draw entries only with the masks on, and the pass end gives the "
           "context table without our hooks (Draw, DrawIndexed, DrawInstanced, DrawIndexedInstanced, OMSetRenderTargets)");
     Check(ref.stateSame && ref.refsBalanced && on.stateSame,
           "DLSS replay harness: after every replayed draw DCS's RTVs, DSV, UAV, blend state, blend factor, sample mask, "
@@ -779,19 +779,19 @@ void ReplayHarness() {
     Check(drc[1][0] == 1 && drc[1][1] == sc.transparent.size() && drc[1][2] == 8 && drc[2][0] == 1 && drc[2][1] == 1 && drc[2][2] == 1,
           "DLSS replay harness: [DLSS] Instrument's per-pass costs count the passes armed, every draw classified and the "
           "draws replayed");
-    Check(!Has(onLog, "dlss masks:") && !fd::g_lmBroken, "DLSS replay harness: no fault, nothing logged by the masks");
-    // A part turned off: its masks go at a pass boundary (LightPartMasksDrop), the others stay.
+    Check(!Has(onLog, "dlss masks:") && !fd::g_mkBroken, "DLSS replay harness: no fault, nothing logged by the masks");
+    // A part turned off: its masks go at a pass boundary (MaskPartsDrop), the others stay.
     dmask::g_pmThr = 0;
     StartReportCapture();
-    fd::LightPartMasksDrop();
+    fd::MaskPartsDrop();
     const std::string pmLog = StopReportCapture();
     const bool pmGone = !fd::g_pmTex[0] && !dmask::g_viewMasks[0].psrv && fd::g_gmTex[0] && fd::g_lmTex[0];
     dmask::g_glThr = 0;
     StartReportCapture();
-    fd::LightPartMasksDrop();
+    fd::MaskPartsDrop();
     const std::string gmLog = StopReportCapture();
     Check(pmGone && !fd::g_gmTex[0] && !dmask::g_viewMasks[0].gsrv && fd::g_lmTex[0] &&
-              Has(pmLog, "dlss repair: vapour and smoke mask textures released (the part is off)") &&
+              Has(pmLog, "dlss repair: wing vapour mask textures released (the part is off)") &&
               Has(gmLog, "dlss repair: cockpit glass mask textures released (the part is off)"),
           "DLSS replay harness: Particles / Glass turned 0 -> that part's mask textures released at a boundary (logged), "
           "the emitter mask kept");
@@ -810,9 +810,9 @@ void ReplayHarness() {
                           {"glass", "dlss masks: off for the session: the glass mask's blend state could not be created", -1, true}};
     uint64_t f = 2000;
     for (const Fail& fl : fails) {
-      fd::LightMaskRelease();
-      fd::g_lmBroken = false, fd::g_lmFailLogs = 0;
-      dmask::g_lmOn = true;
+      fd::MaskRelease();
+      fd::g_mkBroken = false, fd::g_mkFailLogs = 0;
+      dmask::g_masksOn = true;
       c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
       int hold = 0;
       DrawCheck fc;
@@ -837,12 +837,12 @@ void ReplayHarness() {
       const bool patched = dev->CreateBlendState(&pd, &probe) == E_OUTOFMEMORY && g_bsFails == 1;
       DrawChecked(c, sc, d, &fc, &hold);
       patch.Off();
-      const bool latched = fd::g_lmBroken;
+      const bool latched = fd::g_mkBroken;
       DrawChecked(c, sc, d, &fc, &hold);  // the same draw again: not replayed, nothing logged again
       Boundary(pass, false);
       fd::g_s.frame = ++f;
       Boundary(pass, true);  // the next frame: no arm at all
-      const bool noArm = !fd::g_lmPass && !fd::g_drawArmed && !fd::g_armTable;
+      const bool noArm = !fd::g_mkPass && !fd::g_drawArmed && !fd::g_armTable;
       Boundary(pass, false);
       const std::string log = StopReportCapture();
       const bool nothingDrawn = dmask::g_lmDraws.load() == lmB && dmask::g_pmDraws.load() == pmB && dmask::g_gmDraws.load() == gmB;
@@ -851,7 +851,7 @@ void ReplayHarness() {
       Check(patched && latched && Count(log, fl.line) == 1 && Count(log, "dlss masks:") == 1 && nothingDrawn && noArm &&
                 fc.stateSame && fc.refsBalanced && fc.rtvHoldOk,
             (std::string("DLSS replay harness: the ") + fl.what +
-             " mask's blend state not created -> the masks latch off for the session (g_lmBroken) with one log line, no "
+             " mask's blend state not created -> the masks latch off for the session (g_mkBroken) with one log line, no "
              "replay, no arm in the next frame, DCS's state and references untouched")
                 .c_str());
     }
@@ -964,7 +964,7 @@ void Lifecycle() {
   drep::g_lastEvalQpc = 0;
   using dlssv::RepairConfig;
   RepairConfig rc;
-  rc.mode = 1;  // EdgeRepair=1; LightMotion -1 (as EdgeRepair), Inject 300, LightMask 1, Particles 0, Glass 0
+  rc.Set(::dkeys::kEdgeRepair, 1).Set(::dkeys::kEdgeRepairLightMotion, 1);  // as the app writes them; Inject 300, LightMask 1, Particles 0, Glass 0
 
   // ---- the keys on: the hooks installed once, the parts' flags ----
   StartReportCapture();
@@ -972,9 +972,9 @@ void Lifecycle() {
   const std::string onLog = StopReportCapture();
   const void* evalTramp = dlssv::life::g_eval.tramp;
   const bool hooks = dlssv::g_createState.load() == 1 && dlssv::life::g_evalState.load() == 1 && rig.eval[0] == 0xFF && rig.create[0] == 0xFF;
-  Check(hooks && drep::g_on.load() && drep::g_injOn.load() && dmask::g_emOn.load() && dmask::g_fxOn.load() && dmask::g_lmCfg.load() &&
-            !dmask::g_lmOn.load() && dlssv::g_partsNow.load() == 3 &&
-            Has(onLog, "dlss repair: parts running: edge trails on, light motion on, vapour and smoke off, cockpit glass off") &&
+  Check(hooks && drep::g_on.load() && drep::g_injOn.load() && dmask::g_emOn.load() && dmask::g_fxOn.load() && dmask::g_masksCfg.load() &&
+            !dmask::g_masksOn.load() && dlssv::g_partsNow.load() == 3 &&
+            Has(onLog, "dlss repair: parts running: edge trails on, light motion on, wing vapour off, cockpit glass off") &&
             Has(onLog, "NVSDK_NGX_D3D11_CreateFeature hooked") && Has(onLog, "NVSDK_NGX_D3D11_EvaluateFeature hooked"),
         "DLSS lifecycle: EdgeRepair=1 -> dlssv::Tick hooks CreateFeature and EvaluateFeature of the (fake) NGX core, the "
         "repair and the lights' injection on, the masks configured but not drawn before DLSS evaluates");
@@ -997,7 +997,7 @@ void Lifecycle() {
   StartReportCapture();
   Frames(rig, {&a[0], &a[1], &a[2], &a[3]}, 1);
   TickRc(rc);  // the worker: DLSS evaluates now, the masks are drawn
-  const bool lmOnAfterEval = dmask::g_lmOn.load();
+  const bool lmOnAfterEval = dmask::g_masksOn.load();
   Frames(rig, {&a[0], &a[1], &a[2], &a[3]}, 3);
   const std::string aLog = StopReportCapture();
   bool slotsA = true;
@@ -1025,7 +1025,7 @@ void Lifecycle() {
   StartReportCapture();
   TickRc(rc);  // the worker: the summary of the mission that ended
   const std::string sumLog = StopReportCapture();
-  Check(Has(sumLog, "dlss repair: summary (mission change): edge trails on, light motion on, vapour and smoke off, cockpit glass off;"),
+  Check(Has(sumLog, "dlss repair: summary (mission change): edge trails on, light motion on, wing vapour off, cockpit glass off;"),
         "DLSS lifecycle: a mission change logs the parts' summary (always on)");
   QvFeat b[4];
   for (int i = 0; i < 4; ++i) made = made && b[i].Make(201 + i, i >= 2);
@@ -1059,7 +1059,7 @@ void Lifecycle() {
   ULONG bNow = 0;
   for (QvFeat& f : b) bNow += f.TexRefs();
   Counts c4;
-  Check(SlotsHeld() == 0 && c4.freed - c3.freed == 4 && bNow == 16 && !dmask::g_lmOn.load() &&
+  Check(SlotsHeld() == 0 && c4.freed - c3.freed == 4 && bNow == 16 && !dmask::g_masksOn.load() &&
             Has(menuLog, "dlss repair: masks idle (no DLSS evaluation)"),
         "DLSS lifecycle: the main menu (no evaluation for 3 s) -> the worker frees the four idle slots (B1) and stops "
         "drawing the masks (logged)");
@@ -1067,7 +1067,7 @@ void Lifecycle() {
   StartReportCapture();
   TickRc(rc);
   const std::string sum2 = StopReportCapture();
-  Check(Has(sum2, "applied=4 skipped=0 injected=32 masks=0/32") && Has(sum2, "freed=4 faults=0"),
+  Check(Has(sum2, "applied=4 skipped=0 injected=32 masks=0/32") && Has(sum2, " freed=4 ") && Has(sum2, " faults=0"),
         "DLSS lifecycle: the next summary counts the mission's work since the last one (applied, injected, masks matched "
         "/ not, the worker's freed slots)");
   for (QvFeat& f : a) f.Free();
@@ -1080,7 +1080,7 @@ void Lifecycle() {
   } else {
     cP.Create(rig), cF.Create(rig);
     RepairConfig all = rc;
-    all.lightMotion = 1, all.particles = 25, all.glass = 10;
+    all.Set(::dkeys::kEdgeRepairLightMotion, 1).Set(::dkeys::kEdgeRepairParticles, 25).Set(::dkeys::kEdgeRepairGlass, 10);
     struct Step {
       const char* what;
       RepairConfig rc;
@@ -1091,7 +1091,8 @@ void Lifecycle() {
       bool ageTex, injTex;
     };
     RepairConfig noEdge = all, noLights = all, noPart = all, noGlass = all;
-    noEdge.mode = 0, noLights.lightMotion = 0, noPart.particles = 0, noGlass.glass = 0;
+    noEdge.Set(::dkeys::kEdgeRepair, 0), noLights.Set(::dkeys::kEdgeRepairLightMotion, 0), noPart.Set(::dkeys::kEdgeRepairParticles, 0);
+    noGlass.Set(::dkeys::kEdgeRepairGlass, 0);
     const Step steps[] = {
         {"every part on", all, 15, true, true, true, 25, 10, 2, 4, true, true},
         {"EdgeRepair 0", noEdge, 14, false, true, true, 25, 10, 0, 4, false, true},
@@ -1111,7 +1112,7 @@ void Lifecycle() {
       const std::string log = StopReportCapture();
       const bool flags = drep::g_on.load() == st.repair && drep::g_injOn.load() == st.inj && dmask::g_lightOn.load() == st.lights &&
                          dmask::g_pmThr.load() == st.pm && dmask::g_glThr.load() == st.gl && dlssv::g_partsNow.load() == st.parts &&
-                         dmask::g_emOn.load() && dmask::g_fxOn.load() && dmask::g_lmCfg.load();
+                         dmask::g_emOn.load() && dmask::g_fxOn.load() && dmask::g_masksCfg.load();
       Frames(rig, {&cP, &cF}, 2);
       Counts s1;
       const drep::ViewState* v = cF.Slot();
@@ -1128,7 +1129,7 @@ void Lifecycle() {
     Check(allOk,
           "DLSS lifecycle: EdgeRepair, LightMotion, Particles and Glass each toggled live in flight -> only that part's "
           "flags, its textures (the repair's ages released with it, recreated after) and its work change, one 'parts "
-          "running' line each, no hook reinstalled, g_lmCfg stays on (no fixation depth reinstall)");
+          "running' line each, no hook reinstalled, g_masksCfg stays on (no fixation depth reinstall)");
     // ForceAutoExposure: the CreateFeature hook alone; applies to the next creation.
     QvFeat x;
     bool aeOk = x.Make(303, false);
@@ -1141,18 +1142,18 @@ void Lifecycle() {
       const std::string aeLog = StopReportCapture();
       aeOk = forced == (9u | dlssv::kNgxCreateAutoExposure) && plain == 9u && !dlssv::g_autoExposure.load() &&
              Has(aeLog, "dlss views: ForceAutoExposure on") && Has(aeLog, "dlss views: ForceAutoExposure off") &&
-             Has(aeLog, "(auto exposure forced)") && dlssv::life::g_eval.tramp == evalTramp && dmask::g_lmCfg.load() &&
+             Has(aeLog, "(auto exposure forced)") && dlssv::life::g_eval.tramp == evalTramp && dmask::g_masksCfg.load() &&
              dlssv::g_partsNow.load() == 15;
     }
     x.Free();
     Check(aeOk, "DLSS lifecycle: ForceAutoExposure on / off live -> the next creation gets / keeps DCS's flags "
                 "(DepthInverted | IsHDR, + AutoExposure while on); the repair's parts and hooks untouched");
-    // The engine kill switch: evaluations pass through, the state goes, g_lmCfg unchanged; off again: back.
+    // The engine kill switch: evaluations pass through, the state goes, g_masksCfg unchanged; off again: back.
     Counts k0;
     StartReportCapture();
     TickRc(all, true);
     const bool killFlags = !drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_emOn.load() && !dmask::g_fxOn.load() &&
-                           !dmask::g_lmOn.load() && dmask::g_lmCfg.load() && dlssv::g_partsNow.load() == 0;
+                           !dmask::g_masksOn.load() && dmask::g_masksCfg.load() && dlssv::g_partsNow.load() == 0;
     Frames(rig, {&cP, &cF}, 2);
     Counts k1;
     const bool killPass = k1.applied == k0.applied && k1.injected == k0.injected && k1.evalCalls - k0.evalCalls == 4 &&
@@ -1161,18 +1162,18 @@ void Lifecycle() {
     Frames(rig, {&cP, &cF}, 2);
     const std::string killLog = StopReportCapture();
     Counts k2;
-    const bool back = drep::g_on.load() && drep::g_injOn.load() && dmask::g_lmCfg.load() && dlssv::g_partsNow.load() == 15 &&
+    const bool back = drep::g_on.load() && drep::g_injOn.load() && dmask::g_masksCfg.load() && dlssv::g_partsNow.load() == 15 &&
                       k2.applied - k1.applied == 2 && k2.injected - k1.injected == 4 && SlotsHeld() == 2 && !Has(killLog, "hooked");
     printf("  kill switch: flags %d, pass-through and freed %d (texture refs %lu / %lu), back %d\n", killFlags, killPass,
            cP.TexRefs(), cF.TexRefs(), back);
     Check(killFlags && killPass && back,
           "DLSS lifecycle: the engine kill switch -> evaluations pass through untouched, the repair's state and its views "
-          "of DCS's textures freed, g_lmCfg unchanged (no fixation depth reinstall); off again -> the parts run again on "
+          "of DCS's textures freed, g_masksCfg unchanged (no fixation depth reinstall); off again -> the parts run again on "
           "the same hooks");
 
     // ---- DLSS 5: Cheeky's status block -> the tone pass ----
     RepairConfig rep = rc;
-    rep.lightMotion = 0;  // the repair alone
+    rep.Set(::dkeys::kEdgeRepairLightMotion, 0);  // the repair alone
     TickRc(rep);
     Frames(rig, {&cP, &cF}, 1);  // history for both
     const uint64_t tick = GetTickCount64();
@@ -1215,8 +1216,8 @@ void Lifecycle() {
   StartReportCapture();
   TickRc(RepairConfig{});
   const std::string offLog = StopReportCapture();
-  Check(!drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_lmCfg.load() && dlssv::g_partsNow.load() == 0 &&
-            Has(offLog, "dlss repair: parts running: edge trails off, light motion off, vapour and smoke off, cockpit glass off"),
+  Check(!drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_masksCfg.load() && dlssv::g_partsNow.load() == 0 &&
+            Has(offLog, "dlss repair: parts running: edge trails off, light motion off, wing vapour off, cockpit glass off"),
         "DLSS lifecycle: every [DLSS] part 0 -> the repair and the injection off, the masks unconfigured (fixation depth "
         "may uninstall), one 'parts running ... off' line");
   drep::g_testQpc = nullptr;
@@ -1259,9 +1260,9 @@ void OffPath() {
   invtest::WriteIni(off);
   invtest::Load(false);
   const Config def;
-  const bool keysDefault = g_cfg.dlssEdgeRepair == def.dlssEdgeRepair && g_cfg.dlssEdgeRepair == 0 &&
-                           g_cfg.dlssEdgeRepairLightMotion == def.dlssEdgeRepairLightMotion && g_cfg.dlssEdgeRepairParticles == 0 &&
-                           g_cfg.dlssEdgeRepairGlass == 0 && !g_cfg.dlssForceAutoExposure && !g_cfg.dlssInstrument &&
+  const bool keysDefault = g_cfg.dlss == def.dlss && !g_cfg.dlss.On(dkeys::kEdgeRepair) &&
+                           !g_cfg.dlss.On(dkeys::kEdgeRepairLightMotion) && !g_cfg.dlss.On(dkeys::kEdgeRepairParticles) &&
+                           !g_cfg.dlss.On(dkeys::kEdgeRepairGlass) && !g_cfg.dlssForceAutoExposure && !g_cfg.dlssInstrument &&
                            !g_cfg.dlssReleaseIdleSets && dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()) == 0;
   StartReportCapture();
   for (int i = 0; i < 3; ++i) TickEngineParts();  // three worker ticks
@@ -1278,7 +1279,7 @@ void OffPath() {
   for (int v = 0; v < 4; ++v)
     noRes = noRes && !fd::g_lmTex[v] && !fd::g_pmTex[v] && !fd::g_gmTex[v] && !dmask::g_viewMasks[v].srv;
   noRes = noRes && !fd::g_lmPs && !fd::g_lmBlend;
-  const bool flags = !drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_lmCfg.load() && !dmask::g_lmOn.load() &&
+  const bool flags = !drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_masksCfg.load() && !dmask::g_masksOn.load() &&
                      !dmask::g_emOn.load() && !dmask::g_fxOn.load() && dlssv::g_partsNow.load() == 0 && !dlssv::g_autoExposure.load() &&
                      drep::g_applied.load() == applied0 && drep::g_injected.load() == injected0 && dlssv::g_partsEver.load() == partsEver0;
   const bool quiet = !Has(log, "dlss");
@@ -1305,7 +1306,7 @@ void OffPath() {
   bool onlyViews = true;
   for (size_t at = log073.find("dlss"); at != std::string::npos; at = log073.find("dlss", at + 1))
     onlyViews = onlyViews && log073.compare(at, 11, "dlss views:") == 0;
-  const bool repairOff = !drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_lmCfg.load() && dlssv::g_partsNow.load() == 0 &&
+  const bool repairOff = !drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_masksCfg.load() && dlssv::g_partsNow.load() == 0 &&
                          dlssv::life::g_evalState.load() == 0 && !memcmp(eval0, rig.eval, 15);
   printf("  0.7.3 profile (presets K / K): create hook %d, repair off %d, only 'dlss views' lines %d\n", dlssv::g_createState.load(), repairOff,
          onlyViews);

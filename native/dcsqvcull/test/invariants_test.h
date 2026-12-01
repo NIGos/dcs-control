@@ -65,7 +65,7 @@ struct NotParts {
 const NotParts kNotParts[] = {
     {"tuning of a part: acts only while that part is on",
      "keepFraction safetyNdc nativeKeepFraction saccadeDeg saccadeHoldFrames focusRatio apexTolerance debugHole "
-     "shadowMarginFrac shadowMarginMin shadowFloorY slabBytes pacerTimeoutUs dlssFocusPreset dlssIgnoreDriverPreset dlssEdgeRepairFrames dlssEdgeRepairStrength dlssEdgeRepairDepthRatio dlssEdgeRepairLights dlssEdgeRepairFlatFrames dlssEdgeRepairInject dlssEdgeRepairLightMask dlssEdgeRepairInjectReach "
+     "shadowMarginFrac shadowMarginMin shadowFloorY slabBytes pacerTimeoutUs dlssFocusPreset dlssIgnoreDriverPreset "
      "dlssReleaseAfterEvals cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify "
      "threeViewsStripNdc threeViewsIsolate threeViewsKeyVk threeViewsKeyMods splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
@@ -127,7 +127,7 @@ std::vector<std::string> ConfigFields(const std::string& src) {
   std::vector<std::string> out;
   const size_t a = src.find("struct Config {"), e = a == std::string::npos ? a : src.find("\n};", a);
   if (e == std::string::npos) return out;
-  const std::regex decl(R"(^\s*(bool|int|double|uint32_t|std::wstring|std::string)\s+([^;]+);)");
+  const std::regex decl(R"(^\s*(bool|int|double|uint32_t|std::wstring|std::string|dkeys::Values)\s+([^;]+);)");
   size_t pos = a;
   while (pos < e) {
     size_t nl = src.find('\n', pos);
@@ -478,14 +478,14 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"IgnoreDriverPreset", kNum, L"0", IV(g_cfg.dlssIgnoreDriverPreset)},
     {L"DLSS", L"ReleaseIdleSets", kNum, L"0", IV(g_cfg.dlssReleaseIdleSets)},
     {L"DLSS", L"ForceAutoExposure", kNum, L"0", IV(g_cfg.dlssForceAutoExposure ? 1 : 0)},
-    {L"DLSS", L"EdgeRepair", kNum, L"0", IV(g_cfg.dlssEdgeRepair)},
-    {L"DLSS", L"EdgeRepairParticles", kNum, L"0", IV(g_cfg.dlssEdgeRepairParticles)},
+    {L"DLSS", L"EdgeRepair", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepair])},
+    {L"DLSS", L"EdgeRepairParticles", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairParticles])},
     // Not written by the app: its light, Particles and Glass switches need the injection (and the last two its exact mask), on by default.
-    {L"DLSS", L"EdgeRepairInject", kNum, L"300", IV(g_cfg.dlssEdgeRepairInject)},
-    {L"DLSS", L"EdgeRepairLightMask", kNum, L"1", IV(g_cfg.dlssEdgeRepairLightMask)},
-    {L"DLSS", L"EdgeRepairGlass", kNum, L"0", IV(g_cfg.dlssEdgeRepairGlass)},
-    // Written 0 or 1 by the app with DLSS improvements on; absent (-1) it follows EdgeRepair, as before the key.
-    {L"DLSS", L"EdgeRepairLightMotion", kNum, L"-1", IV(g_cfg.dlssEdgeRepairLightMotion)},
+    {L"DLSS", L"EdgeRepairInject", kNum, L"300", IV(g_cfg.dlss[dkeys::kEdgeRepairInject])},
+    {L"DLSS", L"EdgeRepairLightMask", kNum, L"1", IV(g_cfg.dlss[dkeys::kEdgeRepairLightMask])},
+    {L"DLSS", L"EdgeRepairGlass", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairGlass])},
+    // Written 0 or 1 by the app with DLSS improvements on; absent: off.
+    {L"DLSS", L"EdgeRepairLightMotion", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairLightMotion])},
     {L"Log", L"ReloadFrameTimes", kNum, L"0", IV(g_cfg.reloadFrameTimes)},
     {L"Perception", L"FixationDepth", kNum, L"0", IV(g_cfg.fixationDepth)},
     {L"Perception", L"AltitudeExport", kNum, L"0", IV(g_cfg.altitudeExport)},  // Depth boost's low-altitude gate
