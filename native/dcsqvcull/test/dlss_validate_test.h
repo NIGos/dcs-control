@@ -1,0 +1,1328 @@
+// The DLSS improvements validated offline through their real entry points (2026-12-01, the robustness review's
+// "Missing tests"; no DCS, no headset):
+//   1. Mask replay harness on WARP: DCS's transparent passes opened through fixation_depth.h's LightMaskBoundary (the
+//      real arm: OMSetRenderTargets / viewport / draw entries of the context's table), DCS's draws issued through the
+//      table (DhDraw / DhDrawIndexed / DhDrawInstanced / DhDrawIndexedInstanced, FD_DRAW_BODY: LightMaskDraw, the
+//      replays, LightReplayEnd), in the shapes DCS binds them: additive emitters (SRC_ALPHA / ONE; a glass-material lens ONE / SRC1_COLOR; a ship wake's SRC1_COLOR with alpha ONE / ZERO, not an emitter;
+//      one partly behind DCS's depth), a missile flame (ONE / INV_SRC_ALPHA, 1-point patches, HS + GS), overwing vapour
+//      (premultiplied, GS, point list, structured VS t0 of stride 64), a world cluster (the same shape, stride 136: not
+//      replayed), a LERX vortex (plain alpha, 36-byte vertices, HS on 2-point patches, DS, GS), a model material
+//      (structured VS t0, indexed), an effect of an unknown kind and a compose, then the cockpit glass (dual source) in
+//      TransparentCockpitPass. Checked: every mask's texels per kind, the class and replay counters, DCS's image and
+//      depth bit-identical to the same draws without the masks, DCS's OM / PS / blend / depth-stencil / sample mask /
+//      blend factor / RTVs / DSV / UAVs / viewports / scissors identical after each draw (class instances: WARP refuses them) and every
+//      reference count balanced, the context table d3d11's again after the pass; a blend state that cannot be created
+//      latches the masks off with its log line (emitter, alpha-effect and glass paths); a part turned off drops its masks.
+//   2. Lifecycle with the R130 fake NGX core: dlssv::Tick installs the CreateFeature / EvaluateFeature hooks for the
+//      repair, DCS's four Quad Views features (2 periphery + 2 focus, real sizes and formats) evaluated through the
+//      patched EvaluateFeature (EvalHook: Before, NGX, After) over frames; a mission change (new handles, the old idle)
+//      frees the old slots on the render thread after 2 s of a test clock (drep::g_testQpc), the menu (no evaluation)
+//      frees the rest on the worker; each part toggled live (EdgeRepair, LightMotion, Particles, Glass,
+//      ForceAutoExposure) changes exactly its flags and resources and never reinstalls a hook nor flips g_lmCfg (no
+//      fixation depth reinstall); the kill switch passes evaluations through and frees the state, g_lmCfg unchanged;
+//      Cheeky's DLSS 5 block present / absent / stale / 0 evaluations / NR off / quad focus turns the tone pass on / off.
+//   3. The off path equals 0.7.3: DCS Control's every-Engine-option-off ini (app_ini/engine_all_off.ini, unchanged since
+//      v0.7.3-preview) through LoadConfig and the worker's TickEngineParts: no NGX hook (the fake core's code untouched),
+//      no repair / injection / mask resource, no 'dlss' log line (as 0.7.3's code), fixation depth not configured for
+//      the masks; 0.7.3's all-on [DLSS] section (presets only) installs the CreateFeature hook as 0.7.3 did and nothing of
+//      the repair.
+// QV_DLSS_VALIDATE_ONLY=1: only these.
+#pragma once
+
+namespace dlssval {
+
+using namespace dlssrig;
+namespace drep = dlssv::life::drep;
+namespace fd = fixdepth;
+
+ULONG Refs(IUnknown* p) {
+  if (!p) return 0;
+  p->AddRef();
+  return p->Release();
+}
+float HalfValue(uint16_t h) {
+  const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
+  const float v = e == 0 ? std::ldexp(static_cast<float>(m), -24) : std::ldexp(1.f + static_cast<float>(m) / 1024.f, static_cast<int>(e) - 15);
+  return (h & 0x8000u) ? -v : v;
+}
+bool Has(const std::string& s, const char* what) { return s.find(what) != std::string::npos; }
+size_t Count(const std::string& s, const char* what) {
+  size_t n = 0;
+  for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) ++n;
+  return n;
+}
+
+// ==== 1. the mask replay harness ======================================================================================
+constexpr int kRw = 64, kRh = 64;
+
+// DCS's pipeline state as the hooks may touch it, with the references the snapshot holds.
+struct Snap {
+  ID3D11RenderTargetView* rtv[8] = {};
+  ID3D11DepthStencilView* dsv = nullptr;
+  ID3D11UnorderedAccessView* uav[7] = {};
+  ID3D11BlendState* bs = nullptr;
+  float bf[4] = {};
+  UINT sm = 0;
+  ID3D11DepthStencilState* dss = nullptr;
+  UINT sref = 0;
+  ID3D11RasterizerState* rs = nullptr;
+  D3D11_VIEWPORT vp[16] = {};
+  UINT nvp = 16;
+  D3D11_RECT sc[16] = {};
+  UINT nsc = 16;
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11ClassInstance* inst[8] = {};
+  UINT ninst = 8;
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11GeometryShader* gs = nullptr;
+  ID3D11HullShader* hs = nullptr;
+  ID3D11DomainShader* ds = nullptr;
+  ID3D11InputLayout* il = nullptr;
+  D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  ID3D11Buffer* vb = nullptr;
+  UINT stride = 0, off = 0;
+  ID3D11Buffer* ib = nullptr;
+  DXGI_FORMAT ibf = DXGI_FORMAT_UNKNOWN;
+  UINT ibo = 0;
+  ID3D11ShaderResourceView *vsT0 = nullptr, *psT0 = nullptr;
+  ID3D11Buffer* vsCb0 = nullptr;
+  void Take(ID3D11DeviceContext* c) {
+    c->OMGetRenderTargets(8, rtv, &dsv);
+    c->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 1, 7, uav);
+    c->OMGetBlendState(&bs, bf, &sm);
+    c->OMGetDepthStencilState(&dss, &sref);
+    c->RSGetState(&rs);
+    c->RSGetViewports(&nvp, vp);
+    c->RSGetScissorRects(&nsc, sc);
+    c->PSGetShader(&ps, inst, &ninst);
+    c->VSGetShader(&vs, nullptr, nullptr);
+    c->GSGetShader(&gs, nullptr, nullptr);
+    c->HSGetShader(&hs, nullptr, nullptr);
+    c->DSGetShader(&ds, nullptr, nullptr);
+    c->IAGetInputLayout(&il);
+    c->IAGetPrimitiveTopology(&topo);
+    c->IAGetVertexBuffers(0, 1, &vb, &stride, &off);
+    c->IAGetIndexBuffer(&ib, &ibf, &ibo);
+    c->VSGetShaderResources(0, 1, &vsT0);
+    c->PSGetShaderResources(0, 1, &psT0);
+    c->VSGetConstantBuffers(0, 1, &vsCb0);
+  }
+  std::vector<IUnknown*> Objects() const {
+    std::vector<IUnknown*> o;
+    for (auto* r : rtv) o.push_back(r);
+    o.push_back(dsv);
+    for (auto* u : uav) o.push_back(u);
+    o.push_back(bs), o.push_back(dss), o.push_back(rs), o.push_back(ps);
+    for (UINT i = 0; i < 8; ++i) o.push_back(inst[i]);
+    o.push_back(vs), o.push_back(gs), o.push_back(hs), o.push_back(ds), o.push_back(il), o.push_back(vb), o.push_back(ib);
+    o.push_back(vsT0), o.push_back(psT0), o.push_back(vsCb0);
+    return o;
+  }
+  void Free() {
+    for (IUnknown* p : Objects())
+      if (p) p->Release();
+    *this = Snap{};
+  }
+  bool SameAs(const Snap& b) const {
+    return !memcmp(rtv, b.rtv, sizeof rtv) && dsv == b.dsv && !memcmp(uav, b.uav, sizeof uav) && bs == b.bs && !memcmp(bf, b.bf, sizeof bf) &&
+           sm == b.sm && dss == b.dss && sref == b.sref && rs == b.rs && nvp == b.nvp && !memcmp(vp, b.vp, sizeof vp) &&
+           nsc == b.nsc && !memcmp(sc, b.sc, sizeof sc) && ps == b.ps && ninst == b.ninst && !memcmp(inst, b.inst, sizeof inst) &&
+           vs == b.vs && gs == b.gs && hs == b.hs && ds == b.ds && il == b.il && topo == b.topo && vb == b.vb &&
+           stride == b.stride && off == b.off && ib == b.ib && ibf == b.ibf && ibo == b.ibo && vsT0 == b.vsT0 &&
+           psT0 == b.psT0 && vsCb0 == b.vsCb0;
+  }
+};
+
+// A transparent pass object as PassName reads it (the name's length at +8, its characters at +0x10).
+struct FakePass {
+  uint64_t vt = 0;
+  uint64_t n = 0;
+  char name[40] = {};
+  explicit FakePass(const char* s) {
+    n = strlen(s);
+    memcpy(name, s, n);
+  }
+};
+
+// The scene's shaders.
+const char kQuadVs[] =
+    "cbuffer R : register(b0) { float4 rect; float4 zz; };\n"
+    "float4 main(uint id : SV_VertexID) : SV_Position {\n"
+    "  const float2 c[6] = {float2(0,0), float2(1,0), float2(0,1), float2(1,0), float2(1,1), float2(0,1)};\n"
+    "  float2 p = lerp(rect.xy, rect.zw, c[id % 6]) / 64.0;\n"
+    "  return float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, zz.x, 1.0); }\n";
+// A model's VS: its vertices from sbPositions at t0 (xy in render px, z).
+const char kModelVs[] =
+    "StructuredBuffer<float4> sbPositions : register(t0);\n"
+    "float4 main(uint id : SV_VertexID) : SV_Position { float4 q = sbPositions[id];\n"
+    "  return float4(q.x / 32.0 - 1.0, 1.0 - q.y / 32.0, q.z, 1.0); }\n";
+// ParticleSystem2's cluster VS: SV_VertexID only, its particle from sbParticles at t0 (64 or 136 bytes).
+const char kCluster64Vs[] =
+    "struct P { float4 rect; float4 zz; float4 a; float4 b; };\n"
+    "StructuredBuffer<P> sbParticles : register(t0);\n"
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n"
+    "V main(uint id : SV_VertexID) { V o; o.rect = sbParticles[id].rect; o.z = sbParticles[id].zz.x; return o; }\n";
+const char kCluster136Vs[] =
+    "struct P { float4 rect; float4 zz; float4 pad[6]; float2 pad2; };\n"
+    "StructuredBuffer<P> sbParticles : register(t0);\n"
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n"
+    "V main(uint id : SV_VertexID) { V o; o.rect = sbParticles[id].rect; o.z = sbParticles[id].zz.x; return o; }\n";
+// LERXVortex.fx's vertex: POSITION0 float4 + TEXCOORD0 float4 + TEXCOORD1 float (36 bytes).
+const char kLerxVs[] =
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n"
+    "V main(float4 p : POSITION0, float4 t : TEXCOORD0, float t1 : TEXCOORD1) { V o; o.rect = p; o.z = t.x + t1 * 0.0; return o; }\n";
+// missileFlame.fx's VS: SV_VertexID only (its data from a constant buffer).
+const char kFlameVs[] =
+    "cbuffer R : register(b0) { float4 rect; float4 zz; };\n"
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n"
+    "V main(uint id : SV_VertexID) { V o; o.rect = rect; o.z = zz.x; return o; }\n";
+const char kHs2[] =
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n"
+    "struct HC { float e[2] : SV_TessFactor; };\n"
+    "HC Const(InputPatch<V, 2> ip) { HC o; o.e[0] = 1.0; o.e[1] = 1.0; return o; }\n"
+    "[domain(\"isoline\")] [partitioning(\"integer\")] [outputtopology(\"line\")] [outputcontrolpoints(2)]\n"
+    "[patchconstantfunc(\"Const\")] V main(InputPatch<V, 2> ip, uint i : SV_OutputControlPointID) { return ip[i]; }\n";
+const char kDs2[] =
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n"
+    "struct HC { float e[2] : SV_TessFactor; };\n"
+    "[domain(\"isoline\")] V main(HC c, float2 uv : SV_DomainLocation, const OutputPatch<V, 2> op) { return op[0]; }\n";
+const char kHs1[] =
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n"
+    "struct HC { float e[2] : SV_TessFactor; };\n"
+    "HC Const(InputPatch<V, 1> ip) { HC o; o.e[0] = 1.0; o.e[1] = 1.0; return o; }\n"
+    "[domain(\"isoline\")] [partitioning(\"integer\")] [outputtopology(\"line\")] [outputcontrolpoints(1)]\n"
+    "[patchconstantfunc(\"Const\")] V main(InputPatch<V, 1> ip, uint i : SV_OutputControlPointID) { return ip[i]; }\n";
+const char kDs1[] =
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n"
+    "struct HC { float e[2] : SV_TessFactor; };\n"
+    "[domain(\"isoline\")] V main(HC c, float2 uv : SV_DomainLocation, const OutputPatch<V, 1> op) { return op[0]; }\n";
+#define DLSSVAL_GS_BODY                                                                                         \
+  "struct G { float4 pos : SV_Position; };\n"                                                                   \
+  "float4 P(float x, float y, float z) { return float4(x / 32.0 - 1.0, 1.0 - y / 32.0, z, 1.0); }\n"
+const char kGsPoint[] =
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n" DLSSVAL_GS_BODY
+    "[maxvertexcount(4)] void main(point V v[1], inout TriangleStream<G> s) { G g; float4 r = v[0].rect; float z = v[0].z;\n"
+    "  g.pos = P(r.x, r.y, z); s.Append(g); g.pos = P(r.z, r.y, z); s.Append(g);\n"
+    "  g.pos = P(r.x, r.w, z); s.Append(g); g.pos = P(r.z, r.w, z); s.Append(g); }\n";
+const char kGsLine[] =
+    "struct V { float4 rect : RECT; float z : DEPTH; };\n" DLSSVAL_GS_BODY
+    "[maxvertexcount(4)] void main(line V v[2], inout TriangleStream<G> s) { G g; float4 r = v[0].rect; float z = v[0].z;\n"
+    "  g.pos = P(r.x, r.y, z); s.Append(g); g.pos = P(r.z, r.y, z); s.Append(g);\n"
+    "  g.pos = P(r.x, r.w, z); s.Append(g); g.pos = P(r.z, r.w, z); s.Append(g); }\n";
+#undef DLSSVAL_GS_BODY
+// An emitter's PS. (WARP refuses PSSetShader with a class instance: the shader is not bound, checked 2026-12-01; so the
+// replay's restore of DCS's class instances cannot be driven here. The snapshot still compares the instance arrays.)
+const char kGlowPs[] = "float4 main(float4 p : SV_Position) : SV_Target { return float4(1.0, 0.8, 0.5, 1.0); }\n";
+const char kFlamePs[] = "float4 main(float4 p : SV_Position) : SV_Target { return float4(1.0, 0.5, 0.2, 0.8); }\n";
+const char kVapourPs[] = "float4 main(float4 p : SV_Position) : SV_Target { return float4(0.5, 0.5, 0.5, 0.3); }\n";
+const char kAlphaPs[] = "float4 main(float4 p : SV_Position) : SV_Target { return float4(0.4, 0.4, 0.4, 0.6); }\n";
+const char kOpaquePs[] = "float4 main(float4 p : SV_Position) : SV_Target { return float4(0.2, 0.3, 0.4, 1.0); }\n";
+// glass_material.fx's dual-source output: the colour and the transmittance (0.5).
+const char kDualPs[] =
+    "struct O { float4 c : SV_Target0; float4 t : SV_Target1; };\n"
+    "O main(float4 p : SV_Position) { O o; o.c = float4(0.1, 0.1, 0.1, 0.5); o.t = float4(0.5, 0.5, 0.5, 0.5); return o; }\n";
+
+struct Draw {
+  const char* name = "";
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11HullShader* hs = nullptr;
+  ID3D11DomainShader* ds = nullptr;
+  ID3D11GeometryShader* gs = nullptr;
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11ClassInstance* inst = nullptr;
+  ID3D11InputLayout* il = nullptr;
+  ID3D11Buffer* vb = nullptr;
+  UINT stride = 0;
+  ID3D11Buffer* ib = nullptr;
+  D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+  ID3D11ShaderResourceView* t0 = nullptr;
+  ID3D11Buffer* cb = nullptr;
+  ID3D11BlendState* bs = nullptr;
+  int call = 0;  // 0 Draw, 1 DrawIndexed, 2 DrawInstanced, 3 DrawIndexedInstanced
+  UINT count = 6;
+  bool uav = false;  // DCS binds a UAV beside its targets for this draw
+};
+
+struct Scene {
+  std::vector<IUnknown*> own;  // every object made here (released at the end)
+  ID3D11Texture2D *rt = nullptr, *dsTex = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11DepthStencilView* dsv = nullptr;
+  ID3D11UnorderedAccessView* uav = nullptr;
+  ID3D11DepthStencilState *dssT = nullptr, *dssOpaque = nullptr;
+  ID3D11RasterizerState* rs = nullptr;
+  ID3D11BlendState *bsAdd = nullptr, *bsLens = nullptr, *bsWake = nullptr, *bsPremult = nullptr, *bsAlpha = nullptr, *bsOver = nullptr;
+  ID3D11VertexShader *quadVs = nullptr, *modelVs = nullptr, *c64Vs = nullptr, *c136Vs = nullptr, *lerxVs = nullptr, *flameVs = nullptr;
+  ID3D11HullShader *hs1 = nullptr, *hs2 = nullptr;
+  ID3D11DomainShader *ds1 = nullptr, *ds2 = nullptr;
+  ID3D11GeometryShader *gsPoint = nullptr, *gsLine = nullptr;
+  ID3D11PixelShader *glowPs = nullptr, *flamePs = nullptr, *vapourPs = nullptr, *alphaPs = nullptr, *opaquePs = nullptr, *dualPs = nullptr;
+  ID3D11InputLayout* lerxIl = nullptr;
+  ID3D11Buffer *lerxVb = nullptr, *ib = nullptr;
+  ID3D11ShaderResourceView *sb64 = nullptr, *sb136 = nullptr, *sbModel = nullptr;
+  std::vector<Draw> transparent, cockpit;
+  Draw opaque;
+  bool ok = true;
+  template <class T>
+  T* Keep(T* p) {
+    if (!p) ok = false;
+    else own.push_back(p);
+    return p;
+  }
+  ID3DBlob* Blob(const char* src, const char* target) {
+    ID3DBlob* b = nullptr;
+    if (!Compile(src, strlen(src), target, &b)) {
+      printf("    (shader %s did not compile)\n", target);
+      ok = false;
+    }
+    return b;
+  }
+  template <class T, class F>
+  T* Shader(const char* src, const char* target, F make) {
+    ID3DBlob* b = Blob(src, target);
+    T* s = nullptr;
+    if (b && FAILED(make(b, &s))) s = nullptr;
+    Rel(b);
+    return Keep(s);
+  }
+  ID3D11Buffer* Cb(float x0, float y0, float x1, float y1, float z) {
+    const float d[8] = {x0, y0, x1, y1, z, 0.f, 0.f, 0.f};
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 32, bd.Usage = D3D11_USAGE_IMMUTABLE, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA sd{d, 0, 0};
+    ID3D11Buffer* b = nullptr;
+    g_rig.dev->CreateBuffer(&bd, &sd, &b);
+    return Keep(b);
+  }
+  ID3D11ShaderResourceView* Structured(const void* data, UINT stride, UINT n) {
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = stride * n, bd.Usage = D3D11_USAGE_IMMUTABLE, bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, bd.StructureByteStride = stride;
+    D3D11_SUBRESOURCE_DATA sd{data, 0, 0};
+    ID3D11Buffer* b = nullptr;
+    ID3D11ShaderResourceView* v = nullptr;
+    if (SUCCEEDED(g_rig.dev->CreateBuffer(&bd, &sd, &b))) g_rig.dev->CreateShaderResourceView(b, nullptr, &v);
+    Rel(b);
+    return Keep(v);
+  }
+  ID3D11BlendState* Blend(D3D11_BLEND src, D3D11_BLEND dst, D3D11_BLEND srcA, D3D11_BLEND dstA) {
+    D3D11_BLEND_DESC d{};
+    D3D11_RENDER_TARGET_BLEND_DESC& t = d.RenderTarget[0];
+    t.BlendEnable = TRUE, t.SrcBlend = src, t.DestBlend = dst, t.BlendOp = D3D11_BLEND_OP_ADD;
+    t.SrcBlendAlpha = srcA, t.DestBlendAlpha = dstA, t.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    t.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    ID3D11BlendState* b = nullptr;
+    g_rig.dev->CreateBlendState(&d, &b);
+    return Keep(b);
+  }
+  bool Make() {
+    ID3D11Device* dev = g_rig.dev;
+    rt = Keep(MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, kRw, kRh, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, nullptr, 0));
+    dsTex = Keep(MakeTex(DXGI_FORMAT_R32G8X24_TYPELESS, kRw, kRh, D3D11_BIND_DEPTH_STENCIL, nullptr, 0));
+    if (!ok) return false;
+    dev->CreateRenderTargetView(rt, nullptr, &rtv), Keep(rtv);
+    D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
+    dd.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT, dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    dev->CreateDepthStencilView(dsTex, &dd, &dsv), Keep(dsv);
+    {
+      D3D11_BUFFER_DESC bd{};
+      bd.ByteWidth = 64, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+      ID3D11Buffer* b = nullptr;
+      D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+      ud.Format = DXGI_FORMAT_R32_UINT, ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, ud.Buffer.NumElements = 16;
+      if (SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &b))) dev->CreateUnorderedAccessView(b, &ud, &uav);
+      Rel(b);
+      Keep(uav);
+    }
+    // DCS's transparent passes: depth tested (reversed Z: GREATER_EQUAL), never written; a stencil test with a ref.
+    D3D11_DEPTH_STENCIL_DESC dsd{};
+    dsd.DepthEnable = TRUE, dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, dsd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
+    dsd.StencilEnable = TRUE, dsd.StencilReadMask = dsd.StencilWriteMask = 0xFF;
+    dsd.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS};
+    dsd.BackFace = dsd.FrontFace;
+    dev->CreateDepthStencilState(&dsd, &dssT), Keep(dssT);
+    dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, dsd.StencilEnable = FALSE;
+    dev->CreateDepthStencilState(&dsd, &dssOpaque), Keep(dssOpaque);
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID, rd.CullMode = D3D11_CULL_NONE, rd.DepthClipEnable = TRUE, rd.ScissorEnable = TRUE;
+    dev->CreateRasterizerState(&rd, &rs), Keep(rs);
+    bsAdd = Blend(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_ONE);
+    bsLens = Blend(D3D11_BLEND_ONE, D3D11_BLEND_SRC1_COLOR, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA);  // glass_material.fx
+    bsWake = Blend(D3D11_BLEND_ONE, D3D11_BLEND_SRC1_COLOR, D3D11_BLEND_ONE, D3D11_BLEND_ZERO);          // shipTrail.fx
+    bsPremult = Blend(D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO, D3D11_BLEND_SRC_ALPHA);  // ParticleSystem2
+    bsAlpha = Blend(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA);
+    bsOver = Blend(D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA);  // missileFlame.fx
+    auto vsMake = [&](const char* s) {
+      return Shader<ID3D11VertexShader>(s, "vs_5_0", [&](ID3DBlob* b, ID3D11VertexShader** o) {
+        return dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, o);
+      });
+    };
+    auto psMake = [&](const char* s, ID3D11ClassLinkage* l) {
+      return Shader<ID3D11PixelShader>(s, "ps_5_0", [&](ID3DBlob* b, ID3D11PixelShader** o) {
+        return dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), l, o);
+      });
+    };
+    quadVs = vsMake(kQuadVs), modelVs = vsMake(kModelVs), c64Vs = vsMake(kCluster64Vs), c136Vs = vsMake(kCluster136Vs);
+    flameVs = vsMake(kFlameVs);
+    {
+      ID3DBlob* b = Blob(kLerxVs, "vs_5_0");
+      if (b) {
+        dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &lerxVs);
+        const D3D11_INPUT_ELEMENT_DESC el[3] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                                                {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                                                {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0}};
+        dev->CreateInputLayout(el, 3, b->GetBufferPointer(), b->GetBufferSize(), &lerxIl);
+      }
+      Rel(b);
+      Keep(lerxVs), Keep(lerxIl);
+    }
+    hs1 = Shader<ID3D11HullShader>(kHs1, "hs_5_0", [&](ID3DBlob* b, ID3D11HullShader** o) {
+      return dev->CreateHullShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, o);
+    });
+    hs2 = Shader<ID3D11HullShader>(kHs2, "hs_5_0", [&](ID3DBlob* b, ID3D11HullShader** o) {
+      return dev->CreateHullShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, o);
+    });
+    ds1 = Shader<ID3D11DomainShader>(kDs1, "ds_5_0", [&](ID3DBlob* b, ID3D11DomainShader** o) {
+      return dev->CreateDomainShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, o);
+    });
+    ds2 = Shader<ID3D11DomainShader>(kDs2, "ds_5_0", [&](ID3DBlob* b, ID3D11DomainShader** o) {
+      return dev->CreateDomainShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, o);
+    });
+    gsPoint = Shader<ID3D11GeometryShader>(kGsPoint, "gs_5_0", [&](ID3DBlob* b, ID3D11GeometryShader** o) {
+      return dev->CreateGeometryShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, o);
+    });
+    gsLine = Shader<ID3D11GeometryShader>(kGsLine, "gs_5_0", [&](ID3DBlob* b, ID3D11GeometryShader** o) {
+      return dev->CreateGeometryShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, o);
+    });
+    glowPs = psMake(kGlowPs, nullptr);
+    flamePs = psMake(kFlamePs, nullptr), vapourPs = psMake(kVapourPs, nullptr), alphaPs = psMake(kAlphaPs, nullptr);
+    opaquePs = psMake(kOpaquePs, nullptr), dualPs = psMake(kDualPs, nullptr);
+    {  // the LERX's two control points (both carry the vortex's rect and depth), 36 bytes each
+      const float v[18] = {24.f, 16.f, 32.f, 24.f, 0.22f, 0.f, 0.f, 0.f, 0.f, 24.f, 16.f, 32.f, 24.f, 0.22f, 0.f, 0.f, 0.f, 0.f};
+      D3D11_BUFFER_DESC bd{};
+      bd.ByteWidth = sizeof v, bd.Usage = D3D11_USAGE_IMMUTABLE, bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+      D3D11_SUBRESOURCE_DATA sd{v, 0, 0};
+      dev->CreateBuffer(&bd, &sd, &lerxVb), Keep(lerxVb);
+      const uint16_t idx[6] = {0, 1, 2, 3, 4, 5};
+      bd.ByteWidth = sizeof idx, bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+      sd.pSysMem = idx;
+      dev->CreateBuffer(&bd, &sd, &ib), Keep(ib);
+    }
+    {  // overwing vapour's ClusterStruct (64 bytes) and a world cluster's ClusterParticleStruct (136 bytes)
+      float p64[16] = {4.f, 16.f, 12.f, 24.f, 0.2f};
+      sb64 = Structured(p64, 64, 1);
+      float p136[34] = {14.f, 16.f, 22.f, 24.f, 0.2f};
+      sb136 = Structured(p136, 136, 1);
+      // a model's six vertices (two triangles), sbPositions: x, y in render px, z
+      const float m[24] = {4.f, 28.f, 0.15f, 1.f, 12.f, 28.f, 0.15f, 1.f, 4.f, 36.f, 0.15f, 1.f,
+                           12.f, 28.f, 0.15f, 1.f, 12.f, 36.f, 0.15f, 1.f, 4.f, 36.f, 0.15f, 1.f};
+      sbModel = Structured(m, 16, 6);
+    }
+    if (!ok) return false;
+    auto quad = [&](const char* n, ID3D11PixelShader* ps, ID3D11BlendState* bs, float x0, float y0, float x1, float y1, float z,
+                    int call, UINT count) {
+      Draw d;
+      d.name = n, d.vs = quadVs, d.ps = ps, d.bs = bs, d.cb = Cb(x0, y0, x1, y1, z), d.call = call, d.count = count;
+      d.ib = call == 1 || call == 3 ? ib : nullptr;
+      return d;
+    };
+    opaque = quad("opaque block", opaquePs, nullptr, 40.f, 0.f, 56.f, 64.f, 0.5f, 0, 6);
+    // TransparentPass, in DCS's shapes. Emitters first: additive (DrawInstanced), the same
+    // partly behind the opaque block (DrawIndexedInstanced), a lens (DrawIndexed, a UAV bound beside DCS's targets), a
+    // ship wake (Draw: not an emitter).
+    Draw e1 = quad("additive emitter", glowPs, bsAdd, 4.f, 4.f, 12.f, 12.f, 0.3f, 2, 6);
+    Draw e2 = quad("additive emitter behind DCS's depth", glowPs, bsAdd, 36.f, 4.f, 48.f, 12.f, 0.3f, 3, 6);
+    Draw lens = quad("glass-material lens (SRC1)", dualPs, bsLens, 14.f, 4.f, 22.f, 12.f, 0.35f, 1, 6);
+    lens.uav = true;
+    Draw wake = quad("ship wake (SRC1, alpha ONE / ZERO)", dualPs, bsWake, 24.f, 4.f, 32.f, 12.f, 0.3f, 0, 6);
+    Draw overwing;
+    overwing.name = "overwing vapour (GS, points, t0 stride 64)", overwing.vs = c64Vs, overwing.gs = gsPoint, overwing.ps = vapourPs;
+    overwing.bs = bsPremult, overwing.topo = D3D11_PRIMITIVE_TOPOLOGY_POINTLIST, overwing.t0 = sb64, overwing.call = 0, overwing.count = 1;
+    Draw cluster = overwing;
+    cluster.name = "world cluster (GS, points, t0 stride 136)", cluster.vs = c136Vs, cluster.t0 = sb136, cluster.call = 2;
+    Draw lerx;
+    lerx.name = "LERX vortex (HS 2-point patches, DS, GS, 36-byte vertices)", lerx.vs = lerxVs, lerx.hs = hs2, lerx.ds = ds2;
+    lerx.gs = gsLine, lerx.ps = alphaPs, lerx.il = lerxIl, lerx.vb = lerxVb, lerx.stride = 36, lerx.bs = bsAlpha;
+    lerx.topo = D3D11_PRIMITIVE_TOPOLOGY_2_CONTROL_POINT_PATCHLIST, lerx.call = 0, lerx.count = 2;
+    Draw flame;
+    flame.name = "missile flame (ONE / INV_SRC_ALPHA, HS 1-point patches, GS)", flame.vs = flameVs, flame.hs = hs1, flame.ds = ds1;
+    flame.gs = gsLine, flame.ps = flamePs, flame.bs = bsOver, flame.cb = Cb(34.f, 16.f, 40.f, 24.f, 0.25f);
+    flame.topo = D3D11_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST, flame.call = 0, flame.count = 1;
+    Draw model;
+    model.name = "model material (structured t0, indexed)", model.vs = modelVs, model.ps = alphaPs, model.bs = bsAlpha;
+    model.t0 = sbModel, model.ib = ib, model.call = 1, model.count = 6;
+    Draw unknown = quad("effect of an unknown kind (premultiplied, no GS)", vapourPs, bsPremult, 14.f, 28.f, 22.f, 36.f, 0.12f, 0, 6);
+    Draw compose = quad("compose (3 vertices, no GS / HS)", vapourPs, bsPremult, 24.f, 28.f, 32.f, 36.f, 0.12f, 0, 3);
+    transparent = {e1, e2, lens, wake, overwing, cluster, lerx, flame, model, unknown, compose};
+    cockpit = {quad("cockpit glass (dual source)", dualPs, bsLens, 4.f, 44.f, 20.f, 60.f, 0.9f, 0, 6)};
+    return ok;
+  }
+  void Free() {
+    for (IUnknown* p : own) p->Release();
+    own.clear();
+  }
+};
+
+constexpr float kBf[4] = {0.1f, 0.2f, 0.3f, 0.4f};
+constexpr UINT kSm = 0xFFFFFFF1u;  // a sample mask that is not the default (bit 0 set: the single sample draws)
+constexpr UINT kStencilRef = 0x5A;
+
+void Bind(ID3D11DeviceContext* c, const Scene& s, const Draw& d) {
+  c->VSSetShader(d.vs, nullptr, 0);
+  c->HSSetShader(d.hs, nullptr, 0);
+  c->DSSetShader(d.ds, nullptr, 0);
+  c->GSSetShader(d.gs, nullptr, 0);
+  c->PSSetShader(d.ps, d.inst ? &d.inst : nullptr, d.inst ? 1 : 0);
+  c->IASetInputLayout(d.il);
+  const UINT off = 0;
+  c->IASetVertexBuffers(0, 1, &d.vb, &d.stride, &off);
+  c->IASetIndexBuffer(d.ib, DXGI_FORMAT_R16_UINT, 0);
+  c->IASetPrimitiveTopology(d.topo);
+  c->VSSetShaderResources(0, 1, &d.t0);
+  c->VSSetConstantBuffers(0, 1, &d.cb);
+  c->OMSetBlendState(d.bs, kBf, kSm);
+  c->OMSetDepthStencilState(s.dssT, kStencilRef);
+  if (d.uav) c->OMSetRenderTargetsAndUnorderedAccessViews(1, &s.rtv, s.dsv, 1, 1, &s.uav, nullptr);
+  else c->OMSetRenderTargets(1, &s.rtv, s.dsv);
+}
+// DCS's draw, through the context's table (our draw hooks while the pass is armed).
+void Issue(ID3D11DeviceContext* c, const Draw& d) {
+  switch (d.call) {
+    case 1: c->DrawIndexed(d.count, 0, 0); break;
+    case 2: c->DrawInstanced(d.count, 1, 0, 0); break;
+    case 3: c->DrawIndexedInstanced(d.count, 1, 0, 0, 0); break;
+    default: c->Draw(d.count, 0); break;
+  }
+}
+
+struct DrawCheck {
+  bool stateSame = true, refsBalanced = true, rtvHoldOk = true;
+  std::string bad;
+};
+// One draw as DCS issues it, its state and references compared before and after.
+void DrawChecked(ID3D11DeviceContext* c, const Scene& s, const Draw& d, DrawCheck* ck, int* rtvHold) {
+  Bind(c, s, d);
+  Snap a;
+  a.Take(c);
+  const std::vector<IUnknown*> objs = a.Objects();
+  std::vector<ULONG> ra;
+  for (IUnknown* p : objs) ra.push_back(Refs(p));
+  Issue(c, d);
+  std::vector<ULONG> rb;  // while only snapshot a holds its references, as for ra
+  for (IUnknown* p : objs) rb.push_back(Refs(p));
+  Snap b;
+  b.Take(c);
+  if (!a.SameAs(b)) {
+    ck->stateSame = false, ck->bad += std::string(" [state: ") + d.name + "]";
+    printf("    state after %s: rtv %p/%p dsv %p/%p uav %p/%p bs %p/%p sm %x/%x dss %p/%p ref %u/%u ps %p/%p vp %u/%u\n", d.name, (void*)a.rtv[0], (void*)b.rtv[0], (void*)a.dsv, (void*)b.dsv, (void*)a.uav[0], (void*)b.uav[0], (void*)a.bs, (void*)b.bs, a.sm, b.sm, (void*)a.dss, (void*)b.dss, a.sref, b.sref, (void*)a.ps, (void*)b.ps, a.nvp, b.nvp);
+  }
+  for (size_t i = 0; i < objs.size(); ++i) {
+    if (!objs[i]) continue;
+    const long dr = static_cast<long>(rb[i]) - static_cast<long>(ra[i]);
+    if (objs[i] == static_cast<IUnknown*>(s.rtv) && i == 0) {
+      // The pass holds DCS's RTV 0 from its first replay to its end (LmTarget): +1 once, never more.
+      *rtvHold += dr;
+      if (dr < 0 || *rtvHold > 1) ck->rtvHoldOk = false, ck->bad += std::string(" [rtv hold: ") + d.name + "]";
+      continue;
+    }
+    if (dr != 0) ck->refsBalanced = false, ck->bad += std::string(" [refs: ") + d.name + "]";
+  }
+  a.Free(), b.Free();
+}
+
+// Fixation depth's render-thread state, as a transparent pass of HMD view 0 sees it, kept and put back.
+struct FdSaved {
+  ID3D11Device* dev = fd::g_s.dev;
+  ID3D11DeviceContext* ctx = fd::g_s.ctx;
+  uint64_t frame = fd::g_s.frame;
+  int hmdOrd = fd::g_s.hmdOrd;
+  bool lmOn = dmask::g_lmOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load(), instr = dmask::g_instr.load();
+  int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
+  bool broken = fd::g_lmBroken;
+  int failLogs = fd::g_lmFailLogs;
+  ~FdSaved() {
+    fd::LightMaskRelease();
+    fd::LightTargetDrop();
+    fd::g_lmCockpit = false, fd::g_lmDecal = false, fd::g_lmView = -1, fd::g_lmPass = false;
+    fd::g_s.dev = dev, fd::g_s.ctx = ctx, fd::g_s.frame = frame, fd::g_s.hmdOrd = hmdOrd;
+    dmask::g_lmOn = lmOn, dmask::g_emOn = emOn, dmask::g_fxOn = fxOn, dmask::g_instr = instr;
+    dmask::g_pmThr = pm, dmask::g_glThr = gl;
+    fd::g_lmBroken = broken, fd::g_lmFailLogs = failLogs;
+    for (dmask::ViewMasks& lm : dmask::g_viewMasks) lm = dmask::ViewMasks{};
+  }
+};
+
+// The pass boundaries as OnBoundaryInner calls them for an "other" pass.
+void Boundary(FakePass& p, bool begin) { fd::LightMaskBoundary(&p, begin, plod::kOther); }
+
+// A blend state that cannot be created: ID3D11Device::CreateBlendState (vtable slot 20) answers E_OUTOFMEMORY.
+int g_bsFails = 0;
+HRESULT STDMETHODCALLTYPE FailBlendState(ID3D11Device*, const D3D11_BLEND_DESC*, ID3D11BlendState** o) {
+  if (o) *o = nullptr;
+  ++g_bsFails;
+  return E_OUTOFMEMORY;
+}
+struct BlendFailPatch {
+  void** slot = nullptr;
+  void* orig = nullptr;
+  static void Write(void** at, void* v) {
+    DWORD old = 0;
+    VirtualProtect(at, sizeof(void*), PAGE_EXECUTE_READWRITE, &old);
+    *at = v;
+    VirtualProtect(at, sizeof(void*), old, &old);
+  }
+  void On(ID3D11Device* d) {
+    slot = &(*reinterpret_cast<void***>(d))[20];
+    orig = *slot;
+    Write(slot, reinterpret_cast<void*>(&FailBlendState));
+  }
+  void Off() {
+    if (slot) Write(slot, orig);
+    slot = nullptr;
+  }
+};
+
+void ReplayHarness() {
+  printf("-- DLSS masks: replay harness through the real draw hooks (fixation_depth.h, WARP) --\n");
+  if (!OpenWarp()) {
+    QvSkip("DLSS replay harness: no WARP device\n");
+    return;
+  }
+  if (!drep::Compile()) {
+    Check(false, "DLSS replay harness: the repair's shaders (and the masks' pixel shaders) compile");
+    CloseWarp();
+    return;
+  }
+  if (fd::g_armTable || fd::g_lmPass || fd::g_drawArmed || fd::ForeignTableHooks()) {
+    Check(false, "DLSS replay harness: no in-pass arm held when it starts (another test left one)");
+    CloseWarp();
+    return;
+  }
+  ID3D11Device* dev = g_rig.dev;
+  ID3D11DeviceContext* c = g_rig.c;
+  Scene sc;
+  if (!sc.Make()) {
+    Check(false, "DLSS replay harness: the scene's shaders, states and buffers (WARP)");
+    sc.Free();
+    CloseWarp();
+    return;
+  }
+  {
+    FdSaved saved;
+    void** vt = *reinterpret_cast<void***>(c);
+    const int drawSlots[4] = {DcsQv_ContextSlot("Draw"), DcsQv_ContextSlot("DrawIndexed"), DcsQv_ContextSlot("DrawInstanced"),
+                              DcsQv_ContextSlot("DrawIndexedInstanced")};
+    const int omSlot = DcsQv_ContextSlot("OMSetRenderTargets");
+    fd::g_s.dev = dev, fd::g_s.ctx = c, fd::g_s.hmdOrd = 0;
+    fd::g_lmBroken = false, fd::g_lmFailLogs = 0;
+    fd::LightMaskRelease();
+    dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10, dmask::g_instr = true;
+    FakePass tp("TransparentPass"), cp("TransparentCockpitPass");
+    const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kRw), static_cast<float>(kRh), 0.f, 1.f};
+    const D3D11_RECT scis{0, 0, kRw, kRh};
+    // One frame of DCS's: the opaque block (depth 0.5, written), then the transparent pass and the cockpit pass.
+    auto frame = [&](uint64_t f, bool masks, DrawCheck* ck, bool* armed) {
+      fd::g_s.frame = f;
+      dmask::g_lmOn = masks;
+      const float clear[4] = {0.05f, 0.1f, 0.15f, 1.f};
+      c->ClearRenderTargetView(sc.rtv, clear);
+      c->ClearDepthStencilView(sc.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.f, 0);
+      c->RSSetViewports(1, &vp);
+      c->RSSetScissorRects(1, &scis);
+      c->RSSetState(sc.rs);
+      Bind(c, sc, sc.opaque);
+      c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+      c->OMSetDepthStencilState(sc.dssOpaque, 0);
+      c->Draw(6, 0);
+      int hold = 0;
+      Boundary(tp, true);
+      *armed = fd::g_lmPass && fd::g_drawArmed && vt[drawSlots[0]] == fd::DrawHookOf(0);
+      for (const Draw& d : sc.transparent) DrawChecked(c, sc, d, ck, &hold);
+      Boundary(tp, false);
+      hold = 0;
+      Boundary(cp, true);
+      for (const Draw& d : sc.cockpit) DrawChecked(c, sc, d, ck, &hold);
+      Boundary(cp, false);
+      c->OMSetRenderTargets(0, nullptr, nullptr);
+    };
+    // 1. The reference: the same frame with the masks off (no arm, DCS's draws straight to d3d11).
+    std::vector<IUnknown*> objs = sc.own;
+    DrawCheck ref;
+    bool armedOff = true;
+    frame(1001, false, &ref, &armedOff);
+    std::vector<uint16_t> imgOff = ReadTex<uint16_t>(sc.rt, kRw, kRh, 4);
+    std::vector<uint32_t> depthOff = ReadTex<uint32_t>(sc.dsTex, kRw, kRh, 2);
+    std::vector<ULONG> refsOff;
+    for (IUnknown* p : objs) refsOff.push_back(Refs(p));
+    // 2. The masks on.
+    const uint64_t lm0 = dmask::g_lmDraws.load(), pm0 = dmask::g_pmDraws.load(), pmd0 = dmask::g_pmDepthDraws.load(),
+                   gm0 = dmask::g_gmDraws.load();
+    const uint64_t cls0[3] = {dmask::g_pmClass[0].load(), dmask::g_pmClass[1].load(), dmask::g_pmClass[2].load()};
+    uint64_t rc0[3][3];
+    for (int k = 0; k < 3; ++k) rc0[k][0] = dmask::g_rc[k].passes.load(), rc0[k][1] = dmask::g_rc[k].seen.load(), rc0[k][2] = dmask::g_rc[k].replays.load();
+    DrawCheck on;
+    bool armedOn = false;
+    StartReportCapture();
+    frame(1002, true, &on, &armedOn);
+    const std::string onLog = StopReportCapture();
+    std::vector<uint16_t> imgOn = ReadTex<uint16_t>(sc.rt, kRw, kRh, 4);
+    std::vector<uint32_t> depthOn = ReadTex<uint32_t>(sc.dsTex, kRw, kRh, 2);
+    std::vector<ULONG> refsOn;
+    for (IUnknown* p : objs) refsOn.push_back(Refs(p));
+    // (d3d11 itself may switch its draw entries to another variant after a flush: not ours is what counts.)
+    const bool tableBack = vt[drawSlots[0]] != fd::DrawHookOf(0) && vt[drawSlots[1]] != fd::DrawHookOf(1) &&
+                           vt[drawSlots[2]] != fd::DrawHookOf(2) && vt[drawSlots[3]] != fd::DrawHookOf(3) &&
+                           vt[omSlot] != reinterpret_cast<void*>(&fd::OmHook) && !fd::g_armTable && !fd::g_drawArmed;
+    printf("  replay harness: masks off armed %d, on armed %d; per draw: state same %d, refs balanced %d, RTV hold %d%s\n",
+           armedOff, armedOn, on.stateSame, on.refsBalanced, on.rtvHoldOk, on.bad.c_str());
+    Check(!armedOff && armedOn && tableBack,
+          "DLSS replay harness: LightMaskBoundary arms the draw entries only with the masks on, and the pass end gives the "
+          "context table without our hooks (Draw, DrawIndexed, DrawInstanced, DrawIndexedInstanced, OMSetRenderTargets)");
+    Check(ref.stateSame && ref.refsBalanced && on.stateSame,
+          "DLSS replay harness: after every replayed draw DCS's RTVs, DSV, UAV, blend state, blend factor, sample mask, "
+          "depth-stencil state and stencil ref, rasterizer state, viewports, scissors, shaders, class instance arrays, input "
+          "layout, buffers and VS t0 are those DCS bound");
+    Check(on.refsBalanced && on.rtvHoldOk,
+          "DLSS replay harness: every object DCS bound keeps its reference count across each draw (DCS's RTV 0 held once "
+          "per pass for the replays' target, given back at the pass end)");
+    bool refsSame = refsOn.size() == refsOff.size();
+    for (size_t i = 0; refsSame && i < refsOn.size(); ++i) refsSame = refsOn[i] == refsOff[i];
+    Check(refsSame, "DLSS replay harness: after the frame every object of DCS's has the reference count it has after the "
+                    "same frame without the masks (nothing leaked, nothing released)");
+    Check(!imgOff.empty() && imgOff == imgOn && depthOff == depthOn,
+          "DLSS replay harness: DCS's image and depth-stencil are bit-identical with and without the masks");
+    // The masks' texels.
+    std::vector<uint16_t> em;
+    std::vector<uint32_t> pmv;
+    std::vector<uint8_t> gm;
+    if (fd::g_lmTex[0]) em = ReadTex<uint16_t>(fd::g_lmTex[0], kRw, kRh, 2);
+    if (fd::g_pmTex[0]) pmv = ReadTex<uint32_t>(fd::g_pmTex[0], kRw, kRh, 1);
+    if (fd::g_gmTex[0]) gm = ReadTex<uint8_t>(fd::g_gmTex[0], kRw, kRh, 1);
+    auto emAt = [&](int x, int y, float* cov, float* z) {
+      *cov = HalfValue(em[(static_cast<size_t>(y) * kRw + x) * 2]), *z = HalfValue(em[(static_cast<size_t>(y) * kRw + x) * 2 + 1]);
+    };
+    auto pmAt = [&](int x, int y, float* r, float* g, float* z) {
+      const uint32_t b = pmv[static_cast<size_t>(y) * kRw + x];
+      *r = SmallFloatValue(b & 2047u, 6), *g = SmallFloatValue((b >> 11) & 2047u, 6), *z = SmallFloatValue(b >> 22, 5) / dmask::kDepthScale;
+    };
+    auto within = [](float a, float b, float tol) { return std::fabs(a - b) <= tol; };
+    bool emOk = !em.empty();
+    if (emOk) {
+      struct E {
+        int x, y;
+        float cov, z;
+        const char* what;
+      };
+      const E want[] = {{8, 8, 1.f, 0.3f, "additive"},   {37, 8, 1.f, 0.3f, "emitter left of the block"},
+                        {44, 8, 0.f, 0.f, "emitter behind DCS's depth"}, {18, 8, 1.f, 0.35f, "lens"},
+                        {28, 8, 0.f, 0.f, "ship wake"}, {37, 20, 1.f, 0.25f, "missile flame"},
+                        {8, 20, 0.f, 0.f, "vapour"},   {10, 50, 0.f, 0.f, "cockpit glass"},
+                        {60, 60, 0.f, 0.f, "nothing"}};
+      for (const E& w : want) {
+        float cov, z;
+        emAt(w.x, w.y, &cov, &z);
+        const bool ok = cov == w.cov && within(z, w.z, 0.002f);
+        if (!ok) printf("    emitter mask at %d,%d (%s): %.3f / %.4f, want %.3f / %.4f\n", w.x, w.y, w.what, cov, z, w.cov, w.z);
+        emOk = emOk && ok;
+      }
+    }
+    bool pmOk = !pmv.empty();
+    if (pmOk) {
+      struct P {
+        int x, y;
+        float r, g, z;
+        const char* what;
+      };
+      const P want[] = {{8, 20, 0.3f, 1.f, 0.2f, "overwing vapour (attached, red)"},
+                        {18, 20, 1.f, 1.f, 0.f, "world cluster (not replayed)"},
+                        {28, 20, 0.4f, 1.f, 0.22f, "LERX (attached)"},
+                        {8, 32, 0.4f, 1.f, 0.15f, "model material (attached)"},
+                        {18, 32, 1.f, 0.3f, 0.12f, "unknown kind (green)"},
+                        {25, 29, 1.f, 1.f, 0.f, "compose (not replayed)"},
+                        {8, 8, 1.f, 1.f, 0.f, "emitter"},
+                        {37, 20, 1.f, 1.f, 0.f, "missile flame"},
+                        {10, 50, 1.f, 1.f, 0.f, "cockpit glass"}};
+      for (const P& w : want) {
+        float r, g, z;
+        pmAt(w.x, w.y, &r, &g, &z);
+        const bool ok = within(r, w.r, 0.01f) && within(g, w.g, 0.01f) && (w.z == 0.f ? z == 0.f : std::fabs(z / w.z - 1.f) < 0.03f);
+        if (!ok) printf("    alpha-effect mask at %d,%d (%s): %.3f %.3f %.4f, want %.3f %.3f %.4f\n", w.x, w.y, w.what, r, g, z, w.r, w.g, w.z);
+        pmOk = pmOk && ok;
+      }
+    }
+    const bool gmOk = !gm.empty() && std::abs(static_cast<int>(gm[50 * kRw + 10]) - 128) <= 1 && gm[50 * kRw + 40] == 255 &&
+                      gm[8 * kRw + 8] == 255 && gm[20 * kRw + 8] == 255;
+    Check(emOk, "DLSS replay harness: the emitter mask holds coverage 1 and the emitter's own depth for the additive "
+                "emitter, the SRC1 lens and the missile flame, nothing for the ship wake, the effects, the glass, nor "
+                "where DCS's depth hides the emitter");
+    Check(pmOk, "DLSS replay harness: the alpha-effect mask: overwing vapour (stride 64), the LERX (2-point patches) and "
+                "the model material (structured t0) in red with their transmittance and depth, the unknown kind in green, "
+                "the world cluster (stride 136), the compose, the emitters and the glass not in it");
+    Check(gmOk, "DLSS replay harness: the glass mask holds the canopy's dual-source transmittance (0.5) only under the glass");
+    const uint64_t dLm = dmask::g_lmDraws.load() - lm0, dPm = dmask::g_pmDraws.load() - pm0, dPmd = dmask::g_pmDepthDraws.load() - pmd0,
+                   dGm = dmask::g_gmDraws.load() - gm0;
+    const uint64_t dCls[3] = {dmask::g_pmClass[0].load() - cls0[0], dmask::g_pmClass[1].load() - cls0[1], dmask::g_pmClass[2].load() - cls0[2]};
+    uint64_t drc[3][3];
+    for (int k = 0; k < 3; ++k)
+      drc[k][0] = dmask::g_rc[k].passes.load() - rc0[k][0], drc[k][1] = dmask::g_rc[k].seen.load() - rc0[k][1],
+      drc[k][2] = dmask::g_rc[k].replays.load() - rc0[k][2];
+    printf("  replay harness counters: emitter %llu, alpha-effect %llu (+%llu depth), glass %llu; classes world %llu attached %llu "
+           "unknown %llu; TransparentPass %llu passes %llu classified %llu replayed; TransparentCockpitPass %llu / %llu / %llu\n",
+           (unsigned long long)dLm, (unsigned long long)dPm, (unsigned long long)dPmd, (unsigned long long)dGm,
+           (unsigned long long)dCls[0], (unsigned long long)dCls[1], (unsigned long long)dCls[2], (unsigned long long)drc[1][0],
+           (unsigned long long)drc[1][1], (unsigned long long)drc[1][2], (unsigned long long)drc[2][0], (unsigned long long)drc[2][1],
+           (unsigned long long)drc[2][2]);
+    Check(dLm == 4 && dPm == 4 && dPmd == 4 && dGm == 1 && dCls[dmask::kFxWorld] == 1 && dCls[dmask::kFxAttached] == 3 &&
+              dCls[dmask::kFxUnknown] == 1,
+          "DLSS replay harness: the counters: 4 emitter replays, 4 alpha-effect replays with 4 depth replays, 1 glass "
+          "replay; classes 3 attached, 1 unknown, 1 world (the compose is not classified)");
+    Check(drc[1][0] == 1 && drc[1][1] == sc.transparent.size() && drc[1][2] == 8 && drc[2][0] == 1 && drc[2][1] == 1 && drc[2][2] == 1,
+          "DLSS replay harness: [DLSS] Instrument's per-pass costs count the passes armed, every draw classified and the "
+          "draws replayed");
+    Check(!Has(onLog, "dlss masks:") && !fd::g_lmBroken, "DLSS replay harness: no fault, nothing logged by the masks");
+    // A part turned off: its masks go at a pass boundary (LightPartMasksDrop), the others stay.
+    dmask::g_pmThr = 0;
+    StartReportCapture();
+    fd::LightPartMasksDrop();
+    const std::string pmLog = StopReportCapture();
+    const bool pmGone = !fd::g_pmTex[0] && !dmask::g_viewMasks[0].psrv && fd::g_gmTex[0] && fd::g_lmTex[0];
+    dmask::g_glThr = 0;
+    StartReportCapture();
+    fd::LightPartMasksDrop();
+    const std::string gmLog = StopReportCapture();
+    Check(pmGone && !fd::g_gmTex[0] && !dmask::g_viewMasks[0].gsrv && fd::g_lmTex[0] &&
+              Has(pmLog, "dlss repair: vapour and smoke mask textures released (the part is off)") &&
+              Has(gmLog, "dlss repair: cockpit glass mask textures released (the part is off)"),
+          "DLSS replay harness: Particles / Glass turned 0 -> that part's mask textures released at a boundary (logged), "
+          "the emitter mask kept");
+    dmask::g_pmThr = 25, dmask::g_glThr = 10;
+
+    // 3. A blend state that cannot be created: the masks latch off for the session, with their log line, DCS's draws
+    // and state untouched. Emitter (the first replay), alpha effects (after an emitter made the emitter's), glass.
+    struct Fail {
+      const char* what;
+      const char* line;
+      int draw;     // the failing draw: index into transparent (or -1: the cockpit glass)
+      bool preEmitter;
+    };
+    const Fail fails[] = {{"emitter", "dlss masks: off for the session: the emitter mask's pixel shader or blend state could not be created", 0, false},
+                          {"alpha-effect", "dlss masks: off for the session: the alpha-effect mask's blend states could not be created", 4, true},
+                          {"glass", "dlss masks: off for the session: the glass mask's blend state could not be created", -1, true}};
+    uint64_t f = 2000;
+    for (const Fail& fl : fails) {
+      fd::LightMaskRelease();
+      fd::g_lmBroken = false, fd::g_lmFailLogs = 0;
+      dmask::g_lmOn = true;
+      c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
+      int hold = 0;
+      DrawCheck fc;
+      fd::g_s.frame = ++f;
+      if (fl.preEmitter) {  // an emitter replayed first (unpatched): the emitter mask, its shader and blend exist
+        Boundary(tp, true);
+        DrawChecked(c, sc, sc.transparent[0], &fc, &hold);
+        Boundary(tp, false);
+        hold = 0;
+      }
+      const uint64_t lmB = dmask::g_lmDraws.load(), pmB = dmask::g_pmDraws.load(), gmB = dmask::g_gmDraws.load();
+      FakePass& pass = fl.draw >= 0 ? tp : cp;
+      const Draw& d = fl.draw >= 0 ? sc.transparent[static_cast<size_t>(fl.draw)] : sc.cockpit[0];
+      BlendFailPatch patch;
+      g_bsFails = 0;
+      StartReportCapture();
+      Boundary(pass, true);
+      patch.On(dev);
+      ID3D11BlendState* probe = nullptr;
+      D3D11_BLEND_DESC pd{};
+      pd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+      const bool patched = dev->CreateBlendState(&pd, &probe) == E_OUTOFMEMORY && g_bsFails == 1;
+      DrawChecked(c, sc, d, &fc, &hold);
+      patch.Off();
+      const bool latched = fd::g_lmBroken;
+      DrawChecked(c, sc, d, &fc, &hold);  // the same draw again: not replayed, nothing logged again
+      Boundary(pass, false);
+      fd::g_s.frame = ++f;
+      Boundary(pass, true);  // the next frame: no arm at all
+      const bool noArm = !fd::g_lmPass && !fd::g_drawArmed && !fd::g_armTable;
+      Boundary(pass, false);
+      const std::string log = StopReportCapture();
+      const bool nothingDrawn = dmask::g_lmDraws.load() == lmB && dmask::g_pmDraws.load() == pmB && dmask::g_gmDraws.load() == gmB;
+      printf("  blend state failure (%s): patched %d, latched %d, log lines %zu, replays none %d, no arm next frame %d, state %d refs %d\n",
+             fl.what, patched, latched, Count(log, "dlss masks: off for the session"), nothingDrawn, noArm, fc.stateSame, fc.refsBalanced);
+      Check(patched && latched && Count(log, fl.line) == 1 && Count(log, "dlss masks:") == 1 && nothingDrawn && noArm &&
+                fc.stateSame && fc.refsBalanced && fc.rtvHoldOk,
+            (std::string("DLSS replay harness: the ") + fl.what +
+             " mask's blend state not created -> the masks latch off for the session (g_lmBroken) with one log line, no "
+             "replay, no arm in the next frame, DCS's state and references untouched")
+                .c_str());
+    }
+  }
+  c->ClearState();
+  sc.Free();
+  CloseWarp();
+}
+
+// ==== 2. lifecycle with the fake NGX core ============================================================================
+int64_t g_now = 0;
+int64_t FakeQpc() { return g_now; }
+int64_t Qpf() {
+  LARGE_INTEGER f;
+  QueryPerformanceFrequency(&f);
+  return f.QuadPart;
+}
+void Advance(double s) { g_now += static_cast<int64_t>(s * static_cast<double>(Qpf())); }
+
+// One of DCS's DLSS features: its handle, its textures in DCS's formats and the parameter block of its evaluations.
+struct QvFeat {
+  r130test::FakeHandle h{};
+  ID3D11Texture2D *color = nullptr, *depth = nullptr, *mv = nullptr, *out = nullptr;
+  BenchParam p;
+  uint32_t rw = 0, rh = 0, ow = 0, oh = 0;
+  bool Make(uint32_t id, bool focus) {
+    h.id = id;
+    rw = focus ? 1176 : 604, rh = focus ? 1164 : 596, ow = focus ? 2028 : 1040, oh = focus ? 2004 : 1028;
+    color = MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, rw, rh, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+    mv = MakeTex(DXGI_FORMAT_R16G16_FLOAT, rw, rh, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+    depth = MakeTex(DXGI_FORMAT_R32G8X24_TYPELESS, rw, rh, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+    out = MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, ow, oh, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, nullptr, 0);
+    if (!color || !mv || !depth || !out) return false;
+    p.u["DLSS.Render.Subrect.Dimensions.Width"] = rw;
+    p.u["DLSS.Render.Subrect.Dimensions.Height"] = rh;
+    for (const char* k : {"DLSS.Input.Color.Subrect.Base.X", "DLSS.Input.Color.Subrect.Base.Y", "DLSS.Input.MV.Subrect.Base.X",
+                          "DLSS.Input.MV.Subrect.Base.Y", "DLSS.Input.Depth.Subrect.Base.X", "DLSS.Input.Depth.Subrect.Base.Y",
+                          "DLSS.Output.Subrect.Base.X", "DLSS.Output.Subrect.Base.Y"})
+      p.u[k] = 0u;
+    p.r["Color"] = AsRes(color), p.r["MotionVectors"] = AsRes(mv), p.r["Depth"] = AsRes(depth), p.r["Output"] = AsRes(out);
+    p.i["Reset"] = 0;
+    p.f["MV.Scale.X"] = 1.f, p.f["MV.Scale.Y"] = 1.f, p.f["Jitter.Offset.X"] = 0.f, p.f["Jitter.Offset.Y"] = 0.f;
+    return true;
+  }
+  // DCS's NVSDK_NGX_D3D11_CreateFeature through the patched fake core (our CreateHook); the creation flags it passed on.
+  uint32_t Create(const r130test::Rig& rig, uint32_t flags = 9u) {
+    r122test::FakeParam fp;
+    r122test::DcsFeature(fp, rw, rh, ow, oh);
+    fp.v["DLSS.Feature.Create.Flags"] = flags;  // HDR, depth inverted (as DCS)
+    void* outH = nullptr;
+    reinterpret_cast<dlssv::CreateFn>(rig.create)(&h, dlssv::kFeatureSuperSampling, &fp, &outH);
+    return static_cast<uint32_t>(fp.v["DLSS.Feature.Create.Flags"]);
+  }
+  // DCS's NVSDK_NGX_D3D11_EvaluateFeature through the patched fake core (EvalHook: Before, NGX, After).
+  int Eval(const r130test::Rig& rig) { return reinterpret_cast<dlssv::EvalFn>(rig.eval)(g_rig.c, &h, &p, nullptr); }
+  drep::ViewState* Slot() const {
+    for (drep::ViewState& v : drep::g_v)
+      if (v.handle == &h) return &v;
+    return nullptr;
+  }
+  ULONG TexRefs() const { return Refs(color) + Refs(mv) + Refs(depth) + Refs(out); }
+  void Free() {
+    Rel(color), Rel(mv), Rel(depth), Rel(out);
+    for (drep::Sizes& s : drep::g_sizes)
+      if (s.h == &h) s = drep::Sizes{};
+  }
+};
+
+void Frames(const r130test::Rig& rig, std::vector<QvFeat*> fs, int n, double step = 1.0 / 90) {
+  for (int k = 0; k < n; ++k) {
+    for (QvFeat* f : fs) f->Eval(rig);
+    Advance(step);
+  }
+}
+void TickRc(const dlssv::RepairConfig& rc, bool killed = false, bool autoExposure = false) {
+  dlssv::Tick(0, 0, false, killed, false, false, static_cast<int>(dlssv::life::kRuleMinEvals), autoExposure, rc);
+}
+int SlotsHeld() {
+  int n = 0;
+  for (const drep::ViewState& v : drep::g_v) n += v.handle != nullptr;
+  return n;
+}
+struct Counts {
+  uint64_t applied = drep::g_applied.load(), injected = drep::g_injected.load(), skipped = drep::g_skipped.load(),
+           toned = drep::g_toned.load(), missed = drep::g_toneMissed.load(), freed = drep::g_idleFreed.load(),
+           evalCalls = static_cast<uint64_t>(r130test::g_evalCalls);
+};
+
+void Lifecycle() {
+  printf("-- DLSS lifecycle with the fake NGX core: four Quad Views features, mission change, live parts, kill switch, DLSS 5 --\n");
+  const r130test::Rig rig = r130test::MakeRig();
+  if (!rig.ok()) {
+    QvSkip("DLSS lifecycle: no executable memory\n");
+    return;
+  }
+  if (!OpenWarp()) {
+    QvSkip("DLSS lifecycle: no WARP device\n");
+    return;
+  }
+  dlssbench::SavedGlobals saved;  // the repair's switches and tuning, put back (and its state released) at the end
+  drep::ReleaseAll();
+  drep::g_dead = false, drep::g_injDead = false, drep::g_releasePending = false;
+  drep::g_testHistoryGap = 0, drep::g_testForceCopy = false, drep::g_testCheeky = nullptr;
+  r130test::Fresh(rig);  // the fake core's CreateFeature / EvaluateFeature / ReleaseFeature, QVFR's log with Quad Views sizes
+  dlssv::RefreshSizes();
+  LARGE_INTEGER q0;
+  QueryPerformanceCounter(&q0);
+  g_now = q0.QuadPart;
+  drep::g_testQpc = &FakeQpc;
+  drep::g_lastEvalQpc = 0;
+  using dlssv::RepairConfig;
+  RepairConfig rc;
+  rc.mode = 1;  // EdgeRepair=1; LightMotion -1 (as EdgeRepair), Inject 300, LightMask 1, Particles 0, Glass 0
+
+  // ---- the keys on: the hooks installed once, the parts' flags ----
+  StartReportCapture();
+  TickRc(rc);
+  const std::string onLog = StopReportCapture();
+  const void* evalTramp = dlssv::life::g_eval.tramp;
+  const bool hooks = dlssv::g_createState.load() == 1 && dlssv::life::g_evalState.load() == 1 && rig.eval[0] == 0xFF && rig.create[0] == 0xFF;
+  Check(hooks && drep::g_on.load() && drep::g_injOn.load() && dmask::g_emOn.load() && dmask::g_fxOn.load() && dmask::g_lmCfg.load() &&
+            !dmask::g_lmOn.load() && dlssv::g_partsNow.load() == 3 &&
+            Has(onLog, "dlss repair: parts running: edge trails on, light motion on, vapour and smoke off, cockpit glass off") &&
+            Has(onLog, "NVSDK_NGX_D3D11_CreateFeature hooked") && Has(onLog, "NVSDK_NGX_D3D11_EvaluateFeature hooked"),
+        "DLSS lifecycle: EdgeRepair=1 -> dlssv::Tick hooks CreateFeature and EvaluateFeature of the (fake) NGX core, the "
+        "repair and the lights' injection on, the masks configured but not drawn before DLSS evaluates");
+
+  // ---- mission A: P, P, F, F created and evaluated each frame ----
+  QvFeat a[4];
+  bool made = true;
+  for (int i = 0; i < 4; ++i) made = made && a[i].Make(101 + i, i >= 2);
+  if (!made) {
+    Check(false, "DLSS lifecycle: the features' textures at Quad Views sizes (WARP)");
+    for (QvFeat& f : a) f.Free();
+    drep::g_testQpc = nullptr;
+    CloseWarp();
+    return;
+  }
+  for (QvFeat& f : a) f.Create(rig);
+  const bool classes = drep::FindSizes(&a[0].h) && drep::FindSizes(&a[0].h)->cls == dlssv::kPeriph &&
+                       drep::FindSizes(&a[3].h) && drep::FindSizes(&a[3].h)->cls == dlssv::kFocus;
+  Counts c0;
+  StartReportCapture();
+  Frames(rig, {&a[0], &a[1], &a[2], &a[3]}, 1);
+  TickRc(rc);  // the worker: DLSS evaluates now, the masks are drawn
+  const bool lmOnAfterEval = dmask::g_lmOn.load();
+  Frames(rig, {&a[0], &a[1], &a[2], &a[3]}, 3);
+  const std::string aLog = StopReportCapture();
+  bool slotsA = true;
+  for (QvFeat& f : a) {
+    const drep::ViewState* v = f.Slot();
+    slotsA = slotsA && v && v->w == f.rw && v->h == f.rh && v->age[0] && v->age[1] && v->inj && v->dz[0];
+  }
+  Counts c1;
+  printf("  mission A: slots %d, applied %llu, injected %llu, skipped %llu, first-view lines %zu (periphery %zu, focus %zu)\n",
+         SlotsHeld(), (unsigned long long)(c1.applied - c0.applied), (unsigned long long)(c1.injected - c0.injected),
+         (unsigned long long)(c1.skipped - c0.skipped), Count(aLog, "dlss repair: first view"), Count(aLog, ", periphery): render"),
+         Count(aLog, ", focus): render"));
+  Check(classes && slotsA && SlotsHeld() == 4 && lmOnAfterEval,
+        "DLSS lifecycle: four Quad Views features (604x596 / 1176x1164, RGBA16F, RG16F, R32G8X24) each get their own "
+        "slot at their render size with the repair's and the injection's textures; the masks drawn once DLSS evaluates");
+  Check(c1.applied - c0.applied == 12 && c1.injected - c0.injected == 16 && c1.skipped == c0.skipped &&
+            c1.evalCalls - c0.evalCalls == 16,
+        "DLSS lifecycle: 4 frames x 4 views through EvaluateFeature: every evaluation passed to NGX and injected, every "
+        "one with history repaired (12), none skipped");
+  Check(Count(aLog, "dlss repair: first view") == 4 && Count(aLog, ", periphery): render") == 2 && Count(aLog, ", focus): render") == 2,
+        "DLSS lifecycle: one 'first view' line per feature, two periphery and two focus");
+
+  // ---- mission change: new handles, the old idle; their slots freed on the render thread after 2 s ----
+  dlssv::life::NoteMissionEvent();
+  StartReportCapture();
+  TickRc(rc);  // the worker: the summary of the mission that ended
+  const std::string sumLog = StopReportCapture();
+  Check(Has(sumLog, "dlss repair: summary (mission change): edge trails on, light motion on, vapour and smoke off, cockpit glass off;"),
+        "DLSS lifecycle: a mission change logs the parts' summary (always on)");
+  QvFeat b[4];
+  for (int i = 0; i < 4; ++i) made = made && b[i].Make(201 + i, i >= 2);
+  for (QvFeat& f : b) f.Create(rig);
+  Counts c2;
+  StartReportCapture();
+  Frames(rig, {&b[0], &b[1], &b[2], &b[3]}, 6, 0.5);  // 3 s with the old features idle (a slow frame each: no history)
+  bool aFreed = true;
+  for (int i = 0; i < 4; ++i) aFreed = aFreed && !a[i].Slot();
+  Frames(rig, {&b[0], &b[1], &b[2], &b[3]}, 2);
+  const std::string bLog = StopReportCapture();
+  bool slotsB = true;
+  for (QvFeat& f : b) slotsB = slotsB && f.Slot() && f.Slot()->age[0];
+  Counts c3;
+  // The old features' textures: only DCS's own references left once their slots let go of their views.
+  ULONG aNow = 0, aBase = 0;
+  for (int i = 0; i < 4; ++i) aNow += a[i].TexRefs(), aBase += 4;  // MakeTex: one reference per texture (ours)
+  printf("  mission B: old slots freed %d (texture refs %lu, bare %lu), new slots %d, applied %llu, freed by the worker %llu\n", aFreed,
+         aNow, aBase, slotsB, (unsigned long long)(c3.applied - c2.applied), (unsigned long long)(c3.freed - c2.freed));
+  Check(aFreed && slotsB && SlotsHeld() == 4 && aNow == aBase && c3.freed == c2.freed,
+        "DLSS lifecycle: a mission change (new handles, the old never evaluated again) -> the old slots and their views of "
+        "DCS's textures are freed by the render thread after 2 s; the new ones keep theirs (the worker freed nothing)");
+  Check(c3.applied - c2.applied == 4 && Count(bLog, "dlss repair: first view") == 4,
+        "DLSS lifecycle: the new mission's features repair from their second frame of history, each with a 'first view' line again");
+
+  // ---- the menu: no evaluation; the worker frees the rest after 2 s ----
+  Advance(3.0);
+  StartReportCapture();
+  TickRc(rc);
+  const std::string menuLog = StopReportCapture();
+  ULONG bNow = 0;
+  for (QvFeat& f : b) bNow += f.TexRefs();
+  Counts c4;
+  Check(SlotsHeld() == 0 && c4.freed - c3.freed == 4 && bNow == 16 && !dmask::g_lmOn.load() &&
+            Has(menuLog, "dlss repair: masks idle (no DLSS evaluation)"),
+        "DLSS lifecycle: the main menu (no evaluation for 3 s) -> the worker frees the four idle slots (B1) and stops "
+        "drawing the masks (logged)");
+  dlssv::life::NoteMissionEvent();
+  StartReportCapture();
+  TickRc(rc);
+  const std::string sum2 = StopReportCapture();
+  Check(Has(sum2, "applied=4 skipped=0 injected=32 masks=0/32") && Has(sum2, "freed=4 faults=0"),
+        "DLSS lifecycle: the next summary counts the mission's work since the last one (applied, injected, masks matched "
+        "/ not, the worker's freed slots)");
+  for (QvFeat& f : a) f.Free();
+  for (QvFeat& f : b) f.Free();
+
+  // ---- the parts toggled live (mission C: one periphery, one focus) ----
+  QvFeat cP, cF;
+  if (!cP.Make(301, false) || !cF.Make(302, true)) {
+    Check(false, "DLSS lifecycle: mission C's textures");
+  } else {
+    cP.Create(rig), cF.Create(rig);
+    RepairConfig all = rc;
+    all.lightMotion = 1, all.particles = 25, all.glass = 10;
+    struct Step {
+      const char* what;
+      RepairConfig rc;
+      int parts;
+      bool repair, inj, lights;
+      int pm, gl;
+      int applied, injected;  // over the step's 2 frames x 2 views
+      bool ageTex, injTex;
+    };
+    RepairConfig noEdge = all, noLights = all, noPart = all, noGlass = all;
+    noEdge.mode = 0, noLights.lightMotion = 0, noPart.particles = 0, noGlass.glass = 0;
+    const Step steps[] = {
+        {"every part on", all, 15, true, true, true, 25, 10, 2, 4, true, true},
+        {"EdgeRepair 0", noEdge, 14, false, true, true, 25, 10, 0, 4, false, true},
+        {"EdgeRepair 1", all, 15, true, true, true, 25, 10, 2, 4, true, true},
+        {"LightMotion 0", noLights, 13, true, true, false, 25, 10, 4, 0, true, true},
+        {"LightMotion 1", all, 15, true, true, true, 25, 10, 4, 4, true, true},
+        {"Particles 0", noPart, 11, true, true, true, 0, 10, 4, 4, true, true},
+        {"Particles 25", all, 15, true, true, true, 25, 10, 4, 4, true, true},
+        {"Glass 0", noGlass, 7, true, true, true, 25, 0, 4, 4, true, true},
+        {"Glass 10", all, 15, true, true, true, 25, 10, 4, 4, true, true},
+    };
+    bool allOk = true;
+    for (const Step& st : steps) {
+      Counts s0;
+      StartReportCapture();
+      TickRc(st.rc);
+      const std::string log = StopReportCapture();
+      const bool flags = drep::g_on.load() == st.repair && drep::g_injOn.load() == st.inj && dmask::g_lightOn.load() == st.lights &&
+                         dmask::g_pmThr.load() == st.pm && dmask::g_glThr.load() == st.gl && dlssv::g_partsNow.load() == st.parts &&
+                         dmask::g_emOn.load() && dmask::g_fxOn.load() && dmask::g_lmCfg.load();
+      Frames(rig, {&cP, &cF}, 2);
+      Counts s1;
+      const drep::ViewState* v = cF.Slot();
+      const bool res = v && (v->age[0] != nullptr) == st.ageTex && (v->inj != nullptr) == st.injTex;
+      const bool same = dlssv::g_createState.load() == 1 && dlssv::life::g_evalState.load() == 1 && dlssv::life::g_eval.tramp == evalTramp &&
+                        !Has(log, "hooked");
+      const bool counts = static_cast<int>(s1.applied - s0.applied) == st.applied && static_cast<int>(s1.injected - s0.injected) == st.injected;
+      const bool line = Count(log, "dlss repair: parts running:") == 1;
+      printf("  live %-14s parts %2d: flags %d, textures %d (age %d inj %d), hooks unchanged %d, applied %llu injected %llu, parts line %d\n",
+             st.what, dlssv::g_partsNow.load(), flags, res, v && v->age[0], v && v->inj, same,
+             (unsigned long long)(s1.applied - s0.applied), (unsigned long long)(s1.injected - s0.injected), line);
+      allOk = allOk && flags && res && same && counts && line;
+    }
+    Check(allOk,
+          "DLSS lifecycle: EdgeRepair, LightMotion, Particles and Glass each toggled live in flight -> only that part's "
+          "flags, its textures (the repair's ages released with it, recreated after) and its work change, one 'parts "
+          "running' line each, no hook reinstalled, g_lmCfg stays on (no fixation depth reinstall)");
+    // ForceAutoExposure: the CreateFeature hook alone; applies to the next creation.
+    QvFeat x;
+    bool aeOk = x.Make(303, false);
+    if (aeOk) {
+      StartReportCapture();
+      TickRc(all, false, true);
+      const uint32_t forced = x.Create(rig);
+      TickRc(all, false, false);
+      const uint32_t plain = x.Create(rig);
+      const std::string aeLog = StopReportCapture();
+      aeOk = forced == (9u | dlssv::kNgxCreateAutoExposure) && plain == 9u && !dlssv::g_autoExposure.load() &&
+             Has(aeLog, "dlss views: ForceAutoExposure on") && Has(aeLog, "dlss views: ForceAutoExposure off") &&
+             Has(aeLog, "(auto exposure forced)") && dlssv::life::g_eval.tramp == evalTramp && dmask::g_lmCfg.load() &&
+             dlssv::g_partsNow.load() == 15;
+    }
+    x.Free();
+    Check(aeOk, "DLSS lifecycle: ForceAutoExposure on / off live -> the next creation gets / keeps DCS's flags "
+                "(DepthInverted | IsHDR, + AutoExposure while on); the repair's parts and hooks untouched");
+    // The engine kill switch: evaluations pass through, the state goes, g_lmCfg unchanged; off again: back.
+    Counts k0;
+    StartReportCapture();
+    TickRc(all, true);
+    const bool killFlags = !drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_emOn.load() && !dmask::g_fxOn.load() &&
+                           !dmask::g_lmOn.load() && dmask::g_lmCfg.load() && dlssv::g_partsNow.load() == 0;
+    Frames(rig, {&cP, &cF}, 2);
+    Counts k1;
+    const bool killPass = k1.applied == k0.applied && k1.injected == k0.injected && k1.evalCalls - k0.evalCalls == 4 &&
+                          SlotsHeld() == 0 && cP.TexRefs() == 4 && cF.TexRefs() == 4;
+    TickRc(all, false);
+    Frames(rig, {&cP, &cF}, 2);
+    const std::string killLog = StopReportCapture();
+    Counts k2;
+    const bool back = drep::g_on.load() && drep::g_injOn.load() && dmask::g_lmCfg.load() && dlssv::g_partsNow.load() == 15 &&
+                      k2.applied - k1.applied == 2 && k2.injected - k1.injected == 4 && SlotsHeld() == 2 && !Has(killLog, "hooked");
+    printf("  kill switch: flags %d, pass-through and freed %d (texture refs %lu / %lu), back %d\n", killFlags, killPass,
+           cP.TexRefs(), cF.TexRefs(), back);
+    Check(killFlags && killPass && back,
+          "DLSS lifecycle: the engine kill switch -> evaluations pass through untouched, the repair's state and its views "
+          "of DCS's textures freed, g_lmCfg unchanged (no fixation depth reinstall); off again -> the parts run again on "
+          "the same hooks");
+
+    // ---- DLSS 5: Cheeky's status block -> the tone pass ----
+    RepairConfig rep = rc;
+    rep.lightMotion = 0;  // the repair alone
+    TickRc(rep);
+    Frames(rig, {&cP, &cF}, 1);  // history for both
+    const uint64_t tick = GetTickCount64();
+    const DWORD pid = GetCurrentProcessId();
+    const drep::CheekyStatusHead on{drep::kCheekyStatusMagic, 1u, 128u, 2u, tick, pid, 1u | 8u, 0u, 180u};
+    drep::CheekyStatusHead stale = on, zero = on, quad = on, nrOff = on;
+    stale.publishMs = tick - 2500, zero.nrEvalsPerSec = 0, quad.flags = 1u | 2u | 8u, nrOff.flags = 8u;
+    struct Case {
+      const char* what;
+      const drep::CheekyStatusHead* blk;
+      int toned;  // over 2 frames x 2 views (each with history)
+    };
+    const Case cases[] = {{"no block", nullptr, 0}, {"NR on, fresh, evaluating", &on, 4}, {"stale (2.5 s)", &stale, 0},
+                          {"0 evaluations per second", &zero, 0}, {"quad focus", &quad, 2}, {"NR off", &nrOff, 0}};
+    bool toneOk = true;
+    StartReportCapture();
+    for (const Case& cs : cases) {
+      if (cs.blk == &stale) stale.publishMs = GetTickCount64() - 2500;
+      drep::g_testCheeky = cs.blk;
+      Counts t0;
+      Frames(rig, {&cP, &cF}, 2);
+      Counts t1;
+      const int toned = static_cast<int>(t1.toned - t0.toned);
+      printf("  DLSS 5 %-26s applied %llu, toned %d, left alone %llu\n", cs.what, (unsigned long long)(t1.applied - t0.applied), toned,
+             (unsigned long long)(t1.missed - t0.missed));
+      toneOk = toneOk && toned == cs.toned && t1.applied - t0.applied == 4 && t1.missed == t0.missed;
+    }
+    drep::g_testCheeky = nullptr;
+    const std::string toneLog = StopReportCapture();
+    Check(toneOk && Has(toneLog, "dlss repair: focus views: DLSS 5 in the output (Cheeky NR on)") &&
+              Has(toneLog, "dlss repair: periphery views: DLSS 5 in the output (Cheeky NR on)") &&
+              Has(toneLog, "dlss repair: periphery views: DLSS 5 off: the plain repair"),
+          "DLSS lifecycle: Cheeky's status block: NR on, fresh and evaluating -> the tone pass on every view; no block, a "
+          "stale block, 0 evaluations per second or NR off -> the plain repair; quad focus -> the focus view only "
+          "(through EvaluateFeature, the state logged per view class)");
+    cP.Free(), cF.Free();
+  }
+
+  // ---- everything off: the repair's state released, the masks no longer configured ----
+  StartReportCapture();
+  TickRc(RepairConfig{});
+  const std::string offLog = StopReportCapture();
+  Check(!drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_lmCfg.load() && dlssv::g_partsNow.load() == 0 &&
+            Has(offLog, "dlss repair: parts running: edge trails off, light motion off, vapour and smoke off, cockpit glass off"),
+        "DLSS lifecycle: every [DLSS] part 0 -> the repair and the injection off, the masks unconfigured (fixation depth "
+        "may uninstall), one 'parts running ... off' line");
+  drep::g_testQpc = nullptr;
+  drep::g_testCheeky = nullptr;
+  drep::g_releasePending = false;
+  drep::CloseCheekyStatus();
+  dlssv::life::ResetForTest();
+  r122test::NewGeneration();
+  CloseWarp();
+}
+
+// ==== 3. the off path equals 0.7.3 ====================================================================================
+void OffPath() {
+  printf("-- DLSS off path: DCS Control's all-off ini through LoadConfig and TickEngineParts (as 0.7.3) --\n");
+  const std::string off = invtest::ReadText(invtest::IniDir() + L"engine_all_off.ini");
+  if (off.size() < 200) {
+    Check(false, "DLSS off path: app_ini/engine_all_off.ini found");
+    return;
+  }
+  if (g_benchRunningFlag.load()) {
+    Check(false, "DLSS off path: no benchmark runs");
+    return;
+  }
+  const r130test::Rig rig = r130test::MakeRig();
+  if (!rig.ok()) {
+    QvSkip("DLSS off path: no executable memory\n");
+    return;
+  }
+  r130test::Fresh(rig);  // NGX's entries are the fake core's (never the driver's)
+  uint8_t create0[16], eval0[15], rel0[15];
+  memcpy(create0, rig.create, 16), memcpy(eval0, rig.eval, 15), memcpy(rel0, rig.rel, 15);
+  invtest::Saved saved;
+  wchar_t tmp[MAX_PATH] = {};
+  GetTempPathW(MAX_PATH, tmp);
+  g_dir = std::wstring(tmp) + L"qv_dlss_off_" + std::to_wstring(GetCurrentProcessId()) + L"\\";
+  CreateDirectoryW(g_dir.c_str(), nullptr);
+  const bool blobs0 = drep::g_blobs.load(), partsEver0 = dlssv::g_partsEver.load();
+  const int64_t lastEval0 = drep::g_lastEvalQpc.load();
+  const uint64_t applied0 = drep::g_applied.load(), injected0 = drep::g_injected.load();
+  invtest::WriteIni(off);
+  invtest::Load(false);
+  const Config def;
+  const bool keysDefault = g_cfg.dlssEdgeRepair == def.dlssEdgeRepair && g_cfg.dlssEdgeRepair == 0 &&
+                           g_cfg.dlssEdgeRepairLightMotion == def.dlssEdgeRepairLightMotion && g_cfg.dlssEdgeRepairParticles == 0 &&
+                           g_cfg.dlssEdgeRepairGlass == 0 && !g_cfg.dlssForceAutoExposure && !g_cfg.dlssInstrument &&
+                           !g_cfg.dlssReleaseIdleSets && dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()) == 0;
+  StartReportCapture();
+  for (int i = 0; i < 3; ++i) TickEngineParts();  // three worker ticks
+  const std::string log = StopReportCapture();
+  // DCS evaluates (its call reaches the fake core's own code: nothing of ours in between).
+  r122test::FakeParam fp;
+  const int evals0 = r130test::g_evalCalls;
+  reinterpret_cast<dlssv::EvalFn>(rig.eval)(nullptr, &r130test::g_h[0], &fp, nullptr);
+  const bool untouched = !memcmp(create0, rig.create, 16) && !memcmp(eval0, rig.eval, 15) && !memcmp(rel0, rig.rel, 15) &&
+                         r130test::g_evalCalls == evals0 + 1 && drep::g_lastEvalQpc.load() == lastEval0;
+  const bool noHooks = dlssv::g_createState.load() == 0 && dlssv::g_getSettingState.load() == 0 && dlssv::life::g_evalState.load() == 0 &&
+                       dlssv::life::g_releaseState.load() == 0;
+  bool noRes = !drep::g_dev && !drep::g_ageCs && !drep::g_injCs && !drep::g_cb && SlotsHeld() == 0 && (blobs0 || !drep::g_blobs.load());
+  for (int v = 0; v < 4; ++v)
+    noRes = noRes && !fd::g_lmTex[v] && !fd::g_pmTex[v] && !fd::g_gmTex[v] && !dmask::g_viewMasks[v].srv;
+  noRes = noRes && !fd::g_lmPs && !fd::g_lmBlend;
+  const bool flags = !drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_lmCfg.load() && !dmask::g_lmOn.load() &&
+                     !dmask::g_emOn.load() && !dmask::g_fxOn.load() && dlssv::g_partsNow.load() == 0 && !dlssv::g_autoExposure.load() &&
+                     drep::g_applied.load() == applied0 && drep::g_injected.load() == injected0 && dlssv::g_partsEver.load() == partsEver0;
+  const bool quiet = !Has(log, "dlss");
+  printf("  all off: keys default %d, NGX untouched %d, no hooks %d, no resources %d (shaders compiled before: %d), flags %d, "
+         "no 'dlss' line %d\n", keysDefault, untouched, noHooks, noRes, blobs0, flags, quiet);
+  if (!quiet) printf("    log: %s\n", log.c_str());
+  Check(keysDefault && untouched && noHooks,
+        "DLSS off path: every [DLSS] key at its default (the app's all-off ini, unchanged since v0.7.3-preview) -> no NGX "
+        "hook (CreateFeature, EvaluateFeature, ReleaseFeature, the NvAPI GetSetting: the fake core's code untouched, an "
+        "evaluation goes straight to it)");
+  Check(noRes && flags,
+        "DLSS off path: no repair / injection / mask resource, no shader compiled for them, the masks not configured "
+        "(fixation depth not installed for them), nothing counted");
+  Check(quiet, "DLSS off path: no 'dlss' log line in three worker ticks (as 0.7.3: no 'dlss repair' / 'dlss masks' line)");
+  // 0.7.3's all-on [DLSS] section (presets only, git v0.7.3-preview app_ini/engine_all_on.ini): the CreateFeature hook as
+  // 0.7.3 installed it, nothing of the repair.
+  r130test::Fresh(rig);
+  memcpy(eval0, rig.eval, 15);
+  invtest::WriteIni(off + "\n[DLSS]\nPeripheryPreset=K\nFocusPreset=K\nIgnoreDriverPreset=1\n");
+  invtest::Load(false);
+  StartReportCapture();
+  for (int i = 0; i < 3; ++i) TickEngineParts();
+  const std::string log073 = StopReportCapture();
+  bool onlyViews = true;
+  for (size_t at = log073.find("dlss"); at != std::string::npos; at = log073.find("dlss", at + 1))
+    onlyViews = onlyViews && log073.compare(at, 11, "dlss views:") == 0;
+  const bool repairOff = !drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_lmCfg.load() && dlssv::g_partsNow.load() == 0 &&
+                         dlssv::life::g_evalState.load() == 0 && !memcmp(eval0, rig.eval, 15);
+  printf("  0.7.3 profile (presets K / K): create hook %d, repair off %d, only 'dlss views' lines %d\n", dlssv::g_createState.load(), repairOff,
+         onlyViews);
+  Check(dlssv::g_createState.load() == 1 && repairOff && onlyViews && Has(log073, "dlss views: on: periphery preset K, focus K"),
+        "DLSS off path: a 0.7.3 profile (PeripheryPreset / FocusPreset K, IgnoreDriverPreset 1, no repair key) -> the "
+        "CreateFeature hook and 'dlss views' lines as 0.7.3, no EvaluateFeature hook, no repair, no masks");
+  DeleteFileW(invtest::IniPath().c_str());
+  RemoveDirectoryW(g_dir.c_str());
+  dlssv::life::ResetForTest();
+  r122test::NewGeneration();
+}
+
+void Run() {
+  printf("-- DLSS improvements validated offline: off path, replay harness, lifecycle --\n");
+  OffPath();  // first: the module's DLSS log state as a fresh process has it
+  ReplayHarness();
+  Lifecycle();
+}
+
+}  // namespace dlssval
