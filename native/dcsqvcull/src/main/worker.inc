@@ -142,6 +142,11 @@ void OnPayloadThreadFault(const void* body) {
   gbrec::g_on = false;
   shadowbatch::g_on = false;
   gbbatch::g_on = false;
+  // Latched for the session like after a verify mismatch: the hot paths check these too, so a suite verify phase
+  // that sets g_on again (suite.inc) still passes through.
+  shadowbatch::g_disabled = true;
+  gbbatch::g_disabled = true;
+  directupload::g_disabled = true;
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
   g_pacerLowPowerOn = false;

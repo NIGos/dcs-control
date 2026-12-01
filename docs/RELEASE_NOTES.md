@@ -17,6 +17,7 @@
 - **Periphery DLSS preset** offers **M** again: fewer trails behind canopy frames, at a higher GPU cost than E or F.
 - **Frame generation Fine-tune** is no longer on the page. With Remove edge trails the real frames are clean, and these options made no visible difference in flight. A profile that had them on loads them off.
 - The DLSS card on the DLSS page holds the presets and the trail fixes.
+- **Live mode:** turning on Pupil shift, Depth boost, eye-focus blur or G vision's eye tracking in flight now waits for the next launch when DCS was started without eye gaze for them (before, it was shown as live but could not apply).
 
 ## Fixed
 
