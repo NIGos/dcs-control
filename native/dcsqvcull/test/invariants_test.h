@@ -333,7 +333,7 @@ const KeyVal kModuleOnlyOn[] = {
     {L"Model", L"ParallelUpload", L"1"},  {L"Model", L"DirectUpload", L"1"},     {L"Model", L"SrvTailTrim", L"1"},
     {L"Model", L"PassFlush", L"0xff"},    {L"Model", L"PeripheralLodScale", L"50"}, {L"Model", L"FocusTwin", L"1"},
     {L"Effects", L"SkipSameConstantUpload", L"1"}, {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
-    {L"DLSS", L"ReleaseIdleSets", L"1"},  {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
+    {L"DLSS", L"ReleaseIdleSets", L"1"},  {L"DLSS", L"HistoryFix", L"1"}, {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
     {L"Scene", L"CollectThreadsMax", L"8"}, {L"Scene", L"FineTimerResolution", L"1"}, {L"Shadow", L"TightCasters", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
 };
@@ -399,6 +399,7 @@ void KillSwitch(const std::string& onIni) {
       {"DLSS per-view preset", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
       {"DLSS idle set release", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
       {"DLSS edge repair", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
+    {"DLSS history fix", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
       {"DLSS motion injection", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
       {"DLSS auto exposure", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
       {"worker placement", "g_engineOff.load() ? 0 : g_cfg.workerPlacement"},

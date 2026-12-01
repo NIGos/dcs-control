@@ -115,6 +115,7 @@ struct Config {
   int dlssEdgeRepairInjectReach = dkeys::Def(dkeys::kEdgeRepairInjectReach);    // [DLSS] EdgeRepairInjectReach (8..256 render px along the emitter mask to the object it sits on)
   int dlssEdgeRepairInject = dkeys::Def(dkeys::kEdgeRepairInject);        // [DLSS] EdgeRepairInject (0 = off: no injection before DLSS; else the brightness fallback's ratio, percent 110..2000, for a view without the exact emitter mask)
   int dlssEdgeRepairLightMotion = dkeys::Def(dkeys::kEdgeRepairLightMotion);    // [DLSS] EdgeRepairLightMotion (0 off, 1 on, -1 = as EdgeRepair: lights and afterburner flames take their object's motion before DLSS; needs EdgeRepairInject > 0)
+  int dlssHistoryFix = dkeys::Def(dkeys::kHistoryFix);    // [DLSS] HistoryFix (developer prototype, 0 off: before DLSS, the motion of the world just uncovered by a nearer object points at the world beside the object's previous footprint, so DLSS's history there is clean; dlss_repair.h kHistoryShader)
   int dlssReleaseAfterEvals = 300;       // [DLSS] ReleaseAfterEvals (R132: N evaluations of each newest-set handle before a release; 100..1000000)
   bool cascadeCache = false;             // [Shadows] CascadeCache (cascade_cache.h, R33: PROTOTYPE far-cascade static depth cache; 0 = off, nothing installed)
   uint32_t cascadeCacheMask = 0xc;       // [Shadows] CascadeCacheMask: cascades by CascadeShadowPass number (bit 2 = about 70-370 m, bit 3 = about 370-1500 m; bit 0 always refreshes: its unsnapped box is never seen)

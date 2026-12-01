@@ -80,7 +80,8 @@ inline const Sizes* FindSizes(const void* h) {
   X(kInjExactMask, F_INJ_EXACT_MASK, 32)         /* Before: the view's exact emitter mask (else the fallback) */  \
   X(kInjAlphaFx, F_INJ_ALPHA_FX, 64)             /* Before: the alpha-effect mask */                               \
   X(kInjGlass, F_INJ_GLASS, 128)                 /* Before: the cockpit-glass mask */                              \
-  X(kInjNoLights, F_INJ_NO_LIGHTS, 256)          /* Before: no light is an emitter ([DLSS] EdgeRepairLightMotion off) */
+  X(kInjNoLights, F_INJ_NO_LIGHTS, 256)          /* Before: no light is an emitter ([DLSS] EdgeRepairLightMotion off) */ \
+  X(kHistValid, F_HIST_VALID, 1024)              /* HistoryFix: the previous depth copy holds the last frame's */
 #define DREP_FLAG_CONST(cpp, hlsl, v) constexpr uint32_t cpp = v##u;
 #define DREP_FLAG_DEFINE(cpp, hlsl, v) "#define " #hlsl " " #v "u\n"
 namespace flag {
@@ -140,14 +141,45 @@ inline bool FrontScaled(float zs, float zrefs, float ratio) { return zs > zrefs 
   "#define EMITTER_AGE_OF(v) ((v) >> 8)\n"                                                                    \
   "#define CUT_LIMIT ((uint)gSize.x * (uint)gSize.y * 3u / 10u)\n"
 // The lit-emitter test (DREP_LIT_RATIO): needs gColor, gColorBase and gSize declared before it.
+#define DREP_DIR8 \
+  "static const int2 kDir8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};\n"
 #define DREP_LIT                                                                                                  \
-  "static const int2 kDir8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};\n" \
+  DREP_DIR8                                                                                                      \
   "float LumaAt(int2 s) {\n"                                                                                     \
   "  return dot(gColor.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)).rgb, float3(0.2126, 0.7152, 0.0722));\n" \
   "}\n"                                                                                                          \
   "float RingSum(int2 p) { float r = 0.0; [unroll] for (int k = 0; k < 8; ++k) r += LumaAt(p + kDir8[k] * 3); return r; }\n" \
   "bool IsLit(float l, float ringSum) { return l > LIT_RATIO * ringSum * 0.125 + 1e-4; }\n"                     \
   "bool LitAt(int2 p) { const float ring = RingSum(p); return IsLit(LumaAt(p), ring); }\n"
+// The uncovered test the age pass and HistoryFix share (needs kDir8, In, ZNow, gMv, gMvBase, gMvScale, FRONT_SCALED).
+// A texel whose previous position held something nearer counts as uncovered only when a nearer object is beside it now,
+// close enough to have left it since the last frame (within its motion against this texel + 2 px): a wire, a mast or a
+// distant aircraft that drops out of the jittered depth in some phases (nothing nearer beside it now) or moves with the
+// world (a still head, a pure turn) uncovers nothing. The nearest ring of probes holding a nearer texel within its reach
+// (measured from the previous probe: the edge lies between) decides. rel: that object's motion away from this texel
+// (render px; toward the object as it stands now), of the first probe that made the texel uncovered.
+#define DREP_UNCOVERED                                                                                           \
+  "static const int kRadii[12] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};\n"                                 \
+  "bool UncoveredBy(int2 p, float zc, float2 mv, out float2 relOut) {\n"                                        \
+  "  relOut = float2(0.0, 0.0);\n"                                                                              \
+  "  bool uncovered = false, decided = false;\n"                                                                \
+  "  int rPrev = 0;\n"                                                                                          \
+  "  [loop] for (int ri = 0; ri < 12 && !decided; ++ri) {\n"                                                   \
+  "    const int r = kRadii[ri];\n"                                                                             \
+  "    [unroll] for (int k = 0; k < 8; ++k) {\n"                                                                \
+  "      const int2 s = p + kDir8[k] * r;\n"                                                                    \
+  "      if (!In(s) || !FRONT_SCALED(ZNow(s), zc)) continue;\n"                                                 \
+  "      const float2 rel = mv - gMv.Load(int3(gMvBase + s, 0)) * gMvScale;\n"                                 \
+  "      const float par = length(rel), dl = k >= 4 ? 1.41421356 : 1.0;\n"                                      \
+  "      if (float(rPrev) * dl > par + 2.0) continue;\n"                                                        \
+  "      if (par >= 0.5 && dot(float2(kDir8[k]), rel) < 0.75 * dl * par) continue;\n"                          \
+  "      decided = true;\n"                                                                                     \
+  "      if (par >= 0.5 && !uncovered) { uncovered = true; relOut = rel; }\n"                                   \
+  "    }\n"                                                                                                     \
+  "    rPrev = r;\n"                                                                                            \
+  "  }\n"                                                                                                       \
+  "  return uncovered;\n"                                                                                       \
+  "}\n"
 // Pass 1 (render resolution, one thread a texel of the view): the age.
 // A texel counts as uncovered only when a nearer object is beside it now, close enough to have
 // left it since the last frame (within its motion against this texel + 2 px): a wire, a mast or a distant aircraft that
@@ -179,9 +211,11 @@ bool LitEmitter(int2 p) {
   if (!(gFlags & F_EMITTER_AGES) || gLight.Load(int3(gColorBase + p, 0)) <= 0.5) return false;
   return LitAt(p);
 }
-// The probe radii (render px): dense near the texel, where a thin occluder's reach is checked to the pixel; sparse out
-// to 64 px, where a big occluder (the aircraft in F2) leaves a wide strip.
-static const int kRadii[12] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
+// The probe radii of UncoveredBy (DREP_UNCOVERED, render px): dense near the texel, where a thin occluder's reach is
+// checked to the pixel; sparse out to 64 px, where a big occluder (the aircraft in F2) leaves a wide strip. A moving
+// object counts only if it moved off this texel toward the probe (within ~40 degrees): the jitter's flicker on an edge
+// along its motion (a strut's top moving sideways) uncovers nothing.
+)" DREP_UNCOVERED R"(
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
   if (gi == 0) gsN = 0, gsT = 0;
@@ -198,28 +232,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     const float zq = inPrev ? gPrevMask.Load(int3(qi, 0)) : 0.0;
     bool uncovered = inPrev && FRONT_SCALED(zq, zc);
     if (uncovered) {
-      // The nearer object that left it must be beside it now: the nearest ring of probes holding a nearer texel within
-      // its reach (its motion against this texel + 2 px, measured from the previous probe: the edge lies between) decides;
-      // uncovered only where that object moves against the world (parallax). Nothing within reach: not uncovered.
-      uncovered = false;
-      bool decided = false;
-      int rPrev = 0;
-      [loop] for (int ri = 0; ri < 12 && !decided; ++ri) {
-        const int r = kRadii[ri];
-        [unroll] for (int k = 0; k < 8; ++k) {
-          const int2 s = p + kDir8[k] * r;
-          if (!In(s) || !FRONT_SCALED(ZNow(s), zc)) continue;
-          const float2 rel = mv - gMv.Load(int3(gMvBase + s, 0)) * gMvScale;  // its motion away from this texel
-          const float par = length(rel), dl = k >= 4 ? 1.41421356 : 1.0;
-          if (float(rPrev) * dl > par + 2.0) continue;  // too far to have left this texel
-          // A moving object counts only if it moved off this texel toward the probe (within ~40 degrees): the jitter's
-          // flicker on an edge along its motion (a strut's top moving sideways) uncovers nothing.
-          if (par >= 0.5 && dot(float2(kDir8[k]), rel) < 0.75 * dl * par) continue;
-          decided = true;
-          if (par >= 0.5) uncovered = true;
-        }
-        rPrev = r;
-      }
+      // The nearer object that left it must be beside it now (UncoveredBy); uncovered only where that object moves
+      // against the world (parallax). Nothing within reach: not uncovered.
+      float2 rel;
+      uncovered = UncoveredBy(p, zc, mv, rel);
     }
     // History: the previous frame's ages (flag 1), unless that frame was a cut (its ages start over as old) or this texel
     // is nearer than what stood at its previous position (newly covered: an object over the world's history, e.g. a box's
@@ -806,13 +822,69 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
+// HistoryFix (before DLSS, [DLSS] HistoryFix, module-only developer key, default 0; research prototype 2026-12-01,
+// artifacts/research/fg-ghosting-2026-12-01-review/HISTORY-FIX-PROTOTYPE.md). Instead of repairing DLSS's output
+// afterwards (After), DLSS's history is kept clean at the source: a texel the world uncovers this frame (the age pass's
+// test: something nearer stood at its previous position and the object that left it is beside it now, UncoveredBy) has
+// no history of its own; its motion vector is pointed at the world just outside the occluder's previous footprint (from
+// its previous position, against the object's motion relative to it, to the first texel of the previous frame that was
+// not nearer, plus gStrength render px), so DLSS reprojects the neighbouring world instead of the strut's colour. Every
+// other texel keeps the vector it had (DCS's, or the injection's copy when that ran first). Output: the view's own MV
+// copy (origin 0, DCS's format and scale), handed to DLSS for this evaluation. The pass keeps its own copy of the depth
+// (reversed Z x 2^15 as half, DREP_DEPTH_STORE): u1 this frame's, t1 the previous frame's (flag 1024: valid).
+inline const char kHistoryShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_DEPTH_STORE DREP_DIR8 R"(
+Texture2D<float> gDepth : register(t0);   // DCS's depth (DLSS's Depth input, at gDepthBase)
+Texture2D<float> gPrevZ : register(t1);   // the previous frame's stored depth (this pass's own copy, origin 0)
+Texture2D<float2> gMv : register(t2);     // the motion DLSS would get (DCS's, or the injection's copy), at gMvBase
+RWTexture2D<float2> gOut : register(u0);  // the copy handed to DLSS (origin 0)
+RWTexture2D<float> gZ : register(u1);     // this frame's stored depth
+bool In(int2 s) { return all(s >= int2(0, 0)) && all(s < gSize); }
+float ZNow(int2 s) { return DepthStored(gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0))); }
+)" DREP_UNCOVERED R"(
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= (uint)gSize.x || id.y >= (uint)gSize.y) return;
+  const int2 p = int2(id.xy);
+  const float zc = ZNow(p);
+  gZ[p] = zc;
+  const float2 raw = gMv.Load(int3(gMvBase + p, 0));
+  float2 outMv = raw;
+  if ((gFlags & F_HIST_VALID) && all(abs(gMvScale) > 1e-12)) {
+    const float2 mv = raw * gMvScale;
+    const float2 q = float2(p) + 0.5 + mv;  // its previous position (render px)
+    const int2 qi = int2(floor(q));
+    float2 rel;
+    if (In(qi) && FRONT_SCALED(gPrevZ.Load(int3(qi, 0)), zc) && UncoveredBy(p, zc, mv, rel)) {
+      // Back over the old footprint's trailing edge: against the object's motion relative to this texel, one render px
+      // a step, at most its parallax + 3 px (the strip it uncovers is never wider).
+      const float par = length(rel);
+      const float2 d = -rel / par;
+      const int steps = min((int)ceil(par) + 3, 72);
+      [loop] for (int t = 1; t <= steps; ++t) {
+        const float2 qq = q + d * float(t);
+        const int2 qqi = int2(floor(qq));
+        if (!In(qqi)) break;  // the world outside the previous view: no history to point at, DCS's vector
+        if (!FRONT_SCALED(gPrevZ.Load(int3(qqi, 0)), zc)) {
+          float2 qm = qq + d * gStrength;  // the margin: clear of the edge DLSS antialiased in its history
+          const int2 qmi = int2(floor(qm));
+          if (!In(qmi) || FRONT_SCALED(gPrevZ.Load(int3(qmi, 0)), zc)) qm = qq;
+          outMv = (qm - (float2(p) + 0.5)) / gMvScale;
+          break;
+        }
+      }
+    }
+  }
+  gOut[p] = outMv;
+}
+)";
+
 struct Params {
   int32_t size[2], mvBase[2];
   float mvScale[2];
   uint32_t flags, frames;
   float ratio[2], jitter[2];
   int32_t colorBase[2], outBase[2], outSize[2];
-  float strength;
+  float strength;  // the blend: [DLSS] EdgeRepairStrength / 100; HistoryFix: its margin in render px (g_histMargin)
   uint32_t flatFrames;  // [DLSS] EdgeRepairFlatFrames (0: off)
   int32_t depthBase[2];
   float zRatio;
@@ -888,12 +960,31 @@ struct ViewState {
   ID3D11UnorderedAccessView* toneUav = nullptr;
   uint32_t toneN = 0;
   uint32_t loggedGen = 0;  // the mission generation its 'first view' line was logged in (0: not yet)
+  // HistoryFix ([DLSS] HistoryFix): its own depth copies (R16_FLOAT, reversed Z x 2^15; [hcur] the last frame's), the
+  // MV copy it hands to DLSS (DCS's MV format) and the view of its MV source when that is the injection's copy.
+  ID3D11Texture2D* hz[2] = {};
+  ID3D11ShaderResourceView* hzSrv[2] = {};
+  ID3D11UnorderedAccessView* hzUav[2] = {};
+  ID3D11Texture2D* hist = nullptr;
+  ID3D11UnorderedAccessView* histUav = nullptr;
+  uint32_t histW = 0, histH = 0;
+  DXGI_FORMAT histFmt = DXGI_FORMAT_UNKNOWN;
+  ViewCache hsrc;
+  int hcur = 0;
+  bool hHave = false;  // hz[hcur] holds the last evaluation's depth
+  int64_t hLastQpc = 0;
 };
 
 // Config (worker), counters (any thread). g_on: the repair pass (After, [DLSS] EdgeRepair) runs; g_injOn: the injection
 // pass (Before: [DLSS] EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass) runs. Each without the other.
 inline std::atomic<bool> g_on{false};
 inline std::atomic<bool> g_injOn{false};
+// HistoryFix ([DLSS] HistoryFix, before DLSS, after the injection): its own switch and fault latch; the margin beyond
+// the occluder's previous footprint in render px (not a key: tests and the offline harness change it).
+inline std::atomic<bool> g_histOn{false};
+inline std::atomic<bool> g_histDead{false};
+inline float g_histMargin = 2.f;
+inline std::atomic<uint64_t> g_histRuns{0};
 // The passes' tunings ([DLSS] keys, dlss_keys.h) as one snapshot: the worker stores them together (dlssv::Tick), an
 // evaluation loads them together (After, Before, EvalHook), so it never mixes two ticks' values. A sequence lock over
 // atomic fields: one writer (the worker; the tests on their own thread), readers retry while a store is in progress
@@ -970,6 +1061,7 @@ inline std::vector<uint8_t> g_ageBlob, g_blendBlob, g_blendInBlob, g_injBlob;
 // The tone pass and the toned blend, each over the copy and in place (optional: without them the repair
 // leaves DLSS 5's output alone).
 inline std::vector<uint8_t> g_toneBlob, g_toneInBlob, g_blendToneBlob, g_blendToneInBlob;
+inline std::vector<uint8_t> g_histBlob;  // HistoryFix (optional: empty when it did not compile)
 inline std::atomic<bool> g_blobs{false};
 // Diagnostics: totals for the always-on summary (the Instrument line's in-place / copy counts are
 // reset by its 30 s line), DLSS 5 evaluations toned / left out, the mission generation ('first view' again after a
@@ -1045,10 +1137,11 @@ inline uint32_t InjectReach(int key, uint32_t renderW) {
 // request would be lost). Returns whether a pass turned off. g_testBeforeRelease: tests only (sees the states the
 // request will be published with).
 inline void (*g_testBeforeRelease)() = nullptr;
-inline bool SetPassStates(bool repairNow, bool injNow) {
-  const bool passOff = (!repairNow && g_on.load()) || (!injNow && g_injOn.load());
+inline bool SetPassStates(bool repairNow, bool injNow, bool histNow = false) {
+  const bool passOff = (!repairNow && g_on.load()) || (!injNow && g_injOn.load()) || (!histNow && g_histOn.load());
   g_on.store(repairNow);
   g_injOn.store(injNow);
+  g_histOn.store(histNow);
   if (passOff) {
     if (g_testBeforeRelease) g_testBeforeRelease();
     g_releasePending.store(true);
@@ -1063,6 +1156,7 @@ inline ID3D11ComputeShader* g_blendCs = nullptr;
 inline ID3D11ComputeShader* g_blendInCs = nullptr;  // null: no in-place blend on this device (the copy path)
 inline int g_typedLoad = -1;  // the device's TypedUAVLoadAdditionalFormats (-1: not asked yet)
 inline ID3D11ComputeShader* g_injCs = nullptr;
+inline ID3D11ComputeShader* g_histCs = nullptr;  // HistoryFix (made at its first evaluation; null: not available)
 inline ID3D11ComputeShader *g_toneCs = nullptr, *g_toneInCs = nullptr, *g_blendToneCs = nullptr, *g_blendToneInCs = nullptr;
 inline ID3D11Buffer* g_cb = nullptr;
 inline ViewState g_v[8];  // the DLSS features (by handle; four with Quad Views, two in stereo)
@@ -1198,6 +1292,7 @@ inline bool Compile() {
   one(kToneShader, sizeof(kToneShader) - 1, "dlss_repair_tone_inplace", g_toneInBlob, "cs_5_0", inPlace, true);
   one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_tone", g_blendToneBlob, "cs_5_0", tone, true);
   one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_tone_inplace", g_blendToneInBlob, "cs_5_0", toneIn, true);
+  one(kHistoryShader, sizeof(kHistoryShader) - 1, "dlss_history_fix", g_histBlob, "cs_5_0", nullptr, true);  // optional
   if (g_toneBlob.empty() || g_blendToneBlob.empty())
     Log("dlss repair: the DLSS 5 colour transfer shaders did not compile (%s): with DLSS 5 the repair leaves its output alone",
         g_optWhy);
@@ -1257,7 +1352,7 @@ inline void RepairFault() {  // render thread, after a fault in After
 inline bool EnsureBase(ID3D11Device* dev) {
   if (g_dev == dev && g_ageCs && g_blendCs && g_injCs && g_cb) return true;
   if (!g_blobs.load()) return false;
-  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb);
+  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb), Rel(g_histCs);
   Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs);
   g_dev = dev;
   g_typedLoad = -1;
@@ -1289,6 +1384,13 @@ inline bool EnsureBase(ID3D11Device* dev) {
   return true;
 }
 
+// HistoryFix's textures of a view.
+inline void FreeHistory(ViewState& v) {
+  for (int k = 0; k < 2; ++k) Rel(v.hzUav[k]), Rel(v.hzSrv[k]), Rel(v.hz[k]);
+  Rel(v.histUav), Rel(v.hist);
+  FreeCache(v.hsrc);
+  v.histW = v.histH = 0, v.histFmt = DXGI_FORMAT_UNKNOWN, v.hHave = false, v.hcur = 0;
+}
 inline void FreeView(ViewState& v) {
   for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]);
   for (int k = 0; k < 2; ++k) Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
@@ -1298,6 +1400,7 @@ inline void FreeView(ViewState& v) {
   Rel(v.oldSrv), Rel(v.old);
   Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
   v.toneN = 0;
+  FreeHistory(v);
   FreeCache(v.color), FreeCache(v.mv), FreeCache(v.depth), FreeCache(v.out);
   v.injW = v.injH = v.oldW = v.oldH = 0;
   v.injFmt = v.oldFmt = v.inPlaceFmt = DXGI_FORMAT_UNKNOWN;
@@ -1316,20 +1419,22 @@ inline void ReleaseAll() {
     v.used = 0;
     v.lastUse = 0;
   }
-  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb);
+  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb), Rel(g_histCs);
   Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs);
   FreeTiming();
   g_dev = nullptr;
   g_typedLoad = -1;
 }
-// The repair or the injection turned off live (render thread): what only that pass uses goes (the repair: the ages, the
-// depth copies and the output copy; the injection: the MV copy); with both off, everything (ReleaseAll).
-inline void ReleaseUnused(bool repairOn, bool injOn) {
-  if (!repairOn && !injOn) {
+// The repair, the injection or HistoryFix turned off live (render thread): what only that pass uses goes (the repair:
+// the ages, the depth copies and the output copy; the injection: the MV copy; HistoryFix: its depth and MV copies); with
+// all off, everything (ReleaseAll).
+inline void ReleaseUnused(bool repairOn, bool injOn, bool histOn = false) {
+  if (!repairOn && !injOn && !histOn) {
     ReleaseAll();
     return;
   }
   for (ViewState& v : g_v) {
+    if (!histOn) FreeHistory(v);
     if (!repairOn) {
       for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]), Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
       for (int k = 0; k < 2; ++k) Rel(v.cutUav[k]), Rel(v.cutSrv[k]), Rel(v.cut[k]);
@@ -1398,7 +1503,7 @@ inline bool AnySlotHeld() {
 inline std::atomic<uint64_t> g_idleFreed{0};  // slots the worker freed (diagnostics)
 inline bool IdleFreeSeh(bool release, bool slots, int64_t now, int64_t freq, int* freed) {
   __try {
-    if (release) ReleaseUnused(g_on.load(), g_injOn.load());
+    if (release) ReleaseUnused(g_on.load(), g_injOn.load(), g_histOn.load());
     if (slots) *freed = FreeIdleNow(now, freq);
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -2219,6 +2324,122 @@ inline void RestoreParams(NgxParam* p, const Saved& sv) {
   p->Set("MotionVectors", sv.mv);
   p->Set("DLSS.Input.MV.Subrect.Base.X", sv.mx);
   p->Set("DLSS.Input.MV.Subrect.Base.Y", sv.my);
+}
+
+// HistoryFix's textures of a view at render size w x hh: the two depth copies and the MV copy (format fmt). False when
+// they cannot be made (that evaluation keeps the vectors it had).
+inline bool EnsureHistory(ID3D11Device* dev, ViewState& v, uint32_t w, uint32_t hh, DXGI_FORMAT fmt) {
+  if (v.hist && v.hz[1] && v.histW == w && v.histH == hh && v.histFmt == fmt) return true;
+  FreeHistory(v);
+  D3D11_TEXTURE2D_DESC d{};
+  d.Width = w, d.Height = hh, d.MipLevels = 1, d.ArraySize = 1, d.SampleDesc.Count = 1, d.Usage = D3D11_USAGE_DEFAULT;
+  d.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+  d.Format = DXGI_FORMAT_R16_FLOAT;
+  for (int k = 0; k < 2; ++k)
+    if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.hz[k])) || FAILED(dev->CreateShaderResourceView(v.hz[k], nullptr, &v.hzSrv[k])) ||
+        FAILED(dev->CreateUnorderedAccessView(v.hz[k], nullptr, &v.hzUav[k]))) {
+      FreeHistory(v);
+      return false;
+    }
+  d.Format = fmt;
+  if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.hist)) || FAILED(dev->CreateUnorderedAccessView(v.hist, nullptr, &v.histUav))) {
+    FreeHistory(v);
+    return false;
+  }
+  v.histW = w, v.histH = hh, v.histFmt = fmt;
+  return true;
+}
+// HistoryFix, before DLSS's evaluation and after the injection (render thread, under SEH): the view's MV copy with the
+// world's just-uncovered texels pointed at the world beside the occluder's previous footprint (kHistoryShader), handed
+// to DLSS for this call. sv: the injection's record of DCS's parameters (set: the injection's copy is the source, its
+// record stays); otherwise HistoryFix records DCS's own, and RestoreParams() puts them back after NGX returns.
+inline void HistoryFix(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
+  if (!g_histOn.load(std::memory_order_relaxed) || g_histDead.load(std::memory_order_relaxed) || !ctxv || !p || !sv) return;
+  ID3D11DeviceContext* c = static_cast<ID3D11DeviceContext*>(ctxv);
+  if (c->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+  EvalInputs in;
+  if (!ReadInputs(h, p, in)) return;
+  ReleaseHeld();
+  ID3D11Device*& dev = g_held.dev;
+  c->GetDevice(&dev);
+  if (!dev) return;
+  LARGE_INTEGER now, freq;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&freq);
+  FreeIdleSlots(now.QuadPart, freq.QuadPart);
+  ViewState& v = g_v[SlotOf(h)];
+  v.lastUse = now.QuadPart;
+  bool ok = EnsureBase(dev);
+  if (ok && !g_histCs && !g_histBlob.empty() &&
+      FAILED(dev->CreateComputeShader(g_histBlob.data(), g_histBlob.size(), nullptr, &g_histCs)))
+    g_histCs = nullptr;
+  ok = ok && g_histCs;
+  // DCS's depth (shared view cache); the MV source: DCS's (shared cache) or the injection's copy (its own cache).
+  ID3D11ShaderResourceView* depthSrv = ok ? CachedSrv(dev, v.depth, reinterpret_cast<ID3D11Resource*>(in.depthR), true) : nullptr;
+  ID3D11ShaderResourceView* mvSrv =
+      ok ? CachedSrv(dev, sv->set ? v.hsrc : v.mv, reinterpret_cast<ID3D11Resource*>(in.mvR), false) : nullptr;
+  const D3D11_TEXTURE2D_DESC &md = sv->set ? v.hsrc.desc : v.mv.desc, &dd = v.depth.desc;
+  ok = ok && depthSrv && mvSrv && in.mx + in.w <= md.Width && in.my + in.hh <= md.Height && in.dx + in.w <= dd.Width &&
+       in.dy + in.hh <= dd.Height;
+  ok = ok && EnsureHistory(dev, v, in.w, in.hh, md.Format);
+  static bool badLogged = false;  // (render thread; once per session)
+  if (!ok) {
+    if (!badLogged) {
+      badLogged = true;
+      Log("dlss history fix: this view cannot be used (shader %d; mv fmt %d %ux%u, depth fmt %d %ux%u, render %ux%u): DLSS gets "
+          "the vectors it had",
+          g_histCs != nullptr, md.Format, md.Width, md.Height, dd.Format, dd.Width, dd.Height, in.w, in.hh);
+    }
+    ReleaseHeld();
+    return;
+  }
+  int reset = 0;
+  p->Get("Reset", &reset);
+  float sx = 1.f, sy = 1.f;
+  p->Get("MV.Scale.X", &sx);
+  p->Get("MV.Scale.Y", &sy);
+  const int64_t gap = g_testHistoryGap ? g_testHistoryGap : freq.QuadPart / 10;
+  const bool valid = v.hHave && !reset && now.QuadPart - v.hLastQpc < gap;
+  const Tuning tu = g_tuning.Load();
+  Params prm{};
+  prm.size[0] = static_cast<int32_t>(in.w), prm.size[1] = static_cast<int32_t>(in.hh);
+  prm.mvBase[0] = static_cast<int32_t>(in.mx), prm.mvBase[1] = static_cast<int32_t>(in.my);
+  prm.mvScale[0] = sx, prm.mvScale[1] = sy;
+  prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
+  prm.flags = (DepthNotInverted(in.sz) ? flag::kDepthNotInverted : 0u) | (valid ? flag::kHistValid : 0u);
+  prm.zRatio = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairDepthRatio, tu.zRatio)) / 100.f;
+  prm.strength = std::clamp(g_histMargin, 0.f, 16.f);
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (SUCCEEDED(c->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+    memcpy(m.pData, &prm, sizeof(prm));
+    c->Unmap(g_cb, 0);
+    CsState& st = g_held.st;
+    Save(c, st);
+    g_held.c = c, g_held.saved = true;
+    const int cur = v.hcur ^ 1, prv = v.hcur;
+    ID3D11ShaderResourceView* s[3] = {depthSrv, v.hzSrv[prv], mvSrv};
+    ID3D11UnorderedAccessView* u[2] = {v.histUav, v.hzUav[cur]};
+    ID3D11ShaderResourceView* none[3] = {};
+    ID3D11UnorderedAccessView* noUav[2] = {};
+    c->CSSetShader(g_histCs, nullptr, 0);
+    c->CSSetConstantBuffers(0, 1, &g_cb);
+    c->CSSetUnorderedAccessViews(0, 2, u, nullptr);
+    c->CSSetShaderResources(0, 3, s);
+    c->Dispatch((in.w + 7) / 8, (in.hh + 7) / 8, 1);
+    c->CSSetShaderResources(0, 3, none);
+    c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
+    Restore(c, st);
+    g_held.saved = false, g_held.st = CsState{};
+    if (!sv->set) sv->set = true, sv->mv = in.mvR, sv->mx = in.mx, sv->my = in.my;  // DCS's own (else the injection's record)
+    p->Set("MotionVectors", reinterpret_cast<D3D11Res*>(static_cast<ID3D11Resource*>(v.hist)));
+    p->Set("DLSS.Input.MV.Subrect.Base.X", 0u);
+    p->Set("DLSS.Input.MV.Subrect.Base.Y", 0u);
+    v.hcur = cur;
+    v.hHave = true;
+    v.hLastQpc = now.QuadPart;
+    g_histRuns.fetch_add(1, std::memory_order_relaxed);
+  }
+  ReleaseHeld();
 }
 
 }  // namespace drep

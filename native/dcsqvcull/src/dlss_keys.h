@@ -27,6 +27,7 @@ enum Id : int {
   kEdgeRepairLightMotion,  // 0 off, 1 on, -1 as EdgeRepair
   kEdgeRepairParticles,    // percent opacity, 0 off
   kEdgeRepairGlass,        // percent transmittance step, 0 off
+  kHistoryFix,             // 0 off, 1 on: uncovered texels' motion pointed beside the occluder (developer prototype)
   kCount
 };
 inline constexpr Key kKeys[kCount] = {
@@ -42,6 +43,7 @@ inline constexpr Key kKeys[kCount] = {
     {L"EdgeRepairLightMotion", -1, -1, 1, kRange},
     {L"EdgeRepairParticles", 0, 0, 100, kRange},
     {L"EdgeRepairGlass", 0, 0, 100, kRange},
+    {L"HistoryFix", 0, 0, 1, kBool},
 };
 constexpr int Def(Id k) { return kKeys[k].def; }
 // Whether key k's name is n (config_load.inc names every key literally, as scripts/check-written-keys.ps1 reads it, and

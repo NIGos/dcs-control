@@ -1098,6 +1098,83 @@ void RealFormats() {
   }
 }
 
+// ---- HistoryFix ([DLSS] HistoryFix, research prototype) through drep::HistoryFix -----------------------------------------
+// The MV copy it hands DLSS: a still camera with jitter (a box with fractional edges, a 0.3-px line) changes no vector; a
+// box moving 4 px a frame changes exactly the texels it uncovered (interior rows: the CPU reference), each pointing at a
+// texel the box did not cover in the previous frame, at most its motion + margin + 3 px from where the texel's own
+// vector pointed; the parameters are DCS's again after RestoreParams; with the injection's record set it keeps that.
+std::vector<float> RunHistory(Feature& ft, const Frame& fr, bool* replaced) {
+  ft.Upload(fr);
+  drep::Saved sv;
+  drep::HistoryFix(g_rig.c, ft.h, &ft.p, &sv);
+  std::vector<float> mv;
+  *replaced = sv.set && ft.p.r["MotionVectors"] != AsRes(ft.mv);
+  if (drep::ViewState* v = ft.Slot(); v && v->hist && sv.set) mv = ReadTex<float>(v->hist, kW, kH, 2);
+  drep::RestoreParams(&ft.p, sv);
+  return mv;
+}
+void HistoryFixBench() {
+  static int handle;
+  Feature ft;
+  if (!ft.Make(&handle)) {
+    Check(false, "DLSS bench: HistoryFix textures");
+    return;
+  }
+  drep::g_on = false, drep::g_injOn = false, drep::g_histOn = true, drep::g_histDead = false;
+  const float margin = drep::g_histMargin;
+  const int64_t gap0 = drep::g_testHistoryGap;
+  drep::g_testHistoryGap = INT64_MAX;  // WARP compiles at the first dispatch: frames may lie further apart than 100 ms
+  int changedStatic = 0, framesStatic = 0;
+  for (int k = 0; k < 16; ++k) {
+    bool rep = false;
+    const Frame fr = k < 8 ? Scene(k, 20.4f, 18.6f, 40.4f, 44.3f, 0.f) : Scene(k, 0.f, 0.f, 0.f, 0.f, 0.f, 30.35f, 30.65f);
+    const std::vector<float> mv = RunHistory(ft, fr, &rep);
+    framesStatic += rep;
+    for (size_t i = 0; i < mv.size(); ++i) changedStatic += mv[i] != fr.mv[i];
+    if (k == 7) drep::ReleaseAll();  // the line scene starts without history
+  }
+  const bool restored = ft.p.r["MotionVectors"] == AsRes(ft.mv);
+  constexpr int N = 9;
+  constexpr float v = 4.f, w = 16.f, by0 = 20.25f, by1 = 44.25f;
+  auto interior = [&](float y) { return y >= by0 + 1.f && y < by1 - 1.f; };
+  int mismatch = 0, badTarget = 0, changedTotal = 0;
+  Frame prev;
+  for (int k = 0; k < N; ++k) {
+    const float x0 = 6.3f + v * k;
+    const Frame fr = Scene(k, x0, by0, x0 + w, by1, v);
+    bool rep = false;
+    const std::vector<float> mv = RunHistory(ft, fr, &rep);
+    if (k > 0 && !mv.empty()) {
+      for (int y = 0; y < kH; ++y)
+        for (int x = 0; x < kW; ++x) {
+          const int i = y * kW + x;
+          const bool changed = mv[i * 2] != fr.mv[i * 2] || mv[i * 2 + 1] != fr.mv[i * 2 + 1];
+          changedTotal += changed;
+          const bool ref = prev.z[i] > kObjZ * 0.5f && fr.z[i] < kObjZ * 0.5f;  // uncovered this frame
+          if (interior(y + 0.5f) ? changed != ref : (changed && !ref)) ++mismatch;
+          if (!changed) continue;
+          // Where DLSS now reprojects from: the previous frame's background, beside the box's old footprint.
+          const float tx = x + 0.5f + mv[i * 2], ty = y + 0.5f + mv[i * 2 + 1];
+          const int qx = static_cast<int>(std::floor(tx)), qy = static_cast<int>(std::floor(ty));
+          const float jump = std::hypot(mv[i * 2] - fr.mv[i * 2], mv[i * 2 + 1] - fr.mv[i * 2 + 1]);
+          if (qx < 0 || qy < 0 || qx >= kW || qy >= kH || prev.z[qy * kW + qx] > kObjZ * 0.5f || jump > v + margin + 3.f) ++badTarget;
+        }
+    }
+    prev = fr;
+  }
+  printf("  DLSS bench HistoryFix: still camera %d vectors changed in %d replaced frames; moving box (v=%.0f) %d changed, %d "
+         "against the uncovered reference, %d pointing at the box or too far\n",
+         changedStatic, framesStatic, v, changedTotal, mismatch, badTarget);
+  Check(drep::g_histRuns.load() > 0 && framesStatic == 16, "DLSS bench: HistoryFix hands DLSS its own MV copy every frame");
+  Check(changedStatic == 0, "DLSS bench: HistoryFix, still camera + jitter + sub-pixel line: no vector changed");
+  Check(restored, "DLSS bench: HistoryFix, DCS's motion vectors back in the parameters after RestoreParams");
+  Check(changedTotal > 0 && mismatch == 0, "DLSS bench: HistoryFix, moving box: exactly the uncovered texels redirected (interior rows)");
+  Check(badTarget == 0, "DLSS bench: HistoryFix, every redirected vector points at the previous frame's background beside the footprint");
+  drep::g_histOn = false;
+  drep::g_testHistoryGap = gap0;
+  ft.Free();
+}
+
 void Run() {
   printf("--- DLSS shader bench (dlss_repair.h on WARP) ---\n");
   const double t0 = ED_FakeTime();
@@ -1130,7 +1207,8 @@ void Run() {
     InjectionPick();
     dlssgold::Print("parts.");
     RealFormats();
-    Check(!drep::g_dead.load() && !drep::g_injDead.load(), "DLSS bench: no pass stopped itself during the bench");
+    HistoryFixBench();
+    Check(!drep::g_dead.load() && !drep::g_injDead.load() && !drep::g_histDead.load(), "DLSS bench: no pass stopped itself during the bench");
   }
   CloseWarp();
   printf("  DLSS bench: %.2f s\n", ED_FakeTime() - t0);

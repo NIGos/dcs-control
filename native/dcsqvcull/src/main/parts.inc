@@ -80,6 +80,7 @@ const EnginePart kEngineParts[] = {
             dlssv::ParsePreset(c.dlssPeripheryPreset.c_str()) > 0, nullptr, kGateWorkerLoop),
     QV_PART("DLSS idle set release", "[DLSS] ReleaseIdleSets", c.dlssReleaseIdleSets, nullptr, kGateWorkerLoop),
     QV_PART("DLSS edge repair", "[DLSS] EdgeRepair", c.dlssEdgeRepair != 0, nullptr, kGateWorkerLoop),
+    QV_PART("DLSS history fix", "[DLSS] HistoryFix", c.dlssHistoryFix != 0, nullptr, kGateWorkerLoop),  // research prototype
     // The injection before DLSS runs on its own keys (EdgeRepairLightMotion -1 follows EdgeRepair: that row covers it).
     QV_PART("DLSS motion injection", "[DLSS] EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass",
             c.dlssEdgeRepairLightMotion > 0 || c.dlssEdgeRepairParticles > 0 || c.dlssEdgeRepairGlass > 0, nullptr, kGateWorkerLoop),

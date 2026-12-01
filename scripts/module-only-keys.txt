@@ -21,6 +21,7 @@ DLSS	EdgeRepairInjectReach	tuning of EdgeRepairInject (reach along the emitter m
 DLSS	EdgeRepairLightMask	tuning of EdgeRepairInject (exact masks of DCS's emitter, alpha-effect and glass draws); the app's Particles and Glass switches need it on (default 1, pinned)
 DLSS	EdgeRepairLights	tuning of EdgeRepair (light trails after DLSS, percent; 0 off)
 DLSS	EdgeRepairStrength	tuning of EdgeRepair
+DLSS	HistoryFix	research prototype (2026-12-01, HISTORY-FIX-PROTOTYPE.md): motion of just-uncovered texels redirected before DLSS; default 0, never written
 DLSS	Instrument	measure only (R130 read-only DLSS lifetime counters, dev ini)
 DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0

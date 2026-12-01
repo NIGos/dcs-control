@@ -235,6 +235,7 @@ void LoadConfig(bool initial) {
     c.dlssEdgeRepairInject = QV_DLSS_KEY(kEdgeRepairInject, L"DLSS", L"EdgeRepairInject");  // 0 off, else 110..2000 (drep::InjectKey)
     c.dlssEdgeRepairLightMotion = QV_DLSS_KEY(kEdgeRepairLightMotion, L"DLSS", L"EdgeRepairLightMotion");
     c.dlssEdgeRepairLights = QV_DLSS_KEY(kEdgeRepairLights, L"DLSS", L"EdgeRepairLights");
+    c.dlssHistoryFix = QV_DLSS_KEY(kHistoryFix, L"DLSS", L"HistoryFix");
 #undef QV_DLSS_KEY
     c.dlssReleaseAfterEvals = (std::max)(100, (std::min)(1000000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"ReleaseAfterEvals", 300, ini.c_str()))));
   }

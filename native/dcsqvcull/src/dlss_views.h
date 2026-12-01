@@ -1958,7 +1958,8 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
     drep::g_releasePending.store(false);
     __try {
       // The repair or the injection was turned off: what neither uses goes (render thread); both off, the shaders too.
-      drep::ReleaseUnused(drep::g_on.load(std::memory_order_relaxed), drep::g_injOn.load(std::memory_order_relaxed));
+      drep::ReleaseUnused(drep::g_on.load(std::memory_order_relaxed), drep::g_injOn.load(std::memory_order_relaxed),
+                          drep::g_histOn.load(std::memory_order_relaxed));
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
   }
@@ -1980,6 +1981,15 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
       // A fault: injection off for the session (the tick honours it and logs the code); DCS's parameters are still put
       // back below when Before had recorded them.
       drep::InjFault();
+    }
+  }
+  // HistoryFix ([DLSS] HistoryFix, developer prototype): after the injection, on whatever vectors DLSS would get.
+  if (drep::g_histOn.load(std::memory_order_relaxed) && !drep::g_histDead.load(std::memory_order_relaxed)) {
+    __try {
+      drep::HistoryFix(ctx, h, const_cast<NgxParam*>(p), &injSaved);
+    } __except (drep::CatchFault(GetExceptionCode())) {
+      drep::ReleaseHeldSeh();
+      drep::g_histDead.store(true);  // off for the session (the parameters are put back below when recorded)
     }
   }
   ReleaseSRWLockExclusive(&drep::g_evalLock);
@@ -2560,6 +2570,7 @@ struct RepairConfig {  // defaults: dkeys::kKeys (dlss_keys.h)
   int lightMotion = dkeys::Def(dkeys::kEdgeRepairLightMotion);   // 0 off, 1 on, -1 = as EdgeRepair
   int particles = dkeys::Def(dkeys::kEdgeRepairParticles);       // percent opacity, 0 off
   int glass = dkeys::Def(dkeys::kEdgeRepairGlass);               // percent step, 0 off
+  int historyFix = dkeys::Def(dkeys::kHistoryFix);               // HistoryFix (developer prototype): 0 off, 1 on
 };
 // The injection's parts from the keys (no faults, no kill switch): the lights' motion (as EdgeRepair while
 // EdgeRepairLightMotion is -1), and the alpha effects and the glass (they need the exact masks).
@@ -2581,14 +2592,18 @@ struct RepairDecision {
   // emitter-age gate) or the lights' injection; the alpha-effect and glass masks (dmask::g_fxOn) only for the injection.
   bool emWanted = false, fxWanted = false;
   int parts = 0;          // the parts line: 1 edge trails, 2 light motion, 4 vapour and smoke, 8 cockpit glass
+  bool histOn = false, histNow = false;  // HistoryFix (developer prototype; not in the parts line)
 };
-inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool blobs, bool repairDead, bool injDead) {
+inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool blobs, bool repairDead, bool injDead,
+                                   bool histDead = false) {
   RepairDecision d;
   d.repairOn = rc.mode != 0 && !engineOff;
   d.lightsOn = RepairLightsWanted(rc);
   d.injOn = (d.lightsOn || RepairMasksWanted(rc)) && !engineOff;
   d.repairNow = d.repairOn && blobs && !repairDead;
   d.injNow = d.injOn && blobs && !injDead;
+  d.histOn = rc.historyFix != 0 && !engineOff;
+  d.histNow = d.histOn && blobs && !histDead;
   d.emWanted = rc.lightMask && (d.repairNow || (d.injNow && d.lightsOn));
   d.fxWanted = rc.lightMask && d.injNow;
   d.lmWanted = d.emWanted || d.fxWanted;
@@ -2722,8 +2737,8 @@ inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) 
   ::dmask::g_pmThr.store(rc.particles, std::memory_order_relaxed);  // [DLSS] EdgeRepairParticles
   ::dmask::g_glThr.store(rc.glass, std::memory_order_relaxed);      // [DLSS] EdgeRepairGlass
   ::dmask::g_lightOn.store(lightsOn, std::memory_order_relaxed);    // [DLSS] EdgeRepairLightMotion
-  if ((repairOn || injOn) && !life::drep::g_blobs.load() && !life::drep::g_dead.load() && !life::drep::g_injDead.load() &&
-      !life::drep::Compile()) {
+  if ((repairOn || injOn || want.histOn) && !life::drep::g_blobs.load() && !life::drep::g_dead.load() &&
+      !life::drep::g_injDead.load() && !life::drep::Compile()) {
     life::drep::StopAll(life::drep::g_why[0] ? life::drep::g_why : "shader compile failed");  // both passes use them
   }
   static bool injDeadLogged = false;
@@ -2731,9 +2746,18 @@ inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) 
     injDeadLogged = true;
     Log("dlss repair: injection off for this session: %s", life::drep::g_injWhy.load());
   }
-  const RepairDecision d =
-      DecideRepair(rc, engineOff, life::drep::g_blobs.load(), life::drep::g_dead.load(), life::drep::g_injDead.load());
-  const bool repairNow = d.repairNow, injNow = d.injNow;
+  const RepairDecision d = DecideRepair(rc, engineOff, life::drep::g_blobs.load(), life::drep::g_dead.load(),
+                                        life::drep::g_injDead.load(), life::drep::g_histDead.load());
+  const bool repairNow = d.repairNow, injNow = d.injNow, histNow = d.histNow && !life::drep::g_histBlob.empty();
+  {
+    static int lastHist = -1;  // HistoryFix's state line (developer prototype)
+    const int hs = histNow ? 1 : 0;
+    if (hs != lastHist && (lastHist >= 0 || hs)) {
+      Log("dlss history fix: %s%s", hs ? "on (uncovered texels' motion pointed beside the occluder's previous footprint)" : "off",
+          d.histOn && !hs ? (life::drep::g_histDead.load() ? " (a fault: off for the session)" : " (shader not available)") : "");
+    }
+    lastHist = hs;
+  }
   // The masks are drawn only while the repair or the injection runs (DecideRepair: the emitter coverage for either, the
   // alpha-effect and glass masks for the injection alone), and only while DCS evaluates DLSS (the app writes the keys also when DCS does not upscale with DLSS:
   // nothing would read them). Until the first evaluation the injection uses its brightness fallback for the lights.
@@ -2776,7 +2800,7 @@ inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) 
   ::dmask::g_instr.store(instrument, std::memory_order_relaxed);     // the mask replays' CPU timers
   // A pass turned off: the next evaluation releases what it alone used (EvalHook, ReleaseUnused). The new states
   // first, then the request (SetPassStates).
-  life::drep::SetPassStates(repairNow, injNow);
+  life::drep::SetPassStates(repairNow, injNow, histNow);
   g_partsNow.store(d.parts);
   if (d.parts) g_partsEver.store(true);
   if (life::drep::g_summaryReq.exchange(false)) LogRepairSummary("mission change");
@@ -2794,7 +2818,7 @@ inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) 
           static_cast<unsigned long long>(life::drep::g_skipped.load()), static_cast<unsigned long long>(life::drep::g_injected.load()));
     }
   }
-  if (repairNow || injNow) {
+  if (repairNow || injNow || histNow) {
     LogRepairCounters(instrument);  // every 30 s, [DLSS] Instrument only
     if (g_createState.load() == 0) TryInstallCreate();
     if (g_createState.load() == 1) life::Install();
@@ -2877,6 +2901,7 @@ void Stop() {
   // (Release only: free-threaded). An evaluation still inside after 500 ms keeps them: a leak, never a use after free.
   life::drep::g_on.store(false);
   life::drep::g_injOn.store(false);
+  life::drep::g_histOn.store(false);
   for (int i = 0; i < 500 && life::g_inFlight.load(std::memory_order_seq_cst) != 0; ++i) Sleep(1);
   LogRepairSummary("payload stop");  // (only when a part ran this session)
   // Never beside the worker's idle release or our own use in EvalHook (both hold the lock only briefly, never
