@@ -149,6 +149,17 @@ add_dependencies(DcsQvCullLoaderTests DcsQvCullFakePayload)
 add_test(NAME DcsQvCullLoaderTests COMMAND DcsQvCullLoaderTests WORKING_DIRECTORY ${DCSQV_LOADER_TEST_DIR})
 set_tests_properties(DcsQvCullLoaderTests PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)0 failure\\(s\\)" TIMEOUT 300)
 
+# The DLSS edge repair on real DLSS (the jitter sign: src/dlss_repair.h AfterParams): an NVIDIA GPU
+# (the driver's NGX core, DCS's nvngx_dlss.dll) around the module's own After code on synthetic sequences with a ground
+# truth. Built, never run by ctest (it needs the GPU and DCS's DLSS directory):
+# <build>/test/dlss_jitter_harness.exe <_nvngx.dll> <DLSS directory> <out dir> [all|quick].
+add_executable(DcsQvCullDlssJitterHarness test/dlss_jitter_harness.cpp src/d3d_vtbl.c test/audio_fake_core.cpp test/audio_rt_alloc.cpp)
+target_compile_options(DcsQvCullDlssJitterHarness PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
+target_compile_definitions(DcsQvCullDlssJitterHarness PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
+target_include_directories(DcsQvCullDlssJitterHarness PRIVATE ${DCSQV_BINAURAL_INCLUDE})
+target_link_libraries(DcsQvCullDlssJitterHarness PRIVATE user32 kernel32 d3d11 dxgi)
+set_target_properties(DcsQvCullDlssJitterHarness PROPERTIES OUTPUT_NAME dlss_jitter_harness RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
+
 # Probe P1 of PER_EYE_PASS_DESIGN.md: a toy app for an NVIDIA GPU (single-pass stereo with a second position: the
 # pixel shader's view index, a patched clone against two stock passes). Built, never run by ctest (it needs the GPU);
 # run <build>/test/pep_p1_probe.exe by hand (QV_PEP_ARCHIVE=<copy of metashaders2> also offers the cache's clones

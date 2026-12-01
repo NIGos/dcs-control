@@ -173,7 +173,7 @@ std::vector<float> Eval(Feature& ft, const Frame& fr, const std::vector<float>& 
   g_rig.c->UpdateSubresource(ft.depth, 0, nullptr, fr.z.data(), kW * 4, 0);
   g_rig.c->UpdateSubresource(ft.mv, 0, nullptr, fr.mv.data(), kW * 8, 0);
   g_rig.c->UpdateSubresource(ft.out, 0, nullptr, out.data(), kOW * 16, 0);
-  ft.p.f["Jitter.Offset.X"] = fr.jx, ft.p.f["Jitter.Offset.Y"] = fr.jy;
+  ft.p.f["Jitter.Offset.X"] = -fr.jx, ft.p.f["Jitter.Offset.Y"] = -fr.jy;  // DCS / DLSS: the image shift = minus the sample offset
   drep::After(g_rig.c, ft.h, &ft.p);
   return ReadTex<float>(ft.out, kOW, kOH, 4);
 }

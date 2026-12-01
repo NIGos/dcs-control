@@ -1950,8 +1950,12 @@ inline Params AfterParams(const AfterPlan& pl, const Tuning& tu, float jx, float
   prm.flatFrames = static_cast<uint32_t>(KeyClamp(::dkeys::kEdgeRepairFlatFrames, tu.flatFrames));
   prm.ratio[0] = static_cast<float>(in.w) / static_cast<float>(pl.outW);
   prm.ratio[1] = static_cast<float>(in.hh) / static_cast<float>(pl.outH);
-  prm.jitter[0] = jx;  // the shader samples the unjittered position at p - gJitter (DLSS's jitter sign, measured 2026-11-30)
-  prm.jitter[1] = jy;
+  // gJitter is the sample's offset from the texel centre (the shaders read the unjittered position p at texel p - gJitter
+  // - 0.5). DCS's Jitter.Offset is the image's shift (+x right, +y down): the same Halton(2,3) - 0.5 values as its gProj
+  // shift (DcsQvCull cockpit_motion jitterCur) and DLSS's own convention (the real-DLSS harness: the opposite sign gives
+  // 3.5x the error on a still scene). So a texel samples the scene at its centre minus Jitter.Offset: the negation.
+  prm.jitter[0] = -jx;
+  prm.jitter[1] = -jy;
   prm.colorBase[0] = static_cast<int32_t>(in.bx), prm.colorBase[1] = static_cast<int32_t>(in.by);
   prm.outBase[0] = static_cast<int32_t>(pl.ox), prm.outBase[1] = static_cast<int32_t>(pl.oy);
   prm.outSize[0] = static_cast<int32_t>(pl.outW), prm.outSize[1] = static_cast<int32_t>(pl.outH);

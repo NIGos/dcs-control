@@ -51,7 +51,8 @@ struct Frame {
   }
 };
 // A rectangle [x0, x1) x [y0, y1) in continuous render pixels, sampled at the jittered texel position x + 0.5 + jx (the
-// shader's unjittered position p sits at texel p - jitter - 0.5).
+// shader's unjittered position p sits at texel p - jitter - 0.5). jx is the sample's offset; NGX gets -jx (DCS's and
+// DLSS's Jitter.Offset is the image's shift), which the repair negates back.
 bool Covers(float x0, float y0, float x1, float y1, int x, int y, float jx, float jy) {
   const float sx = x + 0.5f + jx, sy = y + 0.5f + jy;
   return sx >= x0 && sx < x1 && sy >= y0 && sy < y1;
@@ -91,7 +92,7 @@ struct Feature {
     std::vector<float> black(kOW * kOH * 4, outFill);
     for (int k = 0; k < kOW * kOH; ++k) black[k * 4 + 3] = 1.f;
     g_rig.c->UpdateSubresource(out, 0, nullptr, black.data(), kOW * 16, 0);
-    p.f["Jitter.Offset.X"] = fr.jx, p.f["Jitter.Offset.Y"] = fr.jy;
+    p.f["Jitter.Offset.X"] = -fr.jx, p.f["Jitter.Offset.Y"] = -fr.jy;  // DCS / DLSS: the image shift = minus the sample offset
   }
   void Free() {
     Rel(color), Rel(depth), Rel(mv), Rel(out);
@@ -1056,7 +1057,7 @@ std::vector<uint16_t> RealRun(const RealCase& rc, bool copy, int* applied) {
       g_rig.c->UpdateSubresource(depthUp, 0, nullptr, z.data(), zw * 8, 0);
       g_rig.c->CopyResource(depth, depthUp);
       g_rig.c->UpdateSubresource(out, 0, nullptr, o.data(), tw * 8, 0);
-      p.f["Jitter.Offset.X"] = jx, p.f["Jitter.Offset.Y"] = jy;
+      p.f["Jitter.Offset.X"] = -jx, p.f["Jitter.Offset.Y"] = -jy;  // DCS / DLSS: the image shift
       drep::After(g_rig.c, handle, &p);
     }
     *applied = static_cast<int>(drep::g_applied.load() - applied0);

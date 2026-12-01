@@ -1,0 +1,733 @@
+// Offline harness for the DLSS edge repair on real DLSS (the repair part of the HistoryFix prototype's harness,
+// dlss/history 93abf98, without HistoryFix; reports: artifacts/research/fg-ghosting-2026-12-01-review/
+// HISTORY-FIX-PROTOTYPE.md; the jitter sign: dlss_repair.h AfterParams). Real DLSS on an NVIDIA GPU, no DCS:
+// a D3D11 DLSS SR feature created as DCS creates it (flags 0x2b: HDR, low-res MVs, inverted depth, sharpening; MVs in
+// render px current -> previous; DCS's own nvngx_dlss.dll through the NGX core of the installed driver) is fed synthetic
+// sequences with an exact ground truth (16 samples per output pixel), the jitter handed to NGX as DCS hands it
+// (Jitter.Offset = the image's shift, +x right, +y down: a texel samples the scene at its centre minus the offset):
+//   dusk_strut       a dark canopy strut moving 1.5 render px a frame against a dark sky / terrain (low contrast)
+//   dusk_strut_fast  the same at 3 px a frame of parallax
+//   day_strut        the first at day contrast
+//   dusk_aircraft    an aircraft crossing a flat dusk sky at 6 px a frame, still camera
+//   static_lines     still camera, Halton jitter, a 0.3-px wire, a 0.5-px diagonal wire, a 2-px aircraft dot
+// Each sequence runs through the module's own code paths around the real NGX evaluation: plain DLSS, DLSS + the
+// repair after it (drep::After, the shipping defaults of [DLSS] EdgeRepair=1, as built), the same repair reading the
+// jitter with the opposite sign (what the other convention would give), and on static_lines plain DLSS fed the opposite
+// sign (the check of DLSS's own convention). Metrics against the ground truth (output resolution): the trail in the
+// just-uncovered strip by age, the edge pixels, the ring next to the occluder, the stable world, the occluder itself,
+// flicker, new artefacts. Built with the module's tests (CMake target DcsQvCullDlssJitterHarness), never run by ctest
+// (it needs the GPU and DCS's DLSS):
+//   dlss_jitter_harness <_nvngx.dll> <DLSS directory> <out dir> [all|quick]
+#include "../src/main.cpp"
+#include <d3d11.h>
+#include <dxgi1_6.h>
+#include <algorithm>
+#include <thread>
+#include "dlss_rig.h"
+
+namespace hh {
+
+namespace drep = dlssv::life::drep;
+using dlssv::NgxParam;
+using dlssv::D3D11Res;
+
+// ---- NGX ------------------------------------------------------------------------------------------------------------
+struct PathList { const wchar_t* const* paths; unsigned count; };
+struct LoggingInfo { void* callback; int level; bool disable_sinks; };
+struct FeatureCommonInfo { PathList paths; void* internal; LoggingInfo logging; };
+using InitFn = unsigned (*)(unsigned long long, const wchar_t*, ID3D11Device*, unsigned, const FeatureCommonInfo*);
+using AllocFn = unsigned (*)(NgxParam**);
+using DestroyFn = unsigned (*)(NgxParam*);
+using CreateFn = unsigned (*)(ID3D11DeviceContext*, unsigned, NgxParam*, void**);
+using EvalFn = unsigned (*)(ID3D11DeviceContext*, const void*, const NgxParam*, void*);
+using ReleaseFn = unsigned (*)(void*);
+using ShutdownFn = unsigned (*)(ID3D11Device*);
+bool Ok(unsigned r) { return (r & 0xFFF00000U) != 0xBAD00000U; }
+FILE* g_ngxLog = nullptr;
+void NgxLog(const char* m, int, int) {
+  if (g_ngxLog && m) fputs(m, g_ngxLog);
+}
+struct Ngx {
+  HMODULE core = nullptr;
+  InitFn init = nullptr;
+  AllocFn alloc = nullptr;
+  DestroyFn destroy = nullptr;
+  CreateFn create = nullptr;
+  EvalFn eval = nullptr;
+  ReleaseFn release = nullptr;
+  ShutdownFn shutdown = nullptr;
+};
+Ngx g_ngx;
+ID3D11Device* g_dev = nullptr;
+ID3D11DeviceContext* g_c = nullptr;
+IDXGIAdapter1* g_adapter = nullptr;
+
+D3D11Res* Res(ID3D11Resource* r) { return reinterpret_cast<D3D11Res*>(r); }
+
+float HalfToFloat(uint16_t h) {
+  const uint32_t s = (h & 0x8000u) << 16, e = (h >> 10) & 31u, m = h & 1023u;
+  uint32_t b;
+  if (e == 0) {
+    if (m == 0) b = s;
+    else {
+      float f = std::ldexp(static_cast<float>(m), -24);
+      return s ? -f : f;
+    }
+  } else if (e == 31) b = s | 0x7F800000u | (m << 13);
+  else b = s | ((e + 112u) << 23) | (m << 13);
+  float f;
+  memcpy(&f, &b, 4);
+  return f;
+}
+
+template <class F>
+void ParallelRows(int n, F&& f) {
+  const unsigned k = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+  std::vector<std::thread> th;
+  std::atomic<int> next{0};
+  for (unsigned i = 0; i < k; ++i)
+    th.emplace_back([&] {
+      for (int r; (r = next.fetch_add(1)) < n;) f(r);
+    });
+  for (auto& t : th) t.join();
+}
+
+// ---- the scenes -----------------------------------------------------------------------------------------------------
+uint32_t Hash(int x, int y, uint32_t seed) {
+  uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u + seed * 2246822519u;
+  h = (h ^ (h >> 13)) * 1274126177u;
+  return h ^ (h >> 16);
+}
+float VNoise(float x, float y, uint32_t seed) {
+  const float fx0 = std::floor(x), fy0 = std::floor(y);
+  const int xi = static_cast<int>(fx0), yi = static_cast<int>(fy0);
+  float fx = x - fx0, fy = y - fy0;
+  fx = fx * fx * (3.f - 2.f * fx), fy = fy * fy * (3.f - 2.f * fy);
+  auto v = [&](int a, int b) { return static_cast<float>(Hash(xi + a, yi + b, seed) >> 8) / 16777216.f; };
+  return (v(0, 0) * (1 - fx) + v(1, 0) * fx) * (1 - fy) + (v(0, 1) * (1 - fx) + v(1, 1) * fx) * fy;
+}
+float Fbm(float x, float y, uint32_t seed, int oct) {
+  float a = 0.5f, s = 0.f, n = 0.f;
+  for (int o = 0; o < oct; ++o) {
+    s += a * VNoise(x, y, seed + o * 17u);
+    n += a;
+    x *= 2.03f, y *= 2.03f, a *= 0.5f;
+  }
+  return s / n;
+}
+
+enum Kind { kStrut = 0, kAircraft = 1, kLines = 2 };
+struct Scene {
+  const char* name;
+  Kind kind;
+  float bgLo, bgHi, skyLo, skyHi;  // world (linear HDR)
+  float occ, occTex;               // the occluder's colour and texture amplitude
+  float vb, vs;                    // background pan and occluder screen speed (render px a frame)
+  float x0;                        // the occluder's start (render px)
+  float exposure = 1.f;            // DLSS's ExposureTexture value
+};
+constexpr int kW = 768, kH = 512, kOW = 1152, kOH = 768;  // render / output (ratio 1.5, Quality)
+constexpr float kR = static_cast<float>(kOW) / kW;
+constexpr int kFrames = 48, kWarm = 12, kCropFrame = 30;
+
+struct Smp {
+  float v, z, mx, my;
+  bool occ;
+};
+float Terrain(float u, float y, float lo, float hi, float* z) {
+  const float yh = kH * 0.42f + 10.f * std::sin(u * 0.011f) + 4.f * std::sin(u * 0.037f + 1.f);
+  if (y < yh) {
+    *z = 0.f;
+    return -1.f;  // sky
+  }
+  const float dd = std::clamp((y - yh) / (kH - yh), 0.f, 1.f);
+  const float detail = Fbm(u * 0.06f, y * 0.09f, 1u, 4);
+  const float fine = VNoise(u * 0.5f, y * 0.6f, 7u);
+  const float fields = Fbm(u * 0.015f, y * 0.03f, 3u, 2) > 0.5f ? 1.f : 0.f;
+  *z = 0.1f / (150.f + 4000.f * (1.f - dd) * (1.f - dd));
+  return lo + (hi - lo) * std::clamp(0.55f * detail + 0.25f * fine + 0.2f * fields, 0.f, 1.f);
+}
+Smp Sample(const Scene& s, float x, float y, int t) {
+  Smp r{};
+  if (s.kind == kStrut || s.kind == kLines) {
+    const float u = x + s.vb * t;
+    float z;
+    float v = Terrain(u, y, s.bgLo, s.bgHi, &z);
+    if (v < 0.f) {
+      const float yh = kH * 0.42f + 10.f * std::sin(u * 0.011f) + 4.f * std::sin(u * 0.037f + 1.f);
+      v = s.skyHi - (s.skyHi - s.skyLo) * (y / yh) + 0.06f * (s.skyHi - s.skyLo) * (VNoise(u * 0.05f, y * 0.05f, 5u) - 0.5f);
+    }
+    r = {v, z, s.vb, 0.f, false};
+    if (s.kind == kStrut) {
+      const float xs = s.x0 - s.vs * t + 0.22f * (y - kH * 0.5f), hw = 8.f;
+      const float l = x - xs;
+      if (std::fabs(l) < hw) {
+        const float shade = 0.85f + 0.15f * std::cos(l / hw * 1.5f);
+        r = {s.occ * shade + s.occTex * (VNoise(l * 0.7f, y * 0.15f, 11u) - 0.5f) * 2.f, 0.1f / 0.7f, s.vs, 0.f, true};
+      }
+    } else {
+      const bool wireA = std::fabs(x - 200.37f) < 0.15f;
+      const bool wireB = std::fabs((x - 420.f) - 0.6f * (y - kH * 0.5f)) < 0.25f;
+      const bool dot = (x - 600.f) * (x - 600.f) + (y - 150.f) * (y - 150.f) < 1.f;
+      if (wireA || wireB || dot) r = {s.occ, 0.1f / 40.f, 0.f, 0.f, true};
+    }
+  } else {  // the aircraft over a flat sky, still camera
+    const float v = s.skyLo + (s.skyHi - s.skyLo) * (y / kH) + 0.01f * (s.skyHi - s.skyLo) * (VNoise(x * 0.04f, y * 0.04f, 9u) - 0.5f);
+    r = {v, 0.f, 0.f, 0.f, false};
+    const float cx = s.x0 + s.vs * t, cy = kH * 0.5f, lx = x - cx, ly = y - cy;
+    const bool fus = (lx / 40.f) * (lx / 40.f) + (ly / 6.f) * (ly / 6.f) < 1.f;
+    const bool wing = lx > -14.f && lx < 10.f && std::fabs(ly) < 30.f * (1.f - (lx + 14.f) / 24.f);
+    const bool tail = lx < -28.f && lx > -40.f && ly < 0.f && ly > -14.f * (1.f - (-28.f - lx) / 12.f) - 4.f;
+    if (fus || wing || tail)
+      r = {s.occ + s.occTex * (VNoise(lx * 0.3f, ly * 0.3f, 13u) - 0.5f) * 2.f, 0.1f / 300.f, -s.vs, 0.f, true};
+  }
+  return r;
+}
+void JitterOf(int t, float* jx, float* jy) {
+  const int i = (t % 16) + 1;
+  *jx = dlssrig::Halton(i, 2) - 0.5f, *jy = dlssrig::Halton(i, 3) - 0.5f;
+}
+
+// Region codes per output pixel and frame (from the ground truth's occluder coverage).
+enum Region : uint8_t { kStable = 0, kTrail0 = 1 /* .. kTrail0 + 7 */, kRing = 9, kEdge = 10, kInside = 11, kOther = 12 };
+struct SceneData {
+  std::vector<std::vector<uint16_t>> col;  // RGBA16F, render size
+  std::vector<std::vector<float>> z;       // R32F
+  std::vector<std::vector<uint16_t>> mv;   // RG16F
+  std::vector<std::vector<uint8_t>> mask0;  // the texels uncovered this frame (exact, not dilated)
+  std::vector<std::vector<uint8_t>> mask;  // R8: the ideal "uncovered in the last 2 frames" texels (NGX mask variants)
+  std::vector<std::vector<float>> gt;      // output size
+  std::vector<std::vector<uint8_t>> reg;   // Region
+  float contrast = 1.f;                    // |occluder - background| (the metrics' unit)
+  float occMean = 0.f;
+};
+SceneData Build(const Scene& s) {
+  SceneData d;
+  d.col.resize(kFrames), d.z.resize(kFrames), d.mv.resize(kFrames), d.mask.resize(kFrames), d.mask0.resize(kFrames), d.gt.resize(kFrames), d.reg.resize(kFrames);
+  std::vector<std::vector<uint8_t>> cov(kFrames);
+  for (int t = 0; t < kFrames; ++t) {
+    float jx, jy;
+    JitterOf(t, &jx, &jy);
+    d.col[t].resize(static_cast<size_t>(kW) * kH * 4), d.z[t].resize(static_cast<size_t>(kW) * kH);
+    d.mv[t].resize(static_cast<size_t>(kW) * kH * 2), d.mask[t].assign(static_cast<size_t>(kW) * kH, 0);
+    d.mask0[t].assign(static_cast<size_t>(kW) * kH, 0);
+    ParallelRows(kH, [&](int y) {
+      for (int x = 0; x < kW; ++x) {
+        const float px = x + 0.5f + jx, py = y + 0.5f + jy;
+        const Smp m = Sample(s, px, py, t);
+        const size_t k = static_cast<size_t>(y) * kW + x;
+        d.col[t][k * 4] = d.col[t][k * 4 + 1] = d.col[t][k * 4 + 2] = dlssrig::ToHalf(m.v);
+        d.col[t][k * 4 + 3] = dlssrig::ToHalf(1.f);
+        d.z[t][k] = m.z;
+        d.mv[t][k * 2] = dlssrig::ToHalf(m.mx), d.mv[t][k * 2 + 1] = dlssrig::ToHalf(m.my);
+        // Ideal mask: the world here now, under the occluder at its previous position 1 or 2 frames ago.
+        if (!m.occ && t > 0) {
+          bool u = Sample(s, px + m.mx, py + m.my, t - 1).occ;
+          if (u) d.mask0[t][k] = 1;
+          if (!u && t > 1) u = Sample(s, px + 2.f * m.mx, py + 2.f * m.my, t - 2).occ;
+          if (u) d.mask[t][k] = 255;
+        }
+      }
+    });
+    {  // dilate the mask by one texel
+      std::vector<uint8_t> m2 = d.mask[t];
+      for (int y = 0; y < kH; ++y)
+        for (int x = 0; x < kW; ++x) {
+          if (d.mask[t][static_cast<size_t>(y) * kW + x]) continue;
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+              const int xx = x + dx, yy = y + dy;
+              if (xx >= 0 && yy >= 0 && xx < kW && yy < kH && d.mask[t][static_cast<size_t>(yy) * kW + xx]) m2[static_cast<size_t>(y) * kW + x] = 255;
+            }
+        }
+      d.mask[t].swap(m2);
+    }
+    d.gt[t].resize(static_cast<size_t>(kOW) * kOH), cov[t].resize(static_cast<size_t>(kOW) * kOH);
+    ParallelRows(kOH, [&](int Y) {
+      for (int X = 0; X < kOW; ++X) {
+        float acc = 0.f;
+        int c = 0;
+        for (int b = 0; b < 4; ++b)
+          for (int a = 0; a < 4; ++a) {
+            const Smp m = Sample(s, (X + (a + 0.5f) / 4.f) / kR, (Y + (b + 0.5f) / 4.f) / kR, t);
+            acc += m.v, c += m.occ ? 1 : 0;
+          }
+        d.gt[t][static_cast<size_t>(Y) * kOW + X] = acc / 16.f;
+        cov[t][static_cast<size_t>(Y) * kOW + X] = static_cast<uint8_t>(c);
+      }
+    });
+  }
+  // Regions: frames since the pixel was last (partly) covered, the ring within 2 output px of the occluder.
+  std::vector<int> since(static_cast<size_t>(kOW) * kOH, 1000);
+  for (int t = 0; t < kFrames; ++t) {
+    std::vector<uint8_t> nearOcc(static_cast<size_t>(kOW) * kOH, 0), tmp(static_cast<size_t>(kOW) * kOH, 0);
+    for (int Y = 0; Y < kOH; ++Y)
+      for (int X = 0; X < kOW; ++X) {
+        bool any = false;
+        for (int dx = -2; dx <= 2 && !any; ++dx) {
+          const int xx = X + dx;
+          any = xx >= 0 && xx < kOW && cov[t][static_cast<size_t>(Y) * kOW + xx] > 0;
+        }
+        tmp[static_cast<size_t>(Y) * kOW + X] = any;
+      }
+    for (int Y = 0; Y < kOH; ++Y)
+      for (int X = 0; X < kOW; ++X) {
+        bool any = false;
+        for (int dy = -2; dy <= 2 && !any; ++dy) {
+          const int yy = Y + dy;
+          any = yy >= 0 && yy < kOH && tmp[static_cast<size_t>(yy) * kOW + X];
+        }
+        nearOcc[static_cast<size_t>(Y) * kOW + X] = any;
+      }
+    d.reg[t].resize(static_cast<size_t>(kOW) * kOH);
+    for (size_t k = 0; k < nearOcc.size(); ++k) {
+      const uint8_t c = cov[t][k];
+      int& sc = since[k];
+      if (c > 0) sc = -1;
+      else sc = sc < 0 ? 0 : std::min(sc + 1, 1000);
+      Region r;
+      if (c == 16) r = kInside;
+      else if (c > 0) r = kEdge;
+      else if (nearOcc[k]) r = kRing;
+      else if (sc <= 7) r = static_cast<Region>(kTrail0 + sc);
+      else if (sc >= 16) r = kStable;
+      else r = kOther;
+      d.reg[t][k] = r;
+    }
+  }
+  const float bgMean = s.kind == kAircraft ? 0.5f * (s.skyLo + s.skyHi) : 0.5f * (s.bgLo + s.bgHi);
+  d.occMean = s.occ * (s.kind == kStrut ? 0.93f : 1.f);
+  // The metrics' unit: the occluder against the background, at least a quarter of the background's range (a strut
+  // that looks like the terrain is measured against the terrain's own contrast).
+  const float range = s.kind == kAircraft ? s.skyHi - s.skyLo : s.bgHi - s.bgLo;
+  d.contrast = std::max({std::fabs(bgMean - d.occMean), 0.25f * range, 1e-6f});
+  return d;
+}
+
+// ---- one run: a DLSS feature over a sequence ------------------------------------------------------------------------
+struct Variant {
+  const char* name;
+  bool repair = false;
+  float exposure = 0.f;  // 0: the scene's
+  // DLSS's Jitter.Offset = the sample's offset from the texel centre times this. -1 is DLSS's convention (measured here:
+  // static_lines' error drops 3.5x against +1) and DCS's (its NGX values are its gProj's image shift, AfterParams);
+  // the repair (After) reads the same parameter.
+  float jitterSign = -1.f;
+  bool repairFlip = false;  // the repair reads the jitter with the opposite sign (DLSS evaluated with the right one)
+};
+struct Metrics {
+  double trail[8] = {}, frac[8] = {};
+  long trailN[8] = {}, fracN[8] = {};
+  double stable = 0, edge = 0, ring = 0, inside = 0, all = 0, flick = 0, flickLine = 0;
+  long stableN = 0, edgeN = 0, ringN = 0, insideN = 0, allN = 0, flickN = 0, flickLineN = 0;
+  long artefacts = 0;     // non-trail pixels with an error above half the contrast (summed over the measured frames)
+  int frames = 0;
+  bool failed = false;
+  unsigned failCode = 0;
+  std::vector<float> crop;  // the output at kCropFrame (R)
+};
+ID3D11Texture2D* Tex(DXGI_FORMAT f, int w, int h, UINT bind, const void* data = nullptr, UINT pitch = 0) {
+  return dlssrig::MakeTex(f, w, h, bind, data, pitch);
+}
+std::vector<float> ReadOut(ID3D11Texture2D* out) {
+  const std::vector<uint16_t> o = dlssrig::ReadTex<uint16_t>(out, kOW, kOH, 4);
+  std::vector<float> r(static_cast<size_t>(kOW) * kOH);
+  for (size_t k = 0; k < r.size() && !o.empty(); ++k) r[k] = HalfToFloat(o[k * 4]);
+  return r;
+}
+void Out(const char* fmt, ...);
+void ResetModule() {
+  drep::ReleaseAll();
+  for (drep::Sizes& s : drep::g_sizes) s = drep::Sizes{};
+}
+Metrics Run(const Scene& sc, const SceneData& d, const Variant& va, unsigned preset) {
+  Metrics m;
+  NgxParam* p = nullptr;
+  if (!Ok(g_ngx.alloc(&p)) || !p) {
+    m.failed = true;
+    return m;
+  }
+  p->Set("Width", static_cast<unsigned>(kW)), p->Set("Height", static_cast<unsigned>(kH));
+  p->Set("OutWidth", static_cast<unsigned>(kOW)), p->Set("OutHeight", static_cast<unsigned>(kOH));
+  p->Set("PerfQualityValue", 2);  // MaxQuality (1.5)
+  p->Set("DLSS.Feature.Create.Flags", 0x2B);
+  p->Set("CreationNodeMask", 1u), p->Set("VisibilityNodeMask", 1u);
+  p->Set("DLSS.Enable.Output.Subrects", 0);
+  for (const char* k : dlssv::kHintKeys) p->Set(k, preset);
+  void* h = nullptr;
+  const unsigned cr = g_ngx.create(g_c, 1, p, &h);
+  if (!Ok(cr) || !h) {
+    m.failed = true, m.failCode = cr;
+    g_ngx.destroy(p);
+    return m;
+  }
+  ResetModule();
+  drep::RememberSizes(h, kW, kH, kOW, kOH, 0x2Bu, dlssv::kPeriph);
+  static bool dllLogged = false;
+  if (!dllLogged) {
+    dllLogged = true;
+    wchar_t path[MAX_PATH] = L"(not loaded)";
+    if (HMODULE dm = GetModuleHandleW(L"nvngx_dlss.dll")) GetModuleFileNameW(dm, path, MAX_PATH);
+    Out("DLSS module: %ls\n", path);
+  }
+  ID3D11Texture2D* color = Tex(DXGI_FORMAT_R16G16B16A16_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE);
+  ID3D11Texture2D* depth = Tex(DXGI_FORMAT_R32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE);
+  ID3D11Texture2D* mv = Tex(DXGI_FORMAT_R16G16_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE);
+  ID3D11Texture2D* out = Tex(DXGI_FORMAT_R16G16B16A16_FLOAT, kOW, kOH, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+  const float ev = va.exposure > 0.f ? va.exposure : sc.exposure;
+  D3D11_SUBRESOURCE_DATA ei{&ev, 4, 4};
+  D3D11_TEXTURE2D_DESC ed{};
+  ed.Width = ed.Height = ed.MipLevels = ed.ArraySize = ed.SampleDesc.Count = 1;
+  ed.Format = DXGI_FORMAT_R32_FLOAT, ed.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  ID3D11Texture2D* expo = nullptr;
+  g_dev->CreateTexture2D(&ed, &ei, &expo);
+  drep::g_on = va.repair, drep::g_injOn = false, drep::g_dead = false, drep::g_injDead = false;
+  drep::Tuning tu;  // the keys' defaults; EdgeRepair=1 (what the app writes)
+  tu.mode = 1;
+  drep::g_tuning.Store(tu);
+  std::vector<float> prev;
+  for (int t = 0; t < kFrames; ++t) {
+    g_c->UpdateSubresource(color, 0, nullptr, d.col[t].data(), kW * 8, 0);
+    g_c->UpdateSubresource(depth, 0, nullptr, d.z[t].data(), kW * 4, 0);
+    g_c->UpdateSubresource(mv, 0, nullptr, d.mv[t].data(), kW * 4, 0);
+    float jx, jy;
+    JitterOf(t, &jx, &jy);
+    p->Set("Color", Res(color)), p->Set("Depth", Res(depth)), p->Set("MotionVectors", Res(mv)), p->Set("Output", Res(out));
+    p->Set("ExposureTexture", Res(expo));
+    p->Set("DLSS.Pre.Exposure", 1.f), p->Set("DLSS.Exposure.Scale", 1.f), p->Set("Sharpness", 0.f);
+    p->Set("MV.Scale.X", 1.f), p->Set("MV.Scale.Y", 1.f);
+    p->Set("Jitter.Offset.X", va.jitterSign * jx), p->Set("Jitter.Offset.Y", va.jitterSign * jy);
+    p->Set("Reset", t == 0 ? 1 : 0);
+    p->Set("DLSS.Render.Subrect.Dimensions.Width", static_cast<unsigned>(kW));
+    p->Set("DLSS.Render.Subrect.Dimensions.Height", static_cast<unsigned>(kH));
+    for (const char* k : {"DLSS.Input.Color.Subrect.Base.X", "DLSS.Input.Color.Subrect.Base.Y", "DLSS.Input.MV.Subrect.Base.X",
+                          "DLSS.Input.MV.Subrect.Base.Y", "DLSS.Input.Depth.Subrect.Base.X", "DLSS.Input.Depth.Subrect.Base.Y",
+                          "DLSS.Output.Subrect.Base.X", "DLSS.Output.Subrect.Base.Y"})
+      p->Set(k, 0u);
+    const unsigned er = g_ngx.eval(g_c, h, p, nullptr);
+    if (!Ok(er)) {
+      m.failed = true, m.failCode = er;
+      break;
+    }
+    if (va.repairFlip) p->Set("Jitter.Offset.X", -va.jitterSign * jx), p->Set("Jitter.Offset.Y", -va.jitterSign * jy);
+    if (va.repair) drep::After(g_c, h, p);
+    const std::vector<float> o = ReadOut(out);
+    if (t == kCropFrame) m.crop = o;
+    if (t >= kWarm) {
+      ++m.frames;
+      const float C = d.contrast;
+      for (size_t k = 0; k < o.size(); ++k) {
+        const float g = d.gt[t][k], e = std::fabs(o[k] - g) / C;
+        const uint8_t r = d.reg[t][k];
+        m.all += e, ++m.allN;
+        if (r >= kTrail0 && r < kTrail0 + 8) {
+          const int a = r - kTrail0;
+          m.trail[a] += e, ++m.trailN[a];
+          const float den = d.occMean - g;
+          if (std::fabs(den) > 0.25f * C) m.frac[a] += (o[k] - g) / den, ++m.fracN[a];
+        } else {
+          if (e > 0.5f) ++m.artefacts;
+          if (r == kStable) m.stable += e, ++m.stableN;
+          else if (r == kEdge) m.edge += e, ++m.edgeN;
+          else if (r == kRing) m.ring += e, ++m.ringN;
+          else if (r == kInside) m.inside += e, ++m.insideN;
+        }
+        if (!prev.empty() && sc.kind == kLines) {
+          const float f = std::fabs(o[k] - prev[k]) / C;
+          m.flick += f, ++m.flickN;
+          if (r == kEdge || r == kRing) m.flickLine += f, ++m.flickLineN;
+        }
+      }
+      prev = o;
+    }
+  }
+  g_ngx.release(h);
+  g_ngx.destroy(p);
+  ResetModule();
+  dlssrig::Rel(color), dlssrig::Rel(depth), dlssrig::Rel(mv), dlssrig::Rel(out), dlssrig::Rel(expo);
+  return m;
+}
+
+// ---- PNG (stored deflate) ---------------------------------------------------------------------------------------------
+uint32_t Crc(const uint8_t* b, size_t n, uint32_t c = 0xFFFFFFFFu) {
+  static uint32_t tab[256];
+  static bool init = false;
+  if (!init) {
+    for (uint32_t i = 0; i < 256; ++i) {
+      uint32_t x = i;
+      for (int k = 0; k < 8; ++k) x = x & 1 ? 0xEDB88320u ^ (x >> 1) : x >> 1;
+      tab[i] = x;
+    }
+    init = true;
+  }
+  for (size_t i = 0; i < n; ++i) c = tab[(c ^ b[i]) & 255] ^ (c >> 8);
+  return c;
+}
+void WritePng(const std::string& path, int w, int h, const std::vector<uint8_t>& gray) {
+  std::vector<uint8_t> raw;
+  for (int y = 0; y < h; ++y) {
+    raw.push_back(0);
+    raw.insert(raw.end(), gray.begin() + static_cast<size_t>(y) * w, gray.begin() + static_cast<size_t>(y + 1) * w);
+  }
+  std::vector<uint8_t> z = {0x78, 0x01};
+  uint32_t a = 1, b = 0;
+  for (uint8_t v : raw) a = (a + v) % 65521u, b = (b + a) % 65521u;
+  for (size_t off = 0; off < raw.size() || off == 0;) {
+    const size_t n = std::min<size_t>(65535, raw.size() - off);
+    const bool last = off + n >= raw.size();
+    z.push_back(last ? 1 : 0);
+    z.push_back(static_cast<uint8_t>(n)), z.push_back(static_cast<uint8_t>(n >> 8));
+    z.push_back(static_cast<uint8_t>(~n)), z.push_back(static_cast<uint8_t>((~n) >> 8));
+    z.insert(z.end(), raw.begin() + off, raw.begin() + off + n);
+    off += n;
+    if (last) break;
+  }
+  const uint32_t ad = (b << 16) | a;
+  for (int s = 24; s >= 0; s -= 8) z.push_back(static_cast<uint8_t>(ad >> s));
+  FILE* f = nullptr;
+  if (fopen_s(&f, path.c_str(), "wb") || !f) return;
+  const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+  fwrite(sig, 1, 8, f);
+  auto chunk = [&](const char* type, const std::vector<uint8_t>& data) {
+    const uint32_t n = static_cast<uint32_t>(data.size());
+    const uint8_t len[4] = {static_cast<uint8_t>(n >> 24), static_cast<uint8_t>(n >> 16), static_cast<uint8_t>(n >> 8), static_cast<uint8_t>(n)};
+    fwrite(len, 1, 4, f);
+    std::vector<uint8_t> td(type, type + 4);
+    td.insert(td.end(), data.begin(), data.end());
+    fwrite(td.data(), 1, td.size(), f);
+    const uint32_t c = Crc(td.data(), td.size()) ^ 0xFFFFFFFFu;
+    const uint8_t cb[4] = {static_cast<uint8_t>(c >> 24), static_cast<uint8_t>(c >> 16), static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c)};
+    fwrite(cb, 1, 4, f);
+  };
+  std::vector<uint8_t> ihdr = {static_cast<uint8_t>(w >> 24), static_cast<uint8_t>(w >> 16), static_cast<uint8_t>(w >> 8), static_cast<uint8_t>(w),
+                               static_cast<uint8_t>(h >> 24), static_cast<uint8_t>(h >> 16), static_cast<uint8_t>(h >> 8), static_cast<uint8_t>(h),
+                               8, 0, 0, 0, 0};
+  chunk("IHDR", ihdr);
+  chunk("IDAT", z);
+  chunk("IEND", {});
+  fclose(f);
+}
+// Panels side by side (crop cw x ch at cx0, cy0, scaled 3x): row 1 the images (contrast-stretched to the ground truth
+// crop's range, gamma 2.2), row 2 the absolute errors (x errGain / contrast).
+void CropPng(const std::string& path, const std::vector<const std::vector<float>*>& imgs, const std::vector<float>& gt, int cx0, int cy0,
+             int cw, int ch, float contrast) {
+  cx0 = std::clamp(cx0, 0, kOW - cw), cy0 = std::clamp(cy0, 0, kOH - ch);
+  float lo = 1e30f, hi = -1e30f;
+  for (int y = 0; y < ch; ++y)
+    for (int x = 0; x < cw; ++x) {
+      const float v = gt[static_cast<size_t>(cy0 + y) * kOW + cx0 + x];
+      lo = std::min(lo, v), hi = std::max(hi, v);
+    }
+  const int S = 3, gap = 4, n = static_cast<int>(imgs.size()) + 1;
+  const int W = n * cw * S + (n - 1) * gap, H = 2 * ch * S + gap;
+  std::vector<uint8_t> px(static_cast<size_t>(W) * H, 255);
+  for (int i = 0; i < n; ++i) {
+    const std::vector<float>& im = i == 0 ? gt : *imgs[i - 1];
+    for (int y = 0; y < ch; ++y)
+      for (int x = 0; x < cw; ++x) {
+        const size_t k = static_cast<size_t>(cy0 + y) * kOW + cx0 + x;
+        const float v = std::clamp((im.empty() ? 0.f : im[k] - lo) / std::max(hi - lo, 1e-6f), 0.f, 1.f);
+        const float e = std::clamp((im.empty() ? 0.f : std::fabs(im[k] - gt[k])) / contrast * 2.f, 0.f, 1.f);
+        const uint8_t g = static_cast<uint8_t>(std::pow(v, 1.f / 2.2f) * 255.f + 0.5f);
+        const uint8_t ge = static_cast<uint8_t>(255.f - e * 255.f);
+        for (int b = 0; b < S; ++b)
+          for (int a = 0; a < S; ++a) {
+            px[static_cast<size_t>(y * S + b) * W + i * (cw * S + gap) + x * S + a] = g;
+            px[static_cast<size_t>(ch * S + gap + y * S + b) * W + i * (cw * S + gap) + x * S + a] = ge;
+          }
+      }
+  }
+  WritePng(path, W, H, px);
+}
+
+// ---- reporting -------------------------------------------------------------------------------------------------------
+FILE* g_out = nullptr;
+void Out(const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  char b[4096];
+  vsnprintf(b, sizeof(b), fmt, ap);
+  va_end(ap);
+  fputs(b, stdout);
+  if (g_out) fputs(b, g_out), fflush(g_out);
+}
+double Avg(double s, long n) { return n ? s / n : 0.0; }
+void Row(const char* scene, const char* preset, const char* variant, const Metrics& m) {
+  if (m.failed) {
+    Out("| %s | %s | %s | FAILED 0x%08X |\n", scene, preset, variant, m.failCode);
+    return;
+  }
+  double t02 = 0, t37 = 0, e = 0;
+  long n02 = 0, n37 = 0;
+  for (int a = 0; a < 8; ++a) {
+    (a < 3 ? t02 : t37) += m.trail[a], (a < 3 ? n02 : n37) += m.trailN[a];
+    e += m.trail[a];
+  }
+  double f02 = 0;
+  long fn02 = 0;
+  for (int a = 0; a < 3; ++a) f02 += m.frac[a], fn02 += m.fracN[a];
+  Out("| %s | %s | %s | %.2f | %.2f | %.2f | %.1f | %.2f | %.2f | %.2f | %.2f | %.2f | %ld |", scene, preset, variant,
+      100.0 * Avg(m.trail[0], m.trailN[0]), 100.0 * Avg(t02, n02), 100.0 * Avg(t37, n37), m.frames ? e / m.frames : 0.0,
+      100.0 * Avg(f02, fn02), 100.0 * Avg(m.edge, m.edgeN), 100.0 * Avg(m.ring, m.ringN), 100.0 * Avg(m.stable, m.stableN),
+      100.0 * Avg(m.inside, m.insideN), m.artefacts);
+  if (m.flickN) Out(" flicker all %.3f %%, lines %.3f %%", 100.0 * Avg(m.flick, m.flickN), 100.0 * Avg(m.flickLine, m.flickLineN));
+  Out("\n");
+  Out("<!-- %s %s %s ages 0..7 (%% of contrast): %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f; strut fraction: %.3f %.3f %.3f %.3f -->\n", scene, preset,
+      variant, 100.0 * Avg(m.trail[0], m.trailN[0]), 100.0 * Avg(m.trail[1], m.trailN[1]), 100.0 * Avg(m.trail[2], m.trailN[2]),
+      100.0 * Avg(m.trail[3], m.trailN[3]), 100.0 * Avg(m.trail[4], m.trailN[4]), 100.0 * Avg(m.trail[5], m.trailN[5]),
+      100.0 * Avg(m.trail[6], m.trailN[6]), 100.0 * Avg(m.trail[7], m.trailN[7]), Avg(m.frac[0], m.fracN[0]), Avg(m.frac[1], m.fracN[1]),
+      Avg(m.frac[2], m.fracN[2]), Avg(m.frac[3], m.fracN[3]));
+}
+void Header() {
+  Out("| scene | preset | variant | trail age0 %% | trail age0-2 %% | trail age3-7 %% | ghost energy (contrast px/frame) | strut "
+      "fraction age0-2 %% | edge %% | ring %% | stable %% | occluder %% | artefact px |\n");
+  Out("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+}
+}  // namespace hh
+
+int wmain(int argc, wchar_t** argv) {
+  using namespace hh;
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc < 4) {
+    fprintf(stderr, "Usage: dlss_jitter_harness <_nvngx.dll> <DLSS directory> <out dir> [all|quick]\n");
+    return 2;
+  }
+  const std::wstring outDir = argv[3];
+  const std::wstring mode = argc > 4 ? argv[4] : L"all";
+  CreateDirectoryW(outDir.c_str(), nullptr);
+  auto narrow = [](const std::wstring& w) {
+    std::string s;
+    for (wchar_t c : w) s += static_cast<char>(c);
+    return s;
+  };
+  const std::string od = narrow(outDir);
+  _wfopen_s(&g_out, (outDir + L"\\results.md").c_str(), L"w");
+  _wfopen_s(&g_ngxLog, (outDir + L"\\ngx.log").c_str(), L"w");
+  _wfopen_s(&g_log, (outDir + L"\\module.log").c_str(), L"w");
+  IDXGIFactory6* fac = nullptr;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory6), reinterpret_cast<void**>(&fac)))) return 1;
+  for (UINT i = 0; fac->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1),
+                                                   reinterpret_cast<void**>(&g_adapter)) != DXGI_ERROR_NOT_FOUND; ++i) {
+    DXGI_ADAPTER_DESC1 d{};
+    g_adapter->GetDesc1(&d);
+    if (d.VendorId == 0x10DE && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+      wprintf(L"Hardware: %s\n", d.Description);
+      break;
+    }
+    dlssrig::Rel(g_adapter);
+  }
+  if (!g_adapter) {
+    fprintf(stderr, "FAIL: no NVIDIA adapter\n");
+    return 1;
+  }
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
+  if (FAILED(D3D11CreateDevice(g_adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_c))) {
+    fprintf(stderr, "FAIL: device\n");
+    return 1;
+  }
+  dlssrig::g_rig.dev = g_dev, dlssrig::g_rig.c = g_c;
+  g_ngx.core = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+  if (!g_ngx.core) {
+    fprintf(stderr, "FAIL: NGX core\n");
+    return 1;
+  }
+  g_ngx.init = reinterpret_cast<InitFn>(GetProcAddress(g_ngx.core, "NVSDK_NGX_D3D11_Init_Ext"));
+  g_ngx.alloc = reinterpret_cast<AllocFn>(GetProcAddress(g_ngx.core, "NVSDK_NGX_D3D11_AllocateParameters"));
+  g_ngx.destroy = reinterpret_cast<DestroyFn>(GetProcAddress(g_ngx.core, "NVSDK_NGX_D3D11_DestroyParameters"));
+  g_ngx.create = reinterpret_cast<CreateFn>(GetProcAddress(g_ngx.core, "NVSDK_NGX_D3D11_CreateFeature"));
+  g_ngx.eval = reinterpret_cast<EvalFn>(GetProcAddress(g_ngx.core, "NVSDK_NGX_D3D11_EvaluateFeature"));
+  g_ngx.release = reinterpret_cast<ReleaseFn>(GetProcAddress(g_ngx.core, "NVSDK_NGX_D3D11_ReleaseFeature"));
+  g_ngx.shutdown = reinterpret_cast<ShutdownFn>(GetProcAddress(g_ngx.core, "NVSDK_NGX_D3D11_Shutdown1"));
+  if (!g_ngx.init || !g_ngx.alloc || !g_ngx.create || !g_ngx.eval) {
+    fprintf(stderr, "FAIL: NGX exports\n");
+    return 1;
+  }
+  wchar_t temp[MAX_PATH]{};
+  GetTempPathW(MAX_PATH, temp);
+  const wchar_t* paths[]{argv[2]};
+  FeatureCommonInfo info{{paths, 1}, nullptr, {reinterpret_cast<void*>(&NgxLog), 2, false}};
+  bool inited = false;
+  for (unsigned long long app : {241534723ULL, 231313132ULL}) {
+    const unsigned r = g_ngx.init(app, temp, g_dev, 0x13U, &info);
+    printf("NVSDK_NGX_D3D11_Init app=%llu result=0x%08X\n", app, r);
+    if (Ok(r)) {
+      inited = true;
+      break;
+    }
+  }
+  if (!inited) {
+    fprintf(stderr, "FAIL: NGX init\n");
+    return 1;
+  }
+  if (!drep::Compile()) {
+    fprintf(stderr, "FAIL: repair shaders: %s\n", drep::g_why);
+    return 1;
+  }
+  drep::g_testHistoryGap = INT64_MAX;  // the harness reads every output back: no frame gap resets the ages
+  dmask::g_lmOn = false, dmask::g_emOn = false, dmask::g_lightOn = false;
+  const Scene scenes[] = {
+      {"dusk_strut", kStrut, 0.018f, 0.034f, 0.030f, 0.045f, 0.014f, 0.003f, 3.f, 4.5f, 600.f},
+      {"dusk_strut_alike", kStrut, 0.018f, 0.034f, 0.030f, 0.045f, 0.023f, 0.004f, 3.f, 4.5f, 600.f},
+      {"dusk_strut_fast", kStrut, 0.018f, 0.034f, 0.030f, 0.045f, 0.014f, 0.003f, 3.f, 6.f, 650.f},
+      {"day_strut", kStrut, 0.12f, 0.45f, 0.50f, 0.85f, 0.04f, 0.01f, 3.f, 4.5f, 600.f},
+      {"dusk_aircraft", kAircraft, 0.f, 0.f, 0.025f, 0.040f, 0.012f, 0.003f, 0.f, 6.f, 120.f},
+      {"static_lines", kLines, 0.12f, 0.45f, 0.50f, 0.85f, 0.04f, 0.f, 0.f, 0.f, 0.f},
+  };
+  struct PresetCase {
+    const char* name;
+    unsigned v;
+  };
+  const PresetCase presets[] = {{"E", 5}, {"K", 11}};
+  const bool quick = mode == L"quick";
+  Header();
+  for (const Scene& sc : scenes) {
+    if (quick && strcmp(sc.name, "dusk_strut") != 0) continue;
+    const auto t0 = GetTickCount64();
+    const SceneData d = Build(sc);
+    printf("scene %s built in %llu ms (contrast %.4f)\n", sc.name, static_cast<unsigned long long>(GetTickCount64() - t0), d.contrast);
+    // One set: plain DLSS, the repair as built, the repair reading the jitter with the other sign; the crop of the three
+    // at kCropFrame. exposure 0: the scene's.
+    auto runSet = [&](const PresetCase& pc, float exposure, const char* tag) -> bool {
+      char sn[96];
+      snprintf(sn, sizeof(sn), "%s%s", sc.name, tag);
+      Variant base{"dlss"}, rep{"dlss+repair (as built)"}, flip{"dlss+repair (repair jitter sign flipped)"};
+      rep.repair = true, flip.repair = flip.repairFlip = true;
+      for (Variant* v : {&base, &rep, &flip}) v->exposure = exposure;
+      const hh::Metrics mb = Run(sc, d, base, pc.v);
+      Row(sn, pc.name, base.name, mb);
+      if (mb.failed) return false;  // a preset this DLSS does not take
+      const hh::Metrics mr = Run(sc, d, rep, pc.v);
+      Row(sn, pc.name, rep.name, mr);
+      const hh::Metrics mf = Run(sc, d, flip, pc.v);
+      Row(sn, pc.name, flip.name, mf);
+      const std::string png = od + "\\crop_" + sn + "_" + pc.name + ".png";
+      if (sc.kind != kLines) {
+        // The crop around the occluder at kCropFrame (its centre at 62 % of the height).
+        const float cx = (sc.kind == kStrut ? sc.x0 - sc.vs * kCropFrame + 0.22f * (kH * 0.62f - kH * 0.5f) : sc.x0 + sc.vs * kCropFrame) * kR;
+        const int cw = 160, ch = 96;
+        const int cy = sc.kind == kStrut ? static_cast<int>(kOH * 0.62f) : static_cast<int>(kOH * 0.5f);
+        CropPng(png, {&mb.crop, &mr.crop, &mf.crop}, d.gt[kCropFrame], static_cast<int>(cx) - cw / 2, cy - ch / 2, cw, ch, d.contrast);
+      } else {
+        CropPng(png, {&mb.crop, &mr.crop, &mf.crop}, d.gt[kCropFrame], static_cast<int>(200 * kR) - 40, static_cast<int>(kOH * 0.6f), 160,
+                96, d.contrast);
+      }
+      return true;
+    };
+    for (const PresetCase& pc : presets) {
+      if (quick && pc.v != 5) continue;
+      if (!runSet(pc, 0.f, "")) continue;
+      const bool dusk = strcmp(sc.name, "dusk_strut") == 0, alike = strcmp(sc.name, "dusk_strut_alike") == 0;
+      if (dusk || alike || sc.kind == kAircraft) runSet(pc, 0.1f, " (exposure 0.1)");
+      if (dusk) runSet(pc, 8.f, " (exposure 8)");
+      if (sc.kind == kLines) {  // DLSS's own convention: plain DLSS fed the opposite sign
+        Variant pos{"dlss (jitter sign +1)"};
+        pos.jitterSign = 1.f;
+        Row(sc.name, pc.name, pos.name, Run(sc, d, pos, pc.v));
+      }
+    }
+  }
+  Out("\nPASS: harness finished\n");
+  if (g_out) fclose(g_out);
+  fflush(nullptr);
+  _exit(0);  // (no NGX shutdown or static teardown: the module's globals assume a DCS process)
+}
