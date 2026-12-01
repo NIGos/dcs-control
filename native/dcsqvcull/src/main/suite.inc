@@ -224,7 +224,7 @@ DWORD WINAPI SuiteThread(void*) {
   InstallDiagnostics();
   g_benchRunningFlag = true;
   g_benchAbort = false;
-  if (g_stop.load()) g_benchAbort = true;  // payload stopping (StopWorkerThreads sets g_stop first)
+  if (g_stop.load() || g_collectMissing.load()) g_benchAbort = true;  // payload stopping (StopWorkerThreads sets g_stop first)
   StartReportCapture();
   SYSTEMTIME st;
   GetLocalTime(&st);
@@ -648,13 +648,13 @@ DWORD WINAPI SuiteThread(void*) {
       shadowbatch::g_on = true;
       Sleep(3000);
       shadowbatch::g_verify = false;
-      shadowbatch::g_on = was;
+      shadowbatch::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
       Sleep(100);
       shadowbatch::LogCounters("verify");
       shadowbatch::ResetCounters();
       shadowbatch::g_on = true;
       Sleep(2000);
-      shadowbatch::g_on = was;
+      shadowbatch::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
       Sleep(100);
       shadowbatch::LogCounters("2 s batched");
     }
@@ -691,7 +691,7 @@ DWORD WINAPI SuiteThread(void*) {
       uint64_t f0 = g_quadFrame.load();
       directupload::g_on = true;
       Sleep(3000);
-      directupload::g_on = was;
+      directupload::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
       directupload::StopVerify();
       Sleep(100);
       directupload::LogCounters("verify", static_cast<double>(g_quadFrame.load() - f0));
@@ -701,7 +701,7 @@ DWORD WINAPI SuiteThread(void*) {
         f0 = g_quadFrame.load();
         directupload::g_on = true;
         Sleep(2000);
-        directupload::g_on = was;
+        directupload::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
         Sleep(100);
         directupload::LogCounters("2 s direct", static_cast<double>(g_quadFrame.load() - f0));
       }
@@ -916,7 +916,7 @@ DWORD WINAPI SuiteThread(void*) {
       gbbatch::g_on = true;
       Sleep(6000);
       gbbatch::g_verify = false;
-      gbbatch::g_on = was;
+      gbbatch::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
       Sleep(200);
       gbbatch::LogCounters("verify");
       gbverify::LogCounters();
@@ -924,7 +924,7 @@ DWORD WINAPI SuiteThread(void*) {
         gbbatch::ResetCounters();
         gbbatch::g_on = true;
         Sleep(2000);
-        gbbatch::g_on = was;
+        gbbatch::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
         Sleep(100);
         gbbatch::LogCounters("2 s batched");
       }

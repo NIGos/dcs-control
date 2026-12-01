@@ -312,7 +312,7 @@ bool RunBenchmark(int mode, bool beeps) {
   // R77: the kill switch (Alt+Shift+F11) as the user left it: mode 11 switches it per block and used to end with
   // everything ON, so a user who had switched the engine OFF found it ON and their next toggle turned it OFF.
   const bool engineWasOff = g_engineOff.load();
-  g_benchAbort = false;
+  g_benchAbort = g_stop.load() || g_collectMissing.load();  // a fault latch (worker died) stays an abort
   if (mode >= 2) {
     g_enabled = restoreOn;
     Log(mode == 2   ? "bench: mode shader time cache, OFF = real timer per draw, ON = cached"
