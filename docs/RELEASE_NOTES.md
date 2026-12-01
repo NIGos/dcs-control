@@ -27,7 +27,7 @@
 - **Crash at start** when a DCS setting or the name of an OpenXR add-on contained a `%`.
 - **Frame generation 2X/3X** no longer switches by itself when `ofxr_bridge.ini` is briefly held by another program, such as a virus scanner.
 - **Engine module:**
-  - When it cannot hook DCS, only the CPU optimizations switch off. Pupil shift, Depth boost, colour, 3D audio and live changes keep working. An error inside the module switches it off for the flight instead of risking DCS.
+  - When it cannot hook DCS, only the engine optimizations switch off. Pupil shift, Depth boost, colour, 3D audio and live changes keep working. An error inside the module switches it off for the flight instead of risking DCS.
   - DCS's own thread limit for preparing the scene comes back when the optimizations stop.
   - Its performance line no longer takes a snapshot of every process on the PC (a possible stutter source, #34).
   - The GPU readings come from the card DCS renders on, on PCs with more than one graphics adapter.

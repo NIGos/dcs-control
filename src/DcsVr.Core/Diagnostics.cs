@@ -82,10 +82,17 @@ public static partial class Diagnostics
         if (stopped is not null)
         {
             var result = stopped.Groups["result"].Success ? stopped.Groups["result"].Value.ToUpperInvariant().Replace("0X", "0x") : null;
+            // Cheeky's latch closes after 30 failures in a row (also after good frames) or at once on a lost device.
+            var deviceLost = result is "0x887A0005" or "0x887A0006" or "0x887A0007" or "0x887A0020";
             var explanation = result == WrongRuntimeResult
                 ? $"NVIDIA's runtime answered {result} to every frame. " + WrongRuntimeHint
-                : $"NVIDIA's runtime answered {result ?? "an error"} to {stopped.Groups["count"].Value} frames in a row, so DLSS 5 stopped and DCS's own DLSS image was shown. Send the diagnostic package.";
-            return new("failed", "DLSS 5 failed: NVIDIA's runtime rejected every frame.", explanation, "dlss-nr-stopped", accepted, rejected, dlssSize, focusSize, version,
+                : deviceLost
+                    ? $"The graphics driver stopped responding ({result}), so DLSS 5 stopped for the session and DCS's own DLSS image was shown. Send the diagnostic package."
+                    : $"NVIDIA's runtime answered {result ?? "an error"} to {stopped.Groups["count"].Value} frames in a row, so DLSS 5 stopped and DCS's own DLSS image was shown. Send the diagnostic package.";
+            var headline = result == WrongRuntimeResult
+                ? "DLSS 5 failed: NVIDIA's runtime rejected every frame."
+                : deviceLost ? "DLSS 5 stopped: the graphics driver stopped responding." : "DLSS 5 stopped: NVIDIA's runtime kept failing.";
+            return new("failed", headline, explanation, "dlss-nr-stopped", accepted, rejected, dlssSize, focusSize, version,
                 [stoppedLine!, .. evidence.Take(11)]);
         }
         if (accepted > 0)
