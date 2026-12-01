@@ -151,9 +151,10 @@ set_tests_properties(DcsQvCullLoaderTests PROPERTIES PASS_REGULAR_EXPRESSION "(^
 
 # The DLSS edge repair on real DLSS (the jitter sign: src/dlss_repair.h AfterParams): an NVIDIA GPU
 # (the driver's NGX core, DCS's nvngx_dlss.dll) around the module's own After code on synthetic sequences with a ground
-# truth. Built, never run by ctest (it needs the GPU and DCS's DLSS directory):
+# truth. Not part of the default build nor run by ctest (it needs the GPU and DCS's DLSS directory): build it with
+# cmake --build <build> --target DcsQvCullDlssJitterHarness, then run
 # <build>/test/dlss_jitter_harness.exe <_nvngx.dll> <DLSS directory> <out dir> [all|quick].
-add_executable(DcsQvCullDlssJitterHarness test/dlss_jitter_harness.cpp src/d3d_vtbl.c test/audio_fake_core.cpp test/audio_rt_alloc.cpp)
+add_executable(DcsQvCullDlssJitterHarness EXCLUDE_FROM_ALL test/dlss_jitter_harness.cpp src/d3d_vtbl.c test/audio_fake_core.cpp test/audio_rt_alloc.cpp)
 target_compile_options(DcsQvCullDlssJitterHarness PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
 target_compile_definitions(DcsQvCullDlssJitterHarness PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
 target_include_directories(DcsQvCullDlssJitterHarness PRIVATE ${DCSQV_BINAURAL_INCLUDE})
