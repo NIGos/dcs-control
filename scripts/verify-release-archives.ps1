@@ -64,10 +64,11 @@ function Assert-Clean([string]$name, [byte[]]$bytes, [string]$entryName) {
     $texts = @($text); if ([Array]::IndexOf($bytes, [byte]0) -ge 0) { $texts += [Text.Encoding]::Unicode.GetString($bytes) }
     if (-not $entryName) { $entryName = $name }
     # Upstream trees in the sources ZIP are third parties' published sources: their authors' e-mail addresses are theirs
-    # to publish. Every other pattern still applies there.
+    # to publish. Every address pattern (the shared 'email' and any local one whose regex matches an '@', such as a
+    # generic gmail pattern) is skipped there; every other pattern still applies.
     $upstream = $entryName.StartsWith('upstream/', [StringComparison]::OrdinalIgnoreCase)
     foreach ($patternName in $personalRegexes.Keys) {
-        if ($upstream -and $patternName -eq 'email') { continue }
+        if ($upstream -and ($patternName -eq 'email' -or $personalRegexes[$patternName].ToString().Contains('@'))) { continue }
         if (Test-PersonalAllowed $patternName $entryName) { continue }
         foreach ($candidate in $texts) { if ($personalRegexes[$patternName].IsMatch($candidate)) { throw "$name holds personal data ($patternName, scripts/personal-data-patterns.ps1). Remove it, or allow a false positive in scripts/personal-data-allow.txt." } }
     }
