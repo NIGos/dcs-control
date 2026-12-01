@@ -154,8 +154,7 @@ inline bool FrontScaled(float zs, float zrefs, float ratio) { return zs > zrefs 
 // drops out of the jittered depth in some phases (nothing nearer beside it now) or moves with the world (a still head, a
 // pure turn) uncovers nothing. A previous position outside the view (the screen edge, Quad Views' focus border) has
 // no history (no age, nothing uncovered); the count of uncovered texels (u1) tells the blend and the next frame a cut.
-// The pass also writes this frame's depth copy (u2: the copy pass folded in; it reads DCS's
-// depth, t0) and the tiles (u3,).
+// The pass also writes this frame's depth copy (u2; it reads DCS's depth, t0) and the 8x8 tile marks (u3).
 inline const char kAgeShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_DEPTH_STORE DREP_SHARED R"(
 Texture2D<float> gDepth : register(t0);     // DCS's depth (DLSS's Depth input, at gDepthBase)
 Texture2D<float> gPrevMask : register(t1);  // the previous frame's dz
@@ -855,7 +854,7 @@ struct ViewState {
   ID3D11Buffer* cut[2] = {};
   ID3D11ShaderResourceView* cutSrv[2] = {};
   ID3D11UnorderedAccessView* cutUav[2] = {};
-  // The age pass's 8x8 tiles (R8_UINT, TileCount of the render size:).
+  // The age pass's 8x8 tile marks (R8_UINT, TileCount of the render size).
   ID3D11Texture2D* tiles = nullptr;
   ID3D11ShaderResourceView* tilesSrv = nullptr;
   ID3D11UnorderedAccessView* tilesUav = nullptr;
@@ -895,7 +894,8 @@ struct ViewState {
 inline std::atomic<bool> g_on{false};
 inline std::atomic<bool> g_injOn{false};
 // The passes' tunings ([DLSS] keys, dlss_keys.h) as one snapshot: the worker stores them together (dlssv::Tick), an
-// evaluation loads them together (After, Before, EvalHook), so it never mixes two ticks' values. A sequence lock over
+// load is consistent (no mix of two ticks' values within one load; After, Before and EvalHook each load once, and the
+// values only change on an ini edit). A sequence lock over
 // atomic fields: one writer (the worker; the tests on their own thread), readers retry while a store is in progress
 // (eight ints, about once a second). Race-free in the C++ memory model: every field is an atomic, the sequence orders.
 struct Tuning {
@@ -924,7 +924,10 @@ class TuningBox {
     int v[kN];
     for (;;) {
       const uint32_t s0 = seq_.load(std::memory_order_acquire);
-      if (s0 & 1u) continue;
+      if (s0 & 1u) {
+        YieldProcessor();
+        continue;
+      }
       for (int i = 0; i < kN; ++i) v[i] = f_[i].load(std::memory_order_relaxed);
       std::atomic_thread_fence(std::memory_order_acquire);
       if (seq_.load(std::memory_order_relaxed) == s0) break;
