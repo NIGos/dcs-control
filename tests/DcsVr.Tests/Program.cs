@@ -2611,6 +2611,14 @@ Test("Diagnostics and Last flight report DLSS 5 stopped by NVIDIA's runtime, wit
     // Another result: still failed, without the wrong-runtime hint.
     var other = Diagnostics.DiagnoseDlssFocus([start, init, accepted, stopped.Replace("0xBAD00005", "0xBAD00002")]);
     Require(other.State == "failed" && other.Explanation!.Contains("0xBAD00002") && !other.Explanation.Contains("probably not"), other.Explanation ?? "");
+    Require(other.Summary == "DLSS 5 stopped: NVIDIA's runtime kept failing.", other.Summary);
+    // A lost device, from the result or from the device-removed reason: the driver, not the runtime file.
+    foreach (var lost in new[] { stopped.Replace("30 consecutive", "1 consecutive").Replace("0xBAD00005", "0x887A0005"),
+                                 stopped.Replace("30 consecutive", "1 consecutive").Replace("0xBAD00005", "0xBAD00007").Replace("deviceRemovedReason=0x00000000", "deviceRemovedReason=0x887A0006") })
+    {
+        var gone = Diagnostics.DiagnoseDlssFocus([start, init, accepted, lost]);
+        Require(gone.State == "failed" && gone.Summary == "DLSS 5 stopped: the graphics driver stopped responding." && gone.Explanation!.Contains("0x887A000") && !gone.Explanation.Contains("probably not"), gone.Summary + " | " + gone.Explanation);
+    }
     // A stop in an earlier session does not count for the last one.
     Require(Diagnostics.DiagnoseDlssFocus([start, stopped, start, init, accepted]).State == "applied");
     var flight = LastFlight.ParseCheeky([start, init, failed, stopped], []);

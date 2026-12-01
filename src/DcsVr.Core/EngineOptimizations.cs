@@ -122,8 +122,8 @@ public static class EngineOptimizations
         var timerAvailable = Has("timer cache: dx11backend!ED_get_time redirected");
         var lastStats = lines.LastOrDefault(l => l.Contains("stats: ", StringComparison.Ordinal));
         var timerActive = lastStats?.Contains("timer=cache", StringComparison.Ordinal) == true;
-        // boost=off: the in-flight switch has the optimizations off (until it is pressed again or the ini changes).
-        var switchedOff = lastStats?.Contains("boost=off", StringComparison.Ordinal) == true;
+        // engine=off: the in-flight switch has the optimizations off (until it is pressed again or the ini changes); boost= is partition boost.
+        var switchedOff = lastStats?.Contains(" engine=off", StringComparison.Ordinal) == true;
         var scene = Has("scene: DCSScene at");
         // Developer mode: the loader names a payload other than the installed one; the module names the settings it reads.
         var source = lines.LastOrDefault(l => l.Contains("loader: payload source ", StringComparison.Ordinal));

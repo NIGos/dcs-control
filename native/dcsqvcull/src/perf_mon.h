@@ -517,7 +517,7 @@ std::string FeatureText() {
     if (!f.configured) {
       st = "off";
       why = "ini";
-    } else if (f.latched) {
+    } else if (f.latched || g_collectMissing.load()) {  // latched for the session (also the whole engine: collect hook missing, worker died)
       st = "latched";
     } else if (g_engineOff.load()) {
       st = "off";

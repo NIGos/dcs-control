@@ -32,7 +32,7 @@ public static partial class Diagnostics
     [GeneratedRegex(@"focusL=\(-?\d+,-?\d+ (?<size>\d+x\d+)")] private static partial Regex FocusSizeRegex();
     /// <summary>Cheeky gave up on DLSS-NR for the session: "DLSS-NR stopped for this session after 30 consecutive failed
     /// evaluations view=… result=0xBAD00005 …; the game's DLSS image is used without DLSS 5".</summary>
-    [GeneratedRegex(@"DLSS-NR stopped for this session after (?<count>\d+) consecutive failed evaluations(?:.*?result=(?<result>0x[0-9A-Fa-f]+))?")] private static partial Regex NeuralStoppedRegex();
+    [GeneratedRegex(@"DLSS-NR stopped for this session after (?<count>\d+) consecutive failed evaluations(?:.*?result=(?<result>0x[0-9A-Fa-f]+))?(?:.*?deviceRemovedReason=(?<removed>0x[0-9A-Fa-f]+))?")] private static partial Regex NeuralStoppedRegex();
     /// <summary>NVIDIA's result when the loaded nvngx_dlssnr.dll created the feature but cannot evaluate it: in GitHub #56
     /// the file was nvngx_dlss.dll (Super Resolution) renamed.</summary>
     internal const string WrongRuntimeResult = "0xBAD00005";
@@ -83,11 +83,14 @@ public static partial class Diagnostics
         {
             var result = stopped.Groups["result"].Success ? stopped.Groups["result"].Value.ToUpperInvariant().Replace("0X", "0x") : null;
             // Cheeky's latch closes after 30 failures in a row (also after good frames) or at once on a lost device.
-            var deviceLost = result is "0x887A0005" or "0x887A0006" or "0x887A0007" or "0x887A0020";
+            var removed = stopped.Groups["removed"].Success ? stopped.Groups["removed"].Value.ToUpperInvariant().Replace("0X", "0x") : null;
+            static bool Lost(string? code) => code is "0x887A0005" or "0x887A0006" or "0x887A0007" or "0x887A0020";
+            var deviceLost = Lost(result) || Lost(removed);
+            var lostCode = Lost(removed) ? removed : result;
             var explanation = result == WrongRuntimeResult
                 ? $"NVIDIA's runtime answered {result} to every frame. " + WrongRuntimeHint
                 : deviceLost
-                    ? $"The graphics driver stopped responding ({result}), so DLSS 5 stopped for the session and DCS's own DLSS image was shown. Send the diagnostic package."
+                    ? $"The graphics driver stopped responding ({lostCode}), so DLSS 5 stopped for the session and DCS's own DLSS image was shown. Send the diagnostic package."
                     : $"NVIDIA's runtime answered {result ?? "an error"} to {stopped.Groups["count"].Value} frames in a row, so DLSS 5 stopped and DCS's own DLSS image was shown. Send the diagnostic package.";
             var headline = result == WrongRuntimeResult
                 ? "DLSS 5 failed: NVIDIA's runtime rejected every frame."
