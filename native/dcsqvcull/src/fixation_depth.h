@@ -5546,6 +5546,9 @@ void LightMaskDraw(int kind, UINT count) {
 struct LmSaved {
   ID3D11RenderTargetView* rtv[8] = {};
   ID3D11DepthStencilView* dsv = nullptr;
+  // DCS's output-merger UAVs (OMSetRenderTargetsAndUnorderedAccessViews): the replay's own bind unbinds them, so they
+  // are put back with the targets (a plain OMSetRenderTargets restore dropped them: dlss_validate_test.h).
+  ID3D11UnorderedAccessView* uav[8] = {};  // slots 0..7 (D3D11_PS_CS_UAV_REGISTER_COUNT)
   ID3D11BlendState* bs = nullptr;
   float bf[4] = {};
   UINT bm = 0;
@@ -5560,11 +5563,14 @@ void LightSavedDrop() {
   LmSaved& sv = g_lmSaved;
   for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
   if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
+  for (auto*& u : sv.uav) if (u) u->Release(), u = nullptr;
   if (sv.bs) sv.bs->Release(), sv.bs = nullptr;
   if (sv.ps) sv.ps->Release(), sv.ps = nullptr;
   for (UINT i = 0; i < sv.nInst && i < 256; ++i) if (sv.inst[i]) sv.inst[i]->Release(), sv.inst[i] = nullptr;
   sv.nInst = 0;
 }
+// DCS's output-merger UAVs, kept with its targets for LightReplayEnd (every slot null when none, the usual case).
+void LightSaveUavs(ID3D11DeviceContext* c, LmSaved& sv) { c->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 8, sv.uav); }
 // The second replay of an alpha effect: the same mask, blue only, the effect's own depth (MAX). DCS's targets, blend
 // and PS are saved as for the first; LightReplayEnd puts them back.
 bool LightReplayFxDepthBegin() {
@@ -5574,6 +5580,7 @@ bool LightReplayFxDepthBegin() {
   LmSaved& sv = g_lmSaved;
   sv = LmSaved{};
   s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
+  LightSaveUavs(s.ctx, sv);
   s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
   s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
   ID3D11RenderTargetView* mine = g_pmRtv[v];
@@ -5743,6 +5750,7 @@ bool LightReplayBegin() {
     if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
     return false;
   }
+  LightSaveUavs(s.ctx, sv);
   s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
   s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
   if (g_lmKind == ::dmask::kRkGlass) {
@@ -5776,11 +5784,21 @@ void LightReplayEnd() {
   LmSaved& sv = g_lmSaved;
   UINT n = 0;
   for (UINT i = 0; i < 8; ++i) if (sv.rtv[i]) n = i + 1;
-  g_omOrig(s.ctx, n, sv.rtv, sv.dsv);
+  UINT u0 = 8, u1 = 0;  // DCS's UAV slots [u0, u1) (none: the plain targets restore)
+  for (UINT i = 0; i < 8; ++i)
+    if (sv.uav[i]) u0 = u0 < i ? u0 : i, u1 = i + 1;
+  if (u1) {
+    const UINT keep[8] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};  // append / consume counters left as they are
+    if (g_omUavOrig) g_omUavOrig(s.ctx, n, sv.rtv, sv.dsv, u0, u1 - u0, sv.uav + u0, keep);
+    else s.ctx->OMSetRenderTargetsAndUnorderedAccessViews(n, sv.rtv, sv.dsv, u0, u1 - u0, sv.uav + u0, keep);
+  } else {
+    g_omOrig(s.ctx, n, sv.rtv, sv.dsv);
+  }
   s.ctx->OMSetBlendState(sv.bs, sv.bf, sv.bm);
   s.ctx->PSSetShader(sv.ps, sv.nInst ? sv.inst : nullptr, sv.nInst);
   for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
   if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
+  for (auto*& u : sv.uav) if (u) u->Release(), u = nullptr;
   if (sv.bs) sv.bs->Release(), sv.bs = nullptr;
   if (sv.ps) sv.ps->Release(), sv.ps = nullptr;
   for (UINT i = 0; i < sv.nInst && i < 256; ++i) if (sv.inst[i]) sv.inst[i]->Release(), sv.inst[i] = nullptr;

@@ -1934,11 +1934,7 @@ inline void LogInputs(const NgxParam* p) {
 
 int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
   g_inFlight.fetch_add(1, std::memory_order_seq_cst);
-  {  // DCS evaluates DLSS: the masks are worth drawing (Tick)
-    LARGE_INTEGER q;
-    QueryPerformanceCounter(&q);
-    drep::g_lastEvalQpc.store(q.QuadPart, std::memory_order_relaxed);
-  }
+  drep::g_lastEvalQpc.store(drep::NowQpc(), std::memory_order_relaxed);  // DCS evaluates DLSS: the masks are worth drawing (Tick)
   if (GuardAny()) {  // R132 guard after: a handle we released never reaches NGX
     bool hit = false;
     __try {
@@ -2741,11 +2737,10 @@ inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) 
   const bool lmWanted = d.lmWanted;
   bool evalRecent = false;
   {
-    LARGE_INTEGER q, f;
-    QueryPerformanceCounter(&q);
+    LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     const int64_t last = life::drep::g_lastEvalQpc.load(std::memory_order_relaxed);
-    evalRecent = last != 0 && q.QuadPart - last < 2 * f.QuadPart;
+    evalRecent = last != 0 && life::drep::NowQpc() - last < 2 * f.QuadPart;
   }
   {
     static int lastIdle = -1;  // -1: masks not wanted
