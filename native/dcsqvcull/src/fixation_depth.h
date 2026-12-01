@@ -1793,6 +1793,8 @@ extern bool g_lmReplay;  // [DLSS] EdgeRepairLightMask (below)
 extern bool g_lmArmOwn;
 bool LightReplayBeginSeh();
 void LightReplayEndSeh();
+int64_t LightCostStart();                  // [DLSS] Instrument: the replay's CPU time (0: not timed)
+void LightCostAdd(int64_t t0, bool replay);
 #define FD_DRAW_BODY(KIND, FN, COUNT, INST, ...)                      \
   HookBusy busy;                                                       \
   ckipd::CostScopeIf cost(ckipd::kCostDraw, ckipd::g_on.load(std::memory_order_relaxed)); \
@@ -1801,9 +1803,13 @@ void LightReplayEndSeh();
   if (c == g_s.ctx && ckipd::t_cls == ckipd::kClsOvl) OvlDrawSeh(c);  \
   const int act = ours ? DrawPreSeh(KIND, COUNT, INST) : 0;            \
   reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                    \
-  if (ours && g_lmReplay && LightReplayBeginSeh()) {                   \
-    reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                  \
-    LightReplayEndSeh();                                               \
+  if (ours && g_lmReplay) {                                            \
+    const int64_t lmT0 = LightCostStart();                             \
+    if (LightReplayBeginSeh()) {                                       \
+      reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                \
+      LightReplayEndSeh();                                             \
+    }                                                                  \
+    LightCostAdd(lmT0, true);                                          \
   }                                                                    \
   g_lmReplay = false;                                                  \
   if (ours) DrawPostSeh(act);
@@ -5232,6 +5238,36 @@ bool EnsureMaskTarget(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture
   ctx->ClearRenderTargetView(rtv, c);
   return true;
 }
+// The replays' colour target (cost round 2026-12-01): DCS's RTV 0, its texture's description and the viewport origin,
+// resolved at a pass's first replay and kept to the pass's end (LightTargetDrop at its boundaries). The RTV is held
+// so its address cannot come back as another target inside the pass; res is identity only (the RTV keeps it).
+struct LmTarget {
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11Resource* res = nullptr;
+  D3D11_TEXTURE2D_DESC td{};
+  bool tex2d = false;
+  uint32_t vx = 0, vy = 0;
+};
+LmTarget g_lmTarget;
+void LightTargetDrop() {
+  if (g_lmTarget.rtv) g_lmTarget.rtv->Release();
+  g_lmTarget = LmTarget{};
+}
+// [DLSS] Instrument: the replays' CPU time on the render thread (dlss_masks.h ReplayCost), per pass kind.
+int64_t LightCostStart() {
+  if (!::dmask::g_instr.load(std::memory_order_relaxed)) return 0;
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  return q.QuadPart;
+}
+void LightCostAdd(int64_t t0, bool replay) {
+  if (!t0) return;
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  ::dmask::ReplayCost& r = ::dmask::g_rc[::dmask::ReplayPassIndex(g_lmDecal, g_lmCockpit)];
+  (replay ? r.replays : r.seen).fetch_add(1, std::memory_order_relaxed);
+  (replay ? r.replayTicks : r.seenTicks).fetch_add(static_cast<uint64_t>(q.QuadPart - t0), std::memory_order_relaxed);
+}
 uint64_t g_lmFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};
 ID3D11Texture2D* g_lmTex[4] = {};
 ID3D11RenderTargetView* g_lmRtv[4] = {};
@@ -5274,6 +5310,7 @@ void LightMaskBoundary(void* pass, bool begin, int k) {
   const bool transparent = strcmp(n, "TransparentPass") == 0 || strcmp(n, "TransparentDecalPass") == 0 ||
                            (cockpit && (::dmask::g_glThr.load(std::memory_order_relaxed) > 0 || g_lmPass));
   if (!transparent) return;
+  LightTargetDrop();  // the replays' cached target lives within one pass
   if (begin) g_lmDecal = strcmp(n, "TransparentDecalPass") == 0, g_lmCockpit = cockpit;
   if (!begin) {
     if (g_lmPass) {
@@ -5315,6 +5352,8 @@ void LightMaskBoundary(void* pass, bool begin, int k) {
   }
   g_lmPass = true;
   g_lmView = v;
+  if (::dmask::g_instr.load(std::memory_order_relaxed))
+    ::dmask::g_rc[::dmask::ReplayPassIndex(g_lmDecal, g_lmCockpit)].passes.fetch_add(1, std::memory_order_relaxed);
 }
 // DrawPre, in such a pass: is this draw an emitter (additive blend RT0), or, with [DLSS] EdgeRepairParticles, an alpha
 // effect (premultiplied ONE / SRC_ALPHA: DCS's vapour and smoke particles and wingtip contrails, Bazar\shaders\
@@ -5444,13 +5483,27 @@ bool LightReplayBegin() {
     if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
     return false;
   }
-  ID3D11Resource* res = nullptr;
-  sv.rtv[0]->GetResource(&res);
-  D3D11_TEXTURE2D_DESC td{};
-  D3D11_RESOURCE_DIMENSION dim{};
-  if (res) res->GetType(&dim);
-  if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) static_cast<ID3D11Texture2D*>(res)->GetDesc(&td);
-  bool ok = dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D && td.SampleDesc.Count == 1;
+  LmTarget& tg = g_lmTarget;
+  if (tg.rtv != sv.rtv[0]) {  // the pass's first replay (or DCS bound another target): resolved once, kept
+    LightTargetDrop();
+    ID3D11Resource* r = nullptr;
+    sv.rtv[0]->GetResource(&r);
+    D3D11_RESOURCE_DIMENSION dim{};
+    if (r) r->GetType(&dim);
+    tg.tex2d = dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D;
+    if (tg.tex2d) static_cast<ID3D11Texture2D*>(r)->GetDesc(&tg.td);
+    tg.res = r;
+    if (r) r->Release();  // identity only: the held RTV keeps the texture
+    D3D11_VIEWPORT vp{};
+    UINT nvp = 1;
+    s.ctx->RSGetViewports(&nvp, &vp);
+    tg.vx = nvp ? static_cast<uint32_t>(vp.TopLeftX) : 0, tg.vy = nvp ? static_cast<uint32_t>(vp.TopLeftY) : 0;
+    tg.rtv = sv.rtv[0];
+    tg.rtv->AddRef();
+  }
+  ID3D11Resource* const res = tg.res;
+  const D3D11_TEXTURE2D_DESC td = tg.td;
+  bool ok = tg.tex2d && td.SampleDesc.Count == 1;
   // The emitter mask's pixel shader: the worker compiles it with the repair's shaders, before the masks can turn on
   // (not there yet: no replay this draw, nothing broken).
   if (ok && !g_lmPs && !::dmask::g_lmPsReady.load(std::memory_order_acquire)) ok = false;
@@ -5486,10 +5539,7 @@ bool LightReplayBegin() {
     if (ok) {
       lm.color = res;
       lm.srv = g_lmSrv[v];
-      D3D11_VIEWPORT vp{};
-      UINT nvp = 1;
-      s.ctx->RSGetViewports(&nvp, &vp);
-      lm.vx = nvp ? static_cast<uint32_t>(vp.TopLeftX) : 0, lm.vy = nvp ? static_cast<uint32_t>(vp.TopLeftY) : 0;
+      lm.vx = tg.vx, lm.vy = tg.vy;
     }
     // [DLSS] EdgeRepairParticles: the transmittance mask, same size (created at the view's first alpha effect).
     if (ok && g_lmKind >= 2) {
@@ -5530,7 +5580,6 @@ bool LightReplayBegin() {
       lm.gsrv = ok ? g_gmSrv[v] : nullptr;
     }
   }
-  if (res) res->Release();
   if (!ok) {
     for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
     if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
@@ -5815,7 +5864,11 @@ int DrawPre(int kind, UINT count, UINT inst) {
   if (g_tpView >= 0) ToneProbeDraw(vp);
   if (g_stTmView >= 0) SymTraceToneDraw(vp);  // R94: before the colour pass's pixel shader swap below
   if (g_etrPass) EffectsTraceDraw(kind, count, inst, rtv, vp);  // fg-ghosting effects trace
-  if (g_lmPass) LightMaskDraw(kind, count);  // [DLSS] EdgeRepairLightMask: an emitter is drawn again into the mask after it
+  if (g_lmPass) {  // [DLSS] EdgeRepairLightMask: an emitter is drawn again into the mask after it
+    const int64_t lmT0 = LightCostStart();
+    LightMaskDraw(kind, count);
+    LightCostAdd(lmT0, false);
+  }
   if (g_spView >= 0) SwapProbeDraw(vp);
   if (g_fgView >= 0) FgDraw(vp);  // R71: CockpitFgDump
   if (g_cpLearnView >= 0) ColorLearnDraw();  // R42: the view's image size (CopyToHMDPass source)
@@ -6903,6 +6956,7 @@ void OnBoundaryInner(void* pass, bool begin) {
         g_lmView = -1;
         g_lmReplay = false;
         LightMaskDisarm();
+        LightTargetDrop();
       }
       if (g_etrPass || g_etrArmOwn) {  // the effects trace: the same
         EffectsTraceCloseClass();
@@ -7336,6 +7390,8 @@ void Uninstall(bool keepExports = true) {
   g_lmView = -1;
   g_lmCockpit = g_lmDecal = false;
   for (auto& fr : g_lmFrame) fr = ~0ull;
+  if (drained) LightTargetDrop();  // the replays' held colour target (not drained: left, as the masks below)
+  else g_lmTarget = LmTarget{};
   EffectsTraceCloseClass();  // the effects trace: its open class's target reference
   g_etrPass = false;
   if (!drained) {  // the light / alpha / glass masks, their views, blend states and pixel shader kept (see above)

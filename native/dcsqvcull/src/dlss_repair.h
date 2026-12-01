@@ -66,9 +66,25 @@ inline const Sizes* FindSizes(const void* h) {
   "  int2 gDepthBase; float gZRatio; float gLightRatio;\n"                                                    \
   "  float gInjRatio; uint gReach; uint gPartThr; uint gGlassThr;\n"                                          \
   "};\n"
-// Depth source: t0 / t1 hold this frame's / the previous frame's depth as reversed Z (bigger = nearer). A texel is in
-// front of the reference when it is nearer by the ratio (an object, a strut, the aircraft in F2).
-#define DREP_DEPTH_FRONT "#define FRONT(z, zref) ((z) > (zref) * gZRatio + 1e-7)\n"
+// Depth source: the view's depth copies (dz) hold the reversed Z (bigger = nearer) times 2^15, in R16_FLOAT (cost
+// round 2026-12-01: half the bytes of R32). A texel is in front of the reference when it is nearer by the ratio (an
+// object, a strut, the aircraft in F2): z > zref * gZRatio + 1e-7, the same test on the scaled values (a power of two
+// scales every term exactly). Why scaled: plain R16F reversed Z puts far terrain in the half's denormals (z ~ 1e-6:
+// steps of 6 %); times 2^15 everything from 2e-9 up is a normal half (z <= 1 stays below 65504), each value within
+// 2^-11 (0.05 %) of the R32 one, so the test can differ from R32 only where z lies within ~0.1 % of
+// zref * gZRatio + 1e-7 (gZRatio >= 1.05); checked in dlss_cost_test.h. Depths below 1e-7 are never in front.
+#define DREP_DEPTH_FRONT "#define FRONT(z, zref) ((z) > (zref) * gZRatio + 1e-7 * 32768.0)\n"
+// DCS's depth (DLSS's Depth input, its subrect) as stored in dz: reversed Z (flag 8: not inverted, so 1 - z), times
+// 2^15, rounded to half (so the age pass compares exactly what the next frame and the blend read back).
+#define DREP_DEPTH_STORE                                                                                       \
+  "float DepthStored(float z) { return f16tof32(f32tof16(((gFlags & 8u) ? 1.0 - z : z) * 32768.0)); }\n"
+// Tile cull (cost round 2026-12-01): the age pass marks each 8x8 tile of the view (a group is a tile) with bit 1 when
+// a texel's age is below max(gFlatFrames, gFrames) (Repair() gives up on footprints whose youngest age is not) and bit
+// 2 when a texel's emitter age is below EMITTER_WINDOW (the gated light clamp). The bits are a superset: the blend
+// only skips work where the bits of its footprint's tiles are clear, and still decides exactly where they are set.
+#define DREP_TILES                                                                                             \
+  "#define TILE_AGE 1u\n"                                                                                     \
+  "#define TILE_EMITTER 2u\n"
 // What the age pass and the blend share: the packed age texel (low byte: the age; high byte, flag 32: the emitter age,
 // frames since this world texel was under a lit emitter-mask texel, carried with the world's motion like the age), the
 // camera-cut limit (a view with more than this fraction of its texels uncovered at once was cut, not uncovered: DCS does
@@ -85,27 +101,33 @@ inline const Sizes* FindSizes(const void* h) {
 // drops out of the jittered depth in some phases (nothing nearer beside it now) or moves with the world (a still head, a
 // pure turn) uncovers nothing. C7: a previous position outside the view (the screen edge, Quad Views' focus border) has
 // no history (no age, nothing uncovered); the count of uncovered texels (u1) tells the blend and the next frame a cut.
-inline const char kAgeShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED R"(
-Texture2D<float> gMask : register(t0);      // this frame's depth (reversed Z)
-Texture2D<float> gPrevMask : register(t1);  // the previous frame's
+// Cost round 2026-12-01: the pass also writes this frame's depth copy (u2: the copy pass folded in; it reads DCS's
+// depth, t0) and the tiles (u3, DREP_TILES).
+inline const char kAgeShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_DEPTH_STORE DREP_SHARED DREP_TILES R"(
+Texture2D<float> gDepth : register(t0);     // DCS's depth (DLSS's Depth input, at gDepthBase)
+Texture2D<float> gPrevMask : register(t1);  // the previous frame's dz
 Texture2D<uint> gAgePrev : register(t2);
 Texture2D<float2> gMv : register(t3);
 Texture2D<float> gLight : register(t4);     // flag 32: this frame's emitter mask, at the colour's origin
 Buffer<uint> gCutPrev : register(t5);       // the previous frame's count of uncovered texels
 RWTexture2D<uint> gAge : register(u0);
 RWBuffer<uint> gCut : register(u1);         // this frame's count (cleared before the pass)
-groupshared uint gsN;
+RWTexture2D<float> gDz : register(u2);      // this frame's dz
+RWTexture2D<uint> gTiles : register(u3);    // the tiles' bits (one texel a group)
+groupshared uint gsN, gsT;
 bool In(int2 s) { return all(s >= int2(0, 0)) && all(s < gSize); }
+float ZNow(int2 s) { return DepthStored(gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0))); }
 // The probe radii (render px): dense near the texel, where a thin occluder's reach is checked to the pixel; sparse out
 // to 64 px, where a big occluder (the aircraft in F2) leaves a wide strip.
 static const int kRadii[12] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-  if (gi == 0) gsN = 0;
+void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+  if (gi == 0) gsN = 0, gsT = 0;
   GroupMemoryBarrierWithGroupSync();
   if (id.x < (uint)gSize.x && id.y < (uint)gSize.y) {
     int2 p = int2(id.xy);
-    const float zc = gMask.Load(int3(p, 0));
+    const float zc = ZNow(p);
+    gDz[p] = zc;
     float2 mv = gMv.Load(int3(gMvBase + p, 0)) * gMvScale;
     float2 q = float2(p) + 0.5 + mv;
     int2 qi = int2(floor(q));
@@ -124,7 +146,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         const int r = kRadii[ri];
         [unroll] for (int k = 0; k < 8; ++k) {
           const int2 s = p + dirs[k] * r;
-          if (!In(s) || !FRONT(gMask.Load(int3(s, 0)), zc)) continue;
+          if (!In(s) || !FRONT(ZNow(s), zc)) continue;
           const float2 rel = mv - gMv.Load(int3(gMvBase + s, 0)) * gMvScale;  // its motion away from this texel
           const float par = length(rel), dl = k >= 4 ? 1.41421356 : 1.0;
           if (float(rPrev) * dl > par + 2.0) continue;  // too far to have left this texel
@@ -144,9 +166,12 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     const uint e = ((gFlags & 32u) && gLight.Load(int3(gColorBase + p, 0)) > 0.5) ? 0u : min(EMITTER_AGE_OF(prev) + 1u, 255u);
     gAge[p] = a | (e << 8);
     if (uncovered) InterlockedAdd(gsN, 1u);
+    const uint t = (a < max(gFlatFrames, gFrames) ? TILE_AGE : 0u) | (e < EMITTER_WINDOW ? TILE_EMITTER : 0u);
+    if (t) InterlockedOr(gsT, t);
   }
   GroupMemoryBarrierWithGroupSync();
   if (gi == 0 && gsN) InterlockedAdd(gCut[0], gsN);
+  if (gi == 0) gTiles[int2(gid.xy)] = gsT;
 }
 )";
 
@@ -155,13 +180,19 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 // output pixel's jittered input position, as the Catmull-Rom sample; the weight is the ages' weights interpolated
 // bilinearly between the render texels (no render-resolution steps at the window's ends). C7: a cut (the age pass's
 // count) repairs nothing; the light clamp acts only where an emitter was lit lately (flag 32: the emitter age).
-inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED R"(
-Texture2D<float4> gOld : register(t0);
+// Cost round 2026-12-01: DREP_INPLACE reads DLSS's output in place (a typed UAV load: the device loads its format,
+// InPlaceBlendOk) instead of from a copy (each thread reads only its own pixel before it writes it); the tiles (t6)
+// skip Repair() and the light clamp where their bits are clear; the clamp's 4x4 lumas come from group memory.
+inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TILES R"(
+#ifndef DREP_INPLACE
+Texture2D<float4> gOld : register(t0);   // the copy of DLSS's output (origin 0)
+#endif
 Texture2D<float4> gColor : register(t1);
 Texture2D<uint> gAge : register(t2);
-Texture2D<float> gMask : register(t3);  // this frame's depth (reversed Z)
+Texture2D<float> gMask : register(t3);  // this frame's dz (FRONT only)
 Texture2D<float> gLight : register(t4);  // flag 32: the exact emitter mask (emitters are left to DLSS and its injected motion)
 Buffer<uint> gCut : register(t5);        // the age pass's count of uncovered texels (this frame)
+Texture2D<uint> gTiles : register(t6);   // the age pass's tile bits (DREP_TILES)
 RWTexture2D<float4> gOut : register(u0);
 float CR(float x) {  // Catmull-Rom weight
   x = abs(x);
@@ -279,14 +310,47 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
 }
 
 float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+// The light clamp's input lumas, loaded once per group when one of its pixels needs the clamp (16 colour loads a pixel
+// became about 2): the render texels under the group's 4x4 windows (base - 1 .. base + 2) with one to spare on each
+// side. A window outside it (float rounding; a ratio above about 1.3) reads the colour directly: the same values.
+groupshared float gsL[16 * 16];
+groupshared uint gsNeed;
+int2 ClampBase(uint2 i) { return int2(floor((float2(i) + 0.5) * gRatio - gJitter - 0.5)); }
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
-  if (id.x >= (uint)gOutSize.x || id.y >= (uint)gOutSize.y) return;
+void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+  if (gi == 0) gsNeed = 0;
+  GroupMemoryBarrierWithGroupSync();
+  const bool inside = id.x < (uint)gOutSize.x && id.y < (uint)gOutSize.y;
   float2 p = (float2(id.xy) + 0.5) * gRatio;  // render pixels, continuous
-  float4 old = gOld.Load(int3(id.xy, 0));
-  bool changed = false;
   const float2 s = p - gJitter - 0.5;
   const int2 b = int2(floor(s));
+  // The tile bits of the footprint's 2x2 texels (the ages Repair() reads, the emitter ages the clamp's gate reads).
+  uint bits = 0u;
+  if (inside)
+    [unroll] for (int k = 0; k < 4; ++k) bits |= gTiles.Load(int3(clamp(b + int2(k & 1, k >> 1), int2(0, 0), gSize - 1) >> 3, 0));
+  const bool clampMay = inside && gLightRatio > 0.0 && (!(gFlags & 32u) || (bits & TILE_EMITTER));
+  if (clampMay) gsNeed = 1u;
+  GroupMemoryBarrierWithGroupSync();
+  int2 lb = int2(0, 0), le = int2(0, 0);  // the group's luma rectangle: origin, size (0: none)
+  if (gsNeed) {
+    const int2 b0 = ClampBase(gid.xy * 8u), b1 = ClampBase(gid.xy * 8u + 7u);
+    lb = b0 - 2;
+    le = b1 - b0 + 6;  // to b1 + 3
+    if (le.x > 16 || le.y > 16) le = int2(0, 0);
+    const uint lw = uint(le.x);
+    for (uint k = gi; k < lw * uint(le.y); k += 64u) {
+      const int2 t = lb + int2(uint2(k % lw, k / lw));
+      gsL[k] = Luma(gColor.Load(int3(gColorBase + clamp(t, int2(0, 0), gSize - 1), 0)).rgb);
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (!inside || (!(bits & TILE_AGE) && !clampMay)) return;  // nothing can change this pixel
+#ifdef DREP_INPLACE
+  float4 old = gOut[gOutBase + int2(id.xy)];
+#else
+  float4 old = gOld.Load(int3(id.xy, 0));
+#endif
+  bool changed = false;
   // Light trails ([DLSS] EdgeRepairLights): a light that writes no motion of its own (formation lights, afterburner,
   // tracers) has its history moved with the background, and its past positions stay as dots. An output pixel brighter
   // than gLightRatio times the brightest input texel around its unjittered position (4x4, this frame) has no light
@@ -294,19 +358,26 @@ void main(uint3 id : SV_DispatchThreadID) {
   // With the emitter mask (flag 32) only where an emitter was lit within EMITTER_WINDOW frames (the youngest emitter age
   // of the 2x2 texels around the position): elsewhere DLSS's own stabilisation (sun glints, specular) is kept.
   bool lightNear = true;
-  if (gFlags & 32u) {
+  if ((gFlags & 32u) && clampMay) {  // (no emitter in the footprint's tiles: not near, clampMay is false)
     uint e = 255u;
     [unroll] for (int k = 0; k < 4; ++k)
       e = min(e, EMITTER_AGE_OF(gAge.Load(int3(clamp(b + int2(k & 1, k >> 1), int2(0, 0), gSize - 1), 0))));
     lightNear = e < EMITTER_WINDOW;
   }
-  if (gLightRatio > 0.0 && lightNear) {
+  if (clampMay && lightNear) {
     float lo = Luma(old.rgb);
     if (lo > 1e-4) {
       float m = 0.0;
-      [unroll] for (int j = -1; j <= 2; ++j)
-        [unroll] for (int i = -1; i <= 2; ++i)
-          m = max(m, Luma(gColor.Load(int3(gColorBase + clamp(b + int2(i, j), int2(0, 0), gSize - 1), 0)).rgb));
+      const int2 o = b - 1 - lb;  // the window's origin in the group's rectangle
+      if (all(o >= 0) && all(o + 4 <= le)) {
+        [unroll] for (int j = 0; j < 4; ++j)
+          [unroll] for (int i = 0; i < 4; ++i)
+            m = max(m, gsL[(o.y + j) * le.x + o.x + i]);
+      } else {
+        [unroll] for (int j = -1; j <= 2; ++j)
+          [unroll] for (int i = -1; i <= 2; ++i)
+            m = max(m, Luma(gColor.Load(int3(gColorBase + clamp(b + int2(i, j), int2(0, 0), gSize - 1), 0)).rgb));
+      }
       float cap = m * gLightRatio + 1e-4;
       if (lo > cap) {
         old.rgb *= cap / lo;
@@ -316,24 +387,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   float3 res;
-  if (Repair(p, old, gCut[0] > CUT_LIMIT, res)) {
+  if ((bits & TILE_AGE) && Repair(p, old, gCut[0] > CUT_LIMIT, res)) {
     old.rgb = res;
     changed = true;
   }
   if (changed) gOut[gOutBase + int2(id.xy)] = old;
-}
-)";
-
-// Depth source: DLSS's Depth input (its subrect) into the view's own R32_FLOAT, as reversed Z (flag 8: DLSS's depth is
-// not inverted, so 1 - z).
-inline const char kDepthShader[] = DREP_CBUF R"(
-Texture2D<float> gDepth : register(t0);
-RWTexture2D<float> gOut : register(u0);
-[numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
-  if (id.x >= (uint)gSize.x || id.y >= (uint)gSize.y) return;
-  float z = gDepth.Load(int3(gDepthBase + int2(id.xy), 0));
-  gOut[int2(id.xy)] = (gFlags & 8u) ? 1.0 - z : z;
 }
 )";
 
@@ -393,21 +451,25 @@ void main(uint3 id : SV_DispatchThreadID) {
   int2 p = int2(id.xy);
   float2 mv = gMv.Load(int3(gMvBase + p, 0));
   const int2 dirs[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
+  const bool lights = !(gFlags & 256u);
+  // The masks first (cost round 2026-12-01): with the exact mask the ring's lumas are read only on its lit texels.
+  const float2 lm = (gFlags & 32u) ? LM(p) : float2(0.0, 0.0);
+  const bool ringNeeded = !(gFlags & 32u) || (lights && lm.x > 0.5);
   float ring = 0.0;
-  const float lc = L(p);
+  const float lc = ringNeeded ? L(p) : 0.0;
   uint bright = 0;  // ring samples as bright as half this texel: a light is a point or a strip (at most 2), the sky
-  [unroll] for (int k = 0; k < 8; ++k) {  // behind a frame or wing vapour is an area (more): those keep DCS's vector
-    const float l = L(p + dirs[k] * 3);
-    ring += l;
-    if (l > 0.5 * lc) ++bright;
+  if (ringNeeded) {  // behind a frame or wing vapour is an area (more): those keep DCS's vector
+    [unroll] for (int k = 0; k < 8; ++k) {
+      const float l = L(p + dirs[k] * 3);
+      ring += l;
+      if (l > 0.5 * lc) ++bright;
+    }
   }
   ring *= 0.125;
-  const bool lights = !(gFlags & 256u);
   bool lightEm = false, partEm = false, unknownEm = false, glassEm = false;
   float ze = 0.0;  // the emitter's own depth as reversed Z (0: none known, the first nearer texel is taken)
   if (gFlags & 32u) {
-    const float2 lm = LM(p);
-    lightEm = lights && lm.x > 0.5 && lc > 1.5 * ring + 1e-4;
+    lightEm = ringNeeded && lc > 1.5 * ring + 1e-4;
     partEm = Part(p);
     unknownEm = PartU(p);
     glassEm = GlassEdge(p);
@@ -490,7 +552,7 @@ struct ViewState {
   ID3D11Texture2D* age[2] = {};
   ID3D11ShaderResourceView* ageSrv[2] = {};
   ID3D11UnorderedAccessView* ageUav[2] = {};
-  // This frame's and the previous frame's depth as reversed Z (R32_FLOAT), indexed like age.
+  // This frame's and the previous frame's depth as reversed Z times 2^15 (R16_FLOAT, DREP_DEPTH_FRONT), indexed like age.
   ID3D11Texture2D* dz[2] = {};
   ID3D11ShaderResourceView* dzSrv[2] = {};
   ID3D11UnorderedAccessView* dzUav[2] = {};
@@ -498,6 +560,10 @@ struct ViewState {
   ID3D11Buffer* cut[2] = {};
   ID3D11ShaderResourceView* cutSrv[2] = {};
   ID3D11UnorderedAccessView* cutUav[2] = {};
+  // The age pass's 8x8 tiles (R8_UINT, TileCount of the render size: DREP_TILES).
+  ID3D11Texture2D* tiles = nullptr;
+  ID3D11ShaderResourceView* tilesSrv = nullptr;
+  ID3D11UnorderedAccessView* tilesUav = nullptr;
   uint32_t w = 0, h = 0;
   int cur = 0;
   int64_t lastQpc = 0;   // the last repaired evaluation (history gap test)
@@ -508,7 +574,10 @@ struct ViewState {
   ID3D11UnorderedAccessView* injUav = nullptr;
   uint32_t injW = 0, injH = 0;
   DXGI_FORMAT injFmt = DXGI_FORMAT_UNKNOWN;
-  // The copy of DLSS's output the blend reads (per feature: the focus and periphery outputs differ in size).
+  // The copy of DLSS's output the blend reads (per feature: the focus and periphery outputs differ in size): only where
+  // the device cannot load the output's format from a UAV (InPlaceBlendOk; else the blend reads it in place).
+  int inPlace = -1;  // the decision for inPlaceFmt (-1: not made yet)
+  DXGI_FORMAT inPlaceFmt = DXGI_FORMAT_UNKNOWN;
   ID3D11Texture2D* old = nullptr;
   ID3D11ShaderResourceView* oldSrv = nullptr;
   uint32_t oldW = 0, oldH = 0;
@@ -533,6 +602,7 @@ inline std::atomic<uint64_t> g_lmMatched{0}, g_lmUnmatched{0};  // evaluations w
 inline std::atomic<int> g_flatFrames{24};   // [DLSS] EdgeRepairFlatFrames (0 off): the long window on flat backgrounds
 inline std::atomic<int> g_lightRatio{200};  // [DLSS] EdgeRepairLights (percent; 0 off): light trails, see the blend shader
 inline std::atomic<uint64_t> g_applied{0}, g_skipped{0};
+inline std::atomic<uint64_t> g_inPlaceN{0}, g_copyN{0};  // blends over DLSS's output in place / over its copy
 inline std::atomic<bool> g_dead{false};
 // A fault in Before(), or the shaders both passes share could not be made: the injection off for the session (the
 // worker's tick no longer turns it back on). A fault of the repair pass (g_dead) leaves the injection running.
@@ -544,10 +614,31 @@ inline std::atomic<int64_t> g_lastEvalQpc{0};
 // The worker turned the repair or the injection off: the next evaluation (render thread) releases what neither uses
 // (ReleaseUnused).
 inline std::atomic<bool> g_releasePending{false};
-// Shaders: compiled by the worker (no device), created on the render thread.
-inline std::vector<uint8_t> g_ageBlob, g_blendBlob, g_depthBlob, g_injBlob;
+// Shaders: compiled by the worker (no device), created on the render thread. g_blendInBlob: the blend reading DLSS's
+// output in place (DREP_INPLACE; empty when it does not compile: the copy path then).
+inline std::vector<uint8_t> g_ageBlob, g_blendBlob, g_blendInBlob, g_injBlob;
 inline std::atomic<bool> g_blobs{false};
 inline char g_why[192] = {};  // the first reason it stopped (logged once); written before g_dead is set, read after
+// [DLSS] Instrument (worker): the passes' GPU timestamps (Before's injection, each pass of After) are taken only then.
+inline std::atomic<bool> g_instr{false};
+
+// Cost round 2026-12-01, pure (dlss_cost_test.h). The tiles of a render size (8x8, one an age-pass group).
+inline uint32_t TileCount(uint32_t n) { return (n + 7u) / 8u; }
+// The blend reads DLSS's output in place (no copy) when the device loads the output's format from a typed UAV
+// (D3D11_FEATURE_D3D11_OPTIONS2 TypedUAVLoadAdditionalFormats, then the format's D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD;
+// R32_FLOAT / R32_UINT / R32_SINT load on every D3D11 device) and the in-place shader was made.
+inline bool InPlaceBlendOk(DXGI_FORMAT f, bool additionalFormats, UINT support2, bool shaderMade) {
+  if (!shaderMade) return false;
+  if (f == DXGI_FORMAT_R32_FLOAT || f == DXGI_FORMAT_R32_UINT || f == DXGI_FORMAT_R32_SINT) return true;
+  return additionalFormats && (support2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
+}
+// The bytes the repair keeps per feature (VRAM estimate for the tests): two ages (R16_UINT), two depth copies (R16F;
+// R32F before 2026-12-01), the tiles (R8), the two cut counters, and the output copy when the blend cannot read in place.
+inline uint64_t RepairBytes(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH, uint32_t outBpp, bool inPlace) {
+  const uint64_t px = static_cast<uint64_t>(w) * h;
+  return 2 * px * 2 + 2 * px * 2 + static_cast<uint64_t>(TileCount(w)) * TileCount(h) + 2 * 4 +
+         (inPlace ? 0 : static_cast<uint64_t>(outW) * outH * outBpp);
+}
 
 // The passes' constant-buffer flags, pure (the tests check them without a GPU). After: this view's emitter mask is looked
 // up (and flag 32 set) only while the lights' motion is injected (the repair then leaves those emitters to DLSS).
@@ -582,62 +673,91 @@ inline bool SetPassStates(bool repairNow, bool injNow) {
 inline ID3D11Device* g_dev = nullptr;
 inline ID3D11ComputeShader* g_ageCs = nullptr;
 inline ID3D11ComputeShader* g_blendCs = nullptr;
-inline ID3D11ComputeShader* g_depthCs = nullptr;
+inline ID3D11ComputeShader* g_blendInCs = nullptr;  // null: no in-place blend on this device (the copy path)
+inline int g_typedLoad = -1;  // the device's TypedUAVLoadAdditionalFormats (-1: not asked yet)
 inline ID3D11ComputeShader* g_injCs = nullptr;
 inline ID3D11Buffer* g_cb = nullptr;
 inline ViewState g_v[8];  // the DLSS features (by handle; four with Quad Views, two in stereo)
 inline uint64_t g_useClock = 0;
 inline bool g_firstLogged = false;  // the 'first view' line
 inline bool g_badLogged = false;    // the 'not usable' line
-// GPU time of the repair passes (D3D11 timestamps, a ring of 8, read back without waiting): microseconds summed and the
-// count, for the worker's 30 s line.
+// GPU time of the passes ([DLSS] Instrument only; D3D11 timestamps, a ring of 16, read back without waiting): per
+// segment microseconds summed and counted, for the worker's 30 s lines. An evaluation's timing starts with a stamp and
+// each Mark ends a segment (After: age, copy, blend; Before: injection). g_gpuUs / g_gpuN: After's whole span.
+enum Seg { kSegInject = 0, kSegAge, kSegCopy, kSegBlend, kSegCount };
 struct Timing {
   ID3D11Query* dj = nullptr;
-  ID3D11Query* t0 = nullptr;
-  ID3D11Query* t1 = nullptr;
+  ID3D11Query* ts[4] = {};  // the start, then one per Mark
+  int seg[3] = {};          // the segment each Mark ends
+  int n = 0;                // Marks taken
+  bool after = false;       // After's span (g_gpuUs)
   bool pending = false;
 };
-inline Timing g_t[8];
+inline Timing g_t[16];
 inline int g_tNext = 0;
 inline std::atomic<uint64_t> g_gpuUs{0}, g_gpuN{0};
+inline std::atomic<uint64_t> g_segUs[kSegCount] = {}, g_segN[kSegCount] = {};
 inline void PollTiming(ID3D11DeviceContext* c) {
   for (Timing& t : g_t) {
     if (!t.pending) continue;
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
-    UINT64 a = 0, z = 0;
     if (c->GetData(t.dj, &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
-    if (c->GetData(t.t0, &a, sizeof(a), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
-        c->GetData(t.t1, &z, sizeof(z), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
-      continue;
+    UINT64 s[4] = {};
+    bool all = true;
+    for (int i = 0; i <= t.n && all; ++i) all = c->GetData(t.ts[i], &s[i], sizeof(s[i]), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+    if (!all) continue;
     t.pending = false;
-    if (!dj.Disjoint && dj.Frequency && z > a) {
-      g_gpuUs.fetch_add((z - a) * 1000000ull / dj.Frequency, std::memory_order_relaxed);
+    if (dj.Disjoint || !dj.Frequency) continue;
+    for (int i = 0; i < t.n; ++i)
+      if (s[i + 1] >= s[i]) {
+        g_segUs[t.seg[i]].fetch_add((s[i + 1] - s[i]) * 1000000ull / dj.Frequency, std::memory_order_relaxed);
+        g_segN[t.seg[i]].fetch_add(1, std::memory_order_relaxed);
+      }
+    if (t.after && t.n && s[t.n] > s[0]) {
+      g_gpuUs.fetch_add((s[t.n] - s[0]) * 1000000ull / dj.Frequency, std::memory_order_relaxed);
       g_gpuN.fetch_add(1, std::memory_order_relaxed);
     }
   }
 }
-inline Timing* BeginTiming(ID3D11Device* dev, ID3D11DeviceContext* c) {
+// Null (nothing timed) without [DLSS] Instrument, while the ring's slot is still in flight, or without queries.
+inline Timing* BeginTiming(ID3D11Device* dev, ID3D11DeviceContext* c, bool after) {
+  if (!g_instr.load(std::memory_order_relaxed)) return nullptr;
   PollTiming(c);
   Timing& t = g_t[g_tNext];
   if (t.pending) return nullptr;  // still in flight: this one is not timed
   if (!t.dj) {
     D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
     D3D11_QUERY_DESC qt{D3D11_QUERY_TIMESTAMP, 0};
-    if (FAILED(dev->CreateQuery(&qd, &t.dj)) || FAILED(dev->CreateQuery(&qt, &t.t0)) || FAILED(dev->CreateQuery(&qt, &t.t1))) {
-      Rel(t.dj), Rel(t.t0), Rel(t.t1);
+    bool ok = SUCCEEDED(dev->CreateQuery(&qd, &t.dj));
+    for (auto*& q : t.ts) ok = ok && SUCCEEDED(dev->CreateQuery(&qt, &q));
+    if (!ok) {
+      Rel(t.dj);
+      for (auto*& q : t.ts) Rel(q);
       return nullptr;
     }
   }
-  g_tNext = (g_tNext + 1) & 7;
+  g_tNext = (g_tNext + 1) & 15;
+  t.n = 0, t.after = after;
   c->Begin(t.dj);
-  c->End(t.t0);
+  c->End(t.ts[0]);
   return &t;
+}
+inline void MarkTiming(ID3D11DeviceContext* c, Timing* t, int seg) {
+  if (!t || t->n >= 3) return;
+  t->seg[t->n] = seg;
+  c->End(t->ts[++t->n]);
 }
 inline void EndTiming(ID3D11DeviceContext* c, Timing* t) {
   if (!t) return;
-  c->End(t->t1);
   c->End(t->dj);
   t->pending = true;
+}
+inline void FreeTiming() {
+  for (Timing& tm : g_t) {
+    Rel(tm.dj);
+    for (auto*& q : tm.ts) Rel(q);
+    tm.pending = false, tm.n = 0;
+  }
 }
 
 // Worker: compile the four repair shaders and the emitter mask's pixel shader once (d3dcompiler_47 from System32, as cockpit_mask.h).
@@ -652,15 +772,18 @@ inline bool Compile() {
                                      UINT, ID3DBlob**, ID3DBlob**);
   auto compile = reinterpret_cast<CompileFn>(GetProcAddress(m, "D3DCompile"));
   if (!compile) return false;
-  auto one = [&](const char* src, size_t len, const char* name, std::vector<uint8_t>& out, const char* target = "cs_5_0") {
+  auto one = [&](const char* src, size_t len, const char* name, std::vector<uint8_t>& out, const char* target = "cs_5_0",
+                 const D3D_SHADER_MACRO* defs = nullptr, bool optional = false) {
     ID3DBlob* code = nullptr;
     ID3DBlob* err = nullptr;
-    const HRESULT hr = compile(src, len, name, nullptr, nullptr, "main", target, 1u << 15 /*OPTIMIZATION_LEVEL3*/, 0,
+    const HRESULT hr = compile(src, len, name, defs, nullptr, "main", target, 1u << 15 /*OPTIMIZATION_LEVEL3*/, 0,
                                &code, &err);
     bool ok = SUCCEEDED(hr) && code;
     if (ok) {
       const uint8_t* b = static_cast<const uint8_t*>(code->GetBufferPointer());
       out.assign(b, b + code->GetBufferSize());
+    } else if (optional) {
+      out.clear();
     } else if (!g_why[0]) {
       const std::string why = std::string("shader ") + name + ": " +
                               (err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : "compile failed");
@@ -672,9 +795,11 @@ inline bool Compile() {
   };
   if (!one(kAgeShader, sizeof(kAgeShader) - 1, "dlss_repair_age", g_ageBlob) ||
       !one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend", g_blendBlob) ||
-      !one(kDepthShader, sizeof(kDepthShader) - 1, "dlss_repair_depth", g_depthBlob) ||
       !one(kInjectShader, sizeof(kInjectShader) - 1, "dlss_repair_inject", g_injBlob))
     return false;
+  // The in-place blend (a typed UAV load of DLSS's output): optional, the copy path without it.
+  const D3D_SHADER_MACRO inPlace[] = {{"DREP_INPLACE", "1"}, {nullptr, nullptr}};
+  one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_inplace", g_blendInBlob, "cs_5_0", inPlace, true);
   // The emitter mask's replay pixel shader (fixation_depth.h creates it at its first replay): before g_blobs, so the
   // masks (which need g_blobs) never run without it.
   if (!::dmask::g_lmPsReady.load()) {
@@ -702,17 +827,22 @@ inline void StopAll(const char* why) {
 }
 
 inline bool EnsureBase(ID3D11Device* dev) {
-  if (g_dev == dev && g_ageCs && g_blendCs && g_depthCs && g_injCs && g_cb) return true;
+  if (g_dev == dev && g_ageCs && g_blendCs && g_injCs && g_cb) return true;
   if (!g_blobs.load()) return false;
-  Rel(g_ageCs), Rel(g_blendCs), Rel(g_depthCs), Rel(g_injCs), Rel(g_cb);
+  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb);
   g_dev = dev;
+  g_typedLoad = -1;
+  for (ViewState& v : g_v) v.inPlace = -1;  // decided again on this device
   if (FAILED(dev->CreateComputeShader(g_ageBlob.data(), g_ageBlob.size(), nullptr, &g_ageCs)) ||
       FAILED(dev->CreateComputeShader(g_blendBlob.data(), g_blendBlob.size(), nullptr, &g_blendCs)) ||
-      FAILED(dev->CreateComputeShader(g_depthBlob.data(), g_depthBlob.size(), nullptr, &g_depthCs)) ||
       FAILED(dev->CreateComputeShader(g_injBlob.data(), g_injBlob.size(), nullptr, &g_injCs))) {
     StopAll("compute shader creation failed");
     return false;
   }
+  // Optional: a device without typed UAV loads of other formats may refuse it (the copy path then).
+  if (!g_blendInBlob.empty() &&
+      FAILED(dev->CreateComputeShader(g_blendInBlob.data(), g_blendInBlob.size(), nullptr, &g_blendInCs)))
+    g_blendInCs = nullptr;
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = sizeof(Params);
   bd.Usage = D3D11_USAGE_DYNAMIC;
@@ -729,11 +859,13 @@ inline void FreeView(ViewState& v) {
   for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]);
   for (int k = 0; k < 2; ++k) Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
   for (int k = 0; k < 2; ++k) Rel(v.cutUav[k]), Rel(v.cutSrv[k]), Rel(v.cut[k]);
+  Rel(v.tilesUav), Rel(v.tilesSrv), Rel(v.tiles);
   Rel(v.injUav), Rel(v.inj);
   Rel(v.oldSrv), Rel(v.old);
   FreeCache(v.color), FreeCache(v.mv), FreeCache(v.depth), FreeCache(v.out);
   v.injW = v.injH = v.oldW = v.oldH = 0;
-  v.injFmt = v.oldFmt = DXGI_FORMAT_UNKNOWN;
+  v.injFmt = v.oldFmt = v.inPlaceFmt = DXGI_FORMAT_UNKNOWN;
+  v.inPlace = -1;
   v.w = v.h = 0;
   v.havePrev = false;
   v.ageValid = false;
@@ -748,9 +880,10 @@ inline void ReleaseAll() {
     v.used = 0;
     v.lastUse = 0;
   }
-  Rel(g_ageCs), Rel(g_blendCs), Rel(g_depthCs), Rel(g_injCs), Rel(g_cb);
-  for (Timing& tm : g_t) Rel(tm.dj), Rel(tm.t0), Rel(tm.t1), tm.pending = false;
+  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb);
+  FreeTiming();
   g_dev = nullptr;
+  g_typedLoad = -1;
 }
 // The repair or the injection turned off live (render thread): what only that pass uses goes (the repair: the ages, the
 // depth copies and the output copy; the injection: the MV copy); with both off, everything (ReleaseAll).
@@ -763,6 +896,7 @@ inline void ReleaseUnused(bool repairOn, bool injOn) {
     if (!repairOn) {
       for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]), Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
       for (int k = 0; k < 2; ++k) Rel(v.cutUav[k]), Rel(v.cutSrv[k]), Rel(v.cut[k]);
+      Rel(v.tilesUav), Rel(v.tilesSrv), Rel(v.tiles);
       Rel(v.oldSrv), Rel(v.old);
       FreeCache(v.out);
       v.w = v.h = v.oldW = v.oldH = 0;
@@ -837,9 +971,10 @@ inline void FindLightMask(const void* color, uint32_t bx, uint32_t by, uint32_t 
 // The feature's textures: the ages (R16_UINT: the age and the emitter age, DREP_SHARED), the two depth copies, at its
 // render size, and the two cut counters.
 inline bool EnsureView(ID3D11Device* dev, ViewState& v, uint32_t w, uint32_t h) {
-  if (v.w == w && v.h == h && v.age[0] && v.dz[0] && v.cut[0]) return true;
+  if (v.w == w && v.h == h && v.age[0] && v.dz[0] && v.cut[0] && v.tiles) return true;
   for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]), Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
   for (int k = 0; k < 2; ++k) Rel(v.cutUav[k]), Rel(v.cutSrv[k]), Rel(v.cut[k]);
+  Rel(v.tilesUav), Rel(v.tilesSrv), Rel(v.tiles);
   v.w = v.h = 0, v.havePrev = false, v.ageValid = false;
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = 4, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
@@ -859,13 +994,30 @@ inline bool EnsureView(ID3D11Device* dev, ViewState& v, uint32_t w, uint32_t h) 
     if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.age[k])) || FAILED(dev->CreateShaderResourceView(v.age[k], nullptr, &v.ageSrv[k])) ||
         FAILED(dev->CreateUnorderedAccessView(v.age[k], nullptr, &v.ageUav[k])))
       return false;
-    d.Format = DXGI_FORMAT_R32_FLOAT;
+    d.Format = DXGI_FORMAT_R16_FLOAT;  // reversed Z times 2^15 (DREP_DEPTH_FRONT)
     if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.dz[k])) || FAILED(dev->CreateShaderResourceView(v.dz[k], nullptr, &v.dzSrv[k])) ||
         FAILED(dev->CreateUnorderedAccessView(v.dz[k], nullptr, &v.dzUav[k])))
       return false;
   }
+  d.Width = TileCount(w), d.Height = TileCount(h), d.Format = DXGI_FORMAT_R8_UINT;
+  if (FAILED(dev->CreateTexture2D(&d, nullptr, &v.tiles)) || FAILED(dev->CreateShaderResourceView(v.tiles, nullptr, &v.tilesSrv)) ||
+      FAILED(dev->CreateUnorderedAccessView(v.tiles, nullptr, &v.tilesUav)))
+    return false;
   v.w = w, v.h = h;
   return true;
+}
+// Whether the blend reads this feature's output in place (render thread; asked once per device and output format).
+inline bool InPlaceFor(ID3D11Device* dev, ViewState& v, DXGI_FORMAT f) {
+  if (v.inPlace >= 0 && v.inPlaceFmt == f) return v.inPlace != 0;
+  if (g_typedLoad < 0) {
+    D3D11_FEATURE_DATA_D3D11_OPTIONS2 o2{};
+    g_typedLoad = SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &o2, sizeof(o2))) && o2.TypedUAVLoadAdditionalFormats ? 1 : 0;
+  }
+  D3D11_FEATURE_DATA_FORMAT_SUPPORT2 fs{f, 0};
+  if (FAILED(dev->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &fs, sizeof(fs)))) fs.OutFormatSupport2 = 0;
+  v.inPlaceFmt = f;
+  v.inPlace = InPlaceBlendOk(f, g_typedLoad == 1, fs.OutFormatSupport2, g_blendInCs != nullptr) ? 1 : 0;
+  return v.inPlace != 0;
 }
 
 // A parameter's texture description (false: not a single-sample, single-slice 2D texture).
@@ -943,7 +1095,7 @@ struct CsState {
   UINT nInst = 256;
   ID3D11Buffer* cb = nullptr;
   ID3D11ShaderResourceView* srv[8] = {};
-  ID3D11UnorderedAccessView* uav[2] = {};  // u0, u1 (the age pass binds both)
+  ID3D11UnorderedAccessView* uav[4] = {};  // u0..u3 (the age pass binds four)
 };
 inline void Save(ID3D11DeviceContext* c, CsState& s) {
   c->CSGetShader(&s.cs, s.inst, &s.nInst);
@@ -956,7 +1108,7 @@ inline void Save(ID3D11DeviceContext* c, CsState& s) {
     c->CSGetConstantBuffers(0, 1, &s.cb);
   }
   c->CSGetShaderResources(0, 8, s.srv);
-  c->CSGetUnorderedAccessViews(0, 2, s.uav);
+  c->CSGetUnorderedAccessViews(0, 4, s.uav);
 }
 inline void Restore(ID3D11DeviceContext* c, CsState& s) {
   c->CSSetShader(s.cs, s.nInst ? s.inst : nullptr, s.nInst);
@@ -968,9 +1120,10 @@ inline void Restore(ID3D11DeviceContext* c, CsState& s) {
     c->CSSetConstantBuffers(0, 1, &s.cb);
   }
   c->CSSetShaderResources(0, 8, s.srv);
-  UINT keep[2] = {static_cast<UINT>(-1), static_cast<UINT>(-1)};
-  c->CSSetUnorderedAccessViews(0, 2, s.uav, keep);
-  Rel(s.cs), Rel(s.cb), Rel(s.uav[0]), Rel(s.uav[1]);
+  const UINT keep[4] = {static_cast<UINT>(-1), static_cast<UINT>(-1), static_cast<UINT>(-1), static_cast<UINT>(-1)};
+  c->CSSetUnorderedAccessViews(0, 4, s.uav, keep);
+  Rel(s.cs), Rel(s.cb);
+  for (auto*& u : s.uav) Rel(u);
   for (UINT i = 0; i < s.nInst && i < 256; ++i) Rel(s.inst[i]);
   for (auto*& v : s.srv) Rel(v);
 }
@@ -1082,7 +1235,14 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
         v.mv.desc.Width, v.mv.desc.Height, in.mvSrv != nullptr, v.depth.desc.Format, v.depth.desc.Width, v.depth.desc.Height,
         in.depthSrv != nullptr, od.Format, od.Width, od.Height, od.BindFlags, outUav != nullptr, outW, outH, ox, oy, w, hh, in.bx, in.by);
   }
-  if (ok && (!v.old || v.oldW != outW || v.oldH != outH || v.oldFmt != od.Format)) {
+  // The blend reads DLSS's output in place where the device can (no copy: about 83 MB less with Quad Views); else
+  // from the copy, made on first need (a copy left from another format goes).
+  const bool inPlace = ok && InPlaceFor(dev, v, od.Format);
+  if (inPlace && v.old) {
+    Rel(v.oldSrv), Rel(v.old);
+    v.oldW = v.oldH = 0, v.oldFmt = DXGI_FORMAT_UNKNOWN;
+  }
+  if (ok && !inPlace && (!v.old || v.oldW != outW || v.oldH != outH || v.oldFmt != od.Format)) {
     Rel(v.oldSrv), Rel(v.old);
     D3D11_TEXTURE2D_DESC d{};
     d.Width = outW, d.Height = outH, d.MipLevels = 1, d.ArraySize = 1, d.SampleDesc.Count = 1, d.Usage = D3D11_USAGE_DEFAULT;
@@ -1133,9 +1293,10 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     if (!g_firstLogged) {
       g_firstLogged = true;
       Log("dlss repair: first view %d: render %ux%u (color at %u,%u fmt %d, mv at %u,%u fmt %d, mv scale %.2f,%.2f), output "
-          "%ux%u at %u,%u fmt %d, jitter %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags 0x%x",
+          "%ux%u at %u,%u fmt %d, jitter %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags 0x%x; output read %s",
           vi, w, hh, in.bx, in.by, v.color.desc.Format, in.mx, in.my, v.mv.desc.Format, sx, sy, outW, outH, ox, oy, od.Format,
-          jx, jy, prm.frames, v.depth.desc.Format, in.dx, in.dy, in.sz ? in.sz->flags : 0u);
+          jx, jy, prm.frames, v.depth.desc.Format, in.dx, in.dy, in.sz ? in.sz->flags : 0u,
+          inPlace ? "in place (typed UAV load)" : "from a copy (the device cannot load its format from a UAV)");
     }
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(c->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -1144,43 +1305,46 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
       CsState& st = g_held.st;
       Save(c, st);
       g_held.c = c, g_held.saved = true;
-      Timing* tm = BeginTiming(dev, c);
-      ID3D11ShaderResourceView* none[6] = {};
-      ID3D11UnorderedAccessView* noUav = nullptr;
+      Timing* tm = BeginTiming(dev, c, true);
+      ID3D11ShaderResourceView* none[7] = {};
+      ID3D11UnorderedAccessView* noUav[4] = {};
       const int cur = v.cur ^ 1, prv = v.cur;
       c->CSSetConstantBuffers(0, 1, &g_cb);
-      // This frame's depth as reversed Z into dz[cur] (dz[prv] holds the previous frame's).
-      c->CSSetShader(g_depthCs, nullptr, 0);
-      c->CSSetUnorderedAccessViews(0, 1, &v.dzUav[cur], nullptr);
-      c->CSSetShaderResources(0, 1, &in.depthSrv);
-      c->Dispatch((w + 7) / 8, (hh + 7) / 8, 1);
-      c->CSSetShaderResources(0, 1, none);
-      c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
-      // Pass 1: the age (needs the previous frame's depth; the first frame only seeds it).
-      if (histOk) {
-        // u1: this frame's count of uncovered texels (from 0); t5: the previous frame's (a cut there: no history).
+      // Pass 1: this frame's depth into dz[cur] (dz[prv] holds the previous frame's; the copy pass folded in), the ages,
+      // the count of uncovered texels (u1, from 0; t5: the previous frame's, a cut there: no history) and the tiles.
+      // Without history (the first frame, a gap, a reset) only the depth counts: the ages and the count are not read
+      // next frame (flag 1 off: ageValid).
+      {
         const UINT zero[4] = {};
         c->ClearUnorderedAccessViewUint(v.cutUav[cur], zero);
-        ID3D11ShaderResourceView* s1[6] = {v.dzSrv[cur], v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv]};
-        ID3D11UnorderedAccessView* u1[2] = {v.ageUav[cur], v.cutUav[cur]};
-        ID3D11UnorderedAccessView* noUav2[2] = {};
+        ID3D11ShaderResourceView* s1[6] = {in.depthSrv, v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv]};
+        ID3D11UnorderedAccessView* u1[4] = {v.ageUav[cur], v.cutUav[cur], v.dzUav[cur], v.tilesUav};
         c->CSSetShader(g_ageCs, nullptr, 0);
-        c->CSSetUnorderedAccessViews(0, 2, u1, nullptr);
+        c->CSSetUnorderedAccessViews(0, 4, u1, nullptr);
         c->CSSetShaderResources(0, 6, s1);
-        c->Dispatch((w + 7) / 8, (hh + 7) / 8, 1);
+        c->Dispatch(TileCount(w), TileCount(hh), 1);
         c->CSSetShaderResources(0, 6, none);
-        c->CSSetUnorderedAccessViews(0, 2, noUav2, nullptr);
-        // Pass 2: the blend over a copy of DLSS's output (t5: the count, a cut repairs nothing).
-        const D3D11_BOX box = {ox, oy, 0, ox + outW, oy + outH, 1};
-        c->CopySubresourceRegion(v.old, 0, 0, 0, 0, reinterpret_cast<ID3D11Resource*>(outR), 0, &box);
-        ID3D11ShaderResourceView* s2[6] = {v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur]};
-        c->CSSetShader(g_blendCs, nullptr, 0);
+        c->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
+        MarkTiming(c, tm, kSegAge);
+      }
+      if (histOk) {
+        // Pass 2: the blend, over DLSS's output in place or over its copy (t5: the count, a cut repairs nothing; t6: the tiles).
+        if (!inPlace) {
+          const D3D11_BOX box = {ox, oy, 0, ox + outW, oy + outH, 1};
+          c->CopySubresourceRegion(v.old, 0, 0, 0, 0, reinterpret_cast<ID3D11Resource*>(outR), 0, &box);
+          MarkTiming(c, tm, kSegCopy);
+        }
+        ID3D11ShaderResourceView* s2[7] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur],
+                                           v.tilesSrv};
+        c->CSSetShader(inPlace ? g_blendInCs : g_blendCs, nullptr, 0);
         c->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
-        c->CSSetShaderResources(0, 6, s2);
+        c->CSSetShaderResources(0, 7, s2);
         c->Dispatch((outW + 7) / 8, (outH + 7) / 8, 1);
-        c->CSSetShaderResources(0, 6, none);
-        c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+        c->CSSetShaderResources(0, 7, none);
+        c->CSSetUnorderedAccessViews(0, 1, noUav, nullptr);
+        MarkTiming(c, tm, kSegBlend);
         g_applied.fetch_add(1, std::memory_order_relaxed);
+        (inPlace ? g_inPlaceN : g_copyN).fetch_add(1, std::memory_order_relaxed);
       }
       EndTiming(c, tm);
       Restore(c, st);
@@ -1282,6 +1446,7 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
                                         (prm.flags & 128u) ? glassSrv : nullptr};
       ID3D11ShaderResourceView* none[6] = {};
       ID3D11UnorderedAccessView* noUav = nullptr;
+      Timing* tm = BeginTiming(dev, c, false);
       c->CSSetShader(g_injCs, nullptr, 0);
       c->CSSetConstantBuffers(0, 1, &g_cb);
       c->CSSetUnorderedAccessViews(0, 1, &v.injUav, nullptr);
@@ -1289,6 +1454,8 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
       c->Dispatch((w + 7) / 8, (hh + 7) / 8, 1);
       c->CSSetShaderResources(0, 6, none);
       c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+      MarkTiming(c, tm, kSegInject);
+      EndTiming(c, tm);
       Restore(c, st);
       g_held.saved = false, g_held.st = CsState{};
       sv->set = true, sv->mv = in.mvR, sv->mx = in.mx, sv->my = in.my;

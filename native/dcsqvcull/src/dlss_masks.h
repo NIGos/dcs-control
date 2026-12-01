@@ -109,5 +109,17 @@ inline std::atomic<uint64_t> g_pmDraws{0};
 inline std::atomic<int> g_glThr{0};
 inline std::atomic<uint64_t> g_gmDraws{0};
 inline std::atomic<uint64_t> g_lmDraws{0}, g_lmFrames{0};  // emitter-mask draws and frames (fixation_depth.h), for the 30 s line
+// [DLSS] Instrument (dlss_views.h Tick): the masks' CPU cost on the render thread is timed (fixation_depth.h, QPC):
+// per pass kind, the passes armed, the draws classified (LightMaskDraw: the blend state read) and the draws replayed
+// (DCS's targets, blend and pixel shader swapped, its draw issued again, the state put back) with their QPC ticks.
+// Nothing is timed or counted without the key.
+inline std::atomic<bool> g_instr{false};
+enum { kRpDecal = 0, kRpTransparent = 1, kRpCockpit = 2, kRpCount = 3 };  // TransparentDecalPass, TransparentPass, TransparentCockpitPass
+inline int ReplayPassIndex(bool decal, bool cockpit) { return cockpit ? kRpCockpit : (decal ? kRpDecal : kRpTransparent); }
+inline const char* const kRpNames[kRpCount] = {"TransparentDecalPass", "TransparentPass", "TransparentCockpitPass"};
+struct ReplayCost {
+  std::atomic<uint64_t> passes{0}, seen{0}, seenTicks{0}, replays{0}, replayTicks{0};
+};
+inline ReplayCost g_rc[kRpCount];
 
 }  // namespace dmask

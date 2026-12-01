@@ -2576,6 +2576,35 @@ inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool 
             (d.injNow && rc.lightMask && rc.glass > 0 ? 8 : 0);
   return d;
 }
+// [DLSS] Instrument, with the 30 s counters: one line of the parts' cost since the last one (cost round 2026-12-01).
+// GPU per evaluation (timestamps): the injection (Before), the age pass (depth copy folded in), the output copy (only
+// where the blend cannot read in place) and the blend. CPU on the render thread (QPC) per transparent pass kind: the
+// passes armed, the draws classified and replayed, and their microseconds per pass.
+inline void LogRepairCost(int64_t qpf) {
+  namespace dr = life::drep;
+  double us[dr::kSegCount];
+  unsigned long long n[dr::kSegCount];
+  for (int s = 0; s < dr::kSegCount; ++s) {
+    const uint64_t u = dr::g_segUs[s].exchange(0), c = dr::g_segN[s].exchange(0);
+    us[s] = c ? static_cast<double>(u) / static_cast<double>(c) : 0.0;
+    n[s] = c;
+  }
+  char rp[3][160];
+  for (int k = 0; k < ::dmask::kRpCount; ++k) {
+    ::dmask::ReplayCost& r = ::dmask::g_rc[k];
+    const uint64_t passes = r.passes.exchange(0), seen = r.seen.exchange(0), seenT = r.seenTicks.exchange(0),
+                   rep = r.replays.exchange(0), repT = r.replayTicks.exchange(0);
+    const double perPass = passes && qpf ? 1e6 / static_cast<double>(qpf) / static_cast<double>(passes) : 0.0;
+    snprintf(rp[k], sizeof(rp[k]), "%s %llu passes, %llu draws classified %.1f us, %llu replayed %.1f us per pass",
+             ::dmask::kRpNames[k], static_cast<unsigned long long>(passes), static_cast<unsigned long long>(seen),
+             static_cast<double>(seenT) * perPass, static_cast<unsigned long long>(rep), static_cast<double>(repT) * perPass);
+  }
+  Log("dlss repair cost: GPU us per evaluation: injection %.1f (%llu timed), age %.1f (%llu), output copy %.1f (%llu), blend "
+      "%.1f (%llu); blends in place %llu, over a copy %llu; render-thread CPU: %s; %s; %s",
+      us[dr::kSegInject], n[dr::kSegInject], us[dr::kSegAge], n[dr::kSegAge], us[dr::kSegCopy], n[dr::kSegCopy],
+      us[dr::kSegBlend], n[dr::kSegBlend], static_cast<unsigned long long>(dr::g_inPlaceN.exchange(0)),
+      static_cast<unsigned long long>(dr::g_copyN.exchange(0)), rp[0], rp[1], rp[2]);
+}
 void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = false, bool release = false,
           int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{}) {
   // [DLSS] EdgeRepair and the injection (dlss_repair.h): the CreateFeature and evaluate hooks, for either.
@@ -2639,6 +2668,8 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
     }
   }
   g_diagLogs.store(instrument, std::memory_order_relaxed);
+  life::drep::g_instr.store(instrument, std::memory_order_relaxed);  // the passes' GPU timestamps
+  ::dmask::g_instr.store(instrument, std::memory_order_relaxed);     // the mask replays' CPU timers
   // A pass turned off: the next evaluation releases what it alone used (EvalHook, ReleaseUnused). The new states
   // first, then the request (SetPassStates).
   life::drep::SetPassStates(repairNow, injNow);
@@ -2673,6 +2704,7 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
           static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxWorld].load()),
           static_cast<unsigned long long>(::dmask::g_gmDraws.load()), nT ? static_cast<double>(us) / static_cast<double>(nT) : 0.0,
           static_cast<unsigned long long>(nT));
+      LogRepairCost(f.QuadPart);
     }
     if (g_createState.load() == 0) TryInstallCreate();
     if (g_createState.load() == 1) life::Install();
