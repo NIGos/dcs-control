@@ -1,7 +1,7 @@
-// The DLSS repair's lifecycle and DLSS 5 (review 2026-12-01, src\dlss_repair.h / dlss_views.h):
-//   B1  the worker's idle release (IdleDecide, IdleTick): idle slots and a pending release freed also while DLSS does
+// The DLSS repair's lifecycle and DLSS 5 (src\dlss_repair.h, dlss_repair_tick.h):
+//   - the worker's idle release (IdleDecide, IdleTick): idle slots and a pending release freed also while DLSS does
 //       not evaluate, never with an evaluation in flight or the evaluation lock held;
-//   A2  DLSS 5 in the output (Dlss5Output from Cheeky's status block) and the colour transfer on WARP, through
+//   - DLSS 5 in the output (Dlss5Output from Cheeky's status block) and the colour transfer on WARP, through
 //       drep::After itself: the "DLSS 5 output" is the current frame through a known tone curve (per channel
 //       1.6 * c^0.75, brighter than the input); repaired pixels must land on the toned value, and the light clamp must
 //       not darken what the curve brightened; without the status block nothing changes (the plain blend, bit for bit).
@@ -13,27 +13,27 @@ namespace dlsslifetest {
 namespace drep = dlssv::life::drep;
 using namespace dlssbench;
 
-// ---- B1 ------------------------------------------------------------------------------------------------------------
+// ---- the idle release ------------------------------------------------------------------------------------------------------------
 void IdleDecision() {
   const int64_t f = 10000000;
   const int64_t now = 100 * f;
   auto is = [](const drep::IdleWork& w, bool rel, bool slots) { return w.release == rel && w.freeSlots == slots; };
   Check(is(drep::IdleDecide(now, now - 3 * f, f, 0, true, true), true, true),
-        "DLSS B1: no evaluation for 3 s, none in flight -> the pending release and the idle slots are freed by the worker");
+        "DLSS idle release: no evaluation for 3 s, none in flight -> the pending release and the idle slots are freed by the worker");
   Check(is(drep::IdleDecide(now, now - f, f, 0, true, true), false, false),
-        "DLSS B1: an evaluation 1 s ago -> the worker leaves it to the render thread");
+        "DLSS idle release: an evaluation 1 s ago -> the worker leaves it to the render thread");
   Check(is(drep::IdleDecide(now, now - 10 * f, f, 1, true, true), false, false),
-        "DLSS B1: an evaluation in flight -> nothing freed");
+        "DLSS idle release: an evaluation in flight -> nothing freed");
   Check(is(drep::IdleDecide(now, now - 10 * f, f, 0, false, true), false, true) &&
             is(drep::IdleDecide(now, now - 10 * f, f, 0, true, false), true, false),
-        "DLSS B1: only what is there (a release without slots, slots without a release)");
-  Check(is(drep::IdleDecide(now, 0, f, 0, true, false), true, false), "DLSS B1: never evaluated -> a pending release is still taken");
+        "DLSS idle release: only what is there (a release without slots, slots without a release)");
+  Check(is(drep::IdleDecide(now, 0, f, 0, true, false), true, false), "DLSS idle release: never evaluated -> a pending release is still taken");
 }
 
 // IdleTick on a slot that holds a texture: freed when idle, kept with an evaluation in flight or the lock held.
 void IdleTickFrees() {
   if (!OpenWarp()) {
-    QvSkip("DLSS B1 idle tick: no WARP device\n");
+    QvSkip("DLSS idle release tick: no WARP device\n");
     return;
   }
   ID3D11Device* dev = g_rig.dev;
@@ -58,41 +58,38 @@ void IdleTickFrees() {
   std::atomic<int> inFlight{1};
   arm();
   drep::IdleTick(inFlight);
-  Check(v.handle == &handle && v.age[0], "DLSS B1: IdleTick keeps the slot while an evaluation is in flight");
+  Check(v.handle == &handle && v.age[0], "DLSS idle release: IdleTick keeps the slot while an evaluation is in flight");
   inFlight = 0;
   AcquireSRWLockExclusive(&drep::g_evalLock);  // an evaluation holds the lock (between Before and NGX, say)
   drep::IdleTick(inFlight);
   ReleaseSRWLockExclusive(&drep::g_evalLock);
-  Check(v.handle == &handle && v.age[0], "DLSS B1: IdleTick never waits for or runs beside an evaluation holding the lock");
+  Check(v.handle == &handle && v.age[0], "DLSS idle release: IdleTick never waits for or runs beside an evaluation holding the lock");
   const uint64_t freed0 = drep::g_idleFreed.load();
   drep::IdleTick(inFlight);
   Check(!v.handle && !v.age[0] && drep::g_idleFreed.load() == freed0 + 1,
-        "DLSS B1: no evaluation for 5 s -> IdleTick frees the idle slot's textures (the main menu)");
+        "DLSS idle release: no evaluation for 5 s -> IdleTick frees the idle slot's textures (the main menu)");
   if (v.age[0]) v.age[0]->Release();
   v = saved;
   drep::g_lastEvalQpc = last0, drep::g_releasePending = pend0;
   CloseWarp();
 }
 
-// ---- A2: the signal ------------------------------------------------------------------------------------------------
+// ---- DLSS 5: the signal ------------------------------------------------------------------------------------------------
 void Dlss5Signal() {
   using drep::Dlss5Output;
   constexpr uint32_t kEv = 180;  // DLSS-NR evaluations per second (two views at 90 Hz)
-  Check(Dlss5Output(true, 1u | 8u, kEv, 100, false, 0) && Dlss5Output(true, 1u | 8u, kEv, 100, false, 1),
-        "DLSS 5 signal: NR on, attached, evaluating, fresh, no quad focus -> every view");
-  Check(!Dlss5Output(false, 1u | 8u, kEv, 0, true, 2), "DLSS 5 signal: no status block -> never (the plain repair)");
-  Check(!Dlss5Output(true, 8u, kEv, 0, true, 2) && !Dlss5Output(true, 1u, kEv, 0, true, 2),
-        "DLSS 5 signal: NR off (the DLSS 5 key) or Cheeky not attached -> the plain repair");
-  Check(!Dlss5Output(true, 1u | 8u, kEv, 2500, true, 2), "DLSS 5 signal: a block not published for 2.5 s -> the plain repair");
-  // B3 (review 2026-12-01 PM): NR on but not evaluating (failing, no NGX feature yet) -> the plain repair, every class.
+  // (No block, NR on / off, a stale block, 0 evaluations and quad focus's periphery / focus views run through
+  // EvaluateFeature in dlss_validate_test.h's lifecycle; here what it does not reach.)
+  Check(!Dlss5Output(true, 1u, kEv, 0, true, 2), "DLSS 5 signal: Cheeky not attached -> the plain repair");
+  // NR on but not evaluating (failing, no NGX feature yet) -> the plain repair, every class.
   Check(!Dlss5Output(true, 1u | 8u, 0, 0, false, 0) && !Dlss5Output(true, 1u | 8u, 0, 0, true, 2) &&
             !Dlss5Output(true, 1u | 2u | 8u, 0, 0, true, 2),
-        "DLSS 5 signal B3: NR on with 0 evaluations per second -> the plain repair");
-  // B3: quad focus -> a stand-in or a known focus view only; never a periphery view nor a view of no known class.
+        "DLSS 5 signal: NR on with 0 evaluations per second -> the plain repair");
+  // quad focus -> a stand-in or a known focus view only; never a periphery view nor a view of no known class.
   Check(Dlss5Output(true, 1u | 2u | 8u, kEv, 0, true, 1) && Dlss5Output(true, 1u | 2u | 8u, kEv, 0, true, 0) &&
             Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 2) && !Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 1) &&
             !Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 0),
-        "DLSS 5 signal B3: quad focus -> a stand-in or a focus view; never a periphery or an unknown view");
+        "DLSS 5 signal: quad focus -> a stand-in or a focus view; never a periphery or an unknown view");
   drep::CheekyStatusHead h{drep::kCheekyStatusMagic, 1u, 128u, 2u, GetTickCount64(), GetCurrentProcessId(), 1u | 8u, 0u, kEv};
   uint32_t fl = 0, ev = 0;
   uint64_t age = 99;
@@ -103,7 +100,7 @@ void Dlss5Signal() {
   drep::g_testCheeky = nullptr;
   Check(ok && fl == 9u && ev == kEv && age < 1000 && !badVersion,
         "DLSS 5 signal: the status block's flags, NR evaluations per second (offset 36) and age read; another version refused");
-  // B2: the state logged per view class: quad focus alternating periphery (plain) and focus (toned) every frame logs
+  // the state logged per view class: quad focus alternating periphery (plain) and focus (toned) every frame logs
   // the focus once (the first plain state is not news), and a later change of either class once more.
   int logged[3] = {-1, -1, -1}, lines = 0;
   for (int f = 0; f < 100; ++f) {
@@ -114,10 +111,10 @@ void Dlss5Signal() {
   const int steady = lines;
   for (int f = 0; f < 50; ++f) lines += drep::Dlss5LogChange(logged, drep::Dlss5LogClass(false, 2), 0);  // the DLSS 5 key off
   Check(steady == 1 && lines == 2,
-        "DLSS 5 B2: per-class state: quad focus flips every frame log once, a real change once more (no per-frame lines)");
+        "DLSS 5: per-class state: quad focus flips every frame log once, a real change once more (no per-frame lines)");
 }
 
-// ---- A2: the colour transfer on WARP ---------------------------------------------------------------------------------
+// ---- DLSS 5: the colour transfer on WARP ---------------------------------------------------------------------------------
 float ToneCurve(float c) { return 1.6f * std::pow(std::max(c, 0.f), 0.75f); }
 // The world: a smooth colour gradient (a different slope per channel), sampled where the texel samples (jittered).
 void World(float x, float y, float* rgb) {
@@ -346,7 +343,7 @@ void ToneWarp() {
            n ? 100 * sumErr / n : 0.0, n ? 100 * plainErr / n : 0.0, plain.darkened, 100 * plain.maxChange, toned.darkened,
            100 * toned.maxChange, same);
     Check(plain.repaired > 50 && n == plain.repaired, ("DLSS 5 transfer: the moving box's trail is repaired (plain run)" + m).c_str());
-    Check(n && plainErr / n > 0.10, ("DLSS 5 transfer: without the transfer the repaired pixels miss DLSS 5's tones (the A2 bug, > 10 %)" + m).c_str());
+    Check(n && plainErr / n > 0.10, ("DLSS 5 transfer: without the transfer the repaired pixels miss DLSS 5's tones (> 10 %: what the transfer fixes)" + m).c_str());
     Check(toned.toned > 0 && toned.applied == plain.applied && plain.toned == 0,
           ("DLSS 5 transfer: Cheeky's block with NR on -> every blend toned; none without it" + m).c_str());
     // The blend weight is read back from the plain run (one channel), so a few per cent is the reference's own noise.
@@ -355,7 +352,7 @@ void ToneWarp() {
     Check(n && farMax < 0.06 && maxErr < 0.08 && sumErr / n < 0.015,
           ("DLSS 5 transfer: repaired pixels land within 6 % of the current frame in DLSS 5's tones (8 % at the box's edge, mean "
            "1.5 %)" + m).c_str());
-    Check(plain.darkened > 0, ("DLSS 5 transfer: without the transfer the light clamp darkens what DLSS 5 brightened (the A2 bug)" + m).c_str());
+    Check(plain.darkened > 0, ("DLSS 5 transfer: without the transfer the light clamp darkens what DLSS 5 brightened (what the transfer fixes)" + m).c_str());
     Check(toned.darkened == 0 && toned.maxChange < 0.01,
           ("DLSS 5 transfer: with it the light clamp leaves DLSS 5's brighter output alone (no pixel outside the trail changed by 1 %)" + m).c_str());
     Check(same && keyOffRun.toned == 0, ("DLSS 5 transfer: Cheeky attached with the DLSS 5 key off -> the plain repair, bit for bit" + m).c_str());
@@ -367,7 +364,7 @@ void ToneWarp() {
 }
 
 void Run() {
-  printf("-- DLSS lifecycle: idle release (B1), DLSS 5 signal and colour transfer (A2) --\n");
+  printf("-- DLSS lifecycle: idle release, DLSS 5 signal and colour transfer --\n");
   IdleDecision();
   IdleTickFrees();
   Dlss5Signal();

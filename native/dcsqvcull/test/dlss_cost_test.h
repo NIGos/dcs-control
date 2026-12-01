@@ -9,6 +9,9 @@ namespace dlsscosttest {
 namespace drep = dlssv::life::drep;
 using dlssrig::HalfRound;
 using dlssrig::ToHalf;
+// The repair's shipped tunings (dlss_keys.h defaults): frames, flat frames, depth ratio.
+constexpr int kFrames = ::dkeys::Def(::dkeys::kEdgeRepairFrames), kFlatFrames = ::dkeys::Def(::dkeys::kEdgeRepairFlatFrames);
+constexpr float kZRatio = ::dkeys::Def(::dkeys::kEdgeRepairDepthRatio) / 100.f;
 
 void Pure() {
   Check(drep::TileCount(1) == 1 && drep::TileCount(8) == 1 && drep::TileCount(9) == 2 && drep::TileCount(2028) == 254,
@@ -26,7 +29,7 @@ void Pure() {
   // VRAM: a periphery feature at 1920x1920 render, 2880x2880 output (RGBA16F, 8 bytes).
   const uint64_t inPlace = drep::RepairBytes(1920, 1920, 2880, 2880, 8, true), copy = drep::RepairBytes(1920, 1920, 2880, 2880, 8, false);
   const uint64_t r32Depth = 2ull * 1920 * 1920 * 4, r16Depth = 2ull * 1920 * 1920 * 2;
-  printf("  DLSS cost: per feature 1920x1920 -> 2880x2880: %.1f MB in place, %.1f MB with the copy (depth copies %.1f MB, were %.1f MB)\n",
+  printf("  DLSS cost: per feature 1920x1920 -> 2880x2880: %.1f MB in place, %.1f MB with the copy (depth copies %.1f MB; %.1f MB as R32)\n",
          inPlace / 1048576.0, copy / 1048576.0, r16Depth / 1048576.0, r32Depth / 1048576.0);
   Check(copy - inPlace == 2880ull * 2880 * 8 && inPlace == 4ull * 1920 * 1920 + r16Depth + 240ull * 240 + 8,
         "DLSS cost: the VRAM estimate (ages R16 x2, depth R16F x2, tiles, cut counters; the output copy only without the in-place read)");
@@ -79,39 +82,22 @@ void DepthPrecision() {
         "DLSS cost: the stored depth keeps the 1e-7 term (sky vs sky no, object vs sky yes, below 1e-7 no)");
 }
 
-// WARP: the shaders, the in-place blend against the copy, the tiles.
+// WARP: the shaders, the in-place blend against the copy, the tiles. A texture with its views, from the shared rig.
 struct WTex {
   ID3D11Texture2D* t = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
   ID3D11UnorderedAccessView* uav = nullptr;
+  UINT w = 0, h = 0;
   void Free() { drep::Rel(uav), drep::Rel(srv), drep::Rel(t); }
 };
-bool MakeTex(ID3D11Device* dev, UINT w, UINT h, DXGI_FORMAT f, const void* init, UINT pitch, bool uav, WTex& r) {
-  D3D11_TEXTURE2D_DESC d{};
-  d.Width = w, d.Height = h, d.MipLevels = 1, d.ArraySize = 1, d.Format = f, d.SampleDesc.Count = 1;
-  d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (uav ? D3D11_BIND_UNORDERED_ACCESS : 0);
-  D3D11_SUBRESOURCE_DATA sd{init, pitch, 0};
-  return SUCCEEDED(dev->CreateTexture2D(&d, init ? &sd : nullptr, &r.t)) && SUCCEEDED(dev->CreateShaderResourceView(r.t, nullptr, &r.srv)) &&
+bool MakeTex(UINT w, UINT h, DXGI_FORMAT f, const void* init, UINT pitch, bool uav, WTex& r) {
+  ID3D11Device* dev = dlssrig::g_rig.dev;
+  r.w = w, r.h = h;
+  r.t = dlssrig::MakeTex(f, static_cast<int>(w), static_cast<int>(h), D3D11_BIND_SHADER_RESOURCE | (uav ? D3D11_BIND_UNORDERED_ACCESS : 0u), init, pitch);
+  return r.t && SUCCEEDED(dev->CreateShaderResourceView(r.t, nullptr, &r.srv)) &&
          (!uav || SUCCEEDED(dev->CreateUnorderedAccessView(r.t, nullptr, &r.uav)));
 }
-std::vector<uint8_t> ReadTex(ID3D11Device* dev, ID3D11DeviceContext* c, ID3D11Texture2D* t, UINT bpp) {
-  D3D11_TEXTURE2D_DESC d{};
-  t->GetDesc(&d);
-  d.BindFlags = 0, d.Usage = D3D11_USAGE_STAGING, d.CPUAccessFlags = D3D11_CPU_ACCESS_READ, d.MiscFlags = 0;
-  ID3D11Texture2D* s = nullptr;
-  std::vector<uint8_t> out;
-  if (FAILED(dev->CreateTexture2D(&d, nullptr, &s))) return out;
-  c->CopyResource(s, t);
-  D3D11_MAPPED_SUBRESOURCE m{};
-  if (SUCCEEDED(c->Map(s, 0, D3D11_MAP_READ, 0, &m))) {
-    out.resize(size_t(d.Width) * d.Height * bpp);
-    for (UINT y = 0; y < d.Height; ++y)
-      memcpy(&out[size_t(y) * d.Width * bpp], static_cast<uint8_t*>(m.pData) + size_t(y) * m.RowPitch, size_t(d.Width) * bpp);
-    c->Unmap(s, 0);
-  }
-  s->Release();
-  return out;
-}
+std::vector<uint8_t> ReadBytes(const WTex& x, int bpp) { return dlssrig::ReadTex<uint8_t>(x.t, static_cast<int>(x.w), static_cast<int>(x.h), bpp); }
 void Warp() {
   if (!drep::Compile()) {
     Check(false, "DLSS cost: the repair shaders compile (d3dcompiler_47)");
@@ -152,7 +138,7 @@ void Warp() {
   ID3D11UnorderedAccessView* cutU[2] = {};
   bool ok = made && cb;
   for (int k = 0; k < 2 && ok; ++k)
-    ok = MakeTex(dev, w, h, DXGI_FORMAT_R16_FLOAT, nullptr, 0, true, dz[k]) && MakeTex(dev, w, h, DXGI_FORMAT_R16_UINT, nullptr, 0, true, ages[k]);
+    ok = MakeTex(w, h, DXGI_FORMAT_R16_FLOAT, nullptr, 0, true, dz[k]) && MakeTex(w, h, DXGI_FORMAT_R16_UINT, nullptr, 0, true, ages[k]);
   for (int k = 0; k < 2 && ok; ++k) {
     D3D11_BUFFER_DESC b4{};
     b4.ByteWidth = 4, b4.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
@@ -163,12 +149,12 @@ void Warp() {
     ok = SUCCEEDED(dev->CreateBuffer(&b4, nullptr, &cutB[k])) && SUCCEEDED(dev->CreateShaderResourceView(cutB[k], &bs, &cutS[k])) &&
          SUCCEEDED(dev->CreateUnorderedAccessView(cutB[k], &bu, &cutU[k]));
   }
-  ok = ok && MakeTex(dev, drep::TileCount(w), drep::TileCount(h), DXGI_FORMAT_R8_UINT, nullptr, 0, true, tiles) &&
-       MakeTex(dev, outW, outH, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0, false, copy);
+  ok = ok && MakeTex(drep::TileCount(w), drep::TileCount(h), DXGI_FORMAT_R8_UINT, nullptr, 0, true, tiles) &&
+       MakeTex(outW, outH, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0, false, copy);
   {  // an emitter mask (flag 32 on some frames): a few lit texels at the colour's origin
     std::vector<uint8_t> lm((w + 12) * (h + 10), 0);
     for (size_t i = 0; i < lm.size(); i += 97) lm[i] = 255;
-    ok = ok && MakeTex(dev, w + 12, h + 10, DXGI_FORMAT_R8_UNORM, lm.data(), w + 12, false, light);
+    ok = ok && MakeTex(w + 12, h + 10, DXGI_FORMAT_R8_UNORM, lm.data(), w + 12, false, light);
   }
   uint32_t seed = 99;
   auto rnd = [&]() {
@@ -205,23 +191,23 @@ void Warp() {
     for (auto& v : color) v = ToHalf(rnd() < 0.01f ? 40.f * rnd() : rnd());
     for (auto& v : out) v = ToHalf(rnd() < 0.01f ? 50.f * rnd() : rnd());
     WTex tD, tMv, tC, outA, outB;
-    ok = MakeTex(dev, CW, CH, DXGI_FORMAT_R32_FLOAT, depth.data(), CW * 4, false, tD) &&
-         MakeTex(dev, CW, CH, DXGI_FORMAT_R16G16_FLOAT, mv.data(), CW * 4, false, tMv) &&
-         MakeTex(dev, CW, CH, DXGI_FORMAT_R16G16B16A16_FLOAT, color.data(), CW * 8, false, tC) &&
-         MakeTex(dev, OW, OH, DXGI_FORMAT_R16G16B16A16_FLOAT, out.data(), OW * 8, true, outA) &&
-         MakeTex(dev, OW, OH, DXGI_FORMAT_R16G16B16A16_FLOAT, out.data(), OW * 8, true, outB);
+    ok = MakeTex(CW, CH, DXGI_FORMAT_R32_FLOAT, depth.data(), CW * 4, false, tD) &&
+         MakeTex(CW, CH, DXGI_FORMAT_R16G16_FLOAT, mv.data(), CW * 4, false, tMv) &&
+         MakeTex(CW, CH, DXGI_FORMAT_R16G16B16A16_FLOAT, color.data(), CW * 8, false, tC) &&
+         MakeTex(OW, OH, DXGI_FORMAT_R16G16B16A16_FLOAT, out.data(), OW * 8, true, outA) &&
+         MakeTex(OW, OH, DXGI_FORMAT_R16G16B16A16_FLOAT, out.data(), OW * 8, true, outB);
     if (!ok) break;
     const int nx = cur ^ 1, pv = cur;
     drep::Params prm{};
     prm.size[0] = w, prm.size[1] = h, prm.mvBase[0] = mx, prm.mvBase[1] = my, prm.mvScale[0] = 1.f, prm.mvScale[1] = 1.f;
     const bool lit = frame >= 3;  // the emitter mask (flag::kEmitterAges: the emitter ages, the gated light clamp)
     prm.flags = drep::AfterFlags(frame >= 2, 1, lit, lit, false);
-    prm.frames = 6, prm.flatFrames = 24;
+    prm.frames = kFrames, prm.flatFrames = kFlatFrames;
     prm.ratio[0] = static_cast<float>(w) / outW, prm.ratio[1] = static_cast<float>(h) / outH;
     prm.jitter[0] = 0.31f - 0.07f * frame, prm.jitter[1] = -0.23f + 0.05f * frame;
     prm.colorBase[0] = bx, prm.colorBase[1] = by, prm.outBase[0] = ox, prm.outBase[1] = oy;
     prm.outSize[0] = outW, prm.outSize[1] = outH, prm.strength = 1.f, prm.depthBase[0] = dx, prm.depthBase[1] = dy;
-    prm.zRatio = 1.5f, prm.lightRatio = (frame & 1) ? 0.f : 2.f;  // the light clamp on and off
+    prm.zRatio = kZRatio, prm.lightRatio = (frame & 1) ? 0.f : 2.f;  // the light clamp on and off
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(c->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) memcpy(m.pData, &prm, sizeof(prm)), c->Unmap(cb, 0);
     const UINT zero[4] = {};
@@ -236,12 +222,12 @@ void Warp() {
       if (inOk)
         run(blendIn, {nullptr, tC.srv, ages[nx].srv, dz[nx].srv, lit ? light.srv : nullptr, cutS[nx], tiles.srv}, {outB.uav}, (outW + 7) / 8,
             (outH + 7) / 8);
-      const auto a = ReadTex(dev, c, outA.t, 8), b = ReadTex(dev, c, outB.t, 8);
+      const auto a = ReadBytes(outA, 8), b = ReadBytes(outB, 8);
       for (size_t i = 0; i + 8 <= a.size() && i + 8 <= b.size(); i += 8) {
         if (inOk) blendDiff += memcmp(&a[i], &b[i], 8) != 0;
         changedPx += memcmp(&a[i], &out[i / 2], 8) != 0;
       }
-      const auto ag8 = ReadTex(dev, c, ages[nx].t, 2), ti = ReadTex(dev, c, tiles.t, 1);
+      const auto ag8 = ReadBytes(ages[nx], 2), ti = ReadBytes(tiles, 1);
       dlssgold::AddV("cost.warp", a), dlssgold::AddV("cost.warp", b), dlssgold::AddV("cost.warp", ag8), dlssgold::AddV("cost.warp", ti);
       std::vector<uint16_t> ag(ag8.size() / 2);
       if (!ag8.empty()) memcpy(ag.data(), ag8.data(), ag8.size());
@@ -250,7 +236,7 @@ void Warp() {
           bool anyAge = false, anyEm = false;
           for (UINT y = ty * 8; y < std::min(h, ty * 8 + 8); ++y)
             for (UINT x = tx * 8; x < std::min(w, tx * 8 + 8); ++x)
-              anyAge = anyAge || (ag[y * w + x] & 255u) < 24u, anyEm = anyEm || (ag[y * w + x] >> 8) < drep::kEmitterWindow;
+              anyAge = anyAge || (ag[y * w + x] & 255u) < static_cast<uint32_t>(std::max(kFrames, kFlatFrames)), anyEm = anyEm || (ag[y * w + x] >> 8) < drep::kEmitterWindow;
           const uint8_t bits = ti[ty * drep::TileCount(w) + tx];
           tileErr += anyAge != ((bits & drep::kTileAge) != 0) || anyEm != ((bits & drep::kTileEmitter) != 0);
           tilesOn += (bits & drep::kTileAge) != 0, emitterTiles += (bits & drep::kTileEmitter) != 0, ++tilesAll;

@@ -1,5 +1,4 @@
-// The DLSS improvements validated offline through their real entry points (2026-12-01, the robustness review's
-// "Missing tests"; no DCS, no headset):
+// The DLSS improvements validated offline through their real entry points (no DCS, no headset):
 //   1. Mask replay harness on WARP: DCS's transparent passes opened through fixation_depth.h's MaskBoundary (the
 //      real arm: OMSetRenderTargets / viewport / draw entries of the context's table), DCS's draws issued through the
 //      table (DhDraw / DhDrawIndexed / DhDrawInstanced / DhDrawIndexedInstanced, FD_DRAW_BODY: MaskDraw, the
@@ -210,7 +209,7 @@ const char kGsLine[] =
     "  g.pos = P(r.x, r.y, z); s.Append(g); g.pos = P(r.z, r.y, z); s.Append(g);\n"
     "  g.pos = P(r.x, r.w, z); s.Append(g); g.pos = P(r.z, r.w, z); s.Append(g); }\n";
 #undef DLSSVAL_GS_BODY
-// An emitter's PS. (WARP refuses PSSetShader with a class instance: the shader is not bound, checked 2026-12-01; so the
+// An emitter's PS. (WARP refuses PSSetShader with a class instance: the shader is not bound, checked on WARP; so the
 // replay's restore of DCS's class instances cannot be driven here. The snapshot still compares the instance arrays.)
 const char kGlowPs[] = "float4 main(float4 p : SV_Position) : SV_Target { return float4(1.0, 0.8, 0.5, 1.0); }\n";
 const char kFlamePs[] = "float4 main(float4 p : SV_Position) : SV_Target { return float4(1.0, 0.5, 0.2, 0.8); }\n";
@@ -1029,6 +1028,14 @@ void Lifecycle() {
         "DLSS lifecycle: a mission change logs the parts' summary (always on)");
   QvFeat b[4];
   for (int i = 0; i < 4; ++i) made = made && b[i].Make(201 + i, i >= 2);
+  if (!made) {
+    Check(false, "DLSS lifecycle: mission B's textures at Quad Views sizes (WARP)");
+    for (QvFeat& f : a) f.Free();
+    for (QvFeat& f : b) f.Free();
+    drep::g_testQpc = nullptr;
+    CloseWarp();
+    return;
+  }
   for (QvFeat& f : b) f.Create(rig);
   Counts c2;
   StartReportCapture();
@@ -1061,7 +1068,7 @@ void Lifecycle() {
   Counts c4;
   Check(SlotsHeld() == 0 && c4.freed - c3.freed == 4 && bNow == 16 && !dmask::g_masksOn.load() &&
             Has(menuLog, "dlss repair: masks idle (no DLSS evaluation)"),
-        "DLSS lifecycle: the main menu (no evaluation for 3 s) -> the worker frees the four idle slots (B1) and stops "
+        "DLSS lifecycle: the main menu (no evaluation for 3 s) -> the worker frees the four idle slots and stops "
         "drawing the masks (logged)");
   dlssv::life::NoteMissionEvent();
   StartReportCapture();

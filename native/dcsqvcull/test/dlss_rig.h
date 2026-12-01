@@ -1,5 +1,5 @@
 // The WARP rig every DLSS test shares (dlss_shader_bench_test.h, dlss_repair_quality_test.h, dlss_cost_test.h,
-// dlss_lifecycle_test.h, dlss_parts_test.h): the device, textures in and out, an NGX parameter block stand-in, the
+// dlss_lifecycle_test.h, dlss_validate_test.h, and test/dlss_jitter_harness.cpp): the device, textures in and out, an NGX parameter block stand-in, the
 // shader compiler, Halton jitter and the half / small-float encodings the masks and depth copies use.
 #pragma once
 #include <map>
@@ -123,18 +123,6 @@ inline uint16_t ToHalf(float f) {
   const int ne = static_cast<int>(e) - 127 + 15;
   if (ne <= 0) return static_cast<uint16_t>(s | ((m | 0x800000u) >> (14 - ne)));
   return static_cast<uint16_t>(s | (ne << 10) | (m >> 13));
-}
-// float to IEEE half (normal values; enough for the masks' 0..1), rounding a tie up.
-inline uint16_t Half(float v) {
-  if (v == 0.f) return 0;
-  uint32_t b;
-  memcpy(&b, &v, 4);
-  const uint32_t sign = (b >> 16) & 0x8000u;
-  const int e = static_cast<int>((b >> 23) & 255) - 127 + 15;
-  if (e <= 0) return static_cast<uint16_t>(sign);
-  uint32_t m = (b >> 13) & 0x3FFu;
-  if (b & 0x1000u) ++m;  // round to nearest
-  return static_cast<uint16_t>(sign | ((static_cast<uint32_t>(e) << 10) + m));
 }
 // A non-negative float as an unsigned small float of `mb` mantissa bits and a 5-bit exponent (bias 15): R11 / G11
 // (mb 6), B10 (mb 5). Normal values only (0 below the smallest normal), rounded to nearest.
