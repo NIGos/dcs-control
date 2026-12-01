@@ -380,7 +380,7 @@ public sealed partial class Updates
     {
         try
         {
-            if (!File.Exists(path + ".sig")) return KeptCheck.Invalid;
+            // No File.Exists first: it is false for access denied too. A missing .sig throws FileNotFoundException.
             var signature = ParseSignature(File.ReadAllBytes(path + ".sig"));
             using var stream = File.OpenRead(path);
             return Verify(stream, signature, _publicKeyPem) ? KeptCheck.Valid : KeptCheck.Invalid;

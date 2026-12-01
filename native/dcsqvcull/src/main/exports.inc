@@ -179,20 +179,11 @@ void SehRestoreThreadsMax(void* scene, uint32_t v) {
 }
 
 void PassThroughAfterStop() {
-  timercache::g_on = false;  // until the new payload re-patches, pass through
-  // The task-queue clock's stub stays patched in edCore: its flag off, so it falls through to the real ED_get_time
-  // (this payload's cached time stops with its updater). A next payload with TaskQueueClock=1 finds the stub and
-  // sets the flag again (edtime.h Install, reuse path).
-  edtime::SetOn(false);
-  g_frameHeapOn = false;
-  g_allocSlabsOn = false;
-  // R63: our reset hook may still run until the next payload repoints the slot: from its next reset it puts the
-  // stock page size back and returns the retired pages (shared list) instead of retiring more.
-  bigpages::g_wanted = false;
-  // Partition boost: our collect hook stays patched until the next payload repoints the slot, and takes its
-  // "boost off" branch from now on; DCS's stock collect-thread limit goes back now, so the next payload records
-  // the stock value as DCS's default (not our boosted 8 or a CollectThreadsMax override).
-  g_partitionBoost = false;
+  // Timer cache, task-queue clock, frame heap, alloc slabs, big pages, partition boost (worker.inc, shared with the
+  // worker's fault handler).
+  LeftoverHooksPassThrough();
+  // DCS's stock collect-thread limit goes back now, so the next payload records the stock value as DCS's default
+  // (not our boosted 8 or a CollectThreadsMax override).
   const uint32_t def = g_defaultThreadsMax.load();
   if (void* scene = g_scene.load(); scene && g_sceneLayout.load() == 1 && def >= 1 && def <= 32)
     SehRestoreThreadsMax(scene, def);

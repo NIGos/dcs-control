@@ -42,10 +42,13 @@ foreach ($patternName in $personal.Patterns.Keys) {
     $personalRegexes[$patternName] = [regex]::new($personal.Patterns[$patternName], [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled')
 }
 # An entry's path as the allow list names it: as it is, and without its archive's top folder (manager/, the release
-# folder), so a repository path in scripts/personal-data-allow.txt covers its copy in either archive.
+# folder), and in the release ZIP also without "<top>/files/", so a repository path in scripts/personal-data-allow.txt
+# covers its copy in either archive (docs/X.md ships as DcsControl-<v>-win-x64/files/docs/X.md). A file the release
+# puts at another path (licenses/*) needs a glob written in its archive form.
 function Test-PersonalAllowed([string]$patternName, [string]$entryName) {
     $inner = if ($entryName.Contains('/')) { $entryName.Substring($entryName.IndexOf('/') + 1) } else { $entryName }
-    (Test-PersonalDataAllowed $personal $patternName $entryName) -or (Test-PersonalDataAllowed $personal $patternName $inner)
+    $shipped = $entryName -replace '^[^/]+/files/', ''
+    (Test-PersonalDataAllowed $personal $patternName $entryName) -or (Test-PersonalDataAllowed $personal $patternName $inner) -or (Test-PersonalDataAllowed $personal $patternName $shipped)
 }
 function Read-Entry($entry) {
     $stream = $entry.Open()

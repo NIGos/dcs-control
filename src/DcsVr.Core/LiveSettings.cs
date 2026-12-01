@@ -248,8 +248,11 @@ public static class LiveSettings
         var dlssFixes = DlssFixesInstalled(journal);
         // The pupil shift layer reads OpenXrEyeGaze and QuadViewsFixedFocus only when DCS starts: while the launched
         // PupilShift.ini turns its gaze off, or turning a gaze user on would add the fixed-focus key, those settings wait.
+        // OpenXrEyeGaze matters only without Quad Views' gaze export: with eye-tracked Quad Views the layer takes the
+        // gaze from it whatever the key says.
         var (gazeOff, _) = ConfigurationWriters.LayerInstanceKeys(launch);
-        var gazeWaits = gazeOff || launch.UsesLayerOwnGaze && launch.QuadViews != QuadProvider.None && !launch.UsesPupilShift && !launch.UsesGazePublish;
+        var qvGaze = launch.QuadViews == QuadProvider.QuadViewsFoveated && launch.Gaze == GazeMode.EyeTracked;
+        var gazeWaits = gazeOff && !qvGaze || launch.UsesLayerOwnGaze && launch.QuadViews != QuadProvider.None && !launch.UsesPupilShift && !launch.UsesGazePublish;
         return [.. Fields.Where(f => f.In.All(file => installed.Contains(file) && Reloads(file, applied, journal)) && (current07 || !Live07.Contains(f.Name))
             && !(gazeWaits && LayerGazeFields.Contains(f.Name)) && f.Kind switch
         {

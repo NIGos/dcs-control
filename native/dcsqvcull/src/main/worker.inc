@@ -104,22 +104,65 @@ void TickEngineParts() {
 
 DWORD WINAPI WorkerThread(void*);
 
+// The lock-free part of DcsQvPayload_Stop's pass-through (exports.inc PassThroughAfterStop): flag stores and the
+// task-queue clock's flag byte only, so a contained fault's handler can run it too.
+void LeftoverHooksPassThrough() {
+  timercache::g_on = false;  // until the new payload re-patches, pass through
+  // The task-queue clock's stub stays patched in edCore: its flag off, so it falls through to the real ED_get_time
+  // (this payload's cached time stops with its updater). A next payload with TaskQueueClock=1 finds the stub and
+  // sets the flag again (edtime.h Install, reuse path).
+  edtime::SetOn(false);
+  g_frameHeapOn = false;
+  g_allocSlabsOn = false;
+  // R63: our reset hook may still run until the next payload repoints the slot: from its next reset it puts the
+  // stock page size back and returns the retired pages (shared list) instead of retiring more.
+  bigpages::g_wanted = false;
+  // Partition boost: our collect hook stays patched until the next payload repoints the slot, and takes its
+  // "boost off" branch from now on.
+  g_partitionBoost = false;
+}
+
 // A contained fault ended a payload thread mid-session (exit_guard.h qvexit::g_onFault). The worker's death leaves
-// nothing to publish the status word or poll the kill switch: the words are detached (0 = "not running" for the
-// app) and the engine latched off. Flags only: SetEngineOff's code-site writes are not run from here, since the
-// unwind may have left a lock held (exit_guard.h); the flag-gated hooks pass through (as after DcsQvPayload_Stop).
+// nothing to publish the status word, poll the kill switch or detach a feature after a verify mismatch: the words
+// are detached (0 = "not running" for the app) and the engine latched off. Flags only: SetEngineOff's code-site
+// writes are not run from here, since the unwind may have left a lock held (exit_guard.h); the flag-gated hooks pass
+// through (as after DcsQvPayload_Stop), with the same flag stores the kill switch's off path makes (engine.inc).
 void OnPayloadThreadFault(const void* body) {
   if (body != reinterpret_cast<const void*>(&WorkerThread)) return;
   g_statusSink.Detach();
   g_dualStatusSink.Detach();
   g_collectMissing = true;
   g_engineOff = true;
-  g_partitionBoost = false;
-  g_allocSlabsOn = false;
+  OnEngineSwitch();  // recorder jobs in flight go stale (atomic stores only)
+  LeftoverHooksPassThrough();
   g_texDedupeOn = false;
   g_costWeightsOn = false;
-  g_frameHeapOn = false;
-  Log("payload: the worker thread died; status words detached, engine optimizations latched OFF for this session");
+  // Recorders, batching and shadow instancing: their off path is this flag store (wiring.inc Apply*).
+  shrec::g_on = false;
+  gbrec::g_on = false;
+  shadowbatch::g_on = false;
+  gbbatch::g_on = false;
+  shadowinst::g_on = false;
+  eshd::g_mask = 0;  // 0.7 early shaders
+  g_pacerLowPowerOn = false;
+  pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
+  // Split filter, srv tail trim, lean FX Apply: latched as after a verify mismatch (their hooks forward from now on;
+  // the call sites stay patched until DcsQvPayload_Stop, which no longer needs the worker).
+  if (!sfilt::g_disabled.exchange(true)) sfilt::g_live = nullptr;
+  srvtrim::g_disabled = true;
+  fxskip::g_disabled = true;
+  // Chain fast, shader fast, uploads and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
+  // SetEngineOff turn them off with these stores; nothing runs that tick any more.
+  chainfast::g_mask = 0;
+  sfast::g_mask = 0;
+  sfast::g_live = false;
+  parupload::g_on = false;
+  directupload::g_on = false;
+  cascache::g_on = false;
+  // A suite or A/B on its own thread would put the engine back on at its end (SetEngineOff(false)): stop it.
+  g_benchAbort = true;
+  Log("payload: the worker thread died; status words detached, engine optimizations latched OFF for this session "
+      "(recorders, batching, split filter, srv trim, FX Apply skip, pacer, timer cache and task clock pass through)");
 }
 
 DWORD WINAPI WorkerThread(void*) {
@@ -185,10 +228,10 @@ DWORD WINAPI WorkerThread(void*) {
           "keep running)");
     }
   }
-  if (po) {
-    // Perception only: nothing of the engine. DCS's device for the depth
-    // features (shadow instancing and the split filter are not there to find
-    // it) and the NGModel globals for the cockpit ipd, retried each second.
+  if (po || g_collectMissing.load()) {
+    // Perception only, or the engine latched off (collect hook missing): nothing of the engine. DCS's device for the
+    // depth features (shadow instancing and the split filter are not there to find it) and the NGModel globals for
+    // the cockpit ipd, retried each second.
     pdev::Install();
     PerceptionGlobalsTick();
   } else if (!g_collectMissing.load()) {
@@ -383,7 +426,7 @@ DWORD WINAPI WorkerThread(void*) {
       if (!po) pffix::Tick();  // new modules (terrain DLLs per mission), slot verify, 10 s statistics line
       g_statusSink.Publish(StatusWordNow());  // last second's states (the retries below show next time)
       g_dualStatusSink.Publish(fixdepth::ckipd::DualCameraStatusNow());  // [Perception] CockpitTrueIpd
-      if (po) {  // PerceptionOnly: the perception prerequisites retried, no engine module
+      if (po || g_collectMissing.load()) {  // PerceptionOnly / engine latched off: the perception prerequisites retried
         pdev::Install();
         PerceptionGlobalsTick();
       }

@@ -9,7 +9,8 @@
 #                                [HeadPose] Publish from binaural_config.h (kPosePublishSection, kPosePublishKey)
 #   Ofxr       ofxr_bridge.ini   external/ofxr-djules75/src and /include, patched (the build runs this after its patches):
 #                                the pair, else L"<key>". Patch lines do not count: a key an earlier patch added and a
-#                                later one removed is not read by the shipped layer.
+#                                later one removed is not read by the shipped layer. Without -Require Ofxr, a checkout
+#                                not at the current patch set (its marker, scripts/build-stamp.ps1) is skipped.
 #   QuadViews  settings.cfg      external/quadviews/openxr-api-layer + patches/quadviews + native/quadviews: "<key>"
 #   Cheeky     Cheeky's ini      external/cheeky/src and the sources in patches/cheeky: "<key>"
 # A component whose sources are not here (Ofxr, QuadViews, Cheeky: its external checkout missing) is reported and skipped,
@@ -52,6 +53,18 @@ $readers = [ordered]@{
   Ofxr       = @{ Text = Sources @('external/ofxr-djules75/src', 'external/ofxr-djules75/include') @() 'external/ofxr-djules75'; Pair = $true }
   QuadViews  = @{ Text = Sources @('external/quadviews/openxr-api-layer', 'native/quadviews') @('patches/quadviews') 'external/quadviews'; Pair = $false }
   Cheeky     = @{ Text = Sources @('external/cheeky/src', 'patches/cheeky') @() 'external/cheeky'; Pair = $false }
+}
+# The OFXR checkout counts only when it carries the current patch set (the marker build-ofxr-djules75.ps1 writes after
+# its patches, scripts/build-stamp.ps1): a fresh, partly patched or mid-rebuild checkout would make every other
+# component's build fail on keys the patches add. With -Require Ofxr (that build itself) the checkout is checked as is.
+$staleOfxr = $false
+if ($null -ne $readers.Ofxr.Text -and $Require -notcontains 'Ofxr') {
+  . (Join-Path $PSScriptRoot 'build-stamp.ps1')
+  $recordedSet = try {
+    $marker = Get-OfxrPatchMarkerPath (Join-Path $Root 'external/ofxr-djules75')
+    if (Test-Path -LiteralPath $marker) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { $null }
+  } catch { $null }
+  if ($recordedSet -ne (Get-OfxrPatchSetHash)) { $readers.Ofxr.Text = $null; $staleOfxr = $true }
 }
 $problems = [Collections.Generic.List[string]]::new(); $counts = [ordered]@{}; $skipped = [Collections.Generic.HashSet[string]]::new()
 foreach ($line in [IO.File]::ReadAllLines($list)) {
@@ -97,6 +110,10 @@ if ((Test-Path -LiteralPath $loadPath) -and (Test-Path -LiteralPath $onlyPath)) 
     $problems.Add("DcsQvCull [$s] $n is read by config_load.inc but never written by the app: write it, or list it in scripts/module-only-keys.txt with the reason its module default is what ships")
   }
   Write-Host "engine module keys read in the app's sections: $($readQv.Count) read in config_load.inc, $moduleOnly module-only (listed)"
+}
+if ($staleOfxr) {
+  [void]$skipped.Remove('Ofxr')
+  Write-Host 'OFXR checkout not at the current patch set: skipped (run build-ofxr-djules75.ps1)'
 }
 foreach ($w in $Require) {
   if ($null -eq $readers[$w]) { $problems.Add("-Require: unknown writer '$w'") }

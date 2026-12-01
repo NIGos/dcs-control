@@ -710,6 +710,17 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
     var matrixNoBaseline = Matrix("no-baseline", version, false, "pass", baseline: false);
     Require(Check("-MatrixResults", matrixNoBaseline) is var noBaseline && noBaseline.Exit != 0 && noBaseline.Output.Contains("without -Baseline", StringComparison.Ordinal), "a run without a baseline stops it: " + noBaseline.Output);
     Require(Check("-MatrixResults", matrixNoBaseline, "-MatrixWaiver", "first matrix") is var waivedBaseline && waivedBaseline.Exit == 0 && waivedBaseline.Output.Contains("first matrix", StringComparison.Ordinal), "a waiver lets a run without a baseline");
+    // A GATE.json from an older compare-matrix.ps1 has no baseline key: GATE.md answers.
+    string OldGate(string name, string baselineLine)
+    {
+        var results = Matrix(name, version, false, null);
+        var run = Path.GetDirectoryName(results)!;
+        File.WriteAllText(Path.Combine(run, "GATE.json"), "{\"verdict\":\"pass\",\"flags\":0,\"warnings\":[],\"findings\":[]}");
+        File.WriteAllText(Path.Combine(run, "GATE.md"), $"# Release matrix gate\n\n**Verdict: PASS**\n\n{baselineLine}\n");
+        return results;
+    }
+    Require(Check("-MatrixResults", OldGate("old-gate-baseline", "Baseline: 0.7.0 (DCS Control 0.7.0-preview, 2026-11-24)")) is var oldBase && oldBase.Exit == 0, "an older GATE.json with a baseline named in GATE.md passes: " + oldBase.Output);
+    Require(Check("-MatrixResults", OldGate("old-gate-none", "Baseline: none")) is var oldNone && oldNone.Exit != 0 && oldNone.Output.Contains("without -Baseline", StringComparison.Ordinal), "an older GATE.json with \"Baseline: none\" in GATE.md stops it: " + oldNone.Output);
     var matrixGivenPayload = Matrix("given-payload", version, false, "pass", payload: new string('f', 64), payloadFrom: "given (-Payload)");
     Require(Check("-MatrixResults", matrixGivenPayload) is var givenPayload && givenPayload.Exit != 0 && givenPayload.Output.Contains("did not install", StringComparison.Ordinal), "a run with a given payload stops it: " + givenPayload.Output);
     // The tag, the published releases and the release's assets.
@@ -802,6 +813,34 @@ Test("Published archives: a vendor runtime, the Sboys archive, a test fixture or
     }
     // The same archives without the bad name get past the names (and stop later, at the fixture's setup, which is none).
     Require(Check("clean", null, null) is { } clean && clean.Exit != 0 && !clean.Output.Contains("must not be distributed", StringComparison.Ordinal) && clean.Output.Contains("setup", StringComparison.OrdinalIgnoreCase), "a clean ZIP is not refused for a name");
+});
+Test("Published archives: a personal-data allow entry for a repository path covers its copy under files/ in the release ZIP", () =>
+{
+    var script = Path.Combine(workspace, "scripts", "verify-release-archives.ps1"); var version = ProductInfo.Version;
+    (int Exit, string Output)? Check(string name, string docPath)
+    {
+        var folder = Path.Combine(root, "archive-allow", name); Directory.CreateDirectory(folder);
+        var patterns = Path.Combine(folder, "personal-data.txt");
+        File.WriteAllText(patterns, "pattern fixture-word \\bxyzzyfixture\\b\nallow fixture-word docs/ALLOWED.md\n");
+        var zipPath = Path.Combine(folder, $"DcsControl-{version}-win-x64.zip");
+        using (var zip = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
+        using (var stream = zip.CreateEntry($"DcsControl-{version}-win-x64/files/{docPath}").Open()) stream.Write("a doc naming xyzzyfixture"u8);
+        File.WriteAllText(zipPath + ".sha256", Hashing.FileSha256(zipPath).ToLowerInvariant() + "\n");
+        File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-Setup.exe"), "not a setup");
+        ProcessStartInfo start = new("pwsh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-ReleaseFolder", folder }) start.ArgumentList.Add(argument);
+        start.Environment["DCSC_PERSONAL_PATTERNS"] = patterns;
+        try
+        {
+            using var process = Process.Start(start)!; var error = process.StandardError.ReadToEndAsync(); var output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit(); return (process.ExitCode, output + error.Result);
+        }
+        catch (System.ComponentModel.Win32Exception) { return null; }
+    }
+    if (Check("allowed", "docs/ALLOWED.md") is not { } allowed) { Skip("PowerShell 7 (pwsh) is not on PATH"); return; }
+    // Allowed: past the personal-data check, stopped later at the fixture's setup (which is none).
+    Require(allowed.Exit != 0 && !allowed.Output.Contains("holds personal data", StringComparison.Ordinal) && allowed.Output.Contains("setup", StringComparison.OrdinalIgnoreCase), "allowed: " + allowed.Output.Trim());
+    Require(Check("other", "docs/OTHER.md") is { } other && other.Exit != 0 && other.Output.Contains("holds personal data", StringComparison.Ordinal), "another file is still refused");
 });
 Test("The release test's check of the pilot's own DCS settings fails on a change, and only warns when DCS ran meanwhile", () =>
 {
@@ -1796,8 +1835,25 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
     // A one-frame skip (cache busy on a resize) and a runtime search miss in the first folder do not fail the flight.
     var busy = LastFlight.ParseCheeky(["19:41:40.836 [T31660] DLSS-NR runtime search path=E:\\DCS\\bin\\CheekyFoveatedDLSS\\nvngx_dlssnr.dll error=126",
         "19:41:40.840 [T31660] DLSS-NR 310.8 feature-18 runtime initialized",
+        "19:41:41.000 [T9576] DLSS-NR active route=focus view=2 region=1520x1480@0,0 working=1520x1480 evaluations=1",
         "19:45:02.100 [T9576] DLSS-NR rejected view=2 state=NR input preparation failed; using original color reason=NR feature cache busy result=0x0 failures=1"], []);
     Require(busy is { State: "ran", Version: "310.8", Error: null, Rejected: 1 }, busy.ToString());
+    // No folder had the runtime: Cheeky then logs only rejected frames, and the last search miss is the failure.
+    var missing = LastFlight.ParseCheeky(["19:41:40.836 [T31660] DLSS-NR runtime search path=E:\\DCS\\bin\\CheekyFoveatedDLSS\\nvngx_dlssnr.dll error=126",
+        "19:41:40.837 [T31660] DLSS-NR runtime search path=E:\\DCS\\bin\\nvngx_dlssnr.dll error=126",
+        "19:45:02.100 [T9576] DLSS-NR rejected view=2 state=nvngx_dlssnr.dll could not load beside the processing DLL reason=runtime missing result=0x0 failures=1",
+        "19:45:02.111 [T9576] DLSS-NR rejected view=3 state=nvngx_dlssnr.dll could not load beside the processing DLL reason=runtime missing result=0x0 failures=2"], []);
+    Require(missing is { State: "failed", Version: null, Error: { } searchError } && searchError.StartsWith("DLSS-NR runtime search path=E:\\DCS\\bin\\nvngx_dlssnr.dll error=126"), missing.ToString());
+    // The runtime started but every frame failed setup and none was evaluated: failed, not ran.
+    var neverActive = LastFlight.ParseCheeky(["19:41:40.840 [T31660] DLSS-NR 310.8 feature-18 runtime initialized",
+        "19:41:41.000 [T9576] DLSS-NR GPU setup failed stage=unsupported output hr=0x80070057",
+        "19:41:41.001 [T9576] DLSS-NR rejected view=2 state=GPU setup failed result=0x80070057 failures=1",
+        "19:41:41.011 [T9576] DLSS-NR GPU setup failed stage=unsupported output hr=0x80070057"], []);
+    Require(neverActive is { State: "failed", Error: { } setupError } && setupError.StartsWith("DLSS-NR GPU setup failed stage=unsupported output"), neverActive.ToString());
+    // The same failure once, then frames evaluated: ran.
+    Require(LastFlight.ParseCheeky(["19:41:40.840 [T31660] DLSS-NR 310.8 feature-18 runtime initialized",
+        "19:41:41.000 [T9576] DLSS-NR GPU setup failed stage=unsupported output hr=0x80070057",
+        "19:41:41.100 [T9576] DLSS-NR active route=focus view=2 region=1520x1480@0,0 working=1520x1480 evaluations=1"], []) is { State: "ran", Error: null });
     Require(LastFlight.ParseCheeky(["19:41:40.836 [T31660] DLSS-NR runtime search path=E:\\DCS\\bin\\CheekyFoveatedDLSS\\nvngx_dlssnr.dll error=126",
         "19:41:40.840 [T31660] DLSS-NR 310.8 feature-18 runtime initialized"], []) is { State: "ran", Error: null, Rejected: 0 }, "A search miss followed by the start");
     // The runtime that never starts is still a failure; a key press after the session latch leaves DLSS 5 off.
@@ -2592,6 +2648,12 @@ Test("The DLSS 5 runtime must be DLSS-NR, not another NVIDIA DLSS DLL renamed (G
     Require(issues.Any(i => i.Code == "neural-runtime-identity" && i.Severity == IssueSeverity.Error && i.Message.Contains("DLSS-NR")), string.Join("; ", issues.Select(i => i.Code)));
     Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = true, NeuralRuntimePath = good }).Any(i => i.Code == "neural-runtime-identity"));
     Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = false, NeuralRuntimePath = bad }).Any(i => i.Code == "neural-runtime-identity"));
+    // A saved profile naming the wrong file still opens (preset, import, CLI --profile): the problem is on the Checks list.
+    var wrongFile = Path.Combine(root, "neural-identity", "wrong-runtime.json");
+    var loader = new ControlService(root, Path.Combine(root, "neural-identity/state"));
+    loader.SaveProfile(new VrProfile { NeuralRendering = true, NeuralRuntimePath = bad }, wrongFile);
+    var opened = loader.LoadProfile(wrongFile);
+    Require(opened.NeuralRuntimePath == bad && ProfileValidation.Validate(opened).Any(i => i.Code == "neural-runtime-identity"), "LoadProfile keeps a profile with the wrong runtime file");
     // The real runtime (when available) is DLSSNR by name.
     if (RealNeuralRuntime() is { } real) Require(NativeBinary.NeuralIdentityProblem(real) is null && System.Diagnostics.FileVersionInfo.GetVersionInfo(real).InternalName == "DLSSNR", real);
 });
@@ -10117,10 +10179,16 @@ Test("Live: the gaze settings wait while the launched pupil shift layer has its 
     var eyeTracked = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax };
     // Eye-tracked Quad Views, the layer with its gaze: Live.
     Require(ConfigurationWriters.LayerInstanceKeys(eyeTracked) == (false, false) && LiveSettings.AvailableFields(eyeTracked, Journal()).Contains("pupilShift"), "eye-tracked: live");
-    // The layer runs only for the Periphery DLSS preset: OpenXrEyeGaze=0 until the next launch.
+    // The layer runs only for the Periphery DLSS preset: OpenXrEyeGaze=0, but with eye-tracked Quad Views the layer takes
+    // the gaze from Quad Views' export whatever that key says, so the gaze settings stay Live.
     var presetOnly = eyeTracked with { PeripheryDlssPreset = PeripheryDlssPreset.K };
     var presetTags = LiveSettings.AvailableFields(presetOnly, Journal());
-    Require(ConfigurationWriters.LayerInstanceKeys(presetOnly).GazeOff && ConfigurationWriters.PupilShift(presetOnly).Contains("OpenXrEyeGaze=0") && !gaze.Any(presetTags.Contains) && presetTags.Contains("pupilShiftEyeRadiusMm"), string.Join(", ", presetTags));
+    Require(ConfigurationWriters.LayerInstanceKeys(presetOnly).GazeOff && ConfigurationWriters.PupilShift(presetOnly).Contains("OpenXrEyeGaze=0") && gaze.All(presetTags.Contains) && presetTags.Contains("pupilShiftEyeRadiusMm"), string.Join(", ", presetTags));
+    // Without Quad Views the layer reads the gaze itself: 3D audio's late head tracking alone turns it off (OpenXrEyeGaze=0)
+    // until the next launch.
+    var headOnly = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.Pimax, BinauralAudio = true, BinauralLateHeadTracking = true };
+    var headTags = LiveSettings.AvailableFields(headOnly, Journal());
+    Require(ConfigurationWriters.LayerInstanceKeys(headOnly).GazeOff && ConfigurationWriters.PupilShift(headOnly).Contains("OpenXrEyeGaze=0") && !gaze.Any(headTags.Contains), string.Join(", ", headTags));
     // A fixed Quad Views focus on the Pimax route: turning a gaze user on adds QuadViewsFixedFocus=1, read at start.
     var fixedFocus = eyeTracked with { Gaze = GazeMode.Fixed };
     Require(!gaze.Any(LiveSettings.AvailableFields(fixedFocus, Journal()).Contains) && ConfigurationWriters.LayerInstanceKeys(fixedFocus with { PupilShift = true }).FixedFocus, "fixed focus: waits");

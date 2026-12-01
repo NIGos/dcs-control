@@ -468,16 +468,20 @@ public static partial class LastFlight
     {
         // Only the runtime failing to start, a feature that could not be created and the session latch stop DLSS 5; a
         // rejected frame (a feature or texture cache busy on a resize) or a single failed evaluation is skipped and
-        // DLSS 5 goes on with the next frame. A runtime search miss ("error=126") is followed by the next folder.
-        string? version = null, error = null, firstFailure = null;
-        var wrongRuntime = false; var fatal = false; var transient = 0;
+        // DLSS 5 goes on with the next frame. A runtime search miss ("error=126") is followed by the next folder; when
+        // no folder had the runtime, the last miss is the failure (Cheeky then logs only rejected frames).
+        string? version = null, error = null, firstFailure = null, lastSearchMiss = null;
+        var wrongRuntime = false; var fatal = false; var active = false; var transient = 0;
         runtime = LastSession(runtime, IsRuntimeStart); host = LastSession(host, IsHostStart);
         foreach (var line in runtime)
         {
-            if (!line.Contains("DLSS-NR", StringComparison.Ordinal) || line.Contains("DLSS-NR runtime search ", StringComparison.Ordinal)) continue;
-            wrongRuntime |= line.Contains("result=" + Diagnostics.WrongRuntimeResult, StringComparison.OrdinalIgnoreCase);
+            if (!line.Contains("DLSS-NR", StringComparison.Ordinal)) continue;
             var text = line.Length > 40 && line.IndexOf("DLSS-NR", StringComparison.Ordinal) is var at and >= 0 ? line[at..].Trim() : line.Trim();
-            if (NeuralInitRegex().Match(line) is { Success: true } init) version ??= init.Groups[1].Value;
+            if (line.Contains("DLSS-NR runtime search ", StringComparison.Ordinal)) { lastSearchMiss = NeuralErrorRegex().IsMatch(line) ? text : null; continue; }
+            // Logged on the first evaluation and every 300th: DLSS 5 produced an image.
+            if (line.Contains("DLSS-NR active route=", StringComparison.Ordinal)) { active = true; continue; }
+            wrongRuntime |= line.Contains("result=" + Diagnostics.WrongRuntimeResult, StringComparison.OrdinalIgnoreCase);
+            if (NeuralInitRegex().Match(line) is { Success: true } init) { version ??= init.Groups[1].Value; lastSearchMiss = null; }
             else if (IsNeuralFatal(line)) { fatal = true; error ??= firstFailure ?? text; }
             else if (line.Contains("DLSS-NR rejected ", StringComparison.Ordinal)) transient++;
             else if (NeuralFailedRegex().IsMatch(line) || NeuralErrorRegex().IsMatch(line)) { transient++; firstFailure ??= text; }
@@ -488,7 +492,10 @@ public static partial class LastFlight
             // A key press after the latch changes nothing (Cheeky patch): DLSS 5 stays off.
             else if (line.Contains("DLSS-NR hotkey ignored: DLSS 5 stopped", StringComparison.Ordinal)) on = false;
         // Failures without a runtime start are still a failed start (an older log, or a line this parser does not know).
-        if (!fatal && version is null && firstFailure is not null) { fatal = true; error = firstFailure; }
+        if (!fatal && version is null && (lastSearchMiss ?? firstFailure) is { } startFailure) { fatal = true; error = startFailure; }
+        // The runtime started but DLSS 5 never produced an image, with a failure repeated on every frame (for example
+        // "GPU setup failed stage=unsupported output"): that is a failure, not a run.
+        if (!fatal && version is not null && !active && firstFailure is not null) { fatal = true; error = firstFailure; }
         if (error is { Length: > 160 }) error = error[..157] + "…";
         // GitHub #56: NVIDIA's runtime refuses every evaluation when the file is another DLSS DLL renamed.
         if (fatal && error is not null && wrongRuntime) error += " " + Diagnostics.WrongRuntimeHint;
@@ -502,8 +509,8 @@ public static partial class LastFlight
             || line.Contains("creation failed", StringComparison.Ordinal) || line.Contains("stopped for this session", StringComparison.Ordinal));
     /// <summary>The runtime log lines <see cref="ParseCheeky"/> reads (besides the startup markers).</summary>
     private static bool IsNeuralLine(string line) => line.Contains("DLSS-NR", StringComparison.Ordinal)
-        && !line.Contains("DLSS-NR runtime search ", StringComparison.Ordinal)
         && (line.Contains("runtime initialized", StringComparison.Ordinal) || line.Contains("DLSS-NR rejected ", StringComparison.Ordinal) || IsNeuralFatal(line)
+            || line.Contains("DLSS-NR runtime search ", StringComparison.Ordinal) || line.Contains("DLSS-NR active route=", StringComparison.Ordinal)
             || NeuralFailedRegex().IsMatch(line) || NeuralErrorRegex().IsMatch(line));
     /// <summary>Cheeky's line when the DLSS 5 runtime starts; group 1 is the runtime version. Also read by <see cref="Diagnostics"/>.</summary>
     [GeneratedRegex(@"DLSS-NR (\S+) feature-\d+ runtime initialized")] internal static partial Regex NeuralInitRegex();

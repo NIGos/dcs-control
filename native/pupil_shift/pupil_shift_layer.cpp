@@ -2533,9 +2533,9 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
         forwarded.enabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
         return layer_info->nextInfo->nextCreateApiLayerInstance(&forwarded, &next_info, instance);
     };
-    // A refusal (XR_ERROR_EXTENSION_NOT_PRESENT) does not say which added extension it was: the eye gaze is dropped
-    // first (it may be added on an unknown availability; the time extension only when listed), then the time
-    // extension with the gaze back, then both.
+    // A refusal (XR_ERROR_EXTENSION_NOT_PRESENT) does not say which added extension it was; either may have been
+    // added on an unknown availability. The eye gaze is dropped first, then the time extension with the gaze back,
+    // then both.
     XrResult result = forward();
     bool time_refused{}, refused{};
     if ((inject || inject_time) && result == XR_ERROR_EXTENSION_NOT_PRESENT) {

@@ -10,6 +10,17 @@ $releaseRoot=Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-win
 # takes back the previous one's, so a run that fails leaves none.
 $testedStamp=Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-release-test.json"
 Remove-Item -LiteralPath $testedStamp -ErrorAction SilentlyContinue
+# A release to publish is made in this order: build-release.ps1 -Sign, py -3 scripts/package-sources.py, this test with
+# -Publish, upload-release.ps1. Checked before the long run: the signatures and the sources ZIP must already be there
+# (the final archive check below still compares the sources ZIP with the checkout).
+if($Publish){
+    $publishFolder=Join-Path $workspaceRoot 'artifacts/release'
+    $sourcesZip=Join-Path $publishFolder "DcsControl-$version-sources.zip"
+    if(-not (Test-Path -LiteralPath $sourcesZip) -or -not (Test-Path -LiteralPath "$sourcesZip.sha256")){throw "No sources ZIP next to the release: make it now (py -3 scripts/package-sources.py), then run test-release.ps1 -Publish again."}
+    foreach($signed in "DcsControl-$version-Setup.exe","DcsControl-$version-win-x64.zip"){
+        if(-not (Test-Path -LiteralPath (Join-Path $publishFolder "$signed.sig"))){throw "$signed.sig is missing: a release to publish is built with build-release.ps1 -Sign."}
+    }
+}
 # One fixture folder, emptied at the start of each run (a new folder per run once filled the disk).
 $fixtureRoot=Join-Path $workspaceRoot 'artifacts/release-tests/latest'
 if(Test-Path -LiteralPath $fixtureRoot){Remove-Item -LiteralPath $fixtureRoot -Recurse -Force}

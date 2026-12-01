@@ -470,7 +470,7 @@ bool RunBenchmark(int mode, bool beeps) {
   SetBenchVariant(false);
   g_enabled = restoreOn;
   if (mode == 2) ApplyTimerConfig();  // back to the configured state
-  if (mode == 3) g_partitionBoost = g_cfg.partitionBoost;
+  if (mode == 3) g_partitionBoost = g_cfg.partitionBoost && !g_engineOff.load();
   if (mode == 5) SetTimerResolution(g_cfg.fineTimer);
   if (mode == 8) g_shadowTight = g_cfg.shadowTight;
   if (mode == 9) g_allocSlabsOn = g_cfg.allocSlabs && !g_engineOff.load();

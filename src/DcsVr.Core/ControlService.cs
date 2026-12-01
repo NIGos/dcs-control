@@ -1399,7 +1399,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // A report, another app's JSON or a profile from a newer version: say so instead of a serializer message.
         catch (System.Text.Json.JsonException e) { throw new InvalidDataException($"This is not a DCS Control profile, or it was saved by a newer version of DCS Control. ({e.Message})", e); }
         var p = ProfileValidation.ResolveFeatures(loaded.ForImport(keepDeveloper));
-        var errors = ProfileValidation.Validate(p).Where(i => i.Severity == IssueSeverity.Error && i.Code != "neural-runtime").ToArray();
+        // A missing or wrong DLSS 5 runtime file is shown on the Checks list instead of blocking the load, so the profile
+        // can be opened and the file chosen again on the DLSS page.
+        var errors = ProfileValidation.Validate(p).Where(i => i.Severity == IssueSeverity.Error && i.Code is not ("neural-runtime" or "neural-runtime-identity")).ToArray();
         if (errors.Length > 0) throw new InvalidDataException(string.Join("\n", errors.Select(e => e.Message)));
         return p;
     }

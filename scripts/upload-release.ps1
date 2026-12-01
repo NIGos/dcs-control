@@ -126,8 +126,10 @@ function Get-MatrixVerdict([string]$results) {
         elseif (Test-Path -LiteralPath $gateMd) { if ((Get-Content -LiteralPath $gateMd -Raw) -match '\*\*Verdict: PASS\*\*') { 'pass' } else { 'fail' } } else { $null }
     # ConvertFrom-Json reads an ISO time as a DateTime: kept in ISO form, so the newest run sorts first.
     $created = if ($r.created -is [datetime] -or $r.created -is [datetimeoffset]) { $r.created.ToString('o') } else { [string]$r.created }
-    # The baseline the gate compared with: GATE.json names it (null: cost rule only); GATE.md says "Baseline: none".
-    $baseline = if (Test-Path -LiteralPath $gateJson) { $gate = Get-Content -LiteralPath $gateJson -Raw | ConvertFrom-Json; if ($gate.PSObject.Properties['baseline']) { $gate.baseline } else { $null } }
+    # The baseline the gate compared with: GATE.json names it (null: cost rule only); a GATE.json from an older
+    # compare-matrix.ps1 has no such key, and then GATE.md answers ("Baseline: none", or the baseline it names).
+    $gate = if (Test-Path -LiteralPath $gateJson) { Get-Content -LiteralPath $gateJson -Raw | ConvertFrom-Json } else { $null }
+    $baseline = if ($gate -and $gate.PSObject.Properties['baseline']) { $gate.baseline }
         elseif (Test-Path -LiteralPath $gateMd) { if ((Get-Content -LiteralPath $gateMd -Raw) -match '(?m)^Baseline: none') { $null } else { 'named in GATE.md' } } else { $null }
     [pscustomobject]@{ Path = $results; Version = [string]$r.package.cliVersion; Partial = [bool]$r.partial; Verdict = $verdict; Created = $created; CoreSha256 = [string]$r.package.coreSha256
         PayloadSha256 = [string]$r.package.payloadSha256; PayloadFrom = [string]$r.package.payloadFrom; Baseline = $baseline }

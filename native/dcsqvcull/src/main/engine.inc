@@ -29,6 +29,12 @@ void OnEngineSwitch() {
 
 // Applies the kill switch state to every measured optimization.
 void SetEngineOff(bool off) {
+  // Latched off for the session (collect hook missing, or the worker died): nothing turns the engine back on,
+  // a suite's or A/B's restore included.
+  if (!off && g_collectMissing.load()) {
+    Log("engine: stays OFF for this session (latched), not switched back on");
+    return;
+  }
   g_engineOff = off;
   OnEngineSwitch();
   // Off: the recorders stop first, so no job starts or arms while the rest is switched off (they only arm at a

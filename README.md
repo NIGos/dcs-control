@@ -162,7 +162,7 @@ The first time the app writes a path it backs up the original (or notes that the
 ./scripts/test-release.ps1
 ```
 
-The experimental CPU optimizations use the Rust MSVC toolchain (`x86_64-pc-windows-msvc`). The release build invokes `scripts/build-dcs-cpu-opt.ps1`, which builds and tests the pinned Cargo dependencies. Set `DCSC_CPU_OPT_DCS` to a local DCS installation to include binary compatibility and real archive tests.
+The CPU optimizations use the Rust MSVC toolchain (`x86_64-pc-windows-msvc`). The release build invokes `scripts/build-dcs-cpu-opt.ps1`, which builds and tests the pinned Cargo dependencies. Set `DCSC_CPU_OPT_DCS` to a local DCS installation to include binary compatibility and real archive tests.
 
 Build scripts pin upstream revisions. Tests use isolated DCS fixtures and never start DCS. Python scripts run with the Python launcher (`py -3 scripts/<name>.py`; `scripts/python.ps1` is the resolver for PowerShell scripts): on a PC without Python on PATH, plain `python` is only the Microsoft Store stub. `scripts/build-upstream.ps1 -Component cheeky` still calls plain `python` until Cheeky is next rebuilt (the script is an input of Cheeky's build stamp).
 
