@@ -140,6 +140,11 @@ inline int BlendKindOf(const RtBlend& r) {
   if (r.src == kBlOne && r.dst == kBlInvSrcAlpha && r.srcA == kBlSrcAlpha && r.dstA == kBlInvSrcAlpha) return kBkOver;
   return kBkNone;
 }
+// TransparentCockpitPass's glass (glass_material.fx's enableGlassAlphaBlend: ONE / SRC1_COLOR, alpha dest
+// INV_SRC_ALPHA): the only draws of that pass recorded (into the glass mask, kind 4).
+inline bool IsGlassBlend(const RtBlend& r) {
+  return r.enable && r.src == kBlOne && r.dst == kBlSrc1Color && r.dstA == kBlInvSrcAlpha;
+}
 // A kind-5 draw shaped as missileFlame.fx: VS input SV_VertexId only (no vertex buffer: !inputLayout or stride 0),
 // an HS on 1-control-point patches (InputPatch<VS_OUTPUT, 1>, isoline domain) and a GS. cbuExplosion.fx's HS passes
 // read a vertex buffer (VS_INPUT POSITION0 + TEXCOORD0, 32 bytes) and its glow pass has no HS: not a flame.

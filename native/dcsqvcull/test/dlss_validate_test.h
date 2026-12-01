@@ -695,9 +695,9 @@ void ReplayHarness() {
     std::vector<uint16_t> em;
     std::vector<uint32_t> pmv;
     std::vector<uint8_t> gm;
-    if (fd::g_lmTex[0]) em = ReadTex<uint16_t>(fd::g_lmTex[0], kRw, kRh, 2);
-    if (fd::g_pmTex[0]) pmv = ReadTex<uint32_t>(fd::g_pmTex[0], kRw, kRh, 1);
-    if (fd::g_gmTex[0]) gm = ReadTex<uint8_t>(fd::g_gmTex[0], kRw, kRh, 1);
+    if (fd::g_lmMask.tex[0]) em = ReadTex<uint16_t>(fd::g_lmMask.tex[0], kRw, kRh, 2);
+    if (fd::g_pmMask.tex[0]) pmv = ReadTex<uint32_t>(fd::g_pmMask.tex[0], kRw, kRh, 1);
+    if (fd::g_gmMask.tex[0]) gm = ReadTex<uint8_t>(fd::g_gmMask.tex[0], kRw, kRh, 1);
     auto emAt = [&](int x, int y, float* cov, float* z) {
       *cov = HalfValue(em[(static_cast<size_t>(y) * kRw + x) * 2]), *z = HalfValue(em[(static_cast<size_t>(y) * kRw + x) * 2 + 1]);
     };
@@ -785,12 +785,12 @@ void ReplayHarness() {
     StartReportCapture();
     fd::MaskPartsDrop();
     const std::string pmLog = StopReportCapture();
-    const bool pmGone = !fd::g_pmTex[0] && !dmask::g_viewMasks[0].psrv && fd::g_gmTex[0] && fd::g_lmTex[0];
+    const bool pmGone = !fd::g_pmMask.tex[0] && !dmask::g_viewMasks[0].psrv && fd::g_gmMask.tex[0] && fd::g_lmMask.tex[0];
     dmask::g_glThr = 0;
     StartReportCapture();
     fd::MaskPartsDrop();
     const std::string gmLog = StopReportCapture();
-    Check(pmGone && !fd::g_gmTex[0] && !dmask::g_viewMasks[0].gsrv && fd::g_lmTex[0] &&
+    Check(pmGone && !fd::g_gmMask.tex[0] && !dmask::g_viewMasks[0].gsrv && fd::g_lmMask.tex[0] &&
               Has(pmLog, "dlss repair: wing vapour mask textures released (the part is off)") &&
               Has(gmLog, "dlss repair: cockpit glass mask textures released (the part is off)"),
           "DLSS replay harness: Particles / Glass turned 0 -> that part's mask textures released at a boundary (logged), "
@@ -1277,7 +1277,7 @@ void OffPath() {
                        dlssv::life::g_releaseState.load() == 0;
   bool noRes = !drep::g_dev && !drep::g_ageCs && !drep::g_injCs && !drep::g_cb && SlotsHeld() == 0 && (blobs0 || !drep::g_blobs.load());
   for (int v = 0; v < 4; ++v)
-    noRes = noRes && !fd::g_lmTex[v] && !fd::g_pmTex[v] && !fd::g_gmTex[v] && !dmask::g_viewMasks[v].srv;
+    noRes = noRes && !fd::g_lmMask.tex[v] && !fd::g_pmMask.tex[v] && !fd::g_gmMask.tex[v] && !dmask::g_viewMasks[v].srv;
   noRes = noRes && !fd::g_lmPs && !fd::g_lmBlend;
   const bool flags = !drep::g_on.load() && !drep::g_injOn.load() && !dmask::g_masksCfg.load() && !dmask::g_masksOn.load() &&
                      !dmask::g_emOn.load() && !dmask::g_fxOn.load() && dlssv::g_partsNow.load() == 0 && !dlssv::g_autoExposure.load() &&

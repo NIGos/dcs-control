@@ -391,7 +391,12 @@ void BlendKindCheck() {
   };
   for (const Row& r : rows)
     Check(BlendKindOf(r.b) == r.want, (std::string("DLSS blend kind: ") + r.name + " -> " + std::to_string(r.want)).c_str());
-  auto sig = [](bool gs, bool hs, bool il, int topo, uint32_t stride) {
+  // The cockpit glass (TransparentCockpitPass): glass_material.fx's ONE / SRC1_COLOR with alpha dest INV_SRC_ALPHA only.
+  Check(IsGlassBlend(bl(ONE, S1C, ZERO, ISA)) && IsGlassBlend(bl(ONE, S1C, ONE, ISA)),
+        "DLSS blend kind: the glass material's dual-source blend -> the glass mask");
+  Check(!IsGlassBlend(bl(ONE, S1C, ONE, ZERO)) && !IsGlassBlend(bl(SA, S1C, ZERO, ISA)) && !IsGlassBlend(bl(ONE, ONE, ZERO, ISA)) &&
+            !IsGlassBlend(bl(ONE, S1C, ZERO, ISA, D3D11_BLEND_OP_ADD, false)),
+        "DLSS blend kind: another dual-source blend (a ship wake's alpha), another source factor, additive or blend off -> not the glass");  auto sig = [](bool gs, bool hs, bool il, int topo, uint32_t stride) {
     AlphaDrawSig s;
     s.kind = kBkOver, s.gs = gs, s.hs = hs, s.inputLayout = il, s.topology = topo, s.stride0 = stride;
     return s;

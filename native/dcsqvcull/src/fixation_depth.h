@@ -5213,16 +5213,29 @@ ID3D11PixelShader* g_fxDepthPs = nullptr;
 ID3D11BlendState* g_fxDepthBlend = nullptr;
 bool g_fxDepthOff = false;  // its shader or blend could not be made: the effects carry no depth (no effect-depth replay)
 bool g_mkDecal = false;    // the open pass is TransparentDecalPass (terrain decals: no alpha effects there)
-ID3D11Texture2D* g_pmTex[4] = {};
-ID3D11RenderTargetView* g_pmRtv[4] = {};
-ID3D11ShaderResourceView* g_pmSrv[4] = {};
+// One mask's textures and views per HMD view (the emitter, alpha-effect and glass masks are one each).
+struct MaskSet {
+  ID3D11Texture2D* tex[4] = {};
+  ID3D11RenderTargetView* rtv[4] = {};
+  ID3D11ShaderResourceView* srv[4] = {};
+  void Release(int v) {
+    if (srv[v]) srv[v]->Release(), srv[v] = nullptr;
+    if (rtv[v]) rtv[v]->Release(), rtv[v] = nullptr;
+    if (tex[v]) tex[v]->Release(), tex[v] = nullptr;
+  }
+  void Release() {
+    for (int v = 0; v < 4; ++v) Release(v);
+  }
+  // Forgets the objects without releasing them (a device that went away: fixation depth's undrained stop).
+  void Forget() { *this = MaskSet{}; }
+  bool Any() const { return tex[0] || tex[1] || tex[2] || tex[3]; }
+};
+MaskSet g_pmMask;  // [DLSS] EdgeRepairParticles: the alpha effects' transmittance and depth
 // transmittance *= the draw's: [0] premultiplied (dest SRC_ALPHA), [1] alpha (INV); + 2: into green (unknown kind)
 ID3D11BlendState* g_pmBlend[4] = {};
 // [DLSS] EdgeRepairGlass: the cockpit glass's transmittance (kind 4), red *= the glass's dual-source SRC1 colour.
 bool g_mkCockpit = false;  // the open pass is TransparentCockpitPass (only the glass is recorded there)
-ID3D11Texture2D* g_gmTex[4] = {};
-ID3D11RenderTargetView* g_gmRtv[4] = {};
-ID3D11ShaderResourceView* g_gmSrv[4] = {};
+MaskSet g_gmMask;
 ID3D11BlendState* g_gmBlend = nullptr;
 // A per-view mask target of the given size and format, cleared to `clear` (per channel) whenever it is (re)created:
 // {0 0 0 0} the emitter mask (R16G16_FLOAT); {1 1 0 0} the alpha effects' (R11G11B10_FLOAT: transmittance 1 in red /
@@ -5295,9 +5308,7 @@ void MaskCostAdd(int64_t t0, bool replay) {
 uint64_t g_mkFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};
 uint64_t g_mkSizeFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};  // the frame whose replays set the view's mask size
 bool g_mkSizeLogged = false;
-ID3D11Texture2D* g_lmTex[4] = {};
-ID3D11RenderTargetView* g_lmRtv[4] = {};
-ID3D11ShaderResourceView* g_lmSrv[4] = {};
+MaskSet g_lmMask;  // the emitter mask
 ID3D11PixelShader* g_lmPs = nullptr;
 ID3D11BlendState* g_lmBlend = nullptr;
 bool g_mkBroken = false;
@@ -5322,18 +5333,8 @@ void MaskDisarm() {
 }
 void MaskRelease() {
   AcquireSRWLockExclusive(&::dmask::g_masksLock);  // no DLSS evaluation holds a mask view unreferenced now
-  for (int v = 0; v < 4; ++v) {
-    ::dmask::g_viewMasks[v] = ::dmask::ViewMasks{};
-    if (g_lmSrv[v]) g_lmSrv[v]->Release(), g_lmSrv[v] = nullptr;
-    if (g_lmRtv[v]) g_lmRtv[v]->Release(), g_lmRtv[v] = nullptr;
-    if (g_lmTex[v]) g_lmTex[v]->Release(), g_lmTex[v] = nullptr;
-    if (g_pmSrv[v]) g_pmSrv[v]->Release(), g_pmSrv[v] = nullptr;
-    if (g_pmRtv[v]) g_pmRtv[v]->Release(), g_pmRtv[v] = nullptr;
-    if (g_pmTex[v]) g_pmTex[v]->Release(), g_pmTex[v] = nullptr;
-    if (g_gmSrv[v]) g_gmSrv[v]->Release(), g_gmSrv[v] = nullptr;
-    if (g_gmRtv[v]) g_gmRtv[v]->Release(), g_gmRtv[v] = nullptr;
-    if (g_gmTex[v]) g_gmTex[v]->Release(), g_gmTex[v] = nullptr;
-  }
+  for (auto& vm : ::dmask::g_viewMasks) vm = ::dmask::ViewMasks{};
+  g_lmMask.Release(), g_pmMask.Release(), g_gmMask.Release();
   ReleaseSRWLockExclusive(&::dmask::g_masksLock);
   for (auto*& b : g_pmBlend) if (b) b->Release(), b = nullptr;
   if (g_gmBlend) g_gmBlend->Release(), g_gmBlend = nullptr;
@@ -5348,23 +5349,13 @@ void MaskRelease() {
 // under the registry's exclusive lock (no evaluation holds their views unreferenced). Recreated at the part's next draw.
 void MaskPartsDrop() {
   if (g_mkPass || g_mkArmOwn) return;
-  const bool pmDrop = (g_pmTex[0] || g_pmTex[1] || g_pmTex[2] || g_pmTex[3]) && !::dmask::PartMasksOn();
-  const bool gmDrop = (g_gmTex[0] || g_gmTex[1] || g_gmTex[2] || g_gmTex[3]) && !::dmask::GlassMasksOn();
+  const bool pmDrop = g_pmMask.Any() && !::dmask::PartMasksOn();
+  const bool gmDrop = g_gmMask.Any() && !::dmask::GlassMasksOn();
   if (!pmDrop && !gmDrop) return;
   AcquireSRWLockExclusive(&::dmask::g_masksLock);
   for (int v = 0; v < 4; ++v) {
-    if (pmDrop) {
-      ::dmask::g_viewMasks[v].psrv = nullptr;
-      if (g_pmSrv[v]) g_pmSrv[v]->Release(), g_pmSrv[v] = nullptr;
-      if (g_pmRtv[v]) g_pmRtv[v]->Release(), g_pmRtv[v] = nullptr;
-      if (g_pmTex[v]) g_pmTex[v]->Release(), g_pmTex[v] = nullptr;
-    }
-    if (gmDrop) {
-      ::dmask::g_viewMasks[v].gsrv = nullptr;
-      if (g_gmSrv[v]) g_gmSrv[v]->Release(), g_gmSrv[v] = nullptr;
-      if (g_gmRtv[v]) g_gmRtv[v]->Release(), g_gmRtv[v] = nullptr;
-      if (g_gmTex[v]) g_gmTex[v]->Release(), g_gmTex[v] = nullptr;
-    }
+    if (pmDrop) ::dmask::g_viewMasks[v].psrv = nullptr, g_pmMask.Release(v);
+    if (gmDrop) ::dmask::g_viewMasks[v].gsrv = nullptr, g_gmMask.Release(v);
   }
   ReleaseSRWLockExclusive(&::dmask::g_masksLock);
   namespace P = ::dlssv::life::drep::part;
@@ -5394,15 +5385,15 @@ void MaskBoundary(void* pass, bool begin, int k) {
   if (v < 0 || v > 3 || !s.ctx || g_mkBroken || !::dmask::g_masksOn.load(std::memory_order_relaxed)) return;
   if (g_mkFrame[v] != s.frame) {  // the view's first transparent pass of this frame: its mask starts empty
     g_mkFrame[v] = s.frame;
-    if (g_pmRtv[v] && ::dmask::PartMasksOn())  // a part turned off is not cleared (released at a boundary)
-      s.ctx->ClearRenderTargetView(g_pmRtv[v], kPartMaskClear);  // transmittance 1 (nothing drawn), no effect depth
-    if (g_gmRtv[v] && ::dmask::GlassMasksOn()) {
+    if (g_pmMask.rtv[v] && ::dmask::PartMasksOn())  // a part turned off is not cleared (released at a boundary)
+      s.ctx->ClearRenderTargetView(g_pmMask.rtv[v], kPartMaskClear);  // transmittance 1 (nothing drawn), no effect depth
+    if (g_gmMask.rtv[v] && ::dmask::GlassMasksOn()) {
       const float one[4] = {1.f, 1.f, 1.f, 1.f};
-      s.ctx->ClearRenderTargetView(g_gmRtv[v], one);
+      s.ctx->ClearRenderTargetView(g_gmMask.rtv[v], one);
     }
-    if (g_lmRtv[v]) {
+    if (g_lmMask.rtv[v]) {
       const float z[4] = {};
-      s.ctx->ClearRenderTargetView(g_lmRtv[v], z);
+      s.ctx->ClearRenderTargetView(g_lmMask.rtv[v], z);
       LARGE_INTEGER q;
       QueryPerformanceCounter(&q);
       ::dmask::g_viewMasks[v].qpc = q.QuadPart;
@@ -5511,10 +5502,8 @@ void MaskDraw(int kind, UINT count) {
   bs->GetDesc(&d);
   bs->Release();
   const D3D11_RENDER_TARGET_BLEND_DESC& r = d.RenderTarget[0];
-  if (g_mkCockpit) {  // TransparentCockpitPass: only the glass (glass_material.fx's enableGlassAlphaBlend)
-    if (r.BlendEnable && r.SrcBlend == D3D11_BLEND_ONE && r.DestBlend == D3D11_BLEND_SRC1_COLOR &&
-        r.DestBlendAlpha == D3D11_BLEND_INV_SRC_ALPHA && ::dmask::GlassMasksOn())
-      g_mkKind = ::dmask::kRkGlass;
+  if (g_mkCockpit) {  // TransparentCockpitPass: only the glass (dmask::IsGlassBlend)
+    if (::dmask::IsGlassBlend(RtBlendOf(r)) && ::dmask::GlassMasksOn()) g_mkKind = ::dmask::kRkGlass;
     g_mkReplay = g_mkKind != ::dmask::kRkNone;
     return;
   }
@@ -5549,8 +5538,10 @@ struct MaskSaved {
   ID3D11RenderTargetView* rtv[8] = {};
   ID3D11DepthStencilView* dsv = nullptr;
   // DCS's output-merger UAVs (OMSetRenderTargetsAndUnorderedAccessViews): the replay's own bind unbinds them, so they
-  // are put back with the targets (a plain OMSetRenderTargets restore dropped them: dlss_validate_test.h).
-  ID3D11UnorderedAccessView* uav[8] = {};  // slots 0..7 (D3D11_PS_CS_UAV_REGISTER_COUNT)
+  // are put back with the targets (dlss_validate_test.h). Every slot the device has: 64 on feature level 11.1
+  // (D3D11_1_UAV_SLOT_COUNT), else 8 (D3D11_PS_CS_UAV_REGISTER_COUNT); nUav of them were read.
+  ID3D11UnorderedAccessView* uav[D3D11_1_UAV_SLOT_COUNT] = {};
+  UINT nUav = 0;
   ID3D11BlendState* bs = nullptr;
   float bf[4] = {};
   UINT bm = 0;
@@ -5572,20 +5563,24 @@ void MaskSavedDrop() {
   sv.nInst = 0;
 }
 // DCS's output-merger UAVs, kept with its targets for MaskReplayEnd (every slot null when none, the usual case).
-void MaskSaveUavs(ID3D11DeviceContext* c, MaskSaved& sv) { c->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 8, sv.uav); }
+void MaskSaveUavs(ID3D11DeviceContext* c, MaskSaved& sv) {
+  ID3D11Device* d = g_s.dev;  // the context's device (fixation depth's)
+  sv.nUav = d && d->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
+  c->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, sv.nUav, sv.uav);
+}
 // The second replay of an alpha effect: the same mask, blue only, the effect's own depth (MAX). DCS's targets, blend
 // and PS are saved as for the first; MaskReplayEnd puts them back.
 bool MaskReplayFxDepthBegin() {
   State& s = g_s;
   const int v = g_mkView;
-  if (v < 0 || v > 3 || !s.ctx || !g_omOrig || g_mkBroken || !g_fxDepthPs || !g_fxDepthBlend || !g_pmRtv[v]) return false;
+  if (v < 0 || v > 3 || !s.ctx || !g_omOrig || g_mkBroken || !g_fxDepthPs || !g_fxDepthBlend || !g_pmMask.rtv[v]) return false;
   MaskSaved& sv = g_mkSaved;
   sv = MaskSaved{};
   s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
   MaskSaveUavs(s.ctx, sv);
   s.ctx->OMGetBlendState(&sv.bs, sv.bf, &sv.bm);
   s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
-  ID3D11RenderTargetView* mine = g_pmRtv[v];
+  ID3D11RenderTargetView* mine = g_pmMask.rtv[v];
   g_mkBound = true;
   g_omOrig(s.ctx, 1, &mine, sv.dsv);
   s.ctx->OMSetBlendState(g_fxDepthBlend, nullptr, 0xffffffffu);
@@ -5651,7 +5646,7 @@ bool MaskReplayBegin() {
   // A view's replays of one frame go into targets of one size, the first one's. A replay into a target
   // of another size in the same frame (a half-size effects buffer, should DCS draw one) is skipped, not given new mask
   // textures (the three would be recreated, and the view's earlier replays of the frame lost, at each switch).
-  if (ok && g_lmTex[v] && g_mkSizeFrame[v] == s.frame && (::dmask::g_viewMasks[v].w != td.Width || ::dmask::g_viewMasks[v].h != td.Height)) {
+  if (ok && g_lmMask.tex[v] && g_mkSizeFrame[v] == s.frame && (::dmask::g_viewMasks[v].w != td.Width || ::dmask::g_viewMasks[v].h != td.Height)) {
     if (!g_mkSizeLogged) {
       g_mkSizeLogged = true;
       Log("dlss repair: mask replays of view %d skipped into a %ux%u target (the frame's masks are %ux%u; once)", v, td.Width,
@@ -5662,10 +5657,10 @@ bool MaskReplayBegin() {
   if (ok) {
     ::dmask::ViewMasks& lm = ::dmask::g_viewMasks[v];
     g_mkSizeFrame[v] = s.frame;
-    if (!g_lmTex[v] || lm.w != td.Width || lm.h != td.Height) {
+    if (!g_lmMask.tex[v] || lm.w != td.Width || lm.h != td.Height) {
       lm.srv = lm.psrv = lm.gsrv = nullptr;  // the alpha / glass masks follow at their next draw, at the new size
       lm.qpc = 0;
-      if (!EnsureMaskTarget(s.dev, s.ctx, g_lmTex[v], g_lmRtv[v], g_lmSrv[v], td.Width, td.Height, 0.f,
+      if (!EnsureMaskTarget(s.dev, s.ctx, g_lmMask.tex[v], g_lmMask.rtv[v], g_lmMask.srv[v], td.Width, td.Height, 0.f,
                             DXGI_FORMAT_R16G16_FLOAT)) {
         ok = false;
         MaskTexFailLog("emitter", td.Width, td.Height);
@@ -5679,7 +5674,7 @@ bool MaskReplayBegin() {
     }
     if (ok) {
       lm.color = res;
-      lm.srv = g_lmSrv[v];
+      lm.srv = g_lmMask.srv[v];
       lm.vx = tg.vx, lm.vy = tg.vy;
     }
     // [DLSS] EdgeRepairParticles: the transmittance mask, same size (created at the view's first alpha effect). The
@@ -5718,12 +5713,12 @@ bool MaskReplayBegin() {
       }
       // R11G11B10_FLOAT: transmittance red / green, the effects' depth blue, cleared 1 1 0 at
       // every creation (by EnsureMaskTarget itself, also when the new texture has the old one's address).
-      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_pmTex[v], g_pmRtv[v], g_pmSrv[v], td.Width, td.Height, kPartMaskClear,
+      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_pmMask.tex[v], g_pmMask.rtv[v], g_pmMask.srv[v], td.Width, td.Height, kPartMaskClear,
                                   static_cast<DXGI_FORMAT>(::dmask::kPartMaskFormat))) {
         ok = false;
         MaskTexFailLog("alpha-effect", td.Width, td.Height);
       }
-      lm.psrv = ok ? g_pmSrv[v] : nullptr;
+      lm.psrv = ok ? g_pmMask.srv[v] : nullptr;
       g_mkDepthNext = ok && !g_fxDepthOff && g_fxDepthPs && g_fxDepthBlend;
     }
     // [DLSS] EdgeRepairGlass: the cockpit glass's transmittance, same size.
@@ -5739,12 +5734,12 @@ bool MaskReplayBegin() {
         ok = !g_mkBroken;
         if (!ok) MaskFailLog("off for the session: the glass mask's blend state could not be created");
       }
-      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_gmTex[v], g_gmRtv[v], g_gmSrv[v], td.Width, td.Height, 1.f,
+      if (ok && !EnsureMaskTarget(s.dev, s.ctx, g_gmMask.tex[v], g_gmMask.rtv[v], g_gmMask.srv[v], td.Width, td.Height, 1.f,
                                   DXGI_FORMAT_R8_UNORM)) {
         ok = false;
         MaskTexFailLog("glass", td.Width, td.Height);
       }
-      lm.gsrv = ok ? g_gmSrv[v] : nullptr;
+      lm.gsrv = ok ? g_gmMask.srv[v] : nullptr;
     }
   }
   if (!ok) {
@@ -5757,7 +5752,7 @@ bool MaskReplayBegin() {
   s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
   if (g_mkKind == ::dmask::kRkGlass) {
     // The cockpit glass: DCS's own pixel shader again (its second output is the glass's transmittance colour).
-    ID3D11RenderTargetView* mine = g_gmRtv[v];
+    ID3D11RenderTargetView* mine = g_gmMask.rtv[v];
     g_mkBound = true;
     g_omOrig(s.ctx, 1, &mine, sv.dsv);
     s.ctx->OMSetBlendState(g_gmBlend, nullptr, 0xffffffffu);
@@ -5766,14 +5761,14 @@ bool MaskReplayBegin() {
   }
   if (::dmask::IsAlphaEffectKind(g_mkKind)) {
     // An alpha effect: DCS's own pixel shader again (its alpha is the coverage), only the transmittance blend changes.
-    ID3D11RenderTargetView* mine = g_pmRtv[v];
+    ID3D11RenderTargetView* mine = g_pmMask.rtv[v];
     g_mkBound = true;
     g_omOrig(s.ctx, 1, &mine, sv.dsv);
     s.ctx->OMSetBlendState(g_pmBlend[::dmask::AlphaBlendIndex(g_mkKind, g_mkFxCh)], nullptr, 0xffffffffu);
     ::dmask::g_pmDraws.fetch_add(1, std::memory_order_relaxed);
     return true;
   }
-  ID3D11RenderTargetView* mine = g_lmRtv[v];
+  ID3D11RenderTargetView* mine = g_lmMask.rtv[v];
   g_mkBound = true;
   g_omOrig(s.ctx, 1, &mine, sv.dsv);  // DCS's own entry: not recorded as DCS's bind
   s.ctx->OMSetBlendState(g_lmBlend, nullptr, 0xffffffffu);
@@ -5786,11 +5781,12 @@ void MaskReplayEnd() {
   MaskSaved& sv = g_mkSaved;
   UINT n = 0;
   for (UINT i = 0; i < 8; ++i) if (sv.rtv[i]) n = i + 1;
-  UINT u0 = 8, u1 = 0;  // DCS's UAV slots [u0, u1) (none: the plain targets restore)
-  for (UINT i = 0; i < 8; ++i)
+  UINT u0 = sv.nUav, u1 = 0;  // DCS's UAV slots [u0, u1) (none: the plain targets restore)
+  for (UINT i = 0; i < sv.nUav; ++i)
     if (sv.uav[i]) u0 = u0 < i ? u0 : i, u1 = i + 1;
   if (u1) {
-    const UINT keep[8] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};  // append / consume counters left as they are
+    UINT keep[D3D11_1_UAV_SLOT_COUNT];  // append / consume counters left as they are
+    for (UINT& k : keep) k = ~0u;
     if (g_omUavOrig) g_omUavOrig(s.ctx, n, sv.rtv, sv.dsv, u0, u1 - u0, sv.uav + u0, keep);
     else s.ctx->OMSetRenderTargetsAndUnorderedAccessViews(n, sv.rtv, sv.dsv, u0, u1 - u0, sv.uav + u0, keep);
   } else {
@@ -7579,11 +7575,7 @@ void Uninstall(bool keepExports = true) {
   g_etrPass = false;
   if (!drained) {  // the light / alpha / glass masks, their views, blend states and pixel shader kept (see above)
     AcquireSRWLockExclusive(&::dmask::g_masksLock);
-    for (int v = 0; v < 4; ++v) {
-      g_lmSrv[v] = nullptr, g_lmRtv[v] = nullptr, g_lmTex[v] = nullptr;
-      g_pmSrv[v] = nullptr, g_pmRtv[v] = nullptr, g_pmTex[v] = nullptr;
-      g_gmSrv[v] = nullptr, g_gmRtv[v] = nullptr, g_gmTex[v] = nullptr;
-    }
+    g_lmMask.Forget(), g_pmMask.Forget(), g_gmMask.Forget();
     ReleaseSRWLockExclusive(&::dmask::g_masksLock);
     for (auto*& b : g_pmBlend) b = nullptr;
     g_gmBlend = nullptr;

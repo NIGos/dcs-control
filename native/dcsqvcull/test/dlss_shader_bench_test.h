@@ -655,8 +655,8 @@ void ReplayGlassOverVapour() {
     const bool glassReplayed = dmask::g_gmDraws.load() == gm0 + 1;
     std::vector<uint32_t> pm;
     std::vector<uint8_t> gm;
-    if (fd::g_pmTex[0]) pm = ReadTex<uint32_t>(fd::g_pmTex[0], kW, kH, 1);
-    if (fd::g_gmTex[0]) gm = ReadTex<uint8_t>(fd::g_gmTex[0], kW, kH, 1);
+    if (fd::g_pmMask.tex[0]) pm = ReadTex<uint32_t>(fd::g_pmMask.tex[0], kW, kH, 1);
+    if (fd::g_gmMask.tex[0]) gm = ReadTex<uint8_t>(fd::g_gmMask.tex[0], kW, kH, 1);
     dlssgold::AddV("bench.replay", pm), dlssgold::AddV("bench.replay", gm);
     auto texel = [&](int x, int y, float* tx, float* ty, float* z) {
       const uint32_t b = pm[static_cast<size_t>(y) * kW + x];
@@ -681,8 +681,8 @@ void ReplayGlassOverVapour() {
     fd::MaskTargetDrop();
     dmask::g_pmThr = 0;
     draw(true, glassBs, glassPs, 24.f, 24.f, 56.f, 56.f, kGlassZ);
-    const bool noPm = !fd::g_pmTex[0] && !fd::g_pmTex[1] && !fd::g_pmTex[2] && !fd::g_pmTex[3];
-    Check(noPm && fd::g_gmTex[0] != nullptr, "DLSS bench B1: glass on, effects off -> the glass mask only, no alpha-effect mask");
+    const bool noPm = !fd::g_pmMask.tex[0] && !fd::g_pmMask.tex[1] && !fd::g_pmMask.tex[2] && !fd::g_pmMask.tex[3];
+    Check(noPm && fd::g_gmMask.tex[0] != nullptr, "DLSS bench B1: glass on, effects off -> the glass mask only, no alpha-effect mask");
     // Everything back: the masks released (under their lock), the replay target dropped, the globals restored.
     c->ClearState();
     fd::MaskRelease();
