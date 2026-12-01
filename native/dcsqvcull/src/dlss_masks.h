@@ -10,10 +10,16 @@
 
 namespace dmask {
 
+// Depths the DLSS repair and injection keep as half floats (the repair's depth copies, the alpha-effect mask's effect
+// depth) hold reversed Z times 2^15: far depths (z ~ 1e-9 .. 1e-6) then stay normal halfs and z <= 1 stays below
+// 65504. One value, as C++ and as HLSL text (every shader that encodes or decodes such a depth uses DEPTH_SCALE).
+#define DMASK_DEPTH_SCALE "32768.0"
+constexpr float kDepthScale = 32768.0f;
+
 // [DLSS] EdgeRepairLightMask (fixation_depth.h writes it, dlss_repair.h reads it): per HMD view the exact mask of this
 // frame's emitter draws (DCS's draws in its transparent passes with an additive blend: lights, flares, flames), at the
 // size of the colour target they draw into; the DLSS hook finds a view's mask by that target (DLSS's Color input).
-struct LightMask {
+struct ViewMasks {
   const void* color = nullptr;  // DCS's colour target the emitters drew into (identity only)
   void* srv = nullptr;          // ID3D11ShaderResourceView* of the mask (R16G16_FLOAT: .x 1 where an emitter drew, .y
                                 // the nearest emitter's own depth there, SV_Position.z as DCS's depth stores it; 0 0 =
@@ -38,16 +44,16 @@ inline std::atomic<uint64_t> g_frame{0};
 inline bool MaskFresh(uint64_t maskFrame, uint64_t curFrame, int64_t maskQpc, int64_t nowQpc, int64_t freq) {
   return maskFrame == curFrame && maskQpc != 0 && nowQpc - maskQpc >= 0 && nowQpc - maskQpc < freq / 10;
 }
-// The mask of the view DLSS evaluates (dlss_repair.h FindLightMask): this frame's masks drawn into DLSS's Color input,
-// large enough for its subrect, the nearest viewport origin. B4 (2026-12-01): two views sharing one target at the same
+// The mask of the view DLSS evaluates (dlss_repair.h FindViewMasks): this frame's masks drawn into DLSS's Color input,
+// large enough for its subrect, the nearest viewport origin. Two views sharing one target at the same
 // origin (the second overwrites the first's colour there, so DCS evaluates the first before the second draws): the mask
 // cleared last, the view whose colour the target holds now. -1: none.
-inline int PickLightMask(const LightMask* lms, int n, const void* color, uint32_t bx, uint32_t by, uint32_t w, uint32_t hh,
+inline int PickViewMasks(const ViewMasks* lms, int n, const void* color, uint32_t bx, uint32_t by, uint32_t w, uint32_t hh,
                          uint64_t curFrame, int64_t nowQpc, int64_t freq) {
   int best = -1;
   int64_t bestD = INT64_MAX;
   for (int i = 0; i < n; ++i) {
-    const LightMask& lm = lms[i];
+    const ViewMasks& lm = lms[i];
     if (!lm.srv || lm.color != color || !MaskFresh(lm.frame, curFrame, lm.qpc, nowQpc, freq) || lm.w < bx + w || lm.h < by + hh)
       continue;
     const int64_t dx = static_cast<int64_t>(bx) - lm.vx, dy = static_cast<int64_t>(by) - lm.vy;
@@ -57,7 +63,7 @@ inline int PickLightMask(const LightMask* lms, int n, const void* color, uint32_
   return best;
 }
 
-// [DLSS] EdgeRepairParticles: which motion an alpha-blended effect draw should take (C2, 2026-12-01). DCS writes no
+// [DLSS] EdgeRepairParticles: which motion an alpha-blended effect draw should take. DCS writes no
 // motion for any of them (camera-only from the G-buffer clear or the object behind). World-anchored smoke, exhaust and
 // contrails are right with that; effects attached to an aircraft are not. The per-draw signal is the draw's pipeline
 // shape at replay time, not the shader's identity: every ParticleSystem2 geometry shader is created before this module
@@ -70,7 +76,7 @@ inline int PickLightMask(const LightMask* lms, int n, const void* color, uint32_
 //  - overwingVapor.fx: premultiplied (ONE / SRC_ALPHA), cluster with PARTICLES_IN_CLUSTER 1 (no HS / DS), a GS, points,
 //    VS input SV_VertexId only (structured buffers, no vertex buffer), and its VS t0 (sbParticles) a structured buffer
 //    of 64-byte ClusterStruct (float4 posRadius, float4 sizeLifeOpacityRnd, float3 clusterLight, float ang, float4
-//    reserved). C1 (review 2026-12-01): the other clusters compiled with PARTICLES_IN_CLUSTER=1 (GPUExplosion.fx,
+//    reserved). The other clusters compiled with PARTICLES_IN_CLUSTER=1 (GPUExplosion.fx,
 //    groundPuff.fx, cloud.fx: clusterCommon.hlsl's ClusterParticleStruct with both float3x3 matrices, 136 bytes; ffx.fx's
 //    ClusterStruct, 84 bytes; the blob table lists their PARTICLES_IN_CLUSTER=1 VS / GS) and every cluster's LOD pass
 //    (techClusterLOD: no HS) have that same shape but another t0 stride: world (smoke, explosions, clouds, dust).
@@ -113,7 +119,7 @@ inline std::atomic<uint64_t> g_pmClass[3] = {};  // alpha-effect draws by AlphaC
 //     lenses: formation and navigation lights), not the ship wakes (shipTrail.fx: SRC1_COLOR with D3D's default alpha
 //     factors ONE / ZERO: foam);
 //   2 premultiplied alpha (ONE / SRC_ALPHA, op ADD: clusters, vapour), 3 plain alpha (SRC_ALPHA / INV_SRC_ALPHA, op ADD);
-//   5 "over" (ONE / INV_SRC_ALPHA with alpha SRC_ALPHA / INV_SRC_ALPHA, op ADD), C8 (review 2026-12-01): in DCS 2.9.32's
+//   5 "over" (ONE / INV_SRC_ALPHA with alpha SRC_ALPHA / INV_SRC_ALPHA, op ADD), in DCS 2.9.32's
 //     shader tree only missileFlame.fx and cbuExplosion.fx blend so (enableAlphaBlend2; smokeTrail, flareTrail,
 //     speedSmoke and cbuSmoke's needles share the colour factors but have alpha ZERO / INV_SRC_ALPHA: 0). The caller
 //     tells the two apart by shape (IsMissileFlame): a missile's flame is an emitter (kind 1), the CBU's puffs stay out.
@@ -134,60 +140,69 @@ inline int BlendKindOf(const RtBlend& r) {
   if (r.src == kBlOne && r.dst == kBlInvSrcAlpha && r.srcA == kBlSrcAlpha && r.dstA == kBlInvSrcAlpha) return kBkOver;
   return kBkNone;
 }
-// A kind-5 draw shaped as missileFlame.fx (C8): VS input SV_VertexId only (no vertex buffer: !inputLayout or stride 0),
+// A kind-5 draw shaped as missileFlame.fx: VS input SV_VertexId only (no vertex buffer: !inputLayout or stride 0),
 // an HS on 1-control-point patches (InputPatch<VS_OUTPUT, 1>, isoline domain) and a GS. cbuExplosion.fx's HS passes
 // read a vertex buffer (VS_INPUT POSITION0 + TEXCOORD0, 32 bytes) and its glow pass has no HS: not a flame.
 inline bool IsMissileFlame(const AlphaDrawSig& s) {
   return s.hs && s.gs && s.topology == kTopoPatch1 && (!s.inputLayout || s.stride0 == 0);
 }
-// A full-screen compose (C7): a non-indexed Draw of at most 4 vertices on a triangle topology with neither GS nor HS
+// A full-screen compose: a non-indexed Draw of at most 4 vertices on a triangle topology with neither GS nor HS
 // (DCS's compose quads and triangles). A 2-control-point LERX patch draw or a GS draw of a few vapour points of that
 // count is an effect and is replayed.
 inline bool IsComposeDraw(bool plainDraw, uint32_t count, const AlphaDrawSig& s) {
   return plainDraw && count <= 4 && !s.gs && !s.hs && (s.topology == kTopoTriList || s.topology == kTopoTriStrip);
 }
-// The replay kinds of fixation_depth.h (g_lmKind: which mask a draw of a transparent pass is drawn again into).
-constexpr int kRkNone = 0, kRkEmitter = 1, kRkPremult = 2, kRkAlpha = 3, kRkGlass = 4;
-// B1 (review 2026-12-01 PM): the alpha-effect mask (transmittance and the effect depth, kFxDepthPsSrc) is made, kept and
+// The replay kinds of fixation_depth.h (g_lmKind: which mask a draw of a transparent pass is drawn again into). The
+// alpha-effect kinds equal their blend kinds (ReplayKindOfAlphaBlend).
+enum ReplayKind : int { kRkNone = 0, kRkEmitter = 1, kRkPremult = 2, kRkAlpha = 3, kRkGlass = 4 };
+// The alpha-effect mask (transmittance and the effect depth, kFxDepthPsSrc) is made, kept and
 // drawn into for the alpha effects alone (kinds 2 and 3). The cockpit glass (kind 4) has its own mask: never the alpha
 // effects' (its depth there gave the effects seen through the canopy the cockpit's motion; with the glass on and the
 // effects off the mask was made and released every frame).
 constexpr bool IsAlphaEffectKind(int kind) { return kind == kRkPremult || kind == kRkAlpha; }
 static_assert(kRkPremult == kBkPremult && kRkAlpha == kBkAlpha, "replay kinds 2 / 3 are the blend kinds");
+// The replay kind of an alpha-effect draw (blend kind kBkPremult / kBkAlpha) of class cls (ClassifyAlphaDraw): world
+// effects are not replayed.
+constexpr ReplayKind ReplayKindOfAlphaBlend(int blendKind, int cls) {
+  return cls == kFxWorld ? kRkNone : blendKind == kBkPremult ? kRkPremult : kRkAlpha;
+}
+// The alpha-effect mask's blend state index (fixation_depth.h g_pmBlend): premultiplied 0 / plain alpha 1, + 2 for the
+// unknown-kind channel (green).
+constexpr int AlphaBlendIndex(int kind, int fxChannel) { return (kind == kRkPremult ? 0 : 1) + 2 * fxChannel; }
 
-// The emitter mask's pixel shader (C4): coverage 1 and the effect's own depth (SV_Position.z, DCS's depth convention:
+// The emitter mask's pixel shader: coverage 1 and the effect's own depth (SV_Position.z, DCS's depth convention:
 // reversed Z, bigger = nearer), blended MAX so the nearest emitter of a pixel stays. Compiled by the worker
 // (dlss_repair.h Compile, ps_5_0) before the masks can turn on; created by fixation_depth.h at its first replay.
 inline const char kLmPsSrc[] =
     "float4 main(float4 pos : SV_Position) : SV_Target { return float4(1.0, pos.z, 0.0, 0.0); }\n";
 inline std::vector<uint8_t> g_lmPsBlob;  // written once by the worker before g_lmPsReady
-// C5 (review 2026-12-01): the alpha effects' own depth. A replayed alpha effect (attached or of an unknown kind) is drawn
+// The alpha effects' own depth. A replayed alpha effect (attached or of an unknown kind) is drawn
 // a second time into its view's alpha-effect mask with this shader, blue only, blended MAX (DCS's reversed Z: the
 // nearest effect of the pixel stays). Times 2^15 (as the repair's depth copies): the mask's 10-bit float channel keeps
 // far effects (z ~ 1e-6) as normal values, within 2^-6 relative (|log2| error < 0.03). 0 = no effect drawn there.
 // Compiled by the worker with kLmPsSrc (both before g_lmPsReady; empty when it does not compile: no depth, the
 // injection then treats the effects as before).
-// Known limit (B5, review 2026-12-01 PM): the shader writes the depth of every texel the effect's geometry covers, its
+// Known limit: the shader writes the depth of every texel the effect's geometry covers, its
 // transparent quad edges included (DCS's own pixel shader is not run, so nothing clips on the texture's alpha). The depth
 // channel thus reaches a little beyond the visible effect; the injection uses it only where the transmittance (DCS's own
 // alpha, the first replay) marks the texel as an effect at least EdgeRepairParticles opaque, so the wider depth only
 // changes which neighbour such a texel picks, never which texels are injected.
 inline const char kFxDepthPsSrc[] =
-    "float4 main(float4 pos : SV_Position) : SV_Target { return float4(0.0, 0.0, pos.z * 32768.0, 0.0); }\n";
+    "float4 main(float4 pos : SV_Position) : SV_Target { return float4(0.0, 0.0, pos.z * " DMASK_DEPTH_SCALE ", 0.0); }\n";
 inline std::vector<uint8_t> g_fxDepthPsBlob;
-// The alpha-effect mask's format: 4 bytes a texel (transmittance in red / green, the effect depth in blue; R8G8_UNORM
-// before C5). DXGI_FORMAT_R11G11B10_FLOAT, as a number so this header needs no dxgi include.
+// The alpha-effect mask's format: 4 bytes a texel (transmittance in red / green, the effect depth in blue).
+// DXGI_FORMAT_R11G11B10_FLOAT, as a number so this header needs no dxgi include.
 constexpr int kPartMaskFormat = 26;
 inline std::atomic<bool> g_lmPsReady{false};
-inline LightMask g_lm[4];
+inline ViewMasks g_viewMasks[4];
 inline std::atomic<bool> g_lmOn{false};  // the masks are drawn now (the repair or the injection running, the key on)
 inline std::atomic<bool> g_lmCfg{false};  // the masks are configured (the same without the faults): fixation depth installs for it
 // [DLSS] EdgeRepairLightMotion: lights and afterburner flames take their object's motion (the injection's flag 256 off).
 inline std::atomic<bool> g_lightOn{true};
-// The emitter mask's two users, apart (A3 / B2, 2026-12-01; dlss_views.h DecideRepair): the emitter draws (kind 1) are
+// The emitter mask's two users, apart (dlss_views.h DecideRepair): the emitter draws (kind 1) are
 // drawn again whenever the repair (the light clamp's emitter-age gate) or the lights' injection runs; off for both, the
 // mask stays clear and only anchors its view's alpha-effect and glass masks. Those two (kinds 2-4) are drawn only while
-// the injection runs (g_fxOn); a part turned off has its mask released at a pass boundary (fixation_depth.h, B5).
+// the injection runs (g_fxOn); a part turned off has its mask released at a pass boundary (fixation_depth.h).
 inline std::atomic<bool> g_emOn{false};
 inline std::atomic<bool> g_fxOn{false};
 // A latched injection fault with the masks still configured (dlss_views.h Tick): fixation depth stays
@@ -202,16 +217,16 @@ inline SRWLOCK g_lmLock = SRWLOCK_INIT;
 // injection gives them the motion of the object they touch (DCS writes no motion for them: they took the sky's).
 inline std::atomic<int> g_pmThr{0};
 inline std::atomic<uint64_t> g_pmDraws{0};
-inline std::atomic<uint64_t> g_pmDepthDraws{0};  // C5: their depth replays (kFxDepthPsSrc)
+inline std::atomic<uint64_t> g_pmDepthDraws{0};  // their depth replays (kFxDepthPsSrc)
 // [DLSS] EdgeRepairGlass (percent, 0 off): the cockpit's glass (canopy, windscreen, HUD combiner: model/glass_material.fx,
 // ONE / SRC1_COLOR in TransparentCockpitPass) writes no motion; DLSS moved its tint with the world outside, and the
 // tint's edges lagged behind the head (a darker shadow). Where the glass's transmittance steps by at least this much
 // within 2 render px, the injection gives the pixel the cockpit's motion.
-// Not covered (C3, 2026-12-01): rain drops, ice and fog on the canopy. DCS draws those passes with blending off (they
+// Not covered: rain drops, ice and fog on the canopy. DCS draws those passes with blending off (they
 // write the glass's colour directly, no dual-source transmittance), so no replay records them and their pixels keep
 // DCS's motion (the world's) as without the key.
 inline std::atomic<int> g_glThr{0};
-// The alpha-effect / glass masks are drawn and cleared (B5): the injection runs and the part's key is on.
+// The alpha-effect / glass masks are drawn and cleared: the injection runs and the part's key is on.
 inline bool PartMasksOn() { return g_fxOn.load(std::memory_order_relaxed) && g_pmThr.load(std::memory_order_relaxed) > 0; }
 inline bool GlassMasksOn() { return g_fxOn.load(std::memory_order_relaxed) && g_glThr.load(std::memory_order_relaxed) > 0; }
 inline std::atomic<uint64_t> g_gmDraws{0};

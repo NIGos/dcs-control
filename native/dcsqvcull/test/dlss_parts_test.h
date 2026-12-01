@@ -1,7 +1,8 @@
 // The DLSS parts on their own (src\dlss_views.h DecideRepair, src\dlss_repair.h AfterMaskExpected / AfterFlags /
 // InjectFlags / SetPassStates): the repair after DLSS ([DLSS] EdgeRepair), the injection before it
 // (EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass) and their fault latches decide independently. No GPU:
-// the decision Tick uses, the passes' flags and the worker's state / release-request order.
+// the decision Tick uses, the passes' flags and the worker's state / release-request order. (The injection shader's
+// neighbour pick runs through drep::Before in dlss_shader_bench_test.h.)
 #pragma once
 
 namespace dlsspartstest {
@@ -122,55 +123,105 @@ void KillSwitchKeepsLmCfg() {
 // drawn, from "mask expected" and not from a mask found; flag 512 (Repair() leaves the lit emitters to DLSS) only while
 // the lights' motion is injected.
 void AfterFlag32() {
+  namespace F = drep::flag;
   auto flagsFor = [](const RepairDecision& d, bool injDead, bool evaluating = true) {
     // As Tick stores them: g_emOn = emWanted, g_lmOn = lmWanted while DLSS evaluates, g_lightOn = lightsOn, g_injOn = injNow.
     const bool expected = drep::AfterMaskExpected(d.lmWanted && evaluating, d.emWanted);
     return drep::AfterFlags(true, 1, expected, drep::AfterEmittersInjected(d.lightsOn, d.injNow, injDead), false);
   };
   const uint32_t both = flagsFor(Decide(Cfg(1, 1)), false);
-  Check((both & 32u) && (both & 512u), "DLSS After: flags 32 and 512 while the repair and the light injection run");
+  Check((both & F::kEmitterAges) && (both & F::kLeaveLitEmitters), "DLSS After: flags 32 and 512 while the repair and the light injection run");
   const uint32_t alone = flagsFor(Decide(Cfg(1, 0)), false);
-  Check((alone & 32u) && !(alone & 512u),
+  Check((alone & F::kEmitterAges) && !(alone & F::kLeaveLitEmitters),
         "DLSS After: lights off with the repair on -> the clamp stays gated (32), the emitters are repaired (no 512)");
   const uint32_t part = flagsFor(Decide(Cfg(1, 0, 25)), false);
-  Check((part & 32u) && !(part & 512u), "DLSS After: the injection without the lights (Particles=25) -> 32 without 512");
+  Check((part & F::kEmitterAges) && !(part & F::kLeaveLitEmitters), "DLSS After: the injection without the lights (Particles=25) -> 32 without 512");
   const uint32_t dead = flagsFor(Decide(Cfg(1, 1), false, true), true);
-  Check((dead & 32u) && !(dead & 512u), "DLSS After: after an injection fault the clamp stays gated, the emitters are repaired");
+  Check((dead & F::kEmitterAges) && !(dead & F::kLeaveLitEmitters), "DLSS After: after an injection fault the clamp stays gated, the emitters are repaired");
   RepairConfig noMask = Cfg(1, 1);
   noMask.lightMask = false;
-  Check(!(flagsFor(Decide(noMask), false) & (32u | 512u)), "DLSS After: EdgeRepairLightMask=0 -> no emitter mask: ungated clamp");
-  Check(!(flagsFor(Decide(Cfg(1, 1)), false, false) & 32u), "DLSS After: no DLSS evaluation yet (masks idle) -> no flag 32");
+  Check(!(flagsFor(Decide(noMask), false) & (F::kEmitterAges | F::kLeaveLitEmitters)), "DLSS After: EdgeRepairLightMask=0 -> no emitter mask: ungated clamp");
+  Check(!(flagsFor(Decide(Cfg(1, 1)), false, false) & F::kEmitterAges), "DLSS After: no DLSS evaluation yet (masks idle) -> no flag 32");
   // B2: the flags do not depend on a mask being found this frame (After binds none: the age pass reads 0, no emitter).
-  Check(drep::AfterFlags(true, 1, drep::AfterMaskExpected(true, true), false, false) == (1u | 32u),
+  Check(drep::AfterFlags(true, 1, drep::AfterMaskExpected(true, true), false, false) == (F::kAgeValid | F::kEmitterAges),
         "DLSS After: a frame whose mask was missed keeps flag 32 (gated by the emitter ages, not ungated)");
   bool table = true;
   for (int m = 0; m < 8; ++m) {
     const bool lightOn = m & 1, injOn = m & 2, injDead = m & 4;
     table = table && drep::AfterEmittersInjected(lightOn, injOn, injDead) == (lightOn && injOn && !injDead);
     table = table && drep::AfterMaskExpected(m & 1, m & 2) == ((m & 3) == 3);
-    table = table && !(drep::AfterFlags(true, 1, false, lightOn, false) & 512u);  // 512 never without the mask
+    table = table && !(drep::AfterFlags(true, 1, false, lightOn, false) & F::kLeaveLitEmitters);  // 512 never without the mask
   }
   Check(table, "DLSS After: 512 only with the lights on, the injection on, no injection fault and the mask expected");
-  Check(drep::AfterFlags(true, 1, false, false, false) == 1u && drep::AfterFlags(false, 2, false, false, false) == 2u &&
-            drep::AfterFlags(false, 3, false, false, true) == (4u | 8u) &&
-            drep::AfterFlags(true, 1, true, true, true) == (1u | 32u | 512u | 8u),
+  Check(drep::AfterFlags(true, 1, false, false, false) == F::kAgeValid &&
+            drep::AfterFlags(false, 2, false, false, false) == F::kPaint &&
+            drep::AfterFlags(false, 3, false, false, true) == (F::kClip | F::kDepthNotInverted) &&
+            drep::AfterFlags(true, 1, true, true, true) ==
+                (F::kAgeValid | F::kEmitterAges | F::kLeaveLitEmitters | F::kDepthNotInverted),
         "DLSS After: the other flags as before (1 age valid, 2 paint, 4 clip, 8 depth not inverted)");
+}
+
+// The [DLSS] key table (dlss_keys.h) is the one source of the defaults: Config, RepairConfig and the passes' tuning
+// start from it, and the loader's clamps are its ranges.
+void KeyTableCheck() {
+  namespace K = ::dkeys;
+  const Config c{};
+  const RepairConfig rc{};
+  const drep::Tuning t{};
+  const int cfg[K::kCount] = {c.dlssEdgeRepair, c.dlssEdgeRepairFrames, c.dlssEdgeRepairStrength, c.dlssEdgeRepairDepthRatio,
+                              c.dlssEdgeRepairFlatFrames, c.dlssEdgeRepairLights, c.dlssEdgeRepairLightMask ? 1 : 0,
+                              c.dlssEdgeRepairInjectReach, c.dlssEdgeRepairInject, c.dlssEdgeRepairLightMotion,
+                              c.dlssEdgeRepairParticles, c.dlssEdgeRepairGlass};
+  const int rcv[K::kCount] = {rc.mode, rc.frames, rc.strength, rc.depthRatio, rc.flatFrames, rc.lights, rc.lightMask ? 1 : 0,
+                              rc.reach, rc.inject, rc.lightMotion, rc.particles, rc.glass};
+  bool same = true;
+  for (int k = 0; k < K::kCount; ++k) same = same && cfg[k] == K::kKeys[k].def && rcv[k] == K::kKeys[k].def;
+  same = same && t.mode == rc.mode && t.frames == rc.frames && t.strength == rc.strength && t.zRatio == rc.depthRatio &&
+         t.lightRatio == rc.lights && t.flatFrames == rc.flatFrames && t.injRatio == rc.inject && t.injReach == rc.reach;
+  Check(same, "DLSS keys: Config, RepairConfig and the passes' tuning all start from dkeys::kKeys' defaults");
+  // The published defaults (the app's ini and the docs): unchanged by the table.
+  Check(K::Def(K::kEdgeRepair) == 0 && K::Def(K::kEdgeRepairFrames) == 6 && K::Def(K::kEdgeRepairStrength) == 100 &&
+            K::Def(K::kEdgeRepairDepthRatio) == 150 && K::Def(K::kEdgeRepairFlatFrames) == 24 && K::Def(K::kEdgeRepairLights) == 200 &&
+            K::Def(K::kEdgeRepairLightMask) == 1 && K::Def(K::kEdgeRepairInjectReach) == 64 && K::Def(K::kEdgeRepairInject) == 300 &&
+            K::Def(K::kEdgeRepairLightMotion) == -1 && K::Def(K::kEdgeRepairParticles) == 0 && K::Def(K::kEdgeRepairGlass) == 0,
+        "DLSS keys: the defaults as published (EdgeRepair 0, Frames 6, Strength 100, DepthRatio 150, FlatFrames 24, Lights 200, "
+        "LightMask 1, InjectReach 64, Inject 300, LightMotion -1, Particles 0, Glass 0)");
+  Check(K::Clamp(K::kEdgeRepair, 7) == 3 && K::Clamp(K::kEdgeRepairFrames, 0) == 1 && K::Clamp(K::kEdgeRepairDepthRatio, 100) == 105 &&
+            K::Clamp(K::kEdgeRepairLights, 5000) == 1000 && K::Clamp(K::kEdgeRepairLightMask, 2) == 1 &&
+            K::Clamp(K::kEdgeRepairLightMask, 0) == 0 && K::Clamp(K::kEdgeRepairLightMotion, 5) == 1 &&
+            K::Clamp(K::kEdgeRepairInjectReach, 1) == 8 && K::Clamp(K::kEdgeRepairInject, -1) == 0,
+        "DLSS keys: the loader's clamps (ranges, the injection's 0 = off, the light mask as a switch)");
+  // The snapshot round-trips every field.
+  drep::Tuning a;
+  a.mode = 3, a.frames = 7, a.strength = 55, a.zRatio = 222, a.lightRatio = 333, a.flatFrames = 44, a.injRatio = 555, a.injReach = 66;
+  const drep::Tuning saved = drep::g_tuning.Load();
+  drep::g_tuning.Store(a);
+  const drep::Tuning b = drep::g_tuning.Load();
+  drep::g_tuning.Store(saved);
+  Check(b.mode == 3 && b.frames == 7 && b.strength == 55 && b.zRatio == 222 && b.lightRatio == 333 && b.flatFrames == 44 &&
+            b.injRatio == 555 && b.injReach == 66,
+        "DLSS keys: the tuning snapshot stores and loads every field together");
 }
 
 void InjectFlagsCheck() {
   // D1 (review 2026-12-01 PM): only the combinations Before can make (the alpha-effect and glass masks come with the
-  // emitter mask: FindLightMask), and no flag 16 (dead: it was set whenever 32 was not).
-  Check(drep::InjectFlags(false, true, false, true, false) == (32u | 256u | 64u),
+  // emitter mask: FindViewMasks), and no flag 16 (dead: it was set whenever 32 was not).
+  namespace F = drep::flag;
+  Check(drep::InjectFlags(false, true, false, true, false) == (F::kInjExactMask | F::kInjNoLights | F::kInjAlphaFx),
         "DLSS Before: particles only (lights off) -> the emitter mask 32, no lights 256, alpha effects 64");
-  Check(drep::InjectFlags(false, true, false, false, true) == (32u | 256u | 128u),
+  Check(drep::InjectFlags(false, true, false, false, true) == (F::kInjExactMask | F::kInjNoLights | F::kInjGlass),
         "DLSS Before: glass only with the emitter mask -> 32, no lights 256, glass 128");
-  Check(drep::InjectFlags(true, true, true, true, true) == (8u | 32u | 64u | 128u),
+  Check(drep::InjectFlags(true, true, true, true, true) ==
+            (F::kDepthNotInverted | F::kInjExactMask | F::kInjAlphaFx | F::kInjGlass),
         "DLSS Before: lights with every mask -> 8, 32, 64, 128 and no 256");
-  Check(drep::InjectFlags(false, false, true, false, false) == 0u && drep::InjectFlags(true, false, true, false, false) == 8u,
+  Check(drep::InjectFlags(false, false, true, false, false) == 0u &&
+            drep::InjectFlags(true, false, true, false, false) == F::kDepthNotInverted,
         "DLSS Before: lights without a mask -> the brightness fallback, no mask flag (8 only for depth not inverted)");
-  bool no16 = true;
-  for (int m = 0; m < 32; ++m) no16 = no16 && !(drep::InjectFlags(m & 1, m & 2, m & 4, m & 8, m & 16) & 16u);
-  Check(no16, "DLSS Before D1: flag 16 is never set");
+  // Every flag InjectFlags sets is one of the injection's (or the shared depth flag).
+  const uint32_t injBits = F::kDepthNotInverted | F::kInjExactMask | F::kInjAlphaFx | F::kInjGlass | F::kInjNoLights;
+  bool onlyInj = true;
+  for (int m = 0; m < 32; ++m) onlyInj = onlyInj && !(drep::InjectFlags(m & 1, m & 2, m & 4, m & 8, m & 16) & ~injBits);
+  Check(onlyInj, "DLSS Before D1: InjectFlags sets only the injection's named flags (no stray bit such as the old 16)");
   // D2: EdgeRepairInject: 0 off, else the brightness fallback's ratio clamped to 110..2000 (config loader and Before).
   Check(drep::InjectKey(0) == 0 && drep::InjectKey(-5) == 0 && drep::InjectKey(1) == 110 && drep::InjectKey(50) == 110 &&
             drep::InjectKey(300) == 300 && drep::InjectKey(2000) == 2000 && drep::InjectKey(5000) == 2000,
@@ -387,7 +438,7 @@ void ReachCheck() {
         "DLSS reach C6: the key stays clamped to 8..256; an unknown width (0) is the reference");
 }
 
-// FindLightMask's freshness: this frame's mask only (frame id), 100 ms as the stopped-counter guard.
+// FindViewMasks's freshness: this frame's mask only (frame id), 100 ms as the stopped-counter guard.
 void MaskFreshCheck() {
   const int64_t f = 10000000;
   Check(::dmask::MaskFresh(7, 7, 1000, 1000 + f / 100, f), "DLSS masks: cleared this frame, 10 ms ago -> used");
@@ -395,276 +446,27 @@ void MaskFreshCheck() {
   Check(!::dmask::MaskFresh(7, 7, 1000, 1000 + f / 5, f), "DLSS masks: this frame's id but 200 ms old (counter stopped) -> not used");
   Check(!::dmask::MaskFresh(7, 7, 0, 1000, f) && !::dmask::MaskFresh(~0ull, 0, 1000, 1000, f),
         "DLSS masks: never cleared -> not used");
-  // B4: which view's mask (dmask::PickLightMask).
+  // B4: which view's mask (dmask::PickViewMasks).
   int srvA = 0, colA = 0, colB = 0;
   auto mk = [&](const void* color, uint32_t vx, int64_t qpc, uint64_t frame = 7) {
-    ::dmask::LightMask m;
+    ::dmask::ViewMasks m;
     m.color = color, m.srv = &srvA, m.qpc = qpc, m.frame = frame, m.w = 2000, m.h = 1000, m.vx = vx, m.vy = 0;
     return m;
   };
   const int64_t now = 1000 + f / 100;
   {
-    const ::dmask::LightMask l[4] = {mk(&colA, 0, 1000), mk(&colA, 0, 1500), mk(&colA, 1000, 1200), mk(&colB, 0, 1900)};
-    Check(::dmask::PickLightMask(l, 4, &colA, 0, 0, 1000, 1000, 7, now, f) == 1,
+    const ::dmask::ViewMasks l[4] = {mk(&colA, 0, 1000), mk(&colA, 0, 1500), mk(&colA, 1000, 1200), mk(&colB, 0, 1900)};
+    Check(::dmask::PickViewMasks(l, 4, &colA, 0, 0, 1000, 1000, 7, now, f) == 1,
           "DLSS masks B4: two views at the same origin of one target -> the mask cleared last");
-    const ::dmask::LightMask r[2] = {mk(&colA, 0, 1500), mk(&colA, 0, 1000)};
-    Check(::dmask::PickLightMask(r, 2, &colA, 0, 0, 1000, 1000, 7, now, f) == 0,
+    const ::dmask::ViewMasks r[2] = {mk(&colA, 0, 1500), mk(&colA, 0, 1000)};
+    Check(::dmask::PickViewMasks(r, 2, &colA, 0, 0, 1000, 1000, 7, now, f) == 0,
           "DLSS masks B4: the tie is decided by the clear time, not the slot order");
-    Check(::dmask::PickLightMask(l, 4, &colA, 1000, 0, 1000, 1000, 7, now, f) == 2,
+    Check(::dmask::PickViewMasks(l, 4, &colA, 1000, 0, 1000, 1000, 7, now, f) == 2,
           "DLSS masks: two views side by side in one target -> the nearest viewport origin");
-    Check(::dmask::PickLightMask(l, 4, &colB, 0, 0, 1000, 1000, 7, now, f) == 3 &&
-              ::dmask::PickLightMask(l, 4, &colB, 0, 0, 1000, 1000, 8, now, f) == -1 &&
-              ::dmask::PickLightMask(l, 4, &colB, 1500, 0, 1000, 1000, 7, now, f) == -1,
+    Check(::dmask::PickViewMasks(l, 4, &colB, 0, 0, 1000, 1000, 7, now, f) == 3 &&
+              ::dmask::PickViewMasks(l, 4, &colB, 0, 0, 1000, 1000, 8, now, f) == -1 &&
+              ::dmask::PickViewMasks(l, 4, &colB, 1500, 0, 1000, 1000, 7, now, f) == -1,
           "DLSS masks: by the colour target; another frame's mask or one too small for the subrect -> none");
-  }
-}
-
-// The injection shader on WARP (C2-C4 selection) and the emitter mask's PS: both compile; the pick on synthetic scenes.
-namespace injwarp {
-constexpr UINT kW = 64, kH = 16;
-struct Scene {
-  std::vector<float> z, mv, light, part, glass, col;
-  // part: 4 floats a texel, as the alpha-effect mask reads (.x attached, .y unknown kind transmittance; .z the effect's
-  // own depth x 2^15, 0 = none).
-  Scene() : z(kW * kH, 1e-4f), mv(kW * kH * 2), light(kW * kH * 2, 0.f), part(kW * kH * 4, 1.f), glass(kW * kH, 1.f), col(kW * kH * 4, 0.1f) {
-    for (UINT i = 0; i < kW * kH; ++i) mv[2 * i] = 0.5f, mv[2 * i + 1] = 0.f;  // camera-only background motion
-    for (UINT i = 0; i < kW * kH; ++i) part[4 * i + 2] = part[4 * i + 3] = 0.f;
-  }
-  UINT I(UINT x, UINT y) const { return y * kW + x; }
-  void Obj(UINT x, UINT y, float zz, float mx, float my) { z[I(x, y)] = zz, mv[2 * I(x, y)] = mx, mv[2 * I(x, y) + 1] = my; }
-  // An alpha effect at (x, y): ch 0 attached, 1 unknown kind; its transmittance and own depth (reversed Z, 0 = none).
-  void Fx(UINT x, UINT y, int ch, float t, float ownZ) { part[4 * I(x, y) + ch] = t, part[4 * I(x, y) + 2] = ownZ * 32768.f; }
-};
-template <class T>
-void Rel(T*& p) {
-  if (p) p->Release(), p = nullptr;
-}
-ID3D11ShaderResourceView* Tex(ID3D11Device* d, DXGI_FORMAT fmt, const float* data, UINT comps) {
-  D3D11_TEXTURE2D_DESC td{};
-  td.Width = kW, td.Height = kH, td.MipLevels = 1, td.ArraySize = 1, td.Format = fmt, td.SampleDesc.Count = 1;
-  td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  D3D11_SUBRESOURCE_DATA sd{data, kW * comps * 4, 0};
-  ID3D11Texture2D* t = nullptr;
-  ID3D11ShaderResourceView* v = nullptr;
-  if (SUCCEEDED(d->CreateTexture2D(&td, &sd, &t))) d->CreateShaderResourceView(t, nullptr, &v);
-  Rel(t);
-  return v;
-}
-struct Rig {
-  ID3D11Device* dev = nullptr;
-  ID3D11DeviceContext* ctx = nullptr;
-  ID3D11ComputeShader* cs = nullptr;
-  ID3D11Buffer* cb = nullptr;
-  ID3D11Texture2D *out = nullptr, *rb = nullptr;
-  ID3D11UnorderedAccessView* uav = nullptr;
-  ~Rig() { Rel(uav), Rel(rb), Rel(out), Rel(cb), Rel(cs), Rel(ctx), Rel(dev); }
-};
-// d3dcompiler_47 from System32, as the module loads it (the test binary does not link it).
-bool Compile(const char* src, size_t n, const char* target, ID3DBlob** code) {
-  using CompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT,
-                                     UINT, ID3DBlob**, ID3DBlob**);
-  wchar_t sys[MAX_PATH];
-  const UINT len = GetSystemDirectoryW(sys, MAX_PATH);
-  HMODULE m = len && len < MAX_PATH ? LoadLibraryW((std::wstring(sys) + L"\\d3dcompiler_47.dll").c_str()) : nullptr;
-  auto compile = m ? reinterpret_cast<CompileFn>(GetProcAddress(m, "D3DCompile")) : nullptr;
-  if (!compile) return false;
-  ID3DBlob* err = nullptr;
-  const HRESULT hr = compile(src, n, "inj", nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code, &err);
-  if (FAILED(hr) && err) printf("    %.*s\n", static_cast<int>(err->GetBufferSize()), static_cast<const char*>(err->GetBufferPointer()));
-  Rel(err);
-  return SUCCEEDED(hr);
-}
-bool Make(Rig& r) {
-  const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr, &r.ctx)))
-    return false;
-  ID3DBlob* code = nullptr;
-  if (!Compile(drep::kInjectShader, sizeof(drep::kInjectShader) - 1, "cs_5_0", &code)) return false;
-  const bool ok = SUCCEEDED(r.dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &r.cs));
-  Rel(code);
-  if (!ok) return false;
-  D3D11_BUFFER_DESC bd{};
-  bd.ByteWidth = sizeof(drep::Params), bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-  D3D11_TEXTURE2D_DESC td{};
-  td.Width = kW, td.Height = kH, td.MipLevels = 1, td.ArraySize = 1, td.Format = DXGI_FORMAT_R32G32_FLOAT, td.SampleDesc.Count = 1;
-  td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-  if (FAILED(r.dev->CreateBuffer(&bd, nullptr, &r.cb)) || FAILED(r.dev->CreateTexture2D(&td, nullptr, &r.out)) ||
-      FAILED(r.dev->CreateUnorderedAccessView(r.out, nullptr, &r.uav)))
-    return false;
-  td.Usage = D3D11_USAGE_STAGING, td.BindFlags = 0, td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  return SUCCEEDED(r.dev->CreateTexture2D(&td, nullptr, &r.rb));
-}
-// The injected motion of the scene (flags as Before sets them, by default with every mask), out[2 * (y * kW + x)].
-std::vector<float> Run(Rig& r, const Scene& sc, uint32_t reach = drep::InjectReach(64, drep::kReachRefWidth),
-                       uint32_t flags = drep::InjectFlags(false, true, true, true, true), float injRatio = 3.f) {
-  drep::Params p{};
-  p.size[0] = kW, p.size[1] = kH;
-  p.flags = flags;
-  p.zRatio = 1.5f, p.injRatio = injRatio, p.reach = reach, p.partThr = 25, p.glassThr = 10;
-  r.ctx->UpdateSubresource(r.cb, 0, nullptr, &p, 0, 0);
-  ID3D11ShaderResourceView* s[6] = {Tex(r.dev, DXGI_FORMAT_R32G32B32A32_FLOAT, sc.col.data(), 4),
-                                    Tex(r.dev, DXGI_FORMAT_R32_FLOAT, sc.z.data(), 1),
-                                    Tex(r.dev, DXGI_FORMAT_R32G32_FLOAT, sc.mv.data(), 2),
-                                    Tex(r.dev, DXGI_FORMAT_R32G32_FLOAT, sc.light.data(), 2),
-                                    Tex(r.dev, DXGI_FORMAT_R32G32B32A32_FLOAT, sc.part.data(), 4),
-                                    Tex(r.dev, DXGI_FORMAT_R32_FLOAT, sc.glass.data(), 1)};
-  r.ctx->CSSetShader(r.cs, nullptr, 0);
-  r.ctx->CSSetConstantBuffers(0, 1, &r.cb);
-  r.ctx->CSSetShaderResources(0, 6, s);
-  r.ctx->CSSetUnorderedAccessViews(0, 1, &r.uav, nullptr);
-  r.ctx->Dispatch((kW + 7) / 8, (kH + 7) / 8, 1);
-  ID3D11ShaderResourceView* none[6] = {};
-  r.ctx->CSSetShaderResources(0, 6, none);
-  for (auto*& v : s) Rel(v);
-  r.ctx->CopyResource(r.rb, r.out);
-  std::vector<float> o(kW * kH * 2, -999.f);
-  D3D11_MAPPED_SUBRESOURCE m{};
-  if (SUCCEEDED(r.ctx->Map(r.rb, 0, D3D11_MAP_READ, 0, &m))) {
-    for (UINT y = 0; y < kH; ++y) memcpy(&o[y * kW * 2], static_cast<const uint8_t*>(m.pData) + y * m.RowPitch, kW * 8);
-    r.ctx->Unmap(r.rb, 0);
-  }
-  return o;
-}
-bool Is(const std::vector<float>& o, UINT x, UINT y, float mx, float my) {
-  const float* v = &o[2 * (y * kW + x)];
-  return std::fabs(v[0] - mx) < 1e-4f && std::fabs(v[1] - my) < 1e-4f;
-}
-}  // namespace injwarp
-
-void InjectWarp() {
-  using namespace injwarp;
-  {
-    ID3DBlob* code = nullptr;
-    Check(Compile(::dmask::kLmPsSrc, sizeof(::dmask::kLmPsSrc) - 1, "ps_5_0", &code),
-          "DLSS masks: the emitter mask's PS compiles from HLSL (ps_5_0)");
-    Rel(code);
-    Check(Compile(::dmask::kFxDepthPsSrc, sizeof(::dmask::kFxDepthPsSrc) - 1, "ps_5_0", &code),
-          "DLSS masks C5: the alpha effects' depth PS compiles from HLSL (ps_5_0)");
-    Rel(code);
-  }
-  Rig r;
-  if (!Make(r)) {
-    Check(false, "DLSS injection: the injection shader compiles (cs_5_0) and runs on WARP");
-    return;
-  }
-  const UINT y = 8;
-  {  // C4: a light at 100 m-ish (z 0.01); a canopy strut at r 1 (z 0.5), its aircraft at r 4 (z 0.0105).
-    Scene sc;
-    const UINT p = 20;
-    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;
-    sc.light[2 * sc.I(p, y)] = 1.f, sc.light[2 * sc.I(p, y) + 1] = 0.01f;
-    sc.Obj(p + 1, y, 0.5f, 9.f, 9.f);
-    sc.Obj(p + 4, y, 0.0105f, 3.f, 1.f);
-    std::vector<float> o = Run(r, sc);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C4: the light takes its aircraft's motion (depth closest), not the nearer strut's");
-    Check(Is(o, 40, y, 0.5f, 0.f), "DLSS injection: a background texel keeps DCS's motion");
-    sc.light[2 * sc.I(p, y) + 1] = 0.f;  // no emitter depth: the first nearer texel, as before
-    o = Run(r, sc);
-    Check(Is(o, p, y, 9.f, 9.f), "DLSS injection C4: without the emitter's depth the first nearer texel (as before)");
-    sc.light[2 * sc.I(p, y) + 1] = 0.01f;  // only the strut near: 50x the light's depth, refused
-    sc.Obj(p + 4, y, 1e-4f, 0.5f, 0.f);
-    o = Run(r, sc);
-    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: a nearer texel far from the light's depth (strut, 50x) is not its object");
-  }
-  {  // C2: vapour over the sky, its aircraft 16 px along the mask.
-    Scene sc;
-    const UINT p = 20;
-    for (UINT x = p; x < p + 16; ++x) sc.Fx(x, y, 0, 0.5f, 0.f);  // attached, 50 % opaque, no depth (a 2-channel mask)
-    sc.Obj(p + 16, y, 0.01f, 3.f, 1.f);
-    std::vector<float> o = Run(r, sc);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C2: an attached effect reaches its aircraft 16 px along the mask");
-    for (UINT x = p; x < p + 16; ++x) sc.Fx(x, y, 0, 1.f, 0.f), sc.Fx(x, y, 1, 0.5f, 0.0105f);  // unknown kind, own depth
-    o = Run(r, sc);
-    Check(Is(o, p, y, 0.5f, 0.f) && Is(o, p + 8, y, 3.f, 1.f) && Is(o, p + 12, y, 3.f, 1.f),
-          "DLSS injection C2: an effect of an unknown kind reaches 8 px only (keeps DCS's motion 16 px away, takes it 8 and 4 px away)");
-    // C6: at the periphery's width (604 px) the short reach is 4 px: 8 px away keeps DCS's motion, 4 px away takes it.
-    o = Run(r, sc, drep::InjectReach(64, 604));
-    Check(Is(o, p + 8, y, 0.5f, 0.f) && Is(o, p + 12, y, 3.f, 1.f),
-          "DLSS injection C6: at the periphery's width the unknown kind's reach is 4 px (8 px away stays, 4 px away takes it)");
-    for (UINT x = p; x < p + 16; ++x) sc.Fx(x, y, 1, 0.5f, 0.f);  // C5: unknown kind without its own depth
-    o = Run(r, sc);
-    Check(Is(o, p + 12, y, 0.5f, 0.f) && Is(o, p + 15, y, 0.5f, 0.f),
-          "DLSS injection C5: an effect of an unknown kind without its own depth keeps DCS's motion");
-    for (UINT x = p; x < p + 16; ++x) sc.Fx(x, y, 1, 1.f, 0.f);  // a world effect: not in the mask
-    o = Run(r, sc);
-    Check(Is(o, p + 12, y, 0.5f, 0.f), "DLSS injection C2: a world-anchored effect (not replayed) keeps DCS's motion");
-  }
-  {  // C5: alpha effects carry their own depth: a canopy strut (z 0.5) right beside vapour at z 0.01, its aircraft 8 px on.
-    Scene sc;
-    const UINT p = 20;
-    sc.Obj(p - 1, y, 0.5f, 9.f, 9.f);
-    for (UINT x = p; x < p + 8; ++x) sc.Fx(x, y, 0, 0.5f, 0.01f);
-    sc.Obj(p + 8, y, 0.0101f, 3.f, 1.f);
-    std::vector<float> o = Run(r, sc);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C5: attached vapour with its depth takes its aircraft's motion, not the strut's beside it");
-    for (UINT x = p; x < p + 8; ++x) sc.Fx(x, y, 0, 0.5f, 0.f);
-    o = Run(r, sc);
-    Check(Is(o, p, y, 9.f, 9.f), "DLSS injection C5: the same vapour without a depth takes the first nearer texel (as before)");
-    // An effect of an unknown kind (smoke at z 0.01) beside the cockpit frame only (z 0.5, 50x nearer): DCS's motion.
-    Scene sk;
-    sk.Obj(p + 1, y, 0.5f, 9.f, 9.f);
-    sk.Fx(p, y, 1, 0.5f, 0.01f);
-    o = Run(r, sk);
-    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C5: smoke of an unknown kind never takes the cockpit frame beside it");
-    sk.Obj(p + 1, y, 0.0111f, 3.f, 1.f);  // an aircraft at the smoke's depth instead (x 1.11)
-    o = Run(r, sk);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C5: an effect of an unknown kind takes an object at its own depth");
-  }
-  {  // C4: a taxi light near the ground: the ground behind it at z 0.009, the light at 0.01, its aircraft at 0.0101
-    // (1.12x nearer than the ground: below EdgeRepairDepthRatio's 1.5x).
-    Scene sc;
-    for (float& zz : sc.z) zz = 0.009f;
-    const UINT p = 20;
-    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;
-    sc.light[2 * sc.I(p, y)] = 1.f, sc.light[2 * sc.I(p, y) + 1] = 0.01f;
-    sc.Obj(p + 2, y, 0.0101f, 3.f, 1.f);
-    sc.Obj(p - 2, y, 0.0092f, 0.7f, 0.f);  // ground slightly nearer (1.02x): not an object
-    std::vector<float> o = Run(r, sc);
-    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C4: a light near the ground takes its aircraft's motion (log2 window + 1.05x)");
-    sc.light[2 * sc.I(p, y) + 1] = 0.f;  // no emitter depth: the 1.5x rule alone, as before
-    o = Run(r, sc);
-    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: without the light's depth only the 1.5x rule (DCS's motion here)");
-    sc.light[2 * sc.I(p, y) + 1] = 0.02f;  // the light 2x nearer than the aircraft: outside the 0.5 window, below 1.5x
-    o = Run(r, sc);
-    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: a neighbour outside the log2 0.5 window and not 1.5x nearer is refused");
-  }
-  {  // D1 / D2 (review 2026-12-01 PM): the exact mask's lit test is a fixed 1.5x; EdgeRepairInject tunes the fallback only.
-    Scene sc;
-    const UINT p = 20;
-    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 0.2f;  // 2x its ring (0.1)
-    sc.light[2 * sc.I(p, y)] = 1.f, sc.light[2 * sc.I(p, y) + 1] = 0.f;
-    sc.Obj(p + 1, y, 0.5f, 3.f, 1.f);
-    const uint32_t exact = drep::InjectFlags(false, true, true, false, false), fallback = drep::InjectFlags(false, false, true, false, false);
-    const uint32_t r64 = drep::InjectReach(64, drep::kReachRefWidth);
-    Check(Is(Run(r, sc, r64, exact, 3.f), p, y, 3.f, 1.f) && Is(Run(r, sc, r64, exact, 20.f), p, y, 3.f, 1.f),
-          "DLSS injection D2: an exact-mask light 2x its ring is an emitter whatever EdgeRepairInject's ratio (3 or 20)");
-    Check(Is(Run(r, sc, r64, fallback, 3.f), p, y, 0.5f, 0.f),
-          "DLSS injection D2: the same light by the brightness fallback (ratio 3) is not bright enough: DCS's motion");
-    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;  // a point light
-    Check(Is(Run(r, sc, r64, fallback, 3.f), p, y, 3.f, 1.f),
-          "DLSS injection D1: the fallback (no mask, no flag) injects a bright point light");
-    // Ring samples at 5.5: above half the light (5), the ring's mean still below a third of it (the ratio holds).
-    for (int dx : {-3, 3})  // two ring samples that bright: still a strip
-      for (int c = 0; c < 3; ++c) sc.col[4 * sc.I(p + dx, y) + c] = 5.5f;
-    const bool strip = Is(Run(r, sc, r64, fallback, 3.f), p, y, 3.f, 1.f);
-    for (int c = 0; c < 3; ++c) sc.col[4 * sc.I(p, y - 3) + c] = 5.5f;  // a third: an area (the sky behind a frame)
-    const bool area = Is(Run(r, sc, r64, fallback, 3.f), p, y, 0.5f, 0.f);
-    Check(strip && area, "DLSS injection D1: the fallback's point test is unconditional (2 bright ring samples inject, 3 keep DCS's)");
-  }
-  {  // C3: the canopy frame at x <= 17 (z 0.5, not glass); glass from x 18 on; a formation aircraft through it at x 21.
-    Scene sc;
-    for (UINT yy = 0; yy < kH; ++yy)
-      for (UINT x = 0; x < kW; ++x) {
-        if (x <= 17) sc.Obj(x, yy, 0.5f, 9.f, 9.f);
-        else sc.glass[sc.I(x, yy)] = 0.5f;
-      }
-    sc.Obj(21, y, 0.01f, 3.f, 1.f);
-    std::vector<float> o = Run(r, sc);
-    Check(Is(o, 19, y, 9.f, 9.f), "DLSS injection C3: a glass edge takes the frame's motion, not the aircraft seen through the glass");
-    for (UINT yy = 0; yy < kH; ++yy)
-      for (UINT x = 0; x <= 17; ++x) sc.Obj(x, yy, 1e-4f, 0.5f, 0.f);  // no frame near: the world through the glass only
-    o = Run(r, sc);
-    Check(Is(o, 19, y, 0.5f, 0.f), "DLSS injection C3: a glass edge with only world behind the glass keeps DCS's motion");
   }
 }
 
@@ -674,6 +476,7 @@ void Run() {
   KillSwitchKeepsLmCfg();
   AfterFlag32();
   InjectFlagsCheck();
+  KeyTableCheck();
   ReplayKindCheck();
   SummaryWorkCheck();
   ReleaseOrder();
@@ -681,7 +484,6 @@ void Run() {
   BlendKindCheck();
   ReachCheck();
   MaskFreshCheck();
-  InjectWarp();
 }
 
 }  // namespace dlsspartstest

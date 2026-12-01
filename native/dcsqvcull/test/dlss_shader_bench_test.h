@@ -27,94 +27,11 @@
 namespace dlssbench {
 
 namespace drep = dlssv::life::drep;
-using dlssv::D3D11Res;
-using dlssv::D3D12Res;
+using namespace dlssrig;  // the shared WARP rig (dlss_rig.h)
 
 constexpr int kW = 64, kH = 64, kOW = 96, kOH = 96;  // render and output sizes (the DLSS Quality ratio, 1.5)
 constexpr float kBgZ = 0.1f, kObjZ = 0.5f;            // reversed Z (bigger = nearer); 0.5 > 0.1 * 1.5: in front
 
-// NVSDK_NGX_Parameter stand-in: the keys drep reads and writes.
-struct BenchParam : dlssv::NgxParam {
-  std::map<std::string, uint32_t> u;
-  std::map<std::string, int> i;
-  std::map<std::string, float> f;
-  std::map<std::string, D3D11Res*> r;
-  void Set(const char*, unsigned long long) override {}
-  void Set(const char* n, float v) override { f[n] = v; }
-  void Set(const char*, double) override {}
-  void Set(const char* n, unsigned int v) override { u[n] = v; }
-  void Set(const char* n, int v) override { i[n] = v; }
-  void Set(const char* n, D3D11Res* v) override { r[n] = v; }
-  void Set(const char*, D3D12Res*) override {}
-  void Set(const char*, void*) override {}
-  template <class M, class T>
-  static int Find(const M& m, const char* n, T* v) {
-    auto it = m.find(n);
-    if (it == m.end()) return static_cast<int>(0xBAD00005);
-    *v = it->second;
-    return dlssv::kNgxSuccess;
-  }
-  int Get(const char*, unsigned long long*) const override { return static_cast<int>(0xBAD00005); }
-  int Get(const char* n, float* v) const override { return Find(f, n, v); }
-  int Get(const char*, double*) const override { return static_cast<int>(0xBAD00005); }
-  int Get(const char* n, unsigned int* v) const override { return Find(u, n, v); }
-  int Get(const char* n, int* v) const override { return Find(i, n, v); }
-  int Get(const char* n, D3D11Res** v) const override { return Find(r, n, v); }
-  int Get(const char*, D3D12Res**) const override { return static_cast<int>(0xBAD00005); }
-  int Get(const char*, void**) const override { return static_cast<int>(0xBAD00005); }
-  void Reset() override {}
-};
-
-struct Rig {
-  ID3D11Device* dev = nullptr;
-  ID3D11DeviceContext* c = nullptr;
-};
-Rig g_rig;
-
-template <class T>
-void Rel(T*& p) {
-  if (p) p->Release(), p = nullptr;
-}
-ID3D11Texture2D* MakeTex(DXGI_FORMAT fmt, int w, int h, UINT bind, const void* data, UINT pitch) {
-  D3D11_TEXTURE2D_DESC d{};
-  d.Width = w, d.Height = h, d.MipLevels = 1, d.ArraySize = 1, d.Format = fmt, d.SampleDesc.Count = 1;
-  d.Usage = D3D11_USAGE_DEFAULT, d.BindFlags = bind;
-  D3D11_SUBRESOURCE_DATA sd{data, pitch, 0};
-  ID3D11Texture2D* t = nullptr;
-  if (FAILED(g_rig.dev->CreateTexture2D(&d, data ? &sd : nullptr, &t))) return nullptr;
-  return t;
-}
-// A texture's texels (row-major, tight) through a staging copy.
-template <class T>
-std::vector<T> ReadTex(ID3D11Resource* res, int w, int h, int comps) {
-  ID3D11Texture2D* src = nullptr;
-  std::vector<T> out;
-  if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&src)))) return out;
-  D3D11_TEXTURE2D_DESC d{};
-  src->GetDesc(&d);
-  src->Release();
-  d.Usage = D3D11_USAGE_STAGING, d.BindFlags = 0, d.CPUAccessFlags = D3D11_CPU_ACCESS_READ, d.MiscFlags = 0;
-  ID3D11Texture2D* st = nullptr;
-  if (FAILED(g_rig.dev->CreateTexture2D(&d, nullptr, &st))) return out;
-  g_rig.c->CopyResource(st, res);
-  D3D11_MAPPED_SUBRESOURCE m{};
-  if (SUCCEEDED(g_rig.c->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
-    out.resize(static_cast<size_t>(w) * h * comps);
-    for (int y = 0; y < h; ++y)
-      memcpy(&out[static_cast<size_t>(y) * w * comps], static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch,
-             sizeof(T) * w * comps);
-    g_rig.c->Unmap(st, 0);
-  }
-  st->Release();
-  return out;
-}
-D3D11Res* AsRes(ID3D11Texture2D* t) { return reinterpret_cast<D3D11Res*>(static_cast<ID3D11Resource*>(t)); }
-
-float Halton(int i, int b) {
-  float f = 1.f, r = 0.f;
-  for (; i > 0; i /= b) f /= static_cast<float>(b), r += f * static_cast<float>(i % b);
-  return r;
-}
 // The still background: per-texel noise (not flat: the short repair window applies).
 float Bg(int x, int y) {
   uint32_t h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u;
@@ -147,7 +64,7 @@ struct Feature {
   BenchParam p;
   bool Make(const void* handle) {
     h = handle;
-    drep::RememberSizes(h, kW, kH, kOW, kOH, 8u);  // 8: depth inverted (reversed Z, read as is)
+    drep::RememberSizes(h, kW, kH, kOW, kOH, drep::kNgxCreateDepthInverted);  // reversed Z, read as is
     color = MakeTex(DXGI_FORMAT_R32G32B32A32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
     depth = MakeTex(DXGI_FORMAT_R32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
     mv = MakeTex(DXGI_FORMAT_R32G32_FLOAT, kW, kH, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
@@ -196,6 +113,7 @@ struct Result {
   std::vector<uint8_t> age;         // kW x kH: the age part (AGE_OF, the low byte of the R16_UINT texel); empty without a pass
   std::vector<uint8_t> emitterAge;  // the emitter age part (EMITTER_AGE_OF, the high byte)
 };
+const char* g_gold = nullptr;  // the golden hash RunAfter feeds (null: none)
 Result RunAfter(Feature& ft, const Frame& fr) {
   ft.Upload(fr);
   const uint64_t before = drep::g_applied.load();
@@ -203,6 +121,7 @@ Result RunAfter(Feature& ft, const Frame& fr) {
   Result r;
   r.applied = drep::g_applied.load() != before;
   const std::vector<float> o = ReadTex<float>(ft.out, kOW, kOH, 4);
+  if (g_gold) dlssgold::AddV(g_gold, o);
   for (int y = 0; y < kOH && !o.empty(); ++y)
     for (int x = 0; x < kOW; ++x) {
       const float* px = &o[(static_cast<size_t>(y) * kOW + x) * 4];
@@ -213,6 +132,7 @@ Result RunAfter(Feature& ft, const Frame& fr) {
     if (drep::ViewState* v = ft.Slot(); v && v->age[v->cur]) {
       // The packed age texel (DREP_SHARED): low byte the age, high byte the emitter age.
       const std::vector<uint16_t> packed = ReadTex<uint16_t>(v->age[v->cur], kW, kH, 1);
+      if (g_gold) dlssgold::AddV(g_gold, packed);
       r.age.resize(packed.size()), r.emitterAge.resize(packed.size());
       for (size_t i = 0; i < packed.size(); ++i)
         r.age[i] = static_cast<uint8_t>(packed[i] & 255u), r.emitterAge[i] = static_cast<uint8_t>(packed[i] >> 8);
@@ -223,20 +143,18 @@ Result RunAfter(Feature& ft, const Frame& fr) {
 // The global state the bench changes, put back afterwards.
 struct SavedGlobals {
   bool on = drep::g_on.load(), injOn = drep::g_injOn.load(), dead = drep::g_dead.load(), injDead = drep::g_injDead.load();
-  int mode = drep::g_mode.load(), frames = drep::g_frames.load(), strength = drep::g_strength.load(), zr = drep::g_zRatio.load();
-  int injR = drep::g_injRatio.load(), reach = drep::g_injReach.load(), flat = drep::g_flatFrames.load(), lr = drep::g_lightRatio.load();
+  drep::Tuning tuning = drep::g_tuning.Load();
   bool lmOn = dmask::g_lmOn.load(), lightOn = dmask::g_lightOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load();
   int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
-  dmask::LightMask lm0 = dmask::g_lm[0];
+  dmask::ViewMasks lm0 = dmask::g_viewMasks[0];
   bool firstLogged = drep::g_firstLogged, badLogged = drep::g_badLogged;
   ~SavedGlobals() {
     drep::ReleaseAll();
     drep::g_on = on, drep::g_injOn = injOn, drep::g_dead = dead, drep::g_injDead = injDead;
-    drep::g_mode = mode, drep::g_frames = frames, drep::g_strength = strength, drep::g_zRatio = zr;
-    drep::g_injRatio = injR, drep::g_injReach = reach, drep::g_flatFrames = flat, drep::g_lightRatio = lr;
+    drep::g_tuning.Store(tuning);
     dmask::g_lmOn = lmOn, dmask::g_lightOn = lightOn, dmask::g_pmThr = pm, dmask::g_glThr = gl;
     dmask::g_emOn = emOn, dmask::g_fxOn = fxOn;
-    dmask::g_lm[0] = lm0;
+    dmask::g_viewMasks[0] = lm0;
     drep::g_firstLogged = firstLogged, drep::g_badLogged = badLogged;
   }
 };
@@ -244,8 +162,9 @@ struct SavedGlobals {
 // Shipping defaults of the repair pass (mode 1: replace).
 void RepairDefaults() {
   drep::g_on = true, drep::g_injOn = false, drep::g_dead = false, drep::g_injDead = false;
-  drep::g_mode = 1, drep::g_frames = 6, drep::g_strength = 100, drep::g_zRatio = 150;
-  drep::g_flatFrames = 24, drep::g_lightRatio = 200;
+  drep::Tuning t;  // the keys' defaults (dlss_keys.h), mode 1
+  t.mode = 1;
+  drep::g_tuning.Store(t);
   dmask::g_lmOn = false, dmask::g_emOn = false;
 }
 
@@ -274,6 +193,7 @@ int CountAge0(const std::vector<uint8_t>& age) {
 // A few frames on a throwaway feature: WARP turns the compute shaders into code at their first dispatch, which could
 // open a gap past the repair's 100 ms history test inside a measured run.
 void WarmUp() {
+  g_gold = nullptr;
   static int handle;
   Feature ft;
   if (!ft.Make(&handle)) return;
@@ -282,6 +202,7 @@ void WarmUp() {
 }
 
 void StaticJitter() {
+  g_gold = "bench.static";
   static int handle;
   Feature ft;
   if (!ft.Make(&handle)) {
@@ -305,6 +226,7 @@ void StaticJitter() {
 }
 
 void MovingBox() {
+  g_gold = "bench.movingbox";
   static int handle;
   Feature ft;
   if (!ft.Make(&handle)) {
@@ -313,7 +235,7 @@ void MovingBox() {
   }
   constexpr int N = 9;
   constexpr float v = 4.f, w = 16.f, by0 = 20.25f, by1 = 44.25f;
-  const int frames = drep::g_frames.load();
+  const int frames = drep::g_tuning.Load().frames;
   // Interior rows (away from the top and bottom edges, which the vertical jitter moves): the trailing strip. Edge rows:
   // the box's edges parallel to the motion; above / below where it stood in both frames they are uncovered by the jitter
   // alone (nothing is disoccluded there): counted apart.
@@ -422,6 +344,7 @@ void MovingBox() {
 }
 
 void SubPixelLine() {
+  g_gold = "bench.subpixel";
   static int handle;
   Feature ft;
   if (!ft.Make(&handle)) {
@@ -474,34 +397,9 @@ struct Masks {
   }
   void Free() { Rel(lsrv), Rel(lrtv), Rel(lt), Rel(psrv), Rel(prtv), Rel(pt); }
 };
-// A non-negative float as an unsigned small float of `mb` mantissa bits and a 5-bit exponent (bias 15): R11 / G11
-// (mb 6), B10 (mb 5). Normal values only (0 below the smallest normal), rounded to nearest.
-uint32_t SmallFloat(float v, int mb) {
-  if (!(v > 0.f)) return 0;
-  uint32_t b;
-  memcpy(&b, &v, 4);
-  int e = static_cast<int>((b >> 23) & 255) - 127 + 15;
-  if (e <= 0) return 0;
-  uint32_t m = (b & 0x7FFFFFu) + (1u << (22 - mb));  // round
-  if (m >> 23) m = 0, ++e;
-  m >>= 23 - mb;
-  return (static_cast<uint32_t>(e) << mb) | m;
-}
 uint32_t PartTexel(float attached, float unknown, float ownZ) {
-  return SmallFloat(attached, 6) | (SmallFloat(unknown, 6) << 11) | (SmallFloat(ownZ * 32768.f, 5) << 22);
+  return SmallFloat(attached, 6) | (SmallFloat(unknown, 6) << 11) | (SmallFloat(ownZ * dmask::kDepthScale, 5) << 22);
 }
-uint16_t Half(float v) {  // float to IEEE half (normal values; enough for the masks' 0..1)
-  if (v == 0.f) return 0;
-  uint32_t b;
-  memcpy(&b, &v, 4);
-  const uint32_t sign = (b >> 16) & 0x8000u;
-  const int e = static_cast<int>((b >> 23) & 255) - 127 + 15;
-  if (e <= 0) return static_cast<uint16_t>(sign);
-  uint32_t m = (b >> 13) & 0x3FFu;
-  if (b & 0x1000u) ++m;  // round to nearest
-  return static_cast<uint16_t>(sign | ((static_cast<uint32_t>(e) << 10) + m));
-}
-
 // The injected motion field (kW x kH x 2), or empty when Before handed DLSS no copy. staleFrame: the masks registered in
 // the previous frame of fixation depth (dmask::g_frame moved on): not this evaluation's.
 std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk, bool* handed, bool* restored,
@@ -513,13 +411,17 @@ std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk
   if (!ft.Make(&handle)) return res;
   ft.Upload(fr);
   drep::g_on = false, drep::g_injOn = true, drep::g_dead = false, drep::g_injDead = false;
-  drep::g_injRatio = 300, drep::g_injReach = 64, drep::g_zRatio = 150;
+  {
+    drep::Tuning t = drep::g_tuning.Load();
+    t.injRatio = 300, t.injReach = 64, t.zRatio = 150;
+    drep::g_tuning.Store(t);
+  }
   dmask::g_lmOn = true, dmask::g_lightOn = ic.lights, dmask::g_pmThr = ic.partThr, dmask::g_glThr = 0;
   // The view's masks as fixation_depth.h registers them: by DLSS's Color input, this frame's (frame id and QPC).
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
-  dmask::LightMask& lm = dmask::g_lm[0];
-  lm = dmask::LightMask{};
+  dmask::ViewMasks& lm = dmask::g_viewMasks[0];
+  lm = dmask::ViewMasks{};
   lm.color = static_cast<const void*>(AsRes(ft.color)), lm.srv = mk.lsrv, lm.psrv = mk.psrv, lm.gsrv = nullptr;
   lm.qpc = q.QuadPart, lm.w = kW, lm.h = kH, lm.vx = lm.vy = 0;
   lm.frame = dmask::g_frame.load() - (staleFrame ? 1u : 0u);
@@ -528,9 +430,10 @@ std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk
   D3D11Res* handedMv = ft.p.r["MotionVectors"];
   *handed = sv.set && handedMv != AsRes(ft.mv);
   if (*handed) res = ReadTex<float>(reinterpret_cast<ID3D11Resource*>(handedMv), kW, kH, 2);
+  dlssgold::AddV("bench.inject", res);
   drep::RestoreParams(&ft.p, sv);
   *restored = ft.p.r["MotionVectors"] == AsRes(ft.mv);
-  lm = dmask::LightMask{};
+  lm = dmask::ViewMasks{};
   drep::ReleaseAll();  // the slot's views of this case's textures go before the textures do
   ft.Free();
   return res;
@@ -649,11 +552,6 @@ void Injection() {
 // glass (ONE / SRC1_COLOR, transmittance 0.5) at Z 0.9 over part of it in TransparentCockpitPass. The vapour's texel under
 // the glass must keep the vapour's own depth and transmittance in the alpha-effect mask (the glass is recorded in its
 // own mask only); with the effects off and the glass on, no alpha-effect mask is made at all.
-float SmallFloatValue(uint32_t bits, int mb) {  // an unsigned small float (5-bit exponent, bias 15) of `mb` mantissa bits
-  const uint32_t e = bits >> mb, m = bits & ((1u << mb) - 1u);
-  if (!e) return std::ldexp(static_cast<float>(m) / static_cast<float>(1u << mb), -14);
-  return std::ldexp(1.f + static_cast<float>(m) / static_cast<float>(1u << mb), static_cast<int>(e) - 15);
-}
 void STDMETHODCALLTYPE BenchOmSet(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d) {
   c->OMSetRenderTargets(n, r, d);
 }
@@ -679,9 +577,9 @@ void ReplayGlassOverVapour() {
   ID3D11RasterizerState* rs = nullptr;
   ID3D11Texture2D* rt = nullptr;
   ID3D11RenderTargetView* rtv = nullptr;
-  bool ok = dlsspartstest::injwarp::Compile(kVs, sizeof(kVs) - 1, "vs_5_0", &vsB) &&
-            dlsspartstest::injwarp::Compile(kVapourPs, sizeof(kVapourPs) - 1, "ps_5_0", &vpB) &&
-            dlsspartstest::injwarp::Compile(kGlassPs, sizeof(kGlassPs) - 1, "ps_5_0", &gpB);
+  bool ok = Compile(kVs, sizeof(kVs) - 1, "vs_5_0", &vsB) &&
+            Compile(kVapourPs, sizeof(kVapourPs) - 1, "ps_5_0", &vpB) &&
+            Compile(kGlassPs, sizeof(kGlassPs) - 1, "ps_5_0", &gpB);
   ok = ok && SUCCEEDED(dev->CreateVertexShader(vsB->GetBufferPointer(), vsB->GetBufferSize(), nullptr, &vs)) &&
        SUCCEEDED(dev->CreatePixelShader(vpB->GetBufferPointer(), vpB->GetBufferSize(), nullptr, &vapPs)) &&
        SUCCEEDED(dev->CreatePixelShader(gpB->GetBufferPointer(), gpB->GetBufferSize(), nullptr, &glassPs));
@@ -758,10 +656,11 @@ void ReplayGlassOverVapour() {
     std::vector<uint8_t> gm;
     if (fd::g_pmTex[0]) pm = ReadTex<uint32_t>(fd::g_pmTex[0], kW, kH, 1);
     if (fd::g_gmTex[0]) gm = ReadTex<uint8_t>(fd::g_gmTex[0], kW, kH, 1);
+    dlssgold::AddV("bench.replay", pm), dlssgold::AddV("bench.replay", gm);
     auto texel = [&](int x, int y, float* tx, float* ty, float* z) {
       const uint32_t b = pm[static_cast<size_t>(y) * kW + x];
       *tx = SmallFloatValue(b & 2047u, 6), *ty = SmallFloatValue((b >> 11) & 2047u, 6);
-      *z = SmallFloatValue(b >> 22, 5) / 32768.f;
+      *z = SmallFloatValue(b >> 22, 5) / dmask::kDepthScale;
     };
     float inX = 0, inY = 0, inZ = 0, outX = 0, outY = 0, outZ = 0;
     if (!pm.empty()) texel(kInX, kInY, &inX, &inY, &inZ), texel(kOutX, kOutY, &outX, &outY, &outZ);
@@ -791,7 +690,7 @@ void ReplayGlassOverVapour() {
     fd::g_s.dev = dev0, fd::g_s.ctx = ctx0, fd::g_s.frame = frame0;
     fd::g_omOrig = om0;
     dmask::g_fxOn = fxOn0;
-    for (dmask::LightMask& lm : dmask::g_lm) lm = dmask::LightMask{};
+    for (dmask::ViewMasks& lm : dmask::g_viewMasks) lm = dmask::ViewMasks{};
   }
   Rel(rtv), Rel(rt), Rel(rs), Rel(glassBs), Rel(vapBs), Rel(cb), Rel(glassPs), Rel(vapPs), Rel(vs);
 }
@@ -804,6 +703,7 @@ void ReplayGlassOverVapour() {
 // while the mask is expected, also in the missed frame (its emitter age 1); never over the glazing; everywhere when
 // ungated.
 void EmitterGate() {
+  g_gold = "bench.emittergate";
   static int handle;
   Feature ft;
   Masks mk;
@@ -836,14 +736,14 @@ void EmitterGate() {
     dmask::g_emOn = emOn;
     LARGE_INTEGER q;
     QueryPerformanceCounter(&q);
-    dmask::LightMask& lm = dmask::g_lm[0];
-    lm = dmask::LightMask{};
+    dmask::ViewMasks& lm = dmask::g_viewMasks[0];
+    lm = dmask::ViewMasks{};
     if (registered) {
       lm.color = static_cast<const void*>(AsRes(ft.color)), lm.srv = mk.lsrv, lm.qpc = q.QuadPart, lm.w = kW, lm.h = kH;
       lm.frame = dmask::g_frame.load();
     }
     *res = RunAfter(ft, fr);
-    lm = dmask::LightMask{};
+    lm = dmask::ViewMasks{};
     Count c;
     const std::vector<float> o = ReadTex<float>(ft.out, kOW, kOH, 4);
     for (int y = 0; y < kOH && !o.empty(); ++y)
@@ -862,7 +762,7 @@ void EmitterGate() {
   const int gl = kGlY * kW + kGlX;
   int glazeAged = 0;
   for (int y = kGzY0; y < kGzY1 && !r1.emitterAge.empty(); ++y)
-    for (int x = kGzX0; x < kGzX1; ++x) glazeAged += r1.emitterAge[y * kW + x] < 32u;
+    for (int x = kGzX0; x < kGzX1; ++x) glazeAged += r1.emitterAge[y * kW + x] < drep::kEmitterWindow;
   printf("  DLSS bench emitter gate: mask found: %d clamped near the light, %d over the glazing, %d elsewhere (glazing texels "
          "with an emitter age %d); mask missed: %d / %d / %d; no mask expected: %d / %d / %d\n",
          c1.nearLight, c1.glazing, c1.other, glazeAged, c2.nearLight, c2.glazing, c2.other, c3.nearLight, c3.glazing, c3.other);
@@ -880,11 +780,328 @@ void EmitterGate() {
   RepairDefaults();
 }
 
+// ---- the injection's neighbour pick through drep::Before (C2-C6, D1 / D2) ------------------------------------------------
+// One row of a view (kIW x kIH scene) as the injection reads it: depth, DCS's motion, colour, the emitter mask (.x
+// coverage, .y the emitter's own depth), the alpha-effect mask (.x attached, .y unknown kind transmittance, .z the
+// effect's own depth x kDepthScale) and the glass mask. The view's render width is the test's (the reach scales with
+// it: InjectReach); beyond the scene every texture repeats its last column, so the shader reads what a clamp to the
+// scene's edge reads.
+constexpr int kIW = 64, kIH = 16;
+struct IScene {
+  std::vector<float> z, mv, light, part, glass, col;
+  IScene() : z(kIW * kIH, 1e-4f), mv(kIW * kIH * 2), light(kIW * kIH * 2, 0.f), part(kIW * kIH * 4, 1.f), glass(kIW * kIH, 1.f), col(kIW * kIH * 4, 0.1f) {
+    for (int i = 0; i < kIW * kIH; ++i) mv[2 * i] = 0.5f, mv[2 * i + 1] = 0.f;  // camera-only background motion
+    for (int i = 0; i < kIW * kIH; ++i) part[4 * i + 2] = part[4 * i + 3] = 0.f;
+  }
+  static int I(int x, int y) { return y * kIW + x; }
+  void Obj(int x, int y, float zz, float mx, float my) { z[I(x, y)] = zz, mv[2 * I(x, y)] = mx, mv[2 * I(x, y) + 1] = my; }
+  // An alpha effect at (x, y): ch 0 attached, 1 unknown kind; its transmittance and own depth (reversed Z, 0 = none).
+  void Fx(int x, int y, int ch, float t, float ownZ) { part[4 * I(x, y) + ch] = t, part[4 * I(x, y) + 2] = ownZ * dmask::kDepthScale; }
+};
+// A scene texture widened to w columns (the last column repeated).
+std::vector<float> Widen(const std::vector<float>& v, int comps, int w) {
+  std::vector<float> o(static_cast<size_t>(w) * kIH * comps);
+  for (int y = 0; y < kIH; ++y)
+    for (int x = 0; x < w; ++x)
+      for (int c = 0; c < comps; ++c) o[(static_cast<size_t>(y) * w + x) * comps + c] = v[(y * kIW + std::min(x, kIW - 1)) * comps + c];
+  return o;
+}
+enum InjMasks { kAllMasks, kEmitterMaskOnly, kNoMask };
+// The injected motion of the scene's kIW x kIH texels (2 floats each) through drep::Before at render width w; -999 where
+// Before handed DLSS no copy.
+std::vector<float> InjectThroughBefore(const IScene& sc, int w = static_cast<int>(drep::kReachRefWidth), InjMasks masks = kAllMasks,
+                                       int injRatio = 300) {
+  static int handle;
+  std::vector<float> res(kIW * kIH * 2, -999.f);
+  const std::vector<float> col = Widen(sc.col, 4, w), z = Widen(sc.z, 1, w), mv = Widen(sc.mv, 2, w), light = Widen(sc.light, 2, w),
+                           part = Widen(sc.part, 4, w), glass = Widen(sc.glass, 1, w);
+  ID3D11Texture2D* tc = MakeTex(DXGI_FORMAT_R32G32B32A32_FLOAT, w, kIH, D3D11_BIND_SHADER_RESOURCE, col.data(), w * 16);
+  ID3D11Texture2D* tz = MakeTex(DXGI_FORMAT_R32_FLOAT, w, kIH, D3D11_BIND_SHADER_RESOURCE, z.data(), w * 4);
+  ID3D11Texture2D* tm = MakeTex(DXGI_FORMAT_R32G32_FLOAT, w, kIH, D3D11_BIND_SHADER_RESOURCE, mv.data(), w * 8);
+  ID3D11ShaderResourceView* ls = SrvOf(DXGI_FORMAT_R32G32_FLOAT, w, kIH, light.data(), w * 8);
+  ID3D11ShaderResourceView* ps = SrvOf(DXGI_FORMAT_R32G32B32A32_FLOAT, w, kIH, part.data(), w * 16);
+  ID3D11ShaderResourceView* gs = SrvOf(DXGI_FORMAT_R32_FLOAT, w, kIH, glass.data(), w * 4);
+  if (tc && tz && tm && ls && ps && gs) {
+    drep::RememberSizes(&handle, w, kIH, w, kIH, drep::kNgxCreateDepthInverted);
+    BenchParam p;
+    p.u["DLSS.Render.Subrect.Dimensions.Width"] = w, p.u["DLSS.Render.Subrect.Dimensions.Height"] = kIH;
+    for (const char* k : {"DLSS.Input.Color.Subrect.Base.X", "DLSS.Input.Color.Subrect.Base.Y", "DLSS.Input.MV.Subrect.Base.X",
+                          "DLSS.Input.MV.Subrect.Base.Y", "DLSS.Input.Depth.Subrect.Base.X", "DLSS.Input.Depth.Subrect.Base.Y"})
+      p.u[k] = 0u;
+    p.r["Color"] = AsRes(tc), p.r["MotionVectors"] = AsRes(tm), p.r["Depth"] = AsRes(tz);
+    drep::g_on = false, drep::g_injOn = true, drep::g_dead = false, drep::g_injDead = false;
+    drep::Tuning t = drep::g_tuning.Load();
+    t.injRatio = injRatio, t.injReach = 64, t.zRatio = 150;
+    drep::g_tuning.Store(t);
+    dmask::g_lmOn = true, dmask::g_lightOn = true, dmask::g_pmThr = 25, dmask::g_glThr = 10;
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    dmask::ViewMasks& vm = dmask::g_viewMasks[0];
+    vm = dmask::ViewMasks{};
+    if (masks != kNoMask) {
+      vm.color = static_cast<const void*>(AsRes(tc)), vm.srv = ls;
+      if (masks == kAllMasks) vm.psrv = ps, vm.gsrv = gs;
+      vm.qpc = q.QuadPart, vm.w = static_cast<uint32_t>(w), vm.h = kIH, vm.frame = dmask::g_frame.load();
+    }
+    drep::Saved sv;
+    drep::Before(g_rig.c, &handle, &p, &sv);
+    D3D11Res* handed = p.r["MotionVectors"];
+    if (sv.set && handed != AsRes(tm)) {
+      const std::vector<float> o = ReadTex<float>(reinterpret_cast<ID3D11Resource*>(handed), w, kIH, 2);
+      for (int y = 0; y < kIH && !o.empty(); ++y)
+        memcpy(&res[static_cast<size_t>(y) * kIW * 2], &o[static_cast<size_t>(y) * w * 2], sizeof(float) * kIW * 2);
+    }
+    drep::RestoreParams(&p, sv);
+    vm = dmask::ViewMasks{};
+    drep::ReleaseAll();
+    for (drep::Sizes& s : drep::g_sizes)
+      if (s.h == &handle) s = drep::Sizes{};
+  }
+  Rel(gs), Rel(ps), Rel(ls), Rel(tm), Rel(tz), Rel(tc);
+  dlssgold::AddV("parts.injwarp", res);  // (the hash the injection shader's former direct-dispatch test fed)
+  return res;
+}
+bool Is(const std::vector<float>& o, int x, int y, float mx, float my) {
+  const float* v = &o[2 * (y * kIW + x)];
+  return std::fabs(v[0] - mx) < 1e-4f && std::fabs(v[1] - my) < 1e-4f;
+}
+
+void InjectionPick() {
+  {
+    ID3DBlob* code = nullptr;
+    Check(Compile(::dmask::kLmPsSrc, sizeof(::dmask::kLmPsSrc) - 1, "ps_5_0", &code), "DLSS masks: the emitter mask's PS compiles from HLSL (ps_5_0)");
+    Rel(code);
+    Check(Compile(::dmask::kFxDepthPsSrc, sizeof(::dmask::kFxDepthPsSrc) - 1, "ps_5_0", &code),
+          "DLSS masks C5: the alpha effects' depth PS compiles from HLSL (ps_5_0)");
+    Rel(code);
+  }
+  const int y = 8;
+  {  // C4: a light at 100 m-ish (z 0.01); a canopy strut at r 1 (z 0.5), its aircraft at r 4 (z 0.0105).
+    IScene sc;
+    const int p = 20;
+    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;
+    sc.light[2 * sc.I(p, y)] = 1.f, sc.light[2 * sc.I(p, y) + 1] = 0.01f;
+    sc.Obj(p + 1, y, 0.5f, 9.f, 9.f);
+    sc.Obj(p + 4, y, 0.0105f, 3.f, 1.f);
+    std::vector<float> o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C4: the light takes its aircraft's motion (depth closest), not the nearer strut's");
+    Check(Is(o, 40, y, 0.5f, 0.f), "DLSS injection: a background texel keeps DCS's motion");
+    sc.light[2 * sc.I(p, y) + 1] = 0.f;  // no emitter depth: the first nearer texel
+    o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 9.f, 9.f), "DLSS injection C4: without the emitter's depth the first nearer texel");
+    sc.light[2 * sc.I(p, y) + 1] = 0.01f;  // only the strut near: 50x the light's depth, refused
+    sc.Obj(p + 4, y, 1e-4f, 0.5f, 0.f);
+    o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: a nearer texel far from the light's depth (strut, 50x) is not its object");
+  }
+  {  // C2: vapour over the sky, its aircraft 16 px along the mask.
+    IScene sc;
+    const int p = 20;
+    for (int x = p; x < p + 16; ++x) sc.Fx(x, y, 0, 0.5f, 0.f);  // attached, 50 % opaque, no depth
+    sc.Obj(p + 16, y, 0.01f, 3.f, 1.f);
+    std::vector<float> o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C2: an attached effect reaches its aircraft 16 px along the mask");
+    for (int x = p; x < p + 16; ++x) sc.Fx(x, y, 0, 1.f, 0.f), sc.Fx(x, y, 1, 0.5f, 0.0105f);  // unknown kind, own depth
+    o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 0.5f, 0.f) && Is(o, p + 8, y, 3.f, 1.f) && Is(o, p + 12, y, 3.f, 1.f),
+          "DLSS injection C2: an effect of an unknown kind reaches 8 px only (keeps DCS's motion 16 px away, takes it 8 and 4 px away)");
+    // C6: at the periphery's width (604 px) the short reach is 4 px: 8 px away keeps DCS's motion, 4 px away takes it.
+    o = InjectThroughBefore(sc, 604);
+    Check(Is(o, p + 8, y, 0.5f, 0.f) && Is(o, p + 12, y, 3.f, 1.f),
+          "DLSS injection C6: at the periphery's width the unknown kind's reach is 4 px (8 px away stays, 4 px away takes it)");
+    for (int x = p; x < p + 16; ++x) sc.Fx(x, y, 1, 0.5f, 0.f);  // C5: unknown kind without its own depth
+    o = InjectThroughBefore(sc);
+    Check(Is(o, p + 12, y, 0.5f, 0.f) && Is(o, p + 15, y, 0.5f, 0.f),
+          "DLSS injection C5: an effect of an unknown kind without its own depth keeps DCS's motion");
+    for (int x = p; x < p + 16; ++x) sc.Fx(x, y, 1, 1.f, 0.f);  // a world effect: not in the mask
+    o = InjectThroughBefore(sc);
+    Check(Is(o, p + 12, y, 0.5f, 0.f), "DLSS injection C2: a world-anchored effect (not replayed) keeps DCS's motion");
+  }
+  {  // C5: alpha effects carry their own depth: a canopy strut (z 0.5) right beside vapour at z 0.01, its aircraft 8 px on.
+    IScene sc;
+    const int p = 20;
+    sc.Obj(p - 1, y, 0.5f, 9.f, 9.f);
+    for (int x = p; x < p + 8; ++x) sc.Fx(x, y, 0, 0.5f, 0.01f);
+    sc.Obj(p + 8, y, 0.0101f, 3.f, 1.f);
+    std::vector<float> o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C5: attached vapour with its depth takes its aircraft's motion, not the strut's beside it");
+    for (int x = p; x < p + 8; ++x) sc.Fx(x, y, 0, 0.5f, 0.f);
+    o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 9.f, 9.f), "DLSS injection C5: the same vapour without a depth takes the first nearer texel");
+    // An effect of an unknown kind (smoke at z 0.01) beside the cockpit frame only (z 0.5, 50x nearer): DCS's motion.
+    IScene sk;
+    sk.Obj(p + 1, y, 0.5f, 9.f, 9.f);
+    sk.Fx(p, y, 1, 0.5f, 0.01f);
+    o = InjectThroughBefore(sk);
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C5: smoke of an unknown kind never takes the cockpit frame beside it");
+    sk.Obj(p + 1, y, 0.0111f, 3.f, 1.f);  // an aircraft at the smoke's depth instead (x 1.11)
+    o = InjectThroughBefore(sk);
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C5: an effect of an unknown kind takes an object at its own depth");
+  }
+  {  // C4: a taxi light near the ground: the ground behind it at z 0.009, the light at 0.01, its aircraft at 0.0101
+    // (1.12x nearer than the ground: below EdgeRepairDepthRatio's 1.5x).
+    IScene sc;
+    for (float& zz : sc.z) zz = 0.009f;
+    const int p = 20;
+    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;
+    sc.light[2 * sc.I(p, y)] = 1.f, sc.light[2 * sc.I(p, y) + 1] = 0.01f;
+    sc.Obj(p + 2, y, 0.0101f, 3.f, 1.f);
+    sc.Obj(p - 2, y, 0.0092f, 0.7f, 0.f);  // ground slightly nearer (1.02x): not an object
+    std::vector<float> o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C4: a light near the ground takes its aircraft's motion (log2 window + 1.05x)");
+    sc.light[2 * sc.I(p, y) + 1] = 0.f;  // no emitter depth: the 1.5x rule alone
+    o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: without the light's depth only the 1.5x rule (DCS's motion here)");
+    sc.light[2 * sc.I(p, y) + 1] = 0.02f;  // the light 2x nearer than the aircraft: outside the 0.5 window, below 1.5x
+    o = InjectThroughBefore(sc);
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: a neighbour outside the log2 0.5 window and not 1.5x nearer is refused");
+  }
+  {  // D1 / D2: the exact mask's lit test is a fixed kLitRatio; EdgeRepairInject tunes the fallback only.
+    IScene sc;
+    const int p = 20;
+    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 0.2f;  // 2x its ring (0.1)
+    sc.light[2 * sc.I(p, y)] = 1.f, sc.light[2 * sc.I(p, y) + 1] = 0.f;
+    sc.Obj(p + 1, y, 0.5f, 3.f, 1.f);
+    const int w = static_cast<int>(drep::kReachRefWidth);
+    Check(Is(InjectThroughBefore(sc, w, kEmitterMaskOnly, 300), p, y, 3.f, 1.f) &&
+              Is(InjectThroughBefore(sc, w, kEmitterMaskOnly, 2000), p, y, 3.f, 1.f),
+          "DLSS injection D2: an exact-mask light 2x its ring is an emitter whatever EdgeRepairInject's ratio (3 or 20)");
+    Check(Is(InjectThroughBefore(sc, w, kNoMask, 300), p, y, 0.5f, 0.f),
+          "DLSS injection D2: the same light by the brightness fallback (ratio 3) is not bright enough: DCS's motion");
+    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;  // a point light
+    Check(Is(InjectThroughBefore(sc, w, kNoMask, 300), p, y, 3.f, 1.f), "DLSS injection D1: the fallback (no mask) injects a bright point light");
+    // Ring samples at 5.5: above half the light (5), the ring's mean still below a third of it (the ratio holds).
+    for (int dx : {-3, 3})  // two ring samples that bright: still a strip
+      for (int c = 0; c < 3; ++c) sc.col[4 * sc.I(p + dx, y) + c] = 5.5f;
+    const bool strip = Is(InjectThroughBefore(sc, w, kNoMask, 300), p, y, 3.f, 1.f);
+    for (int c = 0; c < 3; ++c) sc.col[4 * sc.I(p, y - 3) + c] = 5.5f;  // a third: an area (the sky behind a frame)
+    const bool area = Is(InjectThroughBefore(sc, w, kNoMask, 300), p, y, 0.5f, 0.f);
+    Check(strip && area, "DLSS injection D1: the fallback's point test is unconditional (2 bright ring samples inject, 3 keep DCS's)");
+  }
+  {  // C3: the canopy frame at x <= 17 (z 0.5, not glass); glass from x 18 on; a formation aircraft through it at x 21.
+    IScene sc;
+    for (int yy = 0; yy < kIH; ++yy)
+      for (int x = 0; x < kIW; ++x) {
+        if (x <= 17) sc.Obj(x, yy, 0.5f, 9.f, 9.f);
+        else sc.glass[sc.I(x, yy)] = 0.5f;
+      }
+    sc.Obj(21, y, 0.01f, 3.f, 1.f);
+    std::vector<float> o = InjectThroughBefore(sc);
+    Check(Is(o, 19, y, 9.f, 9.f), "DLSS injection C3: a glass edge takes the frame's motion, not the aircraft seen through the glass");
+    for (int yy = 0; yy < kIH; ++yy)
+      for (int x = 0; x <= 17; ++x) sc.Obj(x, yy, 1e-4f, 0.5f, 0.f);  // no frame near: the world through the glass only
+    o = InjectThroughBefore(sc);
+    Check(Is(o, 19, y, 0.5f, 0.f), "DLSS injection C3: a glass edge with only world behind the glass keeps DCS's motion");
+  }
+}
+
+// ---- DCS's real formats and Quad Views sizes through drep::After, both output read paths -----------------------------
+// Colour RGBA16F (DXGI format 10), motion RG16F (34), depth R32G8X24_TYPELESS (19, a depth-stencil texture read through
+// an R32_FLOAT_X8X24 view), at the Quad Views render / output sizes 624x616 -> 1076x1060 and 1132x1120 -> 1952x1928,
+// with non-zero subrect bases in larger textures. A box moves over noise for three frames; the output after the last
+// frame read in place (typed UAV load) and through the copy (g_testForceCopy) must be byte-equal, and repaired.
+struct RealCase {
+  int w, h, ow, oh;
+};
+// The repaired output (RGBA16F bits, ow x oh at the output base) after three evaluations; applied: blends run.
+std::vector<uint16_t> RealRun(const RealCase& rc, bool copy, int* applied) {
+  static int handleA, handleB;
+  const void* const handle = copy ? &handleB : &handleA;
+  constexpr int bx = 8, by = 4, mx = 2, my = 6, dx = 4, dy = 2, ox = 16, oy = 8;
+  const int cw = rc.w + bx + 5, ch = rc.h + by + 3, mw = rc.w + mx + 3, mh = rc.h + my + 1, zw = rc.w + dx + 2, zh = rc.h + dy + 4;
+  const int tw = rc.ow + ox + 7, th = rc.oh + oy + 5;
+  std::vector<uint16_t> res;
+  ID3D11Texture2D* color = MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, cw, ch, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+  ID3D11Texture2D* mv = MakeTex(DXGI_FORMAT_R16G16_FLOAT, mw, mh, D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+  ID3D11Texture2D* depth = MakeTex(DXGI_FORMAT_R32G8X24_TYPELESS, zw, zh, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
+  ID3D11Texture2D* depthUp = MakeTex(DXGI_FORMAT_R32G8X24_TYPELESS, zw, zh, 0, nullptr, 0);  // UpdateSubresource, then copied
+  ID3D11Texture2D* out = MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, tw, th, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, nullptr, 0);
+  if (color && mv && depth && depthUp && out) {
+    RepairDefaults();  // the repair alone, mode 1, no masks
+    drep::RememberSizes(handle, rc.w, rc.h, rc.ow, rc.oh, drep::kNgxCreateDepthInverted, dlssv::kPeriph);
+    BenchParam p;
+    p.u["DLSS.Render.Subrect.Dimensions.Width"] = rc.w, p.u["DLSS.Render.Subrect.Dimensions.Height"] = rc.h;
+    p.u["DLSS.Input.Color.Subrect.Base.X"] = bx, p.u["DLSS.Input.Color.Subrect.Base.Y"] = by;
+    p.u["DLSS.Input.MV.Subrect.Base.X"] = mx, p.u["DLSS.Input.MV.Subrect.Base.Y"] = my;
+    p.u["DLSS.Input.Depth.Subrect.Base.X"] = dx, p.u["DLSS.Input.Depth.Subrect.Base.Y"] = dy;
+    p.u["DLSS.Output.Subrect.Base.X"] = ox, p.u["DLSS.Output.Subrect.Base.Y"] = oy;
+    p.r["Color"] = AsRes(color), p.r["MotionVectors"] = AsRes(mv), p.r["Depth"] = AsRes(depth), p.r["Output"] = AsRes(out);
+    p.i["Reset"] = 0;
+    p.f["MV.Scale.X"] = 1.f, p.f["MV.Scale.Y"] = 1.f;
+    drep::g_testForceCopy = copy;
+    const int64_t gap0 = drep::g_testHistoryGap;
+    drep::g_testHistoryGap = INT64_MAX;  // WARP at these sizes: frames further apart than 100 ms keep their history
+    const uint64_t applied0 = drep::g_applied.load();
+    const float bw = 0.12f * rc.w, v = 0.01f * rc.w;  // a box 12 % of the view wide moving 1 % of it a frame
+    for (int k = 0; k < 3; ++k) {
+      const float jx = Halton(k + 1, 2) - 0.5f, jy = Halton(k + 1, 3) - 0.5f;
+      const float x0 = 0.3f * rc.w + v * k;
+      std::vector<uint16_t> c(static_cast<size_t>(cw) * ch * 4), m(static_cast<size_t>(mw) * mh * 2), o(static_cast<size_t>(tw) * th * 4);
+      std::vector<uint32_t> z(static_cast<size_t>(zw) * zh * 2, 0);
+      auto box = [&](int x, int y) { return Covers(x0, 0.2f * rc.h, x0 + bw, 0.8f * rc.h, x, y, jx, jy); };
+      for (int y = 0; y < rc.h; ++y)
+        for (int x = 0; x < rc.w; ++x) {
+          const bool b = box(x, y);
+          const float l = b ? 0.15f : Bg(x % 64, y % 64);
+          uint16_t* cp = &c[(static_cast<size_t>(y + by) * cw + x + bx) * 4];
+          cp[0] = cp[1] = cp[2] = ToHalf(l), cp[3] = ToHalf(1.f);
+          uint16_t* mp = &m[(static_cast<size_t>(y + my) * mw + x + mx) * 2];
+          mp[0] = ToHalf(b ? -v : 0.f), mp[1] = 0;
+          const float zz = b ? kObjZ : kBgZ;
+          memcpy(&z[(static_cast<size_t>(y + dy) * zw + x + dx) * 2], &zz, 4);
+        }
+      for (size_t i = 0; i < o.size(); ++i) o[i] = ToHalf(0.2f + 0.6f * static_cast<float>((i * 2654435761u >> 7) & 1023u) / 1023.f);
+      g_rig.c->UpdateSubresource(color, 0, nullptr, c.data(), cw * 8, 0);
+      g_rig.c->UpdateSubresource(mv, 0, nullptr, m.data(), mw * 4, 0);
+      g_rig.c->UpdateSubresource(depthUp, 0, nullptr, z.data(), zw * 8, 0);
+      g_rig.c->CopyResource(depth, depthUp);
+      g_rig.c->UpdateSubresource(out, 0, nullptr, o.data(), tw * 8, 0);
+      p.f["Jitter.Offset.X"] = jx, p.f["Jitter.Offset.Y"] = jy;
+      drep::After(g_rig.c, handle, &p);
+    }
+    *applied = static_cast<int>(drep::g_applied.load() - applied0);
+    const std::vector<uint16_t> all = ReadTex<uint16_t>(out, tw, th, 4);
+    for (int y = 0; y < rc.oh && !all.empty(); ++y)
+      res.insert(res.end(), all.begin() + (static_cast<size_t>(y + oy) * tw + ox) * 4, all.begin() + (static_cast<size_t>(y + oy) * tw + ox + rc.ow) * 4);
+    drep::g_testHistoryGap = gap0;
+    drep::g_testForceCopy = false;
+    drep::ReleaseAll();
+    for (drep::Sizes& s : drep::g_sizes)
+      if (s.h == handle) s = drep::Sizes{};
+  }
+  Rel(out), Rel(depthUp), Rel(depth), Rel(mv), Rel(color);
+  return res;
+}
+void RealFormats() {
+  const RealCase cases[] = {{624, 616, 1076, 1060}, {1132, 1120, 1952, 1928}};
+  for (const RealCase& rc : cases) {
+    int appliedIn = 0, appliedCopy = 0;
+    const std::vector<uint16_t> a = RealRun(rc, false, &appliedIn), b = RealRun(rc, true, &appliedCopy);
+    // The pixels the blend changed: the same scene's output without the repair differs only there; count them against
+    // the input noise of the last frame (rebuilt).
+    size_t changed = 0;
+    for (size_t i = 0; i + 4 <= a.size(); i += 4) {
+      const size_t px = i / 4, x = px % rc.ow, y = px / rc.ow, ti = ((y + 8) * (rc.ow + 16 + 7) + x + 16) * 4;
+      for (int k = 0; k < 3; ++k) changed += a[i + k] != ToHalf(0.2f + 0.6f * static_cast<float>(((ti + k) * 2654435761u >> 7) & 1023u) / 1023.f) ? 1 : 0;
+    }
+    const bool same = !a.empty() && a == b;
+    printf("  DLSS bench real formats %dx%d -> %dx%d: blends in place %d, over a copy %d; outputs byte-equal %d; %zu channel values "
+           "changed\n",
+           rc.w, rc.h, rc.ow, rc.oh, appliedIn, appliedCopy, same, changed);
+    char m[200];
+    snprintf(m, sizeof m, "DLSS bench: RGBA16F / RG16F / R32G8X24 at %dx%d -> %dx%d with subrect bases: both read paths blend (2 + 2)",
+             rc.w, rc.h, rc.ow, rc.oh);
+    Check(appliedIn == 2 && appliedCopy == 2, m);
+    snprintf(m, sizeof m, "DLSS bench: %dx%d -> %dx%d: the output read in place and through the copy are byte-equal, and repaired",
+             rc.w, rc.h, rc.ow, rc.oh);
+    Check(same && changed > 0, m);
+  }
+}
+
 void Run() {
   printf("--- DLSS shader bench (dlss_repair.h on WARP) ---\n");
   const double t0 = ED_FakeTime();
-  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_rig.dev, nullptr, &g_rig.c))) {
+  if (!OpenWarp()) {
     QvSkip("DLSS bench: no WARP device\n");
     return;
   }
@@ -893,6 +1110,14 @@ void Run() {
   } else {
     SavedGlobals saved;
     RepairDefaults();
+    {
+      const std::vector<uint8_t>* blobs[] = {&drep::g_ageBlob, &drep::g_blendBlob, &drep::g_blendInBlob, &drep::g_injBlob,
+                                             &drep::g_toneBlob, &drep::g_toneInBlob, &drep::g_blendToneBlob,
+                                             &drep::g_blendToneInBlob, &dmask::g_lmPsBlob, &dmask::g_fxDepthPsBlob};
+      const char* names[] = {"age", "blend", "blendIn", "inject", "tone", "toneIn", "blendTone", "blendToneIn", "lmPs", "fxDepthPs"};
+      for (int i = 0; i < 10; ++i) dlssgold::AddV(std::string("blob.") + names[i], *blobs[i]);
+      dlssgold::Print("blob.");
+    }
     WarmUp();
     StaticJitter();
     MovingBox();
@@ -900,9 +1125,14 @@ void Run() {
     Injection();
     ReplayGlassOverVapour();
     EmitterGate();
+    g_gold = nullptr;
+    dlssgold::Print("bench.");
+    InjectionPick();
+    dlssgold::Print("parts.");
+    RealFormats();
     Check(!drep::g_dead.load() && !drep::g_injDead.load(), "DLSS bench: no pass stopped itself during the bench");
   }
-  Rel(g_rig.c), Rel(g_rig.dev);
+  CloseWarp();
   printf("  DLSS bench: %.2f s\n", ED_FakeTime() - t0);
 }
 

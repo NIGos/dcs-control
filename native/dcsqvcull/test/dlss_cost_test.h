@@ -7,6 +7,8 @@
 namespace dlsscosttest {
 
 namespace drep = dlssv::life::drep;
+using dlssrig::HalfRound;
+using dlssrig::ToHalf;
 
 void Pure() {
   Check(drep::TileCount(1) == 1 && drep::TileCount(8) == 1 && drep::TileCount(9) == 2 && drep::TileCount(2028) == 254,
@@ -33,26 +35,10 @@ void Pure() {
         "DLSS cost: the replay timers' pass kinds (decal, transparent, cockpit)");
 }
 
-// float -> half -> float, round to nearest even (as a UAV store of R16_FLOAT and f32tof16).
-float HalfRound(float f) {
-  uint32_t x;
-  memcpy(&x, &f, 4);
-  const uint32_t sign = x & 0x80000000u;
-  x &= 0x7fffffffu;
-  float a;
-  memcpy(&a, &x, 4);
-  if (a >= 65520.f) return sign ? -INFINITY : INFINITY;
-  int e;
-  std::frexp(a, &e);                                  // a = m * 2^e, m in [0.5, 1)
-  const int ulpExp = std::max(e - 11, -24);           // 11 significant bits; denormals below 2^-14
-  const float ulp = std::ldexp(1.f, ulpExp);
-  const float r = std::nearbyint(a / ulp) * ulp;      // exact: a / ulp is a power-of-two scaling
-  return sign ? -r : r;
-}
 // The shaders' test (DREP_DEPTH_FRONT) on R32 reversed Z, and on the stored copies (times 2^15, rounded to half).
-bool FrontR32(float z, float zr, float r) { return z > zr * r + 1e-7f; }
-float Stored(float z) { return HalfRound(z * 32768.f); }
-bool FrontStored(float zs, float zrs, float r) { return zs > zrs * r + 1e-7f * 32768.f; }
+bool FrontR32(float z, float zr, float r) { return drep::FrontRaw(z, zr, r); }
+float Stored(float z) { return HalfRound(z * ::dmask::kDepthScale); }
+bool FrontStored(float zs, float zrs, float r) { return drep::FrontScaled(zs, zrs, r); }
 
 // The ratio test on the stored depths against the R32 one: a different answer only where z lies within 0.15 % of the
 // threshold zref * ratio + 1e-7. Plain R16F reversed Z (unscaled) fails it: far terrain sits in the half's denormals.
@@ -126,17 +112,6 @@ std::vector<uint8_t> ReadTex(ID3D11Device* dev, ID3D11DeviceContext* c, ID3D11Te
   s->Release();
   return out;
 }
-uint16_t ToHalf(float f) {
-  const float h = HalfRound(f);
-  uint32_t x;
-  memcpy(&x, &h, 4);
-  const uint32_t s = (x >> 16) & 0x8000u, e = (x >> 23) & 0xffu, m = x & 0x7fffffu;
-  if (e == 0) return static_cast<uint16_t>(s);
-  const int ne = static_cast<int>(e) - 127 + 15;
-  if (ne <= 0) return static_cast<uint16_t>(s | ((m | 0x800000u) >> (14 - ne)));
-  return static_cast<uint16_t>(s | (ne << 10) | (m >> 13));
-}
-
 void Warp() {
   if (!drep::Compile()) {
     Check(false, "DLSS cost: the repair shaders compile (d3dcompiler_47)");
@@ -145,13 +120,12 @@ void Warp() {
   }
   Check(!drep::g_ageBlob.empty() && !drep::g_blendBlob.empty() && !drep::g_injBlob.empty() && !drep::g_blendInBlob.empty(),
         "DLSS cost: the age, blend, in-place blend and injection shaders compile (cs_5_0)");
-  ID3D11Device* dev = nullptr;
-  ID3D11DeviceContext* c = nullptr;
-  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &c))) {
+  if (!dlssrig::OpenWarp()) {
     QvSkip("DLSS cost: no WARP device (the in-place and tile checks)\n");
     return;
   }
+  ID3D11Device* dev = dlssrig::g_rig.dev;
+  ID3D11DeviceContext* c = dlssrig::g_rig.c;
   ID3D11ComputeShader *age = nullptr, *blend = nullptr, *blendIn = nullptr;
   const bool made = SUCCEEDED(dev->CreateComputeShader(drep::g_ageBlob.data(), drep::g_ageBlob.size(), nullptr, &age)) &&
                     SUCCEEDED(dev->CreateComputeShader(drep::g_blendBlob.data(), drep::g_blendBlob.size(), nullptr, &blend));
@@ -240,7 +214,7 @@ void Warp() {
     const int nx = cur ^ 1, pv = cur;
     drep::Params prm{};
     prm.size[0] = w, prm.size[1] = h, prm.mvBase[0] = mx, prm.mvBase[1] = my, prm.mvScale[0] = 1.f, prm.mvScale[1] = 1.f;
-    const bool lit = frame >= 3;  // the emitter mask (flag 32: the emitter ages, the gated light clamp)
+    const bool lit = frame >= 3;  // the emitter mask (flag::kEmitterAges: the emitter ages, the gated light clamp)
     prm.flags = drep::AfterFlags(frame >= 2, 1, lit, lit, false);
     prm.frames = 6, prm.flatFrames = 24;
     prm.ratio[0] = static_cast<float>(w) / outW, prm.ratio[1] = static_cast<float>(h) / outH;
@@ -268,6 +242,7 @@ void Warp() {
         changedPx += memcmp(&a[i], &out[i / 2], 8) != 0;
       }
       const auto ag8 = ReadTex(dev, c, ages[nx].t, 2), ti = ReadTex(dev, c, tiles.t, 1);
+      dlssgold::AddV("cost.warp", a), dlssgold::AddV("cost.warp", b), dlssgold::AddV("cost.warp", ag8), dlssgold::AddV("cost.warp", ti);
       std::vector<uint16_t> ag(ag8.size() / 2);
       if (!ag8.empty()) memcpy(ag.data(), ag8.data(), ag8.size());
       for (UINT ty = 0; ty < drep::TileCount(h); ++ty)
@@ -275,15 +250,16 @@ void Warp() {
           bool anyAge = false, anyEm = false;
           for (UINT y = ty * 8; y < std::min(h, ty * 8 + 8); ++y)
             for (UINT x = tx * 8; x < std::min(w, tx * 8 + 8); ++x)
-              anyAge = anyAge || (ag[y * w + x] & 255u) < 24u, anyEm = anyEm || (ag[y * w + x] >> 8) < 32u;
+              anyAge = anyAge || (ag[y * w + x] & 255u) < 24u, anyEm = anyEm || (ag[y * w + x] >> 8) < drep::kEmitterWindow;
           const uint8_t bits = ti[ty * drep::TileCount(w) + tx];
-          tileErr += anyAge != ((bits & 1u) != 0) || anyEm != ((bits & 2u) != 0);
-          tilesOn += (bits & 1u) != 0, emitterTiles += (bits & 2u) != 0, ++tilesAll;
+          tileErr += anyAge != ((bits & drep::kTileAge) != 0) || anyEm != ((bits & drep::kTileEmitter) != 0);
+          tilesOn += (bits & drep::kTileAge) != 0, emitterTiles += (bits & drep::kTileEmitter) != 0, ++tilesAll;
         }
     }
     tD.Free(), tMv.Free(), tC.Free(), outA.Free(), outB.Free();
     cur = nx;
   }
+  dlssgold::Print("cost.");
   printf("  DLSS cost: WARP: %d tiles of %d marked for the repair, %d for the light clamp, %d output pixels changed, in-place vs copy %d differ\n",
          tilesOn, tilesAll, emitterTiles, changedPx, blendDiff);
   Check(ok, "DLSS cost: WARP textures made");
@@ -297,7 +273,7 @@ void Warp() {
   tiles.Free(), copy.Free(), light.Free();
   for (int k = 0; k < 2; ++k) drep::Rel(cutU[k]), drep::Rel(cutS[k]), drep::Rel(cutB[k]);
   drep::Rel(cb), drep::Rel(age), drep::Rel(blend), drep::Rel(blendIn);
-  c->Release(), dev->Release();
+  dlssrig::CloseWarp();
 }
 
 void Run() {

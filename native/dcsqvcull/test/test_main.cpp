@@ -341,6 +341,8 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "r126_test.h"       // R126: lossless overhead speed-ups (each against the code it replaced)
 #include "r130_test.h"       // R130: read-only DLSS feature lifetime instrumentation (fake NGX core)
 #include "r132_test.h"       // R132: opt-in release of idle DLSS sets (fake NGX core)
+#include "dlss_golden.h"  // golden hashes of the DLSS WARP outputs (refactors keep them)
+#include "dlss_rig.h"  // the WARP rig the DLSS tests share
 #include "dlss_parts_test.h"  // the DLSS parts on their own: repair / injection decisions, flags, release order (pure)
 #include "dlss_shader_bench_test.h"  // the DLSS repair / injection shaders run on WARP through drep::After / Before
 #include "dlss_repair_quality_test.h"  // the DLSS repair's quality fixes (C1 thin occluders, C5 weight, C7 cuts / border / emitter age; CPU reference)

@@ -5,7 +5,7 @@
 //       drep::After itself: the "DLSS 5 output" is the current frame through a known tone curve (per channel
 //       1.6 * c^0.75, brighter than the input); repaired pixels must land on the toned value, and the light clamp must
 //       not darken what the curve brightened; without the status block nothing changes (the plain blend, bit for bit).
-// Uses the shader bench's rig (dlss_shader_bench_test.h). QV_DLSS_BENCH_ONLY=1 / QV_DLSS_PARTS_ONLY=1 run it too.
+// Uses the shared WARP rig (dlss_rig.h) and the shader bench's features (dlss_shader_bench_test.h). QV_DLSS_BENCH_ONLY=1 / QV_DLSS_PARTS_ONLY=1 run it too.
 #pragma once
 
 namespace dlsslifetest {
@@ -32,13 +32,11 @@ void IdleDecision() {
 
 // IdleTick on a slot that holds a texture: freed when idle, kept with an evaluation in flight or the lock held.
 void IdleTickFrees() {
-  ID3D11Device* dev = nullptr;
-  ID3D11DeviceContext* c = nullptr;
-  const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &c))) {
+  if (!OpenWarp()) {
     QvSkip("DLSS B1 idle tick: no WARP device\n");
     return;
   }
+  ID3D11Device* dev = g_rig.dev;
   const int64_t last0 = drep::g_lastEvalQpc.load();
   const bool pend0 = drep::g_releasePending.load();
   drep::ViewState& v = drep::g_v[7];
@@ -73,7 +71,7 @@ void IdleTickFrees() {
   if (v.age[0]) v.age[0]->Release();
   v = saved;
   drep::g_lastEvalQpc = last0, drep::g_releasePending = pend0;
-  c->Release(), dev->Release();
+  CloseWarp();
 }
 
 // ---- A2: the signal ------------------------------------------------------------------------------------------------
@@ -281,8 +279,7 @@ ToneStats RunBox(const drep::CheekyStatusHead* cheeky, std::vector<PixW>* weight
 
 void ToneWarp() {
   printf("-- DLSS 5 colour transfer (dlss_repair.h kToneShader + DREP_TONE blend on WARP) --\n");
-  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_rig.dev, nullptr, &g_rig.c))) {
+  if (!OpenWarp()) {
     QvSkip("DLSS 5 transfer: no WARP device\n");
     return;
   }
@@ -293,7 +290,11 @@ void ToneWarp() {
           "DLSS 5 transfer: the tone pass and the toned blend compile (both read paths)");
     SavedGlobals saved;
     RepairDefaults();
-    drep::g_flatFrames = 0;  // the short window only (the weight then comes from the age alone)
+    {
+      drep::Tuning t = drep::g_tuning.Load();
+      t.flatFrames = 0;  // the short window only (the weight then comes from the age alone)
+      drep::g_tuning.Store(t);
+    }
     WarmUp();
   for (const bool copy : {false, true}) {
     drep::g_testForceCopy = copy;  // DLSS's output read in place (WARP can), then through the copy
@@ -332,6 +333,11 @@ void ToneWarp() {
                tonedOut[pw.frame][pw.i * 4], tonedOut[pw.frame][pw.i * 4 + 1], tonedOut[pw.frame][pw.i * 4 + 2], ToneCurve(wv[0]),
                ToneCurve(wv[1]), ToneCurve(wv[2]));
     }
+    const std::string g = copy ? "tone.copy" : "tone.inplace";
+    for (const auto& o : plainOut) dlssgold::AddV(g + ".plain", o);
+    for (const auto& o : tonedOut) dlssgold::AddV(g + ".toned", o);
+    for (const auto& o : offOut) dlssgold::AddV(g + ".keyoff", o);
+    dlssgold::Print("tone.");
     const bool same = plainOut == offOut;
     printf("  DLSS 5 transfer%s: %d repaired pixels (plain run, %d blends); toned run: %d blends, %llu toned, error vs the toned "
            "world max %.2f %% (%.2f %% 2 px or more behind the box) mean %.2f %%; plain run's error there %.1f %% mean; outside the trail: plain darkened %d pixels "
@@ -357,7 +363,7 @@ void ToneWarp() {
   }
   drep::g_testForceCopy = false;
   }
-  Rel(g_rig.c), Rel(g_rig.dev);
+  CloseWarp();
 }
 
 void Run() {
