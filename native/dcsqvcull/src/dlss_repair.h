@@ -21,7 +21,9 @@
 // thread only (inside DCS's EvaluateFeature call). Any failure: that evaluation is left as DLSS made it; a creation
 // failure turns the repair off for the session (logged once).
 // Before() runs ahead of NGX (the injection: DLSS gets a copy of DCS's motion vectors, RestoreParams() puts DCS's back);
-// After() repairs DLSS's output once NGX returned.
+// After() repairs DLSS's output once NGX returned. The two run apart (2026-12-01): the repair with EdgeRepair, the
+// injection with any of EdgeRepairLightMotion (lights and flames; default: as EdgeRepair), EdgeRepairParticles and
+// EdgeRepairGlass; a fault of one leaves the other running.
 // Modes: EdgeRepair=1 replaces DLSS's output with the Catmull-Rom sample (flown 2026-11-30: removes the trail in the
 // cockpit at dusk and behind the aircraft in a night F2 orbit; slight render-resolution steps on some edges); 3 clips
 // it into the colour box (mean +- sigma) of the current frame's world texels around the pixel (TAA's variance clipping:
@@ -272,6 +274,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 // gets the motion vector of the nearest texel within 8 render pixels that is nearer by gZRatio (the aircraft): DLSS then
 // carries the light's history with the aircraft instead of leaving it on the background. Everything else: DCS's vector.
 // Output: the view's own copy of the MV texture (origin 0), handed to DLSS for this evaluation.
+// Flag 256 ([DLSS] EdgeRepairLightMotion off): no light is an emitter (neither the emitter mask nor the brightness test);
+// only the alpha effects (flag 64) and the cockpit glass's edges (flag 128) take their object's motion.
 inline const char kInjectShader[] = DREP_CBUF R"(
 Texture2D<float4> gColor : register(t0);
 Texture2D<float> gDepth : register(t1);
@@ -296,7 +300,9 @@ bool GlassEdge(int2 s) {
   return false;
 }
 bool OnGlass(int2 s) { return (gFlags & 128u) && G(s) < 0.98; }
-bool OnMask(int2 s) { return gLight.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)) >= 0.5 || Part(s) || OnGlass(s); }
+bool OnMask(int2 s) {
+  return (!(gFlags & 256u) && gLight.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)) >= 0.5) || Part(s) || OnGlass(s);
+}
 float Z(int2 s) {
   float z = gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0));
   return (gFlags & 8u) ? 1.0 - z : z;
@@ -317,8 +323,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (l > 0.5 * lc) ++bright;
   }
   ring *= 0.125;
-  const bool emitter = (gFlags & 32u) ? (gLight.Load(int3(gColorBase + p, 0)) > 0.5 && lc > 1.5 * ring + 1e-4) || Part(p) || GlassEdge(p)
-                                     : lc > gInjRatio * ring + 1e-4 && (!(gFlags & 16u) || bright <= 2u);
+  const bool lights = !(gFlags & 256u);
+  const bool emitter = (gFlags & 32u) ? (lights && gLight.Load(int3(gColorBase + p, 0)) > 0.5 && lc > 1.5 * ring + 1e-4) || Part(p) || GlassEdge(p)
+                                     : lights && lc > gInjRatio * ring + 1e-4 && (!(gFlags & 16u) || bright <= 2u);
   if (emitter) {
     float zc = Z(p);
     bool found = false;
@@ -405,8 +412,10 @@ struct ViewState {
   int64_t lastUse = 0;  // QPC of its last evaluation: a slot idle for 2 s gives its textures back
 };
 
-// Config (worker), counters (any thread).
+// Config (worker), counters (any thread). g_on: the repair pass (After, [DLSS] EdgeRepair) runs; g_injOn: the injection
+// pass (Before: [DLSS] EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass) runs. Each without the other.
 inline std::atomic<bool> g_on{false};
+inline std::atomic<bool> g_injOn{false};
 inline std::atomic<int> g_mode{0}, g_frames{6}, g_strength{100};
 inline std::atomic<int> g_zRatio{150};      // [DLSS] EdgeRepairDepthRatio (percent: in front = nearer by this factor)
 inline std::atomic<int> g_injRatio{300};    // [DLSS] EdgeRepairInject (percent, 0 off): emitters take their object's motion
@@ -417,17 +426,49 @@ inline std::atomic<int> g_flatFrames{24};   // [DLSS] EdgeRepairFlatFrames (0 of
 inline std::atomic<int> g_lightRatio{200};  // [DLSS] EdgeRepairLights (percent; 0 off): light trails, see the blend shader
 inline std::atomic<uint64_t> g_applied{0}, g_skipped{0};
 inline std::atomic<bool> g_dead{false};
-// A fault in Before(): the injection off for the session (the worker's tick no longer turns it back on).
+// A fault in Before(), or the shaders both passes share could not be made: the injection off for the session (the
+// worker's tick no longer turns it back on). A fault of the repair pass (g_dead) leaves the injection running.
 inline std::atomic<bool> g_injDead{false};
+inline std::atomic<const char*> g_injWhy{"a fault in the injection pass"};  // set before g_injDead (logged once)
 // QPC of the last DLSS evaluation seen by the evaluate hook (render thread; 0 = none yet): the worker's tick draws the
 // masks only while DCS evaluates DLSS (dlss_views.h Tick).
 inline std::atomic<int64_t> g_lastEvalQpc{0};
-// The worker turned the repair off: the next evaluation (render thread) releases every object of it.
+// The worker turned the repair or the injection off: the next evaluation (render thread) releases what neither uses
+// (ReleaseUnused).
 inline std::atomic<bool> g_releasePending{false};
 // Shaders: compiled by the worker (no device), created on the render thread.
 inline std::vector<uint8_t> g_ageBlob, g_blendBlob, g_depthBlob, g_injBlob;
 inline std::atomic<bool> g_blobs{false};
 inline char g_why[192] = {};  // the first reason it stopped (logged once); written before g_dead is set, read after
+
+// The passes' constant-buffer flags, pure (the tests check them without a GPU). After: this view's emitter mask is looked
+// up (and flag 32 set) only while the lights' motion is injected (the repair then leaves those emitters to DLSS).
+inline bool AfterWantsLightMask(bool lightOn, bool injOn, bool injDead) { return lightOn && injOn && !injDead; }
+inline uint32_t AfterFlags(bool ageValid, int mode, bool haveLight, bool depthNotInverted) {
+  return (ageValid ? 1u : 0u) | (mode == 2 ? 2u : 0u) | (mode == 3 ? 4u : 0u) | (haveLight ? 32u : 0u) |  // 1 replace, 3 clip, 2 paint
+         (depthNotInverted ? 8u : 0u);  // depth not inverted: the copy turns it into reversed Z
+}
+// Before: 32 the exact emitter mask (else 16, the compact brightness test), 256 no light is an emitter (the alpha
+// effects and the glass only), 64 the alpha-effect mask, 128 the cockpit-glass mask.
+inline uint32_t InjectFlags(bool depthNotInverted, bool haveLight, bool lights, bool havePart, bool haveGlass) {
+  return (depthNotInverted ? 8u : 0u) | (haveLight ? 32u : 16u) | (lights ? 0u : 256u) | (havePart ? 64u : 0u) |
+         (haveGlass ? 128u : 0u);
+}
+// Worker: the passes' new states, then (a pass turned off) the release request. The render thread clears the request
+// and then reads the states, so it must never see the request with the old ones (it would release nothing and the
+// request would be lost). Returns whether a pass turned off. g_testBeforeRelease: tests only (sees the states the
+// request will be published with).
+inline void (*g_testBeforeRelease)() = nullptr;
+inline bool SetPassStates(bool repairNow, bool injNow) {
+  const bool passOff = (!repairNow && g_on.load()) || (!injNow && g_injOn.load());
+  g_on.store(repairNow);
+  g_injOn.store(injNow);
+  if (passOff) {
+    if (g_testBeforeRelease) g_testBeforeRelease();
+    g_releasePending.store(true);
+  }
+  return passOff;
+}
 
 // Render thread state.
 inline ID3D11Device* g_dev = nullptr;
@@ -536,6 +577,14 @@ inline void Stop(const char* why) {
   if (g_dead.exchange(true)) return;
   Log("dlss repair: off for this session: %s", g_why);
 }
+// What both passes share (the shaders, the constant buffer) failed: the repair and the injection off for the session.
+inline void StopAll(const char* why) {
+  if (!g_injDead.load()) {
+    g_injWhy.store(why);
+    g_injDead.store(true);
+  }
+  Stop(why);
+}
 
 inline bool EnsureBase(ID3D11Device* dev) {
   if (g_dev == dev && g_ageCs && g_blendCs && g_depthCs && g_injCs && g_cb) return true;
@@ -546,7 +595,7 @@ inline bool EnsureBase(ID3D11Device* dev) {
       FAILED(dev->CreateComputeShader(g_blendBlob.data(), g_blendBlob.size(), nullptr, &g_blendCs)) ||
       FAILED(dev->CreateComputeShader(g_depthBlob.data(), g_depthBlob.size(), nullptr, &g_depthCs)) ||
       FAILED(dev->CreateComputeShader(g_injBlob.data(), g_injBlob.size(), nullptr, &g_injCs))) {
-    Stop("compute shader creation failed");
+    StopAll("compute shader creation failed");
     return false;
   }
   D3D11_BUFFER_DESC bd{};
@@ -555,7 +604,7 @@ inline bool EnsureBase(ID3D11Device* dev) {
   bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
   if (FAILED(dev->CreateBuffer(&bd, nullptr, &g_cb))) {
-    Stop("constant buffer creation failed");
+    StopAll("constant buffer creation failed");
     return false;
   }
   return true;
@@ -586,6 +635,30 @@ inline void ReleaseAll() {
   Rel(g_ageCs), Rel(g_blendCs), Rel(g_depthCs), Rel(g_injCs), Rel(g_cb);
   for (Timing& tm : g_t) Rel(tm.dj), Rel(tm.t0), Rel(tm.t1), tm.pending = false;
   g_dev = nullptr;
+}
+// The repair or the injection turned off live (render thread): what only that pass uses goes (the repair: the ages, the
+// depth copies and the output copy; the injection: the MV copy); with both off, everything (ReleaseAll).
+inline void ReleaseUnused(bool repairOn, bool injOn) {
+  if (!repairOn && !injOn) {
+    ReleaseAll();
+    return;
+  }
+  for (ViewState& v : g_v) {
+    if (!repairOn) {
+      for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]), Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
+      Rel(v.oldSrv), Rel(v.old);
+      FreeCache(v.out);
+      v.w = v.h = v.oldW = v.oldH = 0;
+      v.oldFmt = DXGI_FORMAT_UNKNOWN;
+      v.havePrev = false;
+      v.ageValid = false;
+    }
+    if (!injOn) {
+      Rel(v.injUav), Rel(v.inj);
+      v.injW = v.injH = 0;
+      v.injFmt = DXGI_FORMAT_UNKNOWN;
+    }
+  }
 }
 
 // A slot whose feature has not been evaluated for 2 s (a mission change: DCS creates new features and never releases
@@ -899,15 +972,18 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     p->Get("Jitter.Offset.Y", &jy);
     p->Get("MV.Scale.X", &sx);
     p->Get("MV.Scale.Y", &sy);
-    ID3D11ShaderResourceView*& light = g_held.mask[0];  // this view's emitter mask, as Before finds it (AddRef'd)
-    FindLightMask(static_cast<const void*>(in.colorR), in.bx, in.by, w, hh, &light, nullptr, nullptr);
+    // This view's emitter mask, as Before finds it (AddRef'd): only while the lights' motion is injected (flag 32: the
+    // repair leaves those emitters to DLSS); without it the lights are repaired like everything else.
+    ID3D11ShaderResourceView*& light = g_held.mask[0];
+    if (AfterWantsLightMask(::dmask::g_lightOn.load(std::memory_order_relaxed), g_injOn.load(std::memory_order_relaxed),
+                            g_injDead.load(std::memory_order_relaxed)))
+      FindLightMask(static_cast<const void*>(in.colorR), in.bx, in.by, w, hh, &light, nullptr, nullptr);
     Params prm{};
     prm.size[0] = static_cast<int32_t>(w), prm.size[1] = static_cast<int32_t>(hh);
     prm.mvBase[0] = static_cast<int32_t>(in.mx), prm.mvBase[1] = static_cast<int32_t>(in.my);
     prm.mvScale[0] = sx, prm.mvScale[1] = sy;
     const int mode = g_mode.load(std::memory_order_relaxed);
-    prm.flags = (v.ageValid ? 1u : 0u) | (mode == 2 ? 2u : 0u) | (mode == 3 ? 4u : 0u) | (light ? 32u : 0u) |  // 1 replace, 3 clip, 2 paint
-                (in.sz && !(in.sz->flags & 8u) ? 8u : 0u);  // depth not inverted: the copy turns it into reversed Z
+    prm.flags = AfterFlags(v.ageValid, mode, light != nullptr, in.sz && !(in.sz->flags & 8u));
     prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
     prm.zRatio = static_cast<float>(std::clamp(g_zRatio.load(std::memory_order_relaxed), 105, 1000)) / 100.f;
     const int lr = g_lightRatio.load(std::memory_order_relaxed);
@@ -992,7 +1068,8 @@ struct Saved {
 inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
   sv->set = false;
   const int ratio = g_injRatio.load(std::memory_order_relaxed);
-  if (!g_on.load(std::memory_order_relaxed) || g_dead.load(std::memory_order_relaxed) || ratio <= 0 || !ctxv || !p) return;
+  // The injection runs without the repair ([DLSS] EdgeRepair): its own switch (g_injOn) and its own fault (g_injDead).
+  if (!g_injOn.load(std::memory_order_relaxed) || g_injDead.load(std::memory_order_relaxed) || ratio <= 0 || !ctxv || !p) return;
   ID3D11DeviceContext* c = static_cast<ID3D11DeviceContext*>(ctxv);
   if (c->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
   EvalInputs in;
@@ -1001,10 +1078,14 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
   ID3D11Device*& dev = g_held.dev;
   c->GetDevice(&dev);
   if (!dev) return;
-  ViewState& v = g_v[SlotOf(h)];
-  LARGE_INTEGER now;
+  LARGE_INTEGER now, freq;
   QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&freq);
+  FreeIdleSlots(now.QuadPart, freq.QuadPart);  // (After does it too; with the repair off, only here)
+  ViewState& v = g_v[SlotOf(h)];
   v.lastUse = now.QuadPart;
+  // [DLSS] EdgeRepairLightMotion: lights and afterburner flames (the emitter mask, else the brightness test).
+  const bool lights = ::dmask::g_lightOn.load(std::memory_order_relaxed);
   const uint32_t w = in.w, hh = in.hh;
   // [DLSS] EdgeRepairLightMask: the view's emitter, alpha-effect and cockpit-glass masks (fresh: this frame's; AddRef'd).
   ID3D11ShaderResourceView*& lightSrv = g_held.mask[0];
@@ -1013,6 +1094,11 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
   if (::dmask::g_lmOn.load(std::memory_order_relaxed)) {
     FindLightMask(static_cast<const void*>(in.colorR), in.bx, in.by, w, hh, &lightSrv, &partSrv, &glassSrv);
     (lightSrv ? g_lmMatched : g_lmUnmatched).fetch_add(1, std::memory_order_relaxed);
+  }
+  // Lights off and no alpha-effect or glass mask for this view this frame: nothing to inject, DCS's vectors stay.
+  if (!lights && !partSrv && !glassSrv) {
+    ReleaseHeld();
+    return;
   }
   bool ok = EnsureBase(dev) && ResolveViews(dev, v, in);
   const DXGI_FORMAT mvFmt = v.mv.desc.Format;
@@ -1035,18 +1121,17 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
     prm.mvBase[0] = static_cast<int32_t>(in.mx), prm.mvBase[1] = static_cast<int32_t>(in.my);
     prm.colorBase[0] = static_cast<int32_t>(in.bx), prm.colorBase[1] = static_cast<int32_t>(in.by);
     prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
-    prm.flags = (in.sz && !(in.sz->flags & 8u)) ? 8u : 0u;
+    // 32: the exact emitter mask of this view (else the compact brightness test, 16); 256 without the lights. The
+    // alpha-effect and glass masks (64, 128) come with their view's emitter mask (FindLightMask: the registry entry they
+    // hang off), whether or not the lights' motion is injected.
+    prm.flags = InjectFlags(in.sz && !(in.sz->flags & 8u), lightSrv != nullptr, lights, partSrv != nullptr, glassSrv != nullptr);
     prm.zRatio = static_cast<float>(std::clamp(g_zRatio.load(std::memory_order_relaxed), 105, 1000)) / 100.f;
     prm.injRatio = static_cast<float>(std::clamp(ratio, 110, 2000)) / 100.f;
-    if (lightSrv) prm.flags |= 32u;  // the exact emitter mask of this view (else the compact brightness test, flag 16)
-    else prm.flags |= 16u;
     prm.reach = static_cast<uint32_t>(std::clamp(g_injReach.load(std::memory_order_relaxed), 8, 256));
-    if (lightSrv && partSrv) {  // the opacity (percent) from which an alpha effect takes its object's motion
-      prm.flags |= 64u;
+    if (partSrv) {  // the opacity (percent) from which an alpha effect takes its object's motion
       prm.partThr = static_cast<uint32_t>(std::clamp(::dmask::g_pmThr.load(std::memory_order_relaxed), 1, 100));
     }
-    if (lightSrv && glassSrv) {  // the glass edge step (percent)
-      prm.flags |= 128u;
+    if (glassSrv) {  // the glass edge step (percent)
       prm.glassThr = static_cast<uint32_t>(std::clamp(::dmask::g_glThr.load(std::memory_order_relaxed), 1, 100));
     }
     D3D11_MAPPED_SUBRESOURCE m{};

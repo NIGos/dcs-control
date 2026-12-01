@@ -104,6 +104,7 @@ DcsQvCull	D3D	SplitFilter
 DcsQvCull	D3D	SplitFilterOps
 DcsQvCull	DLSS	EdgeRepair
 DcsQvCull	DLSS	EdgeRepairGlass
+DcsQvCull	DLSS	EdgeRepairLightMotion
 DcsQvCull	DLSS	EdgeRepairParticles
 DcsQvCull	DLSS	FocusPreset
 DcsQvCull	DLSS	ForceAutoExposure

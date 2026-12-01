@@ -24,9 +24,12 @@ struct LightMask {
   uint32_t vx = 0, vy = 0;      // the view's viewport origin in that target (two views may share one target)
 };
 inline LightMask g_lm[4];
-inline std::atomic<bool> g_lmOn{false};  // the masks are drawn now (EdgeRepair and its injection running, the key on)
+inline std::atomic<bool> g_lmOn{false};  // the masks are drawn now (the injection running, the key on)
 inline std::atomic<bool> g_lmCfg{false};  // the masks are configured (the same without the faults): fixation depth installs for it
-// A latched repair / injection fault with the masks still configured (dlss_views.h Tick): fixation depth stays
+// [DLSS] EdgeRepairLightMotion: lights and afterburner flames take their object's motion. Off, the emitter draws are not
+// drawn again into the mask (it stays clear and only anchors its view's alpha-effect and glass masks).
+inline std::atomic<bool> g_lightOn{true};
+// A latched injection fault with the masks still configured (dlss_views.h Tick): fixation depth stays
 // installed, its mask textures are released on the render thread at the next boundary outside a mask pass
 // (fixation_depth.h OnBoundaryBody), recreated lazily if the masks come back.
 inline std::atomic<bool> g_lmReleaseReq{false};

@@ -336,32 +336,51 @@ public sealed record VrProfile
     /// and Engine Optimizations (the per-view preset is one of the module's engine features, not in its Perception-only
     /// mode). It does something only while DCS upscales with DLSS (ProfileValidation says so otherwise).</summary>
     public bool UsesPeripheryDlssPreset => PeripheryDlssPreset != PeripheryDlssPreset.Off && Enum.IsDefined(PeripheryDlssPreset) && !Desktop && QuadViews == QuadProvider.QuadViewsFoveated && EngineOptimizations;
-    /// <summary>DLSS works out the exposure itself instead of taking DCS's (the engine module's [DLSS] ForceAutoExposure:
-    /// the auto-exposure flag at DLSS creation). Meant for dark, low-contrast scenes where DLSS keeps old frames too long
-    /// (trails behind canopy struts at dusk). Applies at the next mission load. Off by default.</summary>
+    /// <summary>DLSS improvements: the master switch of the DLSS card's fixes for DCS's own DLSS (Remove edge trails, the
+    /// light, effect and glass motion, DLSS auto exposure). Each part below runs when this is on, its own switch is on and
+    /// what it needs is there (Engine Optimizations, VR): never another part. Off by default; its parts are on by default
+    /// (auto exposure off), so turning it on gives the recommended set. Always written with a part that differs from its
+    /// default, so a profile from before the switch (none of it written) is told apart (JsonData's converter migrates
+    /// it). Live.</summary>
+    [WrittenWhenChanged] public bool DlssImprovements { get; init; }
+    /// <summary>The DLSS improvements run: the switch on, the engine module on (its DLSS hooks), in VR (on a monitor the
+    /// DLSS page is hidden, so its switches stay as the VR profile left them and do nothing).</summary>
+    [JsonIgnore] public bool UsesDlssImprovements => DlssImprovements && EngineOptimizations && !Desktop;
+    /// <summary>A part of DLSS improvements: DLSS works out the exposure itself instead of taking DCS's (the engine
+    /// module's [DLSS] ForceAutoExposure: the auto-exposure flag at DLSS creation). Meant for dark, low-contrast scenes
+    /// where DLSS keeps old frames too long (trails behind canopy struts at dusk). Applies at the next mission load. Off by
+    /// default.</summary>
     [WrittenWhenChanged] public bool DlssAutoExposure { get; init; }
-    /// <summary>It runs: the engine module is on (the flag is set in its DLSS creation hook), in VR.</summary>
-    [JsonIgnore] public bool UsesDlssAutoExposure => DlssAutoExposure && EngineOptimizations && !Desktop;
-    /// <summary>After DCS's DLSS, what a nearer object (a canopy frame, the aircraft in the external view) has just
-    /// uncovered is taken from the current frame (the engine module's [DLSS] EdgeRepair=1, depth source): removes the trail
-    /// such an edge leaves when the view turns. Live. Off by default.</summary>
-    [WrittenWhenChanged] public bool DlssEdgeRepair { get; init; }
-    /// <summary>It runs: Engine Optimizations on (the module's DLSS evaluation hook), in VR (on a monitor the DLSS page is
-    /// hidden, so its switches stay as the VR profile left them and do nothing).</summary>
-    [JsonIgnore] public bool UsesDlssEdgeRepair => DlssEdgeRepair && EngineOptimizations && !Desktop;
-    /// <summary>With <see cref="DlssEdgeRepair"/>: DCS's alpha effects (wing vapour cards, vapour and smoke particles,
-    /// wingtip contrails) write no motion, so DLSS moved them with the sky behind; the module gives the parts at least 25 %
-    /// opaque the motion of the aircraft they touch (the engine module's [DLSS] EdgeRepairParticles=25). Live. Off by default.</summary>
-    [WrittenWhenChanged] public bool DlssEdgeRepairEffects { get; init; }
-    /// <summary>It runs: <see cref="UsesDlssEdgeRepair"/> too.</summary>
-    [JsonIgnore] public bool UsesDlssEdgeRepairEffects => DlssEdgeRepairEffects && UsesDlssEdgeRepair;
-    /// <summary>With <see cref="DlssEdgeRepair"/>: the cockpit's glass (canopy, windscreen, HUD combiner, rain on the
-    /// canopy) writes no motion, so DLSS moved the edges of its tint with the world outside and they lagged behind the
-    /// head; the module gives those edges the cockpit's motion (the engine module's [DLSS] EdgeRepairGlass=10). Live.
-    /// Off by default.</summary>
-    [WrittenWhenChanged] public bool DlssEdgeRepairGlass { get; init; }
-    /// <summary>It runs: <see cref="UsesDlssEdgeRepair"/> too.</summary>
-    [JsonIgnore] public bool UsesDlssEdgeRepairGlass => DlssEdgeRepairGlass && UsesDlssEdgeRepair;
+    /// <summary>It runs: DLSS improvements run (the flag is set in the module's DLSS creation hook) and the part is on.</summary>
+    [JsonIgnore] public bool UsesDlssAutoExposure => DlssAutoExposure && UsesDlssImprovements;
+    /// <summary>A part of DLSS improvements: after DCS's DLSS, what a nearer object (a canopy frame, the aircraft in the
+    /// external view) has just uncovered is taken from the current frame (the engine module's [DLSS] EdgeRepair=1, depth
+    /// source): removes the trail such an edge leaves when the view turns. Live. On by default.</summary>
+    [WrittenWhenChanged] public bool DlssEdgeRepair { get; init; } = true;
+    /// <summary>It runs: DLSS improvements run (the module's DLSS evaluation hook) and the part is on.</summary>
+    [JsonIgnore] public bool UsesDlssEdgeRepair => DlssEdgeRepair && UsesDlssImprovements;
+    /// <summary>A part of DLSS improvements: lights and afterburner flames write no motion, so DLSS left their past
+    /// positions on the background; the module gives them the motion of the aircraft they sit on before DLSS (the engine
+    /// module's [DLSS] EdgeRepairLightMotion=1). Without Remove edge trails too. Live. On by default.</summary>
+    [WrittenWhenChanged] public bool DlssLightMotion { get; init; } = true;
+    /// <summary>It runs: DLSS improvements run and the part is on.</summary>
+    [JsonIgnore] public bool UsesDlssLightMotion => DlssLightMotion && UsesDlssImprovements;
+    /// <summary>A part of DLSS improvements: DCS's alpha effects (wing vapour cards, vapour and smoke particles, wingtip
+    /// contrails) write no motion, so DLSS moved them with the sky behind; the module gives the parts at least 25 % opaque
+    /// the motion of the aircraft they touch (the engine module's [DLSS] EdgeRepairParticles=25). Without Remove edge
+    /// trails too. Live. On by default.</summary>
+    [WrittenWhenChanged] public bool DlssEdgeRepairEffects { get; init; } = true;
+    /// <summary>It runs: DLSS improvements run and the part is on.</summary>
+    [JsonIgnore] public bool UsesDlssEdgeRepairEffects => DlssEdgeRepairEffects && UsesDlssImprovements;
+    /// <summary>A part of DLSS improvements: the cockpit's glass (canopy, windscreen, HUD combiner, rain on the canopy)
+    /// writes no motion, so DLSS moved the edges of its tint with the world outside and they lagged behind the head; the
+    /// module gives those edges the cockpit's motion (the engine module's [DLSS] EdgeRepairGlass=10). Without Remove edge
+    /// trails too. Live. On by default.</summary>
+    [WrittenWhenChanged] public bool DlssEdgeRepairGlass { get; init; } = true;
+    /// <summary>It runs: DLSS improvements run and the part is on.</summary>
+    [JsonIgnore] public bool UsesDlssEdgeRepairGlass => DlssEdgeRepairGlass && UsesDlssImprovements;
+    /// <summary>A part of DLSS improvements runs (the [DLSS] section is written for it).</summary>
+    [JsonIgnore] public bool UsesAnyDlssImprovement => UsesDlssAutoExposure || UsesDlssEdgeRepair || UsesDlssLightMotion || UsesDlssEdgeRepairEffects || UsesDlssEdgeRepairGlass;
     public static IReadOnlyList<int> NeuralAreas { get; } = [100, 90, 80, 70, 50];
     /// <summary>Cheeky NrTransitionWidth for a central DLSS 5 area: the fade from DLSS 5 to the plain DLSS image spans
     /// half of this fraction of the focus view on each side (6%), independent of the area size.</summary>
@@ -963,8 +982,40 @@ public static class JsonData
             if (property.AttributeProvider is System.Reflection.PropertyInfo member && member.IsDefined(typeof(WrittenWhenChangedAttribute), false))
             {
                 var initial = member.GetValue(defaults);
-                property.ShouldSerialize = (_, value) => !Equals(value, initial);
+                property.ShouldSerialize = member.Name == nameof(VrProfile.DlssImprovements)
+                    ? (owner, value) => !Equals(value, initial) || DlssPartsChanged((VrProfile)owner)
+                    : (_, value) => !Equals(value, initial);
             }
+    }
+
+    /// <summary>The DLSS switches of the earlier 0.7.4 preview builds (JSON names): separate, off by default and written only
+    /// when on; Remove edge trails also moved the lights.</summary>
+    private static readonly string[] OldDlssKeys = ["dlssAutoExposure", "dlssEdgeRepair", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
+    /// <summary>A part of DLSS improvements differs from its default: "dlssImprovements" is then written too (false
+    /// included), so a profile without it is one saved before the switch existed.</summary>
+    private static bool DlssPartsChanged(VrProfile p)
+    {
+        var d = new VrProfile();
+        return p.DlssAutoExposure != d.DlssAutoExposure || p.DlssEdgeRepair != d.DlssEdgeRepair || p.DlssEdgeRepairEffects != d.DlssEdgeRepairEffects
+            || p.DlssEdgeRepairGlass != d.DlssEdgeRepairGlass || p.DlssLightMotion != d.DlssLightMotion;
+    }
+
+    /// <summary>A profile saved before DLSS improvements (no "dlssImprovements" key; this version writes it whenever a part
+    /// differs from its default): its DLSS switches were separate and off by default, written only when on. With one of
+    /// them on, the master switch is on, the light motion follows Remove edge trails (its part before), and every part
+    /// keeps the value it had (a part not written was off). With none on, the profile keeps the new defaults (switch off,
+    /// parts on: turning it on gives the recommended set).</summary>
+    public static VrProfile MigrateDlssImprovements(VrProfile profile, JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("dlssImprovements", out _)) return profile;
+        bool On(string key) => root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
+        if (!OldDlssKeys.Any(On)) return profile;
+        return profile with
+        {
+            DlssImprovements = true, DlssAutoExposure = On("dlssAutoExposure"), DlssEdgeRepair = On("dlssEdgeRepair"), DlssLightMotion = On("dlssEdgeRepair"),
+            // Before, vapour and glass ran only with Remove edge trails: a part that ran nothing then stays off.
+            DlssEdgeRepairEffects = On("dlssEdgeRepairEffects") && On("dlssEdgeRepair"), DlssEdgeRepairGlass = On("dlssEdgeRepairGlass") && On("dlssEdgeRepair"),
+        };
     }
 
     /// <summary>Settings earlier versions saved and this one no longer has: the self-reported limiter, its FPS and the
@@ -1003,6 +1054,8 @@ public static class JsonData
             // Periphery DLSS preset K (offered until 0.7) loads as E. M is offered
             // again (fg-ghosting: the transformer model keeps less of old frames than E behind canopy frames).
             if (profile.PeripheryDlssPreset is PeripheryDlssPreset.K) profile = profile with { PeripheryDlssPreset = PeripheryDlssPreset.E };
+            // The DLSS card's separate switches of the earlier 0.7.4 preview builds become DLSS improvements and its parts.
+            profile = MigrateDlssImprovements(profile, document.RootElement);
             // Without Developer options the developer-only settings load at their safe values (VrProfile.ForPilots).
             return MigrateCloseApps(profile.ForPilots(), document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("freeVram", out _));
         }

@@ -225,6 +225,7 @@ void LoadConfig(bool initial) {
     c.dlssEdgeRepairInjectReach = (std::max)(8, (std::min)(256, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairInjectReach", 64, ini.c_str()))));
     c.dlssEdgeRepairLightMask = GetPrivateProfileIntW(L"DLSS", L"EdgeRepairLightMask", 1, ini.c_str()) != 0;
     c.dlssEdgeRepairInject = (std::max)(0, (std::min)(2000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairInject", 300, ini.c_str()))));
+    c.dlssEdgeRepairLightMotion = (std::max)(-1, (std::min)(1, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairLightMotion", -1, ini.c_str()))));
     c.dlssEdgeRepairLights = (std::max)(0, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairLights", 200, ini.c_str()))));
     c.dlssReleaseAfterEvals = (std::max)(100, (std::min)(1000000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"ReleaseAfterEvals", 300, ini.c_str()))));
   }

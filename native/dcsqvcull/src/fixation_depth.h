@@ -5339,7 +5339,7 @@ void LightMaskDraw(int kind, UINT count) {
   // (ParticleSystem2/shipTrail.fx) share that colour blend with D3D's default alpha factors (ONE / ZERO): foam, left out.
   const bool wake = r.DestBlend == D3D11_BLEND_SRC1_COLOR && r.SrcBlendAlpha == D3D11_BLEND_ONE && r.DestBlendAlpha == D3D11_BLEND_ZERO;
   if (r.BlendEnable && (r.DestBlend == D3D11_BLEND_ONE || (r.DestBlend == D3D11_BLEND_SRC1_COLOR && !wake)))
-    g_lmKind = 1;
+    g_lmKind = ::dmask::g_lightOn.load(std::memory_order_relaxed) ? 1 : 0;  // [DLSS] EdgeRepairLightMotion off: not drawn
   else if (r.BlendEnable && r.BlendOp == D3D11_BLEND_OP_ADD && !g_lmDecal && ::dmask::g_pmThr.load(std::memory_order_relaxed) > 0 &&
            !(kind == fdexport::kDkDraw && count <= 4)) {
     if (r.SrcBlend == D3D11_BLEND_ONE && r.DestBlend == D3D11_BLEND_SRC_ALPHA) g_lmKind = 2;
@@ -6950,12 +6950,12 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
     fdexport::g_releaseReq = false;
     fdexport::g_releaseDone = true;
   }
-  // The DLSS masks after a latched repair / injection fault (dlss_masks.h g_lmReleaseReq): outside a mask pass only.
+  // The DLSS masks after a latched injection fault (dlss_masks.h g_lmReleaseReq): outside a mask pass only.
   if (::dmask::g_lmReleaseReq.load(std::memory_order_acquire) && !g_lmPass && !g_lmArmOwn &&
       !::dmask::g_lmOn.load(std::memory_order_relaxed)) {
     LightMaskRelease();
     ::dmask::g_lmReleaseReq.store(false, std::memory_order_release);
-    Log("dlss repair: mask textures released (the repair or its injection is off for this session)");
+    Log("dlss repair: mask textures released (the injection is off for this session)");
   }
   if (g_traceLeft.load(std::memory_order_relaxed) > 0 && depth <= 1) TraceStep(pass, begin, depth);
   if (depth == 0 && ckipd::Active()) ckipd::Poll();  // BoostOut / GazeOut records
@@ -7460,7 +7460,7 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
   const bool motionOn = cmask::MotionWanted();  // R70: [Perception] CockpitMotionExport (cmask::ConfigureMotion)
   const bool symOn = cmask::SymWanted();  // R95: [Perception] SymbologyExport (cmask::ConfigureSymbology)
   const bool tvOn = tvc::g_cfgOn.load();  // 0.7 three views: the periphery depth capture and the pass callback
-  // [DLSS] EdgeRepair's masks need the pass hooks too. Their configuration, not the run state: a fault that stops the
+  // The DLSS injection's masks ([DLSS] EdgeRepairLightMask) need the pass hooks too. Their configuration, not the run state: a fault that stops the
   // injection only stops the drawing (LightMaskBoundary checks g_lmOn), it does not reinstall fixation depth.
   const bool lmOn = ::dmask::g_lmCfg.load(std::memory_order_relaxed);
   const bool on = coneOn || gridOn || farOn || ckOn || maskOn || cpass::Wanted() || tvOn || lmOn;  // R42: the colour modes use the pass hooks too

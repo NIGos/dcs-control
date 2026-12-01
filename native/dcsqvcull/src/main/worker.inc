@@ -82,9 +82,9 @@ void TickEngineParts() {
               dlssv::RepairConfig{g_cfg.dlssEdgeRepair, g_cfg.dlssEdgeRepairFrames, g_cfg.dlssEdgeRepairStrength,
                                   g_cfg.dlssEdgeRepairDepthRatio, g_cfg.dlssEdgeRepairLights, g_cfg.dlssEdgeRepairFlatFrames,
                                   g_cfg.dlssEdgeRepairInject, g_cfg.dlssEdgeRepairLightMask,
-                                  g_cfg.dlssEdgeRepairInjectReach});  // fg-ghosting: + ForceAutoExposure, EdgeRepair
-  ::dmask::g_pmThr.store(g_cfg.dlssEdgeRepairParticles, std::memory_order_relaxed);  // [DLSS] EdgeRepairParticles
-  ::dmask::g_glThr.store(g_cfg.dlssEdgeRepairGlass, std::memory_order_relaxed);       // [DLSS] EdgeRepairGlass
+                                  g_cfg.dlssEdgeRepairInjectReach, g_cfg.dlssEdgeRepairLightMotion,
+                                  g_cfg.dlssEdgeRepairParticles, g_cfg.dlssEdgeRepairGlass});  // fg-ghosting: + ForceAutoExposure,
+                                  // EdgeRepair; 2026-12-01: + the injection's own parts (lights, particles, glass)
   // R123 focus twin (opt-in, default 0: nothing installed). The kill switch / a benchmark / key 0 take it out.
   if (g_cfg.focusTwin || ftwin::g_state.load() == 1) {
     ftwin::g_shadowKey = g_cfg.suiteFocusTwinShadow;

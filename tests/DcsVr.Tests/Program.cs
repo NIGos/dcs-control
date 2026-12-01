@@ -283,7 +283,7 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
     string[] newSince070 = ["binauralAudio", "binauralHrtf", "headCircumferenceCm", "binauralLateHeadTracking", "binauralNearField", "binauralMaxObjects",
         "binauralLevelTrimDb", "binauralCpuBudgetPercent", "binauralExcludeContexts", "binauralLogVoices", "audioToggleKey",
         "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover",
-        "dlssAutoExposure", "dlssEdgeRepair", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
+        "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
     var strict070 = new System.Text.Json.JsonSerializerOptions
     {
         PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -305,10 +305,10 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
     // Each one changed is written, and round-trips; at its default again it is gone.
     var changed = new VrProfile { BinauralAudio = true, BinauralHrtf = "My ears", HeadCircumferenceCm = 60, BinauralLateHeadTracking = false, BinauralNearField = false,
         BinauralMaxObjects = 16, BinauralLevelTrimDb = -3, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3", BinauralLogVoices = true, AudioToggleKey = "Off", EngineRecordersEmulatedLists = false,
-        DlssAutoExposure = true, DlssEdgeRepair = true, DlssEdgeRepairEffects = true, DlssEdgeRepairGlass = true };
+        DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false };
     var written = JsonData.Serialize(changed);
     var writtenKeys = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject().Select(k => k.Key).ToHashSet();
-    Require(newSince070.Take(11).All(writtenKeys.Contains) && newSince070.TakeLast(4).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists"), "changed: written");
+    Require(newSince070.Take(11).All(writtenKeys.Contains) && newSince070.TakeLast(6).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists"), "changed: written");
     Require(JsonData.Serialize(JsonData.Deserialize<VrProfile>(written)) == written, "changed: round-trips");
     Require(JsonData.Serialize(new VrProfile { HeadCircumferenceCm = Binaural.HeadCircumferenceDefault, BinauralNearField = true, BinauralHrtf = "DEFAULT" }) == JsonData.Serialize(new VrProfile()), "57 cm, on by default and any case of default: unchanged, not written");
     Require(throws(() => System.Text.Json.JsonSerializer.Deserialize<VrProfile>(written, strict070)), "a profile that changed one does not open in 0.7.0 (the reader is strict)");
@@ -3501,56 +3501,91 @@ Test("Periphery DLSS preset: Off, E, F and M are offered; a saved K loads as E",
         Require(p.PeripheryDlssPreset == loaded && (loaded == PeripheryDlssPreset.Off || ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n").Contains("\nPeripheryPreset=" + loaded + "\n")), "periphery preset " + saved + " loads as " + loaded);
     }
 });
-Test("DLSS auto exposure: [DLSS] ForceAutoExposure=1 only with Engine Optimizations, alone or beside the periphery preset; off by default", () =>
+Test("DLSS improvements: one switch, off by default, its parts on by default (auto exposure off); off writes no part key", () =>
 {
     string Module(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
     int Sections(string text) => text.Split('\n').Count(l => l.Trim() == "[DLSS]");
-    var engine = new VrProfile { EngineOptimizations = true };
-    Require(!new VrProfile().DlssAutoExposure && !Module(engine).Contains("ForceAutoExposure") && Sections(Module(engine)) == 0, "off by default: no [DLSS]");
-    var alone = Module(engine with { DlssAutoExposure = true });
-    Require(Sections(alone) == 1 && alone.Contains("\nForceAutoExposure=1") && !alone.Contains("PeripheryPreset"), "alone: its own section");
+    var d = new VrProfile();
+    Require(!d.DlssImprovements && d.DlssEdgeRepair && d.DlssLightMotion && d.DlssEdgeRepairEffects && d.DlssEdgeRepairGlass && !d.DlssAutoExposure, "defaults: switch off, parts on, auto exposure off");
+    var engine = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Nvidia };
+    var off = Module(engine with { DlssAutoExposure = true });
+    Require(Sections(Module(engine)) == 0 && !off.Contains("EdgeRepair") && !off.Contains("ForceAutoExposure") && Sections(off) == 0, "switch off: no part key, no [DLSS]");
+    var on = Module(engine with { DlssImprovements = true });
+    Require(Sections(on) == 1 && on.Contains("\nEdgeRepair=1") && on.Contains("\nEdgeRepairLightMotion=1") && on.Contains("\nEdgeRepairParticles=25") && on.Contains("\nEdgeRepairGlass=10") && !on.Contains("ForceAutoExposure"),
+        "switch on: the recommended set in one [DLSS]:\n" + on);
     var qv = engine with { QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, PeripheryDlssPreset = PeripheryDlssPreset.E };
-    var both = Module(qv with { DlssAutoExposure = true });
-    Require(Sections(both) == 1 && both.Contains("\nPeripheryPreset=E\n") && both.Contains("\nForceAutoExposure=1")
-        && both.Replace("\n; DLSS works out the exposure itself (applies at the next mission load).\nForceAutoExposure=1", "") == Module(qv), "beside the periphery preset: one section, otherwise as before");
-    Require(!(engine with { EngineOptimizations = false, DlssAutoExposure = true }).UsesDlssAutoExposure && !Module(engine with { EngineOptimizations = false, DlssAutoExposure = true }).Contains("ForceAutoExposure"), "needs Engine Optimizations");
-    Require(LiveSettings.Find("dlssAutoExposure") is not null, "a live setting (DCS uses it from the next mission)");
+    var both = Module(qv with { DlssImprovements = true, DlssAutoExposure = true });
+    Require(Sections(both) == 1 && both.Contains("\nPeripheryPreset=E\n") && both.Contains("\nForceAutoExposure=1") && both.Contains("\nEdgeRepair=1"), "beside the periphery preset: one section");
+    Require(!Module(qv).Contains("EdgeRepair") && Sections(Module(qv)) == 1, "the preset alone: no part key");
+    var noEngine = engine with { EngineOptimizations = false, DlssImprovements = true, DlssAutoExposure = true };
+    Require(!noEngine.UsesDlssImprovements && !noEngine.UsesAnyDlssImprovement && !Module(noEngine).Contains("EdgeRepair") && !Module(noEngine).Contains("ForceAutoExposure"), "needs Engine Optimizations");
+    var monitor = engine with { Desktop = true, DlssImprovements = true };
+    Require(!monitor.UsesDlssImprovements && !monitor.UsesDlssEdgeRepair, "not on a monitor, where the DLSS page is hidden");
+    Require((engine with { DlssImprovements = true, FrameGen = FrameGeneration.Off }).UsesDlssEdgeRepair, "no frame generation needed (depth source)");
+    var none = engine with { DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false };
+    Require(none.UsesDlssImprovements && !none.UsesAnyDlssImprovement && Sections(Module(none)) == 0, "switch on, every part off: nothing written");
+    foreach (var name in new[] { "dlssImprovements", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssAutoExposure" })
+        Require(LiveSettings.Find(name) is not null, name + " is live");
+    foreach (var (key, value) in new[] { ("DLSS.EdgeRepair", "1"), ("DLSS.EdgeRepairLightMotion", "0"), ("DLSS.EdgeRepairParticles", "25"), ("DLSS.EdgeRepairGlass", "10") })
+        Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, key, value, null), key + " is a live key");
 });
-Test("Remove edge trails: [DLSS] EdgeRepair=1 only with Engine Optimizations; off by default", () =>
+Test("DLSS improvements: each part runs on its own, never needing or switching off another", () =>
 {
     string Module(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
-    var vr = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Nvidia };
-    Require(!new VrProfile().DlssEdgeRepair && !Module(vr).Contains("EdgeRepair"), "off by default");
-    var on = Module(vr with { DlssEdgeRepair = true });
-    Require(on.Split('\n').Count(l => l.Trim() == "[DLSS]") == 1 && on.Contains("\nEdgeRepair=1"), "on: in [DLSS]");
-    var both = Module(vr with { DlssEdgeRepair = true, DlssAutoExposure = true });
-    Require(both.Split('\n').Count(l => l.Trim() == "[DLSS]") == 1 && both.Contains("\nEdgeRepair=1") && both.Contains("\nForceAutoExposure=1"), "with auto exposure: one section");
-    Require((vr with { DlssEdgeRepair = true, FrameGen = FrameGeneration.Off }).UsesDlssEdgeRepair && !(vr with { DlssEdgeRepair = true, Desktop = true }).UsesDlssEdgeRepair, "no frame generation needed (depth source); not on a monitor, where the DLSS page is hidden");
-    var off = vr with { DlssEdgeRepair = true, EngineOptimizations = false };
-    Require(!off.UsesDlssEdgeRepair && !Module(off).Contains("EdgeRepair"), "needs Engine Optimizations");
-    Require(LiveSettings.Find("dlssEdgeRepair") is not null, "live");
+    var none = new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false, DlssAutoExposure = false };
+    // Vapour and smoke alone: its key, EdgeRepair not written (the module reads 0) and the light motion written 0.
+    var vapour = Module(none with { DlssEdgeRepairEffects = true });
+    Require(vapour.Contains("\nEdgeRepairParticles=25") && !vapour.Contains("\nEdgeRepair=") && vapour.Contains("\nEdgeRepairLightMotion=0") && !vapour.Contains("EdgeRepairGlass") && !vapour.Contains("ForceAutoExposure"),
+        "vapour alone: EdgeRepairParticles, EdgeRepair off, EdgeRepairLightMotion=0:\n" + vapour);
+    var glass = Module(none with { DlssEdgeRepairGlass = true });
+    Require(glass.Contains("\nEdgeRepairGlass=10") && !glass.Contains("\nEdgeRepair=") && glass.Contains("\nEdgeRepairLightMotion=0") && !glass.Contains("EdgeRepairParticles"), "glass alone");
+    var light = Module(none with { DlssLightMotion = true });
+    Require(light.Contains("\nEdgeRepairLightMotion=1") && !light.Contains("\nEdgeRepair=") && !light.Contains("EdgeRepairParticles") && !light.Contains("EdgeRepairGlass"), "light motion alone");
+    var edge = Module(none with { DlssEdgeRepair = true });
+    Require(edge.Contains("\nEdgeRepair=1") && edge.Contains("\nEdgeRepairLightMotion=0") && !edge.Contains("EdgeRepairParticles") && !edge.Contains("EdgeRepairGlass"), "Remove edge trails alone: the light motion written off");
+    var exposure = Module(none with { DlssAutoExposure = true });
+    Require(exposure.Contains("\nForceAutoExposure=1") && !exposure.Contains("\nEdgeRepair=") && exposure.Contains("\nEdgeRepairLightMotion=0"), "auto exposure alone");
+    // Every part's Uses* is its own switch and the master's, whatever the other parts are.
+    var all = none with { DlssEdgeRepair = true, DlssLightMotion = true, DlssEdgeRepairEffects = true, DlssEdgeRepairGlass = true, DlssAutoExposure = true };
+    (string Name, Func<VrProfile, VrProfile> Off, Func<VrProfile, bool> Uses)[] parts =
+    [
+        ("edge", p => p with { DlssEdgeRepair = false }, p => p.UsesDlssEdgeRepair), ("light", p => p with { DlssLightMotion = false }, p => p.UsesDlssLightMotion),
+        ("effects", p => p with { DlssEdgeRepairEffects = false }, p => p.UsesDlssEdgeRepairEffects), ("glass", p => p with { DlssEdgeRepairGlass = false }, p => p.UsesDlssEdgeRepairGlass),
+        ("exposure", p => p with { DlssAutoExposure = false }, p => p.UsesDlssAutoExposure),
+    ];
+    foreach (var a in parts)
+        foreach (var b in parts.Where(b => b.Name != a.Name))
+            Require(b.Uses(a.Off(all)), $"{b.Name} runs with {a.Name} off");
+    Require(parts.All(x => !x.Uses(all with { DlssImprovements = false })), "the switch off: no part runs");
 });
-Test("Fix vapour and smoke trails: [DLSS] EdgeRepairParticles=25 only with Remove edge trails; off by default", () =>
+Test("DLSS improvements: a profile from before the switch keeps what it ran", () =>
 {
-    string Module(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
-    var vr = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Nvidia, DlssEdgeRepair = true };
-    Require(!new VrProfile().DlssEdgeRepairEffects && !Module(vr).Contains("EdgeRepairParticles"), "off by default");
-    var on = Module(vr with { DlssEdgeRepairEffects = true });
-    Require(on.Split('\n').Count(l => l.Trim() == "[DLSS]") == 1 && on.Contains("\nEdgeRepair=1") && on.Contains("\nEdgeRepairParticles=25"), "on: in [DLSS]");
-    var alone = vr with { DlssEdgeRepair = false, DlssEdgeRepairEffects = true };
-    Require(!alone.UsesDlssEdgeRepairEffects && !Module(alone).Contains("EdgeRepairParticles"), "needs Remove edge trails");
-    Require(LiveSettings.Find("dlssEdgeRepairEffects") is not null && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "DLSS.EdgeRepairParticles", "25", null), "live");
-});
-Test("Fix cockpit glass trails: [DLSS] EdgeRepairGlass=10 only with Remove edge trails; off by default", () =>
-{
-    string Module(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
-    var vr = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Nvidia, DlssEdgeRepair = true };
-    Require(!new VrProfile().DlssEdgeRepairGlass && !Module(vr).Contains("EdgeRepairGlass"), "off by default");
-    var on = Module(vr with { DlssEdgeRepairGlass = true, DlssEdgeRepairEffects = true });
-    Require(on.Split('\n').Count(l => l.Trim() == "[DLSS]") == 1 && on.Contains("\nEdgeRepairGlass=10") && on.Contains("\nEdgeRepairParticles=25"), "on: in [DLSS], beside the effects");
-    var alone = vr with { DlssEdgeRepair = false, DlssEdgeRepairGlass = true };
-    Require(!alone.UsesDlssEdgeRepairGlass && !Module(alone).Contains("EdgeRepairGlass"), "needs Remove edge trails");
-    Require(LiveSettings.Find("dlssEdgeRepairGlass") is not null && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "DLSS.EdgeRepairGlass", "10", null), "live");
+    VrProfile Load(string json) => JsonData.Deserialize<VrProfile>(json);
+    // Earlier 0.7.4 preview builds: the four switches off by default and written only when on; Effects and Glass ran only with Remove edge trails.
+    var edge = Load("{\"engineOptimizations\":true,\"dlssEdgeRepair\":true}");
+    Require(edge.DlssImprovements && edge.DlssEdgeRepair && edge.DlssLightMotion && !edge.DlssEdgeRepairEffects && !edge.DlssEdgeRepairGlass && !edge.DlssAutoExposure, "Remove edge trails alone: the switch on, its light motion on, nothing else");
+    var all = Load("{\"engineOptimizations\":true,\"dlssEdgeRepair\":true,\"dlssEdgeRepairEffects\":true,\"dlssEdgeRepairGlass\":true,\"dlssAutoExposure\":true}");
+    Require(all.DlssImprovements && all.DlssEdgeRepair && all.DlssLightMotion && all.DlssEdgeRepairEffects && all.DlssEdgeRepairGlass && all.DlssAutoExposure, "all four on: all five parts");
+    var exposure = Load("{\"engineOptimizations\":true,\"dlssAutoExposure\":true}");
+    Require(exposure.DlssImprovements && exposure.DlssAutoExposure && !exposure.DlssEdgeRepair && !exposure.DlssLightMotion && !exposure.DlssEdgeRepairEffects && !exposure.DlssEdgeRepairGlass, "auto exposure alone: only it");
+    var effectsOnly = Load("{\"engineOptimizations\":true,\"dlssEdgeRepairEffects\":true}");
+    // Before, vapour ran only with Remove edge trails: a vapour switch alone ran nothing and stays off after migration.
+    Require(effectsOnly.DlssImprovements && !effectsOnly.DlssEdgeRepairEffects && !effectsOnly.DlssEdgeRepair && !effectsOnly.DlssLightMotion, "a part that ran nothing stays off");
+    var effectsWithRepair = Load("{\"engineOptimizations\":true,\"dlssEdgeRepair\":true,\"dlssEdgeRepairEffects\":true}");
+    Require(effectsWithRepair.DlssImprovements && effectsWithRepair.DlssEdgeRepairEffects && effectsWithRepair.DlssEdgeRepair && effectsWithRepair.DlssLightMotion, "a part that ran keeps its value");
+    var nothing = Load("{\"engineOptimizations\":true}");
+    Require(!nothing.DlssImprovements && nothing.DlssEdgeRepair && nothing.DlssLightMotion && nothing.DlssEdgeRepairEffects && nothing.DlssEdgeRepairGlass && !nothing.DlssAutoExposure, "none on: the new defaults (switch off, parts on)");
+    // This version: the switch is written with any part that differs from its default, so a saved profile is never migrated again.
+    foreach (var p in new VrProfile[] { new() { DlssAutoExposure = true }, new() { DlssEdgeRepairEffects = false }, new() { DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false }, new() { DlssImprovements = true } })
+    {
+        var saved = JsonData.Serialize(p);
+        Require(saved.Contains("\"dlssImprovements\"") && JsonData.Serialize(Load(saved)) == saved, "round-trips with the switch written: " + saved);
+    }
+    Require(!new[] { "dlssImprovements", "dlssEdgeRepair", "dlssLightMotion", "dlssAutoExposure" }.Any(JsonData.Serialize(new VrProfile()).Contains), "a new profile writes none of them");
+    // A preset file and the draft load through the same reader.
+    var preset = Make("dlss-migration/presets/old.json", "{\"engineOptimizations\":true,\"dlssEdgeRepair\":true,\"dlssEdgeRepairGlass\":true}");
+    var fromFile = Load(File.ReadAllText(preset));
+    Require(fromFile.UsesDlssEdgeRepair && fromFile.UsesDlssLightMotion && fromFile.UsesDlssEdgeRepairGlass && !fromFile.UsesDlssEdgeRepairEffects, "a saved preset");
 });
 Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it runs, the focus preset fallback, and off every file as before", () =>
 {
@@ -3607,12 +3642,14 @@ Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it r
     Require(ProfileValidation.Validate(on with { PeripheryDlssPreset = (PeripheryDlssPreset)9 }).Any(i => i.Code == "periphery-preset" && i.Severity == IssueSeverity.Error) && !(on with { PeripheryDlssPreset = (PeripheryDlssPreset)9 }).UsesPeripheryDlssPreset, "not a preset: refused");
     InventorySnapshot With(string? upscaling) => inventory with { DcsSettings = upscaling is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["graphics.Upscaling"] = upscaling } };
     Require(Has(on, "periphery-preset-dlss", With("\"TAA\"")) && !Has(on, "periphery-preset-dlss", With("\"DLSS\"")) && !Has(on, "periphery-preset-dlss", With(null)), "warned only when DCS's Upscaling is known not to be DLSS");
-    // The DLSS card's fixes (auto exposure, Remove edge trails): the same DLSS warning, and Engine Optimizations needed.
-    var fixes = on with { PeripheryDlssPreset = PeripheryDlssPreset.Off, DlssEdgeRepair = true };
-    Require(Has(fixes, "dlss-fixes-dlss", With("\"TAA\"")) && !Has(fixes, "dlss-fixes-dlss", With("\"DLSS\"")) && !Has(fixes, "dlss-fixes-dlss", With(null))
-        && !Has(fixes with { EngineOptimizations = false }, "dlss-fixes-dlss", With("\"TAA\"")), "DLSS fixes: warned only when DCS's Upscaling is known not to be DLSS");
-    Require(Has(fixes with { EngineOptimizations = false }, "edge-trails-needs") && !Has(fixes, "edge-trails-needs")
-        && Has(on with { PeripheryDlssPreset = PeripheryDlssPreset.Off, DlssAutoExposure = true, EngineOptimizations = false }, "dlss-auto-exposure-needs"), "DLSS fixes need Engine Optimizations");
+    // DLSS improvements: one check for the switch (the same DLSS warning, and Engine Optimizations needed), none per part.
+    var fixes = on with { PeripheryDlssPreset = PeripheryDlssPreset.Off, DlssImprovements = true };
+    Require(Has(fixes, "dlss-improvements-dlss", With("\"TAA\"")) && !Has(fixes, "dlss-improvements-dlss", With("\"DLSS\"")) && !Has(fixes, "dlss-improvements-dlss", With(null))
+        && !Has(fixes with { EngineOptimizations = false }, "dlss-improvements-dlss", With("\"TAA\"")), "DLSS improvements: warned only when DCS's Upscaling is known not to be DLSS");
+    var vapourOnly = fixes with { DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairGlass = false };
+    Require(Has(fixes with { EngineOptimizations = false }, "dlss-improvements-needs") && !Has(fixes, "dlss-improvements-needs") && !Has(fixes with { EngineOptimizations = false, Desktop = true }, "dlss-improvements-needs")
+        && !Has(fixes with { DlssImprovements = false, EngineOptimizations = false }, "dlss-improvements-needs") && Has(vapourOnly, "dlss-improvements-dlss", With("\"TAA\""))
+        && !ProfileValidation.Validate(vapourOnly).Any(i => i.Code.StartsWith("dlss-improvements") || i.Code is "edge-trails-needs" or "dlss-auto-exposure-needs"), "DLSS improvements need Engine Optimizations; no part needs another");
     // The Checks note through the seam: a forced preset, DLSS in use, VR.
     var previous = NvidiaSettings.DlssPresetForDcs;
     try
@@ -8484,9 +8521,11 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
         new() { QuadViews = QuadProvider.None, PupilShift = true, GazeDof = true }, new() { QuadViews = QuadProvider.None, PupilShift = true, Runtime = RuntimeKind.SboysSteamVr },
         new() { Gaze = GazeMode.Fixed, GVision = true, GVisionUseGaze = true }, new() { Gaze = GazeMode.Fixed, GazeDof = true, Runtime = RuntimeKind.SboysSteamVr },
         new() { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.Fixed, PupilShift = true }, new() { QuadViews = QuadProvider.None, PupilShift = true, Desktop = true },
-        // The DLSS card's fixes: Engine Optimizations, VR.
-        new() { DlssEdgeRepair = true, DlssAutoExposure = true, EngineOptimizations = true }, new() { DlssEdgeRepair = true, DlssAutoExposure = true },
-        new() { DlssEdgeRepair = true, DlssAutoExposure = true, EngineOptimizations = true, Desktop = true },
+        // DLSS improvements and its parts: the switch, Engine Optimizations, VR; each part on its own.
+        new() { DlssImprovements = true, DlssAutoExposure = true, EngineOptimizations = true }, new() { DlssImprovements = true, DlssAutoExposure = true },
+        new() { DlssImprovements = true, DlssAutoExposure = true, EngineOptimizations = true, Desktop = true }, new() { DlssAutoExposure = true, EngineOptimizations = true },
+        new() { DlssImprovements = true, EngineOptimizations = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairGlass = false },
+        new() { DlssImprovements = true, EngineOptimizations = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false },
         // 3D headphone audio: the layer for the head pose in VR only, with Follow the head on; on a monitor too.
         new() { BinauralAudio = true }, new() { BinauralAudio = true, Desktop = true }, new() { BinauralAudio = true, BinauralLateHeadTracking = false }, new() { BinauralLateHeadTracking = true },
         eye with { BinauralAudio = true, PupilShift = true }, new() { BinauralAudio = true, Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.None },
@@ -8508,7 +8547,8 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             usesGazePublish:Boolean(usesGazePublish(p)), usesPeripheryDlssPreset:usesPeripheryDlssPreset(p), foveatedSr:foveatedSr(p), dlss:featureState(p).dlss, stereoCheeky:stereoCheeky(p), quad:Boolean(quad(p)),
             nativeAllowed:Boolean(nativeAllowed(p)), depthMax:depthMax(p), usesAdaptiveCadence:usesAdaptiveCadence(p), capDivider:capDivider(p), resolvedFoveatedDlss:Boolean(r.foveatedDlss), resolvedQuadViews:r.quadViews, resolvedQuadFocusAdapter:r.quadFocusAdapter,
             usesFoveatedFg:usesFoveatedFg(p), usesHudSymbology:usesHudSymbology(p), usesHeadsetPanel:usesHeadsetPanel(p), usesPeripheryStability:usesPeripheryStability(p), usesFarDepth:usesFarDepth(p), usesRecordersEmulatedLists:usesRecordersEmulatedLists(p),
-            usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p), usesDlssAutoExposure:usesDlssAutoExposure(p), usesDlssEdgeRepair:usesDlssEdgeRepair(p)};
+            usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p), usesDlssAutoExposure:usesDlssAutoExposure(p), usesDlssEdgeRepair:usesDlssEdgeRepair(p),
+            usesDlssImprovements:usesDlssImprovements(p), usesDlssLightMotion:usesDlssLightMotion(p), usesDlssEdgeRepairEffects:usesDlssEdgeRepairEffects(p), usesDlssEdgeRepairGlass:usesDlssEdgeRepairGlass(p), usesAnyDlssImprovement:usesAnyDlssImprovement(p)};
         })`, {profiles});
         // The slider values of Pimax Play, 1 to 100, through each conversion.
         const pimax = vm.runInNewContext(regions.join('\n') + `
@@ -8558,6 +8598,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             ["depthMax"] = p.DepthBoostActiveMax, ["usesAdaptiveCadence"] = p.UsesAdaptiveCadence, ["capDivider"] = (double)FramePacing.CapDivider(p), ["resolvedFoveatedDlss"] = resolved.FoveatedDlss, ["resolvedQuadViews"] = resolved.QuadViews.ToString(), ["resolvedQuadFocusAdapter"] = resolved.QuadFocusAdapter,
             ["usesFoveatedFg"] = p.UsesFoveatedFrameGen, ["usesHudSymbology"] = p.UsesHudSymbology, ["usesHeadsetPanel"] = p.UsesHeadsetPanel, ["usesPeripheryStability"] = p.UsesPeripheryStability, ["usesFarDepth"] = p.UsesFarDepth,
             ["usesRecordersEmulatedLists"] = p.UsesRecordersEmulatedLists, ["usesBinauralAudio"] = p.UsesBinauralAudio, ["usesHeadPosePublish"] = p.UsesHeadPosePublish, ["usesDlssAutoExposure"] = p.UsesDlssAutoExposure, ["usesDlssEdgeRepair"] = p.UsesDlssEdgeRepair,
+            ["usesDlssImprovements"] = p.UsesDlssImprovements, ["usesDlssLightMotion"] = p.UsesDlssLightMotion, ["usesDlssEdgeRepairEffects"] = p.UsesDlssEdgeRepairEffects, ["usesDlssEdgeRepairGlass"] = p.UsesDlssEdgeRepairGlass, ["usesAnyDlssImprovement"] = p.UsesAnyDlssImprovement,
         };
         foreach (var (key, value) in expected)
         {
@@ -8809,14 +8850,14 @@ Test("DLSS card Live: the four settings are live with a payload that reads them;
 {
     var f = E2e("dlssfix-live");
     var payload = Path.Combine(f.Service.DistributionRoot, "components/dcsqvcull/DcsQvCullPayload.dll");
-    File.WriteAllBytes(payload, [.. File.ReadAllBytes(payload), .. Encoding.Unicode.GetBytes("EdgeRepairGlass")]); File.WriteAllText(payload + ".sha256", Hashing.FileSha256(payload));
+    File.WriteAllBytes(payload, [.. File.ReadAllBytes(payload), .. Encoding.Unicode.GetBytes("EdgeRepairLightMotion")]); File.WriteAllText(payload + ".sha256", Hashing.FileSha256(payload));
     var monitor = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-dlssfix-live", Name = "DLSS live", Desktop = true, EngineOptimizations = true, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false });
     Require(f.Service.SyncApplied(monitor, E2eInventory(f)).Kind == LaunchSyncKind.Applied);
     var journal = f.Service.Originals.ReadCurrent()!;
-    string[] dlss = ["dlssAutoExposure", "dlssEdgeRepair", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
+    string[] dlss = ["dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
     var fields = LiveSettings.AvailableFields(f.Service.ReadAppliedProfile()!.Profile, journal);
     Require(LiveSettings.DlssFixesInstalled(journal) && dlss.All(fields.Contains), "offered live: " + string.Join(",", fields.Where(x => x.StartsWith("dlss", StringComparison.Ordinal))));
-    var oldPayload = Path.Combine(root, "e2e-dlssfix-old", "DcsQvCullPayload.dll"); Directory.CreateDirectory(Path.GetDirectoryName(oldPayload)!); File.WriteAllBytes(oldPayload, PayloadFixture());
+    var oldPayload = Path.Combine(root, "e2e-dlssfix-old", "DcsQvCullPayload.dll"); Directory.CreateDirectory(Path.GetDirectoryName(oldPayload)!); File.WriteAllBytes(oldPayload, [.. PayloadFixture(), .. Encoding.Unicode.GetBytes("EdgeRepairGlass")]);
     var old = journal with { Entries = [.. journal.Entries.Select(e => Path.GetFileName(e.Path) == "DcsQvCullPayload.dll" ? e with { Path = oldPayload } : e)] };
     var oldFields = LiveSettings.AvailableFields(monitor, old);
     Require(!LiveSettings.DlssFixesInstalled(old) && !dlss.Any(oldFields.Contains), "earlier payload: they wait for the next launch");

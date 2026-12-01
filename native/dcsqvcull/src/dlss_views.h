@@ -64,9 +64,10 @@
 //
 // Safety. Everything we do inside DCS's call runs under SEH; a fault leaves the feature as DCS asked. An unknown NGX
 // core / NvAPI build (a prologue our decoder does not accept, a foreign patch), a missing module or export: nothing
-// installed, logged once. Keys 0 (PeripheryPreset, Instrument, ReleaseIdleSets, ForceAutoExposure, EdgeRepair):
-// nothing installed at all. [DLSS] ForceAutoExposure installs the CreateFeature hook (next mission load); [DLSS]
-// EdgeRepair the CreateFeature and evaluate hooks (live; dlss_repair.h).
+// installed, logged once. Keys 0 (PeripheryPreset, Instrument, ReleaseIdleSets, ForceAutoExposure, EdgeRepair,
+// EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass): nothing installed at all. [DLSS] ForceAutoExposure
+// installs the CreateFeature hook (next mission load); [DLSS] EdgeRepair or any of the injection's keys the
+// CreateFeature and evaluate hooks (live; dlss_repair.h).
 //
 // Included once from main.cpp inside its anonymous namespace (features.inc); the R122 harness includes it standalone
 // (it then supplies Log and patch_threads.h).
@@ -1948,12 +1949,13 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
       return RefuseEval(h);
     }
   }
-  if (drep::g_releasePending.load(std::memory_order_relaxed) && !drep::g_on.load(std::memory_order_relaxed)) {
+  if (drep::g_releasePending.load(std::memory_order_acquire)) {
+    drep::g_releasePending.store(false);
     __try {
-      drep::ReleaseAll();  // the repair was turned off: its textures and shaders go (render thread)
+      // The repair or the injection was turned off: what neither uses goes (render thread); both off, the shaders too.
+      drep::ReleaseUnused(drep::g_on.load(std::memory_order_relaxed), drep::g_injOn.load(std::memory_order_relaxed));
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
-    drep::g_releasePending.store(false);
   }
   if (g_diagLogs.load(std::memory_order_relaxed) && g_inputsLogged.load(std::memory_order_relaxed) < 4) {
     __try {
@@ -1963,7 +1965,8 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
     }
   }
   drep::Saved injSaved;
-  if (drep::g_on.load(std::memory_order_relaxed) && drep::g_injRatio.load(std::memory_order_relaxed) > 0 &&
+  // The injection (lights, alpha effects, glass) runs on its own switch, with or without the repair below.
+  if (drep::g_injOn.load(std::memory_order_relaxed) && drep::g_injRatio.load(std::memory_order_relaxed) > 0 &&
       !drep::g_injDead.load(std::memory_order_relaxed)) {
     __try {
       drep::Before(ctx, h, const_cast<NgxParam*>(p), &injSaved);  // [DLSS] EdgeRepairInject: emitters' motion
@@ -2526,21 +2529,58 @@ void KeepChained(Detour* d, ChainWatch& w) {
 
 // Worker tick (about once per second). periph / focus: the parsed keys (-1 = a value we cannot use). instrument: R130
 // [DLSS] Instrument (read-only lifetime counters). release / releaseAfter: R132 [DLSS] ReleaseIdleSets /
-// ReleaseAfterEvals. Nothing is installed while PeripheryPreset, Instrument, ReleaseIdleSets, ForceAutoExposure and
-// EdgeRepair are 0.
-// [DLSS] EdgeRepair and its tunings (main/config.inc), for one Tick argument. Particles and Glass need the injection
-// (Inject > 0) and its exact mask (LightMask): both on by default (the app writes only EdgeRepair, Particles, Glass).
+// ReleaseAfterEvals. Nothing is installed while PeripheryPreset, Instrument, ReleaseIdleSets, ForceAutoExposure,
+// EdgeRepair, EdgeRepairLightMotion, EdgeRepairParticles and EdgeRepairGlass are 0.
+// [DLSS] EdgeRepair, the injection's keys and their tunings (main/config.inc), for one Tick argument. Two passes, each
+// on its own: the repair after DLSS (EdgeRepair) and the injection before it (EdgeRepairLightMotion: lights and
+// afterburner flames, default -1 = as EdgeRepair, so an ini from before the key keeps its behaviour; EdgeRepairParticles;
+// EdgeRepairGlass). Particles and Glass need the injection (Inject > 0) and its exact mask (LightMask): both on by
+// default (the app writes neither).
 struct RepairConfig {
   int mode = 0;          // EdgeRepair: 0 off, 1 replace, 2 paint (diagnosis), 3 clip
   int frames = 6, strength = 100, depthRatio = 150, lights = 200, flatFrames = 24;
-  int inject = 300;      // EdgeRepairInject (percent, 0 off)
+  int inject = 300;      // EdgeRepairInject (percent, 0 off: no injection at all)
   bool lightMask = true; // EdgeRepairLightMask
   int reach = 64;        // EdgeRepairInjectReach
+  int lightMotion = -1;  // EdgeRepairLightMotion (0 off, 1 on, -1 = as EdgeRepair)
+  int particles = 0;     // EdgeRepairParticles (percent opacity, 0 off)
+  int glass = 0;         // EdgeRepairGlass (percent step, 0 off)
 };
+// The injection's parts from the keys (no faults, no kill switch): the lights' motion (as EdgeRepair while
+// EdgeRepairLightMotion is -1), and the alpha effects and the glass (they need the exact masks).
+inline bool RepairLightsWanted(const RepairConfig& rc) {
+  return (rc.lightMotion < 0 ? rc.mode != 0 : rc.lightMotion != 0) && rc.inject > 0;
+}
+inline bool RepairMasksWanted(const RepairConfig& rc) {
+  return rc.inject > 0 && rc.lightMask && (rc.particles > 0 || rc.glass > 0);
+}
+// Tick's decision, pure (the tests check it without a GPU): from the keys, the kill switch, the shaders (blobs) and the
+// two fault latches. A repair fault (repairDead) leaves the injection; an injection fault (injDead) leaves the repair.
+struct RepairDecision {
+  bool repairOn = false, lightsOn = false, injOn = false;  // from the keys and the kill switch (no faults)
+  bool repairNow = false, injNow = false;                  // what runs: the shaders made and no fault latched
+  bool lmWanted = false;  // the masks are drawn (while DCS evaluates DLSS): the injection runs with LightMask
+  bool lmCfg = false;     // the masks are configured (without the faults): fixation depth installs for it
+  int parts = 0;          // the parts line: 1 edge trails, 2 light motion, 4 vapour and smoke, 8 cockpit glass
+};
+inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool blobs, bool repairDead, bool injDead) {
+  RepairDecision d;
+  d.repairOn = rc.mode != 0 && !engineOff;
+  d.lightsOn = RepairLightsWanted(rc);
+  d.injOn = (d.lightsOn || RepairMasksWanted(rc)) && !engineOff;
+  d.repairNow = d.repairOn && blobs && !repairDead;
+  d.injNow = d.injOn && blobs && !injDead;
+  d.lmWanted = rc.lightMask && d.injNow;
+  d.lmCfg = rc.lightMask && d.injOn;
+  d.parts = (d.repairNow ? 1 : 0) | (d.injNow && d.lightsOn ? 2 : 0) | (d.injNow && rc.lightMask && rc.particles > 0 ? 4 : 0) |
+            (d.injNow && rc.lightMask && rc.glass > 0 ? 8 : 0);
+  return d;
+}
 void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = false, bool release = false,
           int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{}) {
-  // [DLSS] EdgeRepair (dlss_repair.h): the CreateFeature and evaluate hooks.
-  const bool repairOn = rc.mode != 0 && !engineOff;
+  // [DLSS] EdgeRepair and the injection (dlss_repair.h): the CreateFeature and evaluate hooks, for either.
+  const RepairDecision want = DecideRepair(rc, engineOff, false, false, false);  // the keys' part (no faults)
+  const bool repairOn = want.repairOn, lightsOn = want.lightsOn, injOn = want.injOn;
   life::drep::g_mode.store(rc.mode, std::memory_order_relaxed);
   life::drep::g_frames.store(rc.frames, std::memory_order_relaxed);
   life::drep::g_strength.store(rc.strength, std::memory_order_relaxed);
@@ -2549,20 +2589,26 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
   life::drep::g_flatFrames.store(rc.flatFrames, std::memory_order_relaxed);
   life::drep::g_injRatio.store(rc.inject, std::memory_order_relaxed);
   life::drep::g_injReach.store(rc.reach, std::memory_order_relaxed);
+  ::dmask::g_pmThr.store(rc.particles, std::memory_order_relaxed);  // [DLSS] EdgeRepairParticles
+  ::dmask::g_glThr.store(rc.glass, std::memory_order_relaxed);      // [DLSS] EdgeRepairGlass
+  ::dmask::g_lightOn.store(lightsOn, std::memory_order_relaxed);    // [DLSS] EdgeRepairLightMotion
+  if ((repairOn || injOn) && !life::drep::g_blobs.load() && !life::drep::g_dead.load() && !life::drep::g_injDead.load() &&
+      !life::drep::Compile()) {
+    life::drep::StopAll(life::drep::g_why[0] ? life::drep::g_why : "shader compile failed");  // both passes use them
+  }
   static bool injDeadLogged = false;
   if (life::drep::g_injDead.load() && !injDeadLogged) {
     injDeadLogged = true;
-    Log("dlss repair: injection off for this session: a fault in the injection pass");
+    Log("dlss repair: injection off for this session: %s", life::drep::g_injWhy.load());
   }
-  if (repairOn && !life::drep::g_blobs.load() && !life::drep::g_dead.load() && !life::drep::Compile()) {
-    life::drep::Stop(life::drep::g_why[0] ? life::drep::g_why : "shader compile failed");
-  }
-  const bool repairNow = repairOn && life::drep::g_blobs.load() && !life::drep::g_dead.load();
-  // The masks are drawn only while the repair and its injection run (a dead repair or injection: no replays), and
-  // only while DCS evaluates DLSS (the app writes EdgeRepair also when DCS does not upscale with DLSS: nothing would
-  // read them). Until the first evaluation the injection uses its brightness fallback. g_lmCfg stays without the
-  // evaluation and the faults, so fixation depth is not reinstalled when DLSS starts or stops.
-  const bool lmWanted = rc.lightMask && repairNow && rc.inject > 0 && !life::drep::g_injDead.load();
+  const RepairDecision d =
+      DecideRepair(rc, engineOff, life::drep::g_blobs.load(), life::drep::g_dead.load(), life::drep::g_injDead.load());
+  const bool repairNow = d.repairNow, injNow = d.injNow;
+  // The masks are drawn only while the injection runs (a dead injection: no replays; the repair's state does not
+  // matter), and only while DCS evaluates DLSS (the app writes the keys also when DCS does not upscale with DLSS:
+  // nothing would read them). Until the first evaluation the injection uses its brightness fallback for the lights.
+  // g_lmCfg stays without the evaluation and the faults, so fixation depth is not reinstalled when DLSS starts or stops.
+  const bool lmWanted = d.lmWanted;
   bool evalRecent = false;
   {
     LARGE_INTEGER q, f;
@@ -2581,11 +2627,11 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
     }
   }
   ::dmask::g_lmOn.store(lmWanted && evalRecent, std::memory_order_relaxed);
-  ::dmask::g_lmCfg.store(rc.lightMask && repairOn && rc.inject > 0, std::memory_order_relaxed);  // without the faults
-  // [23] A latched fault (dead repair or injection) with the masks configured: fixation depth stays installed (no
-  // reinstall churn), but the mask textures go: released on the render thread at the next pass boundary
-  // (fixation_depth.h OnBoundaryBody). EnsureMaskTarget recreates them if the masks come back.
-  if (::dmask::g_lmCfg.load(std::memory_order_relaxed) && (life::drep::g_dead.load() || life::drep::g_injDead.load())) {
+  ::dmask::g_lmCfg.store(d.lmCfg, std::memory_order_relaxed);  // without the faults
+  // [23] A latched injection fault with the masks configured: fixation depth stays installed (no reinstall churn), but
+  // the mask textures go: released on the render thread at the next pass boundary (fixation_depth.h OnBoundaryBody).
+  // EnsureMaskTarget recreates them if the masks come back. A repair fault leaves the injection and its masks running.
+  if (::dmask::g_lmCfg.load(std::memory_order_relaxed) && life::drep::g_injDead.load()) {
     static bool released = false;
     if (!released) {
       released = true;
@@ -2593,14 +2639,22 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
     }
   }
   g_diagLogs.store(instrument, std::memory_order_relaxed);
-  if (repairNow != life::drep::g_on.load()) {
-    life::drep::g_on.store(repairNow);
-    if (!repairNow) life::drep::g_releasePending.store(true);
-    Log("dlss repair: %s (mode %d, frames %d, strength %d%%, depth ratio %d%%; applied %llu, skipped %llu)", repairNow ? "on" : "off",
-        rc.mode, rc.frames, rc.strength, rc.depthRatio, static_cast<unsigned long long>(life::drep::g_applied.load()),
-        static_cast<unsigned long long>(life::drep::g_skipped.load()));
+  // A pass turned off: the next evaluation releases what it alone used (EvalHook, ReleaseUnused). The new states
+  // first, then the request (SetPassStates).
+  life::drep::SetPassStates(repairNow, injNow);
+  {  // One line whenever the set of DLSS parts that run changes.
+    static int lastParts = -1;
+    const int parts = d.parts;
+    if (parts != lastParts) {
+      lastParts = parts;
+      Log("dlss repair: parts running: edge trails %s, light motion %s, vapour and smoke %s, cockpit glass %s (mode %d, "
+          "frames %d, strength %d%%, depth ratio %d%%; applied %llu, skipped %llu, injected %llu)",
+          (parts & 1) ? "on" : "off", (parts & 2) ? "on" : "off", (parts & 4) ? "on" : "off", (parts & 8) ? "on" : "off",
+          rc.mode, rc.frames, rc.strength, rc.depthRatio, static_cast<unsigned long long>(life::drep::g_applied.load()),
+          static_cast<unsigned long long>(life::drep::g_skipped.load()), static_cast<unsigned long long>(life::drep::g_injected.load()));
+    }
   }
-  if (repairNow) {
+  if (repairNow || injNow) {
     // The counters every 30 s: [DLSS] Instrument (diagnosis) only.
     static int64_t lastLog = 0;
     LARGE_INTEGER q, f;
@@ -2681,9 +2735,10 @@ void Stop() {
   Release(&g_getSetting);
   life::NoteNoMore("at the payload stop");  // R132: no release from here on
   life::StopHooks();  // R130 pass-through; R132: the guard filters when released handles are guarded
-  // [DLSS] EdgeRepair: its textures, shaders and queries, once no evaluation of ours runs
+  // [DLSS] EdgeRepair and the injection: their textures, shaders and queries, once no evaluation of ours runs
   // (Release only: free-threaded). An evaluation still inside after 500 ms keeps them: a leak, never a use after free.
   life::drep::g_on.store(false);
+  life::drep::g_injOn.store(false);
   for (int i = 0; i < 500 && life::g_inFlight.load(std::memory_order_seq_cst) != 0; ++i) Sleep(1);
   if (life::g_inFlight.load(std::memory_order_seq_cst) == 0) {
     life::drep::ReleaseHeldSeh();

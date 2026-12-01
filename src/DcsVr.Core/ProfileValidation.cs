@@ -179,10 +179,10 @@ public static class ProfileValidation
         if (!Enum.IsDefined(profile.PeripheryDlssPreset)) Error("periphery-preset", "Select Off, E, F, K or M for the periphery DLSS preset.");
         else if (profile.PeripheryDlssPreset != PeripheryDlssPreset.Off && !profile.Desktop && !profile.UsesPeripheryDlssPreset)
             issues.Add(new("periphery-preset-needs", IssueSeverity.Warning, "Periphery DLSS preset needs bundled Quad Views (not Pimax native) and Engine Optimizations. Until then it does not run."));
-        if (profile.DlssEdgeRepair && !profile.Desktop && !profile.UsesDlssEdgeRepair)
-            issues.Add(new("edge-trails-needs", IssueSeverity.Warning, "Remove edge trails needs Engine Optimizations. Until then it does not run."));
-        if (profile.DlssAutoExposure && !profile.Desktop && !profile.UsesDlssAutoExposure)
-            issues.Add(new("dlss-auto-exposure-needs", IssueSeverity.Warning, "DLSS auto exposure needs Engine Optimizations. Until then it does not run."));
+        // DLSS improvements: one check for the switch (its parts need nothing of each other). On a monitor the DLSS page
+        // is hidden and the switch does nothing, as the other DLSS settings.
+        if (profile.DlssImprovements && !profile.Desktop && !profile.UsesDlssImprovements)
+            issues.Add(new("dlss-improvements-needs", IssueSeverity.Warning, "DLSS improvements need Engine Optimizations. Until then they do not run."));
         if (profile.DepthBoost && !Enum.IsDefined(profile.DepthBoostMode)) Error("depth-mode", "Select Realistic or Enhanced for Depth boost.");
         if (profile.DepthBoost && profile.DepthBoostMode == DepthBoostMode.Enhanced && profile.DepthBoostMax is < VrProfile.DepthBoostMaxMin or > VrProfile.DepthBoostMaxMax)
             Error("depth-max", $"Depth boost's Enhanced strength must be ×{VrProfile.DepthBoostMaxMin}–×{VrProfile.DepthBoostMaxMax}.");
@@ -463,8 +463,8 @@ public static class ProfileValidation
             var dlss = DcsUsesDlss(profile, inventory);
             if (profile.UsesPeripheryDlssPreset && dlss == false)
                 issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, "Periphery DLSS preset only works when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
-            if ((profile.UsesDlssAutoExposure || profile.UsesDlssEdgeRepair) && dlss == false)
-                issues.Add(new("dlss-fixes-dlss", IssueSeverity.Warning, "DLSS auto exposure and the trail fixes only work when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
+            if (profile.UsesAnyDlssImprovement && dlss == false)
+                issues.Add(new("dlss-improvements-dlss", IssueSeverity.Warning, "DLSS improvements only work when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
             // DCS's MSAA (GitHub #53): one warning for every part of this profile it stops or changes (MsaaWarning).
             if (DcsUsesMsaa(inventory) == true && MsaaWarning(profile) is { } msaa)
                 issues.Add(new("dcs-msaa", IssueSeverity.Warning, msaa));

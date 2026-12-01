@@ -179,8 +179,9 @@ public static class ConfigurationWriters
 
     /// <summary>DcsQvCull.ini [DLSS] (engine module R122) with the Periphery DLSS preset: the periphery's preset, the
     /// focus's (FocusDlssPreset's letter, else M: with the driver's preset hidden the focus needs one of its own) and
-    /// IgnoreDriverPreset; or alone with ForceAutoExposure / EdgeRepair (EdgeRepairParticles and EdgeRepairGlass only
-    /// with EdgeRepair), always as one [DLSS] section. With none of them the file stays as it was. [DLSS] ReleaseIdleSets (R132, "Free unused
+    /// IgnoreDriverPreset; or alone with a running part of DLSS improvements (ForceAutoExposure, EdgeRepair,
+    /// EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass: each on its own), always as one [DLSS] section. With
+    /// none of them the file stays as it was. [DLSS] ReleaseIdleSets (R132, "Free unused
     /// DLSS memory" until 0.7: on DCS 2.9.31 it released nothing) is never written; the module's default is 0, and a
     /// developer can still set it by hand.</summary>
     private static string DlssSection(VrProfile p) => p.UsesPeripheryDlssPreset ? $"""
@@ -192,13 +193,15 @@ public static class ConfigurationWriters
         PeripheryPreset={p.PeripheryDlssPreset}
         FocusPreset={FocusPresetLetter(p)}
         IgnoreDriverPreset=1{DlssFixLines(p)}
-        """ : p.UsesDlssAutoExposure || p.UsesDlssEdgeRepair ? $"""
+        """ : p.UsesAnyDlssImprovement ? $"""
 
 
         [DLSS]{DlssFixLines(p)}
         """ : "";
-    /// <summary>The DLSS card's lines in [DLSS]: auto exposure, Remove edge trails and its two fixes.</summary>
-    private static string DlssFixLines(VrProfile p) => DlssAutoExposureLine(p) + DlssEdgeRepairLine(p) + DlssEdgeRepairEffectsLine(p) + DlssEdgeRepairGlassLine(p);
+    /// <summary>The DLSS improvements' lines in [DLSS], each part on its own: auto exposure, Remove edge trails, the light
+    /// motion (written 0 or 1 while DLSS improvements run: the module's default follows EdgeRepair, for an ini from before
+    /// the key), the effects and the glass.</summary>
+    private static string DlssFixLines(VrProfile p) => DlssAutoExposureLine(p) + DlssEdgeRepairLine(p) + DlssLightMotionLine(p) + DlssEdgeRepairEffectsLine(p) + DlssEdgeRepairGlassLine(p);
     /// <summary>[DLSS] ForceAutoExposure with <see cref="VrProfile.UsesDlssAutoExposure"/>: DLSS computes the exposure
     /// itself (next mission load).</summary>
     private static string DlssAutoExposureLine(VrProfile p) => p.UsesDlssAutoExposure
@@ -206,6 +209,10 @@ public static class ConfigurationWriters
     /// <summary>[DLSS] EdgeRepair=1 with <see cref="VrProfile.UsesDlssEdgeRepair"/> (live).</summary>
     private static string DlssEdgeRepairLine(VrProfile p) => p.UsesDlssEdgeRepair
         ? "\n; Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame (live).\nEdgeRepair=1" : "";
+    /// <summary>[DLSS] EdgeRepairLightMotion=1 with <see cref="VrProfile.UsesDlssLightMotion"/>, 0 while DLSS improvements
+    /// run without it (live).</summary>
+    private static string DlssLightMotionLine(VrProfile p) => p.UsesDlssImprovements
+        ? "\n; Lights and afterburner flames take the motion of the aircraft they sit on (live).\nEdgeRepairLightMotion=" + (p.UsesDlssLightMotion ? "1" : "0") : "";
     /// <summary>[DLSS] EdgeRepairParticles=25 with <see cref="VrProfile.UsesDlssEdgeRepairEffects"/> (live).</summary>
     private static string DlssEdgeRepairEffectsLine(VrProfile p) => p.UsesDlssEdgeRepairEffects
         ? "\n; Wing vapour, smoke and contrails take the motion of the aircraft they touch (live).\nEdgeRepairParticles=25" : "";

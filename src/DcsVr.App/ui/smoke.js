@@ -8,7 +8,7 @@ window.runWebSmoke = async function() {
     'quadViews','gaze','quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','quadTurbo','quadViewsLayerDirectory','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset',
     'quadHideFocusEdge','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpening','quadPeripheryContrast','quadSharpenTaper',
     'neuralRendering','neuralRuntimePath','keepOtherDxgi','neuralFocusArea','neuralWorkingScale','neuralIntensity','neuralStyle','quadNeuralEdgeFade','neuralBeforeUpscaling',
-    'focusDlssPreset','peripheryDlssPreset','dlssAutoExposure','dlssEdgeRepair','dlssEdgeRepairEffects','dlssEdgeRepairGlass','foveatedDlss','foveaWidth','foveaHeight','peripheralScale','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
+    'focusDlssPreset','peripheryDlssPreset','dlssImprovements','dlssEdgeRepair','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure','foveatedDlss','foveaWidth','foveaHeight','peripheralScale','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
     'neuralTransferStrength','neuralPaperWhiteScale','neuralBrightnessMatch','neuralDepth','neuralMotionScaleX','neuralMotionScaleY',
     'frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated','frameGenPassThrough','frameGenDeepPipeline','frameGenParallelEyes','fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz','disableDcsVSync',
     'frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
@@ -29,7 +29,7 @@ window.runWebSmoke = async function() {
     'headsetPanel','diagnosticOverlayAtStart','headsetPanelPosition','diagnosticVram','diagnosticOverlayKey','engineToggleKey','neuralToggleKey','pupilShiftToggleKey','farDepthToggleKey',
     'depthBoostToggleKey','colorModeKey','audioToggleKey','runtimeManifestPath'];
   // Every folded disclosure (details.advanced), named by its id or the first setting inside it.
-  const ADVANCED_FOLDS = ['quadSaccadeLead','quadViewsLayerDirectory','quadEdgeBlend','quadGazeGlideMs','quadNeuralEdgeFade','neuralAdvanced','frameGenPassThrough','frameGenFineTune','nvidiaFlowScale','showOverlay',
+  const ADVANCED_FOLDS = ['quadSaccadeLead','quadViewsLayerDirectory','quadEdgeBlend','quadGazeGlideMs','quadNeuralEdgeFade','dlssParts','neuralAdvanced','frameGenPassThrough','frameGenFineTune','nvidiaFlowScale','showOverlay',
     'boostMoveVrRuntime','freeVramReopen','engineGBufferRecorder','engineFastShaderPaths','engineCpuOptInflate','engineShaderCachePrewarm','engineTimerRefreshUs','colorFixExposureEv','colorEnhancedExposureEv',
     'nightVisionBlue','gazeDofMaxArcmin','gVisionMode','pupilShiftEyeRadiusMm','depthBoostFarStartM','diagnosticOverlayAtStart','binauralNearField','binauralLogVoices','runtimeManifestPath'];
   /** " (missing: …; extra: …)" between an expected list and the actual one; '' when they hold the same names once each. */
@@ -389,6 +389,19 @@ window.runWebSmoke = async function() {
         const glide = why('quadGazeGlideMs',fixed), history = why('quadKeepHistoryOnSaccade',fixed);
         check('Smooth small moves and Steady periphery through eye jumps say why they are greyed out',glide?.[0] === 'Needs Focus movement: Eye tracked.' && history?.[0] === 'Turn on Periphery stability to use this.' && history[1] === 'peripheryStability'
           && parts.every(k => why(k,hideOff)?.[0] === 'Turn on Hide the focus edge to use this.')); }
+      // DLSS improvements: one switch on the DLSS card beside the presets, its five parts in its fold, greyed out while it
+      // is off (saying why) and counted by it; each part runs on its own: Vapour and smoke trails alone, with Remove edge
+      // trails off, stays usable and counted.
+      { const fold = $('dlssParts'), value = () => fold.querySelector(':scope > summary > .fold-value').textContent, parts = ui.DLSS_PARTS;
+        const keep = ['engineOptimizations','desktop','dlssImprovements',...parts], was = Object.fromEntries(keep.map(k => [k, ui.profile[k]]));
+        const whyOf = k => { const f = ui.fields.find(x => x.path === k); return [].concat(typeof f.why === 'function' ? f.why(ui.profile) : f.why)[0]; };
+        ui.profile.desktop = false; ui.invalidate(); edit('engineOptimizations',true); edit('dlssImprovements',false);
+        const off = value() === 'Off' && parts.length === 5 && parts.every(k => $('setting-'+k).closest('details') === fold && $('input-'+k).disabled && whyOf(k) === 'Turn on DLSS improvements to use this.');
+        edit('dlssImprovements',true); parts.forEach(k => edit(k,false)); edit('dlssEdgeRepairEffects',true);
+        const alone = parts.every(k => !$('input-'+k).disabled) && value() === '1 of 5 on' && !ui.profile.dlssEdgeRepair && ui.profile.dlssEdgeRepairEffects;
+        const master = !$('setting-dlssImprovements').closest('details') && $('setting-dlssImprovements').parentElement === $('setting-peripheryDlssPreset').parentElement;
+        for (const k of [...parts,'dlssImprovements','engineOptimizations']) edit(k,was[k]); ui.profile.desktop = was.desktop; ui.invalidate();
+        check('DLSS improvements: one switch beside the DLSS presets, its five parts in its fold, greyed out while it is off, each usable on its own',off && alone && master); }
       { const cards = ['engineControls','pupilControls','stabilityControls','farDepthControls','panelControls','packageCard','updatesCard','dlssFocusCard'];
         const bad = cards.filter(id => { const card = $(id), b = card?.querySelector('.card-heading .more-toggle'), detail = b && $(b.getAttribute('aria-controls'));
           return !b || b.type !== 'button' || b.getAttribute('aria-expanded') !== 'false' || !detail || !detail.hidden || !detail.textContent.trim() || !card.querySelector('.card-heading').contains(detail); });

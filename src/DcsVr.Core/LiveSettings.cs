@@ -67,7 +67,7 @@ public static class LiveSettings
         // R122 per-view DLSS presets: the module takes another letter at its next tick, and DCS's next mission load creates
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
-        E("peripheryDlssPreset"), E("focusDlssPreset"), E("dlssAutoExposure"), E("dlssEdgeRepair"), E("dlssEdgeRepairEffects"), E("dlssEdgeRepairGlass"),
+        E("peripheryDlssPreset"), E("focusDlssPreset"), E("dlssImprovements"), E("dlssAutoExposure"), E("dlssEdgeRepair"), E("dlssLightMotion"), E("dlssEdgeRepairEffects"), E("dlssEdgeRepairGlass"),
         V("colorMode"), V("panelGamut"), V("colorModeKey"),
         V("colorFixExposureEv"), V("colorFixNightEv"), V("colorFixSaturation"), V("colorFixWarmth"), V("colorFixAdaptBright"), V("colorFixAdaptDark"),
         V("colorEnhancedExposureEv"), V("colorEnhancedNightEv"), V("colorEnhancedSaturation"), V("colorEnhancedWarmth"), V("colorEnhancedAdaptBright"), V("colorEnhancedAdaptDark"),
@@ -115,12 +115,14 @@ public static class LiveSettings
         A("cockpitSpace"), A("cockpitSpaceFamily"), A("cockpitSpaceCanopy"),
     ];
     /// <summary>The DLSS card's settings, live only with an engine payload that reads them (<see cref="DlssFixesInstalled"/>):
-    /// an earlier one ignores [DLSS] EdgeRepair*, so the page must say they wait for the next launch.</summary>
-    private static readonly HashSet<string> DlssFixFields = new(StringComparer.Ordinal) { "dlssAutoExposure", "dlssEdgeRepair", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass" };
+    /// an earlier one ignores [DLSS] EdgeRepair* or runs the effects and glass only with EdgeRepair, so the page must say
+    /// they wait for the next launch.</summary>
+    private static readonly HashSet<string> DlssFixFields = new(StringComparer.Ordinal) { "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass" };
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Reads)> DlssFixCache = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly byte[] DlssFixMarker = System.Text.Encoding.Unicode.GetBytes("EdgeRepairGlass");
-    /// <summary>The engine payload the applied profile installed reads the DLSS card's keys: [DLSS] EdgeRepairGlass, the
-    /// newest of them, is in its key table (wide strings, as the module reads the ini). Cached by size and time.</summary>
+    private static readonly byte[] DlssFixMarker = System.Text.Encoding.Unicode.GetBytes("EdgeRepairLightMotion");
+    /// <summary>The engine payload the applied profile installed reads the DLSS card's keys: [DLSS] EdgeRepairLightMotion, the
+    /// newest of them (with it each part runs on its own), is in its key table (wide strings, as the module reads the ini).
+    /// Cached by size and time.</summary>
     public static bool DlssFixesInstalled(TransactionJournal? journal)
     {
         if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("DcsQvCullPayload.dll", StringComparison.OrdinalIgnoreCase)) is not { } payload) return false;
@@ -285,7 +287,7 @@ public static class LiveSettings
         "Texture.StreamDedupe", "Effects.SkipSameConstantBuffer", "Prefetch.Mode",
         "Color.Mode", "Color.PanelGamut", "Color.ModeKey", "ColorFix.*", "ColorEnhanced.*", "VrFx.*",
         "Perception.FixationDepth", "Perception.CockpitTrueIpd", "Perception.CockpitTrueIpdOwnship", "Perception.AltitudeExport",
-        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "DLSS.ForceAutoExposure", "DLSS.EdgeRepair", "DLSS.EdgeRepairParticles", "DLSS.EdgeRepairGlass", "Dev.PayloadPath", "Dev.IniPath",
+        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "DLSS.ForceAutoExposure", "DLSS.EdgeRepair", "DLSS.EdgeRepairLightMotion", "DLSS.EdgeRepairParticles", "DLSS.EdgeRepairGlass", "Dev.PayloadPath", "Dev.IniPath",
         // 0.7: water no-submit (hot reload), early shaders (worker tick). [Views] ThreeViews is parked: the app no longer writes it.
         "Water.SkipHiddenWater", "D3D.EarlyShaders",
         // [D3D] ChainFast / ShaderFast: re-applied by the worker every second (worker.inc). Off takes effect at once. On: kinds
