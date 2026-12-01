@@ -639,15 +639,27 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 //  - a glass edge takes only a texel not seen through the glass (the frame, the panel: cockpit), never the world behind
 //    the canopy (a hill crest, a formation aircraft). The near plane is not known here, and the stencil does not tell:
 //    the glass stamps COCKPIT (0x28) over the world it covers.
+// Review fixes of 2026-12-01 (C4-C6):
+//  - C5: alpha effects carry their own depth too (the alpha-effect mask's .z, kFxDepthPsSrc: the nearest replayed effect
+//    of the pixel) and take the same depth pick as the lights. An effect of an unknown kind is only ever given a texel
+//    within the tight window below (never the cockpit's: a frame at 1 m beside smoke at 100 m is |log2| 6.6 away), and
+//    without its depth it keeps DCS's vector;
+//  - C4: with the emitter's or effect's depth known, a neighbour within |log2(zs / ze)| <= 0.5 (a factor 1.41) is taken
+//    when it is only slightly nearer than the background behind the emitter (1.05: taxi and landing lights, a hovering
+//    helicopter, low formation, where the ground behind is within the 1.5x of EdgeRepairDepthRatio); the 1.5x rule
+//    with the factor-4 window stays, and without a depth only the 1.5x rule (as before);
+//  - C6: the reach (EdgeRepairInjectReach, and the short 8 px) scales with the view's render width (InjectReach): gReach
+//    holds the long reach in its low 16 bits and the short one in its high 16 bits.
 inline const char kInjectShader[] = DREP_CBUF R"(
 Texture2D<float4> gColor : register(t0);
 Texture2D<float> gDepth : register(t1);
 Texture2D<float2> gMv : register(t2);
 Texture2D<float2> gLight : register(t3);  // flag 32: the exact emitter mask (.x coverage, .y the emitter's own depth), at the colour's origin
-Texture2D<float2> gPart : register(t4);   // flag 64: transmittance (1 = none) through DCS's alpha effects, .x attached, .y unknown kind
+Texture2D<float3> gPart : register(t4);   // flag 64: transmittance (1 = none) through DCS's alpha effects, .x attached, .y unknown
+                                          // kind; .z the nearest effect's own depth x 2^15 (0 = none, or a 2-channel mask)
 RWTexture2D<float2> gOut : register(u0);
 // An alpha effect at least gPartThr percent opaque (wing vapour, smoke, contrail): no motion of its own in DCS's vectors.
-float2 PartT(int2 s) { return gPart.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
+float3 PartT(int2 s) { return gPart.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
 bool Part(int2 s) { return (gFlags & 64u) && 1.0 - PartT(s).x >= gPartThr * 0.01; }   // attached to an aircraft
 bool PartU(int2 s) { return (gFlags & 64u) && 1.0 - PartT(s).y >= gPartThr * 0.01; }  // of an unknown kind
 float2 LM(int2 s) { return gLight.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
@@ -692,44 +704,55 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   ring *= 0.125;
   bool lightEm = false, partEm = false, unknownEm = false, glassEm = false;
-  float ze = 0.0;  // the emitter's own depth as reversed Z (0: none known, the first nearer texel is taken)
+  float ze = 0.0;  // the emitter's / effect's own depth as reversed Z (0: none known, the first nearer texel is taken)
   if (gFlags & 32u) {
     lightEm = ringNeeded && lc > 1.5 * ring + 1e-4;
-    partEm = Part(p);
-    unknownEm = PartU(p);
+    const float3 pt = (gFlags & 64u) ? PartT(p) : float3(1.0, 1.0, 0.0);
+    partEm = (gFlags & 64u) && 1.0 - pt.x >= gPartThr * 0.01;
+    unknownEm = (gFlags & 64u) && 1.0 - pt.y >= gPartThr * 0.01;
     glassEm = GlassEdge(p);
     if (lightEm && lm.y > 0.0) ze = (gFlags & 8u) ? 1.0 - lm.y : lm.y;
+    else if ((partEm || unknownEm) && pt.z > 0.0) ze = (gFlags & 8u) ? 1.0 - pt.z * (1.0 / 32768.0) : pt.z * (1.0 / 32768.0);
   } else {
     lightEm = lights && lc > gInjRatio * ring + 1e-4 && (!(gFlags & 16u) || bright <= 2u);
   }
-  if (lightEm || partEm || unknownEm || glassEm) {
+  // C5: an effect of an unknown kind alone, without its own depth: DCS's vector (it may be world-anchored, and the
+  // nearer texel beside it may be the cockpit).
+  const bool unknownOnly = unknownEm && !lightEm && !partEm && !glassEm;
+  if ((lightEm || partEm || unknownEm || glassEm) && !(unknownOnly && ze <= 0.0)) {
     const float zc = Z(p);
-    // Up to 8 render px in any direction; with the exact mask, further (up to gReach) along a direction only while the
-    // samples stay on the emitter (an afterburner plume carries its aircraft's motion to its tip; a flare that left
-    // the aircraft does not touch it). An alpha effect of an unknown kind alone: 8 render px.
+    // Up to the short reach (8 render px at the reference width) in any direction; with the exact mask, further (up to
+    // the long reach) along a direction only while the samples stay on the emitter (an afterburner plume carries its
+    // aircraft's motion to its tip; a flare that left the aircraft does not touch it). An unknown kind alone: short.
+    const int reachLong = (int)(gReach & 0xFFFFu), reachShort = (int)(gReach >> 16);
     const bool longReach = (gFlags & 32u) && (lightEm || partEm || glassEm);
-    const int reach = longReach ? (int)gReach : min((int)gReach, 8);
+    const int reach = longReach ? reachLong : reachShort;
     const bool glassOnly = glassEm && !lightEm && !partEm && !unknownEm;  // a glass edge: cockpit texels only
-    const bool pick = ze > 0.0;  // the nearer texel closest to the emitter's depth (within a factor 4: log2 <= 2)
+    const bool pick = ze > 0.0;  // the candidate closest to the emitter's depth
     bool alive[8] = {true, true, true, true, true, true, true, true};
     bool found = false;
-    float best = 2.0;  // |log2(z / ze)| of the best so far
+    // |log2(z / ze)| of the best so far, starting at the window: a factor 4 (the 1.5x rule), 1.41 for an unknown kind.
+    float best = unknownOnly ? 0.5 : 2.0;
     float2 mvFound = mv;
     [loop] for (int r = 1; r <= reach && !(found && (!pick || best < 0.15)); r *= 2)
       [unroll] for (int k2 = 0; k2 < 8; ++k2) {
         if (!alive[k2] || (found && !pick)) continue;
         int2 s = clamp(p + dirs[k2] * r, int2(0, 0), gSize - 1);
         const float zs = Z(s);
-        if (zs > zc * gZRatio + 1e-7) {
+        const float d = pick ? abs(log2(max(zs, 1e-30) / ze)) : 0.0;
+        // In front by EdgeRepairDepthRatio, or (C4) at the emitter's own depth and only slightly nearer than the
+        // background behind it.
+        const bool front = zs > zc * gZRatio + 1e-7;
+        const bool atEm = pick && d <= 0.5 && zs > zc * 1.05 + 1e-7;
+        if (front || atEm) {
           if (glassOnly && OnGlass(s)) continue;  // the world seen through the glass
           if (pick) {
-            const float d = abs(log2(max(zs, 1e-30) / ze));
             if (d <= best) { best = d; mvFound = gMv.Load(int3(gMvBase + s, 0)); found = true; }
           } else {
             mvFound = gMv.Load(int3(gMvBase + s, 0));
             found = true;
           }
-        } else if (r >= 8 && !OnMask(s)) alive[k2] = false;
+        } else if (r >= reachShort && !OnMask(s)) alive[k2] = false;
       }
     mv = mvFound;
   }
@@ -749,7 +772,8 @@ struct Params {
   float zRatio;
   float lightRatio;  // [DLSS] EdgeRepairLights / 100 (0: off)
   float injRatio;    // [DLSS] EdgeRepairInject / 100 (0: off)
-  uint32_t reach, partThr, glassThr;  // [DLSS] EdgeRepairInjectReach, EdgeRepairParticles, EdgeRepairGlass
+  uint32_t reach;  // [DLSS] EdgeRepairInjectReach scaled by the view (InjectReach: long | short << 16)
+  uint32_t partThr, glassThr;  // [DLSS] EdgeRepairParticles, EdgeRepairGlass
 };
 static_assert(sizeof(Params) == 112, "drep::Params layout");
 
@@ -900,6 +924,21 @@ inline uint32_t AfterFlags(bool ageValid, int mode, bool maskExpected, bool emit
 inline uint32_t InjectFlags(bool depthNotInverted, bool haveLight, bool lights, bool havePart, bool haveGlass) {
   return (depthNotInverted ? 8u : 0u) | (haveLight ? 32u : 16u) | (lights ? 0u : 256u) | (havePart ? 64u : 0u) |
          (haveGlass ? 128u : 0u);
+}
+// C6 (review 2026-12-01): the injection's reach in render px, scaled by the view's render width against a reference so
+// that views of different render density reach about the same angle: [DLSS] EdgeRepairInjectReach (8..256, default 64)
+// and the short reach (8) hold at kReachRefWidth = 1176 px, the focus views' render width with the user's Quad Views
+// settings (DCS 2.9: periphery 604, focus 1176: dlss_views.h). The periphery (604) gets about half: 33 and 4 px.
+// The width is all the DLSS hook knows of a view: within one Quad Views setup the focus covers a smaller angle than the
+// periphery, so its density ratio is larger than its width ratio (the scaling narrows the gap, it does not close it);
+// a stereo or 2D view (no foveated split) is taken by its width alone. Scale clamped to [0.25, 4]; long reach
+// 2..1024, short 2..long. Packed for the shader: long in the low 16 bits, short in the high 16 bits.
+constexpr uint32_t kReachRefWidth = 1176;
+inline uint32_t InjectReach(int key, uint32_t renderW) {
+  const double s = std::clamp(renderW ? static_cast<double>(renderW) / kReachRefWidth : 1.0, 0.25, 4.0);
+  const int longR = std::clamp(static_cast<int>(std::lround(std::clamp(key, 8, 256) * s)), 2, 1024);
+  const int shortR = std::clamp(static_cast<int>(std::lround(8.0 * s)), 2, longR);
+  return static_cast<uint32_t>(longR) | (static_cast<uint32_t>(shortR) << 16);
 }
 // Worker: the passes' new states, then (a pass turned off) the release request. The render thread clears the request
 // and then reads the states, so it must never see the request with the old ones (it would release nothing and the
@@ -1067,6 +1106,9 @@ inline bool Compile() {
   if (!::dmask::g_lmPsReady.load()) {
     if (!one(::dmask::kLmPsSrc, sizeof(::dmask::kLmPsSrc) - 1, "dlss_mask_emitter_ps", ::dmask::g_lmPsBlob, "ps_5_0"))
       return false;
+    // C5: the alpha effects' depth (optional: without it the effects carry no depth, as before).
+    one(::dmask::kFxDepthPsSrc, sizeof(::dmask::kFxDepthPsSrc) - 1, "dlss_mask_fxdepth_ps", ::dmask::g_fxDepthPsBlob,
+        "ps_5_0", nullptr, true);
     ::dmask::g_lmPsReady.store(true, std::memory_order_release);
   }
   g_blobs = true;
@@ -1941,7 +1983,7 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
     prm.flags = InjectFlags(in.sz && !(in.sz->flags & 8u), lightSrv != nullptr, lights, partSrv != nullptr, glassSrv != nullptr);
     prm.zRatio = static_cast<float>(std::clamp(g_zRatio.load(std::memory_order_relaxed), 105, 1000)) / 100.f;
     prm.injRatio = static_cast<float>(std::clamp(ratio, 110, 2000)) / 100.f;
-    prm.reach = static_cast<uint32_t>(std::clamp(g_injReach.load(std::memory_order_relaxed), 8, 256));
+    prm.reach = InjectReach(g_injReach.load(std::memory_order_relaxed), w);
     if (partSrv) {  // the opacity (percent) from which an alpha effect takes its object's motion
       prm.partThr = static_cast<uint32_t>(std::clamp(::dmask::g_pmThr.load(std::memory_order_relaxed), 1, 100));
     }

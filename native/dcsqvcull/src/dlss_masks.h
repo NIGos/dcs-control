@@ -19,8 +19,10 @@ struct LightMask {
                                 // the nearest emitter's own depth there, SV_Position.z as DCS's depth stores it; 0 0 =
                                 // none), held by fixation_depth.h
   void* psrv = nullptr;         // [DLSS] EdgeRepairParticles: the view's transmittance through DCS's alpha effects
-                                // (R8G8_UNORM, 1 = nothing drawn; .x effects attached to an aircraft, .y effects of an
-                                // unknown kind: ClassifyAlphaDraw), held by fixation_depth.h; null when the key is 0
+                                // (R11G11B10_FLOAT, kPartMaskFormat: .x effects attached to an aircraft, .y effects of
+                                // an unknown kind, 1 = nothing drawn: ClassifyAlphaDraw; .z the nearest replayed effect's
+                                // own depth, SV_Position.z x 2^15 as kFxDepthPsSrc writes it, 0 = none), held by
+                                // fixation_depth.h; null when the key is 0
   void* gsrv = nullptr;         // [DLSS] EdgeRepairGlass: the view's transmittance through the cockpit's glass (R8, 1 =
                                 // no glass), held by fixation_depth.h; null when the key is 0
   int64_t qpc = 0;              // cleared at (0 = never)
@@ -66,8 +68,15 @@ inline int PickLightMask(const LightMask* lms, int n, const void* color, uint32_
 //    TEXCOORD0 float4 + TEXCOORD1 float = 36 bytes. The other 2-patch alpha effects: smoke.fx 32, smokeTrail.fx 64,
 //    v55Smoke.fx 60 bytes (turbulancedExhaustTrail.fx is 36 bytes too, but has no HS).
 //  - overwingVapor.fx: premultiplied (ONE / SRC_ALPHA), cluster with PARTICLES_IN_CLUSTER 1 (no HS / DS), a GS, points,
-//    VS input SV_VertexId only (structured buffers, no vertex buffer). steamCatapult.fx has the same shape (carrier
-//    steam: taken as attached; its object is the deck or the launching aircraft). Every other cluster has an HS.
+//    VS input SV_VertexId only (structured buffers, no vertex buffer), and its VS t0 (sbParticles) a structured buffer
+//    of 64-byte ClusterStruct (float4 posRadius, float4 sizeLifeOpacityRnd, float3 clusterLight, float ang, float4
+//    reserved). C1 (review 2026-12-01): the other clusters compiled with PARTICLES_IN_CLUSTER=1 (GPUExplosion.fx,
+//    groundPuff.fx, cloud.fx: clusterCommon.hlsl's ClusterParticleStruct with both float3x3 matrices, 136 bytes; ffx.fx's
+//    ClusterStruct, 84 bytes; the blob table lists their PARTICLES_IN_CLUSTER=1 VS / GS) and every cluster's LOD pass
+//    (techClusterLOD: no HS) have that same shape but another t0 stride: world (smoke, explosions, clouds, dust).
+//    steamCatapult.fx also has 64 bytes (CLUSTER_NO_LOCAL_MATRIX and CLUSTER_NO_WORLD_MATRIX drop both matrices) and
+//    stays inseparable from the vapour by state: carrier steam is taken as attached (its object is the deck or the
+//    launching aircraft; the injection's depth pick keeps it to texels at its own depth).
 //  - Every other ParticleSystem2 alpha effect has a GS (smoke trails, smoke, exhaust, speed smoke, wingtip contrails,
 //    landing / heli dust, gun / CBU smoke, cluster puffs): world-anchored or aged into the world: DCS's motion stays.
 //  - Model materials (the F-4E's FX_Wing_Vapour cards, any transparent part of a model): no GS / HS, and their VS reads
@@ -81,19 +90,62 @@ struct AlphaDrawSig {
   bool inputLayout = false;   // an input layout bound
   int topology = 0;           // D3D11_PRIMITIVE_TOPOLOGY (1 point list, 34 2-control-point patch list)
   uint32_t stride0 = 0;       // the vertex buffer stride at IA slot 0 (0: no buffer)
-  bool vsT0Structured = false;  // the VS's t0 is a structured buffer (a model's sbPositions)
+  bool vsT0Structured = false;  // the VS's t0 is a structured buffer (a model's sbPositions, a cluster's sbParticles)
+  uint32_t vsT0Stride = 0;    // its StructureByteStride (0: no structured buffer at VS t0)
 };
-constexpr int kTopoPointList = 1, kTopoPatch2 = 34;
+constexpr int kTopoPointList = 1, kTopoTriList = 4, kTopoTriStrip = 5, kTopoPatch1 = 33, kTopoPatch2 = 34;
 constexpr uint32_t kLerxStride = 36;
+constexpr uint32_t kOverwingT0Stride = 64;  // overwingVapor.fx's ClusterStruct (sbParticles at VS t0)
 inline int ClassifyAlphaDraw(const AlphaDrawSig& s) {
   if (s.kind == 3 && s.gs && s.hs && s.topology == kTopoPatch2 && s.stride0 == kLerxStride) return kFxAttached;  // LERX
-  if (s.kind == 2 && s.gs && !s.hs && s.topology == kTopoPointList && (!s.inputLayout || s.stride0 == 0))
-    return kFxAttached;  // overwing vapour
+  if (s.kind == 2 && s.gs && !s.hs && s.topology == kTopoPointList && (!s.inputLayout || s.stride0 == 0) &&
+      s.vsT0Stride == kOverwingT0Stride)
+    return kFxAttached;  // overwing vapour (and carrier steam: same struct)
   if (s.gs) return kFxWorld;  // the other ParticleSystem2 effects
   if (!s.hs && s.vsT0Structured) return kFxAttached;  // a model's transparent material (vapour cards)
   return kFxUnknown;
 }
 inline std::atomic<uint64_t> g_pmClass[3] = {};  // alpha-effect draws by AlphaClass (world ones are not replayed)
+
+// Which mask a draw of DCS's transparent passes goes into, by its RT0 blend (fixation_depth.h LightMaskDraw). Values are
+// D3D11_BLEND / D3D11_BLEND_OP (static_assert'ed against d3d11.h there); the keys and the pass are applied by the caller.
+//   1 an emitter: additive (dest ONE: lights, flares, flames, afterburner) or dest SRC1_COLOR (the glass material's
+//     lenses: formation and navigation lights), not the ship wakes (shipTrail.fx: SRC1_COLOR with D3D's default alpha
+//     factors ONE / ZERO: foam);
+//   2 premultiplied alpha (ONE / SRC_ALPHA, op ADD: clusters, vapour), 3 plain alpha (SRC_ALPHA / INV_SRC_ALPHA, op ADD);
+//   5 "over" (ONE / INV_SRC_ALPHA with alpha SRC_ALPHA / INV_SRC_ALPHA, op ADD), C8 (review 2026-12-01): in DCS 2.9.32's
+//     shader tree only missileFlame.fx and cbuExplosion.fx blend so (enableAlphaBlend2; smokeTrail, flareTrail,
+//     speedSmoke and cbuSmoke's needles share the colour factors but have alpha ZERO / INV_SRC_ALPHA: 0). The caller
+//     tells the two apart by shape (IsMissileFlame): a missile's flame is an emitter (kind 1), the CBU's puffs stay out.
+//   0 anything else.
+struct RtBlend {
+  bool enable = false;
+  int src = 0, dst = 0, op = 0, srcA = 0, dstA = 0;
+};
+constexpr int kBlZero = 1, kBlOne = 2, kBlSrcAlpha = 5, kBlInvSrcAlpha = 6, kBlSrc1Color = 16, kOpAdd = 1;
+constexpr int kBkNone = 0, kBkEmitter = 1, kBkPremult = 2, kBkAlpha = 3, kBkOver = 5;
+inline int BlendKindOf(const RtBlend& r) {
+  if (!r.enable) return kBkNone;
+  const bool wake = r.dst == kBlSrc1Color && r.srcA == kBlOne && r.dstA == kBlZero;
+  if (r.dst == kBlOne || (r.dst == kBlSrc1Color && !wake)) return kBkEmitter;
+  if (r.op != kOpAdd) return kBkNone;
+  if (r.src == kBlOne && r.dst == kBlSrcAlpha) return kBkPremult;
+  if (r.src == kBlSrcAlpha && r.dst == kBlInvSrcAlpha) return kBkAlpha;
+  if (r.src == kBlOne && r.dst == kBlInvSrcAlpha && r.srcA == kBlSrcAlpha && r.dstA == kBlInvSrcAlpha) return kBkOver;
+  return kBkNone;
+}
+// A kind-5 draw shaped as missileFlame.fx (C8): VS input SV_VertexId only (no vertex buffer: !inputLayout or stride 0),
+// an HS on 1-control-point patches (InputPatch<VS_OUTPUT, 1>, isoline domain) and a GS. cbuExplosion.fx's HS passes
+// read a vertex buffer (VS_INPUT POSITION0 + TEXCOORD0, 32 bytes) and its glow pass has no HS: not a flame.
+inline bool IsMissileFlame(const AlphaDrawSig& s) {
+  return s.hs && s.gs && s.topology == kTopoPatch1 && (!s.inputLayout || s.stride0 == 0);
+}
+// A full-screen compose (C7): a non-indexed Draw of at most 4 vertices on a triangle topology with neither GS nor HS
+// (DCS's compose quads and triangles). A 2-control-point LERX patch draw or a GS draw of a few vapour points of that
+// count is an effect and is replayed.
+inline bool IsComposeDraw(bool plainDraw, uint32_t count, const AlphaDrawSig& s) {
+  return plainDraw && count <= 4 && !s.gs && !s.hs && (s.topology == kTopoTriList || s.topology == kTopoTriStrip);
+}
 
 // The emitter mask's pixel shader (C4): coverage 1 and the effect's own depth (SV_Position.z, DCS's depth convention:
 // reversed Z, bigger = nearer), blended MAX so the nearest emitter of a pixel stays. Compiled by the worker
@@ -101,6 +153,18 @@ inline std::atomic<uint64_t> g_pmClass[3] = {};  // alpha-effect draws by AlphaC
 inline const char kLmPsSrc[] =
     "float4 main(float4 pos : SV_Position) : SV_Target { return float4(1.0, pos.z, 0.0, 0.0); }\n";
 inline std::vector<uint8_t> g_lmPsBlob;  // written once by the worker before g_lmPsReady
+// C5 (review 2026-12-01): the alpha effects' own depth. A replayed alpha effect (attached or of an unknown kind) is drawn
+// a second time into its view's alpha-effect mask with this shader, blue only, blended MAX (DCS's reversed Z: the
+// nearest effect of the pixel stays). Times 2^15 (as the repair's depth copies): the mask's 10-bit float channel keeps
+// far effects (z ~ 1e-6) as normal values, within 2^-6 relative (|log2| error < 0.03). 0 = no effect drawn there.
+// Compiled by the worker with kLmPsSrc (both before g_lmPsReady; empty when it does not compile: no depth, the
+// injection then treats the effects as before).
+inline const char kFxDepthPsSrc[] =
+    "float4 main(float4 pos : SV_Position) : SV_Target { return float4(0.0, 0.0, pos.z * 32768.0, 0.0); }\n";
+inline std::vector<uint8_t> g_fxDepthPsBlob;
+// The alpha-effect mask's format: 4 bytes a texel (transmittance in red / green, the effect depth in blue; R8G8_UNORM
+// before C5). DXGI_FORMAT_R11G11B10_FLOAT, as a number so this header needs no dxgi include.
+constexpr int kPartMaskFormat = 26;
 inline std::atomic<bool> g_lmPsReady{false};
 inline LightMask g_lm[4];
 inline std::atomic<bool> g_lmOn{false};  // the masks are drawn now (the repair or the injection running, the key on)
@@ -125,6 +189,7 @@ inline SRWLOCK g_lmLock = SRWLOCK_INIT;
 // injection gives them the motion of the object they touch (DCS writes no motion for them: they took the sky's).
 inline std::atomic<int> g_pmThr{0};
 inline std::atomic<uint64_t> g_pmDraws{0};
+inline std::atomic<uint64_t> g_pmDepthDraws{0};  // C5: their depth replays (kFxDepthPsSrc)
 // [DLSS] EdgeRepairGlass (percent, 0 off): the cockpit's glass (canopy, windscreen, HUD combiner: model/glass_material.fx,
 // ONE / SRC1_COLOR in TransparentCockpitPass) writes no motion; DLSS moved its tint with the world outside, and the
 // tint's edges lagged behind the head (a darker shadow). Where the glass's transmittance steps by at least this much

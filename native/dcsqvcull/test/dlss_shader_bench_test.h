@@ -13,7 +13,8 @@
 //      keeps DCS's; particles only (lights off, the alpha-effect mask) inject on the particle pixels only; a particle
 //      away from any object keeps its own; every other texel keeps DCS's vector. An emitter whose own depth (the mask's
 //      .y) lies far behind the nearer object keeps DCS's vector; masks of another frame (frame id) are not used. The
-//      masks are made as fixation_depth.h makes them (fixdepth::EnsureMaskTarget: R16G16_FLOAT, R8G8_UNORM).
+//      masks are made as fixation_depth.h makes them (fixdepth::EnsureMaskTarget: R16G16_FLOAT, R11G11B10_FLOAT). C5: an
+//      effect of an unknown kind takes the nearer object at its own depth (the mask's .z), and without a depth keeps DCS's.
 //   5. The light clamp's emitter gate with the repair alone: an emitter age starts on a lit light only, not on glazing in
 //      the mask (C2); the clamp acts at the light only, also in a frame whose mask was missed (B2), everywhere without it.
 // QV_DLSS_BENCH_ONLY=1: only these.
@@ -457,17 +458,35 @@ struct InjCase {
 };
 // The view's masks as fixation_depth.h makes them (fixdepth::EnsureMaskTarget: render target + SRV, cleared): the
 // emitter mask R16G16_FLOAT (.x coverage, .y the emitter's own depth, reversed Z as DCS stores it), the alpha-effect
-// transmittance R8G8_UNORM (.x attached to an aircraft, .y unknown kind; 1 = nothing). The bench writes their texels.
+// mask R11G11B10_FLOAT (dmask::kPartMaskFormat: .x attached, .y unknown kind transmittance, 1 = nothing; .z the effect's
+// own depth x 2^15, 0 = none). The bench writes their texels.
 struct Masks {
   ID3D11Texture2D *lt = nullptr, *pt = nullptr;
   ID3D11RenderTargetView *lrtv = nullptr, *prtv = nullptr;
   ID3D11ShaderResourceView *lsrv = nullptr, *psrv = nullptr;
   bool Make() {
     return fixdepth::EnsureMaskTarget(g_rig.dev, g_rig.c, lt, lrtv, lsrv, kW, kH, 0.f, DXGI_FORMAT_R16G16_FLOAT) &&
-           fixdepth::EnsureMaskTarget(g_rig.dev, g_rig.c, pt, prtv, psrv, kW, kH, 1.f, DXGI_FORMAT_R8G8_UNORM);
+           fixdepth::EnsureMaskTarget(g_rig.dev, g_rig.c, pt, prtv, psrv, kW, kH, 1.f,
+                                      static_cast<DXGI_FORMAT>(dmask::kPartMaskFormat));
   }
   void Free() { Rel(lsrv), Rel(lrtv), Rel(lt), Rel(psrv), Rel(prtv), Rel(pt); }
 };
+// A non-negative float as an unsigned small float of `mb` mantissa bits and a 5-bit exponent (bias 15): R11 / G11
+// (mb 6), B10 (mb 5). Normal values only (0 below the smallest normal), rounded to nearest.
+uint32_t SmallFloat(float v, int mb) {
+  if (!(v > 0.f)) return 0;
+  uint32_t b;
+  memcpy(&b, &v, 4);
+  int e = static_cast<int>((b >> 23) & 255) - 127 + 15;
+  if (e <= 0) return 0;
+  uint32_t m = (b & 0x7FFFFFu) + (1u << (22 - mb));  // round
+  if (m >> 23) m = 0, ++e;
+  m >>= 23 - mb;
+  return (static_cast<uint32_t>(e) << mb) | m;
+}
+uint32_t PartTexel(float attached, float unknown, float ownZ) {
+  return SmallFloat(attached, 6) | (SmallFloat(unknown, 6) << 11) | (SmallFloat(ownZ * 32768.f, 5) << 22);
+}
 uint16_t Half(float v) {  // float to IEEE half (normal values; enough for the masks' 0..1)
   if (v == 0.f) return 0;
   uint32_t b;
@@ -516,10 +535,10 @@ std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk
 
 void Injection() {
   Frame fr;
-  // The emitter mask (R16G16_FLOAT halves: coverage, the emitter's own depth) and the alpha-effect transmittance
-  // (R8G8_UNORM: attached, unknown kind).
+  // The emitter mask (R16G16_FLOAT halves: coverage, the emitter's own depth) and the alpha-effect mask
+  // (R11G11B10_FLOAT: attached, unknown kind, the effect's own depth).
   std::vector<uint16_t> lightMask(kW * kH * 2, 0), farLight(kW * kH * 2, 0);
-  std::vector<uint8_t> partMask(kW * kH * 2, 255);
+  std::vector<uint32_t> partMask(kW * kH, PartTexel(1.f, 1.f, 0.f)), fxMask(kW * kH, PartTexel(1.f, 1.f, 0.f));
   for (int y = 0; y < kH; ++y)
     for (int x = 0; x < kW; ++x) {
       if (x >= kBoxX0 && x < kBoxX1 && y >= kBoxY0 && y < kBoxY1)
@@ -531,18 +550,24 @@ void Injection() {
   const int em = kEmY * kW + kEmX;
   lightMask[em * 2] = Half(1.f), lightMask[em * 2 + 1] = Half(kObjZ);   // a navigation light on the aircraft
   farLight[em * 2] = Half(1.f), farLight[em * 2 + 1] = Half(0.01f);     // a distant light 50x farther than the aircraft
-  partMask[(kPaY * kW + kPaX) * 2] = 51;      // attached (.x), 80 % opaque
-  partMask[(kLoneY * kW + kLoneX) * 2] = 51;
-  Masks mk, mkFar;
-  if (!mk.Make() || !mkFar.Make()) {
+  partMask[kPaY * kW + kPaX] = PartTexel(0.2f, 1.f, 0.f);  // attached (.x), 80 % opaque, no depth of its own
+  partMask[kLoneY * kW + kLoneX] = PartTexel(0.2f, 1.f, 0.f);
+  // C5: effects of an unknown kind right of the box: one with its own depth at the box's, one without a depth.
+  constexpr int kFxX = kBoxX1 + 1, kFxY = 28, kFxNoZY = 34;
+  fxMask[kFxY * kW + kFxX] = PartTexel(1.f, 0.2f, kObjZ * 0.98f);
+  fxMask[kFxNoZY * kW + kFxX] = PartTexel(1.f, 0.2f, 0.f);
+  Masks mk, mkFar, mkFx;
+  if (!mk.Make() || !mkFar.Make() || !mkFx.Make()) {
     Check(false, "DLSS bench: injection mask textures (fixdepth::EnsureMaskTarget)");
-    mk.Free(), mkFar.Free();
+    mk.Free(), mkFar.Free(), mkFx.Free();
     return;
   }
   g_rig.c->UpdateSubresource(mk.lt, 0, nullptr, lightMask.data(), kW * 4, 0);
-  g_rig.c->UpdateSubresource(mk.pt, 0, nullptr, partMask.data(), kW * 2, 0);
+  g_rig.c->UpdateSubresource(mk.pt, 0, nullptr, partMask.data(), kW * 4, 0);
   g_rig.c->UpdateSubresource(mkFar.lt, 0, nullptr, farLight.data(), kW * 4, 0);
-  g_rig.c->UpdateSubresource(mkFar.pt, 0, nullptr, partMask.data(), kW * 2, 0);
+  g_rig.c->UpdateSubresource(mkFar.pt, 0, nullptr, partMask.data(), kW * 4, 0);
+  g_rig.c->UpdateSubresource(mkFx.lt, 0, nullptr, lightMask.data(), kW * 4, 0);
+  g_rig.c->UpdateSubresource(mkFx.pt, 0, nullptr, fxMask.data(), kW * 4, 0);
   // The texels whose vector differs from DCS's, and whether each took the box's.
   auto diff = [&](const std::vector<float>& mv, std::vector<std::pair<int, int>>* changed) {
     for (int y = 0; y < kH; ++y)
@@ -596,6 +621,14 @@ void Injection() {
     Check(handed && only(ch, {{kEmX, kEmY}, {kPaX, kPaY}}) && isBox(mv, kEmX, kEmY) && isBox(mv, kPaX, kPaY),
           "DLSS bench: lights and particles on: the emitter and the touching particle, nothing else");
   }
+  {  // C5, lights off: an unknown-kind effect with its own depth beside the box takes its motion; one without keeps DCS's.
+    const std::vector<float> mv = RunBefore({false, 25}, fr, mkFx, &handed, &restored);
+    std::vector<std::pair<int, int>> ch;
+    if (!mv.empty()) diff(mv, &ch);
+    printf("  DLSS bench injection effect depth: handed %d, %zu texels changed\n", handed, ch.size());
+    Check(handed && only(ch, {{kFxX, kFxY}}) && isBox(mv, kFxX, kFxY),
+          "DLSS bench C5: an unknown-kind effect with its own depth (R11G11B10 mask .z) takes the box's motion; one without keeps DCS's");
+  }
   {  // Lights off, no alpha-effect or glass mask: nothing to inject, DCS's vectors stay (no copy handed).
     RunBefore({false, 0}, fr, mk, &handed, &restored);
     Check(!handed && restored, "DLSS bench: lights off and no particle / glass mask: DLSS keeps DCS's vectors");
@@ -604,7 +637,7 @@ void Injection() {
     RunBefore({false, 25}, fr, mk, &handed, &restored, true);
     Check(!handed && restored, "DLSS bench: masks registered in another frame (frame id) are not used");
   }
-  mk.Free(), mkFar.Free();
+  mk.Free(), mkFar.Free(), mkFx.Free();
 }
 
 // ---- the light clamp's emitter gate (A3 / B2 / C2, 2026-12-01) ------------------------------------------------------

@@ -219,9 +219,11 @@ void ReleaseOrder() {
 // 2.9.32's ParticleSystem2 / model sources.
 void AlphaClassCheck() {
   using namespace ::dmask;
-  auto sig = [](int kind, bool gs, bool hs, bool il, int topo, uint32_t stride, bool t0s = false) {
+  // t0Stride: the VS t0 structured buffer's StructureByteStride (0: none); t0s alone: a structured t0 of another stride.
+  auto sig = [](int kind, bool gs, bool hs, bool il, int topo, uint32_t stride, bool t0s = false, uint32_t t0Stride = 0) {
     AlphaDrawSig s;
-    s.kind = kind, s.gs = gs, s.hs = hs, s.inputLayout = il, s.topology = topo, s.stride0 = stride, s.vsT0Structured = t0s;
+    s.kind = kind, s.gs = gs, s.hs = hs, s.inputLayout = il, s.topology = topo, s.stride0 = stride;
+    s.vsT0Structured = t0s || t0Stride != 0, s.vsT0Stride = t0Stride ? t0Stride : (t0s ? 128u : 0u);
     return s;
   };
   Check(ClassifyAlphaDraw(sig(3, true, true, true, kTopoPatch2, 36)) == kFxAttached,
@@ -234,9 +236,34 @@ void AlphaClassCheck() {
         "DLSS alpha class: turbulent exhaust trail (36 bytes but no HS) -> world");
   Check(ClassifyAlphaDraw(sig(3, true, true, true, 33, 36)) == kFxWorld,
         "DLSS alpha class: 36-byte vertex with a 1-control-point patch (gun / CBU smoke shape) -> world");
-  Check(ClassifyAlphaDraw(sig(2, true, false, false, kTopoPointList, 0)) == kFxAttached &&
-            ClassifyAlphaDraw(sig(2, true, false, true, kTopoPointList, 0)) == kFxAttached,
-        "DLSS alpha class: overwing vapour (premultiplied, GS, no HS, points, no vertex buffer) -> attached");
+  Check(ClassifyAlphaDraw(sig(2, true, false, false, kTopoPointList, 0, false, 64)) == kFxAttached &&
+            ClassifyAlphaDraw(sig(2, true, false, true, kTopoPointList, 0, false, 64)) == kFxAttached,
+        "DLSS alpha class: overwing vapour (premultiplied, GS, no HS, points, no vertex buffer, VS t0 stride 64) -> attached");
+  // C1 (review 2026-12-01): the same cluster shape with another sbParticles struct (VS t0 StructureByteStride, from
+  // Bazar\shaders\ParticleSystem2: clusterCommon.hlsl ClusterParticleStruct 136 = 16+16+12+4+16+36+36, ffx.fx
+  // ClusterStruct 84 = 16+16+12+4+36, overwingVapor.fx / steamCatapult.fx 64 = 16+16+12+4+16).
+  struct Shape {
+    const char* name;
+    uint32_t t0Stride;
+    int want;
+  };
+  const Shape shapes[] = {
+      {"overwingVapor.fx (PARTICLES_IN_CLUSTER 1, ClusterStruct)", 64, kFxAttached},
+      {"steamCatapult.fx (no matrices: the same 64 bytes)", 64, kFxAttached},
+      {"GPUExplosion.fx (PARTICLES_IN_CLUSTER=1)", 136, kFxWorld},
+      {"groundPuff.fx (PARTICLES_IN_CLUSTER=1)", 136, kFxWorld},
+      {"cloud.fx (PARTICLES_IN_CLUSTER=1)", 136, kFxWorld},
+      {"ffx.fx (PARTICLES_IN_CLUSTER=1, ClusterStruct)", 84, kFxWorld},
+      {"a cluster's techClusterLOD pass (no HS, ClusterParticleStruct)", 136, kFxWorld},
+      {"no structured buffer at VS t0", 0, kFxWorld},
+  };
+  for (const Shape& sh : shapes) {
+    const AlphaDrawSig s = sig(2, true, false, false, kTopoPointList, 0, false, sh.t0Stride);
+    Check(ClassifyAlphaDraw(s) == sh.want,
+          (std::string("DLSS alpha class C1: premultiplied GS points, ") + sh.name + " -> " +
+           (sh.want == kFxAttached ? "attached" : "world"))
+              .c_str());
+  }
   Check(ClassifyAlphaDraw(sig(2, true, false, true, kTopoPointList, 48)) == kFxWorld,
         "DLSS alpha class: wingtip contrail (premultiplied, GS, 48-byte vertex) -> world");
   Check(ClassifyAlphaDraw(sig(2, true, true, false, 33, 0)) == kFxWorld,
@@ -249,6 +276,78 @@ void AlphaClassCheck() {
   Check(ClassifyAlphaDraw(sig(3, false, false, true, 4, 32, false)) == kFxUnknown &&
             ClassifyAlphaDraw(sig(3, false, true, true, kTopoPatch2, 36, true)) == kFxUnknown,
         "DLSS alpha class: no GS and no model buffer, or an HS without GS -> unknown (short reach)");
+}
+
+// C7 / C8 (review 2026-12-01): the blend-kind mapping (dmask::BlendKindOf, from DCS 2.9.32's blend states), the
+// missile-flame shape and the compose filter.
+void BlendKindCheck() {
+  using namespace ::dmask;
+  auto bl = [](int src, int dst, int srcA, int dstA, int op = D3D11_BLEND_OP_ADD, bool en = true) {
+    RtBlend b;
+    b.enable = en, b.src = src, b.dst = dst, b.op = op, b.srcA = srcA, b.dstA = dstA;
+    return b;
+  };
+  const int ONE = D3D11_BLEND_ONE, ZERO = D3D11_BLEND_ZERO, SA = D3D11_BLEND_SRC_ALPHA, ISA = D3D11_BLEND_INV_SRC_ALPHA,
+            S1C = D3D11_BLEND_SRC1_COLOR;
+  struct Row {
+    const char* name;
+    RtBlend b;
+    int want;
+  };
+  const Row rows[] = {
+      {"additiveAlphaBlend (SRC_ALPHA / ONE: lights, afterburner)", bl(SA, ONE, ZERO, ONE), kBkEmitter},
+      {"glass lenses (ONE / SRC1_COLOR, alpha ZERO / INV_SRC_ALPHA)", bl(ONE, S1C, ZERO, ISA), kBkEmitter},
+      {"shipTrail wake (SRC1_COLOR with alpha ONE / ZERO)", bl(ONE, S1C, ONE, ZERO), kBkNone},
+      {"premultAlphaBlendState (ONE / SRC_ALPHA)", bl(ONE, SA, ZERO, SA), kBkPremult},
+      {"enableAlphaBlend (SRC_ALPHA / INV_SRC_ALPHA)", bl(SA, ISA, ZERO, ISA), kBkAlpha},
+      {"missileFlame / cbuExplosion enableAlphaBlend2 (ONE / INV_SRC_ALPHA, alpha SRC_ALPHA / INV)", bl(ONE, ISA, SA, ISA), kBkOver},
+      {"smokeTrail / flareTrail / speedSmoke (ONE / INV_SRC_ALPHA, alpha ZERO / INV)", bl(ONE, ISA, ZERO, ISA), kBkNone},
+      {"premultiplied with op MAX", bl(ONE, SA, ZERO, SA, D3D11_BLEND_OP_MAX), kBkNone},
+      {"blend off", bl(ONE, ONE, ONE, ONE, D3D11_BLEND_OP_ADD, false), kBkNone},
+  };
+  for (const Row& r : rows)
+    Check(BlendKindOf(r.b) == r.want, (std::string("DLSS blend kind: ") + r.name + " -> " + std::to_string(r.want)).c_str());
+  auto sig = [](bool gs, bool hs, bool il, int topo, uint32_t stride) {
+    AlphaDrawSig s;
+    s.kind = kBkOver, s.gs = gs, s.hs = hs, s.inputLayout = il, s.topology = topo, s.stride0 = stride;
+    return s;
+  };
+  Check(IsMissileFlame(sig(true, true, false, kTopoPatch1, 0)) && IsMissileFlame(sig(true, true, true, kTopoPatch1, 0)),
+        "DLSS blend kind C8: missileFlame.fx (SV_VertexId only, HS 1-control-point patches, GS) -> an emitter");
+  Check(!IsMissileFlame(sig(true, true, true, kTopoPatch1, 32)),
+        "DLSS blend kind C8: cbuExplosion.fx puff / sparks (32-byte vertex buffer) -> not a flame");
+  Check(!IsMissileFlame(sig(true, false, true, kTopoPointList, 32)) && !IsMissileFlame(sig(true, false, false, kTopoPointList, 0)),
+        "DLSS blend kind C8: cbuExplosion.fx glow (no HS) -> not a flame");
+  // C7: the compose filter.
+  auto shape = [](bool gs, bool hs, int topo) {
+    AlphaDrawSig s;
+    s.gs = gs, s.hs = hs, s.topology = topo;
+    return s;
+  };
+  Check(IsComposeDraw(true, 3, shape(false, false, kTopoTriList)) && IsComposeDraw(true, 4, shape(false, false, kTopoTriStrip)),
+        "DLSS compose filter C7: a Draw of 3 / 4 vertices on triangles without GS / HS -> compose (left out)");
+  Check(!IsComposeDraw(true, 4, shape(false, true, kTopoPatch2)) && !IsComposeDraw(true, 2, shape(true, true, kTopoPatch2)),
+        "DLSS compose filter C7: a small LERX patch draw (HS, 2-control-point patches) -> replayed");
+  Check(!IsComposeDraw(true, 3, shape(true, false, kTopoPointList)) && !IsComposeDraw(true, 4, shape(true, false, kTopoPointList)),
+        "DLSS compose filter C7: a vapour draw of a few points (GS) -> replayed");
+  Check(!IsComposeDraw(false, 4, shape(false, false, kTopoTriList)) && !IsComposeDraw(true, 6, shape(false, false, kTopoTriList)),
+        "DLSS compose filter C7: an indexed draw, or 6 vertices -> not a compose");
+}
+
+// C6 (review 2026-12-01): the injection reach scales with the view's render width (reference 1176 px).
+void ReachCheck() {
+  auto lo = [](uint32_t r) { return static_cast<int>(r & 0xFFFFu); };
+  auto hi = [](uint32_t r) { return static_cast<int>(r >> 16); };
+  const uint32_t focus = drep::InjectReach(64, 1176), periph = drep::InjectReach(64, 604), big = drep::InjectReach(256, 4000);
+  printf("  DLSS reach: focus 1176 px %d / %d, periphery 604 px %d / %d, 4000 px at 256 %d / %d\n", lo(focus), hi(focus),
+         lo(periph), hi(periph), lo(big), hi(big));
+  Check(lo(focus) == 64 && hi(focus) == 8, "DLSS reach C6: at the reference width (1176 px) the key's 64 and the short 8 hold");
+  Check(lo(periph) == 33 && hi(periph) == 4, "DLSS reach C6: the periphery (604 px) reaches 33 / 4 render px (the same width-scaled angle)");
+  Check(lo(big) == 871 && hi(big) == 27, "DLSS reach C6: a 4000 px view scales up (x 3.4)");
+  Check(lo(drep::InjectReach(8, 100)) == 2 && hi(drep::InjectReach(8, 100)) == 2,
+        "DLSS reach C6: a tiny view clamps to a quarter, at least 2 px");
+  Check(lo(drep::InjectReach(1000, 1176)) == 256 && lo(drep::InjectReach(1, 1176)) == 8 && hi(drep::InjectReach(64, 0)) == 8,
+        "DLSS reach C6: the key stays clamped to 8..256; an unknown width (0) is the reference");
 }
 
 // FindLightMask's freshness: this frame's mask only (frame id), 100 ms as the stopped-counter guard.
@@ -288,11 +387,16 @@ namespace injwarp {
 constexpr UINT kW = 64, kH = 16;
 struct Scene {
   std::vector<float> z, mv, light, part, glass, col;
-  Scene() : z(kW * kH, 1e-4f), mv(kW * kH * 2), light(kW * kH * 2, 0.f), part(kW * kH * 2, 1.f), glass(kW * kH, 1.f), col(kW * kH * 4, 0.1f) {
+  // part: 4 floats a texel, as the alpha-effect mask reads (.x attached, .y unknown kind transmittance; .z the effect's
+  // own depth x 2^15, 0 = none).
+  Scene() : z(kW * kH, 1e-4f), mv(kW * kH * 2), light(kW * kH * 2, 0.f), part(kW * kH * 4, 1.f), glass(kW * kH, 1.f), col(kW * kH * 4, 0.1f) {
     for (UINT i = 0; i < kW * kH; ++i) mv[2 * i] = 0.5f, mv[2 * i + 1] = 0.f;  // camera-only background motion
+    for (UINT i = 0; i < kW * kH; ++i) part[4 * i + 2] = part[4 * i + 3] = 0.f;
   }
   UINT I(UINT x, UINT y) const { return y * kW + x; }
   void Obj(UINT x, UINT y, float zz, float mx, float my) { z[I(x, y)] = zz, mv[2 * I(x, y)] = mx, mv[2 * I(x, y) + 1] = my; }
+  // An alpha effect at (x, y): ch 0 attached, 1 unknown kind; its transmittance and own depth (reversed Z, 0 = none).
+  void Fx(UINT x, UINT y, int ch, float t, float ownZ) { part[4 * I(x, y) + ch] = t, part[4 * I(x, y) + 2] = ownZ * 32768.f; }
 };
 template <class T>
 void Rel(T*& p) {
@@ -354,17 +458,17 @@ bool Make(Rig& r) {
   return SUCCEEDED(r.dev->CreateTexture2D(&td, nullptr, &r.rb));
 }
 // The injected motion of the scene (flags as Before sets them with every mask), out[2 * (y * kW + x)].
-std::vector<float> Run(Rig& r, const Scene& sc) {
+std::vector<float> Run(Rig& r, const Scene& sc, uint32_t reach = drep::InjectReach(64, drep::kReachRefWidth)) {
   drep::Params p{};
   p.size[0] = kW, p.size[1] = kH;
   p.flags = drep::InjectFlags(false, true, true, true, true);
-  p.zRatio = 1.5f, p.injRatio = 3.f, p.reach = 64, p.partThr = 25, p.glassThr = 10;
+  p.zRatio = 1.5f, p.injRatio = 3.f, p.reach = reach, p.partThr = 25, p.glassThr = 10;
   r.ctx->UpdateSubresource(r.cb, 0, nullptr, &p, 0, 0);
   ID3D11ShaderResourceView* s[6] = {Tex(r.dev, DXGI_FORMAT_R32G32B32A32_FLOAT, sc.col.data(), 4),
                                     Tex(r.dev, DXGI_FORMAT_R32_FLOAT, sc.z.data(), 1),
                                     Tex(r.dev, DXGI_FORMAT_R32G32_FLOAT, sc.mv.data(), 2),
                                     Tex(r.dev, DXGI_FORMAT_R32G32_FLOAT, sc.light.data(), 2),
-                                    Tex(r.dev, DXGI_FORMAT_R32G32_FLOAT, sc.part.data(), 2),
+                                    Tex(r.dev, DXGI_FORMAT_R32G32B32A32_FLOAT, sc.part.data(), 4),
                                     Tex(r.dev, DXGI_FORMAT_R32_FLOAT, sc.glass.data(), 1)};
   r.ctx->CSSetShader(r.cs, nullptr, 0);
   r.ctx->CSSetConstantBuffers(0, 1, &r.cb);
@@ -396,6 +500,9 @@ void InjectWarp() {
     Check(Compile(::dmask::kLmPsSrc, sizeof(::dmask::kLmPsSrc) - 1, "ps_5_0", &code),
           "DLSS masks: the emitter mask's PS compiles from HLSL (ps_5_0)");
     Rel(code);
+    Check(Compile(::dmask::kFxDepthPsSrc, sizeof(::dmask::kFxDepthPsSrc) - 1, "ps_5_0", &code),
+          "DLSS masks C5: the alpha effects' depth PS compiles from HLSL (ps_5_0)");
+    Rel(code);
   }
   Rig r;
   if (!Make(r)) {
@@ -424,17 +531,64 @@ void InjectWarp() {
   {  // C2: vapour over the sky, its aircraft 16 px along the mask.
     Scene sc;
     const UINT p = 20;
-    for (UINT x = p; x < p + 16; ++x) sc.part[2 * sc.I(x, y)] = 0.5f;  // attached, 50 % opaque
+    for (UINT x = p; x < p + 16; ++x) sc.Fx(x, y, 0, 0.5f, 0.f);  // attached, 50 % opaque, no depth (a 2-channel mask)
     sc.Obj(p + 16, y, 0.01f, 3.f, 1.f);
     std::vector<float> o = Run(r, sc);
     Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C2: an attached effect reaches its aircraft 16 px along the mask");
-    for (UINT x = p; x < p + 16; ++x) sc.part[2 * sc.I(x, y)] = 1.f, sc.part[2 * sc.I(x, y) + 1] = 0.5f;  // unknown kind
+    for (UINT x = p; x < p + 16; ++x) sc.Fx(x, y, 0, 1.f, 0.f), sc.Fx(x, y, 1, 0.5f, 0.0105f);  // unknown kind, own depth
     o = Run(r, sc);
-    Check(Is(o, p, y, 0.5f, 0.f) && Is(o, p + 12, y, 3.f, 1.f),
-          "DLSS injection C2: an effect of an unknown kind reaches 8 px only (keeps DCS's motion 16 px away, takes it 4 px away)");
-    for (UINT x = p; x < p + 16; ++x) sc.part[2 * sc.I(x, y) + 1] = 1.f;  // a world effect: not in the mask
+    Check(Is(o, p, y, 0.5f, 0.f) && Is(o, p + 8, y, 3.f, 1.f) && Is(o, p + 12, y, 3.f, 1.f),
+          "DLSS injection C2: an effect of an unknown kind reaches 8 px only (keeps DCS's motion 16 px away, takes it 8 and 4 px away)");
+    // C6: at the periphery's width (604 px) the short reach is 4 px: 8 px away keeps DCS's motion, 4 px away takes it.
+    o = Run(r, sc, drep::InjectReach(64, 604));
+    Check(Is(o, p + 8, y, 0.5f, 0.f) && Is(o, p + 12, y, 3.f, 1.f),
+          "DLSS injection C6: at the periphery's width the unknown kind's reach is 4 px (8 px away stays, 4 px away takes it)");
+    for (UINT x = p; x < p + 16; ++x) sc.Fx(x, y, 1, 0.5f, 0.f);  // C5: unknown kind without its own depth
+    o = Run(r, sc);
+    Check(Is(o, p + 12, y, 0.5f, 0.f) && Is(o, p + 15, y, 0.5f, 0.f),
+          "DLSS injection C5: an effect of an unknown kind without its own depth keeps DCS's motion");
+    for (UINT x = p; x < p + 16; ++x) sc.Fx(x, y, 1, 1.f, 0.f);  // a world effect: not in the mask
     o = Run(r, sc);
     Check(Is(o, p + 12, y, 0.5f, 0.f), "DLSS injection C2: a world-anchored effect (not replayed) keeps DCS's motion");
+  }
+  {  // C5: alpha effects carry their own depth: a canopy strut (z 0.5) right beside vapour at z 0.01, its aircraft 8 px on.
+    Scene sc;
+    const UINT p = 20;
+    sc.Obj(p - 1, y, 0.5f, 9.f, 9.f);
+    for (UINT x = p; x < p + 8; ++x) sc.Fx(x, y, 0, 0.5f, 0.01f);
+    sc.Obj(p + 8, y, 0.0101f, 3.f, 1.f);
+    std::vector<float> o = Run(r, sc);
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C5: attached vapour with its depth takes its aircraft's motion, not the strut's beside it");
+    for (UINT x = p; x < p + 8; ++x) sc.Fx(x, y, 0, 0.5f, 0.f);
+    o = Run(r, sc);
+    Check(Is(o, p, y, 9.f, 9.f), "DLSS injection C5: the same vapour without a depth takes the first nearer texel (as before)");
+    // An effect of an unknown kind (smoke at z 0.01) beside the cockpit frame only (z 0.5, 50x nearer): DCS's motion.
+    Scene sk;
+    sk.Obj(p + 1, y, 0.5f, 9.f, 9.f);
+    sk.Fx(p, y, 1, 0.5f, 0.01f);
+    o = Run(r, sk);
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C5: smoke of an unknown kind never takes the cockpit frame beside it");
+    sk.Obj(p + 1, y, 0.0111f, 3.f, 1.f);  // an aircraft at the smoke's depth instead (x 1.11)
+    o = Run(r, sk);
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C5: an effect of an unknown kind takes an object at its own depth");
+  }
+  {  // C4: a taxi light near the ground: the ground behind it at z 0.009, the light at 0.01, its aircraft at 0.0101
+    // (1.12x nearer than the ground: below EdgeRepairDepthRatio's 1.5x).
+    Scene sc;
+    for (float& zz : sc.z) zz = 0.009f;
+    const UINT p = 20;
+    sc.col[4 * sc.I(p, y)] = sc.col[4 * sc.I(p, y) + 1] = sc.col[4 * sc.I(p, y) + 2] = 10.f;
+    sc.light[2 * sc.I(p, y)] = 1.f, sc.light[2 * sc.I(p, y) + 1] = 0.01f;
+    sc.Obj(p + 2, y, 0.0101f, 3.f, 1.f);
+    sc.Obj(p - 2, y, 0.0092f, 0.7f, 0.f);  // ground slightly nearer (1.02x): not an object
+    std::vector<float> o = Run(r, sc);
+    Check(Is(o, p, y, 3.f, 1.f), "DLSS injection C4: a light near the ground takes its aircraft's motion (log2 window + 1.05x)");
+    sc.light[2 * sc.I(p, y) + 1] = 0.f;  // no emitter depth: the 1.5x rule alone, as before
+    o = Run(r, sc);
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: without the light's depth only the 1.5x rule (DCS's motion here)");
+    sc.light[2 * sc.I(p, y) + 1] = 0.02f;  // the light 2x nearer than the aircraft: outside the 0.5 window, below 1.5x
+    o = Run(r, sc);
+    Check(Is(o, p, y, 0.5f, 0.f), "DLSS injection C4: a neighbour outside the log2 0.5 window and not 1.5x nearer is refused");
   }
   {  // C3: the canopy frame at x <= 17 (z 0.5, not glass); glass from x 18 on; a formation aircraft through it at x 21.
     Scene sc;
@@ -461,6 +615,8 @@ void Run() {
   InjectFlagsCheck();
   ReleaseOrder();
   AlphaClassCheck();
+  BlendKindCheck();
+  ReachCheck();
   MaskFreshCheck();
   InjectWarp();
 }
