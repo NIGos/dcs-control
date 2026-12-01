@@ -36,6 +36,24 @@ inline std::atomic<uint64_t> g_frame{0};
 inline bool MaskFresh(uint64_t maskFrame, uint64_t curFrame, int64_t maskQpc, int64_t nowQpc, int64_t freq) {
   return maskFrame == curFrame && maskQpc != 0 && nowQpc - maskQpc >= 0 && nowQpc - maskQpc < freq / 10;
 }
+// The mask of the view DLSS evaluates (dlss_repair.h FindLightMask): this frame's masks drawn into DLSS's Color input,
+// large enough for its subrect, the nearest viewport origin. B4 (2026-12-01): two views sharing one target at the same
+// origin (the second overwrites the first's colour there, so DCS evaluates the first before the second draws): the mask
+// cleared last, the view whose colour the target holds now. -1: none.
+inline int PickLightMask(const LightMask* lms, int n, const void* color, uint32_t bx, uint32_t by, uint32_t w, uint32_t hh,
+                         uint64_t curFrame, int64_t nowQpc, int64_t freq) {
+  int best = -1;
+  int64_t bestD = INT64_MAX;
+  for (int i = 0; i < n; ++i) {
+    const LightMask& lm = lms[i];
+    if (!lm.srv || lm.color != color || !MaskFresh(lm.frame, curFrame, lm.qpc, nowQpc, freq) || lm.w < bx + w || lm.h < by + hh)
+      continue;
+    const int64_t dx = static_cast<int64_t>(bx) - lm.vx, dy = static_cast<int64_t>(by) - lm.vy;
+    const int64_t d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+    if (d < bestD || (d == bestD && lm.qpc > lms[best].qpc)) bestD = d, best = i;
+  }
+  return best;
+}
 
 // [DLSS] EdgeRepairParticles: which motion an alpha-blended effect draw should take (C2, 2026-12-01). DCS writes no
 // motion for any of them (camera-only from the G-buffer clear or the object behind). World-anchored smoke, exhaust and
@@ -85,11 +103,16 @@ inline const char kLmPsSrc[] =
 inline std::vector<uint8_t> g_lmPsBlob;  // written once by the worker before g_lmPsReady
 inline std::atomic<bool> g_lmPsReady{false};
 inline LightMask g_lm[4];
-inline std::atomic<bool> g_lmOn{false};  // the masks are drawn now (the injection running, the key on)
+inline std::atomic<bool> g_lmOn{false};  // the masks are drawn now (the repair or the injection running, the key on)
 inline std::atomic<bool> g_lmCfg{false};  // the masks are configured (the same without the faults): fixation depth installs for it
-// [DLSS] EdgeRepairLightMotion: lights and afterburner flames take their object's motion. Off, the emitter draws are not
-// drawn again into the mask (it stays clear and only anchors its view's alpha-effect and glass masks).
+// [DLSS] EdgeRepairLightMotion: lights and afterburner flames take their object's motion (the injection's flag 256 off).
 inline std::atomic<bool> g_lightOn{true};
+// The emitter mask's two users, apart (A3 / B2, 2026-12-01; dlss_views.h DecideRepair): the emitter draws (kind 1) are
+// drawn again whenever the repair (the light clamp's emitter-age gate) or the lights' injection runs; off for both, the
+// mask stays clear and only anchors its view's alpha-effect and glass masks. Those two (kinds 2-4) are drawn only while
+// the injection runs (g_fxOn); a part turned off has its mask released at a pass boundary (fixation_depth.h, B5).
+inline std::atomic<bool> g_emOn{false};
+inline std::atomic<bool> g_fxOn{false};
 // A latched injection fault with the masks still configured (dlss_views.h Tick): fixation depth stays
 // installed, its mask textures are released on the render thread at the next boundary outside a mask pass
 // (fixation_depth.h OnBoundaryBody), recreated lazily if the masks come back.
@@ -102,11 +125,17 @@ inline SRWLOCK g_lmLock = SRWLOCK_INIT;
 // injection gives them the motion of the object they touch (DCS writes no motion for them: they took the sky's).
 inline std::atomic<int> g_pmThr{0};
 inline std::atomic<uint64_t> g_pmDraws{0};
-// [DLSS] EdgeRepairGlass (percent, 0 off): the cockpit's glass (canopy, windscreen, HUD combiner, rain on the canopy:
-// model/glass_material.fx, ONE / SRC1_COLOR in TransparentCockpitPass) writes no motion; DLSS moved its tint with the
-// world outside, and the tint's edges lagged behind the head (a darker shadow). Where the glass's transmittance steps
-// by at least this much within 2 render px, the injection gives the pixel the cockpit's motion.
+// [DLSS] EdgeRepairGlass (percent, 0 off): the cockpit's glass (canopy, windscreen, HUD combiner: model/glass_material.fx,
+// ONE / SRC1_COLOR in TransparentCockpitPass) writes no motion; DLSS moved its tint with the world outside, and the
+// tint's edges lagged behind the head (a darker shadow). Where the glass's transmittance steps by at least this much
+// within 2 render px, the injection gives the pixel the cockpit's motion.
+// Not covered (C3, 2026-12-01): rain drops, ice and fog on the canopy. DCS draws those passes with blending off (they
+// write the glass's colour directly, no dual-source transmittance), so no replay records them and their pixels keep
+// DCS's motion (the world's) as without the key.
 inline std::atomic<int> g_glThr{0};
+// The alpha-effect / glass masks are drawn and cleared (B5): the injection runs and the part's key is on.
+inline bool PartMasksOn() { return g_fxOn.load(std::memory_order_relaxed) && g_pmThr.load(std::memory_order_relaxed) > 0; }
+inline bool GlassMasksOn() { return g_fxOn.load(std::memory_order_relaxed) && g_glThr.load(std::memory_order_relaxed) > 0; }
 inline std::atomic<uint64_t> g_gmDraws{0};
 inline std::atomic<uint64_t> g_lmDraws{0}, g_lmFrames{0};  // emitter-mask draws and frames (fixation_depth.h), for the 30 s line
 // [DLSS] Instrument (dlss_views.h Tick): the masks' CPU cost on the render thread is timed (fixation_depth.h, QPC):

@@ -5269,6 +5269,8 @@ void LightCostAdd(int64_t t0, bool replay) {
   (replay ? r.replayTicks : r.seenTicks).fetch_add(static_cast<uint64_t>(q.QuadPart - t0), std::memory_order_relaxed);
 }
 uint64_t g_lmFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+uint64_t g_lmSizeFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};  // B3: the frame whose replays set the view's mask size
+bool g_lmSizeLogged = false;
 ID3D11Texture2D* g_lmTex[4] = {};
 ID3D11RenderTargetView* g_lmRtv[4] = {};
 ID3D11ShaderResourceView* g_lmSrv[4] = {};
@@ -5301,6 +5303,33 @@ void LightMaskRelease() {
   if (g_lmPs) g_lmPs->Release(), g_lmPs = nullptr;
   if (g_lmBlend) g_lmBlend->Release(), g_lmBlend = nullptr;
 }
+// B5 (2026-12-01): [DLSS] EdgeRepairParticles / EdgeRepairGlass turned 0 (or the injection stopped, dmask::g_fxOn): the
+// part's masks are no longer drawn nor cleared (LightMaskBoundary) and go here, at a pass boundary outside a mask pass,
+// under the registry's exclusive lock (no evaluation holds their views unreferenced). Recreated at the part's next draw.
+void LightPartMasksDrop() {
+  if (g_lmPass || g_lmArmOwn) return;
+  const bool pmDrop = (g_pmTex[0] || g_pmTex[1] || g_pmTex[2] || g_pmTex[3]) && !::dmask::PartMasksOn();
+  const bool gmDrop = (g_gmTex[0] || g_gmTex[1] || g_gmTex[2] || g_gmTex[3]) && !::dmask::GlassMasksOn();
+  if (!pmDrop && !gmDrop) return;
+  AcquireSRWLockExclusive(&::dmask::g_lmLock);
+  for (int v = 0; v < 4; ++v) {
+    if (pmDrop) {
+      ::dmask::g_lm[v].psrv = nullptr;
+      if (g_pmSrv[v]) g_pmSrv[v]->Release(), g_pmSrv[v] = nullptr;
+      if (g_pmRtv[v]) g_pmRtv[v]->Release(), g_pmRtv[v] = nullptr;
+      if (g_pmTex[v]) g_pmTex[v]->Release(), g_pmTex[v] = nullptr;
+    }
+    if (gmDrop) {
+      ::dmask::g_lm[v].gsrv = nullptr;
+      if (g_gmSrv[v]) g_gmSrv[v]->Release(), g_gmSrv[v] = nullptr;
+      if (g_gmRtv[v]) g_gmRtv[v]->Release(), g_gmRtv[v] = nullptr;
+      if (g_gmTex[v]) g_gmTex[v]->Release(), g_gmTex[v] = nullptr;
+    }
+  }
+  ReleaseSRWLockExclusive(&::dmask::g_lmLock);
+  Log("dlss repair: %s%s%s mask textures released (the part is off)", pmDrop ? "vapour and smoke" : "",
+      pmDrop && gmDrop ? " and " : "", gmDrop ? "cockpit glass" : "");
+}
 void LightMaskBoundary(void* pass, bool begin, int k) {
   State& s = g_s;
   if (k != plod::kOther) return;
@@ -5308,7 +5337,7 @@ void LightMaskBoundary(void* pass, bool begin, int k) {
   PassName(pass, n, sizeof(n));
   const bool cockpit = strcmp(n, "TransparentCockpitPass") == 0;
   const bool transparent = strcmp(n, "TransparentPass") == 0 || strcmp(n, "TransparentDecalPass") == 0 ||
-                           (cockpit && (::dmask::g_glThr.load(std::memory_order_relaxed) > 0 || g_lmPass));
+                           (cockpit && (::dmask::GlassMasksOn() || g_lmPass));
   if (!transparent) return;
   LightTargetDrop();  // the replays' cached target lives within one pass
   if (begin) g_lmDecal = strcmp(n, "TransparentDecalPass") == 0, g_lmCockpit = cockpit;
@@ -5324,11 +5353,11 @@ void LightMaskBoundary(void* pass, bool begin, int k) {
   if (v < 0 || v > 3 || !s.ctx || g_lmBroken || !::dmask::g_lmOn.load(std::memory_order_relaxed)) return;
   if (g_lmFrame[v] != s.frame) {  // the view's first transparent pass of this frame: its mask starts empty
     g_lmFrame[v] = s.frame;
-    if (g_pmRtv[v]) {
+    if (g_pmRtv[v] && ::dmask::PartMasksOn()) {  // B5: a part turned off is not cleared (released at a boundary)
       const float one[4] = {1.f, 1.f, 1.f, 1.f};
       s.ctx->ClearRenderTargetView(g_pmRtv[v], one);
     }
-    if (g_gmRtv[v]) {
+    if (g_gmRtv[v] && ::dmask::GlassMasksOn()) {
       const float one[4] = {1.f, 1.f, 1.f, 1.f};
       s.ctx->ClearRenderTargetView(g_gmRtv[v], one);
     }
@@ -5421,7 +5450,7 @@ void LightMaskDraw(int kind, UINT count) {
   const D3D11_RENDER_TARGET_BLEND_DESC& r = d.RenderTarget[0];
   if (g_lmCockpit) {  // TransparentCockpitPass: only the glass (glass_material.fx's enableGlassAlphaBlend)
     if (r.BlendEnable && r.SrcBlend == D3D11_BLEND_ONE && r.DestBlend == D3D11_BLEND_SRC1_COLOR &&
-        r.DestBlendAlpha == D3D11_BLEND_INV_SRC_ALPHA && ::dmask::g_glThr.load(std::memory_order_relaxed) > 0)
+        r.DestBlendAlpha == D3D11_BLEND_INV_SRC_ALPHA && ::dmask::GlassMasksOn())
       g_lmKind = 4;
     g_lmReplay = g_lmKind != 0;
     return;
@@ -5430,8 +5459,8 @@ void LightMaskDraw(int kind, UINT count) {
   // (ParticleSystem2/shipTrail.fx) share that colour blend with D3D's default alpha factors (ONE / ZERO): foam, left out.
   const bool wake = r.DestBlend == D3D11_BLEND_SRC1_COLOR && r.SrcBlendAlpha == D3D11_BLEND_ONE && r.DestBlendAlpha == D3D11_BLEND_ZERO;
   if (r.BlendEnable && (r.DestBlend == D3D11_BLEND_ONE || (r.DestBlend == D3D11_BLEND_SRC1_COLOR && !wake)))
-    g_lmKind = ::dmask::g_lightOn.load(std::memory_order_relaxed) ? 1 : 0;  // [DLSS] EdgeRepairLightMotion off: not drawn
-  else if (r.BlendEnable && r.BlendOp == D3D11_BLEND_OP_ADD && !g_lmDecal && ::dmask::g_pmThr.load(std::memory_order_relaxed) > 0 &&
+    g_lmKind = ::dmask::g_emOn.load(std::memory_order_relaxed) ? 1 : 0;  // neither the repair nor the lights: not drawn
+  else if (r.BlendEnable && r.BlendOp == D3D11_BLEND_OP_ADD && !g_lmDecal && ::dmask::PartMasksOn() &&
            !(kind == fdexport::kDkDraw && count <= 4)) {
     if (r.SrcBlend == D3D11_BLEND_ONE && r.DestBlend == D3D11_BLEND_SRC_ALPHA) g_lmKind = 2;
     else if (r.SrcBlend == D3D11_BLEND_SRC_ALPHA && r.DestBlend == D3D11_BLEND_INV_SRC_ALPHA) g_lmKind = 3;
@@ -5520,8 +5549,20 @@ bool LightReplayBegin() {
     if (!g_lmBlend && FAILED(s.dev->CreateBlendState(&bd, &g_lmBlend))) g_lmBroken = true;
     ok = !g_lmBroken;
   }
+  // B3 (2026-12-01): a view's replays of one frame go into targets of one size, the first one's. A replay into a target
+  // of another size in the same frame (a half-size effects buffer, should DCS draw one) is skipped, not given new mask
+  // textures (the three would be recreated, and the view's earlier replays of the frame lost, at each switch).
+  if (ok && g_lmTex[v] && g_lmSizeFrame[v] == s.frame && (::dmask::g_lm[v].w != td.Width || ::dmask::g_lm[v].h != td.Height)) {
+    if (!g_lmSizeLogged) {
+      g_lmSizeLogged = true;
+      Log("dlss repair: mask replays of view %d skipped into a %ux%u target (the frame's masks are %ux%u; once)", v, td.Width,
+          td.Height, ::dmask::g_lm[v].w, ::dmask::g_lm[v].h);
+    }
+    ok = false;
+  }
   if (ok) {
     ::dmask::LightMask& lm = ::dmask::g_lm[v];
+    g_lmSizeFrame[v] = s.frame;
     if (!g_lmTex[v] || lm.w != td.Width || lm.h != td.Height) {
       lm.srv = lm.psrv = lm.gsrv = nullptr;  // the alpha / glass masks follow at their next draw, at the new size
       lm.qpc = 0;
@@ -7087,6 +7128,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
     ::dmask::g_lmReleaseReq.store(false, std::memory_order_release);
     Log("dlss repair: mask textures released (the injection is off for this session)");
   }
+  LightPartMasksDrop();  // B5: an alpha-effect / glass mask whose part is off (cheap: four pointer tests each)
   if (g_traceLeft.load(std::memory_order_relaxed) > 0 && depth <= 1) TraceStep(pass, begin, depth);
   if (depth == 0 && ckipd::Active()) ckipd::Poll();  // BoostOut / GazeOut records
   OnBoundaryInner(pass, begin);

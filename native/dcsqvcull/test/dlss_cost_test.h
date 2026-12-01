@@ -241,7 +241,7 @@ void Warp() {
     drep::Params prm{};
     prm.size[0] = w, prm.size[1] = h, prm.mvBase[0] = mx, prm.mvBase[1] = my, prm.mvScale[0] = 1.f, prm.mvScale[1] = 1.f;
     const bool lit = frame >= 3;  // the emitter mask (flag 32: the emitter ages, the gated light clamp)
-    prm.flags = drep::AfterFlags(frame >= 2, 1, lit, false);
+    prm.flags = drep::AfterFlags(frame >= 2, 1, lit, lit, false);
     prm.frames = 6, prm.flatFrames = 24;
     prm.ratio[0] = static_cast<float>(w) / outW, prm.ratio[1] = static_cast<float>(h) / outH;
     prm.jitter[0] = 0.31f - 0.07f * frame, prm.jitter[1] = -0.23f + 0.05f * frame;
@@ -252,7 +252,7 @@ void Warp() {
     if (SUCCEEDED(c->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) memcpy(m.pData, &prm, sizeof(prm)), c->Unmap(cb, 0);
     const UINT zero[4] = {};
     c->ClearUnorderedAccessViewUint(cutU[nx], zero);
-    run(age, {tD.srv, dz[pv].srv, ages[pv].srv, tMv.srv, lit ? light.srv : nullptr, cutS[pv]}, {ages[nx].uav, cutU[nx], dz[nx].uav, tiles.uav},
+    run(age, {tD.srv, dz[pv].srv, ages[pv].srv, tMv.srv, lit ? light.srv : nullptr, cutS[pv], tC.srv}, {ages[nx].uav, cutU[nx], dz[nx].uav, tiles.uav},
         drep::TileCount(w), drep::TileCount(h));
     if (frame > 0) {  // (the first frame only seeds the depth, as After without history)
       const D3D11_BOX box = {static_cast<UINT>(ox), static_cast<UINT>(oy), 0, ox + outW, oy + outH, 1};

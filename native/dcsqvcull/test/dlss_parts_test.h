@@ -1,4 +1,4 @@
-// The DLSS parts on their own (src\dlss_views.h DecideRepair, src\dlss_repair.h AfterWantsLightMask / AfterFlags /
+// The DLSS parts on their own (src\dlss_views.h DecideRepair, src\dlss_repair.h AfterMaskExpected / AfterFlags /
 // InjectFlags / SetPassStates): the repair after DLSS ([DLSS] EdgeRepair), the injection before it
 // (EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass) and their fault latches decide independently. No GPU:
 // the decision Tick uses, the passes' flags and the worker's state / release-request order.
@@ -24,18 +24,26 @@ RepairDecision Decide(const RepairConfig& rc, bool repairDead = false, bool injD
 void Decisions() {
   {
     const RepairDecision d = Decide(Cfg(0, 0, 25));
-    Check(d.injOn && d.injNow && !d.repairOn && !d.repairNow && !d.lightsOn && d.lmCfg && d.lmWanted && d.parts == 4,
-          "DLSS parts: EdgeRepair=0 LightMotion=0 Particles=25 -> injection on, repair off, lights off, masks wanted");
+    Check(d.injOn && d.injNow && !d.repairOn && !d.repairNow && !d.lightsOn && d.lmCfg && d.lmWanted && d.parts == 4 &&
+              !d.emWanted && d.fxWanted,
+          "DLSS parts: EdgeRepair=0 LightMotion=0 Particles=25 -> injection on, repair off, lights off, masks wanted "
+          "(no emitter coverage)");
   }
   {
     const RepairDecision d = Decide(Cfg(0, 0, 0, 10));
-    Check(d.injOn && d.injNow && !d.repairOn && !d.repairNow && !d.lightsOn && d.lmCfg && d.lmWanted && d.parts == 8,
+    Check(d.injOn && d.injNow && !d.repairOn && !d.repairNow && !d.lightsOn && d.lmCfg && d.lmWanted && d.parts == 8 &&
+              !d.emWanted && d.fxWanted,
           "DLSS parts: EdgeRepair=0 LightMotion=0 Glass=10 -> injection on, repair off, lights off, masks wanted");
   }
-  {
+  {  // A3: the repair alone draws the emitter coverage (its clamp gate), no alpha-effect / glass masks.
     const RepairDecision d = Decide(Cfg(1, 0));
-    Check(d.repairOn && d.repairNow && !d.injOn && !d.injNow && !d.lightsOn && !d.lmCfg && !d.lmWanted && d.parts == 1,
-          "DLSS parts: EdgeRepair=1 LightMotion=0 Particles=0 Glass=0 -> repair on, injection off, masks not configured");
+    Check(d.repairOn && d.repairNow && !d.injOn && !d.injNow && !d.lightsOn && d.lmCfg && d.lmWanted && d.emWanted &&
+              !d.fxWanted && d.parts == 1,
+          "DLSS parts: EdgeRepair=1 LightMotion=0 Particles=0 Glass=0 -> repair on, injection off, emitter coverage drawn "
+          "for the clamp gate");
+    const RepairDecision l = Decide(Cfg(0, 1));
+    Check(l.emWanted && l.lmWanted && !l.repairNow,
+          "DLSS parts: EdgeRepair=0 LightMotion=1 -> emitter coverage for the lights (no repair)");
   }
   {
     const RepairDecision d = Decide(Cfg(0, 1));
@@ -61,8 +69,12 @@ void Decisions() {
   }
   {
     const RepairDecision d = Decide(Cfg(1, 1, 25, 10), false, true);
-    Check(d.injOn && !d.injNow && d.repairNow && !d.lmWanted && d.lmCfg && d.parts == 1,
-          "DLSS parts: injection fault (g_injDead) -> injection and masks drawn off, repair unaffected, masks still configured");
+    Check(d.injOn && !d.injNow && d.repairNow && d.lmWanted && d.emWanted && !d.fxWanted && d.lmCfg && d.parts == 1,
+          "DLSS parts: injection fault (g_injDead) -> injection and its alpha-effect / glass masks off, repair and its emitter "
+          "coverage unaffected");
+    const RepairDecision o = Decide(Cfg(0, 1, 25, 10), false, true);
+    Check(!o.lmWanted && !o.emWanted && !o.fxWanted && o.lmCfg && o.parts == 0,
+          "DLSS parts: injection fault without the repair -> no mask drawn (masks still configured)");
   }
   {
     const RepairDecision d = DecideRepair(Cfg(1, 1, 25, 10), true, true, false, false);
@@ -74,8 +86,8 @@ void Decisions() {
     RepairConfig noInj = Cfg(1, 1, 25, 10);
     noInj.inject = 0;
     const RepairDecision i = Decide(noInj);
-    Check(i.repairNow && !i.lightsOn && !i.injOn && !i.lmCfg && i.parts == 1,
-          "DLSS parts: EdgeRepairInject=0 -> no injection (lights, particles, glass), the repair alone");
+    Check(i.repairNow && !i.lightsOn && !i.injOn && i.lmCfg && i.emWanted && !i.fxWanted && i.parts == 1,
+          "DLSS parts: EdgeRepairInject=0 -> no injection (lights, particles, glass), the repair alone (emitter coverage)");
     RepairConfig noMask = Cfg(0, 0, 25, 10);
     noMask.lightMask = false;
     const RepairDecision m = Decide(noMask);
@@ -89,26 +101,42 @@ void Decisions() {
   }
 }
 
-// After: flag 32 only while the lights' motion is injected (the emitter mask looked up only then).
+// After (A3 / B2, 2026-12-01): flag 32 (the emitter ages, the light clamp's gate) whenever the emitter coverage is
+// drawn, from "mask expected" and not from a mask found; flag 512 (Repair() leaves the lit emitters to DLSS) only while
+// the lights' motion is injected.
 void AfterFlag32() {
-  auto flagsFor = [](const RepairDecision& d, bool injDead) {
-    // As Tick stores them: g_lightOn = lightsOn, g_injOn = injNow; the mask is found when looked up.
-    const bool light = drep::AfterWantsLightMask(d.lightsOn, d.injNow, injDead);
-    return drep::AfterFlags(true, 1, light, false);
+  auto flagsFor = [](const RepairDecision& d, bool injDead, bool evaluating = true) {
+    // As Tick stores them: g_emOn = emWanted, g_lmOn = lmWanted while DLSS evaluates, g_lightOn = lightsOn, g_injOn = injNow.
+    const bool expected = drep::AfterMaskExpected(d.lmWanted && evaluating, d.emWanted);
+    return drep::AfterFlags(true, 1, expected, drep::AfterEmittersInjected(d.lightsOn, d.injNow, injDead), false);
   };
-  Check((flagsFor(Decide(Cfg(1, 1)), false) & 32u) != 0, "DLSS After: flag 32 while the light injection runs (EdgeRepair=1 LightMotion=1)");
-  Check((flagsFor(Decide(Cfg(1, 0)), false) & 32u) == 0, "DLSS After: no flag 32 with the repair alone (LightMotion=0)");
-  Check((flagsFor(Decide(Cfg(1, 0, 25)), false) & 32u) == 0,
-        "DLSS After: no flag 32 while the injection runs without the lights (Particles=25)");
-  Check((flagsFor(Decide(Cfg(1, 1), false, true), true) & 32u) == 0, "DLSS After: no flag 32 after an injection fault");
+  const uint32_t both = flagsFor(Decide(Cfg(1, 1)), false);
+  Check((both & 32u) && (both & 512u), "DLSS After: flags 32 and 512 while the repair and the light injection run");
+  const uint32_t alone = flagsFor(Decide(Cfg(1, 0)), false);
+  Check((alone & 32u) && !(alone & 512u),
+        "DLSS After: lights off with the repair on -> the clamp stays gated (32), the emitters are repaired (no 512)");
+  const uint32_t part = flagsFor(Decide(Cfg(1, 0, 25)), false);
+  Check((part & 32u) && !(part & 512u), "DLSS After: the injection without the lights (Particles=25) -> 32 without 512");
+  const uint32_t dead = flagsFor(Decide(Cfg(1, 1), false, true), true);
+  Check((dead & 32u) && !(dead & 512u), "DLSS After: after an injection fault the clamp stays gated, the emitters are repaired");
+  RepairConfig noMask = Cfg(1, 1);
+  noMask.lightMask = false;
+  Check(!(flagsFor(Decide(noMask), false) & (32u | 512u)), "DLSS After: EdgeRepairLightMask=0 -> no emitter mask: ungated clamp");
+  Check(!(flagsFor(Decide(Cfg(1, 1)), false, false) & 32u), "DLSS After: no DLSS evaluation yet (masks idle) -> no flag 32");
+  // B2: the flags do not depend on a mask being found this frame (After binds none: the age pass reads 0, no emitter).
+  Check(drep::AfterFlags(true, 1, drep::AfterMaskExpected(true, true), false, false) == (1u | 32u),
+        "DLSS After: a frame whose mask was missed keeps flag 32 (gated by the emitter ages, not ungated)");
   bool table = true;
   for (int m = 0; m < 8; ++m) {
     const bool lightOn = m & 1, injOn = m & 2, injDead = m & 4;
-    table = table && drep::AfterWantsLightMask(lightOn, injOn, injDead) == (lightOn && injOn && !injDead);
+    table = table && drep::AfterEmittersInjected(lightOn, injOn, injDead) == (lightOn && injOn && !injDead);
+    table = table && drep::AfterMaskExpected(m & 1, m & 2) == ((m & 3) == 3);
+    table = table && !(drep::AfterFlags(true, 1, false, lightOn, false) & 512u);  // 512 never without the mask
   }
-  Check(table, "DLSS After: the emitter mask is looked up only with the lights on, the injection on and no injection fault");
-  Check(drep::AfterFlags(true, 1, false, false) == 1u && drep::AfterFlags(false, 2, false, false) == 2u &&
-            drep::AfterFlags(false, 3, false, true) == (4u | 8u) && drep::AfterFlags(true, 1, true, true) == (1u | 32u | 8u),
+  Check(table, "DLSS After: 512 only with the lights on, the injection on, no injection fault and the mask expected");
+  Check(drep::AfterFlags(true, 1, false, false, false) == 1u && drep::AfterFlags(false, 2, false, false, false) == 2u &&
+            drep::AfterFlags(false, 3, false, false, true) == (4u | 8u) &&
+            drep::AfterFlags(true, 1, true, true, true) == (1u | 32u | 512u | 8u),
         "DLSS After: the other flags as before (1 age valid, 2 paint, 4 clip, 8 depth not inverted)");
 }
 
@@ -214,6 +242,28 @@ void MaskFreshCheck() {
   Check(!::dmask::MaskFresh(7, 7, 1000, 1000 + f / 5, f), "DLSS masks: this frame's id but 200 ms old (counter stopped) -> not used");
   Check(!::dmask::MaskFresh(7, 7, 0, 1000, f) && !::dmask::MaskFresh(~0ull, 0, 1000, 1000, f),
         "DLSS masks: never cleared -> not used");
+  // B4: which view's mask (dmask::PickLightMask).
+  int srvA = 0, colA = 0, colB = 0;
+  auto mk = [&](const void* color, uint32_t vx, int64_t qpc, uint64_t frame = 7) {
+    ::dmask::LightMask m;
+    m.color = color, m.srv = &srvA, m.qpc = qpc, m.frame = frame, m.w = 2000, m.h = 1000, m.vx = vx, m.vy = 0;
+    return m;
+  };
+  const int64_t now = 1000 + f / 100;
+  {
+    const ::dmask::LightMask l[4] = {mk(&colA, 0, 1000), mk(&colA, 0, 1500), mk(&colA, 1000, 1200), mk(&colB, 0, 1900)};
+    Check(::dmask::PickLightMask(l, 4, &colA, 0, 0, 1000, 1000, 7, now, f) == 1,
+          "DLSS masks B4: two views at the same origin of one target -> the mask cleared last");
+    const ::dmask::LightMask r[2] = {mk(&colA, 0, 1500), mk(&colA, 0, 1000)};
+    Check(::dmask::PickLightMask(r, 2, &colA, 0, 0, 1000, 1000, 7, now, f) == 0,
+          "DLSS masks B4: the tie is decided by the clear time, not the slot order");
+    Check(::dmask::PickLightMask(l, 4, &colA, 1000, 0, 1000, 1000, 7, now, f) == 2,
+          "DLSS masks: two views side by side in one target -> the nearest viewport origin");
+    Check(::dmask::PickLightMask(l, 4, &colB, 0, 0, 1000, 1000, 7, now, f) == 3 &&
+              ::dmask::PickLightMask(l, 4, &colB, 0, 0, 1000, 1000, 8, now, f) == -1 &&
+              ::dmask::PickLightMask(l, 4, &colB, 1500, 0, 1000, 1000, 7, now, f) == -1,
+          "DLSS masks: by the colour target; another frame's mask or one too small for the subrect -> none");
+  }
 }
 
 // The injection shader on WARP (C2-C4 selection) and the emitter mask's PS: both compile; the pick on synthetic scenes.

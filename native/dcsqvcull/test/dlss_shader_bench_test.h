@@ -14,6 +14,8 @@
 //      away from any object keeps its own; every other texel keeps DCS's vector. An emitter whose own depth (the mask's
 //      .y) lies far behind the nearer object keeps DCS's vector; masks of another frame (frame id) are not used. The
 //      masks are made as fixation_depth.h makes them (fixdepth::EnsureMaskTarget: R16G16_FLOAT, R8G8_UNORM).
+//   5. The light clamp's emitter gate with the repair alone: an emitter age starts on a lit light only, not on glazing in
+//      the mask (C2); the clamp acts at the light only, also in a frame whose mask was missed (B2), everywhere without it.
 // QV_DLSS_BENCH_ONLY=1: only these.
 #pragma once
 #include <map>
@@ -160,11 +162,12 @@ struct Feature {
   }
   // This frame's inputs, and DLSS's output cleared to black (the blend writes only the pixels it repairs: any
   // non-black output pixel afterwards is a repaired one; the light-trail cap never acts on black).
+  float outFill = 0.f;  // DLSS's output before the blend (0: black; the emitter-gate scene fills it bright)
   void Upload(const Frame& fr) {
     g_rig.c->UpdateSubresource(color, 0, nullptr, fr.col.data(), kW * 16, 0);
     g_rig.c->UpdateSubresource(depth, 0, nullptr, fr.z.data(), kW * 4, 0);
     g_rig.c->UpdateSubresource(mv, 0, nullptr, fr.mv.data(), kW * 8, 0);
-    std::vector<float> black(kOW * kOH * 4, 0.f);
+    std::vector<float> black(kOW * kOH * 4, outFill);
     for (int k = 0; k < kOW * kOH; ++k) black[k * 4 + 3] = 1.f;
     g_rig.c->UpdateSubresource(out, 0, nullptr, black.data(), kOW * 16, 0);
     p.f["Jitter.Offset.X"] = fr.jx, p.f["Jitter.Offset.Y"] = fr.jy;
@@ -218,7 +221,7 @@ struct SavedGlobals {
   bool on = drep::g_on.load(), injOn = drep::g_injOn.load(), dead = drep::g_dead.load(), injDead = drep::g_injDead.load();
   int mode = drep::g_mode.load(), frames = drep::g_frames.load(), strength = drep::g_strength.load(), zr = drep::g_zRatio.load();
   int injR = drep::g_injRatio.load(), reach = drep::g_injReach.load(), flat = drep::g_flatFrames.load(), lr = drep::g_lightRatio.load();
-  bool lmOn = dmask::g_lmOn.load(), lightOn = dmask::g_lightOn.load();
+  bool lmOn = dmask::g_lmOn.load(), lightOn = dmask::g_lightOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load();
   int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
   dmask::LightMask lm0 = dmask::g_lm[0];
   bool firstLogged = drep::g_firstLogged, badLogged = drep::g_badLogged;
@@ -228,6 +231,7 @@ struct SavedGlobals {
     drep::g_mode = mode, drep::g_frames = frames, drep::g_strength = strength, drep::g_zRatio = zr;
     drep::g_injRatio = injR, drep::g_injReach = reach, drep::g_flatFrames = flat, drep::g_lightRatio = lr;
     dmask::g_lmOn = lmOn, dmask::g_lightOn = lightOn, dmask::g_pmThr = pm, dmask::g_glThr = gl;
+    dmask::g_emOn = emOn, dmask::g_fxOn = fxOn;
     dmask::g_lm[0] = lm0;
     drep::g_firstLogged = firstLogged, drep::g_badLogged = badLogged;
   }
@@ -238,7 +242,7 @@ void RepairDefaults() {
   drep::g_on = true, drep::g_injOn = false, drep::g_dead = false, drep::g_injDead = false;
   drep::g_mode = 1, drep::g_frames = 6, drep::g_strength = 100, drep::g_zRatio = 150;
   drep::g_flatFrames = 24, drep::g_lightRatio = 200;
-  dmask::g_lmOn = false;
+  dmask::g_lmOn = false, dmask::g_emOn = false;
 }
 
 // A static frame: background, a box [bx0, bx1) x [by0, by1) moving by (vx, 0) a frame (its motion vector -vx), an
@@ -603,6 +607,90 @@ void Injection() {
   mk.Free(), mkFar.Free();
 }
 
+// ---- the light clamp's emitter gate (A3 / B2 / C2, 2026-12-01) ------------------------------------------------------
+// The repair alone (lights not injected), static camera, DLSS's output bright everywhere (20: above every cap but the
+// emitter's). The emitter mask (made as fixation_depth.h makes it) covers a lit navigation light at (kGlX, kGlY) and a
+// glazing area at the world's brightness. Frames: 0 seeds; 1 mask found; 2 the mask missed (not registered this frame);
+// 3 the emitter coverage not drawn (g_emOn off: no mask expected). The clamp acts only within the light's footprint
+// while the mask is expected, also in the missed frame (its emitter age 1); never over the glazing; everywhere when
+// ungated.
+void EmitterGate() {
+  static int handle;
+  Feature ft;
+  Masks mk;
+  if (!ft.Make(&handle) || !mk.Make()) {
+    Check(false, "DLSS bench: emitter gate textures");
+    ft.Free(), mk.Free();
+    return;
+  }
+  constexpr int kGlX = 12, kGlY = 12, kGzX0 = 30, kGzX1 = 52, kGzY0 = 30, kGzY1 = 52;
+  Frame fr;
+  std::vector<uint16_t> mask(kW * kH * 2, 0);
+  for (int y = 0; y < kH; ++y)
+    for (int x = 0; x < kW; ++x) {
+      fr.Px(x, y, Bg(x, y), kBgZ, 0.f, 0.f);
+      if (x >= kGzX0 && x < kGzX1 && y >= kGzY0 && y < kGzY1) {  // the canopy: the world behind it, tinted to 0.4
+        fr.Px(x, y, 0.4f, kBgZ, 0.f, 0.f);
+        mask[(y * kW + x) * 2] = Half(1.f), mask[(y * kW + x) * 2 + 1] = Half(0.9f);
+      }
+    }
+  fr.Px(kGlX, kGlY, 8.f, kBgZ, 0.f, 0.f);
+  mask[(kGlY * kW + kGlX) * 2] = Half(1.f), mask[(kGlY * kW + kGlX) * 2 + 1] = Half(kObjZ);
+  g_rig.c->UpdateSubresource(mk.lt, 0, nullptr, mask.data(), kW * 4, 0);
+  ft.outFill = 20.f;
+  drep::g_on = true, drep::g_injOn = false, dmask::g_lightOn = false, dmask::g_lmOn = true;
+  // Output pixels below the fill (clamped): near the light (render position within 3 px), over the glazing, elsewhere.
+  struct Count {
+    int nearLight = 0, glazing = 0, other = 0;
+  };
+  auto run = [&](bool registered, bool emOn, Result* res) {
+    dmask::g_emOn = emOn;
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    dmask::LightMask& lm = dmask::g_lm[0];
+    lm = dmask::LightMask{};
+    if (registered) {
+      lm.color = static_cast<const void*>(AsRes(ft.color)), lm.srv = mk.lsrv, lm.qpc = q.QuadPart, lm.w = kW, lm.h = kH;
+      lm.frame = dmask::g_frame.load();
+    }
+    *res = RunAfter(ft, fr);
+    lm = dmask::LightMask{};
+    Count c;
+    const std::vector<float> o = ReadTex<float>(ft.out, kOW, kOH, 4);
+    for (int y = 0; y < kOH && !o.empty(); ++y)
+      for (int x = 0; x < kOW; ++x) {
+        if (o[(static_cast<size_t>(y) * kOW + x) * 4] >= 20.f) continue;
+        const float px = (x + 0.5f) * kW / static_cast<float>(kOW), py = (y + 0.5f) * kH / static_cast<float>(kOH);
+        if (std::fabs(px - (kGlX + 0.5f)) <= 3.f && std::fabs(py - (kGlY + 0.5f)) <= 3.f) ++c.nearLight;
+        else if (px >= kGzX0 - 2 && px < kGzX1 + 2 && py >= kGzY0 - 2 && py < kGzY1 + 2) ++c.glazing;
+        else ++c.other;
+      }
+    return c;
+  };
+  Result r0, r1, r2, r3;
+  run(true, true, &r0);
+  const Count c1 = run(true, true, &r1), c2 = run(false, true, &r2), c3 = run(true, false, &r3);
+  const int gl = kGlY * kW + kGlX;
+  int glazeAged = 0;
+  for (int y = kGzY0; y < kGzY1 && !r1.emitterAge.empty(); ++y)
+    for (int x = kGzX0; x < kGzX1; ++x) glazeAged += r1.emitterAge[y * kW + x] < 32u;
+  printf("  DLSS bench emitter gate: mask found: %d clamped near the light, %d over the glazing, %d elsewhere (glazing texels "
+         "with an emitter age %d); mask missed: %d / %d / %d; no mask expected: %d / %d / %d\n",
+         c1.nearLight, c1.glazing, c1.other, glazeAged, c2.nearLight, c2.glazing, c2.other, c3.nearLight, c3.glazing, c3.other);
+  Check(r1.applied && !r1.emitterAge.empty() && r1.emitterAge[gl] == 0 && glazeAged == 0,
+        "DLSS bench C2: the age pass starts an emitter age on the lit light only, not on the glazing in the mask");
+  Check(c1.nearLight > 0 && c1.glazing == 0 && c1.other == 0,
+        "DLSS bench: with the mask the light clamp acts at the light only (not over the glazing, not elsewhere)");
+  Check(r2.applied && !r2.emitterAge.empty() && r2.emitterAge[gl] == 1 && c2.nearLight > 0 && c2.glazing == 0 && c2.other == 0,
+        "DLSS bench B2: a frame whose mask was missed keeps the clamp gated (emitter age 1 at the light, nothing elsewhere)");
+  Check(r3.applied && c3.other > 0 && c3.glazing > 0,
+        "DLSS bench: without the emitter coverage drawn (no mask expected) the clamp is ungated (the scene discriminates)");
+  ft.outFill = 0.f;
+  drep::ReleaseAll();
+  ft.Free(), mk.Free();
+  RepairDefaults();
+}
+
 void Run() {
   printf("--- DLSS shader bench (dlss_repair.h on WARP) ---\n");
   const double t0 = ED_FakeTime();
@@ -621,6 +709,7 @@ void Run() {
     MovingBox();
     SubPixelLine();
     Injection();
+    EmitterGate();
     Check(!drep::g_dead.load() && !drep::g_injDead.load(), "DLSS bench: no pass stopped itself during the bench");
   }
   Rel(g_rig.c), Rel(g_rig.dev);

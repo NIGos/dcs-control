@@ -13,13 +13,13 @@ struct V2 {
   float x = 0.f, y = 0.f;
 };
 // One frame of a view at render resolution: depth (reversed Z: bigger = nearer), DCS's motion (current -> previous,
-// render px, jitter-free) and the emitter mask.
+// render px, jitter-free), the emitter mask and the colour's luminance (the emitters' lit test).
 struct Frame {
   int w = 0, h = 0;
   std::vector<float> z;
   std::vector<V2> mv;
-  std::vector<float> light;
-  Frame(int w_, int h_) : w(w_), h(h_), z(w_ * h_, 0.01f), mv(w_ * h_), light(w_ * h_, 0.f) {}
+  std::vector<float> light, luma;
+  Frame(int w_, int h_) : w(w_), h(h_), z(w_ * h_, 0.01f), mv(w_ * h_), light(w_ * h_, 0.f), luma(w_ * h_, 0.1f) {}
 };
 constexpr float kRatio = 1.5f;  // [DLSS] EdgeRepairDepthRatio 150
 inline bool Front(float z, float zref) { return z > zref * kRatio + 1e-7f; }
@@ -70,7 +70,14 @@ inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const st
       // A texel nearer than what stood at its previous position (newly covered) takes no history.
       if (ageValid && inPrev && prevCut <= CutLimit(w, h) && !(coveredNoHistory && Front(zc, prevZ[qy * w + qx]))) prev = prevAge[qy * w + qx];
       const uint32_t a = uncovered ? 0u : std::min((prev & 255u) + 1u, 255u);
-      const uint32_t e = (haveLight && cur.light[i] > 0.5f) ? 0u : std::min((prev >> 8) + 1u, 255u);
+      // C2: only a lit mask texel (brighter than 1.5x the ring of radius 3: LitEmitter) starts an emitter age.
+      bool lit = haveLight && cur.light[i] > 0.5f;
+      if (lit) {
+        float ring = 0.f;
+        for (int k = 0; k < 8; ++k) ring += cur.luma[std::clamp(y + dirs[k][1] * 3, 0, h - 1) * w + std::clamp(x + dirs[k][0] * 3, 0, w - 1)];
+        lit = cur.luma[i] > 1.5f * ring * 0.125f + 1e-4f;
+      }
+      const uint32_t e = lit ? 0u : std::min((prev >> 8) + 1u, 255u);
       o.age[i] = static_cast<uint16_t>(a | (e << 8));
       if (uncovered) ++o.cut;
     }
@@ -326,6 +333,7 @@ inline void EmitterAge() {
     Frame f(W, H);
     for (V2& v : f.mv) v = {-1.f, 0.f};  // the world moves 1 px right a frame
     f.light[20 * W + 30 + 3 * t] = 1.f;   // a formation light moving 3 px right a frame (no motion of its own)
+    f.luma[20 * W + 30 + 3 * t] = 10.f;   // lit
     AgeOut o = AgeRef(f, prevZ, age, cut, t > 0, true);
     age = std::move(o.age), cut = o.cut, prevZ = f.z;
   }
@@ -342,6 +350,18 @@ inline void EmitterAge() {
   f.light[0] = 1.f;
   AgeOut o = AgeRef(f, prevZ, std::vector<uint16_t>(W * H, 0xFFFF), 0, false, false);
   Check((o.age[0] >> 8) == 255u, "DLSS repair C7: without the emitter mask no emitter age is set");
+  // C2 (2026-12-01): external glazing (a canopy's dual-source draw) covers a whole area of the mask at the world's
+  // brightness: no emitter age there; a light inside it (brighter than its ring) still starts one.
+  Frame g(W, H);
+  for (int y = 10; y < 40; ++y)
+    for (int x = 20; x < 70; ++x) g.light[y * W + x] = 1.f, g.luma[y * W + x] = 0.12f + 0.01f * ((x + y) & 3);
+  g.luma[25 * W + 45] = 2.f;  // a navigation light seen through the glazing
+  AgeOut gz = AgeRef(g, prevZ, std::vector<uint16_t>(W * H, 0xFFFF), 0, false, true);
+  int glazed = 0;
+  for (int i = 0; i < W * H; ++i) glazed += (gz.age[i] >> 8) == 0u;
+  char m2[200];
+  snprintf(m2, sizeof m2, "DLSS repair C2: glazing in the emitter mask starts no emitter age, its light does (%d texels at 0)", glazed);
+  Check(glazed == 1 && (gz.age[25 * W + 45] >> 8) == 0u, m2);
 }
 
 inline void Shaders() {

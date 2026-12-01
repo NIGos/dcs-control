@@ -2559,8 +2559,11 @@ inline bool RepairMasksWanted(const RepairConfig& rc) {
 struct RepairDecision {
   bool repairOn = false, lightsOn = false, injOn = false;  // from the keys and the kill switch (no faults)
   bool repairNow = false, injNow = false;                  // what runs: the shaders made and no fault latched
-  bool lmWanted = false;  // the masks are drawn (while DCS evaluates DLSS): the injection runs with LightMask
+  bool lmWanted = false;  // the masks are drawn (while DCS evaluates DLSS): the repair or the injection runs with LightMask
   bool lmCfg = false;     // the masks are configured (without the faults): fixation depth installs for it
+  // A3 / B2 (2026-12-01), the parts apart: the emitter coverage (dmask::g_emOn) is drawn for the repair (its light clamp's
+  // emitter-age gate) or the lights' injection; the alpha-effect and glass masks (dmask::g_fxOn) only for the injection.
+  bool emWanted = false, fxWanted = false;
   int parts = 0;          // the parts line: 1 edge trails, 2 light motion, 4 vapour and smoke, 8 cockpit glass
 };
 inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool blobs, bool repairDead, bool injDead) {
@@ -2570,8 +2573,10 @@ inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool 
   d.injOn = (d.lightsOn || RepairMasksWanted(rc)) && !engineOff;
   d.repairNow = d.repairOn && blobs && !repairDead;
   d.injNow = d.injOn && blobs && !injDead;
-  d.lmWanted = rc.lightMask && d.injNow;
-  d.lmCfg = rc.lightMask && d.injOn;
+  d.emWanted = rc.lightMask && (d.repairNow || (d.injNow && d.lightsOn));
+  d.fxWanted = rc.lightMask && d.injNow;
+  d.lmWanted = d.emWanted || d.fxWanted;
+  d.lmCfg = rc.lightMask && (d.injOn || d.repairOn);
   d.parts = (d.repairNow ? 1 : 0) | (d.injNow && d.lightsOn ? 2 : 0) | (d.injNow && rc.lightMask && rc.particles > 0 ? 4 : 0) |
             (d.injNow && rc.lightMask && rc.glass > 0 ? 8 : 0);
   return d;
@@ -2633,8 +2638,8 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
   const RepairDecision d =
       DecideRepair(rc, engineOff, life::drep::g_blobs.load(), life::drep::g_dead.load(), life::drep::g_injDead.load());
   const bool repairNow = d.repairNow, injNow = d.injNow;
-  // The masks are drawn only while the injection runs (a dead injection: no replays; the repair's state does not
-  // matter), and only while DCS evaluates DLSS (the app writes the keys also when DCS does not upscale with DLSS:
+  // The masks are drawn only while the repair or the injection runs (DecideRepair: the emitter coverage for either, the
+  // alpha-effect and glass masks for the injection alone), and only while DCS evaluates DLSS (the app writes the keys also when DCS does not upscale with DLSS:
   // nothing would read them). Until the first evaluation the injection uses its brightness fallback for the lights.
   // g_lmCfg stays without the evaluation and the faults, so fixation depth is not reinstalled when DLSS starts or stops.
   const bool lmWanted = d.lmWanted;
@@ -2655,12 +2660,15 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
       lastIdle = idle;
     }
   }
+  ::dmask::g_emOn.store(d.emWanted, std::memory_order_relaxed);  // (before g_lmOn: the masks' users read both)
+  ::dmask::g_fxOn.store(d.fxWanted, std::memory_order_relaxed);
   ::dmask::g_lmOn.store(lmWanted && evalRecent, std::memory_order_relaxed);
   ::dmask::g_lmCfg.store(d.lmCfg, std::memory_order_relaxed);  // without the faults
-  // [23] A latched injection fault with the masks configured: fixation depth stays installed (no reinstall churn), but
-  // the mask textures go: released on the render thread at the next pass boundary (fixation_depth.h OnBoundaryBody).
-  // EnsureMaskTarget recreates them if the masks come back. A repair fault leaves the injection and its masks running.
-  if (::dmask::g_lmCfg.load(std::memory_order_relaxed) && life::drep::g_injDead.load()) {
+  // [23] A latched injection fault with the masks configured and nothing else drawing them: fixation depth stays
+  // installed (no reinstall churn), but the mask textures go: released on the render thread at the next pass boundary
+  // (fixation_depth.h OnBoundaryBody). EnsureMaskTarget recreates them if the masks come back. With the repair still
+  // running the emitter mask stays (its clamp gate); the alpha-effect and glass masks go with g_fxOn (B5).
+  if (::dmask::g_lmCfg.load(std::memory_order_relaxed) && life::drep::g_injDead.load() && !lmWanted) {
     static bool released = false;
     if (!released) {
       released = true;

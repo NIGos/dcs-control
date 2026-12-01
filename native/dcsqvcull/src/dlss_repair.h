@@ -110,6 +110,7 @@ Texture2D<uint> gAgePrev : register(t2);
 Texture2D<float2> gMv : register(t3);
 Texture2D<float> gLight : register(t4);     // flag 32: this frame's emitter mask, at the colour's origin
 Buffer<uint> gCutPrev : register(t5);       // the previous frame's count of uncovered texels
+Texture2D<float4> gColor : register(t6);    // DCS's colour (DLSS's Color input, at gColorBase): the emitters' lit test
 RWTexture2D<uint> gAge : register(u0);
 RWBuffer<uint> gCut : register(u1);         // this frame's count (cleared before the pass)
 RWTexture2D<float> gDz : register(u2);      // this frame's dz
@@ -117,6 +118,19 @@ RWTexture2D<uint> gTiles : register(u3);    // the tiles' bits (one texel a grou
 groupshared uint gsN, gsT;
 bool In(int2 s) { return all(s >= int2(0, 0)) && all(s < gSize); }
 float ZNow(int2 s) { return DepthStored(gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0))); }
+// C2 (2026-12-01): a lit emitter-mask texel, the test Repair() uses (brighter than 1.5x the ring of radius 3 around it).
+// The mask covers every additive / dual-source draw whole, external glazing too: only its lit texels start an emitter
+// age, so a canopy does not gate the light clamp on for EMITTER_WINDOW frames.
+float LumaAt(int2 s) {
+  return dot(gColor.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+}
+bool LitEmitter(int2 p) {
+  if (!(gFlags & 32u) || gLight.Load(int3(gColorBase + p, 0)) <= 0.5) return false;
+  const int2 d8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
+  float ring = 0.0;
+  [unroll] for (int k = 0; k < 8; ++k) ring += LumaAt(p + d8[k] * 3);
+  return LumaAt(p) > 1.5 * ring * 0.125 + 1e-4;
+}
 // The probe radii (render px): dense near the texel, where a thin occluder's reach is checked to the pixel; sparse out
 // to 64 px, where a big occluder (the aircraft in F2) leaves a wide strip.
 static const int kRadii[12] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
@@ -167,7 +181,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     uint prev = 0xFFFFu;
     if ((gFlags & 1u) && inPrev && gCutPrev[0] <= CUT_LIMIT && !FRONT(zc, zq)) prev = gAgePrev.Load(int3(qi, 0));
     const uint a = uncovered ? 0u : min(AGE_OF(prev) + 1u, 255u);
-    const uint e = ((gFlags & 32u) && gLight.Load(int3(gColorBase + p, 0)) > 0.5) ? 0u : min(EMITTER_AGE_OF(prev) + 1u, 255u);
+    const uint e = LitEmitter(p) ? 0u : min(EMITTER_AGE_OF(prev) + 1u, 255u);
     gAge[p] = a | (e << 8);
     if (uncovered) InterlockedAdd(gsN, 1u);
     const uint t = (a < max(gFlatFrames, gFrames) ? TILE_AGE : 0u) | (e < EMITTER_WINDOW ? TILE_EMITTER : 0u);
@@ -194,7 +208,7 @@ Texture2D<float4> gOld : register(t0);   // the copy of DLSS's output (origin 0)
 Texture2D<float4> gColor : register(t1);
 Texture2D<uint> gAge : register(t2);
 Texture2D<float> gMask : register(t3);  // this frame's dz (FRONT only)
-Texture2D<float> gLight : register(t4);  // flag 32: the exact emitter mask (emitters are left to DLSS and its injected motion)
+Texture2D<float> gLight : register(t4);  // flag 512: the exact emitter mask (emitters are left to DLSS and its injected motion)
 Buffer<uint> gCut : register(t5);        // the age pass's count of uncovered texels (this frame)
 Texture2D<uint> gTiles : register(t6);   // the age pass's tile bits (DREP_TILES)
 RWTexture2D<float4> gOut : register(u0);
@@ -229,9 +243,10 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
     if (a4[k] < amin) { amin = a4[k]; young = t4[k]; }
   }
   if (amin >= max(gFlatFrames, gFrames) || cut) return false;
-  // An emitter (plume, light): left to DLSS and its injected motion. The mask covers the whole sprite of an additive
-  // draw, so only its lit texels count (brighter than the ring around them, as the injection decides).
-  if ((gFlags & 32u) && gLight.Load(int3(gColorBase + c0, 0)) > 0.5) {
+  // An emitter (plume, light): left to DLSS and its injected motion (flag 512: only while the lights' motion is
+  // injected). The mask covers the whole sprite of an additive draw, so only its lit texels count (brighter than the ring
+  // around them, as the injection decides).
+  if ((gFlags & 512u) && gLight.Load(int3(gColorBase + c0, 0)) > 0.5) {
     const int2 d8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
     float ring = 0.0;
     [unroll] for (int k = 0; k < 8; ++k) ring += LumaAt(c0 + d8[k] * 3);
@@ -644,11 +659,18 @@ inline uint64_t RepairBytes(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH
          (inPlace ? 0 : static_cast<uint64_t>(outW) * outH * outBpp);
 }
 
-// The passes' constant-buffer flags, pure (the tests check them without a GPU). After: this view's emitter mask is looked
-// up (and flag 32 set) only while the lights' motion is injected (the repair then leaves those emitters to DLSS).
-inline bool AfterWantsLightMask(bool lightOn, bool injOn, bool injDead) { return lightOn && injOn && !injDead; }
-inline uint32_t AfterFlags(bool ageValid, int mode, bool haveLight, bool depthNotInverted) {
-  return (ageValid ? 1u : 0u) | (mode == 2 ? 2u : 0u) | (mode == 3 ? 4u : 0u) | (haveLight ? 32u : 0u) |  // 1 replace, 3 clip, 2 paint
+// The passes' constant-buffer flags, pure (the tests check them without a GPU). After (A3 / B2, 2026-12-01): the
+// emitter mask's two roles, apart.
+//  32: the emitter ages and the light clamp's gate, whenever the emitter coverage is drawn (maskExpected: the masks on
+//      and dmask::g_emOn, i.e. [DLSS] EdgeRepairLightMask with the repair or the lights running). Set from that, not
+//      from a mask found: a view whose mask is missing this frame binds none, reads 0 (no emitter), its emitter ages run
+//      on and the clamp stays gated (it never turns on everywhere for a frame).
+//  512: Repair() leaves the emitters' lit texels to DLSS: only while their motion is injected (emittersInjected).
+inline bool AfterMaskExpected(bool lmOn, bool emOn) { return lmOn && emOn; }
+inline bool AfterEmittersInjected(bool lightOn, bool injOn, bool injDead) { return lightOn && injOn && !injDead; }
+inline uint32_t AfterFlags(bool ageValid, int mode, bool maskExpected, bool emittersInjected, bool depthNotInverted) {
+  return (ageValid ? 1u : 0u) | (mode == 2 ? 2u : 0u) | (mode == 3 ? 4u : 0u) | (maskExpected ? 32u : 0u) |  // 1 replace, 3 clip, 2 paint
+         (maskExpected && emittersInjected ? 512u : 0u) |
          (depthNotInverted ? 8u : 0u);  // depth not inverted: the copy turns it into reversed Z
 }
 // Before: 32 the exact emitter mask (else 16, the compact brightness test), 256 no light is an emitter (the alpha
@@ -932,7 +954,8 @@ inline void FreeIdleSlots(int64_t now, int64_t freq) {
 }
 
 // The fresh masks of the view DLSS evaluates (fixation_depth.h): by its colour target; two views sharing one target,
-// the nearest viewport origin. AddRef'd under the masks' shared lock (the caller releases them after its dispatch).
+// the nearest viewport origin, on a tie the mask cleared last (dmask::PickLightMask). AddRef'd under the masks' shared
+// lock (the caller releases them after its dispatch).
 inline void FindLightMask(const void* color, uint32_t bx, uint32_t by, uint32_t w, uint32_t hh, ID3D11ShaderResourceView** light,
                           ID3D11ShaderResourceView** part, ID3D11ShaderResourceView** glass) {
   *light = nullptr;
@@ -943,18 +966,10 @@ inline void FindLightMask(const void* color, uint32_t bx, uint32_t by, uint32_t 
   QueryPerformanceCounter(&q);
   QueryPerformanceFrequency(&f);
   AcquireSRWLockShared(&::dmask::g_lmLock);
-  const ::dmask::LightMask* best = nullptr;
-  int64_t bestD = INT64_MAX;
-  const uint64_t frame = ::dmask::g_frame.load(std::memory_order_relaxed);
-  for (const ::dmask::LightMask& lm : ::dmask::g_lm) {
-    // This frame's mask (by fixation depth's frame number; the 100 ms age only guards a frame counter that stopped).
-    if (!lm.srv || lm.color != color || !::dmask::MaskFresh(lm.frame, frame, lm.qpc, q.QuadPart, f.QuadPart) ||
-        lm.w < bx + w || lm.h < by + hh)
-      continue;
-    const int64_t dx = static_cast<int64_t>(bx) - lm.vx, dy = static_cast<int64_t>(by) - lm.vy;
-    const int64_t d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-    if (d < bestD) bestD = d, best = &lm;
-  }
+  // This frame's mask (by fixation depth's frame number; the 100 ms age only guards a frame counter that stopped).
+  const int bi = ::dmask::PickLightMask(::dmask::g_lm, 4, color, bx, by, w, hh, ::dmask::g_frame.load(std::memory_order_relaxed),
+                                        q.QuadPart, f.QuadPart);
+  const ::dmask::LightMask* best = bi >= 0 ? &::dmask::g_lm[bi] : nullptr;
   if (!best) {
     ReleaseSRWLockShared(&::dmask::g_lmLock);
     return;
@@ -1268,18 +1283,22 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     p->Get("Jitter.Offset.Y", &jy);
     p->Get("MV.Scale.X", &sx);
     p->Get("MV.Scale.Y", &sy);
-    // This view's emitter mask, as Before finds it (AddRef'd): only while the lights' motion is injected (flag 32: the
-    // repair leaves those emitters to DLSS); without it the lights are repaired like everything else.
+    // This view's emitter mask, as Before finds it (AddRef'd), whenever the emitter coverage is drawn (flag 32: the
+    // emitter ages gate the light clamp; a missing mask reads 0). Flag 512 only while the lights' motion is injected
+    // (the repair then leaves those emitters to DLSS); otherwise the lights are repaired like everything else.
     ID3D11ShaderResourceView*& light = g_held.mask[0];
-    if (AfterWantsLightMask(::dmask::g_lightOn.load(std::memory_order_relaxed), g_injOn.load(std::memory_order_relaxed),
-                            g_injDead.load(std::memory_order_relaxed)))
-      FindLightMask(static_cast<const void*>(in.colorR), in.bx, in.by, w, hh, &light, nullptr, nullptr);
+    const bool maskExpected = AfterMaskExpected(::dmask::g_lmOn.load(std::memory_order_relaxed),
+                                                ::dmask::g_emOn.load(std::memory_order_relaxed));
+    if (maskExpected) FindLightMask(static_cast<const void*>(in.colorR), in.bx, in.by, w, hh, &light, nullptr, nullptr);
     Params prm{};
     prm.size[0] = static_cast<int32_t>(w), prm.size[1] = static_cast<int32_t>(hh);
     prm.mvBase[0] = static_cast<int32_t>(in.mx), prm.mvBase[1] = static_cast<int32_t>(in.my);
     prm.mvScale[0] = sx, prm.mvScale[1] = sy;
     const int mode = g_mode.load(std::memory_order_relaxed);
-    prm.flags = AfterFlags(v.ageValid, mode, light != nullptr, in.sz && !(in.sz->flags & 8u));
+    prm.flags = AfterFlags(v.ageValid, mode, maskExpected,
+                           AfterEmittersInjected(::dmask::g_lightOn.load(std::memory_order_relaxed), g_injOn.load(std::memory_order_relaxed),
+                                                 g_injDead.load(std::memory_order_relaxed)),
+                           in.sz && !(in.sz->flags & 8u));
     prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
     prm.zRatio = static_cast<float>(std::clamp(g_zRatio.load(std::memory_order_relaxed), 105, 1000)) / 100.f;
     const int lr = g_lightRatio.load(std::memory_order_relaxed);
@@ -1321,13 +1340,13 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
       {
         const UINT zero[4] = {};
         c->ClearUnorderedAccessViewUint(v.cutUav[cur], zero);
-        ID3D11ShaderResourceView* s1[6] = {in.depthSrv, v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv]};
+        ID3D11ShaderResourceView* s1[7] = {in.depthSrv, v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv], in.colorSrv};
         ID3D11UnorderedAccessView* u1[4] = {v.ageUav[cur], v.cutUav[cur], v.dzUav[cur], v.tilesUav};
         c->CSSetShader(g_ageCs, nullptr, 0);
         c->CSSetUnorderedAccessViews(0, 4, u1, nullptr);
-        c->CSSetShaderResources(0, 6, s1);
+        c->CSSetShaderResources(0, 7, s1);
         c->Dispatch(TileCount(w), TileCount(hh), 1);
-        c->CSSetShaderResources(0, 6, none);
+        c->CSSetShaderResources(0, 7, none);
         c->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
         MarkTiming(c, tm, kSegAge);
       }
