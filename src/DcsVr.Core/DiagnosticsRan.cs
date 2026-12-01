@@ -247,25 +247,29 @@ public static partial class Diagnostics
         var cheekyRan = flight?.Dlss5 is { } n ? n.State + (n.Version is { } v ? " " + v : "") + (n.Error is { } err ? ": " + err : "") + (n.Rejected > 0 ? ", some frames skipped" : "") + (n.OnAtExit is { } on ? on ? ", on at exit" : ", off at exit" : "") : "no Cheeky log for this session";
         AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran");
 
-        // DLSS improvements: Configured names the parts on as the page does (in its order); Ran comes from the module's
-        // "dlss repair: summary" lines. Auto exposure leaves no summary of its own: DCS takes it at mission start.
+        // DLSS improvements: both columns name the parts by the page's labels (Configured in the page's order); Ran comes
+        // from the module's "dlss repair: summary" lines, auto exposure from its DLSS creation lines (the flags DLSS was
+        // created with: DCS takes it at mission start).
         var dlssOn = p is null ? null : DlssParts.All.OrderBy(x => !x.Live).Where(x => p.UsesDlssImprovements && x.Get(p)).ToList();
         var summarized = dlssOn?.Count(x => x.SummaryName is not null) ?? 0;
         var autoExposure = dlssOn?.FirstOrDefault(x => x.SummaryName is null);
         var dr = flight?.DlssRepair;
-        var unconfirmed = dr?.Unconfirmed ?? [];
-        // A part reported only through the total injection count (an older module) is "not confirmed", never "worked".
-        var dlssRan = summarized == 0 && autoExposure is not null ? ""
-            : dr is null ? "no DLSS summary in the module log"
-            : (dr.Worked.Count > 0 ? "worked: " + string.Join(", ", dr.Worked) : unconfirmed.Count > 0 ? "none confirmed" : "nothing worked")
-              + (unconfirmed.Count > 0 ? "; on, no activity logged: " + string.Join(", ", unconfirmed) : "")
-              + (dr.Idle.Count > 0 ? "; on, idle: " + string.Join(", ", dr.Idle) : "")
+        static string Labels(IEnumerable<string> names) => string.Join(", ", names.Select(n => DlssParts.All.FirstOrDefault(x => x.SummaryName == n)?.Label ?? n));
+        var noSummary = dr is null || dr.Summaries == 0;
+        var dlssRan = summarized == 0 ? ""
+            : noSummary ? "no DLSS summary in the module log"
+            : (dr!.Worked.Count > 0 ? "worked: " + Labels(dr.Worked) : "nothing worked")
+              + (dr.Idle.Count > 0 ? "; on, idle: " + Labels(dr.Idle) : "")
               + string.Create(CultureInfo.InvariantCulture, $"; {dr.Repaired} repairs, {dr.Injected} motion fixes")
               + (dr.Toned + dr.ToneMissed > 0 ? string.Create(CultureInfo.InvariantCulture, $", {dr.Toned} in DLSS 5 tones") + (dr.ToneMissed > 0 ? $", {dr.ToneMissed} left to DLSS 5" : "") : "")
               + (dr.Faults is { } fault ? "; " + fault : dr.FaultCount > 0 ? $"; {dr.FaultCount} faults" : "");
-        if (autoExposure is not null) dlssRan += (dlssRan.Length > 0 ? "; " : "") + autoExposure.Label + ": applies at mission start";
+        var exposureMissing = autoExposure is not null && dr is { Created: > 0, CreatedWithAutoExposure: 0 };
+        if (autoExposure is not null)
+            dlssRan += (dlssRan.Length > 0 ? "; " : "") + autoExposure.Label + ": " + (dr is not { Created: > 0 } c ? "not checked"
+                : c.CreatedWithAutoExposure == c.Created ? "on" : c.CreatedWithAutoExposure == 0 ? "not applied"
+                : string.Create(CultureInfo.InvariantCulture, $"on in {c.CreatedWithAutoExposure} of {c.Created} DLSS creations"));
         AddVr("DLSS improvements", dlssOn is null ? noProfile : dlssOn.Count == 0 ? "off" : string.Join(", ", dlssOn.Select(x => x.Label)), dlssRan,
-            summarized > 0 && flight is not null && (dr is null ? flight.Engine is not null : dr.Worked.Count == 0 && unconfirmed.Count == 0 || dr.Faults is not null));
+            exposureMissing || summarized > 0 && flight is not null && (noSummary ? flight.Engine is not null : dr!.Worked.Count == 0 || dr.Faults is not null));
 
         // 3D audio (the module's audio lines).
         var audioWanted = p?.UsesBinauralAudio;

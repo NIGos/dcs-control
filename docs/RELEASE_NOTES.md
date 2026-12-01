@@ -6,7 +6,7 @@
 
 ## Added
 
-- **DLSS improvements** (DLSS page): one switch for cleaner DLSS when you move, mostly at dusk and at night. Its parts are in a fold below it and each works on its own. Canopy frame and aircraft trails and Light and afterburner trails are on by default. Works in flight.
+- **DLSS improvements** (DLSS page): one switch for cleaner DLSS when you move, mostly at dusk and at night. Its parts are in a fold below it and each works on its own. Canopy frame and aircraft trails and Light and afterburner trails are on by default. Works in flight, except DLSS auto exposure.
   - **Canopy frame and aircraft trails**: no more trail of copies behind canopy frames and aircraft when you turn your head. About 0.3 ms per frame on an RTX 5090.
   - **Light and afterburner trails**: formation lights, navigation lights and afterburner flames move with their aircraft instead of staying behind as dots.
   - **Wing vapour trails** (off by default): wing vapour and LERX vortices move with the aircraft instead of smearing behind it.
@@ -17,8 +17,7 @@
 ## Changed
 
 - **Periphery DLSS preset** offers **M** again: fewer trails behind canopy frames, at a higher GPU cost than E or F.
-- **Frame generation Fine-tune** is hidden while Canopy frame and aircraft trails is on.
-- The DLSS options are now one switch, **DLSS improvements**, with each part in a fold. Remove edge trails is now Canopy frame and aircraft trails. Profiles from earlier 0.7.4 previews keep their settings.
+- **Frame generation Fine-tune** options are off while Canopy frame and aircraft trails is on, and come back when it is off.
 - **Live mode:** turning on Pupil shift, Depth boost, eye-focus blur or G vision's eye tracking in flight now waits for the next launch when DCS was started without eye gaze for them (before, it was shown as live but could not apply).
 
 ## Fixed

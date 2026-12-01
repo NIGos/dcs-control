@@ -60,8 +60,10 @@ In the first flight with 0010 (2026-10-06) only 87 of 8286 pairs were redrawn: 6
 OFXR patches 0104 (the options) and 0105 (their tests): four `[ofxr]` keys, one per option, NVIDIA Optical Flow only, all
 0 by default; with `dcs_motion_cover` (0130) the page has five options (the Frame generation page, Image quality,
 **Fine-tune**; hidden with FidelityFX; since 0.7.4 also hidden while DLSS improvements' Canopy frame and aircraft
-trails runs, unless the profile has `"developerOptions": true`, and a pilot's profile then loads them off: the engine
-module's [DLSS] EdgeRepair removes the trail they were for, and an A/B in flight showed no difference with them). With every key at 0 each
+trails runs, unless the profile has `"developerOptions": true`: OFXR then gets them as 0 and the profile keeps the
+pilot's choices, which run again once it is off (`VrProfile.UsesFrameGenFineTune`; Live mode follows the edge repair the
+engine module runs). The engine module's [DLSS] EdgeRepair removes the trail they were for, and an A/B in flight showed no
+difference with them). With every key at 0 each
 generated frame is the same, byte for byte, as without the patches (the NVIDIA occlusion fixtures' 112 output hashes
 against the build without them; the DCS motion fixtures check that an option that cannot act on a scene leaves it
 unchanged). OFXR follows a change of them live without rebuilding its synthesis (they are shader bits read per pair; the

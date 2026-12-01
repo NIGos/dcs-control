@@ -807,6 +807,17 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var updates = new List<LiveFileUpdate>();
         var rechecks = new List<LiveRecheck>();
+        // What is in effect now (before this write): the applied profile with the settings written live since (R148: not
+        // profile.json alone, which keeps the launched values, so a setting written live earlier is not "waiting" when
+        // another change in its file waits, and one held back is "waiting" even when the draft is profile.json again).
+        var effective = InEffect(applied);
+        var effectLaunch = JsonData.Deserialize<VrProfile>(effective.ToJsonString()).ForLaunch();
+        var available = LiveSettings.AvailableFields(applied.Profile, journal).ToHashSet(StringComparer.Ordinal);
+        // The frame generation Fine-tune options run while the engine module does not run Canopy frame and aircraft trails
+        // (VrProfile.UsesFrameGenFineTune). The module runs the draft's choice once DcsQvCull.ini is written live (it comes
+        // first in LiveSettings.Files), otherwise the one in effect; OFXR's keys follow that.
+        bool FineTuneRuns() => launchDraft.DeveloperOptions || !(!blocked.Contains(LiveSettings.EngineFile) && available.Contains("dlssEdgeRepair")
+            ? launchDraft.UsesDlssEdgeRepair : effectLaunch.UsesDlssEdgeRepair);
         foreach (var name in LiveSettings.Files)
         {
             var wanted = plan.Files.FirstOrDefault(f => Path.GetFileName(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -826,6 +837,19 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 && CustomIpdChanges(plan.Files.Select(f => f.LuaChanges)) != CustomIpdChanges(journal.Entries.Select(e => e.LuaChanges))
                 && IniFile.Parse(IniFile.Decode(bytes)).TryGetValue(PupilIpdKey, out var ipdInEffect))
                 content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [PupilIpdKey] = ipdInEffect }), content);
+            // OFXR's Fine-tune keys as the engine module runs the edge repair. One that changes only because that rule
+            // flipped (the pilot's own choice is the one in effect) and that OFXR reads only at start (dcs_motion_cover)
+            // keeps its installed value: OFXR takes it at the next start anyway, and it does not hold back the file.
+            if (!selfWritten && name.Equals(LiveSettings.FlowFile, StringComparison.OrdinalIgnoreCase))
+            {
+                var fineTune = ConfigurationWriters.FineTuneValues(launchDraft, FineTuneRuns());
+                var installedValues = IniFile.Parse(IniFile.Decode(bytes));
+                foreach (var (key, _, get) in ConfigurationWriters.FineTuneKeys)
+                    if (get(launchDraft) == get(effectLaunch) && installedValues.TryGetValue(key, out var held) && held != fineTune[key]
+                        && !LiveSettings.IsLiveKey(name, key, fineTune[key], null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality))
+                        fineTune[key] = held;
+                content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), fineTune), content);
+            }
             Dictionary<string, string> before, after;
             if (selfWritten)
             {
@@ -851,10 +875,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             updates.Add(new(entry.Path, IniFile.Encode(IniFile.SetValues(IniFile.Decode(bytes), values), bytes), Hashing.BytesSha256(bytes), after));
             rechecks.Add(new(journal.Id, entry.Path, values));
         }
-        // What is in effect now (before this write): the applied profile with the settings written live since (R148: not
-        // profile.json alone, which keeps the launched values, so a setting written live earlier is not "waiting" when
-        // another change in its file waits, and one held back is "waiting" even when the draft is profile.json again).
-        var effective = InEffect(applied);
         if (updates.Count > 0) Originals.UpdateInstalledLive(journal.Id, updates);
 
         // The draft's settings that differ from profile.json and are already in effect stay so (their files are either
@@ -864,9 +884,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // (Diagnostic hooks off), a setting read at launch.
         var fromApplied = ChangedSettings(draft, applied.Profile);
         var fromEffect = ChangedSettings(draft, JsonData.Deserialize<VrProfile>(effective.ToJsonString()));
-        var already = fromApplied.Where(p => !fromEffect.Contains(p)).ToList();
-        var available = LiveSettings.AvailableFields(applied.Profile, journal).ToHashSet(StringComparer.Ordinal);
-        var fresh = fromEffect.Where(p => available.Contains(p) && LiveSettings.Find(p)!.In.All(f => !blocked.Contains(f))).ToList();
+        // The Fine-tune options do not run while the engine module runs Canopy frame and aircraft trails: a change to one
+        // is then neither in effect nor already so; it waits (it runs once the repair is off).
+        string[] dormant = FineTuneRuns() ? [] : ConfigurationWriters.FineTuneKeys.Select(k => k.Field).Where(fromApplied.Union(fromEffect).Contains).ToArray();
+        var already = fromApplied.Where(p => !fromEffect.Contains(p) && !dormant.Contains(p)).ToList();
+        var fresh = fromEffect.Where(p => available.Contains(p) && !dormant.Contains(p) && LiveSettings.Find(p)!.In.All(f => !blocked.Contains(f))).ToList();
         var planned = NonLiveSignature(plan, blocked);
         if (fresh.Count > 0 && !SameSignature(planned, InstalledSignature(journal, blocked)))
         {
@@ -877,7 +899,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(draft, applied.Profile, all.Where(o => o != p)), live, blocked) is { } one && SameSignature(one, without))];
         }
         var inEffect = fromApplied.Union(fromEffect).Where(p => already.Contains(p) || fresh.Contains(p)).ToArray();
-        var waiting = fromEffect.Where(p => !fresh.Contains(p)).ToArray();
+        var waiting = fromEffect.Where(p => !fresh.Contains(p)).Union(dormant).ToArray();
         if (fresh.Count > 0 || updates.Count > 0)
         {
             var draftNode = JsonData.ProfileNode(draft);

@@ -2969,56 +2969,62 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
 Test("Last flight reads the module's DLSS summary lines; Configured vs ran has a DLSS improvements row", () =>
 {
     const string S = "dlss repair: summary (mission change): ";
+    const string Parts = " lightinj=0 vapourdraws=0 vapourdepth=0 glassdraws=0";
     var lines = new[]
     {
-        "08:00:00.000 DcsQvCull loader started from x", "08:01:00.000 " + S + "edge trails on, light motion on, vapour and smoke off, cockpit glass off; applied=9 skipped=0 injected=9 masks=9/0 inplace=9 copy=0 toned=0 tonemissed=0 attached=0 unknown=0 world=0 freed=0 faults=0",
+        "08:00:00.000 DcsQvCull loader started from x", "08:01:00.000 " + S + "edge trails on, light motion on, wing vapour off, cockpit glass off; applied=9 skipped=0 injected=9 masks=9/0 inplace=9 copy=0 toned=0 tonemissed=0 attached=0 unknown=0 world=0 freed=0 faults=0 lightinj=9 vapourdraws=0 vapourdepth=0 glassdraws=0",
         "09:00:00.000 DcsQvCull loader started from x",
-        "09:01:00.000 " + S + "edge trails idle, light motion idle, vapour and smoke idle, cockpit glass off; applied=0 skipped=0 injected=0 masks=0/0 inplace=0 copy=0 toned=0 tonemissed=0 attached=0 unknown=0 world=0 freed=2 faults=0",
-        "09:20:00.000 dlss repair: summary (payload stop): edge trails on, light motion on, vapour and smoke idle, cockpit glass off; applied=1200 skipped=3 injected=1100 masks=1000/100 inplace=1200 copy=0 toned=400 tonemissed=5 attached=10 unknown=2 world=50 freed=0 faults=1 lastfault=0xC0000005; injection off: a fault in the injection pass (exception 0xC0000005)",
+        "09:01:00.000 " + S + "edge trails idle, light motion idle, wing vapour idle, cockpit glass off; applied=0 skipped=0 injected=0 masks=0/0 inplace=0 copy=0 toned=0 tonemissed=0 attached=0 unknown=0 world=0 freed=2 faults=0" + Parts,
+        "09:20:00.000 dlss repair: summary (payload stop): edge trails on, light motion on, wing vapour idle, cockpit glass off; applied=1200 skipped=3 injected=1100 masks=1000/100 inplace=1200 copy=0 toned=400 tonemissed=5 attached=10 unknown=2 world=50 freed=0 faults=1 lastfault=0xC0000005 lightinj=40 vapourdraws=0 vapourdepth=0 glassdraws=0; injection off: a fault in the injection pass (exception 0xC0000005)",
         "garbage", "09:21:00.000 dlss repair: summary (broken): edge trails maybe",
     };
     var dr = LastFlight.ParseDlssRepair(lines);
-    Require(dr is { Repaired: 1200, Skipped: 3, Injected: 1100, Toned: 400, ToneMissed: 5, FaultCount: 1, Summaries: 2 }
-        && dr.Worked.SequenceEqual(["edge trails", "light motion"]) && dr.Idle.SequenceEqual(["vapour and smoke"])
+    Require(dr is { Repaired: 1200, Skipped: 3, Injected: 1100, Toned: 400, ToneMissed: 5, FaultCount: 1, Summaries: 2, Created: 0 }
+        && dr.Worked.SequenceEqual(["edge trails", "light motion"]) && dr.Idle.SequenceEqual(["wing vapour"])
         && dr.Faults == "injection off: a fault in the injection pass (exception 0xC0000005)", dr?.ToString() ?? "null");
-    Require(dr!.Unconfirmed is { Count: 0 }, "nothing unconfirmed");
     Require(LastFlight.ParseDlssRepair(["08:00:00.000 DcsQvCull loader started from x", "08:01:00.000 perf: fps=80.0 verdict=CPU"]) is null, "no summary, no record");
-    // A module without per-part counters: vapour and glass "on" come from the total injection count (any injection part
-    // makes it), so they are not confirmed, never "worked"; the edge repair and the light motion count as before.
-    const string Counts = "applied=5 skipped=0 injected=5 masks=5/0 inplace=5 copy=0 toned=0 tonemissed=0 attached=0 unknown=0 world=0 freed=0 faults=0";
-    var older = LastFlight.ParseDlssRepair(["08:01:00.000 " + S + "edge trails on, light motion on, vapour and smoke on, cockpit glass on; " + Counts]);
-    Require(older is not null && older.Worked.SequenceEqual(["edge trails", "light motion"]) && older.Unconfirmed!.SequenceEqual(["vapour and smoke", "cockpit glass"]) && older.Idle.Count == 0, older?.ToString() ?? "null");
-    // A module with them (appended at the end of the line, any extra token ignored): each part by its own counter.
-    var newer = LastFlight.ParseDlssRepair(["08:01:00.000 " + S + "edge trails on, light motion on, vapour and smoke on, cockpit glass on; " + Counts + " lightinj=3 vapourdraws=0 vapourdepth=0 glassdraws=7 future=9 note"]);
-    Require(newer is not null && newer.Worked.SequenceEqual(["edge trails", "light motion", "cockpit glass"]) && newer.Idle.SequenceEqual(["vapour and smoke"]) && newer.Unconfirmed!.Count == 0 && newer.Faults is null, newer?.ToString() ?? "null");
-    // Light motion off with its own counter at 0: not worked; counters after the faults text are not part of it.
-    var faultedNew = LastFlight.ParseDlssRepair(["08:01:00.000 " + S + "edge trails off, light motion on, vapour and smoke on, cockpit glass off; applied=0 injected=4 faults=1 lastfault=0x1 lightinj=0 vapourdraws=0 vapourdepth=2 glassdraws=0; injection off: why"]);
-    Require(faultedNew is not null && faultedNew.Worked.SequenceEqual(["vapour and smoke"]) && faultedNew.Idle.SequenceEqual(["light motion"]) && faultedNew.Faults == "injection off: why", faultedNew?.ToString() ?? "null");
+    // Each part by its own counter, the tokens read wherever they are (any extra token ignored); a part "on" without its
+    // counter above 0 did not work.
+    var moved = LastFlight.ParseDlssRepair(["08:01:00.000 " + S + "glassdraws=7 edge trails on, lightinj=3 light motion on, wing vapour on, cockpit glass on; applied=5 vapourdepth=0 skipped=0 injected=5 future=9 faults=0 note vapourdraws=0"]);
+    Require(moved is not null && moved.Worked.SequenceEqual(["edge trails", "light motion", "cockpit glass"]) && moved.Idle.SequenceEqual(["wing vapour"]) && moved.Faults == "note", moved?.ToString() ?? "null");
+    var noCounters = LastFlight.ParseDlssRepair(["08:01:00.000 " + S + "edge trails on, light motion on, wing vapour on, cockpit glass on; applied=5 injected=5 faults=0"]);
+    Require(noCounters is not null && noCounters.Worked.SequenceEqual(["edge trails"]) && noCounters.Idle.SequenceEqual(["light motion", "wing vapour", "cockpit glass"]), noCounters?.ToString() ?? "null");
+    // Light motion with its own counter at 0: not worked; counters after the faults text are not part of it.
+    var faultedNew = LastFlight.ParseDlssRepair(["08:01:00.000 " + S + "edge trails off, light motion on, wing vapour on, cockpit glass off; applied=0 injected=4 faults=1 lastfault=0x1; injection off: why lightinj=0 vapourdraws=0 vapourdepth=2 glassdraws=0"]);
+    Require(faultedNew is not null && faultedNew.Worked.SequenceEqual(["wing vapour"]) && faultedNew.Idle.SequenceEqual(["light motion"]) && faultedNew.Faults == "injection off: why", faultedNew?.ToString() ?? "null");
+    // Auto exposure: the creation lines' flags (64 = auto exposure), forced by the module or set by DCS.
+    var created = LastFlight.ParseDlssRepair(["09:00:00.000 DcsQvCull loader started from x",
+        "09:00:10.000 dlss views: create #1 periphery 1000x1000->2000x2000: unchanged, ok (DCS hint J); none; result 0x1; create flags 0x49 (auto exposure forced)",
+        "09:00:10.000 dlss views: create #2 focus 1000x1000->2000x2000: unchanged, ok (DCS hint J); none; result 0x1; create flags 0x9"]);
+    Require(created is { Summaries: 0, Created: 2, CreatedWithAutoExposure: 1 }, created?.ToString() ?? "null");
     var start = new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
     var profile = ProfilePresets.All[1] with { EngineOptimizations = true, DlssImprovements = true, Desktop = false, DlssEdgeRepairEffects = true, DlssEdgeRepairGlass = true };
     var engine = new EngineFlight(17, 17, [], [], false, 0, 1800, false, 0, null, false);
-    RanRow DlssRow(DlssRepairFlight? d) => Diagnostics.ConfiguredVsRan(profile, new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null,
+    RanRow Row(VrProfile p, DlssRepairFlight? d) => Diagnostics.ConfiguredVsRan(p, new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null,
         Engine: engine, DlssRepair: d), null, null, null, null).Single(r => r.Part == "DLSS improvements");
-    var ok = DlssRow(new(["edge trails", "light motion", "vapour and smoke", "cockpit glass"], [], 500, 0, 480, 0, 0, 0, null, 1));
-    Require(ok is { Configured: "Canopy frame and aircraft trails, Light and afterburner trails, Wing vapour trails, Cockpit glass trails", Mismatch: false } && ok.Ran.StartsWith("worked: edge trails", StringComparison.Ordinal)
+    RanRow DlssRow(DlssRepairFlight? d) => Row(profile, d);
+    var ok = DlssRow(new(["edge trails", "light motion", "wing vapour", "cockpit glass"], [], 500, 0, 480, 0, 0, 0, null, 1));
+    Require(ok is { Configured: "Canopy frame and aircraft trails, Light and afterburner trails, Wing vapour trails, Cockpit glass trails", Mismatch: false }
+        && ok.Ran.StartsWith("worked: Canopy frame and aircraft trails, Light and afterburner trails, Wing vapour trails, Cockpit glass trails;", StringComparison.Ordinal)
         && ok.Ran.Contains("500 repairs") && !ok.Ran.Contains("auto exposure"), ok.ToString());
-    // Auto exposure: listed as configured (the page's label, after the parts that work in flight), its Ran says when it applies.
-    var withExposure = Diagnostics.ConfiguredVsRan(profile with { DlssAutoExposure = true }, new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null,
-        Engine: engine, DlssRepair: new(["edge trails"], [], 5, 0, 0, 0, 0, 0, null, 1)), null, null, null, null).Single(r => r.Part == "DLSS improvements");
-    Require(withExposure.Configured.EndsWith("Cockpit glass trails, DLSS auto exposure", StringComparison.Ordinal) && withExposure.Ran.StartsWith("worked: edge trails", StringComparison.Ordinal)
-        && withExposure.Ran.EndsWith("; DLSS auto exposure: applies at mission start", StringComparison.Ordinal) && !withExposure.Mismatch, withExposure.ToString());
-    var exposureOnly = Diagnostics.ConfiguredVsRan(profile with { DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false },
-        new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null, Engine: engine), null, null, null, null).Single(r => r.Part == "DLSS improvements");
-    Require(exposureOnly is { Configured: "DLSS auto exposure", Ran: "DLSS auto exposure: applies at mission start", Mismatch: false }, exposureOnly.ToString());
+    // Auto exposure: listed as configured (the page's label, after the parts that work in flight); Ran from the creation lines.
+    var withExposure = Row(profile with { DlssAutoExposure = true }, new(["edge trails"], [], 5, 0, 0, 0, 0, 0, null, 1, 4, 4));
+    Require(withExposure.Configured.EndsWith("Cockpit glass trails, DLSS auto exposure", StringComparison.Ordinal) && withExposure.Ran.StartsWith("worked: Canopy frame and aircraft trails", StringComparison.Ordinal)
+        && withExposure.Ran.EndsWith("; DLSS auto exposure: on", StringComparison.Ordinal) && !withExposure.Mismatch, withExposure.ToString());
+    var exposureOnly = profile with { DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false };
+    var notChecked = Row(exposureOnly, null);
+    Require(notChecked is { Configured: "DLSS auto exposure", Ran: "DLSS auto exposure: not checked", Mismatch: false }, notChecked.ToString());
+    var some = Row(exposureOnly, created);
+    Require(some is { Ran: "DLSS auto exposure: on in 1 of 2 DLSS creations", Mismatch: false }, some.ToString());
+    var notApplied = Row(exposureOnly, new([], [], 0, 0, 0, 0, 0, 0, null, 0, 2, 0));
+    Require(notApplied is { Ran: "DLSS auto exposure: not applied", Mismatch: true }, notApplied.ToString());
     Require(DlssRow(null) is { Mismatch: true } missing && missing.Ran == "no DLSS summary in the module log", "configured, no summary: a mismatch");
+    Require(DlssRow(created) is { Mismatch: true } onlyCreated && onlyCreated.Ran == "no DLSS summary in the module log", "creation lines only: no summary");
     var faulted = DlssRow(dr);
-    Require(faulted.Mismatch && faulted.Ran.Contains("400 in DLSS 5 tones, 5 left to DLSS 5") && faulted.Ran.EndsWith("injection off: a fault in the injection pass (exception 0xC0000005)", StringComparison.Ordinal), faulted.Ran);
+    Require(faulted.Mismatch && faulted.Ran.Contains("400 in DLSS 5 tones, 5 left to DLSS 5") && faulted.Ran.Contains("; on, idle: Wing vapour trails;")
+        && faulted.Ran.EndsWith("injection off: a fault in the injection pass (exception 0xC0000005)", StringComparison.Ordinal), faulted.Ran);
     var idle = DlssRow(new([], ["edge trails"], 0, 0, 0, 0, 0, 0, null, 1));
-    Require(idle is { Mismatch: true } && idle.Ran.StartsWith("nothing worked; on, idle: edge trails", StringComparison.Ordinal), idle.Ran);
-    var notConfirmed = DlssRow(new([], [], 0, 0, 40, 0, 0, 0, null, 1, ["vapour and smoke"]));
-    Require(notConfirmed is { Mismatch: false } && notConfirmed.Ran.StartsWith("none confirmed; on, no activity logged: vapour and smoke", StringComparison.Ordinal) && !notConfirmed.Ran.Contains("worked:"), notConfirmed.Ran);
-    var mixed = DlssRow(older);
-    Require(mixed.Ran.StartsWith("worked: edge trails, light motion; on, no activity logged: vapour and smoke, cockpit glass", StringComparison.Ordinal), mixed.Ran);
+    Require(idle is { Mismatch: true } && idle.Ran.StartsWith("nothing worked; on, idle: Canopy frame and aircraft trails", StringComparison.Ordinal), idle.Ran);
     var offRow = Diagnostics.ConfiguredVsRan(profile with { DlssImprovements = false }, null, null, null, null, null).Single(r => r.Part == "DLSS improvements");
     Require(offRow is { Configured: "off", Mismatch: false }, offRow.ToString());
 });
@@ -3719,6 +3725,10 @@ Test("Frame generation Fine-tune: kept in the profile, written 0 to OFXR for pil
     var dev = repair with { DeveloperOptions = true };
     Require(AllOn(Load(dev)) && dev.UsesFrameGenFineTune && Written(dev, 1) && Written(Load(dev), 1), "a developer keeps them, written as chosen");
     Require(Written(repair with { FrameGen = FrameGeneration.FidelityFx }, 0) && Written(fine with { FrameGen = FrameGeneration.FidelityFx }, 0), "NVIDIA only, as before");
+    // Live mode's table of the keys writes what Ofxr writes.
+    foreach (var p in new[] { fine, repair, dev, back, fine with { FrameGenCover = false } })
+        Require(ConfigurationWriters.FineTuneValues(p, p.UsesFrameGenFineTune).All(kv => IniFile.Parse(Ini(p))[kv.Key] == kv.Value)
+            && ConfigurationWriters.FineTuneKeys.Select(k => k.Key[(k.Key.IndexOf('.') + 1)..]).Order().SequenceEqual(keys.Order()), "FineTuneKeys matches Ofxr");
 });
 Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it runs, the focus preset fallback, and off every file as before", () =>
 {
@@ -8659,6 +8669,9 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
         new() { DlssImprovements = true, DlssAutoExposure = true, EngineOptimizations = true, Desktop = true }, new() { DlssAutoExposure = true, EngineOptimizations = true },
         new() { DlssImprovements = true, EngineOptimizations = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairGlass = false },
         new() { DlssImprovements = true, EngineOptimizations = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false },
+        // The frame generation Fine-tune options: off while Canopy frame and aircraft trails runs, unless Developer options.
+        new() { FrameGen = FrameGeneration.Nvidia, DlssImprovements = true, EngineOptimizations = true }, new() { FrameGen = FrameGeneration.Nvidia, DlssImprovements = true, EngineOptimizations = true, DeveloperOptions = true },
+        new() { FrameGen = FrameGeneration.Nvidia, DlssImprovements = true, EngineOptimizations = true, DlssEdgeRepair = false }, new() { FrameGen = FrameGeneration.Nvidia, DlssImprovements = true, EngineOptimizations = true, Desktop = true },
         // 3D headphone audio: the layer for the head pose in VR only, with Follow the head on; on a monitor too.
         new() { BinauralAudio = true }, new() { BinauralAudio = true, Desktop = true }, new() { BinauralAudio = true, BinauralLateHeadTracking = false }, new() { BinauralLateHeadTracking = true },
         eye with { BinauralAudio = true, PupilShift = true }, new() { BinauralAudio = true, Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.None },
@@ -8683,7 +8696,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             nativeAllowed:Boolean(nativeAllowed(p)), depthMax:depthMax(p), usesAdaptiveCadence:usesAdaptiveCadence(p), capDivider:capDivider(p), resolvedFoveatedDlss:Boolean(r.foveatedDlss), resolvedQuadViews:r.quadViews, resolvedQuadFocusAdapter:r.quadFocusAdapter,
             usesFoveatedFg:usesFoveatedFg(p), usesHudSymbology:usesHudSymbology(p), usesHeadsetPanel:usesHeadsetPanel(p), usesPeripheryStability:usesPeripheryStability(p), usesFarDepth:usesFarDepth(p), usesRecordersEmulatedLists:usesRecordersEmulatedLists(p),
             usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p),
-            usesDlssImprovements:usesDlssImprovements(p), usesAnyDlssImprovement:usesAnyDlssImprovement(p), dlssParts:Object.fromEntries(DLSS_PARTS.map(k => [k, usesDlssPart(p, k)]))};
+            usesDlssImprovements:usesDlssImprovements(p), usesAnyDlssImprovement:usesAnyDlssImprovement(p), usesFrameGenFineTune:usesFrameGenFineTune(p), dlssParts:Object.fromEntries(DLSS_PARTS.map(k => [k, usesDlssPart(p, k)]))};
         })`, {profiles, window});
         // The slider values of Pimax Play, 1 to 100, through each conversion.
         const pimax = vm.runInNewContext(regions.join('\n') + `
@@ -8734,7 +8747,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             ["depthMax"] = p.DepthBoostActiveMax, ["usesAdaptiveCadence"] = p.UsesAdaptiveCadence, ["capDivider"] = (double)FramePacing.CapDivider(p), ["resolvedFoveatedDlss"] = resolved.FoveatedDlss, ["resolvedQuadViews"] = resolved.QuadViews.ToString(), ["resolvedQuadFocusAdapter"] = resolved.QuadFocusAdapter,
             ["usesFoveatedFg"] = p.UsesFoveatedFrameGen, ["usesHudSymbology"] = p.UsesHudSymbology, ["usesHeadsetPanel"] = p.UsesHeadsetPanel, ["usesPeripheryStability"] = p.UsesPeripheryStability, ["usesFarDepth"] = p.UsesFarDepth,
             ["usesRecordersEmulatedLists"] = p.UsesRecordersEmulatedLists, ["usesBinauralAudio"] = p.UsesBinauralAudio, ["usesHeadPosePublish"] = p.UsesHeadPosePublish,
-            ["usesDlssImprovements"] = p.UsesDlssImprovements, ["usesAnyDlssImprovement"] = p.UsesAnyDlssImprovement,
+            ["usesDlssImprovements"] = p.UsesDlssImprovements, ["usesAnyDlssImprovement"] = p.UsesAnyDlssImprovement, ["usesFrameGenFineTune"] = p.UsesFrameGenFineTune,
         };
         // Each part of DLSS improvements (the page's usesDlssPart over DlssParts.All) against its VrProfile.Uses* property.
         var partUses = new Dictionary<string, bool> { ["dlssEdgeRepair"] = p.UsesDlssEdgeRepair, ["dlssLightMotion"] = p.UsesDlssLightMotion,
@@ -10308,6 +10321,51 @@ Test("Live: the generated-frame quality options are written live with this OFXR,
     Require(off.Written.SequenceEqual([ofxr]) && off.Applied.Order().SequenceEqual(new[] { "frameGenEdgeChoice", "frameGenHudGuard", "frameGenSkyOcclusion" }) && off.Waiting.Count == 0, off.Message);
     var still = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
     Require(still.Written.Count == 0 && still.Applied.Count == 0 && still.Waiting.Count == 0, still.Message);
+});
+Test("Live: the frame generation Fine-tune options follow the edge repair the engine module runs", () =>
+{
+    // A DCS started with NVIDIA frame generation, Engine Optimizations, DLSS improvements, a payload that reads the DLSS
+    // keys and an OFXR with the live quality keys; Keep distant aircraft whole (dcs_motion_cover, read at start) and
+    // Sky occlusion (live) on.
+    (E2eFixture F, InventorySnapshot Inventory, string Ofxr, string Engine) Start(string name, VrProfile profile)
+    {
+        var f = E2e(name);
+        var payload = Path.Combine(f.Service.DistributionRoot, "components/dcsqvcull/DcsQvCullPayload.dll");
+        File.WriteAllBytes(payload, [.. File.ReadAllBytes(payload), .. Encoding.Unicode.GetBytes("EdgeRepairLightMotion")]); File.WriteAllText(payload + ".sha256", Hashing.FileSha256(payload));
+        var inventory = E2eInventory(f);
+        Require(f.Service.SyncApplied(profile, inventory).Kind == LaunchSyncKind.Applied, "applied");
+        var journal = f.Service.ReadAppliedProfile()!.Journal;
+        File.WriteAllBytes(journal.Entries.Single(e => Path.GetFileName(e.Path).Equals(LiveSettings.OfxrLayerFile, StringComparison.OrdinalIgnoreCase)).Path, [.. "MZ"u8, .. "DCSC-OFXR-LIVE-FG/2\0"u8]);
+        Require(LiveSettings.DlssFixesInstalled(journal) && LiveSettings.FgQualityInstalled(journal), "the payload and OFXR read their live keys");
+        return (f, inventory, LiveEntry(f, LiveSettings.FlowFile).Path, LiveEntry(f, LiveSettings.EngineFile).Path);
+    }
+    Dictionary<string, string> Ini(string path) => IniFile.Parse(IniFile.Decode(File.ReadAllBytes(path)));
+    var fine = LiveCheekyDraft() with { EngineOptimizations = true, DlssImprovements = true, FrameGenCover = true, FrameGenSkyOcclusion = true };
+
+    // A: Canopy frame and aircraft trails turned on in flight. The live keys go to 0 at once; dcs_motion_cover keeps its
+    // value for OFXR's next start and does not hold the repair back.
+    var off = fine with { DlssEdgeRepair = false };
+    var a = Start("live-finetune-a", off);
+    Require(Ini(a.Ofxr) is var a0 && a0["ofxr.dcs_motion_cover"] == "1" && a0["ofxr.dcs_motion_sky_occlusion"] == "1", "launched with Fine-tune running");
+    var on = WhileDcsRuns(a.F, () => a.F.Service.ApplyLive(off with { DlssEdgeRepair = true }, a.Inventory));
+    Require(on.Applied.SequenceEqual(["dlssEdgeRepair"]) && on.Waiting.Count == 0 && on.Written.Order().SequenceEqual(new[] { a.Engine, a.Ofxr }.Order()), on.Message);
+    Require(Ini(a.Engine)["DLSS.EdgeRepair"] == "1" && Ini(a.Ofxr) is var a1 && a1["ofxr.dcs_motion_sky_occlusion"] == "0" && a1["ofxr.dcs_motion_cover"] == "1", "repair on, live Fine-tune keys off, cover held");
+    var again = WhileDcsRuns(a.F, () => a.F.Service.ApplyLive(off with { DlssEdgeRepair = true }, a.Inventory));
+    Require(again.Written.Count == 0 && again.Waiting.Count == 0, again.Message);
+
+    // B: Engine Optimizations turned off in flight: that waits, so the module still runs the repair and OFXR's Fine-tune
+    // keys stay 0; another OFXR change still goes live.
+    var b = Start("live-finetune-b", fine with { DlssEdgeRepair = true });
+    Require(Ini(b.Ofxr) is var b0 && b0["ofxr.dcs_motion_cover"] == "0" && b0["ofxr.dcs_motion_sky_occlusion"] == "0", "launched with the repair: Fine-tune keys 0");
+    var engineOff = WhileDcsRuns(b.F, () => b.F.Service.ApplyLive(fine with { DlssEdgeRepair = true, EngineOptimizations = false, NvidiaFlowScale = 75 }, b.Inventory));
+    Require(engineOff.Waiting.Contains("engineOptimizations") && engineOff.Applied.Contains("nvidiaFlowScale") && !engineOff.Written.Contains(b.Engine), engineOff.Message);
+    Require(Ini(b.Ofxr) is var b1 && b1["ofxr.nvidia_input_scale"] == "75" && b1["ofxr.dcs_motion_sky_occlusion"] == "0" && b1["ofxr.dcs_motion_cover"] == "0", "Fine-tune keys follow the module");
+
+    // C: a hidden Fine-tune option changed while the repair runs: it does not run, so it is not in effect.
+    var c = Start("live-finetune-c", fine with { DlssEdgeRepair = true, FrameGenHudGuard = false });
+    var hidden = WhileDcsRuns(c.F, () => c.F.Service.ApplyLive(fine with { DlssEdgeRepair = true, FrameGenHudGuard = true }, c.Inventory));
+    Require(hidden.Written.Count == 0 && hidden.Applied.Count == 0 && hidden.Waiting.SequenceEqual(["frameGenHudGuard"]) && !hidden.Message.Contains("Already in effect", StringComparison.Ordinal)
+        && Ini(c.Ofxr)["ofxr.dcs_motion_hud_guard"] == "0", hidden.Message);
 });
 Test("Live 0.7: Quad Views' eye-tracking refinements and Far depth's strength are written live, Far depth on/off waits; OFXR's panel live with FidelityFX too", () =>
 {

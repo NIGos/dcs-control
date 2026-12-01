@@ -91,17 +91,19 @@ public sealed record FrameCap(double? Fps, double? RefreshHz, int CappedReports,
 /// the lists Windows emulates (the module's "DriverCommandLists=0 (recorders on emulated lists)"): they count as usual.</param>
 /// <summary>DLSS improvements in the flight, from the module's "dlss repair: summary" lines (one per mission change and at
 /// the end): the parts that did work, and the counts summed over the flight.</summary>
-/// <param name="Worked">Parts that did work in at least one summary ("edge trails", "light motion", "vapour and smoke",
-/// "cockpit glass"), by their own counter where the module writes one (<see cref="DlssPart.LogCounters"/>).</param>
+/// <param name="Worked">Parts that did work in at least one summary, by their summary names (<see cref="DlssPart.SummaryName"/>),
+/// from their own counters (<see cref="DlssPart.LogCounters"/>).</param>
 /// <param name="Idle">Parts that were on but had nothing to do in every summary (no DLSS evaluation, for example).</param>
-/// <param name="Unconfirmed">Parts that were on while motion was injected, from a module without their own counter: the
-/// total injection count cannot tell whether they did anything (vapour and smoke, cockpit glass).</param>
 /// <param name="Repaired">Evaluations the edge repair blended into.</param>
 /// <param name="Injected">Evaluations whose motion vectors were corrected before DLSS.</param>
 /// <param name="Toned">Evaluations repaired in DLSS 5's tones; <paramref name="ToneMissed"/> left alone with DLSS 5.</param>
 /// <param name="Faults">The faults text of the last summary that had one (a part off for the session), else null.</param>
+/// <param name="Created">DLSS features the module saw DCS create with their creation flags ("dlss views: create #N …;
+/// create flags 0x…").</param>
+/// <param name="CreatedWithAutoExposure">Of those, the ones created with auto exposure (the flag 64, forced by the module
+/// or set by DCS).</param>
 public sealed record DlssRepairFlight(IReadOnlyList<string> Worked, IReadOnlyList<string> Idle, long Repaired, long Skipped, long Injected,
-    long Toned, long ToneMissed, long FaultCount, string? Faults, int Summaries, IReadOnlyList<string>? Unconfirmed = null);
+    long Toned, long ToneMissed, long FaultCount, string? Faults, int Summaries, int Created = 0, int CreatedWithAutoExposure = 0);
 
 public sealed record EngineFlight(int On, int Configured, IReadOnlyList<string> TurnedOff, IReadOnlyList<string> NotStarted, bool RecordersUnavailable,
     int OffSeconds, int Seconds, bool OffAtExit, int Toggles, int? WarmupSeconds, bool WarmupUnfinished, bool RecordersEmulated = false);
@@ -624,7 +626,7 @@ public static partial class LastFlight
         || l.Contains("loader started", StringComparison.Ordinal) || l.Contains(" features: ", StringComparison.Ordinal)
         || l.Contains(" hotkey: engine optimizations ", StringComparison.Ordinal) || l.Contains(" warmup: ", StringComparison.Ordinal)
         || l.Contains("DriverCommandLists=0", StringComparison.Ordinal) || l.Contains(" audio: ", StringComparison.Ordinal)
-        || l.Contains(" dlss repair: summary (", StringComparison.Ordinal);
+        || l.Contains(" dlss repair: summary (", StringComparison.Ordinal) || l.Contains("; create flags 0x", StringComparison.Ordinal);
 
     /// <summary>"perf: fps=35.4 … verdict=capped 36.0 fps = 72/2 (…)" every 10 s, and "governor: capped at 36.0 fps
     /// (72 Hz / 2)"; only the lines after the last loader start count (one DCS session). Null without reports.</summary>
@@ -754,56 +756,66 @@ public static partial class LastFlight
     /// <summary>The parts the summary line names, in its order (<see cref="DlssPart.SummaryName"/>).</summary>
     private static readonly DlssPart[] DlssSummaryParts = [.. DcsVr.Core.DlssParts.All.Where(p => p.SummaryName is not null)];
 
-    /// <summary>The module's "HH:mm:ss.fff dlss repair: summary (why): edge trails on|idle|off, light motion …, vapour and
-    /// smoke …, cockpit glass …; applied=N skipped=N injected=N … toned=N tonemissed=N … faults=N[ lastfault=0x…][ lightinj=N
-    /// vapourdraws=N vapourdepth=N glassdraws=N][; repair off: …][; injection off: …]" lines after the last loader start. Null without one (the parts off, or an older module).
-    /// A part's own work counter (<see cref="DlssPart.LogCounters"/>), when the line has one anywhere after the states (a
-    /// newer module adds them at the end), decides whether it worked. Without one, a part whose state is its own work counts
-    /// as before; the vapour and glass states come from the total injection count, which any injection part makes, so such a
-    /// part that is "on" is listed as not confirmed, never as worked. Extra tokens are ignored.</summary>
+    /// <summary>The module's "HH:mm:ss.fff dlss repair: summary (why): edge trails on|idle|off, light motion …, wing vapour …,
+    /// cockpit glass …; applied=N skipped=N injected=N … toned=N tonemissed=N … faults=N[ lastfault=0x…] lightinj=N
+    /// vapourdraws=N vapourdepth=N glassdraws=N[; repair off: …][; injection off: …]" lines, and its "dlss views: create #N
+    /// …; create flags 0x…[ (auto exposure forced)]" lines, after the last loader start. Each part's state is found by its
+    /// summary name, and the key=value tokens are read wherever they are in the line: a part worked when one of its own
+    /// counters (<see cref="DlssPart.LogCounters"/>) is above 0. Unknown tokens are ignored. Null without either line.</summary>
     public static DlssRepairFlight? ParseDlssRepair(IEnumerable<string> lines)
     {
-        var worked = new HashSet<string>(StringComparer.Ordinal); var on = new HashSet<string>(StringComparer.Ordinal); var unconfirmed = new HashSet<string>(StringComparer.Ordinal);
-        long repaired = 0, skipped = 0, injected = 0, toned = 0, missed = 0, faults = 0; string? faultText = null; var summaries = 0;
+        var worked = new HashSet<string>(StringComparer.Ordinal); var on = new HashSet<string>(StringComparer.Ordinal);
+        long repaired = 0, skipped = 0, injected = 0, toned = 0, missed = 0, faults = 0; string? faultText = null; int summaries = 0, created = 0, exposed = 0;
         foreach (var line in lines)
         {
             if (line.Contains("loader started", StringComparison.Ordinal))
             {
-                worked.Clear(); on.Clear(); unconfirmed.Clear(); repaired = skipped = injected = toned = missed = faults = 0; faultText = null; summaries = 0;
+                worked.Clear(); on.Clear(); repaired = skipped = injected = toned = missed = faults = 0; faultText = null; summaries = created = exposed = 0;
                 continue;
             }
-            var m = DlssSummaryRegex().Match(line);
-            if (!m.Success) continue;
+            if (DlssCreateFlagsRegex().Match(line) is { Success: true } cf)
+            {
+                if (uint.TryParse(cf.Groups[1].Value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var flags)) { created++; if ((flags & NgxCreateAutoExposure) != 0) exposed++; }
+                continue;
+            }
+            if (DlssSummaryRegex().Match(line) is not { Success: true } m) continue;
+            var body = m.Groups[1].Value;
+            var states = DlssStateRegexes.Select(r => r.Match(body)).ToArray();
+            if (states.Any(s => !s.Success)) continue;
             summaries++;
-            // Every key=number after the states, wherever it is (the first of a name counts).
+            // Every key=number in the line, wherever it is (the first of a name counts).
             var counts = new Dictionary<string, long>(StringComparer.Ordinal);
-            foreach (Match kv in DlssCountRegex().Matches(m.Groups[5].Value))
+            foreach (Match kv in DlssCountRegex().Matches(body))
                 if (long.TryParse(kv.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var v)) counts.TryAdd(kv.Groups[1].Value, v);
             long Get(string key) => counts.TryGetValue(key, out var v) ? v : 0;
             for (var i = 0; i < DlssSummaryParts.Length; i++)
             {
                 var part = DlssSummaryParts[i]; var name = part.SummaryName!;
-                var state = m.Groups[i + 1].Value;
-                if (state is not ("on" or "idle")) continue;
+                if (states[i].Groups[1].Value is not ("on" or "idle")) continue;
                 on.Add(name);
-                if (part.LogCounters.Any(counts.ContainsKey)) { if (part.LogCounters.Any(c => Get(c) > 0)) worked.Add(name); }
-                else if (state == "on") (part.StateIsOwnWork ? worked : unconfirmed).Add(name);
+                if (part.LogCounters.Any(c => Get(c) > 0)) worked.Add(name);
             }
             repaired += Get("applied"); skipped += Get("skipped"); injected += Get("injected"); toned += Get("toned"); missed += Get("tonemissed"); faults += Get("faults");
-            if (DlssFaultTextRegex().Match(m.Groups[5].Value) is { Success: true } rest && DlssPartCounters.Replace(rest.Value, "").Trim().TrimStart(';', ' ').Trim() is { Length: > 0 } text) faultText = text;
+            // The faults text: what is left of the line without the states and the key=value tokens ("repair off: …", "injection off: …").
+            var rest = body;
+            foreach (var s in states.OrderByDescending(s => s.Index)) rest = rest.Remove(s.Index, s.Length);
+            rest = DlssTokenRegex().Replace(rest, "");
+            var text = string.Join("; ", rest.Split(';').Select(x => Regex.Replace(x, @"\s+", " ").Trim(' ', ',')).Where(x => x.Length > 0));
+            if (text.Length > 0) faultText = text;
         }
-        if (summaries == 0) return null;
+        if (summaries == 0 && created == 0) return null;
         var names = DlssSummaryParts.Select(p => p.SummaryName!).ToArray();
-        return new([.. names.Where(worked.Contains)], [.. names.Where(p => on.Contains(p) && !worked.Contains(p) && !unconfirmed.Contains(p))], repaired, skipped, injected,
-            toned, missed, faults, faultText, summaries, [.. names.Where(p => unconfirmed.Contains(p) && !worked.Contains(p))]);
+        return new([.. names.Where(worked.Contains)], [.. names.Where(p => on.Contains(p) && !worked.Contains(p))], repaired, skipped, injected,
+            toned, missed, faults, faultText, summaries, created, exposed);
     }
-    // The four states, then the rest of the line (counts, faults and anything a newer module appends).
-    [GeneratedRegex(@"dlss repair: summary \([^)]*\): edge trails (\w+), light motion (\w+), vapour and smoke (\w+), cockpit glass (\w+); (.*)$")] private static partial Regex DlssSummaryRegex();
+    /// <summary>NGX's creation flag for auto exposure (DLSS.Feature.Create.Flags).</summary>
+    private const uint NgxCreateAutoExposure = 64;
+    [GeneratedRegex(@"dlss repair: summary \([^)]*\): (.*)$")] private static partial Regex DlssSummaryRegex();
+    // One per part, in DlssSummaryParts' order: its summary name and state, wherever it is in the line.
+    private static readonly Regex[] DlssStateRegexes = [.. DlssSummaryParts.Select(p => new Regex(@"(?<![\w=])" + Regex.Escape(p.SummaryName!) + @" (\w+)\b", RegexOptions.CultureInvariant))];
     [GeneratedRegex(@"(?<![\w.])(\w+)=(\d+)(?![\w.])")] private static partial Regex DlssCountRegex();
-    // The faults text: from the first "; " after the counts ("; repair off: …", "; injection off: …").
-    [GeneratedRegex(@";\s.*$")] private static partial Regex DlssFaultTextRegex();
-    // A per-part counter a newer module may append after the faults text: not part of it.
-    private static readonly Regex DlssPartCounters = new(@"\s(?:" + string.Join("|", DlssSummaryParts.SelectMany(p => p.LogCounters).Select(Regex.Escape)) + @")=\d+(?=\s|$)", RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"(?<![^\s;,])\w+=[^\s;,]+")] private static partial Regex DlssTokenRegex();
+    [GeneratedRegex(@"dlss views: create #\d+.*; create flags 0x([0-9A-Fa-f]{1,8})\b")] private static partial Regex DlssCreateFlagsRegex();
 
     // ---- Reading ---------------------------------------------------------------------------------------------------
 
