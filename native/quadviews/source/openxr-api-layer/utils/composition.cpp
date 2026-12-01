@@ -933,7 +933,7 @@ namespace {
                 } catch (std::exception& exc) {
                     TraceLoggingWriteTagged(
                         local, "CompositionFrameworkFactory_CreateSession_Error", TLArg(exc.what(), "Error"));
-                    ErrorLog(fmt::format("xrCreateSession: {}\n", exc.what()));
+                    ErrorLogText(fmt::format("xrCreateSession: {}\n", exc.what()));
                 }
             }
 

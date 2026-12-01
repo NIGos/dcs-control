@@ -60,4 +60,13 @@ namespace openxr_api_layer::log {
         Log(str.data());
     }
 
+    // DCSVR log text (0042): text that is not a format (a settings.cfg value, a runtime, system or application name,
+    // an exception's message): a '%' in it is written as it is instead of being read as a conversion.
+    static inline void LogText(const std::string_view& str) {
+        Log("%s", std::string(str).c_str());
+    }
+    static inline void ErrorLogText(const std::string_view& str) {
+        Log("%s", std::string(str).c_str());  // as ErrorLog(std::string_view) above: not counted
+    }
+
 } // namespace openxr_api_layer::log

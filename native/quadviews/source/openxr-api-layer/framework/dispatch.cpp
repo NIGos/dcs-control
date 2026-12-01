@@ -55,7 +55,7 @@ namespace openxr_api_layer {
             auto info = apiLayerInfo->nextInfo;
             while (info) {
                 TraceLoggingWriteTagged(local, "xrCreateApiLayerInstance", TLArg(info->layerName, "LayerName"));
-                Log(fmt::format("Using layer: {}\n", info->layerName));
+                LogText(fmt::format("Using layer: {}\n", info->layerName));
                 info = info->next;
             }
         }
@@ -173,7 +173,7 @@ namespace openxr_api_layer {
                 result = openxr_api_layer::GetInstance()->xrCreateInstance(instanceCreateInfo);
             } catch (std::exception& exc) {
                 TraceLoggingWriteTagged(local, "xrCreateInstance_Error", TLArg(exc.what(), "Error"));
-                ErrorLog(fmt::format("xrCreateInstance: {}\n", exc.what()));
+                ErrorLogText(fmt::format("xrCreateInstance: {}\n", exc.what()));
                 result = XR_ERROR_RUNTIME_FAILURE;
             }
 
@@ -211,7 +211,7 @@ namespace openxr_api_layer {
             }
         } catch (std::exception& exc) {
             TraceLoggingWriteTagged(local, "xrGetInstanceProcAddr_Error", TLArg(exc.what(), "Error"));
-            ErrorLog(fmt::format("xrGetInstanceProcAddr: {}\n", exc.what()));
+            ErrorLogText(fmt::format("xrGetInstanceProcAddr: {}\n", exc.what()));
             result = XR_ERROR_RUNTIME_FAILURE;
         }
 

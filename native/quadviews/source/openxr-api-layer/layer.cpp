@@ -169,7 +169,7 @@ namespace openxr_api_layer {
                     m_applicationExecutableName = fullPath;
                 }
             }
-            Log(fmt::format(
+            LogText(fmt::format(
                 "Application: {} ({})\n", createInfo->applicationInfo.applicationName, GetApplicationExecutableName()));
 
             for (uint32_t i = 0; i < createInfo->enabledApiLayerCount; i++) {
@@ -190,6 +190,19 @@ namespace openxr_api_layer {
                     m_requestedDepthSubmission = true;
                 } else if (ext == XR_KHR_D3D11_ENABLE_EXTENSION_NAME) {
                     m_requestedD3D11 = true;
+                } else if (ext == XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME) {
+                    m_dcsvrEyeGazeExtEnabled = true;  // DCSVR eye tracker (0042): enabled by the application itself
+                } else if (ext == XR_FB_EYE_TRACKING_SOCIAL_EXTENSION_NAME) {
+                    m_dcsvrEyeTrackingFbExtEnabled = true;
+                }
+            }
+            // DCSVR eye tracker (0042): the eye extensions this layer itself asked for and the runtime granted. Only an
+            // enabled extension's properties are read and only an enabled extension's tracker is used.
+            for (const std::string& granted : GetGrantedExtensions()) {
+                if (granted == XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME) {
+                    m_dcsvrEyeGazeExtEnabled = true;
+                } else if (granted == XR_FB_EYE_TRACKING_SOCIAL_EXTENSION_NAME) {
+                    m_dcsvrEyeTrackingFbExtEnabled = true;
                 }
             }
 
@@ -213,7 +226,7 @@ namespace openxr_api_layer {
                                                  XR_VERSION_MINOR(instanceProperties.runtimeVersion),
                                                  XR_VERSION_PATCH(instanceProperties.runtimeVersion));
             TraceLoggingWrite(g_traceProvider, "xrCreateInstance", TLArg(runtimeName.c_str(), "RuntimeName"));
-            Log(fmt::format("Using OpenXR runtime: {}\n", runtimeName));
+            LogText(fmt::format("Using OpenXR runtime: {}\n", runtimeName));
 
             // Platform-specific quirks.
             m_needDeferredSwapchainReleaseQuirk = runtimeName.find("Varjo") != std::string::npos;
@@ -240,12 +253,19 @@ namespace openxr_api_layer {
             if (XR_SUCCEEDED(result) && getInfo->formFactor == XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY) {
                 if (*systemId != m_systemId) {
                     // Check if the system supports eye tracking.
+                    // DCSVR eye tracker (0042): a structure is chained only for an extension enabled on this instance.
                     XrSystemEyeGazeInteractionPropertiesEXT eyeGazeInteractionProperties{
                         XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT};
-                    XrSystemEyeTrackingPropertiesFB eyeTrackingProperties{XR_TYPE_SYSTEM_EYE_TRACKING_PROPERTIES_FB,
-                                                                          &eyeGazeInteractionProperties};
+                    XrSystemEyeTrackingPropertiesFB eyeTrackingProperties{XR_TYPE_SYSTEM_EYE_TRACKING_PROPERTIES_FB};
                     XrSystemProperties systemProperties{XR_TYPE_SYSTEM_PROPERTIES};
-                    systemProperties.next = &eyeTrackingProperties;
+                    if (m_dcsvrEyeGazeExtEnabled) {
+                        eyeGazeInteractionProperties.next = systemProperties.next;
+                        systemProperties.next = &eyeGazeInteractionProperties;
+                    }
+                    if (m_dcsvrEyeTrackingFbExtEnabled) {
+                        eyeTrackingProperties.next = systemProperties.next;
+                        systemProperties.next = &eyeTrackingProperties;
+                    }
                     CHECK_XRCMD(OpenXrApi::xrGetSystemProperties(instance, *systemId, &systemProperties));
                     m_systemName = systemProperties.systemName;
                     TraceLoggingWrite(
@@ -254,7 +274,7 @@ namespace openxr_api_layer {
                         TLArg(systemProperties.systemName, "SystemName"),
                         TLArg(eyeGazeInteractionProperties.supportsEyeGazeInteraction, "SupportsEyeGazeInteraction"),
                         TLArg(eyeTrackingProperties.supportsEyeTracking, "SupportsEyeTracking"));
-                    Log(fmt::format("Using OpenXR system: {}\n", systemProperties.systemName));
+                    LogText(fmt::format("Using OpenXR system: {}\n", systemProperties.systemName));
 
                     // Parse the configuration. Load the file shipped with the layer first, followed by the file the
                     // users may edit.
@@ -328,20 +348,43 @@ namespace openxr_api_layer {
                                       TLArg(m_useTurboMode, "TurboMode"));
 
                     m_trackerType = Tracker::None;
-                    if (!m_forceNoEyeTracking) {
+                    // DCSVR eye tracker (0042): why this tracker (or none), for the log line below.
+                    std::string trackerReason;
+                    if (m_forceNoEyeTracking) {
+                        trackerReason = "switched off in the settings";
+                    } else {
                         if (m_debugSimulateTracking) {
                             m_trackerType = Tracker::SimulatedTracking;
-                        } else if (eyeGazeInteractionProperties.supportsEyeGazeInteraction) {
+                            trackerReason = "simulated with the mouse";
+                        } else if (m_dcsvrEyeGazeExtEnabled && eyeGazeInteractionProperties.supportsEyeGazeInteraction) {
                             // Prefer the eye gaze interaction extension over the social eye tracking extension.
                             m_trackerType = Tracker::EyeGazeInteraction;
-                        } else if (eyeTrackingProperties.supportsEyeTracking) {
+                            trackerReason = XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME;
+                        } else if (m_dcsvrEyeTrackingFbExtEnabled && eyeTrackingProperties.supportsEyeTracking) {
                             // Last resort if the "social eye tracking".
-                            m_trackerType = Tracker::EyeTrackerFB;
+                            // DCSVR eye tracker (0042): only when the runtime gives both functions the layer calls.
+                            PFN_xrVoidFunction createFn = nullptr;
+                            PFN_xrVoidFunction gazesFn = nullptr;
+                            if (XR_SUCCEEDED(m_xrGetInstanceProcAddr(GetXrInstance(), "xrCreateEyeTrackerFB", &createFn)) &&
+                                createFn &&
+                                XR_SUCCEEDED(m_xrGetInstanceProcAddr(GetXrInstance(), "xrGetEyeGazesFB", &gazesFn)) &&
+                                gazesFn) {
+                                m_trackerType = Tracker::EyeTrackerFB;
+                                trackerReason = XR_FB_EYE_TRACKING_SOCIAL_EXTENSION_NAME;
+                            } else {
+                                trackerReason = "the runtime does not give the XR_FB_eye_tracking_social functions";
+                            }
+                        } else if (!m_dcsvrEyeGazeExtEnabled && !m_dcsvrEyeTrackingFbExtEnabled) {
+                            trackerReason = "no eye tracking extension is enabled";
+                        } else {
+                            trackerReason = "the system reports no eye tracker";
                         }
                     }
 
-                    Log(fmt::format("Eye tracking is {}\n",
-                                    m_trackerType != Tracker::None ? "supported" : "not supported"));
+                    // The line starts "Eye tracking is supported" or "Eye tracking is not supported" (DCS Control reads it).
+                    LogText(fmt::format("Eye tracking is {} ({})\n",
+                                        m_trackerType != Tracker::None ? "supported" : "not supported",
+                                        trackerReason));
                 }
 
                 m_systemId = *systemId;
@@ -728,7 +771,7 @@ namespace openxr_api_layer {
                             dcsvr::SharedDepthImport().SetWanted(
                                 (m_dcsvrFarDepth.enabled ? dcsvr::DepthImport::WantedFocus : 0u) | dcsvr::DepthImport::WantedThreeViews);
                             m_dcsvrThreeViews.Reset();
-                            m_dcsvrThreeViews.SetLog([](const std::string& s) { Log(s); });
+                            m_dcsvrThreeViews.SetLog([](const std::string& s) { LogText(s); });  // DCSVR log text (0042)
                             // DCSVR Far depth (0041): the Depth boost records of an earlier session never match this one.
                             m_dcsvrBoostHistory.Clear();
                             if (m_dcsvrFarDepth.enabled) {
@@ -741,21 +784,31 @@ namespace openxr_api_layer {
                     }
 
                     // Initialize the resources for the eye tracker.
+                    // DCSVR eye tracker (0042): a tracker the runtime refuses (permission off, tracker switched off or
+                    // uncalibrated) leaves the session with the fixed focus instead of failing it.
                     if (m_trackerType != Tracker::None) {
-                        switch (m_trackerType) {
-                        case Tracker::EyeTrackerFB:
-                            initializeEyeTrackingFB(*session);
-                            break;
+                        try {
+                            switch (m_trackerType) {
+                            case Tracker::EyeTrackerFB:
+                                initializeEyeTrackingFB(*session);
+                                break;
 
-                        case Tracker::EyeGazeInteraction:
-                            initializeEyeGazeInteraction(*session);
-                            break;
+                            case Tracker::EyeGazeInteraction:
+                                initializeEyeGazeInteraction(*session);
+                                break;
+                            }
+
+                            XrReferenceSpaceCreateInfo spaceCreateInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+                            spaceCreateInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+                            spaceCreateInfo.poseInReferenceSpace = Pose::Identity();
+                            CHECK_XRCMD(OpenXrApi::xrCreateReferenceSpace(*session, &spaceCreateInfo, &m_viewSpace));
+                        } catch (std::exception& exc) {
+                            dcsvrReleaseEyeTracker();
+                            m_trackerType = Tracker::None;
+                            LogText(fmt::format("Eye tracking is not supported (the eye tracker could not be started, the "
+                                                "fixed focus is used): {}\n",
+                                                exc.what()));
                         }
-
-                        XrReferenceSpaceCreateInfo spaceCreateInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
-                        spaceCreateInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
-                        spaceCreateInfo.poseInReferenceSpace = Pose::Identity();
-                        CHECK_XRCMD(OpenXrApi::xrCreateReferenceSpace(*session, &spaceCreateInfo, &m_viewSpace));
                     }
 
                     m_needPollEvent = m_needAttachActionSets = m_needSyncActions = true;
@@ -882,6 +935,14 @@ namespace openxr_api_layer {
                         m_dcsvrSubmitDone.store(false, std::memory_order_relaxed);
                     }
 
+                    // DCSVR eye tracker (0042): the session's spaces and FB tracker went with it (the runtime destroys
+                    // them), and the next session says again whether it uses quad views (xrSyncActions injects the
+                    // eye action set only then).
+                    m_viewSpace = XR_NULL_HANDLE;
+                    m_eyeSpace = XR_NULL_HANDLE;
+                    m_eyeTrackerFB = XR_NULL_HANDLE;
+                    m_useQuadViews = false;
+
                     m_session = XR_NULL_HANDLE;
                 }
             }
@@ -952,6 +1013,7 @@ namespace openxr_api_layer {
                     m_lastGoodEyeTrackingData = std::chrono::steady_clock::now();
                     m_lastGoodEyeGaze.reset();
                     m_loggedEyeTrackingWarning = false;
+                    m_dcsvrEyeGazeReadErrorLogged = false;  // DCSVR eye tracker (0042)
                     m_framesElapsed = 0;
 
                     // HACK: The Oculus runtime hangs upon the first xrWaitFrame() following a session restart. Add a
@@ -983,22 +1045,35 @@ namespace openxr_api_layer {
 
             XrSessionActionSetsAttachInfo chainAttachInfo = *attachInfo;
             std::vector<XrActionSet> actionSets;
-            if (isSessionHandled(session) && m_eyeTrackerActionSet != XR_NULL_HANDLE) {
+            // DCSVR eye tracker (0042): only while the eye-gaze tracker is in use (a failed start leaves the action set).
+            if (isSessionHandled(session) && m_eyeTrackerActionSet != XR_NULL_HANDLE &&
+                m_trackerType == Tracker::EyeGazeInteraction) {
                 // Suggest the bindings for the eye tracker. We do this last in order to override previous bindings the
                 // application may have done.
-                XrActionSuggestedBinding binding;
-                binding.action = m_eyeGazeAction;
+                // DCSVR eye tracker (0042): once per instance. Once the action set is attached to a session its
+                // bindings are fixed, and a suggestion for a later session is refused (XR_ERROR_ACTIONSETS_ALREADY_ATTACHED):
+                // that is no failure. Any other refusal is logged and the application's own attach goes on.
+                if (!m_dcsvrEyeGazeBindingSuggested) {
+                    XrActionSuggestedBinding binding;
+                    binding.action = m_eyeGazeAction;
 
-                XrInteractionProfileSuggestedBinding suggestedBindings{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
-                                                                       nullptr};
-                CHECK_XRCMD(
-                    OpenXrApi::xrStringToPath(GetXrInstance(), "/user/eyes_ext/input/gaze_ext/pose", &binding.binding));
-                CHECK_XRCMD(OpenXrApi::xrStringToPath(OpenXrApi::GetXrInstance(),
-                                                      "/interaction_profiles/ext/eye_gaze_interaction",
-                                                      &suggestedBindings.interactionProfile));
-                suggestedBindings.suggestedBindings = &binding;
-                suggestedBindings.countSuggestedBindings = 1;
-                CHECK_XRCMD(OpenXrApi::xrSuggestInteractionProfileBindings(GetXrInstance(), &suggestedBindings));
+                    XrInteractionProfileSuggestedBinding suggestedBindings{
+                        XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING, nullptr};
+                    CHECK_XRCMD(OpenXrApi::xrStringToPath(
+                        GetXrInstance(), "/user/eyes_ext/input/gaze_ext/pose", &binding.binding));
+                    CHECK_XRCMD(OpenXrApi::xrStringToPath(OpenXrApi::GetXrInstance(),
+                                                          "/interaction_profiles/ext/eye_gaze_interaction",
+                                                          &suggestedBindings.interactionProfile));
+                    suggestedBindings.suggestedBindings = &binding;
+                    suggestedBindings.countSuggestedBindings = 1;
+                    const XrResult suggestResult =
+                        OpenXrApi::xrSuggestInteractionProfileBindings(GetXrInstance(), &suggestedBindings);
+                    if (XR_SUCCEEDED(suggestResult) || suggestResult == XR_ERROR_ACTIONSETS_ALREADY_ATTACHED) {
+                        m_dcsvrEyeGazeBindingSuggested = true;
+                    } else {
+                        Log("Eye tracker: the eye gaze binding was refused (%s)\n", xr::ToCString(suggestResult));
+                    }
+                }
 
                 // Inject our actionset.
                 actionSets.assign(chainAttachInfo.actionSets,
@@ -2426,6 +2501,28 @@ namespace openxr_api_layer {
             DcsvrOutSwapchain dcsvrFocusOut[xr::StereoView::Count];
         };
 
+        // DCSVR eye tracker (0042): what a failed eye-tracker start made, destroyed (the session goes on without it).
+        void dcsvrReleaseEyeTracker() {
+            if (m_eyeSpace != XR_NULL_HANDLE) {
+                OpenXrApi::xrDestroySpace(m_eyeSpace);
+                m_eyeSpace = XR_NULL_HANDLE;
+            }
+            if (m_viewSpace != XR_NULL_HANDLE) {
+                OpenXrApi::xrDestroySpace(m_viewSpace);
+                m_viewSpace = XR_NULL_HANDLE;
+            }
+            if (m_eyeTrackerFB != XR_NULL_HANDLE) {
+                PFN_xrDestroyEyeTrackerFB destroyEyeTracker = nullptr;
+                if (XR_SUCCEEDED(m_xrGetInstanceProcAddr(GetXrInstance(),
+                                                         "xrDestroyEyeTrackerFB",
+                                                         reinterpret_cast<PFN_xrVoidFunction*>(&destroyEyeTracker))) &&
+                    destroyEyeTracker) {
+                    destroyEyeTracker(m_eyeTrackerFB);
+                }
+                m_eyeTrackerFB = XR_NULL_HANDLE;  // otherwise the runtime destroys it with the session
+            }
+        }
+
         void initializeEyeTrackingFB(XrSession session) {
             XrEyeTrackerCreateInfoFB createInfo{XR_TYPE_EYE_TRACKER_CREATE_INFO_FB};
             CHECK_XRCMD(OpenXrApi::xrCreateEyeTrackerFB(session, &createInfo, &m_eyeTrackerFB));
@@ -2482,13 +2579,29 @@ namespace openxr_api_layer {
             return true;
         }
 
+        // DCSVR eye tracker (0042): the first failed gaze read of a session, logged.
+        void dcsvrLogGazeReadError(const char* call, XrResult result) {
+            if (!m_dcsvrEyeGazeReadErrorLogged) {
+                Log("Eye tracker: %s failed (%s): frames without gaze until it reads again (logged once per session)\n",
+                    call,
+                    xr::ToCString(result));
+                m_dcsvrEyeGazeReadErrorLogged = true;
+            }
+        }
+
         bool getEyeTrackerFB(XrTime time, bool getStateOnly, XrVector3f& unitVector) {
             XrEyeGazesInfoFB eyeGazeInfo{XR_TYPE_EYE_GAZES_INFO_FB};
             eyeGazeInfo.baseSpace = m_viewSpace;
             eyeGazeInfo.time = time;
 
             XrEyeGazesFB eyeGaze{XR_TYPE_EYE_GAZES_FB};
-            CHECK_XRCMD(OpenXrApi::xrGetEyeGazesFB(m_eyeTrackerFB, &eyeGazeInfo, &eyeGaze));
+            // DCSVR eye tracker (0042): a failed read is a frame without gaze (the blink cache and the lost-gaze ease
+            // apply), not a failed xrLocateViews.
+            const XrResult gazeResult = OpenXrApi::xrGetEyeGazesFB(m_eyeTrackerFB, &eyeGazeInfo, &eyeGaze);
+            if (XR_FAILED(gazeResult)) {
+                dcsvrLogGazeReadError("xrGetEyeGazesFB", gazeResult);
+                return false;
+            }
             TraceLoggingWrite(g_traceProvider,
                               "EyeTrackerFB",
                               TLArg(!!eyeGaze.gaze[xr::StereoView::Left].isValid, "LeftValid"),
@@ -2534,7 +2647,12 @@ namespace openxr_api_layer {
             }
 
             XrSpaceLocation location{XR_TYPE_SPACE_LOCATION, nullptr};
-            CHECK_XRCMD(OpenXrApi::xrLocateSpace(m_eyeSpace, m_viewSpace, time, &location));
+            // DCSVR eye tracker (0042): as in getEyeTrackerFB, a failed locate is a frame without gaze.
+            const XrResult locateResult = OpenXrApi::xrLocateSpace(m_eyeSpace, m_viewSpace, time, &location);
+            if (XR_FAILED(locateResult)) {
+                dcsvrLogGazeReadError("xrLocateSpace", locateResult);
+                return false;
+            }
             TraceLoggingWrite(g_traceProvider, "EyeGazeInteraction", TLArg(location.locationFlags, "LocationFlags"));
 
             if (!Pose::IsPoseValid(location.locationFlags)) {
@@ -5491,7 +5609,7 @@ namespace openxr_api_layer {
                     }
 
                     if (parsed) {
-                        Log(fmt::format("  Found option '{}={}'\n", name, value));
+                        LogText(fmt::format("  Found option '{}={}'\n", name, value));
                     }
                 } else {
                     Log("L%u: Improperly formatted option\n", lineNumber);
@@ -5524,6 +5642,12 @@ namespace openxr_api_layer {
         bool m_requestedFoveatedRendering{false};
         bool m_requestedDepthSubmission{false};
         bool m_requestedD3D11{false};
+        // DCSVR eye tracker (0042): XR_EXT_eye_gaze_interaction / XR_FB_eye_tracking_social enabled on this instance;
+        // the eye-gaze binding suggested once per instance; the gaze-read error logged once per session.
+        bool m_dcsvrEyeGazeExtEnabled{false};
+        bool m_dcsvrEyeTrackingFbExtEnabled{false};
+        bool m_dcsvrEyeGazeBindingSuggested{false};
+        bool m_dcsvrEyeGazeReadErrorLogged{false};
         std::string m_runtimeName;
         XrSystemId m_systemId{XR_NULL_SYSTEM_ID};
         std::string m_systemName;

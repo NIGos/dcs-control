@@ -172,7 +172,7 @@ namespace openxr_api_layer
 		catch (std::exception& exc)
 		{{
 			TraceLoggingWriteTagged(local, "{cur_cmd.name}_Error", TLArg(exc.what(), "Error"));
-			ErrorLog(fmt::format("{cur_cmd.name}: {{}}\\n", exc.what()));
+			ErrorLogText(fmt::format("{cur_cmd.name}: {{}}\\n", exc.what()));
 			result = XR_ERROR_RUNTIME_FAILURE;
 		}}
 
@@ -198,7 +198,7 @@ namespace openxr_api_layer
 		catch (std::exception& exc)
 		{{
 			TraceLoggingWriteTagged(local, "{cur_cmd.name}_Error", TLArg(exc.what(), "Error"));
-			ErrorLog(fmt::format("{cur_cmd.name}: {{}}\\n", exc.what()));
+			ErrorLogText(fmt::format("{cur_cmd.name}: {{}}\\n", exc.what()));
 		}}
 
 		TraceLoggingWriteStop(local, "{cur_cmd.name}"));
