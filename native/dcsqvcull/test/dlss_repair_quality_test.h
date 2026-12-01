@@ -237,7 +237,7 @@ inline float AgeWeightRef(uint32_t a, bool flat, uint32_t frames, uint32_t flatF
 inline float BlendWeightRef(const std::vector<uint16_t>& age, int w, int h, V2 p, V2 j, uint32_t frames, bool nearest) {
   auto at = [&](int x, int y) { return static_cast<uint32_t>(age[std::clamp(y, 0, h - 1) * w + std::clamp(x, 0, w - 1)] & 255u); };
   if (nearest) return AgeWeightRef(at(static_cast<int>(p.x), static_cast<int>(p.y)), false, frames, 0);
-  const float sx = p.x - j.x - 0.5f, sy = p.y - j.y - 0.5f;
+  const float sx = dlssrig::InputPos(p.x, j.x), sy = dlssrig::InputPos(p.y, j.y);
   const int bx = static_cast<int>(std::floor(sx)), by = static_cast<int>(std::floor(sy));
   const float fx = sx - bx, fy = sy - by;
   auto W = [&](int x, int y) { return AgeWeightRef(at(x, y), false, frames, 0); };
@@ -422,7 +422,7 @@ inline void BilinearWeight() {
   const V2 j = {0.31f, -0.17f};
   float maxStepNew = 0.f, maxStepOld = 0.f, prevNew = -1.f, prevOld = -1.f;
   for (int ox = 44; ox < 54; ++ox) {  // output pixels at 2x the render resolution (ratio 0.5), inside the strip
-    const V2 p = {(ox + 0.5f) * 0.5f, 30.25f};
+    const V2 p = {dlssrig::RenderPos(ox, 1.f, 2.f), 30.25f};
     const float wn = BlendWeightRef(age, W, H, p, j, kFrames, false), wo = BlendWeightRef(age, W, H, p, j, kFrames, true);
     if (prevNew >= 0.f) maxStepNew = std::max(maxStepNew, std::fabs(wn - prevNew)), maxStepOld = std::max(maxStepOld, std::fabs(wo - prevOld));
     prevNew = wn, prevOld = wo;

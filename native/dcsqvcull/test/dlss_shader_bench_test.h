@@ -127,7 +127,7 @@ Result RunAfter(Feature& ft, const Frame& fr) {
     for (int x = 0; x < kOW; ++x) {
       const float* px = &o[(static_cast<size_t>(y) * kOW + x) * 4];
       if (px[0] != 0.f || px[1] != 0.f || px[2] != 0.f)
-        r.repaired.emplace_back((x + 0.5f) * kW / static_cast<float>(kOW), (y + 0.5f) * kH / static_cast<float>(kOH));
+        r.repaired.emplace_back(RenderPos(x, kW, kOW), RenderPos(y, kH, kOH));
     }
   if (r.applied)
     if (drep::ViewState* v = ft.Slot(); v && v->age[v->cur]) {
@@ -291,7 +291,7 @@ void MovingBox() {
         // The bilinear footprint of the pixel's jittered input position (the texels the blend reads its ages and depth
         // reference from): a box texel in it means the box was the depth reference (with the world as reference, a nearer
         // texel within a render pixel makes the blend give up): the repair acted on the occluder itself.
-        const int bx = static_cast<int>(std::floor(px - fr.jx - 0.5f)), by = static_cast<int>(std::floor(py - fr.jy - 0.5f));
+        const int bx = static_cast<int>(std::floor(InputPos(px, fr.jx))), by = static_cast<int>(std::floor(InputPos(py, fr.jy)));
         bool anyBox = false;
         for (int k4 = 0; k4 < 4; ++k4) {
           const int tx = std::clamp(bx + (k4 & 1), 0, kW - 1), ty = std::clamp(by + (k4 >> 1), 0, kH - 1);
@@ -750,7 +750,7 @@ void EmitterGate() {
     for (int y = 0; y < kOH && !o.empty(); ++y)
       for (int x = 0; x < kOW; ++x) {
         if (o[(static_cast<size_t>(y) * kOW + x) * 4] >= 20.f) continue;
-        const float px = (x + 0.5f) * kW / static_cast<float>(kOW), py = (y + 0.5f) * kH / static_cast<float>(kOH);
+        const float px = RenderPos(x, kW, kOW), py = RenderPos(y, kH, kOH);
         if (std::fabs(px - (kGlX + 0.5f)) <= 3.f && std::fabs(py - (kGlY + 0.5f)) <= 3.f) ++c.nearLight;
         else if (px >= kGzX0 - 2 && px < kGzX1 + 2 && py >= kGzY0 - 2 && py < kGzY1 + 2) ++c.glazing;
         else ++c.other;

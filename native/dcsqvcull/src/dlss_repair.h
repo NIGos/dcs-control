@@ -147,6 +147,12 @@ inline bool FrontScaled(float zs, float zrefs, float ratio) { return zs > zrefs 
   "#define AGE_OF(v) ((v) & 255u)\n"                                                                          \
   "#define EMITTER_AGE_OF(v) ((v) >> 8)\n"                                                                    \
   "#define CUT_LIMIT ((uint)gSize.x * (uint)gSize.y * 3u / 10u)\n"
+// The output pixel's input position, one definition for the tone pass, the blend and Repair(): output pixel o is the
+// render position p = (o + 0.5) * gRatio (continuous, unjittered); the jittered input's texel-centre space is
+// p - gJitter - 0.5 (its depth and the ages share it). The tests' CPU references use dlssrig::RenderPos / InputPos.
+#define DREP_INPUT_POS                                                     \
+  "float2 RenderPos(uint2 o) { return (float2(o) + 0.5) * gRatio; }\n" \
+  "float2 InputPos(float2 p) { return p - gJitter - 0.5; }\n"
 // The lit-emitter test (DREP_LIT_RATIO): needs gColor, gColorBase and gSize declared before it.
 #define DREP_LIT                                                                                                  \
   "static const int2 kDir8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};\n" \
@@ -281,7 +287,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
   "#define TONE_REACH 0.35\n"                                                                                  \
   "#define TONE_SLOPE(vx, cxy) clamp(1.0 + ((cxy) - (vx)) / ((vx) + TONE_SHRINK), 0.25, 4.0)\n"
 constexpr uint32_t kToneTileBytes = 52;  // DREP_TONE_TILE (13 floats)
-inline const char kToneShader[] = DREP_CBUF DREP_SHARED DREP_TONE_DEFS R"(
+inline const char kToneShader[] = DREP_CBUF DREP_SHARED DREP_TONE_DEFS DREP_INPUT_POS R"(
 #ifdef DREP_INPLACE
 RWTexture2D<float4> gOut : register(u0);  // DLSS 5's output, read only (typed UAV load)
 #else
@@ -313,7 +319,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 #else
     const float3 o = gOld.Load(int3(id.xy, 0)).rgb;
 #endif
-    const float2 s = (float2(id.xy) + 0.5) * gRatio - gJitter - 0.5;  // the input's texel-centre space (as the blend)
+    const float2 s = InputPos(RenderPos(id.xy));  // the input's texel-centre space (as the blend)
     const int2 b = int2(floor(s));
     const float2 f = s - float2(b);
     const float3 c00 = ColorAt(b), c10 = ColorAt(b + int2(1, 0)), c01 = ColorAt(b + int2(0, 1)), c11 = ColorAt(b + int2(1, 1));
@@ -373,7 +379,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 // DREP_INPLACE reads DLSS's output in place (a typed UAV load: the device loads its format,
 // InPlaceBlendOk) instead of from a copy (each thread reads only its own pixel before it writes it); the tiles (t6)
 // skip Repair() and the light clamp where their bits are clear; the clamp's 4x4 lumas come from group memory.
-inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TONE_DEFS R"(
+inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TONE_DEFS DREP_INPUT_POS R"(
 #ifndef DREP_INPLACE
 Texture2D<float4> gOld : register(t0);   // the copy of DLSS's output (origin 0)
 #endif
@@ -454,7 +460,7 @@ float AgeWeight(uint a, bool flat) {
 // The edge repair of one output pixel: false where it does not act.
 bool Repair(float2 p, float4 old, bool cut, out float3 res) {
   res = old.rgb;
-  const float2 s = p - gJitter - 0.5;  // texel-centre space of the jittered input (its depth and the ages share it)
+  const float2 s = InputPos(p);
   const int2 b = int2(floor(s));
   const float2 f = s - float2(b);
   // The ages of the bilinear footprint; the youngest texel is the world the pixel shows (the depth reference).
@@ -567,7 +573,7 @@ float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 // side. A window outside it (float rounding; a ratio above about 1.3) reads the colour directly: the same values.
 groupshared float gsL[16 * 16];
 groupshared uint gsNeed;
-int2 ClampBase(uint2 i) { return int2(floor((float2(i) + 0.5) * gRatio - gJitter - 0.5)); }
+int2 ClampBase(uint2 i) { return int2(floor(InputPos(RenderPos(i)))); }
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
   if (gi == 0) gsNeed = 0;
@@ -576,8 +582,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 #endif
   GroupMemoryBarrierWithGroupSync();
   const bool inside = id.x < (uint)gOutSize.x && id.y < (uint)gOutSize.y;
-  float2 p = (float2(id.xy) + 0.5) * gRatio;  // render pixels, continuous
-  const float2 s = p - gJitter - 0.5;
+  const float2 p = RenderPos(id.xy);  // render pixels, continuous
+  const float2 s = InputPos(p);
   const int2 b = int2(floor(s));
   // The tile bits of the footprint's 2x2 texels (the ages Repair() reads, the emitter ages the clamp's gate reads).
   uint bits = 0u;
@@ -1967,7 +1973,7 @@ inline void LogFirstView(const AfterPlan& pl, const void* h, const Params& prm, 
   g_firstLogged = true;
   const EvalInputs& in = pl.in;
   Log("dlss repair: first view %d (handle 0x%llx%s, %s): render %ux%u (color at %u,%u fmt %d, mv at %u,%u fmt %d, mv "
-      "scale %.2f,%.2f), output %ux%u at %u,%u fmt %d, jitter %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags "
+      "scale %.2f,%.2f), output %ux%u at %u,%u fmt %d, Jitter.Offset %.3f,%.3f, frames %u; depth fmt %d at %u,%u, create flags "
       "0x%x; output read %s; DLSS 5 %s",
       pl.vi, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(h)), IsCheekyStandIn(h) ? ", Cheeky stand-in" : "",
       in.sz && in.sz->cls == 1 ? "periphery" : in.sz && in.sz->cls == 2 ? "focus" : "view class unknown", in.w, in.hh, in.bx,

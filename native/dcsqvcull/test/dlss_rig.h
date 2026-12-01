@@ -85,6 +85,12 @@ inline bool Compile(const char* src, size_t n, const char* target, ID3DBlob** co
   return SUCCEEDED(hr);
 }
 
+// The shaders' input position (dlss_repair.h DREP_INPUT_POS) on the CPU: output pixel o of an output of size out over a
+// render size in sits at render position (o + 0.5) * in / out; the jittered input's texel-centre space is
+// p - jitter - 0.5 (jitter: the sample's offset, the negated Jitter.Offset).
+inline float RenderPos(int o, float in, float out) { return (static_cast<float>(o) + 0.5f) * in / out; }
+inline float InputPos(float p, float jitter) { return p - jitter - 0.5f; }
+
 inline float Halton(int i, int b) {
   float f = 1.f, r = 0.f;
   for (; i > 0; i /= b) f /= static_cast<float>(b), r += f * static_cast<float>(i % b);

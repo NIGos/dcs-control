@@ -152,7 +152,7 @@ std::vector<float> Dlss5Out(float x0, float trail) {
   std::vector<float> o(kOW * kOH * 4);
   for (int y = 0; y < kOH; ++y)
     for (int x = 0; x < kOW; ++x) {
-      const float px = (x + 0.5f) * kW / kOW, py = (y + 0.5f) * kH / kOH;
+      const float px = RenderPos(x, kW, kOW), py = RenderPos(y, kH, kOH);
       float* c = &o[(static_cast<size_t>(y) * kOW + x) * 4];
       const bool inY = py >= 20.25f && py < 44.25f;
       if (inY && px >= x0 && px < x0 + 16.f) {
@@ -240,7 +240,7 @@ ToneStats RunBox(const drep::CheekyStatusHead* cheeky, std::vector<PixW>* weight
         for (int c = 0; c < 3; ++c) d = std::max(d, std::fabs(b[c] - a[c]));
         if (d == 0.f) continue;
         // The world here, in DLSS 5's tones (what a repaired pixel should show).
-        const float px = (x + 0.5f) * kW / kOW, py = (y + 0.5f) * kH / kOH;
+        const float px = RenderPos(x, kW, kOW), py = RenderPos(y, kH, kOH);
         float wv[3];
         World(px, py, wv);
         const bool inTrail = py >= 20.25f && py < 44.25f && px >= x0 - TrailLen(k) && px < x0;
@@ -319,7 +319,7 @@ void ToneWarp() {
       const std::vector<float> in = Dlss5Out(x0, TrailLen(pw.frame));
       const int x = pw.i % kOW, y = pw.i / kOW;
       float wv[3];
-      World((x + 0.5f) * kW / kOW, (y + 0.5f) * kH / kOH, wv);
+      World(RenderPos(x, kW, kOW), RenderPos(y, kH, kOH), wv);
       float err = 0.f, perr = 0.f;
       for (int c = 0; c < 3; ++c) {
         const float a = in[pw.i * 4 + c], want = a + (ToneCurve(wv[c]) - a) * pw.w;
@@ -327,7 +327,7 @@ void ToneWarp() {
         perr = std::max(perr, std::fabs(plainOut[pw.frame][pw.i * 4 + c] - want) / want);
       }
       maxErr = std::max(maxErr, static_cast<double>(err)), sumErr += err, plainErr += perr, ++n;
-      if ((x + 0.5f) * kW / kOW < x0 - 2.f) farMax = std::max(farMax, static_cast<double>(err));
+      if (RenderPos(x, kW, kOW) < x0 - 2.f) farMax = std::max(farMax, static_cast<double>(err));
       if (getenv("QV_DLSS_TONE_DUMP") && err > 0.04f)
         printf("    frame %d px %d,%d w %.2f toned %.3f %.3f %.3f want(world %.3f %.3f %.3f)\n", pw.frame, x, y, pw.w,
                tonedOut[pw.frame][pw.i * 4], tonedOut[pw.frame][pw.i * 4 + 1], tonedOut[pw.frame][pw.i * 4 + 2], ToneCurve(wv[0]),
