@@ -1503,6 +1503,7 @@ inline bool EnsureView(ID3D11Device* dev, ViewState& v, uint32_t w, uint32_t h) 
 }
 // Whether the blend reads this feature's output in place (render thread; asked once per device and output format).
 inline bool g_testForceCopy = false;  // tests: the copy path on a device that reads in place
+inline int64_t g_testHistoryGap = 0;  // tests: the history's longest gap in QPC ticks (0: 100 ms; WARP at full size is slower)
 inline bool InPlaceFor(ID3D11Device* dev, ViewState& v, DXGI_FORMAT f) {
   if (g_testForceCopy) return false;
   if (v.inPlace >= 0 && v.inPlaceFmt == f) return v.inPlace != 0;
@@ -2054,7 +2055,8 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     int reset = 0;
     p->Get("Reset", &reset);
     // History: the previous evaluation of this feature less than 100 ms ago, no reset.
-    const bool histOk = v.havePrev && !reset && now.QuadPart - v.lastQpc < f.QuadPart / 10;
+    const int64_t gap = g_testHistoryGap ? g_testHistoryGap : f.QuadPart / 10;
+    const bool histOk = v.havePrev && !reset && now.QuadPart - v.lastQpc < gap;
     float jx = 0.f, jy = 0.f, sx = 1.f, sy = 1.f;
     p->Get("Jitter.Offset.X", &jx);
     p->Get("Jitter.Offset.Y", &jy);

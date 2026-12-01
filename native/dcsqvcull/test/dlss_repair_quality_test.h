@@ -2,7 +2,10 @@
 // pass and blend weight (no GPU). The reference mirrors kAgeShader / kBlendShader line by line: a change to one of them
 // changes the other. Scenes: a still camera with Halton jitter and thin occluders (a 0.3-px wire, a 2-px aircraft): no
 // repaired texel; a moving strut: the strip it leaves and nothing else; a cut; a pan off the view's edge; the bilinear
-// weight; the emitter age the light clamp is gated by. Plus: the four repair shaders compile (cs_5_0).
+// weight; the emitter age the light clamp is gated by. Plus: the four repair shaders compile (cs_5_0), and on WARP
+// the real age shader (drep::g_ageBlob) runs on every AgeRef frame of these scenes and must give the reference's ages
+// and uncovered count texel for texel (on the depths as the shader stores them: AgeRef's stored mode), so the
+// reference cannot drift from the shader.
 #pragma once
 
 namespace drqtest {
@@ -30,8 +33,12 @@ struct AgeOut {
   std::vector<uint16_t> age;
   uint32_t cut = 0;
 };
-inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const std::vector<uint16_t>& prevAge, uint32_t prevCut,
-                     bool ageValid, bool haveLight, bool coveredNoHistory = true) {
+// stored: the depths as the shader keeps and compares them (reversed Z x kDepthScale rounded to half, FrontScaled);
+// else DCS's float depths (FrontRaw). The two give the same ages on these scenes.
+inline AgeOut AgeRefImpl(const Frame& cur, const std::vector<float>& prevZ, const std::vector<uint16_t>& prevAge, uint32_t prevCut,
+                         bool ageValid, bool haveLight, bool coveredNoHistory, bool stored) {
+  auto zOf = [stored](float z) { return stored ? dlssrig::HalfRound(z * ::dmask::kDepthScale) : z; };
+  auto front = [stored](float z, float zref) { return stored ? drep::FrontScaled(z, zref, kRatio) : Front(z, zref); };
   static const int kRadii[12] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
   static const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
   const int w = cur.w, h = cur.h;
@@ -41,11 +48,12 @@ inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const st
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x) {
       const int i = y * w + x;
-      const float zc = cur.z[i];
+      const float zc = zOf(cur.z[i]);
       const V2 mv = cur.mv[i];
       const int qx = static_cast<int>(std::floor(x + 0.5f + mv.x)), qy = static_cast<int>(std::floor(y + 0.5f + mv.y));
       const bool inPrev = in(qx, qy);
-      bool uncovered = inPrev && Front(prevZ[qy * w + qx], zc);
+      const float zq = inPrev ? zOf(prevZ[qy * w + qx]) : 0.f;
+      bool uncovered = inPrev && front(zq, zc);
       if (uncovered) {
         uncovered = false;
         bool decided = false;
@@ -54,7 +62,7 @@ inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const st
           const int r = kRadii[ri];
           for (int k = 0; k < 8; ++k) {
             const int sx = x + dirs[k][0] * r, sy = y + dirs[k][1] * r;
-            if (!in(sx, sy) || !Front(cur.z[sy * w + sx], zc)) continue;
+            if (!in(sx, sy) || !front(zOf(cur.z[sy * w + sx]), zc)) continue;
             const V2 m2 = cur.mv[sy * w + sx];
             const V2 rel = {mv.x - m2.x, mv.y - m2.y};
             const float par = std::sqrt(rel.x * rel.x + rel.y * rel.y), dl = k >= 4 ? 1.41421356f : 1.f;
@@ -68,20 +76,126 @@ inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const st
       }
       uint32_t prev = 0xFFFFu;
       // A texel nearer than what stood at its previous position (newly covered) takes no history.
-      if (ageValid && inPrev && prevCut <= CutLimit(w, h) && !(coveredNoHistory && Front(zc, prevZ[qy * w + qx]))) prev = prevAge[qy * w + qx];
+      if (ageValid && inPrev && prevCut <= CutLimit(w, h) && !(coveredNoHistory && front(zc, zq))) prev = prevAge[qy * w + qx];
       const uint32_t a = uncovered ? 0u : std::min((prev & 255u) + 1u, 255u);
       // C2: only a lit mask texel (brighter than 1.5x the ring of radius 3: LitEmitter) starts an emitter age.
       bool lit = haveLight && cur.light[i] > 0.5f;
       if (lit) {
         float ring = 0.f;
         for (int k = 0; k < 8; ++k) ring += cur.luma[std::clamp(y + dirs[k][1] * 3, 0, h - 1) * w + std::clamp(x + dirs[k][0] * 3, 0, w - 1)];
-        lit = cur.luma[i] > 1.5f * ring * 0.125f + 1e-4f;
+        lit = cur.luma[i] > drep::kLitRatio * ring * 0.125f + 1e-4f;
       }
       const uint32_t e = lit ? 0u : std::min((prev >> 8) + 1u, 255u);
       o.age[i] = static_cast<uint16_t>(a | (e << 8));
       if (uncovered) ++o.cut;
     }
   return o;
+}
+
+// ---- the real age shader on WARP against AgeRef ---------------------------------------------------------------------
+struct GpuAge {
+  bool on = false;
+  ID3D11ComputeShader* cs = nullptr;
+  ID3D11Buffer* cb = nullptr;
+  int frames = 0, texels = 0, ageDiff = 0, cutDiff = 0, rawDiff = 0;
+};
+inline GpuAge g_gpu;
+inline ID3D11Buffer* CountBuffer(uint32_t v, bool uav, ID3D11ShaderResourceView** srv, ID3D11UnorderedAccessView** u) {
+  D3D11_BUFFER_DESC bd{};
+  bd.ByteWidth = 4, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | (uav ? D3D11_BIND_UNORDERED_ACCESS : 0);
+  D3D11_SUBRESOURCE_DATA sd{&v, 4, 0};
+  ID3D11Buffer* b = nullptr;
+  if (FAILED(dlssrig::g_rig.dev->CreateBuffer(&bd, &sd, &b))) return nullptr;
+  D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+  sv.Format = DXGI_FORMAT_R32_UINT, sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, sv.Buffer.NumElements = 1;
+  D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
+  uv.Format = DXGI_FORMAT_R32_UINT, uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, uv.Buffer.NumElements = 1;
+  if (srv) dlssrig::g_rig.dev->CreateShaderResourceView(b, &sv, srv);
+  if (u) dlssrig::g_rig.dev->CreateUnorderedAccessView(b, &uv, u);
+  return b;
+}
+// drep's age pass with AgeRef's inputs (render size cur.w x cur.h, every base 0): the packed ages and the count.
+inline bool GpuAgeRun(const Frame& cur, const std::vector<float>& prevZ, const std::vector<uint16_t>& prevAge, uint32_t prevCut,
+                      bool ageValid, bool haveLight, AgeOut* out) {
+  using namespace dlssrig;
+  const int w = cur.w, h = cur.h, n = w * h;
+  std::vector<float> mv(n * 2), col(n * 4);
+  std::vector<uint16_t> pz(n);
+  for (int i = 0; i < n; ++i) {
+    mv[2 * i] = cur.mv[i].x, mv[2 * i + 1] = cur.mv[i].y;
+    col[4 * i] = col[4 * i + 1] = col[4 * i + 2] = cur.luma[i], col[4 * i + 3] = 1.f;
+    pz[i] = ToHalf(prevZ[i] * ::dmask::kDepthScale);
+  }
+  ID3D11ShaderResourceView* s[7] = {SrvOf(DXGI_FORMAT_R32_FLOAT, w, h, cur.z.data(), w * 4), SrvOf(DXGI_FORMAT_R16_FLOAT, w, h, pz.data(), w * 2),
+                                     SrvOf(DXGI_FORMAT_R16_UINT, w, h, prevAge.data(), w * 2), SrvOf(DXGI_FORMAT_R32G32_FLOAT, w, h, mv.data(), w * 8),
+                                     SrvOf(DXGI_FORMAT_R32_FLOAT, w, h, cur.light.data(), w * 4), nullptr,
+                                     SrvOf(DXGI_FORMAT_R32G32B32A32_FLOAT, w, h, col.data(), w * 16)};
+  ID3D11Buffer* cutPrev = CountBuffer(prevCut, false, &s[5], nullptr);
+  ID3D11UnorderedAccessView* u[4] = {};
+  ID3D11Buffer* cut = CountBuffer(0, true, nullptr, &u[1]);
+  ID3D11Texture2D* age = MakeTex(DXGI_FORMAT_R16_UINT, w, h, D3D11_BIND_UNORDERED_ACCESS, nullptr, 0);
+  ID3D11Texture2D* dz = MakeTex(DXGI_FORMAT_R16_FLOAT, w, h, D3D11_BIND_UNORDERED_ACCESS, nullptr, 0);
+  ID3D11Texture2D* tiles = MakeTex(DXGI_FORMAT_R8_UINT, drep::TileCount(w), drep::TileCount(h), D3D11_BIND_UNORDERED_ACCESS, nullptr, 0);
+  bool ok = cutPrev && cut && age && dz && tiles;
+  for (auto* v : s) ok = ok && v;
+  if (ok) {
+    g_rig.dev->CreateUnorderedAccessView(age, nullptr, &u[0]);
+    g_rig.dev->CreateUnorderedAccessView(dz, nullptr, &u[2]);
+    g_rig.dev->CreateUnorderedAccessView(tiles, nullptr, &u[3]);
+    drep::Params p{};
+    p.size[0] = w, p.size[1] = h, p.mvScale[0] = p.mvScale[1] = 1.f;
+    p.flags = (ageValid ? drep::flag::kAgeValid : 0u) | (haveLight ? drep::flag::kEmitterAges : 0u);
+    p.frames = 6, p.flatFrames = 24, p.zRatio = kRatio;
+    g_rig.c->UpdateSubresource(g_gpu.cb, 0, nullptr, &p, 0, 0);
+    g_rig.c->CSSetShader(g_gpu.cs, nullptr, 0);
+    g_rig.c->CSSetConstantBuffers(0, 1, &g_gpu.cb);
+    g_rig.c->CSSetShaderResources(0, 7, s);
+    g_rig.c->CSSetUnorderedAccessViews(0, 4, u, nullptr);
+    g_rig.c->Dispatch(drep::TileCount(w), drep::TileCount(h), 1);
+    ID3D11ShaderResourceView* ns[7] = {};
+    ID3D11UnorderedAccessView* nu[4] = {};
+    g_rig.c->CSSetShaderResources(0, 7, ns);
+    g_rig.c->CSSetUnorderedAccessViews(0, 4, nu, nullptr);
+    out->age = ReadTex<uint16_t>(age, w, h, 1);
+    D3D11_BUFFER_DESC bd{};
+    cut->GetDesc(&bd);
+    bd.Usage = D3D11_USAGE_STAGING, bd.BindFlags = 0, bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Buffer* st = nullptr;
+    out->cut = ~0u;
+    if (SUCCEEDED(g_rig.dev->CreateBuffer(&bd, nullptr, &st))) {
+      g_rig.c->CopyResource(st, cut);
+      D3D11_MAPPED_SUBRESOURCE m{};
+      if (SUCCEEDED(g_rig.c->Map(st, 0, D3D11_MAP_READ, 0, &m))) out->cut = *static_cast<const uint32_t*>(m.pData), g_rig.c->Unmap(st, 0);
+      Rel(st);
+    }
+    ok = static_cast<int>(out->age.size()) == n;
+  }
+  for (auto*& v : s) Rel(v);
+  for (auto*& v : u) Rel(v);
+  Rel(cutPrev), Rel(cut), Rel(age), Rel(dz), Rel(tiles);
+  return ok;
+}
+// The CPU reference of the age pass. With WARP (g_gpu.on) every call also runs the shader on the same inputs and
+// counts any texel (or count) where it differs from the stored-depth reference.
+inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const std::vector<uint16_t>& prevAge, uint32_t prevCut,
+                     bool ageValid, bool haveLight, bool coveredNoHistory = true) {
+  AgeOut raw = AgeRefImpl(cur, prevZ, prevAge, prevCut, ageValid, haveLight, coveredNoHistory, false);
+  if (g_gpu.on && coveredNoHistory) {
+    const AgeOut ref = AgeRefImpl(cur, prevZ, prevAge, prevCut, ageValid, haveLight, true, true);
+    AgeOut gpu;
+    if (GpuAgeRun(cur, prevZ, prevAge, prevCut, ageValid, haveLight, &gpu)) {
+      ++g_gpu.frames;
+      g_gpu.cutDiff += gpu.cut != ref.cut;
+      for (size_t i = 0; i < ref.age.size(); ++i) {
+        ++g_gpu.texels;
+        g_gpu.ageDiff += gpu.age[i] != ref.age[i];
+        g_gpu.rawDiff += raw.age[i] != ref.age[i];
+      }
+    } else {
+      ++g_gpu.cutDiff;  // a run that could not be made counts as a difference
+    }
+  }
+  return raw;
 }
 // The age pass before the review (nearest occluder within 4 px decides, edge clamp): the thin-occluder check must fail
 // on it, so the scene really exercises C1.
@@ -132,12 +246,7 @@ inline float BlendWeightRef(const std::vector<uint16_t>& age, int w, int h, V2 p
   return top + (bot - top) * fy;
 }
 
-inline float Halton(int i, int b) {
-  float f = 1.f, r = 0.f;
-  for (++i; i > 0; i /= b) f /= static_cast<float>(b), r += f * static_cast<float>(i % b);
-  return r;
-}
-inline V2 Jitter(int t) { return {Halton(t % 16, 2) - 0.5f, Halton(t % 16, 3) - 0.5f}; }
+inline V2 Jitter(int t) { return {dlssrig::Halton(t % 16 + 1, 2) - 0.5f, dlssrig::Halton(t % 16 + 1, 3) - 0.5f}; }
 
 constexpr int W = 96, H = 64;
 constexpr uint32_t kFrames = 6;  // [DLSS] EdgeRepairFrames default
@@ -373,6 +482,17 @@ inline void Shaders() {
 
 inline void Run() {
   printf("-- DLSS repair quality: thin occluders, bilinear weight, cuts, view border, emitter age (CPU reference) --\n");
+  g_gpu = GpuAge{};
+  if (!drep::Compile() || drep::g_ageBlob.empty()) {
+    Check(false, "DLSS repair: the age shader compiles (the WARP check of the CPU reference)");
+  } else if (!dlssrig::OpenWarp()) {
+    QvSkip("DLSS repair: no WARP device (the age shader against AgeRef not compared)\n");
+  } else {
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof(drep::Params), bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    g_gpu.on = SUCCEEDED(dlssrig::g_rig.dev->CreateComputeShader(drep::g_ageBlob.data(), drep::g_ageBlob.size(), nullptr, &g_gpu.cs)) &&
+               SUCCEEDED(dlssrig::g_rig.dev->CreateBuffer(&bd, nullptr, &g_gpu.cb));
+  }
   StillCamera();
   MovingStrut();
   CameraCut();
@@ -380,6 +500,16 @@ inline void Run() {
   BilinearWeight();
   EmitterAge();
   Shaders();
+  if (g_gpu.on || g_gpu.cs || g_gpu.cb) {
+    char m[300];
+    snprintf(m, sizeof m, "DLSS repair: the age shader on WARP equals AgeRef texel for texel (%d frames, %d texels: %d ages and %d "
+             "counts differ; float vs stored depth reference: %d)", g_gpu.frames, g_gpu.texels, g_gpu.ageDiff, g_gpu.cutDiff, g_gpu.rawDiff);
+    Check(g_gpu.on && g_gpu.frames > 50 && g_gpu.ageDiff == 0 && g_gpu.cutDiff == 0, m);
+    printf("  %s\n", m);
+    dlssrig::Rel(g_gpu.cs), dlssrig::Rel(g_gpu.cb);
+    g_gpu.on = false;
+    dlssrig::CloseWarp();
+  }
 }
 
 }  // namespace drqtest

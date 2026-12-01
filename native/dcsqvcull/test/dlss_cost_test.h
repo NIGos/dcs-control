@@ -7,6 +7,8 @@
 namespace dlsscosttest {
 
 namespace drep = dlssv::life::drep;
+using dlssrig::HalfRound;
+using dlssrig::ToHalf;
 
 void Pure() {
   Check(drep::TileCount(1) == 1 && drep::TileCount(8) == 1 && drep::TileCount(9) == 2 && drep::TileCount(2028) == 254,
@@ -33,22 +35,6 @@ void Pure() {
         "DLSS cost: the replay timers' pass kinds (decal, transparent, cockpit)");
 }
 
-// float -> half -> float, round to nearest even (as a UAV store of R16_FLOAT and f32tof16).
-float HalfRound(float f) {
-  uint32_t x;
-  memcpy(&x, &f, 4);
-  const uint32_t sign = x & 0x80000000u;
-  x &= 0x7fffffffu;
-  float a;
-  memcpy(&a, &x, 4);
-  if (a >= 65520.f) return sign ? -INFINITY : INFINITY;
-  int e;
-  std::frexp(a, &e);                                  // a = m * 2^e, m in [0.5, 1)
-  const int ulpExp = std::max(e - 11, -24);           // 11 significant bits; denormals below 2^-14
-  const float ulp = std::ldexp(1.f, ulpExp);
-  const float r = std::nearbyint(a / ulp) * ulp;      // exact: a / ulp is a power-of-two scaling
-  return sign ? -r : r;
-}
 // The shaders' test (DREP_DEPTH_FRONT) on R32 reversed Z, and on the stored copies (times 2^15, rounded to half).
 bool FrontR32(float z, float zr, float r) { return drep::FrontRaw(z, zr, r); }
 float Stored(float z) { return HalfRound(z * ::dmask::kDepthScale); }
@@ -126,17 +112,6 @@ std::vector<uint8_t> ReadTex(ID3D11Device* dev, ID3D11DeviceContext* c, ID3D11Te
   s->Release();
   return out;
 }
-uint16_t ToHalf(float f) {
-  const float h = HalfRound(f);
-  uint32_t x;
-  memcpy(&x, &h, 4);
-  const uint32_t s = (x >> 16) & 0x8000u, e = (x >> 23) & 0xffu, m = x & 0x7fffffu;
-  if (e == 0) return static_cast<uint16_t>(s);
-  const int ne = static_cast<int>(e) - 127 + 15;
-  if (ne <= 0) return static_cast<uint16_t>(s | ((m | 0x800000u) >> (14 - ne)));
-  return static_cast<uint16_t>(s | (ne << 10) | (m >> 13));
-}
-
 void Warp() {
   if (!drep::Compile()) {
     Check(false, "DLSS cost: the repair shaders compile (d3dcompiler_47)");
@@ -145,13 +120,12 @@ void Warp() {
   }
   Check(!drep::g_ageBlob.empty() && !drep::g_blendBlob.empty() && !drep::g_injBlob.empty() && !drep::g_blendInBlob.empty(),
         "DLSS cost: the age, blend, in-place blend and injection shaders compile (cs_5_0)");
-  ID3D11Device* dev = nullptr;
-  ID3D11DeviceContext* c = nullptr;
-  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &c))) {
+  if (!dlssrig::OpenWarp()) {
     QvSkip("DLSS cost: no WARP device (the in-place and tile checks)\n");
     return;
   }
+  ID3D11Device* dev = dlssrig::g_rig.dev;
+  ID3D11DeviceContext* c = dlssrig::g_rig.c;
   ID3D11ComputeShader *age = nullptr, *blend = nullptr, *blendIn = nullptr;
   const bool made = SUCCEEDED(dev->CreateComputeShader(drep::g_ageBlob.data(), drep::g_ageBlob.size(), nullptr, &age)) &&
                     SUCCEEDED(dev->CreateComputeShader(drep::g_blendBlob.data(), drep::g_blendBlob.size(), nullptr, &blend));
@@ -299,7 +273,7 @@ void Warp() {
   tiles.Free(), copy.Free(), light.Free();
   for (int k = 0; k < 2; ++k) drep::Rel(cutU[k]), drep::Rel(cutS[k]), drep::Rel(cutB[k]);
   drep::Rel(cb), drep::Rel(age), drep::Rel(blend), drep::Rel(blendIn);
-  c->Release(), dev->Release();
+  dlssrig::CloseWarp();
 }
 
 void Run() {
