@@ -523,7 +523,7 @@ public sealed record VrProfile
     /// Off by default.</summary>
     public bool EngineWaterSkip { get; init; }
     [JsonIgnore] public bool UsesWaterSkip => EngineWaterSkip && EngineOptimizations;
-    /// <summary>[DcsCpuOpt] in cpu-opt\DcsCpuOpt.ini (native/dcs-cpu-opt, Experimental CPU optimizations): ZlibInflateOpt,
+    /// <summary>[DcsCpuOpt] in cpu-opt\DcsCpuOpt.ini (native/dcs-cpu-opt, CPU optimizations): ZlibInflateOpt,
     /// TerrainLookupOpt, TransportRouteOpt, LowPowerPacer and SoundCull, each off by default. Written to the profile only
     /// when changed (0.7.1 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineCpuOptInflate { get; init; }

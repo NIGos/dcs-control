@@ -96,6 +96,14 @@ public static class IniFile
         return owned.All(pair => Lookup(current, pair.Key) is { } actual && Same(actual, pair.Value));
     }
 
+    /// <summary>The same owned keys (case-insensitive, any order) with the same values, compared as in <see cref="Matches"/>.</summary>
+    public static bool SameValues(IReadOnlyDictionary<string, string> a, IReadOnlyDictionary<string, string> b)
+    {
+        var right = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in b) right[key] = value;
+        return a.Count == right.Count && a.All(pair => right.TryGetValue(pair.Key, out var other) && Same(pair.Value, other));
+    }
+
     /// <summary>Exact section-qualified key, or an unqualified key from an older journal matched by its name.</summary>
     private static string? Lookup(Dictionary<string, string> current, string key)
     {

@@ -544,10 +544,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
      .Concat(new[] { "", "DCS settings to apply:" }).Concat(plan.Files.SelectMany(f => f.LuaChanges ?? []).Select(c => $"{c.Path}: {c.PreviousRaw ?? "absent"} -> {c.InstalledRaw}"))
      .Concat(new[] { "", "Environment for the DCS process only:" }).Concat(plan.LaunchEnvironment.Select(p => $"{p.Key}={p.Value}")));
 
-    public string ExportDiagnostic(InventorySnapshot inventory, VrProfile profile, string output)
+    /// <param name="profileSource">Where <paramref name="profile"/> came from ("--profile", "applied", "default"), for the reader.</param>
+    public string ExportDiagnostic(InventorySnapshot inventory, VrProfile profile, string output, string? profileSource = null)
     {
-        var report = new { schemaVersion = 1, version = ProductInfo.Version, inventory, profile, cadence = FramePacing.Describe(profile, inventory), pacingChecks = FramePacing.Checks(profile, inventory), pipeline = profile.UsesQuadFocus ? "DCS quad views -> mapped focus processing -> software stereo composition -> optional OFXR -> selected runtime" : "Standard profile", issues = ProfileValidation.Validate(ResolveNeuralRuntime(profile), inventory), originals = Originals.Status(), packages = PackageCatalog.All };
-        Diagnostics.WriteReport(output, JsonData.Serialize(report));
+        var report = new { schemaVersion = 1, version = ProductInfo.Version, inventory, profileSource, profile, cadence = FramePacing.Describe(profile, inventory), pacingChecks = FramePacing.Checks(profile, inventory), pipeline = profile.UsesQuadFocus ? "DCS quad views -> mapped focus processing -> software stereo composition -> optional OFXR -> selected runtime" : "Standard profile", issues = ProfileValidation.Validate(ResolveNeuralRuntime(profile), inventory), originals = Originals.Status(), packages = PackageCatalog.All };
+        Diagnostics.WriteReport(output, JsonData.Serialize(report), StateRoot, Diagnostics.SavedGamesFromOptions(inventory.OptionsPath));
         return Path.GetFullPath(output);
     }
 
@@ -562,6 +563,20 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or ArgumentException) { }
         return Path.Combine(ManagedRoot, "profiles");
+    }
+
+    /// <summary>
+    /// The launch's bookkeeping, for the app's Launch DCS and the CLI's <c>launch</c> alike: app.log's "DCS launch:" line
+    /// (Configured vs ran reads it) and, in VR, the headset software of this flight (the next report flags a new Pimax Play
+    /// or runtime). Launch in 2D writes its marked line only: a flight on the monitor says nothing about the headset.
+    /// </summary>
+    /// <param name="log">Writes one app.log line (the app's AppLog, or <see cref="Diagnostics.AppendAppLog"/>).</param>
+    public void RecordLaunch(bool in2D, InventorySnapshot inventory, VrProfile profile, Action<string> log)
+    {
+        if (in2D) { log("DCS launch: " + Diagnostics.LaunchIn2DNote); return; }
+        var now = HeadsetRuntime.Read(inventory.PimaxVersion, inventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, StateRoot, profile.Runtime);
+        log("DCS launch: " + now.Line);
+        HeadsetRuntime.RememberFlight(now, StateRoot);
     }
 
     private Process Start(ProcessStartInfo start, bool in2D = false)
@@ -651,7 +666,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // Settings written live and then set back in the draft also differ from the recorded files: said as such, not
             // as an app update.
             else if (WritersChanged(draft, inventory, applied.Journal, out planned, out var writers, out var preview))
-                reason = LiveChangesInEffect(applied) ? "settings changed live are set back" : writers;
+                // A cockpit space listening test left on ([AudioTest] in DcsQvCull.ini) is not a profile setting: the
+                // re-apply ends it.
+                reason = ReadAudioTest() is not null ? "the listening test left on is ended"
+                    : LiveChangesInEffect(applied) ? "settings changed live are set back" : writers;
             // An OpenXR layer registered in Windows (Ultraleap hand tracking, the eye-tracker bridge) was turned on or off
             // since the last launch: the layers DCS loads, and their order, follow it only when the profile is applied
             // again (GitHub #35: turned on afterwards, Ultraleap loaded above Quad Views as in #20).
@@ -1090,8 +1108,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             var wanted = next.Files.FirstOrDefault(f => Path.GetFileName(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
             var installed = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
             if (wanted is null && installed is null) continue;
-            if (wanted is null || installed is null || wanted.Source.Sha256 != installed.InstalledSha256
-                || !Path.GetFullPath(wanted.Path).Equals(Path.GetFullPath(installed.Path), StringComparison.OrdinalIgnoreCase))
+            // Cheeky rewrites its own INI (formatting, calibration): its owned values count there, not the bytes.
+            var differs = wanted is null || installed is null || (LiveSettings.SelfWritten(name) && wanted.IniValues is { } want && installed.IniValues is { } have
+                ? !IniFile.SameValues(want, have) : wanted.Source.Sha256 != installed.InstalledSha256);
+            if (differs || !Path.GetFullPath(wanted!.Path).Equals(Path.GetFullPath(installed!.Path), StringComparison.OrdinalIgnoreCase))
             {
                 plan = next; reason = "this version of DCS Control writes updated settings";
                 return true;
@@ -1107,6 +1127,15 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 plan = next; reason = "this version of DCS Control installs updated components";
                 return true;
             }
+        }
+        // The pilot's HRTF sets next to the engine module: a set imported, replaced or deleted since the launch.
+        static bool IsHrtf(string path) => path.EndsWith(Binaural.HrtfExtension, StringComparison.OrdinalIgnoreCase);
+        var wantedSets = next.Files.Where(f => !f.Delete && IsHrtf(f.Path)).ToArray();
+        if (wantedSets.Any(w => journal.Entries.FirstOrDefault(e => !e.Deleted && Path.GetFullPath(e.Path).Equals(Path.GetFullPath(w.Path), StringComparison.OrdinalIgnoreCase)) is not { } set || set.InstalledSha256 != w.Source.Sha256)
+            || journal.Entries.Any(e => !e.Deleted && IsHrtf(e.Path) && !wantedSets.Any(w => Path.GetFullPath(w.Path).Equals(Path.GetFullPath(e.Path), StringComparison.OrdinalIgnoreCase))))
+        {
+            plan = next; reason = "your HRTF sets changed";
+            return true;
         }
         return false;
     }
@@ -1242,6 +1271,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         {
             var start = BuildCpuBoostStart(dcsPid, in2D: in2D);
             if (start is not null) Process.Start(start)?.Dispose();
+            // No helper for this launch: one from the flight before must not take over this DCS with its settings.
+            else BoostRuntime.RequestStandDown();
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception) { }
     }

@@ -14,12 +14,12 @@ public sealed record EngineStatus(string State, string Summary, IReadOnlyList<st
     /// <summary>The warnings that say a part stayed off because it does not know this DCS build (a subset of
     /// <see cref="Warnings"/>): the Checks page repeats them, as they matter also with Engine Optimizations off.</summary>
     public IReadOnlyList<string> VersionWarnings { get; init; } = VersionWarnings ?? [];
-    /// <summary>The experimental CPU optimizations selected, as DcsCpuOpt.log says they started at the last DCS start
+    /// <summary>The CPU optimizations selected, as DcsCpuOpt.log says they started at the last DCS start
     /// (<see cref="EngineOptimizations.ReadCpuOpt"/>); empty when none ran since they were installed.</summary>
     public IReadOnlyList<CpuOptPart> CpuOpt { get; init; } = CpuOpt ?? [];
 }
 
-/// <summary>One experimental CPU optimization at the last DCS start.</summary>
+/// <summary>One CPU optimization at the last DCS start.</summary>
 /// <param name="Name">As the Engine page names the option.</param>
 /// <param name="State">"on", "off" or "waiting" (DCS has not loaded the part it changes yet).</param>
 /// <param name="Reason">Why it is off or waiting, short; null when on.</param>
@@ -195,7 +195,7 @@ public static class EngineOptimizations
         if (!loaded) return new("installed", "Installed, but DCS has not started it yet.", warnings, false, false, false, running, module, log, report, reportAt, lastStats, noLists, version);
         var cpuOpt = ReadCpuOpt(module, installedUtc);
         if (cpuOpt.Any(p => p.UnknownBuild))
-            Version("Some experimental CPU optimizations are off: DCS Control has not checked them on this DCS version. DCS runs that code as usual.");
+            Version("Some CPU optimizations are off: DCS Control has not checked them on this DCS version. DCS runs that code as usual.");
         var parts = new List<string> { dcsRunning ? "Loaded in the running DCS" : "Loaded at the last DCS start" };
         if (devPayload is not null) parts.Add("developer payload " + devPayload);
         if (devIni is not null) parts.Add("developer settings " + devIni);
@@ -213,7 +213,7 @@ public static class EngineOptimizations
     private static readonly (string Key, string Name)[] CpuOptKeys = [("zlib", "Faster asset decompression"), ("terrain", "Faster terrain lookups"),
         ("route", "Faster ground vehicle routes"), ("pacer", "Low-power frame pacing (AMD)"), ("sound", "Reduce sound update frequency")];
 
-    /// <summary>The experimental CPU optimizations at the last DCS start, from Scripts\DcsQvCull\cpu-opt\DcsCpuOpt.log
+    /// <summary>The CPU optimizations at the last DCS start, from Scripts\DcsQvCull\cpu-opt\DcsCpuOpt.log
     /// (native/dcs-cpu-opt, appended at every start): its last <c>event=init</c> line (one value per part: on, disabled,
     /// deferred, skip(...) or err(...)), and the <c>event=terrain_init</c> / <c>route_init</c> / <c>zlib_init</c> lines
     /// after it for the parts that waited for DCS to load their DLL. A log not written since <paramref name="installedUtc"/>
@@ -234,7 +234,7 @@ public static class EngineOptimizations
             if (lines[i].StartsWith("event=init ", StringComparison.Ordinal) || lines[i].StartsWith("event=init_error", StringComparison.Ordinal) || lines[i].StartsWith("event=disabled", StringComparison.Ordinal)) { start = i; break; }
         if (start < 0 || lines[start].StartsWith("event=disabled", StringComparison.Ordinal)) return [];
         if (lines[start].StartsWith("event=init_error", StringComparison.Ordinal))
-            return [new("Experimental CPU optimizations", "off", "could not start. See DcsCpuOpt.log.")];
+            return [new("CPU optimizations", "off", "could not start. See DcsCpuOpt.log.")];
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         // A value may hold spaces (a refusal's reason): it runs to the next known key.
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(lines[start],

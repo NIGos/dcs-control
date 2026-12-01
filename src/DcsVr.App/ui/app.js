@@ -42,7 +42,7 @@ const pending = new Map(), fields = [], invalid = new Set();
 const clone = value => JSON.parse(JSON.stringify(value));
 let pendingDxgiAction = null;
 const dxgiAcknowledged = dxgi => { try { return localStorage.getItem('dxgiAck:'+dxgi.sha256) === '1'; } catch { return false; } };
-const NO_TIMEOUT = new Set(['browse','hrtfImport','save','import','export','importSboys','prepareSboys','diagnosticPackage','launch','launch2d','apply','restore','grantWriteAccess','resumeTobii','updateInstall','updateRollback']);
+const NO_TIMEOUT = new Set(['browse','hrtfImport','save','import','export','importSboys','prepareSboys','diagnosticPackage','launch','launch2d','apply','restore','grantWriteAccess','resumeTobii','updateInstall','updateRollback','endDcs']);
 const escape = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const empty = value => value.trim() || null;
 const num = value => String(Number(Number(value).toFixed(4)));
@@ -68,7 +68,7 @@ function request(action, data = {}) {
     if (!window.chrome?.webview) { reject(new Error('Open this interface in DCS Control to connect to its local services.')); return; }
     const id = String(++sequence);
     // A file dialog, a Windows prompt or a download waits for the pilot as long as it takes.
-    const timer = NO_TIMEOUT.has(action) ? null : setTimeout(() => { pending.delete(id); reject(new Error('This took too long and was stopped. Press Check this PC on the Checks page, then try again.')); },120000);
+    const timer = NO_TIMEOUT.has(action) ? null : setTimeout(() => { pending.delete(id); reject(new Error(action === 'checkReadiness' ? 'No answer after 2 minutes. It may still finish: check the status, then try again.' : 'No answer after 2 minutes. It may still finish: check the status or press Check this PC on the Checks page, then try again.')); },120000);
     pending.set(id,{resolve,reject,timer}); window.chrome.webview.postMessage({id,action,data});
   });
 }
@@ -406,11 +406,11 @@ function showProfile(paths) {
 /** Help text as [lead, detail]: the lead shows, the detail waits behind a More button (a plain string is a lead alone). */
 // One sentence stays on screen under a setting's name; the rest waits behind More. A long lead of several sentences is
 // split here, so every page reads the same way (a pair such as "On: … Off: …" stays together).
-const SENTENCE_BREAK = /(?<=[.!?])s+(?=[A-Z0-9(])/;
+const SENTENCE_BREAK = /(?<=[.!?])\s+(?=[A-Z0-9(])/;
 const helpParts = text => {
   let [lead, detail] = Array.isArray(text) ? [text[0], text[1] || ''] : [text, ''];
   const parts = String(lead).split(SENTENCE_BREAK);
-  if (parts.length > 1 && lead.length > 70 && !lead.includes('<') && !/^w[w ]*:/.test(parts[1])) { lead = parts[0]; detail = parts.slice(1).join(' ')+(detail ? ' '+detail : ''); }
+  if (parts.length > 1 && lead.length > 70 && !lead.includes('<') && !/^\w[\w ]*:/.test(parts[1])) { lead = parts[0]; detail = parts.slice(1).join(' ')+(detail ? ' '+detail : ''); }
   return [lead, detail];
 };
 // More always stays on the line of the lead's last word, never alone on a line: a setting's lead ends with a word joiner
@@ -891,7 +891,7 @@ function buildFields() {
   more = disclosure(c,'Close and reopen','How apps are closed and whether they reopen.',p => !vram(p) ? 'Off' : [p.freeVramReopen ? 'Reopened after the flight' : 'Not reopened', p.freeVramForce && 'Ended if stuck'].filter(Boolean).join(' · '));
   toggles = toggleList(more);
   field(toggles,'freeVramReopen','Reopen after DCS exits','Restarts the programs closed at launch.','toggle',null,vram);
-  field(toggles,'freeVramForce','Force close unresponsive programs','Force-closes listed programs that ignore the close request for 5 seconds. Unsaved work will be lost.','toggle',null,vram);
+  field(toggles,'freeVramForce','Force close unresponsive programs',['Force-closes listed programs that ignore the close request; unsaved work is lost.', 'Programs get 5 seconds to close on their own first.'],'toggle',null,vram);
   field(c,'pauseTobiiDesktop','Pause the desktop Tobii eye tracker',['Pauses a desktop Tobii Eye Tracker 5 or 4C while using a Pimax Crystal.', 'Requires administrator permission.'],'toggle',null,p => !p.desktop,'',p => p.desktop || vdRoute(p));
   field(c,'smallDcsWindow','Smaller VR mirror window',['Sets the desktop DCS window to 1280×720 to reduce GPU and VRAM use.', 'Headset resolution is unchanged. Back to stock DCS restores the previous window settings.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
   field(c,'lowerMonitor','Switch monitor mode during flight',['Uses the display mode below while DCS runs.', 'Windows restores the original mode on exit or restart. HDR is unchanged.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
@@ -924,7 +924,7 @@ function buildFields() {
   field(more,'engineFrameHeap','Frame memory per thread','Gives each thread its own temporary frame memory. About 1.5% higher FPS in testing.','toggle',null,engine);
   field(more,'engineStateFilter','Redundant state filter','Skips duplicate graphics state changes. May switch off after a DCS update.','toggle',null,engine);
   field(more,'engineBeeps','In-flight toggle beeps','One beep when disabled, two when enabled.','toggle',null,engine);
-  const cpuOpt = toggleList(disclosure(c,'Experimental CPU optimizations',
+  const cpuOpt = toggleList(disclosure(c,'CPU optimizations',
     'Optional settings for loading, simulation, frame pacing and audio. Off by default. Apply at the next DCS start.',
     p => !engine(p) ? 'Engine off' : `${[p.engineCpuOptInflate,p.engineCpuOptTerrain,p.engineCpuOptGroundRoutes,
       p.engineCpuOptLowPowerPacer,p.engineCpuOptSoundCull && !p.binauralAudio].filter(Boolean).length} of 5 selected`));
@@ -1312,7 +1312,7 @@ function renderEngine() {
   const s = engineStatus, box = $('engineStatus'); if (!box) return;
   if (!s) { box.innerHTML = '<p class="fine">Select the DCS settings file on the DCS &amp; headset page first.</p>'; return; }
   const report = s.lastReport ? `<dt>Last test report</dt><dd>${escape(new Date(s.lastReportAt).toLocaleString('en-GB'))}</dd>` : '';
-  // The experimental CPU optimizations at the last DCS start (DcsCpuOpt.log, EngineOptimizations.ReadCpuOpt).
+  // The CPU optimizations at the last DCS start (DcsCpuOpt.log, EngineOptimizations.ReadCpuOpt).
   const CPU_STATE = {on: 'On', off: 'Off', waiting: 'Waiting'};
   const cpuOpt = (s.cpuOpt || []).map(p => `<dt>${escape(p.name)}</dt><dd class="cpu-opt-${escape(p.state)}">${escape(CPU_STATE[p.state] || p.state)}${p.reason ? ': ' + escape(p.reason) : ''}</dd>`).join('');
   // Depth boost, Visual realism, Far depth, frame generation or 3D headphone audio alone installs the module too, with none of the
@@ -2029,7 +2029,10 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) poll
 // ---- Checks: one list, grouped Must fix / Check yourself / OK, each line with its way to the fix ---------------------
 // Titles and links for check ids (ProfileValidation codes, Readiness ids). [title, {reveal|page|guide, label, browse}]
 const CHECK_INFO = {
-  'neural-runtime':['DLSS 5 runtime file',{reveal:'neuralRuntimePath',label:'Select file',browse:true}],
+  'neural-runtime':['DLSS 5 runtime file',{reveal:'neuralRuntimePath',label:'Select file',browse:true}], 'neural-runtime-identity':['DLSS 5 runtime file',{reveal:'neuralRuntimePath',label:'Select file',browse:true}],
+  'originals-damaged':['Original files',{page:'recovery',label:'Stock DCS'}], 'leftovers':['Original files',{page:'recovery',label:'Stock DCS'}],
+  'vd-not-found':['Virtual Desktop',{page:'setup',label:'Open'}], 'vd-gaze':['Focus movement',{reveal:'gaze',label:'Open'}], 'vd-refresh':['Headset refresh rate',{reveal:'headsetRefreshHz',label:'Open'}],
+  'depth-agl':['Depth boost',{reveal:'depthBoostMinAglM',label:'Open'}], 'framegen-pass-through':['Stop generating',{reveal:'frameGenPassThrough',label:'Open'}],
   'dcs-not-found':['DCS executable',{reveal:'dcs',label:'Select',browse:true}], 'options-not-found':['DCS settings file',{reveal:'options',label:'Select',browse:true}], 'options-location':['DCS settings file',{reveal:'options',label:'Select',browse:true}],
   'game':['DCS and Saved Games',{reveal:'dcs',label:'Open'}], 'dcs-launcher':['DCS launcher',{reveal:'keepDcsLauncher',label:'Open'}],
   'dcs-running':['DCS is running',null], 'closed':['DCS is closed',null],
@@ -2102,9 +2105,10 @@ const GROUPS = [['fix','Must fix'],['check','Check yourself'],['ok','OK']];
 function checkItems() {
   const items = [], seen = new Set();
   const add = (id,group,title,text,guide) => { const key = id+'|'+text; if (seen.has(key)) return; seen.add(key); const info = id === 'hotkey-conflict' ? conflictInfo(text) : APP_LIST_CHECKS.includes(id) ? listInfo(text) : CHECK_INFO[id] ?? visualInfo(id); items.push({id,group,title:info?.[0] || title,text,action:info?.[1] || (guide && !['paths','recovery'].includes(guide) ? {guide,label:'Guide'} : null)}); };
-  // Profile checks follow the draft; readiness repeats them under the generic "Settings" title (Setup.cs).
+  // Profile checks follow the draft; readiness repeats them under the generic "Settings" title (Setup.cs). Those copies
+  // are skipped even when the issue is gone, since state.issues is always the fresher list (a stale "DCS is running").
   for (const i of state?.issues || []) add(i.code, i.severity === 'Error' ? 'fix' : i.severity === 'Warning' ? 'check' : 'ok', 'Profile', i.message);
-  for (const c of state?.readiness?.checks || []) if (!(c.title === 'Settings' && (state.issues || []).some(i => i.code === c.id)))
+  for (const c of state?.readiness?.checks || []) if (c.title !== 'Settings')
     add(c.id, c.state === 'Error' ? 'fix' : c.state === 'Pass' ? 'ok' : 'check', c.title, c.detail, c.guide);
   return items;
 }
@@ -2160,7 +2164,8 @@ function renderDashboard() {
     ready:state.foveaChanged ? state.foveaChanged : 'These settings are applied. Launch DCS starts DCS with them.', changes:state.appliedDraft ? 'You changed settings since the last launch. Launch DCS applies them.' : 'Nothing is applied yet. Launch DCS backs up DCS\'s original files, then applies these settings.',
     invalid:'Correct the marked values before launching.'};
   const chips = [fix ? `<button class="dash-chip fix" data-open-page="diagnostics">${fix} must fix</button>` : '', check ? `<button class="dash-chip check" data-open-page="diagnostics">${check} to check yourself</button>` : '', !fix && !check ? '<button class="dash-chip ok" data-open-page="diagnostics">Nothing to fix</button>' : ''].join('');
-  const stuck = mode === 'running' && state.dcsStuck ? `<span class="dash-stuck" role="status">${state.dcsStuck === 'NoWindow' ? 'DCS is still running, but has no window.' : state.dcsStuck === 'Crashed' ? 'DCS has crashed.' : 'DCS has not responded for a while.'}</span><button class="button secondary dash-end" data-end-dcs>${endDcsLabel()}</button>` : '';
+  const stuckState = mode === 'running' && stuckDcs();
+  const stuck = stuckState ? `<span class="dash-stuck" role="status">${escape(`${STUCK_WORDS[stuckState][0]}. ${STUCK_WORDS[stuckState][1]}`)}</span><button class="button secondary dash-end" data-end-dcs>${endDcsLabel()}</button>` : '';
   const reset = state.appliedDraft && mode === 'changes' ? '<button class="link-button" data-reset-applied="1">Undo changes</button>' : '';
   $('dashStatus').className = 'dash-status '+mode;
   $('dashStatus').innerHTML = `<span class="dash-dot" aria-hidden="true"></span><div class="dash-main"><b>${titleHtml}</b><p>${escape(details[mode])}</p>${small ? `<small>${escape(small)}</small>` : ''}</div><div class="dash-side">${stuck}${chips}${reset}${guided}</div>`;
@@ -2222,7 +2227,7 @@ function renderFlight() {
   // turned itself off, grey when the in-flight key had them off for most of the flight.
   if (f.engine && f.engine.configured) {
     const e = f.engine, span = s => s < 60 ? `${s} s` : `${Math.round(s/60)} min`, key = keyLabel(parseKey(profile?.engineToggleKey) || parseKey(HOTKEYS.engineToggleKey.fallback));
-    const mostlyOff = e.offSeconds > 0 && e.offSeconds >= e.seconds / 2, count = `${e.on} of ${e.configured} on`;
+    const mostlyOff = e.offSeconds > 0 && e.offSeconds >= e.seconds / 2, count = `${e.on} of ${e.configured} parts running`;
     const notes = [
       mostlyOff ? `with ${key} for ${span(e.offSeconds)}${e.seconds ? ` of ${span(e.seconds)}` : ''} · otherwise ${count}` : e.offSeconds ? `off ${span(e.offSeconds)} with ${key}` : null,
       e.turnedOff.length ? `${e.turnedOff.length} turned off for safety (${e.turnedOff.join(', ')})` : null,
@@ -2251,7 +2256,7 @@ function renderFlight() {
   if (f.eyeTracking && eyeTrackedVr(profile) && profile.quadViews === 'QuadViewsFoveated')
     rows.push(['Eye tracking',f.eyeTracking.supported ? 'Reached Quad Views' : 'Did not reach Quad Views',f.eyeTracking.supported ? 'The focus area followed your eyes.'
       : 'The focus area stayed in the center. Restart the headset in Pimax Play (desktop Tobii software can hold its eye tracker), then start DCS again.',!f.eyeTracking.supported]);
-  body.innerHTML = rows.length ? `<dl class="flight-grid">${rows.map(([k,v,d,warn]) => `<div class="flight-item${warn === true ? ' warn' : warn ? ' '+warn : ''}"><dt>${k}</dt><dd><b>${escape(v)}</b><small title="${escape(d)}">${escape(d)}</small></dd></div>`).join('')}</dl>` : '<p class="fine">DCS ran, but no headset, frame generation or CPU Boost log covers this session.</p>';
+  body.innerHTML = rows.length ? `<dl class="flight-grid">${rows.map(([k,v,d,warn]) => `<div class="flight-item${warn === true ? ' warn' : warn ? ' '+warn : ''}"><dt>${k}</dt><dd><b>${escape(v)}</b><small title="${escape(d)}">${escape(d)}</small></dd></div>`).join('')}</dl>` : '<p class="fine">DCS ran, but none of the logs this card reads covers this session.</p>';
 }
 function renderDiagnostics() { renderInventory(); renderEdits(); }
 /** What an edit changes: the checks, the files Launch will write and the overview. */
@@ -2328,7 +2333,7 @@ function renderSearch() {
     ['osd','Headset panel (OSD)','The status panel in the headset: FPS and what is on. Show or hide it in flight with its key.','panelControls'],
     ['diagnostics','Files Launch DCS writes','Review files: every file and DCS setting Launch DCS writes for these settings.','planCard'],
     ['diagnostics','Checks','Must fix, check yourself and OK: what stands between these settings and a flight.','checkGroups'],
-    ['overview','Last flight','Headset FPS, how often frames were generated, DCS frame time, DLSS 5, CPU Boost, whether Engine Optimizations really ran and the terrain prefetch fix from the last flight.','flightCard'],
+    ['overview','Last flight','Headset FPS, how often frames were generated, DCS frame time, DLSS 5, CPU Boost, whether Engine Optimizations really ran, the terrain prefetch fix, 3D audio and eye tracking from the last flight.','flightCard'],
     ['support','Diagnostic report','Save a text report: settings, checks and what was detected on this PC, as a file.','export'],
     ['support','Diagnostic package','One ZIP with the logs and settings needed to understand a problem, for a report.','diagnosticPackage'],
     ['support','DLSS 5 not applied','Why DLSS 5 did not reach the focus area in the last session.','dlssFocus'],
@@ -2338,7 +2343,7 @@ function renderSearch() {
     ['guide','Feature guide','What each feature does, what to expect from it and what it costs.','featureGuide']
   ].map(([page,title,description,id]) => ({page,title,description,path:id,element:$(id),input:$(id)}));
   searchResults = [...fields,...shortcuts].filter(f => !(profile?.desktop && VR_PAGES.includes(f.page)) && !hiddenOnPage(f)).filter(f => !query || normalize(plainTitle(f.title)+' '+f.description+' '+(f.detail || '')+' '+f.path+' '+pages.find(p => p[0] === f.page).slice(1,4).join(' ')+' '+(PAGE_ALIASES[f.page] || '')).includes(query));
-  $('searchResults').innerHTML = searchResults.length ? searchResults.map((f,index) => `<button class="search-result" data-index="${index}"><div><b>${escape(plainTitle(f.title))}</b><small>${escape(f.description)}</small></div><span>${f.path === 'featureList' ? 'Right panel' : pages.find(p => p[0] === f.page)[1]} ›</span></button>`).join('') : '<div class="empty-state"><p>No settings match this search.</p></div>';
+  $('searchResults').innerHTML = searchResults.length ? searchResults.map((f,index) => `<button class="search-result" data-index="${index}"><div><b>${escape(plainTitle(f.title))}</b><small>${escape(f.description)}</small></div><span>${pages.find(p => p[0] === f.page)[1]} ›</span></button>`).join('') : '<div class="empty-state"><p>No settings match this search.</p></div>';
   $('searchResults').querySelectorAll('button').forEach(b => b.addEventListener('click',() => revealSetting(searchResults[Number(b.dataset.index)])));
 }
 // ---- Feature guide --------------------------------------------------------------------------------------------------
@@ -2347,9 +2352,9 @@ function renderSearch() {
 const GUIDE_SECTIONS = [
   ['every','Every pilot','On a monitor or any headset.'],
   ['vr','VR','Pimax, Sboys (SteamVR) and Quest 3 through Virtual Desktop.'],
-  ['perception','Perception','Experimental: new, off by default, and still being tuned. Feedback welcome.'],
+  ['perception','Perception','Off by default. Most have an in-flight key to compare.'],
   ['visual','Visual realism','Off by default. The color mode key switches color modes in flight.'],
-  ['audio','Audio','Experimental, off by default. For headphones, in VR or on a monitor.'],
+  ['audio','Audio','Off by default. For headphones, in VR or on a monitor.'],
   ['safety','Safety net','']
 ];
 const FEATURE_GUIDE = [
@@ -2516,6 +2521,8 @@ function renderTour() {
   const step = TOUR[tourStep];
   document.querySelectorAll('.tour-target').forEach(e => e.classList.remove('tour-target'));
   const target = step.target ? document.querySelector(step.target) : null;
+  // A target inside a page (the feature list on the Overview) opens that page first.
+  const holder = target?.closest('.page'); if (holder?.hidden) navigate(holder.id.replace(/^page-/,''));
   if (target && !target.hidden) { target.classList.add('tour-target'); target.scrollIntoView({block:'nearest'}); }
   $('tourCount').textContent = `${tourStep + 1} of ${TOUR.length}`;
   $('tourTitle').textContent = step.title; $('tourText').textContent = step.text;
@@ -2533,7 +2540,7 @@ function initializeTour() {
   $('tourOpen').addEventListener('click', openTour);
 }
 function revealSetting(f) {
-  if (!f) return; if ($('searchDialog').open) $('searchDialog').close(); if (f.path !== 'featureList') navigate(f.page);
+  if (!f) return; if ($('searchDialog').open) $('searchDialog').close(); navigate(f.page);
   // Focus values that follow Pimax Play are shown in the Pimax block instead of the hidden fields.
   const target = f.element.hidden ? (f.page === 'foveation' ? $('pimaxFovea') : f.element.closest('.card') ?? f.element) : f.element;
   for (let box = target.closest('details'); box; box = box.parentElement.closest('details')) box.open = true;

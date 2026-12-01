@@ -101,7 +101,9 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             text = original is null ? lua.Remove(keys) : lua.SetLiteral(keys, original);
         }
         // Only what the selected pipeline needs, and only when the user's value differs: VR users already have VR,
-        // quad views and DLSS set, and every other DCS option is left exactly as it is.
+        // quad views and DLSS set, and every other DCS option is left exactly as it is. The headset frame cap and vertical
+        // sync are the exception: always written and owned, even when equal, so a later change by DCS or Launch in 2D is
+        // detected and set back (MonitorSettings, RealignLuaValues).
         var current = new LuaOptions(text);
         var optionChanges = new Dictionary<string, object>();
         void Require(string path, object value)
@@ -255,13 +257,13 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 var cpuOpt = Path.Combine(module, ConfigurationWriters.CpuOptDirectory);
                 var bundled = Path.Combine(engine, ConfigurationWriters.CpuOptDll);
                 if (!File.Exists(bundled))
-                    throw new InvalidDataException("The experimental CPU optimizations are unavailable in this build.");
+                    throw new InvalidDataException("The CPU optimizations are unavailable in this build.");
                 if (File.Exists(Path.Combine(scripts, "Hooks", "DcsCpuOpt.lua")))
-                    throw new InvalidDataException("Remove the standalone DCS CPU Opt hook before using the experimental CPU optimizations.");
+                    throw new InvalidDataException("Remove the standalone DCS CPU Opt hook before using the CPU optimizations.");
                 Add(Path.Combine(cpuOpt, ConfigurationWriters.CpuOptDll), Component(bundled),
-                    "Experimental CPU optimizations", runtimeLogs: [Path.Combine(cpuOpt, ConfigurationWriters.CpuOptLog)]);
+                    "CPU optimizations", runtimeLogs: [Path.Combine(cpuOpt, ConfigurationWriters.CpuOptLog)]);
                 AddText(Path.Combine(cpuOpt, ConfigurationWriters.CpuOptIni), ConfigurationWriters.CpuOpt(profile),
-                    "Experimental CPU optimization settings");
+                    "CPU optimization settings");
             }
             AddIni(Path.Combine(module, "DcsQvCull.ini"), ConfigurationWriters.DcsQvCull(profile, shaderCacheDirectory, EngineOptimizations.EmulatedListsMatter(module), hrtf), "DCS engine optimization settings");
             // Written last, removed first on restore: the hook never points at a module that is gone.

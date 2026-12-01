@@ -435,6 +435,16 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         if (!rewrite)
         {
             entry.InstalledSha256 = Hashing.BytesSha256(bytes);
+            // The record follows the file for the lost keys, so live results no longer count them as in effect.
+            var now = IniFile.Parse(text);
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, value) in owned) values[key] = value;
+            foreach (var (key, value) in check.Values)
+            {
+                if (IniFile.Matches(text, new Dictionary<string, string> { [key] = value })) continue;
+                if (now.TryGetValue(key, out var held)) values[key] = held; else values.Remove(key);
+            }
+            entry.IniValues = values;
             Save(baseline);
             Log("Live update of " + full + " was undone by its component again; the next launch writes it.");
             return LiveRecheckOutcome.Lost;

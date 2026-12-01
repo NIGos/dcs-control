@@ -19,13 +19,7 @@ internal static class AppLog
     {
         try
         {
-            lock (Gate)
-            {
-                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
-                var info = new FileInfo(Path);
-                if (info.Exists && info.Length > 1024 * 1024) File.Move(Path, Path + ".old", overwrite: true);
-                File.AppendAllText(Path, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff} {ProductInfo.Version} {text}{Environment.NewLine}");
-            }
+            lock (Gate) Diagnostics.AppendAppLog(Path, text);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException) { }
     }

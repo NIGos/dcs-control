@@ -109,10 +109,17 @@ public static class ConfigurationWriters
         IgnoreDriverPreset=1
         """ : "";
 
+    /// <summary>The two PupilShift.ini keys the layer reads only when DCS creates its OpenXR instance: OpenXrEyeGaze=0
+    /// (<see cref="LayerGazeOffLine"/>) and QuadViewsFixedFocus=1 (<see cref="FixedFocusLines"/>). Live mode never
+    /// changes them in flight (<see cref="LiveSettings.AvailableFields"/>).</summary>
+    public static (bool GazeOff, bool FixedFocus) LayerInstanceKeys(VrProfile p) =>
+        ((p.UsesPeripheryDlssPreset || p.UsesHeadPosePublish) && !p.UsesPupilShift && !p.UsesDepthBoost && !p.UsesGazePublish,
+         p.UsesLayerOwnGaze && p.QuadViews != QuadProvider.None && (p.UsesPupilShift || p.UsesGazePublish));
+
     /// <summary>[PupilShift] QuadViewsFixedFocus=1 when the layer reads the gaze itself under a fixed Quad Views focus
     /// (<see cref="VrProfile.UsesLayerOwnGaze"/>): the OpenXR eye gaze instead of Quad Views' export, never the fixed focus
     /// views. Written only then: otherwise the file stays as it was.</summary>
-    private static string FixedFocusLines(VrProfile p) => p.UsesLayerOwnGaze && p.QuadViews != QuadProvider.None && (p.UsesPupilShift || p.UsesGazePublish) ? """
+    private static string FixedFocusLines(VrProfile p) => LayerInstanceKeys(p).FixedFocus ? """
 
 
         ; Fixed Quad Views focus: the gaze from the headset's OpenXR eye gaze, never from the fixed focus area.
@@ -121,7 +128,7 @@ public static class ConfigurationWriters
 
     /// <summary>[PupilShift] OpenXrEyeGaze=0 when the layer runs only for the Periphery DLSS preset or 3D audio's head
     /// pose: it then needs no gaze, so DCS's instance gets no eye gaze extension or action from it.</summary>
-    private static string LayerGazeOffLine(VrProfile p) => (p.UsesPeripheryDlssPreset || p.UsesHeadPosePublish) && !p.UsesPupilShift && !p.UsesDepthBoost && !p.UsesGazePublish ? $"""
+    private static string LayerGazeOffLine(VrProfile p) => LayerInstanceKeys(p).GazeOff ? $"""
 
 
         ; The layer runs only for {(p.UsesPeripheryDlssPreset && p.UsesHeadPosePublish ? "the Periphery DLSS preset and 3D audio's head pose" : p.UsesPeripheryDlssPreset ? "the Periphery DLSS preset" : "3D audio's head pose")}: no eye gaze.

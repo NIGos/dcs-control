@@ -313,8 +313,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// Go back to the earlier version: its signed setup (kept on this PC, else downloaded again) is verified like an
     /// update, DCS is put back to stock with this version's own restore (the earlier one may not know every file this one
     /// manages), the settings are switched (<see cref="Rollback.Prepare"/>), and the setup replaces this installation
-    /// once this process has exited. Refused while DCS runs. Anything that fails before the setup starts leaves this
-    /// version and its settings as they were.
+    /// once this process has exited. Refused while DCS runs. Anything that fails before DCS is put back to stock leaves
+    /// this version, DCS and the settings as they were; a failure after that leaves DCS stock (the error says so) and the
+    /// settings as they were.
     /// </summary>
     private async Task GoBack()
     {
@@ -371,8 +372,12 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             try { restored = await Task.Run(() => service.RestoreOriginals(dcs, options)); }
             finally { _writing = null; }
             if (!restored.Complete) throw new InvalidOperationException("DCS could not be put back to stock first" + (restored.Conflicts.Count > 0 ? " (" + restored.Conflicts[0] + ")" : "") + ". Use Back to stock DCS, then go back.");
+            // From here DCS is stock: a failure says so, and the Overview shows nothing applied.
+            static Exception LeftStock(Exception e) => e is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception
+                ? new InvalidOperationException(e.Message.TrimEnd() + " DCS was put back to stock; Launch DCS applies your profile again.", e) : e;
             PendingRollback pending;
-            lock (_draftLock) { pending = _rollback.Prepare(version!, Settings); _stateFrozen = true; }
+            try { lock (_draftLock) { pending = _rollback.Prepare(version!, Settings); _stateFrozen = true; } }
+            catch (Exception e) { Invalidate(); if (LeftStock(e) is { } wrapped && wrapped != e) throw wrapped; throw; }
             try
             {
                 if (offline)
@@ -388,7 +393,13 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 foreach (var argument in new[] { "--update", "--wait-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--relaunch", "--destination", AppRoot, "--relaunch-path", Path.Combine(AppRoot, "DcsControl.exe") }) start.ArgumentList.Add(argument);
                 using (Process.Start(start)) { }
             }
-            catch { lock (_draftLock) { try { _rollback.Undo(pending, Settings); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { AppLog.Error("Go back", e); } _stateFrozen = false; } throw; }
+            catch (Exception failed)
+            {
+                lock (_draftLock) { try { _rollback.Undo(pending, Settings); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { AppLog.Error("Go back", e); } _stateFrozen = false; }
+                Invalidate();
+                if (LeftStock(failed) is { } wrapped && wrapped != failed) throw wrapped;
+                throw;
+            }
             lock (_updateLock) _handedOff = true;
             _updateMessage = "Going back to " + name + ". DCS Control closes now and starts again when it is done.";
             AppLog.Info("Going back to " + version + " started: " + setup);
@@ -473,10 +484,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// <summary>A running DCS.exe; the offline verification host reports none.</summary>
     private bool DcsRunning() => offline ? _offlineDcs : DcsProcess.AnyRunning();
 
-    /// <summary>What the headset software was at this DCS launch: the next diagnostic report flags a new Pimax Play or runtime.</summary>
-    private void RememberHeadsetRuntime()
+    /// <summary>The launch's "DCS launch:" line and, in VR, the headset software of this flight (<see cref="ControlService.RecordLaunch"/>).</summary>
+    private void RecordLaunch(bool in2D)
     {
-        try { var now = HeadsetRuntime.Read(CurrentInventory.PimaxVersion, CurrentInventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, service.StateRoot, _profile.Runtime); AppLog.Info("DCS launch: " + now.Line); HeadsetRuntime.RememberFlight(now, service.StateRoot); }
+        try { service.RecordLaunch(in2D, CurrentInventory, _profile, AppLog.Info); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { AppLog.Error("Headset runtime record", e); }
     }
     /// <summary>Counts how long DCS has looked stuck on its own timer, so a minimised window does not start the count
@@ -914,8 +925,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     dcsProcess.Dispose();
                     // The headset software is recorded for VR flights only: a flight on the monitor says nothing about it. A
                     // 2D start still writes its "DCS launch:" line, marked, so Configured vs ran knows the VR layers had nothing to do.
-                    if (!in2D) await Task.Run(RememberHeadsetRuntime);
-                    else AppLog.Info("DCS launch: " + Diagnostics.LaunchIn2DNote);
+                    await Task.Run(() => RecordLaunch(in2D));
                     _status = LaunchStatus(launched, in2D ? "DCS launched in 2D. Your VR profile stays applied." : "DCS launched."); _report = SyncReport(launched); break;
                 case "launchCheck":
                     var start = await Task.Run(() => service.PrepareLaunchApplied()); _report = "Launch contract verified: " + start.FileName; break;
@@ -1010,7 +1020,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     EnsureInteractive(); var export = new SaveFileDialog { Filter = "Diagnostic report|*.json", FileName = "dcs-control-report.json" };
                     if (export.ShowDialog(owner) == true) { await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
                         Diagnostics.WriteReport(export.FileName, JsonData.Serialize(new { schemaVersion = 1, version = ProductInfo.Version, inventory = CurrentInventory, profile = _profile, readiness = _readiness,
-                            packages = PackageCatalog.All, originals = service.Originals.Status(), leftovers = Leftovers() })); _status = "Fresh diagnostic and readiness report exported."; } break;
+                            packages = PackageCatalog.All, originals = service.Originals.Status(), leftovers = Leftovers() }), service.StateRoot, Diagnostics.SavedGamesFromOptions(CurrentInventory.OptionsPath)); _status = "Fresh diagnostic and readiness report exported."; } break;
                 case "importSboys":
                     EnsureInteractive(); var sboysImport = new OpenFileDialog { Title = "Import official Sboys 1.3.0 ZIP", Filter = "Official Sboys archive|*.zip" };
                     if (sboysImport.ShowDialog(owner) != true) break;

@@ -550,8 +550,23 @@ public static partial class Diagnostics
         + string.Join("\n", entries.Select(e => string.Create(CultureInfo.InvariantCulture, $"{e.Name}  ({e.Bytes:N0} bytes{(e.Truncated ? ", last part" : "")})  from {e.Source}")));
 
     /// <summary>Writes a report the pilot may attach to an issue (Diagnostic report, the CLI's <c>diagnostic</c>) with the
-    /// same names removed as in the diagnostic package.</summary>
-    public static void WriteReport(string path, string text) => AtomicFile.WriteText(path, Redactor()(text));
+    /// same names removed as in the diagnostic package. With <paramref name="stateRoot"/>, the names of the pilot's own
+    /// HRTF sets (in the library, or deployed under <paramref name="savedGamesRoot"/>) go too, as in the package.</summary>
+    public static void WriteReport(string path, string text, string? stateRoot = null, string? savedGamesRoot = null) => AtomicFile.WriteText(path, ReportText(text, stateRoot, savedGamesRoot));
+
+    internal static string ReportText(string text, string? stateRoot = null, string? savedGamesRoot = null)
+    {
+        var redacted = Redactor()(text);
+        return stateRoot is not null && HasPersonalSets(stateRoot, savedGamesRoot) ? HrtfNameRedactor(stateRoot, savedGamesRoot)(redacted) : redacted;
+    }
+
+    /// <summary>The Saved Games\DCS folder above an options.lua (Config\options.lua); null without one.</summary>
+    public static string? SavedGamesFromOptions(string? optionsPath)
+    {
+        if (string.IsNullOrWhiteSpace(optionsPath)) return null;
+        try { return Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(optionsPath))); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+    }
 
     /// <summary>Replaces the Windows user name (also in the user's profile folder), the PC name, e-mail addresses and SIDs.</summary>
     internal static Func<string, string> Redactor() => Redactor(Environment.UserName, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.MachineName);

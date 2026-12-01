@@ -22,7 +22,7 @@ try
     var service = new ControlService(Option("--distribution") ?? AppContext.BaseDirectory, Option("--state") ?? ControlService.DefaultStateRoot);
     // Commands that read or write the record of original files refuse to run from a sandbox that redirects
     // %LOCALAPPDATA% (a second, private record would diverge from the app's); an explicit --state is the caller's choice.
-    if (command is "readiness" or "preview" or "apply" or "live-apply" or "status" or "restore" or "launch-check" or "launch" or "diagnostic" or "audio-test"
+    if (command is "readiness" or "preview" or "apply" or "live-apply" or "status" or "restore" or "launch-check" or "launch" or "diagnostic" or "audio-test" or "clear-shader-cache"
         && Option("--state") is null && AppDataRedirection.Target() is { } redirected)
     { Console.Error.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, AppDataRedirection.Message, redirected)); return 3; }
     switch (command)
@@ -137,8 +137,13 @@ try
         case "launch-check": Console.WriteLine("Verified installed launch contract: " + service.PrepareLaunchApplied(args.Contains("--2d")).FileName); break;
         case "diagnostic":
         {
-            var inventory = new WindowsInventory().Capture(Option("--dcs"), Option("--options"));
-            Console.WriteLine(service.ExportDiagnostic(inventory, new(), Option("--out") ?? "diagnostic.json")); break;
+            // The profile given with --profile, otherwise the applied one (and its DCS paths, as for launch), otherwise the
+            // defaults; the report says which (profileSource).
+            var applied = service.ReadAppliedProfile();
+            var inventory = new WindowsInventory().Capture(Option("--dcs") ?? applied?.Executable, Option("--options") ?? applied?.OptionsPath);
+            var (profile, source) = Option("--profile") is { } path ? (service.LoadProfile(path), "--profile")
+                : applied is not null ? (applied.Profile, "applied") : (new VrProfile(), "default");
+            Console.WriteLine(service.ExportDiagnostic(inventory, profile, Option("--out") ?? "diagnostic.json", source)); break;
         }
         case "nvidia": { var read = NvidiaSettings.Fresh(); Console.WriteLine(JsonData.Serialize(new { threadedOptimization = read.Threaded, mfaa = read.Mfaa, dlssPreset = read.DlssPreset })); break; }
         case "inspect-binary": Console.WriteLine(JsonData.Serialize(NativeBinary.Inspect(Option("--file") ?? throw new ArgumentException("--file required")))); break;
@@ -152,6 +157,10 @@ try
             var in2D = args.Contains("--2d");
             var (sync, process) = service.SyncAndLaunch(null, inventory, in2D);
             using (process) Console.WriteLine(sync.Message + (in2D ? " DCS launched in 2D." : " DCS launched."));
+            // As the app's Launch DCS: app.log's "DCS launch:" line and the headset software of this flight. Never fails the launch.
+            var appLog = Path.Combine(service.StateRoot, "app.log");
+            try { service.RecordLaunch(in2D, inventory, (service.ReadAppliedProfile() ?? applied)?.Profile ?? new VrProfile(), line => Diagnostics.AppendAppLog(appLog, line)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("The launch could not be recorded in app.log: " + e.Message); }
             break;
         }
         // The cockpit space listening test (tools/listening-test): [AudioTest] in the applied DcsQvCull.ini, Part A's

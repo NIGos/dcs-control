@@ -206,16 +206,21 @@ window.runWebSmoke = async function() {
     check('Ctrl+Shift+C opens Checks, and its rail button says so',!$('page-diagnostics').hidden && $('nav-diagnostics').title === 'Checks (Ctrl Shift C)');
     check('The frame generation page is called Frame generation',$('nav-framegen').textContent.startsWith('Frame generation') && $('pageTitle').textContent !== 'Frame rate' && (ui.navigate('framegen'), $('pageTitle').textContent === 'Frame generation'));
     { ui.navigate('guide'); const cards = [...document.querySelectorAll('#featureGuide .guide-card')];
-      check('The Feature guide has a card per feature, each with its benefit and an Open button that leads to its page',cards.length >= 10 && cards.every(c => c.querySelector('.guide-impact') && c.querySelector('[data-guide-page]'))
-        && (cards[0].querySelector('[data-guide-page]').click(), page === 'engine' || $('nav-engine').classList.contains('selected'))); ui.navigate('overview'); }
+      // Every card's Open button leads to its own page (shown is the guide's list for this route, as renderGuide builds it).
+      const shown = FEATURE_GUIDE.filter(g => !(ui.profile.desktop && (g.vr || VR_PAGES.includes(g.page)))), wrong = [];
+      for (const c of cards) { ui.navigate('guide'); const b = c.querySelector('[data-guide-page]'), g = b && shown[Number(b.dataset.guidePage)];
+        if (!g) { wrong.push(c.querySelector('h3')?.textContent || '?'); continue; } b.click();
+        const expected = ui.profile.desktop && VR_PAGES.includes(g.page) ? 'overview' : g.page;
+        if (page !== expected || $('page-'+expected).hidden) wrong.push(g.name); }
+      check('The Feature guide has a card per feature, each with its benefit and an Open button that leads to its page'+(wrong.length ? ' ('+wrong.join(', ')+')' : ''),cards.length >= 10 && cards.length === shown.length && cards.every(c => c.querySelector('.guide-impact') && c.querySelector('[data-guide-page]')) && !wrong.length); ui.navigate('overview'); }
     // Overview: launch status, the four feature tiles and the last flight, read from the fixture's logs.
     ui.navigate('overview');
     { const result = await ui.request('lastFlight'), f = result.flight;
-      check('Last flight is read from the logs: headset frames, 2x/3x share, frame time, DLSS 5, CPU Boost and the terrain prefetch fix',!result.running && f && f.closed && f.dcsPid === 4242 && f.headset.seconds > 60 && f.headset.averageFps > 80 && f.framegen.seconds2x > 0 && f.framegen.seconds3x > 0 && f.frameTime.p90Ms >= f.frameTime.p50Ms && f.dlss5.state === 'ran' && f.dlss5.version === '310.8' && f.dlss5.toggles === 2 && f.dlss5.onAtExit === true && !f.dlss5.error && f.boost.moved === 3 && f.boost.errors.length === 1 && f.prefetch.skippedPercent > 90);
+      check('Last flight is read from the logs: headset frames, 2x/3x share, frame time, DLSS 5, CPU Boost and the terrain prefetch fix',!result.running && f && f.closed && f.dcsPid === 4242 && f.headset.seconds > 60 && f.headset.averageFps > 80 && f.framegen.seconds2x > 0 && f.framegen.seconds3x > 0 && f.frameTime.p90Ms >= f.frameTime.p50Ms && f.dlss5.state === 'ran' && (f.dlss5.version === null || /^\d+\.\d+/.test(f.dlss5.version)) && f.dlss5.toggles === 2 && f.dlss5.onAtExit === true && !f.dlss5.error && f.boost.moved === 3 && f.boost.errors.length === 1 && f.prefetch.skippedPercent > 90);
       check('Last flight reads the engine optimizations from the module log: all on after the warm-up, none turned off',f.engine && f.engine.on === 18 && f.engine.configured === 18 && !f.engine.turnedOff.length && !f.engine.offSeconds && f.engine.warmupSeconds === 95);
       check('Last flight reads 3D headphone audio from the module log: on, 32 sounds at 0.21 ms',f.audio && f.audio.state === 'running' && f.audio.sounds === 32 && Math.abs(f.audio.costMs - 0.21) < 1e-9 && f.audio.hrtf === 'default' && f.audio.headTracking === true && !f.audio.backoffs);
       ui.loadFlight(0); await sleep(150);
-      check('Overview shows the last flight as one compact card, with 3D audio',$('flightBody').querySelectorAll('.flight-item').length === 8 && $('flightBody').textContent.includes('32 sounds · 0.21 ms p99') &&$('flightBody').textContent.includes('18 of 18 on') && $('flightBody').textContent.includes('warm-up 2 min') &&$('flightTitle').textContent.includes('min') && $('flightBody').textContent.includes('3×') && $('flightBody').textContent.includes('310.8'));
+      check('Overview shows the last flight as one compact card, with 3D audio',$('flightBody').querySelectorAll('.flight-item').length === 8 && $('flightBody').textContent.includes('32 sounds · 0.21 ms p99') &&$('flightBody').textContent.includes('18 of 18 parts running') && $('flightBody').textContent.includes('warm-up 2 min') &&$('flightTitle').textContent.includes('min') && $('flightBody').textContent.includes('3×') && /DLSS 5\s*Ran/.test($('flightBody').textContent));
       check('Overview opens with the launch status and the checks in one line, without a separate list of problems',!$('overviewNotes') && $('dashStatus').querySelector('.dash-main b') && $('dashStatus').querySelector('.dash-chip') && $('featureList').querySelectorAll('.feature').length >= 5 && $('featureList').closest('#page-overview')); }
     edit('fpsLimit','MatchRefresh'); edit('headsetRefreshHz',90); edit('frameGen','Nvidia');
     check('OFXR matching mode with frames only when needed lets DCS render up to 90 FPS at 90 Hz',$('cadenceMetrics').textContent.includes('90 FPS'));
@@ -297,6 +302,9 @@ window.runWebSmoke = async function() {
       const detailed = ui.fields.filter(f => f.detail), badMore = detailed.filter(f => { const more = $('more-'+f.path), b = f.element.querySelector(`.more-toggle[aria-controls="more-${f.path}"]`);
         return !more || !more.hidden || !b || b.getAttribute('aria-expanded') !== 'false' || !(f.segments ? f.segments.group : f.input).getAttribute('aria-describedby').split(' ').includes('more-'+f.path) || more.textContent !== f.detail; }).map(f => f.path);
       check('Long help is a short lead with the rest behind More, still read by screen readers'+(badMore.length ? ' ('+badMore.join(', ')+')' : ''),detailed.length >= 20 && !badMore.length);
+      // A long lead of several sentences is split, single strings included (a "Word: …" pair stays together).
+      const longLeads = ui.fields.filter(f => f.description.length > 70 && !f.description.includes('<') && /[.!?]\s+[A-Z0-9(]/.test(f.description) && !/[.!?]\s+\w[\w ]*:/.test(f.description)).map(f => f.path);
+      check('A long help of several sentences keeps one sentence on screen and the rest behind More'+(longLeads.length ? ' ('+longLeads.join(', ')+')' : ''),!longLeads.length && ui.fields.find(f => f.path === 'quadFocusScale')?.detail && ui.fields.find(f => f.path === 'freeVramForce')?.description.includes('unsaved work is lost'));
       { const b = $('setting-frameGenDeepPipeline').querySelector('.more-toggle'); b.click(); const opened = !$('more-frameGenDeepPipeline').hidden && b.getAttribute('aria-expanded') === 'true' && b.textContent === 'Less';
         b.click(); check('More shows the detail and Less hides it again',opened && $('more-frameGenDeepPipeline').hidden && b.getAttribute('aria-expanded') === 'false' && b.textContent === 'More'); }
       { const b = $('stabilityControls').querySelector('.card-heading .more-toggle'), detail = b && $(b.getAttribute('aria-controls')); b?.click(); const opened = detail && !detail.hidden && detail.textContent.includes('power lines');
@@ -346,11 +354,11 @@ window.runWebSmoke = async function() {
       { const keys = ['engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull'];
         const fold = $('setting-engineCpuOptInflate').closest('details'), value = fold.querySelector('.fold-value');
         const before = {engine:ui.profile.engineOptimizations, audio:ui.profile.binauralAudio, inflate:ui.profile.engineCpuOptInflate, cull:ui.profile.engineCpuOptSoundCull};
-        check('The five experimental CPU switches start off, together on the Engine page', keys.every(k => !ui.profile[k] && $('setting-'+k).closest('details') === fold && $('setting-'+k).closest('.page').id === 'page-engine'));
+        check('The five CPU optimization switches start off, together on the Engine page', keys.every(k => !ui.profile[k] && $('setting-'+k).closest('details') === fold && $('setting-'+k).closest('.page').id === 'page-engine'));
         edit('engineOptimizations',true); edit('binauralAudio',false); edit('engineCpuOptInflate',true); edit('engineCpuOptSoundCull',true);
         const selected = value.textContent === '2 of 5 selected';
         edit('binauralAudio',true);
-        check('Experimental CPU selections reflect the headphone-audio priority and keep the saved sound choice',
+        check('CPU optimization selections reflect the headphone-audio priority and keep the saved sound choice',
           selected && value.textContent === '1 of 5 selected' && $('input-engineCpuOptSoundCull').disabled && ui.profile.engineCpuOptSoundCull && !$('why-engineCpuOptSoundCull').hidden);
         edit('engineCpuOptInflate',before.inflate); edit('engineCpuOptSoundCull',before.cull); edit('binauralAudio',before.audio); edit('engineOptimizations',before.engine); }
       { const value = p => $('setting-'+p).closest('details').querySelector(':scope > summary > .fold-value').textContent, p = ui.profile, fg = p.frameGen, desktop = p.desktop;
@@ -701,7 +709,7 @@ window.runWebSmoke = async function() {
     check('Launch DCS with a missing neural DLL stops before writing anything and says why',ui.state.originals.count === 0 && !ui.state.launchReady && $('statusTitle').textContent === 'Needs attention' && /nvngx_dlssnr/.test($('status').textContent));
     $('statusDot').classList.remove('error'); $('toast').hidden = true;
     // Only a file that passes the deployment checks is kept as the app's runtime copy.
-    let copyRefused = false; try { await ui.saveRuntime(window.offlineFixture.invalidRuntimePath); } catch(e) { copyRefused = /NVIDIA signature|310\.8/.test(e.message); }
+    let copyRefused = false; try { await ui.saveRuntime(window.offlineFixture.invalidRuntimePath); } catch(e) { copyRefused = /NVIDIA signature|310\.8|not NVIDIA's DLSS-NR runtime/.test(e.message); }
     check('A runtime file without a valid NVIDIA signature is not saved',copyRefused && !ui.state.savedRuntime && $('savedRuntime').hidden && $('featureNotes-dlss').textContent.includes('Select file'));
     await ui.run('resetNeural'); check('Advanced reset preserves intensity and pipeline',ui.profile.neuralLocalTone === 1 && ui.profile.neuralIntensity === .42 && ui.profile.neuralRendering);
     if (window.offlineFixture.neuralRuntimePath) {

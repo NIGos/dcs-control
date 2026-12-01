@@ -120,6 +120,20 @@ public static partial class Diagnostics
     /// <summary>What app.log's "DCS launch:" line says for Launch in 2D (a VR launch names the headset software there).</summary>
     public const string LaunchIn2DNote = "in 2D (--force_disable_VR)";
 
+    /// <summary>One app.log line as the app and the CLI write it (local time, version, text): what
+    /// <see cref="LaunchLineRegex"/> reads.</summary>
+    public static string AppLogLine(string text, DateTimeOffset at) => $"{at:yyyy-MM-dd HH:mm:ss.fff} {ProductInfo.Version} {text}";
+
+    /// <summary>Appends <paramref name="text"/> to app.log at <paramref name="path"/>, which goes to app.log.old past 1 MB.
+    /// Throws on IO errors; callers that must never fail catch them.</summary>
+    public static void AppendAppLog(string path, string text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var info = new FileInfo(path);
+        if (info.Exists && info.Length > 1024 * 1024) File.Move(path, path + ".old", overwrite: true);
+        File.AppendAllText(path, AppLogLine(text, DateTimeOffset.Now) + Environment.NewLine);
+    }
+
     /// <summary>Whether the DCS session that started at <paramref name="sessionStart"/> was started with Launch DCS: an
     /// app.log "DCS launch:" line (local time) from 5 minutes before to 2 minutes after the session's start. A line with
     /// <see cref="LaunchIn2DNote"/> was Launch in 2D.</summary>
@@ -189,11 +203,11 @@ public static partial class Diagnostics
         rows.Add(new("Engine Optimizations", engineOn is null ? noProfile : OnOff(engineOn.Value), engineRan,
             engineOn == true && (flight?.Engine is { On: 0 } || flight?.Engine is null && engine?.State is "not-installed" or "waiting")));
 
-        // Experimental CPU optimizations (DcsCpuOpt.log).
+        // CPU optimizations (DcsCpuOpt.log).
         var cpuWanted = p is null ? null : new[] { (p.EngineCpuOptInflate, "Faster asset decompression"), (p.EngineCpuOptTerrain, "Faster terrain lookups"),
             (p.EngineCpuOptGroundRoutes, "ground routes"), (p.EngineCpuOptLowPowerPacer, "low-power pacer"), (p.UsesCpuOptSoundCull, "sound culling") }.Where(x => x.Item1 && p.EngineOptimizations).Select(x => x.Item2).ToList();
         var cpuParts = engine?.CpuOpt ?? [];
-        rows.Add(new("Experimental CPU optimizations", cpuWanted is null ? noProfile : cpuWanted.Count == 0 ? "off" : string.Join(", ", cpuWanted),
+        rows.Add(new("CPU optimizations", cpuWanted is null ? noProfile : cpuWanted.Count == 0 ? "off" : string.Join(", ", cpuWanted),
             cpuParts.Count == 0 ? "no DcsCpuOpt.log since install" : string.Join("; ", cpuParts.Select(c => c.Name + ": " + c.State + (c.Reason is null ? "" : " (" + c.Reason + ")"))),
             cpuWanted is { Count: > 0 } && cpuParts.Count > 0 && cpuParts.All(c => c.State != "on")));
 

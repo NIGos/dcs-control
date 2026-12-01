@@ -105,11 +105,11 @@ public static class Leftovers
             var cpuOptDll = Path.Combine(cpuOpt, ConfigurationWriters.CpuOptDll);
             if (Own(cpuOptDll))
             {
-                Add(cpuOptDll, "Experimental CPU optimizations module, installed by DCS Control");
+                Add(cpuOptDll, "CPU optimizations module, installed by DCS Control");
                 foreach (var name in new[] { ConfigurationWriters.CpuOptIni, ConfigurationWriters.CpuOptLog })
                 {
                     var file = Path.Combine(cpuOpt, name);
-                    if (Free(file)) Add(file, "Experimental CPU optimization settings or log");
+                    if (Free(file)) Add(file, "CPU optimization settings or log");
                 }
             }
             var ini = Path.Combine(module, "DcsQvCull.ini");

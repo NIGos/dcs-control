@@ -52,7 +52,7 @@
       el('setupFeatures').addEventListener('change',e => { const key = e.target.dataset?.feature; if (!key) return; choices.features[key] = e.target.checked; renderChoose(); el('setupFeature-'+key).focus(); });
     } else if (step === 1) {
       const errors = report?.checks.filter(c => c.state === 'Error') || [], warnings = report?.checks.filter(c => c.state === 'Warning') || [], passed = report?.checks.filter(c => c.state === 'Pass') || [];
-      const pathTrouble = errors.some(c => ['game','deployment','neural-runtime'].includes(c.id));
+      const pathTrouble = errors.some(c => ['game','deployment','neural-runtime','neural-runtime-identity'].includes(c.id));
       const sboysTrouble = choices.route === 'SboysSteamVr' && errors.some(c => /sboys/.test(c.id));
       const current = activeProfile(), saved = ui().state?.savedRuntime;
       body.innerHTML = `<h3>${checking ? 'Checking…' : !report ? 'Ready to check' : report.canPrepare ? 'All set' : 'Must fix first'}</h3>`
@@ -84,7 +84,7 @@
       if (checking) body.querySelectorAll('button,input').forEach(control => control.disabled = true);
     } else {
       const manual = report?.checks.filter(c => c.state === 'Manual') || [], current = activeProfile();
-      body.innerHTML = `<h3>Ready to fly</h3><p>${ui().profile?.desktop ? 'Press' : 'Start your headset software, then press'} <b>Launch DCS</b>. It ${current ? `writes over <b>${text(current)}</b>, ` : 'backs up the original files, then '}applies <b>${text(candidate.name)}</b> and starts DCS. <b>Back to stock DCS</b> on the Stock DCS page puts everything back at any time.</p><ol class="flight-checklist">${manual.map(c => `<li><b>${text(c.title)}</b><p>${text(c.detail)}</p></li>`).join('')}</ol><div class="inline-actions"><button id="setupUseDraft" class="button quiet">Keep these settings, don't launch</button></div>`;
+      body.innerHTML = `<h3>Ready to fly</h3><p>${candidate.desktop ? 'Press' : 'Start your headset software, then press'} <b>Launch DCS</b>. It ${current ? `writes over <b>${text(current)}</b>, ` : 'backs up the original files, then '}applies <b>${text(candidate.name)}</b> and starts DCS. <b>Back to stock DCS</b> on the Stock DCS page puts everything back at any time.</p><ol class="flight-checklist">${manual.map(c => `<li><b>${text(c.title)}</b><p>${text(c.detail)}</p></li>`).join('')}</ol><div class="inline-actions"><button id="setupUseDraft" class="button quiet">Keep these settings, don't launch</button></div>`;
       el('setupUseDraft').addEventListener('click',() => { if (checking) return; adopt(); el('setupDialog').close(); });
       if (checking) body.querySelectorAll('button').forEach(control => control.disabled = true);
     }

@@ -87,7 +87,11 @@ public sealed class BoostRuntime
         if (!File.Exists(marker) || HelperRunning()) return false;
         try
         {
-            if (JsonData.Deserialize<string[]>(ReadRecord(marker)).Any(service => TobiiDesktop.State(service) != "RUNNING")) return true;
+            // Only services still installed count (as for tobii-resume): after the Tobii software was uninstalled there is
+            // nothing left to start, and the marker goes without asking.
+            var installed = TobiiDesktop.InstalledServices();
+            if (JsonData.Deserialize<string[]>(ReadRecord(marker)).Where(s => installed.Contains(s, StringComparer.OrdinalIgnoreCase))
+                .Any(service => TobiiDesktop.State(service) != "RUNNING")) return true;
             File.Delete(marker);
             return false;
         }
@@ -254,6 +258,20 @@ public sealed class BoostRuntime
         catch (UnauthorizedAccessException) { return true; } // an elevated helper's mutex
     }
 
+    /// <summary>A launch whose profile starts no boost helper: a helper of the flight before that still waits for its DCS
+    /// or for DCS to restart itself restores and exits, instead of taking over this launch's DCS with the last profile.
+    /// A helper attached to a DCS that still runs ignores it (see <see cref="Execute"/>).</summary>
+    public static void RequestStandDown()
+    {
+        if (!HelperRunning()) return;
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(HandoverName, out var handover))
+                using (handover) handover.Set();
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException) { }
+    }
+
     /// <summary>At app start: a monitor mode a helper changed and could not set back (it was ended) is set back now.
     /// Nothing happens while a helper runs. Returns what was done, or null.</summary>
     public static string? RestoreLeftoverDisplay(string stateRoot, IDisplayModes? displays = null)
@@ -414,7 +432,11 @@ public sealed class BoostRuntime
             WriteStatus("waiting");
             output.WriteLine("CPU Boost waiting for DCS...");
 
-            var (dcs, timedOut) = WaitForDcs(stopping);
+            // A helper started for a new launch (or a launch without one) asks this one to stand down (see Run and
+            // RequestStandDown), also while it still waits for its DCS: that DCS never came, and the next one is the new
+            // launch's, with its own profile.
+            using var handover = new EventWaitHandle(false, EventResetMode.AutoReset, HandoverName);
+            var (dcs, timedOut) = WaitForDcs(stopping, handover);
             if (dcs is null)
             {
                 Log(timedOut ? $"No DCS ran for {MinDcsLifetime.TotalSeconds:0} s within {AttachTimeout.TotalMinutes:0} minutes; giving up." : "Stopped before DCS appeared.");
@@ -426,8 +448,6 @@ public sealed class BoostRuntime
             // DCS's own launcher (and the Steam edition) exits and starts DCS again as DCS.exe --restarted: the attached
             // process ending is only DCS's exit when no DCS from the same executable follows within RestartGrace.
             var first = true;
-            // A helper started for a new launch asks this one to stand down (see Run).
-            using var handover = new EventWaitHandle(false, EventResetMode.AutoReset, HandoverName);
             while (dcs is not null)
             {
                 Process? next = null;
@@ -510,7 +530,7 @@ public sealed class BoostRuntime
     /// the Steam edition exits after a few seconds and starts again as <c>DCS.exe --restarted</c>, so once the hinted
     /// process is gone, the DCS started from the launched executable is used. Gives up after
     /// <see cref="AttachTimeout"/>.</summary>
-    private (Process? Dcs, bool TimedOut) WaitForDcs(ManualResetEventSlim stopping)
+    private (Process? Dcs, bool TimedOut) WaitForDcs(ManualResetEventSlim stopping, WaitHandle handover)
     {
         var deadline = DateTime.UtcNow + AttachTimeout;
         var hintGoneLogged = false;
@@ -536,7 +556,9 @@ public sealed class BoostRuntime
                 finally { process?.Dispose(); }
             }
             if (DateTime.UtcNow >= deadline) return (null, true);
-            if (stopping.Wait(TimeSpan.FromSeconds(2))) break;
+            var signaled = WaitHandle.WaitAny([stopping.WaitHandle, handover], TimeSpan.FromSeconds(2));
+            if (signaled == 0) break;
+            if (signaled == 1) { Log("A new launch started before this flight's DCS appeared; this flight's changes are restored."); break; }
         }
         return (null, false);
     }

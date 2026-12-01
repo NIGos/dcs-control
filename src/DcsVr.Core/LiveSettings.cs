@@ -246,7 +246,12 @@ public static class LiveSettings
         var cockpitSpace = audio && CockpitSpaceInstalled(journal);
         var fgQuality = FgQualityInstalled(journal);
         var dlssFixes = DlssFixesInstalled(journal);
-        return [.. Fields.Where(f => f.In.All(file => installed.Contains(file) && Reloads(file, applied, journal)) && (current07 || !Live07.Contains(f.Name)) && f.Kind switch
+        // The pupil shift layer reads OpenXrEyeGaze and QuadViewsFixedFocus only when DCS starts: while the launched
+        // PupilShift.ini turns its gaze off, or turning a gaze user on would add the fixed-focus key, those settings wait.
+        var (gazeOff, _) = ConfigurationWriters.LayerInstanceKeys(launch);
+        var gazeWaits = gazeOff || launch.UsesLayerOwnGaze && launch.QuadViews != QuadProvider.None && !launch.UsesPupilShift && !launch.UsesGazePublish;
+        return [.. Fields.Where(f => f.In.All(file => installed.Contains(file) && Reloads(file, applied, journal)) && (current07 || !Live07.Contains(f.Name))
+            && !(gazeWaits && LayerGazeFields.Contains(f.Name)) && f.Kind switch
         {
             Kind.Audio => audio && (f.Name != "binauralAudio" || !launch.UsesCpuOptSoundCull)
                 && (cockpitSpace || !CockpitSpaceFields.Contains(f.Name)),
@@ -263,6 +268,9 @@ public static class LiveSettings
             _ => true
         }).Select(f => f.Name)];
     }
+
+    /// <summary>The settings that turn the pupil shift layer's gaze on (<see cref="ConfigurationWriters.LayerInstanceKeys"/>).</summary>
+    private static readonly HashSet<string> LayerGazeFields = new(StringComparer.Ordinal) { "pupilShift", "depthBoost", "gazeDof", "gVisionUseGaze" };
 
     // DcsQvCull.ini keys the module applies within a second (main/config_load.inc); a section ending in ".*" takes every key.
     private static readonly HashSet<string> EngineKeys = new(StringComparer.OrdinalIgnoreCase)

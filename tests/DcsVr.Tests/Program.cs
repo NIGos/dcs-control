@@ -2888,6 +2888,21 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     var text = Diagnostics.FormatRanTable(rows);
     Require(text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Split('\n').Any(l => l.StartsWith("   Engine Optimizations", StringComparison.Ordinal)), text);
 });
+Test("The CLI's launch records its DCS launch line in app.log as the app does; the report hides HRTF set names", () =>
+{
+    var state = Path.Combine(root, "cli-launch-record"); Directory.CreateDirectory(state);
+    var service = new ControlService(Path.Combine(root, "cli-launch-record-dist"), state);
+    var appLog = Path.Combine(state, "app.log");
+    var start = DateTimeOffset.Now;
+    service.RecordLaunch(true, new InventorySnapshot(), new VrProfile(), line => Diagnostics.AppendAppLog(appLog, line));
+    Require(File.ReadAllText(appLog).TrimEnd().EndsWith("DCS launch: " + Diagnostics.LaunchIn2DNote, StringComparison.Ordinal) && Diagnostics.ReadLaunchEvidence(state, start) is { State: "launch-dcs", In2D: true }, File.ReadAllText(appLog));
+    Require(Diagnostics.ParseLastLaunch([Diagnostics.AppLogLine("DCS launch: Pimax Play 2.0.5", start)], start) is { State: "launch-dcs", In2D: false }, "the shared line format");
+    // The diagnostic report: the pilot's own set name goes, as in the package.
+    new HrtfLibrary(state).Import(Make("cli-launch-record-in/mine.sofa", "fixture"), "Giulia", new FixtureHrtfConverter());
+    var report = Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"}", state);
+    Require(!report.Contains("Giulia") && report.Contains("personal set"), report);
+    Require(Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"}").Contains("Giulia"), "without a state folder only the user and PC names go");
+});
 Test("Configured vs ran after Launch in 2D: the VR layers were not expected to run, nothing else changes", () =>
 {
     var zone = TimeZoneInfo.CreateCustomTimeZone("test+1", TimeSpan.FromHours(1), "test+1", "test+1");
@@ -5060,7 +5075,7 @@ Test("Checks say when the engine module's build-specific parts stayed off, also 
     var hud = Readiness.Check(new VrProfile { NeuralRendering = true }, inventory, service).Checks.Single(c => c.Id == "hud-after-dlss");
     Require(hud.Detail.Contains(Path.Combine("DCS.openbeta", "Config", "autoexec.cfg")) && !hud.Detail.Contains(@"Saved Games\DCS\Config"), hud.Detail);
 });
-Test("The Engine page shows each experimental CPU optimization as DcsCpuOpt.log started it, and a DCS build it does not know in Checks", () =>
+Test("The Engine page shows each CPU optimization as DcsCpuOpt.log started it, and a DCS build it does not know in Checks", () =>
 {
     // The native init line (native/dcs-cpu-opt/src/lib.rs install_hook): values may hold spaces (a refusal's reason).
     var parts = EngineOptimizations.ParseCpuOptLog([
@@ -5102,7 +5117,7 @@ Test("The Engine page shows each experimental CPU optimization as DcsCpuOpt.log 
     Make("cpu-opt-status/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", "21:07:00.000 loader: starting payload active_1.dll (generation 1)\n");
     var cpuLog = Make("cpu-opt-status/sg/DCS/Scripts/DcsQvCull/cpu-opt/DcsCpuOpt.log", "event=init version=0.1.0 sound=on mode=cull60 max_hz=60 cull_div=4 safe_margin_m=2000 log_interval_s=30 pacer=disabled terrain=skip(unverified_dcs_build) route=disabled zlib=disabled\n");
     var status = EngineOptimizations.Read(options, null, false);
-    Require(status.CpuOpt.Count == 2 && status.VersionWarnings.Any(w => w.Contains("experimental CPU optimizations", StringComparison.Ordinal)), string.Join(" | ", status.VersionWarnings));
+    Require(status.CpuOpt.Count == 2 && status.VersionWarnings.Any(w => w.Contains("CPU optimizations", StringComparison.Ordinal)), string.Join(" | ", status.VersionWarnings));
     File.SetLastWriteTimeUtc(cpuLog, DateTime.UtcNow.AddMinutes(-10));
     Require(EngineOptimizations.Read(options, null, false).CpuOpt.Count == 0, "a log from before the install is not this one's");
 });
@@ -5208,7 +5223,7 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         && deferred.Single(p => p.Name == "Faster asset decompression") is { State: "off", UnknownBuild: true } && deferred.Single(p => p.Name == "Low-power frame pacing (AMD)").Reason == "needs an AMD CPU",
         string.Join(" | ", deferred.Select(p => p.Name + "=" + p.State + " " + p.Reason)));
     var status2 = EngineOptimizations.Read(options, null, false);
-    Require(status2.VersionWarnings.Count == 1 && status2.VersionWarnings[0].Contains("experimental CPU optimizations", StringComparison.Ordinal), "an unverified part is the one version warning");
+    Require(status2.VersionWarnings.Count == 1 && status2.VersionWarnings[0].Contains("CPU optimizations", StringComparison.Ordinal), "an unverified part is the one version warning");
 });
 Test("Readiness reports elevation and write access", () =>
 {
@@ -7883,7 +7898,10 @@ Test("Programs Free VRAM closed are reopened once after a helper that was ended"
 Test("A desktop Tobii left stopped is offered to the pilot, with an elevated CLI resume", () =>
 {
     var state = Path.Combine(root, "tobii-left"); Make("tobii-left/boost/" + TobiiDesktop.MarkerFile, "[\"Fixture Tobii Absent\"]");
-    Require(BoostRuntime.TobiiLeftPaused(state) == !BoostRuntime.HelperRunning(), "marker present and no helper");
+    // A marker whose services are no longer installed (the Tobii software was uninstalled): nothing to start, never
+    // offered, and the marker goes (unless a helper runs, which never lets the app judge it).
+    var helper = BoostRuntime.HelperRunning();
+    Require(!BoostRuntime.TobiiLeftPaused(state) && File.Exists(BoostRuntime.TobiiMarkerPath(state)) == helper, "a marker naming only uninstalled services");
     Require(!BoostRuntime.TobiiLeftPaused(Path.Combine(root, "tobii-none")));
     var cli = Make("tobii-cli/DcsVr.Cli.exe", "");
     var start = BoostRuntime.TobiiResumeStart(state, Path.GetDirectoryName(cli));
@@ -8638,6 +8656,24 @@ Test("Cockpit space: Subtle, automatic and canopy by default, saved only when ch
         && app.Contains("field(more,'cockpitSpaceFamily',", StringComparison.Ordinal)
         && app.Contains("field(more,'cockpitSpaceCanopy',", StringComparison.Ordinal), "the Audio page's control (P6; the UI smoke test clicks it)");
 });
+Test("Checks: every issue code ProfileValidation and the bridge emit has a title and a way to its fix in app.js", () =>
+{
+    // Without an entry a check shows under the generic title "Profile" with no button (CHECK_INFO, checkItems).
+    var source = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.Core/ProfileValidation.cs")) + File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebBridge.cs"));
+    var codes = System.Text.RegularExpressions.Regex.Matches(source, "\\b(?:Error|Range)\\(\"([a-z0-9-]+)\"|\\bnew\\(\"([a-z0-9-]+)\", IssueSeverity\\.")
+        .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Distinct().ToList();
+    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    var start = app.IndexOf("const CHECK_INFO = {", StringComparison.Ordinal);
+    Require(start >= 0, "CHECK_INFO in app.js");
+    var block = app[start..app.IndexOf("\n};", start, StringComparison.Ordinal)];
+    var known = System.Text.RegularExpressions.Regex.Matches(block, "'([a-z0-9-]+)':\\[").Select(m => m.Groups[1].Value).ToHashSet();
+    // Handled outside CHECK_INFO: key conflicts (conflictInfo), app lists (APP_LIST_CHECKS) and Visual realism ranges (visualInfo).
+    var handled = new[] { "hotkey-conflict", "boost-launcher", "boost-vd-stream", "boost-app-name", "boost-app-wildcard" };
+    Require(codes.Count > 80, "codes found: " + codes.Count);
+    var missing = codes.Where(c => !known.Contains(c) && !handled.Contains(c) && !c.StartsWith("visual-", StringComparison.Ordinal)).ToList();
+    Require(missing.Count == 0, "no CHECK_INFO entry for: " + string.Join(", ", missing));
+    foreach (var c in handled) Require(app.Contains("'" + c + "'", StringComparison.Ordinal), "app.js handles " + c);
+});
 Test("Cockpit space: the module's lines give the status line, the Audio page's row, Last flight and Checks (P7)", () =>
 {
     const string on = "audio: on (48000 Hz stereo, HRTF default: 2562 directions, head radius 9.1 cm, near field on, at most 48 sounds)";
@@ -8746,7 +8782,8 @@ Test("Cockpit space test: audio-test writes and removes exactly [AudioTest]; a L
     Require(live.Applied.Contains("binauralMaxObjects") && live.Waiting.Count == 0 && f.Service.ReadAudioTest() is null, "a Live write ends the test: " + live.Message);
     // Launch DCS writes the whole file again.
     Cli("start", "--seed", "9");
-    Require(f.Service.SyncApplied(profile, inventory).Kind is LaunchSyncKind.Applied or LaunchSyncKind.Unchanged && f.Service.ReadAudioTest() is null, "Launch DCS ends the test");
+    var ended = f.Service.SyncApplied(profile, inventory);
+    Require(ended.Kind == LaunchSyncKind.Applied && ended.Message.Contains("(the listening test left on is ended)") && f.Service.ReadAudioTest() is null, "Launch DCS ends the test, and says so: " + ended.Message);
     // Back to stock DCS: nothing of it is left.
     Cli("start", "--seed", "10"); Cli("level", "1");
     var kept = File.ReadAllBytes(iniPath);
@@ -9087,6 +9124,15 @@ Test("3D audio: Launch DCS installs [Audio], the HRTF sets, the head pose and St
     var pupil = journal.Entries.Single(e => Path.GetFileName(e.Path) == "PupilShift.ini");
     Require(IniFile.Parse(File.ReadAllText(pupil.Path))["HeadPose.Publish"] == "1" && journal.Entries.Any(e => e.Path.EndsWith("XR_APILAYER_DCSVR_pupil_shift.dll", StringComparison.OrdinalIgnoreCase)), "the layer publishes the head pose");
     Require(new LuaOptions(File.ReadAllText(f.Options)).Get("sound", "main_layout") == "\"stereo\"" && new LuaOptions(File.ReadAllText(f.Options)).Get("sound", "volume") == "60", "Stereo while 3D audio is on");
+    // A set the profile does not use, deleted and imported again: the profile and DcsQvCull.ini stay the same, yet Launch
+    // DCS brings the sets next to the module up to date each time.
+    f.Service.Hrtf.Delete("Spare");
+    var spareGone = f.Service.SyncApplied(profile, E2eInventory(f));
+    Require(spareGone.Kind == LaunchSyncKind.Applied && spareGone.Message.Contains("(your HRTF sets changed)") && !File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "a deleted set goes: " + spareGone.Message);
+    f.Service.Hrtf.Import(sofa, "Spare", new FixtureHrtfConverter());
+    var spareBack = f.Service.SyncApplied(profile, E2eInventory(f));
+    Require(spareBack.Kind == LaunchSyncKind.Applied && spareBack.Message.Contains("(your HRTF sets changed)") && File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "an imported set comes: " + spareBack.Message);
+    Require(f.Service.SyncApplied(profile, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "then nothing changes");
     // The set is gone from the library: the next launch installs the generic one, and the removed set goes from DCS too.
     f.Service.Hrtf.Delete("My ears");
     Require(f.Service.SyncApplied(profile, E2eInventory(f)).Kind == LaunchSyncKind.Applied);
@@ -10064,6 +10110,28 @@ Test("Live 0.7: Hide the focus edge and its parts switch live with a 0.7 install
     Require(QuadEdgeLine(ConfigurationWriters.QuadViews(soft)) == "0.6" && QuadEdgeLine(ConfigurationWriters.QuadViews(soft with { QuadHideFocusEdge = false })) == "0", "the launch then writes edge match off");
     static string? QuadEdgeLine(string text) => text.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("dcsvr_edge_match=", StringComparison.Ordinal))?.Split('=')[1];
 });
+Test("Live: the gaze settings wait while the launched pupil shift layer has its gaze off or would need the fixed-focus key", () =>
+{
+    TransactionJournal Journal() => new() { Id = "j", ProfileId = "p", AppVersion = ProductInfo.Version, Entries = [.. new[] { LiveSettings.EngineFile, LiveSettings.PupilFile }.Select(n => new JournalEntry { Path = Path.Combine(root, "gaze-live", n), InstalledSha256 = "0" })] };
+    string[] gaze = ["pupilShift", "depthBoost", "gazeDof", "gVisionUseGaze"];
+    var eyeTracked = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax };
+    // Eye-tracked Quad Views, the layer with its gaze: Live.
+    Require(ConfigurationWriters.LayerInstanceKeys(eyeTracked) == (false, false) && LiveSettings.AvailableFields(eyeTracked, Journal()).Contains("pupilShift"), "eye-tracked: live");
+    // The layer runs only for the Periphery DLSS preset: OpenXrEyeGaze=0 until the next launch.
+    var presetOnly = eyeTracked with { PeripheryDlssPreset = PeripheryDlssPreset.K };
+    var presetTags = LiveSettings.AvailableFields(presetOnly, Journal());
+    Require(ConfigurationWriters.LayerInstanceKeys(presetOnly).GazeOff && ConfigurationWriters.PupilShift(presetOnly).Contains("OpenXrEyeGaze=0") && !gaze.Any(presetTags.Contains) && presetTags.Contains("pupilShiftEyeRadiusMm"), string.Join(", ", presetTags));
+    // A fixed Quad Views focus on the Pimax route: turning a gaze user on adds QuadViewsFixedFocus=1, read at start.
+    var fixedFocus = eyeTracked with { Gaze = GazeMode.Fixed };
+    Require(!gaze.Any(LiveSettings.AvailableFields(fixedFocus, Journal()).Contains) && ConfigurationWriters.LayerInstanceKeys(fixedFocus with { PupilShift = true }).FixedFocus, "fixed focus: waits");
+    // Pupil shift already on at launch there: the key is already written, so the others stay Live.
+    var fixedOn = fixedFocus with { PupilShift = true };
+    Require(LiveSettings.AvailableFields(fixedOn, Journal()).Contains("pupilShift") && ConfigurationWriters.PupilShift(fixedOn).Contains("QuadViewsFixedFocus=1"), "fixed focus with pupil shift on: live");
+    // Owned INI values compared by meaning: any order, key case, float formatting.
+    Require(IniFile.SameValues(new Dictionary<string, string> { ["S.A"] = "0.35", ["S.B"] = "1" }, new Dictionary<string, string> { ["s.b"] = "1", ["S.a"] = "0.349999994" })
+        && !IniFile.SameValues(new Dictionary<string, string> { ["S.A"] = "1" }, new Dictionary<string, string> { ["S.A"] = "1", ["S.B"] = "1" })
+        && !IniFile.SameValues(new Dictionary<string, string> { ["S.A"] = "1" }, new Dictionary<string, string> { ["S.A"] = "2" }), "IniFile.SameValues");
+});
 Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its saves tolerated, a dropped value written once more", () =>
 {
     var f = E2e("live-cheeky"); var draft = LiveCheekyDraft(); var inventory = E2eInventory(f);
@@ -10094,6 +10162,8 @@ Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its
     var rounds = 0;
     var lost = f.Service.RecheckLiveAsync(third.Rechecks, _ => { if (rounds++ < 2) CheekySaves(t => t.Replace("NrIntensity=0.6", "NrIntensity=0.5")); return Task.CompletedTask; }).GetAwaiter().GetResult();
     Require(lost.SequenceEqual([LiveRecheckOutcome.Lost]) && IniFile.Parse(File.ReadAllText(ini))["CheekyFoveatedDLSS.NrIntensity"] == "0.5" && LiveEntry(f, LiveSettings.NeuralFile).InstalledSha256 == Hashing.FileSha256(ini), string.Join(",", lost));
+    Require(LiveEntry(f, LiveSettings.NeuralFile).IniValues!["CheekyFoveatedDLSS.NrIntensity"] == "0.5" && LiveEntry(f, LiveSettings.NeuralFile).IniValues!["CheekyFoveatedDLSS.NrStyle"] == "2",
+        "the record's owned values follow the file for the lost key only, so it no longer counts as in effect");
     // An older check after a newer write never puts its values back.
     Require(f.Service.RecheckLive(first.Rechecks![0]) == LiveRecheckOutcome.Superseded && IniFile.Parse(File.ReadAllText(ini))["CheekyFoveatedDLSS.NrIntensity"] == "0.5", "superseded");
     // A value changed in Cheeky's own overlay (an owned value that is not DCS Control's any more): the file waits.
@@ -10109,6 +10179,13 @@ Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its
     Require(f.Service.SyncApplied(edited, inventory).Kind == LaunchSyncKind.Applied && f.Service.SyncApplied(edited, inventory).Kind == LaunchSyncKind.Unchanged);
     CheekySaves(t => t + "EyeCalibrationLearnedPitch=0.2\n");
     Require(f.Service.SyncApplied(edited, inventory).Kind == LaunchSyncKind.Unchanged, "Cheeky's own save is not an edit");
+    // A setting changed live and then set back live: the owned values are the applied profile's again, so the next
+    // Launch DCS writes nothing (Cheeky's own keys and formatting stay), whatever the file's bytes.
+    var away = WhileDcsRuns(f, () => f.Service.ApplyLive(edited with { NeuralIntensity = 0.3 }, inventory));
+    var backLive = WhileDcsRuns(f, () => f.Service.ApplyLive(edited, inventory));
+    Require(away.Written.SequenceEqual([ini]) && backLive.Written.SequenceEqual([ini]), away.Message + " / " + backLive.Message);
+    var afterLive = f.Service.SyncApplied(edited, inventory);
+    Require(afterLive.Kind == LaunchSyncKind.Unchanged && IniFile.Parse(File.ReadAllText(ini))["CheekyFoveatedDLSS.EyeCalibrationLearnedPitch"] == "0.2", afterLive.Kind + ": " + afterLive.Message);
     Require(f.Service.RestoreOriginals().Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" });
 });
 if (only is not null) { tests.RemoveAll(t => !t.Name.Contains(only, StringComparison.OrdinalIgnoreCase)); Console.WriteLine($"--only \"{only}\": {tests.Count} test(s)"); }
