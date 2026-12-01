@@ -1951,7 +1951,7 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
       return RefuseEval(h);
     }
   }
-  // B1: the repair's state is shared with the worker's idle release (drep::IdleTick): held around our use of it, not
+  // The repair's state is shared with the worker's idle release (drep::IdleTick): held around our use of it, not
   // across NGX. (Counted in g_inFlight first: the worker frees only with none in flight.)
   AcquireSRWLockExclusive(&drep::g_evalLock);
   if (drep::g_releasePending.load(std::memory_order_acquire)) {
@@ -2577,7 +2577,7 @@ struct RepairDecision {
   bool lmWanted = false;  // the masks are drawn (while DCS evaluates DLSS): the repair or the injection runs with LightMask
   bool lmCfg = false;     // the masks are configured (without the faults, without the kill switch): fixation depth
                           // installs for it
-  // A3 / B2 (2026-12-01), the parts apart: the emitter coverage (dmask::g_emOn) is drawn for the repair (its light clamp's
+  // The parts apart: the emitter coverage (dmask::g_emOn) is drawn for the repair (its light clamp's
   // emitter-age gate) or the lights' injection; the alpha-effect and glass masks (dmask::g_fxOn) only for the injection.
   bool emWanted = false, fxWanted = false;
   int parts = 0;          // the parts line: 1 edge trails, 2 light motion, 4 vapour and smoke, 8 cockpit glass
@@ -2592,7 +2592,7 @@ inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool 
   d.emWanted = rc.lightMask && (d.repairNow || (d.injNow && d.lightsOn));
   d.fxWanted = rc.lightMask && d.injNow;
   d.lmWanted = d.emWanted || d.fxWanted;
-  // A1 (review 2026-12-01): from the keys alone, without the kill switch: the engine key must not reinstall fixation
+  // From the keys alone, without the kill switch: the engine key must not reinstall fixation
   // depth (Depth boost, Far depth and the exports restarted on every press). The masks stop drawing through
   // emWanted / fxWanted (they need repairNow / injNow, which the kill switch clears).
   d.lmCfg = rc.lightMask && (rc.mode != 0 || d.lightsOn || RepairMasksWanted(rc));
@@ -2607,7 +2607,7 @@ inline life::drep::Tuning TuningOf(const RepairConfig& rc) {
   t.flatFrames = rc.flatFrames, t.injRatio = rc.inject, t.injReach = rc.reach;
   return t;
 }
-// [DLSS] Instrument, with the 30 s counters: one line of the parts' cost since the last one (cost round 2026-12-01).
+// [DLSS] Instrument, with the 30 s counters: one line of the parts' cost since the last one.
 // GPU per evaluation (timestamps): the injection (Before), the age pass (depth copy folded in), the output copy (only
 // where the blend cannot read in place) and the blend. CPU on the render thread (QPC) per transparent pass kind: the
 // passes armed, the draws classified and replayed, and their microseconds per pass.
@@ -2636,16 +2636,16 @@ inline void LogRepairCost(int64_t qpf) {
       us[dr::kSegBlend], n[dr::kSegBlend], static_cast<unsigned long long>(dr::g_inPlaceN.exchange(0)),
       static_cast<unsigned long long>(dr::g_copyN.exchange(0)), rp[0], rp[1], rp[2]);
 }
-// Diagnostics (review 2026-12-01): one always-on line per mission change and at the payload stop, once a part ran this
+// Diagnostics: one always-on line per mission change and at the payload stop, once a part ran this
 // session: each part's state (on: it worked since the last line; idle: running, nothing to do, e.g. no DLSS evaluation;
 // off), the counts since the last line as key=value (the app's Last flight reads them: LastFlight.ParseDlssRepair) and
 // the latched faults. applied / skipped: repair blends and evaluations it could not read; injected: evaluations with
 // DLSS's vectors replaced; masks: evaluations with / without this frame's emitter mask; inplace / copy: blends over
 // DLSS's output in place or over a copy; toned / tonemissed: DLSS 5 evaluations rebuilt in its tones / left alone;
 // attached / unknown / world: alpha-effect draws by class; freed: idle slots the worker freed; faults: caught exceptions.
-// B6 (review 2026-12-01 PM): each part's on / idle by its own work, not by the total injections: light motion by the
+// Each part's on / idle by its own work, not by the total injections: light motion by the
 // injections run with the lights on (lightinj), vapour and smoke by its mask replays (vapourdraws, the transmittance;
-// vapourdepth, the C5 depth replays), cockpit glass by the glass mask's replays (glassdraws). Those four counts are added
+// vapourdepth, the effect-depth replays), cockpit glass by the glass mask's replays (glassdraws). Those four counts are added
 // after faults=N (and after lastfault=0x... when present), before the '; ... off: ...' texts.
 inline std::atomic<int> g_partsNow{0};
 inline std::atomic<bool> g_partsEver{false};
@@ -2763,7 +2763,7 @@ inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) 
   // [23] A latched injection fault with the masks configured and nothing else drawing them: fixation depth stays
   // installed (no reinstall churn), but the mask textures go: released on the render thread at the next pass boundary
   // (fixation_depth.h OnBoundaryBody). EnsureMaskTarget recreates them if the masks come back. With the repair still
-  // running the emitter mask stays (its clamp gate); the alpha-effect and glass masks go with g_fxOn (B5).
+  // running the emitter mask stays (its clamp gate); the alpha-effect and glass masks go with g_fxOn.
   if (::dmask::g_lmCfg.load(std::memory_order_relaxed) && life::drep::g_injDead.load() && !lmWanted) {
     static bool released = false;
     if (!released) {
@@ -2780,9 +2780,9 @@ inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) 
   g_partsNow.store(d.parts);
   if (d.parts) g_partsEver.store(true);
   if (life::drep::g_summaryReq.exchange(false)) LogRepairSummary("mission change");
-  if (repairNow) life::drep::OpenCheekyStatus();  // A2: DLSS 5's signal (until Cheeky's block is found)
-  life::drep::IdleTick(life::g_inFlight);          // B1: idle slots and a pending release, also without evaluations
-  {  // One line whenever the set of DLSS parts that run changes (D1: none while every part stays off).
+  if (repairNow) life::drep::OpenCheekyStatus();  // DLSS 5's signal (until Cheeky's block is found)
+  life::drep::IdleTick(life::g_inFlight);          // idle slots and a pending release, also without evaluations
+  {  // One line whenever the set of DLSS parts that run changes (none while every part stays off).
     static int lastParts = 0;
     const int parts = d.parts;
     if (parts != lastParts) {
@@ -2879,7 +2879,7 @@ void Stop() {
   life::drep::g_injOn.store(false);
   for (int i = 0; i < 500 && life::g_inFlight.load(std::memory_order_seq_cst) != 0; ++i) Sleep(1);
   LogRepairSummary("payload stop");  // (only when a part ran this session)
-  // B1: never beside the worker's idle release or our own use in EvalHook (both hold the lock only briefly, never
+  // Never beside the worker's idle release or our own use in EvalHook (both hold the lock only briefly, never
   // across NGX).
   AcquireSRWLockExclusive(&life::drep::g_evalLock);
   if (life::g_inFlight.load(std::memory_order_seq_cst) == 0) {

@@ -21,7 +21,7 @@
 // thread only (inside DCS's EvaluateFeature call). Any failure: that evaluation is left as DLSS made it; a creation
 // failure turns the repair off for the session (logged once).
 // Before() runs ahead of NGX (the injection: DLSS gets a copy of DCS's motion vectors, RestoreParams() puts DCS's back);
-// After() repairs DLSS's output once NGX returned. The two run apart (2026-12-01): the repair with EdgeRepair, the
+// After() repairs DLSS's output once NGX returned. The two run apart: the repair with EdgeRepair, the
 // injection with any of EdgeRepairLightMotion (lights and flames; default: as EdgeRepair), EdgeRepairParticles and
 // EdgeRepairGlass; a fault of one leaves the other running.
 // Modes: EdgeRepair=1 replaces DLSS's output with the Catmull-Rom sample (flown 2026-11-30: removes the trail in the
@@ -87,7 +87,10 @@ namespace flag {
 DREP_FLAG_LIST(DREP_FLAG_CONST)
 }
 #define DREP_FLAGS DREP_FLAG_LIST(DREP_FLAG_DEFINE)
-// The age pass's 8x8 tile bits (DREP_TILES) and the emitter window (DREP_SHARED), as the CPU side reads them.
+// The age pass marks each 8x8 tile of the view (a group is a tile) with kTileAge when a texel's age is below
+// max(gFlatFrames, gFrames) (Repair() gives up on footprints whose youngest age is not) and kTileEmitter when a
+// texel's emitter age is below kEmitterWindow (the light clamp acts only where an emitter was lit within that many
+// frames). The bits are a superset: the blend skips work only where its footprint's tiles have them clear.
 #define DREP_CONST_LIST(X)                \
   X(kTileAge, TILE_AGE, 1)                \
   X(kTileEmitter, TILE_EMITTER, 2)        \
@@ -110,8 +113,8 @@ constexpr float kLitRatio = static_cast<float>(DREP_LIT_RATIO);
   "  int2 gDepthBase; float gZRatio; float gLightRatio;\n"                                                    \
   "  float gInjRatio; uint gReach; uint gPartThr; uint gGlassThr;\n"                                          \
   "};\n" DREP_FLAGS DREP_CONSTS DREP_SCALES
-// Depth source: the view's depth copies (dz) hold the reversed Z (bigger = nearer) times 2^15, in R16_FLOAT (cost
-// round 2026-12-01: half the bytes of R32). A texel is in front of the reference when it is nearer by the ratio (an
+// Depth source: the view's depth copies (dz) hold the reversed Z (bigger = nearer) times 2^15 (dmask::kDepthScale), in
+// R16_FLOAT (half the bytes of R32). A texel is in front of the reference when it is nearer by the ratio (an
 // object, a strut, the aircraft in F2): z > zref * gZRatio + 1e-7, the same test on the scaled values (a power of two
 // scales every term exactly). Why scaled: plain R16F reversed Z puts far terrain in the half's denormals (z ~ 1e-6:
 // steps of 6 %); times 2^15 everything from 2e-9 up is a normal half (z <= 1 stays below 65504), each value within
@@ -146,12 +149,12 @@ inline bool FrontScaled(float zs, float zrefs, float ratio) { return zs > zrefs 
   "bool IsLit(float l, float ringSum) { return l > LIT_RATIO * ringSum * 0.125 + 1e-4; }\n"                     \
   "bool LitAt(int2 p) { const float ring = RingSum(p); return IsLit(LumaAt(p), ring); }\n"
 // Pass 1 (render resolution, one thread a texel of the view): the age.
-// C1 (review 2026-12-01): a texel counts as uncovered only when a nearer object is beside it now, close enough to have
+// A texel counts as uncovered only when a nearer object is beside it now, close enough to have
 // left it since the last frame (within its motion against this texel + 2 px): a wire, a mast or a distant aircraft that
 // drops out of the jittered depth in some phases (nothing nearer beside it now) or moves with the world (a still head, a
-// pure turn) uncovers nothing. C7: a previous position outside the view (the screen edge, Quad Views' focus border) has
+// pure turn) uncovers nothing. A previous position outside the view (the screen edge, Quad Views' focus border) has
 // no history (no age, nothing uncovered); the count of uncovered texels (u1) tells the blend and the next frame a cut.
-// Cost round 2026-12-01: the pass also writes this frame's depth copy (u2: the copy pass folded in; it reads DCS's
+// The pass also writes this frame's depth copy (u2: the copy pass folded in; it reads DCS's
 // depth, t0) and the tiles (u3,).
 inline const char kAgeShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_DEPTH_STORE DREP_SHARED R"(
 Texture2D<float> gDepth : register(t0);     // DCS's depth (DLSS's Depth input, at gDepthBase)
@@ -169,7 +172,7 @@ RWTexture2D<uint> gTiles : register(u3);    // the tiles' bits (one texel a grou
 groupshared uint gsN, gsT;
 bool In(int2 s) { return all(s >= int2(0, 0)) && all(s < gSize); }
 float ZNow(int2 s) { return DepthStored(gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0))); }
-// C2 (2026-12-01): a lit emitter-mask texel, the test Repair() uses (brighter than 1.5x the ring of radius 3 around it).
+// A lit emitter-mask texel, the test Repair() uses (brighter than 1.5x the ring of radius 3 around it).
 // The mask covers every additive / dual-source draw whole, external glazing too: only its lit texels start an emitter
 // age, so a canopy does not gate the light clamp on for EMITTER_WINDOW frames.
 bool LitEmitter(int2 p) {
@@ -237,7 +240,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 }
 )";
 
-// A2 (review 2026-12-01): DLSS 5. With Cheeky's DLSS 5 (DLSS-NR) the Output DCS hands NGX holds, once the evaluation
+// DLSS 5. With Cheeky's DLSS 5 (DLSS-NR) the Output DCS hands NGX holds, once the evaluation
 // returns, the neural-rendered image: its colours and local contrast differ from DLSS's input. The repair kept running
 // (the user's call: off, the trails come back), but blended the raw input into it (a strip of untoned colour) and the
 // light clamp compared DLSS 5's brightness with the raw input's (it darkened what DLSS 5 brightened). So, with DLSS 5
@@ -356,11 +359,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 )";
 
 // Pass 2 (output resolution, one thread an output pixel of the view): the blend.
-// C5 (review 2026-12-01): every lookup of the render texels (the ages, the ring, the emitter mask) is made at the
+// Every lookup of the render texels (the ages, the ring, the emitter mask) is made at the
 // output pixel's jittered input position, as the Catmull-Rom sample; the weight is the ages' weights interpolated
-// bilinearly between the render texels (no render-resolution steps at the window's ends). C7: a cut (the age pass's
+// bilinearly between the render texels (no render-resolution steps at the window's ends). A cut (the age pass's
 // count) repairs nothing; the light clamp acts only where an emitter was lit lately (flag 32: the emitter age).
-// Cost round 2026-12-01: DREP_INPLACE reads DLSS's output in place (a typed UAV load: the device loads its format,
+// DREP_INPLACE reads DLSS's output in place (a typed UAV load: the device loads its format,
 // InPlaceBlendOk) instead of from a copy (each thread reads only its own pixel before it writes it); the tiles (t6)
 // skip Repair() and the light clamp where their bits are clear; the clamp's 4x4 lumas come from group memory.
 inline const char kBlendShader[] = DREP_CBUF DREP_DEPTH_FRONT DREP_SHARED DREP_TONE_DEFS R"(
@@ -376,7 +379,7 @@ Texture2D<uint> gTiles : register(t6);   // the age pass's tile bits (TILE_AGE, 
 )" DREP_LIT R"(
 RWTexture2D<float4> gOut : register(u0);
 #ifdef DREP_TONE
-// A2 (DLSS 5): the tone pass's per-tile sums (DREP_TONE_TILE, t7); the group's colour transfers (ToneFit), shared by
+// The tone pass's per-tile sums (DREP_TONE_TILE, t7); the group's colour transfers (ToneFit), shared by
 // its 64 pixels: [0] from the 3x3 tiles around its tile (24x24 output px), [1] from the 7x7 (56x56).
 DREP_TONE_TILE
 StructuredBuffer<ToneTile> gTone : register(t7);
@@ -667,13 +670,13 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 //    ring's mean ([DLSS] EdgeRepairInject / 100, default 3) with at most 2 ring samples half as bright (a point or a
 //    strip, not an area such as the sky behind a frame);
 //  - flag 64 / 128: the alpha-effect and glass masks (they come with the emitter mask: FindViewMasks).
-// An emitter texel takes the motion vector of a nearer texel (by gZRatio, or at its own depth: C4 below) within the short
+// An emitter texel takes the motion vector of a nearer texel (by gZRatio, or at its own depth: below) within the short
 // reach in any direction, or further along the mask (the long reach, gReach): DLSS then carries the light's history with
 // the aircraft instead of leaving it on the background. Everything else: DCS's vector.
 // Output: the view's own copy of the MV texture (origin 0), handed to DLSS for this evaluation.
 // Flag 256 ([DLSS] EdgeRepairLightMotion off): no light is an emitter (neither the emitter mask nor the brightness test);
 // only the alpha effects (flag 64) and the cockpit glass's edges (flag 128) take their object's motion.
-// Which neighbour (2026-12-01, review C2-C4):
+// Which neighbour:
 //  - an emitter of the exact mask carries its own depth (the replay's SV_Position.z, the nearest emitter of the pixel):
 //    among the nearer texels the one whose depth is closest to it is taken, and only within a factor 4 of it (a plume's
 //    tip 30 m away against its aircraft 50 m away is 1.7x; a canopy strut at 1 m in front of an aircraft 200 m away is
@@ -684,16 +687,16 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 //  - a glass edge takes only a texel not seen through the glass (the frame, the panel: cockpit), never the world behind
 //    the canopy (a hill crest, a formation aircraft). The near plane is not known here, and the stencil does not tell:
 //    the glass stamps COCKPIT (0x28) over the world it covers.
-// Review fixes of 2026-12-01 (C4-C6):
-//  - C5: alpha effects carry their own depth too (the alpha-effect mask's .z, kFxDepthPsSrc: the nearest replayed effect
+// The emitter's own depth and the reach:
+//  - alpha effects carry their own depth too (the alpha-effect mask's .z, kFxDepthPsSrc: the nearest replayed effect
 //    of the pixel) and take the same depth pick as the lights. An effect of an unknown kind is only ever given a texel
 //    within the tight window below (never the cockpit's: a frame at 1 m beside smoke at 100 m is |log2| 6.6 away), and
 //    without its depth it keeps DCS's vector;
-//  - C4: with the emitter's or effect's depth known, a neighbour within |log2(zs / ze)| <= 0.5 (a factor 1.41) is taken
+//  - with the emitter's or effect's depth known, a neighbour within |log2(zs / ze)| <= 0.5 (a factor 1.41) is taken
 //    when it is only slightly nearer than the background behind the emitter (1.05: taxi and landing lights, a hovering
 //    helicopter, low formation, where the ground behind is within the 1.5x of EdgeRepairDepthRatio); the 1.5x rule
-//    with the factor-4 window stays, and without a depth only the 1.5x rule (as before);
-//  - C6: the reach (EdgeRepairInjectReach, and the short 8 px) scales with the view's render width (InjectReach): gReach
+//    with the factor-4 window stays, and without a depth only the 1.5x rule;
+//  - the reach (EdgeRepairInjectReach, and the short 8 px) scales with the view's render width (InjectReach): gReach
 //    holds the long reach in its low 16 bits and the short one in its high 16 bits.
 inline const char kInjectShader[] = DREP_CBUF DREP_DEPTH_FRONT R"(
 Texture2D<float4> gColor : register(t0);
@@ -733,7 +736,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   int2 p = int2(id.xy);
   float2 mv = gMv.Load(int3(gMvBase + p, 0));
   const bool lights = !(gFlags & F_INJ_NO_LIGHTS);
-  // The masks first (cost round 2026-12-01): with the exact mask the ring's lumas are read only on its lit texels.
+  // The masks first: with the exact mask the ring's lumas are read only on its lit texels.
   const float2 lm = (gFlags & F_INJ_EXACT_MASK) ? LM(p) : float2(0.0, 0.0);
   const bool ringNeeded = !(gFlags & F_INJ_EXACT_MASK) || (lights && lm.x > 0.5);
   float ring = 0.0;
@@ -759,7 +762,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   } else {  // the brightness fallback (no emitter mask for this view)
     lightEm = lights && lc > gInjRatio * ring * 0.125 + 1e-4 && bright <= 2u;
   }
-  // C5: an effect of an unknown kind alone, without its own depth: DCS's vector (it may be world-anchored, and the
+  // An effect of an unknown kind alone, without its own depth: DCS's vector (it may be world-anchored, and the
   // nearer texel beside it may be the cockpit).
   const bool unknownOnly = unknownEm && !lightEm && !partEm && !glassEm;
   if ((lightEm || partEm || unknownEm || glassEm) && !(unknownOnly && ze <= 0.0)) {
@@ -783,7 +786,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         int2 s = clamp(p + kDir8[k2] * r, int2(0, 0), gSize - 1);
         const float zs = Z(s);
         const float d = pick ? abs(log2(max(zs, 1e-30) / ze)) : 0.0;
-        // In front by EdgeRepairDepthRatio, or (C4) at the emitter's own depth and only slightly nearer than the
+        // In front by EdgeRepairDepthRatio, or at the emitter's own depth and only slightly nearer than the
         // background behind it.
         const bool front = FRONT_RAW(zs, zc);
         const bool atEm = pick && d <= 0.5 && zs > zc * 1.05 + 1e-7;
@@ -879,7 +882,7 @@ struct ViewState {
   const void* handle = nullptr;
   uint64_t used = 0;
   int64_t lastUse = 0;  // QPC of its last evaluation: a slot idle for 2 s gives its textures back
-  // A2: the tone pass's per-tile sums (DLSS 5 only; kToneTileBytes each, TileCount of the output size).
+  // The tone pass's per-tile sums (DLSS 5 only; kToneTileBytes each, TileCount of the output size).
   ID3D11Buffer* tone = nullptr;
   ID3D11ShaderResourceView* toneSrv = nullptr;
   ID3D11UnorderedAccessView* toneUav = nullptr;
@@ -944,7 +947,7 @@ inline int KeyMax(::dkeys::Id k) { return ::dkeys::kKeys[k].max; }
 // The light clamp's ratio when on (EdgeRepairLights > 0): at least 1.1x (the key itself allows 1..109 percent, read
 // as 110).
 constexpr int kLightRatioOnMin = 110;
-// B6 (review 2026-12-01 PM): injections that ran with the lights' motion on (flag 256 off), for the summary's light part.
+// Injections that ran with the lights' motion on (flag 256 off), for the summary's light part.
 inline std::atomic<uint64_t> g_injLights{0};
 inline std::atomic<uint64_t> g_injected{0};
 inline std::atomic<uint64_t> g_lmMatched{0}, g_lmUnmatched{0};  // evaluations with / without this frame's emitter mask
@@ -964,11 +967,11 @@ inline std::atomic<bool> g_releasePending{false};
 // Shaders: compiled by the worker (no device), created on the render thread. g_blendInBlob: the blend reading DLSS's
 // output in place (DREP_INPLACE; empty when it does not compile: the copy path then).
 inline std::vector<uint8_t> g_ageBlob, g_blendBlob, g_blendInBlob, g_injBlob;
-// A2 (DLSS 5): the tone pass and the toned blend, each over the copy and in place (optional: without them the repair
+// The tone pass and the toned blend, each over the copy and in place (optional: without them the repair
 // leaves DLSS 5's output alone).
 inline std::vector<uint8_t> g_toneBlob, g_toneInBlob, g_blendToneBlob, g_blendToneInBlob;
 inline std::atomic<bool> g_blobs{false};
-// Diagnostics (review 2026-12-01): totals for the always-on summary (the Instrument line's in-place / copy counts are
+// Diagnostics: totals for the always-on summary (the Instrument line's in-place / copy counts are
 // reset by its 30 s line), DLSS 5 evaluations toned / left out, the mission generation ('first view' again after a
 // mission change) and the summary request (dlssv::life::NoteMissionEvent).
 inline std::atomic<uint64_t> g_inPlaceAll{0}, g_copyAll{0}, g_toned{0}, g_toneMissed{0};
@@ -979,7 +982,7 @@ inline char g_optWhy[256] = {};  // the first optional shader that did not compi
 // [DLSS] Instrument (worker): the passes' GPU timestamps (Before's injection, each pass of After) are taken only then.
 inline std::atomic<bool> g_instr{false};
 
-// Cost round 2026-12-01, pure (dlss_cost_test.h). The tiles of a render size (8x8, one an age-pass group).
+// Pure (dlss_cost_test.h). The tiles of a render size (8x8, one an age-pass group).
 inline uint32_t TileCount(uint32_t n) { return (n + 7u) / 8u; }
 // The blend reads DLSS's output in place (no copy) when the device loads the output's format from a typed UAV
 // (D3D11_FEATURE_D3D11_OPTIONS2 TypedUAVLoadAdditionalFormats, then the format's D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD;
@@ -997,7 +1000,7 @@ inline uint64_t RepairBytes(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH
          (inPlace ? 0 : static_cast<uint64_t>(outW) * outH * outBpp);
 }
 
-// The passes' constant-buffer flags, pure (the tests check them without a GPU). After (A3 / B2, 2026-12-01): the
+// The passes' constant-buffer flags, pure (the tests check them without a GPU). After: the
 // emitter mask's two roles, apart.
 //  32: the emitter ages and the light clamp's gate, whenever the emitter coverage is drawn (maskExpected: the masks on
 //      and dmask::g_emOn, i.e. [DLSS] EdgeRepairLightMask with the repair or the lights running). Set from that, not
@@ -1011,18 +1014,18 @@ inline uint32_t AfterFlags(bool ageValid, int mode, bool maskExpected, bool emit
          (maskExpected ? flag::kEmitterAges : 0u) | (maskExpected && emittersInjected ? flag::kLeaveLitEmitters : 0u) |
          (depthNotInverted ? flag::kDepthNotInverted : 0u);
 }
-// Before: 32 the exact emitter mask (else the brightness fallback; D1, review 2026-12-01 PM: its old flag 16 was set
-// whenever 32 was not, so it is gone and the fallback's point test is unconditional), 256 no light is an emitter (the
-// alpha effects and the glass only), 64 the alpha-effect mask, 128 the cockpit-glass mask. 64 and 128 come only with
-// 32 (FindViewMasks hands the alpha-effect and glass masks off the view's emitter-mask entry).
+// Before: kInjExactMask the view's exact emitter mask (else the brightness fallback, whose point test is unconditional),
+// kInjNoLights no light is an emitter (the alpha effects and the glass only), kInjAlphaFx the alpha-effect mask,
+// kInjGlass the cockpit-glass mask. The last two come only with kInjExactMask (FindViewMasks hands the alpha-effect and
+// glass masks off the view's emitter-mask entry).
 inline uint32_t InjectFlags(bool depthNotInverted, bool haveLight, bool lights, bool havePart, bool haveGlass) {
   return (depthNotInverted ? flag::kDepthNotInverted : 0u) | (haveLight ? flag::kInjExactMask : 0u) |
          (lights ? 0u : flag::kInjNoLights) | (havePart ? flag::kInjAlphaFx : 0u) | (haveGlass ? flag::kInjGlass : 0u);
 }
-// [DLSS] EdgeRepairInject (D2, review 2026-12-01 PM): 0 turns the whole injection off; any other value is the
+// [DLSS] EdgeRepairInject: 0 turns the whole injection off; any other value is the
 // brightness fallback's ratio in percent, 110..2000 (default 300). The config loader and Before clamp alike.
 inline int InjectKey(int v) { return ::dkeys::Clamp(::dkeys::kEdgeRepairInject, v); }
-// C6 (review 2026-12-01): the injection's reach in render px, scaled by the view's render width against a reference so
+// The injection's reach in render px, scaled by the view's render width against a reference so
 // that views of different render density reach about the same angle: [DLSS] EdgeRepairInjectReach (8..256, default 64)
 // and the short reach (8) hold at kReachRefWidth = 1176 px, the focus views' render width with the user's Quad Views
 // settings (DCS 2.9: periphery 604, focus 1176: dlss_views.h). The periphery (604) gets about half: 33 and 4 px.
@@ -1188,7 +1191,7 @@ inline bool Compile() {
   // The in-place blend (a typed UAV load of DLSS's output): optional, the copy path without it.
   const D3D_SHADER_MACRO inPlace[] = {{"DREP_INPLACE", "1"}, {nullptr, nullptr}};
   one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_inplace", g_blendInBlob, "cs_5_0", inPlace, true);
-  // A2 (DLSS 5): the tone pass and the toned blend, both read paths; optional.
+  // The tone pass and the toned blend, both read paths; optional.
   const D3D_SHADER_MACRO tone[] = {{"DREP_TONE", "1"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO toneIn[] = {{"DREP_TONE", "1"}, {"DREP_INPLACE", "1"}, {nullptr, nullptr}};
   one(kToneShader, sizeof(kToneShader) - 1, "dlss_repair_tone", g_toneBlob, "cs_5_0", nullptr, true);
@@ -1203,7 +1206,7 @@ inline bool Compile() {
   if (!::dmask::g_lmPsReady.load()) {
     if (!one(::dmask::kLmPsSrc, sizeof(::dmask::kLmPsSrc) - 1, "dlss_mask_emitter_ps", ::dmask::g_lmPsBlob, "ps_5_0"))
       return false;
-    // C5: the alpha effects' depth (optional: without it the effects carry no depth, as before).
+    // The alpha effects' depth (optional: without it the effects carry no depth and keep the depth-less pick).
     one(::dmask::kFxDepthPsSrc, sizeof(::dmask::kFxDepthPsSrc) - 1, "dlss_mask_fxdepth_ps", ::dmask::g_fxDepthPsBlob,
         "ps_5_0", nullptr, true);
     ::dmask::g_lmPsReady.store(true, std::memory_order_release);
@@ -1227,7 +1230,7 @@ inline void StopAll(const char* why) {
   Stop(why);
 }
 
-// The faults EvalHook catches (diagnostics, review 2026-12-01): counted, the last code kept; the latches' reasons
+// The faults EvalHook catches (diagnostics): counted, the last code kept; the latches' reasons
 // carry the code (the worker logs them). CatchFault is the __except filter (it only records).
 inline std::atomic<uint64_t> g_faultN{0};
 inline std::atomic<uint32_t> g_faultCode{0};
@@ -1269,7 +1272,7 @@ inline bool EnsureBase(ID3D11Device* dev) {
   if (!g_blendInBlob.empty() &&
       FAILED(dev->CreateComputeShader(g_blendInBlob.data(), g_blendInBlob.size(), nullptr, &g_blendInCs)))
     g_blendInCs = nullptr;
-  // A2 (DLSS 5), optional: a shader the device refuses leaves its path without the transfer.
+  // DLSS 5, optional: a shader the device refuses leaves its path without the transfer.
   auto opt = [dev](const std::vector<uint8_t>& b, ID3D11ComputeShader** cs) {
     if (!b.empty() && FAILED(dev->CreateComputeShader(b.data(), b.size(), nullptr, cs))) *cs = nullptr;
   };
@@ -1369,7 +1372,7 @@ inline void FreeIdleSlots(int64_t now, int64_t freq) {
   FreeIdleNow(now, freq);
 }
 
-// B1 (review 2026-12-01): with DLSS not evaluating (the main menu, a long load) nothing above ever ran, so idle slots
+// With DLSS not evaluating (the main menu, a long load) nothing above ever ran, so idle slots
 // and a pending release kept their VRAM. The worker does it then: no evaluation for more than 2 s and none inside NGX
 // (g_inFlight 0, read under g_evalLock: EvalHook counts itself in first, then takes the lock around its own use of
 // this state, ReleaseUnused / Before and After, so it waits while the worker frees). Release only (free-threaded).
@@ -1434,7 +1437,7 @@ inline void FindViewMasks(const void* color, uint32_t bx, uint32_t by, uint32_t 
   const uint64_t cur = ::dmask::g_frame.load(std::memory_order_relaxed);
   const bool wantPart = part && ::dmask::g_pmThr.load(std::memory_order_relaxed) > 0;
   const bool wantGlass = glass && ::dmask::g_glThr.load(std::memory_order_relaxed) > 0;
-  // B7 (review 2026-12-01 PM): the shared lock is released on every way out, a fault in an AddRef included (the
+  // The shared lock is released on every way out, a fault in an AddRef included (the
   // exception goes on to the caller's SEH: Before / After run under it; the views AddRef'd so far are held in its
   // outputs and released by the caller). No C++ object with a destructor lives in this frame (SEH unwinding).
   AcquireSRWLockShared(&::dmask::g_lmLock);
@@ -1586,7 +1589,7 @@ inline int SlotOf(const void* h) {
   return lru;
 }
 
-// A2: the tone pass's per-tile sums for an output of outW x outH (render thread).
+// The tone pass's per-tile sums for an output of outW x outH (render thread).
 inline bool EnsureTone(ID3D11Device* dev, ViewState& v, uint32_t outW, uint32_t outH) {
   const uint32_t n = TileCount(outW) * TileCount(outH);
   if (v.tone && v.toneN == n) return true;
@@ -1609,14 +1612,14 @@ inline bool EnsureTone(ID3D11Device* dev, ViewState& v, uint32_t outW, uint32_t 
   return true;
 }
 
-// A2: whether DLSS's Output holds DLSS 5 (Cheeky's DLSS-NR) after this evaluation. The signal is Cheeky's status block
+// Whether DLSS's Output holds DLSS 5 (Cheeky's DLSS-NR) after this evaluation. The signal is Cheeky's status block
 // (patches/cheeky/dcs_status_block.hpp, Local\DcsVrControlStatus-<pid>, published from DCS's Present every 100 ms):
 // flags 1 (NR on: the setting and the in-flight DLSS 5 key), 8 (attached to DCS's device), fresh (published within
-// 2 s), and (B3, review 2026-12-01 PM) DLSS-NR actually evaluating: nr_evaluations_per_second > 0 (NR on but failing or
+// 2 s), and DLSS-NR actually evaluating: nr_evaluations_per_second > 0 (NR on but failing or
 // not reached, e.g. no NGX feature yet, leaves the output plain). With flag 2 (DCSVR_QUAD_FOCUS: NR on the Quad Views
 // focus pair only) a view counts only when it is known to be a focus view: a Cheeky stand-in handle (the deferred focus
 // feature) or a feature created at the focus size; a periphery view and a view of no known class keep the plain repair
-// (B3: an unknown class used to count; in quad focus it is never one of Cheeky's NR views).
+// (in quad focus a view of no known class is never one of Cheeky's NR views).
 struct CheekyStatusHead {  // the first fields of DcsVrStatusV1 (128 bytes, magic 'DVRS', version 1)
   uint32_t magic, version, size, sequence;
   uint64_t publishMs;
@@ -1632,7 +1635,7 @@ inline bool Dlss5Output(bool statusOk, uint32_t flags, uint32_t nrEvalsPerSec, u
   if (!statusOk || ageMs > 2000 || !(flags & kCheekyNrOn) || !(flags & kCheekyAttached) || nrEvalsPerSec == 0) return false;
   return !(flags & kCheekyQuadFocus) || standIn || cls == 2 /*dlssv::kFocus*/;
 }
-// B2 (review 2026-12-01 PM): the DLSS 5 state is logged per view class (a Cheeky stand-in counts as focus), once at each
+// The DLSS 5 state is logged per view class (a Cheeky stand-in counts as focus), once at each
 // change of that class's state: with quad focus the periphery (plain) and the focus (toned) alternate every frame, and one
 // shared state logged every flip. state: 0 plain, 1 DLSS 5 left alone, 2 toned. True: log this one.
 inline int Dlss5LogClass(bool standIn, int cls) { return standIn ? 2 : (cls == 1 || cls == 2 ? cls : 0); }
