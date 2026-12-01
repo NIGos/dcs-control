@@ -196,6 +196,43 @@ internal static class WebVerification
         await Shot("v06-visual", "visual");
         await Shot("v06-dlss-periphery", "dlss", "(c=>{if(c)c.scrollIntoView({block:'start'});})(document.getElementById('dlssPresets'));");
         await Step("(()=>{"+Edit+"edit('colorMode','Off');edit('panelGamut',0);edit('gVision',false);edit('peripheryDlssPreset','Off');edit('fpsLimit','Preserve');})()");
+        // The 0.7 release video (v07-*): the new switches and folds, the Quest 3 VD route, then everything put back.
+        const string Fold = "const fold=t=>{const d=[...document.querySelectorAll('details')].find(x=>x.querySelector('summary')?.firstChild?.textContent?.trim()===t);if(d){d.open=true;}return d;};";
+        static string At(string id, string block = "center") => "(s=>{if(s)s.scrollIntoView({block:'"+block+"'});})(document.getElementById('"+id+"'));";
+        await Step("(()=>{"+Edit+"edit('frameGenFoveated',true);})()");
+        await Shot("v07-framegen-foveated", "framegen", At("setting-frameGenFoveated"));
+        await Step("(()=>{"+Edit+"edit('smoothCursor',true);})()");
+        await Shot("v07-framegen-cursor", "framegen", At("setting-smoothCursor"));
+        await Step("(()=>{"+Edit+"edit('gaze','EyeTracked');})()");
+        await Shot("v07-quad-eyetracking", "foveation", Fold + "fold('Eye-tracking options');" + At("setting-quadLostGazeEase"));
+        await Step("(()=>{"+Edit+"edit('quadEdgeMatch',true);})()");
+        await Shot("v07-quad-softedge", "foveation", At("setting-quadEdgeMatch"));
+        await Step("(()=>{"+Edit+"edit('quadEdgeMatch',false);})()");
+        // The Engine page renders again once its status is read: open the fold after that.
+        await Step("(()=>{window.dcsUi.navigate('engine');return new Promise(r=>setTimeout(r,900));})()");
+        // Opened from the setting's own row: another "GPU savings" fold elsewhere in the page tree matched first before.
+        await Shot("v07-engine-gpusavings", null, "setTimeout(()=>{const f=window.dcsUi.fields.find(x=>x.path==='engineWaterSkip');for(let b=f.element.closest('details');b;b=b.parentElement.closest('details'))b.open=true;f.element.closest('details').scrollIntoView({block:'center'});},120);");
+        await Step("(()=>{"+Edit+"edit('neuralBrightnessMatch',true);})()");
+        await Shot("v07-dlss-match", "dlss", "(d=>{if(d)d.open=true;})(document.getElementById('neuralAdvanced'));" + At("setting-neuralBrightnessMatch"));
+        await Step("(()=>{"+Edit+"edit('neuralBrightnessMatch',false);edit('foveaSource','Profile');edit('pimaxVerticalOffset',-20);})()");
+        await Shot("v07-quad-vertical-offset", "foveation", At("setting-pimaxVerticalOffset"));
+        await Step("(()=>{"+Edit+"edit('pimaxVerticalOffset',0);edit('foveaSource','PimaxPlay');})()");
+        // Go back as after an update from 0.6.6 (0.6.7 was never published), without the fixture's newer release.
+        await Step("(async()=>{const ui=window.dcsUi;const s=await ui.request('updateStatus',{simulatePrevious:'0.6.6-preview'});ui.updates={...s,update:null};ui.renderUpdates();})()");
+        await Shot("v07-support-goback", "support", "window.dcsUi.renderUpdates();");
+        // A DCS stuck in the background, in the top bar of another page.
+        await Step("(async()=>{const ui=window.dcsUi;await ui.request('dcsStatus',{simulate:true,stuck:'NoWindow'});await ui.pollDcs();})()");
+        await Shot("v07-topbar-end-dcs", "framegen");
+        await Step("(async()=>{const ui=window.dcsUi;await ui.request('dcsStatus',{simulate:false});await ui.request('dcsStatus',{stuck:null});await ui.pollDcs();ui.state.dcsRunning=false;ui.refreshWorkflow();})()");
+        // Quest 3 through Virtual Desktop: the route in the top bar, its fixed focus, foveated frame generation offered.
+        await Step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.Serialize(new VrProfile())+",{route:'VirtualDesktop',features:{engine:true,boost:true,quad:true,framegen:true}})});return ui.run('refresh',ui.draft());})()");
+        await Shot("v07-vd-overview", "overview");
+        await Shot("v07-vd-quad", "foveation");
+        await Step("(()=>{"+Edit+"edit('frameGenFoveated',true);})()");
+        await Shot("v07-vd-framegen", "framegen", At("setting-frameGenFoveated"));
+        // Back to the Pimax profile with every feature, as above, for the shots that follow.
+        await Step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.Serialize(new VrProfile())+",{route:'Pimax',features:{engine:true,boost:true,quad:true,dlss:true,framegen:true}})});return ui.run('refresh',ui.draft());})()");
+        await Step("(()=>{"+Edit+"edit('depthBoost',true);edit('farDepth',true);edit('peripheryStability',true);edit('fpsLimit','Preserve');})()");
         // The tutorial video (vt-*): DCS & headset with Read settings from this PC, and Guided setup's first step.
         await Shot("vt-setup", "setup");
         await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});");
@@ -210,6 +247,21 @@ internal static class WebVerification
         await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
         await Shot("v-overview-applied", "overview");
         await Shot("v-recovery", "recovery", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
+        // 0.7 video: the Checks "DCS version" line, from a module log of a DCS start on a build the helpers do not know
+        // (the line format the module writes; written into the demo root only, removed before Back to stock).
+        if (Environment.GetEnvironmentVariable("DCSVR_SMOKE_DEMO_ROOT") is { Length: > 0 } demo)
+        {
+            var module = EngineOptimizations.ModuleDirectory(Path.Combine(Path.GetFullPath(demo), @"Saved Games\DCS\Config\options.lua"));
+            var moduleLog = Path.Combine(module, "DcsQvCull.log");
+            if (File.Exists(Path.Combine(module, "DcsQvCull.dll")))
+            {
+                File.WriteAllLines(moduleLog, ["[14:30:02.101] loader: starting payload", "[14:30:02.380] frame start: DCS 2.9.99.1 is not an analysed build; off"]);
+                await Step("window.dcsUi.run('checkReadiness')");
+                await Shot("v07-checks-dcs-version", "diagnostics", "(e=>{const r=[...document.querySelectorAll('#page-diagnostics *')].find(x=>x.children.length===0&&x.textContent.trim()==='DCS version');if(r)r.scrollIntoView({block:'center'});})();");
+                File.Delete(moduleLog);
+            }
+            else log("Video view v07-checks-dcs-version skipped: the engine module is not installed in the demo root.");
+        }
         await Step("window.dcsUi.run('restore')");
         await Shot("v-recovery-restored", "recovery");
         if (service.Originals.Status() is not { Count: 0, Current: null }) throw new IOException("The video fixture was not restored.");
