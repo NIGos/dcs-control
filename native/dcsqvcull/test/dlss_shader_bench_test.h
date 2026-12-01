@@ -7,8 +7,7 @@
 //   2. A box moving over a still background with exact motion vectors: age 0 exactly where the box stood in the previous
 //      frame and no longer does (CPU reference), a strip of the motion's width behind it; repaired output pixels only
 //      behind the box, within the repair window; nothing on its edges parallel to the motion (the vertical jitter alone).
-//      Open defect (6e8aac7): output pixels with the box in their footprint are repaired (the box's texels carry young
-//      ages and become the blend's depth reference): a SKIP with the count, a check with QV_DLSS_BENCH_STRICT=1.
+//      No output pixel with the box in its footprint is repaired (a defect found on 6e8aac7, fixed in b5aa1f8).
 //   3. A 0.3-px line under jitter, static camera: no pixel aged 0, none repaired.
 //   4. The injection: an emitter-mask pixel beside a nearer object takes its motion; with the lights off (flag 256) it
 //      keeps DCS's; particles only (lights off, the alpha-effect mask) inject on the particle pixels only; a particle
@@ -405,20 +404,9 @@ void MovingBox() {
   Check(stripRows > 0 && stripBad == 0, "DLSS bench: moving box, the uncovered strip is behind the box and as wide as the motion (+-1)");
   Check(framesWithRepair == N - 1, "DLSS bench: moving box, the uncovered background is repaired every frame");
   Check(outside == 0, "DLSS bench: moving box, no repaired output pixel ahead of the box or outside its trailing window");
-  // Found on 6e8aac7: the ages are carried along each texel's own motion, the box's texels included, so the box's texels
-  // that came from the strip uncovered last frame carry a young age; the blend takes the footprint's youngest texel as
-  // its depth reference, so where that is a box texel, the box counts as the world and its trailing column (corners
-  // included) is repaired with its own colour. Reported (a SKIP with the count); a check with QV_DLSS_BENCH_STRICT=1.
-  if (occluderRepaired == 0) {
-    Check(true, "DLSS bench: moving box, no output pixel repaired with the box in its footprint");
-  } else if (getenv("QV_DLSS_BENCH_STRICT")) {
-    Check(false, "DLSS bench: moving box, no output pixel repaired with the box in its footprint (QV_DLSS_BENCH_STRICT)");
-  } else {
-    QvSkip("DLSS bench: moving box, %d output pixels repaired with the box in their footprint (the occluder's texels "
-           "carry young ages; the blend's depth reference is the youngest texel): open defect, QV_DLSS_BENCH_STRICT=1 makes "
-           "it a check\n",
-           occluderRepaired);
-  }
+  // Found on 6e8aac7 (252 pixels: the box's texels carried young ages along their own motion and became the blend's
+  // depth reference), fixed in b5aa1f8 (a newly covered texel takes no age history): now a check.
+  Check(occluderRepaired == 0, "DLSS bench: moving box, no output pixel repaired with the box in its footprint");
   // The edges parallel to the motion flicker with the vertical jitter only: nothing is uncovered there (C1, merged with
   // dlss/repair-quality; before it, 125 output pixels in this scene).
   Check(edgeRepaired == 0 && edgeAge0 == 0, "DLSS bench: moving box, its edges parallel to the motion are not repaired (jitter only)");
