@@ -1,4 +1,4 @@
-// The DLSS repair's cost round of 2026-12-01 (src\dlss_repair.h, dlss_masks.h): the pure parts (tiles, the in-place
+// The DLSS repair's cost (src\dlss_repair.h, dlss_masks.h): the pure parts (tiles, the in-place
 // decision, the VRAM estimate, the replay pass index), the depth copies' R16F precision for the ratio test (log2 of
 // reversed Z), and on WARP: the shaders compile, the blend in place equals the blend over the copy, and the age pass
 // marks exactly the tiles whose ages the blend can still act on.

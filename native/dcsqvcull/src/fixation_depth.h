@@ -5423,9 +5423,10 @@ void LightMaskBoundary(void* pass, bool begin, int k) {
     ::dmask::g_rc[::dmask::ReplayPassIndex(g_lmDecal, g_lmCockpit)].passes.fetch_add(1, std::memory_order_relaxed);
 }
 // DrawPre, in such a pass: is this draw an emitter (additive blend RT0), or, with [DLSS] EdgeRepairParticles, an alpha
-// effect (premultiplied ONE / SRC_ALPHA: DCS's vapour and smoke particles and wingtip contrails, Bazar\shaders\
-// ParticleSystem2; plain SRC_ALPHA / INV_SRC_ALPHA: model cards such as the F-4E's wing vapour, LERX vortices, smoke)?
-// Or a missile's flame (ONE / INV_SRC_ALPHA, an emitter). A full-screen Draw (3 or 4 vertices on triangles, no GS /
+// effect (premultiplied ONE / SRC_ALPHA: Bazar\shaders\ParticleSystem2's clusters such as the overwing vapour; plain
+// SRC_ALPHA / INV_SRC_ALPHA: model cards such as the F-4E's wing vapour, LERX vortices)? Or a missile's flame
+// (ONE / INV_SRC_ALPHA, an emitter). Smoke, exhaust and contrails share those blends but are world-anchored: classified
+// and counted, never replayed (below). A full-screen Draw (3 or 4 vertices on triangles, no GS /
 // HS: dmask::IsComposeDraw) is a compose, never an effect of its own; TransparentDecalPass is left out (its
 // alpha draws are terrain decals: a fg-particles cockpit trace showed one tinting 100k px of ground). An alpha effect
 // is replayed only when attached to an aircraft or of an unknown kind (dmask::ClassifyAlphaDraw, each its own channel).

@@ -240,10 +240,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 )";
 
 // DLSS 5. With Cheeky's DLSS 5 (DLSS-NR) the Output DCS hands NGX holds, once the evaluation
-// returns, the neural-rendered image: its colours and local contrast differ from DLSS's input. The repair kept running
-// (the user's call: off, the trails come back), but blended the raw input into it (a strip of untoned colour) and the
-// light clamp compared DLSS 5's brightness with the raw input's (it darkened what DLSS 5 brightened). So, with DLSS 5
-// (Dlss5Output: Cheeky's status block says NR is on, for this view), the repair rebuilds in DLSS 5's tones:
+// returns, the neural-rendered image: its colours and local contrast differ from DLSS's input. The repair keeps running
+// there (off, the trails come back), but the raw input blended into it would be a strip of untoned colour, and a light
+// clamp against the raw input's brightness would darken what DLSS 5 brightened. So, with DLSS 5 (Dlss5Output: Cheeky's
+// status block says NR is on, for this view), the repair rebuilds in DLSS 5's tones:
 //  1. the tone pass (kToneShader, before the blend, one group per 8x8 output tile) pairs every output pixel that the
 //     repair leaves alone (its render texel's age at or past the repair window: not uncovered, so DLSS 5's value there
 //     is DLSS 5's rendering of the same world) with the current frame's input at its unjittered position (bilinear),
@@ -258,12 +258,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 //     (TONE_SHRINK: a tile of one colour fixes a gain, not a curve; b clamped to 0.25..4). A value goes through the
 //     3x3 fit when it lies within that window's inputs (mean +- 2 sigma + TONE_REACH, log2), else the 7x7's: never
 //     extrapolated (beside a wide strip the 3x3 window may hold only the occluder, whose colour says nothing about the
-//     world's; measured on WARP: 44 % error before, under 1 % mean after). The repaired pixel's current-frame sample
-//     (and clip mode's colour box) goes through it, and the light clamp's reference (the brightest input texel around)
-//     too: the clamp never darkens what DLSS 5 brightened. No transfer covers the value: the pixel is left as DLSS 5
-//     made it (no repair, no clamp).
+//     world's; the WARP test's mean error stays under 1 %). The repaired pixel's current-frame sample (and clip mode's
+//     colour box) goes through it, and the light clamp's reference (the brightest input texel around) too: the clamp
+//     never darkens what DLSS 5 brightened. No transfer covers the value: the pixel is left as DLSS 5 made it (no
+//     repair, no clamp).
 // Without DLSS 5 nothing of this runs: the plain blend is compiled from the same source without DREP_TONE (the tone
-// code is preprocessed away: the same bytecode as before) and no tone pass is dispatched.
+// code is preprocessed away, its bytecode holds none of it) and no tone pass is dispatched.
 #define DREP_TONE_DEFS                                                                                          \
   "#define DREP_TONE_TILE struct ToneTile { float n; float3 sx; float3 sy; float3 sxx; float3 sxy; };\n"        \
   "#define TONE_MIN 8.0\n"                                                                                     \
@@ -706,7 +706,7 @@ Texture2D<float3> gPart : register(t4);   // flag 64: transmittance (1 = none) t
                                           // kind; .z the nearest effect's own depth x 2^15 (0 = none, or a 2-channel mask)
 RWTexture2D<float2> gOut : register(u0);
 )" DREP_LIT R"(
-// An alpha effect at least gPartThr percent opaque (wing vapour, smoke, contrail): no motion of its own in DCS's vectors.
+// A replayed alpha effect at least gPartThr percent opaque (wing vapour, LERX vortex): no motion of its own in DCS's vectors.
 float3 PartT(int2 s) { return gPart.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
 bool Part(int2 s) { return (gFlags & F_INJ_ALPHA_FX) && 1.0 - PartT(s).x >= gPartThr * 0.01; }   // attached to an aircraft
 bool PartU(int2 s) { return (gFlags & F_INJ_ALPHA_FX) && 1.0 - PartT(s).y >= gPartThr * 0.01; }  // of an unknown kind
@@ -1004,8 +1004,8 @@ inline bool InPlaceBlendOk(DXGI_FORMAT f, bool additionalFormats, UINT support2,
   if (f == DXGI_FORMAT_R32_FLOAT || f == DXGI_FORMAT_R32_UINT || f == DXGI_FORMAT_R32_SINT) return true;
   return additionalFormats && (support2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
 }
-// The bytes the repair keeps per feature (VRAM estimate for the tests): two ages (R16_UINT), two depth copies (R16F;
-// R32F before 2026-12-01), the tiles (R8), the two cut counters, and the output copy when the blend cannot read in place.
+// The bytes the repair keeps per feature (VRAM estimate for the tests): two ages (R16_UINT), two depth copies (R16F),
+// the tiles (R8), the two cut counters, and the output copy when the blend cannot read in place.
 inline uint64_t RepairBytes(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH, uint32_t outBpp, bool inPlace) {
   const uint64_t px = static_cast<uint64_t>(w) * h;
   return 2 * px * 2 + 2 * px * 2 + static_cast<uint64_t>(TileCount(w)) * TileCount(h) + 2 * 4 +
@@ -2184,9 +2184,9 @@ inline void Before(void* ctxv, const void* h, NgxParam* p, Saved* sv) {
     prm.mvBase[0] = static_cast<int32_t>(in.mx), prm.mvBase[1] = static_cast<int32_t>(in.my);
     prm.colorBase[0] = static_cast<int32_t>(in.bx), prm.colorBase[1] = static_cast<int32_t>(in.by);
     prm.depthBase[0] = static_cast<int32_t>(in.dx), prm.depthBase[1] = static_cast<int32_t>(in.dy);
-    // 32: the exact emitter mask of this view (else the compact brightness test, 16); 256 without the lights. The
-    // alpha-effect and glass masks (64, 128) come with their view's emitter mask (FindViewMasks: the registry entry they
-    // hang off), whether or not the lights' motion is injected.
+    // kInjExactMask: the exact emitter mask of this view (else the brightness fallback); kInjNoLights without the
+    // lights. The alpha-effect and glass masks (kInjAlphaFx, kInjGlass) come with their view's emitter mask
+    // (FindViewMasks: the registry entry they hang off), whether or not the lights' motion is injected.
     prm.flags = InjectFlags(DepthNotInverted(in.sz), lightSrv != nullptr, lights, partSrv != nullptr, glassSrv != nullptr);
     prm.zRatio = static_cast<float>(KeyClamp(::dkeys::kEdgeRepairDepthRatio, tu.zRatio)) / 100.f;
     prm.injRatio = static_cast<float>(InjectKey(ratio)) / 100.f;  // ratio > 0 here: 110..2000

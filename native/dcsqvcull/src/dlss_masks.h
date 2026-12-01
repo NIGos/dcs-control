@@ -1,8 +1,8 @@
-// The masks of DCS's draws the DLSS injection reads ([DLSS] EdgeRepairLightMask, EdgeRepairParticles,
-// EdgeRepairGlass; fg-ghosting 2026-11-30): fixation_depth.h draws them per HMD view, dlss_repair.h finds a view's
-// masks by DLSS's Color input. (The first version of this registry also carried [DLSS] CockpitBias's band and the
-// cockpit mask of EdgeRepairSource=0; both were removed on 2026-12-01: DLSS ignores the bias-current-colour mask, and
-// the depth source covers every view without frame generation.)
+// The masks of DCS's draws the DLSS repair and injection read ([DLSS] EdgeRepairLightMask, EdgeRepairParticles,
+// EdgeRepairGlass): fixation_depth.h draws them per HMD view, dlss_repair.h finds a view's masks by DLSS's Color input.
+// Three masks per view: the emitters' (lights, flares, flames), the attached alpha effects' (wing vapour, LERX vortices)
+// and the cockpit glass's. [DLSS] EdgeRepairLightMask gates all three (0: none is drawn, the injection's lights fall
+// back to the brightness test and the alpha-effect and glass parts do not run).
 #pragma once
 #include <atomic>
 #include <cstdint>
@@ -155,10 +155,10 @@ inline bool IsComposeDraw(bool plainDraw, uint32_t count, const AlphaDrawSig& s)
 // The replay kinds of fixation_depth.h (g_lmKind: which mask a draw of a transparent pass is drawn again into). The
 // alpha-effect kinds equal their blend kinds (ReplayKindOfAlphaBlend).
 enum ReplayKind : int { kRkNone = 0, kRkEmitter = 1, kRkPremult = 2, kRkAlpha = 3, kRkGlass = 4 };
-// The alpha-effect mask (transmittance and the effect depth, kFxDepthPsSrc) is made, kept and
-// drawn into for the alpha effects alone (kinds 2 and 3). The cockpit glass (kind 4) has its own mask: never the alpha
-// effects' (its depth there gave the effects seen through the canopy the cockpit's motion; with the glass on and the
-// effects off the mask was made and released every frame).
+// The alpha-effect mask (transmittance and the effect depth, kFxDepthPsSrc) is made, kept and drawn into for the
+// alpha effects alone (kinds 2 and 3). The cockpit glass (kind 4) has its own mask and never touches the alpha
+// effects': its depth there would give the effects seen through the canopy the cockpit's motion, and each mask lives
+// only while its own part is on.
 constexpr bool IsAlphaEffectKind(int kind) { return kind == kRkPremult || kind == kRkAlpha; }
 static_assert(kRkPremult == kBkPremult && kRkAlpha == kBkAlpha, "replay kinds 2 / 3 are the blend kinds");
 // The replay kind of an alpha-effect draw (blend kind kBkPremult / kBkAlpha) of class cls (ClassifyAlphaDraw): world
@@ -212,9 +212,11 @@ inline std::atomic<bool> g_lmReleaseReq{false};
 // The DLSS hook AddRefs a mask's views under the shared lock; fixation_depth.h's LightMaskRelease (config thread) nulls
 // and releases them under the exclusive one, so an evaluation never binds a view that was just destroyed.
 inline SRWLOCK g_lmLock = SRWLOCK_INIT;
-// [DLSS] EdgeRepairParticles (percent opacity, 0 off): alpha-blended effect draws (wing vapour cards, vapour and smoke
-// particles, wingtip contrails) are drawn again into a transmittance mask; where they are at least this opaque, the
-// injection gives them the motion of the object they touch (DCS writes no motion for them: they took the sky's).
+// [DLSS] EdgeRepairParticles (percent opacity, 0 off): the alpha-blended effect draws attached to an aircraft (wing
+// vapour cards, overwing vapour, LERX vortices) and those of an unknown kind are drawn again into a transmittance mask;
+// where they are at least this opaque, the injection gives them the motion of the object they touch (DCS writes no
+// motion for them: they take the sky's). World-anchored smoke, exhaust and contrails are not replayed (ClassifyAlphaDraw:
+// DCS's camera-only motion is right for them).
 inline std::atomic<int> g_pmThr{0};
 inline std::atomic<uint64_t> g_pmDraws{0};
 inline std::atomic<uint64_t> g_pmDepthDraws{0};  // their depth replays (kFxDepthPsSrc)
