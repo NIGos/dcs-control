@@ -427,6 +427,10 @@ public static class ProfileValidation
             Error("eye-distance", $"Eye distance must be between {VrProfile.EyeDistanceMin:0} and {VrProfile.EyeDistanceMax:0} mm.");
         if (profile.NeuralRendering && string.IsNullOrWhiteSpace(profile.NeuralRuntimePath))
             Error("neural-runtime", "DLSS 5 needs NVIDIA's runtime file, nvngx_dlssnr.dll. Select it on the DLSS page: DCS Control keeps a verified copy, so you select it only once.");
+        // A selected or saved copy that is another NVIDIA DLL renamed (GitHub #56; one saved before this check too): reported
+        // here instead of NVIDIA's runtime rejecting every frame in flight. Only a file that exists is read.
+        else if (profile.NeuralRendering && NativeBinary.NeuralIdentityProblem(profile.NeuralRuntimePath!) is { } identity)
+            Error("neural-runtime-identity", identity + " Select it on the DLSS page.");
         if (inventory is not null)
         {
             if (inventory.DcsRunning) Error("dcs-running", "Close DCS before applying or restoring a profile.");

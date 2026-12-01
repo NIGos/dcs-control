@@ -30,6 +30,13 @@ public static partial class Diagnostics
 
     [GeneratedRegex(@"DCS quad focus: reject handle=0x[0-9A-F]+ count=\d+ reason=(?<reason>[\w-]+)(?:.*?size_route=(?<route>[\w-]+))?(?:.*?ngx=\(\d+,\d+ (?<ngx>\d+x\d+)\))?")] private static partial Regex RejectRegex();
     [GeneratedRegex(@"focusL=\(-?\d+,-?\d+ (?<size>\d+x\d+)")] private static partial Regex FocusSizeRegex();
+    /// <summary>Cheeky gave up on DLSS-NR for the session: "DLSS-NR stopped for this session after 30 consecutive failed
+    /// evaluations view=… result=0xBAD00005 …; the game's DLSS image is used without DLSS 5".</summary>
+    [GeneratedRegex(@"DLSS-NR stopped for this session after (?<count>\d+) consecutive failed evaluations(?:.*?result=(?<result>0x[0-9A-Fa-f]+))?")] private static partial Regex NeuralStoppedRegex();
+    /// <summary>NVIDIA's result when the loaded nvngx_dlssnr.dll created the feature but cannot evaluate it: in GitHub #56
+    /// the file was nvngx_dlss.dll (Super Resolution) renamed.</summary>
+    internal const string WrongRuntimeResult = "0xBAD00005";
+    internal const string WrongRuntimeHint = "The selected nvngx_dlssnr.dll is probably not the DLSS-NR runtime (for example nvngx_dlss.dll renamed). Select NVIDIA's DLSS-NR runtime, about 170-270 MB, on the DLSS page.";
 
     /// <summary>Reads the last session of CheekyFoveatedDLSS-Standalone.log in <paramref name="dcsBin"/>\CheekyFoveatedDLSS.</summary>
     public static DlssFocusReport DiagnoseDlssFocus(string? dcsBin)
@@ -40,11 +47,13 @@ public static partial class Diagnostics
         List<string> lines;
         try { lines = Tail(log, 16L * 1024 * 1024).Split('\n').Select(l => l.TrimEnd('\r')).ToList(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new("no-session", "DLSS 5's log could not be read: " + e.Message, null, null, 0, 0, null, null, null, []); }
-        return DiagnoseDlssFocus(lines);
+        return DiagnoseDlssFocus(lines, NativeBinary.DeployedNeuralVersion(dcsBin));
     }
 
-    /// <summary>The diagnosis from the log lines; only the lines after the last session start count.</summary>
-    public static DlssFocusReport DiagnoseDlssFocus(IReadOnlyList<string> all)
+    /// <summary>The diagnosis from the log lines; only the lines after the last session start count.
+    /// <paramref name="runtimeVersion"/> is the deployed runtime file's version when known: Cheeky's log names only the
+    /// contract ("DLSS-NR 310.8"), which is not the file's version, so without it no version is reported.</summary>
+    public static DlssFocusReport DiagnoseDlssFocus(IReadOnlyList<string> all, string? runtimeVersion = null)
     {
         var start = -1;
         for (var i = all.Count - 1; i >= 0; i--)
@@ -53,11 +62,12 @@ public static partial class Diagnostics
         int accepted = 0, rejected = 0;
         var reasons = new Dictionary<string, int>();
         var dlssSizes = new Dictionary<string, int>();
-        string? focusSize = null, version = null;
+        string? focusSize = null, version = runtimeVersion, stoppedLine = null;
+        Match? stopped = null;
         var evidence = new List<string>();
         foreach (var line in lines)
         {
-            if (LastFlight.NeuralInitRegex().Match(line) is { Success: true } init) version ??= init.Groups[1].Value;
+            if (stopped is null && NeuralStoppedRegex().Match(line) is { Success: true } stop) { stopped = stop; stoppedLine = line.Trim(); }
             if (line.Contains("DCS quad focus: mapped focus accepted", StringComparison.Ordinal)) { accepted++; if (evidence.Count < 12) evidence.Add(line.Trim()); continue; }
             if (FocusSizeRegex().Match(line) is { Success: true } f) focusSize = f.Groups["size"].Value;
             if (RejectRegex().Match(line) is not { Success: true } r) continue;
@@ -68,6 +78,16 @@ public static partial class Diagnostics
             if (evidence.Count < 12) evidence.Add(line.Trim());
         }
         var dlssSize = dlssSizes.OrderByDescending(p => p.Value).Select(p => p.Key).FirstOrDefault();
+        // The focus views may have been found, but NVIDIA's runtime refused every frame and Cheeky stopped DLSS 5: never "Applied".
+        if (stopped is not null)
+        {
+            var result = stopped.Groups["result"].Success ? stopped.Groups["result"].Value.ToUpperInvariant().Replace("0X", "0x") : null;
+            var explanation = result == WrongRuntimeResult
+                ? $"NVIDIA's runtime answered {result} to every frame. " + WrongRuntimeHint
+                : $"NVIDIA's runtime answered {result ?? "an error"} to {stopped.Groups["count"].Value} frames in a row, so DLSS 5 stopped and DCS's own DLSS image was shown. Send the diagnostic package.";
+            return new("failed", "DLSS 5 failed: NVIDIA's runtime rejected every frame.", explanation, "dlss-nr-stopped", accepted, rejected, dlssSize, focusSize, version,
+                [stoppedLine!, .. evidence.Take(11)]);
+        }
         if (accepted > 0)
             // Rejections of the peripheral views are normal: DLSS 5 works on the focus views only.
             return new("applied", $"Applied: DCS's DLSS on the focus views was identified{(version is null ? "" : $" (DLSS 5 runtime {version})")}.", rejected > 0 ? "The rejections in the log are DCS's DLSS on the peripheral views, which DLSS 5 leaves alone. That is expected." : null,

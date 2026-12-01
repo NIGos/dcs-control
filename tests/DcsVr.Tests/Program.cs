@@ -1911,7 +1911,7 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
     File.SetLastWriteTimeUtc(cheeky, start.AddMinutes(5).UtcDateTime); File.SetLastWriteTimeUtc(dcsLog, start.AddMinutes(6).UtcDateTime);
     var read = LastFlight.Read(new(dcsLog, Path.Combine(flight, "Pimax/runtime"), Path.Combine(flight, "managed/profiles"), status, bin))!;
     Require(read.Closed && read.DcsPid == 24208 && read.Duration == TimeSpan.FromSeconds(344.892) && read.Headset!.Seconds == 2 && read.Framegen is { Seconds2x: 1, Seconds3x: 1 }
-        && read.FrameTime!.P50Ms == 13 && read.Dlss5 is { State: "ran", Version: "310.8", Error: null } && read.Boost!.Moved == 1 && read.Prefetch!.SkippedPercent == 50);
+        && read.FrameTime!.P50Ms == 13 && read.Dlss5 is { State: "ran", Version: null, Error: null } /* no deployed runtime file: Cheeky's 310.8 contract is not shown as a version */ && read.Boost!.Moved == 1 && read.Prefetch!.SkippedPercent == 50);
     // A Boost status or Cheeky log from another session is not this flight's.
     File.SetLastWriteTimeUtc(cheeky, start.AddDays(-1).UtcDateTime);
     File.WriteAllText(status, "{\"state\":\"restored\",\"updatedAt\":\"2026-10-04T10:00:00+00:00\",\"dcsPid\":1,\"changed\":[],\"restored\":0,\"errors\":[]}");
@@ -2485,7 +2485,10 @@ Test("Diagnostics explains DLSS 5 on the focus area from the last session of Che
     const string detail = "22:30:14.012 [T10000] DCS quad focus: detail handle=0x247330A4030 focusL=(0,0 1520x1480 arr=0 flags=0x7 res=0x1 chain=0x2 size=differ) focusR=(0,0 1520x1480 arr=1 flags=0x7 res=0x1 chain=0x2 size=differ) copy_edges=0 submitted_copies=0";
     const string accepted = "22:30:15.000 [T10000] DCS quad focus: mapped focus accepted handle=0x1 resource=0x2 route=size-bijection output=(0,0 1520x1480) census=focus2/peripheral2/other0";
     var applied = Diagnostics.DiagnoseDlssFocus([start, init, periphery, detail, accepted]);
-    Require(applied.State == "applied" && applied.Accepted == 1 && applied.Rejected == 1 && applied.Version == "310.8" && applied.Explanation!.Contains("peripheral"), "peripheral rejections are normal");
+    // Cheeky's "DLSS-NR 310.8" is its contract, not the file's version: no version unless the deployed file's is known.
+    Require(applied.State == "applied" && applied.Accepted == 1 && applied.Rejected == 1 && applied.Version is null && !applied.Summary.Contains("310.8") && applied.Explanation!.Contains("peripheral"), "peripheral rejections are normal");
+    var appliedKnown = Diagnostics.DiagnoseDlssFocus([start, init, accepted], "310.9.16.0");
+    Require(appliedKnown.Version == "310.9.16.0" && appliedKnown.Summary.Contains("310.9.16.0") && !appliedKnown.Summary.Contains("310.8"), appliedKnown.Summary);
     // An earlier session's acceptance does not count for the last one.
     var notApplied = Diagnostics.DiagnoseDlssFocus([start, accepted, start, init, periphery, detail, periphery]);
     Require(notApplied.State == "not-applied" && notApplied.Reason == "no-proof/output-not-focus-size" && notApplied.Rejected == 2 && notApplied.DlssSize == "816x804" && notApplied.FocusSize == "1520x1480");
@@ -2493,6 +2496,59 @@ Test("Diagnostics explains DLSS 5 on the focus area from the last session of Che
     Require(Diagnostics.DiagnoseDlssFocus([start, init]).State == "no-dlss");
     Require(Diagnostics.DiagnoseDlssFocus(["x DCS quad focus: reject handle=0x1 count=1 reason=snapshot-unavailable layer_module=missing abi_compatible=0"]).Reason == "snapshot-unavailable");
     Require(Diagnostics.DiagnoseDlssFocus(Path.Combine(root, "no-dcs-bin")).State == "no-session");
+});
+Test("Diagnostics and Last flight report DLSS 5 stopped by NVIDIA's runtime, with the wrong-runtime hint for 0xBAD00005 (GitHub #56)", () =>
+{
+    const string start = "16:00:01.000 [T1] Cheeky 0.5.3 Standalone initializing; runtime remains resident until game exit";
+    const string init = "16:00:30.000 [T1] DLSS-NR 310.8 feature-18 runtime initialized";
+    const string accepted = "16:01:40.000 [T9576] DCS quad focus: mapped focus accepted handle=0x1 resource=0x2 route=size-bijection output=(0,0 1520x1480) census=focus2/peripheral2/other0";
+    const string failed = "16:01:44.663 [T9576] DLSS-NR feature 18 evaluation failed view=2182437446128 result=0xBAD00005";
+    const string stopped = "16:01:44.969 [T9576] DLSS-NR stopped for this session after 30 consecutive failed evaluations view=2182437446128 result=0xBAD00005 deviceRemovedReason=0x00000000; the game's DLSS image is used without DLSS 5";
+    var report = Diagnostics.DiagnoseDlssFocus([start, init, accepted, failed, failed, stopped]);
+    Require(report.State == "failed" && report.Summary == "DLSS 5 failed: NVIDIA's runtime rejected every frame." && !report.Summary.Contains("Applied"), report.Summary);
+    Require(report.Explanation!.Contains("0xBAD00005") && report.Explanation.Contains("probably not the DLSS-NR runtime") && report.Version is null && report.Evidence[0].Contains("stopped for this session"), report.Explanation);
+    // Another result: still failed, without the wrong-runtime hint.
+    var other = Diagnostics.DiagnoseDlssFocus([start, init, accepted, stopped.Replace("0xBAD00005", "0xBAD00002")]);
+    Require(other.State == "failed" && other.Explanation!.Contains("0xBAD00002") && !other.Explanation.Contains("probably not"), other.Explanation ?? "");
+    // A stop in an earlier session does not count for the last one.
+    Require(Diagnostics.DiagnoseDlssFocus([start, stopped, start, init, accepted]).State == "applied");
+    var flight = LastFlight.ParseCheeky([start, init, failed, stopped], []);
+    Require(flight is { State: "failed", Error: { } error } && error.StartsWith("DLSS-NR feature 18 evaluation failed") && error.Contains("probably not the DLSS-NR runtime"), flight.Error ?? "");
+    Require(LastFlight.ParseCheeky(["16:00:00.000 [T1] DLSS-NR feature creation failed error=-1160773628"], []).Error is { } plain && !plain.Contains("probably not"), "Other failures keep their own text");
+});
+Test("The DLSS 5 runtime must be DLSS-NR, not another NVIDIA DLSS DLL renamed (GitHub #56)", () =>
+{
+    // The version resource's InternalName decides; the marker strings are read only when it is not DLSSNR.
+    var scanned = 0;
+    Require(NativeBinary.NeuralIdentityProblem("DLSSNR", () => { scanned++; return false; }) is null && scanned == 0, "DLSSNR passes without a scan");
+    var sr = NativeBinary.NeuralIdentityProblem("DLSS", () => { scanned++; return false; });
+    Require(sr == "This is nvngx_dlss.dll (DLSS Super Resolution) renamed. DLSS 5 needs NVIDIA's DLSS-NR runtime, nvngx_dlssnr.dll (about 170-270 MB)." && scanned == 1, sr ?? "");
+    Require(NativeBinary.NeuralIdentityProblem("DLSSD", () => false)!.Contains("Ray Reconstruction") && NativeBinary.NeuralIdentityProblem("DLSSG", () => false)!.Contains("Frame Generation"));
+    Require(NativeBinary.NeuralIdentityProblem(null, () => false)!.StartsWith("This is not NVIDIA's DLSS-NR runtime."));
+    // A patched copy whose version resource changed still carries DLSS-NR's own strings.
+    Require(NativeBinary.NeuralIdentityProblem("DLSS", () => true) is null, "Marker strings accept a patched copy");
+    // Marker scan: both strings needed; in a stream also across block boundaries.
+    var both = Encoding.ASCII.GetBytes(new string('x', 37) + "DLSSNR.Color" + new string('y', 50) + "DLSSNR.MVec" + new string('z', 9));
+    Require(NativeBinary.HasNeuralMarkers(both) && !NativeBinary.HasNeuralMarkers(Encoding.ASCII.GetBytes("xx DLSSNR.Color yy")) && !NativeBinary.HasNeuralMarkers(Encoding.ASCII.GetBytes("DLSS SR only")));
+    foreach (var block in new[] { 1, 5, 16, 40, 45, 64, 1 << 20 })
+        Require(NativeBinary.HasNeuralMarkers(new MemoryStream(both), block), "Found with block size " + block);
+    Require(!NativeBinary.HasNeuralMarkers(new MemoryStream(Encoding.ASCII.GetBytes("DLSSNR.Colo DLSSNR.MVec")), 4), "A cut marker is not found");
+    // Files: a synthetic one with the markers passes, one without is refused (no version resource: the generic message),
+    // a DLL with another InternalName too.
+    var good = Make("neural-identity/marked/nvngx_dlssnr.dll", "MZ" + new string('.', 3000) + "DLSSNR.Color" + new string('.', 500) + "DLSSNR.MVec");
+    var bad = Make("neural-identity/plain/nvngx_dlssnr.dll", "MZ not the runtime");
+    Require(NativeBinary.NeuralIdentityProblem(good) is null);
+    Require(NativeBinary.NeuralIdentityProblem(bad) is { } refused && refused.Contains("nvngx_dlssnr.dll (about 170-270 MB)"));
+    var system = Path.Combine(Environment.SystemDirectory, "kernel32.dll");
+    if (File.Exists(system)) Require(NativeBinary.NeuralIdentityProblem(system) is { } k && k.StartsWith("This is not NVIDIA's DLSS-NR runtime."), "kernel32.dll");
+    Require(NativeBinary.NeuralIdentityProblem(Path.Combine(root, "neural-identity/missing/nvngx_dlssnr.dll")) is null, "A missing file is left to the other checks");
+    // Readiness reports a selected or saved wrong file instead of it failing in flight.
+    var issues = ProfileValidation.Validate(new VrProfile { NeuralRendering = true, NeuralRuntimePath = bad });
+    Require(issues.Any(i => i.Code == "neural-runtime-identity" && i.Severity == IssueSeverity.Error && i.Message.Contains("DLSS-NR")), string.Join("; ", issues.Select(i => i.Code)));
+    Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = true, NeuralRuntimePath = good }).Any(i => i.Code == "neural-runtime-identity"));
+    Require(!ProfileValidation.Validate(new VrProfile { NeuralRendering = false, NeuralRuntimePath = bad }).Any(i => i.Code == "neural-runtime-identity"));
+    // The real runtime (when available) is DLSSNR by name.
+    if (RealNeuralRuntime() is { } real) Require(NativeBinary.NeuralIdentityProblem(real) is null && System.Diagnostics.FileVersionInfo.GetVersionInfo(real).InternalName == "DLSSNR", real);
 });
 Test("The diagnostic package collects DCS, component and headset logs as text, with the user and PC names removed", () =>
 {

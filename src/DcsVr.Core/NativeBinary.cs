@@ -5,7 +5,9 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace DcsVr.Core;
 
-public sealed record BinaryInspection(bool IsX64, bool TrustedSignature, string? Signer, string? Version, string Sha256);
+/// <param name="InternalName">The version resource's InternalName: "DLSSNR" for NVIDIA's DLSS-NR runtime, "DLSS" for Super
+/// Resolution (nvngx_dlss.dll), "DLSSD" for Ray Reconstruction, "DLSSG" for Frame Generation.</param>
+public sealed record BinaryInspection(bool IsX64, bool TrustedSignature, string? Signer, string? Version, string Sha256, string? InternalName = null, string? ProductName = null);
 
 public static class NativeBinary
 {
@@ -84,6 +86,9 @@ public static class NativeBinary
         finally { try { Directory.Delete(Path.GetDirectoryName(privateCopy)!, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
         if (verification.Sha256 != sha) throw new InvalidDataException("The DLSS 5 runtime changed during verification. Select it again.");
         if (!verification.IsX64) throw new InvalidDataException("The DLSS 5 runtime must be the x64 nvngx_dlssnr.dll.");
+        // Another NVIDIA DLL renamed (GitHub #56: nvngx_dlss.dll passes the name, version and signature checks, then NVIDIA's
+        // runtime rejects every frame). Before the version check: its message says what the file really is.
+        if (NeuralIdentityProblem(verification.InternalName, () => HasNeuralMarkers(bytes)) is { } identity) throw new InvalidDataException(identity);
         if (!SupportsNeuralContract(verification.Version))
             throw new InvalidDataException($"DLSS 5 supports nvngx_dlssnr.dll version 310.8 or 310.9; the selected file is version {verification.Version ?? "unknown"}.");
         if (IsModifiedRuntime(verification))
@@ -118,7 +123,93 @@ public static class NativeBinary
         }
         catch (CryptographicException) { }
         var trusted = x64 && VerifySignatureOffline(path);
-        return new(x64, trusted, signer, FileVersionInfo.GetVersionInfo(path).FileVersion, Hashing.BytesSha256(bytes));
+        var info = FileVersionInfo.GetVersionInfo(path);
+        return new(x64, trusted, signer, info.FileVersion, Hashing.BytesSha256(bytes), info.InternalName, info.ProductName);
+    }
+
+    // ---- DLSS-NR identity ------------------------------------------------------------------------------------------
+
+    private const string NeuralNeeds = "DLSS 5 needs NVIDIA's DLSS-NR runtime, nvngx_dlssnr.dll (about 170-270 MB).";
+    /// <summary>Strings only NVIDIA's DLSS-NR runtime carries (its input names); the other DLSS DLLs have neither.</summary>
+    private static ReadOnlySpan<byte> ColorMarker => "DLSSNR.Color"u8;
+    private static ReadOnlySpan<byte> MotionMarker => "DLSSNR.MVec"u8;
+
+    /// <summary>Null when the file is NVIDIA's DLSS-NR runtime: its InternalName is DLSSNR, or (a copy whose version
+    /// resource was changed) it carries DLSS-NR's own strings, checked through <paramref name="hasMarkers"/> only when the
+    /// name is not DLSSNR. Otherwise what the file is, in the pilot's words.</summary>
+    public static string? NeuralIdentityProblem(string? internalName, Func<bool> hasMarkers)
+    {
+        var name = internalName?.Trim().ToUpperInvariant();
+        if (name == "DLSSNR" || hasMarkers()) return null;
+        return name switch
+        {
+            "DLSS" => "This is nvngx_dlss.dll (DLSS Super Resolution) renamed. " + NeuralNeeds,
+            "DLSSD" => "This is nvngx_dlssd.dll (DLSS Ray Reconstruction) renamed. " + NeuralNeeds,
+            "DLSSG" => "This is nvngx_dlssg.dll (DLSS Frame Generation) renamed. " + NeuralNeeds,
+            _ => "This is not NVIDIA's DLSS-NR runtime. " + NeuralNeeds,
+        };
+    }
+
+    /// <summary>True when <paramref name="bytes"/> hold both DLSS-NR marker strings.</summary>
+    public static bool HasNeuralMarkers(ReadOnlySpan<byte> bytes) => bytes.IndexOf(ColorMarker) >= 0 && bytes.IndexOf(MotionMarker) >= 0;
+
+    /// <summary><see cref="HasNeuralMarkers(ReadOnlySpan{byte})"/> for a stream, read in blocks of <paramref name="block"/>
+    /// bytes (the runtime is about 266 MB): each block keeps the previous one's last bytes, so a marker across two blocks
+    /// is found too.</summary>
+    public static bool HasNeuralMarkers(Stream stream, int block = 1 << 20)
+    {
+        var keep = Math.Max(ColorMarker.Length, MotionMarker.Length) - 1;
+        var buffer = new byte[block + keep];
+        int carried = 0; bool color = false, motion = false;
+        while (true)
+        {
+            var read = stream.Read(buffer, carried, block);
+            if (read <= 0) return false;
+            var window = buffer.AsSpan(0, carried + read);
+            color |= window.IndexOf(ColorMarker) >= 0; motion |= window.IndexOf(MotionMarker) >= 0;
+            if (color && motion) return true;
+            carried = Math.Min(keep, window.Length);
+            window[^carried..].CopyTo(buffer);
+        }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Path, long Length, DateTime Written), string?> IdentityResults = new();
+    /// <summary><see cref="NeuralIdentityProblem(string?, Func{bool})"/> for a file on disk: its version resource, and only
+    /// when that does not say DLSSNR a streamed scan for the marker strings. Remembered while the file's size and time stay
+    /// the same, so readiness checks of a saved or selected copy cost a file stat. Null for a missing or unreadable file
+    /// (the other checks report it).</summary>
+    public static string? NeuralIdentityProblem(string path)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var file = new FileInfo(full);
+            if (!file.Exists) return null;
+            var key = (full.ToUpperInvariant(), file.Length, file.LastWriteTimeUtc);
+            if (IdentityResults.TryGetValue(key, out var known)) return known;
+            var problem = NeuralIdentityProblem(FileVersionInfo.GetVersionInfo(full).InternalName, () =>
+            {
+                using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+                return HasNeuralMarkers(stream);
+            });
+            IdentityResults[key] = problem;
+            return problem;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    /// <summary>The file version of the DLSS 5 runtime deployed next to Cheeky in <paramref name="dcsBin"/>
+    /// (bin\CheekyFoveatedDLSS\nvngx_dlssnr.dll), as "310.9.16.0"; null when there is none. Cheeky's log names only the
+    /// contract it speaks ("DLSS-NR 310.8"), never the file's version.</summary>
+    public static string? DeployedNeuralVersion(string? dcsBin)
+    {
+        try
+        {
+            if (dcsBin is null) return null;
+            var file = Path.Combine(dcsBin, "CheekyFoveatedDLSS", "nvngx_dlssnr.dll");
+            return File.Exists(file) && FileVersionInfo.GetVersionInfo(file).FileVersion is { Length: > 0 } version ? version.Replace(" ", "").Replace(',', '.') : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
 
     private static bool VerifySignatureOffline(string path)

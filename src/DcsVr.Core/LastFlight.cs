@@ -452,7 +452,10 @@ public static partial class LastFlight
             // last session's lines count.
             var runtime = Cached(standalone, () => ReadLines(standalone, 16L * 1024 * 1024, l => IsRuntimeStart(l) || (l.Contains("DLSS-NR", StringComparison.Ordinal) && (l.Contains("runtime initialized", StringComparison.Ordinal) || NeuralFailedRegex().IsMatch(l) || NeuralErrorRegex().IsMatch(l)))));
             var toggles = During(host) ? Cached(host, () => ReadLines(host, 4L * 1024 * 1024, l => IsHostStart(l) || l.Contains("hotkey toggled", StringComparison.Ordinal))) : null;
-            return ParseCheeky(runtime ?? [], toggles ?? []);
+            var state = ParseCheeky(runtime ?? [], toggles ?? []);
+            // Cheeky's "DLSS-NR 310.8" is the contract it speaks, not the file's version: the deployed file's own version is
+            // shown when it can be read, otherwise none.
+            return state.Version is null ? state : state with { Version = NativeBinary.DeployedNeuralVersion(bin) };
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -463,9 +466,11 @@ public static partial class LastFlight
     public static NeuralState ParseCheeky(IEnumerable<string> runtime, IEnumerable<string> host)
     {
         string? version = null, error = null;
+        var wrongRuntime = false;
         runtime = LastSession(runtime, IsRuntimeStart); host = LastSession(host, IsHostStart);
         foreach (var line in runtime)
         {
+            wrongRuntime |= line.Contains("DLSS-NR", StringComparison.Ordinal) && line.Contains("result=" + Diagnostics.WrongRuntimeResult, StringComparison.OrdinalIgnoreCase);
             if (NeuralInitRegex().Match(line) is { Success: true } init) version ??= init.Groups[1].Value;
             else if (error is null && line.Contains("DLSS-NR", StringComparison.Ordinal) && (NeuralFailedRegex().IsMatch(line) || NeuralErrorRegex().IsMatch(line)))
                 error = line.Length > 40 && line.IndexOf("DLSS-NR", StringComparison.Ordinal) is var at and >= 0 ? line[at..].Trim() : line.Trim();
@@ -474,6 +479,8 @@ public static partial class LastFlight
         foreach (var line in host)
             if (line.Contains("hotkey toggled enabled=", StringComparison.Ordinal)) { toggles++; on = line.TrimEnd().EndsWith("enabled=yes", StringComparison.Ordinal); }
         if (error is { Length: > 160 }) error = error[..157] + "…";
+        // GitHub #56: NVIDIA's runtime refuses every evaluation when the file is another DLSS DLL renamed.
+        if (error is not null && wrongRuntime) error += " " + Diagnostics.WrongRuntimeHint;
         return new(version is not null && error is null ? "ran" : error is not null ? "failed" : "not-started", version, toggles, on, error);
     }
     /// <summary>Cheeky's line when the DLSS 5 runtime starts; group 1 is the runtime version. Also read by <see cref="Diagnostics"/>.</summary>

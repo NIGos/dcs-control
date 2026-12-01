@@ -245,6 +245,8 @@ public static class SetupDetection
                     Set("neuralRuntimePath", "DLSS 5 runtime", "Saved copy · version " + saved.Version, "The profile's runtime file no longer exists; the saved copy from " + saved.OriginalPath + " is used");
                 }
                 else notes.Add("DLSS 5 uses the saved copy of nvngx_dlssnr.dll (version " + saved.Version + ", from " + saved.OriginalPath + ").");
+                // A copy saved before the identity check (GitHub #56) is reported, not used silently.
+                if (NativeBinary.NeuralIdentityProblem(saved.Path) is { } identity) notes.Add("The saved DLSS 5 runtime cannot work. " + identity + " Select it on the DLSS page.");
             }
             else notes.Add("No signed NVIDIA nvngx_dlssnr.dll 310.8 or 310.9 was found in Downloads, Documents or Desktop. Select it on the DLSS page; the app keeps a verified copy.");
         }
@@ -324,6 +326,8 @@ public static class SetupDetection
                 {
                     // Version and architecture first (cheap); the signature check only for a plausible candidate.
                     if (!NativeBinary.SupportsNeuralContract(System.Diagnostics.FileVersionInfo.GetVersionInfo(candidate).FileVersion) || !NativeBinary.IsX64(candidate)) continue;
+                    // Another NVIDIA DLL renamed nvngx_dlssnr.dll (GitHub #56) is not picked up.
+                    if (NativeBinary.NeuralIdentityProblem(candidate) is not null) continue;
                     var inspection = NativeBinary.Inspect(candidate);
                     if (inspection.IsX64 && inspection.TrustedSignature && NativeBinary.IsNvidiaSigner(inspection.Signer) && NativeBinary.SupportsNeuralContract(inspection.Version))
                         return candidate;

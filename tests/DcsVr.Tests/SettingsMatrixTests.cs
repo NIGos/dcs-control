@@ -104,7 +104,7 @@ static class SettingsMatrixTests
         string Runtime(string folder) { Make(root, name + "/" + folder + "/runtime.dll", "Never load this fixture"); return Make(root, name + "/" + folder + "/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); }
         // DLSS 5's runtime: a fixture file the plan accepts as verified (NativeBinary caches each verified hash), since the
         // signed NVIDIA file is never in the repository.
-        var neural = Make(root, name + "/dlss5/nvngx_dlssnr.dll", "MZ DLSS 5 runtime (fixture)");
+        var neural = Make(root, name + "/dlss5/nvngx_dlssnr.dll", "MZ DLSS 5 runtime (fixture) DLSSNR.Color DLSSNR.MVec");
         SeedVerifiedRuntime(neural);
         var lua = new LuaOptions(Lua); var dcsSettings = new Dictionary<string, string>();
         foreach (var key in new[] { "VR.openxr_quadView", "graphics.Upscaling", "graphics.maxFPS", "graphics.sync", "VR.custom_IPD_enable", "VR.custom_IPD", "sound.main_layout" })
