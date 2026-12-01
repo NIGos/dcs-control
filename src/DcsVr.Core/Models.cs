@@ -999,7 +999,7 @@ public static class DlssParts
             "EdgeRepair", "1", null, "Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame", true,
             "Canopy frame and aircraft trails", "Removes the trail of copies that canopy frames and aircraft leave behind when you turn your head.",
             "edge trails", ["applied"]),
-        // Written 0 while DLSS improvements run without it: the module's default follows EdgeRepair (an ini from before the key).
+        // Always written (0 when off); the module's own default is 0 as well.
         new("dlssLightMotion", p => p.DlssLightMotion, (p, v) => p with { DlssLightMotion = v }, true,
             "EdgeRepairLightMotion", "1", "0", "Lights and afterburner flames take the motion of the aircraft they sit on", true,
             "Light and afterburner trails", "Lights and afterburner flames move with the aircraft instead of leaving dots behind.",
