@@ -6,6 +6,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <vector>
 
 namespace dmask {
 
@@ -14,15 +15,75 @@ namespace dmask {
 // size of the colour target they draw into; the DLSS hook finds a view's mask by that target (DLSS's Color input).
 struct LightMask {
   const void* color = nullptr;  // DCS's colour target the emitters drew into (identity only)
-  void* srv = nullptr;          // ID3D11ShaderResourceView* of the mask (R8_UNORM), held by fixation_depth.h
-  void* psrv = nullptr;         // [DLSS] EdgeRepairParticles: the view's transmittance through DCS's alpha effects (R8,
-                                // 1 = nothing drawn), held by fixation_depth.h; null when the key is 0
+  void* srv = nullptr;          // ID3D11ShaderResourceView* of the mask (R16G16_FLOAT: .x 1 where an emitter drew, .y
+                                // the nearest emitter's own depth there, SV_Position.z as DCS's depth stores it; 0 0 =
+                                // none), held by fixation_depth.h
+  void* psrv = nullptr;         // [DLSS] EdgeRepairParticles: the view's transmittance through DCS's alpha effects
+                                // (R8G8_UNORM, 1 = nothing drawn; .x effects attached to an aircraft, .y effects of an
+                                // unknown kind: ClassifyAlphaDraw), held by fixation_depth.h; null when the key is 0
   void* gsrv = nullptr;         // [DLSS] EdgeRepairGlass: the view's transmittance through the cockpit's glass (R8, 1 =
                                 // no glass), held by fixation_depth.h; null when the key is 0
   int64_t qpc = 0;              // cleared at (0 = never)
+  uint64_t frame = ~0ull;       // fixation depth's frame number it was cleared in (g_frame then)
   uint32_t w = 0, h = 0;
   uint32_t vx = 0, vy = 0;      // the view's viewport origin in that target (two views may share one target)
 };
+// Fixation depth's frame number (render thread, published at each frame end): a mask is this frame's when it was
+// cleared in the frame DLSS evaluates in. Both the masks' writer and the DLSS hook run on DCS's render thread.
+inline std::atomic<uint64_t> g_frame{0};
+// A mask the DLSS hook may use: cleared in the current frame (frame id), and, as a guard for a frame counter that
+// stopped (fixation depth not seeing frame ends), less than 100 ms ago.
+inline bool MaskFresh(uint64_t maskFrame, uint64_t curFrame, int64_t maskQpc, int64_t nowQpc, int64_t freq) {
+  return maskFrame == curFrame && maskQpc != 0 && nowQpc - maskQpc >= 0 && nowQpc - maskQpc < freq / 10;
+}
+
+// [DLSS] EdgeRepairParticles: which motion an alpha-blended effect draw should take (C2, 2026-12-01). DCS writes no
+// motion for any of them (camera-only from the G-buffer clear or the object behind). World-anchored smoke, exhaust and
+// contrails are right with that; effects attached to an aircraft are not. The per-draw signal is the draw's pipeline
+// shape at replay time, not the shader's identity: every ParticleSystem2 geometry shader is created before this module
+// loads (the 2026-11-18 census: 24 of 24 TransparentPass GS classes 'early', so no creation hook sees their bytecode),
+// and a bound shader object gives no bytecode back. Shapes from DCS 2.9.32's sources (Bazar\shaders, blob table of
+// artifacts\gpu-review\fxo-sweep):
+//  - LERXVortex.fx: plain alpha, VS + HS (InputPatch<,2>: 2-control-point patches) + DS + GS, vertex POSITION0 float4 +
+//    TEXCOORD0 float4 + TEXCOORD1 float = 36 bytes. The other 2-patch alpha effects: smoke.fx 32, smokeTrail.fx 64,
+//    v55Smoke.fx 60 bytes (turbulancedExhaustTrail.fx is 36 bytes too, but has no HS).
+//  - overwingVapor.fx: premultiplied (ONE / SRC_ALPHA), cluster with PARTICLES_IN_CLUSTER 1 (no HS / DS), a GS, points,
+//    VS input SV_VertexId only (structured buffers, no vertex buffer). steamCatapult.fx has the same shape (carrier
+//    steam: taken as attached; its object is the deck or the launching aircraft). Every other cluster has an HS.
+//  - Every other ParticleSystem2 alpha effect has a GS (smoke trails, smoke, exhaust, speed smoke, wingtip contrails,
+//    landing / heli dust, gun / CBU smoke, cluster puffs): world-anchored or aged into the world: DCS's motion stays.
+//  - Model materials (the F-4E's FX_Wing_Vapour cards, any transparent part of a model): no GS / HS, and their VS reads
+//    sbPositions at t0 (a structured buffer; 467 of 467 model VS blobs that bind it): attached to their model.
+//  - Anything else: unknown, the injection's short reach (8 render px).
+// A miss is conservative: an attached effect taken as world keeps DCS's motion (as without the key).
+enum AlphaClass : int { kFxWorld = 0, kFxAttached = 1, kFxUnknown = 2 };
+struct AlphaDrawSig {
+  int kind = 0;               // 2 premultiplied (ONE / SRC_ALPHA), 3 plain alpha (SRC_ALPHA / INV_SRC_ALPHA)
+  bool gs = false, hs = false;  // a geometry / hull shader bound
+  bool inputLayout = false;   // an input layout bound
+  int topology = 0;           // D3D11_PRIMITIVE_TOPOLOGY (1 point list, 34 2-control-point patch list)
+  uint32_t stride0 = 0;       // the vertex buffer stride at IA slot 0 (0: no buffer)
+  bool vsT0Structured = false;  // the VS's t0 is a structured buffer (a model's sbPositions)
+};
+constexpr int kTopoPointList = 1, kTopoPatch2 = 34;
+constexpr uint32_t kLerxStride = 36;
+inline int ClassifyAlphaDraw(const AlphaDrawSig& s) {
+  if (s.kind == 3 && s.gs && s.hs && s.topology == kTopoPatch2 && s.stride0 == kLerxStride) return kFxAttached;  // LERX
+  if (s.kind == 2 && s.gs && !s.hs && s.topology == kTopoPointList && (!s.inputLayout || s.stride0 == 0))
+    return kFxAttached;  // overwing vapour
+  if (s.gs) return kFxWorld;  // the other ParticleSystem2 effects
+  if (!s.hs && s.vsT0Structured) return kFxAttached;  // a model's transparent material (vapour cards)
+  return kFxUnknown;
+}
+inline std::atomic<uint64_t> g_pmClass[3] = {};  // alpha-effect draws by AlphaClass (world ones are not replayed)
+
+// The emitter mask's pixel shader (C4): coverage 1 and the effect's own depth (SV_Position.z, DCS's depth convention:
+// reversed Z, bigger = nearer), blended MAX so the nearest emitter of a pixel stays. Compiled by the worker
+// (dlss_repair.h Compile, ps_5_0) before the masks can turn on; created by fixation_depth.h at its first replay.
+inline const char kLmPsSrc[] =
+    "float4 main(float4 pos : SV_Position) : SV_Target { return float4(1.0, pos.z, 0.0, 0.0); }\n";
+inline std::vector<uint8_t> g_lmPsBlob;  // written once by the worker before g_lmPsReady
+inline std::atomic<bool> g_lmPsReady{false};
 inline LightMask g_lm[4];
 inline std::atomic<bool> g_lmOn{false};  // the masks are drawn now (the injection running, the key on)
 inline std::atomic<bool> g_lmCfg{false};  // the masks are configured (the same without the faults): fixation depth installs for it

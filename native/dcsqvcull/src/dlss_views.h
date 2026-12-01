@@ -2663,11 +2663,14 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
     if (instrument && q.QuadPart - lastLog > f.QuadPart * 30) {
       lastLog = q.QuadPart;
       const uint64_t us = life::drep::g_gpuUs.exchange(0), nT = life::drep::g_gpuN.exchange(0);
-      Log("dlss repair: applied %llu, skipped %llu, injected %llu (emitter mask %llu, without %llu; %llu emitter draws in %llu frames, %llu alpha-effect draws, %llu glass draws); GPU %.1f us per evaluation (%llu timed)",
+      Log("dlss repair: applied %llu, skipped %llu, injected %llu (emitter mask %llu, without %llu; %llu emitter draws in %llu frames, %llu alpha-effect draws (seen: %llu attached, %llu unknown, %llu world not replayed), %llu glass draws); GPU %.1f us per evaluation (%llu timed)",
           static_cast<unsigned long long>(life::drep::g_applied.load()), static_cast<unsigned long long>(life::drep::g_skipped.load()),
           static_cast<unsigned long long>(life::drep::g_injected.load()), static_cast<unsigned long long>(life::drep::g_lmMatched.load()),
           static_cast<unsigned long long>(life::drep::g_lmUnmatched.load()), static_cast<unsigned long long>(::dmask::g_lmDraws.load()),
           static_cast<unsigned long long>(::dmask::g_lmFrames.load()), static_cast<unsigned long long>(::dmask::g_pmDraws.load()),
+          static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxAttached].load()),
+          static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxUnknown].load()),
+          static_cast<unsigned long long>(::dmask::g_pmClass[::dmask::kFxWorld].load()),
           static_cast<unsigned long long>(::dmask::g_gmDraws.load()), nT ? static_cast<double>(us) / static_cast<double>(nT) : 0.0,
           static_cast<unsigned long long>(nT));
     }

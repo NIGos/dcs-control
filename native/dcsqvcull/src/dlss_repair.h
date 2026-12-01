@@ -276,17 +276,29 @@ void main(uint3 id : SV_DispatchThreadID) {
 // Output: the view's own copy of the MV texture (origin 0), handed to DLSS for this evaluation.
 // Flag 256 ([DLSS] EdgeRepairLightMotion off): no light is an emitter (neither the emitter mask nor the brightness test);
 // only the alpha effects (flag 64) and the cockpit glass's edges (flag 128) take their object's motion.
+// Which neighbour (2026-12-01, review C2-C4):
+//  - an emitter of the exact mask carries its own depth (the replay's SV_Position.z, the nearest emitter of the pixel):
+//    among the nearer texels the one whose depth is closest to it is taken, and only within a factor 4 of it (a plume's
+//    tip 30 m away against its aircraft 50 m away is 1.7x; a canopy strut at 1 m in front of an aircraft 200 m away is
+//    200x: a distant light no longer takes the cockpit's motion);
+//  - alpha effects come classified by draw (dmask::ClassifyAlphaDraw): attached ones (overwing vapour, LERX vortices,
+//    model vapour cards) reach up to gReach along the mask, unknown kinds 8 render px, world-anchored ones (smoke,
+//    exhaust, contrails) are not in the mask and keep DCS's camera-only motion;
+//  - a glass edge takes only a texel not seen through the glass (the frame, the panel: cockpit), never the world behind
+//    the canopy (a hill crest, a formation aircraft). The near plane is not known here, and the stencil does not tell:
+//    the glass stamps COCKPIT (0x28) over the world it covers.
 inline const char kInjectShader[] = DREP_CBUF R"(
 Texture2D<float4> gColor : register(t0);
 Texture2D<float> gDepth : register(t1);
 Texture2D<float2> gMv : register(t2);
-Texture2D<float> gLight : register(t3);  // flag 32: the exact emitter mask (fixation_depth.h), at the colour's origin
-Texture2D<float> gPart : register(t4);   // flag 64: transmittance through DCS's alpha effects (1 = none), same origin
+Texture2D<float2> gLight : register(t3);  // flag 32: the exact emitter mask (.x coverage, .y the emitter's own depth), at the colour's origin
+Texture2D<float2> gPart : register(t4);   // flag 64: transmittance (1 = none) through DCS's alpha effects, .x attached, .y unknown kind
 RWTexture2D<float2> gOut : register(u0);
 // An alpha effect at least gPartThr percent opaque (wing vapour, smoke, contrail): no motion of its own in DCS's vectors.
-bool Part(int2 s) {
-  return (gFlags & 64u) && 1.0 - gPart.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)) >= gPartThr * 0.01;
-}
+float2 PartT(int2 s) { return gPart.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
+bool Part(int2 s) { return (gFlags & 64u) && 1.0 - PartT(s).x >= gPartThr * 0.01; }   // attached to an aircraft
+bool PartU(int2 s) { return (gFlags & 64u) && 1.0 - PartT(s).y >= gPartThr * 0.01; }  // of an unknown kind
+float2 LM(int2 s) { return gLight.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
 Texture2D<float> gGlass : register(t5);  // flag 128: transmittance through the cockpit's glass (1 = none), same origin
 float G(int2 s) { return gGlass.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)); }
 // An edge of the cockpit glass (its tint steps by gGlassThr percent within 2 render px): it moves with the cockpit.
@@ -300,9 +312,7 @@ bool GlassEdge(int2 s) {
   return false;
 }
 bool OnGlass(int2 s) { return (gFlags & 128u) && G(s) < 0.98; }
-bool OnMask(int2 s) {
-  return (!(gFlags & 256u) && gLight.Load(int3(gColorBase + clamp(s, int2(0, 0), gSize - 1), 0)) >= 0.5) || Part(s) || OnGlass(s);
-}
+bool OnMask(int2 s) { return (!(gFlags & 256u) && LM(s).x >= 0.5) || Part(s) || OnGlass(s); }
 float Z(int2 s) {
   float z = gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0));
   return (gFlags & 8u) ? 1.0 - z : z;
@@ -324,23 +334,48 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   ring *= 0.125;
   const bool lights = !(gFlags & 256u);
-  const bool emitter = (gFlags & 32u) ? (lights && gLight.Load(int3(gColorBase + p, 0)) > 0.5 && lc > 1.5 * ring + 1e-4) || Part(p) || GlassEdge(p)
-                                     : lights && lc > gInjRatio * ring + 1e-4 && (!(gFlags & 16u) || bright <= 2u);
-  if (emitter) {
-    float zc = Z(p);
-    bool found = false;
+  bool lightEm = false, partEm = false, unknownEm = false, glassEm = false;
+  float ze = 0.0;  // the emitter's own depth as reversed Z (0: none known, the first nearer texel is taken)
+  if (gFlags & 32u) {
+    const float2 lm = LM(p);
+    lightEm = lights && lm.x > 0.5 && lc > 1.5 * ring + 1e-4;
+    partEm = Part(p);
+    unknownEm = PartU(p);
+    glassEm = GlassEdge(p);
+    if (lightEm && lm.y > 0.0) ze = (gFlags & 8u) ? 1.0 - lm.y : lm.y;
+  } else {
+    lightEm = lights && lc > gInjRatio * ring + 1e-4 && (!(gFlags & 16u) || bright <= 2u);
+  }
+  if (lightEm || partEm || unknownEm || glassEm) {
+    const float zc = Z(p);
     // Up to 8 render px in any direction; with the exact mask, further (up to gReach) along a direction only while the
     // samples stay on the emitter (an afterburner plume carries its aircraft's motion to its tip; a flare that left
-    // the aircraft does not touch it).
+    // the aircraft does not touch it). An alpha effect of an unknown kind alone: 8 render px.
+    const bool longReach = (gFlags & 32u) && (lightEm || partEm || glassEm);
+    const int reach = longReach ? (int)gReach : min((int)gReach, 8);
+    const bool glassOnly = glassEm && !lightEm && !partEm && !unknownEm;  // a glass edge: cockpit texels only
+    const bool pick = ze > 0.0;  // the nearer texel closest to the emitter's depth (within a factor 4: log2 <= 2)
     bool alive[8] = {true, true, true, true, true, true, true, true};
-    const int reach = (gFlags & 32u) ? (int)gReach : 8;
-    [loop] for (int r = 1; r <= reach && !found; r *= 2)
-      [unroll] for (int k2 = 0; k2 < 8 && !found; ++k2) {
-        if (!alive[k2]) continue;
+    bool found = false;
+    float best = 2.0;  // |log2(z / ze)| of the best so far
+    float2 mvFound = mv;
+    [loop] for (int r = 1; r <= reach && !(found && (!pick || best < 0.15)); r *= 2)
+      [unroll] for (int k2 = 0; k2 < 8; ++k2) {
+        if (!alive[k2] || (found && !pick)) continue;
         int2 s = clamp(p + dirs[k2] * r, int2(0, 0), gSize - 1);
-        if (Z(s) > zc * gZRatio + 1e-7) { mv = gMv.Load(int3(gMvBase + s, 0)); found = true; }
-        else if (r >= 8 && !OnMask(s)) alive[k2] = false;
+        const float zs = Z(s);
+        if (zs > zc * gZRatio + 1e-7) {
+          if (glassOnly && OnGlass(s)) continue;  // the world seen through the glass
+          if (pick) {
+            const float d = abs(log2(max(zs, 1e-30) / ze));
+            if (d <= best) { best = d; mvFound = gMv.Load(int3(gMvBase + s, 0)); found = true; }
+          } else {
+            mvFound = gMv.Load(int3(gMvBase + s, 0));
+            found = true;
+          }
+        } else if (r >= 8 && !OnMask(s)) alive[k2] = false;
       }
+    mv = mvFound;
   }
   gOut[p] = mv;
 }
@@ -532,7 +567,7 @@ inline void EndTiming(ID3D11DeviceContext* c, Timing* t) {
   t->pending = true;
 }
 
-// Worker: compile the four repair shaders once (d3dcompiler_47 from System32, as cockpit_mask.h).
+// Worker: compile the four repair shaders and the emitter mask's pixel shader once (d3dcompiler_47 from System32, as cockpit_mask.h).
 inline bool Compile() {
   if (g_blobs.load()) return true;
   wchar_t sys[MAX_PATH];
@@ -544,10 +579,10 @@ inline bool Compile() {
                                      UINT, ID3DBlob**, ID3DBlob**);
   auto compile = reinterpret_cast<CompileFn>(GetProcAddress(m, "D3DCompile"));
   if (!compile) return false;
-  auto one = [&](const char* src, size_t len, const char* name, std::vector<uint8_t>& out) {
+  auto one = [&](const char* src, size_t len, const char* name, std::vector<uint8_t>& out, const char* target = "cs_5_0") {
     ID3DBlob* code = nullptr;
     ID3DBlob* err = nullptr;
-    const HRESULT hr = compile(src, len, name, nullptr, nullptr, "main", "cs_5_0", 1u << 15 /*OPTIMIZATION_LEVEL3*/, 0,
+    const HRESULT hr = compile(src, len, name, nullptr, nullptr, "main", target, 1u << 15 /*OPTIMIZATION_LEVEL3*/, 0,
                                &code, &err);
     bool ok = SUCCEEDED(hr) && code;
     if (ok) {
@@ -567,6 +602,13 @@ inline bool Compile() {
       !one(kDepthShader, sizeof(kDepthShader) - 1, "dlss_repair_depth", g_depthBlob) ||
       !one(kInjectShader, sizeof(kInjectShader) - 1, "dlss_repair_inject", g_injBlob))
     return false;
+  // The emitter mask's replay pixel shader (fixation_depth.h creates it at its first replay): before g_blobs, so the
+  // masks (which need g_blobs) never run without it.
+  if (!::dmask::g_lmPsReady.load()) {
+    if (!one(::dmask::kLmPsSrc, sizeof(::dmask::kLmPsSrc) - 1, "dlss_mask_emitter_ps", ::dmask::g_lmPsBlob, "ps_5_0"))
+      return false;
+    ::dmask::g_lmPsReady.store(true, std::memory_order_release);
+  }
   g_blobs = true;
   return true;
 }
@@ -690,8 +732,11 @@ inline void FindLightMask(const void* color, uint32_t bx, uint32_t by, uint32_t 
   AcquireSRWLockShared(&::dmask::g_lmLock);
   const ::dmask::LightMask* best = nullptr;
   int64_t bestD = INT64_MAX;
+  const uint64_t frame = ::dmask::g_frame.load(std::memory_order_relaxed);
   for (const ::dmask::LightMask& lm : ::dmask::g_lm) {
-    if (!lm.srv || lm.color != color || !lm.qpc || q.QuadPart - lm.qpc >= f.QuadPart / 10 || lm.w < bx + w || lm.h < by + hh)
+    // This frame's mask (by fixation depth's frame number; the 100 ms age only guards a frame counter that stopped).
+    if (!lm.srv || lm.color != color || !::dmask::MaskFresh(lm.frame, frame, lm.qpc, q.QuadPart, f.QuadPart) ||
+        lm.w < bx + w || lm.h < by + hh)
       continue;
     const int64_t dx = static_cast<int64_t>(bx) - lm.vx, dy = static_cast<int64_t>(by) - lm.vy;
     const int64_t d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
