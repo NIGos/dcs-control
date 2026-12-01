@@ -248,17 +248,19 @@ public static partial class Diagnostics
         AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran");
 
         // DLSS improvements (the module's "dlss repair: summary" lines). ForceAutoExposure leaves no summary of its own.
-        var dlssParts = p is null ? null : new[] { (p.UsesDlssEdgeRepair, "edge trails"), (p.UsesDlssLightMotion, "light motion"),
-            (p.UsesDlssEdgeRepairEffects, "vapour and smoke"), (p.UsesDlssEdgeRepairGlass, "cockpit glass") }.Where(x => x.Item1).Select(x => x.Item2).ToList();
+        var dlssParts = p is null ? null : DlssParts.All.Where(x => x.SummaryName is not null && p.UsesDlssImprovements && x.Get(p)).Select(x => x.SummaryName!).ToList();
         var dr = flight?.DlssRepair;
+        var unconfirmed = dr?.Unconfirmed ?? [];
+        // A part reported only through the total injection count (an older module) is "not confirmed", never "worked".
         var dlssRan = dr is null ? "no DLSS summary in the module log"
-            : (dr.Worked.Count > 0 ? "worked: " + string.Join(", ", dr.Worked) : "nothing worked")
+            : (dr.Worked.Count > 0 ? "worked: " + string.Join(", ", dr.Worked) : unconfirmed.Count > 0 ? "none confirmed" : "nothing worked")
+              + (unconfirmed.Count > 0 ? "; on, not confirmed by this module's log: " + string.Join(", ", unconfirmed) : "")
               + (dr.Idle.Count > 0 ? "; on, idle: " + string.Join(", ", dr.Idle) : "")
               + string.Create(CultureInfo.InvariantCulture, $"; {dr.Repaired} repairs, {dr.Injected} motion fixes")
               + (dr.Toned + dr.ToneMissed > 0 ? string.Create(CultureInfo.InvariantCulture, $", {dr.Toned} in DLSS 5 tones") + (dr.ToneMissed > 0 ? $", {dr.ToneMissed} left to DLSS 5" : "") : "")
               + (dr.Faults is { } fault ? "; " + fault : dr.FaultCount > 0 ? $"; {dr.FaultCount} faults" : "");
         AddVr("DLSS improvements", dlssParts is null ? noProfile : dlssParts.Count == 0 ? "off" : string.Join(", ", dlssParts), dlssRan,
-            dlssParts is { Count: > 0 } && flight is not null && (dr is null ? flight.Engine is not null : dr.Worked.Count == 0 || dr.Faults is not null));
+            dlssParts is { Count: > 0 } && flight is not null && (dr is null ? flight.Engine is not null : dr.Worked.Count == 0 && unconfirmed.Count == 0 || dr.Faults is not null));
 
         // 3D audio (the module's audio lines).
         var audioWanted = p?.UsesBinauralAudio;

@@ -431,7 +431,7 @@ internal static class WebVerification
             controller.ShouldDetectMonitorScaleChanges = false;
             controller.RasterizationScale = 1;
             controller.Bounds = new System.Drawing.Rectangle(0,0,1320,920); controller.IsVisible = true;
-            var core = controller.CoreWebView2; WebHost.Configure(core,bridge);
+            var core = controller.CoreWebView2; await WebHost.ConfigureAsync(core,bridge);
             var neural = Environment.GetEnvironmentVariable("DCSVR_TEST_NEURAL_PATH");
             // A signed x64 DLL that is not NVIDIA's, named like the runtime: it must never become the saved copy.
             var invalidRuntime = Path.Combine(fixture,"not-nvidia/nvngx_dlssnr.dll"); Directory.CreateDirectory(Path.GetDirectoryName(invalidRuntime)!);

@@ -141,13 +141,17 @@ window.runWebSmoke = async function() {
       const off = shown(); ui.profile.developerOptions = true; ui.invalidate(); const on = shown(); delete ui.profile.developerOptions; ui.invalidate(); const back = shown();
       check('Developer-only settings are hidden without developerOptions and shown with it',off.every(x => !x) && on.every(x => x) && back.every(x => !x)
         && [...$('seg-boostPrefetch').querySelectorAll('button')].filter(b => !b.hidden).map(b => b.dataset.value).join() === 'Off,Skip'); }
-    // The frame generation Fine-tune fold: developer-only, and still hidden for a developer with FidelityFX (data-hide).
-    { const fg = ui.profile.frameGen, dev = ui.profile.developerOptions, fold = () => !$('frameGenFineTune').hidden;
-      ui.profile.frameGen = 'Nvidia'; delete ui.profile.developerOptions; ui.invalidate(); const pilot = fold();
-      ui.profile.developerOptions = true; ui.invalidate(); const nvidia = fold();
+    // The frame generation Fine-tune fold: shown with NVIDIA while DLSS improvements' Canopy frame and aircraft trails does
+    // not run; hidden while it runs, except for a developer; hidden with FidelityFX (data-hide).
+    { const keep = ['frameGen','developerOptions','engineOptimizations','desktop','dlssImprovements','dlssEdgeRepair'], was = Object.fromEntries(keep.map(k => [k, ui.profile[k]]));
+      const fold = () => !$('frameGenFineTune').hidden, set = (k, v) => { if (v === undefined) delete ui.profile[k]; else ui.profile[k] = v; };
+      Object.assign(ui.profile,{frameGen:'Nvidia',engineOptimizations:true,desktop:false,dlssImprovements:false,dlssEdgeRepair:true}); delete ui.profile.developerOptions; ui.invalidate(); const pilotOff = fold();
+      ui.profile.dlssImprovements = true; ui.invalidate(); const pilotEdge = fold();
+      ui.profile.dlssEdgeRepair = false; ui.invalidate(); const pilotNoEdge = fold();
+      ui.profile.dlssEdgeRepair = true; ui.profile.developerOptions = true; ui.invalidate(); const dev = fold();
       ui.profile.frameGen = 'FidelityFx'; ui.invalidate(); const fidelity = fold();
-      ui.profile.frameGen = fg; if (dev) ui.profile.developerOptions = dev; else delete ui.profile.developerOptions; ui.invalidate();
-      check('Frame generation Fine-tune: hidden for pilots, shown to developers with NVIDIA, hidden with FidelityFX',!pilot && nvidia && !fidelity); }
+      keep.forEach(k => set(k, was[k])); ui.invalidate();
+      check('Frame generation Fine-tune: shown to pilots unless Canopy frame and aircraft trails runs, shown to developers, hidden with FidelityFX',pilotOff && !pilotEdge && pilotNoEdge && dev && !fidelity); }
     // Pimax Play's page exactly as Pimax Play shows it (labels, order, rounding), from the fixture's Quick 33 % or Fine 33/10 · 33/33.
     const fineFixture = window.offlineFixture.pimaxMode === 'Fine', pimaxShows = () => ui.state.pimax.controls.map(x => x.label+' '+x.value).join(', ');
     const expectedControls = fineFixture
@@ -401,7 +405,12 @@ window.runWebSmoke = async function() {
         const alone = parts.every(k => !$('input-'+k).disabled) && value() === '1 of 5 on' && !ui.profile.dlssEdgeRepair && ui.profile.dlssEdgeRepairEffects;
         const master = !$('setting-dlssImprovements').closest('details') && $('setting-dlssImprovements').parentElement === $('setting-peripheryDlssPreset').parentElement;
         for (const k of [...parts,'dlssImprovements','engineOptimizations']) edit(k,was[k]); ui.profile.desktop = was.desktop; ui.invalidate();
-        check('DLSS improvements: one switch beside the DLSS presets, its five parts in its fold, greyed out while it is off, each usable on its own',off && alone && master); }
+        check('DLSS improvements: one switch beside the DLSS presets, its five parts in its fold, greyed out while it is off, each usable on its own',off && alone && master);
+        // The parts, their labels and help come from C# (DlssParts.All, window.dcsCatalog); the labels name the trouble.
+        check('DLSS improvements\' parts come from the app\'s list with labels that name the trouble; edge and light trails on by default',window.dcsCatalog?.dlssParts?.length === 5 && parts.join() === 'dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass,dlssAutoExposure'
+          && ['Canopy frame and aircraft trails','Light and afterburner trails','Vapour and smoke trails','Cockpit glass trails','DLSS auto exposure'].every((l,i) => $('setting-'+parts[i]).textContent.includes(l))
+          && !$('page-dlss').textContent.includes('Remove edge trails') && !$('page-dlss').textContent.includes('rain on the canopy')
+          && window.dcsCatalog.dlssParts.filter(x => x.default).map(x => x.json).join() === 'dlssEdgeRepair,dlssLightMotion'); }
       { const cards = ['engineControls','pupilControls','stabilityControls','farDepthControls','panelControls','packageCard','updatesCard','dlssFocusCard'];
         const bad = cards.filter(id => { const card = $(id), b = card?.querySelector('.card-heading .more-toggle'), detail = b && $(b.getAttribute('aria-controls'));
           return !b || b.type !== 'button' || b.getAttribute('aria-expanded') !== 'false' || !detail || !detail.hidden || !detail.textContent.trim() || !card.querySelector('.card-heading').contains(detail); });

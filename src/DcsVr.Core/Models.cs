@@ -57,23 +57,33 @@ public sealed record VrProfile
     public int SchemaVersion { get; init; } = 1;
     /// <summary>Developer options (0.7): shows the settings that are for working on DCS Control, not for flying: Turbo mode,
     /// the Alternative Quad Views provider, DLSS 5's Depth convention and Motion scale X/Y, the Observe choice of the terrain
-    /// prefetch fix, the Engine page's Developer options and the frame generation Fine-tune options. Not in the interface: set "developerOptions": true in the
+    /// prefetch fix, the Engine page's Developer options and the frame generation Fine-tune options while Canopy frame and
+    /// aircraft trails runs (without it a pilot has them too). Not in the interface: set "developerOptions": true in the
     /// profile by hand. Without it those settings load at their safe values (<see cref="ForPilots"/>), whatever a draft or
     /// preset says. Written only when on, so a profile without it is what earlier versions read.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool DeveloperOptions { get; init; }
     /// <summary>The profile with the developer-only settings at their safe values (<see cref="DeveloperOptions"/> off):
     /// Turbo off, the bundled Quad Views, DLSS 5 depth and motion as the game gives them, the terrain prefetch fix Observe
-    /// read as Off, and the Engine page's Developer options at their defaults (Developer mode off, measurement hooks off,
-    /// timer refresh 1000 us), the frame generation Fine-tune options off. The developer paths are kept: they do nothing
-    /// without Developer mode.</summary>
-    public VrProfile ForPilots() => DeveloperOptions ? this : this with
+    /// read as Off, the Engine page's Developer options at their defaults (Developer mode off, measurement hooks off,
+    /// timer refresh 1000 us), and the frame generation Fine-tune options off while DLSS improvements' Canopy frame and
+    /// aircraft trails runs (<see cref="UsesDlssEdgeRepair"/>; the page hides them then). The developer paths are kept:
+    /// they do nothing without Developer mode.</summary>
+    public VrProfile ForPilots()
     {
-        QuadTurbo = false, QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
-        BoostPrefetch = BoostPrefetch == PrefetchFix.Observe ? PrefetchFix.Off : BoostPrefetch,
-        EngineDevMode = false, EngineDiagnosticHooks = false, EngineTimerRefreshUs = 1000,
-        // Frame generation Fine-tune: developer-only since 2026-11-30 (no visible gain with Remove edge trails).
-        FrameGenSkyOcclusion = false, FrameGenCover = false, FrameGenHudGuard = false, FrameGenEdgeChoice = false, FrameGenMaskBand = false,
-    };
+        if (DeveloperOptions) return this;
+        var pilot = this with
+        {
+            QuadTurbo = false, QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
+            BoostPrefetch = BoostPrefetch == PrefetchFix.Observe ? PrefetchFix.Off : BoostPrefetch,
+            EngineDevMode = false, EngineDiagnosticHooks = false, EngineTimerRefreshUs = 1000,
+        };
+        // Frame generation Fine-tune: with Canopy frame and aircraft trails the real frames are clean and these showed no
+        // visible gain in flight (2026-11-30), so they are off while it runs; without it they are the pilot's again.
+        return !UsesDlssEdgeRepair ? pilot : pilot with
+        {
+            FrameGenSkyOcclusion = false, FrameGenCover = false, FrameGenHudGuard = false, FrameGenEdgeChoice = false, FrameGenMaskBand = false,
+        };
+    }
     /// <summary>A profile or preset file opened in the interface: unless the pilot's current profile already has Developer
     /// options, it comes without them and without the developer paths (a shared file could otherwise make DCS load any
     /// library). The CLI's --profile keeps them: rigs and developers set the file by hand.</summary>
@@ -336,12 +346,14 @@ public sealed record VrProfile
     /// and Engine Optimizations (the per-view preset is one of the module's engine features, not in its Perception-only
     /// mode). It does something only while DCS upscales with DLSS (ProfileValidation says so otherwise).</summary>
     public bool UsesPeripheryDlssPreset => PeripheryDlssPreset != PeripheryDlssPreset.Off && Enum.IsDefined(PeripheryDlssPreset) && !Desktop && QuadViews == QuadProvider.QuadViewsFoveated && EngineOptimizations;
-    /// <summary>DLSS improvements: the master switch of the DLSS card's fixes for DCS's own DLSS (Remove edge trails, the
-    /// light, effect and glass motion, DLSS auto exposure). Each part below runs when this is on, its own switch is on and
-    /// what it needs is there (Engine Optimizations, VR): never another part. Off by default; its parts are on by default
-    /// (auto exposure off), so turning it on gives the recommended set. Always written with a part that differs from its
-    /// default, so a profile from before the switch (none of it written) is told apart (JsonData's converter migrates
-    /// it). Live.</summary>
+    /// <summary>DLSS improvements: the master switch of the DLSS card's fixes for DCS's own DLSS (its parts, one each in
+    /// <see cref="DlssParts.All"/>: Canopy frame and aircraft trails, the light, effect and glass motion, DLSS auto
+    /// exposure). Each part runs when this is on, its own switch is on and what it needs is there (Engine Optimizations,
+    /// VR): never another part. Off by default; turning it on gives the recommended set, the parts on by default (Canopy
+    /// frame and aircraft trails, Light and afterburner trails); the others stay selectable. When this or any part differs
+    /// from its default, the switch and every part are written (JsonData), so a profile from before the switch (none of
+    /// it written) or from the earlier preview builds (a part written only when it differed from that build's default) is
+    /// told apart and migrated (<see cref="JsonData.MigrateDlssImprovements"/>). Live.</summary>
     [WrittenWhenChanged] public bool DlssImprovements { get; init; }
     /// <summary>The DLSS improvements run: the switch on, the engine module on (its DLSS hooks), in VR (on a monitor the
     /// DLSS page is hidden, so its switches stay as the VR profile left them and do nothing).</summary>
@@ -353,34 +365,36 @@ public sealed record VrProfile
     [WrittenWhenChanged] public bool DlssAutoExposure { get; init; }
     /// <summary>It runs: DLSS improvements run (the flag is set in the module's DLSS creation hook) and the part is on.</summary>
     [JsonIgnore] public bool UsesDlssAutoExposure => DlssAutoExposure && UsesDlssImprovements;
-    /// <summary>A part of DLSS improvements: after DCS's DLSS, what a nearer object (a canopy frame, the aircraft in the
-    /// external view) has just uncovered is taken from the current frame (the engine module's [DLSS] EdgeRepair=1, depth
-    /// source): removes the trail such an edge leaves when the view turns. Live. On by default.</summary>
+    /// <summary>A part of DLSS improvements ("Canopy frame and aircraft trails"): after DCS's DLSS, what a nearer object (a
+    /// canopy frame, the aircraft in the external view) has just uncovered is taken from the current frame (the engine
+    /// module's [DLSS] EdgeRepair=1, depth source): removes the trail such an edge leaves when the view turns. Live. On by
+    /// default.</summary>
     [WrittenWhenChanged] public bool DlssEdgeRepair { get; init; } = true;
     /// <summary>It runs: DLSS improvements run (the module's DLSS evaluation hook) and the part is on.</summary>
     [JsonIgnore] public bool UsesDlssEdgeRepair => DlssEdgeRepair && UsesDlssImprovements;
     /// <summary>A part of DLSS improvements: lights and afterburner flames write no motion, so DLSS left their past
     /// positions on the background; the module gives them the motion of the aircraft they sit on before DLSS (the engine
-    /// module's [DLSS] EdgeRepairLightMotion=1). Without Remove edge trails too. Live. On by default.</summary>
+    /// module's [DLSS] EdgeRepairLightMotion=1). Without the edge repair too. Live. On by default.</summary>
     [WrittenWhenChanged] public bool DlssLightMotion { get; init; } = true;
     /// <summary>It runs: DLSS improvements run and the part is on.</summary>
     [JsonIgnore] public bool UsesDlssLightMotion => DlssLightMotion && UsesDlssImprovements;
-    /// <summary>A part of DLSS improvements: DCS's alpha effects (wing vapour cards, vapour and smoke particles, wingtip
-    /// contrails) write no motion, so DLSS moved them with the sky behind; the module gives the parts at least 25 % opaque
-    /// the motion of the aircraft they touch (the engine module's [DLSS] EdgeRepairParticles=25). Without Remove edge
-    /// trails too. Live. On by default.</summary>
-    [WrittenWhenChanged] public bool DlssEdgeRepairEffects { get; init; } = true;
+    /// <summary>A part of DLSS improvements: DCS's alpha effects write no motion, so DLSS moved them with the sky behind;
+    /// the module gives the effects attached to an aircraft (wing vapour, LERX vortices, vapour on the model), where at
+    /// least 25 % opaque, the motion of that aircraft (the engine module's [DLSS] EdgeRepairParticles=25). Smoke and
+    /// contrails left in the air keep DCS's own motion. Without the edge repair too. Live. Off by default (no A/B in
+    /// flight yet).</summary>
+    [WrittenWhenChanged] public bool DlssEdgeRepairEffects { get; init; }
     /// <summary>It runs: DLSS improvements run and the part is on.</summary>
     [JsonIgnore] public bool UsesDlssEdgeRepairEffects => DlssEdgeRepairEffects && UsesDlssImprovements;
-    /// <summary>A part of DLSS improvements: the cockpit's glass (canopy, windscreen, HUD combiner, rain on the canopy)
-    /// writes no motion, so DLSS moved the edges of its tint with the world outside and they lagged behind the head; the
-    /// module gives those edges the cockpit's motion (the engine module's [DLSS] EdgeRepairGlass=10). Without Remove edge
-    /// trails too. Live. On by default.</summary>
-    [WrittenWhenChanged] public bool DlssEdgeRepairGlass { get; init; } = true;
+    /// <summary>A part of DLSS improvements: the cockpit's glass (canopy, windscreen, HUD combiner) writes no motion, so
+    /// DLSS moved the edges of its tint with the world outside; the module gives those edges the cockpit's motion (the
+    /// engine module's [DLSS] EdgeRepairGlass=10). Meant to reduce trails at the canopy and HUD glass edges; not yet
+    /// verified in flight. Without the edge repair too. Live. Off by default.</summary>
+    [WrittenWhenChanged] public bool DlssEdgeRepairGlass { get; init; }
     /// <summary>It runs: DLSS improvements run and the part is on.</summary>
     [JsonIgnore] public bool UsesDlssEdgeRepairGlass => DlssEdgeRepairGlass && UsesDlssImprovements;
     /// <summary>A part of DLSS improvements runs (the [DLSS] section is written for it).</summary>
-    [JsonIgnore] public bool UsesAnyDlssImprovement => UsesDlssAutoExposure || UsesDlssEdgeRepair || UsesDlssLightMotion || UsesDlssEdgeRepairEffects || UsesDlssEdgeRepairGlass;
+    [JsonIgnore] public bool UsesAnyDlssImprovement => UsesDlssImprovements && DlssParts.All.Any(part => part.Get(this));
     public static IReadOnlyList<int> NeuralAreas { get; } = [100, 90, 80, 70, 50];
     /// <summary>Cheeky NrTransitionWidth for a central DLSS 5 area: the fade from DLSS 5 to the plain DLSS image spans
     /// half of this fraction of the focus view on each side (6%), independent of the area size.</summary>
@@ -949,6 +963,78 @@ public sealed record InventorySnapshot
     public bool? AutoexecHudAfterDlss { get; init; }
 }
 
+/// <summary>A part of DLSS improvements (<see cref="VrProfile.DlssImprovements"/>): everything the app knows about it in
+/// one place. <see cref="DlssParts.All"/> drives the engine module's [DLSS] lines (ConfigurationWriters), the live table
+/// (LiveSettings), the profile's JSON rule and migration (JsonData), Last flight (LastFlight, DiagnosticsRan) and the
+/// interface's Parts fold (sent to the page as window.dcsCatalog), so a new part is one entry here plus its profile
+/// property.</summary>
+/// <param name="Json">The profile property's JSON name (profile.json, the interface's field id).</param>
+/// <param name="Get">The part's own switch.</param>
+/// <param name="Set">The profile with the part's switch set.</param>
+/// <param name="PreviewDefault">Its default in the 0.7.4 preview builds (30ed7cc) that wrote a part only when it differed
+/// from that default: a profile with "dlssImprovements" and without this key had this value.</param>
+/// <param name="IniKey">The engine module's [DLSS] key.</param>
+/// <param name="IniOn">The value written while the part runs.</param>
+/// <param name="IniOff">The value written while DLSS improvements run and the part is off; null: not written (the
+/// module's default is off).</param>
+/// <param name="IniComment">The comment above the key, without "(live)".</param>
+/// <param name="Live">The module applies it in flight; false: DCS's next mission load (the DLSS creation flags).</param>
+/// <param name="Label">The interface's label: it names the trouble it removes.</param>
+/// <param name="Help">The interface's one-line help.</param>
+/// <param name="SummaryName">Its name in the module's "dlss repair: summary" line; null: none (auto exposure).</param>
+/// <param name="LogCounters">Its own work counters in that line (the engine module since f2fadf9: applied, lightinj,
+/// vapourdraws and vapourdepth, glassdraws): with one of them present, the part worked when any of them is above 0.</param>
+/// <param name="StateIsOwnWork">Without such a counter, the line's on/idle is the part's own work (edge trails: from
+/// "applied"; light motion: from the injection it drives). False: that state comes from the total injection count, which
+/// any injection part makes, so the part is reported as not confirmed instead of as worked.</param>
+public sealed record DlssPart(string Json, Func<VrProfile, bool> Get, Func<VrProfile, bool, VrProfile> Set, bool PreviewDefault,
+    string IniKey, string IniOn, string? IniOff, string IniComment, bool Live, string Label, string Help,
+    string? SummaryName, IReadOnlyList<string> LogCounters, bool StateIsOwnWork)
+{
+    /// <summary>Its value in a new profile.</summary>
+    public bool Default => Get(new VrProfile());
+}
+
+public static class DlssParts
+{
+    /// <summary>The parts in the order of the [DLSS] lines (the engine module's test fixtures pin it, native/dcsqvcull/test/app_ini).</summary>
+    public static IReadOnlyList<DlssPart> All { get; } =
+    [
+        new("dlssAutoExposure", p => p.DlssAutoExposure, (p, v) => p with { DlssAutoExposure = v }, false,
+            "ForceAutoExposure", "1", null, "DLSS works out the exposure itself", false,
+            "DLSS auto exposure", "DLSS sets the exposure itself instead of taking it from DCS. It can reduce trails behind canopy frames at dusk and at night.",
+            null, [], false),
+        new("dlssEdgeRepair", p => p.DlssEdgeRepair, (p, v) => p with { DlssEdgeRepair = v }, true,
+            "EdgeRepair", "1", null, "Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame", true,
+            "Canopy frame and aircraft trails", "Removes the trail of copies that canopy frames and aircraft leave behind when you turn your head.",
+            "edge trails", ["applied"], true),
+        // Written 0 while DLSS improvements run without it: the module's default follows EdgeRepair (an ini from before the key).
+        new("dlssLightMotion", p => p.DlssLightMotion, (p, v) => p with { DlssLightMotion = v }, true,
+            "EdgeRepairLightMotion", "1", "0", "Lights and afterburner flames take the motion of the aircraft they sit on", true,
+            "Light and afterburner trails", "Lights and afterburner flames move with the aircraft instead of leaving dots behind.",
+            "light motion", ["lightinj"], true),
+        new("dlssEdgeRepairEffects", p => p.DlssEdgeRepairEffects, (p, v) => p with { DlssEdgeRepairEffects = v }, true,
+            "EdgeRepairParticles", "25", null, "Wing vapour, smoke and contrails take the motion of the aircraft they touch", true,
+            "Vapour and smoke trails", "Wing vapour, LERX vortices and vapour on the aircraft move with it. Smoke and contrails left in the air keep DCS's own motion.",
+            "vapour and smoke", ["vapourdraws", "vapourdepth"], false),
+        new("dlssEdgeRepairGlass", p => p.DlssEdgeRepairGlass, (p, v) => p with { DlssEdgeRepairGlass = v }, true,
+            "EdgeRepairGlass", "10", null, "The edges of the cockpit glass move with the cockpit, not with the world outside", true,
+            "Cockpit glass trails", "Should reduce trails at the edges of the canopy and HUD glass when you turn your head. Not yet checked in flight.",
+            "cockpit glass", ["glassdraws"], false),
+    ];
+
+    /// <summary>The parts as the interface builds its Parts fold from them (window.dcsCatalog.dlssParts): those that work in
+    /// flight first, then the one applied at the next mission (auto exposure).</summary>
+    public static IEnumerable<object> Catalog => All.OrderBy(p => !p.Live).Select(p => new { json = p.Json, label = p.Label, help = p.Help, live = p.Live, @default = p.Default });
+}
+
+/// <summary>The tables the interface builds controls from before its first state arrives, as the script the app runs in
+/// the page before any of the page's own (WebHost): window.dcsCatalog = { dlssParts }.</summary>
+public static class PageCatalog
+{
+    public static string Script => "window.dcsCatalog=" + JsonSerializer.Serialize(new { dlssParts = DlssParts.Catalog }) + ";";
+}
+
 /// <summary>A profile setting written to the JSON only when it differs from a new profile's value (JsonData), so a
 /// profile that never changed a setting new since 0.7.0 is one 0.7.0 opens.</summary>
 [AttributeUsage(AttributeTargets.Property)]
@@ -978,42 +1064,58 @@ public static class JsonData
     {
         if (info.Type != typeof(VrProfile)) return;
         var defaults = new VrProfile();
+        var dlssBlock = DlssParts.All.Select(p => p.Json).Append(JsonNamingPolicy.CamelCase.ConvertName(nameof(VrProfile.DlssImprovements))).ToHashSet(StringComparer.Ordinal);
         foreach (var property in info.Properties)
             if (property.AttributeProvider is System.Reflection.PropertyInfo member && member.IsDefined(typeof(WrittenWhenChangedAttribute), false))
             {
                 var initial = member.GetValue(defaults);
-                property.ShouldSerialize = member.Name == nameof(VrProfile.DlssImprovements)
-                    ? (owner, value) => !Equals(value, initial) || DlssPartsChanged((VrProfile)owner)
+                property.ShouldSerialize = dlssBlock.Contains(JsonNamingPolicy.CamelCase.ConvertName(member.Name))
+                    ? (owner, value) => !Equals(value, initial) || DlssBlockWritten((VrProfile)owner)
                     : (_, value) => !Equals(value, initial);
             }
     }
 
-    /// <summary>The DLSS switches of the earlier 0.7.4 preview builds (JSON names): separate, off by default and written only
-    /// when on; Remove edge trails also moved the lights.</summary>
+    /// <summary>The DLSS switches of the first 0.7.4 preview builds (JSON names): separate, off by default and written only
+    /// when on; the edge repair also moved the lights.</summary>
     private static readonly string[] OldDlssKeys = ["dlssAutoExposure", "dlssEdgeRepair", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
-    /// <summary>A part of DLSS improvements differs from its default: "dlssImprovements" is then written too (false
-    /// included), so a profile without it is one saved before the switch existed.</summary>
-    private static bool DlssPartsChanged(VrProfile p)
+    /// <summary>DLSS improvements' switch or a part differs from its default: the switch and every part are then written
+    /// (false included). A profile without "dlssImprovements" is therefore at the defaults or from before the switch, and
+    /// one with it names every part, so a later change of a part's default never changes what a saved profile had.</summary>
+    private static bool DlssBlockWritten(VrProfile p)
     {
         var d = new VrProfile();
-        return p.DlssAutoExposure != d.DlssAutoExposure || p.DlssEdgeRepair != d.DlssEdgeRepair || p.DlssEdgeRepairEffects != d.DlssEdgeRepairEffects
-            || p.DlssEdgeRepairGlass != d.DlssEdgeRepairGlass || p.DlssLightMotion != d.DlssLightMotion;
+        return p.DlssImprovements != d.DlssImprovements || DlssParts.All.Any(part => part.Get(p) != part.Get(d));
     }
 
-    /// <summary>A profile saved before DLSS improvements (no "dlssImprovements" key; this version writes it whenever a part
-    /// differs from its default): its DLSS switches were separate and off by default, written only when on. With one of
-    /// them on, the master switch is on, the light motion follows Remove edge trails (its part before), and every part
-    /// keeps the value it had (a part not written was off). With none on, the profile keeps the new defaults (switch off,
-    /// parts on: turning it on gives the recommended set).</summary>
+    /// <summary>DLSS improvements as the pilot had them, from three generations of profile files.
+    /// <list type="bullet">
+    /// <item>With "dlssImprovements" (the 0.7.4 preview builds from 30ed7cc, and this version): a part that is not written
+    /// takes its <see cref="DlssPart.PreviewDefault"/>, the default of the builds that wrote a part only when it differed
+    /// from it. So a profile saved with the switch on and Vapour and smoke trails and Cockpit glass trails at their old
+    /// default keeps them on, although a new profile has them off. This version writes every part with the switch, so
+    /// nothing is missing then.</item>
+    /// <item>Without it, and with one of the separate switches of the first 0.7.4 preview builds on (off by default,
+    /// written only when on): the master switch is on, the light motion follows the edge repair (its part then), and every
+    /// part keeps the value it had (a part not written was off; vapour and glass ran only with the edge repair).</item>
+    /// <item>Without it and with none of those on: the new defaults. The switch was off (nothing of it ran), and turning it
+    /// on gives the recommended set (this also covers a preview profile at every default, whose off parts had other
+    /// defaults then).</item>
+    /// </list></summary>
     public static VrProfile MigrateDlssImprovements(VrProfile profile, JsonElement root)
     {
-        if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("dlssImprovements", out _)) return profile;
+        if (root.ValueKind != JsonValueKind.Object) return profile;
+        if (root.TryGetProperty("dlssImprovements", out _))
+        {
+            foreach (var part in DlssParts.All)
+                if (!root.TryGetProperty(part.Json, out _) && part.Get(profile) != part.PreviewDefault) profile = part.Set(profile, part.PreviewDefault);
+            return profile;
+        }
         bool On(string key) => root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
         if (!OldDlssKeys.Any(On)) return profile;
         return profile with
         {
             DlssImprovements = true, DlssAutoExposure = On("dlssAutoExposure"), DlssEdgeRepair = On("dlssEdgeRepair"), DlssLightMotion = On("dlssEdgeRepair"),
-            // Before, vapour and glass ran only with Remove edge trails: a part that ran nothing then stays off.
+            // Before, vapour and glass ran only with the edge repair: a part that ran nothing then stays off.
             DlssEdgeRepairEffects = On("dlssEdgeRepairEffects") && On("dlssEdgeRepair"), DlssEdgeRepairGlass = On("dlssEdgeRepairGlass") && On("dlssEdgeRepair"),
         };
     }

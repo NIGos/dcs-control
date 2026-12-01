@@ -784,16 +784,12 @@ function buildFields() {
   field(c,'peripheryDlssPreset','Periphery DLSS preset',['Uses another DLSS preset outside the focus area. E or F is lighter (about 0.3 ms) and can add shimmer; M leaves fewer trails and costs more.', 'Requires Quad Views, Engine Optimizations and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'select',[['Off','Off · default'],['E','E (recommended)'],['F','F'],['M','M · fewer trails, heavier']],p => !p.desktop && ((p.quadViews === 'QuadViewsFoveated' && p.engineOptimizations) || p.peripheryDlssPreset !== 'Off'));
   // DLSS improvements (VrProfile.UsesDlssImprovements): one switch; its parts in the fold below, each on its own (none
   // needs another), greyed out while the switch is off. Its value counts the parts on.
-  field(c,'dlssImprovements','DLSS improvements',['Cleaner DLSS when you move: fewer trails behind canopy frames, aircraft, lights and effects.', 'Requires Engine Optimizations and DLSS upscaling in DCS. Works in flight.'],'toggle',null,p => p.engineOptimizations || p.dlssImprovements);
+  field(c,'dlssImprovements','DLSS improvements',['Cleaner DLSS when you move: fewer trails behind canopy frames, aircraft and lights.', 'Requires Engine Optimizations and DLSS upscaling in DCS. Works in flight.'],'toggle',null,p => p.engineOptimizations || p.dlssImprovements);
   more = disclosure(c,'Parts','Turn each improvement on or off.',p => !usesDlssImprovements(p) ? 'Off' : `${DLSS_PARTS.filter(k => p[k]).length} of ${DLSS_PARTS.length} on`);
   more.id = 'dlssParts';
   toggles = toggleList(more);
-  // The engine module's [DLSS] EdgeRepair, EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass and ForceAutoExposure.
-  field(toggles,'dlssEdgeRepair','Remove edge trails','Removes the trail canopy frames and aircraft leave behind when the view turns.','toggle',null,usesDlssImprovements);
-  field(toggles,'dlssLightMotion','Light and afterburner trails','Lights and afterburner flames move with the aircraft instead of leaving dots behind.','toggle',null,usesDlssImprovements);
-  field(toggles,'dlssEdgeRepairEffects','Vapour and smoke trails','Wing vapour, smoke and contrails move with the aircraft instead of with the sky behind them.','toggle',null,usesDlssImprovements);
-  field(toggles,'dlssEdgeRepairGlass','Cockpit glass trails','The edges of the canopy and HUD glass, and rain on the canopy, move with the cockpit instead of with the world outside.','toggle',null,usesDlssImprovements);
-  field(toggles,'dlssAutoExposure','DLSS auto exposure',['DLSS sets the exposure itself instead of taking it from DCS. It can reduce trails behind canopy frames at dusk and at night.', 'Changes made in flight apply at the next mission.'],'toggle',null,usesDlssImprovements);
+  // One toggle per part of C#'s DlssParts.All (the engine module's [DLSS] keys), with its label and help from there.
+  DLSS_PART_LIST.forEach(x => field(toggles,x.json,x.label,x.live ? x.help : [x.help, 'Changes made in flight apply at the next mission.'],'toggle',null,usesDlssImprovements));
   // Hidden with Quad Views (updateControls): there DLSS 5 builds on DCS's own DLSS of the focus views.
   c = card('foveatedDlssControls','Foveated Super Resolution','Available with Quad Views off. Works with or without DLSS 5.');
   field(c,'foveatedDlss','Use Foveated Super Resolution',['Uses full-quality DLSS in the focus area and a lighter mode outside it.', 'Available in stereo with Quad Views off.'],'toggle',null,null,'',p => p.quadViews !== 'None');
@@ -853,16 +849,17 @@ function buildFields() {
   field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps HUD and helmet symbols sharper during fast motion.', 'Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
   field(c,'smoothCursor','Smooth mouse cursor','Interpolates cursor position in generated frames. Click positions are unchanged.','toggle',null,p => p.frameGen !== 'Off');
   // Generated-frame quality options (OFXR 0104), NVIDIA only, all off until flown: one fold, a toggle each, hidden
-  // with FidelityFX as the Optical flow fold is. Developer options only since 2026-11-30: with Remove edge trails the
-  // real frames are clean and these showed no visible difference live (VrProfile.ForPilots turns them off).
-  { const nvidia = p => p.frameGen === 'Nvidia', fidelityFg = p => p.frameGen === 'FidelityFx', ones = ['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand'];
-    more = disclosure(c,'<span class="tag">EXPERIMENTAL</span> Fine-tune','Reduces artifacts around your aircraft in external views. NVIDIA only. Off by default.',p => { const n = nvidia(p) ? ones.filter(k => p[k]).length : 0; return n ? n+' on' : 'All off'; }); more.dataset.hide = 'flow'; more.id = 'frameGenFineTune'; more.dataset.dev = '1';
+  // with FidelityFX as the Optical flow fold is. Hidden too while Canopy frame and aircraft trails runs (DLSS page), unless
+  // the profile has developerOptions: then the real frames are clean and these showed no visible difference in flight
+  // (2026-11-30; VrProfile.ForPilots turns them off then). The fold is gone when all its settings are (data-hide).
+  { const nvidia = p => p.frameGen === 'Nvidia', fineTuneHidden = p => p.frameGen === 'FidelityFx' || (!p.developerOptions && usesDlssPart(p,'dlssEdgeRepair')), ones = ['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand'];
+    more = disclosure(c,'<span class="tag">EXPERIMENTAL</span> Fine-tune','Reduces artifacts around your aircraft in external views. NVIDIA only. Off by default.',p => { const n = nvidia(p) ? ones.filter(k => p[k]).length : 0; return n ? n+' on' : 'All off'; }); more.dataset.hide = 'flow'; more.id = 'frameGenFineTune';
     toggles = toggleList(more);
-    field(toggles,'frameGenSkyOcclusion','Reduce aircraft trails against the sky',['Reduces ghosting behind aircraft against the sky, especially at night.', 'The HUD and smoke keep their usual blend.'],'toggle',null,nvidia,'',fidelityFg);
-    field(toggles,'frameGenCover','Keep distant aircraft whole',['Reduces ghosting on distant aircraft by extending motion across the whole aircraft.', 'Applies at the next DCS start.'],'toggle',null,nvidia,'',fidelityFg);
-    field(toggles,'frameGenHudGuard','Stabilize the HUD against the sky','Reduces smearing of HUD markings and dark aircraft against the sky.','toggle',null,nvidia,'',fidelityFg);
-    field(toggles,'frameGenEdgeChoice','Sharper moving edges','Reduces artifacts where objects with different motion meet.','toggle',null,nvidia,'',fidelityFg);
-    field(toggles,'frameGenMaskBand','Reduce artifacts at cockpit edges','Uses DCS motion data up to the cockpit frame.','toggle',null,nvidia,'',fidelityFg); }
+    field(toggles,'frameGenSkyOcclusion','Reduce aircraft trails against the sky',['Reduces ghosting behind aircraft against the sky, especially at night.', 'The HUD and smoke keep their usual blend.'],'toggle',null,nvidia,'',fineTuneHidden);
+    field(toggles,'frameGenCover','Keep distant aircraft whole',['Reduces ghosting on distant aircraft by extending motion across the whole aircraft.', 'Applies at the next DCS start.'],'toggle',null,nvidia,'',fineTuneHidden);
+    field(toggles,'frameGenHudGuard','Stabilize the HUD against the sky','Reduces smearing of HUD markings and dark aircraft against the sky.','toggle',null,nvidia,'',fineTuneHidden);
+    field(toggles,'frameGenEdgeChoice','Sharper moving edges','Reduces artifacts where objects with different motion meet.','toggle',null,nvidia,'',fineTuneHidden);
+    field(toggles,'frameGenMaskBand','Reduce artifacts at cockpit edges','Uses DCS motion data up to the cockpit frame.','toggle',null,nvidia,'',fineTuneHidden); }
   // NVIDIA Optical Flow only: gone with FidelityFX, greyed out while frame generation is off.
   const fidelity = p => p.frameGen === 'FidelityFx';
   more = disclosure(c,'Optical flow','Motion estimation for NVIDIA frame generation.',() => `${shown('nvidiaFlowScale')} · ${shown('flowPreset')}${profile.bidirectionalFlow ? ' · Both ways' : ''}`); more.dataset.hide = 'flow';
@@ -1399,15 +1396,13 @@ const usesHeadPosePublish = p => Boolean(usesBinauralAudio(p) && p.binauralLateH
  *  Optimizations. The pupil shift layer then hides the driver's forced preset from DLSS, so it is installed for it too. */
 const usesPeripheryDlssPreset = p => Boolean(['E','F','K','M'].includes(p.peripheryDlssPreset) && !p.desktop && p.quadViews === 'QuadViewsFoveated' && p.engineOptimizations);
 /** DLSS improvements run (VrProfile.UsesDlssImprovements): the switch, Engine Optimizations, in VR. Each part runs with its
- *  own switch on top and never needs another part (UsesDlssEdgeRepair, UsesDlssLightMotion, UsesDlssEdgeRepairEffects,
- *  UsesDlssEdgeRepairGlass, UsesDlssAutoExposure); DLSS_PARTS in the order of the card's fold. */
-const DLSS_PARTS = ['dlssEdgeRepair','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure'];
+ *  own switch on top and never needs another part (usesDlssPart: VrProfile.UsesDlssEdgeRepair and the other parts' Uses*).
+ *  The parts come from C# (DlssParts.All: field name, label, help, live, default), set as window.dcsCatalog before this
+ *  script runs; DLSS_PARTS is their field names in the order of the card's fold. */
+const DLSS_PART_LIST = (typeof window === 'undefined' ? null : window.dcsCatalog?.dlssParts) ?? [];
+const DLSS_PARTS = DLSS_PART_LIST.map(x => x.json);
 const usesDlssImprovements = p => Boolean(p.dlssImprovements && p.engineOptimizations && !p.desktop);
-const usesDlssAutoExposure = p => Boolean(p.dlssAutoExposure && usesDlssImprovements(p));
-const usesDlssEdgeRepair = p => Boolean(p.dlssEdgeRepair && usesDlssImprovements(p));
-const usesDlssLightMotion = p => Boolean(p.dlssLightMotion && usesDlssImprovements(p));
-const usesDlssEdgeRepairEffects = p => Boolean(p.dlssEdgeRepairEffects && usesDlssImprovements(p));
-const usesDlssEdgeRepairGlass = p => Boolean(p.dlssEdgeRepairGlass && usesDlssImprovements(p));
+const usesDlssPart = (p, part) => Boolean(p[part] && usesDlssImprovements(p));
 /** A part of DLSS improvements runs (VrProfile.UsesAnyDlssImprovement). */
 const usesAnyDlssImprovement = p => DLSS_PARTS.some(k => Boolean(p[k])) && usesDlssImprovements(p);
 // ---- Visual realism (VrProfile.UsesColorMode, UsesGazeDof, UsesGVision, UsesVisualRealism) ---------------------------
@@ -2006,7 +2001,8 @@ async function applyLive() {
       if (applied.some(p => LIVE_HITCH.has(p))) parts.push('Expect a short hitch.');
       // DCS sets up its DLSS once per mission: a DLSS preset or auto exposure written live is used from the next mission
       // start (the trail fixes apply at once). DLSS improvements switched with auto exposure on carry it too.
-      if (applied.some(p => p === 'peripheryDlssPreset' || p === 'focusDlssPreset' || p === 'dlssAutoExposure' || (p === 'dlssImprovements' && profile.dlssAutoExposure))) parts.push('DLSS presets and auto exposure change at the next mission start.');
+      { const nextMission = DLSS_PART_LIST.filter(x => !x.live).map(x => x.json);
+        if (applied.some(p => p === 'peripheryDlssPreset' || p === 'focusDlssPreset' || nextMission.includes(p) || (p === 'dlssImprovements' && nextMission.some(k => profile[k])))) parts.push('DLSS presets and auto exposure change at the next mission start.'); }
       // ChainFast / ShaderFast switched on in flight: the shaders DCS made before are found by their output over about three minutes of flight.
       if (applied.includes('engineFastShaderPaths') && profile.engineFastShaderPaths) parts.push('Faster terrain and shader paths reach their full gain within a few minutes of flight.');
       liveStatus = parts.join(' ') || (r.written.length ? 'Applied live.' : '');
@@ -2416,9 +2412,9 @@ const FEATURE_GUIDE = [
    cost:'E or F: a little more shimmer at the edge of view. M: more GPU time.',
    needs:'Quad Views, Engine Optimizations and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'dlss', name:'DLSS improvements', impact:'Calmer image', on:p => usesAnyDlssImprovement(p),
-   gives:'Cleaner DLSS when you move: no trail of copies behind canopy frames and aircraft, and lights, afterburners, wing vapour, smoke and the edges of the cockpit glass move with what they belong to.',
-   expect:'Cleaner edges, mostly at dusk and at night. Each part can be turned on or off in its fold. It works in flight; auto exposure applies at the next mission.',
-   cost:'About 0.2–0.3 ms of GPU time per frame on an RTX 5090.',
+   gives:'Cleaner DLSS when you move: no trail of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
+   expect:'Cleaner edges, mostly at dusk and at night. More parts (vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission.',
+   cost:'About 0.3 ms of GPU time per frame (measured on an earlier preview build, RTX 5090).',
    needs:'Engine Optimizations, VR and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'osd', name:'Headset panel', impact:'Status', vr:true, on:usesHeadsetPanel,
    gives:'A small panel in the headset: FPS and what each feature is doing right now.',

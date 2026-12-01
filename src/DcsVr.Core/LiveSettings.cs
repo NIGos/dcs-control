@@ -67,7 +67,7 @@ public static class LiveSettings
         // R122 per-view DLSS presets: the module takes another letter at its next tick, and DCS's next mission load creates
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
-        E("peripheryDlssPreset"), E("focusDlssPreset"), E("dlssImprovements"), E("dlssAutoExposure"), E("dlssEdgeRepair"), E("dlssLightMotion"), E("dlssEdgeRepairEffects"), E("dlssEdgeRepairGlass"),
+        E("peripheryDlssPreset"), E("focusDlssPreset"), E("dlssImprovements"), .. DlssParts.All.Select(part => E(part.Json)),
         V("colorMode"), V("panelGamut"), V("colorModeKey"),
         V("colorFixExposureEv"), V("colorFixNightEv"), V("colorFixSaturation"), V("colorFixWarmth"), V("colorFixAdaptBright"), V("colorFixAdaptDark"),
         V("colorEnhancedExposureEv"), V("colorEnhancedNightEv"), V("colorEnhancedSaturation"), V("colorEnhancedWarmth"), V("colorEnhancedAdaptBright"), V("colorEnhancedAdaptDark"),
@@ -117,7 +117,7 @@ public static class LiveSettings
     /// <summary>The DLSS card's settings, live only with an engine payload that reads them (<see cref="DlssFixesInstalled"/>):
     /// an earlier one ignores [DLSS] EdgeRepair* or runs the effects and glass only with EdgeRepair, so the page must say
     /// they wait for the next launch.</summary>
-    private static readonly HashSet<string> DlssFixFields = new(StringComparer.Ordinal) { "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass" };
+    private static readonly HashSet<string> DlssFixFields = new(DlssParts.All.Select(part => part.Json).Append("dlssImprovements"), StringComparer.Ordinal);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Reads)> DlssFixCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly byte[] DlssFixMarker = System.Text.Encoding.Unicode.GetBytes("EdgeRepairLightMotion");
     /// <summary>The engine payload the applied profile installed reads the DLSS card's keys: [DLSS] EdgeRepairLightMotion, the
@@ -278,7 +278,9 @@ public static class LiveSettings
     private static readonly HashSet<string> LayerGazeFields = new(StringComparer.Ordinal) { "pupilShift", "depthBoost", "gazeDof", "gVisionUseGaze" };
 
     // DcsQvCull.ini keys the module applies within a second (main/config_load.inc); a section ending in ".*" takes every key.
-    private static readonly HashSet<string> EngineKeys = new(StringComparer.OrdinalIgnoreCase)
+    // DLSS improvements' parts ([DLSS] EdgeRepair* and ForceAutoExposure, DlssParts.All) are added below: the module takes
+    // them within a second (ForceAutoExposure is a DLSS creation flag, so DCS uses it from the next mission load).
+    private static readonly HashSet<string> EngineKeys = WithDlssParts(new(StringComparer.OrdinalIgnoreCase)
     {
         "General.Beeps", "Timing.ShaderTimeCache", "Timing.TaskQueueClock", "Timing.CacheUs", "Hotkeys.Toggle",
         "Scene.PartitionBoost", "Scene.CostWeights", "D3D.SplitFilter", "Shadows.CascadeCache",
@@ -287,7 +289,7 @@ public static class LiveSettings
         "Texture.StreamDedupe", "Effects.SkipSameConstantBuffer", "Prefetch.Mode",
         "Color.Mode", "Color.PanelGamut", "Color.ModeKey", "ColorFix.*", "ColorEnhanced.*", "VrFx.*",
         "Perception.FixationDepth", "Perception.CockpitTrueIpd", "Perception.CockpitTrueIpdOwnship", "Perception.AltitudeExport",
-        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "DLSS.ForceAutoExposure", "DLSS.EdgeRepair", "DLSS.EdgeRepairLightMotion", "DLSS.EdgeRepairParticles", "DLSS.EdgeRepairGlass", "Dev.PayloadPath", "Dev.IniPath",
+        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "Dev.PayloadPath", "Dev.IniPath",
         // 0.7: water no-submit (hot reload), early shaders (worker tick). [Views] ThreeViews is parked: the app no longer writes it.
         "Water.SkipHiddenWater", "D3D.EarlyShaders",
         // [D3D] ChainFast / ShaderFast: re-applied by the worker every second (worker.inc). Off takes effect at once. On: kinds
@@ -298,7 +300,8 @@ public static class LiveSettings
         // 3D headphone audio (binaural_config.h: every key Live) and its in-flight key; only with an audio payload (audio).
         // [AudioTest] (the listening test, DcsVr.Cli audio-test): a live write that ends a test left on is live too.
         "Audio.*", "Hotkeys.AudioToggle", "AudioTest.*",
-    };
+    });
+    private static HashSet<string> WithDlssParts(HashSet<string> keys) { keys.UnionWith(DlssParts.All.Select(part => "DLSS." + part.IniKey)); return keys; }
     private static bool IsAudioKey(string key) => key.StartsWith("Audio.", StringComparison.OrdinalIgnoreCase) || key.StartsWith("AudioTest.", StringComparison.OrdinalIgnoreCase)
         || key.Equals("Hotkeys.AudioToggle", StringComparison.OrdinalIgnoreCase);
     // PupilShift.ini keys the layer re-reads (pupil_shift_layer.cpp:241-320). Not OpenXrEyeGaze, QuadViewsFixedFocus or [DlssPreset] (instance creation).

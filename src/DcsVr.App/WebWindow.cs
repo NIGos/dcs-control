@@ -61,7 +61,7 @@ internal sealed class WebWindow : Window
                     }
                     catch (Exception e) when (e is InvalidOperationException or COMException) { /* Closing or recreating the browser. */ }
                 });
-                WebHost.Configure(_view.CoreWebView2, _bridge);
+                await WebHost.ConfigureAsync(_view.CoreWebView2, _bridge);
                 _view.CoreWebView2.Navigate(WebHost.Address);
             }
             catch (Exception e)
@@ -117,8 +117,10 @@ internal static class WebHost
     public const string Address = "https://dcs-vr.example/index.html";
     /// <summary>The browser's command line (see WebWindow): no GPU compositing.</summary>
     public const string BrowserArguments = "--disable-gpu-compositing";
-    public static void Configure(CoreWebView2 core, WebBridge bridge)
+    public static async Task ConfigureAsync(CoreWebView2 core, WebBridge bridge)
     {
+        // The tables the page builds controls from before its first state arrives (PageCatalog: DLSS improvements' parts).
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(PageCatalog.Script);
         // .example avoids the mDNS lookup delay WebView2 documents for .local host names.
         core.SetVirtualHostNameToFolderMapping("dcs-vr.example", Path.Combine(AppContext.BaseDirectory, "ui"), CoreWebView2HostResourceAccessKind.DenyCors);
         core.Settings.AreDefaultContextMenusEnabled = false; core.Settings.AreDevToolsEnabled = false;
