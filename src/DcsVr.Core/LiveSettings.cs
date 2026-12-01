@@ -423,4 +423,6 @@ public enum LiveRecheckOutcome { Kept, Rewritten, Lost, Superseded }
 /// held back, a setting read at launch), counted against what is installed, not against profile.json.
 /// <paramref name="Written"/> the files written now; <paramref name="Rechecks"/> the writes to self-written files to read
 /// again shortly (<see cref="ControlService.RecheckLive"/>).</summary>
-public sealed record LiveApplyResult(IReadOnlyList<string> Applied, IReadOnlyList<string> Waiting, IReadOnlyList<string> Written, string Message, IReadOnlyList<LiveRecheck>? Rechecks = null);
+/// <summary><paramref name="Held"/>: the live settings of <paramref name="Waiting"/> held back only while the engine module
+/// runs Canopy frame and aircraft trails (the Fine-tune options): they apply live once it is off.</summary>
+public sealed record LiveApplyResult(IReadOnlyList<string> Applied, IReadOnlyList<string> Waiting, IReadOnlyList<string> Written, string Message, IReadOnlyList<LiveRecheck>? Rechecks = null, IReadOnlyList<string>? Held = null);

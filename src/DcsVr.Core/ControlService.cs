@@ -900,6 +900,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         }
         var inEffect = fromApplied.Union(fromEffect).Where(p => already.Contains(p) || fresh.Contains(p)).ToArray();
         var waiting = fromEffect.Where(p => !fresh.Contains(p)).Union(dormant).ToArray();
+        // Of those, the live ones apply as soon as the repair is off, not at the next launch.
+        var heldLive = dormant.Where(available.Contains).ToArray();
+        var atLaunch = waiting.Length - heldLive.Length;
         if (fresh.Count > 0 || updates.Count > 0)
         {
             var draftNode = JsonData.ProfileNode(draft);
@@ -908,10 +911,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         }
         var written = updates.Select(u => u.Path).ToArray();
         var message = (written.Length > 0 ? "Applied live: " + string.Join(" and ", written.Select(Path.GetFileName)) + " updated." : inEffect.Length > 0 ? "Already in effect." : "Nothing applied live.")
-            + (waiting.Length > 0 ? $" {waiting.Length} {(waiting.Length == 1 ? "setting waits" : "settings wait")} for the next launch." : "");
+            + (atLaunch > 0 ? $" {atLaunch} {(atLaunch == 1 ? "setting waits" : "settings wait")} for the next launch." : "")
+            + (heldLive.Length > 0 ? $" {heldLive.Length} {(heldLive.Length == 1 ? "setting applies" : "settings apply")} when Canopy frame and aircraft trails is off." : "");
         // Not a setting of the draft: a registered OpenXR layer turned on or off in Windows while DCS runs.
         if (RegisteredLayerChange(inventory) is { } layers) message += " " + layers;
-        return new(inEffect, waiting, written, message, rechecks);
+        return new(inEffect, waiting, written, message, rechecks, heldLive);
     }
 
     /// <summary>

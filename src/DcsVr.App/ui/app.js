@@ -1997,8 +1997,11 @@ async function applyLive() {
     try {
       const r = await request('liveApply', draft());
       liveBase = sent;
-      const applied = r.applied.filter(p => edited.includes(p)), waiting = r.waiting.filter(p => edited.includes(p));
-      const parts = [applied.length ? 'Applied live: '+liveNames(applied)+'.' : '', waiting.length ? 'Waits for the next launch: '+liveNames(waiting)+'.' : ''].filter(Boolean);
+      // Held: Fine-tune options held back while Canopy frame and aircraft trails runs; they apply live once it is off.
+      const held = (r.held || []).filter(p => edited.includes(p));
+      const applied = r.applied.filter(p => edited.includes(p)), waiting = r.waiting.filter(p => edited.includes(p) && !held.includes(p));
+      const parts = [applied.length ? 'Applied live: '+liveNames(applied)+'.' : '', waiting.length ? 'Waits for the next launch: '+liveNames(waiting)+'.' : '',
+        held.length ? 'Applies when Canopy frame and aircraft trails is off: '+liveNames(held)+'.' : ''].filter(Boolean);
       // DLSS 5 style and strength, and the NVIDIA flow's resolution and direction, rebuild their GPU work: a short hitch in
       // the headset is normal. The flow quality preset is not live (R148: OFXR's re-initialisation froze DCS for 6.8 s).
       if (applied.some(p => LIVE_HITCH.has(p))) parts.push('Expect a short hitch.');

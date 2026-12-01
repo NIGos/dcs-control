@@ -95,7 +95,7 @@ try
             var result = service.ApplyLive(p, inventory);
             // Cheeky saves its INI itself: read again in a moment (written once more if its save dropped a value).
             var rechecks = service.RecheckLiveAsync(result.Rechecks).GetAwaiter().GetResult();
-            Console.WriteLine(JsonData.Serialize(new { result.Applied, result.Waiting, result.Written, result.Message, Rechecks = rechecks.Select(o => o.ToString()).ToArray() }));
+            Console.WriteLine(JsonData.Serialize(new { result.Applied, result.Waiting, result.Held, result.Written, result.Message, Rechecks = rechecks.Select(o => o.ToString()).ToArray() }));
             break;
         }
         // The original files DCS Control changed and the applied profile ("current").
