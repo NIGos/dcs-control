@@ -268,6 +268,7 @@ void Warp() {
         changedPx += memcmp(&a[i], &out[i / 2], 8) != 0;
       }
       const auto ag8 = ReadTex(dev, c, ages[nx].t, 2), ti = ReadTex(dev, c, tiles.t, 1);
+      dlssgold::AddV("cost.warp", a), dlssgold::AddV("cost.warp", b), dlssgold::AddV("cost.warp", ag8), dlssgold::AddV("cost.warp", ti);
       std::vector<uint16_t> ag(ag8.size() / 2);
       if (!ag8.empty()) memcpy(ag.data(), ag8.data(), ag8.size());
       for (UINT ty = 0; ty < drep::TileCount(h); ++ty)
@@ -284,6 +285,7 @@ void Warp() {
     tD.Free(), tMv.Free(), tC.Free(), outA.Free(), outB.Free();
     cur = nx;
   }
+  dlssgold::Print("cost.");
   printf("  DLSS cost: WARP: %d tiles of %d marked for the repair, %d for the light clamp, %d output pixels changed, in-place vs copy %d differ\n",
          tilesOn, tilesAll, emitterTiles, changedPx, blendDiff);
   Check(ok, "DLSS cost: WARP textures made");

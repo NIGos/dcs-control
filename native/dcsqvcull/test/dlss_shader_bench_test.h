@@ -196,6 +196,7 @@ struct Result {
   std::vector<uint8_t> age;         // kW x kH: the age part (AGE_OF, the low byte of the R16_UINT texel); empty without a pass
   std::vector<uint8_t> emitterAge;  // the emitter age part (EMITTER_AGE_OF, the high byte)
 };
+const char* g_gold = nullptr;  // the golden hash RunAfter feeds (null: none)
 Result RunAfter(Feature& ft, const Frame& fr) {
   ft.Upload(fr);
   const uint64_t before = drep::g_applied.load();
@@ -203,6 +204,7 @@ Result RunAfter(Feature& ft, const Frame& fr) {
   Result r;
   r.applied = drep::g_applied.load() != before;
   const std::vector<float> o = ReadTex<float>(ft.out, kOW, kOH, 4);
+  if (g_gold) dlssgold::AddV(g_gold, o);
   for (int y = 0; y < kOH && !o.empty(); ++y)
     for (int x = 0; x < kOW; ++x) {
       const float* px = &o[(static_cast<size_t>(y) * kOW + x) * 4];
@@ -213,6 +215,7 @@ Result RunAfter(Feature& ft, const Frame& fr) {
     if (drep::ViewState* v = ft.Slot(); v && v->age[v->cur]) {
       // The packed age texel (DREP_SHARED): low byte the age, high byte the emitter age.
       const std::vector<uint16_t> packed = ReadTex<uint16_t>(v->age[v->cur], kW, kH, 1);
+      if (g_gold) dlssgold::AddV(g_gold, packed);
       r.age.resize(packed.size()), r.emitterAge.resize(packed.size());
       for (size_t i = 0; i < packed.size(); ++i)
         r.age[i] = static_cast<uint8_t>(packed[i] & 255u), r.emitterAge[i] = static_cast<uint8_t>(packed[i] >> 8);
@@ -274,6 +277,7 @@ int CountAge0(const std::vector<uint8_t>& age) {
 // A few frames on a throwaway feature: WARP turns the compute shaders into code at their first dispatch, which could
 // open a gap past the repair's 100 ms history test inside a measured run.
 void WarmUp() {
+  g_gold = nullptr;
   static int handle;
   Feature ft;
   if (!ft.Make(&handle)) return;
@@ -282,6 +286,7 @@ void WarmUp() {
 }
 
 void StaticJitter() {
+  g_gold = "bench.static";
   static int handle;
   Feature ft;
   if (!ft.Make(&handle)) {
@@ -305,6 +310,7 @@ void StaticJitter() {
 }
 
 void MovingBox() {
+  g_gold = "bench.movingbox";
   static int handle;
   Feature ft;
   if (!ft.Make(&handle)) {
@@ -422,6 +428,7 @@ void MovingBox() {
 }
 
 void SubPixelLine() {
+  g_gold = "bench.subpixel";
   static int handle;
   Feature ft;
   if (!ft.Make(&handle)) {
@@ -528,6 +535,7 @@ std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk
   D3D11Res* handedMv = ft.p.r["MotionVectors"];
   *handed = sv.set && handedMv != AsRes(ft.mv);
   if (*handed) res = ReadTex<float>(reinterpret_cast<ID3D11Resource*>(handedMv), kW, kH, 2);
+  dlssgold::AddV("bench.inject", res);
   drep::RestoreParams(&ft.p, sv);
   *restored = ft.p.r["MotionVectors"] == AsRes(ft.mv);
   lm = dmask::LightMask{};
@@ -758,6 +766,7 @@ void ReplayGlassOverVapour() {
     std::vector<uint8_t> gm;
     if (fd::g_pmTex[0]) pm = ReadTex<uint32_t>(fd::g_pmTex[0], kW, kH, 1);
     if (fd::g_gmTex[0]) gm = ReadTex<uint8_t>(fd::g_gmTex[0], kW, kH, 1);
+    dlssgold::AddV("bench.replay", pm), dlssgold::AddV("bench.replay", gm);
     auto texel = [&](int x, int y, float* tx, float* ty, float* z) {
       const uint32_t b = pm[static_cast<size_t>(y) * kW + x];
       *tx = SmallFloatValue(b & 2047u, 6), *ty = SmallFloatValue((b >> 11) & 2047u, 6);
@@ -804,6 +813,7 @@ void ReplayGlassOverVapour() {
 // while the mask is expected, also in the missed frame (its emitter age 1); never over the glazing; everywhere when
 // ungated.
 void EmitterGate() {
+  g_gold = "bench.emittergate";
   static int handle;
   Feature ft;
   Masks mk;
@@ -893,6 +903,14 @@ void Run() {
   } else {
     SavedGlobals saved;
     RepairDefaults();
+    {
+      const std::vector<uint8_t>* blobs[] = {&drep::g_ageBlob, &drep::g_blendBlob, &drep::g_blendInBlob, &drep::g_injBlob,
+                                             &drep::g_toneBlob, &drep::g_toneInBlob, &drep::g_blendToneBlob,
+                                             &drep::g_blendToneInBlob, &dmask::g_lmPsBlob, &dmask::g_fxDepthPsBlob};
+      const char* names[] = {"age", "blend", "blendIn", "inject", "tone", "toneIn", "blendTone", "blendToneIn", "lmPs", "fxDepthPs"};
+      for (int i = 0; i < 10; ++i) dlssgold::AddV(std::string("blob.") + names[i], *blobs[i]);
+      dlssgold::Print("blob.");
+    }
     WarmUp();
     StaticJitter();
     MovingBox();
@@ -900,6 +918,8 @@ void Run() {
     Injection();
     ReplayGlassOverVapour();
     EmitterGate();
+    g_gold = nullptr;
+    dlssgold::Print("bench.");
     Check(!drep::g_dead.load() && !drep::g_injDead.load(), "DLSS bench: no pass stopped itself during the bench");
   }
   Rel(g_rig.c), Rel(g_rig.dev);

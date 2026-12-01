@@ -523,6 +523,7 @@ std::vector<float> Run(Rig& r, const Scene& sc, uint32_t reach = drep::InjectRea
     for (UINT y = 0; y < kH; ++y) memcpy(&o[y * kW * 2], static_cast<const uint8_t*>(m.pData) + y * m.RowPitch, kW * 8);
     r.ctx->Unmap(r.rb, 0);
   }
+  dlssgold::AddV("parts.injwarp", o);
   return o;
 }
 bool Is(const std::vector<float>& o, UINT x, UINT y, float mx, float my) {
@@ -682,6 +683,7 @@ void Run() {
   ReachCheck();
   MaskFreshCheck();
   InjectWarp();
+  dlssgold::Print("parts.");
 }
 
 }  // namespace dlsspartstest

@@ -332,6 +332,11 @@ void ToneWarp() {
                tonedOut[pw.frame][pw.i * 4], tonedOut[pw.frame][pw.i * 4 + 1], tonedOut[pw.frame][pw.i * 4 + 2], ToneCurve(wv[0]),
                ToneCurve(wv[1]), ToneCurve(wv[2]));
     }
+    const std::string g = copy ? "tone.copy" : "tone.inplace";
+    for (const auto& o : plainOut) dlssgold::AddV(g + ".plain", o);
+    for (const auto& o : tonedOut) dlssgold::AddV(g + ".toned", o);
+    for (const auto& o : offOut) dlssgold::AddV(g + ".keyoff", o);
+    dlssgold::Print("tone.");
     const bool same = plainOut == offOut;
     printf("  DLSS 5 transfer%s: %d repaired pixels (plain run, %d blends); toned run: %d blends, %llu toned, error vs the toned "
            "world max %.2f %% (%.2f %% 2 px or more behind the box) mean %.2f %%; plain run's error there %.1f %% mean; outside the trail: plain darkened %d pixels "
