@@ -62,6 +62,11 @@ pwsh -File tools\release-matrix\run-matrix.ps1 -DryRun -Cli <package>\files\DcsV
 pwsh -File tools\release-matrix\run-matrix.ps1 -Cli <package>\files\DcsVr.Cli.exe -Label 0.7.0 -Baseline <previous>\results.json
 # a subset, for example after a failed scene
 pwsh -File tools\release-matrix\run-matrix.ps1 -Cli ... -Scenes stock-sparse,stock-dense
+# dark room: fly with the capture layer's simulated head when the headset does not track but its display is awake
+pwsh -File tools\release-matrix\run-matrix.ps1 -Cli ... -SimHeadWhenUntracked
+# the matrix process died (its finally never ran): put back what the run folder says it changed, nothing flown
+pwsh -File tools\release-matrix\run-matrix.ps1 -RestoreOnly <main checkout>\artifacts\release-matrix\runs\<run> -DryRun   # the plan only
+pwsh -File tools\release-matrix\run-matrix.ps1 -RestoreOnly <main checkout>\artifacts\release-matrix\runs\<run>
 # the gate on its own
 pwsh -File tools\release-matrix\compare-matrix.ps1 -Baseline <old>\results.json -Current <new>\results.json
 ```
@@ -81,6 +86,13 @@ Where things are: a parameter, else an environment variable, else a default reso
 | `-QuietLock` | `DCSC_QUIET_LOCK` | `<main checkout>\artifacts\.lane\quiet.lock` |
 | `-Payload` | `DCSC_MATRIX_PAYLOAD` | the payload the package installs (pass a build to test one) |
 
+Switches:
+
+| Switch | What it does |
+|---|---|
+| `-SimHeadWhenUntracked` | Opt-in, for a dark room. When the headset is not tracked 300 s after power-on but the Pimax display is awake (the last `m_screen_state` line of the newest `pvr_srv_log_*.txt`, written since power-on, says `1`), steps.log notes "test rig will supply the head pose" and every scene passes `simHead = 'mode=fixed;x=0;y=0'`, `simHeadBase = 'frozen'` to the rig runner (the capture layer's simulated head). `results.json` records `headPose: "simulated"` (else `"tracked"`), `headPoseNote` and `simHead` per scene; REPORT.md says so at the top. Display asleep or no such line: the run stops as without the switch. |
+| `-RestoreOnly <run folder>` | The restore steps of `finally`, from the run folder's records, without flying (for a matrix process that died mid-run). See below. With `-DryRun` it prints the plan and changes nothing. |
+
 The missions are not in the repository: 4.4 + 6.8 MB of binaries, and one comes from the peer repository.
 `matrix.json` names each one by file name and sha256. Copy them into the mission folder. The dry run refuses a
 mission whose hash differs.
@@ -97,18 +109,25 @@ changed).
    app, the state, the ATMOSX-managed files, options.lua, `Saved Games\DCS\Config` and the Scripts tree (logs aside).
    It also records the ATMOSX hashes and a copy of options.lua.
 3. It switches Pimax on (service, elevated; PimaxClient minimised), sets the screen-saver key to 0 and waits up to
-   300 s for tracking (`slam warning flags: 0`). Without tracking there are no flights. The headset is never rebooted.
+   300 s for tracking (`slam warning flags: 0`). Without tracking there are no flights, unless `-SimHeadWhenUntracked`
+   is given and the display is awake (then the head pose is simulated, see above). The headset is never rebooted.
 4. It applies the user's profile once with the CLI under test and reads the engine ini and payload that this
    installs (read only), as the developer base.
 5. It flies the ATMOSX scenes first, then turns ATMOSX off once, from the mod's own backup. This is hash-checked and
    sets visibRange from ATMOSXUltra to Extreme, as in the live rounds. Then it flies the stock scenes. Each scene is
    one call of `tools\rig\run-scenario.ps1` with `-NoLock -KeepPimax -StopOnFailure`: a test copy of the applied
    profile, the capture layer with simulated gaze fixed at 0,0, rig autostart (no click, key or focus), FLY confirmed
-   by dcs.log, the suite, DCS closed, the stock profile restored. **A failed or crashed flight stops all flying:** that
-   covers a new `dcs.*.crash`, DCS gone, a suite that does not end within 1200 s, FLY not confirmed, or DCS killed at
-   close.
+   by dcs.log, the suite, DCS closed, the flight's logs copied, the stock profile restored. The runner copies
+   DcsQvCull.log, the module's `report_*` / `bench_*` / csv files and dcs.log into the flight folder whatever the
+   outcome, before the stock restore removes the module folder (only read there). **A failed or crashed flight stops
+   all flying:** that covers a new `dcs.*.crash`, DCS gone, a suite that does not end within 1200 s, FLY not confirmed,
+   or DCS killed at close.
 6. In `finally`, each step runs on its own: ATMOSX back and checked against the record, the screen-saver key 180
-   (read back), the user's profile re-applied (if it was applied before; otherwise restore), the user files compared
+   (read back), the user's profile re-applied (if it was applied before; otherwise restore) **with the CLI of the
+   version that had applied it** (the baseline's `current.appVersion` as found, matched against each CLI's `help`
+   line: the installed app's `%LOCALAPPDATA%\Programs\DcsControl\files\DcsVr.Cli.exe` first, then the package under
+   test). Without a CLI of that version it re-applies with the package under test, as before, and REPORT.md gets a
+   BY HAND line: Saved Games then has the tested version's engine module, so open DCS Control and press Apply. Then the user files compared
    with the start, state hashes compared (expected differences such as `originals\`, `boost\`, shader cache and DCS's
    own InstantActionGeneratorParams.lua / steam_authdata.bin are marked; anything else is UNEXPECTED), Pimax off
    (service procedure, StartType stays Automatic), the lock removed.
@@ -116,6 +135,26 @@ changed).
    (compare-matrix against `-Baseline`, or the cost rule alone). `scripts/upload-release.ps1` reads `results.json`
    and the gate's verdict (`GATE.json`, or `GATE.md` of an older run) and uploads a version only when its newest run that
    is not partial passed and flew the package's own `DcsVr.Core.dll` (`coreSha256`).
+
+The run keeps `run-record.json` in its folder, updated as it changes things (lock text, CLI under test, app state and
+the version that had applied the profile, ATMOSX off, screen-saver key set, simulated head, finished).
+
+## When the matrix process dies (`-RestoreOnly`)
+
+If the matrix process is killed or crashes, its `finally` never runs: ATMOSX can stay off, the screen-saver key at 0,
+the test profile applied and `quiet.lock` held. `-RestoreOnly <run folder>` does those steps from the folder:
+
+- It reads `run-record.json`, or, for runs made before it existed, steps.log (lock text, "screen-saver key now"),
+  `rig-state\draft.json` and `state-backup\DcsControl\originals\baseline.json` (app state, applied by).
+- It refuses (exit 2, nothing changed) when the run's own restore already ran, when that run's process is still alive,
+  when DCS is running or when the records are incomplete.
+- ATMOSX: the managed files and options.lua are compared with `atmosx-before.txt`. When they differ, `atmosx-mod` and
+  `options-saved.lua` are copied back and checked again. Without saved copies, it writes a BY HAND line.
+- Screen-saver key 180, if the run had set it. This needs pi_server running; otherwise it writes a BY HAND line.
+- The user's profile re-applied (or restored) with the CLI of the version that had applied it, as in `finally`.
+- The user files compared with `rig-state`. The quiet lock removed only if its first line is that run's lock text.
+- Pimax is left as it is. The restore lines go to the run's steps.log and, if there is one, to `results.json`
+  (`run.restoreOnly`, and the run is marked partial).
 
 It never writes by hand under `Saved Games\DCS\Scripts` (the app installs the module, and the developer files are in
 the run folder). It leaves Export.lua as found and changes no Windows, driver, NVIDIA or Pimax Play settings apart
@@ -164,9 +203,11 @@ matrix version, so the earlier baselines no longer compare.
 - `matrix.json`: the matrix (scenes, missions with sha256, suite keys, parts, metrics, gate).
 - `run-matrix.ps1`: the entry point (checks, dry run, live run, restore, results, report, gate).
 - `compare-matrix.ps1`: the gate.
-- `matrix-lib.ps1`: the shared code (statistics, report parsing, scene results, gate rules).
+- `matrix-lib.ps1`: the shared code (statistics, report parsing, scene results, gate rules, scene scenarios, the
+  restore CLI choice, the `-RestoreOnly` plan).
 - `tests/test-matrix.ps1`: the offline tests (`pwsh -File tools\release-matrix\tests\test-matrix.ps1`; synthetic
-  inputs, no DCS).
+  inputs, no DCS): also the restore CLI choice, the scenes' simHead fields, the display-awake check, the ATMOSX
+  restore decision and the `-RestoreOnly` plan from old and new run folders.
 - `baselines/`: stored results to compare with.
 - `tools/rig/run-scenario.ps1` (shared with the rig): `-Cli`, `-NoLock`, `-StopOnFailure`, a mission per arm, the
   actions `suite`, `waitsuite` and `devini`, the module's report and CSV files copied into the flight folder, and

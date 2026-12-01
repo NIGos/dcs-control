@@ -244,3 +244,91 @@ function Compare-MatrixResults($Baseline, $Current, $Gate) {
   }
   $found.ToArray()   # one finding per pipeline object (callers wrap the call in @())
 }
+
+# ---- scenes, head pose, the restore (run-matrix.ps1) ----------------------------------------------------------------
+# The head program the capture layer plays when the headset is not tracked (-SimHeadWhenUntracked): straight ahead,
+# frozen base (the dark-room recipe of the rig runner's "simulated head").
+$Script:MatrixSimHead = 'mode=fixed;x=0;y=0'; $Script:MatrixSimHeadBase = 'frozen'
+
+# The rig runner's scenario of one matrix scene: the suite at FLY+suiteAt, then waitsuite; the arm flies a developer ini
+# and payload; $SimHead adds the simulated head (simHead / simHeadBase, read by the runner's New-RigCopy).
+function New-SceneScenario($M, $S, [string]$Mission, [string]$DevIni, [string]$DevPay, [bool]$SimHead) {
+  $sch = @([ordered]@{ at = [double]$S.suiteAt; do = 'suite' }, [ordered]@{ at = [double]$S.suiteAt + 1; do = 'waitsuite'; seconds = [int]$M.suite.waitSeconds })
+  $side = 'no input, no focus; rig autostart; simulated gaze; the app''s StartSuite; engine developer mode with a developer ini and payload in the run folder (test copy of the profile only)'
+  $sc = [ordered]@{ name = "rm_$($S.id -replace '-', '_')"; status = 'ready'; measures = "release matrix v$($M.version), scene $($S.id): the engine test suite with one A/B per part"
+    mission = $Mission; seconds = [double]$S.suiteAt + 5; windowAtOrigin = $false; simGaze = [string]$M.simGaze }
+  if ($SimHead) { $sc.simHead = $Script:MatrixSimHead; $sc.simHeadBase = $Script:MatrixSimHeadBase; $side += '; SIMULATED HEAD (the headset was not tracked: the capture layer supplies the head pose)' }
+  $sc.arms = @([ordered]@{ name = 'suite'; options = @([bool]$M.foveatedFrameGen); seconds = [double]$S.suiteAt + 5; schedule = $sch
+      profileOverrides = [ordered]@{ freeVram = $false; developerOptions = $true; engineDevMode = $true; engineDevIniPath = $DevIni; engineDevPayloadPath = $DevPay } })
+  $sc.profileOverrides = [ordered]@{}; $sc.ofxr = [ordered]@{}; $sc.diagnostics = [ordered]@{}; $sc.quadviews = [ordered]@{}; $sc.schedule = @(); $sc.verdict = [ordered]@{ crops = @() }
+  $sc.sideEffects = @($side)
+  $sc
+}
+
+# The Pimax display state in a pvr_srv_log text: the LAST "m_screen_state: N" line (1 = display awake, so the frames reach
+# the headset even when it is not tracked). $null when the log has no such line.
+function Get-PimaxScreenState([string]$LogText) {
+  $l = @(($LogText -split "`r?`n") | Where-Object { $_ -match 'm_screen_state:\s*\d+' }) | Select-Object -Last 1
+  if (-not $l) { return $null }
+  $n = [int]([regex]::Match($l, 'm_screen_state:\s*(\d+)').Groups[1].Value)
+  [pscustomobject]@{ State = $n; Awake = ($n -eq 1); Line = $l.Trim() }
+}
+
+# The CLI to re-apply the user's profile with: the first candidate whose version (the first line of its 'help',
+# "DCS Control <version>") is the version that had applied the profile ($AppliedBy, the app baseline's
+# current.appVersion). $Candidates: objects with Path and Version. $null when $AppliedBy is unknown or nothing matches.
+function Select-RestoreCli($Candidates, [string]$AppliedBy) {
+  if (-not $AppliedBy -or -not $AppliedBy.Trim()) { return $null }
+  $rx = '(^|\s)' + [regex]::Escape($AppliedBy.Trim()) + '$'
+  foreach ($c in @($Candidates)) { if ($c -and $c.Path -and $c.Version -and ([string]$c.Version).Trim() -match $rx) { return $c } }
+  $null
+}
+
+# A "key<TAB>hash" record (atmosx-before.txt, state-before.txt) as an ordered table.
+function Read-HashRecord([string]$Path) {
+  $o = [ordered]@{}
+  if (-not (Test-Path -LiteralPath $Path)) { return $o }
+  foreach ($l in [IO.File]::ReadAllLines($Path)) { $i = $l.IndexOf("`t"); if ($i -gt 0) { $o[$l.Substring(0, $i)] = $l.Substring($i + 1) } }
+  $o
+}
+
+# What the ATMOSX restore has to do: 'none' (nothing recorded = ATMOSX was not installed, or the files are as recorded),
+# 'restore' (some differ and the run folder holds the saved mod files), 'by-hand' (they differ and nothing is saved).
+function Get-AtmosxRestoreAction($Record, $Now, [bool]$Saved) {
+  if (-not $Record -or -not $Record.Count) { return [pscustomobject]@{ Action = 'none'; Different = @(); Why = 'no ATMOSX record: it was not installed at the start' } }
+  $diff = @($Record.Keys | Where-Object { -not $Now -or -not $Now.Contains($_) -or $Now[$_] -ne $Record[$_] })
+  if (-not $diff.Count) { return [pscustomobject]@{ Action = 'none'; Different = @(); Why = 'ATMOSX files and options.lua are as recorded' } }
+  if ($Saved) { return [pscustomobject]@{ Action = 'restore'; Different = $diff; Why = "$($diff.Count) path(s) differ from the record" } }
+  [pscustomobject]@{ Action = 'by-hand'; Different = $diff; Why = "$($diff.Count) path(s) differ from the record and the run folder has no atmosx-mod / options-saved.lua" }
+}
+
+# -RestoreOnly: what a run folder says about the run (no live state read here). From run-record.json when the run wrote
+# one, else from the files every run wrote (steps.log, rig-state\draft.json, state-backup\...\originals\baseline.json,
+# atmosx-before.txt, atmosx-mod, options-saved.lua): runs made before run-record.json existed can be restored too.
+function Get-RestoreOnlyPlan([string]$RunDir) {
+  $p = [ordered]@{ runDir = $RunDir; problems = [Collections.Generic.List[string]]::new(); fromRecord = $false; finished = $false; lockText = $null; runPid = $null
+    quietLock = $null; draftPath = $null; appState = $null; appliedBy = $null; profileId = $null; cli = $null; cliVersion = $null
+    atmosxRecorded = $false; atmosxSaved = $false; atmosxTurnedOff = $false; saverSet = $false; simHead = $false }
+  if (-not (Test-Path -LiteralPath $RunDir -PathType Container)) { $p.problems.Add("run folder not found: $RunDir"); return [pscustomobject]$p }
+  $recPath = Join-Path $RunDir 'run-record.json'; $stepsPath = Join-Path $RunDir 'steps.log'
+  $rec = if (Test-Path -LiteralPath $recPath) { try { Get-Content -LiteralPath $recPath -Raw | ConvertFrom-Json } catch { $p.problems.Add("run-record.json unreadable: $_"); $null } } else { $null }
+  $steps = if (Test-Path -LiteralPath $stepsPath) { [IO.File]::ReadAllText($stepsPath) } else { '' }
+  if (-not $rec -and -not $steps) { $p.problems.Add("not a release matrix run folder (no run-record.json, no steps.log): $RunDir"); return [pscustomobject]$p }
+  $p.fromRecord = [bool]$rec
+  $lt = [regex]::Match($steps, '(?m)quiet lock taken: (.+?)\r?$')
+  $p.lockText = if ($rec -and $rec.lockText) { [string]$rec.lockText } elseif ($lt.Success) { $lt.Groups[1].Value } else { $null }
+  if ($p.lockText -match '\bpid (\d+)\b') { $p.runPid = [int]$Matches[1] }
+  $p.finished = if ($rec -and $null -ne $rec.finished) { [bool]$rec.finished } else { $steps -match '(?m) (restore|BY HAND): ' }
+  $d = Join-Path $RunDir 'rig-state\draft.json'; if (Test-Path -LiteralPath $d) { $p.draftPath = $d } else { $p.problems.Add('rig-state\draft.json missing: the user''s profile at the start is not known') }
+  $bl = Join-Path $RunDir 'state-backup\DcsControl\originals\baseline.json'
+  if (Test-Path -LiteralPath $bl) { try { $b = Get-Content -LiteralPath $bl -Raw | ConvertFrom-Json; $p.appState = [string]$b.state; if ($b.current) { $p.appliedBy = [string]$b.current.appVersion; $p.profileId = [string]$b.current.profileId } } catch { } }
+  if ($rec) { foreach ($k in 'appState', 'appliedBy', 'profileId', 'cli', 'cliVersion', 'quietLock') { if ($rec.$k) { $p[$k] = [string]$rec.$k } } }
+  if (-not $p.cliVersion) { $cv = [regex]::Match($steps, '(?m)user profile applied with (.+?) to read'); if ($cv.Success) { $p.cliVersion = $cv.Groups[1].Value } }
+  if (-not $p.appState) { $p.problems.Add('the app''s state at the start is not recorded (no run-record.json, no state-backup baseline.json)') }
+  $p.atmosxRecorded = Test-Path -LiteralPath (Join-Path $RunDir 'atmosx-before.txt')
+  $p.atmosxSaved = (Test-Path -LiteralPath (Join-Path $RunDir 'atmosx-mod') -PathType Container) -and (Test-Path -LiteralPath (Join-Path $RunDir 'options-saved.lua'))
+  $p.atmosxTurnedOff = if ($rec -and $null -ne $rec.atmosxOff) { [bool]$rec.atmosxOff } else { Test-Path -LiteralPath (Join-Path $RunDir 'atmosx-mod') -PathType Container }
+  $p.saverSet = if ($rec -and $null -ne $rec.saverSet) { [bool]$rec.saverSet } else { $steps -match '(?m)screen-saver key now:' }
+  $p.simHead = if ($rec -and $null -ne $rec.simHead) { [bool]$rec.simHead } else { $steps -match '(?m)test rig will supply the head pose' }
+  [pscustomobject]$p
+}

@@ -6,6 +6,15 @@
 #
 #   pwsh -File tools\release-matrix\run-matrix.ps1 -DryRun [-Cli <package>\files\DcsVr.Cli.exe]     checks only, nothing started
 #   pwsh -File tools\release-matrix\run-matrix.ps1 -Cli <package>\files\DcsVr.Cli.exe -Label 0.7.0 [-Baseline <results.json>]
+#   pwsh -File tools\release-matrix\run-matrix.ps1 -RestoreOnly <run folder> [-DryRun]     puts back what a run that died left
+#
+# -SimHeadWhenUntracked: when the headset is not tracked 300 s after power-on (dark room) but the Pimax display is awake
+# (m_screen_state: 1 in the newest pvr_srv_log), every scene flies with the capture layer's simulated head (simHead
+# 'mode=fixed;x=0;y=0', base frozen) instead of stopping; results.json records headPose 'simulated'.
+# -RestoreOnly <run folder>: the restore steps of `finally` from the run folder's records, without flying (the matrix
+# process died, its `finally` never ran): ATMOSX from atmosx-mod + options-saved.lua (checked against atmosx-before.txt),
+# screen-saver key 180 (needs pi_server), the user's profile re-applied with the CLI of the version that had applied
+# it, the quiet lock removed only if its text is that run's. -DryRun with it prints the plan only.
 #
 # Run it from a normal PowerShell 7 window at normal priority (DCS inherits the priority; the Claude sandbox redirects
 # %LOCALAPPDATA% and the CLI refuses to run there). README.md has the details. Where things are: parameter, else
@@ -21,7 +30,8 @@
 #   -QuietLock      DCSC_QUIET_LOCK       default <main checkout>\artifacts\.lane\quiet.lock
 #   -Payload        DCSC_MATRIX_PAYLOAD   a DcsQvCullPayload.dll to fly instead of the one the package installs (a build to test)
 # The machine is changed only as the live rounds did it, and put back in `finally`: the app's profile (applied with the
-# CLI, a test COPY of it flown, the user's profile re-applied), ATMOSX (off for the stock scenes from the mod's own
+# CLI, a test COPY of it flown, the user's profile re-applied with the CLI of the version that had applied it: the
+# installed app's when its version matches, else BY HAND), ATMOSX (off for the stock scenes from the mod's own
 # backup, back and hash-verified), the Pimax screen-saver key (0 during the run, 180 after), Pimax on then off (service
 # procedure). Never: files written by hand under Saved Games\DCS\Scripts, Export.lua, Windows / driver / NVIDIA / Pimax
 # Play settings, DCS graphics options (ATMOSX's own visibRange value aside), input or focus to DCS, a headset reboot.
@@ -31,7 +41,7 @@ param([string]$Matrix, [string[]]$Scenes, [string]$Label, [string]$Baseline, [sw
   [string]$Cli = $env:DCSC_CLI, [string]$OutDir = $env:DCSC_MATRIX_OUT, [string]$MissionDir = $env:DCSC_MATRIX_MISSIONS,
   [string]$TapDir = $env:DCSC_RIG_TAP_DIR, [string]$SavedGamesDcs = $env:DCSC_SAVED_GAMES_DCS, [string]$AtmosxBackup = $env:DCSC_ATMOSX_BACKUP,
   [string]$PimaxCtl = $env:DCSC_PIMAX_CTL, [string]$PimaxClient = $env:DCSC_PIMAX_CLIENT, [string]$QuietLock = $env:DCSC_QUIET_LOCK,
-  [string]$Payload = $env:DCSC_MATRIX_PAYLOAD)
+  [string]$Payload = $env:DCSC_MATRIX_PAYLOAD, [switch]$SimHeadWhenUntracked, [string]$RestoreOnly)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'matrix-lib.ps1')
 if ($Scenes) { $Scenes = @($Scenes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
@@ -43,6 +53,10 @@ $Main = Get-MainCheckout $Tool
 $Runner = Join-Path $Top 'tools\rig\run-scenario.ps1'
 if (-not $Matrix) { $Matrix = Join-Path $Tool 'matrix.json' }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
+if ($RestoreOnly) {
+  if (-not (Test-Path -LiteralPath $RestoreOnly -PathType Container)) { Write-Host "restore only: run folder not found: $RestoreOnly"; exit 2 }
+  $OutDir = $RestoreOnly      # the notes go into that run's steps.log
+}
 if (-not $OutDir) { $OutDir = Join-Path $Main "artifacts\release-matrix\runs\$stamp$(if ($DryRun) { '-dry' })" }
 $OutDir = [IO.Path]::GetFullPath($OutDir)
 if (-not $MissionDir) { $MissionDir = Join-Path $Main 'artifacts\release-matrix\missions' }
@@ -144,13 +158,25 @@ function Start-PimaxTracked {
   while (-not (Get-Process pi_server -ErrorAction SilentlyContinue)) { if (((Get-Date) - $t0).TotalSeconds -gt 180) { throw 'pi_server did not start within 180 s' }; Start-Sleep 3 }
   Start-Sleep 10
   $Script:SaverFound = Get-SaverKey; Note "screen-saver key as found: $Script:SaverFound"
-  & $PimaxCtl set runtime_screen_off_timeout_second 0 2>&1 | Out-Null; $Script:SaverSet = $true; Note "screen-saver key now: $(Get-SaverKey)"
+  & $PimaxCtl set runtime_screen_off_timeout_second 0 2>&1 | Out-Null; $Script:SaverSet = $true; $Script:RunRecord.saverSet = $true; Save-RunRecord; Note "screen-saver key now: $(Get-SaverKey)"
   while (((Get-Date) - $t0).TotalSeconds -lt 300) {
     $s = Get-SlamLine
     if ($s -and $s.File.LastWriteTime -gt $t0 -and $s.Line -match 'flags: 0\s*$') { Note "TRACKED: $($s.Line.Trim())"; return }
     Start-Sleep 3
   }
-  throw "headset not tracked within 300 s of power-on (last: $((Get-SlamLine).Line)); light on, headset on its stand facing the room?"
+  # dark room (-SimHeadWhenUntracked): the display is awake, so the frames reach the headset; the capture layer then
+  # supplies the head pose to everything above it (the rig runner's simulated head)
+  if ($SimHeadWhenUntracked) {
+    $lf = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Pimax\runtime\pvr_srv_log_*.txt') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $ss = if ($lf -and $lf.LastWriteTime -gt $t0) { Get-PimaxScreenState (Read-Shared $lf.FullName) } else { $null }
+    if ($ss -and $ss.Awake) {
+      $Script:SimHead = $true; $Script:RunRecord.simHead = $true; Save-RunRecord
+      Note "headset not tracked within 300 s, Pimax display awake ($($ss.Line)): test rig will supply the head pose (every scene: simHead '$Script:MatrixSimHead', base $Script:MatrixSimHeadBase)"
+      return
+    }
+    Note "headset not tracked and the Pimax display is not awake ($(if ($ss) { $ss.Line } elseif ($lf) { 'no m_screen_state line written since power-on' } else { 'no pvr_srv_log' })): no simulated head"
+  }
+  throw "headset not tracked within 300 s of power-on (last: $((Get-SlamLine).Line)); light on, headset on its stand facing the room?$(if (-not $SimHeadWhenUntracked) { ' (-SimHeadWhenUntracked flies with a simulated head when the display is awake)' })"
 }
 function Stop-Pimax {
   Invoke-Elevated @'
@@ -159,6 +185,111 @@ Get-Process PiPlayService,PiPlatformService_64,pi_server,pi_overlay,pi_vst,Pimax
 '@ 'pimax-off'
   Start-Sleep 5
   "Pimax off: service $((Get-Service PiServiceLauncher).Status) $((Get-Service PiServiceLauncher).StartType); left: '$((Get-Process PiPlayService,PiPlatformService_64,pi_server,pi_overlay,pi_vst,PimaxClient -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ' ')'"
+}
+function Set-SaverBack($Rs, $Manual) {
+  try {
+    if (Get-Process pi_server -ErrorAction SilentlyContinue) {
+      & $PimaxCtl set runtime_screen_off_timeout_second 180 2>&1 | Out-Null; $v = Get-SaverKey; $Rs.Add("screen-saver key: $v (as found $(if ($null -ne $Script:SaverFound) { $Script:SaverFound } else { 'not recorded' }))")
+      if ($v -ne '180') { $Manual.Add('Pimax screen-saver key is not 180: set it in Pimax Play') }
+    } else { $Manual.Add('Pimax screen-saver key NOT restored (pi_server not running): set 180 in Pimax Play, or start PimaxClient and run -RestoreOnly again') }
+  } catch { $Manual.Add("Pimax screen-saver key NOT restored: $_") }
+}
+
+# ---- what a run records for -RestoreOnly (run-record.json in the run folder, updated as the run changes things) ------
+$Script:RunRecord = [ordered]@{ schema = 1; tool = 'tools\release-matrix\run-matrix.ps1'; started = $null; lockText = $null; quietLock = $null; cli = $null; cliVersion = $null
+  appState = $null; appliedBy = $null; profileId = $null; atmosxOff = $false; saverSet = $false; simHead = $false; finished = $false; restoredBy = $null }
+function Save-RunRecord { if (-not $RestoreOnly -and -not $DryRun) { Write-Utf8 (Join-Path $OutDir 'run-record.json') ($Script:RunRecord | ConvertTo-Json -Depth 4) } }
+
+# ---- the user's profile back: re-applied with the CLI of the version that had applied it -----------------------------
+function Get-CliVersionOf([string]$Path) { if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }; try { [string](& $Path help 2>&1 | Select-Object -First 1) } catch { $null } }
+# The installed app's CLI first (the version the user runs), then the others given (the package under test); each once.
+function Get-RestoreCliCandidates([string[]]$Extra) {
+  $seen = @{}
+  @(foreach ($x in @((Join-Path $env:LOCALAPPDATA 'Programs\DcsControl\files\DcsVr.Cli.exe')) + @($Extra)) {
+      if (-not $x) { continue }; $f = [IO.Path]::GetFullPath($x); if ($seen.ContainsKey($f.ToLowerInvariant())) { continue }; $seen[$f.ToLowerInvariant()] = $true
+      [pscustomobject]@{ Path = $f; Version = (Get-CliVersionOf $f) } })
+}
+# $AppState / $AppliedBy: the app's state and the version that had applied the profile, as found at the start;
+# $Fallback: the CLI used when no CLI of that version exists (the package under test: the old behaviour, BY HAND line).
+function Restore-UserProfile($Draft, [string]$AppState, [string]$AppliedBy, [string]$Fallback, [string]$ProfilePath, $Rs, $Manual) {
+  $t1 = Get-Date; while ((Get-Process DcsVr.Cli -ErrorAction SilentlyContinue) -and ((Get-Date) - $t1).TotalSeconds -lt 90) { Start-Sleep 2 }
+  $cands = Get-RestoreCliCandidates @($Fallback)
+  $pick = Select-RestoreCli $cands $AppliedBy
+  $use = if ($pick) { $pick.Path } else { [IO.Path]::GetFullPath($Fallback) }; $useVer = if ($pick) { $pick.Version } else { Get-CliVersionOf $use }
+  $seen = ($cands | ForEach-Object { "$($_.Path) [$(if ($_.Version) { $_.Version } else { 'no answer' })]" }) -join '; '
+  try {
+    if ($AppState -eq 'applied') {
+      Write-Utf8 $ProfilePath ($Draft.profile | ConvertTo-Json -Depth 10)
+      $null = & $use apply --profile $ProfilePath --dcs $Draft.dcs --options $Draft.options 2>&1 | Out-String; $c = $LASTEXITCODE
+      $now = try { & $use status 2>&1 | Out-String | ConvertFrom-Json } catch { $null }
+      $Rs.Add("user profile re-applied with $useVer ($use, exit $c)$(if ($pick) { ", the version that had applied it" }); app state now $($now.state)$(if ($now.current.appVersion) { " by $($now.current.appVersion)" })")
+      if ($c -ne 0) { $Manual.Add("the user profile was not re-applied (exit $c): open DCS Control and Apply") }
+      elseif (-not $pick) { $Manual.Add("no CLI of the version that had applied the profile ($(if ($AppliedBy) { "'$AppliedBy'" } else { 'not recorded' })) among $seen`: re-applied with $useVer instead, so Saved Games now has that version's engine module. Open DCS Control$(if ($AppliedBy) { " $AppliedBy" }) and press Apply") }
+    } else {
+      $null = & $use restore 2>&1 | Out-String; $c = $LASTEXITCODE
+      $Rs.Add("app state was '$AppState' before: restore with $useVer (exit $c), now $((try { & $use status 2>&1 | Out-String | ConvertFrom-Json } catch { $null }).state)")
+      if ($c -ne 0) { $Manual.Add("restore failed (exit $c): open DCS Control and use Restore") }
+    }
+  } catch { $Rs.Add("profile restore FAILED: $_"); $Manual.Add('open DCS Control: Apply your profile (or Restore)') }
+}
+
+# ---- -RestoreOnly: the restore of `finally` from a run folder's records, nothing flown ---------------------------------
+if ($RestoreOnly) {
+  $pl = Get-RestoreOnlyPlan $OutDir
+  $rs = [Collections.Generic.List[string]]::new(); $manual = [Collections.Generic.List[string]]::new()
+  Write-Host "restore only: $OutDir ($(if ($pl.fromRecord) { 'run-record.json' } else { 'no run-record.json: read from the run''s files' }))"
+  Write-Host "  app at the start: $($pl.appState)$(if ($pl.profileId) { " $($pl.profileId)" })$(if ($pl.appliedBy) { " by $($pl.appliedBy)" }); package under test $(if ($pl.cliVersion) { $pl.cliVersion } else { 'not recorded' })"
+  Write-Host "  ATMOSX recorded $($pl.atmosxRecorded), turned off $($pl.atmosxTurnedOff), saved copies $($pl.atmosxSaved); screen-saver key set by the run $($pl.saverSet); simulated head $($pl.simHead)"
+  Write-Host "  quiet lock of the run: $(if ($pl.lockText) { $pl.lockText } else { 'not recorded' })"
+  $why = $null
+  if ($pl.problems.Count) { $why = $pl.problems -join '; ' }
+  elseif ($pl.finished) { $why = 'the run''s own restore already ran (its restore lines are in steps.log): what is left is in its BY HAND lines' }
+  elseif ($pl.runPid -and ((Get-CimInstance Win32_Process -Filter "ProcessId=$($pl.runPid)" -ErrorAction SilentlyContinue).CommandLine -match 'run-matrix')) { $why = "the run (pid $($pl.runPid)) is still running: its own finally restores; stop it first" }
+  elseif (Get-Process DCS -ErrorAction SilentlyContinue) { $why = 'DCS is running: close it, then run -RestoreOnly again' }
+  if ($why) { Write-Host "restore only: NOT done: $why"; if (-not $DryRun) { Note "restore only: NOT done: $why" }; exit 2 }
+  $draft = Get-Content -LiteralPath $pl.draftPath -Raw | ConvertFrom-Json; $dcsRoot = Split-Path (Split-Path $draft.dcs)
+  $atx = Get-AtmosxFiles; $atxAct = $null
+  if ($pl.atmosxRecorded) {
+    if (-not $atx) { $atxAct = [pscustomobject]@{ Action = 'by-hand'; Different = @(); Why = "no atmosx_managed_files.json in $AtmosxBackup" } }
+    else { $atxAct = Get-AtmosxRestoreAction (Read-HashRecord (Join-Path $OutDir 'atmosx-before.txt')) (Get-AtmosxSnapshot $atx $dcsRoot $draft.options) $pl.atmosxSaved }
+  } else { $atxAct = Get-AtmosxRestoreAction $null $null $false }
+  $fallback = if ($pl.cli -and (Test-Path -LiteralPath $pl.cli)) { $pl.cli } else { $Cli }
+  $pick = Select-RestoreCli (Get-RestoreCliCandidates @($fallback)) $pl.appliedBy
+  $ql = if ($pl.quietLock) { $pl.quietLock } else { $QuietLock }
+  $lockNow = if (Test-Path -LiteralPath $ql) { [string](Get-Content -LiteralPath $ql -TotalCount 1) } else { $null }
+  Write-Host "  plan: ATMOSX $($atxAct.Action) ($($atxAct.Why)); screen-saver key $(if ($pl.saverSet) { "180 (pi_server running: $([bool](Get-Process pi_server -ErrorAction SilentlyContinue)))" } else { 'not touched by the run' })"
+  Write-Host "  plan: profile $(if ($pl.appState -eq 'applied') { 're-apply' } else { 'restore' }) with $(if ($pick) { "$($pick.Version) ($($pick.Path))" } else { "the package under test ($fallback): no CLI of '$($pl.appliedBy)' found, BY HAND" })"
+  Write-Host "  plan: quiet lock $(if (-not $lockNow) { 'already free' } elseif ($lockNow -eq $pl.lockText) { 'is this run''s: removed' } else { "held by another ('$lockNow'): left" })"
+  if ($DryRun) { Write-Host 'restore only, dry run: nothing changed'; exit 0 }
+  Note "==== restore only (-RestoreOnly), nothing flown; run folder records: $(if ($pl.fromRecord) { 'run-record.json' } else { 'steps.log, rig-state, state-backup' })"
+  switch ($atxAct.Action) {
+    'none' { $rs.Add("ATMOSX: $($atxAct.Why)") }
+    'restore' {
+      try {
+        $r = Set-AtmosxOn $atx $dcsRoot $draft.options $OutDir (Read-HashRecord (Join-Path $OutDir 'atmosx-before.txt'))
+        $rs.Add("ATMOSX back: $($r.Compared) paths compared with the record, $($r.Different.Count) different $($r.Different -join ', ')")
+        if ($r.Different.Count) { $manual.Add("ATMOSX: $($r.Different.Count) path(s) differ from the record (saved copies in $OutDir\atmosx-mod)") }
+      } catch { $rs.Add("ATMOSX restore FAILED: $_"); $manual.Add("ATMOSX: restore by hand from $OutDir\atmosx-mod and options-saved.lua") }
+    }
+    default { $manual.Add("ATMOSX: $($atxAct.Why): reinstall ATMOSX or copy its files back by hand ($(@($atxAct.Different | Select-Object -First 6) -join ', '))") }
+  }
+  if ($pl.saverSet) { Set-SaverBack $rs $manual } else { $rs.Add('screen-saver key: not changed by the run') }
+  Restore-UserProfile $draft $pl.appState $pl.appliedBy $fallback (Join-Path $OutDir 'user-profile.json') $rs $manual
+  $rigState = Join-Path $OutDir 'rig-state'
+  foreach ($n in $StateFiles) { if ((Sha (Join-Path $State $n)) -ne (Sha (Join-Path $rigState $n))) { $rs.Add("user file ${n}: DIFFERENT from the copy taken at the start (copy in $rigState)"); $manual.Add("user file $n changed during the run") } }
+  if (-not $lockNow) { $rs.Add('quiet lock: already free') }
+  elseif ($pl.lockText -and $lockNow -eq $pl.lockText) { Remove-Item -LiteralPath $ql -Force -Confirm:$false; $rs.Add('quiet lock removed (it was this run''s)') }
+  else { $rs.Add("quiet lock left: it is not this run's ('$lockNow')") }
+  $rs.Add("Pimax left as it is (service $((Get-Service PiServiceLauncher -ErrorAction SilentlyContinue).Status), PimaxClient running $([bool](Get-Process PimaxClient -ErrorAction SilentlyContinue))): close it when the headset is not needed")
+  foreach ($x in $rs) { Note "restore: $x" }; foreach ($x in $manual) { Note "BY HAND: $x" }
+  $rp = Join-Path $OutDir 'run-record.json'
+  if (Test-Path -LiteralPath $rp) { $rr = Get-Content -LiteralPath $rp -Raw | ConvertFrom-Json; $rr.finished = $true; $rr.restoredBy = 'restore-only'; Write-Utf8 $rp ($rr | ConvertTo-Json -Depth 4) }
+  $rj = Join-Path $OutDir 'results.json'
+  if (Test-Path -LiteralPath $rj) {
+    try { $r = Get-Content -LiteralPath $rj -Raw | ConvertFrom-Json; $r.run | Add-Member -NotePropertyName restoreOnly -NotePropertyValue ([ordered]@{ at = (Get-Date).ToString('s'); restore = @($rs); byHand = @($manual) }) -Force; $r.partial = $true; if (-not $r.partialWhy) { $r.partialWhy = 'the run died; restored afterwards with -RestoreOnly' }; Write-Utf8 $rj ($r | ConvertTo-Json -Depth 12) } catch { Note "results.json not updated: $_" }
+  }
+  Note "restore only done: $($rs.Count) step(s), $($manual.Count) BY HAND"
+  exit $(if ($manual.Count) { 1 } else { 0 })
 }
 
 # ---- the matrix and the plan --------------------------------------------------------------------------------------
@@ -237,17 +368,13 @@ $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessN
 $checks.Add("quiet machine now: $(if ($busy) { 'NO, running: ' + ($busy -join ' ') } else { 'yes' }); quiet lock $(if (Test-Path -LiteralPath $QuietLock) { 'HELD: ' + (Get-Content -LiteralPath $QuietLock -TotalCount 1) } else { 'free' }) ($QuietLock)")
 $free = (Get-PSDrive -Name $OutDir.Substring(0, 1)).Free; if ($free -lt 6GB) { $problems.Add("less than 6 GB free on the output drive ($([int]($free / 1GB)) GB)") }
 if ($Baseline -and -not (Test-Path -LiteralPath $Baseline)) { $problems.Add("baseline not found: $Baseline") }
+$checks.Add("head pose: $(if ($SimHeadWhenUntracked) { "tracked, else simulated by the capture layer ('$Script:MatrixSimHead', base $Script:MatrixSimHeadBase) when the display is awake (-SimHeadWhenUntracked)" } else { 'tracked headset required (no -SimHeadWhenUntracked)' })")
+$Script:SimHead = $false
 
 # per-scene scenario files for the rig runner, and the runner's own dry run on each
 function New-SceneFiles($S, [string]$Dir, [string]$DevIni, [string]$DevPay) {
   New-Item -ItemType Directory -Force $Dir | Out-Null
-  $sch = @([ordered]@{ at = [double]$S.suiteAt; do = 'suite' }, [ordered]@{ at = [double]$S.suiteAt + 1; do = 'waitsuite'; seconds = [int]$M.suite.waitSeconds })
-  $sc = [ordered]@{ name = "rm_$($S.id -replace '-', '_')"; status = 'ready'; measures = "release matrix v$($M.version), scene $($S.id): the engine test suite with one A/B per part"
-    mission = $missionPath[[string]$S.mission]; seconds = [double]$S.suiteAt + 5; windowAtOrigin = $false; simGaze = [string]$M.simGaze
-    arms = @([ordered]@{ name = 'suite'; options = @([bool]$M.foveatedFrameGen); seconds = [double]$S.suiteAt + 5; schedule = $sch
-        profileOverrides = [ordered]@{ freeVram = $false; developerOptions = $true; engineDevMode = $true; engineDevIniPath = $DevIni; engineDevPayloadPath = $DevPay } })
-    profileOverrides = [ordered]@{}; ofxr = [ordered]@{}; diagnostics = [ordered]@{}; quadviews = [ordered]@{}; schedule = @(); verdict = [ordered]@{ crops = @() }
-    sideEffects = @('no input, no focus; rig autostart; simulated gaze; the app''s StartSuite; engine developer mode with a developer ini and payload in the run folder (test copy of the profile only)') }
+  $sc = New-SceneScenario $M $S $missionPath[[string]$S.mission] $DevIni $DevPay ([bool]$Script:SimHead)
   $p = Join-Path $Dir 'scenario.json'; Write-Utf8 $p ($sc | ConvertTo-Json -Depth 8); $p
 }
 function Get-RunnerArgs([string]$ScPath, [string]$Runs, [string]$RigState) {
@@ -279,9 +406,9 @@ if ($problems.Count) { $problems | ForEach-Object { Write-Host "PROBLEM $_" }; W
 # ---- live run -----------------------------------------------------------------------------------------------------
 $res = [ordered]@{ schema = 1; matrix = $M.name; matrixVersion = $M.version; label = $(if ($Label) { $Label } else { $cliVersion }); created = (Get-Date).ToString('s'); partial = $false; partialWhy = $null
   package = [ordered]@{ cliVersion = $cliVersion; coreSha256 = (Sha (Join-Path (Split-Path $Cli) 'DcsVr.Core.dll')); payloadSha256 = $null; payloadFrom = $(if ($Payload) { 'given (-Payload)' } else { 'installed by the package' }); iniSha256 = $null }
-  profileId = $draft.profile.id; profileSha256 = $null; dcsVersion = $null; gate = $M.gate; scenes = [Collections.Generic.List[object]]::new(); run = [ordered]@{} }
+  profileId = $draft.profile.id; profileSha256 = $null; dcsVersion = $null; headPose = $null; gate = $M.gate; scenes = [Collections.Generic.List[object]]::new(); run = [ordered]@{} }
 $lockMine = $false; $lockText = "release matrix (tools\release-matrix\run-matrix.ps1, pid $PID), started $(Get-Date -Format HH:mm), expected $totalMin minutes"
-$Script:SaverSet = $false; $Script:SaverFound = $null; $atxOff = $false; $atxRecord = $null; $before = $null; $stBefore = $null; $stop = $null; $gateRc = $null
+$Script:SaverSet = $false; $Script:SaverFound = $null; $appliedBy = $null; $atxOff = $false; $atxRecord = $null; $before = $null; $stBefore = $null; $stop = $null; $gateRc = $null
 $saveResults = { Write-Utf8 (Join-Path $OutDir 'results.json') ($res | ConvertTo-Json -Depth 12) }
 # 1. a quiet machine, then the lock (never another session's: wait while it exists; create it only when absent)
 $t0 = Get-Date
@@ -296,6 +423,7 @@ while ($true) {
   Write-Host "waiting for a quiet machine (busy: $($busy -join ' '); lock: $(if ($held) { Get-Content -LiteralPath $QuietLock -TotalCount 1 } else { 'free' }))"; Start-Sleep 30
 }
 Note "quiet machine after $([int]((Get-Date) - $t0).TotalSeconds) s; quiet lock taken: $lockText"
+$Script:RunRecord.started = (Get-Date).ToString('s'); $Script:RunRecord.lockText = $lockText; $Script:RunRecord.quietLock = $QuietLock; $Script:RunRecord.cli = $Cli; $Script:RunRecord.cliVersion = $cliVersion; Save-RunRecord
 try {
   # 2. record the state as found
   robocopy $State (Join-Path $OutDir 'state-backup\DcsControl') /MIR /COPY:DAT /DCOPY:T /R:1 /W:1 /XF app.log /XD webview /NFL /NDL /NJH /NJS /NP | Out-Null; Note "state backup (robocopy exit $LASTEXITCODE)"
@@ -303,14 +431,21 @@ try {
   $draft = Get-Content -LiteralPath (Join-Path $rigState 'draft.json') -Raw | ConvertFrom-Json
   $before = Get-MachineState $dcsRoot $draft.options $atx; $before.GetEnumerator() | ForEach-Object { "$($_.Key)`t$($_.Value)" } | Set-Content (Join-Path $OutDir 'state-before.txt')
   $stBefore = Cli-Status
-  $res.run.asFound = [ordered]@{ appState = $stBefore.state; profileId = $stBefore.profileId; pimaxClient = [bool](Get-Process PimaxClient -ErrorAction SilentlyContinue); pimaxService = "$((Get-Service PiServiceLauncher).Status)"; atmosx = $(if ($atxState) { $atxState.Installed } else { $false }) }
-  Note "as found: app $($stBefore.state) $($stBefore.profileId); Pimax service $($res.run.asFound.pimaxService), client $($res.run.asFound.pimaxClient); ATMOSX $($res.run.asFound.atmosx); $($before.Count) state entries recorded"
+  # the version that had applied the profile (the restore re-applies with that version's CLI): the status' journal, else
+  # the baseline in the state backup just taken
+  $appliedBy = [string]$stBefore.current.appVersion
+  if (-not $appliedBy) { $bl = Join-Path $OutDir 'state-backup\DcsControl\originals\baseline.json'; if (Test-Path -LiteralPath $bl) { try { $appliedBy = [string](Get-Content -LiteralPath $bl -Raw | ConvertFrom-Json).current.appVersion } catch { } } }
+  $Script:RunRecord.appState = $stBefore.state; $Script:RunRecord.appliedBy = $appliedBy; $Script:RunRecord.profileId = $stBefore.profileId; Save-RunRecord
+  $res.run.asFound = [ordered]@{ appState = $stBefore.state; profileId = $stBefore.profileId; appliedBy = $appliedBy; pimaxClient = [bool](Get-Process PimaxClient -ErrorAction SilentlyContinue); pimaxService = "$((Get-Service PiServiceLauncher).Status)"; atmosx = $(if ($atxState) { $atxState.Installed } else { $false }) }
+  Note "as found: app $($stBefore.state) $($stBefore.profileId)$(if ($appliedBy) { " (applied by $appliedBy)" }); Pimax service $($res.run.asFound.pimaxService), client $($res.run.asFound.pimaxClient); ATMOSX $($res.run.asFound.atmosx); $($before.Count) state entries recorded"
   if ($atx -and $atxState.Installed) {
     $atxRecord = Get-AtmosxSnapshot $atx $dcsRoot $draft.options; $atxRecord.GetEnumerator() | ForEach-Object { "$($_.Key)`t$($_.Value)" } | Set-Content (Join-Path $OutDir 'atmosx-before.txt')
     Copy-Item -LiteralPath $draft.options (Join-Path $OutDir 'options-saved.lua') -Force; Note "ATMOSX recorded: $($atxRecord.Count) paths"
   }
   # 3. Pimax on, screen-saver key 0, wait until tracked
   Start-PimaxTracked
+  $res.headPose = if ($Script:SimHead) { 'simulated' } else { 'tracked' }
+  if ($Script:SimHead) { $res.headPoseNote = "headset not tracked (dark room), display awake: every scene flew the capture layer's simulated head '$Script:MatrixSimHead', base $Script:MatrixSimHeadBase (-SimHeadWhenUntracked)" }
   # 4. the developer files: what the package installs for the user's profile (+ the suite keys per scene)
   $pf = Join-Path $OutDir 'user-profile.json'; Write-Utf8 $pf ($draft.profile | ConvertTo-Json -Depth 10)
   $ao = & $Cli apply --profile $pf --dcs $draft.dcs --options $draft.options 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "apply of the user profile failed: $($ao.Trim())" }
@@ -323,10 +458,10 @@ try {
   Note "engine files: ini sha256 $($res.package.iniSha256); payload sha256 $($res.package.payloadSha256) ($($res.package.payloadFrom))"
   # 5. the scenes
   foreach ($s in $plan) {
-    $sr = [ordered]@{ id = $s.id; atmosx = [bool]$s.atmosx; mission = [string]$M.missions.([string]$s.mission).file; missionSha256 = Sha $missionPath[[string]$s.mission]; suiteAt = $s.suiteAt; status = 'not flown'; why = $null; fpsCap = $null; runDir = $null; parts = $null; suiteEnded = $null; skipped = @() }
+    $sr = [ordered]@{ id = $s.id; atmosx = [bool]$s.atmosx; mission = [string]$M.missions.([string]$s.mission).file; missionSha256 = Sha $missionPath[[string]$s.mission]; suiteAt = $s.suiteAt; simHead = [bool]$Script:SimHead; status = 'not flown'; why = $null; fpsCap = $null; runDir = $null; parts = $null; suiteEnded = $null; skipped = @() }
     $res.scenes.Add($sr)
     if ($stop) { $sr.why = "not flown: $stop"; continue }
-    if (-not $s.atmosx -and $atx -and $atxState.Installed -and -not $atxOff) { $atxOff = $true; Note (Set-AtmosxOff $atx $dcsRoot $draft.options $OutDir) }
+    if (-not $s.atmosx -and $atx -and $atxState.Installed -and -not $atxOff) { $atxOff = $true; $Script:RunRecord.atmosxOff = $true; Save-RunRecord; Note (Set-AtmosxOff $atx $dcsRoot $draft.options $OutDir) }
     $d = Join-Path $OutDir "scenes\$($s.id)"; $dev = Join-Path $d 'dev'; New-Item -ItemType Directory -Force $dev | Out-Null
     $t = $baseIni
     foreach ($sec in $ini.PSObject.Properties) { foreach ($k in $sec.Value.PSObject.Properties) { $t = Set-IniText $t $sec.Name $k.Name ([string]$k.Value) } }
@@ -375,24 +510,11 @@ finally {
       if ($r.Different.Count) { $manual.Add("ATMOSX: $($r.Different.Count) path(s) differ from the record (saved copies in $OutDir\atmosx-mod)") }
     } catch { $rs.Add("ATMOSX restore FAILED: $_"); $manual.Add("ATMOSX: restore by hand from $OutDir\atmosx-mod and options-saved.lua") }
   } elseif ($atxOff) { $manual.Add("ATMOSX is OFF: copy $OutDir\atmosx-mod back over the DCS folder and options-saved.lua over options.lua") }
-  if ($Script:SaverSet) {
-    try {
-      if (Get-Process pi_server -ErrorAction SilentlyContinue) {
-        & $PimaxCtl set runtime_screen_off_timeout_second 180 2>&1 | Out-Null; $v = Get-SaverKey; $rs.Add("screen-saver key: $v (as found $($Script:SaverFound))")
-        if ($v -ne '180') { $manual.Add('Pimax screen-saver key is not 180: set it in Pimax Play') }
-      } else { $manual.Add('Pimax screen-saver key NOT restored (pi_server not running): set 180 in Pimax Play') }
-    } catch { $manual.Add("Pimax screen-saver key NOT restored: $_") }
-  }
+  if ($Script:SaverSet) { Set-SaverBack $rs $manual }
   if (-not $dcsUp -and $draft -and $stBefore) {
-    $t1 = Get-Date; while ((Get-Process DcsVr.Cli -ErrorAction SilentlyContinue) -and ((Get-Date) - $t1).TotalSeconds -lt 90) { Start-Sleep 2 }
-    try {
-      if ($stBefore.state -eq 'applied') {
-        $pf = Join-Path $OutDir 'user-profile.json'; Write-Utf8 $pf ($draft.profile | ConvertTo-Json -Depth 10)
-        $ao = & $Cli apply --profile $pf --dcs $draft.dcs --options $draft.options 2>&1 | Out-String; $c = $LASTEXITCODE
-        $rs.Add("user profile re-applied with $cliVersion (exit $c); app state now $((Cli-Status).state)"); if ($c -ne 0) { $manual.Add('the user profile was not re-applied: open DCS Control and Apply') }
-        if ($stBefore.appVersion -and $cliVersion -notmatch [regex]::Escape([string]$stBefore.appVersion)) { $rs.Add("note: before the run the profile had been applied by $($stBefore.appVersion); it is now applied by the package under test") }
-      } else { $o = & $Cli restore 2>&1 | Out-String; $rs.Add("app state was '$($stBefore.state)' before: restore (exit $LASTEXITCODE), now $((Cli-Status).state)") }
-    } catch { $rs.Add("profile restore FAILED: $_"); $manual.Add('open DCS Control: Apply your profile (or Restore)') }
+    # with the CLI of the version that had applied the profile (the installed app's when it matches), not the package
+    # under test: Saved Games gets back the engine module of the app the user runs
+    Restore-UserProfile $draft ([string]$stBefore.state) $appliedBy $Cli (Join-Path $OutDir 'user-profile.json') $rs $manual
     foreach ($n in $StateFiles) { if ((Sha (Join-Path $State $n)) -ne (Sha (Join-Path $rigState $n))) { $rs.Add("user file ${n}: DIFFERENT from the copy taken at the start (copy in $rigState)"); $manual.Add("user file $n changed during the run") } }
   }
   if ($before) {
@@ -407,12 +529,14 @@ finally {
   if ($lockMine -and (Test-Path -LiteralPath $QuietLock) -and ((Get-Content -LiteralPath $QuietLock -TotalCount 1) -eq $lockText)) { Remove-Item -LiteralPath $QuietLock -Force -Confirm:$false; $rs.Add('quiet lock removed') }
   foreach ($x in $rs) { Note "restore: $x" }; foreach ($x in $manual) { Note "BY HAND: $x" }
   $res.run.restore = @($rs); $res.run.byHand = @($manual); $res.run.ended = (Get-Date).ToString('s'); $res.run.stoppedBecause = $stop
+  $Script:RunRecord.finished = $true; $Script:RunRecord.restoredBy = 'the run'; Save-RunRecord
   if (@($res.scenes | Where-Object { $_.status -ne 'ok' }).Count -or $res.scenes.Count -lt $plan.Count) { $res.partial = $true; $res.partialWhy = 'not every scene was measured' }
   & $saveResults
   # 7. the short report and the gate
   $md = [Collections.Generic.List[string]]::new()
   $md.Add("# Release matrix $($res.label) ($($res.created))"); $md.Add('')
   $md.Add("Package $cliVersion, payload $($res.package.payloadSha256) ($($res.package.payloadFrom)), DCS $($res.dcsVersion), profile $($res.profileId). Matrix v$($M.version), $blocks blocks x $blockSec s per A/B; fps capped as noted, so render-thread CPU is the measure. Change = ON vs its OFF arm in the same flight (each ON block against its OFF neighbours); +- = standard error (the module's own report prints a 95 % interval, about 2.4 x larger).")
+  if ($res.headPose -eq 'simulated') { $md.Add(''); $md.Add("**Head pose simulated**: $($res.headPoseNote).") }
   $md.Add('')
   foreach ($sr in $res.scenes) {
     $md.Add("## $($sr.id): $($sr.status)$(if ($sr.why) { " ($($sr.why))" })$(if ($sr.fpsCap) { ", capped $($sr.fpsCap) fps" })"); $md.Add('')

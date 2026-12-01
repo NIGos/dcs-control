@@ -153,6 +153,72 @@ $t = Set-IniText $t 'Suite' 'Quick' '1'; $t = Set-IniText $t 'Suite' 'BenchEngin
 Check 'ini: key replaced, key added in its section, new section at the end' ($t -match '(?s)\[Suite\]\r\nQuick=1\r\nBenchEngine=1\r\n\r\n\[Bench\]\r\nBlocks=4.*\[Dev\]\r\nIniPath=x') $t
 Check 'relative paths never leave the root' ((Get-RelPath 'C:\a\b' 'C:\a\b\c\d.txt') -eq 'c/d.txt' -and (Get-RelPath 'C:\a\b' 'D:\x\y.txt') -eq 'y.txt' -and (Get-RelPath 'C:\a\b' 'C:\z\y.txt') -eq 'y.txt')
 
+# ---- the CLI of the restore ------------------------------------------------------------------------------------------
+$cands = @([pscustomobject]@{ Path = 'C:\inst\DcsVr.Cli.exe'; Version = 'DCS Control 0.7.2' }, [pscustomobject]@{ Path = 'C:\pkg\DcsVr.Cli.exe'; Version = 'DCS Control 0.7.3' })
+Check 'restore CLI: applied by 0.7.2 -> the installed 0.7.2' ((Select-RestoreCli $cands '0.7.2').Path -eq 'C:\inst\DcsVr.Cli.exe')
+Check 'restore CLI: applied by 0.7.3 -> the package of 0.7.3' ((Select-RestoreCli $cands '0.7.3').Path -eq 'C:\pkg\DcsVr.Cli.exe')
+Check 'restore CLI: no CLI of 0.7.1 -> none (BY HAND)' ($null -eq (Select-RestoreCli $cands '0.7.1'))
+Check 'restore CLI: version not recorded -> none' ($null -eq (Select-RestoreCli $cands '') -and $null -eq (Select-RestoreCli $cands $null))
+$c2 = @([pscustomobject]@{ Path = 'a'; Version = 'DCS Control 0.7.2-preview' }, [pscustomobject]@{ Path = 'b'; Version = 'DCS Control 10.7.2' }, [pscustomobject]@{ Path = 'c'; Version = $null })
+Check 'restore CLI: 0.7.2 matches neither 0.7.2-preview nor 10.7.2; a CLI that did not answer is skipped' ($null -eq (Select-RestoreCli $c2 '0.7.2'))
+Check 'restore CLI: a preview version matches exactly' ((Select-RestoreCli $c2 '0.7.2-preview').Path -eq 'a')
+Check 'restore CLI: the first match wins (installed before the package)' ((Select-RestoreCli @($cands[0], [pscustomobject]@{ Path = 'x'; Version = 'DCS Control 0.7.2' }) '0.7.2').Path -eq 'C:\inst\DcsVr.Cli.exe')
+
+# ---- scene scenarios: simulated head -------------------------------------------------------------------------------
+$s0 = $M.scenes[0]
+$plain = New-SceneScenario $M $s0 'C:\m\x.miz' 'C:\d\DcsQvCull.ini' 'C:\d\DcsQvCullPayload.dll' $false | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+Check 'scene: tracked -> no simHead keys' (-not $plain.PSObject.Properties['simHead'] -and -not $plain.PSObject.Properties['simHeadBase'])
+Check 'scene: name, suite schedule, developer files, Free VRAM off' ($plain.name -eq "rm_$($s0.id -replace '-', '_')" -and $plain.arms[0].schedule[0].do -eq 'suite' -and $plain.arms[0].schedule[1].do -eq 'waitsuite' -and $plain.arms[0].profileOverrides.engineDevIniPath -eq 'C:\d\DcsQvCull.ini' -and $plain.arms[0].profileOverrides.freeVram -eq $false) ($plain | ConvertTo-Json -Compress -Depth 6)
+$sim = New-SceneScenario $M $s0 'C:\m\x.miz' 'C:\d\DcsQvCull.ini' 'C:\d\DcsQvCullPayload.dll' $true | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+Check 'scene: simulated head -> simHead program (a string, as the runner reads it) and frozen base' ($sim.simHead -is [string] -and $sim.simHead -eq 'mode=fixed;x=0;y=0' -and $sim.simHeadBase -eq 'frozen') "$($sim.simHead) / $($sim.simHeadBase)"
+Check 'scene: simulated head named in the side effects' ($sim.sideEffects[0] -match 'SIMULATED HEAD')
+Check 'scene: otherwise the same scenario' ((($sim | Select-Object -ExcludeProperty simHead, simHeadBase, sideEffects) | ConvertTo-Json -Depth 8 -Compress) -eq (($plain | Select-Object -ExcludeProperty sideEffects) | ConvertTo-Json -Depth 8 -Compress))
+$pvr = "12:00:01 [pvr] m_screen_state: 0`r`n12:00:05 slam warning flags: 1`r`n12:01:10 [pvr] m_screen_state: 1`r`n"
+Check 'pimax: display awake from the last m_screen_state line' ((Get-PimaxScreenState $pvr).Awake -and (Get-PimaxScreenState $pvr).Line -match '12:01:10')
+Check 'pimax: display asleep when the last line says 0' (-not (Get-PimaxScreenState ($pvr + "12:02:00 m_screen_state: 0")).Awake)
+Check 'pimax: no m_screen_state line -> null' ($null -eq (Get-PimaxScreenState "slam warning flags: 1`n"))
+
+# ---- restore only: ATMOSX decision and the run-folder plan -------------------------------------------------------------
+$recA = [ordered]@{ 'Bazar\a.lua' = 'aa'; 'options.lua' = 'oo' }
+Check 'atmosx: as recorded -> none' ((Get-AtmosxRestoreAction $recA ([ordered]@{ 'Bazar\a.lua' = 'aa'; 'options.lua' = 'oo' }) $true).Action -eq 'none')
+$ac = Get-AtmosxRestoreAction $recA ([ordered]@{ 'Bazar\a.lua' = 'stock'; 'options.lua' = 'oo' }) $true
+Check 'atmosx: off and saved -> restore, the differing path named' ($ac.Action -eq 'restore' -and $ac.Different.Count -eq 1 -and $ac.Different[0] -eq 'Bazar\a.lua') ($ac | ConvertTo-Json -Compress)
+Check 'atmosx: off and nothing saved -> by-hand' ((Get-AtmosxRestoreAction $recA ([ordered]@{ 'Bazar\a.lua' = 'absent'; 'options.lua' = 'x' }) $false).Action -eq 'by-hand')
+Check 'atmosx: no record (not installed at the start) -> none' ((Get-AtmosxRestoreAction $null $null $false).Action -eq 'none' -and (Get-AtmosxRestoreAction ([ordered]@{}) $null $true).Action -eq 'none')
+# a run that died in its second scene, made before run-record.json existed (the files every run writes)
+$rd = Join-Path $tmp 'run-died'
+New-Item -ItemType Directory -Force (Join-Path $rd 'rig-state'), (Join-Path $rd 'state-backup\DcsControl\originals'), (Join-Path $rd 'atmosx-mod\Bazar') | Out-Null
+Set-Content -LiteralPath (Join-Path $rd 'rig-state\draft.json') -Value '{ "profile": { "id": "p1" }, "dcs": "C:\\DCS\\bin\\DCS.exe", "options": "C:\\o\\options.lua" }'
+Set-Content -LiteralPath (Join-Path $rd 'state-backup\DcsControl\originals\baseline.json') -Value '{ "state": "applied", "current": { "profileId": "p1", "appVersion": "0.7.2" } }'
+[IO.File]::WriteAllLines((Join-Path $rd 'atmosx-before.txt'), @("Bazar\a.lua`taa", "options.lua`too"))
+Set-Content -LiteralPath (Join-Path $rd 'options-saved.lua') -Value 'options = {}'
+$lockT = 'release matrix (tools\release-matrix\run-matrix.ps1, pid 4242), started 13:10, expected 95 minutes'
+Set-Content -LiteralPath (Join-Path $rd 'steps.log') -Value @("2026-11-29 13:10:00 quiet machine after 0 s; quiet lock taken: $lockT", '2026-11-29 13:12:00 screen-saver key now: 0', '2026-11-29 13:20:00 ATMOSX off: 12 entries, 0 hash mismatches after the copy', '2026-11-29 13:40:00 scene stock-dense: suite at FLY+110 s')
+$hr = Read-HashRecord (Join-Path $rd 'atmosx-before.txt')
+Check 'hash record read back' ($hr.Count -eq 2 -and $hr['Bazar\a.lua'] -eq 'aa' -and $hr['options.lua'] -eq 'oo') ($hr | ConvertTo-Json -Compress)
+$pl = Get-RestoreOnlyPlan $rd
+Check 'restore plan (old run folder): no problems, not finished' ($pl.problems.Count -eq 0 -and -not $pl.finished -and -not $pl.fromRecord) ($pl.problems -join '; ')
+Check 'restore plan: the run''s lock text and pid' ($pl.lockText -eq $lockT -and $pl.runPid -eq 4242) "$($pl.lockText) / $($pl.runPid)"
+Check 'restore plan: app applied by 0.7.2, profile p1, draft from rig-state' ($pl.appState -eq 'applied' -and $pl.appliedBy -eq '0.7.2' -and $pl.profileId -eq 'p1' -and $pl.draftPath -like '*rig-state\draft.json') "$($pl.appState) $($pl.appliedBy) $($pl.profileId)"
+Check 'restore plan: ATMOSX recorded, turned off, saved; saver key set' ($pl.atmosxRecorded -and $pl.atmosxTurnedOff -and $pl.atmosxSaved -and $pl.saverSet -and -not $pl.simHead)
+Add-Content -LiteralPath (Join-Path $rd 'steps.log') -Value '2026-11-29 14:00:00 restore: quiet lock removed'
+Check 'restore plan: restore lines in steps.log -> finished' ((Get-RestoreOnlyPlan $rd).finished)
+# a run with run-record.json: the record wins
+$rn = Join-Path $tmp 'run-new'; New-Item -ItemType Directory -Force (Join-Path $rn 'rig-state') | Out-Null
+Copy-Item (Join-Path $rd 'rig-state\draft.json') (Join-Path $rn 'rig-state\draft.json')
+[ordered]@{ schema = 1; lockText = 'release matrix (x, pid 77), started 01:00'; quietLock = 'C:\q\quiet.lock'; cli = 'C:\pkg\DcsVr.Cli.exe'; cliVersion = 'DCS Control 0.7.3'; appState = 'applied'; appliedBy = '0.7.2'; profileId = 'p1'; atmosxOff = $false; saverSet = $true; simHead = $true; finished = $false } | ConvertTo-Json | Set-Content (Join-Path $rn 'run-record.json')
+$pn = Get-RestoreOnlyPlan $rn
+Check 'restore plan (run-record.json): record values' ($pn.fromRecord -and $pn.runPid -eq 77 -and $pn.quietLock -eq 'C:\q\quiet.lock' -and $pn.cli -eq 'C:\pkg\DcsVr.Cli.exe' -and $pn.appliedBy -eq '0.7.2' -and $pn.saverSet -and $pn.simHead -and -not $pn.atmosxTurnedOff -and -not $pn.atmosxRecorded -and $pn.problems.Count -eq 0) ($pn | ConvertTo-Json -Compress -Depth 3)
+Check 'restore plan: missing folder / not a run folder -> a problem' ((Get-RestoreOnlyPlan (Join-Path $tmp 'nope')).problems.Count -eq 1 -and (Get-RestoreOnlyPlan (Join-Path $tmp 'flight')).problems.Count -eq 1)
+Remove-Item -LiteralPath (Join-Path $rn 'rig-state\draft.json')
+Check 'restore plan: no draft -> a problem' (@((Get-RestoreOnlyPlan $rn).problems | Where-Object { $_ -match 'draft' }).Count -eq 1)
+# run-matrix.ps1 -RestoreOnly stops before touching anything when the run already restored itself, or the folder is not there
+$rm = Join-Path (Split-Path $PSScriptRoot -Parent) 'run-matrix.ps1'   # not $T: PowerShell names ignore case, $t above is ini text
+$o = & pwsh -NoProfile -File $rm -RestoreOnly $rd -DryRun 2>&1 | Out-String
+Check 'run-matrix -RestoreOnly on a finished run -> exit 2, nothing done' ($LASTEXITCODE -eq 2 -and $o -match 'already ran') "$LASTEXITCODE $($o.Trim())"
+& pwsh -NoProfile -File $rm -RestoreOnly (Join-Path $tmp 'nope') *> $null
+Check 'run-matrix -RestoreOnly on a missing folder -> exit 2' ($LASTEXITCODE -eq 2) $LASTEXITCODE
+
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "release-matrix tests: $Script:pass passed, $($Script:fail.Count) failed"
 $Script:fail | ForEach-Object { Write-Host "  FAIL $_" }
