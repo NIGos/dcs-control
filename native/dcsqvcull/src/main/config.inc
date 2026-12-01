@@ -112,8 +112,15 @@ struct Config {
   bool suiteChainFastTiming = false;     // [Suite] ChainFastTiming (chain_fast.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
   int suiteChainFastVerify = 0;          // [Suite] ChainFastVerify: seconds of same-frame checks against the stock kernels (0 = off)
   int suiteChainDeriveCensus = 0;        // [Suite] ChainDeriveCensus (chain_derive.h, audit A2/B4: focus chain = filtered periphery chain? measure only; seconds per log line, 0 = off)
+  int suiteChainDeriveDump = 0;         // [Suite] ChainDeriveDump (levers round): raw records of that many census captures -> <dev>\chain_dump\ (0 = none)
   int suiteChainDeriveCensusMB = 24;     // [Suite] ChainDeriveCensusMB: mainBuffer bytes read back per view (1-256 MB)
   int suitePeriphCensus = 0;             // [Suite] PeriphCensus (periph_census.h, audit B6: zero-coverage periphery instances, instance and triangle share; measure only; seconds per log line, 0 = off)
+  uint32_t shaderExact = 0;              // [ShaderExact] BuildingSway (bit 0), BuildingInstanceSearch (bit 1), BuildingShadowAlpha (bit 2): shader_exact.h, all default 0
+  int suiteShaderExactVerify = 0;        // [Suite] ShaderExactVerify: same-frame checks, N of DCS's draws per replaced shader (shader_exact.h; 0 = off)
+  std::wstring sxAblate, sxFamilies;     // [ShaderExactDev] Ablate, Families: DEVELOPMENT ONLY (shader_exact.h), default empty
+  bool gapDev = false;                   // [GapDev] Enable: DEVELOPMENT ONLY (gap_ablate.h: pass-level draw ablation), default 0
+  int waterSkip = 0;                     // [Water] SkipHiddenWater (w1_water.h): 0 off (default), 1 on, 2 verify (measure only)
+  std::wstring gapShaderDir;             // [GapDev] ShaderDir: created shaders' bytes as <id>.dxbc (empty = not written)
   uint32_t shaderFast = 3;               // [D3D] ShaderFast (shader_fast.h, R36: wider grids for single-SM kernels; bit 0 grass cull, bit 1 IM2 counts clear; default 3; 0 = off)
   bool suiteShaderFastTiming = false;    // [Suite] ShaderFastTiming (shader_fast.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
   int suiteShaderFastVerify = 0;         // [Suite] ShaderFastVerify: seconds of same-frame checks against the stock kernels (0 = off)
@@ -538,6 +545,8 @@ Config PerceptionOnlyConfig(const Config& c) {
   // this list. ChainFast / ShaderFast were held off by the worker's PerceptionOnly guard only, and WorkerPlacement
   // (tplace::Tick, not guarded) only by the render thread staying unknown without the engine recorders.
   p.chainFast = p.shaderFast = 0;
+  p.shaderExact = 0;
+  p.waterSkip = 0;  // W1
   p.workerPlacement = 0;
   p.splitFilter = false;  // R49: its Config default is now on (the shipped setting)
   p.suiteBenchEngine = p.suiteQuick = false;  // R107: their Config defaults are now on (shipped); no suite here

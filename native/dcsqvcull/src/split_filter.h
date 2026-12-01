@@ -346,16 +346,19 @@ void STDMETHODCALLTYPE H_IASetInputLayout(Ctx* c, ID3D11InputLayout* l) {
   }
   Orig<decltype(&H_IASetInputLayout)>(kIL)(c, l);
 }
-#define SH_SHADER(NAME, TYPE, OP, FIELD)                                                        \
+// [ShaderExact] (shader_exact.h): the object bound is the exact rewrite of DCS's shader while its key is on. The
+// shadow keeps DCS's own pointer, so the skip logic is unchanged.
+#define SH_SHADER(NAME, TYPE, OP, FIELD, MAP)                                                   \
   void STDMETHODCALLTYPE H_##NAME(Ctx* c, TYPE* s, ID3D11ClassInstance* const* ci, UINT nci) { \
-    if (Mine(c)) {                                                                              \
+    const bool mine_ = Mine(c);                                                                 \
+    if (mine_) {                                                                                \
       g_sh.FIELD = nci == 0 ? static_cast<void*>(s) : kUnknown;                                 \
       Foreign(OP);                                                                              \
     }                                                                                           \
-    Orig<decltype(&H_##NAME)>(OP)(c, s, ci, nci);                                               \
+    Orig<decltype(&H_##NAME)>(OP)(c, nci == 0 ? sx::MAP(s, mine_) : s, ci, nci);                \
   }
-SH_SHADER(VSSetShader, ID3D11VertexShader, kVS, vs)
-SH_SHADER(PSSetShader, ID3D11PixelShader, kPS, ps)
+SH_SHADER(VSSetShader, ID3D11VertexShader, kVS, vs, MapVs)
+SH_SHADER(PSSetShader, ID3D11PixelShader, kPS, ps, MapPs)
 #define SH_RANGE(NAME, TYPE, OP, FIELD)                                       \
   void STDMETHODCALLTYPE H_##NAME(Ctx* c, UINT s, UINT n, TYPE* const* v) {  \
     if (Mine(c)) {                                                            \
@@ -511,6 +514,8 @@ bool VerifyObject(int op, T* want, T* got) {
 
 bool VerifyShader(Ctx* c, int op, void* want) {
   UINT n = 0;
+  uint32_t sxMask = 0;
+  want = sx::Lookup(want, &sxMask);  // [ShaderExact]: what is bound for DCS's shader
   if (op == kVS) {
     ID3D11VertexShader* s = nullptr;
     c->VSGetShader(&s, nullptr, &n);
@@ -607,6 +612,7 @@ void STDMETHODCALLTYPE F_RSSetState(Ctx* c, ID3D11RasterizerState* r) {
 void STDMETHODCALLTYPE F_IASetPrimitiveTopology(Ctx* c, D3D11_PRIMITIVE_TOPOLOGY t) {
   SF_ENTER(kTopo, -1)
   if (live_) {
+    sx::CountDraw();  // [ShaderExact]: one DX11Renderer::draw with a rewrite bound (it sets the topology per draw)
     if (g_sh.topo == static_cast<UINT>(t)) SF_SKIP(kTopo, ([&] {
                                                D3D11_PRIMITIVE_TOPOLOGY got = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
                                                c->IAGetPrimitiveTopology(&got);
@@ -633,18 +639,26 @@ void STDMETHODCALLTYPE F_IASetInputLayout(Ctx* c, ID3D11InputLayout* l) {
   Table<decltype(&F_IASetInputLayout)>(c, kIL)(c, l);
 }
 
-#define SF_SHADER(NAME, TYPE, OP, FIELD, TABLE)                                                      \
+// [ShaderExact]: a change of the mapping (key, kill switch) makes the next bind of each stage a real one.
+uint32_t g_sxGen = 0;
+#define SF_SHADER(NAME, TYPE, OP, FIELD, TABLE, MAP)                                                 \
   void STDMETHODCALLTYPE F_##NAME(Ctx* c, TYPE* s, ID3D11ClassInstance* const* ci, UINT nci) {      \
     SF_ENTER(OP, TABLE)                                                                              \
     if (live_) {                                                                                     \
+      sx::VerifyAtDraw(c); /* [Suite] ShaderExactVerify: the outgoing shaders, on the last draw's state */ \
+      const uint32_t gen_ = sx::Gen();                                                               \
+      if (gen_ != g_sxGen) {                                                                         \
+        g_sxGen = gen_;                                                                              \
+        g_sh.vs = g_sh.ps = kUnknown;                                                                \
+      }                                                                                              \
       if (nci == 0 && g_sh.FIELD == s) SF_SKIP(OP, VerifyShader(c, OP, s));                          \
       g_sh.FIELD = nci == 0 ? static_cast<void*>(s) : kUnknown;                                      \
-      return Orig<decltype(&F_##NAME)>(OP)(c, s, ci, nci);                                           \
+      return Orig<decltype(&F_##NAME)>(OP)(c, nci == 0 ? sx::MAP(s, true) : s, ci, nci);             \
     }                                                                                                \
     Table<decltype(&F_##NAME)>(c, OP)(c, s, ci, nci);                                                \
   }
-SF_SHADER(VSSetShader, ID3D11VertexShader, kVS, vs, 0)
-SF_SHADER(PSSetShader, ID3D11PixelShader, kPS, ps, 3)
+SF_SHADER(VSSetShader, ID3D11VertexShader, kVS, vs, 0, MapVs)
+SF_SHADER(PSSetShader, ID3D11PixelShader, kPS, ps, 3, MapPs)
 
 #define SF_RANGE(NAME, TYPE, OP, FIELD, GET, TABLE)                                                        \
   void STDMETHODCALLTYPE F_##NAME(Ctx* c, UINT s, UINT n, TYPE* const* v) {                               \

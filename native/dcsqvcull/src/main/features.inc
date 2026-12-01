@@ -18,16 +18,20 @@
 #include "srv_span_count.h"
 #include "join_tail_count.h"
 #include "shadow_rec_count.h"
+#include "shader_exact.h"  // [ShaderExact]: exact rewrites of stock DCS shaders (all keys default 0)
 #include "split_filter.h"
 #include "srv_tail_trim.h"
 #include "fx_skip.h"  // A3: FX pass Apply repeat counter and lean Apply ([D3D] FxApplySkip, default 0)
 #include "pass_flush.h"
+#include "gap_ablate.h"  // [GapDev] (development only, default 0): pass-level draw classes and their ablation
 #include "shadow_rec.h"
 #include "gb_rec_count.h"
 #include "gb_rec.h"
 #include "fwd_rec_count.h"
 #include "fwd_split.h"  // A5: forward pass split glass/terrain/flat/models/other per view ([Suite] ForwardSplit, default 0)
 #include "gpu_pass_timing.h"
+#include "gap_run.h"  // [GapDev] (development only): the plan runner of gap_ablate.h
+#include "w1_water.h"  // W1 ([Water] SkipHiddenWater, default 0): water mask / refraction only for views with water
 #include "periph_lod.h"
 #include "cascade_cache.h"  // R33: far shadow cascade static depth cache ([Shadows] CascadeCache, prototype)
 #include "chain_fast.h"  // R34: shorter terrain/forest culling chains ([D3D] ChainFast, default 7)

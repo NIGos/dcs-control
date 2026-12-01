@@ -666,12 +666,40 @@ void OnBoundary(void* pass, bool begin, int depth) {
   g_lbPass = nullptr;
 }
 
+// Levers round: [Suite] ChainDeriveDump = N: the first N complete captures written raw (per view: records, counts,
+// TerrainContext floats) to <dev>\chain_dump\cap<k>_v<view>.bin for the offline left/right census.
+std::atomic<int> g_dumpWant{0};
+int g_dumped = 0;
+void DumpJob() {
+  if (g_dumped >= g_dumpWant.load() || g_devDir.empty()) return;
+  const std::wstring dir = g_devDir + L"chain_dump\\";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  for (int v = 0; v < 4; ++v) {
+    wchar_t nm[64];
+    swprintf_s(nm, L"cap%d_v%d.bin", g_dumped, v);
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, (dir + nm).c_str(), L"wb") != 0 || !f) continue;
+    const ViewData& d = g_job[v];
+    const uint32_t hdr[6] = {0x31444843u, d.n, d.sums0, d.trunc ? 1u : 0u, static_cast<uint32_t>(d.counts.size()),
+                             static_cast<uint32_t>(d.cb.size())};
+    fwrite(hdr, sizeof(hdr), 1, f);
+    fwrite(d.rec.data(), 4, (std::min)(d.rec.size(), static_cast<size_t>(d.n) * 16u), f);
+    fwrite(d.counts.data(), 4, d.counts.size(), f);
+    fwrite(d.cb.data(), 4, d.cb.size(), f);
+    fclose(f);
+  }
+  Log("chain derive census: capture %d dumped raw (records per view %u %u %u %u)", g_dumped, g_job[0].n, g_job[1].n, g_job[2].n,
+      g_job[3].n);
+  ++g_dumped;
+}
+
 DWORD WINAPI AnalysisThread(void*) {
   ULONGLONG last = GetTickCount64();
   while (!g_stop.load()) {
     WaitForSingleObject(g_wake, 1000);
     if (g_stop.load()) break;
     if (g_jobReady.load()) {
+      DumpJob();
       CensusStats s = ComparePair(g_job[0], g_job[2]);
       s.Add(ComparePair(g_job[1], g_job[3]));
       {

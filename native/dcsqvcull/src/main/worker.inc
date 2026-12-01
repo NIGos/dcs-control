@@ -248,9 +248,32 @@ DWORD WINAPI WorkerThread(void*) {
           chainfast::Apply(g_engineOff.load() ? 0 : g_cfg.chainFast);  // R34 (default 7; off at 0)
         if (!g_benchRunningFlag.load() && (g_cfg.shaderFast || sfast::g_mask.load()))
           sfast::Apply(g_engineOff.load() ? 0 : g_cfg.shaderFast);  // R36 (default 3; off at 0)
+        // [ShaderExact]: exact rewrites of stock shaders (all keys default 0: nothing installed). A benchmark keeps
+        // the mapping it started with.
+        if (g_cfg.gapDev != gap::g_enabled.load()) {  // [GapDev] (development only)
+          {
+            std::lock_guard<std::mutex> lock(gap::g_idMutex);
+            gap::g_dumpDir = g_cfg.gapDev ? g_cfg.gapShaderDir : std::wstring();
+          }
+          gap::g_enabled = g_cfg.gapDev;
+          Log("gap: [GapDev] Enable=%d (DEVELOPMENT ONLY: draw classes and ablation, driven by gap_plan.txt next to the dev ini)",
+              g_cfg.gapDev ? 1 : 0);
+        }
+        if (!g_benchRunningFlag.load() && (g_cfg.shaderExact || !g_cfg.sxAblate.empty() || sx::g_installed.load() || g_cfg.gapDev))
+          sx::Apply(g_engineOff.load() ? 0 : g_cfg.shaderExact, g_cfg.splitFilter, g_cfg.suiteShaderExactVerify,
+                    g_engineOff.load() ? std::wstring() : g_cfg.sxAblate, g_cfg.sxFamilies);
+        {  // W1 ([Water] SkipHiddenWater, default 0: nothing installed)
+          const int wm = g_engineOff.load() ? 0 : g_cfg.waterSkip;
+          if (wm != w1::g_mode.load()) w1::SetMode(wm, (g_devDir.empty() ? g_dir : g_devDir) + L"DcsQvCull_water.csv");
+          static ULONGLONG lastW1 = 0;
+          if (ptiming::g_intercept.load() && GetTickCount64() - lastW1 >= 10000) {
+            lastW1 = GetTickCount64();
+            w1::LogCounters();
+          }
+        }
         // Audit A2/B4 census (measure only, default 0: nothing installed); needs chain fast's CSSetShader hook.
         if (g_cfg.suiteChainDeriveCensus || chainderive::g_state.load())
-          chainderive::Tick(g_cfg.suiteChainDeriveCensus, g_cfg.suiteChainDeriveCensusMB);
+          chainderive::g_dumpWant = g_cfg.suiteChainDeriveDump, chainderive::Tick(g_cfg.suiteChainDeriveCensus, g_cfg.suiteChainDeriveCensusMB);
         // Audit B6 periphery instance census (measure only, default 0: nothing installed).
         if (g_cfg.suitePeriphCensus || pcensus::g_installed.load())
           pcensus::Tick(g_cfg.suitePeriphCensus, g_benchRunningFlag.load());
@@ -408,6 +431,16 @@ DWORD WINAPI WorkerThread(void*) {
             if (HANDLE t = CreateThread(nullptr, 0, qvexit::Thread<ProfileThread>, nullptr, 0, nullptr)) CloseHandle(t);
           }
         }
+      }
+      // [GapDev] (development only): gap_plan.txt next to the dev ini starts one ablation run (gap_run.h).
+      if (g_cfg.gapDev && !g_devDir.empty() && !gap::g_running.load() && !g_benchRunningFlag.load() &&
+          GetFileAttributesW((g_devDir + L"gap_plan.txt").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        gap::g_planPath = g_devDir + L"gap_plan.txt";
+        gap::g_running = true;
+        if (HANDLE t = CreateThread(nullptr, 0, qvexit::Thread<gap::RunThread>, nullptr, 0, nullptr))
+          CloseHandle(t);
+        else
+          gap::g_running = false;
       }
       std::wstring flag = g_dir + L"run_suite.flag";
       std::wstring devFlag = g_devDir.empty() ? std::wstring() : g_devDir + L"run_suite.flag";

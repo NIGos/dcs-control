@@ -227,6 +227,7 @@ void LoadConfig(bool initial) {
   {  // chain_derive.h (audit A2/B4): seconds per census line, 0 = off (values 1..4 are taken as 5)
     const int s = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ChainDeriveCensus", 0, ini.c_str()));
     c.suiteChainDeriveCensus = s <= 0 ? 0 : (std::max)(5, (std::min)(3600, s));
+    c.suiteChainDeriveDump = (std::max)(0, (std::min)(20, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ChainDeriveDump", 0, ini.c_str()))));
     c.suiteChainDeriveCensusMB = (std::max)(1, (std::min)(256, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ChainDeriveCensusMB", 24, ini.c_str()))));
   }
   {  // periph_census.h (audit B6): seconds per census line, 0 = off (values 1..4 are taken as 5)
@@ -234,6 +235,25 @@ void LoadConfig(bool initial) {
     c.suitePeriphCensus = s <= 0 ? 0 : (std::max)(5, (std::min)(3600, s));
   }
   c.shaderFast = qvini::Mask(L"D3D", L"ShaderFast", 3, 0x3, ini.c_str());  // R36, decimal or 0x hex
+  c.suiteShaderExactVerify = (std::max)(0, (std::min)(64, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ShaderExactVerify", 0, ini.c_str()))));
+  {  // [ShaderExactDev]: development only (lossy ablations for cost measurement), default empty
+    wchar_t t[512] = {};
+    GetPrivateProfileStringW(L"ShaderExactDev", L"Ablate", L"", t, 512, ini.c_str());
+    c.sxAblate = t;
+    GetPrivateProfileStringW(L"ShaderExactDev", L"Families", L"", t, 512, ini.c_str());
+    c.sxFamilies = t;
+    // [GapDev]: development only (gap_ablate.h), default off
+    c.gapDev = GetPrivateProfileIntW(L"GapDev", L"Enable", 0, ini.c_str()) != 0;
+    GetPrivateProfileStringW(L"GapDev", L"ShaderDir", L"", t, 512, ini.c_str());
+    c.gapShaderDir = t;
+    if (!c.gapShaderDir.empty() && c.gapShaderDir.back() != L'\\') c.gapShaderDir += L'\\';
+  }
+  // [Water] SkipHiddenWater (w1_water.h): 0 off, 1 on, 2 verify; default 0.
+  c.waterSkip = (std::max)(0, (std::min)(3, static_cast<int>(GetPrivateProfileIntW(L"Water", L"SkipHiddenWater", 0, ini.c_str()))));
+  // [ShaderExact] (shader_exact.h): one key per exact shader rewrite, all default 0.
+  c.shaderExact = (GetPrivateProfileIntW(L"ShaderExact", L"BuildingSway", 0, ini.c_str()) != 0 ? 1u : 0u) |
+                  (GetPrivateProfileIntW(L"ShaderExact", L"BuildingInstanceSearch", 0, ini.c_str()) != 0 ? 2u : 0u) |
+                  (GetPrivateProfileIntW(L"ShaderExact", L"BuildingShadowAlpha", 0, ini.c_str()) != 0 ? 4u : 0u);
   c.suiteShaderFastTiming = GetPrivateProfileIntW(L"Suite", L"ShaderFastTiming", 0, ini.c_str()) != 0;
   c.suiteShaderFastVerify = (std::max)(0, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ShaderFastVerify", 0, ini.c_str()))));
   c.nightTone = static_cast<int>(GetPrivateProfileIntW(L"Night", L"NightTone", 0, ini.c_str()));  // R37

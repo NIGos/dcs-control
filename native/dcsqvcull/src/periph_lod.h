@@ -126,7 +126,9 @@ bool ReadKey(const void* opt, double key[5]) {
 }
 
 // lod_probe.h's scaling, on a copy.
-bool CopyScaled(const void* src, uint8_t* dst, double s) {
+// Levers round: `mask` picks the factors scaled (1 +0x10 instancer details, 2 +0x48 forest distance, 4 +0x4c forest
+// details, 8 +0x50); 15 = all four (the prototype's original behaviour).
+bool CopyScaled(const void* src, uint8_t* dst, double s, int mask = 15) {
   __try {
     memcpy(dst, src, kOptBytes);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -138,9 +140,10 @@ bool CopyScaled(const void* src, uint8_t* dst, double s) {
   memcpy(&f48, dst + 0x48, 4);
   memcpy(&f4c, dst + 0x4c, 4);
   memcpy(&d50, dst + 0x50, 8);
-  d10 *= s, d50 *= s;
-  f4c = static_cast<float>(f4c * s);
-  f48 = static_cast<float>(std::min(1.0, std::max(0.3, f48 * s)));
+  if (mask & 1) d10 *= s;
+  if (mask & 8) d50 *= s;
+  if (mask & 4) f4c = static_cast<float>(f4c * s);
+  if (mask & 2) f48 = static_cast<float>(std::min(1.0, std::max(0.3, f48 * s)));
   memcpy(dst + 0x10, &d10, 8);
   memcpy(dst + 0x48, &f48, 4);
   memcpy(dst + 0x4c, &f4c, 4);
@@ -319,7 +322,8 @@ void Capture(void* self, void* opt, void* c, void* d, int pct, const double key[
     }
   }
   alignas(16) uint8_t scaledOpt[kOptBytes];
-  if (!CopyScaled(opt, scaledOpt, pct / 100.0)) return;
+  const int mask = (pct >> 8) & 15 ? (pct >> 8) & 15 : 15;
+  if (!CopyScaled(opt, scaledOpt, (pct & 0xff) / 100.0, mask)) return;
   g_orig(self, scaledOpt, c, d);  // DCS: "factors changed", uploads the scaled tables
   if (!Snapshot(g_scaled, g_cpuScaled)) {
     ++g_capFail;
@@ -365,13 +369,14 @@ void Capture(void* self, void* opt, void* c, void* d, int pct, const double key[
     if (log)
       Log("periph lod: buffer IM2+0x%x stock vs x%.2f: %zu of %zu words differ, mean scaled/stock over the changed "
           "distances %.3f (%zu)",
-          kBufOff[i], pct / 100.0, diff, words, ratioN ? ratioSum / ratioN : 0.0, ratioN);
+          kBufOff[i], (pct & 0xff) / 100.0, diff, words, ratioN ? ratioSum / ratioN : 0.0, ratioN);
   }
   g_ready = true;
+  gap::g_plodReady = pct;
   if (log)
-    Log("periph lod: captured on thread %lu (render thread %lu); DCS factors %.4f %.4f %.4f %.4f %.4f, periphery x%.2f",
-        GetCurrentThreadId(), static_cast<unsigned long>(ptiming::g_topTid.load()), key[0], key[1], key[2], key[3],
-        key[4], pct / 100.0);
+    Log("periph lod: captured (factor mask 0x%x) on thread %lu (render thread %lu); DCS factors %.4f %.4f %.4f %.4f %.4f, periphery x%.2f",
+        mask, GetCurrentThreadId(), static_cast<unsigned long>(ptiming::g_topTid.load()), key[0], key[1], key[2], key[3],
+        key[4], (pct & 0xff) / 100.0);
 }
 
 uint64_t __fastcall Hook(void* self, void* opt, void* c, void* d) {
@@ -379,7 +384,7 @@ uint64_t __fastcall Hook(void* self, void* opt, void* c, void* d) {
   g_calls.fetch_add(1, std::memory_order_relaxed);
   g_hookTid.store(GetCurrentThreadId(), std::memory_order_relaxed);
   const int pct = g_pct.load(std::memory_order_relaxed);
-  if (pct <= 0 || pct >= 100 || !opt) return r;
+  if ((pct & 0xff) <= 0 || (pct & 0xff) >= 100 || !opt) return r;
   double key[5];
   if (!ReadKey(opt, key)) return r;
   if (g_ready.load(std::memory_order_relaxed) && pct == g_capPct.load() && self == g_capSelf &&
@@ -603,9 +608,11 @@ void OnBoundary(void* pass, bool begin, int depth) {
     } else if (k == kLights) {
       const int o = g_lbOrd++;
       if (!ready) return;
-      if (o == 0 && g_swapOn.load(std::memory_order_relaxed))
+      const int ov = gap::g_plodOverride.load(std::memory_order_relaxed);  // levers: driven by a [GapDev] plan
+      const bool swapOn = ov >= 0 ? ov > 0 : g_swapOn.load(std::memory_order_relaxed);
+      if (o == 0 && swapOn)
         SetState(1);
-      else if (o >= 2 || !g_swapOn.load(std::memory_order_relaxed))
+      else if (o >= 2 || !swapOn)
         SetState(0);
     }
   } else if (k == kHmd) {
@@ -633,6 +640,7 @@ void OnBoundary(void* pass, bool begin, int depth) {
 // Control (config thread / suite thread)
 // ---------------------------------------------------------------------------
 
+void GapImage(int frames, const wchar_t* dir);
 bool Install() {
   if (g_slot) return true;
   HMODULE m = GetModuleHandleW(L"edterrainGraphics41.dll");
@@ -648,6 +656,7 @@ bool Install() {
   g_orig = reinterpret_cast<Fn>(cur);
   if (!HookSlot(slot, reinterpret_cast<void*>(&Hook), nullptr)) return false;
   g_slot = slot;
+  gap::g_plodImage = &GapImage;
   return true;
 }
 
@@ -664,8 +673,13 @@ bool InstallCallback() {
 
 // [Model] PeripheralLodScale (percent; 0 = off). Called every second from
 // the config loop; cheap when nothing changes.
+// Levers round: a [GapDev] plan's request (gap::g_plodReq = pct | mask << 8) takes precedence; the plan's blocks swap
+// the tables (gap::g_plodOverride), g_swapOn stays off. Without a request: the key, all four factors.
 void Apply(int pct) {
-  if (pct <= 0 || pct >= 100) {
+  const int req = gap::g_plodReq.load();
+  const bool fromPlan = req > 0;
+  if (fromPlan) pct = req;
+  if ((pct & 0xff) <= 0 || (pct & 0xff) >= 100) {
     g_swapOn = false;
     g_pct = 0;
     return;  // the hook and callback stay (if ever installed): they restore stock tables at the next frame
@@ -673,9 +687,10 @@ void Apply(int pct) {
   if (!Install() || !InstallCallback()) return;
   if (g_pct.load() != pct) {
     g_pct = pct;
-    Log("periph lod: periphery instancer LOD factors x%.2f requested (LOSSY prototype)", pct / 100.0);
+    Log("periph lod: periphery instancer LOD factors x%.2f (mask 0x%x) requested (LOSSY prototype%s)", (pct & 0xff) / 100.0,
+        (pct >> 8) & 15 ? (pct >> 8) & 15 : 15, fromPlan ? ", by a [GapDev] plan" : "");
   }
-  g_swapOn = true;
+  g_swapOn = !fromPlan;
 }
 
 // Waits until the render thread captured the tables (suite).
@@ -764,6 +779,27 @@ void ImagePhase(int pct, int cfgPct, int frames, const std::wstring& devDir) {
   }
   LogCounters("after images");
   Apply(cfgPct);
+}
+
+// Levers round: the same OFF / ON / OFF images with the tables of a [GapDev] plan's request, swapped through its
+// override (suite thread of the plan).
+void GapImage(int frames, const wchar_t* dir) {
+  for (int cfg = 0; cfg < 3; ++cfg) {
+    const bool on = cfg == 1;
+    gap::g_plodOverride = on ? 1 : 0;
+    Sleep(2500);  // DLSS history settles
+    g_capCfg = cfg;
+    g_capFocus = true;
+    g_capLeft = frames;
+    for (int t = 0; t < 20000 && g_capLeft.load() > 0; t += 20) Sleep(20);
+    g_capLeft = 0;
+    Sleep(300);
+    WriteImgs(dir);
+    Log("  periph lod images (plan): configuration %d (%s) captured, %d frames requested (no target %llu, skipped %llu)",
+        cfg, on ? "ON" : "OFF", frames, static_cast<unsigned long long>(g_capNoRtv.load()),
+        static_cast<unsigned long long>(g_capBusy.load()));
+  }
+  gap::g_plodOverride = 0;
 }
 
 void Shutdown() {
