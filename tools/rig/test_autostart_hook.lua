@@ -14,7 +14,7 @@ local realGetenv = os.getenv
 local flagPath = os.tmpname()
 
 -- One DCS session: env = the variable's value (nil = unset); opts: mp, track, briefing (false: none is shown),
--- flyWorks (how many FLY presses do nothing before one starts the mission), noModule.
+-- flyWorks (how many FLY presses do nothing before one starts the mission), noModule, ext (DCSC_RIG_EXT's value).
 local function session(env, opts)
   opts = opts or {}
   local s = {t = 0, mt = 0, frozen = opts.frozen, paused = false, logs = {}, cbs = {}, fly = 0, spawn = 0, unpaused = false}
@@ -42,14 +42,14 @@ local function session(env, opts)
   }
   lfs = {writedir = function() return 'C:\\SavedGames\\DCS\\' end}
   log = {INFO = 1, ERROR = 2, write = function(_, _, m) table.insert(s.logs, m) end}
-  os.getenv = function(n) if n == 'DCSC_RIG_AUTOSTART' then return env end return realGetenv(n) end
+  os.getenv = function(n) if n == 'DCSC_RIG_AUTOSTART' then return env elseif n == 'DCSC_RIG_EXT' then return opts.ext end return realGetenv(n) end
   local realLoadlib = package.loadlib
   package.loadlib = function() return nil, 'no module in the test' end
   dofile(hook)
   package.loadlib = realLoadlib
   os.getenv = realGetenv
-  function s.call(name)
-    for _, cb in ipairs(s.cbs) do if cb[name] then cb[name]() end end
+  function s.call(name, ...)
+    for _, cb in ipairs(s.cbs) do if cb[name] then cb[name](...) end end
   end
   -- A mission load: load end, simulation start (GameGUI shows the briefing, paused), then frames at 45 Hz for sec s.
   function s.mission(sec)
@@ -149,6 +149,56 @@ check(ok and s.has('FLY pressed %(try 1%): false'), 'an error in FLY is caught a
 s = session(flagPath, {frozen = true})
 s.mission(60)
 check(s.fly >= 1 and not s.has('flying'), 'model time frozen: never reported flying')
+
+-- 13. Rig extension (DCSC_RIG_EXT): loaded only under the autostart's gate, called after the autostart's callbacks.
+local extPath = os.tmpname()
+local function writeExt(text) local f = io.open(extPath, 'w') f:write(text) f:close() end
+writeExt([[
+local rig = ...
+RigExtSeen = {frames = 0, loads = 0, armed = rig.armed(), flag = rig.flag}
+rig.say('hello')
+return {
+  onMissionLoadEnd = function() RigExtSeen.loads = RigExtSeen.loads + 1 end,
+  onSimulationFrame = function() RigExtSeen.frames = RigExtSeen.frames + 1 end,
+  onGameEvent = function(name, a) RigExtSeen.event = name .. ':' .. tostring(a) end,
+  notACallback = 42,
+}
+]])
+RigExtSeen = nil
+s = session(flagPath, {ext = extPath})
+check(#s.cbs == 1 and RigExtSeen ~= nil and RigExtSeen.armed == true and RigExtSeen.flag == flagPath, 'extension: loaded with the rig table, one callback table')
+check(s.has('^rig ext: hello$') and s.has('^rig autostart: extension loaded %(.*%): onGameEvent, onMissionLoadEnd, onSimulationFrame$'), 'extension: its line and the loaded line logged')
+s.mission(10)
+check(s.fly == 1 and not s.paused and RigExtSeen.loads == 1 and RigExtSeen.frames == 450, 'extension: called every frame and at the load, autostart unchanged')
+s.call('onGameEvent', 'mission_end', 7)
+check(RigExtSeen.event == 'mission_end:7', 'extension: arguments passed on')
+-- not armed (flag missing): the extension is not even loaded
+os.remove(flagPath)
+RigExtSeen = nil
+s = session(flagPath, {ext = extPath})
+check(#s.cbs == 0 and RigExtSeen == nil, 'extension: flag missing, not loaded')
+writeFlag()
+-- DCSC_RIG_EXT unset: no extension, no line
+s = session(flagPath)
+check(not s.has('extension'), 'extension: variable unset, nothing logged')
+-- a file that does not compile / is missing / returns no table: logged, autostart still works
+writeExt('return {')
+s = session(flagPath, {ext = extPath})
+s.mission(10)
+check(s.has('^rig autostart: extension not loaded') and s.fly == 1 and not s.paused, 'extension: syntax error logged, autostart still flies')
+s = session(flagPath, {ext = extPath .. '.missing'})
+check(s.has('^rig autostart: extension not loaded'), 'extension: missing file logged')
+writeExt('return 1')
+s = session(flagPath, {ext = extPath})
+check(s.has('returned no callback table'), 'extension: no table logged')
+-- a callback that fails: the first error logged once, the autostart still works
+writeExt('return {onSimulationFrame = function() error("orbit boom") end}')
+s = session(flagPath, {ext = extPath})
+local okE = pcall(s.mission, 10)
+local n = 0
+for _, l in ipairs(s.logs) do if string.find(l, 'extension onSimulationFrame failed', 1, true) then n = n + 1 end end
+check(okE and n == 1 and s.fly == 1 and not s.paused, 'extension: a failing callback logged once, autostart unchanged')
+os.remove(extPath)
 
 os.remove(flagPath)
 print(string.format('%d checks, %d failed', checks, fails))

@@ -248,7 +248,8 @@ end
 -- variable DCSC_RIG_AUTOSTART naming a file that exists (tools/rig/run-scenario.ps1 sets it on the DCS it starts);
 -- deleting that file disarms it. Each mission load presses FLY once the briefing is shown, checks that the
 -- simulation runs, and tries again (at most 3 times); a mission with no briefing that stays paused is started with the
--- same calls. Every step is logged as "DcsQvCull rig autostart:" in dcs.log.
+-- same calls. Every step is logged as "DcsQvCull rig autostart:" in dcs.log. Under the same gate, DCSC_RIG_EXT may
+-- name a rig extension script (below).
 local function rigAutostart()
   local okE, flag = pcall(function() return os.getenv('DCSC_RIG_AUTOSTART') end)
   if not okE or type(flag) ~= 'string' or flag == '' then return end
@@ -338,6 +339,46 @@ local function rigAutostart()
       else
         st.phase, st.t, st.waitSince = 1, t, t
       end
+    end
+  end
+  -- Test rig only: a rig extension (a validation flight's own Lua, e.g. a camera program in the external view), named
+  -- by the environment variable DCSC_RIG_EXT and loaded only here, so only under the autostart's gate above. The file
+  -- is run with this hook's environment and gets one argument, {say = log a "rig ext:" line, flag = the flag's path,
+  -- armed = whether the flag still exists}; it returns a table of callbacks, each called after the autostart's own of
+  -- that name, in pcall (the first error of each is logged, the others counted).
+  local okX, ext = pcall(function() return os.getenv('DCSC_RIG_EXT') end)
+  if okX and type(ext) == 'string' and ext ~= '' then
+    local xcb, why = nil, nil
+    local chunk, lerr = loadfile(ext)
+    if chunk then
+      if type(setfenv) == 'function' and type(getfenv) == 'function' then pcall(setfenv, chunk, getfenv(1)) end
+      local api = {flag = flag, armed = armed,
+                   say = function(m) log.write('DcsQvCull', log.INFO, 'rig ext: ' .. tostring(m)) end}
+      local okR, r = pcall(chunk, api)
+      if okR and type(r) == 'table' then xcb = r else why = okR and 'it returned no callback table' or tostring(r) end
+    else
+      why = tostring(lerr)
+    end
+    if xcb then
+      local names = {}
+      for name, f in pairs(xcb) do
+        if type(name) == 'string' and type(f) == 'function' then
+          local own, errors = cb[name], 0
+          cb[name] = function(...)
+            if own then own(...) end
+            local okC, e = pcall(f, ...)
+            if not okC then
+              errors = errors + 1
+              if errors == 1 then say('extension ' .. name .. ' failed: ' .. tostring(e)) end
+            end
+          end
+          table.insert(names, name)
+        end
+      end
+      table.sort(names)
+      say('extension loaded (' .. ext .. '): ' .. table.concat(names, ', '))
+    else
+      say('extension not loaded (' .. ext .. '): ' .. tostring(why))
     end
   end
   pcall(DCS.setUserCallbacks, cb)

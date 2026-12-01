@@ -18,7 +18,7 @@ while the rig was built (dated, scratch paths); this file is the current one.
 | `verdict.py` | Per capture: interpolation ratio, layer mismatch, seam, alpha, cursor; writes `verdict.txt` / `verdict.json` |
 | `compose.py` | What the compositor shows for one captured submission (both layers composed) |
 | `hudfind.py` | Finds HUD symbology, or the briefing's FLY button, in a picture; used by the runner |
-| `test_autostart_hook.lua` | 20 checks of the engine hook's rig autostart (FLY pressed in DCS's GUI state, no click) against stand-ins for DCS: `<DCS>\bin\luae.exe tools\rig\test_autostart_hook.lua native\dcsqvcull\lua\DcsQvCull.lua` |
+| `test_autostart_hook.lua` | 30 checks of the engine hook's rig autostart (FLY pressed in DCS's GUI state, no click) and its rig extension (`DCSC_RIG_EXT`) against stand-ins for DCS: `<DCS>\bin\luae.exe tools\rig\test_autostart_hook.lua native\dcsqvcull\lua\DcsQvCull.lua` |
 | `test_focus_record.ps1` | 9 checks of the passive focus record and the start proof (parsing, nearest sample, the sampler for 1 s): `pwsh -File tools\rig\test_focus_record.ps1` |
 | `selftest.py` | 26 checks of `compose.py` and `verdict.py` on generated data: `py tools\rig\selftest.py` |
 | `analyze.py` | Numbers of one flight in a time window, from its logs (the engine module's perf lines, the Pimax frame counters, the OFXR flight log) |
@@ -101,7 +101,7 @@ cursor calibration. No capture, log or run folder belongs in `tools\rig`.
 
 ```powershell
 py tools\rig\selftest.py                                             # 26 checks, 0 failed
-<DCS>\bin\luae.exe tools\rig\test_autostart_hook.lua native\dcsqvcull\lua\DcsQvCull.lua   # 20 checks, 0 failed
+<DCS>\bin\luae.exe tools\rig\test_autostart_hook.lua native\dcsqvcull\lua\DcsQvCull.lua   # 30 checks, 0 failed
 pwsh -File tools\rig\build-capture-layer.ps1 -Test                   # builds the capture layer; harness and call-chain checks
 pwsh -File tools\rig\run-scenario.ps1 -Scenario hud -Both -DryRun    # the plan and what is missing; starts nothing
 ```
@@ -114,6 +114,13 @@ window focus and windows on top of DCS do not matter. Off in every other DCS sta
 when the flight stops). The flight counts as started on dcs.log's `WWT (Main): <aircraft>` line, or on the hook's
 `rig autostart: flying (model time ...)` line (the model time measured running; the WWT line needs a working third-party
 Export.lua). Without either in 45 s the flight fails.
+
+Rig extension: under the same gate (the autostart's variable naming a flag file that exists), `DCSC_RIG_EXT` may name a
+Lua file that the hook runs in DCS's GUI state (its environment, so `Export.Lo*`, `DCS.*`, `log`, `io`), with one
+argument `{say, flag, armed}`; it returns a table of callbacks (`onSimulationFrame`, `onMissionLoadEnd`, ...), each
+called after the autostart's own, in `pcall` (the first error of each logged as `rig autostart: extension <name>
+failed:`). A validation flight uses it for its own in-DCS program, e.g. a camera orbit in the external view driven by
+`Export.LoSetCommand` / `LoSetCameraPosition`, with no input to DCS. Without both variables nothing is loaded.
 
 The rig never takes the focus or puts anything on screen: no clicks, keys, focus changes or window moves unless asked.
 `-ClickFly` starts the mission by the old click on FLY instead; `-AllowInput` runs the schedule's input actions (recenter
