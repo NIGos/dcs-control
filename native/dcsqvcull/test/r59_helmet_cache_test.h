@@ -30,12 +30,12 @@ void Run() {
   const int v1 = HelmetEntry(a.p())->verdict;
   // 2. Reused with the same name pointer (the name string reused too): cleared by a mission event.
   strcpy_s(helmet.s, "//models/f-16c_bl50_cockpit.edm");
-  const int v2 = HelmetEntry(a.p())->verdict;  // still the cached 1 (nothing says the address changed)
+  const int v2 = HelmetEntry(a.p())->verdict;  // still the cached Apache verdict
   HelmetOnMissionEvent();
   HelmetConsumeReset();
   const int nAfterReset = g_helmetMatN;
   const int v3 = HelmetEntry(a.p())->verdict;
-  Check(v0 == 0 && v1 == 1 && v2 == 1 && nAfterReset == 0 && v3 == 0,
+  Check(v0 == kNotHelmet && v1 == kHelmetApache && v2 == kHelmetApache && nAfterReset == 0 && v3 == kNotHelmet,
         "R59 helmet: a reused material address is re-judged (name pointer), and every verdict is dropped at a "
         "mission event");
   // 3. Many materials over a session (several cockpits): lookups stay cached (distinct, stable entries), the
@@ -47,7 +47,7 @@ void Run() {
   for (size_t i = 0; i < mats.size(); ++i) {
     HelmetMatEntry* e = HelmetEntry(mats[i].p());
     // (a lookup that finds the table 3/4 full clears it first: the entry can move then)
-    stable &= e->mat == mats[i].p() && e->verdict == 0 && HelmetEntry(mats[i].p())->mat == mats[i].p();
+    stable &= e->mat == mats[i].p() && e->verdict == kNotHelmet && HelmetEntry(mats[i].p())->mat == mats[i].p();
   }
   HelmetMatEntry* e1 = HelmetEntry(mats[2999].p());
   HelmetMatEntry* e2 = HelmetEntry(mats[2998].p());

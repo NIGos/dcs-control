@@ -36,7 +36,21 @@ void ConfigurePerception() {
                              g_cfg.cockpitTrueIpdMvpDump, g_dir, g_cfg.cockpitTrueIpdOverlayRestore,
                              g_cfg.cockpitTrueIpdFrameDumpViews, g_cfg.cockpitTrueIpdOverlayPath);
   fixdepth::ckipd::g_cfgHelmet = g_cfg.cockpitTrueIpdHelmet;
-  fixdepth::ckipd::SetOwnship(OwnshipMode(g_cfg.cockpitTrueIpdOwnship, g_perceptionOnly.load()));
+  const int ownship = OwnshipMode(g_cfg.cockpitTrueIpdOwnship, g_perceptionOnly.load());
+  fixdepth::ckipd::SetOwnship(ownship);
+  static bool attachmentHook = false;
+  if (ownship && !attachmentHook) {
+    const HMODULE objects = GetModuleHandleW(L"edObjects.dll");
+    const auto parent = objects ? reinterpret_cast<ownattach::ParentFn>(
+        GetProcAddress(objects, "?Parent@viObjectNode@@QEBAPEAV1@XZ")) : nullptr;
+    if (parent && frameheap::Install() && mtiming::Install()) {
+      ownattach::g_parent = parent;
+      ownattach::g_sceneVtbl = fixdepth::ckipd::SrVtbl;
+      attachmentHook = true;
+      Log("cockpit ipd: mounted-model ownership available from DCS's scene graph");
+    }
+  }
+  ownattach::g_enabled.store(ownship != 0 && attachmentHook, std::memory_order_release);
   fixdepth::ckipd::SetDormant(g_cfg.cockpitIpdDormant);  // R128: [Perception] CockpitIpdDormant
 }
 void TickFixationDepth() {

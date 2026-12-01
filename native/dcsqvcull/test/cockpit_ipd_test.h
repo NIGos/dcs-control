@@ -26,6 +26,20 @@
 //     the debug layer.
 #pragma once
 
+// These test-only types reproduce the MSVC base names consumed by the ownership resolver.
+namespace Graphics {
+class ModelInstance {
+public:
+  virtual ~ModelInstance() = default;
+};
+}  // namespace Graphics
+
+class viObjectNode {
+public:
+  virtual ~viObjectNode() = default;
+  viObjectNode* parent = nullptr;
+};
+
 namespace cktest {
 
 using namespace fixdepth;
@@ -3877,6 +3891,44 @@ void TestPipeline() {
           "away too) is drawn with DCS's own camera in the right eye's views and with DCS's camera moved by 2 Dw in "
           "the left eye's (G-buffer and forward cockpit pass); the cockpit, a head-centred helmet and one off the head "
           "keep the true eye; PS b7 follows VS b7; DCS's item vector and DCS's bytes back after each pass");
+    auto helmetPass = [](void* item) {
+      void* list[] = {item};
+      void* vec[] = {list, list + 1};
+      const bool switched = ck::HelmetSwapRaw(vec);
+      if (switched) ck::HelmetPassEnd();
+      return switched;
+    };
+    for (auto& inst : ck::g_helmetInst) inst = {};
+    const bool apacheGlass = helmetPass(hList[5]) && ck::g_helmetLastAnchor.load() == 1;
+    const bool distantApache = !helmetPass(hList[4]);
+    HName genericHelmetName;
+    strcpy_s(genericHelmetName.s, "//models/test_helmet.edm");
+    HMat genericHelmetMat;
+    *reinterpret_cast<HName**>(genericHelmetMat.b + 0x20) = &genericHelmetName;
+    auto** glassMat = reinterpret_cast<HMat**>(hItems[5].b + 0x10);
+    *glassMat = &genericHelmetMat;
+    const bool unconfirmed = !helmetPass(hList[5]);
+    const bool root = helmetPass(hList[1]);
+    const bool glass = helmetPass(hList[5]);
+    const uint64_t savedFrame = ck::g_frame;
+    ++ck::g_frame;
+    const bool earlyGlass = helmetPass(hList[5]);
+    const bool unrelated = !helmetPass(hList[4]);
+    const uint64_t savedEyes[] = {ck::g_dcsEyeFrame[0], ck::g_dcsEyeFrame[1]};
+    ck::g_frame = savedFrame + 3;
+    ck::g_dcsEyeFrame[0] = ck::g_dcsEyeFrame[1] = ck::g_frame;
+    const bool expired = !helmetPass(hList[5]);
+    ck::g_frame = savedFrame;
+    ck::g_dcsEyeFrame[0] = savedEyes[0];
+    ck::g_dcsEyeFrame[1] = savedEyes[1];
+    *glassMat = &hMats[0];
+    ck::ClearHelmetMats();
+    for (auto& inst : ck::g_helmetInst) inst = {};
+    Check(unconfirmed && root && glass && earlyGlass && unrelated && expired,
+          "cockpit ipd helmet: a glass-only pass cannot block the root in the same frame; it follows a recent "
+          "anchor, excludes another helmet and drops an expired anchor");
+    Check(apacheGlass && distantApache, "cockpit ipd helmet: Apache glass by itself uses the right eye's camera "
+                                         "while a distant Apache helmet is still excluded");
     // [Perception] CockpitTrueIpdHelmet=0: every item at the true eye (as before).
     ck::g_cfgHelmet = false;
     frame();
@@ -4003,6 +4055,60 @@ void TestPipeline() {
           "cockpit ipd ownship: locked: 20 frames in a row the ownship's items at the true eye in every view's world "
           "G-buffer, decal and transparent pass (one switch each), the other aircraft at DCS's camera, the recorder "
           "stepping aside for exactly those executions; DCS's vectors and bytes back after each pass");
+    {
+      struct MountedModel : viObjectNode, Graphics::ModelInstance {} airframeModel, rackModel, storeModel;
+      rackModel.parent = &airframeModel;
+      storeModel.parent = &rackModel;
+      const auto parentFn = +[](const void* node) -> void* { return static_cast<const viObjectNode*>(node)->parent; };
+      const auto savedParent = ownattach::g_parent.exchange(parentFn);
+      ownattach::Ancestry hierarchy;
+      const bool bridge = ownattach::ReadAncestry(static_cast<Graphics::ModelInstance*>(&storeModel), &hierarchy);
+      Graphics::ModelInstance renderOnly;
+      ownattach::Ancestry noNode;
+      const bool unsupported = !ownattach::ReadAncestry(&renderOnly, &noNode);
+      Check(bridge && hierarchy.node == static_cast<viObjectNode*>(&storeModel) && hierarchy.count == 2 &&
+                hierarchy.parents[0] == static_cast<viObjectNode*>(&rackModel) &&
+                hierarchy.parents[1] == static_cast<viObjectNode*>(&airframeModel) && unsupported,
+            "cockpit ipd ownship: model instance RTTI resolves its scene node and parent chain, and "
+            "refuses a model with no scene node");
+      ownattach::g_parent = savedParent;
+
+      int airframe = 0, rack = 0, store = 0, neighbour = 0, neighbourRack = 0;
+      const void* rootKey = ck::g_own.key;
+      const void* storeKey = *reinterpret_cast<void* const*>(oItems[2].b + 0x18);
+      const void* neighbourKey = *reinterpret_cast<void* const*>(oItems[3].b + 0x18);
+      const uint64_t heap = g_frameHeapGen.fetch_add(1) + 1;
+      ownattach::g_enabled = true;
+      ownattach::Record(heap, rootKey, {&airframe});
+      ownattach::Record(heap, storeKey, {&store, {&rack, &airframe}, 2});
+      ownattach::Record(heap, neighbourKey, {&neighbour, {&neighbourRack}, 1});
+      const auto attached = ownattach::ForRoot(rootKey);
+      ownDecoy = true;
+      clearSeen();
+      frame();
+      const bool mounted = itemsAt({0, 1, 2}, true, true) && itemsAt({3}, false, true) && vectorsBack();
+
+      ownattach::Record(heap, storeKey, {&store});
+      const auto detached = ownattach::ForRoot(rootKey);
+      clearSeen();
+      frame();
+      const bool released = itemsAt({0, 1}, true, true) && itemsAt({2, 3}, false, true) && vectorsBack();
+
+      const uint64_t next = g_frameHeapGen.fetch_add(1) + 1;
+      ownattach::Record(next, rootKey, {&airframe});
+      ownattach::Record(heap, storeKey, {&store, {&rack, &airframe}, 2});  // an old worker came back late
+      const bool recycled = !ownattach::ForRoot(rootKey).Contains(storeKey);
+      ownattach::Record(next, storeKey, {&store, {&rack, &airframe}, 2});
+      const bool rearmed = ownattach::ForRoot(rootKey) == attached;
+      ownDecoy = false;
+      ownattach::g_enabled = false;
+      g_frameHeapGen.fetch_add(1);
+      Check(attached.Contains(storeKey) && !attached.Contains(neighbourKey) && mounted && released &&
+                !detached.Contains(storeKey) && !(detached == attached) && recycled && rearmed,
+            "cockpit ipd ownship: separately keyed models descend through a rack; adjacent foreign models stay at "
+            "DCS's camera, a detach invalidates the recorded group, a recycled heap excludes late records, and "
+            "a newly attached model uses the true eye again");
+    }
     // A nearer decoy instance for 10 frames, then the ownship absent for 20 (< kOwnLostFrames): the selection
     // never changes, the ownship never drawn at DCS's camera while present.
     const void* key = ck::g_own.key;
