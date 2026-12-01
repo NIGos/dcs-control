@@ -73,6 +73,7 @@ void Run() {
       {"loader: payload source ", "\"loader: payload source %ls\""},
       {"config: dev mode / dev mode, settings from ", "\"config: dev mode, settings from %ls\""},
       {"stats:  (the last one: boost=off)", "Log(\"stats: %s%s boost=%s "},
+      {"stats:  (the last one: engine=off, the Engine page's in-flight switch)", " engine=%s slabs="},
       {"stats:  (the last one: timer=cache)", " timer=%s "},
       {"stats:  timer=cache", "timercache::g_on.load() ? \"cache\" : \"real\""},
       {"the D3D11 device lacks what the recorder needs",
