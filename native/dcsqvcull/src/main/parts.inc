@@ -79,6 +79,8 @@ const EnginePart kEngineParts[] = {
     QV_PART("DLSS per-view preset", "[DLSS] PeripheryPreset, IgnoreDriverPreset",
             dlssv::ParsePreset(c.dlssPeripheryPreset.c_str()) > 0, nullptr, kGateWorkerLoop),
     QV_PART("DLSS idle set release", "[DLSS] ReleaseIdleSets", c.dlssReleaseIdleSets, nullptr, kGateWorkerLoop),
+    QV_PART("DLSS edge repair", "[DLSS] EdgeRepair", c.dlssEdgeRepair != 0, nullptr, kGateWorkerLoop),
+    QV_PART("DLSS auto exposure", "[DLSS] ForceAutoExposure", c.dlssForceAutoExposure, nullptr, kGateWorkerLoop),
     QV_PART("worker placement", "[Threads] WorkerPlacement", c.workerPlacement != 0, nullptr, kGateWorkerLoop),
     QV_PART("three views", "[Views] ThreeViews", c.threeViews, nullptr, kGateWorkerLoop),
     // Research experiments from before the kill switch (no app option; written 0 only in developer mode).

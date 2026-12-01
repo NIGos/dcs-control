@@ -74,7 +74,14 @@ void TickEngineParts() {
   // through; the features DCS creates at the next mission load get DCS's own hint again.
   dlssv::Tick(dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()), dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()),
               g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(), g_cfg.dlssInstrument,  // R130: + Instrument
-              g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals);  // R132: + ReleaseIdleSets
+              g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals,  // R132: + ReleaseIdleSets
+              g_cfg.dlssForceAutoExposure,
+              dlssv::RepairConfig{g_cfg.dlssEdgeRepair, g_cfg.dlssEdgeRepairFrames, g_cfg.dlssEdgeRepairStrength,
+                                  g_cfg.dlssEdgeRepairDepthRatio, g_cfg.dlssEdgeRepairLights, g_cfg.dlssEdgeRepairFlatFrames,
+                                  g_cfg.dlssEdgeRepairInject, g_cfg.dlssEdgeRepairLightMask,
+                                  g_cfg.dlssEdgeRepairInjectReach});  // fg-ghosting: + ForceAutoExposure, EdgeRepair
+  ::dmask::g_pmThr.store(g_cfg.dlssEdgeRepairParticles, std::memory_order_relaxed);  // [DLSS] EdgeRepairParticles
+  ::dmask::g_glThr.store(g_cfg.dlssEdgeRepairGlass, std::memory_order_relaxed);       // [DLSS] EdgeRepairGlass
   // R123 focus twin (opt-in, default 0: nothing installed). The kill switch / a benchmark / key 0 take it out.
   if (g_cfg.focusTwin || ftwin::g_state.load() == 1) {
     ftwin::g_shadowKey = g_cfg.suiteFocusTwinShadow;

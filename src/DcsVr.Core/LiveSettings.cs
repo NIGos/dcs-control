@@ -67,7 +67,7 @@ public static class LiveSettings
         // R122 per-view DLSS presets: the module takes another letter at its next tick, and DCS's next mission load creates
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
-        E("peripheryDlssPreset"), E("focusDlssPreset"),
+        E("peripheryDlssPreset"), E("focusDlssPreset"), E("dlssAutoExposure"), E("dlssEdgeRepair"), E("dlssEdgeRepairEffects"), E("dlssEdgeRepairGlass"),
         V("colorMode"), V("panelGamut"), V("colorModeKey"),
         V("colorFixExposureEv"), V("colorFixNightEv"), V("colorFixSaturation"), V("colorFixWarmth"), V("colorFixAdaptBright"), V("colorFixAdaptDark"),
         V("colorEnhancedExposureEv"), V("colorEnhancedNightEv"), V("colorEnhancedSaturation"), V("colorEnhancedWarmth"), V("colorEnhancedAdaptBright"), V("colorEnhancedAdaptDark"),
@@ -114,6 +114,27 @@ public static class LiveSettings
         // whose audio part has it (CockpitSpaceInstalled).
         A("cockpitSpace"), A("cockpitSpaceFamily"), A("cockpitSpaceCanopy"),
     ];
+    /// <summary>The DLSS card's settings, live only with an engine payload that reads them (<see cref="DlssFixesInstalled"/>):
+    /// an earlier one ignores [DLSS] EdgeRepair*, so the page must say they wait for the next launch.</summary>
+    private static readonly HashSet<string> DlssFixFields = new(StringComparer.Ordinal) { "dlssAutoExposure", "dlssEdgeRepair", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass" };
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Reads)> DlssFixCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly byte[] DlssFixMarker = System.Text.Encoding.Unicode.GetBytes("EdgeRepairGlass");
+    /// <summary>The engine payload the applied profile installed reads the DLSS card's keys: [DLSS] EdgeRepairGlass, the
+    /// newest of them, is in its key table (wide strings, as the module reads the ini). Cached by size and time.</summary>
+    public static bool DlssFixesInstalled(TransactionJournal? journal)
+    {
+        if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("DcsQvCullPayload.dll", StringComparison.OrdinalIgnoreCase)) is not { } payload) return false;
+        try
+        {
+            var info = new FileInfo(payload.Path);
+            if (!info.Exists || info.Length > 256L * 1024 * 1024) return false;
+            if (DlssFixCache.TryGetValue(info.FullName, out var c) && c.Length == info.Length && c.Written == info.LastWriteTimeUtc) return c.Reads;
+            var reads = File.ReadAllBytes(info.FullName).AsSpan().IndexOf(DlssFixMarker) >= 0;
+            DlssFixCache[info.FullName] = (info.Length, info.LastWriteTimeUtc, reads);
+            return reads;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
     /// <summary>The cockpit space settings, live only with a payload that reads them.</summary>
     private static readonly HashSet<string> CockpitSpaceFields = new(StringComparer.Ordinal) { "cockpitSpace", "cockpitSpaceFamily", "cockpitSpaceCanopy" };
     /// <summary>The engine payload the applied profile installed reads [Audio] CockpitSpace* (<see cref="Binaural.PayloadHasCockpitSpace"/>).</summary>
@@ -224,11 +245,13 @@ public static class LiveSettings
         var audio = AudioInstalled(journal);
         var cockpitSpace = audio && CockpitSpaceInstalled(journal);
         var fgQuality = FgQualityInstalled(journal);
+        var dlssFixes = DlssFixesInstalled(journal);
         return [.. Fields.Where(f => f.In.All(file => installed.Contains(file) && Reloads(file, applied, journal)) && (current07 || !Live07.Contains(f.Name)) && f.Kind switch
         {
             Kind.Audio => audio && (f.Name != "binauralAudio" || !launch.UsesCpuOptSoundCull)
                 && (cockpitSpace || !CockpitSpaceFields.Contains(f.Name)),
-            Kind.Engine => launch.EngineOptimizations && (f.Name != "engineDiagnosticHooks" || Current(journal) && !launch.EngineDiagnosticHooks),
+            Kind.Engine => launch.EngineOptimizations && (f.Name != "engineDiagnosticHooks" || Current(journal) && !launch.EngineDiagnosticHooks)
+                && (dlssFixes || !DlssFixFields.Contains(f.Name)),
             Kind.Visual => !launch.Desktop,
             // With foveated frame generation, bidirectional flow also picks how the strip a fast eye move uncovers is
             // filled (foveated_uncovered_fill), which OFXR reads at start: the whole file waits.
@@ -251,7 +274,7 @@ public static class LiveSettings
         "Texture.StreamDedupe", "Effects.SkipSameConstantBuffer", "Prefetch.Mode",
         "Color.Mode", "Color.PanelGamut", "Color.ModeKey", "ColorFix.*", "ColorEnhanced.*", "VrFx.*",
         "Perception.FixationDepth", "Perception.CockpitTrueIpd", "Perception.CockpitTrueIpdOwnship", "Perception.AltitudeExport",
-        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "Dev.PayloadPath", "Dev.IniPath",
+        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "DLSS.ForceAutoExposure", "DLSS.EdgeRepair", "DLSS.EdgeRepairParticles", "DLSS.EdgeRepairGlass", "Dev.PayloadPath", "Dev.IniPath",
         // 0.7: water no-submit (hot reload), early shaders (worker tick). [Views] ThreeViews is parked: the app no longer writes it.
         "Water.SkipHiddenWater", "D3D.EarlyShaders",
         // [D3D] ChainFast / ShaderFast: re-applied by the worker every second (worker.inc). Off takes effect at once. On: kinds

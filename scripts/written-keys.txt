@@ -102,7 +102,11 @@ DcsQvCull	D3D	PeriphInstFilter
 DcsQvCull	D3D	ShaderFast
 DcsQvCull	D3D	SplitFilter
 DcsQvCull	D3D	SplitFilterOps
+DcsQvCull	DLSS	EdgeRepair
+DcsQvCull	DLSS	EdgeRepairGlass
+DcsQvCull	DLSS	EdgeRepairParticles
 DcsQvCull	DLSS	FocusPreset
+DcsQvCull	DLSS	ForceAutoExposure
 DcsQvCull	DLSS	IgnoreDriverPreset
 DcsQvCull	DLSS	PeripheryPreset
 DcsQvCull	Dev	CockpitMotionFocusAssumeJitterFree

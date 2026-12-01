@@ -20,8 +20,8 @@ public enum NvidiaFlowPreset { Fast, Medium, Slow }
 /// (<see cref="VrProfile.FrameGenPassThrough"/>; OFXR <c>cadence_preference</c> 0, 1, 2, fork patch 0070).</summary>
 public enum PassThroughPreference { Steady, Balanced, PreferRefresh }
 /// <summary>The DLSS preset of the Quad Views periphery (<see cref="VrProfile.PeripheryDlssPreset"/>); Off keeps DCS's.
-/// The app offers Off, E and F; K and M (offered until 0.7, slower than E: R122, E 0.138 ms against M 0.261 ms per view)
-/// stay so a saved one parses, and a profile that has one loads as E (JsonData).</summary>
+/// The app offers Off, E, F and M (M: fewer trails, heavier: R122, E 0.138 ms against M 0.261 ms per view); K (offered
+/// until 0.7) stays so a saved one parses, and a profile that has it loads as E (JsonData).</summary>
 public enum PeripheryDlssPreset { Off, E, F, K, M }
 public enum FpsLimitMode { Preserve, RuntimeHeadroom, MatchRefresh, Custom }
 public enum IssueSeverity { Info, Warning, Error }
@@ -57,19 +57,22 @@ public sealed record VrProfile
     public int SchemaVersion { get; init; } = 1;
     /// <summary>Developer options (0.7): shows the settings that are for working on DCS Control, not for flying: Turbo mode,
     /// the Alternative Quad Views provider, DLSS 5's Depth convention and Motion scale X/Y, the Observe choice of the terrain
-    /// prefetch fix and the Engine page's Developer options. Not in the interface: set "developerOptions": true in the
+    /// prefetch fix, the Engine page's Developer options and the frame generation Fine-tune options. Not in the interface: set "developerOptions": true in the
     /// profile by hand. Without it those settings load at their safe values (<see cref="ForPilots"/>), whatever a draft or
     /// preset says. Written only when on, so a profile without it is what earlier versions read.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool DeveloperOptions { get; init; }
     /// <summary>The profile with the developer-only settings at their safe values (<see cref="DeveloperOptions"/> off):
     /// Turbo off, the bundled Quad Views, DLSS 5 depth and motion as the game gives them, the terrain prefetch fix Observe
     /// read as Off, and the Engine page's Developer options at their defaults (Developer mode off, measurement hooks off,
-    /// timer refresh 1000 us). The developer paths are kept: they do nothing without Developer mode.</summary>
+    /// timer refresh 1000 us), the frame generation Fine-tune options off. The developer paths are kept: they do nothing
+    /// without Developer mode.</summary>
     public VrProfile ForPilots() => DeveloperOptions ? this : this with
     {
         QuadTurbo = false, QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
         BoostPrefetch = BoostPrefetch == PrefetchFix.Observe ? PrefetchFix.Off : BoostPrefetch,
         EngineDevMode = false, EngineDiagnosticHooks = false, EngineTimerRefreshUs = 1000,
+        // Frame generation Fine-tune: developer-only since 2026-11-30 (no visible gain with Remove edge trails).
+        FrameGenSkyOcclusion = false, FrameGenCover = false, FrameGenHudGuard = false, FrameGenEdgeChoice = false, FrameGenMaskBand = false,
     };
     /// <summary>A profile or preset file opened in the interface: unless the pilot's current profile already has Developer
     /// options, it comes without them and without the developer paths (a shared file could otherwise make DCS load any
@@ -323,7 +326,8 @@ public sealed record VrProfile
     /// 12 = L, 13 = M. The periphery keeps DCS's preset either way.</summary>
     public int FocusDlssPreset { get; init; }
     public static IReadOnlyList<int> FocusDlssPresets { get; } = [0, 5, 11, 12, 13];
-    /// <summary>A lighter DLSS preset for the Quad Views periphery (the engine module's [DLSS] PeripheryPreset, R122):
+    /// <summary>Another DLSS preset for the Quad Views periphery (E / F lighter, M fewer trails and heavier; the engine
+    /// module's [DLSS] PeripheryPreset, R122):
     /// the focus keeps M, or <see cref="FocusDlssPreset"/> when one is set ([DLSS] FocusPreset). With it the pupil shift
     /// layer hides the NVIDIA driver profile's forced preset from DLSS inside DCS ([DlssPreset] IgnoreDriverPreset):
     /// read-only, nothing in the NVIDIA settings changes. Applies at the next mission load. Off by default.</summary>
@@ -332,6 +336,32 @@ public sealed record VrProfile
     /// and Engine Optimizations (the per-view preset is one of the module's engine features, not in its Perception-only
     /// mode). It does something only while DCS upscales with DLSS (ProfileValidation says so otherwise).</summary>
     public bool UsesPeripheryDlssPreset => PeripheryDlssPreset != PeripheryDlssPreset.Off && Enum.IsDefined(PeripheryDlssPreset) && !Desktop && QuadViews == QuadProvider.QuadViewsFoveated && EngineOptimizations;
+    /// <summary>DLSS works out the exposure itself instead of taking DCS's (the engine module's [DLSS] ForceAutoExposure:
+    /// the auto-exposure flag at DLSS creation). Meant for dark, low-contrast scenes where DLSS keeps old frames too long
+    /// (trails behind canopy struts at dusk). Applies at the next mission load. Off by default.</summary>
+    [WrittenWhenChanged] public bool DlssAutoExposure { get; init; }
+    /// <summary>It runs: the engine module is on (the flag is set in its DLSS creation hook), in VR.</summary>
+    [JsonIgnore] public bool UsesDlssAutoExposure => DlssAutoExposure && EngineOptimizations && !Desktop;
+    /// <summary>After DCS's DLSS, what a nearer object (a canopy frame, the aircraft in the external view) has just
+    /// uncovered is taken from the current frame (the engine module's [DLSS] EdgeRepair=1, depth source): removes the trail
+    /// such an edge leaves when the view turns. Live. Off by default.</summary>
+    [WrittenWhenChanged] public bool DlssEdgeRepair { get; init; }
+    /// <summary>It runs: Engine Optimizations on (the module's DLSS evaluation hook), in VR (on a monitor the DLSS page is
+    /// hidden, so its switches stay as the VR profile left them and do nothing).</summary>
+    [JsonIgnore] public bool UsesDlssEdgeRepair => DlssEdgeRepair && EngineOptimizations && !Desktop;
+    /// <summary>With <see cref="DlssEdgeRepair"/>: DCS's alpha effects (wing vapour cards, vapour and smoke particles,
+    /// wingtip contrails) write no motion, so DLSS moved them with the sky behind; the module gives the parts at least 25 %
+    /// opaque the motion of the aircraft they touch (the engine module's [DLSS] EdgeRepairParticles=25). Live. Off by default.</summary>
+    [WrittenWhenChanged] public bool DlssEdgeRepairEffects { get; init; }
+    /// <summary>It runs: <see cref="UsesDlssEdgeRepair"/> too.</summary>
+    [JsonIgnore] public bool UsesDlssEdgeRepairEffects => DlssEdgeRepairEffects && UsesDlssEdgeRepair;
+    /// <summary>With <see cref="DlssEdgeRepair"/>: the cockpit's glass (canopy, windscreen, HUD combiner, rain on the
+    /// canopy) writes no motion, so DLSS moved the edges of its tint with the world outside and they lagged behind the
+    /// head; the module gives those edges the cockpit's motion (the engine module's [DLSS] EdgeRepairGlass=10). Live.
+    /// Off by default.</summary>
+    [WrittenWhenChanged] public bool DlssEdgeRepairGlass { get; init; }
+    /// <summary>It runs: <see cref="UsesDlssEdgeRepair"/> too.</summary>
+    [JsonIgnore] public bool UsesDlssEdgeRepairGlass => DlssEdgeRepairGlass && UsesDlssEdgeRepair;
     public static IReadOnlyList<int> NeuralAreas { get; } = [100, 90, 80, 70, 50];
     /// <summary>Cheeky NrTransitionWidth for a central DLSS 5 area: the fade from DLSS 5 to the plain DLSS image spans
     /// half of this fraction of the focus view on each side (6%), independent of the area size.</summary>
@@ -970,8 +1000,9 @@ public static class JsonData
                 : document.Deserialize<VrProfile>(plain)) ?? throw new JsonException("The profile is empty.");
             if (document.RootElement.ValueKind == JsonValueKind.Object && !document.RootElement.TryGetProperty("foveaSource", out _))
                 profile = profile with { FoveaSource = FoveaSource.Profile };
-            // Periphery DLSS preset K or M (no longer offered: heavier than E, which the periphery is for) loads as E.
-            if (profile.PeripheryDlssPreset is PeripheryDlssPreset.K or PeripheryDlssPreset.M) profile = profile with { PeripheryDlssPreset = PeripheryDlssPreset.E };
+            // Periphery DLSS preset K (offered until 0.7) loads as E. M is offered
+            // again (fg-ghosting: the transformer model keeps less of old frames than E behind canopy frames).
+            if (profile.PeripheryDlssPreset is PeripheryDlssPreset.K) profile = profile with { PeripheryDlssPreset = PeripheryDlssPreset.E };
             // Without Developer options the developer-only settings load at their safe values (VrProfile.ForPilots).
             return MigrateCloseApps(profile.ForPilots(), document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("freeVram", out _));
         }

@@ -58,7 +58,9 @@ In the first flight with 0010 (2026-10-06) only 87 of 8286 pairs were redrawn: 6
 ## Generated-frame quality options
 
 OFXR patches 0104 (the options) and 0105 (their tests): four `[ofxr]` keys, one per option, NVIDIA Optical Flow only, all
-0 by default (the Frame generation page, Image quality, **Fine-tune**; hidden with FidelityFX). With every key at 0 each
+0 by default (the Frame generation page, Image quality, **Fine-tune**; hidden with FidelityFX; since 2026-11-30 shown
+only with Developer options, and a pilot's profile loads them off: the engine module's [DLSS] EdgeRepair removes the trail
+they were for, and an A/B in flight showed no difference with them). With every key at 0 each
 generated frame is the same, byte for byte, as without the patches (the NVIDIA occlusion fixtures' 112 output hashes
 against the build without them; the DCS motion fixtures check that an option that cannot act on a scene leaves it
 unchanged). OFXR follows a change of them live without rebuilding its synthesis (they are shader bits read per pair; the
@@ -82,8 +84,8 @@ motion-compensated reference, ratio on / off with a 95 % bootstrap interval): th
 halo down at dusk to 0.63 [0.51, 0.80] (trailing edge 0.68, leading edge 0.52) and by day on the leading edge to 0.74
 [0.63, 0.88] (the whole band 0.79 [0.65, 0.955]); at night every error was below one luma code. Composition and pack per
 pair +3 to +6 us. In the cockpit view by day they can carry a crossing aircraft's faint trailing copy ahead of it. The
-app's Fine-tune fold says it in one line: cleaner edges around your aircraft in the external view, little effect in the
-cockpit. All four stay EXPERIMENTAL and off by default.
+app's Fine-tune fold (Developer options) says it in one line: cleaner edges around your aircraft in the external view,
+little effect in the cockpit. All four stay off by default.
 
 Offline evidence (error against the true middle frame, mean absolute error in 8-bit sRGB codes; the DCS motion fixtures
 at 640x480 on the RTX card, `XRFG_TEST_DCS_MOTION=1`, `XRFG_TEST_FG_QUALITY=<bits>` for one option):

@@ -13,6 +13,14 @@ D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)
 D3D	FxApplySkipVerifyEvery	tuning of FxApplySkip (test only)
 D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev ini
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
+DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)
+DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
+DLSS	EdgeRepairFrames	tuning of EdgeRepair
+DLSS	EdgeRepairInject	tuning of EdgeRepair (emitters take their object's motion before DLSS; percent, 0 off); the app's Particles and Glass switches need it > 0 (default 300, pinned in invariants_test.h)
+DLSS	EdgeRepairInjectReach	tuning of EdgeRepairInject (reach along the emitter mask)
+DLSS	EdgeRepairLightMask	tuning of EdgeRepairInject (exact mask of DCS's emitter draws); the app's Particles and Glass switches need it on (default 1, pinned)
+DLSS	EdgeRepairLights	tuning of EdgeRepair (light trails, percent; 0 off)
+DLSS	EdgeRepairStrength	tuning of EdgeRepair
 DLSS	Instrument	measure only (R130 read-only DLSS lifetime counters, dev ini)
 DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0
@@ -38,6 +46,7 @@ Perception	FarDepthOverlayTrace	developer trace (dev ini)
 Perception	FarDepthPostOverlay	tuning of FarDepthExport, default 1 ships
 Perception	FixationDepthTestGaze	developer test gaze (dev ini)
 Perception	SymbologyTrace	developer trace (R94, dev ini)
+Perception	SymbologyTraceEffects	measure only (fg-ghosting effects trace, dev ini)
 Perception	SymbologyTraceSegments	developer trace (R94, dev ini)
 Perception	SymbologyTraceTone	developer trace (R94, dev ini)
 Perception	SymbologyTraceViews	developer trace (R94, dev ini)

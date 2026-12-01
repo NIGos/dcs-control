@@ -8,7 +8,7 @@ window.runWebSmoke = async function() {
     'quadViews','gaze','quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','quadTurbo','quadViewsLayerDirectory','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset',
     'quadHideFocusEdge','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpening','quadPeripheryContrast','quadSharpenTaper',
     'neuralRendering','neuralRuntimePath','keepOtherDxgi','neuralFocusArea','neuralWorkingScale','neuralIntensity','neuralStyle','quadNeuralEdgeFade','neuralBeforeUpscaling',
-    'focusDlssPreset','peripheryDlssPreset','foveatedDlss','foveaWidth','foveaHeight','peripheralScale','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
+    'focusDlssPreset','peripheryDlssPreset','dlssAutoExposure','dlssEdgeRepair','dlssEdgeRepairEffects','dlssEdgeRepairGlass','foveatedDlss','foveaWidth','foveaHeight','peripheralScale','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
     'neuralTransferStrength','neuralPaperWhiteScale','neuralBrightnessMatch','neuralDepth','neuralMotionScaleX','neuralMotionScaleY',
     'frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated','frameGenPassThrough','frameGenDeepPipeline','frameGenParallelEyes','fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz','disableDcsVSync',
     'frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
@@ -141,6 +141,13 @@ window.runWebSmoke = async function() {
       const off = shown(); ui.profile.developerOptions = true; ui.invalidate(); const on = shown(); delete ui.profile.developerOptions; ui.invalidate(); const back = shown();
       check('Developer-only settings are hidden without developerOptions and shown with it',off.every(x => !x) && on.every(x => x) && back.every(x => !x)
         && [...$('seg-boostPrefetch').querySelectorAll('button')].filter(b => !b.hidden).map(b => b.dataset.value).join() === 'Off,Skip'); }
+    // The frame generation Fine-tune fold: developer-only, and still hidden for a developer with FidelityFX (data-hide).
+    { const fg = ui.profile.frameGen, dev = ui.profile.developerOptions, fold = () => !$('frameGenFineTune').hidden;
+      ui.profile.frameGen = 'Nvidia'; delete ui.profile.developerOptions; ui.invalidate(); const pilot = fold();
+      ui.profile.developerOptions = true; ui.invalidate(); const nvidia = fold();
+      ui.profile.frameGen = 'FidelityFx'; ui.invalidate(); const fidelity = fold();
+      ui.profile.frameGen = fg; if (dev) ui.profile.developerOptions = dev; else delete ui.profile.developerOptions; ui.invalidate();
+      check('Frame generation Fine-tune: hidden for pilots, shown to developers with NVIDIA, hidden with FidelityFX',!pilot && nvidia && !fidelity); }
     // Pimax Play's page exactly as Pimax Play shows it (labels, order, rounding), from the fixture's Quick 33 % or Fine 33/10 · 33/33.
     const fineFixture = window.offlineFixture.pimaxMode === 'Fine', pimaxShows = () => ui.state.pimax.controls.map(x => x.label+' '+x.value).join(', ');
     const expectedControls = fineFixture
