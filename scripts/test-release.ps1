@@ -64,17 +64,17 @@ foreach($attempt in 1..2){
     if($LASTEXITCODE -ne 0){throw 'Application install/update fixture failed.'}
 }
 if(Test-Path -LiteralPath (Join-Path $installRoot 'files/packages/CustomHeadset-1.3.0-Pimax-UI.zip')){throw 'Upgrade retained the obsolete bundled Sboys archive.'}
-# The upgrade from the latest published release, 0.7.2-preview, with the state it leaves: a profile applied by its own CLI
+# The upgrade from the latest published release, 0.7.3-preview, with the state it leaves: a profile applied by its own CLI
 # (its record of originals, its applied profile and managed files), its draft, its app settings and a saved preset (the
-# formats of src/DcsVr.Core DraftStore, AppSettingsStore and PresetStore at v0.7.2-preview). This package is installed
+# formats of src/DcsVr.Core DraftStore, AppSettingsStore and PresetStore at v0.7.3-preview). This package is installed
 # over it; the state must come through unchanged, still read as applied, and Back to stock must put the game back, right
 # after the update and after this version applied again. The package is the published asset itself:
-# artifacts/release/published-0.7.2-preview/DcsControl-0.7.2-preview-win-x64 (unpacked), or the ZIP next to it, unpacked
+# artifacts/release/published-0.7.3-preview/DcsControl-0.7.3-preview-win-x64 (unpacked), or the ZIP next to it, unpacked
 # here after its .sha256 and the digest below are checked. The script never downloads it; get the official asset with
-#   gh release download v0.7.2-preview --pattern 'DcsControl-0.7.2-preview-win-x64.zip*' --dir <a new empty folder>
-# and move the ZIP and its .sha256 into artifacts/release/published-0.7.2-preview.
-$latestPublished='0.7.2-preview'
-$latestPublishedZipSha256='f244f3cbb0215cd0e00e57099cd53fe760766c151bbc6b27bcabf5b6cd48ffad'  # GitHub's digest of the release asset
+#   gh release download v0.7.3-preview --pattern 'DcsControl-0.7.3-preview-win-x64.zip*' --dir <a new empty folder>
+# and move the ZIP and its .sha256 into artifacts/release/published-0.7.3-preview.
+$latestPublished='0.7.3-preview'
+$latestPublishedZipSha256='19f8329dd9a51fed32ec00026d53693e7a90fd09d3dbe735a956ed7d1fd6b16f'  # GitHub's digest of the release asset
 $latestFolder=Join-Path $workspaceRoot "artifacts/release/published-$latestPublished"
 $latestRelease=Join-Path $latestFolder "DcsControl-$latestPublished-win-x64"
 $latestZip="$latestRelease.zip"
@@ -102,7 +102,7 @@ $latestRuntimeDll=Join-Path $latestRoot 'fixture-runtime.dll'; $latestRuntime=Jo
 New-Item -ItemType Directory -Path $latestRoot -Force | Out-Null
 [IO.File]::WriteAllText($latestRuntimeDll,'Offline manifest target; never loaded.')
 @{runtime=@{library_path=$latestRuntimeDll}} | ConvertTo-Json | Set-Content -LiteralPath $latestRuntime -Encoding utf8
-# Two states made by 0.7.2: A goes Back to stock right after the update, B is applied again by this version first.
+# Two states made by 0.7.3: A goes Back to stock right after the update, B is applied again by this version first.
 $latestCases=foreach($name in 'restore-after-update','apply-then-restore'){
     # Each case its own Saved Games folder (the engine files go next to options.lua's folder): the two never share one.
     $game=Join-Path $latestRoot "$name/game"; $state=Join-Path $game 'state'

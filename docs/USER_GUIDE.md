@@ -1,6 +1,6 @@
 # DCS Control — User Guide
 
-**Version 0.7.3-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developer documentation lives in the [README](../README.md#for-developers) and the other files in `docs/`. A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.7.2-preview/DcsControl-0.7.2-User-Manual.pdf)**.
+**Version 0.7.4-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developer documentation lives in the [README](../README.md#for-developers) and the other files in `docs/`. A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.7.2-preview/DcsControl-0.7.2-User-Manual.pdf)**.
 
 > **Early beta.** DCS Control has been flown mostly on one PC (Pimax Crystal Super, RTX 5090, DCS 2.9 Steam edition). Expect rough edges. Every file it changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
@@ -8,7 +8,7 @@
 
 ## Contents
 
-- [New in 0.7.3](#new-in-073), [New in 0.7.2](#new-in-072), [New in 0.7.1](#new-in-071) and [New in 0.7](#new-in-07)
+- [New in 0.7.4](#new-in-074), [New in 0.7.3](#new-in-073), [New in 0.7.2](#new-in-072), [New in 0.7.1](#new-in-071) and [New in 0.7](#new-in-07)
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install) and [Updates](#updates)
@@ -34,6 +34,14 @@
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [Reporting a problem](#reporting-a-problem)
 - [Support](#support)
+
+## New in 0.7.4
+
+- **Remove edge trails** (DLSS page, DLSS card, off by default): no more trail of copies behind canopy frames and aircraft when you turn your head, mostly at dusk and at night. Formation lights and afterburner flames move with their aircraft. It works in flight. See [DLSS](#dlss).
+- **Fix vapour and smoke trails** and **Fix cockpit glass trails**, with Remove edge trails: wing vapour, smoke and contrails move with the aircraft, and the edges of the canopy and HUD glass move with the cockpit.
+- **DLSS auto exposure** (off by default): DLSS works out the exposure itself. It applies at the next mission.
+- **Periphery DLSS preset** offers **M** again: fewer trails, at a higher GPU cost than E or F.
+- **Frame generation Fine-tune** is now under Developer options: with Remove edge trails the real frames are clean, and those options made no visible difference in flight. A profile that had them on loads them off.
 
 ## New in 0.7.3
 
@@ -121,7 +129,7 @@ What it does **not** do: it does not change Windows settings, your GPU driver se
 
 ## Install
 
-**With the setup (recommended):** download `DcsControl-0.7.3-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
+**With the setup (recommended):** download `DcsControl-0.7.4-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
 
 - the **install folder**: `%LOCALAPPDATA%\Programs\DcsControl` unless you pick another one with **Browse...** (it shows the space needed and free). Any folder your Windows user can write to works, for example `D:\Games\DcsControl`; `Program Files` needs administrator rights, so it is refused. A folder that already holds other files gets a `DcsControl` folder inside it;
 - whether DCS Control goes in the **Start menu** and on the **desktop**.
@@ -130,7 +138,7 @@ What it does **not** do: it does not change Windows settings, your GPU driver se
 
 It waits until DCS and DCS Control are closed (the page says which one is still open). Running it again over an installed copy updates it in place; if anything goes wrong the installation is rolled back to the version you had. Its log is `%TEMP%\DcsControl-Setup.log`.
 
-**Portable, from the ZIP:** download `DcsControl-0.7.3-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
+**Portable, from the ZIP:** download `DcsControl-0.7.4-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
 
 - **Run it directly:** double-click `DcsControl.exe` in the extracted folder (.NET is included), or
 - **Install it:** double-click `Install DCS Control.cmd`. It does what the setup does, in a console window, with the Start menu entry but no desktop shortcut.
@@ -301,7 +309,7 @@ Not sure what to turn on? The **Feature guide** explains every feature in a few 
 
 **Test suite:** in flight, with the headset on and awake (or on the monitor), press **Run test suite** (or Ctrl+Alt+F11 in DCS). It compares all the optimizations off (stock DCS) against on, in alternating 5-second blocks for about 3 minutes, and writes a report (**Open last report**): two beeps when it starts, three high beeps when it is done, one long low beep when it stops. Keep your head still in a busy scene; blocks while the headset sleeps are thrown away. On a headset without quad views it compares whole frames, and the report says so. If it stops at once saying no frames were counted, the module did not recognise the headset's views: please report it with a diagnostic package. The module's developer keys are off; Ctrl+Alt+F8 to F12 and Ctrl+Alt+Page Up/Down stay reserved for it.
 
-The 0.7.3 engine module was tested on DCS 2.9.32.30490 (Steam) in single player. Back to stock DCS (or turning the option off and launching) removes the hook, the module and everything it wrote.
+The 0.7.4 engine module was tested on DCS 2.9.32.30490 (Steam) in single player. Back to stock DCS (or turning the option off and launching) removes the hook, the module and everything it wrote.
 
 ### CPU Boost
 
@@ -405,11 +413,16 @@ Settings:
 - **Advanced image controls** (folded, at the bottom of the page) — model corrections in two groups, *Structure & appearance* (local tone, local structure, skin structure, automatic mask, UI correction) and *Color & transfer* (color strength, transfer strength, paper white scale, Match brightness), all at their defaults; change one only to fix something specific you can see. **Reset to defaults** puts them back. **Match brightness** (off by default, new in 0.7) keeps the DLSS 5 area as bright as the view around it, if you see a slightly darker disc where you look; it makes the disc much fainter, though DLSS 5's softer cloud detail can still show.
 - **Foveated Super Resolution** (Cheeky) is a separate switch on the same page, for **stereo without Quad Views** only: a performance option that runs DLSS at full quality only where you look and lighter in the periphery. With Quad Views it is hidden and stays off: Quad Views already renders the periphery at lower resolution, and DLSS 5 builds on DCS's own DLSS of the focus views (with Foveated Super Resolution on, Cheeky would redo that upscale privately instead).
 
-The **DLSS presets** card sets the DLSS model DCS upscales with, for the focus area and around it:
+The **DLSS** card sets the DLSS model DCS upscales with, for the focus area and around it, and holds the fixes for trails behind moving edges:
 
 - **Focus DLSS preset** — *Same as DCS* (default), or the DLSS model for the sharp focus area (E, K, L or M); the rest keeps DCS's preset. K, L and M are newer and sharper, and cost a little more.
-- **Periphery DLSS preset** — off by default. A lighter DLSS model (E recommended) outside the Quad Views focus area: about 0.3 ms faster per frame, with a little more shimmer at the edge of view on head turns. The focus area uses M, or your Focus DLSS preset. The choices are E (recommended) and F; a profile saved with K or M (offered until 0.7, heavier than E) uses E. It works with or without DLSS 5, needs bundled Quad Views, Engine Optimizations and DCS's Upscaling set to DLSS, and takes effect the next time DCS starts from Launch DCS. NVIDIA settings are not changed: it works even when the NVIDIA App forces a preset for DCS, because the preset is changed inside DCS only. Checks tells you when the NVIDIA App forces one.
+- **Periphery DLSS preset** — off by default. Another DLSS model outside the Quad Views focus area: E (recommended) or F is about 0.3 ms faster per frame, with a little more shimmer at the edge of view on head turns; M leaves fewer trails behind canopy frames and costs more. The focus area uses M, or your Focus DLSS preset. A profile saved with K (offered until 0.7) uses E. It works with or without DLSS 5, needs bundled Quad Views, Engine Optimizations and DCS's Upscaling set to DLSS, and takes effect the next time DCS starts from Launch DCS. NVIDIA settings are not changed: it works even when the NVIDIA App forces a preset for DCS, because the preset is changed inside DCS only. Checks tells you when the NVIDIA App forces one.
 - **In flight**, another letter for either preset is used from the next mission start (DCS sets up its DLSS once per mission). Turning a preset on or off waits for the next launch.
+- **DLSS auto exposure** (off by default) — DLSS sets the exposure itself instead of taking it from DCS. It can reduce trails behind canopy frames at dusk and at night. Applies at the next mission start.
+- **Remove edge trails** (off by default) — when the view turns, canopy frames and aircraft can leave a trail of copies on the world behind them, mostly at dusk and at night. This repairs what a nearer object has just uncovered from the current frame, after DCS's DLSS. Works in flight; about 0.2–0.3 ms of GPU time per frame on an RTX 5090.
+- **Fix vapour and smoke trails** (with Remove edge trails) — wing vapour, smoke and contrails write no motion of their own, so DLSS moved them with the sky behind them. With this on they move with the aircraft they touch. Works in flight.
+- **Fix cockpit glass trails** (with Remove edge trails) — the edges of the canopy and HUD glass, and rain on the canopy, move with the cockpit instead of with the world outside (no darker shadow lagging behind the HUD glass when you turn your head). Works in flight.
+- The four need Engine Optimizations, VR and DCS's Upscaling set to DLSS; Checks tells you when Remove edge trails or auto exposure cannot run. The two fixes work only with Remove edge trails on.
 - **With DLSS 5 or Foveated Super Resolution**, Cheeky hooks DCS's DLSS before the engine module does. Since 0.7 the module chains its own hook behind Cheeky's, so both presets also work then (before, they could stay at DCS's preset). Cheeky also no longer starts in the helper processes of DCS's built-in browser, which load the same `dxgi.dll`.
 
 ### Frame generation
@@ -451,7 +464,7 @@ The **Image quality** card holds how generated frames look:
 - **Latency trade-off, measured on an earlier build:** about 55 ms in 2× and about 88 ms in 3× from the start of a DCS frame to its display. If 3× feels laggy, see the [FAQ](#framegen-3-feels-laggy).
 - **DCS's cockpit outline, depth and motion**: generated frames also use them, so the cockpit stays still and moving scenery shows fewer artifacts. This costs no FPS. The engine module hands them over; since 0.7 it is installed for this with frame generation in VR also when Engine Optimizations are off (in its Perception-only mode: none of the optimizations run).
 - **VectorXR** (if installed) is turned off when DCS Control starts DCS for VR, so its frame generation and Quad Views don't stack on the profile's own. Your other games keep it.
-- **Fine-tune** (EXPERIMENTAL, folded; NVIDIA only, all off by default; feedback welcome) — ways to clean up generated frames, each in one plain line on the page. They give cleaner edges around your aircraft in the external view (F2): **Reduce aircraft trails against the sky** (no faint copy trailing an aircraft over the sky), **Stabilize the HUD against the sky** (no smeared HUD or dark aircraft over the night sky), **Sharper moving edges** and **Reduce artifacts at cockpit edges**. In test flights circling the aircraft in the external view they took away about a third of the halo around it at dusk and a quarter on its leading edge by day; in the cockpit view they change little, and by day they can move the faint trailing copy of a crossing aircraft ahead of it. Their GPU cost in those flights was a few microseconds per frame (offline at 5424 px per eye, at most about 0.1 ms per frame pair at 2X and 0.7 ms at 3X). All of them change in flight.
+- **Fine-tune** (folded; NVIDIA only, all off by default; shown only with Developer options since 2026-11-30: **Remove edge trails** on the DLSS page removes the trail they were for, and a pilot's profile loads them off) — ways to clean up generated frames, each in one plain line on the page. They give cleaner edges around your aircraft in the external view (F2): **Reduce aircraft trails against the sky** (no faint copy trailing an aircraft over the sky), **Stabilize the HUD against the sky** (no smeared HUD or dark aircraft over the night sky), **Keep distant aircraft whole**, **Sharper moving edges** and **Reduce artifacts at cockpit edges**. In test flights circling the aircraft in the external view they took away about a third of the halo around it at dusk and a quarter on its leading edge by day; in the cockpit view they change little, and by day they can move the faint trailing copy of a crossing aircraft ahead of it. Their GPU cost in those flights was a few microseconds per frame (offline at 5424 px per eye, at most about 0.1 ms per frame pair at 2X and 0.7 ms at 3X). All of them change in flight.
 - **Optical flow** (folded; NVIDIA only) — **Optical flow resolution**, **Optical flow quality** and **Bidirectional flow**: higher costs more GPU. With foveated frame generation the resolution sets the focus area's; the rest of the view always uses its own full resolution.
 - **Diagnostics** (folded) — **FPS counter**, **Frame generation log**, **Log every frame** (the log can grow to 1 GB) and **Prepare in the background** (gets ready on another thread when a new view starts, for example when you leave the F10 map). Keep the defaults unless you are tracking down a problem.
 - **Before you fly:** turn off other limiters and smoothing that fight frame generation — NVIDIA *Max Frame Rate* / *Background Application Max Frame Rate*, RTSS, Pimax Smart Smoothing, SteamVR motion smoothing. The app does not change these; Checks reminds you, and on the Pimax route it reads whether Smart Smoothing is on.
@@ -614,12 +627,12 @@ While DCS runs, settings tagged **LIVE** apply within about a second; you don't 
 What applies live:
 
 - **Engine Optimizations** (when DCS was started with them on): the individual optimizations, including the Model allocator, the GPU savings (**Faster terrain and shader paths**, which switched on in flight reaches its full gain within a few minutes of flying, **Cache distant shadows**, **Skip hidden water**, **Skip unused effects**), the in-flight switch and its beeps. Diagnostic hooks turn on live; turning them off waits for the next launch.
-- **DLSS presets:** another letter for the Focus or Periphery DLSS preset is used from the next mission start. Turning a preset on or off waits for the next launch.
+- **DLSS:** another letter for the Focus or Periphery DLSS preset, and DLSS auto exposure, are used from the next mission start; turning a preset on or off waits for the next launch. **Remove edge trails**, **Fix vapour and smoke trails** and **Fix cockpit glass trails** apply at once.
 - **Visual realism:** color mode and its fine-tuning, panel color correction, night vision, glare, G vision and eye-focus blur, and the color mode key.
 - **Perception:** Pupil shift, Depth boost and the eye distance value; Far depth's **Strength** and its key. Turning Far depth on or off waits.
 - **Quad Views:** focus sharpening, focus edge blending, sharpening fade at the edge, periphery contrast, periphery stability, the four **Eye-tracking options**, and **Hide the focus edge** with its Fine-tune settings except Soft focus edge (while Soft focus edge is on, Hide the focus edge waits for the next launch too).
 - **Headset panel:** its position, the FPS counter and the VRAM counter (whenever the headset panel or frame generation runs).
-- **Frame generation:** optical flow resolution and bidirectional flow, and the Image quality **Fine-tune** settings (after this version has launched DCS once), only when DCS was started with NVIDIA frame generation (bidirectional flow waits with foveated frame generation). Optical flow quality waits for the next launch: changing it makes frame generation start its optical flow again, which froze DCS for several seconds.
+- **Frame generation:** optical flow resolution and bidirectional flow, and the Image quality **Fine-tune** settings (Developer options; after this version has launched DCS once), only when DCS was started with NVIDIA frame generation (bidirectional flow waits with foveated frame generation). Optical flow quality waits for the next launch: changing it makes frame generation start its optical flow again, which froze DCS for several seconds.
 - **DLSS 5:** the tuning settings (intensity, style, local tone and structure, skin, UI correction, automatic mask, color, transfer strength, paper white scale, Match brightness).
 - **3D headphone audio:** every setting on the Audio page and its key, with an engine module that has 3D audio. Turning it on in VR waits for the next launch (the head pose comes with it), and so does a set imported after the launch.
 

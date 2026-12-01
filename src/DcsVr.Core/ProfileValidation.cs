@@ -179,6 +179,10 @@ public static class ProfileValidation
         if (!Enum.IsDefined(profile.PeripheryDlssPreset)) Error("periphery-preset", "Select Off, E, F, K or M for the periphery DLSS preset.");
         else if (profile.PeripheryDlssPreset != PeripheryDlssPreset.Off && !profile.Desktop && !profile.UsesPeripheryDlssPreset)
             issues.Add(new("periphery-preset-needs", IssueSeverity.Warning, "Periphery DLSS preset needs bundled Quad Views (not Pimax native) and Engine Optimizations. Until then it does not run."));
+        if (profile.DlssEdgeRepair && !profile.Desktop && !profile.UsesDlssEdgeRepair)
+            issues.Add(new("edge-trails-needs", IssueSeverity.Warning, "Remove edge trails needs Engine Optimizations. Until then it does not run."));
+        if (profile.DlssAutoExposure && !profile.Desktop && !profile.UsesDlssAutoExposure)
+            issues.Add(new("dlss-auto-exposure-needs", IssueSeverity.Warning, "DLSS auto exposure needs Engine Optimizations. Until then it does not run."));
         if (profile.DepthBoost && !Enum.IsDefined(profile.DepthBoostMode)) Error("depth-mode", "Select Realistic or Enhanced for Depth boost.");
         if (profile.DepthBoost && profile.DepthBoostMode == DepthBoostMode.Enhanced && profile.DepthBoostMax is < VrProfile.DepthBoostMaxMin or > VrProfile.DepthBoostMaxMax)
             Error("depth-max", $"Depth boost's Enhanced strength must be ×{VrProfile.DepthBoostMaxMin}–×{VrProfile.DepthBoostMaxMax}.");
@@ -453,6 +457,8 @@ public static class ProfileValidation
             var dlss = DcsUsesDlss(profile, inventory);
             if (profile.UsesPeripheryDlssPreset && dlss == false)
                 issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, "Periphery DLSS preset only works when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
+            if ((profile.UsesDlssAutoExposure || profile.UsesDlssEdgeRepair) && dlss == false)
+                issues.Add(new("dlss-fixes-dlss", IssueSeverity.Warning, "DLSS auto exposure and the trail fixes only work when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
             // DCS's MSAA (GitHub #53): one warning for every part of this profile it stops or changes (MsaaWarning).
             if (DcsUsesMsaa(inventory) == true && MsaaWarning(profile) is { } msaa)
                 issues.Add(new("dcs-msaa", IssueSeverity.Warning, msaa));
@@ -516,9 +522,11 @@ public static class ProfileValidation
     public static string DlssPresetNote(VrProfile profile, DlssPresetSetting forced)
     {
         var name = forced.Name == "latest" ? "the latest DLSS preset" : "DLSS preset " + forced.Name;
-        var option = profile.UsesPeripheryDlssPreset
-            ? "the Periphery DLSS preset you turned on lightens the periphery without changing NVIDIA settings."
-            : "the Periphery DLSS preset option (DLSS page) can lighten the periphery without changing NVIDIA settings.";
+        var option = !profile.UsesPeripheryDlssPreset
+            ? "the Periphery DLSS preset option (DLSS page) can lighten the periphery without changing NVIDIA settings."
+            : profile.PeripheryDlssPreset == PeripheryDlssPreset.M
+                ? "the Periphery DLSS preset you turned on sets M in the periphery without changing NVIDIA settings."
+                : "the Periphery DLSS preset you turned on lightens the periphery without changing NVIDIA settings.";
         return forced.Name == "M"
             ? $"The NVIDIA App forces {name} for DCS. At Quad Views sizes, K costs about 0.6 ms less; {option}"
             : $"The NVIDIA App forces {name} for DCS; {option}";

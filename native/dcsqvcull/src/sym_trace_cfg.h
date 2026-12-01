@@ -15,6 +15,7 @@ inline std::atomic<int> g_req{0};       // frames of a new session (taken by the
 inline std::atomic<int> g_views{15};    // SymbologyTraceViews
 inline std::atomic<int> g_segs{0};      // SymbologyTraceSegments
 inline std::atomic<int> g_tone{1};      // SymbologyTraceTone
+inline std::atomic<int> g_fx{0};        // SymbologyTraceEffects: copies a traced frame of the effects trace (0 = off)
 inline std::mutex g_baseMutex;
 inline std::wstring g_base;             // the dev folder (DcsQvCull\dev\ in dev mode), else the log folder
 

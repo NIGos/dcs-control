@@ -65,7 +65,7 @@ struct NotParts {
 const NotParts kNotParts[] = {
     {"tuning of a part: acts only while that part is on",
      "keepFraction safetyNdc nativeKeepFraction saccadeDeg saccadeHoldFrames focusRatio apexTolerance debugHole "
-     "shadowMarginFrac shadowMarginMin shadowFloorY slabBytes pacerTimeoutUs dlssFocusPreset dlssIgnoreDriverPreset "
+     "shadowMarginFrac shadowMarginMin shadowFloorY slabBytes pacerTimeoutUs dlssFocusPreset dlssIgnoreDriverPreset dlssEdgeRepairFrames dlssEdgeRepairStrength dlssEdgeRepairDepthRatio dlssEdgeRepairLights dlssEdgeRepairFlatFrames dlssEdgeRepairInject dlssEdgeRepairLightMask dlssEdgeRepairGlass dlssEdgeRepairParticles dlssEdgeRepairInjectReach "
      "dlssReleaseAfterEvals cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify "
      "threeViewsStripNdc threeViewsIsolate threeViewsKeyVk threeViewsKeyMods splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
@@ -398,6 +398,8 @@ void KillSwitch(const std::string& onIni) {
   const Needle needles[] = {
       {"DLSS per-view preset", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
       {"DLSS idle set release", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
+      {"DLSS edge repair", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
+      {"DLSS auto exposure", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
       {"worker placement", "g_engineOff.load() ? 0 : g_cfg.workerPlacement"},
       {"three views", "g_cfg.threeViewsKeyMods, g_engineOff.load() || g_faulted.load()"},
   };
@@ -474,6 +476,13 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"FocusPreset", kPreset, L"0", IV(dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()))},
     {L"DLSS", L"IgnoreDriverPreset", kNum, L"0", IV(g_cfg.dlssIgnoreDriverPreset)},
     {L"DLSS", L"ReleaseIdleSets", kNum, L"0", IV(g_cfg.dlssReleaseIdleSets)},
+    {L"DLSS", L"ForceAutoExposure", kNum, L"0", IV(g_cfg.dlssForceAutoExposure ? 1 : 0)},
+    {L"DLSS", L"EdgeRepair", kNum, L"0", IV(g_cfg.dlssEdgeRepair)},
+    {L"DLSS", L"EdgeRepairParticles", kNum, L"0", IV(g_cfg.dlssEdgeRepairParticles)},
+    // Not written by the app: its Particles / Glass switches need the injection and its exact mask, on by default.
+    {L"DLSS", L"EdgeRepairInject", kNum, L"300", IV(g_cfg.dlssEdgeRepairInject)},
+    {L"DLSS", L"EdgeRepairLightMask", kNum, L"1", IV(g_cfg.dlssEdgeRepairLightMask)},
+    {L"DLSS", L"EdgeRepairGlass", kNum, L"0", IV(g_cfg.dlssEdgeRepairGlass)},
     {L"Log", L"ReloadFrameTimes", kNum, L"0", IV(g_cfg.reloadFrameTimes)},
     {L"Perception", L"FixationDepth", kNum, L"0", IV(g_cfg.fixationDepth)},
     {L"Perception", L"AltitudeExport", kNum, L"0", IV(g_cfg.altitudeExport)},  // Depth boost's low-altitude gate

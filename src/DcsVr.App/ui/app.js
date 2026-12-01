@@ -320,7 +320,8 @@ function featureSummary(key, p) {
     return `Bundled · ${gaze} · set here · ${profileQuick(p)}`;
   }
   if (key === 'dlss') {
-    if (!p.neuralRendering) return foveatedSr(p) ? 'Foveated Super Resolution on · DLSS 5 off' : 'Off · original image';
+    const fixes = [usesDlssEdgeRepair(p) ? 'edge trails removed' : null, usesDlssAutoExposure(p) ? 'auto exposure' : null].filter(Boolean);
+    if (!p.neuralRendering) return foveatedSr(p) ? 'Foveated Super Resolution on · DLSS 5 off' : fixes.length ? 'DLSS 5 off · ' + fixes.join(' · ') : 'Off · original image';
     const area = p.quadFocusAdapter ? (p.neuralFocusArea < 100 ? 'Central '+p.neuralFocusArea+'%' : 'Whole focus area') : 'Whole view';
     return [area, p.neuralStyle, foveatedSr(p) ? 'Foveated SR' : null, p.neuralRuntimePath || state?.savedRuntime ? null : 'runtime file missing'].filter(Boolean).join(' · ');
   }
@@ -758,7 +759,8 @@ function buildFields() {
   field(c,'quadSharpening','Focus sharpening','Sharpens detail inside the focus area. 0 turns sharpening off.','number',[0,1,.01],quad,'ratio');
   field(c,'quadPeripheryContrast','Periphery contrast',['Restores contrast outside the focus area. 0 turns it off.', 'High values may cause shimmer. Periphery stability can reduce it.'],'number',[0,1,.05],quad,'ratio');
   field(c,'quadSharpenTaper','Reduce sharpening near the edge','Gradually reduces sharpening toward the focus edge.','toggle',null,quad);
-  // DLSS page: DLSS 5 (on/off, runtime file, the dxgi switch) and its image, then DCS's DLSS presets, then Foveated Super
+  // DLSS page: DLSS 5 (on/off, runtime file, the dxgi switch) and its image, then DCS's DLSS (presets, auto exposure, the
+  // trail fixes), then Foveated Super
   // Resolution (stereo only) with the focus area it uses without Quad Views.
   c = card('dlssControls','DLSS 5','Requires the NVIDIA DLSS 5 runtime.');
   field(c,'neuralRendering','Use DLSS 5','Enables NVIDIA neural rendering. With Quad Views, it applies to the focus area.','toggle');
@@ -775,11 +777,19 @@ function buildFields() {
   toggles = toggleList(more);
   field(toggles,'quadNeuralEdgeFade','Fade DLSS 5 at the focus edge','Fades DLSS 5 color, tone and detail near the focus edge.','toggle',null,p => nr(p) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter && p.neuralFocusArea >= 100 && effectiveFovea(p).blend > 0);
   field(toggles,'neuralBeforeUpscaling','Process at render resolution','Processing before upscaling is faster. Turn this off for more detail at higher GPU cost.','toggle',null,nr);
-  // The DLSS model DCS upscales with: the focus area first, then around it.
-  c = card('dlssPresets','DLSS presets','Choose upscaling presets for the focus area and periphery.');
+  // DCS's own DLSS: the presets (the focus area first, then around it), auto exposure and the trail fixes.
+  c = card('dlssPresets','DLSS','Upscaling presets, and fixes for trails behind moving edges.');
   field(c,'focusDlssPreset','Focus DLSS preset','DLSS upscaling preset for the focus area. K, L and M offer more detail at higher GPU cost.','select',[[0,'Same as DCS · default'],[11,'K'],[12,'L'],[13,'M'],[5,'E']],p => ((nr(p) || p.foveatedDlss) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter) || usesPeripheryDlssPreset(p));
   // The engine module's per-view preset (VrProfile.UsesPeripheryDlssPreset); ProfileValidation says what it still needs.
-  field(c,'peripheryDlssPreset','Periphery DLSS preset',['Uses a lighter DLSS preset outside the focus area. It saves about 0.3 ms in testing and can add shimmer.', 'Requires Quad Views, Engine Optimizations and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'select',[['Off','Off · default'],['E','E (recommended)'],['F','F']],p => !p.desktop && ((p.quadViews === 'QuadViewsFoveated' && p.engineOptimizations) || p.peripheryDlssPreset !== 'Off'));
+  field(c,'peripheryDlssPreset','Periphery DLSS preset',['Uses another DLSS preset outside the focus area. E or F is lighter (about 0.3 ms) and can add shimmer; M leaves fewer trails and costs more.', 'Requires Quad Views, Engine Optimizations and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'select',[['Off','Off · default'],['E','E (recommended)'],['F','F'],['M','M · fewer trails, heavier']],p => !p.desktop && ((p.quadViews === 'QuadViewsFoveated' && p.engineOptimizations) || p.peripheryDlssPreset !== 'Off'));
+  // The engine module's [DLSS] ForceAutoExposure (VrProfile.UsesDlssAutoExposure).
+  field(c,'dlssAutoExposure','DLSS auto exposure',['DLSS sets the exposure itself instead of taking it from DCS. It can reduce trails behind canopy frames at dusk and at night.', 'Requires Engine Optimizations and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'toggle',null,p => p.engineOptimizations || p.dlssAutoExposure);
+  // The engine module's [DLSS] EdgeRepair (VrProfile.UsesDlssEdgeRepair).
+  field(c,'dlssEdgeRepair','Remove edge trails',['Removes the trail canopy frames and aircraft leave behind when the view turns.', 'Requires Engine Optimizations and DLSS upscaling in DCS. Works in flight.'],'toggle',null,p => p.engineOptimizations || p.dlssEdgeRepair);
+  // The engine module's [DLSS] EdgeRepairParticles (VrProfile.UsesDlssEdgeRepairEffects).
+  field(c,'dlssEdgeRepairEffects','Fix vapour and smoke trails',['Wing vapour, smoke and contrails move with the aircraft instead of with the sky behind them.', 'Works with Remove edge trails on. Works in flight.'],'toggle',null,p => usesDlssEdgeRepair(p) || p.dlssEdgeRepairEffects);
+  // The engine module's [DLSS] EdgeRepairGlass (VrProfile.UsesDlssEdgeRepairGlass).
+  field(c,'dlssEdgeRepairGlass','Fix cockpit glass trails',['The edges of the canopy and HUD glass, and rain on the canopy, move with the cockpit instead of with the world outside.', 'Works with Remove edge trails on. Works in flight.'],'toggle',null,p => usesDlssEdgeRepair(p) || p.dlssEdgeRepairGlass);
   // Hidden with Quad Views (updateControls): there DLSS 5 builds on DCS's own DLSS of the focus views.
   c = card('foveatedDlssControls','Foveated Super Resolution','Available with Quad Views off. Works with or without DLSS 5.');
   field(c,'foveatedDlss','Use Foveated Super Resolution',['Uses full-quality DLSS in the focus area and a lighter mode outside it.', 'Available in stereo with Quad Views off.'],'toggle',null,null,'',p => p.quadViews !== 'None');
@@ -839,9 +849,10 @@ function buildFields() {
   field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps HUD and helmet symbols sharper during fast motion.', 'Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
   field(c,'smoothCursor','Smooth mouse cursor','Interpolates cursor position in generated frames. Click positions are unchanged.','toggle',null,p => p.frameGen !== 'Off');
   // Generated-frame quality options (OFXR 0104), NVIDIA only, all off until flown: one fold, a toggle each, hidden
-  // with FidelityFX as the Optical flow fold is.
+  // with FidelityFX as the Optical flow fold is. Developer options only since 2026-11-30: with Remove edge trails the
+  // real frames are clean and these showed no visible difference live (VrProfile.ForPilots turns them off).
   { const nvidia = p => p.frameGen === 'Nvidia', fidelityFg = p => p.frameGen === 'FidelityFx', ones = ['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand'];
-    more = disclosure(c,'<span class="tag">EXPERIMENTAL</span> Fine-tune','Reduces artifacts around your aircraft in external views. NVIDIA only. Off by default.',p => { const n = nvidia(p) ? ones.filter(k => p[k]).length : 0; return n ? n+' on' : 'All off'; }); more.dataset.hide = 'flow'; more.id = 'frameGenFineTune';
+    more = disclosure(c,'<span class="tag">EXPERIMENTAL</span> Fine-tune','Reduces artifacts around your aircraft in external views. NVIDIA only. Off by default.',p => { const n = nvidia(p) ? ones.filter(k => p[k]).length : 0; return n ? n+' on' : 'All off'; }); more.dataset.hide = 'flow'; more.id = 'frameGenFineTune'; more.dataset.dev = '1';
     toggles = toggleList(more);
     field(toggles,'frameGenSkyOcclusion','Reduce aircraft trails against the sky',['Reduces ghosting behind aircraft against the sky, especially at night.', 'The HUD and smoke keep their usual blend.'],'toggle',null,nvidia,'',fidelityFg);
     field(toggles,'frameGenCover','Keep distant aircraft whole',['Reduces ghosting on distant aircraft by extending motion across the whole aircraft.', 'Applies at the next DCS start.'],'toggle',null,nvidia,'',fidelityFg);
@@ -1380,6 +1391,9 @@ const usesHeadPosePublish = p => Boolean(usesBinauralAudio(p) && p.binauralLateH
 /** The Periphery DLSS preset runs (VrProfile.UsesPeripheryDlssPreset): a VR flight with Quad Views-Foveated and Engine
  *  Optimizations. The pupil shift layer then hides the driver's forced preset from DLSS, so it is installed for it too. */
 const usesPeripheryDlssPreset = p => Boolean(['E','F','K','M'].includes(p.peripheryDlssPreset) && !p.desktop && p.quadViews === 'QuadViewsFoveated' && p.engineOptimizations);
+/** DLSS auto exposure and Remove edge trails run (VrProfile.UsesDlssAutoExposure, UsesDlssEdgeRepair): Engine Optimizations, in VR. */
+const usesDlssAutoExposure = p => Boolean(p.dlssAutoExposure && p.engineOptimizations && !p.desktop);
+const usesDlssEdgeRepair = p => Boolean(p.dlssEdgeRepair && p.engineOptimizations && !p.desktop);
 // ---- Visual realism (VrProfile.UsesColorMode, UsesGazeDof, UsesGVision, UsesVisualRealism) ---------------------------
 /** The color mode key is set: it can switch to any mode in flight, so both modes' values are in use. */
 const usesColorKey = p => Boolean(!p.desktop && parseKey(p.colorModeKey ?? 'Off')?.[0]);
@@ -1719,7 +1733,7 @@ function updateControls() {
   document.querySelectorAll('details[data-hide]').forEach(d => { d.hidden = [...d.querySelectorAll('.setting')].every(e => e.hidden); });
   // Settings for working on DCS Control (VrProfile.DeveloperOptions, set by hand in the profile): hidden without it, and
   // the profile then loads them at their safe values. The prefetch fix's Observe choice is one of them.
-  document.querySelectorAll('[data-dev]').forEach(e => { e.hidden = !profile.developerOptions; });
+  document.querySelectorAll('[data-dev]').forEach(e => { if (!profile.developerOptions) e.hidden = true; else if (!e.matches('details[data-hide]')) e.hidden = false; });
   { const observe = $('seg-boostPrefetch')?.querySelector('[data-value="Observe"]'); if (observe) observe.hidden = !profile.developerOptions; }
   if ($('colorTuneTip')) $('colorTuneTip').hidden = !profile || profile.desktop || profile.colorMode !== 'Off';
   // 3D audio: the HRTF choices, the chosen set's report, what it still needs; Small, Medium and Large follow the switch.
@@ -1974,8 +1988,9 @@ async function applyLive() {
       // DLSS 5 style and strength, and the NVIDIA flow's resolution and direction, rebuild their GPU work: a short hitch in
       // the headset is normal. The flow quality preset is not live (R148: OFXR's re-initialisation froze DCS for 6.8 s).
       if (applied.some(p => LIVE_HITCH.has(p))) parts.push('Expect a short hitch.');
-      // DCS sets up its DLSS once per mission: a DLSS preset written live is used from the next mission start.
-      if (applied.some(p => p === 'peripheryDlssPreset' || p === 'focusDlssPreset')) parts.push('DLSS presets change at the next mission start.');
+      // DCS sets up its DLSS once per mission: a DLSS preset or auto exposure written live is used from the next mission
+      // start (the trail fixes apply at once).
+      if (applied.some(p => p === 'peripheryDlssPreset' || p === 'focusDlssPreset' || p === 'dlssAutoExposure')) parts.push('DLSS presets and auto exposure change at the next mission start.');
       // ChainFast / ShaderFast switched on in flight: the shaders DCS made before are found by their output over about three minutes of flight.
       if (applied.includes('engineFastShaderPaths') && profile.engineFastShaderPaths) parts.push('Faster terrain and shader paths reach their full gain within a few minutes of flight.');
       liveStatus = parts.join(' ') || (r.written.length ? 'Applied live.' : '');
@@ -2061,7 +2076,7 @@ const CHECK_INFO = {
 
   'focus-preset':['Focus DLSS preset',{reveal:'focusDlssPreset',label:'Open'}],
   'periphery-preset':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'periphery-preset-needs':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
-  'periphery-preset-dlss':['Periphery DLSS preset',null], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
+  'periphery-preset-dlss':['Periphery DLSS preset',null], 'edge-trails-needs':['Remove edge trails',{reveal:'dlssEdgeRepair',label:'Open'}], 'dlss-auto-exposure-needs':['DLSS auto exposure',{reveal:'dlssAutoExposure',label:'Open'}], 'dlss-fixes-dlss':['DLSS',null], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
   'neural-area':['DLSS 5 area',{reveal:'neuralFocusArea',label:'Open'}], 'neural-depth':['Depth convention',{reveal:'neuralDepth',label:'Open'}],
   'fovea-width':['Focus width',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Peripheral resolution',{reveal:'peripheralScale',label:'Open'}], 'quad-focus-scale':['Center resolution',{reveal:'quadFocusScale',label:'Open'}], 'quad-sharpening':['Focus sharpening',{reveal:'quadSharpening',label:'Open'}], 'quad-periphery-contrast':['Periphery contrast',{reveal:'quadPeripheryContrast',label:'Open'}], 'quad-edge-blend':['Focus edge blending',{reveal:'quadEdgeBlend',label:'Open'}], 'quad-gaze-glide':['Smooth small moves',{reveal:'quadGazeGlideMs',label:'Open'}], 'quad-focus-fade-in':['Fade in',{reveal:'quadFocusFadeIn',label:'Open'}], 'quad-band-match':['Match brightness at the edge',{reveal:'quadBandMatch',label:'Open'}], 'neural-scale':['Working scale',{reveal:'neuralWorkingScale',label:'Open'}], 'neural-intensity':['Intensity',{reveal:'neuralIntensity',label:'Open'}], 'neural-local-tone':['Local tone',{reveal:'neuralLocalTone',label:'Open'}], 'neural-local-structure':['Local structure',{reveal:'neuralLocalStructure',label:'Open'}], 'neural-skin-structure':['Skin structure',{reveal:'neuralSkinStructure',label:'Open'}], 'neural-color':['Color strength',{reveal:'neuralColorStrength',label:'Open'}], 'neural-transfer':['Transfer strength',{reveal:'neuralTransferStrength',label:'Open'}], 'neural-paper-white':['Paper white scale',{reveal:'neuralPaperWhiteScale',label:'Open'}], 'neural-motion-x':['Motion scale X',{reveal:'neuralMotionScaleX',label:'Open'}], 'neural-motion-y':['Motion scale Y',{reveal:'neuralMotionScaleY',label:'Open'}], 'rendered-fps-cap':['Custom limit',{reveal:'renderedFpsCap',label:'Open'}], 'far-depth-hotkey':['Far depth switch',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-hotkey-dcs':['Far depth switch',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-preset':['Far depth',{reveal:'farDepthPreset',label:'Open'}], 'schema':['Profile file',null], 'profile-id':['Profile name',null], 'profile-name':['Profile name',null], 'enum':['Profile file',null]
 };
@@ -2374,11 +2389,21 @@ const FEATURE_GUIDE = [
    cost:'GPU time and video memory.',
    needs:'An NVIDIA RTX card, your own nvngx_dlssnr.dll and DCS\'s Upscaling set to DLSS. Checks shows how to keep the HUD sharp.',
    keyPath:'neuralToggleKey', keyText:'off and on'},
-  {section:'vr', page:'dlss', name:'Periphery DLSS preset', impact:'More FPS', on:p => usesPeripheryDlssPreset(p),
-   gives:'A lighter DLSS model outside the focus area; the focus area stays as sharp as before.',
-   expect:'About 0.3 ms faster per frame. The edge of view can shimmer a little more on head turns.',
-   cost:'A little more shimmer at the edge of view.',
+  {section:'vr', page:'dlss', name:'Periphery DLSS preset', impact:'More FPS or fewer trails', on:p => usesPeripheryDlssPreset(p),
+   gives:'Another DLSS model outside the focus area; the focus area stays as sharp as before.',
+   expect:'E or F: about 0.3 ms faster per frame, a little more shimmer on head turns. M: fewer trails behind canopy frames.',
+   cost:'E or F: a little more shimmer at the edge of view. M: more GPU time.',
    needs:'Quad Views, Engine Optimizations and DCS\'s Upscaling set to DLSS.'},
+  {section:'vr', page:'dlss', name:'Remove edge trails', impact:'Calmer image', on:p => usesDlssEdgeRepair(p),
+   gives:'No trail of copies behind canopy frames and aircraft when you turn your head, mostly at dusk and at night. Its two fixes make wing vapour, smoke and the edges of the cockpit glass move with what they belong to.',
+   expect:'Cleaner edges at dusk and at night. It works in flight.',
+   cost:'About 0.2–0.3 ms of GPU time per frame on an RTX 5090.',
+   needs:'Engine Optimizations, VR and DCS\'s Upscaling set to DLSS.'},
+  {section:'vr', page:'dlss', name:'DLSS auto exposure', impact:'Calmer image', on:p => usesDlssAutoExposure(p),
+   gives:'DLSS sets the exposure itself instead of taking it from DCS.',
+   expect:'It can reduce trails behind canopy frames at dusk and at night. It applies at the next mission.',
+   cost:'No measurable cost.',
+   needs:'Engine Optimizations, VR and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'osd', name:'Headset panel', impact:'Status', vr:true, on:usesHeadsetPanel,
    gives:'A small panel in the headset: FPS and what each feature is doing right now.',
    expect:'A quick look to see that everything runs, and to compare features with their keys.',

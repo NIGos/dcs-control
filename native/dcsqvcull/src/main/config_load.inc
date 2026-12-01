@@ -213,6 +213,18 @@ void LoadConfig(bool initial) {
     c.dlssIgnoreDriverPreset = GetPrivateProfileIntW(L"DLSS", L"IgnoreDriverPreset", 0, ini.c_str()) != 0;
     c.dlssInstrument = GetPrivateProfileIntW(L"DLSS", L"Instrument", 0, ini.c_str()) != 0;  // R130 (dev, read-only)
     c.dlssReleaseIdleSets = GetPrivateProfileIntW(L"DLSS", L"ReleaseIdleSets", 0, ini.c_str()) != 0;  // R132 (opt-in)
+    c.dlssForceAutoExposure = GetPrivateProfileIntW(L"DLSS", L"ForceAutoExposure", 0, ini.c_str()) != 0;
+    c.dlssEdgeRepair = (std::max)(0, (std::min)(3, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepair", 0, ini.c_str()))));
+    c.dlssEdgeRepairFrames = (std::max)(1, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairFrames", 6, ini.c_str()))));
+    c.dlssEdgeRepairStrength = (std::max)(0, (std::min)(100, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairStrength", 100, ini.c_str()))));
+    c.dlssEdgeRepairDepthRatio = (std::max)(105, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairDepthRatio", 150, ini.c_str()))));
+    c.dlssEdgeRepairFlatFrames = (std::max)(0, (std::min)(120, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairFlatFrames", 24, ini.c_str()))));
+    c.dlssEdgeRepairGlass = (std::max)(0, (std::min)(100, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairGlass", 0, ini.c_str()))));
+    c.dlssEdgeRepairParticles = (std::max)(0, (std::min)(100, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairParticles", 0, ini.c_str()))));
+    c.dlssEdgeRepairInjectReach = (std::max)(8, (std::min)(256, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairInjectReach", 64, ini.c_str()))));
+    c.dlssEdgeRepairLightMask = GetPrivateProfileIntW(L"DLSS", L"EdgeRepairLightMask", 1, ini.c_str()) != 0;
+    c.dlssEdgeRepairInject = (std::max)(0, (std::min)(2000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairInject", 300, ini.c_str()))));
+    c.dlssEdgeRepairLights = (std::max)(0, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"EdgeRepairLights", 200, ini.c_str()))));
     c.dlssReleaseAfterEvals = (std::max)(100, (std::min)(1000000, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"ReleaseAfterEvals", 300, ini.c_str()))));
   }
   c.cascadeCache = GetPrivateProfileIntW(L"Shadows", L"CascadeCache", 0, ini.c_str()) != 0;
@@ -684,6 +696,8 @@ void LoadConfig(bool initial) {
     lastTone = tone;
     lastSwap = swap;
     lastGeo = geo;
+    // fg-ghosting: [Perception] SymbologyTraceEffects (dev, measure only; fixation_depth.h EffectsTraceBoundary).
+    symtrcfg::g_fx = (std::max)(0, (std::min)(400, static_cast<int>(GetPrivateProfileIntW(L"Perception", L"SymbologyTraceEffects", 0, ini.c_str()))));
     // R94: [Perception] SymbologyTrace (dev, measure only; sym_trace_cfg.h): a new value > 0 starts a session.
     const int st = static_cast<int>(GetPrivateProfileIntW(L"Perception", L"SymbologyTrace", 0, ini.c_str()));
     symtrcfg::Configure(st, static_cast<int>(GetPrivateProfileIntW(L"Perception", L"SymbologyTraceViews", 15, ini.c_str())),

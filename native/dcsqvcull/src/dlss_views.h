@@ -64,12 +64,16 @@
 //
 // Safety. Everything we do inside DCS's call runs under SEH; a fault leaves the feature as DCS asked. An unknown NGX
 // core / NvAPI build (a prologue our decoder does not accept, a foreign patch), a missing module or export: nothing
-// installed, logged once. Keys 0: nothing installed at all.
+// installed, logged once. Keys 0 (PeripheryPreset, Instrument, ReleaseIdleSets, ForceAutoExposure, EdgeRepair):
+// nothing installed at all. [DLSS] ForceAutoExposure installs the CreateFeature hook (next mission load); [DLSS]
+// EdgeRepair the CreateFeature and evaluate hooks (live; dlss_repair.h).
 //
 // Included once from main.cpp inside its anonymous namespace (features.inc); the R122 harness includes it standalone
 // (it then supplies Log and patch_threads.h).
-// Needs (included by main.cpp before its anonymous namespace): <string>, <vector>, <atomic>, <mutex>, <intrin.h>.
+// Needs (included by main.cpp before its anonymous namespace): <windows.h>, <d3d11.h>, <string>, <vector>, <atomic>,
+// <mutex>, <algorithm>, <cstdlib>, <intrin.h>.
 #pragma once
+#include "dlss_masks.h"  // the masks of DCS's draws the injection reads (fixation_depth.h writes them)
 
 namespace dlssv {
 
@@ -629,6 +633,10 @@ std::atomic<uint64_t> g_qvfrLogTime{0};
 std::atomic<uint32_t> g_creates{0}, g_applied{0}, g_hiddenReads{0}, g_getSettingCalls{0};
 std::mutex g_sizeMutex;
 bool g_waitLogged = false, g_warned = false, g_offLogged = true, g_badKeyLogged = false;
+bool g_autoExpLogged = false;  // [DLSS] ForceAutoExposure as the last log line named it
+inline std::atomic<bool> g_autoExposure{false};  // [DLSS] ForceAutoExposure: OR NVSDK_NGX_DLSS_Feature_Flags_AutoExposure at creation
+inline std::atomic<bool> g_diagLogs{false};      // [DLSS] Instrument: the evaluate hook's diagnosis logs (inputs, repair counters)
+inline std::atomic<int> g_inputsLogged{0};       // evaluations whose inputs were logged (render thread)
 // The presets the last log line named: another letter while on (DCS Control's Live mode) gets its own line.
 int g_loggedPeriph = 0, g_loggedFocus = 0;
 // Tests only (null / empty / false in the payload): stand-ins for the modules, the caller check and QVFR's log.
@@ -1878,6 +1886,28 @@ void MaybeRelease(int i) {
   }
 }
 
+// fg-ghosting: the exposure inputs DCS hands DLSS (a wrong exposure is NVIDIA's first named cause of ghosting in dark
+// scenes). Logged on the first four evaluations of the session; no C++ objects (called under SEH).
+inline void LogInputs(const NgxParam* p) {
+  g_inputsLogged.fetch_add(1);
+  D3D11Res* ex = nullptr;
+  const bool exOk = p->Get("ExposureTexture", &ex) == kNgxSuccess;
+  float pre = 0.f, sc = 0.f, sh = 0.f, jx = 0.f, mvx = 0.f;
+  const bool preOk = p->Get("DLSS.Pre.Exposure", &pre) == kNgxSuccess;
+  const bool scOk = p->Get("DLSS.Exposure.Scale", &sc) == kNgxSuccess;
+  const bool shOk = p->Get("Sharpness", &sh) == kNgxSuccess;
+  p->Get("Jitter.Offset.X", &jx);
+  p->Get("MV.Scale.X", &mvx);
+  int reset = -1;
+  p->Get("Reset", &reset);
+  Log("dlss inputs: eval exposure texture %s%p, pre-exposure %s%.4f, exposure scale %s%.4f, sharpness %s%.3f, jitter x %.3f, mv scale x %.2f, reset %d",
+      exOk ? "" : "(none) ", static_cast<void*>(ex), preOk ? "" : "(none) ", pre, scOk ? "" : "(none) ", sc,
+      shOk ? "" : "(none) ", sh, jx, mvx, reset);
+}
+
+// [DLSS] EdgeRepair (inside namespace dlssv::life: it uses NgxParam / D3D11Res).
+#include "dlss_repair.h"    // [DLSS] EdgeRepair: the world just uncovered by the cockpit, after DLSS
+
 int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
   g_inFlight.fetch_add(1, std::memory_order_seq_cst);
   if (GuardAny()) {  // R132 guard after: a handle we released never reaches NGX
@@ -1892,7 +1922,44 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
       return RefuseEval(h);
     }
   }
+  if (drep::g_releasePending.load(std::memory_order_relaxed) && !drep::g_on.load(std::memory_order_relaxed)) {
+    __try {
+      drep::ReleaseAll();  // the repair was turned off: its textures and shaders go (render thread)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    drep::g_releasePending.store(false);
+  }
+  if (g_diagLogs.load(std::memory_order_relaxed) && g_inputsLogged.load(std::memory_order_relaxed) < 4) {
+    __try {
+      LogInputs(p);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+      g_inputsLogged.store(99);
+    }
+  }
+  drep::Saved injSaved;
+  if (drep::g_on.load(std::memory_order_relaxed) && drep::g_injRatio.load(std::memory_order_relaxed) > 0 &&
+      !drep::g_injDead.load(std::memory_order_relaxed)) {
+    __try {
+      drep::Before(ctx, h, const_cast<NgxParam*>(p), &injSaved);  // [DLSS] EdgeRepairInject: emitters' motion
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+      drep::ReleaseHeldSeh();       // what Before held, and DCS's compute state put back
+      drep::g_injDead.store(true);  // a fault: injection off for the session (the tick honours it); DCS's parameters
+                                    // are still put back below when Before had recorded them
+    }
+  }
   const int r = EvalOrig()(ctx, h, p, cb);
+  __try {
+    drep::RestoreParams(const_cast<NgxParam*>(p), injSaved);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  if (r == kNgxSuccess && drep::g_on.load(std::memory_order_relaxed)) {
+    __try {
+      drep::After(ctx, h, p);  // [DLSS] EdgeRepair
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+      drep::ReleaseHeldSeh();  // what After held, and DCS's compute state put back
+      drep::Stop("a fault in the repair pass");  // off for the session (logged once)
+    }
+  }
   g_inFlight.fetch_sub(1, std::memory_order_seq_cst);
   if (g_on.load(std::memory_order_relaxed)) {
     const int i = CountEval(h, r);
@@ -2099,6 +2166,20 @@ int __cdecl CreateHook(void* ctx, int feature, NgxParam* params, void** handle) 
   }
   const int driverPreset = HiddenThisSession() ? NameableForced() : 0;
   Decide(params, periph, focus, killed, driverPreset, CurrentSizes(), &d);
+  char flagsNote[96] = {};
+  uint32_t createFlags = 8u;  // [DLSS] EdgeRepair: the flags DLSS was created with (default: depth inverted, as DCS)
+  try {  // fg-ghosting: DCS's creation flags (IsHDR 1, MVLowRes 2, MVJittered 4, DepthInverted 8, Sharpen 32, AutoExposure 64)
+    bool fok = false;
+    const uint32_t flags = GetU(params, "DLSS.Feature.Create.Flags", &fok);
+    uint32_t now = flags;
+    if (fok && g_autoExposure.load(std::memory_order_relaxed) && !(flags & 64u)) {
+      now = flags | 64u;
+      params->Set("DLSS.Feature.Create.Flags", static_cast<int>(now));
+    }
+    if (fok) createFlags = now;
+    if (fok) sprintf_s(flagsNote, "; create flags 0x%x%s", now, now != flags ? " (auto exposure forced)" : "");
+  } catch (...) {
+  }
   if (d.preset) g_applied.fetch_add(1);
   life::Meas m0, m1;
   int64_t t0 = 0;
@@ -2122,9 +2203,14 @@ int __cdecl CreateHook(void* ctx, int feature, NgxParam* params, void** handle) 
       }
     }
   }
+  if (r == kNgxSuccess && handle) {  // [DLSS] EdgeRepair: the feature's sizes, by its handle
+    void* nh = nullptr;
+    if (SafeRead(handle, &nh, sizeof(nh)) && nh) life::drep::RememberSizes(nh, d.inW, d.inH, d.outW, d.outH, createFlags);
+  }
   try {
-    char tail[MAX_PATH + 160] = {};
+    char tail[MAX_PATH + 260] = {};
     CreateTail(ret, handle, tail, sizeof(tail));
+    strncat_s(tail, sizeof(tail), flagsNote, _TRUNCATE);
     if (lifeOn) {
       life::Measure(ctx, &m1);
       char lt[200] = {};
@@ -2415,9 +2501,76 @@ void KeepChained(Detour* d, ChainWatch& w) {
 
 // Worker tick (about once per second). periph / focus: the parsed keys (-1 = a value we cannot use). instrument: R130
 // [DLSS] Instrument (read-only lifetime counters). release / releaseAfter: R132 [DLSS] ReleaseIdleSets /
-// ReleaseAfterEvals. Nothing is installed while PeripheryPreset, Instrument and ReleaseIdleSets are 0.
+// ReleaseAfterEvals. Nothing is installed while PeripheryPreset, Instrument, ReleaseIdleSets, ForceAutoExposure and
+// EdgeRepair are 0.
+// [DLSS] EdgeRepair and its tunings (main/config.inc), for one Tick argument. Particles and Glass need the injection
+// (Inject > 0) and its exact mask (LightMask): both on by default (the app writes only EdgeRepair, Particles, Glass).
+struct RepairConfig {
+  int mode = 0;          // EdgeRepair: 0 off, 1 replace, 2 paint (diagnosis), 3 clip
+  int frames = 6, strength = 100, depthRatio = 150, lights = 200, flatFrames = 24;
+  int inject = 300;      // EdgeRepairInject (percent, 0 off)
+  bool lightMask = true; // EdgeRepairLightMask
+  int reach = 64;        // EdgeRepairInjectReach
+};
 void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = false, bool release = false,
-          int releaseAfter = static_cast<int>(life::kRuleMinEvals)) {
+          int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{}) {
+  // [DLSS] EdgeRepair (dlss_repair.h): the CreateFeature and evaluate hooks.
+  const bool repairOn = rc.mode != 0 && !engineOff;
+  life::drep::g_mode.store(rc.mode, std::memory_order_relaxed);
+  life::drep::g_frames.store(rc.frames, std::memory_order_relaxed);
+  life::drep::g_strength.store(rc.strength, std::memory_order_relaxed);
+  life::drep::g_zRatio.store(rc.depthRatio, std::memory_order_relaxed);
+  life::drep::g_lightRatio.store(rc.lights, std::memory_order_relaxed);
+  life::drep::g_flatFrames.store(rc.flatFrames, std::memory_order_relaxed);
+  life::drep::g_injRatio.store(rc.inject, std::memory_order_relaxed);
+  life::drep::g_injReach.store(rc.reach, std::memory_order_relaxed);
+  static bool injDeadLogged = false;
+  if (life::drep::g_injDead.load() && !injDeadLogged) {
+    injDeadLogged = true;
+    Log("dlss repair: injection off for this session: a fault in the injection pass");
+  }
+  if (repairOn && !life::drep::g_blobs.load() && !life::drep::g_dead.load() && !life::drep::Compile()) {
+    life::drep::Stop(life::drep::g_why[0] ? life::drep::g_why : "shader compile failed");
+  }
+  const bool repairNow = repairOn && life::drep::g_blobs.load() && !life::drep::g_dead.load();
+  // The masks are drawn only while the repair and its injection run (a dead repair or injection: no replays).
+  ::dmask::g_lmOn.store(rc.lightMask && repairNow && rc.inject > 0 && !life::drep::g_injDead.load(), std::memory_order_relaxed);
+  ::dmask::g_lmCfg.store(rc.lightMask && repairOn && rc.inject > 0, std::memory_order_relaxed);  // without the faults
+  g_diagLogs.store(instrument, std::memory_order_relaxed);
+  if (repairNow != life::drep::g_on.load()) {
+    life::drep::g_on.store(repairNow);
+    if (!repairNow) life::drep::g_releasePending.store(true);
+    Log("dlss repair: %s (mode %d, frames %d, strength %d%%, depth ratio %d%%; applied %llu, skipped %llu)", repairNow ? "on" : "off",
+        rc.mode, rc.frames, rc.strength, rc.depthRatio, static_cast<unsigned long long>(life::drep::g_applied.load()),
+        static_cast<unsigned long long>(life::drep::g_skipped.load()));
+  }
+  if (repairNow) {
+    // The counters every 30 s: [DLSS] Instrument (diagnosis) only.
+    static int64_t lastLog = 0;
+    LARGE_INTEGER q, f;
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&f);
+    if (instrument && q.QuadPart - lastLog > f.QuadPart * 30) {
+      lastLog = q.QuadPart;
+      const uint64_t us = life::drep::g_gpuUs.exchange(0), nT = life::drep::g_gpuN.exchange(0);
+      Log("dlss repair: applied %llu, skipped %llu, injected %llu (emitter mask %llu, without %llu; %llu emitter draws in %llu frames, %llu alpha-effect draws, %llu glass draws); GPU %.1f us per evaluation (%llu timed)",
+          static_cast<unsigned long long>(life::drep::g_applied.load()), static_cast<unsigned long long>(life::drep::g_skipped.load()),
+          static_cast<unsigned long long>(life::drep::g_injected.load()), static_cast<unsigned long long>(life::drep::g_lmMatched.load()),
+          static_cast<unsigned long long>(life::drep::g_lmUnmatched.load()), static_cast<unsigned long long>(::dmask::g_lmDraws.load()),
+          static_cast<unsigned long long>(::dmask::g_lmFrames.load()), static_cast<unsigned long long>(::dmask::g_pmDraws.load()),
+          static_cast<unsigned long long>(::dmask::g_gmDraws.load()), nT ? static_cast<double>(us) / static_cast<double>(nT) : 0.0,
+          static_cast<unsigned long long>(nT));
+    }
+    if (g_createState.load() == 0) TryInstallCreate();
+    if (g_createState.load() == 1) life::Install();
+  }
+  g_autoExposure.store(autoExposure && !engineOff, std::memory_order_relaxed);
+  if (autoExposure != g_autoExpLogged) {
+    g_autoExpLogged = autoExposure;
+    Log("dlss views: ForceAutoExposure %s (applies at the next mission load)", autoExposure ? "on" : "off");
+  }
+  // ForceAutoExposure needs only the CreateFeature hook.
+  if (autoExposure && !engineOff && g_createState.load() == 0) TryInstallCreate();
   if ((periph < 0 || focus < 0) && !g_badKeyLogged) {
     g_badKeyLogged = true;
     Log("dlss views: [DLSS] %s is not a preset this build accepts (0, A-F, J-M or their NGX numbers); treated as 0",
@@ -2472,6 +2625,14 @@ void Stop() {
   Release(&g_getSetting);
   life::NoteNoMore("at the payload stop");  // R132: no release from here on
   life::StopHooks();  // R130 pass-through; R132: the guard filters when released handles are guarded
+  // [DLSS] EdgeRepair: its textures, shaders and queries, once no evaluation of ours runs
+  // (Release only: free-threaded). An evaluation still inside after 500 ms keeps them: a leak, never a use after free.
+  life::drep::g_on.store(false);
+  for (int i = 0; i < 500 && life::g_inFlight.load(std::memory_order_seq_cst) != 0; ++i) Sleep(1);
+  if (life::g_inFlight.load(std::memory_order_seq_cst) == 0) {
+    life::drep::ReleaseHeldSeh();
+    life::drep::ReleaseAll();
+  }
 }
 
 }  // namespace dlssv
