@@ -74,6 +74,7 @@
 // Needs (included by main.cpp before its anonymous namespace): <windows.h>, <d3d11.h>, <string>, <vector>, <atomic>,
 // <mutex>, <algorithm>, <cstdlib>, <intrin.h>.
 #pragma once
+#include "dlss_keys.h"   // the [DLSS] edge repair / injection keys: defaults and ranges
 #include "dlss_masks.h"  // the masks of DCS's draws the injection reads (fixation_depth.h writes them)
 
 namespace dlssv {
@@ -1970,7 +1971,7 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
   }
   drep::Saved injSaved;
   // The injection (lights, alpha effects, glass) runs on its own switch, with or without the repair below.
-  if (drep::g_injOn.load(std::memory_order_relaxed) && drep::g_injRatio.load(std::memory_order_relaxed) > 0 &&
+  if (drep::g_injOn.load(std::memory_order_relaxed) && drep::g_tuning.Load().injRatio > 0 &&
       !drep::g_injDead.load(std::memory_order_relaxed)) {
     __try {
       drep::Before(ctx, h, const_cast<NgxParam*>(p), &injSaved);  // [DLSS] EdgeRepairInject: emitters' motion
@@ -2548,15 +2549,17 @@ void KeepChained(Detour* d, ChainWatch& w) {
 // afterburner flames, default -1 = as EdgeRepair, so an ini from before the key keeps its behaviour; EdgeRepairParticles;
 // EdgeRepairGlass). Particles and Glass need the injection (Inject > 0) and its exact mask (LightMask): both on by
 // default (the app writes neither).
-struct RepairConfig {
-  int mode = 0;          // EdgeRepair: 0 off, 1 replace, 2 paint (diagnosis), 3 clip
-  int frames = 6, strength = 100, depthRatio = 150, lights = 200, flatFrames = 24;
-  int inject = 300;      // EdgeRepairInject (percent, 0 off: no injection at all)
-  bool lightMask = true; // EdgeRepairLightMask
-  int reach = 64;        // EdgeRepairInjectReach
-  int lightMotion = -1;  // EdgeRepairLightMotion (0 off, 1 on, -1 = as EdgeRepair)
-  int particles = 0;     // EdgeRepairParticles (percent opacity, 0 off)
-  int glass = 0;         // EdgeRepairGlass (percent step, 0 off)
+struct RepairConfig {  // defaults: dkeys::kKeys (dlss_keys.h)
+  int mode = dkeys::Def(dkeys::kEdgeRepair);  // EdgeRepair: 0 off, 1 replace, 2 paint (diagnosis), 3 clip
+  int frames = dkeys::Def(dkeys::kEdgeRepairFrames), strength = dkeys::Def(dkeys::kEdgeRepairStrength);
+  int depthRatio = dkeys::Def(dkeys::kEdgeRepairDepthRatio), lights = dkeys::Def(dkeys::kEdgeRepairLights);
+  int flatFrames = dkeys::Def(dkeys::kEdgeRepairFlatFrames);
+  int inject = dkeys::Def(dkeys::kEdgeRepairInject);             // percent, 0 off: no injection at all
+  bool lightMask = dkeys::Def(dkeys::kEdgeRepairLightMask) != 0;  // EdgeRepairLightMask
+  int reach = dkeys::Def(dkeys::kEdgeRepairInjectReach);         // EdgeRepairInjectReach
+  int lightMotion = dkeys::Def(dkeys::kEdgeRepairLightMotion);   // 0 off, 1 on, -1 = as EdgeRepair
+  int particles = dkeys::Def(dkeys::kEdgeRepairParticles);       // percent opacity, 0 off
+  int glass = dkeys::Def(dkeys::kEdgeRepairGlass);               // percent step, 0 off
 };
 // The injection's parts from the keys (no faults, no kill switch): the lights' motion (as EdgeRepair while
 // EdgeRepairLightMotion is -1), and the alpha effects and the glass (they need the exact masks).
@@ -2596,6 +2599,13 @@ inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool 
   d.parts = (d.repairNow ? 1 : 0) | (d.injNow && d.lightsOn ? 2 : 0) | (d.injNow && rc.lightMask && rc.particles > 0 ? 4 : 0) |
             (d.injNow && rc.lightMask && rc.glass > 0 ? 8 : 0);
   return d;
+}
+// The repair's and the injection's tunings from the keys (one snapshot: drep::g_tuning).
+inline life::drep::Tuning TuningOf(const RepairConfig& rc) {
+  life::drep::Tuning t;
+  t.mode = rc.mode, t.frames = rc.frames, t.strength = rc.strength, t.zRatio = rc.depthRatio, t.lightRatio = rc.lights;
+  t.flatFrames = rc.flatFrames, t.injRatio = rc.inject, t.injReach = rc.reach;
+  return t;
 }
 // [DLSS] Instrument, with the 30 s counters: one line of the parts' cost since the last one (cost round 2026-12-01).
 // GPU per evaluation (timestamps): the injection (Before), the age pass (depth copy folded in), the output copy (only
@@ -2685,14 +2695,7 @@ void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = 
   // [DLSS] EdgeRepair and the injection (dlss_repair.h): the CreateFeature and evaluate hooks, for either.
   const RepairDecision want = DecideRepair(rc, engineOff, false, false, false);  // the keys' part (no faults)
   const bool repairOn = want.repairOn, lightsOn = want.lightsOn, injOn = want.injOn;
-  life::drep::g_mode.store(rc.mode, std::memory_order_relaxed);
-  life::drep::g_frames.store(rc.frames, std::memory_order_relaxed);
-  life::drep::g_strength.store(rc.strength, std::memory_order_relaxed);
-  life::drep::g_zRatio.store(rc.depthRatio, std::memory_order_relaxed);
-  life::drep::g_lightRatio.store(rc.lights, std::memory_order_relaxed);
-  life::drep::g_flatFrames.store(rc.flatFrames, std::memory_order_relaxed);
-  life::drep::g_injRatio.store(rc.inject, std::memory_order_relaxed);
-  life::drep::g_injReach.store(rc.reach, std::memory_order_relaxed);
+  life::drep::g_tuning.Store(TuningOf(rc));  // one snapshot (dlss_repair.h TuningBox)
   ::dmask::g_pmThr.store(rc.particles, std::memory_order_relaxed);  // [DLSS] EdgeRepairParticles
   ::dmask::g_glThr.store(rc.glass, std::memory_order_relaxed);      // [DLSS] EdgeRepairGlass
   ::dmask::g_lightOn.store(lightsOn, std::memory_order_relaxed);    // [DLSS] EdgeRepairLightMotion

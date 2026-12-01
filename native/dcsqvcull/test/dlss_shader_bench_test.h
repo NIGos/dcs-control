@@ -226,8 +226,7 @@ Result RunAfter(Feature& ft, const Frame& fr) {
 // The global state the bench changes, put back afterwards.
 struct SavedGlobals {
   bool on = drep::g_on.load(), injOn = drep::g_injOn.load(), dead = drep::g_dead.load(), injDead = drep::g_injDead.load();
-  int mode = drep::g_mode.load(), frames = drep::g_frames.load(), strength = drep::g_strength.load(), zr = drep::g_zRatio.load();
-  int injR = drep::g_injRatio.load(), reach = drep::g_injReach.load(), flat = drep::g_flatFrames.load(), lr = drep::g_lightRatio.load();
+  drep::Tuning tuning = drep::g_tuning.Load();
   bool lmOn = dmask::g_lmOn.load(), lightOn = dmask::g_lightOn.load(), emOn = dmask::g_emOn.load(), fxOn = dmask::g_fxOn.load();
   int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
   dmask::LightMask lm0 = dmask::g_lm[0];
@@ -235,8 +234,7 @@ struct SavedGlobals {
   ~SavedGlobals() {
     drep::ReleaseAll();
     drep::g_on = on, drep::g_injOn = injOn, drep::g_dead = dead, drep::g_injDead = injDead;
-    drep::g_mode = mode, drep::g_frames = frames, drep::g_strength = strength, drep::g_zRatio = zr;
-    drep::g_injRatio = injR, drep::g_injReach = reach, drep::g_flatFrames = flat, drep::g_lightRatio = lr;
+    drep::g_tuning.Store(tuning);
     dmask::g_lmOn = lmOn, dmask::g_lightOn = lightOn, dmask::g_pmThr = pm, dmask::g_glThr = gl;
     dmask::g_emOn = emOn, dmask::g_fxOn = fxOn;
     dmask::g_lm[0] = lm0;
@@ -247,8 +245,9 @@ struct SavedGlobals {
 // Shipping defaults of the repair pass (mode 1: replace).
 void RepairDefaults() {
   drep::g_on = true, drep::g_injOn = false, drep::g_dead = false, drep::g_injDead = false;
-  drep::g_mode = 1, drep::g_frames = 6, drep::g_strength = 100, drep::g_zRatio = 150;
-  drep::g_flatFrames = 24, drep::g_lightRatio = 200;
+  drep::Tuning t;  // the keys' defaults (dlss_keys.h), mode 1
+  t.mode = 1;
+  drep::g_tuning.Store(t);
   dmask::g_lmOn = false, dmask::g_emOn = false;
 }
 
@@ -319,7 +318,7 @@ void MovingBox() {
   }
   constexpr int N = 9;
   constexpr float v = 4.f, w = 16.f, by0 = 20.25f, by1 = 44.25f;
-  const int frames = drep::g_frames.load();
+  const int frames = drep::g_tuning.Load().frames;
   // Interior rows (away from the top and bottom edges, which the vertical jitter moves): the trailing strip. Edge rows:
   // the box's edges parallel to the motion; above / below where it stood in both frames they are uncovered by the jitter
   // alone (nothing is disoccluded there): counted apart.
@@ -520,7 +519,11 @@ std::vector<float> RunBefore(const InjCase& ic, const Frame& fr, const Masks& mk
   if (!ft.Make(&handle)) return res;
   ft.Upload(fr);
   drep::g_on = false, drep::g_injOn = true, drep::g_dead = false, drep::g_injDead = false;
-  drep::g_injRatio = 300, drep::g_injReach = 64, drep::g_zRatio = 150;
+  {
+    drep::Tuning t = drep::g_tuning.Load();
+    t.injRatio = 300, t.injReach = 64, t.zRatio = 150;
+    drep::g_tuning.Store(t);
+  }
   dmask::g_lmOn = true, dmask::g_lightOn = ic.lights, dmask::g_pmThr = ic.partThr, dmask::g_glThr = 0;
   // The view's masks as fixation_depth.h registers them: by DLSS's Color input, this frame's (frame id and QPC).
   LARGE_INTEGER q;

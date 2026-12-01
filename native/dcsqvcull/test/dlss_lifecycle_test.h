@@ -293,7 +293,11 @@ void ToneWarp() {
           "DLSS 5 transfer: the tone pass and the toned blend compile (both read paths)");
     SavedGlobals saved;
     RepairDefaults();
-    drep::g_flatFrames = 0;  // the short window only (the weight then comes from the age alone)
+    {
+      drep::Tuning t = drep::g_tuning.Load();
+      t.flatFrames = 0;  // the short window only (the weight then comes from the age alone)
+      drep::g_tuning.Store(t);
+    }
     WarmUp();
   for (const bool copy : {false, true}) {
     drep::g_testForceCopy = copy;  // DLSS's output read in place (WARP can), then through the copy

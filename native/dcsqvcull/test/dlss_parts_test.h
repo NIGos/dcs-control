@@ -160,6 +160,48 @@ void AfterFlag32() {
         "DLSS After: the other flags as before (1 age valid, 2 paint, 4 clip, 8 depth not inverted)");
 }
 
+// The [DLSS] key table (dlss_keys.h) is the one source of the defaults: Config, RepairConfig and the passes' tuning
+// start from it, and the loader's clamps are its ranges.
+void KeyTableCheck() {
+  namespace K = ::dkeys;
+  const Config c{};
+  const RepairConfig rc{};
+  const drep::Tuning t{};
+  const int cfg[K::kCount] = {c.dlssEdgeRepair, c.dlssEdgeRepairFrames, c.dlssEdgeRepairStrength, c.dlssEdgeRepairDepthRatio,
+                              c.dlssEdgeRepairFlatFrames, c.dlssEdgeRepairLights, c.dlssEdgeRepairLightMask ? 1 : 0,
+                              c.dlssEdgeRepairInjectReach, c.dlssEdgeRepairInject, c.dlssEdgeRepairLightMotion,
+                              c.dlssEdgeRepairParticles, c.dlssEdgeRepairGlass};
+  const int rcv[K::kCount] = {rc.mode, rc.frames, rc.strength, rc.depthRatio, rc.flatFrames, rc.lights, rc.lightMask ? 1 : 0,
+                              rc.reach, rc.inject, rc.lightMotion, rc.particles, rc.glass};
+  bool same = true;
+  for (int k = 0; k < K::kCount; ++k) same = same && cfg[k] == K::kKeys[k].def && rcv[k] == K::kKeys[k].def;
+  same = same && t.mode == rc.mode && t.frames == rc.frames && t.strength == rc.strength && t.zRatio == rc.depthRatio &&
+         t.lightRatio == rc.lights && t.flatFrames == rc.flatFrames && t.injRatio == rc.inject && t.injReach == rc.reach;
+  Check(same, "DLSS keys: Config, RepairConfig and the passes' tuning all start from dkeys::kKeys' defaults");
+  // The published defaults (the app's ini and the docs): unchanged by the table.
+  Check(K::Def(K::kEdgeRepair) == 0 && K::Def(K::kEdgeRepairFrames) == 6 && K::Def(K::kEdgeRepairStrength) == 100 &&
+            K::Def(K::kEdgeRepairDepthRatio) == 150 && K::Def(K::kEdgeRepairFlatFrames) == 24 && K::Def(K::kEdgeRepairLights) == 200 &&
+            K::Def(K::kEdgeRepairLightMask) == 1 && K::Def(K::kEdgeRepairInjectReach) == 64 && K::Def(K::kEdgeRepairInject) == 300 &&
+            K::Def(K::kEdgeRepairLightMotion) == -1 && K::Def(K::kEdgeRepairParticles) == 0 && K::Def(K::kEdgeRepairGlass) == 0,
+        "DLSS keys: the defaults as published (EdgeRepair 0, Frames 6, Strength 100, DepthRatio 150, FlatFrames 24, Lights 200, "
+        "LightMask 1, InjectReach 64, Inject 300, LightMotion -1, Particles 0, Glass 0)");
+  Check(K::Clamp(K::kEdgeRepair, 7) == 3 && K::Clamp(K::kEdgeRepairFrames, 0) == 1 && K::Clamp(K::kEdgeRepairDepthRatio, 100) == 105 &&
+            K::Clamp(K::kEdgeRepairLights, 5000) == 1000 && K::Clamp(K::kEdgeRepairLightMask, 2) == 1 &&
+            K::Clamp(K::kEdgeRepairLightMask, 0) == 0 && K::Clamp(K::kEdgeRepairLightMotion, 5) == 1 &&
+            K::Clamp(K::kEdgeRepairInjectReach, 1) == 8 && K::Clamp(K::kEdgeRepairInject, -1) == 0,
+        "DLSS keys: the loader's clamps (ranges, the injection's 0 = off, the light mask as a switch)");
+  // The snapshot round-trips every field.
+  drep::Tuning a;
+  a.mode = 3, a.frames = 7, a.strength = 55, a.zRatio = 222, a.lightRatio = 333, a.flatFrames = 44, a.injRatio = 555, a.injReach = 66;
+  const drep::Tuning saved = drep::g_tuning.Load();
+  drep::g_tuning.Store(a);
+  const drep::Tuning b = drep::g_tuning.Load();
+  drep::g_tuning.Store(saved);
+  Check(b.mode == 3 && b.frames == 7 && b.strength == 55 && b.zRatio == 222 && b.lightRatio == 333 && b.flatFrames == 44 &&
+            b.injRatio == 555 && b.injReach == 66,
+        "DLSS keys: the tuning snapshot stores and loads every field together");
+}
+
 void InjectFlagsCheck() {
   // D1 (review 2026-12-01 PM): only the combinations Before can make (the alpha-effect and glass masks come with the
   // emitter mask: FindLightMask), and no flag 16 (dead: it was set whenever 32 was not).
@@ -683,6 +725,7 @@ void Run() {
   KillSwitchKeepsLmCfg();
   AfterFlag32();
   InjectFlagsCheck();
+  KeyTableCheck();
   ReplayKindCheck();
   SummaryWorkCheck();
   ReleaseOrder();
