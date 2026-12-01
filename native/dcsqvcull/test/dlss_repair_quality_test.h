@@ -198,8 +198,8 @@ inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const st
   return raw;
 }
 // Control for the scenes below: a naive age pass (the nearest nearer texel within 4 px decides, previous positions
-// clamped to the view, newly covered texels keep their history). Each scene must make it fail, so the scene really
-// exercises the rule the shipped pass adds.
+// clamped to the view, newly covered texels keep their history). The wire and off-view scenes must make it fail, so they really
+// exercise the rule the shipped pass adds.
 inline std::vector<uint8_t> AgeNaive(const Frame& cur, const std::vector<float>& prevZ, const std::vector<uint8_t>& prevAge, bool ageValid) {
   static const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
   const int w = cur.w, h = cur.h;

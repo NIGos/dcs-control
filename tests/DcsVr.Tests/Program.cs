@@ -10368,6 +10368,14 @@ Test("Live: the frame generation Fine-tune options follow the edge repair the en
         && hidden.Held is { } held && held.SequenceEqual(["frameGenHudGuard"]) && hidden.Message.Contains("1 setting applies when Canopy frame and aircraft trails is off.", StringComparison.Ordinal)
         && !hidden.Message.Contains("next launch", StringComparison.Ordinal)
         && Ini(c.Ofxr)["ofxr.dcs_motion_hud_guard"] == "0", hidden.Message);
+
+    // D: the repair turned off in flight together with a change that waits (Engine Optimizations off): the module keeps
+    // the repair until the launch, so a Fine-tune change waits for the launch too, not for the repair to go off.
+    var d = Start("live-finetune-d", fine with { DlssEdgeRepair = true, FrameGenHudGuard = false });
+    var blockedOff = WhileDcsRuns(d.F, () => d.F.Service.ApplyLive(fine with { DlssEdgeRepair = false, EngineOptimizations = false, FrameGenHudGuard = true }, d.Inventory));
+    Require(blockedOff.Waiting.Contains("frameGenHudGuard") && blockedOff.Held is not { Count: > 0 }
+        && blockedOff.Message.Contains("next launch", StringComparison.Ordinal) && !blockedOff.Message.Contains("is off.", StringComparison.Ordinal)
+        && Ini(d.Ofxr)["ofxr.dcs_motion_hud_guard"] == "0", blockedOff.Message);
 });
 Test("Live 0.7: Quad Views' eye-tracking refinements and Far depth's strength are written live, Far depth on/off waits; OFXR's panel live with FidelityFX too", () =>
 {

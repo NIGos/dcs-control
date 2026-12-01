@@ -900,8 +900,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         }
         var inEffect = fromApplied.Union(fromEffect).Where(p => already.Contains(p) || fresh.Contains(p)).ToArray();
         var waiting = fromEffect.Where(p => !fresh.Contains(p)).Union(dormant).ToArray();
-        // Of those, the live ones apply as soon as the repair is off, not at the next launch.
-        var heldLive = dormant.Where(available.Contains).ToArray();
+        // Of those, the live ones apply as soon as the repair is off, not at the next launch; only while the draft keeps
+        // the repair on (a draft that turns it off but cannot go live waits for the launch like the rest).
+        var heldLive = launchDraft.UsesDlssEdgeRepair ? dormant.Where(available.Contains).ToArray() : [];
         var atLaunch = waiting.Length - heldLive.Length;
         if (fresh.Count > 0 || updates.Count > 0)
         {
