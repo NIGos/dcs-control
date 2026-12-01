@@ -122,12 +122,21 @@ int wmain(int argc, wchar_t** argv) {
             width=height=std::stoul(argv[5]); stereo_extent=std::stoul(argv[6]); quiet_trace=true;
             require(width>=256 && width<=4096 && stereo_extent>=width && stereo_extent<=6144,"Invalid benchmark dimensions");
         }
+        // DCSVR_NR_PROBE=WxH[@scale]: the plain run (no workspace) at a non-square size and working scale, as a headset
+        // with wide focus views gives it (GitHub #56: 1680x1312 and 1392x1088 at working scale 1.0).
+        float probe_scale=.75f;
+        if (wchar_t probe[64]{}; GetEnvironmentVariableW(L"DCSVR_NR_PROBE", probe, 64) > 0) {
+            unsigned w{}, h{}; float s{.75f};
+            require(swscanf_s(probe, L"%ux%u@%f", &w, &h, &s) >= 2 && w>=64 && w<=4096 && h>=64 && h<=4096 && s>0.f && s<=1.f, "DCSVR_NR_PROBE: WxH[@scale]");
+            width=w; height=h; stereo_extent=std::max(w,h); probe_scale=s;
+            std::cout<<"Probe "<<width<<"x"<<height<<" working scale "<<probe_scale<<'\n';
+        }
         core=LoadLibraryExW(argv[1],nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         require(core != nullptr, "Could not load NVIDIA NGX parameter allocator");
         Gpu gpu;
         auto depth=gpu.texture(DXGI_FORMAT_R32_FLOAT,std::vector<float>(width*height,.5f));
         auto motion=gpu.texture(DXGI_FORMAT_R32G32_FLOAT,std::vector<float>(width*height*2,0));
-        Settings settings; settings.enabled=false; settings.nr_enabled=true; settings.nr_foveated=false; settings.nr_use_sr_foveation=false; settings.auto_stereo_alignment=false; settings.nr_intensity=.35f; settings.nr_working_scale=.75f;
+        Settings settings; settings.enabled=false; settings.nr_enabled=true; settings.nr_foveated=false; settings.nr_use_sr_foveation=false; settings.auto_stereo_alignment=false; settings.nr_intensity=.35f; settings.nr_working_scale=probe_scale;
         std::array<ComPtr<ID3D12Resource>,2> colors;
         std::array<std::vector<float>,2> originals;
         for(unsigned eye=0;eye<2;++eye) {
