@@ -133,7 +133,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     int2 qi = int2(floor(q));
     const bool inPrev = In(qi);  // else: outside the previous view, no history
     // Something nearer stood where this was (exact: slopes).
-    bool uncovered = inPrev && FRONT(gPrevMask.Load(int3(qi, 0)), zc);
+    const float zq = inPrev ? gPrevMask.Load(int3(qi, 0)) : 0.0;
+    bool uncovered = inPrev && FRONT(zq, zc);
     if (uncovered) {
       // The nearer object that left it must be beside it now: the nearest ring of probes holding a nearer texel within
       // its reach (its motion against this texel + 2 px, measured from the previous probe: the edge lies between) decides;
@@ -159,9 +160,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
         rPrev = r;
       }
     }
-    // History: the previous frame's ages (flag 1), unless that frame was a cut (its ages start over as old).
+    // History: the previous frame's ages (flag 1), unless that frame was a cut (its ages start over as old) or this texel
+    // is nearer than what stood at its previous position (newly covered: an object over the world's history, e.g. a box's
+    // trailing edge whose MV lands on last frame's uncovered strip under the jitter; it must never be young, else the
+    // blend takes it as the world and overwrites the object's edge).
     uint prev = 0xFFFFu;
-    if ((gFlags & 1u) && inPrev && gCutPrev[0] <= CUT_LIMIT) prev = gAgePrev.Load(int3(qi, 0));
+    if ((gFlags & 1u) && inPrev && gCutPrev[0] <= CUT_LIMIT && !FRONT(zc, zq)) prev = gAgePrev.Load(int3(qi, 0));
     const uint a = uncovered ? 0u : min(AGE_OF(prev) + 1u, 255u);
     const uint e = ((gFlags & 32u) && gLight.Load(int3(gColorBase + p, 0)) > 0.5) ? 0u : min(EMITTER_AGE_OF(prev) + 1u, 255u);
     gAge[p] = a | (e << 8);

@@ -31,7 +31,7 @@ struct AgeOut {
   uint32_t cut = 0;
 };
 inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const std::vector<uint16_t>& prevAge, uint32_t prevCut,
-                     bool ageValid, bool haveLight) {
+                     bool ageValid, bool haveLight, bool coveredNoHistory = true) {
   static const int kRadii[12] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
   static const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
   const int w = cur.w, h = cur.h;
@@ -67,7 +67,8 @@ inline AgeOut AgeRef(const Frame& cur, const std::vector<float>& prevZ, const st
         }
       }
       uint32_t prev = 0xFFFFu;
-      if (ageValid && inPrev && prevCut <= CutLimit(w, h)) prev = prevAge[qy * w + qx];
+      // A texel nearer than what stood at its previous position (newly covered) takes no history.
+      if (ageValid && inPrev && prevCut <= CutLimit(w, h) && !(coveredNoHistory && Front(zc, prevZ[qy * w + qx]))) prev = prevAge[qy * w + qx];
       const uint32_t a = uncovered ? 0u : std::min((prev & 255u) + 1u, 255u);
       const uint32_t e = (haveLight && cur.light[i] > 0.5f) ? 0u : std::min((prev >> 8) + 1u, 255u);
       o.age[i] = static_cast<uint16_t>(a | (e << 8));
@@ -183,28 +184,33 @@ inline void StillCamera() {
   Check(e.first == 0, m);
 }
 
-// A 10-px strut moving 2 render px a frame right against a still world (parallax): the texels it uncovers (its trailing
+// A 16-px strut moving 4 render px a frame right against a still world (parallax): the texels it uncovers (its trailing
 // strip) get age 0, nothing else does.
 inline void MovingStrut() {
   std::vector<float> prevZ;
   std::vector<uint16_t> age;
+  std::vector<uint16_t> ageOld;  // the rule before the fix: newly covered texels keep their history
   uint32_t cut = 0;
-  int zeros = 0, stray = 0, frames = 0;
+  int zeros = 0, stray = 0, frames = 0, strutYoung = 0, strutYoungOld = 0;
   float prevX0 = 0.f;
-  for (int t = 0; t < 24; ++t) {
+  for (int t = 0; t < 19; ++t) {
     const V2 j = Jitter(t);
-    const float x0 = 20.f + 2.f * t;
+    const float x0 = 6.3f + 4.f * t;  // 4 px a frame, fractional edges: the trailing texel's previous sample can fall in the strip
     Frame f(W, H);
     for (int y = 0; y < H; ++y)
       for (int x = 0; x < W; ++x) {
         const float sx = x + 0.5f + j.x, sy = y + 0.5f + j.y;
-        if (sx >= x0 && sx < x0 + 10.f && sy >= 10.3f && sy < 49.6f) {  // top and bottom rows flicker
+        if (sx >= x0 && sx < x0 + 16.f && sy >= 10.3f && sy < 49.6f) {  // top and bottom rows flicker
           f.z[y * W + x] = 0.1f;
-          f.mv[y * W + x] = {-2.f, 0.f};  // current -> previous
+          f.mv[y * W + x] = {-4.f, 0.f};  // current -> previous
         }
       }
     if (t > 0) {
       AgeOut o = AgeRef(f, prevZ, age, cut, t > 1, false);
+      AgeOut oo = AgeRef(f, prevZ, ageOld, cut, t > 1, false, false);
+      for (int i = 0; i < W * H; ++i)  // the strut's own texels (its edge in the blend's footprint) must never be young
+        if (f.z[i] > 0.05f) strutYoung += (o.age[i] & 255u) < kFrames, strutYoungOld += (oo.age[i] & 255u) < kFrames;
+      ageOld = std::move(oo.age);
       ++frames;
       for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x)
@@ -217,15 +223,19 @@ inline void MovingStrut() {
       age = std::move(o.age), cut = o.cut;
     } else {
       age.assign(W * H, 0xFFFF);
+      ageOld = age;
     }
     prevZ = f.z, prevX0 = x0;
   }
   char m[200];
-  snprintf(m, sizeof m, "DLSS repair C1: moving strut (2 px/frame) -> its trailing strip uncovered (%d texels in %d frames, >= 1 row-strip a frame)",
+  snprintf(m, sizeof m, "DLSS repair C1: moving strut (4 px/frame) -> its trailing strip uncovered (%d texels in %d frames, >= 1 row-strip a frame)",
            zeros, frames);
   Check(zeros >= frames * 40, m);
   snprintf(m, sizeof m, "DLSS repair C1: moving strut -> nothing uncovered outside the strip (%d)", stray);
   Check(stray == 0, m);
+  snprintf(m, sizeof m, "DLSS repair: moving strut -> its own texels never young (newly covered: no history) (%d; before the fix %d)",
+           strutYoung, strutYoungOld);
+  Check(strutYoung == 0 && strutYoungOld > 0, m);
 }
 
 // A cut: half the view uncovered at once -> the count passes the limit (the blend repairs nothing), and the next frame
