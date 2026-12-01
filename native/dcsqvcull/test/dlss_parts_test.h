@@ -215,6 +215,11 @@ void InjectFlagsCheck() {
   bool onlyInj = true;
   for (int m = 0; m < 32; ++m) onlyInj = onlyInj && !(drep::InjectFlags(m & 1, m & 2, m & 4, m & 8, m & 16) & ~injBits);
   Check(onlyInj, "DLSS Before: InjectFlags sets only the injection's named flags");
+  // The After and Before flags share only kDepthNotInverted: a bit never means one thing to one pass and another to the other.
+  const uint32_t afterBits = F::kAgeValid | F::kPaint | F::kClip | F::kEmitterAges | F::kLeaveLitEmitters;
+  const uint32_t beforeOwn = F::kInjExactMask | F::kInjAlphaFx | F::kInjGlass | F::kInjNoLights;
+  Check((afterBits & beforeOwn) == 0 && ((afterBits | beforeOwn) & F::kDepthNotInverted) == 0,
+        "DLSS flags: the repair's and the injection's flags have bits of their own (only depth-not-inverted is shared)");
 }
 
 // The alpha-effect mask is for replay kinds 2 and 3 only; the glass (4) never makes, keeps or draws into it.

@@ -70,6 +70,8 @@ inline const Sizes* FindSizes(const void* h) {
 #define DREP_STR2(x) #x
 #define DREP_STR(x) DREP_STR2(x)
 // X(C++ name, HLSL name, value). After = the age, tone and blend passes (After()); Before = the injection (Before()).
+// Each flag has a bit of its own (only kDepthNotInverted is both passes'): a bit never means one thing to one pass and
+// another to the other (static_assert below).
 #define DREP_FLAG_LIST(X)                                                                                         \
   X(kAgeValid, F_AGE_VALID, 1)                   /* After: the previous ages hold the last frame's (history) */   \
   X(kPaint, F_PAINT, 2)                          /* After: [DLSS] EdgeRepair=2, repaired pixels painted */         \
@@ -77,7 +79,7 @@ inline const Sizes* FindSizes(const void* h) {
   X(kDepthNotInverted, F_DEPTH_NOT_INVERTED, 8)  /* both: DCS's depth is not reversed Z (read as 1 - z) */         \
   X(kEmitterAges, F_EMITTER_AGES, 32)            /* After: emitter ages run, they gate the light clamp */          \
   X(kLeaveLitEmitters, F_LEAVE_LIT_EMITTERS, 512) /* After: Repair() leaves the emitters' lit texels to DLSS */    \
-  X(kInjExactMask, F_INJ_EXACT_MASK, 32)         /* Before: the view's exact emitter mask (else the fallback) */  \
+  X(kInjExactMask, F_INJ_EXACT_MASK, 1024)       /* Before: the view's exact emitter mask (else the fallback) */  \
   X(kInjAlphaFx, F_INJ_ALPHA_FX, 64)             /* Before: the alpha-effect mask */                               \
   X(kInjGlass, F_INJ_GLASS, 128)                 /* Before: the cockpit-glass mask */                              \
   X(kInjNoLights, F_INJ_NO_LIGHTS, 256)          /* Before: no light is an emitter ([DLSS] EdgeRepairLightMotion off) */
@@ -85,6 +87,9 @@ inline const Sizes* FindSizes(const void* h) {
 #define DREP_FLAG_DEFINE(cpp, hlsl, v) "#define " #hlsl " " #v "u\n"
 namespace flag {
 DREP_FLAG_LIST(DREP_FLAG_CONST)
+constexpr uint32_t kAfterOwn = kAgeValid | kPaint | kClip | kEmitterAges | kLeaveLitEmitters;
+constexpr uint32_t kBeforeOwn = kInjExactMask | kInjAlphaFx | kInjGlass | kInjNoLights;
+static_assert((kAfterOwn & kBeforeOwn) == 0 && ((kAfterOwn | kBeforeOwn) & kDepthNotInverted) == 0, "drep flags: own bits per pass");
 }
 // The parts of the DLSS improvements, as the worker decides them (dlss_repair_tick.h DecideRepair: RepairDecision::parts)
 // and as the 'parts running' and summary lines name them (the app reads those names).
@@ -102,7 +107,8 @@ inline const char* Name(int bit) {
 #define DREP_CONST_LIST(X)                \
   X(kTileAge, TILE_AGE, 1)                \
   X(kTileEmitter, TILE_EMITTER, 2)        \
-  X(kEmitterWindow, EMITTER_WINDOW, 32)
+  X(kEmitterWindow, EMITTER_WINDOW, 32)  \
+  X(kCutTenths, CUT_TENTHS, 3)
 DREP_CONST_LIST(DREP_FLAG_CONST)
 #define DREP_CONSTS DREP_CONST_LIST(DREP_FLAG_DEFINE)
 // The depth copies' scale (dmask::kDepthScale, 2^15) and the lit-emitter ratio (kLitRatio), as HLSL text.
@@ -138,15 +144,15 @@ inline bool FrontScaled(float zs, float zrefs, float ratio) { return zs > zrefs 
 // 2^15, rounded to half (so the age pass compares exactly what the next frame and the blend read back).
 #define DREP_DEPTH_STORE                                                                                       \
   "float DepthStored(float z) { return f16tof32(f32tof16(((gFlags & F_DEPTH_NOT_INVERTED) ? 1.0 - z : z) * DEPTH_SCALE)); }\n"
-// What the age pass and the blend share: the packed age texel (low byte: the age; high byte, flag 32: the emitter age,
+// What the age pass and the blend share: the packed age texel (low byte: the age; high byte, F_EMITTER_AGES: the emitter age,
 // frames since this world texel was under a lit emitter-mask texel, carried with the world's motion like the age), the
-// camera-cut limit (a view with more than this fraction of its texels uncovered at once was cut, not uncovered: DCS does
+// camera-cut limit (a view with more than CUT_TENTHS / 10 = kCutTenths / 10 of its texels uncovered at once was cut, not uncovered: DCS does
 // not always set Reset on an F-key cut) and the emitter window (the light clamp acts only where an emitter was lit
 // within this many frames: there DLSS's history holds the trail of a light that writes no motion).
 #define DREP_SHARED                                                                                           \
   "#define AGE_OF(v) ((v) & 255u)\n"                                                                          \
   "#define EMITTER_AGE_OF(v) ((v) >> 8)\n"                                                                    \
-  "#define CUT_LIMIT ((uint)gSize.x * (uint)gSize.y * 3u / 10u)\n"
+  "#define CUT_LIMIT ((uint)gSize.x * (uint)gSize.y * CUT_TENTHS / 10u)\n"
 // The output pixel's input position, one definition for the tone pass, the blend and Repair(): output pixel o is the
 // render position p = (o + 0.5) * gRatio (continuous, unjittered); the jittered input's texel-centre space is
 // p - gJitter - 0.5 (its depth and the ages share it). The tests' CPU references use dlssrig::RenderPos / InputPos.
@@ -174,7 +180,7 @@ Texture2D<float> gDepth : register(t0);     // DCS's depth (DLSS's Depth input, 
 Texture2D<float> gPrevMask : register(t1);  // the previous frame's dz
 Texture2D<uint> gAgePrev : register(t2);
 Texture2D<float2> gMv : register(t3);
-Texture2D<float> gLight : register(t4);     // flag 32: this frame's emitter mask, at the colour's origin
+Texture2D<float> gLight : register(t4);     // F_EMITTER_AGES: this frame's emitter mask, at the colour's origin
 Buffer<uint> gCutPrev : register(t5);       // the previous frame's count of uncovered texels
 Texture2D<float4> gColor : register(t6);    // DCS's colour (DLSS's Color input, at gColorBase): the emitters' lit test
 RWTexture2D<uint> gAge : register(u0);
@@ -375,7 +381,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 // Every lookup of the render texels (the ages, the ring, the emitter mask) is made at the
 // output pixel's jittered input position, as the Catmull-Rom sample; the weight is the ages' weights interpolated
 // bilinearly between the render texels (no render-resolution steps at the window's ends). A cut (the age pass's
-// count) repairs nothing; the light clamp acts only where an emitter was lit lately (flag 32: the emitter age).
+// count) repairs nothing; the light clamp acts only where an emitter was lit lately (F_EMITTER_AGES: the emitter age).
 // DREP_INPLACE reads DLSS's output in place (a typed UAV load: the device loads its format,
 // InPlaceBlendOk) instead of from a copy (each thread reads only its own pixel before it writes it); the tiles (t6)
 // skip Repair() and the light clamp where their bits are clear; the clamp's 4x4 lumas come from group memory.
@@ -628,7 +634,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
   // tracers) has its history moved with the background, and its past positions stay as dots. An output pixel brighter
   // than gLightRatio times the brightest input texel around its unjittered position (4x4, this frame) has no light
   // behind it now: it is brought down to that. The light where it is now is in this frame's input and stays.
-  // With the emitter mask (flag 32) only where an emitter was lit within EMITTER_WINDOW frames (the youngest emitter age
+  // With the emitter mask (F_EMITTER_AGES) only where an emitter was lit within EMITTER_WINDOW frames (the youngest emitter age
   // of the 2x2 texels around the position): elsewhere DLSS's own stabilisation (sun glints, specular) is kept.
   bool lightNear = true;
   if ((gFlags & F_EMITTER_AGES) && clampMay) {  // (no emitter in the footprint's tiles: not near, clampMay is false)
@@ -677,7 +683,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 // Injection (before DLSS, [DLSS] EdgeRepairInject, 0 = off): emitters that write no motion and no depth of their own
 // (formation, navigation and strobe lights, afterburner flames), DCS's alpha effects and the cockpit glass's edges take
 // the motion of the object they sit on. Which texels are emitters:
-//  - flag 32, the exact emitter mask of the view: a mask texel lit above its ring (radius 3: brighter than
+//  - F_INJ_EXACT_MASK, the exact emitter mask of the view: a mask texel lit above its ring (radius 3: brighter than
 //    kLitRatio = 1.5 times the ring's mean, the same lit test as the age pass's LitEmitter and Repair());
 //  - without it (no mask for the view this frame): the brightness fallback, a texel brighter than gInjRatio times the
 //    ring's mean ([DLSS] EdgeRepairInject / 100, default 3) with at most 2 ring samples half as bright (a point or a
@@ -715,7 +721,7 @@ inline const char kInjectShader[] = DREP_CBUF DREP_DEPTH_FRONT R"(
 Texture2D<float4> gColor : register(t0);
 Texture2D<float> gDepth : register(t1);
 Texture2D<float2> gMv : register(t2);
-Texture2D<float2> gLight : register(t3);  // flag 32: the exact emitter mask (.x coverage, .y the emitter's own depth), at the colour's origin
+Texture2D<float2> gLight : register(t3);  // F_INJ_EXACT_MASK: the exact emitter mask (.x coverage, .y the emitter's own depth), at the colour's origin
 Texture2D<float3> gPart : register(t4);   // flag 64: transmittance (1 = none) through DCS's alpha effects, .x attached, .y unknown
                                           // kind; .z the nearest effect's own depth x 2^15 (0 = none, or a 2-channel mask)
 RWTexture2D<float2> gOut : register(u0);
@@ -998,6 +1004,8 @@ inline std::atomic<bool> g_instr{false};
 
 // Pure (dlss_cost_test.h). The tiles of a render size (8x8, one an age-pass group).
 inline uint32_t TileCount(uint32_t n) { return (n + 7u) / 8u; }
+// The camera-cut limit of a w x h view (DREP_SHARED CUT_LIMIT): more uncovered texels than this at once is a cut.
+inline uint32_t CutLimit(uint32_t w, uint32_t h) { return w * h * kCutTenths / 10u; }
 // The blend reads DLSS's output in place (no copy) when the device loads the output's format from a typed UAV
 // (D3D11_FEATURE_D3D11_OPTIONS2 TypedUAVLoadAdditionalFormats, then the format's D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD;
 // R32_FLOAT / R32_UINT / R32_SINT load on every D3D11 device) and the in-place shader was made.
