@@ -160,6 +160,14 @@ target_compile_definitions(DcsQvCullDlssJitterHarness PRIVATE UNICODE _UNICODE N
 target_include_directories(DcsQvCullDlssJitterHarness PRIVATE ${DCSQV_BINAURAL_INCLUDE})
 target_link_libraries(DcsQvCullDlssJitterHarness PRIVATE user32 kernel32 d3d11 dxgi)
 set_target_properties(DcsQvCullDlssJitterHarness PROPERTIES OUTPUT_NAME dlss_jitter_harness RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
+# The day-artifact harness (bright occluders over dark backgrounds by day, RGB, a DLSS 5 stand-in); built and run like
+# the one above: dlss_day_harness <_nvngx.dll> <DLSS directory> <out dir> [all|quick].
+add_executable(DcsQvCullDlssDayHarness EXCLUDE_FROM_ALL test/dlss_day_harness.cpp src/d3d_vtbl.c test/audio_fake_core.cpp test/audio_rt_alloc.cpp)
+target_compile_options(DcsQvCullDlssDayHarness PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
+target_compile_definitions(DcsQvCullDlssDayHarness PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
+target_include_directories(DcsQvCullDlssDayHarness PRIVATE ${DCSQV_BINAURAL_INCLUDE})
+target_link_libraries(DcsQvCullDlssDayHarness PRIVATE user32 kernel32 d3d11 dxgi)
+set_target_properties(DcsQvCullDlssDayHarness PROPERTIES OUTPUT_NAME dlss_day_harness RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
 
 # Probe P1 of PER_EYE_PASS_DESIGN.md: a toy app for an NVIDIA GPU (single-pass stereo with a second position: the
 # pixel shader's view index, a patched clone against two stock passes). Built, never run by ctest (it needs the GPU);

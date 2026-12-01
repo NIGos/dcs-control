@@ -519,25 +519,46 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
     cur = Tone(cur, toneOk);  // the current frame as DLSS 5 would show it
     if (!toneOk) return false;  // no transfer known for this colour here: left as DLSS 5 made it
 #endif
+    bool flat = false;
+    float3 flatMean = 0.0, flatSig = 0.0;  // the 4x4 world texels' mean colour and its spread (per channel)
     {  // flat: the 4x4 world texels within 6 % of their mean luminance
       float l1 = 0.0, l2 = 0.0, ln = 0.0;
+      float3 c1 = 0.0, c2 = 0.0;
       [unroll] for (int fj = -1; fj <= 2; ++fj)
         [unroll] for (int fi = -1; fi <= 2; ++fi) {
           int2 t = clamp(b + int2(fi, fj), int2(0, 0), gSize - 1);
           if (FG(t)) continue;
-          float l = dot(gColor.Load(int3(gColorBase + t, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
-          l1 += l; l2 += l * l; ln += 1.0;
+          const float3 c = gColor.Load(int3(gColorBase + t, 0)).rgb;
+          float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+          l1 += l; l2 += l * l; ln += 1.0; c1 += c; c2 += c * c;
         }
-      bool flat = false;
       if (ln >= 4.0) {
         l1 /= ln;
         flat = sqrt(max(l2 / ln - l1 * l1, 0.0)) <= 0.06 * l1 + 1e-5;
+        flatMean = max(c1 / ln, 0.0);
+        flatSig = sqrt(max(c2 / ln - (c1 / ln) * (c1 / ln), 0.0));
       }
       // The ages' weights, bilinear between the render texels (all four are world: the ring above).
       const float wa = lerp(lerp(AgeWeight(a4[0], flat), AgeWeight(a4[1], flat), f.x),
                             lerp(AgeWeight(a4[2], flat), AgeWeight(a4[3], flat), f.x), f.y);
       if (wa <= 0.0) return false;
       w *= wa;
+    }
+    // The flat window past the short one (every footprint texel at least gFrames old): replaced only where DLSS's output
+    // still differs from the background, i.e. lies outside the 4x4 world texels' mean +- 2 sigma (per channel, plus 2 %
+    // of the mean). Flat, a trail copy lies outside (the strut or aircraft has another colour); where DLSS's output lies
+    // inside, it is already the background and is kept: replacing it with one frame's sample would put that frame's noise
+    // (dither, stochastic shading, per channel) back, which DLSS had averaged away: over a dark, flat background a band
+    // of iridescent shimmer for the whole window (the day artifact, 2026-12-01).
+    if (flat && amin >= gFrames && !(gFlags & F_CLIP)) {
+      float3 m = flatMean, hi = flatMean + 2.0 * flatSig + 0.02 * flatMean + 1e-5;
+#ifdef DREP_TONE
+      bool mOk, hOk;
+      m = Tone(m, mOk), hi = Tone(hi, hOk);
+      if (!mOk || !hOk) return false;
+#endif
+      const float3 rr = abs(old.rgb - m) / max(hi - m, 1e-6);
+      if (max(rr.x, max(rr.y, rr.z)) <= 1.0) return false;  // DLSS's output is the background: kept
     }
     if (gFlags & F_CLIP) {
       // Clip mode: DLSS's output kept where it agrees with the current frame's world around the pixel (its
