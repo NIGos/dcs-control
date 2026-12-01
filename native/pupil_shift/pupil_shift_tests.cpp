@@ -1136,6 +1136,36 @@ static void agl_gate_tests() {
     check(s.update(100, false, 0, std::nanf("")), "agl stale: a NaN dt does not count (still closed)");
 }
 
+// A file replaced while it is parsed (each key is its own read): the result is one version of the file, never a mix.
+static void settings_io_torn_parse_tests() {
+    using namespace pupil_shift::io;
+    std::map<std::wstring, std::wstring> values{{L"DepthBoost/Enabled", L"1"}, {L"PupilShift/EyeRadiusMm", L"12"}};
+    ULONGLONG time = 1;
+    unsigned gets = 0, replace_at = 0;
+    SettingsWatcher w(
+        [&](FILETIME& t) { t.dwLowDateTime = static_cast<DWORD>(time); t.dwHighDateTime = 0; return true; },
+        [&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback, wchar_t* out, unsigned size) {
+            if (replace_at && ++gets == replace_at) {  // the app's rename lands halfway through this parse
+                values[L"DepthBoost/Enabled"] = L"0";
+                values[L"PupilShift/EyeRadiusMm"] = L"9";
+                ++time;
+            }
+            const auto it = values.find(std::wstring(section) + L"/" + key);
+            wcsncpy_s(out, size, it == values.end() ? fallback : it->second.c_str(), _TRUNCATE);
+        });
+    replace_at = 3;
+    const std::optional<LoadedSettings> loaded = w.load_now();
+    check(loaded && !loaded->d.enabled && std::fabs(loaded->s.eye_radius - 0.009f) < 1e-6f, "settings io: a file replaced during load_now is parsed again",
+          loaded ? loaded->s.eye_radius : 0, 0.009);
+    values[L"DepthBoost/Enabled"] = L"1"; values[L"PupilShift/EyeRadiusMm"] = L"12"; ++time;
+    gets = 0;
+    check(w.check(), "settings io: changed file published (torn)");
+    LoadedSettings taken;
+    check(w.try_take(taken) && !taken.d.enabled && std::fabs(taken.s.eye_radius - 0.009f) < 1e-6f, "settings io: a file replaced during check is parsed again",
+          taken.s.eye_radius, 0.009);
+    check(!w.check(), "settings io: the newer write time is the one recorded");
+}
+
 // ---- File I/O off the render thread (settings_io.hpp, blind-spot audit 2026-11-29 B1/C6) ----------------------------
 static void settings_io_tests() {
     using namespace pupil_shift::io;
@@ -1685,6 +1715,7 @@ int main() {
     agl_gate_tests();
     stereo_ack_tests();
     settings_io_tests();
+    settings_io_torn_parse_tests();
     fixation_depth_tests();
     gaze_source_tests();
     predictive_tests();

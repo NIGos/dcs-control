@@ -186,6 +186,14 @@ void dcs_quad_focus_policy_unit_test() {
     hotkey.poll(false, true, snapshot_fn, command_fn, log_fn);
     require(hotkey.poll(true, true, [](std::string&) { return false; }, command_fn, log_fn) == R::snapshot_failed &&
         commands == 2, "Toggle without runtime settings");
+    // After the DLSS 5 failure latch the key changes nothing and says so.
+    require(cheeky::standalone::dcs_nr_latched_from_snapshot(R"({"processing":true,"DcsNrLatched":true,"settings":{}})") &&
+        !cheeky::standalone::dcs_nr_latched_from_snapshot(R"({"DcsNrLatched":false,"settings":{}})") &&
+        !cheeky::standalone::dcs_nr_latched_from_snapshot(R"({"settings":{"NrEnabled":true}})"), "DcsNrLatched not parsed");
+    hotkey.poll(false, true, snapshot_fn, command_fn, log_fn);
+    state = R"({"DcsNrLatched":true,"settings":{"Enabled":false,"NrEnabled":true}})";
+    require(hotkey.poll(true, true, snapshot_fn, command_fn, log_fn) == R::latched && commands == 2 &&
+        logged_text == "DLSS-NR hotkey ignored: DLSS 5 stopped for this session after repeated failures", "Toggle after the DLSS 5 latch");
 }
 
 void dcs_quad_focus_layer_test() {

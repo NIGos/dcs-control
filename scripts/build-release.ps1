@@ -1,6 +1,7 @@
 #Requires -Version 7
-# -Sign: a release for publishing; it fails when the release signing key is missing (without it, a developer build
-# warns and leaves the setup and ZIP unsigned).
+# -Sign: a release for publishing; it fails when the release signing key is missing. Without -Sign the setup and the
+# ZIP are never signed, also when the key is here (a developer build skips the -Sign gates: forced native tests, clean
+# tree), and DcsControl-<version>-build.json says so: scripts/upload-release.ps1 refuses a build without -Sign.
 # -LocalOnly: a package for this machine only. It accepts Quad Views and OFXR builds that carry a local-only build stamp
 # (scripts/build-stamp.ps1: built with -LocalOnly, a test failed or was skipped), which a build without it refuses. The
 # setup and the ZIP are then left unsigned, also when the signing key is here, so DCS Control's updater never installs
@@ -86,17 +87,21 @@ function Write-Sha256Sidecar([string]$Path) {
 & (Join-Path $PSScriptRoot 'check-contracts.ps1')
 $dotnet = Join-Path $workspaceRoot '.tools/dotnet/dotnet.exe'
 $version = & (Join-Path $PSScriptRoot 'version.ps1')
+# A version the app parses (ReleaseVersion): one it does not is never offered by the updater, and the installed app
+# would then take every listed release, older ones included, for an update.
+. (Join-Path $PSScriptRoot 'release-version.ps1')
+if (-not (ConvertTo-ReleaseVersion $version)) { throw "The version $version (Directory.Build.props) is not one DCS Control's updater reads: major.minor.patch, then -suffix of letters and digits in dot-separated parts (0.7.4-preview, 0.7.4-preview.2)." }
 $releaseRoot = Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-win-x64"
 # The pilot's real DCS settings are hashed before the pipeline; test-release.ps1 reports a difference at its end (and
 # fails on a change during its own run). A profile applied since, or a flight, changes them too.
 $actualDcs = @{}; foreach ($name in 'options.lua','autoexec.cfg') { $file = Join-Path $env:USERPROFILE "Saved Games/DCS/Config/$name"; if (Test-Path -LiteralPath $file) { $actualDcs[$file] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash } }
 New-Item -ItemType Directory -Path (Join-Path $workspaceRoot 'artifacts/release') -Force | Out-Null
 $actualDcs | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $workspaceRoot 'artifacts/fps-actual-before.json') -Encoding utf8
-# An earlier build's signatures go first: a build that stops half way never leaves one next to new files. So does the
-# sources ZIP of an earlier build of this version: it is made after the release (py -3 scripts/package-sources.py), and
-# an old one next to the new files would fail test-release.ps1 at its end (verify-release-archives.ps1 compares it with
-# this checkout) or, worse, be published with them.
-foreach ($stale in "artifacts/release/DcsControl-$version-win-x64.zip.sig", "artifacts/release/DcsControl-$version-Setup.exe.sig",
+# An earlier build's signatures and build record go first: a build that stops half way never leaves one next to new
+# files. So does the sources ZIP of an earlier build of this version: it is made after this build and before the
+# release test (py -3 scripts/package-sources.py), and an old one next to the new files would fail test-release.ps1 at
+# its end (verify-release-archives.ps1 compares it with this checkout) or, worse, be published with them.
+foreach ($stale in "artifacts/release/DcsControl-$version-win-x64.zip.sig", "artifacts/release/DcsControl-$version-Setup.exe.sig", "artifacts/release/DcsControl-$version-build.json",
     "artifacts/release/DcsControl-$version-sources.zip", "artifacts/release/DcsControl-$version-sources.zip.sha256") {
     Remove-Item -LiteralPath (Join-Path $workspaceRoot $stale) -Force -ErrorAction SilentlyContinue
 }
@@ -160,9 +165,9 @@ try {
         Write-Sha256Sidecar $target
     }
 } finally { $cheekyZip.Dispose() }
-foreach ($archive in @('OFXR-Bridge-v0.2.1-V116.zip')) {
-    Copy-Item -LiteralPath (Join-Path $workspaceRoot ".cache/packages/$archive") -Destination (Join-Path $payloadRoot 'packages') -Force
-}
+# The upstream OFXR 0.2.1 archive is not shipped: it deadlocks DCS, and the app imports it only in a development
+# distribution (ControlService.DevelopmentMarker) whose fork DLL is missing. fetch-integrations.ps1 still fetches it into
+# .cache/packages for the test fixtures.
 # OFXR layer built from the djules75 fork 0.2.9.1 (scripts/build-ofxr-djules75.ps1): the DCS-compatible build, used for every framegen profile.
 New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/ofxr') -Force | Out-Null
 $deferredOfxr = Join-Path $payloadRoot 'components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll'
@@ -414,8 +419,17 @@ Write-Sha256Sidecar $setup
 if ($LocalOnly) {
     # Signatures of an earlier build were removed at the start; none is made.
     Write-Warning 'LOCAL-ONLY package: the setup and the ZIP are not signed. Not for publishing.'
+} elseif (-not $Sign) {
+    # Only a -Sign build passed the release gates (forced native tests, clean tree): a developer build is not signed.
+    Write-Warning 'Unsigned developer build: not for publishing.'
 } else {
     & (Join-Path $PSScriptRoot 'sign-release.ps1') -Files $setup, $releaseZip -Required:$Sign
 }
+# What this build was, for scripts/upload-release.ps1: it uploads only a -Sign build of exactly these files (a developer
+# build signed by hand afterwards is refused). Next to the files, never in the ZIP or the setup.
+[ordered]@{ version = $version; signedRelease = [bool]$Sign; localOnly = [bool]$LocalOnly; commit = $sourceCommit
+    zipSha256 = (Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    setupSha256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() } |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-build.json") -Encoding utf8
 Write-Output $setup
 Write-Output $releaseZip

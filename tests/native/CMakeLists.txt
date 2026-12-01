@@ -2,7 +2,10 @@ cmake_minimum_required(VERSION 3.20)
 project(DcsVrNativeSmoke LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(WORKSPACE "${CMAKE_CURRENT_SOURCE_DIR}/../..")
-include_directories("${WORKSPACE}/external/ofxr/external/OpenXR-SDK/include")
+# The OpenXR headers of the OFXR fork checkout (tracked in it, openxr_loader_negotiation.h included), not the retired
+# upstream OFXR checkout's copy: a worktree whose external/ofxr holds only FidelityFX (build-ofxr-djules75.ps1) builds
+# the smoke too.
+include_directories("${WORKSPACE}/external/ofxr-djules75/external/OpenXR-SDK/include")
 add_library(fixture_runtime SHARED fixture_runtime.cpp)
 add_executable(loader_smoke loader_smoke.cpp)
 target_link_libraries(loader_smoke PRIVATE "${WORKSPACE}/artifacts/native/openxr-loader/src/loader/openxr_loader.lib" dbghelp)

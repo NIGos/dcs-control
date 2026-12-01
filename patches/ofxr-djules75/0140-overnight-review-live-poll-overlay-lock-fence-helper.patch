@@ -1,0 +1,404 @@
+Overnight review 2026-12-01, OFXR area (DCS Control). Three changes, no new ini key:
+1. The quarter-second 2X/3X poll (apply_live_frame_multiplier) reads triple_frame_gen and adaptive_frame_gen from one
+   read of the [ofxr] section (read_ofxr_section, as the live watcher of 0066) and skips the poll when the section is not
+   found: a file held by a scanner, being replaced or moved away read as "2X, adaptive off" before, so one failed read
+   forced a manual switch (queue drained, controller restarted) and a second one 250 ms later. Both keys are parsed into
+   OfxrSectionValues; cockpit_mask_tests' live-ini test covers them, an empty file and a file held without sharing.
+2. The overlay's refresh (OpenXrFpsOverlay::application_frame) holds the overlay lock only to take the frame, to publish
+   positions, placements and surfaces and to upload (still try-only at the runtime gate, 0042). The ini reads, the
+   status exports and the rasterisation run without it, so the presenter's end_frame (which takes the lock for every
+   generated and repeated frame) no longer waits for them four times a second while the panel is shown. The status
+   lookups stay the application end-frame thread's own (the session's GPU lock makes it the only caller).
+3. fetch_output_fence: the readiness fence (0009) and the fixed-2X leader fence (0131/0133) of a pair come from one
+   helper instead of two copies of the interop / synthesizer branch. No behaviour change.
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 5250545..36d238c 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -521,6 +521,12 @@ struct OfxrSectionValues {
+     ConfiguredNvidiaOptions nvidia{};
+     std::uint32_t occlusion_aware{};
+     std::uint32_t fg_quality{}; // DCS Control (0104): kFgQualityKeys' bits
++    // DCS Control (0140): triple_frame_gen and adaptive_frame_gen, as
++    // read_triple_frame_gen and read_adaptive_frame_gen read them (off unless
++    // 1). The session's quarter-second poll takes them from here, so a read
++    // that finds no file is skipped instead of being taken as "2X, adaptive off".
++    bool triple_frame_gen{};
++    bool adaptive_frame_gen{};
+     std::array<std::wstring, kOfxrStartOnlyKeys.size()> start_only{};
+ };
+ // `section`: GetPrivateProfileSectionW's buffer (key=value lines, each ended
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index 1cdf0a8..ee28edc 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -800,6 +800,8 @@ OfxrSectionValues parse_ofxr_section(std::wstring_view section) {
+     for (const auto& key : kFgQualityKeys) { // DCS Control (0104), as read_fg_quality
+         if (profile_int(find(key.name), 0) != 0) values.fg_quality |= key.bit;
+     }
++    values.triple_frame_gen = profile_int(find(L"triple_frame_gen"), 0) != 0; // DCS Control (0140)
++    values.adaptive_frame_gen = profile_int(find(L"adaptive_frame_gen"), 0) != 0;
+     for (std::size_t i = 0; i < kOfxrStartOnlyKeys.size(); ++i) {
+         if (const auto* value = find(kOfxrStartOnlyKeys[i])) values.start_only[i] = *value;
+     }
+diff --git a/src/layer/openxr_fps_overlay.cpp b/src/layer/openxr_fps_overlay.cpp
+index 2b44672..7db958b 100644
+--- a/src/layer/openxr_fps_overlay.cpp
++++ b/src/layer/openxr_fps_overlay.cpp
+@@ -527,23 +527,54 @@ struct OpenXrFpsOverlay::Impl {
+         inputs.engine = {true, engine_status()};
+     }
+ 
+-    void application_frame(const XrFrameEndInfo* info) {
+-        const auto now = now_ns();
+-        if (!info || info->type != XR_TYPE_FRAME_END_INFO) return;
++    // DCS Control (0140): the refresh in three steps, so the presenter's
++    // end_frame (which takes this lock for every generated and repeated frame)
++    // never waits for file reads, status exports or rasterisation. The lock is
++    // held to take the frame and decide on a refresh, to read and publish the
++    // state end_frame shares (positions, placements, surfaces, counters), and
++    // to upload. Everything else runs without it on the application's
++    // end-frame thread, which the session's GPU lock makes the only caller:
++    // the status lookups (modules, mappings, retry times) are its own.
++    // Returns true when a refresh is due.
++    bool application_frame_begin(const XrFrameEndInfo* info, std::int64_t now) {
++        if (!info || info->type != XR_TYPE_FRAME_END_INFO) return false;
+         application_counter.submitted(now, false);
+         // Every frame, so a short press is not missed between refreshes.
+         if (hotkey.virtual_key && toggle.poll(diagnostic_hotkey_down(hotkey,
+                 [](unsigned key) { return (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0; }),
+                 game_in_foreground()))
+             next_refresh = now;
+-        if (now < next_refresh) return;
++        if (now < next_refresh) return false;
+         next_refresh = now + 250'000'000;
++        return true;
++    }
++
++    // What a refresh reads from the files and the submitted layers (no lock).
++    struct RefreshInputs {
++        FpsOverlayPosition position{FpsOverlayPosition::upper_right};
++        FpsOverlayPosition panel_position{FpsOverlayPosition::off};
++        float left = -1, right = 1, down = -1, up = 1;
++        std::uint32_t eye_width = 0;
++    };
++    // What the locked middle step hands the unlocked drawing step.
++    struct RefreshDraw {
++        bool counter{}, panel{}, bgra{};
++        std::uint32_t number_width{}, number_height{}, panel_width{}, panel_height{};
++        FpsSnapshot snapshot{};
++        DiagnosticInputs inputs;
++    };
++
++    // `ini` and `info` only (both stay as they are while the call runs);
++    // `panel_on` and `stopped` are the locked step's toggle.visible() and
++    // disabled, as the bounds were skipped before when nothing was drawn.
++    RefreshInputs read_refresh_inputs(const XrFrameEndInfo* info, bool panel_on, bool stopped) const {
++        RefreshInputs read;
+         std::array<wchar_t, 32> setting{};
+         GetPrivateProfileStringW(L"overlay", L"position", L"upper_right",
+             setting.data(), static_cast<DWORD>(setting.size()), ini.c_str());
+         std::string value;
+         for (wchar_t c : setting) { if (!c) break; value += c < 128 ? static_cast<char>(c) : '?'; }
+-        position = parse_overlay_position(value);
++        read.position = parse_overlay_position(value);
+         // DCS Control (0076): read with the counter's position, so a change
+         // in the file moves the panel within a refresh.
+         std::array<wchar_t, 32> panel_setting{};
+@@ -551,10 +582,9 @@ struct OpenXrFpsOverlay::Impl {
+             panel_setting.data(), static_cast<DWORD>(panel_setting.size()), ini.c_str());
+         std::string panel_value;
+         for (wchar_t c : panel_setting) { if (!c) break; panel_value += c < 128 ? static_cast<char>(c) : '?'; }
+-        panel_position = parse_overlay_position(panel_value);
+-        const bool counter_on = position != FpsOverlayPosition::off;
+-        const bool panel_on = toggle.visible();
+-        if ((!counter_on && !panel_on) || disabled || !info->layerCount || !info->layers) return;
++        read.panel_position = parse_overlay_position(panel_value);
++        const bool counter_on = read.position != FpsOverlayPosition::off;
++        if ((!counter_on && !panel_on) || stopped || !info->layerCount || !info->layers) return read;
+         float left = -1, right = 1, down = -1, up = 1;
+         std::uint32_t eye_width = 0;
+         // Foveated layers (`[ofxr] foveated_layers`, read with the position):
+@@ -629,14 +659,27 @@ struct OpenXrFpsOverlay::Impl {
+                 }
+             }
+         }
+-        if (!eye_width) return;
++        read.left = left; read.right = right; read.down = down; read.up = up;
++        read.eye_width = eye_width;
++        return read;
++    }
++
++    // Under the lock: publish what was read, place, create the surfaces and
++    // take what drawing needs. False: nothing to draw this refresh.
++    bool refresh_place(const RefreshInputs& read, std::int64_t now, RefreshDraw& draw) {
++        position = read.position;
++        panel_position = read.panel_position;
++        const bool counter_on = position != FpsOverlayPosition::off;
++        const bool panel_on = toggle.visible();
++        if ((!counter_on && !panel_on) || disabled || !read.eye_width) return false;
++        const float left = read.left, right = read.right, down = read.down, up = read.up;
+         if (counter_on) {
+             placement = overlay_placement(position, left, right, down, up);
+             placement_valid = true;
+         }
+         panel_placement = diagnostic_panel_placement(
+             panel_position != FpsOverlayPosition::off ? panel_position : position, left, right, down, up);
+-        if (!initialize(eye_width)) return;
++        if (!initialize(read.eye_width)) return false;
+         // A quad layer in front of the view, which the runtime composites in
+         // the order the layer list gives. An application that submits its own
+         // layer over the whole view - a HUD, a menu, a loading or fade overlay
+@@ -644,36 +687,46 @@ struct OpenXrFpsOverlay::Impl {
+         // head turns enough to move it off. Reproduced in Callisto Protocol,
+         // and reported as the counter vanishing, so rule it out before
+         // suspecting the upload path.
+-        auto snapshot = counter.snapshot(now);
++        draw.snapshot = counter.snapshot(now);
+         if (delivery) {
+             if (const auto received = delivery->delivered_fps(now)) {
+-                snapshot.submitted_fps = delivered_new_images(*received, snapshot);
++                draw.snapshot.submitted_fps = delivered_new_images(*received, draw.snapshot);
+             }
+         }
+-        if (counter_on) {
+-            number.quad.pose.position = {placement.x, placement.y, placement.z};
+-            number.quad.size = {placement.width, placement.height};
+-            upload(number, rasterize_fps_overlay(number.width, number.height, snapshot, bgra()));
+-        }
+-        if (panel_on && create_surface(panel, kDiagnosticPanelWidth, kDiagnosticPanelHeight)) {
+-            panel.quad.pose.position = {panel_placement.x, panel_placement.y, panel_placement.z};
+-            panel.quad.size = {panel_placement.width, panel_placement.height};
+-            DiagnosticInputs inputs;
+-            inputs.output_fps = snapshot.submitted_fps;
++        draw.bgra = bgra();
++        draw.counter = counter_on;
++        draw.number_width = number.width;
++        draw.number_height = number.height;
++        draw.panel = panel_on && create_surface(panel, kDiagnosticPanelWidth, kDiagnosticPanelHeight);
++        if (draw.panel) {
++            draw.panel_width = panel.width;
++            draw.panel_height = panel.height;
++            auto& inputs = draw.inputs;
++            inputs.output_fps = draw.snapshot.submitted_fps;
+             inputs.app_fps = application_counter.snapshot(now).submitted_fps;
+-            inputs.generating = snapshot.active;
++            inputs.generating = draw.snapshot.active;
+             inputs.generation = generation;
+             inputs.hotkey = hotkey;
+             inputs.show_vram = show_vram;
+             inputs.vram = vram;
+-            read_status(inputs);
+-            read_engine(inputs);
+-            read_dual_camera(inputs);
+-            read_pupil(inputs);
+-            read_periphery(inputs);
+-            read_far_depth(inputs);
+-            upload(panel, rasterize_diagnostic_panel(panel.width, panel.height,
+-                format_diagnostic_lines(inputs), bgra()));
++        }
++        return draw.counter || draw.panel;
++    }
++
++    // Under the lock again: the quads and the uploads (try-only at the
++    // runtime gate, 0042). A suspend in the meantime drops the refresh.
++    void refresh_upload(const RefreshDraw& draw, const std::vector<std::uint32_t>& number_pixels,
++        const std::vector<std::uint32_t>& panel_pixels) {
++        if (disabled) return;
++        if (draw.counter && position != FpsOverlayPosition::off) {
++            number.quad.pose.position = {placement.x, placement.y, placement.z};
++            number.quad.size = {placement.width, placement.height};
++            upload(number, number_pixels);
++        }
++        if (draw.panel && panel.ready) {
++            panel.quad.pose.position = {panel_placement.x, panel_placement.y, panel_placement.z};
++            panel.quad.size = {panel_placement.width, panel_placement.height};
++            upload(panel, panel_pixels);
+         }
+     }
+ };
+@@ -702,9 +755,43 @@ void OpenXrFpsOverlay::set_runtime_gate(RuntimeGate gate) noexcept {
+     catch (...) {}
+ }
+ 
++// DCS Control (0140): see Impl::application_frame_begin. The lock is not held
++// for the file reads, the status exports or the rasterisation.
+ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
+-    try { std::scoped_lock lock(impl_->mutex); impl_->application_frame(info); }
+-    catch (...) { /* Overlay is optional: never fail the game's frame. */ }
++    try {
++        auto& impl = *impl_;
++        const auto now = now_ns();
++        bool panel_on = false, stopped = false;
++        {
++            std::scoped_lock lock(impl.mutex);
++            if (!impl.application_frame_begin(info, now)) return;
++            panel_on = impl.toggle.visible();
++            stopped = impl.disabled;
++        }
++        const auto read = impl.read_refresh_inputs(info, panel_on, stopped);
++        Impl::RefreshDraw draw;
++        {
++            std::scoped_lock lock(impl.mutex);
++            if (!impl.refresh_place(read, now, draw)) return;
++        }
++        std::vector<std::uint32_t> number_pixels, panel_pixels;
++        if (draw.counter) {
++            number_pixels = rasterize_fps_overlay(draw.number_width, draw.number_height, draw.snapshot, draw.bgra);
++        }
++        if (draw.panel) {
++            // The status exports: their lookups are this thread's own (see above).
++            impl.read_status(draw.inputs);
++            impl.read_engine(draw.inputs);
++            impl.read_dual_camera(draw.inputs);
++            impl.read_pupil(draw.inputs);
++            impl.read_periphery(draw.inputs);
++            impl.read_far_depth(draw.inputs);
++            panel_pixels = rasterize_diagnostic_panel(draw.panel_width, draw.panel_height,
++                format_diagnostic_lines(draw.inputs), draw.bgra);
++        }
++        std::scoped_lock lock(impl.mutex);
++        impl.refresh_upload(draw, number_pixels, panel_pixels);
++    } catch (...) { /* Overlay is optional: never fail the game's frame. */ }
+ }
+ void OpenXrFpsOverlay::set_generation_status(const GenerationStatus& status) noexcept {
+     std::scoped_lock lock(impl_->mutex);
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 11ae126..03f39f6 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -16268,6 +16268,31 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
+     }
+ }
+ 
++// DCS Control (0140): the fence and value that say a pair's output exists, for
++// the readiness fence (0009) and the fixed-2X leader fence (0131/0133) alike.
++// On D3D11 that is the publish copy on the application's context, not
++// synthesis: the runtime reads the D3D11 images the copy writes. Both
++// accessors hand back a fence the presenter can poll without either object's
++// lock. On failure `fence` may be released and `value` is left as it was.
++void fetch_output_fence(
++    const FrameGenerationSwapchainState& generation,
++    const xrfg::D3D12FrameSynthesisTicket& ticket,
++    Microsoft::WRL::ComPtr<ID3D12Fence>& fence,
++    std::uint64_t& value) noexcept {
++    if (generation.interop) {
++        std::uint64_t published = 0;
++        if (SUCCEEDED(generation.interop->publication_fence(
++                fence.ReleaseAndGetAddressOf(), &published))) {
++            value = published;
++        }
++    } else if (SUCCEEDED(generation.synthesizer->completion_fence(
++                   fence.ReleaseAndGetAddressOf()))) {
++        value = ticket.synthetic_fence_value != 0
++            ? ticket.synthetic_fence_value
++            : ticket.fence_value;
++    }
++}
++
+ [[nodiscard]] PreparedGeneration prepare_frame_generation(
+     XrSwapchain application_swapchain,
+     bool request_pair,
+@@ -16773,19 +16798,7 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
+                 (state->session->deep_pipeline ||
+                  state->session->frames_per_application_frame > 2 ||
+                  state->session->adaptive_active.load())) {
+-                if (generation->interop) {
+-                    std::uint64_t published = 0;
+-                    if (SUCCEEDED(generation->interop->publication_fence(
+-                            output.ready_fence.ReleaseAndGetAddressOf(),
+-                            &published))) {
+-                        output.ready_value = published;
+-                    }
+-                } else if (SUCCEEDED(generation->synthesizer->completion_fence(
+-                               output.ready_fence.ReleaseAndGetAddressOf()))) {
+-                    output.ready_value = ticket.synthetic_fence_value != 0
+-                        ? ticket.synthetic_fence_value
+-                        : ticket.fence_value;
+-                }
++                fetch_output_fence(*generation, ticket, output.ready_fence, output.ready_value);
+             } else if (request_pair && state->session->leader_lead_enabled &&
+                        state->session->leader_lead_fixed_enabled && // 0133
+                        state->session->frames_per_application_frame == 2) {
+@@ -16798,19 +16811,7 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
+                 // detector and its lead read it. DCS Control (0133): only
+                 // with `leader_lead_fixed=1`; off, the detector never arms
+                 // here, as in 0.7.2 (one flight armed it at 26 fps, no gain).
+-                if (generation->interop) {
+-                    std::uint64_t published = 0;
+-                    if (SUCCEEDED(generation->interop->publication_fence(
+-                            output.leader_fence.ReleaseAndGetAddressOf(),
+-                            &published))) {
+-                        output.leader_value = published;
+-                    }
+-                } else if (SUCCEEDED(generation->synthesizer->completion_fence(
+-                               output.leader_fence.ReleaseAndGetAddressOf()))) {
+-                    output.leader_value = ticket.synthetic_fence_value != 0
+-                        ? ticket.synthetic_fence_value
+-                        : ticket.fence_value;
+-                }
++                fetch_output_fence(*generation, ticket, output.leader_fence, output.leader_value);
+             }
+             if (release_at_handover) {
+                 // Slot addresses stay valid for as long as the generation
+@@ -18915,12 +18916,18 @@ void apply_live_frame_multiplier(
+         bool ini_triple = state->adaptive_ini_triple;
+         // The ini is rewritten by the tray; a read every quarter second is
+         // cheap and nothing here is urgent.
++        // DCS Control (0140): both keys from one read of the section, and a
++        // read that finds no [ofxr] section (the file held by a scanner, being
++        // replaced, moved away) changes nothing: it is not a request for 2X
++        // with adaptive control off (as the live watcher, 0066).
++        xrfg::implicit_layer::OfxrSectionValues ini_values{};
+         if (now >= state->triple_poll_at) {
+             state->triple_poll_at = now + std::chrono::milliseconds(250);
+-            ini_triple =
+-                xrfg::implicit_layer::read_triple_frame_gen(current_layer_directory());
+-            const bool ini_adaptive =
+-                xrfg::implicit_layer::read_adaptive_frame_gen(current_layer_directory());
++            ini_values = xrfg::implicit_layer::read_ofxr_section(current_layer_directory());
++        }
++        if (ini_values.found) {
++            ini_triple = ini_values.triple_frame_gen;
++            const bool ini_adaptive = ini_values.adaptive_frame_gen;
+             const std::uint32_t ini_target = ini_triple ? 3U : 2U;
+             if (ini_adaptive != adaptive) {
+                 adaptive = ini_adaptive;
+diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
+index c58851b..62bf0d8 100644
+--- a/tests/cockpit_mask_tests.cpp
++++ b/tests/cockpit_mask_tests.cpp
+@@ -2480,6 +2480,33 @@ void test_live_ini_section() {
+     require(section.fg_quality == (xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityMaskBand) &&
+             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality,
+         "live ini: the quality keys' bits");
++    // DCS Control (0140): the 2X/3X keys the session polls, as their readers; a
++    // file that cannot be read, an empty one or one without [ofxr] gives
++    // found=false, which the poll skips instead of taking 2X, adaptive off.
++    write("[ofxr]\ntriple_frame_gen=1\nadaptive_frame_gen=1\n");
++    section = xrfg::implicit_layer::read_ofxr_section(directory);
++    require(section.found && section.triple_frame_gen && section.adaptive_frame_gen &&
++            section.triple_frame_gen == xrfg::implicit_layer::read_triple_frame_gen(directory) &&
++            section.adaptive_frame_gen == xrfg::implicit_layer::read_adaptive_frame_gen(directory),
++        "live ini: triple and adaptive on, as the readers");
++    write("[ofxr]\ntriple_frame_gen=0\nenabled=1\n");
++    section = xrfg::implicit_layer::read_ofxr_section(directory);
++    require(section.found && !section.triple_frame_gen && !section.adaptive_frame_gen &&
++            !xrfg::implicit_layer::read_adaptive_frame_gen(directory),
++        "live ini: triple 0, adaptive missing is off");
++    write("");
++    require(!xrfg::implicit_layer::read_ofxr_section(directory).found, "live ini: an empty file gives nothing");
++    {
++        // Held without sharing, as a scanner or a replace can hold it: the
++        // per-key readers fall back to 0 here, the section read to nothing.
++        write("[ofxr]\ntriple_frame_gen=1\nadaptive_frame_gen=1\n");
++        const HANDLE held = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
++        require(held != INVALID_HANDLE_VALUE, "live ini: the file can be held");
++        const auto during = xrfg::implicit_layer::read_ofxr_section(directory);
++        CloseHandle(held);
++        require(!during.found && !during.triple_frame_gen && !during.adaptive_frame_gen,
++            "live ini: a file that cannot be opened gives nothing to take");
++    }
+     // The parser alone: the first of a repeated key, quotes, '#' comments.
+     static constexpr wchar_t buffer[] = L"nvidia_preset=fast\0nvidia_preset=slow\0# nvidia_input_scale=75\0"
+                                         L"nvidia_input_scale=\"75\"\0backend='nvidia'\0=x\0novalue\0";

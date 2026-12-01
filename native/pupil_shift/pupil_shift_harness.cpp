@@ -1304,7 +1304,8 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
             const Vec3 l = vec(truth.views[0].pose.position), r = vec(truth.views[1].pose.position);
             const Vec3 u = normalized(r - l);
             const float target_ipd = (base_mm / 1000.0f) * static_cast<float>(o.depth || o.pupil ? st.scale : 1.0);
-            const bool ipd_moves = (o.pupil || o.depth) && (o.ini_ipd_mm > 0 || st.scale != 1.0);
+            // Ipd applies whatever the switches say (both turned off in flight: DCS's own custom IPD comes back only at launch).
+            const bool ipd_moves = o.ini_ipd_mm > 0 || ((o.pupil || o.depth) && st.scale != 1.0);
             const float half = ipd_moves ? 0.5f * (target_ipd - length(r - l)) : 0.0f;
             const Vec3 move[2] = {u * -half, u * half};
             const Vec3 rest = normalized(rotate(quat(truth.views[0].pose.orientation), {0, 0, -1}) + rotate(quat(truth.views[1].pose.orientation), {0, 0, -1}));
@@ -1553,7 +1554,7 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
     sum.foreign_views = fake.foreign_views;
     // Without any gaze and without Ipd the layer changes nothing: every view passes through untouched (checked bitwise).
     // Likewise with Pupil shift and Depth boost both off (PublishGaze alone only reads the gaze).
-    const bool untouched = (o.xr_never_valid && o.ini_ipd_mm <= 0) || (!o.pupil && !o.depth);
+    const bool untouched = (o.xr_never_valid && o.ini_ipd_mm <= 0) || (!o.pupil && !o.depth && o.ini_ipd_mm <= 0);
     if (untouched) CHECK(fake.checked_views == 0 && fake.foreign_views > 0, "no gaze, no Ipd: every view passes through", fake.checked_views, fake.foreign_views, -1);
     else CHECK(fake.checked_views > 0, "views were checked at xrEndFrame", 0, 0, -1);
     // The input side, as the runtime saw it.
@@ -1654,7 +1655,9 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
         CHECK(text.find("not used (the bundled Quad Views' export has the gaze)") != std::string::npos, "log: export wins, no eye-gaze extension", 0, 0, -1);
     if (xr_used) {
         CHECK(text.find(o.app_gaze ? "XR_EXT_eye_gaze_interaction enabled by the application" : o.qv_fixed ?
-            "XR_EXT_eye_gaze_interaction enabled by the bundled Quad Views below (fixed focus)" : "XR_EXT_eye_gaze_interaction added by the layer") != std::string::npos,
+            // An unreadable extension list (enumerate_fails) is still unknown after the instance: said so.
+            (o.enumerate_fails ? "XR_EXT_eye_gaze_interaction requested by the bundled Quad Views below (fixed focus; the runtime did not say)" :
+                                 "XR_EXT_eye_gaze_interaction enabled by the bundled Quad Views below (fixed focus)") : "XR_EXT_eye_gaze_interaction added by the layer") != std::string::npos,
             "log: extension", 0, 0, -1);
         if (o.qv_fixed) CHECK(text.find("fixed focus (QuadViewsFixedFocus=1)") != std::string::npos, "log: fixed Quad Views focus", 0, 0, -1);
         CHECK(text.find("gaze: OpenXR eye gaze in use") != std::string::npos, "log: OpenXR eye gaze in use", 0, 0, -1);
@@ -2168,7 +2171,8 @@ PredSummary run_predictive(const fs::path& dll, const fs::path& out, const PredO
     std::ifstream log(folder / "PupilShift.log");
     const std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
     sum.sampler_started = text.find("predict: gaze sampler started") != std::string::npos;
-    sum.sampler_stopped = text.find("predict: gaze sampler stopped") != std::string::npos;
+    // At xrDestroyInstance the sampler is told to stop and not joined (it may run under the loader lock).
+    sum.sampler_stopped = text.find("predict: gaze sampler stopped") != std::string::npos || text.find("predict: gaze sampler told to stop") != std::string::npos;
     sum.fallback_logged = text.find("predictive selected, gradual in effect") != std::string::npos;
     CHECK(text.find("FAILED") == std::string::npos, "log: shared memory open", 0, 0, -1);
     static const std::regex counter("(saccades|dropped|predicted|steps|confirmed|contradicted|expired|short|no_grid|edge|ambiguous|outside|late|same)=(\\d+)");
@@ -2864,8 +2868,13 @@ int main(int argc, char** argv) {
     f.depth = false;
     results.push_back(run(dll, out, f));
     Options pg = f; pg.name = "publish_gaze_out"; pg.description = "PublishGaze=1, Depth boost and Pupil shift off: GazeOut carries the tracked gaze (Visual realism)";
-    pg.pupil = false; pg.publish_gaze = true;
+    pg.pupil = false; pg.publish_gaze = true; pg.ini_ipd_mm = 0;  // the app writes Ipd only while the layer moves the eyes
     results.push_back(run(dll, out, pg));
+    // Both switches turned off in flight: the Ipd the launch wrote (DCS's custom IPD, its own option off until the next
+    // launch) still applies; nothing else moves.
+    Options pk = pg; pk.name = "switches_off_keep_ipd"; pk.description = "Pupil shift and Depth boost off, Ipd=64 still in the file: the eye distance stays 64 mm";
+    pk.ini_ipd_mm = 64;
+    results.push_back(run(dll, out, pk));
 
     // The live bug (2026-10-11): nobody wearing the headset, the bundled Quad Views' fixed focus read as a gaze.
     Options q = a; q.name = "qv_export"; q.description = "bundled Quad Views with its gaze export: combined gaze, fixed focus without a gaze";
@@ -2914,10 +2923,10 @@ int main(int argc, char** argv) {
     // Review of the 0.7.3 candidate, layers finding 2: PublishGaze alone (Visual realism) takes PVR's per-eye gaze and its
     // saccade flag from that gaze; SimulateGaze alone never attaches PVR.
     Options pp = pv; pp.name = "pvr_publish_gaze"; pp.description = "PublishGaze=1 alone with Pimax PVR: per-eye GazeOut, saccades flagged from PVR's gaze";
-    pp.depth = false; pp.pupil = false; pp.publish_gaze = true;
+    pp.depth = false; pp.pupil = false; pp.publish_gaze = true; pp.ini_ipd_mm = 0;
     if (fake_pvr.module) results.push_back(run(dll, out, pp));
     Options ps = pv; ps.name = "pvr_simulate_only"; ps.description = "SimulateGaze=1 alone with a Pimax PVR client present: PVR is not attached";
-    ps.depth = false; ps.pupil = false; ps.simulate = true; ps.pvr_unwanted = true;
+    ps.depth = false; ps.pupil = false; ps.simulate = true; ps.pvr_unwanted = true; ps.ini_ipd_mm = 0;
     if (fake_pvr.module) results.push_back(run(dll, out, ps));
     Options sg = a; sg.name = "simulate_gaze_out"; sg.description = "SimulateGaze (10, -5) deg: GazeOut carries it; Depth boost alone, Ipd=64";
     sg.simulate = true; sg.pupil = false;

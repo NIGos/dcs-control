@@ -45,6 +45,8 @@ struct Scenario {
     bool runtime_time;      // the runtime offers XR_KHR_win32_convert_performance_counter_time
     bool runtime_gaze;      // and XR_EXT_eye_gaze_interaction
     bool between;           // a pass-through layer between pupil shift and Quad Views (as Cheeky sits there)
+    bool no_quad{};         // no Quad Views: below pupil shift only a layer that answers no global query before its
+                            // instance (XR_ERROR_HANDLE_INVALID, as Cheeky), then the runtime (Pimax native quad views)
 };
 // 3D audio's head pose path is [HeadPose] Publish=1 (ConfigurationWriters.HeadPoseLines); the issue's profile had no eye
 // gaze (OpenXrEyeGaze=0, LayerGazeOffLine). The others: the eye gaze wanted too, a runtime without the time extension
@@ -60,6 +62,9 @@ const Scenario kScenarios[] = {
     {"head_pose_layer_between", "[PupilShift]\r\nOpenXrEyeGaze=0\r\n[HeadPose]\r\nPublish=1\r\n", true, true, true},
     {"quadviews_fixed_focus", "[PupilShift]\r\nQuadViewsFixedFocus=1\r\n[HeadPose]\r\nPublish=1\r\n", true, true, false},
     {"quadviews_fixed_focus_runtime_without_gaze", "[PupilShift]\r\nQuadViewsFixedFocus=1\r\n", true, false, false},
+    // The chain below cannot say (unknown): the time extension is tried, and dropped on a refusal.
+    {"head_pose_opaque_layer_no_quadviews", "[PupilShift]\r\nOpenXrEyeGaze=0\r\n[HeadPose]\r\nPublish=1\r\n", true, true, false, true},
+    {"head_pose_opaque_layer_runtime_without_time", "[PupilShift]\r\nOpenXrEyeGaze=0\r\n[HeadPose]\r\nPublish=1\r\n", false, true, false, true},
 };
 
 const Scenario* g_scenario{};
@@ -146,6 +151,21 @@ XrResult XRAPI_CALL BetweenCreate(const XrInstanceCreateInfo* info, const XrApiL
     return layer->nextInfo->nextCreateApiLayerInstance(info, &next, instance);
 }
 
+// ---- an opaque layer (no Quad Views scenarios): no global query before its instance, as Cheeky's dispatcher ----
+PFN_xrGetInstanceProcAddr g_opaque_next_gipa{};
+unsigned g_opaque_null_queries{};
+XrResult XRAPI_CALL OpaqueGetProc(XrInstance instance, const char* name, PFN_xrVoidFunction* function) {
+    if (function) *function = nullptr;
+    if (instance == XR_NULL_HANDLE) { ++g_opaque_null_queries; return XR_ERROR_HANDLE_INVALID; }
+    return g_opaque_next_gipa ? g_opaque_next_gipa(instance, name, function) : XR_ERROR_FUNCTION_UNSUPPORTED;
+}
+XrResult XRAPI_CALL OpaqueCreate(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* layer, XrInstance* instance) {
+    XrApiLayerCreateInfo next = *layer;
+    next.nextInfo = layer->nextInfo->next;
+    g_opaque_next_gipa = layer->nextInfo->nextGetInstanceProcAddr;
+    return layer->nextInfo->nextCreateApiLayerInstance(info, &next, instance);
+}
+
 // ---- the motion compensation stand-in (the top of the chain): forwards the creation, as OpenXR-MotionCompensation does ----
 XrResult XRAPI_CALL MotionCreate(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* layer, XrInstance* instance) {
     XrApiLayerCreateInfo next = *layer;
@@ -221,7 +241,9 @@ int Child(const Scenario& s, const std::wstring& dir, bool expect_null_call) {
     };
     XrApiLayerNextInfo quadEntry = entry(kQuad, RuntimeGetProc, RuntimeCreate, nullptr);
     XrApiLayerNextInfo betweenEntry = entry("XR_APILAYER_TEST_pass_through", QuadGetProc, QuadCreate, &quadEntry);
-    XrApiLayerNextInfo pupilEntry = s.between ? entry(kPupil, BetweenGetProc, BetweenCreate, &betweenEntry)
+    XrApiLayerNextInfo opaqueEntry = entry("XR_APILAYER_TEST_opaque", RuntimeGetProc, RuntimeCreate, nullptr);
+    XrApiLayerNextInfo pupilEntry = s.no_quad ? entry(kPupil, OpaqueGetProc, OpaqueCreate, &opaqueEntry)
+                                  : s.between ? entry(kPupil, BetweenGetProc, BetweenCreate, &betweenEntry)
                                               : entry(kPupil, QuadGetProc, QuadCreate, &quadEntry);
     XrApiLayerNextInfo motionEntry = entry(kMotion, pupil.getInstanceProcAddr, pupil.createApiLayerInstance, &pupilEntry);
     XrApiLayerCreateInfo chain{XR_LOADER_INTERFACE_STRUCT_API_LAYER_CREATE_INFO, XR_API_LAYER_CREATE_INFO_STRUCT_VERSION, sizeof(XrApiLayerCreateInfo)};
@@ -250,7 +272,9 @@ int Child(const Scenario& s, const std::wstring& dir, bool expect_null_call) {
     if (g_runtime_enumerations_before_create != 0 || g_runtime_gipa_before_create != 0) return 12;
     // Quad Views has the gaze (its export) or asks for it itself (fixed focus): pupil shift never adds it above it,
     // and the runtime never gets an extension twice.
-    if (g_quad_creates == 0 || g_gaze_from_above != 0 || g_runtime_duplicate) return 13;
+    if ((!s.no_quad && g_quad_creates == 0) || g_gaze_from_above != 0 || g_runtime_duplicate) return 13;
+    // Without Quad Views the layer below could not say (it answered XR_ERROR_HANDLE_INVALID): asked, then tried.
+    if (s.no_quad && (g_quad_creates != 0 || g_opaque_null_queries == 0)) return 15;
     if (g_runtime_creates == 0 || !g_runtime_d3d11 || g_runtime_chain_errors) return 6;
     // The head pose's time extension reaches the runtime when it offers it, and is dropped (not fatal) when it does not.
     const bool head_pose = std::strstr(s.ini, "Publish=1") != nullptr;

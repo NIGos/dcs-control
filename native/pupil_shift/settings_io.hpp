@@ -65,6 +65,11 @@ struct LoadedSettings {
     float min_agl_m{};
     predictive::Transition transition{predictive::Transition::gradual};
     predictive::Settings ps;
+    // Read only at instance creation (the defaults are the file's without the keys): [PupilShift] OpenXrEyeGaze and
+    // QuadViewsFixedFocus, [DlssPreset] IgnoreDriverPreset. [HeadPose] Publish (head_pose) also decides the time extension.
+    bool open_xr_eye_gaze{true};
+    bool quad_views_fixed_focus{};
+    bool ignore_driver_preset{};
 };
 
 // The ranges are the app's; the layer clamps them again.
@@ -86,6 +91,9 @@ inline LoadedSettings parse_settings(const IniGet& get) {
     s.simulate = ini_float(get, L"SimulateGaze", 0) != 0;
     s.publish_gaze = ini_float(get, L"PublishGaze", 0) != 0;
     L.head_pose = ini_float(get, L"Publish", 0, L"HeadPose") != 0;
+    L.open_xr_eye_gaze = ini_float(get, L"OpenXrEyeGaze", 1) != 0;
+    L.quad_views_fixed_focus = ini_float(get, L"QuadViewsFixedFocus", 0) != 0;
+    L.ignore_driver_preset = ini_float(get, L"IgnoreDriverPreset", 0, L"DlssPreset") != 0;
     // [DepthBoost]: off unless Enabled=1.
     DepthBoostSettings& d = L.d;
     d.enabled = ini_float(get, L"Enabled", 0, L"DepthBoost") != 0;
@@ -187,7 +195,7 @@ public:
             pending_.reset();
             has_pending_.store(false, std::memory_order_release);
         }
-        return parse_settings(get_);
+        return parse_stable();
     }
 
     // The frame thread: the settings the worker published, if any; never waits (a worker busy publishing is taken on
@@ -206,13 +214,27 @@ public:
     unsigned published() const { return published_.load(std::memory_order_relaxed); }
 
 private:
+    // Each key is its own file read: a file replaced during the parse (the app's atomic write) would mix two versions in
+    // one result. The write time (time_, just taken) is checked again after the parse; when it moved, the newer file is
+    // parsed again (at most 3 parses; the next check catches anything later).
+    LoadedSettings parse_stable() {
+        LoadedSettings parsed = parse_settings(get_);
+        for (int retry = 0; retry < 2; ++retry) {
+            FILETIME after{};
+            if (!stat_(after) || CompareFileTime(&after, &time_) == 0) break;
+            time_ = after;
+            parsed = parse_settings(get_);
+        }
+        return parsed;
+    }
+
     bool check_locked() {
         FILETIME t{};
         if (!stat_(t)) return false;
         if (have_time_ && CompareFileTime(&t, &time_) == 0) return false;
         time_ = t;
         have_time_ = true;
-        LoadedSettings parsed = parse_settings(get_);
+        LoadedSettings parsed = parse_stable();
         {
             std::lock_guard pending(pending_mutex_);
             pending_ = std::move(parsed);

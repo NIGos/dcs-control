@@ -81,11 +81,14 @@ foreach($user in @((([string][char]0x141)+'ukasz'), (([string][char]0x5F20)+[cha
     if(-not (Test-Path -LiteralPath $qvLog) -or -not (Select-String -LiteralPath $qvLog -Pattern 'xrCreateInstance|Application:' -Quiet)){throw "Quad Views wrote no log under $userLocal"}
     Write-Output "Quad Views log under a non-ASCII LOCALAPPDATA: written ($((Get-Item -LiteralPath $qvLog).Length) bytes)"
 }
-# The same Quad Views chains with the source-built deferred OFXR layer that software Quad Views profiles deploy.
+# The same Quad Views chains with the OFXR layer every frame generation profile deploys: the djules75 fork with DCS
+# Control's patches (artifacts/native/ofxr-djules75, scripts/build-ofxr-djules75.ps1), with the [ofxr] keys the
+# fork reads (defer_until_submitted belonged to the retired upstream 0.2.1 build, artifacts/native/ofxr-full, which
+# is kept only as the documented deadlock reproduction and is no longer part of this smoke).
 $deferredRoot=Join-Path $fixtureRoot 'deferred-ofxr'
 New-Item -ItemType Directory -Path "$deferredRoot/layers" -Force | Out-Null
-Copy-Item -LiteralPath "$workspaceRoot/artifacts/native/ofxr-full/XR_APILAYER_XRFrameBridge_diagnostic.dll" -Destination $deferredRoot -Force
-"[ofxr]`r`nenabled=1`r`ndefer_until_submitted=1`r`n" | Set-Content -LiteralPath "$deferredRoot/ofxr_bridge.ini" -Encoding ascii
+Copy-Item -LiteralPath "$workspaceRoot/artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll" -Destination $deferredRoot -Force
+"[ofxr]`r`nenabled=1`r`nbackend=nvidia`r`nd3d11_bridge=1`r`n" | Set-Content -LiteralPath "$deferredRoot/ofxr_bridge.ini" -Encoding ascii
 Get-ChildItem "$fixtureRoot/layers" -Filter *.json | Where-Object { $_.Name -notlike 'XR_APILAYER_XRFrameBridge*' } | Copy-Item -Destination "$deferredRoot/layers" -Force
 @{file_format_version='1.0.0';api_layer=@{name='XR_APILAYER_XRFrameBridge_diagnostic';library_path=[IO.Path]::GetFullPath("$deferredRoot/XR_APILAYER_XRFrameBridge_diagnostic.dll");api_version='1.0';implementation_version='1';description='Offline smoke (deferred)'}} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$deferredRoot/layers/XR_APILAYER_XRFrameBridge_diagnostic.json" -Encoding ascii
 foreach($layers in @('XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_XRFrameBridge_diagnostic','XR_APILAYER_CHEEKY_foveated_dlss;XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_XRFrameBridge_diagnostic')){
@@ -108,7 +111,7 @@ foreach($layers in @('XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_XRFra
 $faultRoot=Join-Path $fixtureRoot 'null-fault'
 New-Item -ItemType Directory -Path "$faultRoot/layers" -Force | Out-Null
 Copy-Item -LiteralPath "$workspaceRoot/artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll" -Destination $faultRoot -Force
-"[ofxr]`r`nenabled=1`r`ndefer_until_submitted=1`r`n" | Set-Content -LiteralPath "$faultRoot/ofxr_bridge.ini" -Encoding ascii
+"[ofxr]`r`nenabled=1`r`n" | Set-Content -LiteralPath "$faultRoot/ofxr_bridge.ini" -Encoding ascii
 Copy-Item -LiteralPath "$fixtureRoot/layers/XR_APILAYER_MBUCCHIA_quad_views_foveated.json" -Destination "$faultRoot/layers" -Force
 @{file_format_version='1.0.0';api_layer=@{name='XR_APILAYER_XRFrameBridge_diagnostic';library_path=[IO.Path]::GetFullPath("$faultRoot/XR_APILAYER_XRFrameBridge_diagnostic.dll");api_version='1.0';implementation_version='1';description='Offline smoke (shipped OFXR)'}} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$faultRoot/layers/XR_APILAYER_XRFrameBridge_diagnostic.json" -Encoding ascii
 @{file_format_version='1.0.0';api_layer=@{name='XR_APILAYER_TEST_nullfault_probe';library_path=[IO.Path]::GetFullPath((Join-Path $smokeRoot 'nullfault_probe.dll'));api_version='1.0';implementation_version='1';description='Faults on a null instance'}} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$faultRoot/layers/nullfault.json" -Encoding ascii

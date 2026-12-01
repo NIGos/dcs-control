@@ -619,6 +619,11 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
     var folder = Path.Combine(root, "upload-release"); Directory.CreateDirectory(folder);
     foreach (var name in new[] { $"DcsControl-{version}-Setup.exe", $"DcsControl-{version}-win-x64.zip" })
         foreach (var side in new[] { "", ".sha256", ".sig" }) File.WriteAllText(Path.Combine(folder, name + side), "fixture " + name + side);
+    // Overnight review 2026-12-01: the sources ZIP is required, and only a -Sign build's files are uploaded.
+    foreach (var side in new[] { "", ".sha256" }) File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-sources.zip" + side), "fixture sources" + side);
+    void Built(bool signed) => File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-build.json"),
+        $"{{\"version\":\"{version}\",\"signedRelease\":{(signed ? "true" : "false")},\"zipSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip")).ToLowerInvariant()}\",\"setupSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-Setup.exe")).ToLowerInvariant()}\"}}");
+    Built(true);
     // The tested commit: the local tag's when this checkout has the version's tag (the script checks it), else any.
     var tagCommit = "";
     try
@@ -634,11 +639,12 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
     var onlySuite = Fixture("suite-only.json", "{\"total\":3,\"only\":\"Release\",\"passed\":3,\"failed\":[],\"requireAll\":false,\"skipped\":[]}");
     var notes = Fixture("notes.md", $"# {version.Replace('-', ' ')}\n\n## Compatibility\n");
     var oldNotes = Fixture("notes-old.md", "# 0.0.1 preview\n");
-    string Matrix(string name, string cli, bool partial, string? verdict, string created = "2026-11-29T10:00:00", string? core = null, string group = "matrix")
+    string Matrix(string name, string cli, bool partial, string? verdict, string created = "2026-11-29T10:00:00", string? core = null, string group = "matrix", bool baseline = true, string? payload = null, string? payloadFrom = null)
     {
         var run = Directory.CreateDirectory(Path.Combine(folder, group, name)).FullName;
-        File.WriteAllText(Path.Combine(run, "results.json"), $"{{\"schema\":1,\"partial\":{(partial ? "true" : "false")},\"created\":\"{created}\",\"package\":{{\"cliVersion\":\"DCS Control {cli}\"{(core is null ? "" : $",\"coreSha256\":\"{core}\"")}}}}}");
-        if (verdict is not null) File.WriteAllText(Path.Combine(run, "GATE.json"), $"{{\"verdict\":\"{verdict}\",\"flags\":0}}");
+        var extra = (core is null ? "" : $",\"coreSha256\":\"{core}\"") + (payload is null ? "" : $",\"payloadSha256\":\"{payload}\"") + (payloadFrom is null ? "" : $",\"payloadFrom\":\"{payloadFrom}\"");
+        File.WriteAllText(Path.Combine(run, "results.json"), $"{{\"schema\":1,\"partial\":{(partial ? "true" : "false")},\"created\":\"{created}\",\"package\":{{\"cliVersion\":\"DCS Control {cli}\"{extra}}}}}");
+        if (verdict is not null) File.WriteAllText(Path.Combine(run, "GATE.json"), $"{{\"verdict\":\"{verdict}\",\"flags\":0,\"baseline\":{(baseline ? "{\"label\":\"previous\",\"cliVersion\":\"DCS Control 0.0.1-preview\",\"created\":\"2026-11-01T10:00:00\"}" : "null")}}}");
         return Path.Combine(run, "results.json");
     }
     var matrixPass = Matrix("pass", version, false, "pass"); var matrixFail = Matrix("fail", version, false, "fail");
@@ -672,7 +678,21 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
         && tested.Output.Contains("9 of 10 passed, 1 skipped", StringComparison.Ordinal) && tested.Output.Contains("SKIP A test: no pwsh", StringComparison.Ordinal), "the files tested pass, skips listed");
     File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip"), "rebuilt");
     Require(Check() is { } rebuilt && rebuilt.Exit != 0 && rebuilt.Output.Contains($"DcsControl-{version}-win-x64.zip", StringComparison.Ordinal) && rebuilt.Output.Contains("Changed since", StringComparison.Ordinal), "a file changed since the test stops it");
+    Built(true);
     Require(Record(passingSuite) && Check() is { Exit: 0 }, "tested again, it passes");
+    // Overnight review 2026-12-01: a build without -Sign (signed by hand afterwards) and a build record of other files stop it.
+    Built(false);
+    Require(Check() is var devBuild && devBuild.Exit != 0 && devBuild.Output.Contains("not built with build-release.ps1 -Sign", StringComparison.Ordinal), "a developer build is never uploaded: " + devBuild.Output);
+    var builtRecord = Path.Combine(folder, $"DcsControl-{version}-build.json");
+    File.WriteAllText(builtRecord, File.ReadAllText(builtRecord).Replace("\"signedRelease\":false", "\"signedRelease\":true").Replace("\"zipSha256\":\"", "\"zipSha256\":\"0"));
+    Require(Check() is var otherFiles && otherFiles.Exit != 0 && otherFiles.Output.Contains("is not the one build-release.ps1 -Sign made", StringComparison.Ordinal), "a build record of other files stops it: " + otherFiles.Output);
+    File.Delete(builtRecord);
+    Require(Check() is var noRecord && noRecord.Exit != 0 && noRecord.Output.Contains("No build record", StringComparison.Ordinal), "no build record stops it: " + noRecord.Output);
+    Built(true);
+    File.Move(Path.Combine(folder, $"DcsControl-{version}-sources.zip"), Path.Combine(folder, "sources.zip.away"));
+    Require(Check() is var noSources && noSources.Exit != 0 && noSources.Output.Contains($"Missing release file: DcsControl-{version}-sources.zip", StringComparison.Ordinal), "a release without its sources ZIP stops it: " + noSources.Output);
+    File.Move(Path.Combine(folder, "sources.zip.away"), Path.Combine(folder, $"DcsControl-{version}-sources.zip"));
+    Require(Check() is { Exit: 0 }, "a -Sign build with its sources ZIP passes");
     // The record's commit and suite.
     Require(Record() && Check() is var noSuite && noSuite.Exit != 0 && noSuite.Output.Contains("no C# suite result", StringComparison.Ordinal), "a record without the suite stops it");
     Require(Record(failingSuite) && Check() is var failing && failing.Exit != 0 && failing.Output.Contains("The C# suite failed in the release test: Broken test", StringComparison.Ordinal), "a failed test stops it");
@@ -686,11 +706,22 @@ Test("Release scripts: a signed release is uploaded only after test-release.ps1 
     Require(Check("-MatrixResults", matrixFail) is var failedGate && failedGate.Exit != 0 && failedGate.Output.Contains("did not pass", StringComparison.Ordinal), "a failed gate stops it");
     Require(Check("-MatrixResults", matrixPartial) is var partial && partial.Exit != 0 && partial.Output.Contains("partial", StringComparison.Ordinal), "a partial matrix stops it");
     Require(Check("-MatrixResults", matrixOther, "-MatrixWaiver", "no headset this week") is var waived && waived.Exit == 0 && waived.Output.Contains("no headset this week", StringComparison.Ordinal), "a waiver is said, not silent");
+    // Overnight review 2026-12-01: a run without -Baseline, or with an engine payload the package did not install, stops it.
+    var matrixNoBaseline = Matrix("no-baseline", version, false, "pass", baseline: false);
+    Require(Check("-MatrixResults", matrixNoBaseline) is var noBaseline && noBaseline.Exit != 0 && noBaseline.Output.Contains("without -Baseline", StringComparison.Ordinal), "a run without a baseline stops it: " + noBaseline.Output);
+    Require(Check("-MatrixResults", matrixNoBaseline, "-MatrixWaiver", "first matrix") is var waivedBaseline && waivedBaseline.Exit == 0 && waivedBaseline.Output.Contains("first matrix", StringComparison.Ordinal), "a waiver lets a run without a baseline");
+    var matrixGivenPayload = Matrix("given-payload", version, false, "pass", payload: new string('f', 64), payloadFrom: "given (-Payload)");
+    Require(Check("-MatrixResults", matrixGivenPayload) is var givenPayload && givenPayload.Exit != 0 && givenPayload.Output.Contains("did not install", StringComparison.Ordinal), "a run with a given payload stops it: " + givenPayload.Output);
     // The tag, the published releases and the release's assets.
     Require(Check("-Tag", "v0.0.1-preview", "-GitHubFixture", ghOlder) is var wrongTag && wrongTag.Exit != 0 && wrongTag.Output.Contains($"not this version's: v{version}", StringComparison.Ordinal), "another version's tag stops it: " + wrongTag.Output);
     Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghOlder) is var older && older.Exit == 0 && older.Output.Contains("has no files yet", StringComparison.Ordinal), "newer than every published release, this one empty: " + older.Output);
     Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghNewer) is var newer && newer.Exit != 0 && newer.Output.Contains("is not newer than the published release v99.0.0-preview", StringComparison.Ordinal), "an older version than a published release stops it: " + newer.Output);
     Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghDraft) is { Exit: 0 }, "a draft is not published");
+    // Overnight review 2026-12-01: the updater's version rules (an earlier pre-release of the same number is older; a tag
+    // the updater cannot read is not a release).
+    var shortVersion = version.Split('-')[0];
+    Require(Check("-Tag", $"v{version}", "-GitHubFixture", GitHub("gh-alpha.json", $"{{\"tagName\":\"v{shortVersion}-alpha\",\"isDraft\":false}},{{\"tagName\":\"v1.2.3.4\",\"isDraft\":false}}," + thisRelease)) is var alpha && alpha.Exit == 0,
+        "an earlier pre-release of the same number is older, a four-part tag is ignored: " + alpha.Output);
     Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghAssets) is var assets && assets.Exit != 0 && assets.Output.Contains("already has 2 file(s)", StringComparison.Ordinal), "existing assets stop it: " + assets.Output);
     Require(Check("-Tag", $"v{version}", "-GitHubFixture", ghAssets, "-Replace") is var replace && replace.Exit == 0 && replace.Output.Contains("will be replaced", StringComparison.Ordinal)
         && replace.Output.Contains($"1 not published here deleted: DcsControl-{version}-old-build.zip", StringComparison.Ordinal), "-Replace replaces them and names the stale one: " + replace.Output);
@@ -1762,6 +1793,17 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
     Require(nr is { State: "ran", Version: "310.8", Toggles: 2, OnAtExit: true, Error: null });
     Require(LastFlight.ParseCheeky(["19:41:40.836 [T31660] DLSS-NR feature creation failed error=-1160773628"], []) is { State: "failed", Error: { } e1 } && e1.StartsWith("DLSS-NR"));
     Require(LastFlight.ParseCheeky(["19:41:41.217 [T31660] DLSS-NR history view=1 calls=1 compensationFailures=0"], []).State == "not-started");
+    // A one-frame skip (cache busy on a resize) and a runtime search miss in the first folder do not fail the flight.
+    var busy = LastFlight.ParseCheeky(["19:41:40.836 [T31660] DLSS-NR runtime search path=E:\\DCS\\bin\\CheekyFoveatedDLSS\\nvngx_dlssnr.dll error=126",
+        "19:41:40.840 [T31660] DLSS-NR 310.8 feature-18 runtime initialized",
+        "19:45:02.100 [T9576] DLSS-NR rejected view=2 state=NR input preparation failed; using original color reason=NR feature cache busy result=0x0 failures=1"], []);
+    Require(busy is { State: "ran", Version: "310.8", Error: null, Rejected: 1 }, busy.ToString());
+    Require(LastFlight.ParseCheeky(["19:41:40.836 [T31660] DLSS-NR runtime search path=E:\\DCS\\bin\\CheekyFoveatedDLSS\\nvngx_dlssnr.dll error=126",
+        "19:41:40.840 [T31660] DLSS-NR 310.8 feature-18 runtime initialized"], []) is { State: "ran", Error: null, Rejected: 0 }, "A search miss followed by the start");
+    // The runtime that never starts is still a failure; a key press after the session latch leaves DLSS 5 off.
+    Require(LastFlight.ParseCheeky(["19:41:40.836 [T31660] DLSS-NR Init_Ext failed result=0xBAD00002"], []) is { State: "failed", Error: { } initError } && initError.StartsWith("DLSS-NR Init_Ext failed"));
+    Require(LastFlight.ParseCheeky(["19:41:40.840 [T31660] DLSS-NR 310.8 feature-18 runtime initialized"], ["19:42:00.000 DLSS-NR hotkey toggled enabled=yes",
+        "19:43:00.000 DLSS-NR hotkey ignored: DLSS 5 stopped for this session after repeated failures"]) is { Toggles: 1, OnAtExit: false });
     // Both Cheeky logs are appended to by every session with the time of day only (as in DCS's bin\CheekyFoveatedDLSS):
     // only the lines after the last startup marker belong to the last flight.
     var sessions = LastFlight.ParseCheeky([
@@ -2494,6 +2536,9 @@ Test("Diagnostics explains DLSS 5 on the focus area from the last session of Che
     Require(notApplied.State == "not-applied" && notApplied.Reason == "no-proof/output-not-focus-size" && notApplied.Rejected == 2 && notApplied.DlssSize == "816x804" && notApplied.FocusSize == "1520x1480");
     Require(notApplied.Explanation!.Contains("816×804") && notApplied.Explanation.Contains("1520×1480"), notApplied.Explanation);
     Require(Diagnostics.DiagnoseDlssFocus([start, init]).State == "no-dlss");
+    // Focus images Cheeky's layout check refuses (mip-mapped, array, rectangle outside the swapchain) name the Quad Views setup.
+    var invalid = Diagnostics.DiagnoseDlssFocus([start, init, "22:30:14.011 [T10000] DCS quad focus: reject handle=0x247330A4030 count=1 reason=no-proof matches=0 exact=0 copy=0 size_route=layout-invalid ngx=(0,0 1520x1480) resource=0x248068BB780"]);
+    Require(invalid.Reason == "no-proof/layout-invalid" && invalid.Explanation!.Contains("mip-mapped") && !invalid.Explanation.Contains("diagnostic package"), invalid.Explanation ?? "");
     Require(Diagnostics.DiagnoseDlssFocus(["x DCS quad focus: reject handle=0x1 count=1 reason=snapshot-unavailable layer_module=missing abi_compatible=0"]).Reason == "snapshot-unavailable");
     Require(Diagnostics.DiagnoseDlssFocus(Path.Combine(root, "no-dcs-bin")).State == "no-session");
 });
@@ -5193,10 +5238,20 @@ Test("Junctions above the authorized root are accepted, links below it are rejec
     Throws<InvalidDataException>(() => PathPolicy.UnderRoot(Path.Combine(root, "junction/real"), "linked/options.lua"));
     Throws<InvalidDataException>(() => PathPolicy.RejectReparsePoints(link));
 });
+// A development distribution (ControlService.DevelopmentMarker) without the OFXR fork build: frame generation falls back to the
+// pinned upstream package in its packages folder, copied from .cache/packages.
+string DevDistributionWithUpstreamOfxr(string name)
+{
+    var dist = Path.Combine(root, name); var package = PackageCatalog.Get("ofxr");
+    Directory.CreateDirectory(Path.Combine(dist, "packages"));
+    File.Copy(Path.Combine(workspace, ".cache/packages", package.ArchiveName), Path.Combine(dist, "packages", package.ArchiveName), true);
+    File.WriteAllText(Path.Combine(dist, ControlService.DevelopmentMarker), "development distribution (test)");
+    return dist;
+}
 Test("A profile replacing the applied one previews and applies directly over it", () =>
 {
     var (fixture, runtime, _, options, exe) = LaunchFixture("replace");
-    var service = new ControlService(Path.Combine(workspace, ".cache"), fixture.StateRoot);
+    var service = new ControlService(DevDistributionWithUpstreamOfxr("replace-dist"), fixture.StateRoot);
     var p = new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.None };
     var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime };
     var plan = service.Preview(p, inventory);
@@ -5210,7 +5265,7 @@ Test("Preview removes its verified extractions", () =>
 {
     var (fixture, runtime, _, options, exe) = LaunchFixture("staging");
     Require(fixture.RestoreOriginals().Complete);
-    var service = new ControlService(Path.Combine(workspace, ".cache"), fixture.StateRoot); // .cache/packages holds the pinned archives.
+    var service = new ControlService(DevDistributionWithUpstreamOfxr("staging-dist"), fixture.StateRoot); // packages/ holds the pinned OFXR archive.
     service.Preview(new() { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.None }, new() { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime });
     var staging = Path.Combine(service.StateRoot, "cache/staging");
     Require(!Directory.Exists(staging) || Directory.GetDirectories(staging).Length == 0);
@@ -7703,6 +7758,10 @@ Test("The earlier version's setup: kept from its update and verified again, or f
     File.WriteAllBytes(kept!, [.. seven, 0]);
     Require(onEight.KeptSetup("0.6.7-preview") is null && !onEight.HasKeptSetup("0.6.7-preview"), "a kept setup changed on disk is refused and removed");
     Downloaded("0.6.7-preview", seven, Sign(seven)); onSeven.KeepSetups(null, false); Require(onEight.HasKeptSetup("0.6.7-preview"));
+    // Overnight review 2026-12-01: a kept setup that cannot be read right now (an antivirus scan holding it) is not deleted.
+    using (File.Open(kept!, FileMode.Open, FileAccess.Read, FileShare.None))
+        Require(onEight.KeptSetup("0.6.7-preview") is null && onEight.HasKeptSetup("0.6.7-preview"), "a kept setup held open elsewhere is kept for later");
+    Require(onEight.KeptSetup("0.6.7-preview") == kept, "and verifies again once it is free");
     onEight.KeepSetups("0.6.7-preview", keepPrevious: false); Require(!onEight.HasKeptSetup("0.6.7-preview"), "after a month the previous setup goes; going back downloads it");
     onEight.CleanDownloads();
     // GitHub: the exact version on record, else the highest older release this version can go back to.
@@ -8189,6 +8248,24 @@ Test("E2E: after an app update that changed only component files, Launch DCS ins
         Require(f.Service.SyncApplied(profile, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, component + ": nor does the app's draft");
     }
     Require(f.Service.RestoreOriginals().Complete);
+});
+Test("E2E: a release whose OFXR fork DLL is missing refuses frame generation instead of deploying upstream OFXR 0.2.1; only a development distribution falls back", () =>
+{
+    var f = E2e("ofxr-missing");
+    var dll = Path.Combine(f.Service.DistributionRoot, "components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll");
+    File.Delete(dll); File.Delete(dll + ".sha256");
+    var package = PackageCatalog.Get("ofxr");
+    Directory.CreateDirectory(f.Service.PackageRoot);
+    File.Copy(Path.Combine(workspace, ".cache/packages", package.ArchiveName), Path.Combine(f.Service.PackageRoot, package.ArchiveName));
+    // Frame generation on Pimax's own quad views: the route the upstream fallback used to take.
+    var fg = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-fg", Name = "Frame generation, native quad views", QuadViews = QuadProvider.PimaxNative, FrameGen = FrameGeneration.Nvidia, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false });
+    var refused = false;
+    try { f.Service.Preview(fg, E2eInventory(f)); }
+    catch (InvalidDataException e) { refused = e.Message.Contains("OFXR layer is modified or incomplete"); }
+    Require(refused, "a release without the fork DLL deploys nothing");
+    File.WriteAllText(Path.Combine(f.Service.DistributionRoot, ControlService.DevelopmentMarker), "development distribution (test)");
+    var plan = f.Service.Preview(fg, E2eInventory(f));
+    Require(plan.LaunchEnvironment["XR_ENABLE_API_LAYERS"].Split(';').Contains("XR_APILAYER_XRFrameBridge_diagnostic"), "the development fallback still deploys the upstream package");
 });
 Test("E2E: Ultraleap turned on or off in Windows after a launch is a change Launch DCS applies; the Checks and Live mode say it waits for the next launch (GitHub #35)", () =>
 {
@@ -9330,6 +9407,29 @@ Test("Live: a live change is written at once while DCS runs, only to its files, 
     var sync = f.Service.SyncApplied(edited, E2eInventory(f));
     Require(sync.Kind == LaunchSyncKind.Applied && ControlService.SameDraft(f.Service.ReadAppliedProfile()!.Profile, edited), sync.Message);
     Require(f.Service.SyncApplied(edited, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "Up to date afterwards");
+});
+Test("Live: Pupil shift off in flight keeps the custom IPD the layer applies until DCS's own option is back (next launch)", () =>
+{
+    // The fixture's DCS has its custom IPD on (63.5 mm): the layer takes it over while Pupil shift runs. Gaze DoF keeps the
+    // layer (and its eye gaze) when Pupil shift goes off, so the file can be written live.
+    var f = E2e("live-ipd"); var draft = LiveDraft() with { PupilShift = true, DepthBoost = false, GazeDof = true, EyeDistance = EyeDistanceSource.DcsCustom };
+    Require(f.Service.SyncApplied(draft, E2eInventory(f)).Kind == LaunchSyncKind.Applied);
+    var pupil = LiveEntry(f, LiveSettings.PupilFile).Path;
+    Require(IniFile.Parse(File.ReadAllText(pupil))["PupilShift.Ipd"] == "63.5" && new LuaOptions(File.ReadAllText(f.Options)).Get("VR", "custom_IPD_enable") == "false", "launched with DCS's custom IPD in the layer: " + File.ReadAllText(pupil) + " / " + new LuaOptions(File.ReadAllText(f.Options)).Get("VR", "custom_IPD_enable"));
+    var off = draft with { PupilShift = false };
+    var result = WhileDcsRuns(f, () => f.Service.ApplyLive(off, E2eInventory(f)));
+    var ini = IniFile.Parse(File.ReadAllText(pupil));
+    Require(result.Written.Contains(pupil, StringComparer.OrdinalIgnoreCase) && ini["PupilShift.Enabled"] == "0" && ini["PupilShift.Ipd"] == "63.5", $"{result.Message} Enabled={ini["PupilShift.Enabled"]} Ipd={ini["PupilShift.Ipd"]}");
+    Require(LiveEntry(f, LiveSettings.PupilFile).InstalledSha256 == Hashing.FileSha256(pupil), "the record holds the bytes written");
+    // The next launch turns DCS's own option on again and the layer's Ipd to 0.
+    Require(f.Service.SyncApplied(off, E2eInventory(f)).Kind == LaunchSyncKind.Applied);
+    Require(IniFile.Parse(File.ReadAllText(pupil))["PupilShift.Ipd"] == "0" && new LuaOptions(File.ReadAllText(f.Options)).Get("VR", "custom_IPD_enable") == "true", "DCS's custom IPD back at launch");
+    // A manual eye distance through the layer (DCS's option unchanged) still changes live.
+    var g = E2e("live-ipd-manual"); var manual = draft with { EyeDistance = EyeDistanceSource.Manual, EyeDistanceMm = 66 };
+    Require(g.Service.SyncApplied(manual, E2eInventory(g)).Kind == LaunchSyncKind.Applied);
+    var manualPupil = LiveEntry(g, LiveSettings.PupilFile).Path;
+    var moved = WhileDcsRuns(g, () => g.Service.ApplyLive(manual with { EyeDistanceMm = 68 }, E2eInventory(g)));
+    Require(IniFile.Parse(File.ReadAllText(manualPupil))["PupilShift.Ipd"] == "68" && moved.Applied.Contains("eyeDistanceMm"), moved.Message);
 });
 Test("Plans: a copied component is planned by its hash and read only when written; one swapped after planning is refused", () =>
 {

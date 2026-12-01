@@ -11,9 +11,6 @@ $workspaceRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-jobs.ps1')  # Get-BuildJobs: the compile jobs at once
 $sdkRoot = Join-Path $workspaceRoot 'external/ofxr/external/FidelityFX-SDK-v1.1.4'
 $wrapper = Join-Path $PSScriptRoot 'msvc.cmd'
-# Every key the app writes for this component must be read by it (scripts/written-keys.txt).
-& (Join-Path $PSScriptRoot 'check-written-keys.ps1')
-if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
 if (-not (Test-Path -LiteralPath $sdkRoot)) {
     & git clone --depth 1 --filter=blob:none --sparse --branch v1.1.4 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git $sdkRoot
     if ($LASTEXITCODE -ne 0) { throw 'FidelityFX download failed.' }
@@ -189,6 +186,11 @@ try {
 # The shared-memory contract headers the patches put in the fork must match their canonical copies: a drifted copy
 # stops the build here rather than shipping a layer that reads the engine module's blocks differently.
 & (Join-Path $PSScriptRoot 'check-contracts.ps1')
+# Every key the app writes for this component must be read by it (scripts/written-keys.txt), checked on the patched
+# sources: here, after the patches, so a fresh worktree (no checkout before the clone) is checked too, and -Require
+# makes a missing checkout a failure instead of a skip.
+& (Join-Path $PSScriptRoot 'check-written-keys.ps1') -Require Ofxr
+if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
 $forkBuild = Join-Path $workspaceRoot 'artifacts/native/ofxr-djules75'
 Reset-BuildFolderWithoutRepro $forkBuild
 & $wrapper cmake -S $forkRoot -B $forkBuild -G Ninja -DCMAKE_BUILD_TYPE=Release "-DXRFG_FIDELITYFX_SDK_ROOT=$sdkRoot/sdk" @reproFlags

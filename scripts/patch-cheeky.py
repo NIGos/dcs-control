@@ -136,6 +136,12 @@ text = text[:start] + re.sub(r'\bviews\[', 'focus_views[', text[start:end]) + te
 path.write_text(text, encoding='utf-8', newline='\n')
 replace('openxr_layer/openxr_layer.cpp', '    std::array<XrView, 2> motion_views{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};', '    std::array<XrView, 4> motion_storage{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};\n    auto* motion_views = motion_storage.data() + (quad_focus ? 2U : 0U);')
 replace('openxr_layer/openxr_layer.cpp', '            2, &motion_count, motion_views.data())) && motion_count == 2 &&', '            expected_views, &motion_count, motion_storage.data())) && motion_count == expected_views &&')
+# The stationary-space locate feeds only the stereo marker calibration (observe_pose), which DCS quad focus sessions
+# keep off (eye_calibration_enable below): on four views it would run Quad Views' whole gaze pipeline a second time
+# per frame for nothing. It is skipped there (observe_pose still sees motion_valid=false); where it runs it carries
+# the application's next chain, so a foveated-rendering request reaches the layers below unchanged.
+replace('openxr_layer/openxr_layer.cpp', '    if (calibration_local_space != XR_NULL_HANDLE) {\n        XrViewLocateInfo motion_info{XR_TYPE_VIEW_LOCATE_INFO};\n',
+    '    if (!quad_focus && calibration_local_space != XR_NULL_HANDLE) {\n        XrViewLocateInfo motion_info{XR_TYPE_VIEW_LOCATE_INFO};\n        motion_info.next = locate_info->next;\n')
 replace('openxr_layer/openxr_layer.cpp', '        snapshot.session_generation = session->generation;', '''        snapshot.session_generation = session->generation;
         if (dcs_quad_focus_enabled() && session->view_configuration == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO)
             snapshot.status_flags |= 1U << 12U;''')
@@ -1889,13 +1895,17 @@ replace('cmake/Standalone.cmake',
 # Chromium child processes (DCS's embedded browser, CEF: its gpu-process, renderer and utility processes, started with
 # --type=...) load the DCS folder's dxgi.dll too (regress-07). There the proxy only forwards DXGI: Cheeky's host never
 # starts (no hooks, no host log), the Vulkan layer path is not published, and the loader log DCS's own process wrote is
-# not overwritten. Bootstrap status 4 says so.
+# not overwritten. Bootstrap status 4 says so. The same holds for any other program that loads the proxy while DCS.exe
+# lies beside it (a DCS tool, updater or crash reporter run from bin): its Cheeky session would otherwise append a new
+# startup marker to the runtime log and replace the flight's session in Last flight and the DLSS diagnosis.
 replace('bootstrap/loader.hpp', '''// 0 = idle, 1 = worker queued/starting, 2 = host started, 3 = startup failed.''',
     '''// DCS Control: true in a Chromium child process (a "--type=" argument on the command line).
 bool cheeky_bootstrap_chromium_child() noexcept;
+// DCS Control: true in a Chromium child, or in a program other than DCS.exe that loaded the proxy beside DCS.exe.
+bool cheeky_bootstrap_helper_process() noexcept;
 
 // 0 = idle, 1 = worker queued/starting, 2 = host started, 3 = startup failed,
-// 4 = not started: a Chromium child process (DCS Control).''')
+// 4 = not started: a Chromium child or another program beside DCS.exe (DCS Control).''')
 replace('bootstrap/loader.cpp', '''void cheeky_bootstrap_attach(HMODULE module) noexcept {
     g_module = module;
     enable_local_vulkan(module);
@@ -1906,30 +1916,59 @@ replace('bootstrap/loader.cpp', '''void cheeky_bootstrap_attach(HMODULE module) 
     return false;
 }
 
+// A program other than the game that loaded this module while DCS.exe lies beside it. Without DCS.exe in the folder
+// (another game, the tests) nothing changes.
+static bool cheeky_bootstrap_foreign_image() noexcept {
+    HMODULE self{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&cheeky_bootstrap_foreign_image), &self)) return false;
+    wchar_t path[4096]{}, image[4096]{};
+    const DWORD length = GetModuleFileNameW(self, path, ARRAYSIZE(path));
+    const DWORD image_length = GetModuleFileNameW(nullptr, image, ARRAYSIZE(image));
+    if (!length || length >= ARRAYSIZE(path) || !image_length || image_length >= ARRAYSIZE(image)) return false;
+    auto* filename = wcsrchr(path, L'\\\\');
+    constexpr wchar_t game[] = L"DCS.exe";
+    if (!filename || static_cast<size_t>(filename + 1 - path) + ARRAYSIZE(game) > ARRAYSIZE(path)) return false;
+    wcscpy_s(filename + 1, ARRAYSIZE(path) - static_cast<size_t>(filename + 1 - path), game);
+    const DWORD attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    const wchar_t* name = wcsrchr(image, L'\\\\');
+    return _wcsicmp(name ? name + 1 : image, game) != 0;
+}
+
+bool cheeky_bootstrap_helper_process() noexcept {
+    return cheeky_bootstrap_chromium_child() || cheeky_bootstrap_foreign_image();
+}
+
 void cheeky_bootstrap_attach(HMODULE module) noexcept {
     g_module = module;
-    if (!cheeky_bootstrap_chromium_child()) enable_local_vulkan(module);
+    if (!cheeky_bootstrap_helper_process()) enable_local_vulkan(module);
 }''')
 replace('bootstrap/loader.cpp', '''void cheeky_bootstrap_start(CheekyBootstrapHost host) noexcept {
     if (InterlockedCompareExchange(&g_state, 1, 0) != 0) return;
 ''', '''void cheeky_bootstrap_start(CheekyBootstrapHost host) noexcept {
-    if (cheeky_bootstrap_chromium_child()) {
+    if (cheeky_bootstrap_helper_process()) {
         if (InterlockedCompareExchange(&g_state, 4, 0) == 0)
-            report(L"Cheeky: a Chromium child process (--type=): not started; DXGI is only forwarded.\\n");
+            report(cheeky_bootstrap_chromium_child()
+                ? L"Cheeky: a Chromium child process (--type=): not started; DXGI is only forwarded.\\n"
+                : L"Cheeky: not DCS.exe (another program beside it): not started; DXGI is only forwarded.\\n");
         return;
     }
     if (InterlockedCompareExchange(&g_state, 1, 0) != 0) return;
 ''')
 replace('bootstrap/dxgi_proxy.cpp', '''            OutputDebugStringW(line);
             wcscpy_s(filename + 1, remaining, L"CheekyFoveatedDLSS-Loader.log");''', '''            OutputDebugStringW(line);
-            // DCS Control: a Chromium child process never rewrites the game process's loader log.
-            if (cheeky_bootstrap_chromium_child()) { g_loading_chain = false; return TRUE; }
+            // DCS Control: a Chromium child or another program beside DCS.exe never rewrites the game's loader log.
+            if (cheeky_bootstrap_helper_process()) { g_loading_chain = false; return TRUE; }
             wcscpy_s(filename + 1, remaining, L"CheekyFoveatedDLSS-Loader.log");''')
 # The test: the dxgi proxy loaded by a process with "--type=gpu-process" on its command line forwards DXGI, never
 # starts the host and writes no loader log.
 replace('bootstrap/tests.cpp', '''        require(argc == 5 || argc == 6, "Usage''', '''        const bool chromium_child = std::wstring(argv[1]) == L"chromium-child";
         require(argc == 5 || argc == 6, "Usage''')
-replace('bootstrap/tests.cpp', '''        if (argc == 6) fs::copy_file(argv[5], chain_path);''', '''        if (argc == 6 && !chromium_child) fs::copy_file(argv[5], chain_path);''')
+replace('bootstrap/tests.cpp', '''        if (argc == 6) fs::copy_file(argv[5], chain_path);''', '''        if (argc == 6 && !chromium_child) fs::copy_file(argv[5], chain_path);
+        // DCS Control: "foreign-image" puts a DCS.exe beside the proxy; this test program is another image.
+        const bool foreign_image = std::wstring(argv[1]) == L"foreign-image";
+        if (foreign_image) std::ofstream(directory / L"DCS.exe") << "MZ";''')
 replace('bootstrap/tests.cpp', '''            require(fs::file_size(directory / L"CheekyFoveatedDLSS-Loader.log") > 2, "loader log missing");
             require(wait_for_start(status) == (missing ? 3U : 2U), "proxy host startup status");
         }
@@ -1940,6 +1979,14 @@ replace('bootstrap/tests.cpp', '''            require(fs::file_size(directory / 
                 require(GetModuleHandleW(host_path.c_str()) == nullptr, "Chromium child: the host must not load");
                 FreeLibrary(loader);
                 std::puts("PASS bootstrap in a Chromium child process: DXGI forwarded, Cheeky not started");
+                return 0;
+            }
+            if (foreign_image) {
+                require(status() == 4U, "Another program beside DCS.exe: the host must not start (bootstrap status 4)");
+                require(!fs::exists(directory / L"CheekyFoveatedDLSS-Loader.log"), "Another program beside DCS.exe: no loader log");
+                require(GetModuleHandleW(host_path.c_str()) == nullptr, "Another program beside DCS.exe: the host must not load");
+                FreeLibrary(loader);
+                std::puts("PASS bootstrap in a program other than DCS.exe beside it: DXGI forwarded, Cheeky not started");
                 return 0;
             }
             require(fs::file_size(directory / L"CheekyFoveatedDLSS-Loader.log") > 2, "loader log missing");
@@ -1954,7 +2001,9 @@ endforeach()''', '''foreach(mode proxy asi missing)
         $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost>)
 endforeach()
 add_test(NAME CheekyBootstrap-chromium-child COMMAND CheekyBootstrapTests chromium-child
-    $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost> --type=gpu-process)''')
+    $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost> --type=gpu-process)
+add_test(NAME CheekyBootstrap-foreign-image COMMAND CheekyBootstrapTests foreign-image
+    $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost>)''')
 
 # DLSS 5 brightness match (DCS Control 0.7, NrBrightnessMatch, default 0). DLSS 5 runs on the Quad Views focus views
 # only, and its model output is a little darker than its input (the decode keeps the model's luminance: UpgradeToneMap
@@ -2312,6 +2361,11 @@ replace('uevr/runtime.cpp', '''            s.log = CreateFileW((s.directory / ru
             s.log = CreateFileW((s.directory / runtime_log_filename(s.host)).c_str(), FILE_APPEND_DATA,''')
 replace('uevr/runtime.cpp', '#include "dcs_live_reload.hpp"\n', '#include "dcs_live_reload.hpp"\n#include "../src/dcs_log_roll.hpp"\n')
 replace('standalone/host.cpp', '#include "dcs_nr_hotkey.hpp"\n', '#include "dcs_nr_hotkey.hpp"\n#include "../src/dcs_log_roll.hpp"\n')
+# The runtime snapshot says when DLSS 5 stopped for the session (dcs_nr_failure_latch.hpp): the in-game key then logs
+# "DLSS-NR hotkey ignored: DLSS 5 stopped ..." instead of flipping NrEnabled with no effect (dcs_nr_hotkey.hpp).
+replace('uevr/runtime.cpp', '#include "../src/dcs_log_roll.hpp"\n', '#include "../src/dcs_log_roll.hpp"\n#include "dcs_nr_failure_latch.hpp"\n')
+replace('uevr/runtime.cpp', '''        << ",\\"processing\\":" << current_settings().enabled\n''',
+    '''        << ",\\"processing\\":" << current_settings().enabled\n        << ",\\"DcsNrLatched\\":" << dcs_nr_failure_latch().active()\n''')
 replace('standalone/host.cpp', '''        if (host_log==INVALID_HANDLE_VALUE) host_log=CreateFileW((directory/L"CheekyFoveatedDLSS-Host.log").c_str(),FILE_APPEND_DATA,''', '''        // DCS VR Control: a host log above 8 MiB is rolled to .prev.log first (dcs_log_roll.hpp).
         if (host_log==INVALID_HANDLE_VALUE) static_cast<void>(cheeky::dcsvr::dcs_roll_log_above(
             (directory/L"CheekyFoveatedDLSS-Host.log").c_str(),cheeky::dcsvr::dcs_runtime_log_roll_bytes));

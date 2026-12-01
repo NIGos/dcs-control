@@ -19,6 +19,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     public LayerFolder LayerFolder { get => layerFolder ??= LayerLocation.For(StateRoot); init => layerFolder = value; }
     private LayerFolder? layerFolder;
     public string PackageRoot => Path.Combine(DistributionRoot, "packages");
+    /// <summary>A file of this name in <see cref="DistributionRoot"/> marks a development distribution: only there may a
+    /// frame generation profile fall back to the upstream OFXR package when the fork's DLL is missing. A release never
+    /// carries it.</summary>
+    public const string DevelopmentMarker = "DCSC_DEV";
     /// <summary>%LOCALAPPDATA%\DcsControl; an installation that already keeps its state in the folder of the app's earlier
     /// name (%LOCALAPPDATA%\DcsVrControl, before it was renamed DCS Control) goes on using it, so its record of original
     /// files and its applied profile stay exactly where Back to stock DCS expects them.</summary>
@@ -313,9 +317,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             {
                 // OFXR from the djules75 fork (DCS-compatible); see ComponentLocations.
                 ofxrLayer = Path.Combine(DistributionRoot, "components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll");
-                if (!File.Exists(ofxrLayer) && profile.FrameGen != FrameGeneration.Off && profile.QuadViews != QuadProvider.QuadViewsFoveated && File.Exists(Path.Combine(PackageRoot, PackageCatalog.Get("ofxr").ArchiveName)))
+                // Development distributions without the fork build (marked by a DevelopmentMarker file): upstream package for
+                // stereo profiles only. Anywhere else a missing fork DLL is an incomplete installation, never a reason to
+                // deploy upstream 0.2.1, which deadlocks DCS on its second-thread xrWaitFrame.
+                if (!File.Exists(ofxrLayer) && File.Exists(Path.Combine(DistributionRoot, DevelopmentMarker)) && profile.FrameGen != FrameGeneration.Off && profile.QuadViews != QuadProvider.QuadViewsFoveated && File.Exists(Path.Combine(PackageRoot, PackageCatalog.Get("ofxr").ArchiveName)))
                 {
-                    // Development distributions without the fork build: upstream package for stereo profiles only.
                     ofxrLayer = null; ofxr = Import("ofxr");
                 }
                 else if (!File.Exists(ofxrLayer) || Hashing.FileSha256Cached(ofxrLayer) != File.ReadAllText(ofxrLayer + ".sha256").Trim())
@@ -794,6 +800,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             try { bytes = File.ReadAllBytes(entry.Path); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { blocked.Add(name); continue; }
             var selfWritten = LiveSettings.SelfWritten(name) && entry.IniValues is not null && wanted.IniValues is not null;
+            var content = wanted.Content;
+            // PupilShift.ini's Ipd is DCS's custom IPD, which the layer applies while DCS's own option is off. That option
+            // (options.lua) changes only at the next launch: until then the layer keeps the eye distance in effect, so a
+            // Pupil shift or Depth boost turned off in flight does not drop the pilot's custom IPD (the rest still applies).
+            if (!selfWritten && name.Equals(LiveSettings.PupilFile, StringComparison.OrdinalIgnoreCase)
+                && CustomIpdChanges(plan.Files.Select(f => f.LuaChanges)) != CustomIpdChanges(journal.Entries.Select(e => e.LuaChanges))
+                && IniFile.Parse(IniFile.Decode(bytes)).TryGetValue(PupilIpdKey, out var ipdInEffect))
+                content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [PupilIpdKey] = ipdInEffect }), content);
             Dictionary<string, string> before, after;
             if (selfWritten)
             {
@@ -805,15 +819,15 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             {
                 // Changed outside DCS Control: left to Launch DCS, which writes it again.
                 if (Hashing.BytesSha256(bytes) != entry.InstalledSha256) { blocked.Add(name); continue; }
-                if (bytes.AsSpan().SequenceEqual(wanted.Content)) continue;
-                before = IniFile.Parse(IniFile.Decode(bytes)); after = IniFile.Parse(IniFile.Decode(wanted.Content));
+                if (bytes.AsSpan().SequenceEqual(content)) continue;
+                before = IniFile.Parse(IniFile.Decode(bytes)); after = IniFile.Parse(IniFile.Decode(content));
             }
             var changed = LiveSettings.ProfileChanges(name, before.Keys.Union(after.Keys, StringComparer.OrdinalIgnoreCase).Where(k => before.GetValueOrDefault(k) != after.GetValueOrDefault(k)), draft, applied.Profile);
             // Only comments differ: the values are the same, the text is Launch DCS's to rewrite.
             if (changed.Length == 0) continue;
             if (!LiveSettings.Reloads(name, applied.Profile, journal)
                 || changed.Any(k => !LiveSettings.IsLiveKey(name, k, after.GetValueOrDefault(k), name == LiveSettings.EngineFile ? atStart.GetValueOrDefault(k) : null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality))) { blocked.Add(name); continue; }
-            if (!selfWritten) { updates.Add(new(entry.Path, wanted.Content, entry.InstalledSha256)); continue; }
+            if (!selfWritten) { updates.Add(new(entry.Path, content, entry.InstalledSha256)); continue; }
             // Only the changed keys, in the file as it is now (Cheeky's learned calibration and formatting stay).
             var values = changed.Where(after.ContainsKey).ToDictionary(k => k, k => after[k], StringComparer.OrdinalIgnoreCase);
             updates.Add(new(entry.Path, IniFile.Encode(IniFile.SetValues(IniFile.Decode(bytes), values), bytes), Hashing.BytesSha256(bytes), after));
@@ -1019,6 +1033,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return result;
         static string? Literal(string raw) { try { return LuaOptions.NormalizeLiteral(raw); } catch (InvalidDataException) { return raw; } }
     }
+    private const string PupilIpdKey = "PupilShift.Ipd";
+    /// <summary>The owned options.lua values of DCS's custom IPD (VR.custom_IPD_enable, VR.custom_IPD), planned or installed.</summary>
+    private static string CustomIpdChanges(IEnumerable<IReadOnlyList<LuaValueChange>?> changes) => string.Join("\n", changes.SelectMany(c => c ?? [])
+        .Where(c => c.Path.StartsWith("VR.custom_IPD", StringComparison.Ordinal)).Select(c => c.Path + "=" + IpdLiteral(c.InstalledRaw)).Distinct().Order(StringComparer.Ordinal));
+    private static string? IpdLiteral(string raw) { try { return LuaOptions.NormalizeLiteral(raw); } catch (InvalidDataException) { return raw; } }
     private static bool SameSignature(Dictionary<string, string> a, Dictionary<string, string> b) => a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out var v) && v == p.Value);
     private Dictionary<string, string>? TryNonLiveSignature(VrProfile profile, InventorySnapshot inventory, IReadOnlySet<string> blocked)
     {

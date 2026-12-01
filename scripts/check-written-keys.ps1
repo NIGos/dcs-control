@@ -7,12 +7,15 @@
 #                                [Audio] from native/binaural/include/binaural_config.h's key table
 #   PupilShift PupilShift.ini    native/pupil_shift: L"<key>" (ini_float/ini_int name the section after the key);
 #                                [HeadPose] Publish from binaural_config.h (kPosePublishSection, kPosePublishKey)
-#   Ofxr       ofxr_bridge.ini   external/ofxr-djules75/src + patches/ofxr-djules75, patches/ofxr: the pair, else L"<key>"
+#   Ofxr       ofxr_bridge.ini   external/ofxr-djules75/src and /include, patched (the build runs this after its patches):
+#                                the pair, else L"<key>". Patch lines do not count: a key an earlier patch added and a
+#                                later one removed is not read by the shipped layer.
 #   QuadViews  settings.cfg      external/quadviews/openxr-api-layer + patches/quadviews + native/quadviews: "<key>"
 #   Cheeky     Cheeky's ini      external/cheeky/src and the sources in patches/cheeky: "<key>"
-# A component whose sources are not here (Ofxr, QuadViews, Cheeky: its external checkout missing) is reported and skipped.
+# A component whose sources are not here (Ofxr, QuadViews, Cheeky: its external checkout missing) is reported and skipped,
+# unless it is named in -Require: then a skip is a problem (a component build checks its own writer that way).
 # Test sources (test, harness, fake) do not count. Exit 0 = every key is read; 1 = a problem (listed).
-param([string]$Root = (Split-Path -Parent $PSScriptRoot))
+param([string]$Root = (Split-Path -Parent $PSScriptRoot), [string[]]$Require = @())
 $ErrorActionPreference = 'Stop'
 $list = Join-Path $Root 'scripts/written-keys.txt'
 if (-not (Test-Path -LiteralPath $list)) { Write-Host "PROBLEM: $list is missing"; exit 1 }
@@ -46,7 +49,7 @@ $readers = [ordered]@{
   # layer read their keys with (docs/BINAURAL_AUDIO.md section 7).
   DcsQvCull  = @{ Text = Sources @('native/dcsqvcull/src', 'native/binaural/include') @(); Pair = $true }
   PupilShift = @{ Text = Sources @('native/pupil_shift', 'native/binaural/include') @(); Pair = $false }
-  Ofxr       = @{ Text = Sources @('external/ofxr-djules75/src') @('patches/ofxr-djules75', 'patches/ofxr') 'external/ofxr-djules75'; Pair = $true }
+  Ofxr       = @{ Text = Sources @('external/ofxr-djules75/src', 'external/ofxr-djules75/include') @() 'external/ofxr-djules75'; Pair = $true }
   QuadViews  = @{ Text = Sources @('external/quadviews/openxr-api-layer', 'native/quadviews') @('patches/quadviews') 'external/quadviews'; Pair = $false }
   Cheeky     = @{ Text = Sources @('external/cheeky/src', 'patches/cheeky') @() 'external/cheeky'; Pair = $false }
 }
@@ -94,6 +97,10 @@ if ((Test-Path -LiteralPath $loadPath) -and (Test-Path -LiteralPath $onlyPath)) 
     $problems.Add("DcsQvCull [$s] $n is read by config_load.inc but never written by the app: write it, or list it in scripts/module-only-keys.txt with the reason its module default is what ships")
   }
   Write-Host "engine module keys read in the app's sections: $($readQv.Count) read in config_load.inc, $moduleOnly module-only (listed)"
+}
+foreach ($w in $Require) {
+  if ($null -eq $readers[$w]) { $problems.Add("-Require: unknown writer '$w'") }
+  elseif ($skipped.Contains($w) -or $null -eq $readers[$w].Text) { $problems.Add("$w is required but its sources are not here (external checkout missing): nothing of it was checked") }
 }
 Write-Host ("written keys checked: " + (($counts.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', ') + $(if ($skipped.Count) { "; sources not here (external checkout missing), skipped: $($skipped -join ', ')" } else { '' }))
 if ($problems.Count) { $problems | ForEach-Object { Write-Host "PROBLEM: $_" }; exit 1 }

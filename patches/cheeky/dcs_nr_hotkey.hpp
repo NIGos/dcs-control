@@ -57,6 +57,18 @@ inline bool dcs_nr_enabled_from_snapshot(std::string_view json, bool& enabled) n
     return false;
 }
 
+// Reads the top-level "DcsNrLatched" of the runtime snapshot: DLSS 5 stopped for the session after repeated failures
+// (dcs_nr_failure_latch.hpp). Missing or unreadable reads as not latched, as with a runtime without the key.
+inline bool dcs_nr_latched_from_snapshot(std::string_view json) noexcept {
+    constexpr std::string_view key = "\"DcsNrLatched\":";
+    const auto at = json.find(key);
+    if (at == std::string_view::npos) return false;
+    auto value = json.substr(at + key.size());
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+    const auto token = value.substr(0, value.find_first_of(",} \t\r\n"));
+    return token == "true" || token == "1";
+}
+
 inline std::string dcs_nr_toggle_command(std::uint64_t request, bool enable) {
     return "1\n" + std::to_string(request) + "\nset_session\nNrEnabled=" + (enable ? "1" : "0") + "\n";
 }
@@ -64,7 +76,7 @@ inline std::string dcs_nr_toggle_command(std::uint64_t request, bool enable) {
 struct DcsNrHotkey {
     bool was_down{};
     std::uint64_t request{0x5C000000ULL}; // Distinct from overlay request ids.
-    enum class Result { idle, toggled, snapshot_failed, command_failed };
+    enum class Result { idle, toggled, snapshot_failed, command_failed, latched };
     // down: key currently held; foreground: the game owns the foreground window.
     // Snapshot(std::string&) -> bool, Command(const char*) -> bool, Log(const char*).
     template<class Snapshot, class Command, class Log>
@@ -77,6 +89,11 @@ struct DcsNrHotkey {
         if (!snapshot(json) || !dcs_nr_enabled_from_snapshot(json, enabled)) {
             log("DLSS-NR hotkey ignored: runtime settings unavailable");
             return Result::snapshot_failed;
+        }
+        // Once DLSS 5 stopped for the session, flipping NrEnabled would change nothing in the headset.
+        if (dcs_nr_latched_from_snapshot(json)) {
+            log("DLSS-NR hotkey ignored: DLSS 5 stopped for this session after repeated failures");
+            return Result::latched;
         }
         const auto text = dcs_nr_toggle_command(++request, !enabled);
         if (!command(text.c_str())) {

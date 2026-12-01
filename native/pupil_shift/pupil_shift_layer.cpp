@@ -260,16 +260,6 @@ void log(const char* format, ...) {
     log_queue.log_line(std::move(line), log_file, log_async.load(std::memory_order_acquire));
 }
 
-// Instance creation only (never a frame): a single key read at once.
-float ini_float(const wchar_t* key, float fallback, const std::wstring& path, const wchar_t* section = L"PupilShift") {
-    wchar_t text[64]{};
-    GetPrivateProfileStringW(section, key, L"", text, 64, path.c_str());
-    if (!text[0]) return fallback;
-    wchar_t* end{};
-    const float value = std::wcstof(text, &end);
-    return end != text && std::isfinite(value) ? value : fallback;
-}
-
 // PupilShift.ini, checked and parsed off the render thread (settings_io.hpp): the I/O worker stats the file when a frame
 // asks (every 0.5 s of the clock, whatever the frame rate) and parses it when it changed; the next xrLocateViews takes the whole
 // result at once (apply_settings_locked), so the settings still change together on one frame.
@@ -770,7 +760,7 @@ bool no_handle_logged{};
 std::mutex sample_mutex;                   // the filter
 pvr::GazeFilter filter;
 std::mutex poll_mutex;                     // the high-rate sampler's start and stop (below)
-void poll_stop_locked();
+void poll_stop_locked(bool wait = true);
 
 // generation: destroy_generation when the frame call began. Under the shared lock, and only when no destroyHmd ran since,
 // so a frame call racing destroyHmd on another thread never publishes the freed handle, while a later session that
@@ -889,7 +879,7 @@ void try_attach() {
 void restore() {
     {
         std::lock_guard poll_lock(poll_mutex);
-        poll_stop_locked();
+        poll_stop_locked(false);  // not joined: this can run under the loader lock (as io_stop)
     }
     std::lock_guard lock(mutex);
     ready.store(false);
@@ -967,10 +957,17 @@ DWORD WINAPI poll_main(LPVOID) {
     return 0;
 }
 
-void poll_stop_locked() {
+// wait=false (the last xrDestroyInstance, which can run under the loader lock, where a thread cannot finish exiting): the
+// sampler is told to stop and not waited for. The handle is kept: poll_ensure starts no new sampler until it has ended
+// (one ring writer). The sampler runs only after try_attach pinned this DLL, so it never outlives the code.
+void poll_stop_locked(bool wait) {
     if (!poll_thread) return;
     poll_run.store(false, std::memory_order_release);
     polling.store(false);
+    if (!wait && WaitForSingleObject(poll_thread, 0) != WAIT_OBJECT_0) {
+        log("predict: gaze sampler told to stop; it ends on its own, no new one meanwhile\n");
+        return;
+    }
     if (WaitForSingleObject(poll_thread, 2000) != WAIT_OBJECT_0) {
         // Still inside PVR: the handle is kept and no new sampler starts until this one has ended (one ring writer).
         log("predict: gaze sampler did not stop within 2 s (inside PVR); it ends on its own, no new one meanwhile\n");
@@ -1715,6 +1712,9 @@ std::int64_t qpc_now() {
 
 // At xrLocateViews, right after the runtime's call (views as the runtime returned them), only with Publish=1.
 void publish_head_pose(XrSession session, const XrViewLocateInfo* info, const XrViewState* state, std::uint32_t count, const XrView* views) {
+    // A size query (the two-call idiom: no views) publishes nothing and must not take the display time from the real
+    // call, which has the eye views to stand in for the VIEW space (and publishes from the VIEW space just as well).
+    if (views == nullptr || count == 0) return;
     if (!head_publisher.claim(info->displayTime)) return;  // once per display time
     std::lock_guard lock(head_mutex);
     HeadPoseFeed& f = head_feed;
@@ -2268,7 +2268,9 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
         stream, now_s);
     const float scale = depth.scale();
     bool moved_ipd{};
-    if ((settings.enabled || depth_settings.enabled) && (settings.ipd > 0 || scale != 1.0f)) {
+    // Ipd > 0 only while the app has DCS's own custom IPD off: applied with both switches off too (turned off in flight,
+    // DCS's option comes back only at the next launch).
+    if (settings.ipd > 0 || ((settings.enabled || depth_settings.enabled) && scale != 1.0f)) {
         Vec3 move[2];
         ipd_moves(to_vec(views[0].pose.position), to_vec(views[1].pose.position), base_ipd * scale, move[0], move[1]);
         for (std::uint32_t v = 0; v < n; ++v) {
@@ -2454,9 +2456,9 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_GetInstanceProcAddr(XrInstance instance, con
 wchar_t drs_ini[1024]{};
 std::atomic<bool> drs_tried{};
 bool drs_gate(void*) { return GetPrivateProfileIntW(L"DlssPreset", L"IgnoreDriverPreset", 0, drs_ini) != 0; }
-void install_drs_filter() {
+void install_drs_filter(bool ignore_driver_preset) {
     const std::wstring path = module_dir + L"PupilShift.ini";
-    if (GetPrivateProfileIntW(L"DlssPreset", L"IgnoreDriverPreset", 0, path.c_str()) == 0 || path.size() >= std::size(drs_ini)) return;
+    if (!ignore_driver_preset || path.size() >= std::size(drs_ini)) return;
     if (drs_tried.exchange(true)) return;
     wcsncpy_s(drs_ini, path.c_str(), _TRUNCATE);
     dcsvr_drs::Config cfg;
@@ -2484,9 +2486,13 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
     // this layer whenever the runtime offers it (its implicit extensions), and the runtime must not get it twice.
     const HMODULE qv_module = GetModuleHandleW(qv_gaze::module_name);
     const bool qv_export = qv_module && GetProcAddress(qv_module, qv_gaze::export_name);
-    const bool qv_fixed = qv_export && ini_float(L"QuadViewsFixedFocus", 0, module_dir + L"PupilShift.ini") != 0;
+    // The ini read now (not a frame), whatever its time: the keys read only at instance creation, and the settings
+    // applied with the instance's fresh state below (one parse, settings_io.hpp, as the live reload's).
+    const std::optional<io::LoadedSettings> loaded = ini_watcher.load_now();
+    const io::LoadedSettings at_create = loaded ? *loaded : io::LoadedSettings{};
+    const bool qv_fixed = qv_export && at_create.quad_views_fixed_focus;
     qv_fixed_focus.store(qv_fixed);
-    const bool wanted = (!qv_export || qv_fixed) && ini_float(L"OpenXrEyeGaze", 1, module_dir + L"PupilShift.ini") != 0;
+    const bool wanted = (!qv_export || qv_fixed) && at_create.open_xr_eye_gaze;
     bool app_enabled{};
     for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i)
         app_enabled |= std::strcmp(info->enabledExtensionNames[i], XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME) == 0;
@@ -2498,20 +2504,23 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
             break;
         }
     }
-    const Availability availability = app_enabled ? Availability::present :
+    Availability availability = app_enabled ? Availability::present :
         wanted ? (can_probe ? probe_eye_gaze(next_gipa) : Availability::unknown) : Availability::absent;
     bool inject = wanted && !app_enabled && !qv_fixed && availability != Availability::absent;
     // A runtime whose extension list cannot be read (unknown) is taken as offering it, as for the layer's own request:
     // Quad Views asks for it on its own list, so an unknown here must not leave the fixed focus without a gaze.
-    const bool below = wanted && !app_enabled && qv_fixed && availability != Availability::absent;
+    bool below = wanted && !app_enabled && qv_fixed && availability != Availability::absent;
     // The head pose feed ([HeadPose] Publish=1 at instance creation): XR_KHR_win32_convert_performance_counter_time for
     // the display time in QPC. If the chain cannot be queried yet, try it and retry without it on refusal.
-    const bool head_pose_at_create = GetPrivateProfileIntW(L"HeadPose", L"Publish", 0, (module_dir + L"PupilShift.ini").c_str()) != 0;
+    const bool head_pose_at_create = at_create.head_pose;
     bool app_time{};
     for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i)
         app_time |= std::strcmp(info->enabledExtensionNames[i], XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME) == 0;
-    bool inject_time = head_pose_at_create && !app_time &&
-        (!can_probe || probe_extension(next_gipa, XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME) == Availability::present);
+    // Unknown (Quad Views below, or a layer below that answers no global query before its instance, as Cheeky does) is
+    // tried: the retry below drops it on a refusal, as for the eye gaze.
+    const Availability time_avail = !head_pose_at_create || app_time ? Availability::absent : can_probe ?
+        probe_extension(next_gipa, XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME) : Availability::unknown;
+    bool inject_time = head_pose_at_create && !app_time && time_avail != Availability::absent;
     std::vector<const char*> extensions;
     const auto forward = [&]() {
         extensions.clear();
@@ -2565,12 +2574,11 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
             load("xrLocateSpace", head_feed.locate_space);
             if (app_time || inject_time) load("xrConvertTimeToWin32PerformanceCounterKHR", head_feed.to_qpc);
             head_feed.qpc_how = head_feed.to_qpc ? (app_time ? "yes, the application's extension" : "yes, extension added by the layer") :
-                time_refused ? "no, the runtime refused the extension" : head_pose_at_create ? "no, the runtime does not offer the extension" :
-                "no, Publish was 0 at instance creation";
+                time_refused ? "no, the runtime refused the extension" : !head_pose_at_create ? "no, Publish was 0 at instance creation" :
+                inject_time ? (time_avail == Availability::unknown ? "no, the chain below could not be queried and gave no xrConvertTimeToWin32PerformanceCounterKHR" :
+                    "no, the runtime gave no xrConvertTimeToWin32PerformanceCounterKHR") : "no, the runtime does not offer the extension";
         }
         io_start();  // the log and the ini checks off the frame thread from here on
-        // The ini read now (not a frame), whatever its time; applied with the instance's fresh state below.
-        const std::optional<io::LoadedSettings> loaded = ini_watcher.load_now();
         {
             std::lock_guard lock(mutex);
             log("instance created for %s\n", info->applicationInfo.applicationName);
@@ -2610,14 +2618,24 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
             // Local\DcsVrPupilFov_v1: whenever the layer runs (enabled says whether it shifts views).
             fov_open_locked();
         }
+        // Quad Views below could not be asked before its instance existed (unknown): its dispatcher exists now, so the
+        // runtime's list is read through it. Absent: Quad Views did not enable the extension either, and nothing may use
+        // it (no eye-gaze struct in xrGetSystemProperties). Still unknown (a layer between that answers no global query):
+        // taken as enabled, as before, and said so.
+        if (below && availability == Availability::unknown) {
+            availability = probe_eye_gaze(next_gipa);
+            if (availability == Availability::absent) below = false;
+        }
         log("eye gaze: XR_EXT_eye_gaze_interaction %s (runtime %s)\n",
-            app_enabled ? "enabled by the application" : inject ? "added by the layer" : below ? "enabled by the bundled Quad Views below (fixed focus)" :
+            app_enabled ? "enabled by the application" : inject ? "added by the layer" :
+            below ? (availability == Availability::present ? "enabled by the bundled Quad Views below (fixed focus)" :
+                "requested by the bundled Quad Views below (fixed focus; the runtime did not say)") :
             refused ? "refused by the runtime" : "not enabled",
             availability == Availability::present ? "offers it" : availability == Availability::unknown ? "did not say" : "does not offer it, or not asked");
         setup_eye_gaze(*instance, wanted, app_enabled || inject || below, !wanted ? (qv_export && !qv_fixed ? "the bundled Quad Views' export has the gaze" :
             "OpenXrEyeGaze=0 in PupilShift.ini") : refused ? "the runtime refused XR_EXT_eye_gaze_interaction" :
             !(app_enabled || inject || below) ? "the runtime does not offer XR_EXT_eye_gaze_interaction" : nullptr);
-        install_drs_filter();
+        install_drs_filter(at_create.ignore_driver_preset);
     }
     return result;
 }
@@ -2673,6 +2691,7 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
             log("log: removed %d old PupilShift.<pid>.log file(s) (the newest is kept)\n", pruned);
     } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {  // at process exit the CRT is going away too
         gaze_block.close();
+        altitude_block.close();
         boost_block.close();
         fov_block.close();
         stereo_block.close();
