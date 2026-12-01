@@ -800,6 +800,8 @@ OfxrSectionValues parse_ofxr_section(std::wstring_view section) {
     for (const auto& key : kFgQualityKeys) { // DCS Control (0104), as read_fg_quality
         if (profile_int(find(key.name), 0) != 0) values.fg_quality |= key.bit;
     }
+    values.triple_frame_gen = profile_int(find(L"triple_frame_gen"), 0) != 0; // DCS Control (0140)
+    values.adaptive_frame_gen = profile_int(find(L"adaptive_frame_gen"), 0) != 0;
     for (std::size_t i = 0; i < kOfxrStartOnlyKeys.size(); ++i) {
         if (const auto* value = find(kOfxrStartOnlyKeys[i])) values.start_only[i] = *value;
     }

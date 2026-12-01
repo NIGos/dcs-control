@@ -521,6 +521,12 @@ struct OfxrSectionValues {
     ConfiguredNvidiaOptions nvidia{};
     std::uint32_t occlusion_aware{};
     std::uint32_t fg_quality{}; // DCS Control (0104): kFgQualityKeys' bits
+    // DCS Control (0140): triple_frame_gen and adaptive_frame_gen, as
+    // read_triple_frame_gen and read_adaptive_frame_gen read them (off unless
+    // 1). The session's quarter-second poll takes them from here, so a read
+    // that finds no file is skipped instead of being taken as "2X, adaptive off".
+    bool triple_frame_gen{};
+    bool adaptive_frame_gen{};
     std::array<std::wstring, kOfxrStartOnlyKeys.size()> start_only{};
 };
 // `section`: GetPrivateProfileSectionW's buffer (key=value lines, each ended

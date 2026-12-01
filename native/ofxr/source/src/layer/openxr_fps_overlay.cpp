@@ -527,23 +527,54 @@ struct OpenXrFpsOverlay::Impl {
         inputs.engine = {true, engine_status()};
     }
 
-    void application_frame(const XrFrameEndInfo* info) {
-        const auto now = now_ns();
-        if (!info || info->type != XR_TYPE_FRAME_END_INFO) return;
+    // DCS Control (0140): the refresh in three steps, so the presenter's
+    // end_frame (which takes this lock for every generated and repeated frame)
+    // never waits for file reads, status exports or rasterisation. The lock is
+    // held to take the frame and decide on a refresh, to read and publish the
+    // state end_frame shares (positions, placements, surfaces, counters), and
+    // to upload. Everything else runs without it on the application's
+    // end-frame thread, which the session's GPU lock makes the only caller:
+    // the status lookups (modules, mappings, retry times) are its own.
+    // Returns true when a refresh is due.
+    bool application_frame_begin(const XrFrameEndInfo* info, std::int64_t now) {
+        if (!info || info->type != XR_TYPE_FRAME_END_INFO) return false;
         application_counter.submitted(now, false);
         // Every frame, so a short press is not missed between refreshes.
         if (hotkey.virtual_key && toggle.poll(diagnostic_hotkey_down(hotkey,
                 [](unsigned key) { return (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0; }),
                 game_in_foreground()))
             next_refresh = now;
-        if (now < next_refresh) return;
+        if (now < next_refresh) return false;
         next_refresh = now + 250'000'000;
+        return true;
+    }
+
+    // What a refresh reads from the files and the submitted layers (no lock).
+    struct RefreshInputs {
+        FpsOverlayPosition position{FpsOverlayPosition::upper_right};
+        FpsOverlayPosition panel_position{FpsOverlayPosition::off};
+        float left = -1, right = 1, down = -1, up = 1;
+        std::uint32_t eye_width = 0;
+    };
+    // What the locked middle step hands the unlocked drawing step.
+    struct RefreshDraw {
+        bool counter{}, panel{}, bgra{};
+        std::uint32_t number_width{}, number_height{}, panel_width{}, panel_height{};
+        FpsSnapshot snapshot{};
+        DiagnosticInputs inputs;
+    };
+
+    // `ini` and `info` only (both stay as they are while the call runs);
+    // `panel_on` and `stopped` are the locked step's toggle.visible() and
+    // disabled, as the bounds were skipped before when nothing was drawn.
+    RefreshInputs read_refresh_inputs(const XrFrameEndInfo* info, bool panel_on, bool stopped) const {
+        RefreshInputs read;
         std::array<wchar_t, 32> setting{};
         GetPrivateProfileStringW(L"overlay", L"position", L"upper_right",
             setting.data(), static_cast<DWORD>(setting.size()), ini.c_str());
         std::string value;
         for (wchar_t c : setting) { if (!c) break; value += c < 128 ? static_cast<char>(c) : '?'; }
-        position = parse_overlay_position(value);
+        read.position = parse_overlay_position(value);
         // DCS Control (0076): read with the counter's position, so a change
         // in the file moves the panel within a refresh.
         std::array<wchar_t, 32> panel_setting{};
@@ -551,10 +582,9 @@ struct OpenXrFpsOverlay::Impl {
             panel_setting.data(), static_cast<DWORD>(panel_setting.size()), ini.c_str());
         std::string panel_value;
         for (wchar_t c : panel_setting) { if (!c) break; panel_value += c < 128 ? static_cast<char>(c) : '?'; }
-        panel_position = parse_overlay_position(panel_value);
-        const bool counter_on = position != FpsOverlayPosition::off;
-        const bool panel_on = toggle.visible();
-        if ((!counter_on && !panel_on) || disabled || !info->layerCount || !info->layers) return;
+        read.panel_position = parse_overlay_position(panel_value);
+        const bool counter_on = read.position != FpsOverlayPosition::off;
+        if ((!counter_on && !panel_on) || stopped || !info->layerCount || !info->layers) return read;
         float left = -1, right = 1, down = -1, up = 1;
         std::uint32_t eye_width = 0;
         // Foveated layers (`[ofxr] foveated_layers`, read with the position):
@@ -629,14 +659,27 @@ struct OpenXrFpsOverlay::Impl {
                 }
             }
         }
-        if (!eye_width) return;
+        read.left = left; read.right = right; read.down = down; read.up = up;
+        read.eye_width = eye_width;
+        return read;
+    }
+
+    // Under the lock: publish what was read, place, create the surfaces and
+    // take what drawing needs. False: nothing to draw this refresh.
+    bool refresh_place(const RefreshInputs& read, std::int64_t now, RefreshDraw& draw) {
+        position = read.position;
+        panel_position = read.panel_position;
+        const bool counter_on = position != FpsOverlayPosition::off;
+        const bool panel_on = toggle.visible();
+        if ((!counter_on && !panel_on) || disabled || !read.eye_width) return false;
+        const float left = read.left, right = read.right, down = read.down, up = read.up;
         if (counter_on) {
             placement = overlay_placement(position, left, right, down, up);
             placement_valid = true;
         }
         panel_placement = diagnostic_panel_placement(
             panel_position != FpsOverlayPosition::off ? panel_position : position, left, right, down, up);
-        if (!initialize(eye_width)) return;
+        if (!initialize(read.eye_width)) return false;
         // A quad layer in front of the view, which the runtime composites in
         // the order the layer list gives. An application that submits its own
         // layer over the whole view - a HUD, a menu, a loading or fade overlay
@@ -644,36 +687,46 @@ struct OpenXrFpsOverlay::Impl {
         // head turns enough to move it off. Reproduced in Callisto Protocol,
         // and reported as the counter vanishing, so rule it out before
         // suspecting the upload path.
-        auto snapshot = counter.snapshot(now);
+        draw.snapshot = counter.snapshot(now);
         if (delivery) {
             if (const auto received = delivery->delivered_fps(now)) {
-                snapshot.submitted_fps = delivered_new_images(*received, snapshot);
+                draw.snapshot.submitted_fps = delivered_new_images(*received, draw.snapshot);
             }
         }
-        if (counter_on) {
-            number.quad.pose.position = {placement.x, placement.y, placement.z};
-            number.quad.size = {placement.width, placement.height};
-            upload(number, rasterize_fps_overlay(number.width, number.height, snapshot, bgra()));
-        }
-        if (panel_on && create_surface(panel, kDiagnosticPanelWidth, kDiagnosticPanelHeight)) {
-            panel.quad.pose.position = {panel_placement.x, panel_placement.y, panel_placement.z};
-            panel.quad.size = {panel_placement.width, panel_placement.height};
-            DiagnosticInputs inputs;
-            inputs.output_fps = snapshot.submitted_fps;
+        draw.bgra = bgra();
+        draw.counter = counter_on;
+        draw.number_width = number.width;
+        draw.number_height = number.height;
+        draw.panel = panel_on && create_surface(panel, kDiagnosticPanelWidth, kDiagnosticPanelHeight);
+        if (draw.panel) {
+            draw.panel_width = panel.width;
+            draw.panel_height = panel.height;
+            auto& inputs = draw.inputs;
+            inputs.output_fps = draw.snapshot.submitted_fps;
             inputs.app_fps = application_counter.snapshot(now).submitted_fps;
-            inputs.generating = snapshot.active;
+            inputs.generating = draw.snapshot.active;
             inputs.generation = generation;
             inputs.hotkey = hotkey;
             inputs.show_vram = show_vram;
             inputs.vram = vram;
-            read_status(inputs);
-            read_engine(inputs);
-            read_dual_camera(inputs);
-            read_pupil(inputs);
-            read_periphery(inputs);
-            read_far_depth(inputs);
-            upload(panel, rasterize_diagnostic_panel(panel.width, panel.height,
-                format_diagnostic_lines(inputs), bgra()));
+        }
+        return draw.counter || draw.panel;
+    }
+
+    // Under the lock again: the quads and the uploads (try-only at the
+    // runtime gate, 0042). A suspend in the meantime drops the refresh.
+    void refresh_upload(const RefreshDraw& draw, const std::vector<std::uint32_t>& number_pixels,
+        const std::vector<std::uint32_t>& panel_pixels) {
+        if (disabled) return;
+        if (draw.counter && position != FpsOverlayPosition::off) {
+            number.quad.pose.position = {placement.x, placement.y, placement.z};
+            number.quad.size = {placement.width, placement.height};
+            upload(number, number_pixels);
+        }
+        if (draw.panel && panel.ready) {
+            panel.quad.pose.position = {panel_placement.x, panel_placement.y, panel_placement.z};
+            panel.quad.size = {panel_placement.width, panel_placement.height};
+            upload(panel, panel_pixels);
         }
     }
 };
@@ -702,9 +755,43 @@ void OpenXrFpsOverlay::set_runtime_gate(RuntimeGate gate) noexcept {
     catch (...) {}
 }
 
+// DCS Control (0140): see Impl::application_frame_begin. The lock is not held
+// for the file reads, the status exports or the rasterisation.
 void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
-    try { std::scoped_lock lock(impl_->mutex); impl_->application_frame(info); }
-    catch (...) { /* Overlay is optional: never fail the game's frame. */ }
+    try {
+        auto& impl = *impl_;
+        const auto now = now_ns();
+        bool panel_on = false, stopped = false;
+        {
+            std::scoped_lock lock(impl.mutex);
+            if (!impl.application_frame_begin(info, now)) return;
+            panel_on = impl.toggle.visible();
+            stopped = impl.disabled;
+        }
+        const auto read = impl.read_refresh_inputs(info, panel_on, stopped);
+        Impl::RefreshDraw draw;
+        {
+            std::scoped_lock lock(impl.mutex);
+            if (!impl.refresh_place(read, now, draw)) return;
+        }
+        std::vector<std::uint32_t> number_pixels, panel_pixels;
+        if (draw.counter) {
+            number_pixels = rasterize_fps_overlay(draw.number_width, draw.number_height, draw.snapshot, draw.bgra);
+        }
+        if (draw.panel) {
+            // The status exports: their lookups are this thread's own (see above).
+            impl.read_status(draw.inputs);
+            impl.read_engine(draw.inputs);
+            impl.read_dual_camera(draw.inputs);
+            impl.read_pupil(draw.inputs);
+            impl.read_periphery(draw.inputs);
+            impl.read_far_depth(draw.inputs);
+            panel_pixels = rasterize_diagnostic_panel(draw.panel_width, draw.panel_height,
+                format_diagnostic_lines(draw.inputs), draw.bgra);
+        }
+        std::scoped_lock lock(impl.mutex);
+        impl.refresh_upload(draw, number_pixels, panel_pixels);
+    } catch (...) { /* Overlay is optional: never fail the game's frame. */ }
 }
 void OpenXrFpsOverlay::set_generation_status(const GenerationStatus& status) noexcept {
     std::scoped_lock lock(impl_->mutex);

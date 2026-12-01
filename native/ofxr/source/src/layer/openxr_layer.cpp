@@ -16268,6 +16268,31 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
     }
 }
 
+// DCS Control (0140): the fence and value that say a pair's output exists, for
+// the readiness fence (0009) and the fixed-2X leader fence (0131/0133) alike.
+// On D3D11 that is the publish copy on the application's context, not
+// synthesis: the runtime reads the D3D11 images the copy writes. Both
+// accessors hand back a fence the presenter can poll without either object's
+// lock. On failure `fence` may be released and `value` is left as it was.
+void fetch_output_fence(
+    const FrameGenerationSwapchainState& generation,
+    const xrfg::D3D12FrameSynthesisTicket& ticket,
+    Microsoft::WRL::ComPtr<ID3D12Fence>& fence,
+    std::uint64_t& value) noexcept {
+    if (generation.interop) {
+        std::uint64_t published = 0;
+        if (SUCCEEDED(generation.interop->publication_fence(
+                fence.ReleaseAndGetAddressOf(), &published))) {
+            value = published;
+        }
+    } else if (SUCCEEDED(generation.synthesizer->completion_fence(
+                   fence.ReleaseAndGetAddressOf()))) {
+        value = ticket.synthetic_fence_value != 0
+            ? ticket.synthetic_fence_value
+            : ticket.fence_value;
+    }
+}
+
 [[nodiscard]] PreparedGeneration prepare_frame_generation(
     XrSwapchain application_swapchain,
     bool request_pair,
@@ -16773,19 +16798,7 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                 (state->session->deep_pipeline ||
                  state->session->frames_per_application_frame > 2 ||
                  state->session->adaptive_active.load())) {
-                if (generation->interop) {
-                    std::uint64_t published = 0;
-                    if (SUCCEEDED(generation->interop->publication_fence(
-                            output.ready_fence.ReleaseAndGetAddressOf(),
-                            &published))) {
-                        output.ready_value = published;
-                    }
-                } else if (SUCCEEDED(generation->synthesizer->completion_fence(
-                               output.ready_fence.ReleaseAndGetAddressOf()))) {
-                    output.ready_value = ticket.synthetic_fence_value != 0
-                        ? ticket.synthetic_fence_value
-                        : ticket.fence_value;
-                }
+                fetch_output_fence(*generation, ticket, output.ready_fence, output.ready_value);
             } else if (request_pair && state->session->leader_lead_enabled &&
                        state->session->leader_lead_fixed_enabled && // 0133
                        state->session->frames_per_application_frame == 2) {
@@ -16798,19 +16811,7 @@ void drop_idle_cockpit_mask(SessionState& session) noexcept {
                 // detector and its lead read it. DCS Control (0133): only
                 // with `leader_lead_fixed=1`; off, the detector never arms
                 // here, as in 0.7.2 (one flight armed it at 26 fps, no gain).
-                if (generation->interop) {
-                    std::uint64_t published = 0;
-                    if (SUCCEEDED(generation->interop->publication_fence(
-                            output.leader_fence.ReleaseAndGetAddressOf(),
-                            &published))) {
-                        output.leader_value = published;
-                    }
-                } else if (SUCCEEDED(generation->synthesizer->completion_fence(
-                               output.leader_fence.ReleaseAndGetAddressOf()))) {
-                    output.leader_value = ticket.synthetic_fence_value != 0
-                        ? ticket.synthetic_fence_value
-                        : ticket.fence_value;
-                }
+                fetch_output_fence(*generation, ticket, output.leader_fence, output.leader_value);
             }
             if (release_at_handover) {
                 // Slot addresses stay valid for as long as the generation
@@ -18915,12 +18916,18 @@ void apply_live_frame_multiplier(
         bool ini_triple = state->adaptive_ini_triple;
         // The ini is rewritten by the tray; a read every quarter second is
         // cheap and nothing here is urgent.
+        // DCS Control (0140): both keys from one read of the section, and a
+        // read that finds no [ofxr] section (the file held by a scanner, being
+        // replaced, moved away) changes nothing: it is not a request for 2X
+        // with adaptive control off (as the live watcher, 0066).
+        xrfg::implicit_layer::OfxrSectionValues ini_values{};
         if (now >= state->triple_poll_at) {
             state->triple_poll_at = now + std::chrono::milliseconds(250);
-            ini_triple =
-                xrfg::implicit_layer::read_triple_frame_gen(current_layer_directory());
-            const bool ini_adaptive =
-                xrfg::implicit_layer::read_adaptive_frame_gen(current_layer_directory());
+            ini_values = xrfg::implicit_layer::read_ofxr_section(current_layer_directory());
+        }
+        if (ini_values.found) {
+            ini_triple = ini_values.triple_frame_gen;
+            const bool ini_adaptive = ini_values.adaptive_frame_gen;
             const std::uint32_t ini_target = ini_triple ? 3U : 2U;
             if (ini_adaptive != adaptive) {
                 adaptive = ini_adaptive;

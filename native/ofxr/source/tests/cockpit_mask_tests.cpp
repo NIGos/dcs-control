@@ -2480,6 +2480,33 @@ void test_live_ini_section() {
     require(section.fg_quality == (xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityMaskBand) &&
             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality,
         "live ini: the quality keys' bits");
+    // DCS Control (0140): the 2X/3X keys the session polls, as their readers; a
+    // file that cannot be read, an empty one or one without [ofxr] gives
+    // found=false, which the poll skips instead of taking 2X, adaptive off.
+    write("[ofxr]\ntriple_frame_gen=1\nadaptive_frame_gen=1\n");
+    section = xrfg::implicit_layer::read_ofxr_section(directory);
+    require(section.found && section.triple_frame_gen && section.adaptive_frame_gen &&
+            section.triple_frame_gen == xrfg::implicit_layer::read_triple_frame_gen(directory) &&
+            section.adaptive_frame_gen == xrfg::implicit_layer::read_adaptive_frame_gen(directory),
+        "live ini: triple and adaptive on, as the readers");
+    write("[ofxr]\ntriple_frame_gen=0\nenabled=1\n");
+    section = xrfg::implicit_layer::read_ofxr_section(directory);
+    require(section.found && !section.triple_frame_gen && !section.adaptive_frame_gen &&
+            !xrfg::implicit_layer::read_adaptive_frame_gen(directory),
+        "live ini: triple 0, adaptive missing is off");
+    write("");
+    require(!xrfg::implicit_layer::read_ofxr_section(directory).found, "live ini: an empty file gives nothing");
+    {
+        // Held without sharing, as a scanner or a replace can hold it: the
+        // per-key readers fall back to 0 here, the section read to nothing.
+        write("[ofxr]\ntriple_frame_gen=1\nadaptive_frame_gen=1\n");
+        const HANDLE held = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        require(held != INVALID_HANDLE_VALUE, "live ini: the file can be held");
+        const auto during = xrfg::implicit_layer::read_ofxr_section(directory);
+        CloseHandle(held);
+        require(!during.found && !during.triple_frame_gen && !during.adaptive_frame_gen,
+            "live ini: a file that cannot be opened gives nothing to take");
+    }
     // The parser alone: the first of a repeated key, quotes, '#' comments.
     static constexpr wchar_t buffer[] = L"nvidia_preset=fast\0nvidia_preset=slow\0# nvidia_input_scale=75\0"
                                         L"nvidia_input_scale=\"75\"\0backend='nvidia'\0=x\0novalue\0";
