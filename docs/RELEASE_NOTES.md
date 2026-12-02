@@ -6,7 +6,7 @@
 
 ## Added
 
-- **DLSS improvements** (DLSS page): one switch for cleaner DLSS when you move, mostly at dusk and at night. Its parts are in a fold below it and each works on its own. Canopy frame and aircraft trails and Light and afterburner trails are on by default. Works in flight, except DLSS auto exposure.
+- **DLSS improvements** (DLSS page): one switch for cleaner DLSS when you move, mostly at dusk and at night. Its parts are in a fold below it and each works on its own. The switch is off by default; turned on, it starts with Canopy frame and aircraft trails and Light and afterburner trails. Works in flight, except DLSS auto exposure.
   - **Canopy frame and aircraft trails**: no more trail of copies behind canopy frames and aircraft when you turn your head. About 0.3 ms per frame on an RTX 5090.
   - **Light and afterburner trails**: formation lights, navigation lights and afterburner flames move with their aircraft instead of staying behind as dots.
   - **Wing vapour trails** (off by default): wing vapour and LERX vortices move with the aircraft instead of smearing behind it.
@@ -26,6 +26,7 @@
   - The DLSS 5 diagnosis no longer says "Applied" when DLSS 5 stopped after repeated failures. For 0xBAD00005 it names the likely wrong file, and it shows the real version of the deployed file.
 - **Crash at VR start** when the headset runtime or another OpenXR layer reported eye tracking that could not start. Quad Views now uses fixed focus instead.
 - **Crash at start** when a DCS setting or the name of an OpenXR add-on contained a `%`.
+- **Custom IPD** stays when you turn Pupil shift or Depth boost off in flight.
 - **Frame generation 2X/3X** no longer switches by itself when `ofxr_bridge.ini` is briefly held by another program, such as a virus scanner.
 - **Engine module:**
   - When it cannot hook DCS, only the engine optimizations switch off. Pupil shift, Depth boost, colour, 3D audio and live changes keep working. An error inside the module switches it off for the flight instead of risking DCS.
