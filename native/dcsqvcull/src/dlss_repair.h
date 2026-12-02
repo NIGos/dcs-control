@@ -118,22 +118,20 @@ DREP_CONST_LIST(DREP_FLAG_CONST)
 #define DREP_LIT_RATIO 1.5
 constexpr float kLitRatio = static_cast<float>(DREP_LIT_RATIO);
 
-// The flat window's and the DLSS 5 transfer's variants (Params::flatMode, the shaders' gFlatMode; 0 = as flown on
-// 2026-12-01; the day-artifact sweep, test/dlss_day_harness.cpp):
-//   kGate        in the flat window past the short one, DLSS's output is kept where it lies within the 4x4 world texels'
-//                mean +- gGateK sigma (per channel, + 0.5 % of the mean): only a trail outside it is replaced;
-//   kChromaFlat  'flat' also needs every channel within 6 % of its mean (a background noisy in colour is not flat);
-//   kAccum       the current-frame sample comes from an accumulation of the world's colour (render resolution, carried
-//                with the world's motion like the age, restarted where uncovered, an average of up to gAccumN frames)
-//                instead of one frame: one frame's noise (dither, stochastic shading) is what DLSS had averaged away;
-//   kAccumFlat   the accumulation only in the flat window past the short one;
-//   kToneSmooth  the DLSS 5 transfer interpolated between the 3x3-tile fits of the 2x2 nearest tile centres (no 8 px
-//                blocks), the same window for all three channels.
+// The day artifact (pilot, 2026-12-01: a shimmering, iridescent band behind every occluder that uncovers something, up
+// to about a second, worst over a dark background by day). In the flat window the repair replaced DLSS's temporally
+// averaged output with one frame's sample, and with it that frame's noise (dither, stochastic shading), independent per
+// channel: the luminance-only flat test lets it through. fm::kAccChroma (the default since 2026-12-02): the replacement
+// keeps the current frame's luminance (sharp: a trail is a luminance error and is still removed) and takes its chroma
+// from an accumulation of the world's colour (render resolution, carried with the world's motion like the age, restarted
+// where uncovered, an average of up to gAccumN frames). Measured with real DLSS (test/dlss_day_harness.cpp, the sweep in
+// artifacts/research/fg-ghosting-2026-12-01-review/day-artifact): the band's chroma error at DLSS's own level, every dusk
+// trail case unchanged. 0: the replacement as flown on 2026-12-01. Params::flatMode carries the bits (gFlatMode);
+// kAccReset is After's own (no accumulation history this frame: it starts over from this frame's colour).
 namespace fm {
-enum : uint32_t { kGate = 1, kChromaFlat = 2, kAccum = 4, kAccumFlat = 8, kToneSmooth = 16, kAccReset = 32 /* set by After */, kNGate = 64, kNGateLong = 128, kAccChroma = 256, kNGateAlias = 512, kAccUnjit = 1024, kAccLumaFlat = 2048 };
-constexpr uint32_t kNeedAcc = kAccum | kAccumFlat | kNGate | kAccChroma;  // the variants that read the accumulation
+enum : uint32_t { kAccReset = 32, kAccChroma = 256 };
 }
-#define DREP_FM "#define FM_GATE 1u\n#define FM_CHROMA_FLAT 2u\n#define FM_ACCUM 4u\n#define FM_ACCUM_FLAT 8u\n#define FM_TONE_SMOOTH 16u\n#define FM_ACC_RESET 32u\n#define FM_NGATE 64u\n#define FM_NGATE_LONG 128u\n#define FM_ACC_CHROMA 256u\n#define FM_NGATE_ALIAS 512u\n#define FM_ACC_UNJIT 1024u\n#define FM_ACC_LUMA_FLAT 2048u\n#define NGATE_ALIAS ((gFlatMode & FM_NGATE_ALIAS) ? 1.0 : 0.0)\n"
+#define DREP_FM "#define FM_ACC_RESET 32u\n#define FM_ACC_CHROMA 256u\n"
 // The constant buffer of every repair shader (drep::Params, 128 bytes; reach / partThr / glassThr: [DLSS]
 // EdgeRepairInjectReach, EdgeRepairParticles, EdgeRepairGlass).
 #define DREP_CBUF                                                                                              \
@@ -142,7 +140,7 @@ constexpr uint32_t kNeedAcc = kAccum | kAccumFlat | kNGate | kAccChroma;  // the
   "  float2 gRatio; float2 gJitter; int2 gColorBase; int2 gOutBase; int2 gOutSize; float gStrength; uint gFlatFrames;\n" \
   "  int2 gDepthBase; float gZRatio; float gLightRatio;\n"                                                    \
   "  float gInjRatio; uint gReach; uint gPartThr; uint gGlassThr;\n"                                          \
-  "  uint gFlatMode; float gGateK; uint gAccumN; uint gPad0;\n"                                              \
+  "  uint gFlatMode; uint gAccumN; uint gPad0; uint gPad1;\n"                                                \
   "};\n" DREP_FLAGS DREP_CONSTS DREP_SCALES DREP_FM
 // Depth source: the view's depth copies (dz) hold the reversed Z (bigger = nearer) times 2^15 (dmask::kDepthScale), in
 // R16_FLOAT (half the bytes of R32). A texel is in front of the reference when it is nearer by the ratio (an
@@ -204,14 +202,10 @@ RWTexture2D<uint> gAge : register(u0);
 RWBuffer<uint> gCut : register(u1);         // this frame's count (cleared before the pass)
 RWTexture2D<float> gDz : register(u2);      // this frame's dz
 RWTexture2D<uint> gTiles : register(u3);    // the tiles' bits (one texel a group)
-Texture2D<float4> gAccPrev : register(t7);  // FM_ACCUM / FM_ACCUM_FLAT: the previous frame's accumulation
+Texture2D<float4> gAccPrev : register(t7);  // FM_ACC_CHROMA: the previous frame's accumulation of the world's colour
 RWTexture2D<float4> gAcc : register(u4);    // this frame's
 )" DREP_LIT R"(
 groupshared uint gsN, gsT;
-float CRW(float x) {  // Catmull-Rom weight
-  x = abs(x);
-  return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : (x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0);
-}
 bool In(int2 s) { return all(s >= int2(0, 0)) && all(s < gSize); }
 float ZNow(int2 s) { return DepthStored(gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0))); }
 // A lit emitter-mask texel, the test Repair() uses (brighter than 1.5x the ring of radius 3 around it).
@@ -272,40 +266,16 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     const uint a = uncovered ? 0u : min(AGE_OF(prev) + 1u, 255u);
     const uint e = LitEmitter(p) ? 0u : min(EMITTER_AGE_OF(prev) + 1u, 255u);
     gAge[p] = a | (e << 8);
-    if (gFlatMode & (FM_ACCUM | FM_ACCUM_FLAT | FM_NGATE | FM_ACC_CHROMA)) {
-      // The world's colour averaged over the frames since it was uncovered (up to gAccumN), carried like the age; restarted
-      // where uncovered or without history. Texel p's samples sit at its centre + the jitter: the average is centred.
-      float3 c = gColor.Load(int3(gColorBase + p, 0)).rgb;
-      if (gFlatMode & FM_ACC_UNJIT) {
-        // The colour at the texel's unjittered centre (Catmull-Rom over the world texels): averaging those keeps the
-        // texture sharp, where averaging the jittered samples is a one-texel box blur.
-        const float2 s = float2(p) - gJitter;
-        const int2 b = int2(floor(s));
-        const float2 f = s - float2(b);
-        float3 acc = 0.0;
-        float ws = 0.0;
-        [unroll] for (int j = -1; j <= 2; ++j)
-          [unroll] for (int i = -1; i <= 2; ++i) {
-            const int2 t = clamp(b + int2(i, j), int2(0, 0), gSize - 1);
-            if (FRONT_SCALED(ZNow(t), zc)) continue;
-            const float k = CRW(float(i) - f.x) * CRW(float(j) - f.y);
-            acc += k * gColor.Load(int3(gColorBase + t, 0)).rgb;
-            ws += k;
-          }
-        if (ws > 0.05) c = max(acc / ws, 0.0);
-      }
-      // .a: the frame-to-frame variance of the colour against the accumulation (mean of the channels), averaged alike:
-      // the per-frame noise FM_NGATE measures DLSS's difference against (0 where just restarted).
+    if (gFlatMode & FM_ACC_CHROMA) {
+      // The world's colour averaged over the frames since it was uncovered (up to gAccumN), carried like the age; started
+      // over where uncovered, newly covered or without history. Texel p's samples sit at its centre plus the jitter.
+      const float3 c = gColor.Load(int3(gColorBase + p, 0)).rgb;
       float3 h = c;
-      float var = 0.0;
       if (!uncovered && prev != 0xFFFFu && !(gFlatMode & FM_ACC_RESET)) {
         const float n = min(float(AGE_OF(prev)) + 2.0, float(max(gAccumN, 1u)));
-        const float4 hp = gAccPrev.Load(int3(qi, 0));
-        const float3 d = c - hp.rgb;
-        h = lerp(hp.rgb, c, 1.0 / n);
-        var = lerp(hp.a, dot(d, d) / 3.0, 1.0 / max(n - 1.0, 1.0));
+        h = lerp(gAccPrev.Load(int3(qi, 0)).rgb, c, 1.0 / n);
       }
-      gAcc[p] = float4(h, var);
+      gAcc[p] = float4(h, 1.0);
     }
     if (uncovered) InterlockedAdd(gsN, 1u);
     const uint t = (a < max(gFlatFrames, gFrames) ? TILE_AGE : 0u) | (e < EMITTER_WINDOW ? TILE_EMITTER : 0u);
@@ -453,10 +423,9 @@ Texture2D<float> gMask : register(t3);  // this frame's dz (FRONT_SCALED only)
 Texture2D<float> gLight : register(t4);  // flag 512: the exact emitter mask (emitters are left to DLSS and its injected motion)
 Buffer<uint> gCut : register(t5);        // the age pass's count of uncovered texels (this frame)
 Texture2D<uint> gTiles : register(t6);   // the age pass's tile bits (TILE_AGE, TILE_EMITTER)
-Texture2D<float4> gAccT : register(t8);  // FM_ACCUM / FM_ACCUM_FLAT: this frame's accumulation (render resolution)
+Texture2D<float4> gAccT : register(t8);  // FM_ACC_CHROMA: this frame's accumulation of the world's colour (render size)
 )" DREP_LIT R"(
 RWTexture2D<float4> gOut : register(u0);
-static float2 gTonePix;  // FM_TONE_SMOOTH: the pixel's position in its 8x8 group (set by main)
 #ifdef DREP_TONE
 // The tone pass's per-tile sums (DREP_TONE_TILE, t7); the group's colour transfers (ToneFit), shared by
 // its 64 pixels: [0] from the 3x3 tiles around its tile (24x24 output px), [1] from the 7x7 (56x56).
@@ -465,50 +434,6 @@ StructuredBuffer<ToneTile> gTone : register(t7);
 groupshared float gsTt[49 * 13];  // the 7x7 tiles' sums (row-major from -3,-3; zeros outside the view)
 groupshared float3 gsTa[2], gsTb[2], gsTm[2], gsTr[2];  // per window: a, b, the inputs' mean and reach (log2)
 groupshared uint gsTok[2], gsToneNeed;
-// FM_TONE_SMOOTH: the 3x3-tile windows centred on the group's tile and its 8 neighbours (index (dy + 1) * 3 + dx + 1).
-groupshared float3 gsSa[9], gsSb[9], gsSm[9], gsSr[9];
-groupshared uint gsSok[9];
-// Thread i < 9: the fit of the 3x3 window centred on neighbour tile i (inside the 7x7 sums).
-void ToneFitSmooth(uint i) {
-  if (i >= 9u) return;
-  const int cx = int(i % 3u) - 1, cy = int(i / 3u) - 1;
-  float n = 0.0;
-  float3 sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
-  for (int dy = -1; dy <= 1; ++dy)
-    for (int dx = -1; dx <= 1; ++dx) {
-      const uint o = uint((cy + dy + 3) * 7 + (cx + dx + 3)) * 13u;
-      n += gsTt[o];
-      sx += float3(gsTt[o + 1u], gsTt[o + 2u], gsTt[o + 3u]), sy += float3(gsTt[o + 4u], gsTt[o + 5u], gsTt[o + 6u]);
-      sxx += float3(gsTt[o + 7u], gsTt[o + 8u], gsTt[o + 9u]), sxy += float3(gsTt[o + 10u], gsTt[o + 11u], gsTt[o + 12u]);
-    }
-  gsSok[i] = n >= TONE_MIN ? 1u : 0u;
-  const float m = max(n, 1.0);
-  const float3 mx = sx / m, my = sy / m, vx = max(sxx / m - mx * mx, 0.0);
-  const float3 b = TONE_SLOPE(vx, sxy / m - mx * my);
-  gsSa[i] = my - b * mx, gsSb[i] = b, gsSm[i] = mx, gsSr[i] = 2.0 * sqrt(vx) + TONE_REACH;
-}
-// FM_TONE_SMOOTH: log2 out interpolated bilinearly between the fits of the 2x2 tile centres around the pixel (only those
-// that cover all three channels of the value; renormalised); none: the 7x7 fit if it covers them all; else not known.
-float3 ToneSmooth(float3 c, out bool ok) {
-  const float3 x = log2(max(c, 1e-5));
-  const float2 d = (gTonePix - 4.0) / 8.0;  // the tile centre at 4: -0.5..0.5
-  const int2 sg = int2(d.x < 0.0 ? -1 : 1, d.y < 0.0 ? -1 : 1);
-  const float2 wd = abs(d);
-  float3 y = 0.0;
-  float ws = 0.0;
-  [unroll] for (int k = 0; k < 4; ++k) {
-    const int2 o = int2((k & 1) ? sg.x : 0, (k & 2) ? sg.y : 0);
-    const uint i = uint((o.y + 1) * 3 + o.x + 1);
-    const float wk = ((k & 1) ? wd.x : 1.0 - wd.x) * ((k & 2) ? wd.y : 1.0 - wd.y);
-    if (gsSok[i] == 0u || any(abs(x - gsSm[i]) > gsSr[i])) continue;
-    y += wk * (gsSa[i] + gsSb[i] * x), ws += wk;
-  }
-  ok = true;
-  if (ws > 1e-3) return exp2(y / ws) * saturate(c * 1e5);
-  if (gsTok[1] != 0u && all(abs(x - gsTm[1]) <= gsTr[1])) return exp2(gsTa[1] + gsTb[1] * x) * saturate(c * 1e5);
-  ok = false;
-  return 0.0;
-}
 // Thread gi < 49 loads one of the 7x7 tiles around the group's.
 void ToneLoad(uint gi, int2 t) {
   if (gi >= 49u) return;
@@ -544,7 +469,6 @@ void ToneFit() {
 // The transfer of a colour (per channel: the 3x3 fit where it covers the value, else the 7x7's); ok false when neither
 // does (no transfer known: the caller leaves DLSS 5's pixel alone). Below 1e-5 linear to 0.
 float3 Tone(float3 c, out bool ok) {
-  if (gFlatMode & FM_TONE_SMOOTH) return ToneSmooth(c, ok);
   ok = true;
   float3 r = 0.0;
   [unroll] for (uint k = 0u; k < 3u; ++k) {
@@ -607,58 +531,21 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
   float w = gStrength * feather;  // its age curve below, once flatness is known
   float3 cur = 0.0;
   {
-    bool flat = false;
-    float3 flatMean = 0.0, flatSig = 0.0;  // the 4x4 world texels' mean colour and its spread (per channel)
-    {  // flat: the 4x4 world texels within 6 % of their mean luminance (FM_CHROMA_FLAT: every channel too)
-      float l1 = 0.0, l2 = 0.0, ln = 0.0;
-      float3 c1 = 0.0, c2 = 0.0;
-      [unroll] for (int fj = -1; fj <= 2; ++fj)
-        [unroll] for (int fi = -1; fi <= 2; ++fi) {
-          int2 t = clamp(b + int2(fi, fj), int2(0, 0), gSize - 1);
-          if (FG(t)) continue;
-          const float3 c = gColor.Load(int3(gColorBase + t, 0)).rgb;
-          float l = dot(c, float3(0.2126, 0.7152, 0.0722));
-          l1 += l; l2 += l * l; ln += 1.0; c1 += c; c2 += c * c;
-        }
-      if (ln >= 4.0) {
-        l1 /= ln;
-        flat = sqrt(max(l2 / ln - l1 * l1, 0.0)) <= 0.06 * l1 + 1e-5;
-        flatMean = max(c1 / ln, 0.0);
-        flatSig = sqrt(max(c2 / ln - flatMean * flatMean, 0.0));
-        if (gFlatMode & FM_CHROMA_FLAT) flat = flat && all(flatSig <= 0.06 * flatMean + 1e-5);
+    float3 acc = 0.0;
+    float wsum = 0.0;
+    [unroll] for (int j = -1; j <= 2; ++j)
+      [unroll] for (int i = -1; i <= 2; ++i) {
+        int2 t = clamp(b + int2(i, j), int2(0, 0), gSize - 1);
+        float k = CR(float(i) - f.x) * CR(float(j) - f.y);
+        if (FG(t)) continue;  // world texels only (an excluded texel's Inf / NaN never reaches acc)
+        acc += k * gColor.Load(int3(gColorBase + t, 0)).rgb;
+        wsum += k;
       }
-      // The ages' weights, bilinear between the render texels (all four are world: the ring above).
-      const float wa = lerp(lerp(AgeWeight(a4[0], flat), AgeWeight(a4[1], flat), f.x),
-                            lerp(AgeWeight(a4[2], flat), AgeWeight(a4[3], flat), f.x), f.y);
-      if (wa <= 0.0) return false;
-      w *= wa;
-    }
-    // The flat window past the short one (every footprint texel at least gFrames old).
-    const bool flatLong = flat && amin >= gFrames;
-    // The current frame's colour at the pixel: Catmull-Rom over the world texels, of DLSS's input (one frame) or, with
-    // FM_ACCUM (FM_ACCUM_FLAT: in the flat window past the short one), of the accumulation (its samples are centred:
-    // read at the unjittered position).
-    const bool useAcc = (gFlatMode & FM_ACCUM) || ((gFlatMode & FM_ACCUM_FLAT) && flatLong);
-    {
-      const float2 sa = useAcc ? p - 0.5 : s;
-      const int2 ba = int2(floor(sa));
-      const float2 fa = sa - float2(ba);
-      float3 acc = 0.0;
-      float wsum = 0.0;
-      [unroll] for (int j = -1; j <= 2; ++j)
-        [unroll] for (int i = -1; i <= 2; ++i) {
-          int2 t = clamp(ba + int2(i, j), int2(0, 0), gSize - 1);
-          float k = CR(float(i) - fa.x) * CR(float(j) - fa.y);
-          if (FG(t)) continue;  // world texels only (an excluded texel's Inf / NaN never reaches acc)
-          acc += k * (useAcc ? gAccT.Load(int3(t, 0)).rgb : gColor.Load(int3(gColorBase + t, 0)).rgb);
-          wsum += k;
-        }
-      if (wsum < 0.05) return false;  // no world texel near: leave DLSS's
-      cur = max(acc / wsum, 0.0);
-    }
+    if (wsum < 0.05) return false;  // no world texel near: leave DLSS's
+    cur = max(acc / wsum, 0.0);
     // FM_ACC_CHROMA: the current frame's luminance with the accumulation's chroma (bilinear over the world texels at the
-    // unjittered position). One frame's noise is mostly chroma (independent per channel; the luminance-only flat test
-    // lets it through): the band's iridescence. Luminance, where a trail shows, stays the current frame's, sharp.
+    // pixel's unjittered position): one frame's noise, mostly chroma, stays out; the luminance, where a trail shows, is
+    // the current frame's, sharp.
     if (gFlatMode & FM_ACC_CHROMA) {
       const float2 sa = p - 0.5;
       const int2 ba = int2(floor(sa));
@@ -667,92 +554,39 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
       float ws = 0.0;
       [unroll] for (int j = 0; j <= 1; ++j)
         [unroll] for (int i = 0; i <= 1; ++i) {
-          int2 t = clamp(ba + int2(i, j), int2(0, 0), gSize - 1);
-          float k = (i ? fa.x : 1.0 - fa.x) * (j ? fa.y : 1.0 - fa.y);
+          const int2 t = clamp(ba + int2(i, j), int2(0, 0), gSize - 1);
+          const float k = (i ? fa.x : 1.0 - fa.x) * (j ? fa.y : 1.0 - fa.y);
           if (FG(t)) continue;
           m += k * gAccT.Load(int3(t, 0)).rgb;
           ws += k;
         }
       const float lm = ws > 0.05 ? dot(m / ws, float3(0.2126, 0.7152, 0.0722)) : 0.0;
-      float lc = dot(cur, float3(0.2126, 0.7152, 0.0722));
-      // FM_ACC_LUMA_FLAT: in the flat window past the short one, where the accumulation itself is smooth (its 3x3 world
-      // texels within gGateK percent of their mean luminance: a background without texture, only noise), its luminance
-      // too: the frame's luminance noise goes as well; textured backgrounds (dusk terrain) keep the current frame's.
-      if ((gFlatMode & FM_ACC_LUMA_FLAT) && flatLong && lm > 1e-6) {
-        float a1 = 0.0, a2 = 0.0, an = 0.0;
-        const int2 cn = int2(floor(p));
-        [unroll] for (int y = -1; y <= 1; ++y)
-          [unroll] for (int x = -1; x <= 1; ++x) {
-            const int2 t = clamp(cn + int2(x, y), int2(0, 0), gSize - 1);
-            if (FG(t)) continue;
-            const float l = dot(gAccT.Load(int3(t, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
-            a1 += l, a2 += l * l, an += 1.0;
-          }
-        if (an >= 4.0) {
-          a1 /= an;
-          if (sqrt(max(a2 / an - a1 * a1, 0.0)) <= gGateK * 0.01 * a1 + 1e-6) lc = lm;
-        }
-      }
-      if (lm > 1e-6) cur = max(m / ws, 0.0) * (lc / lm);
+      if (lm > 1e-6) cur = max(m / ws, 0.0) * (dot(cur, float3(0.2126, 0.7152, 0.0722)) / lm);
     }
 #ifdef DREP_TONE
     bool toneOk;
     cur = Tone(cur, toneOk);  // the current frame as DLSS 5 would show it
     if (!toneOk) return false;  // no transfer known for this colour here: left as DLSS 5 made it
 #endif
-    // FM_GATE: in the flat window past the short one, DLSS's output is kept where it lies within the 4x4 world texels'
-    // mean +- gGateK sigma (+ 0.5 % of the mean): already the background there; only a trail outside it is replaced.
-    if ((gFlatMode & FM_GATE) && flatLong && !(gFlags & F_CLIP)) {
-      float3 m = flatMean, hi = flatMean + gGateK * flatSig + 0.005 * flatMean + 1e-5;
-#ifdef DREP_TONE
-      bool mOk, hOk;
-      m = Tone(m, mOk), hi = Tone(hi, hOk);
-      if (!mOk || !hOk) return false;
-#endif
-      const float3 rr = abs(old.rgb - m) / max(hi - m, 1e-6);
-      if (max(rr.x, max(rr.y, rr.z)) <= 1.0) return false;  // DLSS's output is the background: kept
-    }
-    // FM_NGATE: once the world here has a few frames of accumulation (age 2 on), DLSS's output is kept where it lies within
-    // gGateK times the per-frame noise (the accumulation's frame-to-frame spread, + 1 % of the value) of the accumulated
-    // background: there it differs from the background by no more than one frame's noise, and replacing it would bring
-    // that noise back. A trail (the occluder's colour) lies far outside on a quiet background, at dusk too, and is replaced
-    // as before (from the current frame, sharp).
-    if ((gFlatMode & FM_NGATE) && ((gFlatMode & FM_NGATE_LONG) ? flatLong : amin >= 2u) && !(gFlags & F_CLIP)) {
-      const float2 sa = p - 0.5;
-      const int2 ba = int2(floor(sa));
-      const float2 fa = sa - float2(ba);
-      float4 acc = 0.0;
-      float wsum = 0.0;
-      [unroll] for (int j = 0; j <= 1; ++j)
-        [unroll] for (int i = 0; i <= 1; ++i) {
-          int2 t = clamp(ba + int2(i, j), int2(0, 0), gSize - 1);
-          float k = (i ? fa.x : 1.0 - fa.x) * (j ? fa.y : 1.0 - fa.y);
+    {  // flat: the 4x4 world texels within 6 % of their mean luminance
+      float l1 = 0.0, l2 = 0.0, ln = 0.0;
+      [unroll] for (int fj = -1; fj <= 2; ++fj)
+        [unroll] for (int fi = -1; fi <= 2; ++fi) {
+          int2 t = clamp(b + int2(fi, fj), int2(0, 0), gSize - 1);
           if (FG(t)) continue;
-          acc += k * gAccT.Load(int3(t, 0));
-          wsum += k;
+          float l = dot(gColor.Load(int3(gColorBase + t, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+          l1 += l; l2 += l * l; ln += 1.0;
         }
-      if (wsum > 0.05) {
-        float3 m = max(acc.rgb / wsum, 0.0);
-        // The frame-to-frame spread holds the jitter's sampling of the texture too (aliasing, also the whole of it on a
-        // noise-free dusk background): its share, about the gradient squared over the jitter's range, is taken out, so
-        // only real per-frame noise keeps DLSS's output; a quiet background (dusk) is replaced as before.
-        const int2 cn = clamp(int2(floor(p)), int2(1, 1), gSize - 2);
-        float g2 = 0.0;
-        if (!FG(cn + int2(1, 0)) && !FG(cn - int2(1, 0)) && !FG(cn + int2(0, 1)) && !FG(cn - int2(0, 1))) {
-          const float3 gx = 0.5 * (gAccT.Load(int3(cn + int2(1, 0), 0)).rgb - gAccT.Load(int3(cn - int2(1, 0), 0)).rgb);
-          const float3 gy = 0.5 * (gAccT.Load(int3(cn + int2(0, 1), 0)).rgb - gAccT.Load(int3(cn - int2(0, 1), 0)).rgb);
-          g2 = (dot(gx, gx) + dot(gy, gy)) / 3.0;
-        }
-        const float noiseVar = max(acc.a / wsum - g2 * NGATE_ALIAS, 0.0);
-        float3 hi = m + gGateK * sqrt(noiseVar) + 0.01 * m + 1e-5;
-#ifdef DREP_TONE
-        bool mOk, hOk;
-        m = Tone(m, mOk), hi = Tone(hi, hOk);
-        if (!mOk || !hOk) return false;
-#endif
-        const float3 rr = abs(old.rgb - m) / max(hi - m, 1e-6);
-        if (max(rr.x, max(rr.y, rr.z)) <= 1.0) return false;  // within one frame's noise of the background: kept
+      bool flat = false;
+      if (ln >= 4.0) {
+        l1 /= ln;
+        flat = sqrt(max(l2 / ln - l1 * l1, 0.0)) <= 0.06 * l1 + 1e-5;
       }
+      // The ages' weights, bilinear between the render texels (all four are world: the ring above).
+      const float wa = lerp(lerp(AgeWeight(a4[0], flat), AgeWeight(a4[1], flat), f.x),
+                            lerp(AgeWeight(a4[2], flat), AgeWeight(a4[3], flat), f.x), f.y);
+      if (wa <= 0.0) return false;
+      w *= wa;
     }
     if (gFlags & F_CLIP) {
       // Clip mode: DLSS's output kept where it agrees with the current frame's world around the pixel (its
@@ -797,7 +631,6 @@ groupshared uint gsNeed;
 int2 ClampBase(uint2 i) { return int2(floor(InputPos(RenderPos(i)))); }
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
-  gTonePix = float2(float(gi % 8u), float(gi / 8u)) + 0.5;
   if (gi == 0) gsNeed = 0;
 #ifdef DREP_TONE
   if (gi == 0) gsToneNeed = 0;
@@ -836,10 +669,6 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
   if (gi == 0) {
     gsTok[0] = gsTok[1] = 0u;
     if (gsToneNeed) ToneFit();
-  }
-  if (gi < 9u) {
-    gsSok[gi] = 0u;
-    if (gsToneNeed && (gFlatMode & FM_TONE_SMOOTH)) ToneFitSmooth(gi);
   }
   GroupMemoryBarrierWithGroupSync();
 #endif
@@ -1059,10 +888,9 @@ struct Params {
   float injRatio;    // [DLSS] EdgeRepairInject / 100: the brightness fallback's ratio (110..2000 %; the exact mask: kLitRatio)
   uint32_t reach;  // [DLSS] EdgeRepairInjectReach scaled by the view (InjectReach: long | short << 16)
   uint32_t partThr, glassThr;  // [DLSS] EdgeRepairParticles, EdgeRepairGlass
-  uint32_t flatMode;  // FlatMode bits (fm::): how the flat window and the DLSS 5 transfer act (0: as flown 2026-12-01)
-  float gateK;        // fm::kGate: the gate's width in sigma
-  uint32_t accumN;    // fm::kAccum: the accumulation's longest average (frames)
-  uint32_t pad0;
+  uint32_t flatMode;  // fm:: bits (g_flatMode; kAccReset from After)
+  uint32_t accumN;    // fm::kAccChroma: the accumulation's longest average (frames, g_accumN)
+  uint32_t pad0, pad1;
 };
 static_assert(sizeof(Params) == 128, "drep::Params layout");
 
@@ -1098,7 +926,7 @@ struct ViewState {
   ID3D11Buffer* cut[2] = {};
   ID3D11ShaderResourceView* cutSrv[2] = {};
   ID3D11UnorderedAccessView* cutUav[2] = {};
-  // fm::kAccum / kAccumFlat: the world's accumulated colour (RGBA16F, render size), indexed like age.
+  // fm::kAccChroma: the accumulation of the world's colour (RGBA16F, render size, made on first need), indexed like age.
   ID3D11Texture2D* accT[2] = {};
   ID3D11ShaderResourceView* accSrv[2] = {};
   ID3D11UnorderedAccessView* accUav[2] = {};
@@ -1244,11 +1072,12 @@ inline bool InPlaceBlendOk(DXGI_FORMAT f, bool additionalFormats, UINT support2,
   return additionalFormats && (support2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
 }
 // The bytes the repair keeps per feature (VRAM estimate for the tests): two ages (R16_UINT), two depth copies (R16F),
-// the tiles (R8), the two cut counters, and the output copy when the blend cannot read in place.
-inline uint64_t RepairBytes(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH, uint32_t outBpp, bool inPlace) {
+// the tiles (R8), the two cut counters, the output copy when the blend cannot read in place, and (fm::kAccChroma, acc)
+// the two accumulations (RGBA16F).
+inline uint64_t RepairBytes(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH, uint32_t outBpp, bool inPlace, bool acc = false) {
   const uint64_t px = static_cast<uint64_t>(w) * h;
   return 2 * px * 2 + 2 * px * 2 + static_cast<uint64_t>(TileCount(w)) * TileCount(h) + 2 * 4 +
-         (inPlace ? 0 : static_cast<uint64_t>(outW) * outH * outBpp);
+         (inPlace ? 0 : static_cast<uint64_t>(outW) * outH * outBpp) + (acc ? 2 * px * 8 : 0);
 }
 
 // The passes' constant-buffer flags, pure (the tests check them without a GPU). After: the
@@ -1757,13 +1586,12 @@ inline bool EnsureView(ID3D11Device* dev, ViewState& v, uint32_t w, uint32_t h) 
   v.w = w, v.h = h;
   return true;
 }
-// Whether the blend reads this feature's output in place (render thread; asked once per device and output format).
-// The flat window's and the DLSS 5 transfer's variant (fm:: bits, gate width in sigma, accumulation length): the
-// day-artifact fix (2026-12-01). The worker or a test sets them; After reads them once per evaluation.
-inline std::atomic<uint32_t> g_flatMode{0};
-inline std::atomic<float> g_gateK{2.f};
+// The flat window's replacement (fm:: bits; the day-artifact fix, 2026-12-02: kAccChroma) and the accumulation's
+// longest average. The worker or a test sets them; After reads them once per evaluation.
+inline std::atomic<uint32_t> g_flatMode{fm::kAccChroma};
 inline std::atomic<uint32_t> g_accumN{8};
-// fm::kAccum / kAccumFlat: the slot's accumulation textures (RGBA16F, render size), made on first need; false: none.
+// fm::kAccChroma: the slot's accumulation textures (RGBA16F, render size), made on first need; false: none (the
+// replacement then stays as flown).
 inline bool EnsureAcc(ID3D11Device* dev, ViewState& v) {
   if (v.accT[0] && v.accT[1]) return true;
   D3D11_TEXTURE2D_DESC d{};
@@ -1778,6 +1606,7 @@ inline bool EnsureAcc(ID3D11Device* dev, ViewState& v) {
   v.accValid = false;
   return true;
 }
+// Whether the blend reads this feature's output in place (render thread; asked once per device and output format).
 inline bool g_testForceCopy = false;  // tests: the copy path on a device that reads in place
 inline int64_t g_testHistoryGap = 0;  // tests: the history's longest gap in QPC ticks (0: 100 ms; WARP at full size is slower)
 inline bool InPlaceFor(ID3D11Device* dev, ViewState& v, DXGI_FORMAT f) {
@@ -2089,7 +1918,7 @@ struct AfterPlan {
   bool inPlace = false;  // the blend reads DLSS's output in place (InPlaceFor), else from v->old
   bool dlss5 = false;    // DLSS 5 in this view's output (Dlss5Output)
   bool tone = false;     // DLSS 5 rebuilt in its tones (the tone pass and the toned blend are available)
-  uint32_t flatMode = 0;  // fm:: bits for this evaluation (g_flatMode, less kAccum / kAccumFlat without their textures)
+  uint32_t flatMode = 0;  // fm:: bits for this evaluation (g_flatMode; kAccChroma dropped without its textures)
   bool accFresh = false;  // the accumulation has no history this frame (just made, a gap or a reset)
 };
 
@@ -2261,6 +2090,7 @@ inline void DispatchAfter(ID3D11DeviceContext* c, ID3D11Device* dev, const After
   Timing* tm = BeginTiming(dev, c, true);
   ID3D11ShaderResourceView* none[9] = {};
   ID3D11UnorderedAccessView* noUav[5] = {};
+  const bool acc = (pl.flatMode & fm::kAccChroma) && v.accT[0];  // the accumulation (t7 / u4 of the age pass, t8 of the blend)
   const int cur = v.cur ^ 1, prv = v.cur;
   c->CSSetConstantBuffers(0, 1, &g_cb);
   // Pass 1: this frame's depth into dz[cur] (dz[prv] holds the previous frame's), the ages, the count of uncovered
@@ -2269,10 +2099,9 @@ inline void DispatchAfter(ID3D11DeviceContext* c, ID3D11Device* dev, const After
   {
     const UINT zero[4] = {};
     c->ClearUnorderedAccessViewUint(v.cutUav[cur], zero);
-    const bool accOn = (pl.flatMode & fm::kNeedAcc) != 0 && v.accT[0];
     ID3D11ShaderResourceView* s1[8] = {in.depthSrv, v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv], in.colorSrv,
-                                       accOn ? v.accSrv[prv] : nullptr};
-    ID3D11UnorderedAccessView* u1[5] = {v.ageUav[cur], v.cutUav[cur], v.dzUav[cur], v.tilesUav, accOn ? v.accUav[cur] : nullptr};
+                                       acc ? v.accSrv[prv] : nullptr};
+    ID3D11UnorderedAccessView* u1[5] = {v.ageUav[cur], v.cutUav[cur], v.dzUav[cur], v.tilesUav, acc ? v.accUav[cur] : nullptr};
     c->CSSetShader(g_ageCs, nullptr, 0);
     c->CSSetUnorderedAccessViews(0, 5, u1, nullptr);
     c->CSSetShaderResources(0, 8, s1);
@@ -2302,8 +2131,7 @@ inline void DispatchAfter(ID3D11DeviceContext* c, ID3D11Device* dev, const After
       c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
     }
     ID3D11ShaderResourceView* s2[9] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur],
-                                       v.tilesSrv, tone ? v.toneSrv : nullptr,
-                                       (pl.flatMode & fm::kNeedAcc) && v.accT[0] ? v.accSrv[cur] : nullptr};
+                                       v.tilesSrv, tone ? v.toneSrv : nullptr, acc ? v.accSrv[cur] : nullptr};
     c->CSSetShader(tone ? (inPlace ? g_blendToneInCs : g_blendToneCs) : (inPlace ? g_blendInCs : g_blendCs), nullptr, 0);
     c->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
     c->CSSetShaderResources(0, 9, s2);
@@ -2356,13 +2184,12 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
                                                 ::dmask::g_emOn.load(std::memory_order_relaxed));
     if (maskExpected)
       FindViewMasks(static_cast<const void*>(pl.in.colorR), pl.in.bx, pl.in.by, pl.in.w, pl.in.hh, &light, nullptr, nullptr);
-    // The flat window's variant (g_flatMode); the accumulation needs its textures, and starts over without history.
-    pl.flatMode = g_flatMode.load(std::memory_order_relaxed) & ~fm::kAccReset;
-    if ((pl.flatMode & fm::kNeedAcc) && !EnsureAcc(g_held.dev, v)) pl.flatMode &= ~fm::kNeedAcc;
+    // The flat window's replacement (g_flatMode); the accumulation needs its textures and starts over without history.
+    pl.flatMode = g_flatMode.load(std::memory_order_relaxed) & fm::kAccChroma;
+    if ((pl.flatMode & fm::kAccChroma) && !EnsureAcc(g_held.dev, v)) pl.flatMode &= ~fm::kAccChroma;
     pl.accFresh = !v.accValid || !histOk;
     Params prm = AfterParams(pl, tu, jx, jy, sx, sy, maskExpected);
     prm.flatMode = pl.flatMode | (pl.accFresh ? fm::kAccReset : 0u);
-    prm.gateK = g_gateK.load(std::memory_order_relaxed);
     prm.accumN = g_accumN.load(std::memory_order_relaxed);
     LogFirstView(pl, h, prm, jx, jy, sx, sy);
     D3D11_MAPPED_SUBRESOURCE m{};
@@ -2372,7 +2199,7 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
       DispatchAfter(c, g_held.dev, pl, light, histOk);
       v.cur ^= 1;            // dz[cur] is this frame's depth (the ages in age[cur] only when the blend ran: ageValid)
       v.ageValid = histOk;   // a gap or a reset: the ages start over as old (255) next frame
-      v.accValid = (pl.flatMode & fm::kNeedAcc) != 0;  // acc[cur] written this frame
+      v.accValid = (pl.flatMode & fm::kAccChroma) != 0;  // accT[cur] written this frame
       v.havePrev = true;
       v.lastQpc = now.QuadPart;
     }

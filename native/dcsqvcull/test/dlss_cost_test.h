@@ -33,6 +33,8 @@ void Pure() {
          inPlace / 1048576.0, copy / 1048576.0, r16Depth / 1048576.0, r32Depth / 1048576.0);
   Check(copy - inPlace == 2880ull * 2880 * 8 && inPlace == 4ull * 1920 * 1920 + r16Depth + 240ull * 240 + 8,
         "DLSS cost: the VRAM estimate (ages R16 x2, depth R16F x2, tiles, cut counters; the output copy only without the in-place read)");
+  Check(drep::RepairBytes(1920, 1920, 2880, 2880, 8, true, true) - inPlace == 2ull * 1920 * 1920 * 8,
+        "DLSS cost: the accumulation (fm::kAccChroma) adds two RGBA16F textures at render size");
   Check(::dmask::ReplayPassIndex(true, false) == ::dmask::kRpDecal && ::dmask::ReplayPassIndex(false, false) == ::dmask::kRpTransparent &&
             ::dmask::ReplayPassIndex(false, true) == ::dmask::kRpCockpit && ::dmask::ReplayPassIndex(true, true) == ::dmask::kRpCockpit,
         "DLSS cost: the replay timers' pass kinds (decal, transparent, cockpit)");

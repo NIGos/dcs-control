@@ -365,10 +365,13 @@ void ToneWarp() {
 
 void Run() {
   printf("-- DLSS lifecycle: idle release, DLSS 5 signal and colour transfer --\n");
+  const uint32_t flatMode = drep::g_flatMode.load();
+  drep::g_flatMode = 0;  // the replacement as flown (this test's golden hashes)
   IdleDecision();
   IdleTickFrees();
   Dlss5Signal();
   ToneWarp();
+  drep::g_flatMode = flatMode;
 }
 
 }  // namespace dlsslifetest

@@ -149,6 +149,7 @@ struct SavedGlobals {
   int pm = dmask::g_pmThr.load(), gl = dmask::g_glThr.load();
   dmask::ViewMasks lm0 = dmask::g_viewMasks[0];
   bool firstLogged = drep::g_firstLogged, badLogged = drep::g_badLogged;
+  uint32_t flatMode = drep::g_flatMode.load();
   ~SavedGlobals() {
     drep::ReleaseAll();
     drep::g_on = on, drep::g_injOn = injOn, drep::g_dead = dead, drep::g_injDead = injDead;
@@ -157,6 +158,7 @@ struct SavedGlobals {
     dmask::g_emOn = emOn, dmask::g_fxOn = fxOn;
     dmask::g_viewMasks[0] = lm0;
     drep::g_firstLogged = firstLogged, drep::g_badLogged = badLogged;
+    drep::g_flatMode = flatMode;
   }
 };
 
@@ -167,6 +169,7 @@ void RepairDefaults() {
   t.Set(::dkeys::kEdgeRepair, 1);
   drep::g_tuning.Store(t);
   dmask::g_masksOn = false, dmask::g_emOn = false;
+  drep::g_flatMode = 0;  // the replacement as flown: the scenes' golden hashes (fm::kAccChroma: AccChroma)
 }
 
 // A static frame: background, a box [bx0, bx1) x [by0, by1) moving by (vx, 0) a frame (its motion vector -vx), an
@@ -184,6 +187,78 @@ Frame Scene(int idx, float bx0, float by0, float bx1, float by1, float vx, float
         fr.Px(x, y, Bg(x, y), kBgZ, 0.f, 0.f);
     }
   return fr;
+}
+// 6. fm::kAccChroma (the day artifact, 2026-12-02): a flat background with per-frame noise in each channel (+-10 %), a
+// box moving over it. DLSS's output is black before the blend, so a repaired pixel's chroma is the replacement's own.
+// Run with the replacement as flown (flat mode 0) and with kAccChroma on the same frames: the repaired pixels'
+// luminance is the same (the current frame's), their chroma varies less (the accumulation's); on a grey background the
+// two outputs agree (grey noise: the same in all three channels). Returns the output of each frame from 4 on (RGBA,
+// output size).
+std::vector<std::vector<float>> ChromaRun(uint32_t mode, bool colour) {
+  static int handle;
+  Feature ft;
+  std::vector<std::vector<float>> outs;
+  if (!ft.Make(&handle)) return outs;
+  drep::g_flatMode = mode;
+  const float base[3] = {colour ? 0.30f : 0.2f, 0.2f, colour ? 0.10f : 0.2f};
+  for (int k = 0; k < 14; ++k) {
+    const float x0 = 6.3f + 3.f * k;
+    Frame fr;
+    fr.jx = Halton(k + 1, 2) - 0.5f, fr.jy = Halton(k + 1, 3) - 0.5f;
+    for (int y = 0; y < kH; ++y)
+      for (int x = 0; x < kW; ++x) {
+        if (Covers(x0, 20.25f, x0 + 16.f, 44.25f, x, y, fr.jx, fr.jy)) {
+          fr.Px(x, y, 0.6f, kObjZ, -3.f, 0.f);
+          continue;
+        }
+        fr.Px(x, y, 0.f, kBgZ, 0.f, 0.f);
+        for (int c = 0; c < 3; ++c) {
+          uint32_t h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u ^ static_cast<uint32_t>(k * 3 + (colour ? c : 0)) * 83492791u;
+          h ^= h >> 13, h *= 0x5bd1e995u, h ^= h >> 15;
+          fr.col[(y * kW + x) * 4 + c] = base[c] * (1.f + 0.2f * (static_cast<float>(h & 1023u) / 1023.f - 0.5f));
+        }
+      }
+    RunAfter(ft, fr);
+    if (k >= 4) outs.push_back(ReadTex<float>(ft.out, kOW, kOH, 4));
+  }
+  ft.Free();
+  drep::ReleaseAll();
+  return outs;
+}
+void AccChroma() {
+  g_gold = nullptr;
+  const uint32_t keep = drep::g_flatMode.load();
+  const auto a0 = ChromaRun(0, true), a1 = ChromaRun(drep::fm::kAccChroma, true);
+  const auto g0 = ChromaRun(0, false), g1 = ChromaRun(drep::fm::kAccChroma, false);
+  drep::g_flatMode = keep;
+  if (a0.empty() || a0.size() != a1.size() || g0.size() != g1.size()) {
+    Check(false, "DLSS bench: kAccChroma scene ran");
+    return;
+  }
+  auto luma = [](const float* p) { return 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]; };
+  double lumaDiff = 0.0, greyDiff = 0.0;
+  double s0 = 0, q0 = 0, s1 = 0, q1 = 0;
+  long n = 0, both = 0, only = 0;
+  for (size_t f = 0; f < a0.size(); ++f)
+    for (int i = 0; i < kOW * kOH; ++i) {
+      const float *p0 = &a0[f][i * 4], *p1 = &a1[f][i * 4];
+      const bool r0 = p0[0] + p0[1] + p0[2] > 0.f, r1 = p1[0] + p1[1] + p1[2] > 0.f;
+      if (r0 != r1) ++only;
+      if (r0 && r1) {
+        ++both;
+        lumaDiff = std::max(lumaDiff, static_cast<double>(std::fabs(luma(p0) - luma(p1)) / std::max(luma(p0), 1e-6f)));
+        const double c0 = p0[0] / (p0[0] + p0[1] + p0[2]), c1 = p1[0] / (p1[0] + p1[1] + p1[2]);
+        s0 += c0, q0 += c0 * c0, s1 += c1, q1 += c1 * c1, ++n;
+      }
+      for (int c = 0; c < 3; ++c) greyDiff = std::max(greyDiff, static_cast<double>(std::fabs(g0[f][i * 4 + c] - g1[f][i * 4 + c])));
+    }
+  const double sd0 = n ? std::sqrt(std::max(q0 / n - (s0 / n) * (s0 / n), 0.0)) : 0.0, sd1 = n ? std::sqrt(std::max(q1 / n - (s1 / n) * (s1 / n), 0.0)) : 0.0;
+  printf("  DLSS bench: kAccChroma: %ld repaired pixels in both runs (%ld in one only), luminance differs by %.2g at most, chroma spread "
+         "%.4f -> %.4f, grey background max difference %.2g\n", both, only, lumaDiff, sd0, sd1, greyDiff);
+  Check(both > 100 && only == 0, "DLSS bench: kAccChroma repairs the same pixels as the replacement as flown");
+  Check(lumaDiff < 1e-3, "DLSS bench: kAccChroma keeps the current frame's luminance");
+  Check(sd1 < 0.5 * sd0, "DLSS bench: kAccChroma halves the replaced pixels' chroma noise at least (one frame's noise, per channel)");
+  Check(greyDiff < 1e-4, "DLSS bench: kAccChroma on a grey background gives the replacement as flown");
 }
 int CountAge0(const std::vector<uint8_t>& age) {
   int n = 0;
@@ -1124,6 +1199,7 @@ void Run() {
     EmitterGate();
     g_gold = nullptr;
     dlssgold::Print("bench.");
+    AccChroma();
     InjectionPick();
     dlssgold::Print("parts.");
     RealFormats();
