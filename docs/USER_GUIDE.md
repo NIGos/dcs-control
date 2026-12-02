@@ -1,6 +1,6 @@
 # DCS Control — User Guide
 
-**Version 0.7.4-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developer documentation lives in the [README](../README.md#for-developers) and the other files in `docs/`. A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.7.2-preview/DcsControl-0.7.2-User-Manual.pdf)**.
+**Version 0.7.4-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developer documentation lives in the [README](../README.md#for-developers) and the other files in `docs/`. A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.7.4-preview/DcsControl-0.7.4-User-Manual.pdf)**.
 
 > **Early beta.** DCS Control has been flown mostly on one PC (Pimax Crystal Super, RTX 5090, DCS 2.9 Steam edition). Expect rough edges. Every file it changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
@@ -98,7 +98,7 @@ DCS Control makes DCS World faster and, on Pimax headsets, runs **DLSS 5 + frame
 | **Engine Optimizations** | A small module DCS loads by itself from Saved Games takes CPU work off DCS's render and model threads, with exactly the same image: about +50-60 % FPS at a busy airfield when DCS is CPU-bound. It also fixes a DCS terrain loop that wastes CPU. Once applied it stays on every time DCS starts, also from Steam or a desktop shortcut. |
 | **CPU Boost** | Gives DCS priority and its best CPU cores while it runs, and keeps background apps off those cores. Plus Free VRAM before flight. |
 
-Not on a Pimax or a Quest 3? Choose **Optimizations only** in the top bar: DCS runs exactly as you set it up and the app adds only these two (see [Optimizations only](#optimizations-only-any-other-headset-or-no-vr)).
+Not on a Pimax or a Quest 3? Choose **Optimizations only** in the top bar: DCS runs exactly as you set it up and the app adds only these, plus DLSS improvements (see [Optimizations only](#optimizations-only-any-other-headset-or-no-vr)).
 
 **For Pimax headsets (Pimax Play, or SteamVR with Sboys), and a Quest 3 through Virtual Desktop**
 
@@ -209,7 +209,8 @@ Keyboard: **Ctrl+K** finds a setting. **Ctrl+1** Overview, **Ctrl+2** Feature gu
 Another headset (Varjo, Reverb, Bigscreen, a Quest without Virtual Desktop…) or no headset at all? Pick **Optimizations only** next to Pimax, Sboys and Quest 3 VD in the top bar (also in Guided setup). DCS then runs exactly as you set it up, in VR or on the monitor, with your own VR settings, OpenXR runtime and layers (for example your own Quad Views or OpenXR Toolkit). The app adds only what is not VR:
 
 - **Engine Optimizations** (its own page, with the terrain prefetch fix) and **CPU Boost**;
-- **Free VRAM before flight**.
+- **Free VRAM before flight**;
+- **DLSS improvements** on the DLSS page, when DCS upscales with DLSS.
 
 Quad Views, DLSS 5 and frame generation are hidden, and so are the helpers made for the Pimax setup (small DCS window, lower monitor mode, desktop Tobii pause). The app does not touch DCS's VR, frame limit or vertical sync options and sets no OpenXR variable. Choosing Pimax, Sboys or Quest 3 VD again brings your VR features back as they were.
 
