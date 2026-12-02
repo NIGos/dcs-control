@@ -73,13 +73,7 @@ void TickEngineParts() {
     const uint32_t esMask = EarlyShadersMask(g_engineOff.load(), esCfg);
     eshd::Tick(esMask, g_benchRunningFlag.load() ? 0 : g_cfg.suiteEarlyShaderCensus, g_dir);
   }
-  // R122 per-view DLSS preset (opt-in, default 0: nothing installed). The kill switch makes its hook pass
-  // through; the features DCS creates at the next mission load get DCS's own hint again.
-  dlssv::Tick(dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()), dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()),
-              g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(), g_cfg.dlssInstrument,  // R130: + Instrument
-              g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals,  // R132: + ReleaseIdleSets
-              g_cfg.dlssForceAutoExposure,
-              g_cfg.dlss);  // fg-ghosting: + ForceAutoExposure and the [DLSS] repair / injection values
+  // (The DLSS parts are not engine parts: TickDlssParts below, outside this tick and the engine kill switch.)
   // R123 focus twin (opt-in, default 0: nothing installed). The kill switch / a benchmark / key 0 take it out.
   if (g_cfg.focusTwin || ftwin::g_state.load() == 1) {
     ftwin::g_shadowKey = g_cfg.suiteFocusTwinShadow;
@@ -95,6 +89,39 @@ void TickEngineParts() {
     ftwin::g_patchesKey = g_cfg.suiteFocusTwinPatches;
     ftwin::Tick(g_cfg.focusTwin, g_engineOff.load(), g_benchRunningFlag.load(), g_quadFrame.load());
   }
+}
+
+// The DLSS parts (dlss_views.h): the per-view presets (PeripheryPreset, FocusPreset, IgnoreDriverPreset), the edge
+// repair, the light / effect / glass motion and their masks, ForceAutoExposure, the idle-set release and Instrument.
+// They fix DCS's own DLSS through NGX's CreateFeature / EvaluateFeature and DLSS's inputs only (the masks come from
+// fixation_depth.h, which runs in PerceptionOnly too), so they are not engine optimizations: ticked in both modes and
+// outside the engine kill switch. Neither the Alt+Shift+F11 toggle / toggle_engine.flag, a suite's engine A/B, nor the
+// engine's session latch (the collect hook missing, e.g. after a DCS update: SetEngineOff(true) below) turns them off.
+// Their own kill input is g_dlssOff, toggled by toggle_dlss.flag next to the payload or the dev ini: the hooks pass
+// through and the repair's state is freed at once; the presets and auto exposure go back to DCS's from the next mission
+// load. Called by the worker before TickFixationDepth, which installs fixation depth for the masks this tick configures
+// (dmask::g_masksCfg).
+std::atomic<bool> g_dlssOff{false};
+void TickDlssParts() {
+  static ULONGLONG lastFlag = 0;
+  const ULONGLONG now = GetTickCount64();
+  if (now - lastFlag >= 1000) {
+    lastFlag = now;
+    for (const std::wstring& tf : {g_dir + L"toggle_dlss.flag",
+                                   g_devDir.empty() ? std::wstring() : g_devDir + L"toggle_dlss.flag"}) {
+      if (!tf.empty() && GetFileAttributesW(tf.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        DeleteFileW(tf.c_str());
+        const bool off = !g_dlssOff.load();
+        g_dlssOff = off;
+        Log("toggle_dlss.flag: DLSS parts %s", off ? "OFF (DCS's own DLSS)" : "ON");
+      }
+    }
+  }
+  dlssv::Tick(dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()), dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()),
+              g_cfg.dlssIgnoreDriverPreset, g_dlssOff.load(), g_cfg.dlssInstrument,  // R130: + Instrument
+              g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals,  // R132: + ReleaseIdleSets
+              g_cfg.dlssForceAutoExposure,
+              g_cfg.dlss);  // fg-ghosting: + ForceAutoExposure and the [DLSS] repair / injection values
 }
 
 DWORD WINAPI WorkerThread(void*);
@@ -220,8 +247,8 @@ DWORD WINAPI WorkerThread(void*) {
           "detection)");
     } else {
       // Without the collect hook the engine is latched off for the session (the kill switch, an ini engine key and
-      // the ticks keep it off); everything else the worker drives (depth boost, colour, 3D audio, DLSS views, the
-      // status word, the hotkeys) keeps running.
+      // the ticks keep it off); everything else the worker drives (depth boost, colour, 3D audio, the DLSS parts, the
+      // status word, the hotkeys) keeps running: TickDlssParts does not read g_engineOff.
       g_collectMissing = true;
       SetEngineOff(true);
       Log("engine: the collect hook is not installed; engine optimizations OFF for this session (the other features "
@@ -457,6 +484,7 @@ DWORD WINAPI WorkerThread(void*) {
           }
         }
       }
+      TickDlssParts();      // the DLSS parts (PerceptionOnly too; not under the engine kill switch): before the masks' install
       TickFixationDepth();  // installs / ticks the depth features (PerceptionOnly too)
       // Split filter: waits for dx11backend and the first draw; detaches after a verify mismatch.
       if (!po && !g_benchRunningFlag.load() &&

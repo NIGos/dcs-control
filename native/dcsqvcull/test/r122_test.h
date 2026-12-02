@@ -276,11 +276,21 @@ void Decisions() {
   d = Decision{};
   Decide(&p, 5, 11, false, 0, s, &d);
   Check(d.preset == 11 && AllHints(p, 11), "R122 decide: FocusPreset=K -> the focus gets K");
-  // Key 0: no-op.
+  // FocusPreset on its own (0.7.4): the focus gets it, the periphery keeps DCS's hint.
+  DcsFeature(p, 1176, 1164, 2028, 2004);
+  d = Decision{};
+  Decide(&p, 0, 11, false, 0, s, &d);
+  Check(d.cls == kFocus && d.preset == 11 && AllHints(p, 11) && !strcmp(d.why, "set"),
+        "R122 decide: FocusPreset=K alone (PeripheryPreset=0) -> the focus gets K");
   DcsFeature(p, 604, 596, 1040, 1028);
   d = Decision{};
   Decide(&p, 0, 11, false, 0, s, &d);
-  Check(d.preset == 0 && p.sets == 0 && AllHints(p, 3), "R122 decide: PeripheryPreset=0 -> no change (FocusPreset ignored)");
+  Check(d.cls == kPeriph && d.preset == 0 && p.sets == 0 && AllHints(p, 3) && !strcmp(d.why, "PeripheryPreset=0"),
+        "R122 decide: FocusPreset=K alone -> the periphery untouched (no Set)");
+  // Both keys 0: no-op.
+  d = Decision{};
+  Decide(&p, 0, 0, false, 0, s, &d);
+  Check(d.preset == 0 && p.sets == 0 && AllHints(p, 3), "R122 decide: PeripheryPreset=0 and FocusPreset=0 -> no change");
   // Kill switch.
   d = Decision{};
   Decide(&p, 5, 0, true, 0, s, &d);

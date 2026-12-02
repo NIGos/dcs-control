@@ -645,7 +645,7 @@ void LoadConfig(bool initial) {
       g_perceptionOnly = po;
       poChangeLogged = false;
       if (po)
-        Log("config: perception only ([General] PerceptionOnly=1): fixation depth, far depth export and the cockpit "
+        Log("config: perception only ([General] PerceptionOnly=1): fixation depth, far depth export, the DLSS parts and the cockpit "
             "ipd options only; no engine optimization, recorder, benchmark, suite, governor action or engine key; "
             "status word 0");
     } else if (po != g_perceptionOnly.load() && !poChangeLogged) {

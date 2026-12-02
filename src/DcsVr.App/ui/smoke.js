@@ -190,6 +190,13 @@ window.runWebSmoke = async function() {
       document.querySelector('#routeSwitch [data-route="Desktop"]').click();
       ui.navigate('framegen'); const vrPageOpened = !$('page-framegen').hidden; ui.navigate('overview');
       check('Optimizations only keeps the VR settings for later, hides their rows and pages and never opens them',!vrPageOpened && ui.profile.desktop === true && ui.profile.quadViews === before.quadViews && ui.profile.frameGen === before.frameGen && $('feature-quad').hidden && $('feature-dlss').hidden && $('feature-framegen').hidden && !$('feature-boost').hidden && $('nav-foveation').hidden && $('railGroup-foveation').hidden && $('nav-framegen').hidden && !$('nav-engine').hidden && ui.profile.name === 'Optimizations only' && ui.profile.id === 'desktop-optimizations');
+      // 0.7.4: DLSS improvements work on a monitor, with or without Engine Optimizations: the DLSS page stays with them alone.
+      { ui.navigate('dlss'); const dlssShown = !$('page-dlss').hidden && !$('nav-dlss').hidden;
+        const vrHidden = ['dlssMissing','dlssControls','dlssProcessing','foveatedDlssControls','stereoFocusControls','neuralAdvanced'].every(id => $(id).hidden);
+        const eo = ui.profile.engineOptimizations; edit('engineOptimizations',false);
+        const usable = !$('setting-dlssImprovements').hidden && !$('input-dlssImprovements').disabled, presetsHidden = $('setting-focusDlssPreset').hidden && $('setting-peripheryDlssPreset').hidden;
+        edit('engineOptimizations',eo); ui.navigate('overview');
+        check('Optimizations only keeps the DLSS page with DLSS improvements alone, usable without Engine Optimizations; the VR cards and the presets are hidden',dlssShown && vrHidden && usable && presetsHidden); }
       { const title = $('dashStatus').querySelector('.dash-main b').textContent, vrOn = ui.featureState(ui.profile);
         check('With Optimizations only the Overview title names only what runs on a monitor',(vrOn.quad || vrOn.framegen || vrOn.dlss) && title.includes(' · Optimizations only · ') && !/Quad Views|DLSS 5|Foveated|Frame generation/.test(title)); }
       { const found = query => { $('searchInput').value = query; $('searchInput').dispatchEvent(new Event('input')); return [...$('searchResults').querySelectorAll('b')].map(b => b.textContent); };

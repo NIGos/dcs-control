@@ -2269,7 +2269,8 @@ Test("Low-power frame pacing greyed out on another CPU can still be switched off
         {
             var cpu = row[0].ValueKind == System.Text.Json.JsonValueKind.Null ? (bool?)null : row[0].GetBoolean();
             bool on = row[1].GetBoolean(), eng = row[2].GetBoolean(), editable = row[3].GetBoolean();
-            Require(editable == (eng && (cpu != false || on)), $"cpu={cpu} on={on} engine={eng}: editable={editable}");
+            // 0.7.4: no longer tied to Engine Optimizations (the CPU optimizations run without them).
+            Require(editable == (cpu != false || on), $"cpu={cpu} on={on} engine={eng}: editable={editable}");
         }
     }
 });
@@ -2314,6 +2315,27 @@ Test("Experimental CPU options deploy independently, leave DCS files alone, and 
         "reapplying with the options off removes their files, so the next launch cannot use the stale options");
     originals.Apply(plan);
     Require(originals.RestoreOriginals().Complete && !File.Exists(ini.Path));
+    // 0.7.4: without Engine Optimizations too. The module is installed for them alone, in its Perception-only mode (its
+    // Lua hook loads cpu-opt\dcs_cpu_opt.dll in both modes); with every option off nothing of the module is installed, and
+    // Back to stock removes all of it.
+    {
+        var noEngine = new VrProfile { Desktop = true, EngineCpuOptInflate = true };
+        var moduleDir = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(options))!, "Scripts", "DcsQvCull");
+        var hook = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(options))!, "Scripts", "Hooks", "DcsQvCull.lua");
+        var alone = planner.Build(noEngine, inventory, Path.Combine(root, "cpu-opt/managed-noengine"));
+        var aloneIni = alone.Files.Single(f => f.Path == Path.Combine(cpuOptDir, "DcsCpuOpt.ini"));
+        var moduleIni = Encoding.Unicode.GetString(alone.Files.Single(f => f.Path == Path.Combine(moduleDir, "DcsQvCull.ini")).Content.AsSpan(2)).ReplaceLineEndings("\n");
+        Require(noEngine.UsesCpuOpt && noEngine.EngineModuleRequired && Encoding.UTF8.GetString(aloneIni.Content).Contains("ZlibInflateOpt=1\n")
+            && alone.Files.Any(f => f.Path == Path.Combine(cpuOptDir, "dcs_cpu_opt.dll")) && alone.Files.Any(f => f.Path == hook)
+            && alone.Files.Any(f => f.Path == Path.Combine(moduleDir, "DcsQvCull.dll")) && moduleIni.Contains("\nPerceptionOnly=1\n"),
+            "Engine Optimizations off: the CPU optimizations, the module (Perception-only) and its Lua hook are installed");
+        var noneOff = planner.Build(noEngine with { EngineCpuOptInflate = false }, inventory, Path.Combine(root, "cpu-opt/managed-noengine"));
+        Require(!noneOff.Files.Any(f => f.Path.StartsWith(moduleDir, StringComparison.OrdinalIgnoreCase) || f.Path == hook), "every option off and Engine Optimizations off: nothing of the module");
+        var stock = new OriginalsStore(Path.Combine(root, "cpu-opt/originals-noengine"));
+        stock.Apply(alone);
+        Require(File.Exists(aloneIni.Path) && File.Exists(hook) && stock.RestoreOriginals().Complete && !File.Exists(aloneIni.Path) && !File.Exists(hook)
+            && !File.Exists(Path.Combine(cpuOptDir, "dcs_cpu_opt.dll")), "Back to stock removes the module, its hook and the CPU optimizations installed without Engine Optimizations");
+    }
     Make("cpu-opt/saved/DCS/Scripts/Hooks/DcsCpuOpt.lua", "-- standalone mod");
     Throws<InvalidDataException>(() => planner.Build(profile, inventory, managed));
 });
@@ -2431,11 +2453,16 @@ Test("Pupil shift is deployed first in the layer chain with its ini, only for ey
     Require(ini.Contains("[PupilShift]\nEnabled=1") && ini.Contains("EyeRadiusMm=11") && ini.Contains("VirtualImageM=1.2") && ini.Contains("SimulateGaze=0"));
     var manifest = Encoding.UTF8.GetString(plan.Files.Single(f => f.Path.EndsWith("pupil-shift.json")).Content);
     Require(manifest.Contains("XR_APILAYER_DCSVR_pupil_shift") && manifest.Contains("XR_APILAYER_DCSVR_pupil_shift.dll"));
-    // Without a gaze (fixed focus or no Quad Views off the Pimax runtime, off) the layer is not installed and the profile says why.
+    // Without a gaze (fixed focus or no Quad Views on the Quest 3 VD route, off) the layer is not installed and the profile says why.
     Require(!planner.Build(on with { PupilShift = false }, inventory, Path.Combine(root, "pupil/managed-off")).Files.Any(f => f.Path.Contains("pupilshift")));
-    foreach (var off in new[] { on with { Gaze = GazeMode.Fixed, Runtime = RuntimeKind.SboysSteamVr }, on with { QuadViews = QuadProvider.None, Runtime = RuntimeKind.SboysSteamVr }, on with { Desktop = true } })
+    foreach (var off in new[] { on with { Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop }, on with { QuadViews = QuadProvider.None, Runtime = RuntimeKind.VirtualDesktop }, on with { Desktop = true } })
         Require(!off.UsesPupilShift && !off.UsesPerceptionLayer, "no gaze: no layer");
-    Require(ProfileValidation.Validate(on with { Gaze = GazeMode.Fixed, Runtime = RuntimeKind.SboysSteamVr }).Any(i => i.Code == "pupil-gaze" && i.Severity == IssueSeverity.Warning));
+    Require(ProfileValidation.Validate(on with { Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop }).Any(i => i.Code == "pupil-gaze" && i.Severity == IssueSeverity.Warning));
+    // 0.7.4: the Sboys route offers the standard OpenXR eye gaze too (XR_EXT_eye_gaze_interaction): the layer's own gaze.
+    foreach (var sboys in new[] { on with { QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.SboysSteamVr }, on with { QuadViews = QuadProvider.None, Runtime = RuntimeKind.SboysSteamVr } })
+        Require(sboys.UsesLayerOwnGaze && sboys.UsesPupilShift && sboys.UsesPerceptionLayer && !ProfileValidation.Validate(sboys).Any(i => i.Code == "pupil-gaze")
+            && ConfigurationWriters.PupilShift(sboys).ReplaceLineEndings("\n").Contains("QuadViewsFixedFocus=1") == (sboys.QuadViews != QuadProvider.None)
+            && (sboys with { GazeDof = true }).UsesGazeDof && (sboys with { PupilShift = false, GVision = true }).UsesGazePublish, "Sboys: Pupil shift, eye-focus blur and G vision's gaze from the layer's own gaze");
     // On the Pimax runtime the layer reads the OpenXR eye gaze itself: stereo, and a fixed Quad Views focus with
     // QuadViewsFixedFocus=1 (only then).
     foreach (var own in new[] { on with { Gaze = GazeMode.Fixed }, on with { QuadViews = QuadProvider.None } })
@@ -3422,7 +3449,7 @@ Test("Visual realism: all off writes the ini as before; each mode, the key and [
     var vr = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked };
     string Ini(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
     // Everything off (or unable to run): [Color] exactly as before Visual realism, no new section, and no value leaks in.
-    foreach (var off in new[] { new VrProfile(), vr with { EngineOptimizations = true }, vr with { DepthBoost = true }, vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.SboysSteamVr },
+    foreach (var off in new[] { new VrProfile(), vr with { EngineOptimizations = true }, vr with { DepthBoost = true }, vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop },
         vr with { Desktop = true, EngineOptimizations = true, ColorMode = ColorMode.Enhanced, GVision = true, ColorModeKey = "120:6" } })
     {
         var ini = Ini(off);
@@ -3434,7 +3461,7 @@ Test("Visual realism: all off writes the ini as before; each mode, the key and [
             GVisionMode = GVisionMode.Full, GVisionUseGaze = false
         }), "values of features that are off change nothing");
     }
-    Require(!new VrProfile().UsesEngineModule && !(vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.SboysSteamVr }).UsesEngineModule, "nothing installed while everything is off");
+    Require(!new VrProfile().UsesEngineModule && !(vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop }).UsesEngineModule, "nothing installed while everything is off");
     // A fixed focus on the Pimax runtime: the layer reads the OpenXR eye gaze, so eye-focus blur runs and publishes it.
     Require((vr with { GazeDof = true, Gaze = GazeMode.Fixed }).UsesGazeDof && ConfigurationWriters.PupilShift(vr with { GazeDof = true, Gaze = GazeMode.Fixed }).Contains("QuadViewsFixedFocus=1")
         && !ConfigurationWriters.PupilShift(vr with { GazeDof = true }).Contains("QuadViewsFixedFocus"), "eye-focus blur with the layer's own gaze under a fixed focus");
@@ -3490,12 +3517,12 @@ Test("Visual realism: the pupil shift layer publishes the gaze for eye-focus blu
     var vr = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked };
     string Pupil(VrProfile p) => ConfigurationWriters.PupilShift(p).ReplaceLineEndings("\n");
     // No gaze needed: the layer's file exactly as before, for every profile that deploys the layer.
-    foreach (var p in new[] { vr with { PupilShift = true }, vr with { DepthBoost = true }, vr with { DepthBoost = true, GVision = true, GVisionUseGaze = false }, vr with { PupilShift = true, GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.SboysSteamVr } })
+    foreach (var p in new[] { vr with { PupilShift = true }, vr with { DepthBoost = true }, vr with { DepthBoost = true, GVision = true, GVisionUseGaze = false }, vr with { PupilShift = true, GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop } })
         Require(!p.UsesGazePublish && !Pupil(p).Contains("PublishGaze") && Pupil(p) == Pupil(p with { GazeDof = false, GVision = false }), "no PublishGaze line while no gaze is needed");
     foreach (var p in new[] { vr with { GazeDof = true }, vr with { GVision = true }, vr with { DepthBoost = true, GazeDof = true }, vr with { PupilShift = true, GVision = true } })
         Require(p.UsesGazePublish && p.UsesPerceptionLayer && Pupil(p).Contains("SimulateGazeYDeg=0\n\n; The gaze for the engine module's eye-focus blur and G vision, also without Depth boost.\nPublishGaze=1\n\n; Depth boost"), "PublishGaze=1");
-    Require(!(vr with { GVision = true, GVisionUseGaze = false }).UsesPerceptionLayer && !(vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.SboysSteamVr }).UsesPerceptionLayer
-        && !(vr with { GVision = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.SboysSteamVr }).UsesGazePublish && !(vr with { GazeDof = true, Desktop = true }).UsesPerceptionLayer, "no layer when no gaze is needed or there is none");
+    Require(!(vr with { GVision = true, GVisionUseGaze = false }).UsesPerceptionLayer && !(vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop }).UsesPerceptionLayer
+        && !(vr with { GVision = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.VirtualDesktop }).UsesGazePublish && !(vr with { GazeDof = true, Desktop = true }).UsesPerceptionLayer, "no layer when no gaze is needed or there is none");
     Require(ConfigurationWriters.DcsQvCull(vr with { GazeDof = true }).ReplaceLineEndings("\n").Contains("[VrFx]\nGazeDof=1\n"), "GazeDof=1 without Depth boost");
     // Eye-focus blur alone: the engine module and the layer (Pupil shift and Depth boost off, PublishGaze on); DCS's
     // custom IPD stays DCS's, since the layer moves nothing.
@@ -3596,10 +3623,19 @@ Test("DLSS improvements: one switch, off by default; the recommended set (edge a
     var both = Module(qv with { DlssImprovements = true, DlssAutoExposure = true });
     Require(Sections(both) == 1 && both.Contains("\nPeripheryPreset=E\n") && both.Contains("\nForceAutoExposure=1") && both.Contains("\nEdgeRepair=1"), "beside the periphery preset: one section");
     Require(!Module(qv).Contains("EdgeRepair") && Sections(Module(qv)) == 1, "the preset alone: no part key");
+    // 0.7.4: no Engine Optimizations needed (the module's Perception-only mode runs them), and on a monitor too.
     var noEngine = engine with { EngineOptimizations = false, DlssImprovements = true, DlssAutoExposure = true };
-    Require(!noEngine.UsesDlssImprovements && !noEngine.UsesAnyDlssImprovement && !Module(noEngine).Contains("EdgeRepair") && !Module(noEngine).Contains("ForceAutoExposure"), "needs Engine Optimizations");
+    Require(noEngine.UsesDlssImprovements && noEngine.UsesAnyDlssImprovement && noEngine.EngineModuleRequired && noEngine.UsesEngineModule
+        && Module(noEngine).Contains("\nPerceptionOnly=1\n") && Module(noEngine).Contains("\nEdgeRepair=1") && Module(noEngine).Contains("\nForceAutoExposure=1"),
+        "without Engine Optimizations: the parts written, the module installed for them in its Perception-only mode");
     var monitor = engine with { Desktop = true, DlssImprovements = true };
-    Require(!monitor.UsesDlssImprovements && !monitor.UsesDlssEdgeRepair, "not on a monitor, where the DLSS page is hidden");
+    Require(monitor.UsesDlssImprovements && monitor.UsesDlssEdgeRepair && Module(monitor).Contains("\nEdgeRepair=1"), "on a monitor too");
+    var monitorOnly = new VrProfile { Desktop = true, DlssImprovements = true };
+    Require(monitorOnly.UsesAnyDlssImprovement && monitorOnly.EngineModuleRequired && monitorOnly.UsesEngineModule && Module(monitorOnly).Contains("\nPerceptionOnly=1\n")
+        && Module(monitorOnly).Contains("\nEdgeRepair=1") && Module(monitorOnly).Contains("\nEdgeRepairLightMotion=1"),
+        "a monitor without Engine Optimizations: the module is installed for DLSS improvements alone");
+    Require(!(monitorOnly with { DlssImprovements = false }).UsesEngineModule && !(monitorOnly with { DlssEdgeRepair = false, DlssLightMotion = false }).UsesEngineModule,
+        "nothing to run: no module for them (switch off, or on with every part off)");
     Require((engine with { DlssImprovements = true, FrameGen = FrameGeneration.Off }).UsesDlssEdgeRepair, "no frame generation needed (depth source)");
     var none = engine with { DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false };
     Require(none.UsesDlssImprovements && !none.UsesAnyDlssImprovement && Sections(Module(none)) == 0, "switch on, every part off: nothing written");
@@ -3713,8 +3749,8 @@ Test("Frame generation Fine-tune: kept in the profile, written 0 to OFXR for pil
     Require(AllOn(fine.ForPilots()) && AllOn(Load(fine)) && Written(fine, 1), "DLSS improvements off: the pilot's choices, written as chosen");
     Require(AllOn(Load(fine with { DlssImprovements = true, DlssEdgeRepair = false })) && Written(fine with { DlssImprovements = true, DlssEdgeRepair = false }, 1),
         "the switch on without Canopy frame and aircraft trails: kept and written");
-    Require(AllOn(Load(fine with { DlssImprovements = true, EngineOptimizations = false })) && Written(fine with { DlssImprovements = true, EngineOptimizations = false }, 1),
-        "the edge repair not running (no Engine Optimizations): kept and written");
+    Require((fine with { DlssImprovements = true, EngineOptimizations = false }).UsesDlssEdgeRepair && AllOn(Load(fine with { DlssImprovements = true, EngineOptimizations = false })) && Written(fine with { DlssImprovements = true, EngineOptimizations = false }, 0),
+        "the edge repair runs without Engine Optimizations too (0.7.4): kept, written 0");
     // Canopy frame and aircraft trails runs: the profile keeps every choice (also through a save and a load), OFXR gets 0.
     var loaded = Load(repair);
     Require(AllOn(repair.ForPilots()) && AllOn(loaded) && Written(repair, 0) && Written(loaded, 0), "Canopy frame and aircraft trails runs: kept, written 0");
@@ -3738,10 +3774,10 @@ Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it r
     // Off (the default), and set where it cannot run: the files exactly as without the setting.
     Require(new VrProfile().PeripheryDlssPreset == PeripheryDlssPreset.Off && JsonData.Deserialize<VrProfile>("{\"engineOptimizations\":true}")!.PeripheryDlssPreset == PeripheryDlssPreset.Off, "off by default, also for an older profile");
     var eyeQv = qv with { Gaze = GazeMode.EyeTracked };
-    foreach (var p in new[] { qv, eyeQv with { PupilShift = true }, eyeQv with { DepthBoost = true }, eyeQv with { GazeDof = true }, new VrProfile(), qv with { EngineDevMode = true }, qv with { FocusDlssPreset = 11 } })
+    foreach (var p in new[] { qv, eyeQv with { PupilShift = true }, eyeQv with { DepthBoost = true }, eyeQv with { GazeDof = true }, new VrProfile(), qv with { EngineDevMode = true } })
     {
         Require(!p.UsesPeripheryDlssPreset && !Module(p).Contains("[DLSS]") && !Module(p).Contains("IgnoreDriverPreset") && !Layer(p).Contains("DlssPreset") && !Layer(p).Contains("OpenXrEyeGaze"), "off: no new keys");
-        foreach (var set in new[] { p with { PeripheryDlssPreset = PeripheryDlssPreset.E, EngineOptimizations = false }, p with { PeripheryDlssPreset = PeripheryDlssPreset.K, QuadViews = QuadProvider.PimaxNative }, p with { PeripheryDlssPreset = PeripheryDlssPreset.M, Desktop = true } })
+        foreach (var set in new[] { p with { PeripheryDlssPreset = PeripheryDlssPreset.E, QuadViews = QuadProvider.None }, p with { PeripheryDlssPreset = PeripheryDlssPreset.K, QuadViews = QuadProvider.PimaxNative }, p with { PeripheryDlssPreset = PeripheryDlssPreset.M, Desktop = true } })
         {
             var plain = set with { PeripheryDlssPreset = PeripheryDlssPreset.Off };
             Require(!set.UsesPeripheryDlssPreset && Module(set) == Module(plain) && Layer(set) == Layer(plain) && set.UsesPerceptionLayer == plain.UsesPerceptionLayer && set.UsesEngineModule == plain.UsesEngineModule, "set but not running: byte-identical files, nothing more deployed");
@@ -3781,18 +3817,37 @@ Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it r
     Require(!offPlan.Files.Any(f => f.Path.Contains("pupilshift")) && !offPlan.LaunchEnvironment["XR_ENABLE_API_LAYERS"].Contains("pupil_shift"), "off: no layer");
     // Validation: what it needs, DCS's DLSS, and a value that is not a preset.
     bool Has(VrProfile p, string code, InventorySnapshot? inv = null) => ProfileValidation.Validate(p, inv).Any(i => i.Code == code);
-    Require(Has(on with { EngineOptimizations = false }, "periphery-preset-needs") && Has(on with { QuadViews = QuadProvider.PimaxNative }, "periphery-preset-needs") && !Has(on, "periphery-preset-needs") && !Has(on with { Desktop = true }, "periphery-preset-needs"), "needs Quad Views-Foveated and Engine Optimizations");
+    Require(!Has(on with { EngineOptimizations = false }, "periphery-preset-needs") && (on with { EngineOptimizations = false }).UsesPeripheryDlssPreset && Has(on with { QuadViews = QuadProvider.PimaxNative }, "periphery-preset-needs") && !Has(on, "periphery-preset-needs") && !Has(on with { Desktop = true }, "periphery-preset-needs"), "needs the bundled Quad Views, not Engine Optimizations");
+    {
+        // 0.7.4: without Engine Optimizations the module runs it in its Perception-only mode: the same [DLSS] block.
+        var noEngine = on with { EngineOptimizations = false };
+        Require(noEngine.EngineModuleRequired && noEngine.UsesPerceptionLayer && Module(noEngine).Contains("\nPerceptionOnly=1\n") && Module(noEngine).Contains(Block("E", "M")) && Layer(noEngine).Contains(layerBlock),
+            "without Engine Optimizations: the module (Perception-only) and the layer, with the same keys");
+        // The Focus DLSS preset on its own (no Periphery preset): [DLSS] PeripheryPreset=0, the focus letter, the layer's
+        // [DlssPreset]; not while Cheeky upscales the focus (its CenterPreset), not on a monitor or with Pimax native.
+        var focusOnly = qv with { EngineOptimizations = false, FocusDlssPreset = 11 };
+        const string focusIntro = "\n\n; Focus DLSS preset (applies at the next mission load): its own preset inside the Quad Views focus, the periphery\n; keeps DCS's. The pupil shift layer hides the driver profile's forced preset from DLSS (read-only).\n[DLSS]\n";
+        const string focusLayer = "\n\n; Focus DLSS preset: the NVIDIA driver profile's forced DLSS preset is hidden from DLSS inside DCS only, so the\n; engine module's per-view presets apply (read-only: nothing in the NVIDIA settings changes). Needs a DCS restart.\n[DlssPreset]\nIgnoreDriverPreset=1";
+        Require(focusOnly.UsesFocusDlssPreset && focusOnly.UsesDlssViewPresets && !focusOnly.UsesPeripheryDlssPreset && focusOnly.UsesPerceptionLayer && focusOnly.EngineModuleRequired
+            && Module(focusOnly).Contains(focusIntro + "PeripheryPreset=0\nFocusPreset=K\nIgnoreDriverPreset=1") && Layer(focusOnly).Contains(focusLayer)
+            && Layer(focusOnly).Contains("\n\n; The layer runs only for the Focus DLSS preset: no eye gaze.\nOpenXrEyeGaze=0"), "the Focus DLSS preset alone: its own [DLSS] block and the layer's key");
+        foreach (var notHere in new[] { focusOnly with { Desktop = true }, focusOnly with { QuadViews = QuadProvider.PimaxNative }, focusOnly with { QuadViews = QuadProvider.None }, focusOnly with { NeuralRendering = true, QuadFocusAdapter = true }, focusOnly with { FocusDlssPreset = 0 } })
+            Require(!notHere.UsesFocusDlssPreset && !Module(notHere).Contains("FocusPreset=") && !Layer(notHere).Contains("DlssPreset"), "the Focus DLSS preset through the module: not here");
+        Require(ProfileValidation.Validate(focusOnly, With("\"TAA\"")).Single(i => i.Code == "periphery-preset-dlss").Message.StartsWith("Focus DLSS preset only works when DCS upscales with DLSS.", StringComparison.Ordinal)
+            && !Has(focusOnly, "periphery-preset-dlss", With("\"DLSS\"")), "the Focus DLSS preset alone: warned when DCS does not upscale with DLSS");
+    }
     Require(ProfileValidation.Validate(on with { PeripheryDlssPreset = (PeripheryDlssPreset)9 }).Any(i => i.Code == "periphery-preset" && i.Severity == IssueSeverity.Error) && !(on with { PeripheryDlssPreset = (PeripheryDlssPreset)9 }).UsesPeripheryDlssPreset, "not a preset: refused");
     InventorySnapshot With(string? upscaling) => inventory with { DcsSettings = upscaling is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["graphics.Upscaling"] = upscaling } };
     Require(Has(on, "periphery-preset-dlss", With("\"TAA\"")) && !Has(on, "periphery-preset-dlss", With("\"DLSS\"")) && !Has(on, "periphery-preset-dlss", With(null)), "warned only when DCS's Upscaling is known not to be DLSS");
     // DLSS improvements: one check for the switch (the same DLSS warning, and Engine Optimizations needed), none per part.
     var fixes = on with { PeripheryDlssPreset = PeripheryDlssPreset.Off, DlssImprovements = true };
     Require(Has(fixes, "dlss-improvements-dlss", With("\"TAA\"")) && !Has(fixes, "dlss-improvements-dlss", With("\"DLSS\"")) && !Has(fixes, "dlss-improvements-dlss", With(null))
-        && !Has(fixes with { EngineOptimizations = false }, "dlss-improvements-dlss", With("\"TAA\"")), "DLSS improvements: warned only when DCS's Upscaling is known not to be DLSS");
+        && Has(fixes with { EngineOptimizations = false }, "dlss-improvements-dlss", With("\"TAA\"")) && Has(fixes with { EngineOptimizations = false, Desktop = true }, "dlss-improvements-dlss", With("\"TAA\"")),
+        "DLSS improvements: warned only when DCS's Upscaling is known not to be DLSS (with or without Engine Optimizations, in VR or on a monitor)");
     var vapourOnly = fixes with { DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairGlass = false, DlssEdgeRepairEffects = true };
-    Require(Has(fixes with { EngineOptimizations = false }, "dlss-improvements-needs") && !Has(fixes, "dlss-improvements-needs") && !Has(fixes with { EngineOptimizations = false, Desktop = true }, "dlss-improvements-needs")
-        && !Has(fixes with { DlssImprovements = false, EngineOptimizations = false }, "dlss-improvements-needs") && Has(vapourOnly, "dlss-improvements-dlss", With("\"TAA\""))
-        && !ProfileValidation.Validate(vapourOnly).Any(i => i.Code.StartsWith("dlss-improvements") || i.Code is "edge-trails-needs" or "dlss-auto-exposure-needs"), "DLSS improvements need Engine Optimizations; no part needs another");
+    Require(new[] { fixes, fixes with { EngineOptimizations = false }, fixes with { EngineOptimizations = false, Desktop = true }, vapourOnly with { EngineOptimizations = false } }.All(x => x.UsesDlssImprovements
+            && !ProfileValidation.Validate(x).Any(i => i.Code.StartsWith("dlss-improvements") || i.Code is "edge-trails-needs" or "dlss-auto-exposure-needs"))
+        && Has(vapourOnly, "dlss-improvements-dlss", With("\"TAA\"")), "DLSS improvements need neither Engine Optimizations nor VR (no 'needs' check any more); no part needs another");
     // The Checks note through the seam: a forced preset, DLSS in use, VR.
     var previous = NvidiaSettings.DlssPresetForDcs;
     try
@@ -3837,8 +3892,8 @@ Test("Visual realism: an older profile loads unchanged, the settings round-trip,
     Require(Refused(vr with { GazeDofPupilMm = 1 }, "visual-gazeDofPupilMm") && Refused(vr with { GazeDofPupilMm = 9 }, "visual-gazeDofPupilMm")
         && !Refused(vr with { GazeDofPupilMm = 0 }, "visual-gazeDofPupilMm") && !Refused(vr with { GazeDofPupilMm = 6.5 }, "visual-gazeDofPupilMm"), "pupil 0 (automatic) or 2-8 mm");
     // Gaze DoF without Depth boost's gaze: said, not refused.
-    Require(ProfileValidation.Validate(vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.SboysSteamVr }).Any(i => i.Code == "visual-gaze" && i.Severity == IssueSeverity.Warning)
-        && ProfileValidation.Validate(vr with { GazeDof = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.SboysSteamVr }).Any(i => i.Code == "visual-gaze")
+    Require(ProfileValidation.Validate(vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop }).Any(i => i.Code == "visual-gaze" && i.Severity == IssueSeverity.Warning)
+        && ProfileValidation.Validate(vr with { GazeDof = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.VirtualDesktop }).Any(i => i.Code == "visual-gaze")
         && !ProfileValidation.Validate(vr with { GazeDof = true, Gaze = GazeMode.Fixed }).Any(i => i.Code == "visual-gaze")
         && !ProfileValidation.Validate(vr with { GazeDof = true }).Any(i => i.Code == "visual-gaze"), "Gaze DoF needs an eye-tracked focus, not Depth boost");
     // The color mode key: a key of its own, never the engine module's.
@@ -5167,14 +5222,15 @@ Test("Other limiters and motion smoothing stay manual checks", () =>
     // A flight starts with a shorter hitch when the private images are named once during the loading screen and the
     // runtime swapchains are kept through the load (measured 2026-11-16: 105 ms against 483-528).
     Require(fovOfxr.Contains("\nwarm_private_images=1\n") && fovOfxr.Contains("\nlazy_runtime_reclaim_ms=60000\n") && ConfigurationWriters.Ofxr(fov with { FrameGenFoveated = false }).Contains("\nwarm_private_images=0\n") && ConfigurationWriters.Ofxr(fov with { FrameGenFoveated = false }).Contains("\nlazy_runtime_reclaim_ms=5000\n"), "the start-up keys go with foveated frame generation only");
-    foreach (var no in new[] { fov with { FrameGenFoveated = false }, fov with { FrameGen = FrameGeneration.FidelityFx }, fov with { FrameGen = FrameGeneration.Off }, fov with { QuadViews = QuadProvider.PimaxNative }, fov with { QuadViews = QuadProvider.None }, fov with { Runtime = RuntimeKind.SboysSteamVr }, fov with { QuadViewsLayerDirectory = @"C:\other" }, fov with { Desktop = true } })
+    foreach (var no in new[] { fov with { FrameGenFoveated = false }, fov with { FrameGen = FrameGeneration.FidelityFx }, fov with { FrameGen = FrameGeneration.Off }, fov with { QuadViews = QuadProvider.PimaxNative }, fov with { QuadViews = QuadProvider.None }, fov with { QuadViewsLayerDirectory = @"C:\other" }, fov with { Desktop = true } })
         Require(!no.UsesFoveatedFrameGen && ConfigurationWriters.QuadViews(no).Contains("dcsvr_two_layers=0") && ConfigurationWriters.Ofxr(no).Contains("\nfoveated_layers=0\n") && ConfigurationWriters.Ofxr(no).Contains("\nfoveated_uncovered_fill=0\n"), "never one half without the other");
     // On where it cannot run: the profile says so (the switch stays on, so it can be turned off); not while frame generation is off.
     bool FovNeeds(VrProfile p) => ProfileValidation.Validate(p).Any(i => i.Code == "foveated-fg-needs" && i.Severity == IssueSeverity.Warning);
     Require(!FovNeeds(fov) && !FovNeeds(fov with { FrameGenFoveated = false, FrameGen = FrameGeneration.FidelityFx }) && !FovNeeds(fov with { FrameGen = FrameGeneration.Off }) && !FovNeeds(fov with { Desktop = true }), "no warning while it runs, is off, or frame generation is off");
-    foreach (var idle in new[] { fov with { FrameGen = FrameGeneration.FidelityFx }, fov with { QuadViews = QuadProvider.PimaxNative }, fov with { QuadViews = QuadProvider.None }, fov with { Runtime = RuntimeKind.SboysSteamVr }, fov with { QuadViewsLayerDirectory = @"C:\other" } })
+    foreach (var idle in new[] { fov with { FrameGen = FrameGeneration.FidelityFx }, fov with { QuadViews = QuadProvider.PimaxNative }, fov with { QuadViews = QuadProvider.None }, fov with { QuadViewsLayerDirectory = @"C:\other" } })
         Require(FovNeeds(idle) && !idle.UsesFoveatedFrameGen, "on but not running: warned");
     { var vd = HeadsetRoute.WithQuest3Focus(fov with { Runtime = RuntimeKind.VirtualDesktop }); Require(vd.UsesFoveatedFrameGen && !FovNeeds(vd), "Quest 3 VD runs it too"); }
+    { var sboys = fov with { Runtime = RuntimeKind.SboysSteamVr }; Require(sboys.UsesFoveatedFrameGen && !FovNeeds(sboys) && ConfigurationWriters.QuadViews(sboys).Contains("dcsvr_two_layers=2") && ConfigurationWriters.Ofxr(sboys).Contains("\nfoveated_layers=1\n"), "the Sboys route runs it too (0.7.4)"); }
     // Pimax native Quad Views with frame generation and the buffer off: said once, as a warning (GitHub #23).
     var native = new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.PimaxNative, FrameGenDeepPipeline = false };
     Require(FramePacing.Checks(native, new()).Single(c => c.Id == "native-quad-buffer").State == CheckState.Warning, "native Quad Views without the buffer is warned about");
@@ -8675,6 +8731,17 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
         // 3D headphone audio: the layer for the head pose in VR only, with Follow the head on; on a monitor too.
         new() { BinauralAudio = true }, new() { BinauralAudio = true, Desktop = true }, new() { BinauralAudio = true, BinauralLateHeadTracking = false }, new() { BinauralLateHeadTracking = true },
         eye with { BinauralAudio = true, PupilShift = true }, new() { BinauralAudio = true, Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.None },
+        // 0.7.4: DLSS improvements and the presets without Engine Optimizations and on a monitor, the Focus DLSS preset on its
+        // own (not while Cheeky upscales the focus), the CPU optimizations alone, the layer's own gaze and foveated frame
+        // generation on the Sboys route.
+        new() { DlssImprovements = true }, new() { DlssImprovements = true, Desktop = true }, new() { DlssImprovements = true, Desktop = true, DlssEdgeRepair = false, DlssLightMotion = false },
+        new() { QuadViews = QuadProvider.QuadViewsFoveated, PeripheryDlssPreset = PeripheryDlssPreset.E }, new() { QuadViews = QuadProvider.QuadViewsFoveated, FocusDlssPreset = 11 },
+        new() { QuadViews = QuadProvider.QuadViewsFoveated, FocusDlssPreset = 13, Desktop = true }, new() { QuadViews = QuadProvider.PimaxNative, FocusDlssPreset = 12 },
+        new() { QuadViews = QuadProvider.QuadViewsFoveated, FocusDlssPreset = 11, NeuralRendering = true, QuadFocusAdapter = true }, new() { QuadViews = QuadProvider.None, FocusDlssPreset = 5, FoveatedDlss = true },
+        new() { EngineCpuOptInflate = true }, new() { EngineCpuOptSoundCull = true }, new() { EngineCpuOptSoundCull = true, BinauralAudio = true }, new() { EngineCpuOptLowPowerPacer = true, Desktop = true },
+        new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.None, PupilShift = true }, new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, GazeDof = true },
+        new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true },
+        new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.None, PupilShift = true },
     ];
     var dir = PathPolicy.UnderRoot(root, "uses-rules"); Directory.CreateDirectory(dir);
     var profiles = Path.Combine(dir, "profiles.json"); File.WriteAllText(profiles, "[" + string.Join(",", table.Select(p => JsonData.ProfileNode(p).ToJsonString())) + "]"); // as the bridge sends them (every key)
@@ -8696,7 +8763,8 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             nativeAllowed:Boolean(nativeAllowed(p)), depthMax:depthMax(p), usesAdaptiveCadence:usesAdaptiveCadence(p), capDivider:capDivider(p), resolvedFoveatedDlss:Boolean(r.foveatedDlss), resolvedQuadViews:r.quadViews, resolvedQuadFocusAdapter:r.quadFocusAdapter,
             usesFoveatedFg:usesFoveatedFg(p), usesHudSymbology:usesHudSymbology(p), usesHeadsetPanel:usesHeadsetPanel(p), usesPeripheryStability:usesPeripheryStability(p), usesFarDepth:usesFarDepth(p), usesRecordersEmulatedLists:usesRecordersEmulatedLists(p),
             usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p),
-            usesDlssImprovements:usesDlssImprovements(p), usesAnyDlssImprovement:usesAnyDlssImprovement(p), usesFrameGenFineTune:usesFrameGenFineTune(p), dlssParts:Object.fromEntries(DLSS_PARTS.map(k => [k, usesDlssPart(p, k)]))};
+            usesDlssImprovements:usesDlssImprovements(p), usesAnyDlssImprovement:usesAnyDlssImprovement(p), usesFrameGenFineTune:usesFrameGenFineTune(p), dlssParts:Object.fromEntries(DLSS_PARTS.map(k => [k, usesDlssPart(p, k)])),
+            usesQuadFocus:usesQuadFocus(p), usesFocusDlssPreset:usesFocusDlssPreset(p), usesDlssViewPresets:Boolean(usesDlssViewPresets(p)), usesCpuOpt:usesCpuOpt(p)};
         })`, {profiles, window});
         // The slider values of Pimax Play, 1 to 100, through each conversion.
         const pimax = vm.runInNewContext(regions.join('\n') + `
@@ -8748,6 +8816,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             ["usesFoveatedFg"] = p.UsesFoveatedFrameGen, ["usesHudSymbology"] = p.UsesHudSymbology, ["usesHeadsetPanel"] = p.UsesHeadsetPanel, ["usesPeripheryStability"] = p.UsesPeripheryStability, ["usesFarDepth"] = p.UsesFarDepth,
             ["usesRecordersEmulatedLists"] = p.UsesRecordersEmulatedLists, ["usesBinauralAudio"] = p.UsesBinauralAudio, ["usesHeadPosePublish"] = p.UsesHeadPosePublish,
             ["usesDlssImprovements"] = p.UsesDlssImprovements, ["usesAnyDlssImprovement"] = p.UsesAnyDlssImprovement, ["usesFrameGenFineTune"] = p.UsesFrameGenFineTune,
+            ["usesQuadFocus"] = p.UsesQuadFocus, ["usesFocusDlssPreset"] = p.UsesFocusDlssPreset, ["usesDlssViewPresets"] = p.UsesDlssViewPresets, ["usesCpuOpt"] = p.UsesCpuOpt,
         };
         // Each part of DLSS improvements (the page's usesDlssPart over DlssParts.All) against its VrProfile.Uses* property.
         var partUses = new Dictionary<string, bool> { ["dlssEdgeRepair"] = p.UsesDlssEdgeRepair, ["dlssLightMotion"] = p.UsesDlssLightMotion,
@@ -9021,6 +9090,25 @@ Test("DLSS card Live: the four settings are live with a payload that reads them;
     var old = journal with { Entries = [.. journal.Entries.Select(e => Path.GetFileName(e.Path) == "DcsQvCullPayload.dll" ? e with { Path = oldPayload } : e)] };
     var oldFields = LiveSettings.AvailableFields(monitor, old);
     Require(!LiveSettings.DlssFixesInstalled(old) && !dlss.Any(oldFields.Contains), "earlier payload: they wait for the next launch");
+});
+Test("DLSS card Live without Engine Optimizations (0.7.4): live with a payload that runs the DLSS parts in its Perception-only mode, waiting with an earlier one", () =>
+{
+    var f = E2e("dlssfix-live-noengine");
+    var payload = Path.Combine(f.Service.DistributionRoot, "components/dcsqvcull/DcsQvCullPayload.dll");
+    File.WriteAllBytes(payload, [.. File.ReadAllBytes(payload), .. Encoding.Unicode.GetBytes("EdgeRepairLightMotion"), .. Encoding.Unicode.GetBytes("toggle_dlss.flag")]); File.WriteAllText(payload + ".sha256", Hashing.FileSha256(payload));
+    var monitor = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-dlssfix-live-noengine", Name = "DLSS live without the engine", Desktop = true, EngineOptimizations = false, DlssImprovements = true, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false });
+    Require(monitor.UsesEngineModule && f.Service.SyncApplied(monitor, E2eInventory(f)).Kind == LaunchSyncKind.Applied, "applied: the module installed for DLSS improvements alone");
+    var journal = f.Service.Originals.ReadCurrent()!;
+    string[] dlss = ["dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
+    var fields = LiveSettings.AvailableFields(f.Service.ReadAppliedProfile()!.Profile, journal);
+    Require(LiveSettings.DlssOutsideEngineInstalled(journal) && dlss.All(fields.Contains) && !fields.Contains("engineBeeps"),
+        "offered live without Engine Optimizations, on a monitor; the engine parts still are not: " + string.Join(",", fields.Where(x => x.StartsWith("dlss", StringComparison.Ordinal) || x.StartsWith("engine", StringComparison.Ordinal))));
+    // A 0.7.3 payload reads the keys but ticks the DLSS parts only with Engine Optimizations: they wait for the next launch.
+    var oldPayload = Path.Combine(root, "e2e-dlssfix-noengine-old", "DcsQvCullPayload.dll"); Directory.CreateDirectory(Path.GetDirectoryName(oldPayload)!); File.WriteAllBytes(oldPayload, [.. PayloadFixture(), .. Encoding.Unicode.GetBytes("EdgeRepairLightMotion")]);
+    var old = journal with { Entries = [.. journal.Entries.Select(e => Path.GetFileName(e.Path) == "DcsQvCullPayload.dll" ? e with { Path = oldPayload } : e)] };
+    var oldFields = LiveSettings.AvailableFields(monitor, old);
+    Require(LiveSettings.DlssFixesInstalled(old) && !LiveSettings.DlssOutsideEngineInstalled(old) && !dlss.Any(oldFields.Contains), "earlier payload without the engine: they wait");
+    Require(dlss.All(LiveSettings.AvailableFields(monitor with { EngineOptimizations = true }, old).Contains), "with Engine Optimizations the earlier payload still takes them live");
 });
 Test("Cockpit space test: audio-test writes and removes exactly [AudioTest]; a Live write, Launch DCS and Back to stock DCS end it (P4, P5)", () =>
 {

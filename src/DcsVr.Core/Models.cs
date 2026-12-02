@@ -150,13 +150,14 @@ public sealed record VrProfile
     /// projection layers (dcsvr_two_layers) and OFXR generates each on its own (foveated_layers), instead of generating
     /// the composed full image; OFXR then joins them into one image per eye for the runtime (foveated_single_layer,
     /// patches 0099/0101; a refused join sends that frame as two layers). Measured 2026-11-15, before the join: about half the GPU time per generated pair and 4-5 GB less video
-    /// memory. Probed and flown on the Pimax runtime with NVIDIA Optical Flow only; also offered on Quest 3 VD (VDXR takes
-    /// projection layers like any OpenXR runtime), not yet flown there. The Smoothness buffer keeps the pilot's choice
-    /// (fork patch 0080 tests it with the buffer at fixed 2x, 3x and Auto between them). Experimental, off by default.</summary>
+    /// memory. Probed and flown on the Pimax runtime with NVIDIA Optical Flow only; also offered on Quest 3 VD and on the
+    /// Sboys route (VDXR and SteamVR take projection layers like any OpenXR runtime, and nothing in the two halves depends
+    /// on the runtime), not yet flown there. The Smoothness buffer keeps the pilot's choice (fork patch 0080 tests it with
+    /// the buffer at fixed 2x, 3x and Auto between them). Experimental, off by default.</summary>
     public bool FrameGenFoveated { get; init; }
     /// <summary>The two halves (Quad Views and OFXR) are written together or not at all: two layers without OFXR's rule
-    /// give a wrong image on generated frames.</summary>
-    public bool UsesFoveatedFrameGen => FrameGenFoveated && FrameGen == FrameGeneration.Nvidia && !Desktop && (Runtime is RuntimeKind.Pimax or RuntimeKind.VirtualDesktop) && UsesBundledQuadViews;
+    /// give a wrong image on generated frames. Every route (Pimax, Sboys, Quest 3 VD).</summary>
+    public bool UsesFoveatedFrameGen => FrameGenFoveated && FrameGen == FrameGeneration.Nvidia && !Desktop && UsesBundledQuadViews;
     /// <summary>OFXR smooth_cursor (fork patch 0010): generated frames find DCS's mouse cursor in the two real frames
     /// and draw it at its in-between position, so it moves at the headset's rate instead of fading between two places.
     /// Only the generated frames change; where a click lands does not. Off by default until flown.</summary>
@@ -244,13 +245,16 @@ public sealed record VrProfile
     public int QuadGazeGlideMs { get; init; } = 40;
     /// <summary>Bundled Quad Views: a strip the focus area newly covers fades in over this many frames instead of
     /// appearing at once (dcsvr_focus_fade_in, Quad Views 0036; 0 = off, up to 3). Rig: 2 frames halved the 10-degree
-    /// saccade border flash with DLSS 5.</summary>
+    /// saccade border flash with DLSS 5. Acts only in the Opaque focus composition (dcsvr_two_layers_alpha=3), so only
+    /// with foveated frame generation (<see cref="UsesFoveatedFrameGen"/>); otherwise written but inert.</summary>
     public double QuadFocusFadeIn { get; init; } = 2;
     /// <summary>Bundled Quad Views: an eye jump does not start the focus area's temporal history over
     /// (dcsvr_temporal_saccade_reset=0, Quad Views 0035). Rig: halved the 10-degree saccade border flash with DLSS 5.</summary>
     public bool QuadKeepHistoryOnSaccade { get; init; } = true;
     /// <summary>Bundled Quad Views: the focus area's brightness is matched to the periphery where the two meet
-    /// (dcsvr_band_match strength 0..1, Quad Views 0037; 0 = off). Rig: 1 cut the 10-degree border flash by a third.</summary>
+    /// (dcsvr_band_match strength 0..1, Quad Views 0037; 0 = off). Rig: 1 cut the 10-degree border flash by a third.
+    /// Two layers only (the focus pass of the Opaque focus composition), so only with foveated frame generation
+    /// (<see cref="UsesFoveatedFrameGen"/>); otherwise written but inert. The same for <see cref="QuadBandMatchColor"/>.</summary>
     public double QuadBandMatch { get; init; } = 1;
     /// <summary>With <see cref="QuadBandMatch"/>: the colour is matched too, not only the brightness (dcsvr_band_match_color).</summary>
     public bool QuadBandMatchColor { get; init; }
@@ -337,22 +341,32 @@ public sealed record VrProfile
     /// layer hides the NVIDIA driver profile's forced preset from DLSS inside DCS ([DlssPreset] IgnoreDriverPreset):
     /// read-only, nothing in the NVIDIA settings changes. Applies at the next mission load. Off by default.</summary>
     public PeripheryDlssPreset PeripheryDlssPreset { get; init; }
-    /// <summary>It runs: a VR flight with Quad Views-Foveated (the module tells periphery from focus by its view sizes)
-    /// and Engine Optimizations (the per-view preset is one of the module's engine features, not in its Perception-only
-    /// mode). It does something only while DCS upscales with DLSS (ProfileValidation says so otherwise).</summary>
-    public bool UsesPeripheryDlssPreset => PeripheryDlssPreset != PeripheryDlssPreset.Off && Enum.IsDefined(PeripheryDlssPreset) && !Desktop && QuadViews == QuadProvider.QuadViewsFoveated && EngineOptimizations;
+    /// <summary>It runs: a VR flight with the bundled Quad Views-Foveated (the module tells periphery from focus by its view
+    /// sizes, from Quad Views' log), with or without Engine Optimizations (since 0.7.4 the module's DLSS parts run in its
+    /// Perception-only mode too). It does something only while DCS upscales with DLSS (ProfileValidation says so
+    /// otherwise).</summary>
+    public bool UsesPeripheryDlssPreset => PeripheryDlssPreset != PeripheryDlssPreset.Off && Enum.IsDefined(PeripheryDlssPreset) && !Desktop && QuadViews == QuadProvider.QuadViewsFoveated;
+    /// <summary>The Focus DLSS preset through the engine module ([DLSS] FocusPreset), on its own or with the periphery's:
+    /// a VR flight with the bundled Quad Views-Foveated and a preset set, while Cheeky does not upscale the focus
+    /// (<see cref="UsesQuadFocus"/>: its CenterPreset takes the preset then). Since 0.7.4 it no longer needs the Periphery
+    /// DLSS preset; with it alone the periphery keeps DCS's preset.</summary>
+    [JsonIgnore] public bool UsesFocusDlssPreset => FocusDlssPreset != 0 && FocusDlssPresets.Contains(FocusDlssPreset) && !Desktop && QuadViews == QuadProvider.QuadViewsFoveated && !UsesQuadFocus;
+    /// <summary>The engine module's per-view DLSS presets run (Periphery, Focus or both): the [DLSS] presets are written, the
+    /// module is installed and the pupil shift layer hides the driver profile's forced preset for them.</summary>
+    [JsonIgnore] public bool UsesDlssViewPresets => UsesPeripheryDlssPreset || UsesFocusDlssPreset;
     /// <summary>DLSS improvements: the master switch of the DLSS card's fixes for DCS's own DLSS (its parts, one each in
     /// <see cref="DlssParts.All"/>: Canopy frame and aircraft trails, the light, effect and glass motion, DLSS auto
-    /// exposure). Each part runs when this is on, its own switch is on and what it needs is there (Engine Optimizations,
-    /// VR): never another part. Off by default; turning it on gives the recommended set, the parts on by default (Canopy
+    /// exposure). Each part runs when this is on and its own switch is on: it needs no other part, and neither Engine
+    /// Optimizations nor VR (since 0.7.4 the engine module runs them in its Perception-only mode too, also on a monitor). Off by default; turning it on gives the recommended set, the parts on by default (Canopy
     /// frame and aircraft trails, Light and afterburner trails); the others stay selectable. When this or any part differs
     /// from its default, the switch and every part are written (JsonData), so a profile from before the switch (none of
     /// it written) or from the earlier preview builds (a part written only when it differed from that build's default) is
     /// told apart and migrated (<see cref="JsonData.MigrateDlssImprovements"/>). Live.</summary>
     [WrittenWhenChanged] public bool DlssImprovements { get; init; }
-    /// <summary>The DLSS improvements run: the switch on, the engine module on (its DLSS hooks), in VR (on a monitor the
-    /// DLSS page is hidden, so its switches stay as the VR profile left them and do nothing).</summary>
-    [JsonIgnore] public bool UsesDlssImprovements => DlssImprovements && EngineOptimizations && !Desktop;
+    /// <summary>The DLSS improvements run: the switch on, in VR or on a monitor, with or without Engine Optimizations (the
+    /// engine module is installed for them, <see cref="EngineModuleRequired"/>; its DLSS hooks run in its Perception-only
+    /// mode too and are not under the engine kill switch).</summary>
+    [JsonIgnore] public bool UsesDlssImprovements => DlssImprovements;
     /// <summary>A part of DLSS improvements: DLSS works out the exposure itself instead of taking DCS's (the engine
     /// module's [DLSS] ForceAutoExposure: the auto-exposure flag at DLSS creation). Meant for dark, low-contrast scenes
     /// where DLSS keeps old frames too long (trails behind canopy struts at dusk). Applies at the next mission load. Off by
@@ -560,9 +574,11 @@ public sealed record VrProfile
     [WrittenWhenChanged] public bool EngineCpuOptLowPowerPacer { get; init; }
     [WrittenWhenChanged] public bool EngineCpuOptSoundCull { get; init; }
 
-    [JsonIgnore] public bool UsesCpuOptSoundCull => EngineOptimizations && EngineCpuOptSoundCull && !BinauralAudio;
-    [JsonIgnore] public bool UsesCpuOpt => EngineOptimizations && (EngineCpuOptInflate || EngineCpuOptTerrain ||
-        EngineCpuOptGroundRoutes || EngineCpuOptLowPowerPacer || UsesCpuOptSoundCull);
+    /// <summary>The CPU optimizations run with or without Engine Optimizations (since 0.7.4): the module's Lua hook loads
+    /// DcsCpuOpt.dll in its Perception-only mode too, and the module is installed for them (<see cref="EngineModuleRequired"/>).</summary>
+    [JsonIgnore] public bool UsesCpuOptSoundCull => EngineCpuOptSoundCull && !BinauralAudio;
+    [JsonIgnore] public bool UsesCpuOpt => EngineCpuOptInflate || EngineCpuOptTerrain ||
+        EngineCpuOptGroundRoutes || EngineCpuOptLowPowerPacer || UsesCpuOptSoundCull;
 
     /// <summary>[D3D] EarlyShaders=3 (0.7, experimental): bit 0 SSAO water skip (SSAO not computed on water pixels, where
     /// it adds nothing: proven bit-identical) and bit 1 hot-air idle skip (the heat-haze copy and compose passes skipped
@@ -703,16 +719,18 @@ public sealed record VrProfile
     public const double DepthBoostEnhancedStartM = 3, DepthBoostEnhancedFullM = 50;
     /// <summary>The strength of the selected mode.</summary>
     public double DepthBoostActiveMax => DepthBoostMode == DepthBoostMode.Enhanced ? DepthBoostMax : DepthBoostRealisticMax;
-    /// <summary>Depth boost runs: like Pupil shift, only for a VR flight with eye-tracked Quad Views.</summary>
+    /// <summary>Depth boost runs: only for a VR flight with eye-tracked Quad Views (unlike Pupil shift, it never takes the
+    /// layer's own gaze, <see cref="UsesLayerOwnGaze"/>).</summary>
     public bool UsesDepthBoost => DepthBoost && !Desktop && QuadViews != QuadProvider.None && Gaze == GazeMode.EyeTracked;
     /// <summary>The pupil shift layer (it carries Pupil shift and Depth boost, and publishes the gaze for Visual realism)
-    /// is deployed when any of them runs, for the Periphery DLSS preset (it hides the driver's forced preset from
-    /// DLSS: it loads before DCS starts its renderer, the engine module only after), and for the head pose of 3D audio's
+    /// is deployed when any of them runs, for the per-view DLSS presets (<see cref="UsesDlssViewPresets"/>: it hides the
+    /// driver's forced preset from DLSS; it loads before DCS starts its renderer, the engine module only after), and for
+    /// the head pose of 3D audio's
     /// late head tracking (<see cref="UsesHeadPosePublish"/>; without the component, 3D audio runs without it).</summary>
     public bool UsesPerceptionLayer => PerceptionLayerRequired || UsesHeadPosePublish;
     /// <summary>A feature that cannot run without the layer wants it. The head pose alone does not: a distribution without
     /// the layer flies 3D audio with DCS's own head direction.</summary>
-    [JsonIgnore] public bool PerceptionLayerRequired => UsesPupilShift || UsesDepthBoost || UsesGazePublish || UsesPeripheryDlssPreset;
+    [JsonIgnore] public bool PerceptionLayerRequired => UsesPupilShift || UsesDepthBoost || UsesGazePublish || UsesDlssViewPresets;
     /// <summary>The layer moves the eyes (Pupil shift or Depth boost), so it takes over DCS's custom IPD. Publishing the
     /// gaze alone moves nothing and leaves DCS's IPD as it is.</summary>
     public bool UsesLayerEyeDistance => UsesPupilShift || UsesDepthBoost;
@@ -720,13 +738,15 @@ public sealed record VrProfile
     /// whenever Depth boost runs, with or without the engine optimizations.</summary>
     public bool UsesFixationDepth => UsesDepthBoost;
     /// <summary>The engine module is installed: for Engine Optimizations, or for Depth boost's dual camera and scene
-    /// depth, a Visual realism feature, Far depth's depth or frame generation's cockpit exports (mask, depth, DCS's
-    /// motion vectors, Sharp HUD) alone, in its Perception-only mode ([General] PerceptionOnly=1: none of the engine
+    /// depth, a Visual realism feature, Far depth's depth, DLSS improvements, the per-view DLSS presets, the CPU
+    /// optimizations or frame generation's cockpit exports (mask, depth, DCS's motion vectors, Sharp HUD) alone, in its
+    /// Perception-only mode ([General] PerceptionOnly=1: none of the engine
     /// optimizations, no test suite or engine keys). 3D headphone audio is part of the module too.</summary>
     public bool UsesEngineModule => EngineModuleRequired || (FrameGen != FrameGeneration.Off && !Desktop);
     /// <summary>A feature that cannot run without the module wants it. Frame generation's exports alone do not: without
     /// the component (a development distribution) frame generation runs without them, as before 0.7.</summary>
-    [JsonIgnore] public bool EngineModuleRequired => EngineOptimizations || UsesDepthBoost || UsesVisualRealism || UsesFarDepth || UsesBinauralAudio;
+    [JsonIgnore] public bool EngineModuleRequired => EngineOptimizations || UsesDepthBoost || UsesVisualRealism || UsesFarDepth || UsesBinauralAudio ||
+        UsesAnyDlssImprovement || UsesDlssViewPresets || UsesCpuOpt;
     /// <summary>The eye distance DCS renders with. Headset (default): the IPD the headset measured or was set to, the
     /// realistic one; DCS's custom IPD is turned off while the profile is applied. DcsCustom: DCS's own custom IPD as it
     /// is (the pupil shift layer applies it itself when it runs). Manual: <see cref="EyeDistanceMm"/>. VR flights only;
@@ -860,11 +880,11 @@ public sealed record VrProfile
     /// <summary>A VR flight with an eye-tracked Quad Views focus: the pupil shift layer has a gaze to work with.</summary>
     public bool UsesEyeTrackedVr => !Desktop && QuadViews != QuadProvider.None && Gaze == GazeMode.EyeTracked;
     /// <summary>The pupil shift layer reads the gaze itself, with no eye-tracked Quad Views focus to take it from: without
-    /// Quad Views, or with a fixed Quad Views focus ([PupilShift] QuadViewsFixedFocus=1), on the Pimax runtime, whose
-    /// OpenXR eye gaze (XR_EXT_eye_gaze_interaction) it reads (docs/PUPIL_SHIFT.md, harness scenarios xr_gaze and
-    /// qv_fixed_xr_gaze). Without a gaze from it the eyes stay at rest. Not flown yet. Depth boost keeps needing
-    /// eye-tracked Quad Views.</summary>
-    [JsonIgnore] public bool UsesLayerOwnGaze => !Desktop && Runtime == RuntimeKind.Pimax && (QuadViews == QuadProvider.None || Gaze == GazeMode.Fixed);
+    /// Quad Views, or with a fixed Quad Views focus ([PupilShift] QuadViewsFixedFocus=1), on the Pimax runtime or the
+    /// Sboys route (SteamVR with the Sboys driver offers XR_EXT_eye_gaze_interaction too, DeploymentPlanner), whose
+    /// standard OpenXR eye gaze it reads (docs/PUPIL_SHIFT.md, harness scenarios xr_gaze and qv_fixed_xr_gaze). Without
+    /// a gaze from it the eyes stay at rest. Not flown yet. Depth boost keeps needing eye-tracked Quad Views.</summary>
+    [JsonIgnore] public bool UsesLayerOwnGaze => !Desktop && (Runtime is RuntimeKind.Pimax or RuntimeKind.SboysSteamVr) && (QuadViews == QuadProvider.None || Gaze == GazeMode.Fixed);
     /// <summary>A VR flight in which the pupil shift layer has a gaze: eye-tracked Quad Views, or its own.</summary>
     [JsonIgnore] public bool UsesLayerGaze => UsesEyeTrackedVr || UsesLayerOwnGaze;
     /// <summary>Gaze DoF runs: it needs the gaze, which the pupil shift layer publishes for the module (with Depth boost,

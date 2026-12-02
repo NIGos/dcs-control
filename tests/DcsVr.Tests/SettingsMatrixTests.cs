@@ -42,7 +42,6 @@ static class SettingsMatrixTests
         ("depthBoost", p => p.DepthBoost, p => p.UsesDepthBoost, "depth-gaze"),
         ("frameGenFoveated", p => p.FrameGenFoveated && p.FrameGen != FrameGeneration.Off, p => p.UsesFoveatedFrameGen, "foveated-fg-needs"),
         ("peripheryDlssPreset", p => p.PeripheryDlssPreset != PeripheryDlssPreset.Off, p => p.UsesPeripheryDlssPreset, "periphery-preset-needs"),
-        ("dlssImprovements", p => p.DlssImprovements, p => p.UsesDlssImprovements, "dlss-improvements-needs"),
         ("gazeDof", p => p.GazeDof, p => p.UsesGazeDof, "visual-gaze"),
     ];
 

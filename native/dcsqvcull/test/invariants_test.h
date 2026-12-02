@@ -65,8 +65,8 @@ struct NotParts {
 const NotParts kNotParts[] = {
     {"tuning of a part: acts only while that part is on",
      "keepFraction safetyNdc nativeKeepFraction saccadeDeg saccadeHoldFrames focusRatio apexTolerance debugHole "
-     "shadowMarginFrac shadowMarginMin shadowFloorY slabBytes pacerTimeoutUs dlssFocusPreset dlssIgnoreDriverPreset "
-     "dlssReleaseAfterEvals cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify "
+     "shadowMarginFrac shadowMarginMin shadowFloorY slabBytes pacerTimeoutUs "
+     "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify "
      "threeViewsStripNdc threeViewsIsolate threeViewsKeyVk threeViewsKeyMods splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
      "shadowRecorderNest smallGpuBundle recordersEmulatedLists focusTwinInstancer suiteFocusTwinTapBaseline "
@@ -118,6 +118,11 @@ const NotParts kNotParts[] = {
      "cockpitTrueIpdOverlayMvp cockpitTrueIpdLog cockpitTrueIpdPrevLog cockpitTrueIpdFrameDump cockpitTrueIpdMvpDump "
      "cockpitTrueIpdFrameDumpViews cockpitTrueIpdOverlayRestore cockpitTrueIpdOverlayPath cockpitTrueIpdTestShiftMm "
      "cockpitTrueIpdToggleVk cockpitTrueIpdToggleMods nightTone nightFloor nightToe nightEv nightGate"},
+    {"DLSS part (fixes for DCS's own DLSS: per-view presets, edge repair, light / effect / glass motion, auto exposure, "
+     "idle-set release): not an engine optimization since 0.7.4, ticked in PerceptionOnly too and outside the kill "
+     "switch, with its own kill input (worker.inc TickDlssParts, toggle_dlss.flag)",
+     "dlssPeripheryPreset dlssFocusPreset dlssIgnoreDriverPreset dlssReleaseIdleSets dlssReleaseAfterEvals "
+     "dlssForceAutoExposure dlss"},
     {"infrastructure: the mode latch, the keys, lossless patch / log / safety paths",
      "perceptionOnly toggleVk toggleMods developerKeys proxyGuard patchMode asyncLog"},
 };
@@ -333,7 +338,7 @@ const KeyVal kModuleOnlyOn[] = {
     {L"Model", L"ParallelUpload", L"1"},  {L"Model", L"DirectUpload", L"1"},     {L"Model", L"SrvTailTrim", L"1"},
     {L"Model", L"PassFlush", L"0xff"},    {L"Model", L"PeripheralLodScale", L"50"}, {L"Model", L"FocusTwin", L"1"},
     {L"Effects", L"SkipSameConstantUpload", L"1"}, {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
-    {L"DLSS", L"ReleaseIdleSets", L"1"},  {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
+    {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
     {L"Scene", L"CollectThreadsMax", L"8"}, {L"Scene", L"FineTimerResolution", L"1"}, {L"Shadow", L"TightCasters", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
 };
@@ -362,10 +367,6 @@ void KillSwitch(const std::string& onIni) {
     Load(true);  // the kill switch is on before the read: nothing installs offline
     for (const EnginePart& p : kEngineParts)
       if (p.configured(g_cfg)) configured.insert(p.name);
-    // The DLSS tick reads the NVIDIA driver profile with a preset set: not run offline (its row is source-checked).
-    g_cfg.dlssPeripheryPreset = L"0";
-    g_cfg.dlssReleaseIdleSets = false;
-    g_cfg.dlssInstrument = false;
     // The timer cache's switch acts only once hooked (ApplyTimerConfig returns before it without g_orig): a stand-in
     // original for this pass, so its off path runs (nothing is patched; the stand-in is never called).
     const timercache::GetTimeFn timerOrig0 = timercache::g_orig;
@@ -396,11 +397,6 @@ void KillSwitch(const std::string& onIni) {
     const char* text;
   };
   const Needle needles[] = {
-      {"DLSS per-view preset", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
-      {"DLSS idle set release", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
-      {"DLSS edge repair", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
-      {"DLSS motion injection", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
-      {"DLSS auto exposure", "g_cfg.dlssIgnoreDriverPreset, g_engineOff.load(),"},
       {"worker placement", "g_engineOff.load() ? 0 : g_cfg.workerPlacement"},
       {"three views", "g_cfg.threeViewsKeyMods, g_engineOff.load() || g_faulted.load()"},
   };
@@ -415,8 +411,29 @@ void KillSwitch(const std::string& onIni) {
       printf("     %s: %s\n", p.name, n ? "the worker no longer passes the kill switch as before" : "no source check");
     }
   }
-  Check(w.size() > 10000 && bad == 0,
-        "invariants: the worker passes the kill switch to the DLSS, worker placement and three views ticks");
+  Check(w.size() > 10000 && bad == 0, "invariants: the worker passes the kill switch to the worker placement and three views ticks");
+  // The DLSS parts are not engine parts (0.7.4): TickEngineParts no longer ticks them; the worker's loop calls
+  // TickDlssParts in both modes (not under `if (!po)`), before TickFixationDepth (which installs for their masks), and
+  // TickDlssParts hands dlssv::Tick its own kill input, never the engine kill switch.
+  {
+    // (Function ends: the first "\n}" after the head; the checkout may have CRLF line ends.)
+    const size_t te = w.find("void TickEngineParts() {"), teEnd = te == std::string::npos ? te : w.find("\n}", te);
+    const std::string engineTick = teEnd == std::string::npos ? std::string() : w.substr(te, teEnd - te);
+    const size_t td = w.find("void TickDlssParts() {"), tdEnd = td == std::string::npos ? td : w.find("\n}", td);
+    const std::string dlssTick = tdEnd == std::string::npos ? std::string() : w.substr(td, tdEnd - td);
+    const size_t loop = w.find("DWORD WINAPI WorkerThread(void*) {");
+    const size_t call = loop == std::string::npos ? loop : w.find("TickDlssParts();", loop);
+    const size_t fix = loop == std::string::npos ? loop : w.find("TickFixationDepth();", loop);
+    const size_t lineStart = call == std::string::npos ? call : w.rfind('\n', call);
+    const std::string callLine = call == std::string::npos ? std::string() : w.substr(lineStart + 1, call - lineStart - 1);
+    const bool ok = !engineTick.empty() && engineTick.find("dlssv::Tick") == std::string::npos && !dlssTick.empty() &&
+                    dlssTick.find("dlssv::Tick(") != std::string::npos && dlssTick.find("g_dlssOff.load()") != std::string::npos &&
+                    dlssTick.find("g_engineOff") == std::string::npos && dlssTick.find("g_collectMissing") == std::string::npos &&
+                    call != std::string::npos && fix != std::string::npos && call < fix &&
+                    callLine.find_first_not_of(' ') == std::string::npos;
+    Check(ok, "invariants: the DLSS parts are ticked outside TickEngineParts, in both modes, before TickFixationDepth, with "
+              "their own kill input (g_dlssOff), never g_engineOff or the collect-hook latch");
+  }
   // Perception only (Engine Optimizations off): the applied config has no engine part at all.
   WriteIni(onIni);
   Load(true);

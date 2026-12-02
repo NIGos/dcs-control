@@ -170,7 +170,7 @@ public static class ProfileValidation
         if (profile.PupilShift && profile.PupilShiftVirtualImageM is < VrProfile.PupilShiftVirtualImageMin or > VrProfile.PupilShiftVirtualImageMax)
             Error("pupil-image", $"Lens image distance must be {VrProfile.PupilShiftVirtualImageMin}–{VrProfile.PupilShiftVirtualImageMax} m.");
         if (profile.PupilShift && !profile.Desktop && !profile.UsesPupilShift)
-            issues.Add(new("pupil-gaze", IssueSeverity.Warning, "Pupil shift needs your gaze: Quad Views with an eye-tracked focus area, or the Pimax runtime's eye tracking. With these settings it does not run."));
+            issues.Add(new("pupil-gaze", IssueSeverity.Warning, "Pupil shift needs your gaze: Quad Views with an eye-tracked focus area, or the headset's eye tracking on the Pimax or Sboys route. With these settings it does not run."));
         if (profile.PeripheryStability && !profile.Desktop && !profile.UsesPeripheryStability)
             issues.Add(new("periphery-stability-provider", IssueSeverity.Warning, "Periphery stability runs in the bundled Quad Views only. With Pimax native Quad Views or with Quad Views off, it does not run."));
         if (profile.FarDepth && !profile.Desktop && !profile.UsesFarDepth)
@@ -178,11 +178,9 @@ public static class ProfileValidation
         if (profile.FarDepth && !Enum.IsDefined(profile.FarDepthPreset)) Error("far-depth-preset", "Select Subtle, Default or Strong for Far depth.");
         if (!Enum.IsDefined(profile.PeripheryDlssPreset)) Error("periphery-preset", "Select Off, E, F, K or M for the periphery DLSS preset.");
         else if (profile.PeripheryDlssPreset != PeripheryDlssPreset.Off && !profile.Desktop && !profile.UsesPeripheryDlssPreset)
-            issues.Add(new("periphery-preset-needs", IssueSeverity.Warning, "Periphery DLSS preset needs bundled Quad Views (not Pimax native) and Engine Optimizations. Until then it does not run."));
-        // DLSS improvements: one check for the switch (its parts need nothing of each other). On a monitor the DLSS page
-        // is hidden and the switch does nothing, as the other DLSS settings.
-        if (profile.DlssImprovements && !profile.Desktop && !profile.UsesDlssImprovements)
-            issues.Add(new("dlss-improvements-needs", IssueSeverity.Warning, "DLSS improvements need Engine Optimizations. Until then they do not run."));
+            issues.Add(new("periphery-preset-needs", IssueSeverity.Warning, "Periphery DLSS preset needs the bundled Quad Views (not Pimax native). Until then it does not run."));
+        // DLSS improvements need nothing but DCS's DLSS upscaling (the inventory check below, "dlss-improvements-dlss"): no
+        // Engine Optimizations, no VR (since 0.7.4).
         if (profile.DepthBoost && !Enum.IsDefined(profile.DepthBoostMode)) Error("depth-mode", "Select Realistic or Enhanced for Depth boost.");
         if (profile.DepthBoost && profile.DepthBoostMode == DepthBoostMode.Enhanced && profile.DepthBoostMax is < VrProfile.DepthBoostMaxMin or > VrProfile.DepthBoostMaxMax)
             Error("depth-max", $"Depth boost's Enhanced strength must be ×{VrProfile.DepthBoostMaxMin}–×{VrProfile.DepthBoostMaxMax}.");
@@ -199,7 +197,7 @@ public static class ProfileValidation
         if (profile.DepthBoost && !profile.Desktop && !profile.UsesDepthBoost)
             issues.Add(new("depth-gaze", IssueSeverity.Warning, "Depth boost needs Quad Views with an eye-tracked focus area. With these settings it does not run."));
         if (profile.FrameGenFoveated && profile.FrameGen != FrameGeneration.Off && !profile.Desktop && !profile.UsesFoveatedFrameGen)
-            issues.Add(new("foveated-fg-needs", IssueSeverity.Warning, "Foveated frame generation needs NVIDIA frame generation, the Pimax or Quest 3 VD route and bundled Quad Views. Until then it does not run."));
+            issues.Add(new("foveated-fg-needs", IssueSeverity.Warning, "Foveated frame generation needs NVIDIA frame generation and the bundled Quad Views. Until then it does not run."));
         // Visual realism: the module clamps out-of-range values itself; the profile refuses them, like the other settings.
         // Codes are "visual-" + the profile property (camelCase), so the Checks page can open the field.
         void Visual(string property, double value, double min, double max, string unit = "")
@@ -243,7 +241,7 @@ public static class ProfileValidation
         Visual(nameof(VrProfile.GVisionStrength), profile.GVisionStrength, 0, 1);
         Visual(nameof(VrProfile.GVisionTolerance), profile.GVisionTolerance, 4, 10, " G");
         if (profile.GazeDof && !profile.Desktop && !profile.UsesGazeDof)
-            issues.Add(new("visual-gaze", IssueSeverity.Warning, "Eye-focus blur needs your gaze: Quad Views with an eye-tracked focus area, or the Pimax runtime's eye tracking. With these settings it does not run."));
+            issues.Add(new("visual-gaze", IssueSeverity.Warning, "Eye-focus blur needs your gaze: Quad Views with an eye-tracked focus area, or the headset's eye tracking on the Pimax or Sboys route. With these settings it does not run."));
         if (profile.EngineOptimizations && !Enum.IsDefined(profile.BoostPrefetch)) Error("engine-prefetch", "Select a recognized terrain prefetch fix mode.");
         if (profile.EngineOptimizations && profile.EngineTimerRefreshUs is < VrProfile.EngineTimerRefreshMin or > VrProfile.EngineTimerRefreshMax)
             Error("engine-timer", $"Streaming timer refresh must be {VrProfile.EngineTimerRefreshMin}–{VrProfile.EngineTimerRefreshMax} µs.");
@@ -461,8 +459,8 @@ public static class ProfileValidation
             // The Periphery DLSS preset changes DCS's own DLSS: with another upscaler it does nothing (DCS Control does not
             // change DCS's Upscaling for it).
             var dlss = DcsUsesDlss(profile, inventory);
-            if (profile.UsesPeripheryDlssPreset && dlss == false)
-                issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, "Periphery DLSS preset only works when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
+            if (profile.UsesDlssViewPresets && dlss == false)
+                issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, (profile.UsesPeripheryDlssPreset ? "Periphery" : "Focus") + " DLSS preset only works when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
             if (profile.UsesAnyDlssImprovement && dlss == false)
                 issues.Add(new("dlss-improvements-dlss", IssueSeverity.Warning, "DLSS improvements only work when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
             // DCS's MSAA (GitHub #53): one warning for every part of this profile it stops or changes (MsaaWarning).

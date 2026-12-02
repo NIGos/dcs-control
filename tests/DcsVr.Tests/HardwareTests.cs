@@ -86,7 +86,8 @@ static class HardwareTests
             Require(sixteen is { State: CheckState.Warning } && sixteen.Detail.Contains("16 GB") && sixteen.Detail.Contains("turn off DLSS 5") && !sixteen.Detail.Contains("frame generation ("), sixteen?.Detail ?? "no check at 16 GB");
             var both = VramAdvice.Check(fg with { NeuralRendering = true, QuadFocusAdapter = true }, Card(8 * GiB));
             Require(both is not null && both.Detail.Contains("Frame generation and DLSS 5 were") && both.Detail.IndexOf("DLSS 5 (", StringComparison.Ordinal) < both.Detail.IndexOf("Foveated", StringComparison.Ordinal), "DLSS 5 first, then frame generation: " + both?.Detail);
-            Require(VramAdvice.Check(fg with { Runtime = RuntimeKind.SboysSteamVr }, Card(12 * GiB))!.Detail.Contains("turn off frame generation (4-7 GB)"), "no foveated frame generation on Sboys: frame generation off");
+            Require(VramAdvice.Check(fg with { QuadViews = QuadProvider.PimaxNative }, Card(12 * GiB))!.Detail.Contains("turn off frame generation (4-7 GB)"), "no foveated frame generation with Pimax native Quad Views: frame generation off");
+            Require(VramAdvice.Check(fg with { Runtime = RuntimeKind.SboysSteamVr }, Card(12 * GiB))!.Detail.Contains("Foveated frame generation"), "foveated frame generation is offered on Sboys too (0.7.4)");
             Require(VramAdvice.Check(fg with { FrameGenFoveated = true }, Card(12 * GiB))!.Detail.Contains("turn off frame generation"), "foveated already on: frame generation off is next");
             // Today's behaviour above 16 GB, with the features off, with the memory unknown and on Optimizations only.
             Require(VramAdvice.Check(fg with { NeuralRendering = true }, Card(20 * GiB, "AMD Radeon RX 7900 XT")) is null && VramAdvice.Check(fg, Card(24 * GiB)) is null && VramAdvice.Check(fg, Card(32 * GiB)) is null, "above 16 GB: no check");

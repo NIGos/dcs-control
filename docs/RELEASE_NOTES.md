@@ -12,12 +12,16 @@
   - **Wing vapour trails** (off by default): wing vapour and LERX vortices move with the aircraft instead of smearing behind it.
   - **Cockpit glass trails** (off by default): the edges of the canopy and HUD glass move with the cockpit when you turn your head.
   - **DLSS auto exposure** (off by default): DLSS sets the exposure itself instead of taking it from DCS. Applies at the next mission.
-- Checks says when DLSS improvements cannot run: without Engine Optimizations, or when DCS does not upscale with DLSS.
+- Checks says when DCS does not upscale with DLSS, which DLSS improvements need.
 
 ## Changed
 
 - **Periphery DLSS preset** offers **M** again: fewer trails behind canopy frames, at a higher GPU cost than E or F.
 - **Frame generation Fine-tune** options are off while Canopy frame and aircraft trails is on, and come back when it is off.
+- **DLSS improvements** no longer need Engine Optimizations, and also work on a monitor (the DLSS page then shows only them). The engine optimizations' in-flight key no longer switches them off.
+- **Periphery and Focus DLSS presets** work without Engine Optimizations, and each one works on its own.
+- **Pupil shift**, **eye-focus blur** and **G vision** can use the headset's own eye tracking on the Sboys route too, and **foveated frame generation** is available there.
+- **CPU optimizations** work without Engine Optimizations.
 - **Live mode:** turning on Pupil shift, Depth boost, eye-focus blur or G vision's eye tracking in flight now waits for the next launch when DCS was started without eye gaze for them (before, it was shown as live but could not apply).
 
 ## Fixed
@@ -26,6 +30,7 @@
   - The DLSS 5 diagnosis no longer says "Applied" when DLSS 5 stopped after repeated failures. For 0xBAD00005 it names the likely wrong file, and it shows the real version of the deployed file.
 - **Crash at VR start** when the headset runtime or another OpenXR layer reported eye tracking that could not start. Quad Views now uses fixed focus instead.
 - **Crash at start** when a DCS setting or the name of an OpenXR add-on contained a `%`.
+- **DLSS improvements** keep working when the engine optimizations switch themselves off, for example after a DCS update. Before, they went off with them.
 - **Custom IPD** stays when you turn Pupil shift or Depth boost off in flight.
 - **Frame generation 2X/3X** no longer switches by itself when `ofxr_bridge.ini` is briefly held by another program, such as a virus scanner.
 - **Engine module:**

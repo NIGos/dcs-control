@@ -207,7 +207,7 @@ void TwoSets(const Rig& rig) {
            g_f[i].cls == ((i & 3) < 2 ? kPeriph : kFocus) && (i < 4 ? g_f[i].superBy.load() == 2 && g_f[i].superQpc.load() != 0
                                                                   : g_f[i].superQpc.load() == 0);
   Check(sets, "R130 sets: P,P,F,F,P,P,F,F in one load -> set 1 (ids 1-4, superseded by set 2) and set 2 (ids 5-8)");
-  Check(Has(creates, "create #1 periphery 604x596->1040x1028: unchanged, off ([DLSS] PeripheryPreset=0)") &&
+  Check(Has(creates, "create #1 periphery 604x596->1040x1028: unchanged, off ([DLSS] PeripheryPreset=0, FocusPreset=0)") &&
             Has(creates, "; life: set 1, load 1; VRAM local +100.0 MB, private +50.0 MB, DLSS stats +80.0 MB") &&
             Has(creates, "create #8 focus 1176x1164->2028x2004") && Has(creates, "; life: set 2, load 1; VRAM local +100.0 MB"),
         "R130 VRAM delta: each create line carries the DXGI local, private-bytes and DLSS-stats deltas of its creation");

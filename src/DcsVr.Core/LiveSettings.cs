@@ -38,8 +38,10 @@ public static class LiveSettings
     /// optical flow (DCS started with NVIDIA frame generation). Panel: OFXR's headset panel (whenever OFXR runs, with frame
     /// generation or for the panel alone). Neural: Cheeky's DLSS 5 tuning. Audio: 3D headphone audio ([Audio] and its key in
     /// [Hotkeys]), live whenever the installed module has the audio part (<see cref="Binaural.PayloadHasAudio"/>), with or
-    /// without Engine Optimizations, in VR or on a monitor.</summary>
-    public enum Kind { Engine, Visual, Pupil, Quad, Flow, Neural, Panel, Audio }
+    /// without Engine Optimizations, in VR or on a monitor. Dlss: the DLSS page's presets and DLSS improvements (the
+    /// module's [DLSS] keys), live with Engine Optimizations, and without them once the installed payload ticks its DLSS
+    /// parts in its Perception-only mode too (<see cref="DlssOutsideEngineInstalled"/>, 0.7.4), in VR or on a monitor.</summary>
+    public enum Kind { Engine, Visual, Pupil, Quad, Flow, Neural, Panel, Audio, Dlss }
 
     /// <summary>A live setting: its profile property (camelCase, as in profile.json and the interface's field ids) and the
     /// component files it lives in. A setting in two files is live only while both components run.</summary>
@@ -53,6 +55,7 @@ public static class LiveSettings
     private static Field H(string name) => new(name, Kind.Panel, FlowFile);
     private static Field N(string name) => new(name, Kind.Neural, NeuralFile);
     private static Field A(string name) => new(name, Kind.Audio, EngineFile);
+    private static Field D(string name) => new(name, Kind.Dlss, EngineFile);
 
     /// <summary>Every live setting (docs: the live-reload map). Cost weights and Texture dedupe switch on and off live; the
     /// Model allocator too from R144 (before: off only); Diagnostic hooks only on (<see cref="IsLiveKey"/>). Quad Views'
@@ -67,7 +70,8 @@ public static class LiveSettings
         // R122 per-view DLSS presets: the module takes another letter at its next tick, and DCS's next mission load creates
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
-        E("peripheryDlssPreset"), E("focusDlssPreset"), E("dlssImprovements"), .. DlssParts.All.Select(part => E(part.Json)),
+        // Not engine parts since 0.7.4 (Kind.Dlss): live without Engine Optimizations too, with a payload that runs them so.
+        D("peripheryDlssPreset"), D("focusDlssPreset"), D("dlssImprovements"), .. DlssParts.All.Select(part => D(part.Json)),
         V("colorMode"), V("panelGamut"), V("colorModeKey"),
         V("colorFixExposureEv"), V("colorFixNightEv"), V("colorFixSaturation"), V("colorFixWarmth"), V("colorFixAdaptBright"), V("colorFixAdaptDark"),
         V("colorEnhancedExposureEv"), V("colorEnhancedNightEv"), V("colorEnhancedSaturation"), V("colorEnhancedWarmth"), V("colorEnhancedAdaptBright"), V("colorEnhancedAdaptDark"),
@@ -133,6 +137,26 @@ public static class LiveSettings
             if (DlssFixCache.TryGetValue(info.FullName, out var c) && c.Length == info.Length && c.Written == info.LastWriteTimeUtc) return c.Reads;
             var reads = File.ReadAllBytes(info.FullName).AsSpan().IndexOf(DlssFixMarker) >= 0;
             DlssFixCache[info.FullName] = (info.Length, info.LastWriteTimeUtc, reads);
+            return reads;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Reads)> DlssOutsideCache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The DLSS parts' own kill flag (worker.inc TickDlssParts, 0.7.4): a payload with it ticks the DLSS parts in
+    /// its Perception-only mode too, outside the engine kill switch.</summary>
+    private static readonly byte[] DlssOutsideMarker = System.Text.Encoding.Unicode.GetBytes("toggle_dlss.flag");
+    /// <summary>The engine payload the applied profile installed runs the DLSS parts without Engine Optimizations (its
+    /// Perception-only mode): the wide string of their kill flag, toggle_dlss.flag, is in it. Cached by size and time.</summary>
+    public static bool DlssOutsideEngineInstalled(TransactionJournal? journal)
+    {
+        if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("DcsQvCullPayload.dll", StringComparison.OrdinalIgnoreCase)) is not { } payload) return false;
+        try
+        {
+            var info = new FileInfo(payload.Path);
+            if (!info.Exists || info.Length > 256L * 1024 * 1024) return false;
+            if (DlssOutsideCache.TryGetValue(info.FullName, out var c) && c.Length == info.Length && c.Written == info.LastWriteTimeUtc) return c.Reads;
+            var reads = File.ReadAllBytes(info.FullName).AsSpan().IndexOf(DlssOutsideMarker) >= 0;
+            DlssOutsideCache[info.FullName] = (info.Length, info.LastWriteTimeUtc, reads);
             return reads;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
@@ -260,8 +284,10 @@ public static class LiveSettings
         {
             Kind.Audio => audio && (f.Name != "binauralAudio" || !launch.UsesCpuOptSoundCull)
                 && (cockpitSpace || !CockpitSpaceFields.Contains(f.Name)),
-            Kind.Engine => launch.EngineOptimizations && (f.Name != "engineDiagnosticHooks" || Current(journal) && !launch.EngineDiagnosticHooks)
-                && (dlssFixes || !DlssFixFields.Contains(f.Name)),
+            Kind.Engine => launch.EngineOptimizations && (f.Name != "engineDiagnosticHooks" || Current(journal) && !launch.EngineDiagnosticHooks),
+            // The DLSS page: with Engine Optimizations as before, without them only with a payload that ticks the DLSS parts
+            // in its Perception-only mode (0.7.4); in VR or on a monitor.
+            Kind.Dlss => (launch.EngineOptimizations || DlssOutsideEngineInstalled(journal)) && (dlssFixes || !DlssFixFields.Contains(f.Name)),
             Kind.Visual => !launch.Desktop,
             // With foveated frame generation, bidirectional flow also picks how the strip a fast eye move uncovers is
             // filled (foveated_uncovered_fill), which OFXR reads at start: the whole file waits.

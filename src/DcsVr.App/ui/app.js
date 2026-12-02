@@ -18,8 +18,12 @@ const pages = [
   ['support','Help & support','Headset panel messages, a diagnostic package for your report, and app updates.','Problems, reports, updates','M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Z M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.6 M12 16.4v.2'],
   ['recovery','Stock DCS','Restore the original DCS files and settings.','Undo every change','M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9 M4.5 4.5V9H9 M12 8.5v3.5l2.5 1.8']
 ];
-/** Pages of the VR features, hidden in Optimizations only (no VR). */
-const VR_PAGES = ['foveation','dlss','framegen','pupil','visual'];
+/** Pages of the VR features, hidden in Optimizations only (no VR). The DLSS page stays: DLSS improvements work on a
+ *  monitor too, and its VR-only cards are hidden there (DLSS_VR_CARDS). */
+const VR_PAGES = ['foveation','framegen','pupil','visual'];
+/** The DLSS page's parts for VR only (DLSS 5, Foveated Super Resolution, the stereo focus, DLSS 5's advanced controls):
+ *  hidden on a monitor, where the page keeps DLSS improvements. */
+const DLSS_VR_CARDS = ['dlssMissing','dlssControls','dlssProcessing','foveatedDlssControls','stereoFocusControls','neuralAdvanced'];
 /** Ctrl shortcuts by page, fixed so pilots keep them when the rail order changes. */
 const PAGE_KEYS = {overview:['Ctrl','1'],guide:['Ctrl','2'],engine:['Ctrl','3'],boost:['Ctrl','4'],foveation:['Ctrl','5'],dlss:['Ctrl','6'],framegen:['Ctrl','7'],pupil:['Ctrl','8'],visual:['Ctrl','9'],osd:['Ctrl','0'],diagnostics:['Ctrl','Shift','C']};
 // The feature checklist on the Overview; each feature has its own page. First what every pilot can use (monitor or any
@@ -779,12 +783,15 @@ function buildFields() {
   field(toggles,'neuralBeforeUpscaling','Process at render resolution','Processing before upscaling is faster. Turn this off for more detail at higher GPU cost.','toggle',null,nr);
   // DCS's own DLSS: the presets (the focus area first, then around it), then DLSS improvements and its parts.
   c = card('dlssPresets','DLSS','Upscaling presets, and fixes for trails when you move.');
-  field(c,'focusDlssPreset','Focus DLSS preset','DLSS upscaling preset for the focus area. K, L and M offer more detail at higher GPU cost.','select',[[0,'Same as DCS · default'],[11,'K'],[12,'L'],[13,'M'],[5,'E']],p => ((nr(p) || p.foveatedDlss) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter) || usesPeripheryDlssPreset(p));
+  // The focus preset: Cheeky's with its Quad Views focus adapter, else the engine module's per-view preset
+  // (VrProfile.UsesFocusDlssPreset, on its own or with the periphery's). VR only.
+  field(c,'focusDlssPreset','Focus DLSS preset','DLSS upscaling preset for the focus area. K, L and M offer more detail at higher GPU cost.','select',[[0,'Same as DCS · default'],[11,'K'],[12,'L'],[13,'M'],[5,'E']],p => ((nr(p) || p.foveatedDlss) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter) || dlssViewPresetsCan(p) || p.focusDlssPreset !== 0,'',p => p.desktop);
   // The engine module's per-view preset (VrProfile.UsesPeripheryDlssPreset); ProfileValidation says what it still needs.
-  field(c,'peripheryDlssPreset','Periphery DLSS preset',['Uses another DLSS preset outside the focus area. E or F is lighter (about 0.3 ms) and can add shimmer; M leaves fewer trails and costs more.', 'Requires Quad Views, Engine Optimizations and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'select',[['Off','Off · default'],['E','E (recommended)'],['F','F'],['M','M · fewer trails, heavier']],p => !p.desktop && ((p.quadViews === 'QuadViewsFoveated' && p.engineOptimizations) || p.peripheryDlssPreset !== 'Off'));
-  // DLSS improvements (VrProfile.UsesDlssImprovements): one switch; its parts in the fold below, each on its own (none
-  // needs another), greyed out while the switch is off. Its value counts the parts on.
-  field(c,'dlssImprovements','DLSS improvements',['Cleaner DLSS when you move: fewer trails behind canopy frames, aircraft and lights.', 'Requires Engine Optimizations and DLSS upscaling in DCS. Works in flight.'],'toggle',null,p => p.engineOptimizations || p.dlssImprovements);
+  field(c,'peripheryDlssPreset','Periphery DLSS preset',['Uses another DLSS preset outside the focus area. E or F is lighter (about 0.3 ms) and can add shimmer; M leaves fewer trails and costs more.', 'Requires the bundled Quad Views and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'select',[['Off','Off · default'],['E','E (recommended)'],['F','F'],['M','M · fewer trails, heavier']],p => dlssViewPresetsCan(p) || p.peripheryDlssPreset !== 'Off','',p => p.desktop);
+  // DLSS improvements (VrProfile.UsesDlssImprovements): one switch, in VR and on a monitor, with or without Engine
+  // Optimizations; its parts in the fold below, each on its own (none needs another), greyed out while the switch is
+  // off. Its value counts the parts on.
+  field(c,'dlssImprovements','DLSS improvements',['Cleaner DLSS when you move: fewer trails behind canopy frames, aircraft and lights.', 'Requires DLSS upscaling in DCS. Works in flight.'],'toggle');
   more = disclosure(c,'Parts','Turn each improvement on or off.',p => !usesDlssImprovements(p) ? 'Off' : `${DLSS_PARTS.filter(k => p[k]).length} of ${DLSS_PARTS.length} on`);
   more.id = 'dlssParts';
   toggles = toggleList(more);
@@ -828,7 +835,7 @@ function buildFields() {
   field(c,'frameGenAdaptiveCadence','Only when needed',['Generates frames when DCS falls below the refresh rate.', 'Requires Auto. If Frame limit is set to Keep, DCS Control sets it to the headset refresh rate.'],'toggle',null,p => p.frameGen !== 'Off' && p.frameGenFactor === 0);
   // Right after Only when needed: it decides how much GPU the generated frames take. Greyed out until it can run, but
   // never while it is on (ProfileValidation's foveated-fg-needs says why), so it can be turned off.
-  field(c,'frameGenFoveated','<span class="tag">EXPERIMENTAL</span> Foveated frame generation',['Generates frames separately inside and outside the focus area. A small focus area can halve GPU time for generated frames and reduce VRAM use.', 'Requires bundled Quad Views, NVIDIA frame generation and Pimax or Quest 3 VD. A large focus area can cost more. Expect a brief pause on the loading screen.'],'toggle',null,p => p.frameGen !== 'Off' && (foveatedFgCan(p) || p.frameGenFoveated));
+  field(c,'frameGenFoveated','<span class="tag">EXPERIMENTAL</span> Foveated frame generation',['Generates frames separately inside and outside the focus area. A small focus area can halve GPU time for generated frames and reduce VRAM use.', 'Requires bundled Quad Views and NVIDIA frame generation. A large focus area can cost more. Expect a brief pause on the loading screen.'],'toggle',null,p => p.frameGen !== 'Off' && (foveatedFgCan(p) || p.frameGenFoveated));
   // When to stop generating and how frames are buffered: the defaults suit most pilots.
   more = disclosure(c,'Advanced','Frame buffering and when to skip generation.',p => p.frameGen === 'Off' ? 'Off' : [p.frameGenPassThrough !== 'Balanced' && 'Stop generating: '+shown('frameGenPassThrough'), !p.frameGenDeepPipeline && 'No smoothness buffer', p.frameGenParallelEyes && 'Generate both eyes in parallel'].filter(Boolean).join(' · ') || 'Defaults');
   segmented(field(more,'frameGenPassThrough','Stop generating',['Sets how readily native DCS frames pass through at full refresh. Applies at the next DCS start.', 'Steady waits for spare capacity. Balanced tries when DCS can sustain the refresh rate. Prefer refresh rate tries sooner and resumes generation when frames arrive late.'],'select',[['Steady','Steady'],['Balanced','Balanced · default'],['PreferRefresh','Prefer refresh rate']],p => usesAdaptiveCadence(p)),{Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Prefer refresh rate'});
@@ -927,24 +934,23 @@ function buildFields() {
   field(more,'engineBeeps','In-flight toggle beeps','One beep when disabled, two when enabled.','toggle',null,engine);
   const cpuOpt = toggleList(disclosure(c,'CPU optimizations',
     'Optional settings for loading, simulation, frame pacing and audio. Off by default. Apply at the next DCS start.',
-    p => !engine(p) ? 'Engine off' : `${[p.engineCpuOptInflate,p.engineCpuOptTerrain,p.engineCpuOptGroundRoutes,
+    p => `${[p.engineCpuOptInflate,p.engineCpuOptTerrain,p.engineCpuOptGroundRoutes,
       p.engineCpuOptLowPowerPacer,p.engineCpuOptSoundCull && !p.binauralAudio].filter(Boolean).length} of 5 selected`));
-  const cpuOptNeeds = ['Turn on Engine Optimizations to use these settings.','engineOptimizations'];
+  // With or without Engine Optimizations (VrProfile.UsesCpuOpt): the module is installed for them alone too.
   field(cpuOpt,'engineCpuOptInflate','Faster asset decompression','Speeds up decompression for supported texture and model archives. The output is unchanged.',
-    'toggle',null,engine,'',null,null,cpuOptNeeds);
+    'toggle');
   field(cpuOpt,'engineCpuOptTerrain','Faster terrain lookups',['Builds a lookup from the current terrain data.', 'Available on DCS 2.9.32.30490 for Steam. Other builds use the standard lookup.'],
-    'toggle',null,engine,'',null,null,cpuOptNeeds);
+    'toggle');
   field(cpuOpt,'engineCpuOptGroundRoutes','Faster ground vehicle routes',['Optimizes route searches for moving ground vehicles.', 'Available on DCS 2.9.32.30490 for Steam. Other builds use the standard route search.'],
-    'toggle',null,engine,'',null,null,cpuOptNeeds);
+    'toggle');
   // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
   // A profile that has it on there (made on an AMD PC) can still switch it off; once off it is greyed out.
   const amdCpu = () => state?.gpu?.amdCpu !== false;
-  const lowPowerPacerEditable = p => engine(p) && (amdCpu() || Boolean(p.engineCpuOptLowPowerPacer));
+  const lowPowerPacerEditable = p => amdCpu() || Boolean(p.engineCpuOptLowPowerPacer);
   field(cpuOpt,'engineCpuOptLowPowerPacer','Low-power frame pacing (AMD)',['Lets supported AMD CPUs idle briefly while waiting for a frame.', 'Other CPUs use standard pacing.'],
-    'toggle',null,lowPowerPacerEditable,'',null,null,p => !engine(p) ? cpuOptNeeds : 'Needs an AMD CPU.');
+    'toggle',null,lowPowerPacerEditable,'',null,null,'Needs an AMD CPU.');
   field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Available on DCS 2.9.32.30490 for Steam.'],
-    'toggle',null,p => engine(p) && !p.binauralAudio,'',null,null,
-    p => !engine(p) ? cpuOptNeeds : ['3D headphone audio takes priority.','binauralAudio']);
+    'toggle',null,p => !p.binauralAudio,'',null,null,['3D headphone audio takes priority.','binauralAudio']);
   // GPU savings in their own fold after the CPU parts, with how many are on: the card itself is about the CPU, and the
   // rows at its top pushed the parts below the fold. Faster terrain and shader paths first (on by default).
   const gpuFold = toggleList(disclosure(c,'GPU savings','Less GPU time in some scenes. Some are off by default.',p => `${GPU_SAVINGS.filter(k => p[k]).length} of ${GPU_SAVINGS.length} on`));
@@ -1141,8 +1147,7 @@ function buildFields() {
   const dlssWhy = 'Turn on DLSS 5 above to change these.', fgWhy = 'Choose a Frame generation method to change these.', engineWhy = 'Turn on Engine Optimizations to change these.', boostWhy = 'Turn on CPU Boost to change these.';
   const enhancedWhy = 'Choose Enhanced in Color mode to change these.';
   // DLSS improvements' parts: greyed out while the switch is off (each needs only the switch, never another part).
-  because(at('dlssImprovements'),engineWhy);
-  because(at(...DLSS_PARTS),p => !p.engineOptimizations ? engineWhy : 'Turn on DLSS improvements to use this.');
+  because(at(...DLSS_PARTS),'Turn on DLSS improvements to use this.');
   because(at('quadTurbo'),p => !quad(p) ? qvWhy(p) : 'Unavailable while frame generation is on.');
   because(at('quadSaccadeLead','quadGazeStabilize'),p => !quad(p) ? qvWhy(p) : 'Needs Focus movement: Eye tracked.');
   because(at('quadLostGazeEase'),p => !quad(p) ? qvWhy(p) : 'Needs Focus movement: Eye tracked.');
@@ -1168,7 +1173,7 @@ function buildFields() {
   because(at('frameGenHudSymbology'),fgWhy);
   because(at('diagnosticFrameRecords'),p => fgOff(p) ? fgWhy : 'Turn on Frame generation log to use this.');
   because(f => f.condition === flow,p => fgOff(p) ? fgWhy : 'NVIDIA Optical Flow only.');
-  because(at('frameGenFoveated'),p => fgOff(p) ? fgWhy : p.frameGen !== 'Nvidia' ? 'NVIDIA frame generation only.' : p.runtime === 'SboysSteamVr' ? 'Pimax or Quest 3 VD route only.' : ['Needs the bundled Quad Views (Quad Views page).','quadViews']);
+  because(at('frameGenFoveated'),p => fgOff(p) ? fgWhy : p.frameGen !== 'Nvidia' ? 'NVIDIA frame generation only.' : ['Needs the bundled Quad Views (Quad Views page).','quadViews']);
   because(at('frameGenFactor','frameGenDeepPipeline','smoothCursor','frameGenParallelEyes','frameGenAsyncArm','showOverlay','diagnosticRecorder'),fgWhy);
   because(at('renderedFpsCap'),'Choose Custom limit in Frame limit to use this.');
   because(at('engineTaskQueueClock','engineTimerRefreshUs'),p => !engine(p) ? engineWhy : 'Turn on Streaming timer cache to use this.');
@@ -1321,12 +1326,14 @@ function renderEngine() {
   const cpuOpt = (s.cpuOpt || []).map(p => `<dt>${escape(p.name)}</dt><dd class="cpu-opt-${escape(p.state)}">${escape(CPU_STATE[p.state] || p.state)}${p.reason ? ': ' + escape(p.reason) : ''}</dd>`).join('');
   // Depth boost, Visual realism, Far depth, frame generation or 3D headphone audio alone installs the module too, with none of the
   // optimizations (its Perception-only mode; VrProfile.UsesEngineModule, EngineModuleRequired).
-  const moduleUsed = Boolean(profile && (profile.engineOptimizations || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)));
+  const moduleUsed = Boolean(profile && (profile.engineOptimizations || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
+    || usesAnyDlssImprovement(profile) || usesDlssViewPresets(profile) || usesCpuOpt(profile)));
   const pending = profile && moduleUsed !== (s.state !== 'not-installed') ? `<p class="fine">${moduleUsed ? 'Launch DCS installs it with this profile.' : 'Launch DCS removes it with this profile.'}</p>` : '';
   const frameGenOn = Boolean(profile && profile.frameGen !== 'Off' && !profile.desktop);
   // Every feature VrProfile.UsesEngineModule counts: frame generation takes the cockpit outline, depth and motion from it.
   const names = profile ? [usesDepthBoost(profile) ? 'Depth boost' : null, usesVisualRealism(profile) ? 'Visual realism' : null, usesFarDepth(profile) ? 'Far depth' : null,
-    frameGenOn ? 'frame generation' : null, usesHudSymbology(profile) ? 'Sharp HUD' : null, usesBinauralAudio(profile) ? '3D headphone audio' : null].filter(Boolean) : [];
+    frameGenOn ? 'frame generation' : null, usesHudSymbology(profile) ? 'Sharp HUD' : null, usesBinauralAudio(profile) ? '3D headphone audio' : null,
+    usesAnyDlssImprovement(profile) ? 'DLSS improvements' : null, usesDlssViewPresets(profile) ? 'the DLSS presets' : null, usesCpuOpt(profile) ? 'the CPU optimizations' : null].filter(Boolean) : [];
   const users = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('');
   const perceptionOnly = profile && !profile.engineOptimizations && users ? `<p class="fine">Used by ${users} only: none of the optimizations run, and there is no test suite.</p>` : '';
   const devNote = profile?.engineOptimizations && profile.engineDevMode ? '<p class="pimax-note warn">Developer mode is on: DCS loads the module and its settings from the developer paths, not the ones this release installs. Turn it off on the left for normal flying.</p>' : '';
@@ -1366,13 +1373,13 @@ async function engineAction(action, data) {
 /** The layer is installed only for a VR flight with eye-tracked Quad Views (VrProfile.UsesPupilShift, UsesDepthBoost,
  *  UsesPerceptionLayer: it carries both). */
 const eyeTrackedVr = p => Boolean(!p.desktop && p.quadViews !== 'None' && p.gaze === 'EyeTracked');
-/** The layer reads the gaze itself (VrProfile.UsesLayerOwnGaze): no Quad Views or a fixed focus, Pimax runtime. */
-const layerOwnGaze = p => Boolean(!p.desktop && p.runtime === 'Pimax' && (p.quadViews === 'None' || p.gaze === 'Fixed'));
+/** The layer reads the gaze itself (VrProfile.UsesLayerOwnGaze): no Quad Views or a fixed focus, Pimax or Sboys route. */
+const layerOwnGaze = p => Boolean(!p.desktop && (p.runtime === 'Pimax' || p.runtime === 'SboysSteamVr') && (p.quadViews === 'None' || p.gaze === 'Fixed'));
 /** The layer has a gaze (VrProfile.UsesLayerGaze): Pupil shift, Eye-focus blur and G vision's gaze can run. */
 const layerGaze = p => eyeTrackedVr(p) || layerOwnGaze(p);
 const usesPupilShift = p => Boolean(p.pupilShift && layerGaze(p));
-/** Foveated frame generation can run: NVIDIA frame generation, Pimax or Quest 3 VD route, bundled Quad Views (VrProfile.UsesFoveatedFrameGen). */
-const foveatedFgCan = p => Boolean(!p.desktop && p.frameGen === 'Nvidia' && (p.runtime === 'Pimax' || p.runtime === 'VirtualDesktop') && p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim());
+/** Foveated frame generation can run: NVIDIA frame generation and the bundled Quad Views, on every route (VrProfile.UsesFoveatedFrameGen). */
+const foveatedFgCan = p => Boolean(!p.desktop && p.frameGen === 'Nvidia' && p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim());
 /** The settings for working on DCS Control are hidden unless the profile has developerOptions (VrProfile.DeveloperOptions). */
 const devHidden = p => !p.developerOptions;
 const usesFoveatedFg = p => Boolean(p.frameGenFoveated && foveatedFgCan(p));
@@ -1385,23 +1392,36 @@ const depthMax = p => p.depthBoostMode === 'Enhanced' ? p.depthBoostMax : p.dept
  *  eye distance is limited only by the selected strength, the cockpit keeps the real one. */
 const depthMaxAt = (p, mm) => mm > 1 ? depthMax(p) : 1;
 /** The layer is installed for its features, and for 3D audio's head pose (VrProfile.UsesPerceptionLayer, UsesHeadPosePublish). */
-const usesPerceptionLayer = p => usesPupilShift(p) || usesDepthBoost(p) || usesGazePublish(p) || usesPeripheryDlssPreset(p) || usesHeadPosePublish(p);
+const usesPerceptionLayer = p => usesPupilShift(p) || usesDepthBoost(p) || usesGazePublish(p) || usesDlssViewPresets(p) || usesHeadPosePublish(p);
 /** 3D headphone audio runs, in VR or on a monitor (VrProfile.UsesBinauralAudio). */
 const usesBinauralAudio = p => Boolean(p.binauralAudio);
 /** Cockpit space runs: 3D audio on and a level above Off (VrProfile.CockpitSpace). */
 const spaceOn = p => usesBinauralAudio(p) && Number(p.cockpitSpace ?? 1) > 0;
 /** The pupil shift layer publishes the head pose for 3D audio's late head tracking: VR only (VrProfile.UsesHeadPosePublish). */
 const usesHeadPosePublish = p => Boolean(usesBinauralAudio(p) && p.binauralLateHeadTracking && !p.desktop);
-/** The Periphery DLSS preset runs (VrProfile.UsesPeripheryDlssPreset): a VR flight with Quad Views-Foveated and Engine
- *  Optimizations. The pupil shift layer then hides the driver's forced preset from DLSS, so it is installed for it too. */
-const usesPeripheryDlssPreset = p => Boolean(['E','F','K','M'].includes(p.peripheryDlssPreset) && !p.desktop && p.quadViews === 'QuadViewsFoveated' && p.engineOptimizations);
-/** DLSS improvements run (VrProfile.UsesDlssImprovements): the switch, Engine Optimizations, in VR. Each part runs with its
+/** The engine module's per-view DLSS presets can run: a VR flight with Quad Views-Foveated (with or without Engine
+ *  Optimizations since 0.7.4). */
+const dlssViewPresetsCan = p => Boolean(!p.desktop && p.quadViews === 'QuadViewsFoveated');
+/** The Periphery DLSS preset runs (VrProfile.UsesPeripheryDlssPreset). The pupil shift layer then hides the driver's
+ *  forced preset from DLSS, so it is installed for it too. */
+const usesPeripheryDlssPreset = p => Boolean(['E','F','K','M'].includes(p.peripheryDlssPreset) && dlssViewPresetsCan(p));
+/** The Focus DLSS preset runs through the engine module (VrProfile.UsesFocusDlssPreset): on its own or with the
+ *  periphery's, while Cheeky does not upscale the focus (usesQuadFocus: its CenterPreset then). */
+const usesFocusDlssPreset = p => Boolean([5,11,12,13].includes(Number(p.focusDlssPreset)) && dlssViewPresetsCan(p) && !usesQuadFocus(p));
+/** Cheeky upscales the Quad Views focus with its adapter (VrProfile.UsesQuadFocus: Foveated Super Resolution is stereo only). */
+const usesQuadFocus = p => Boolean(p.neuralRendering && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter);
+/** Either per-view preset runs (VrProfile.UsesDlssViewPresets). */
+const usesDlssViewPresets = p => usesPeripheryDlssPreset(p) || usesFocusDlssPreset(p);
+/** DLSS improvements run (VrProfile.UsesDlssImprovements): the switch alone (VR or monitor, with or without Engine
+ *  Optimizations). Each part runs with its
  *  own switch on top and never needs another part (usesDlssPart: VrProfile.UsesDlssEdgeRepair and the other parts' Uses*).
  *  The parts come from C# (DlssParts.All: field name, label, help, live, default), set as window.dcsCatalog before this
  *  script runs; DLSS_PARTS is their field names in the order of the card's fold. */
 const DLSS_PART_LIST = (typeof window === 'undefined' ? null : window.dcsCatalog?.dlssParts) ?? [];
 const DLSS_PARTS = DLSS_PART_LIST.map(x => x.json);
-const usesDlssImprovements = p => Boolean(p.dlssImprovements && p.engineOptimizations && !p.desktop);
+const usesDlssImprovements = p => Boolean(p.dlssImprovements);
+/** The CPU optimizations run, with or without Engine Optimizations (VrProfile.UsesCpuOpt). */
+const usesCpuOpt = p => Boolean(p.engineCpuOptInflate || p.engineCpuOptTerrain || p.engineCpuOptGroundRoutes || p.engineCpuOptLowPowerPacer || (p.engineCpuOptSoundCull && !p.binauralAudio));
 const usesDlssPart = (p, part) => Boolean(p[part] && usesDlssImprovements(p));
 /** A part of DLSS improvements runs (VrProfile.UsesAnyDlssImprovement). */
 const usesAnyDlssImprovement = p => DLSS_PARTS.some(k => Boolean(p[k])) && usesDlssImprovements(p);
@@ -1761,7 +1781,7 @@ function updateControls() {
   // Segmented choices follow their select's value, its disabled state and option texts (Pimax native's just above).
   fields.forEach(syncSegment);
   // Foveated Super Resolution is a stereo option: its card is gone while Quad Views is on.
-  $('foveatedDlssControls').hidden = $('stereoFocusControls').hidden = profile.quadViews !== 'None';
+  $('foveatedDlssControls').hidden = $('stereoFocusControls').hidden = profile.quadViews !== 'None' || Boolean(profile.desktop);
   // While the rate is read from the headset, say which value is used: the one read, or this one until one is read.
   { const f = fields.find(x => x.path === 'headsetRefreshHz'), hz = state?.headsetRefresh?.hz;
     // Virtual Desktop: the slider (and the typed value's check, which reads f.values) runs over the Quest 3 rates only.
@@ -1843,6 +1863,8 @@ function updateControls() {
   $('routeLive').classList.toggle('mismatch', !profile.desktop && Boolean(live) && live !== profile.runtime);
   // The VR feature pages are hidden without a headset; an open one goes back to the overview.
   VR_PAGES.forEach(id => $('nav-'+id).hidden = Boolean(profile.desktop)); $('railGroup-foveation').hidden = Boolean(profile.desktop); $('headsetPanelAlways').hidden = Boolean(profile.desktop) || profile.frameGen === 'Off';
+  // On a monitor the DLSS page keeps DLSS improvements only (DCS's own DLSS); its VR cards are hidden.
+  DLSS_VR_CARDS.forEach(id => { if (profile.desktop) $(id).hidden = true; else if (id === 'dlssMissing' || id === 'dlssControls' || id === 'dlssProcessing' || id === 'neuralAdvanced') $(id).hidden = false; });
   renderAlsoOn(); renderNavState(); $('dlssFocusCard').hidden = Boolean(profile.desktop) || !profile.neuralRendering;
   if (profile.desktop && VR_PAGES.includes(page)) navigate('overview');
   // The Sboys driver is only needed on the Sboys route.
@@ -2097,7 +2119,7 @@ const CHECK_INFO = {
 
   'focus-preset':['Focus DLSS preset',{reveal:'focusDlssPreset',label:'Open'}],
   'periphery-preset':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'periphery-preset-needs':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
-  'periphery-preset-dlss':['Periphery DLSS preset',null], 'dlss-improvements-needs':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'dlss-improvements-dlss':['DLSS improvements',null], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
+  'periphery-preset-dlss':['DLSS preset',null], 'dlss-improvements-dlss':['DLSS improvements',null], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
   'neural-area':['DLSS 5 area',{reveal:'neuralFocusArea',label:'Open'}], 'neural-depth':['Depth convention',{reveal:'neuralDepth',label:'Open'}],
   'fovea-width':['Focus width',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Peripheral resolution',{reveal:'peripheralScale',label:'Open'}], 'quad-focus-scale':['Center resolution',{reveal:'quadFocusScale',label:'Open'}], 'quad-sharpening':['Focus sharpening',{reveal:'quadSharpening',label:'Open'}], 'quad-periphery-contrast':['Periphery contrast',{reveal:'quadPeripheryContrast',label:'Open'}], 'quad-edge-blend':['Focus edge blending',{reveal:'quadEdgeBlend',label:'Open'}], 'quad-gaze-glide':['Smooth small moves',{reveal:'quadGazeGlideMs',label:'Open'}], 'quad-focus-fade-in':['Fade in',{reveal:'quadFocusFadeIn',label:'Open'}], 'quad-band-match':['Match brightness at the edge',{reveal:'quadBandMatch',label:'Open'}], 'neural-scale':['Working scale',{reveal:'neuralWorkingScale',label:'Open'}], 'neural-intensity':['Intensity',{reveal:'neuralIntensity',label:'Open'}], 'neural-local-tone':['Local tone',{reveal:'neuralLocalTone',label:'Open'}], 'neural-local-structure':['Local structure',{reveal:'neuralLocalStructure',label:'Open'}], 'neural-skin-structure':['Skin structure',{reveal:'neuralSkinStructure',label:'Open'}], 'neural-color':['Color strength',{reveal:'neuralColorStrength',label:'Open'}], 'neural-transfer':['Transfer strength',{reveal:'neuralTransferStrength',label:'Open'}], 'neural-paper-white':['Paper white scale',{reveal:'neuralPaperWhiteScale',label:'Open'}], 'neural-motion-x':['Motion scale X',{reveal:'neuralMotionScaleX',label:'Open'}], 'neural-motion-y':['Motion scale Y',{reveal:'neuralMotionScaleY',label:'Open'}], 'rendered-fps-cap':['Custom limit',{reveal:'renderedFpsCap',label:'Open'}], 'far-depth-hotkey':['Far depth switch',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-hotkey-dcs':['Far depth switch',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-preset':['Far depth',{reveal:'farDepthPreset',label:'Open'}], 'schema':['Profile file',null], 'profile-id':['Profile name',null], 'profile-name':['Profile name',null], 'enum':['Profile file',null]
 };
@@ -2386,11 +2408,16 @@ const FEATURE_GUIDE = [
    gives:'DCS gets priority and its best CPU cores; other programs step out of its way while you fly.',
    expect:'Steadier frame times when other programs compete for the CPU. On a quiet PC the difference is small.',
    cost:'None. Undone when DCS exits.'},
+  {section:'every', page:'dlss', name:'DLSS improvements', impact:'Calmer image', on:p => usesAnyDlssImprovement(p),
+   gives:'Cleaner DLSS when you move: far fewer trails of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
+   expect:'Cleaner edges, mostly at dusk and at night. More parts (wing vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission.',
+   cost:'About 0.3 ms per frame on an RTX 5090.',
+   needs:'DCS\'s Upscaling set to DLSS. In VR or on a monitor.'},
   {section:'vr', page:'foveation', name:'Quad Views', impact:'More FPS', on:p => p.quadViews !== 'None',
    gives:'Full detail where you look, lower resolution around it.',
    expect:'Usually the biggest gain in VR. With eye tracking the sharp area follows your eyes and you rarely notice the edge.',
    cost:'A softer periphery, where thin lines can shimmer.',
-   needs:'Eye tracking (Pimax Crystal) for a focus area that follows your eyes.'},
+   needs:'A fixed focus works on any headset. Eye tracking moves the focus with your eyes.'},
   {section:'vr', page:'framegen', name:'Frame generation', impact:'Smoother', on:p => p.frameGen !== 'Off',
    gives:'Generated frames between the ones DCS renders, so the headset gets a frame at every refresh.',
    expect:'Smooth motion even when DCS can\'t keep up. With Auto and Only when needed (the default), DCS renders at the refresh rate and frames are generated only while it falls behind, so you get less latency whenever DCS keeps up.',
@@ -2405,23 +2432,18 @@ const FEATURE_GUIDE = [
    gives:'Generated frames are made for the focus area and for the rest of the view separately, instead of for the whole image.',
    expect:'The same image and frame rate, with more GPU time and video memory left.',
    cost:'Little or no gain with a very large focus area. One half-second pause on the loading screen.',
-   needs:'NVIDIA frame generation, the Pimax or Quest 3 VD route and bundled Quad Views.'},
-  {section:'vr', page:'dlss', name:'DLSS 5', impact:'New look', on:p => p.neuralRendering,
+   needs:'NVIDIA frame generation and the bundled Quad Views.'},
+  {section:'vr', page:'dlss', name:'DLSS 5', impact:'New look', vr:true, on:p => p.neuralRendering,
    gives:'NVIDIA\'s neural rendering reworks the image; with Quad Views, only where you look.',
    expect:'A different, more natural look of light and materials. Pair it with frame generation to keep the motion smooth.',
    cost:'GPU time and video memory.',
    needs:'An NVIDIA RTX card, your own nvngx_dlssnr.dll and DCS\'s Upscaling set to DLSS. Checks shows how to keep the HUD sharp.',
    keyPath:'neuralToggleKey', keyText:'off and on'},
-  {section:'vr', page:'dlss', name:'Periphery DLSS preset', impact:'More FPS or fewer trails', on:p => usesPeripheryDlssPreset(p),
+  {section:'vr', page:'dlss', name:'Periphery DLSS preset', impact:'More FPS or fewer trails', vr:true, on:p => usesPeripheryDlssPreset(p),
    gives:'Another DLSS model outside the focus area; the focus area stays as sharp as before.',
    expect:'E or F: about 0.3 ms faster per frame, a little more shimmer on head turns. M: fewer trails behind canopy frames.',
    cost:'E or F: a little more shimmer at the edge of view. M: more GPU time.',
-   needs:'Quad Views, Engine Optimizations and DCS\'s Upscaling set to DLSS.'},
-  {section:'vr', page:'dlss', name:'DLSS improvements', impact:'Calmer image', on:p => usesAnyDlssImprovement(p),
-   gives:'Cleaner DLSS when you move: far fewer trails of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
-   expect:'Cleaner edges, mostly at dusk and at night. More parts (wing vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission.',
-   cost:'About 0.3 ms per frame on an RTX 5090.',
-   needs:'Engine Optimizations, VR and DCS\'s Upscaling set to DLSS.'},
+   needs:'The bundled Quad Views and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'osd', name:'Headset panel', impact:'Status', vr:true, on:usesHeadsetPanel,
    gives:'A small panel in the headset: FPS and what each feature is doing right now.',
    expect:'A quick look to see that everything runs, and to compare features with their keys.',
@@ -2443,7 +2465,7 @@ const FEATURE_GUIDE = [
    gives:'Each eye is rendered from where its pupil really is.',
    expect:'The cockpit stays still when only your eyes move. Subtle, most visible on close panels.',
    cost:'No GPU cost.',
-   needs:'Eye tracking. On Pimax it also works with a fixed focus or without Quad Views.'},
+   needs:'Eye tracking. On Pimax and Sboys it also works with a fixed focus or without Quad Views.'},
   {section:'perception', page:'foveation', name:'Periphery stability', impact:'Calmer image', on:usesPeripheryStability,
    gives:'Calms the shimmer of thin lines (canopy frame, power lines, the horizon) outside the sharp area.',
    expect:'A quieter periphery; the sharp area is not touched.',
@@ -2468,7 +2490,7 @@ const FEATURE_GUIDE = [
    gives:'Things nearer or farther than where you look go slightly soft, like a real eye.',
    expect:'The panel softens while you look outside, the terrain while you read a display. Sharp again the moment your eyes move.',
    cost:'About 0.18 ms.',
-   needs:'Eye tracking. On Pimax it also works with a fixed focus or without Quad Views.'},
+   needs:'Eye tracking. On Pimax and Sboys it also works with a fixed focus or without Quad Views.'},
   {section:'visual', page:'visual', name:'G vision', impact:'Realism', on:p => gVisionOn(p),
    gives:'Under high G, color fades and vision closes in toward where you look, then goes black. Red-out under negative G.',
    expect:'Works together with DCS\'s own G effect without doubling it.',

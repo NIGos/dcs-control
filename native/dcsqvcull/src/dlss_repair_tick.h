@@ -32,19 +32,19 @@ struct RepairDecision {
   bool emWanted = false, fxWanted = false;
   int parts = 0;  // the parts that run (life::drep::part bits)
 };
-inline RepairDecision DecideRepair(const RepairConfig& rc, bool engineOff, bool blobs, bool repairDead, bool injDead) {
+inline RepairDecision DecideRepair(const RepairConfig& rc, bool killed, bool blobs, bool repairDead, bool injDead) {
   namespace P = life::drep::part;
   RepairDecision d;
   const bool masks = rc.On(::dkeys::kEdgeRepairLightMask);
-  d.repairOn = rc.On(::dkeys::kEdgeRepair) && !engineOff;
+  d.repairOn = rc.On(::dkeys::kEdgeRepair) && !killed;
   d.lightsOn = RepairLightsWanted(rc);
-  d.injOn = (d.lightsOn || RepairMasksWanted(rc)) && !engineOff;
+  d.injOn = (d.lightsOn || RepairMasksWanted(rc)) && !killed;
   d.repairNow = d.repairOn && blobs && !repairDead;
   d.injNow = d.injOn && blobs && !injDead;
   d.emWanted = masks && (d.repairNow || (d.injNow && d.lightsOn));
   d.fxWanted = masks && d.injNow;
   d.masksWanted = d.emWanted || d.fxWanted;
-  // From the keys alone, without the kill switch: the engine key must not reinstall fixation depth (Depth boost, Far
+  // From the keys alone, without the kill switch: toggle_dlss.flag must not reinstall fixation depth (Depth boost, Far
   // depth and the exports restarted on every press). The masks stop drawing through emWanted / fxWanted (they need
   // repairNow / injNow, which the kill switch clears).
   d.masksCfg = masks && (rc.On(::dkeys::kEdgeRepair) || d.lightsOn || RepairMasksWanted(rc));
@@ -167,9 +167,9 @@ inline void LogPartsRunning(int parts, const RepairConfig& rc) {
 }
 // Worker tick, the edge repair and the injection (dlss_repair.h): the passes' tunings and states, their masks, the
 // fault latches' lines, the idle release, the parts line, and the CreateFeature / evaluate hooks while either runs.
-inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) {
+inline void TickRepair(const RepairConfig& rc, bool killed, bool instrument) {
   // [DLSS] EdgeRepair and the injection (dlss_repair.h): the CreateFeature and evaluate hooks, for either.
-  const RepairDecision want = DecideRepair(rc, engineOff, false, false, false);  // the keys' part (no faults)
+  const RepairDecision want = DecideRepair(rc, killed, false, false, false);  // the keys' part (no faults)
   const bool repairOn = want.repairOn, lightsOn = want.lightsOn, injOn = want.injOn;
   life::drep::g_tuning.Store(rc);  // one snapshot (dlss_repair.h TuningBox)
   ::dmask::g_pmThr.store(rc[::dkeys::kEdgeRepairParticles], std::memory_order_relaxed);  // [DLSS] EdgeRepairParticles
@@ -185,7 +185,7 @@ inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) 
     Log("dlss repair: injection off for this session: %s", life::drep::g_injWhy.load());
   }
   const RepairDecision d =
-      DecideRepair(rc, engineOff, life::drep::g_blobs.load(), life::drep::g_dead.load(), life::drep::g_injDead.load());
+      DecideRepair(rc, killed, life::drep::g_blobs.load(), life::drep::g_dead.load(), life::drep::g_injDead.load());
   const bool repairNow = d.repairNow, injNow = d.injNow;
   // The masks are drawn only while the repair or the injection runs (DecideRepair: the emitter coverage for either, the
   // alpha-effect and glass masks for the injection alone), and only while DCS evaluates DLSS (the app writes the keys

@@ -6,8 +6,9 @@
 //          number (E = 5, K = 11, M = 13). The periphery features get that preset. R121 measured E (the last CNN
 //          preset) at about half the cost of M/K in the periphery: -0.31 ms per frame with the focus left at M.
 //   [DLSS] FocusPreset = 0 (default: the focus features keep what DCS / the driver give them) | a letter / number as above.
-//          Honoured only while PeripheryPreset is set.
-//   [DLSS] IgnoreDriverPreset = 0 (default) | 1: while PeripheryPreset is set, hide the NVIDIA driver profile's forced
+//          Works with or without PeripheryPreset: each preset on its own (0.7.4; before, only while PeripheryPreset was
+//          set). With FocusPreset alone the periphery keeps DCS's / the driver's preset.
+//   [DLSS] IgnoreDriverPreset = 0 (default) | 1: while PeripheryPreset or FocusPreset is set, hide the NVIDIA driver profile's forced
 //          DLSS-SR preset (NVIDIA App > DLSS Override - Model presets) from DLSS inside DCS, and give every feature an
 //          explicit preset instead (periphery: PeripheryPreset; focus: FocusPreset, else the driver's own preset). ONLY
 //          POSSIBLE WHEN DcsQvCull STARTS BEFORE DCS INITIALISES NGX (see "Driver override" below); with today's Lua-hook
@@ -32,8 +33,9 @@
 // matches neither, sizes that do not make sense) leaves the feature untouched and is logged.
 //
 // When it applies. DCS never releases its DLSS features (R82), so a change applies at the NEXT MISSION LOAD (when DCS
-// creates its four features). The kill switch, a key set back to 0 and a payload stop make the hook pass-through: DCS's
-// own hint again from the next mission load.
+// creates its four features). The kill input (Tick's `killed`: toggle_dlss.flag, worker.inc TickDlssParts; since 0.7.4
+// not the engine kill switch), a key set back to 0 and a payload stop make the hook pass-through: DCS's own hint again
+// from the next mission load. The worker ticks this in PerceptionOnly too: none of it is an engine optimization.
 //
 // Driver override (R121 1.1, R122 3; measured with the R122 harness run as DCS.exe). The DLSS snippet (nvngx_dlss.dll,
 // or the driver's OTA copy) reads the DRS setting NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION (0x10E41DF3) itself,
@@ -752,8 +754,8 @@ void DecideImpl(NgxParam* p, int periph, int focus, bool killed, int driverPrese
   d->dcsHint = GetU(p, kHintKeys[2], &d->dcsHintRead);  // Balanced (DCS sets all six alike)
   d->cls = Classify(d->outW, d->outH, sizes);
   int want = 0;
-  if (periph <= 0) {
-    d->why = "off ([DLSS] PeripheryPreset=0)";
+  if (periph <= 0 && focus <= 0) {
+    d->why = "off ([DLSS] PeripheryPreset=0, FocusPreset=0)";
   } else if (killed) {
     d->why = "kill switch on";
   } else if (!SizesUsable(sizes)) {
@@ -762,7 +764,7 @@ void DecideImpl(NgxParam* p, int periph, int focus, bool killed, int driverPrese
     d->why = "size matches no Quad Views view";
   } else {
     want = d->cls == kPeriph ? periph : focus;
-    if (want <= 0) d->why = "FocusPreset=0";
+    if (want <= 0) d->why = d->cls == kPeriph ? "PeripheryPreset=0" : "FocusPreset=0";
   }
   if (want <= 0 && driverPreset > 0) {
     want = driverPreset;
@@ -2197,7 +2199,7 @@ int __cdecl CreateHook(void* ctx, int feature, NgxParam* params, void** handle) 
   const int periph = g_periph.load(), focus = g_focus.load();
   const bool killed = g_killed.load();
   const bool lifeOn = life::g_on.load();  // R130
-  if ((periph > 0 && !killed) || lifeOn) {
+  if (((periph > 0 || focus > 0) && !killed) || lifeOn) {
     try {
       if (!SizesUsable(CurrentSizes())) RefreshSizes();  // mission load: QVFR's log is small and read once
     } catch (...) {
@@ -2426,7 +2428,7 @@ void WarnOnce() {
   if (!forced || HiddenThisSession() || g_getSettingState.load() == 1) return;  // filtered in time: no warning
   g_warned = true;
   Log("dlss views: WARNING: the NVIDIA driver profile forces DLSS preset %s for this program, and that wins over "
-      "[DLSS] PeripheryPreset: the periphery keeps preset %s. To use the per-view preset, set NVIDIA App > Graphics > "
+      "[DLSS] PeripheryPreset / FocusPreset: those views keep preset %s. To use the per-view preset, set NVIDIA App > Graphics > "
       "Program settings > DCS World > DLSS Override - Model presets back to its default (the latest-DLL override can "
       "stay), then restart DCS",
       PresetName(forced), PresetName(forced));
@@ -2541,18 +2543,18 @@ void KeepChained(Detour* d, ChainWatch& w) {
 // The worker's side of the repair and the injection (RepairConfig, DecideRepair, TickRepair, the parts and summary lines).
 #include "dlss_repair_tick.h"
 // Worker tick, [DLSS] ForceAutoExposure (the CreateFeature hook alone; applies at the next mission load).
-inline void TickAutoExposure(bool autoExposure, bool engineOff) {
-  g_autoExposure.store(autoExposure && !engineOff, std::memory_order_relaxed);
+inline void TickAutoExposure(bool autoExposure, bool killed) {
+  g_autoExposure.store(autoExposure && !killed, std::memory_order_relaxed);
   if (autoExposure != g_autoExpLogged) {
     g_autoExpLogged = autoExposure;
     Log("dlss views: ForceAutoExposure %s (applies at the next mission load)", autoExposure ? "on" : "off");
   }
   // ForceAutoExposure needs only the CreateFeature hook.
-  if (autoExposure && !engineOff && g_createState.load() == 0) TryInstallCreate();
+  if (autoExposure && !killed && g_createState.load() == 0) TryInstallCreate();
 }
 // Worker tick, the per-view presets (R122: PeripheryPreset, FocusPreset, IgnoreDriverPreset) and the lifetime
 // instrumentation / idle-set release (R130 / R132): their hooks, logs and the view sizes.
-inline void TickPresets(int periph, int focus, bool ignore, bool engineOff, bool instrument, bool release, int releaseAfter) {
+inline void TickPresets(int periph, int focus, bool ignore, bool killed, bool instrument, bool release, int releaseAfter) {
   if ((periph < 0 || focus < 0) && !g_badKeyLogged) {
     g_badKeyLogged = true;
     Log("dlss views: [DLSS] %s is not a preset this build accepts (0, A-F, J-M or their NGX numbers); treated as 0",
@@ -2560,21 +2562,23 @@ inline void TickPresets(int periph, int focus, bool ignore, bool engineOff, bool
   }
   periph = periph > 0 ? periph : 0;
   focus = focus > 0 ? focus : 0;
-  const bool was = g_periph.load() > 0;
-  g_periph = periph, g_focus = focus, g_ignore = ignore && periph > 0, g_killed = engineOff;
+  // Either preset on its own (0.7.4: FocusPreset no longer needs PeripheryPreset).
+  const bool any = periph > 0 || focus > 0;
+  const bool was = g_periph.load() > 0 || g_focus.load() > 0;
+  g_periph = periph, g_focus = focus, g_ignore = ignore && any, g_killed = killed;
   if (g_createState.load() == 1) KeepChained(&g_create, g_chainWatch[0]);
   if (life::g_evalState.load() == 1) KeepChained(&life::g_eval, g_chainWatch[1]);
   if (life::g_releaseState.load() == 1) KeepChained(&life::g_release, g_chainWatch[2]);
   // R130: the CreateFeature hook carries the creation side of the instrumentation, so it is installed for either key.
   const bool track = instrument || release;  // R132: releasing needs the tracking
-  if ((track || periph > 0) && !life::g_guardBase) life::GuardAdopt();  // R132: an earlier payload's released handles
+  if ((track || any) && !life::g_guardBase) life::GuardAdopt();  // R132: an earlier payload's released handles
   if (track || life::g_on.load() || life::g_key || life::g_relKey) {
     if (track) life::g_verbose = instrument, life::g_relKey = release;  // (the install lines' wording)
     if (track && g_createState.load() == 0) TryInstallCreate();
     if (track && g_createState.load() == 1) life::Install();
-    life::Tick(instrument, engineOff, release, releaseAfter);
+    life::Tick(instrument, killed, release, releaseAfter);
   }
-  if (!periph) {
+  if (!any) {
     if (was && !g_offLogged)
       Log("dlss views: off; %s again from the next mission load",
           HiddenThisSession() ? "the driver profile's preset (made explicit)" : "DCS's own preset hint");
@@ -2584,11 +2588,12 @@ inline void TickPresets(int periph, int focus, bool ignore, bool engineOff, bool
   if (g_offLogged) {
     g_offLogged = false;
     Log("dlss views: on: periphery preset %s, focus %s, IgnoreDriverPreset=%d (applies at the next mission load)",
-        PresetName(static_cast<uint32_t>(periph)), focus ? PresetName(static_cast<uint32_t>(focus)) : "unchanged",
-        ignore ? 1 : 0);
+        periph ? PresetName(static_cast<uint32_t>(periph)) : "unchanged",
+        focus ? PresetName(static_cast<uint32_t>(focus)) : "unchanged", ignore ? 1 : 0);
   } else if (periph != g_loggedPeriph || focus != g_loggedFocus) {
     Log("dlss views: changed live: periphery preset %s, focus %s (applies at the next mission load)",
-        PresetName(static_cast<uint32_t>(periph)), focus ? PresetName(static_cast<uint32_t>(focus)) : "unchanged");
+        periph ? PresetName(static_cast<uint32_t>(periph)) : "unchanged",
+        focus ? PresetName(static_cast<uint32_t>(focus)) : "unchanged");
   }
   g_loggedPeriph = periph, g_loggedFocus = focus;
   if (g_drsState.load() == 0) ReadDrs();
@@ -2600,15 +2605,16 @@ inline void TickPresets(int periph, int focus, bool ignore, bool engineOff, bool
   } catch (...) {
   }
 }
-// Worker tick (about once per second). periph / focus: the parsed keys (-1 = a value we cannot use). instrument: R130
+// Worker tick (about once per second). killed: the DLSS parts' own kill input (worker.inc TickDlssParts, toggle_dlss.flag),
+// never the engine kill switch. periph / focus: the parsed keys (-1 = a value we cannot use). instrument: R130
 // [DLSS] Instrument (read-only lifetime counters). release / releaseAfter: R132 [DLSS] ReleaseIdleSets /
-// ReleaseAfterEvals. Nothing is installed while PeripheryPreset, Instrument, ReleaseIdleSets, ForceAutoExposure,
+// ReleaseAfterEvals. Nothing is installed while PeripheryPreset, FocusPreset, Instrument, ReleaseIdleSets, ForceAutoExposure,
 // EdgeRepair, EdgeRepairLightMotion, EdgeRepairParticles and EdgeRepairGlass are 0.
-void Tick(int periph, int focus, bool ignore, bool engineOff, bool instrument = false, bool release = false,
+void Tick(int periph, int focus, bool ignore, bool killed, bool instrument = false, bool release = false,
           int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{}) {
-  TickRepair(rc, engineOff, instrument);
-  TickAutoExposure(autoExposure, engineOff);
-  TickPresets(periph, focus, ignore, engineOff, instrument, release, releaseAfter);
+  TickRepair(rc, killed, instrument);
+  TickAutoExposure(autoExposure, killed);
+  TickPresets(periph, focus, ignore, killed, instrument, release, releaseAfter);
 }
 
 // Payload stop: both hooks pass-through (the patches and their pages stay for the next payload).

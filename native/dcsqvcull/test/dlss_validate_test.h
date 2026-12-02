@@ -18,10 +18,10 @@
 //      frees the old slots on the render thread after 2 s of a test clock (drep::g_testQpc), the menu (no evaluation)
 //      frees the rest on the worker; each part toggled live (EdgeRepair, LightMotion, Particles, Glass,
 //      ForceAutoExposure) changes exactly its flags and resources and never reinstalls a hook nor flips g_masksCfg (no
-//      fixation depth reinstall); the kill switch passes evaluations through and frees the state, g_masksCfg unchanged;
+//      fixation depth reinstall); the kill input (toggle_dlss.flag) passes evaluations through and frees the state, g_masksCfg unchanged;
 //      Cheeky's DLSS 5 block present / absent / stale / 0 evaluations / NR off / quad focus turns the tone pass on / off.
 //   3. The off path equals 0.7.3: DCS Control's every-Engine-option-off ini (app_ini/engine_all_off.ini, unchanged since
-//      v0.7.3-preview) through LoadConfig and the worker's TickEngineParts: no NGX hook (the fake core's code untouched),
+//      v0.7.3-preview) through LoadConfig and the worker's TickDlssParts: no NGX hook (the fake core's code untouched),
 //      no repair / injection / mask resource, no 'dlss' log line (as 0.7.3's code), fixation depth not configured for
 //      the masks; 0.7.3's all-on [DLSS] section (presets only) installs the CreateFeature hook as 0.7.3 did and nothing of
 //      the repair.
@@ -1155,7 +1155,8 @@ void Lifecycle() {
     x.Free();
     Check(aeOk, "DLSS lifecycle: ForceAutoExposure on / off live -> the next creation gets / keeps DCS's flags "
                 "(DepthInverted | IsHDR, + AutoExposure while on); the repair's parts and hooks untouched");
-    // The engine kill switch: evaluations pass through, the state goes, g_masksCfg unchanged; off again: back.
+    // The kill input (toggle_dlss.flag; the engine kill switch before 0.7.4): evaluations pass through, the state goes,
+    // g_masksCfg unchanged; off again: back.
     Counts k0;
     StartReportCapture();
     TickRc(all, true);
@@ -1174,7 +1175,7 @@ void Lifecycle() {
     printf("  kill switch: flags %d, pass-through and freed %d (texture refs %lu / %lu), back %d\n", killFlags, killPass,
            cP.TexRefs(), cF.TexRefs(), back);
     Check(killFlags && killPass && back,
-          "DLSS lifecycle: the engine kill switch -> evaluations pass through untouched, the repair's state and its views "
+          "DLSS lifecycle: the DLSS kill input -> evaluations pass through untouched, the repair's state and its views "
           "of DCS's textures freed, g_masksCfg unchanged (no fixation depth reinstall); off again -> the parts run again on "
           "the same hooks");
 
@@ -1238,7 +1239,7 @@ void Lifecycle() {
 
 // ==== 3. the off path equals 0.7.3 ====================================================================================
 void OffPath() {
-  printf("-- DLSS off path: DCS Control's all-off ini through LoadConfig and TickEngineParts (as 0.7.3) --\n");
+  printf("-- DLSS off path: DCS Control's all-off ini through LoadConfig and TickDlssParts (as 0.7.3) --\n");
   const std::string off = invtest::ReadText(invtest::IniDir() + L"engine_all_off.ini");
   if (off.size() < 200) {
     Check(false, "DLSS off path: app_ini/engine_all_off.ini found");
@@ -1272,7 +1273,7 @@ void OffPath() {
                            !g_cfg.dlss.On(dkeys::kEdgeRepairGlass) && !g_cfg.dlssForceAutoExposure && !g_cfg.dlssInstrument &&
                            !g_cfg.dlssReleaseIdleSets && dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()) == 0;
   StartReportCapture();
-  for (int i = 0; i < 3; ++i) TickEngineParts();  // three worker ticks
+  for (int i = 0; i < 3; ++i) TickDlssParts();  // three worker ticks
   const std::string log = StopReportCapture();
   // DCS evaluates (its call reaches the fake core's own code: nothing of ours in between).
   r122test::FakeParam fp;
@@ -1308,7 +1309,7 @@ void OffPath() {
   invtest::WriteIni(off + "\n[DLSS]\nPeripheryPreset=K\nFocusPreset=K\nIgnoreDriverPreset=1\n");
   invtest::Load(false);
   StartReportCapture();
-  for (int i = 0; i < 3; ++i) TickEngineParts();
+  for (int i = 0; i < 3; ++i) TickDlssParts();
   const std::string log073 = StopReportCapture();
   bool onlyViews = true;
   for (size_t at = log073.find("dlss"); at != std::string::npos; at = log073.find("dlss", at + 1))
@@ -1326,11 +1327,149 @@ void OffPath() {
   r122test::NewGeneration();
 }
 
+// ==== 4. not engine parts (0.7.4) ====================================================================================
+// The worker's own TickDlssParts (worker.inc) with the fake NGX core: the DLSS parts run in PerceptionOnly, keep running
+// while the engine is latched off (the collect hook missing, e.g. after a DCS update) or switched off by its key, stop
+// and come back with their own kill input (toggle_dlss.flag), and FocusPreset alone installs the CreateFeature hook.
+void NotEngine() {
+  printf("-- DLSS parts outside the engine: Perception only, the engine latch and key, toggle_dlss.flag, FocusPreset alone --\n");
+  const std::string off = invtest::ReadText(invtest::IniDir() + L"engine_all_off.ini");
+  const size_t poAt = off.find("PerceptionOnly=0");
+  if (off.size() < 200 || poAt == std::string::npos) {
+    Check(false, "DLSS not engine: app_ini/engine_all_off.ini found (with PerceptionOnly=0)");
+    return;
+  }
+  if (g_benchRunningFlag.load()) {
+    Check(false, "DLSS not engine: no benchmark runs");
+    return;
+  }
+  const r130test::Rig rig = r130test::MakeRig();
+  if (!rig.ok()) {
+    QvSkip("DLSS not engine: no executable memory\n");
+    return;
+  }
+  dlssbench::SavedGlobals savedRepair;
+  invtest::Saved saved;
+  const bool collect0 = g_collectMissing.load(), dlssOff0 = g_dlssOff.load();
+  wchar_t tmp[MAX_PATH] = {};
+  GetTempPathW(MAX_PATH, tmp);
+  g_dir = std::wstring(tmp) + L"qv_dlss_noteng_" + std::to_wstring(GetCurrentProcessId()) + L"\\";
+  CreateDirectoryW(g_dir.c_str(), nullptr);
+  drep::g_dead = false, drep::g_injDead = false;
+  g_dlssOff = false;
+  r130test::Fresh(rig);
+  // The app's DLSS improvements as it writes them (the recommended parts) and DLSS auto exposure.
+  const std::string dlssKeys = "\n[DLSS]\nEdgeRepair=1\nEdgeRepairLightMotion=1\nForceAutoExposure=1\n";
+  auto running = [] {
+    return dlssv::g_createState.load() == 1 && dlssv::life::g_evalState.load() == 1 && drep::g_on.load() && drep::g_injOn.load() &&
+           dmask::g_emOn.load() && dmask::g_masksCfg.load() && dlssv::g_partsNow.load() == 3 && dlssv::g_autoExposure.load();
+  };
+
+  // ---- 1. Perception only (Engine Optimizations off) ----
+  std::string po = off;
+  po.replace(poAt, 16, "PerceptionOnly=1");
+  invtest::WriteIni(po + dlssKeys);
+  invtest::Load(false);
+  const bool poCfg = g_perceptionOnly.load() && g_cfg.dlss.On(dkeys::kEdgeRepair) && g_cfg.dlss.On(dkeys::kEdgeRepairLightMotion) &&
+                     g_cfg.dlssForceAutoExposure;
+  StartReportCapture();
+  TickDlssParts();
+  const std::string poLog = StopReportCapture();
+  const bool poRun = running();
+  printf("  perception only: keys kept %d, parts running %d (parts %d, create %d, eval %d)\n", poCfg, poRun,
+         dlssv::g_partsNow.load(), dlssv::g_createState.load(), dlssv::life::g_evalState.load());
+  Check(poCfg && poRun && Has(poLog, "dlss repair: parts running: edge trails on, light motion on") &&
+            Has(poLog, "NVSDK_NGX_D3D11_EvaluateFeature hooked"),
+        "DLSS not engine: [General] PerceptionOnly=1 keeps the [DLSS] keys, and the worker's TickDlssParts hooks NGX's "
+        "CreateFeature / EvaluateFeature and runs the repair, the lights' injection, the masks' configuration and auto "
+        "exposure (DLSS improvements without Engine Optimizations)");
+
+  // ---- 2. the engine latched off for the session (the collect hook missing), and its key ----
+  g_perceptionOnly = false;
+  invtest::WriteIni(off + dlssKeys);
+  invtest::Load(false);
+  g_collectMissing = true;
+  SetEngineOff(true);  // what the worker does when the collect hook is not installed (worker.inc)
+  const bool refused = !ToggleEngine() && g_engineOff.load();
+  StartReportCapture();
+  TickDlssParts();
+  TickDlssParts();
+  const std::string latchLog = StopReportCapture();
+  const bool latchRun = running() && !Has(latchLog, "parts running");
+  g_collectMissing = false;
+  SetEngineOff(false);
+  const bool keyOff = ToggleEngine() && g_engineOff.load();  // Alt+Shift+F11 / toggle_engine.flag
+  TickDlssParts();
+  const bool keyRun = keyOff && running();
+  const bool keyBack = ToggleEngine() && !g_engineOff.load();
+  printf("  engine latched off: refused %d, parts running %d; engine key off: parts running %d, back %d\n", refused, latchRun,
+         keyRun, keyBack);
+  Check(refused && latchRun,
+        "DLSS not engine: the engine latched OFF for the session (collect hook missing: SetEngineOff(true), "
+        "g_collectMissing) -> the DLSS parts keep running, nothing switched (before 0.7.4 they went off with the engine)");
+  Check(keyRun && keyBack, "DLSS not engine: the engine kill key (ToggleEngine) off -> the DLSS parts keep running");
+
+  // ---- 3. their own kill input: toggle_dlss.flag ----
+  const std::wstring flag = g_dir + L"toggle_dlss.flag";
+  auto drop = [&flag] {
+    if (HANDLE h = CreateFileW(flag.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); h != INVALID_HANDLE_VALUE)
+      CloseHandle(h);
+    Sleep(1050);  // the flag is looked at once a second
+  };
+  StartReportCapture();
+  drop();
+  TickDlssParts();
+  const bool killed = g_dlssOff.load() && GetFileAttributesW(flag.c_str()) == INVALID_FILE_ATTRIBUTES && !drep::g_on.load() &&
+                      !drep::g_injOn.load() && !dmask::g_emOn.load() && dmask::g_masksCfg.load() && dlssv::g_partsNow.load() == 0 &&
+                      !dlssv::g_autoExposure.load() && dlssv::g_killed.load();
+  drop();
+  TickDlssParts();
+  const std::string flagLog = StopReportCapture();
+  const bool back = !g_dlssOff.load() && running() && !dlssv::g_killed.load();
+  printf("  toggle_dlss.flag: off %d, back %d\n", killed, back);
+  Check(killed && back && Has(flagLog, "toggle_dlss.flag: DLSS parts OFF") && Has(flagLog, "toggle_dlss.flag: DLSS parts ON"),
+        "DLSS not engine: toggle_dlss.flag -> every DLSS part off (the hooks pass through, auto exposure off, the masks stay "
+        "configured: no fixation depth reinstall), the flag consumed; again -> back on");
+
+  // ---- 4. FocusPreset on its own installs the CreateFeature hook and sets the focus only ----
+  invtest::WriteIni(off);
+  invtest::Load(false);
+  TickDlssParts();  // every part off
+  r130test::Fresh(rig);
+  invtest::WriteIni(off + "\n[DLSS]\nFocusPreset=K\n");
+  invtest::Load(false);
+  StartReportCapture();
+  TickDlssParts();
+  const std::string focusLog = StopReportCapture();
+  r122test::FakeParam fp, pp;
+  r122test::DcsFeature(fp, 1176, 1164, 2028, 2004);
+  r122test::DcsFeature(pp, 604, 596, 1040, 1028);
+  r130test::FakeHandle fh{901}, ph{902};
+  void* outH = nullptr;
+  reinterpret_cast<dlssv::CreateFn>(rig.create)(&ph, dlssv::kFeatureSuperSampling, &pp, &outH);
+  reinterpret_cast<dlssv::CreateFn>(rig.create)(&fh, dlssv::kFeatureSuperSampling, &fp, &outH);
+  const bool focusOk = dlssv::g_createState.load() == 1 && dlssv::life::g_evalState.load() == 0 && r122test::AllHints(fp, 11) &&
+                       r122test::AllHints(pp, 3) && Has(focusLog, "dlss views: on: periphery preset unchanged, focus K");
+  printf("  FocusPreset alone: create hook %d, focus K %d, periphery DCS's %d\n", dlssv::g_createState.load(),
+         r122test::AllHints(fp, 11), r122test::AllHints(pp, 3));
+  Check(focusOk, "DLSS not engine: [DLSS] FocusPreset=K alone (no PeripheryPreset) -> the CreateFeature hook installed, the "
+                 "focus features get K, the periphery keeps DCS's hint, no EvaluateFeature hook");
+
+  DeleteFileW(invtest::IniPath().c_str());
+  DeleteFileW(flag.c_str());
+  RemoveDirectoryW(g_dir.c_str());
+  g_collectMissing = collect0;
+  g_dlssOff = dlssOff0;
+  dlssv::life::ResetForTest();
+  r122test::NewGeneration();
+}
+
 void Run() {
-  printf("-- DLSS improvements validated offline: off path, replay harness, lifecycle --\n");
+  printf("-- DLSS improvements validated offline: off path, replay harness, lifecycle, not engine parts --\n");
   OffPath();  // first: the module's DLSS log state as a fresh process has it
   ReplayHarness();
   Lifecycle();
+  NotEngine();
 }
 
 }  // namespace dlssval

@@ -571,6 +571,20 @@ void Run() {
     Check(q.cockpitMaskExport && q.cockpitDepthExport && q.cockpitMotionExport && q.symbologyExport &&
               !q.symbologyAlpha && q.symbologyPublishAlways && q.cockpitFgDump == 3,
           "perception only: Sharp HUD (SymbologyExport, SymbologyAlpha, SymbologyPublishAlways) and the FG exports kept");
+    // 0.7.4: the DLSS parts are not engine optimizations: every [DLSS] key is kept (the worker ticks them in this mode;
+    // dlss_validate_test.h NotEngine runs that tick).
+    Config d;
+    d.dlssPeripheryPreset = L"E";
+    d.dlssFocusPreset = L"K";
+    d.dlssIgnoreDriverPreset = d.dlssInstrument = d.dlssReleaseIdleSets = d.dlssForceAutoExposure = true;
+    d.dlssReleaseAfterEvals = 500;
+    d.dlss.Set(dkeys::kEdgeRepair, 1).Set(dkeys::kEdgeRepairLightMotion, 1).Set(dkeys::kEdgeRepairParticles, 25).Set(dkeys::kEdgeRepairGlass, 10);
+    const Config r = PerceptionOnlyConfig(d);
+    Check(!(d.dlss == Config{}.dlss) && r.dlss == d.dlss && r.dlssPeripheryPreset == L"E" && r.dlssFocusPreset == L"K" &&
+              r.dlssIgnoreDriverPreset && r.dlssInstrument && r.dlssReleaseIdleSets && r.dlssForceAutoExposure &&
+              r.dlssReleaseAfterEvals == 500,
+          "perception only: every [DLSS] key kept (presets, edge repair, light / effect / glass motion, auto exposure, idle "
+          "sets, Instrument)");
   }
   StatusAndKeys();
   Collect();

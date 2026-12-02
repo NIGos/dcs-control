@@ -98,12 +98,13 @@ public static class ConfigurationWriters
     private static string FocusAlphaLine(VrProfile p) => p.UsesFoveatedFrameGen ? "\ndcsvr_two_layers_alpha=3" : "";
     private static int TwoLayers(VrProfile p) => p.UsesFoveatedFrameGen ? 2 : 0;
 
-    /// <summary>PupilShift.ini with the Periphery DLSS preset (<see cref="VrProfile.UsesPeripheryDlssPreset"/>): the layer
-    /// hides the driver profile's forced DLSS preset from DLSS inside DCS. Written only then: off, the file stays as it was.</summary>
-    private static string DlssPresetLines(VrProfile p) => p.UsesPeripheryDlssPreset ? """
+    /// <summary>PupilShift.ini with the per-view DLSS presets (<see cref="VrProfile.UsesDlssViewPresets"/>: Periphery,
+    /// Focus or both): the layer hides the driver profile's forced DLSS preset from DLSS inside DCS. Written only then:
+    /// off, the file stays as it was.</summary>
+    private static string DlssPresetLines(VrProfile p) => p.UsesDlssViewPresets ? $"""
 
 
-        ; Periphery DLSS preset: the NVIDIA driver profile's forced DLSS preset is hidden from DLSS inside DCS only, so the
+        ; {DlssPresetsName(p)}: the NVIDIA driver profile's forced DLSS preset is hidden from DLSS inside DCS only, so the
         ; engine module's per-view presets apply (read-only: nothing in the NVIDIA settings changes). Needs a DCS restart.
         [DlssPreset]
         IgnoreDriverPreset=1
@@ -113,7 +114,7 @@ public static class ConfigurationWriters
     /// (<see cref="LayerGazeOffLine"/>) and QuadViewsFixedFocus=1 (<see cref="FixedFocusLines"/>). Live mode never
     /// changes them in flight (<see cref="LiveSettings.AvailableFields"/>).</summary>
     public static (bool GazeOff, bool FixedFocus) LayerInstanceKeys(VrProfile p) =>
-        ((p.UsesPeripheryDlssPreset || p.UsesHeadPosePublish) && !p.UsesPupilShift && !p.UsesDepthBoost && !p.UsesGazePublish,
+        ((p.UsesDlssViewPresets || p.UsesHeadPosePublish) && !p.UsesPupilShift && !p.UsesDepthBoost && !p.UsesGazePublish,
          p.UsesLayerOwnGaze && p.QuadViews != QuadProvider.None && (p.UsesPupilShift || p.UsesGazePublish));
 
     /// <summary>[PupilShift] QuadViewsFixedFocus=1 when the layer reads the gaze itself under a fixed Quad Views focus
@@ -126,12 +127,12 @@ public static class ConfigurationWriters
         QuadViewsFixedFocus=1
         """ : "";
 
-    /// <summary>[PupilShift] OpenXrEyeGaze=0 when the layer runs only for the Periphery DLSS preset or 3D audio's head
+    /// <summary>[PupilShift] OpenXrEyeGaze=0 when the layer runs only for the per-view DLSS presets or 3D audio's head
     /// pose: it then needs no gaze, so DCS's instance gets no eye gaze extension or action from it.</summary>
     private static string LayerGazeOffLine(VrProfile p) => LayerInstanceKeys(p).GazeOff ? $"""
 
 
-        ; The layer runs only for {(p.UsesPeripheryDlssPreset && p.UsesHeadPosePublish ? "the Periphery DLSS preset and 3D audio's head pose" : p.UsesPeripheryDlssPreset ? "the Periphery DLSS preset" : "3D audio's head pose")}: no eye gaze.
+        ; The layer runs only for {(p.UsesDlssViewPresets && p.UsesHeadPosePublish ? "the " + DlssPresetsName(p) + " and 3D audio's head pose" : p.UsesDlssViewPresets ? "the " + DlssPresetsName(p) : "3D audio's head pose")}: no eye gaze.
         OpenXrEyeGaze=0
         """ : "";
 
@@ -177,8 +178,9 @@ public static class ConfigurationWriters
     private static string AudioKeyLine(VrProfile p) => p.UsesBinauralAudio
         ? "\n; 3D headphone audio off and on in flight (DCS's own panning while off).\nAudioToggle=" + NeuralHotkeys.Environment(p.AudioToggleKey, NeuralHotkeys.AudioDefault) : "";
 
-    /// <summary>DcsQvCull.ini [DLSS] (engine module R122) with the Periphery DLSS preset: the periphery's preset, the
-    /// focus's (FocusDlssPreset's letter, else M: with the driver's preset hidden the focus needs one of its own) and
+    /// <summary>DcsQvCull.ini [DLSS] (engine module R122) with the per-view DLSS presets (<see cref="VrProfile.UsesDlssViewPresets"/>):
+    /// the periphery's preset (0 with the Focus DLSS preset alone: the periphery keeps DCS's), the focus's
+    /// (FocusDlssPreset's letter, else M: with the driver's preset hidden the focus needs one of its own) and
     /// IgnoreDriverPreset; or alone with a running part of DLSS improvements (<see cref="DlssParts.All"/>: EdgeRepair,
     /// EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass, ForceAutoExposure, each on its own), always as one [DLSS] section. With
     /// none of them the file stays as it was. [DLSS] ReleaseIdleSets (R132, "Free unused
@@ -193,6 +195,15 @@ public static class ConfigurationWriters
         PeripheryPreset={p.PeripheryDlssPreset}
         FocusPreset={FocusPresetLetter(p)}
         IgnoreDriverPreset=1{DlssFixLines(p)}
+        """ : p.UsesFocusDlssPreset ? $"""
+
+
+        ; Focus DLSS preset (applies at the next mission load): its own preset inside the Quad Views focus, the periphery
+        ; keeps DCS's. The pupil shift layer hides the driver profile's forced preset from DLSS (read-only).
+        [DLSS]
+        PeripheryPreset=0
+        FocusPreset={FocusPresetLetter(p)}
+        IgnoreDriverPreset=1{DlssFixLines(p)}
         """ : p.UsesAnyDlssImprovement ? $"""
 
 
@@ -204,6 +215,8 @@ public static class ConfigurationWriters
         (part.Get(p) ? part.IniOn : part.IniOff) is { } value
             ? $"\n; {part.IniComment} ({(part.Live ? "live" : "applies at the next mission load")}).\n{part.IniKey}={value}" : ""));
 
+    /// <summary>What the per-view presets of this profile are called in the files' comments.</summary>
+    private static string DlssPresetsName(VrProfile p) => p.UsesPeripheryDlssPreset ? "Periphery DLSS preset" : "Focus DLSS preset";
     /// <summary>[DLSS] FocusPreset: <see cref="VrProfile.FocusDlssPreset"/>'s letter (5 = E, 11 = K, 12 = L, 13 = M), else M.</summary>
     public static string FocusPresetLetter(VrProfile p) => p.FocusDlssPreset is >= 1 and <= 26 ? ((char)('A' + p.FocusDlssPreset - 1)).ToString() : "M";
 

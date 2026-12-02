@@ -74,16 +74,8 @@ const EnginePart kEngineParts[] = {
     QV_PART("periphery LOD scale", "[Model] PeripheralLodScale", c.peripheralLodScale > 0 && c.peripheralLodScale < 100,
             QV_REQ(plod::g_pct.load() != 0 || plod::g_swapOn.load()), kGateApplied),
     QV_PART("focus twin", "[Model] FocusTwin", c.focusTwin == 1, QV_REQ(ftwin::g_active.load()), kGateApplied),
-    // Its tick reads the NVIDIA driver profile (NvAPI) when a preset is set: not run offline. The test checks that the
-    // worker passes the kill switch to it; dlssv::Tick's own kill path is covered by the R122 tests.
-    QV_PART("DLSS per-view preset", "[DLSS] PeripheryPreset, IgnoreDriverPreset",
-            dlssv::ParsePreset(c.dlssPeripheryPreset.c_str()) > 0, nullptr, kGateWorkerLoop),
-    QV_PART("DLSS idle set release", "[DLSS] ReleaseIdleSets", c.dlssReleaseIdleSets, nullptr, kGateWorkerLoop),
-    QV_PART("DLSS edge repair", "[DLSS] EdgeRepair", c.dlss.On(dkeys::kEdgeRepair), nullptr, kGateWorkerLoop),
-    // The injection before DLSS runs on its own keys, without the edge repair.
-    QV_PART("DLSS motion injection", "[DLSS] EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass",
-            c.dlss.On(dkeys::kEdgeRepairLightMotion) || c.dlss.On(dkeys::kEdgeRepairParticles) || c.dlss.On(dkeys::kEdgeRepairGlass), nullptr, kGateWorkerLoop),
-    QV_PART("DLSS auto exposure", "[DLSS] ForceAutoExposure", c.dlssForceAutoExposure, nullptr, kGateWorkerLoop),
+    // (The [DLSS] parts are not engine parts since 0.7.4: fixes for DCS's own DLSS, ticked in PerceptionOnly too and
+    // outside the kill switch, with their own kill input: worker.inc TickDlssParts, toggle_dlss.flag.)
     QV_PART("worker placement", "[Threads] WorkerPlacement", c.workerPlacement != 0, nullptr, kGateWorkerLoop),
     QV_PART("three views", "[Views] ThreeViews", c.threeViews, nullptr, kGateWorkerLoop),
     // Research experiments from before the kill switch (no app option; written 0 only in developer mode).
