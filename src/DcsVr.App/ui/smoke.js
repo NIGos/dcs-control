@@ -141,8 +141,7 @@ window.runWebSmoke = async function() {
       const off = shown(); ui.profile.developerOptions = true; ui.invalidate(); const on = shown(); delete ui.profile.developerOptions; ui.invalidate(); const back = shown();
       check('Developer-only settings are hidden without developerOptions and shown with it',off.every(x => !x) && on.every(x => x) && back.every(x => !x)
         && [...$('seg-boostPrefetch').querySelectorAll('button')].filter(b => !b.hidden).map(b => b.dataset.value).join() === 'Off,Skip'); }
-    // The frame generation Fine-tune fold: shown with NVIDIA while DLSS improvements' Canopy frame and aircraft trails does
-    // not run; hidden while it runs, except for a developer; hidden with FidelityFX (data-hide).
+    // The frame generation Fine-tune fold: Developer options only (data-dev), with NVIDIA; hidden with FidelityFX (data-hide).
     { const keep = ['frameGen','developerOptions','engineOptimizations','desktop','dlssImprovements','dlssEdgeRepair'], was = Object.fromEntries(keep.map(k => [k, ui.profile[k]]));
       const fold = () => !$('frameGenFineTune').hidden, set = (k, v) => { if (v === undefined) delete ui.profile[k]; else ui.profile[k] = v; };
       Object.assign(ui.profile,{frameGen:'Nvidia',engineOptimizations:true,desktop:false,dlssImprovements:false,dlssEdgeRepair:true}); delete ui.profile.developerOptions; ui.invalidate(); const pilotOff = fold();
@@ -151,7 +150,8 @@ window.runWebSmoke = async function() {
       ui.profile.dlssEdgeRepair = true; ui.profile.developerOptions = true; ui.invalidate(); const dev = fold();
       ui.profile.frameGen = 'FidelityFx'; ui.invalidate(); const fidelity = fold();
       keep.forEach(k => set(k, was[k])); ui.invalidate();
-      check('Frame generation Fine-tune: shown to pilots unless Canopy frame and aircraft trails runs, shown to developers, hidden with FidelityFX',pilotOff && !pilotEdge && pilotNoEdge && dev && !fidelity); }
+      check('Frame generation Fine-tune: never shown to pilots, shown to developers with NVIDIA, hidden with FidelityFX',!pilotOff && !pilotEdge && !pilotNoEdge && dev && !fidelity
+        && !$('frameGenFineTune').querySelector('.tag')); }
     // Pimax Play's page exactly as Pimax Play shows it (labels, order, rounding), from the fixture's Quick 33 % or Fine 33/10 · 33/33.
     const fineFixture = window.offlineFixture.pimaxMode === 'Fine', pimaxShows = () => ui.state.pimax.controls.map(x => x.label+' '+x.value).join(', ');
     const expectedControls = fineFixture
@@ -425,9 +425,9 @@ window.runWebSmoke = async function() {
         const b = $('packageCard').querySelector('.card-heading .more-toggle'), detail = $(b.getAttribute('aria-controls')); b.click(); const opened = !detail.hidden && b.textContent === 'Less'; b.click();
         check('More works on the static cards of the page too',opened && detail.hidden && b.textContent === 'More' && detail.textContent.includes('DCS starts its log anew')); }
       { const tagged = ['pupilControls','stabilityControls','depthControls','farDepthControls','gazeDofControls','setting-engineShadowCache','setting-frameGenHudSymbology','setting-frameGenFoveated',
-          'setting-quadSaccadeTail','setting-quadLostGazeEase','setting-quadEdgeMatch','setting-engineWaterSkip','setting-engineIdleEffectSkip','setting-frameGenParallelEyes','audioControls','frameGenFineTune','setting-cockpitSpace'];
+          'setting-quadSaccadeTail','setting-quadLostGazeEase','setting-quadEdgeMatch','setting-engineWaterSkip','setting-engineIdleEffectSkip','setting-frameGenParallelEyes','audioControls','setting-cockpitSpace'];
         const tags = [...document.querySelectorAll('#pages .tag')].filter(t => t.textContent.trim() === 'EXPERIMENTAL' && !t.closest('#page-guide'));
-        check('EXPERIMENTAL stays on exactly its seventeen settings, cards and folds (3D headphone audio, Cockpit space and frame generation Fine-tune included)',tagged.every(id => [...$(id).querySelectorAll('.tag')].some(t => t.textContent.trim() === 'EXPERIMENTAL')) && tags.length === tagged.length); }
+        check('EXPERIMENTAL stays on exactly its sixteen settings, cards and folds (3D headphone audio and Cockpit space included)',tagged.every(id => [...$(id).querySelectorAll('.tag')].some(t => t.textContent.trim() === 'EXPERIMENTAL')) && tags.length === tagged.length); }
       ui.navigate('framegen'); const refreshInput = getComputedStyle($('input-headsetRefreshHz')).minHeight, row = getComputedStyle($('setting-headsetRefreshHz'));
       ui.navigate('boost'); const monitorSelect = getComputedStyle($('input-flightDisplayMode')).minHeight;
       check('Density: 34 px controls and 11 px setting rows at 1320 x 920',innerWidth === 1320 && refreshInput === '34px' && monitorSelect === '34px' && row.paddingTop === '11px' && row.paddingBottom === '11px'); }

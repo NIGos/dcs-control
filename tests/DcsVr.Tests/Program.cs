@@ -233,16 +233,18 @@ Test("OFXR per-frame records only on request, with a larger log", () =>
     // Off, they are not in the profile file; on, they are (0.7.0 refuses keys it does not know: the test below checks a whole default profile).
     var qualitySaved = JsonData.Serialize(nvidia);
     Require(!qualitySaved.Contains("frameGenSkyOcclusion") && !qualitySaved.Contains("frameGenEdgeChoice") && !qualitySaved.Contains("frameGenMaskBand") && !qualitySaved.Contains("frameGenHudGuard"), qualitySaved);
-    // They round-trip, with or without developer options; while Canopy frame and aircraft trails runs a pilot's OFXR gets
-    // them as 0 (VrProfile.UsesFrameGenFineTune).
+    // They round-trip with developer options; since 0.7.4 (the page shows them to developers only) a pilot profile loads
+    // them off (VrProfile.ForPilots), with or without the edge repair.
     var qualityOn = JsonData.Deserialize<VrProfile>(JsonData.Serialize(nvidia with { DeveloperOptions = true, FrameGenSkyOcclusion = true, FrameGenEdgeChoice = true, FrameGenMaskBand = true, FrameGenHudGuard = true, FrameGenCover = true }));
     Require(qualityOn is { FrameGenSkyOcclusion: true, FrameGenEdgeChoice: true, FrameGenMaskBand: true, FrameGenHudGuard: true, FrameGenCover: true }, "the quality options round-trip when on, with developer options");
     var qualityAll = nvidia with { FrameGenSkyOcclusion = true, FrameGenEdgeChoice = true, FrameGenMaskBand = true, FrameGenHudGuard = true, FrameGenCover = true };
-    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(qualityAll)) is { FrameGenSkyOcclusion: true, FrameGenEdgeChoice: true, FrameGenMaskBand: true, FrameGenHudGuard: true, FrameGenCover: true }, "a pilot without the edge repair keeps them");
-    var qualityPilot = JsonData.Deserialize<VrProfile>(JsonData.Serialize(qualityAll with { EngineOptimizations = true, DlssImprovements = true }));
-    Require(qualityPilot is { FrameGenSkyOcclusion: true, FrameGenEdgeChoice: true, FrameGenMaskBand: true, FrameGenHudGuard: true, FrameGenCover: true }
-        && quality.All(q => ConfigurationWriters.Ofxr(qualityPilot).Contains("\n" + q.Key + "=0\n")) && ConfigurationWriters.Ofxr(qualityPilot).Contains("\ndcs_motion_cover=0\n"),
-        "with the edge repair running and without developer options they stay in the profile and are written 0");
+    foreach (var pilot in new[] { qualityAll, qualityAll with { EngineOptimizations = true, DlssImprovements = true } })
+    {
+        var loadedPilot = JsonData.Deserialize<VrProfile>(JsonData.Serialize(pilot));
+        Require(loadedPilot is { FrameGenSkyOcclusion: false, FrameGenEdgeChoice: false, FrameGenMaskBand: false, FrameGenHudGuard: false, FrameGenCover: false }
+            && quality.All(q => ConfigurationWriters.Ofxr(loadedPilot).Contains("\n" + q.Key + "=0\n")) && ConfigurationWriters.Ofxr(loadedPilot).Contains("\ndcs_motion_cover=0\n"),
+            "a pilot profile loads them off and OFXR gets 0");
+    }
     // OFXR 0128: the focus view's own MVs, off by default, 1 only with NVIDIA frame generation, in the profile only when on.
     Require(ConfigurationWriters.Ofxr(nvidia).Contains("\ndcs_motion_focus=0\n") && ConfigurationWriters.Ofxr(nvidia with { FrameGenFocusMotion = true }).Contains("\ndcs_motion_focus=1\n")
         && ConfigurationWriters.Ofxr(nvidia with { FrameGen = FrameGeneration.FidelityFx, FrameGenFocusMotion = true }).Contains("\ndcs_motion_focus=0\n") && !new VrProfile().FrameGenFocusMotion
@@ -3545,11 +3547,11 @@ Test("Visual realism: the pupil shift layer publishes the gaze for eye-focus blu
 Test("The occlusion fill of the 0.7.1 development builds is gone: a profile with it (a mode, a bool, frameGenOcclusionFillOverHud) loads without it", () =>
 {
     foreach (var json in new[] { "{\"frameGenOcclusionFill\":true}", "{\"frameGenOcclusionFill\":true,\"frameGenOcclusionFillOverHud\":true}",
-        "{\"FrameGenOcclusionFillOverHud\":true,\"FRAMEGENOCCLUSIONFILL\":false}", "{\"frameGenOcclusionFill\":\"Always\"}", "{\"frameGenOcclusionFill\":\"WithSharpHud\",\"frameGenHudGuard\":true}" })
+        "{\"FrameGenOcclusionFillOverHud\":true,\"FRAMEGENOCCLUSIONFILL\":false}", "{\"frameGenOcclusionFill\":\"Always\"}", "{\"frameGenOcclusionFill\":\"WithSharpHud\",\"frameGenHudGuard\":true,\"developerOptions\":true}" })
     {
         var loaded = JsonData.Deserialize<VrProfile>(json);
         var saved = JsonData.Serialize(loaded);
-        // The HUD guard is kept: the profile keeps the Fine-tune options (VrProfile.UsesFrameGenFineTune).
+        // The HUD guard is kept: a developer profile keeps the Fine-tune options (a pilot's loads them off: VrProfile.ForPilots).
         Require(!saved.Contains("OcclusionFill", StringComparison.OrdinalIgnoreCase) && loaded.FrameGenHudGuard == json.Contains("frameGenHudGuard"), json + " -> " + saved);
     }
 });
@@ -3759,27 +3761,26 @@ Test("DLSS improvements: a profile from the 0.7.4 preview builds with the switch
     var untouched = Load("{\"engineOptimizations\":true}");
     Require(!untouched.DlssImprovements && Parts(untouched) == allParts, "no DLSS key at all: the new defaults");
 });
-Test("Frame generation Fine-tune: kept in the profile, written 0 to OFXR for pilots only while Canopy frame and aircraft trails runs", () =>
+Test("Frame generation Fine-tune: developer-only since 0.7.4, a pilot profile loads them off; OFXR gets 0 while Canopy frame and aircraft trails runs", () =>
 {
     var fine = new VrProfile { FrameGen = FrameGeneration.Nvidia, EngineOptimizations = true, FrameGenSkyOcclusion = true, FrameGenCover = true, FrameGenHudGuard = true, FrameGenEdgeChoice = true, FrameGenMaskBand = true };
     string[] keys = ["dcs_motion_sky_occlusion", "nvidia_edge_choice", "dcs_motion_mask_band", "dcs_motion_hud_guard", "dcs_motion_cover"];
     bool AllOn(VrProfile p) => p.FrameGenSkyOcclusion && p.FrameGenCover && p.FrameGenHudGuard && p.FrameGenEdgeChoice && p.FrameGenMaskBand;
+    bool AllOff(VrProfile p) => !p.FrameGenSkyOcclusion && !p.FrameGenCover && !p.FrameGenHudGuard && !p.FrameGenEdgeChoice && !p.FrameGenMaskBand;
     VrProfile Load(VrProfile p) => JsonData.Deserialize<VrProfile>(JsonData.Serialize(p));
     string Ini(VrProfile p) => ConfigurationWriters.Ofxr(p.ForLaunch()).ReplaceLineEndings("\n");
     bool Written(VrProfile p, int value) => keys.All(k => Ini(p).Contains($"\n{k}={value}\n"));
     var repair = fine with { DlssImprovements = true };
     Require(repair.UsesDlssEdgeRepair, "the edge repair runs");
-    Require(AllOn(fine.ForPilots()) && AllOn(Load(fine)) && Written(fine, 1), "DLSS improvements off: the pilot's choices, written as chosen");
-    Require(AllOn(Load(fine with { DlssImprovements = true, DlssEdgeRepair = false })) && Written(fine with { DlssImprovements = true, DlssEdgeRepair = false }, 1),
-        "the switch on without Canopy frame and aircraft trails: kept and written");
-    Require((fine with { DlssImprovements = true, EngineOptimizations = false }).UsesDlssEdgeRepair && AllOn(Load(fine with { DlssImprovements = true, EngineOptimizations = false })) && Written(fine with { DlssImprovements = true, EngineOptimizations = false }, 0),
-        "the edge repair runs without Engine Optimizations too (0.7.4): kept, written 0");
-    // Canopy frame and aircraft trails runs: the profile keeps every choice (also through a save and a load), OFXR gets 0.
-    var loaded = Load(repair);
-    Require(AllOn(repair.ForPilots()) && AllOn(loaded) && Written(repair, 0) && Written(loaded, 0), "Canopy frame and aircraft trails runs: kept, written 0");
-    // Turned off again: the pilot's previous choices run again.
-    var back = loaded with { DlssEdgeRepair = false };
-    Require(AllOn(back) && Written(back, 1) && Written(Load(back), 1), "Canopy frame and aircraft trails off: the previous choices are written again");
+    // A pilot profile (no developer options) loads them off, with or without the edge repair: OFXR gets 0.
+    foreach (var p in new[] { fine, repair, fine with { DlssImprovements = true, DlssEdgeRepair = false }, fine with { DlssImprovements = true, EngineOptimizations = false } })
+        Require(AllOff(p.ForPilots()) && AllOff(Load(p)) && Written(Load(p), 0) && Load(p).FrameGen == FrameGeneration.Nvidia, "a pilot profile loads them off, written 0");
+    // The writer's rule is unchanged (VrProfile.UsesFrameGenFineTune): written as set while the edge repair does not run.
+    Require(Written(fine, 1) && Written(fine with { DlssImprovements = true, DlssEdgeRepair = false }, 1) && Written(repair, 0)
+        && (fine with { DlssImprovements = true, EngineOptimizations = false }).UsesDlssEdgeRepair && Written(fine with { DlssImprovements = true, EngineOptimizations = false }, 0),
+        "OFXR gets them as set only while the edge repair does not run (also without Engine Optimizations)");
+    var back = repair with { DlssEdgeRepair = false };
+    Require(AllOn(back) && Written(back, 1), "the writer's rule: the edge repair off, written as set");
     // A developer profile is unchanged: written as chosen with the edge repair too.
     var dev = repair with { DeveloperOptions = true };
     Require(AllOn(Load(dev)) && dev.UsesFrameGenFineTune && Written(dev, 1) && Written(Load(dev), 1), "a developer keeps them, written as chosen");
@@ -10433,11 +10434,10 @@ Test("Live: the generated-frame quality options are written live with this OFXR,
     var still = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
     Require(still.Written.Count == 0 && still.Applied.Count == 0 && still.Waiting.Count == 0, still.Message);
 });
-Test("Live: the frame generation Fine-tune options follow the edge repair the engine module runs", () =>
+Test("Live: a pilot draft has the developer-only frame generation Fine-tune options off, so turning on Canopy frame and aircraft trails holds nothing back", () =>
 {
     // A DCS started with NVIDIA frame generation, Engine Optimizations, DLSS improvements, a payload that reads the DLSS
-    // keys and an OFXR with the live quality keys; Keep distant aircraft whole (dcs_motion_cover, read at start) and
-    // Sky occlusion (live) on.
+    // keys and an OFXR with the live quality keys.
     (E2eFixture F, InventorySnapshot Inventory, string Ofxr, string Engine) Start(string name, VrProfile profile)
     {
         var f = E2e(name);
@@ -10451,42 +10451,17 @@ Test("Live: the frame generation Fine-tune options follow the edge repair the en
         return (f, inventory, LiveEntry(f, LiveSettings.FlowFile).Path, LiveEntry(f, LiveSettings.EngineFile).Path);
     }
     Dictionary<string, string> Ini(string path) => IniFile.Parse(IniFile.Decode(File.ReadAllBytes(path)));
-    var fine = LiveCheekyDraft() with { EngineOptimizations = true, DlssImprovements = true, FrameGenCover = true, FrameGenSkyOcclusion = true };
-
-    // A: Canopy frame and aircraft trails turned on in flight. The live keys go to 0 at once; dcs_motion_cover keeps its
-    // value for OFXR's next start and does not hold the repair back.
-    var off = fine with { DlssEdgeRepair = false };
-    var a = Start("live-finetune-a", off);
-    Require(Ini(a.Ofxr) is var a0 && a0["ofxr.dcs_motion_cover"] == "1" && a0["ofxr.dcs_motion_sky_occlusion"] == "1", "launched with Fine-tune running");
-    var on = WhileDcsRuns(a.F, () => a.F.Service.ApplyLive(off with { DlssEdgeRepair = true }, a.Inventory));
-    Require(on.Applied.SequenceEqual(["dlssEdgeRepair"]) && on.Waiting.Count == 0 && on.Written.Order().SequenceEqual(new[] { a.Engine, a.Ofxr }.Order()), on.Message);
-    Require(Ini(a.Engine)["DLSS.EdgeRepair"] == "1" && Ini(a.Ofxr) is var a1 && a1["ofxr.dcs_motion_sky_occlusion"] == "0" && a1["ofxr.dcs_motion_cover"] == "1", "repair on, live Fine-tune keys off, cover held");
-    var again = WhileDcsRuns(a.F, () => a.F.Service.ApplyLive(off with { DlssEdgeRepair = true }, a.Inventory));
-    Require(again.Written.Count == 0 && again.Waiting.Count == 0, again.Message);
-
-    // B: Engine Optimizations turned off in flight: that waits, so the module still runs the repair and OFXR's Fine-tune
-    // keys stay 0; another OFXR change still goes live.
-    var b = Start("live-finetune-b", fine with { DlssEdgeRepair = true });
-    Require(Ini(b.Ofxr) is var b0 && b0["ofxr.dcs_motion_cover"] == "0" && b0["ofxr.dcs_motion_sky_occlusion"] == "0", "launched with the repair: Fine-tune keys 0");
-    var engineOff = WhileDcsRuns(b.F, () => b.F.Service.ApplyLive(fine with { DlssEdgeRepair = true, EngineOptimizations = false, NvidiaFlowScale = 75 }, b.Inventory));
-    Require(engineOff.Waiting.Contains("engineOptimizations") && engineOff.Applied.Contains("nvidiaFlowScale") && !engineOff.Written.Contains(b.Engine), engineOff.Message);
-    Require(Ini(b.Ofxr) is var b1 && b1["ofxr.nvidia_input_scale"] == "75" && b1["ofxr.dcs_motion_sky_occlusion"] == "0" && b1["ofxr.dcs_motion_cover"] == "0", "Fine-tune keys follow the module");
-
-    // C: a hidden Fine-tune option changed while the repair runs: it does not run, so it is not in effect.
-    var c = Start("live-finetune-c", fine with { DlssEdgeRepair = true, FrameGenHudGuard = false });
-    var hidden = WhileDcsRuns(c.F, () => c.F.Service.ApplyLive(fine with { DlssEdgeRepair = true, FrameGenHudGuard = true }, c.Inventory));
-    Require(hidden.Written.Count == 0 && hidden.Applied.Count == 0 && hidden.Waiting.SequenceEqual(["frameGenHudGuard"]) && !hidden.Message.Contains("Already in effect", StringComparison.Ordinal)
-        && hidden.Held is { } held && held.SequenceEqual(["frameGenHudGuard"]) && hidden.Message.Contains("1 setting applies when Canopy frame and aircraft trails is off.", StringComparison.Ordinal)
-        && !hidden.Message.Contains("next launch", StringComparison.Ordinal)
-        && Ini(c.Ofxr)["ofxr.dcs_motion_hud_guard"] == "0", hidden.Message);
-
-    // D: the repair turned off in flight together with a change that waits (Engine Optimizations off): the module keeps
-    // the repair until the launch, so a Fine-tune change waits for the launch too, not for the repair to go off.
-    var d = Start("live-finetune-d", fine with { DlssEdgeRepair = true, FrameGenHudGuard = false });
-    var blockedOff = WhileDcsRuns(d.F, () => d.F.Service.ApplyLive(fine with { DlssEdgeRepair = false, EngineOptimizations = false, FrameGenHudGuard = true }, d.Inventory));
-    Require(blockedOff.Waiting.Contains("frameGenHudGuard") && blockedOff.Held is not { Count: > 0 }
-        && blockedOff.Message.Contains("next launch", StringComparison.Ordinal) && !blockedOff.Message.Contains("is off.", StringComparison.Ordinal)
-        && Ini(d.Ofxr)["ofxr.dcs_motion_hud_guard"] == "0", blockedOff.Message);
+    // Since 0.7.4 the options are developer-only: a pilot's draft, as the page sends it (JSON), has them off whatever it
+    // says, so nothing is written for them and nothing is held back when the edge repair changes.
+    VrProfile Pilot(VrProfile p) => JsonData.Deserialize<VrProfile>(JsonData.Serialize(p));
+    {
+        var pilot = LiveCheekyDraft() with { EngineOptimizations = true, DlssImprovements = true, DlssEdgeRepair = false, FrameGenCover = true, FrameGenSkyOcclusion = true };
+        var p = Start("live-finetune-pilot", Pilot(pilot));
+        Require(Ini(p.Ofxr) is var p0 && p0["ofxr.dcs_motion_cover"] == "0" && p0["ofxr.dcs_motion_sky_occlusion"] == "0", "a pilot launches with them off");
+        var repairOn = WhileDcsRuns(p.F, () => p.F.Service.ApplyLive(Pilot(pilot with { DlssEdgeRepair = true, FrameGenHudGuard = true }), p.Inventory));
+        Require(repairOn.Applied.SequenceEqual(["dlssEdgeRepair"]) && repairOn.Waiting.Count == 0 && repairOn.Held is not { Count: > 0 } && repairOn.Written.SequenceEqual([p.Engine])
+            && Ini(p.Ofxr)["ofxr.dcs_motion_hud_guard"] == "0", repairOn.Message);
+    }
 });
 Test("Live 0.7: Quad Views' eye-tracking refinements and Far depth's strength are written live, Far depth on/off waits; OFXR's panel live with FidelityFX too", () =>
 {

@@ -17,7 +17,7 @@
 ## Changed
 
 - **Periphery DLSS preset** offers **M** again: fewer trails behind canopy frames, at a higher GPU cost than E or F.
-- **Frame generation Fine-tune** options are off while Canopy frame and aircraft trails is on, and come back when it is off.
+- **Frame generation Fine-tune** is gone from the Framegen page: DLSS improvements removes the trails it was for.
 - **DLSS improvements** no longer need Engine Optimizations, and also work on a monitor (the DLSS page then shows only them). The engine optimizations' in-flight key no longer switches them off.
 - **Periphery and Focus DLSS presets** work without Engine Optimizations, and each one works on its own.
 - **Pupil shift**, **eye-focus blur** and **G vision** can use the headset's own eye tracking on the Sboys route too, and **foveated frame generation** is available there.

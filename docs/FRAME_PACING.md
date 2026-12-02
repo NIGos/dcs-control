@@ -59,11 +59,10 @@ In the first flight with 0010 (2026-10-06) only 87 of 8286 pairs were redrawn: 6
 
 OFXR patches 0104 (the options) and 0105 (their tests): four `[ofxr]` keys, one per option, NVIDIA Optical Flow only, all
 0 by default; with `dcs_motion_cover` (0130) the page has five options (the Frame generation page, Image quality,
-**Fine-tune**; hidden with FidelityFX; since 0.7.4 also hidden while DLSS improvements' Canopy frame and aircraft
-trails runs, unless the profile has `"developerOptions": true`: OFXR then gets them as 0 and the profile keeps the
-pilot's choices, which run again once it is off (`VrProfile.UsesFrameGenFineTune`; Live mode follows the edge repair the
-engine module runs). The engine module's [DLSS] EdgeRepair removes the trail they were for, and an A/B in flight showed no
-difference with them). With every key at 0 each
+**Fine-tune**; hidden with FidelityFX; since 0.7.4 shown only with `"developerOptions": true`, and a profile without
+it loads them off (`VrProfile.ForPilots`). None showed a visible gain in flight, and the engine module's [DLSS]
+EdgeRepair removes the trail they were for (an A/B in flight showed no difference with them). Without Developer
+options OFXR also gets them as 0 while the edge repair runs, `VrProfile.UsesFrameGenFineTune`). With every key at 0 each
 generated frame is the same, byte for byte, as without the patches (the NVIDIA occlusion fixtures' 112 output hashes
 against the build without them; the DCS motion fixtures check that an option that cannot act on a scene leaves it
 unchanged). OFXR follows a change of them live without rebuilding its synthesis (they are shader bits read per pair; the
@@ -87,7 +86,7 @@ motion-compensated reference, ratio on / off with a 95 % bootstrap interval): th
 halo down at dusk to 0.63 [0.51, 0.80] (trailing edge 0.68, leading edge 0.52) and by day on the leading edge to 0.74
 [0.63, 0.88] (the whole band 0.79 [0.65, 0.955]); at night every error was below one luma code. Composition and pack per
 pair +3 to +6 us. In the cockpit view by day they can carry a crossing aircraft's faint trailing copy ahead of it. The
-app's Fine-tune fold (hidden while Canopy frame and aircraft trails runs, since 0.7.4) says it in one line: cleaner edges around your aircraft in
+app's Fine-tune fold (Developer options only, since 0.7.4) says it in one line: cleaner edges around your aircraft in
 the external view, little effect in the cockpit. All five page options stay off by default.
 
 Offline evidence (error against the true middle frame, mean absolute error in 8-bit sRGB codes; the DCS motion fixtures

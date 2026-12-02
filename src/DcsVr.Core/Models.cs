@@ -57,27 +57,27 @@ public sealed record VrProfile
     public int SchemaVersion { get; init; } = 1;
     /// <summary>Developer options (0.7): shows the settings that are for working on DCS Control, not for flying: Turbo mode,
     /// the Alternative Quad Views provider, DLSS 5's Depth convention and Motion scale X/Y, the Observe choice of the terrain
-    /// prefetch fix, the Engine page's Developer options and the frame generation Fine-tune options while Canopy frame and
-    /// aircraft trails runs (without it a pilot has them too: <see cref="UsesFrameGenFineTune"/>). Not in the interface: set "developerOptions": true in the
+    /// prefetch fix, the Engine page's Developer options and the frame generation Fine-tune options. Not in the interface: set "developerOptions": true in the
     /// profile by hand. Without it those settings load at their safe values (<see cref="ForPilots"/>), whatever a draft or
     /// preset says. Written only when on, so a profile without it is what earlier versions read.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool DeveloperOptions { get; init; }
     /// <summary>The profile with the developer-only settings at their safe values (<see cref="DeveloperOptions"/> off):
     /// Turbo off, the bundled Quad Views, DLSS 5 depth and motion as the game gives them, the terrain prefetch fix Observe
     /// read as Off, the Engine page's Developer options at their defaults (Developer mode off, measurement hooks off,
-    /// timer refresh 1000 us). The frame generation Fine-tune options stay as the pilot chose them: they only run while
-    /// Canopy frame and aircraft trails does not (<see cref="UsesFrameGenFineTune"/>). The developer paths are kept: they
-    /// do nothing without Developer mode.</summary>
+    /// timer refresh 1000 us), and the frame generation Fine-tune options off (0.7.4: none showed a visible gain in flight
+    /// and DLSS improvements removes the trails they were for, so the page shows them to developers only). The developer
+    /// paths are kept: they do nothing without Developer mode.</summary>
     public VrProfile ForPilots() => DeveloperOptions ? this : this with
     {
         QuadTurbo = false, QuadViewsLayerDirectory = null, NeuralDepth = NeuralDepthMode.Game, NeuralMotionScaleX = 1, NeuralMotionScaleY = 1,
         BoostPrefetch = BoostPrefetch == PrefetchFix.Observe ? PrefetchFix.Off : BoostPrefetch,
         EngineDevMode = false, EngineDiagnosticHooks = false, EngineTimerRefreshUs = 1000,
+        FrameGenSkyOcclusion = false, FrameGenCover = false, FrameGenHudGuard = false, FrameGenEdgeChoice = false, FrameGenMaskBand = false,
     };
     /// <summary>The frame generation Fine-tune options run (OFXR's keys written as chosen): always with Developer options,
     /// otherwise while DLSS improvements' Canopy frame and aircraft trails does not run (<see cref="UsesDlssEdgeRepair"/>).
-    /// With it the real frames are clean and these showed no visible gain in flight (2026-11-30), so OFXR gets them as 0
-    /// and the page hides them; the profile keeps the pilot's choices, which run again once it is off.</summary>
+    /// With it the real frames are clean and these showed no visible gain in flight (2026-11-30), so OFXR gets them as 0.
+    /// Since 0.7.4 a pilot profile loads with them off anyway (<see cref="ForPilots"/>).</summary>
     [JsonIgnore] public bool UsesFrameGenFineTune => DeveloperOptions || !UsesDlssEdgeRepair;
     /// <summary>A profile or preset file opened in the interface: unless the pilot's current profile already has Developer
     /// options, it comes without them and without the developer paths (a shared file could otherwise make DCS load any
