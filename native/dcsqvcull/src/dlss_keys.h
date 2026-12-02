@@ -28,6 +28,7 @@ enum Id : int {
   kEdgeRepairLightMotion,  // 0 off, 1 on: lights and afterburner flames take their object's motion
   kEdgeRepairParticles,    // percent opacity, 0 off
   kEdgeRepairGlass,        // percent transmittance step, 0 off
+  kEdgeRepairFlatMode,     // dev key: the flat window's replacement (dlss_repair.h fm:: bits; 0 as flown 2026-12-01)
   kCount
 };
 inline constexpr Key kKeys[kCount] = {
@@ -43,6 +44,7 @@ inline constexpr Key kKeys[kCount] = {
     {L"EdgeRepairLightMotion", 0, 0, 1, kBool},
     {L"EdgeRepairParticles", 0, 0, 100, kRange},
     {L"EdgeRepairGlass", 0, 0, 100, kRange},
+    {L"EdgeRepairFlatMode", 256, 0, 256, kRange},
 };
 constexpr int Def(Id k) { return kKeys[k].def; }
 // Whether key k's name is n (config_load.inc names every key literally, as scripts/check-written-keys.ps1 reads it, and

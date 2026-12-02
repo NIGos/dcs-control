@@ -172,6 +172,7 @@ inline void TickRepair(const RepairConfig& rc, bool engineOff, bool instrument) 
   const RepairDecision want = DecideRepair(rc, engineOff, false, false, false);  // the keys' part (no faults)
   const bool repairOn = want.repairOn, lightsOn = want.lightsOn, injOn = want.injOn;
   life::drep::g_tuning.Store(rc);  // one snapshot (dlss_repair.h TuningBox)
+  life::drep::g_flatMode.store(static_cast<uint32_t>(rc[::dkeys::kEdgeRepairFlatMode]), std::memory_order_relaxed);  // dev A/B
   ::dmask::g_pmThr.store(rc[::dkeys::kEdgeRepairParticles], std::memory_order_relaxed);  // [DLSS] EdgeRepairParticles
   ::dmask::g_glThr.store(rc[::dkeys::kEdgeRepairGlass], std::memory_order_relaxed);      // [DLSS] EdgeRepairGlass
   ::dmask::g_lightOn.store(lightsOn, std::memory_order_relaxed);                         // [DLSS] EdgeRepairLightMotion

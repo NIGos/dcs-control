@@ -15,6 +15,7 @@ D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev 
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
 DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)
 DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
+DLSS	EdgeRepairFlatMode	dev A/B of the flat window's replacement (256 = accumulated chroma ships, 0 = as flown on 2026-12-01)
 DLSS	EdgeRepairFrames	tuning of EdgeRepair
 DLSS	EdgeRepairInject	tuning of the injection before DLSS (0 turns the whole injection off; otherwise the brightness fallback's ratio in percent, 110..2000, used only for a view without the exact emitter mask, whose lit test is a fixed 1.5x); the app's light, Particles and Glass switches need it > 0 (default 300, pinned in invariants_test.h)
 DLSS	EdgeRepairInjectReach	tuning of EdgeRepairInject (reach along the emitter mask)
