@@ -9,8 +9,10 @@ namespace dlsscosttest {
 namespace drep = dlssv::life::drep;
 using dlssrig::HalfRound;
 using dlssrig::ToHalf;
-// The repair's shipped tunings (dlss_keys.h defaults): frames, flat frames, depth ratio.
-constexpr int kFrames = ::dkeys::Def(::dkeys::kEdgeRepairFrames), kFlatFrames = ::dkeys::Def(::dkeys::kEdgeRepairFlatFrames);
+// The repair's shipped tunings (dlss_keys.h defaults): frames, depth ratio. Flat frames: the WARP round sets the long
+// flat-background window explicitly (EdgeRepairFlatFrames=24, the default until 2026-12-02, now 0), so the tile rule
+// max(frames, flat frames) keeps a case where the flat window is the larger one.
+constexpr int kFrames = ::dkeys::Def(::dkeys::kEdgeRepairFrames), kLongFlatFrames = 24;
 constexpr float kZRatio = ::dkeys::Def(::dkeys::kEdgeRepairDepthRatio) / 100.f;
 
 void Pure() {
@@ -202,7 +204,7 @@ void Warp() {
     prm.size[0] = w, prm.size[1] = h, prm.mvBase[0] = mx, prm.mvBase[1] = my, prm.mvScale[0] = 1.f, prm.mvScale[1] = 1.f;
     const bool lit = frame >= 3;  // the emitter mask (flag::kEmitterAges: the emitter ages, the gated light clamp)
     prm.flags = drep::AfterFlags(frame >= 2, 1, lit, lit, false);
-    prm.frames = kFrames, prm.flatFrames = kFlatFrames;
+    prm.frames = kFrames, prm.flatFrames = kLongFlatFrames;
     prm.ratio[0] = static_cast<float>(w) / outW, prm.ratio[1] = static_cast<float>(h) / outH;
     prm.jitter[0] = 0.31f - 0.07f * frame, prm.jitter[1] = -0.23f + 0.05f * frame;
     prm.colorBase[0] = bx, prm.colorBase[1] = by, prm.outBase[0] = ox, prm.outBase[1] = oy;
@@ -236,7 +238,7 @@ void Warp() {
           bool anyAge = false, anyEm = false;
           for (UINT y = ty * 8; y < std::min(h, ty * 8 + 8); ++y)
             for (UINT x = tx * 8; x < std::min(w, tx * 8 + 8); ++x)
-              anyAge = anyAge || (ag[y * w + x] & 255u) < static_cast<uint32_t>(std::max(kFrames, kFlatFrames)), anyEm = anyEm || (ag[y * w + x] >> 8) < drep::kEmitterWindow;
+              anyAge = anyAge || (ag[y * w + x] & 255u) < static_cast<uint32_t>(std::max(kFrames, kLongFlatFrames)), anyEm = anyEm || (ag[y * w + x] >> 8) < drep::kEmitterWindow;
           const uint8_t bits = ti[ty * drep::TileCount(w) + tx];
           tileErr += anyAge != ((bits & drep::kTileAge) != 0) || anyEm != ((bits & drep::kTileEmitter) != 0);
           tilesOn += (bits & drep::kTileAge) != 0, emitterTiles += (bits & drep::kTileEmitter) != 0, ++tilesAll;

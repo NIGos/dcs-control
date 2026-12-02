@@ -20,7 +20,7 @@ enum Id : int {
   kEdgeRepairFrames,       // frames an uncovered pixel is repaired, fading
   kEdgeRepairStrength,     // percent
   kEdgeRepairDepthRatio,   // percent: in front = nearer by this factor
-  kEdgeRepairFlatFrames,   // 0 off: the long window on flat backgrounds
+  kEdgeRepairFlatFrames,   // 0 off (the default since the 2026-12-02 day A/B): the long window on flat backgrounds (24 was the old default)
   kEdgeRepairLights,       // percent, 0 off: the light clamp after DLSS
   kEdgeRepairLightMask,    // dev key: every mask of DCS's draws (emitter, alpha effect, glass); 0 none is drawn
   kEdgeRepairInjectReach,  // render px along the emitter mask at the reference width
@@ -35,7 +35,7 @@ inline constexpr Key kKeys[kCount] = {
     {L"EdgeRepairFrames", 6, 1, 60, kRange},
     {L"EdgeRepairStrength", 100, 0, 100, kRange},
     {L"EdgeRepairDepthRatio", 150, 105, 1000, kRange},
-    {L"EdgeRepairFlatFrames", 24, 0, 120, kRange},
+    {L"EdgeRepairFlatFrames", 0, 0, 120, kRange},
     {L"EdgeRepairLights", 200, 0, 1000, kRange},
     {L"EdgeRepairLightMask", 1, 0, 1, kBool},
     {L"EdgeRepairInjectReach", 64, 8, 256, kRange},
