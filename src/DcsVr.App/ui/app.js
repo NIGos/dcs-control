@@ -2418,7 +2418,7 @@ const FEATURE_GUIDE = [
    cost:'E or F: a little more shimmer at the edge of view. M: more GPU time.',
    needs:'Quad Views, Engine Optimizations and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'dlss', name:'DLSS improvements', impact:'Calmer image', on:p => usesAnyDlssImprovement(p),
-   gives:'Cleaner DLSS when you move: no trail of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
+   gives:'Cleaner DLSS when you move: far fewer trails of copies behind canopy frames and aircraft, and lights and afterburners move with their aircraft.',
    expect:'Cleaner edges, mostly at dusk and at night. More parts (wing vapour, cockpit glass, auto exposure) can be turned on in its fold. It works in flight; auto exposure applies at the next mission.',
    cost:'About 0.3 ms per frame on an RTX 5090.',
    needs:'Engine Optimizations, VR and DCS\'s Upscaling set to DLSS.'},

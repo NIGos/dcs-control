@@ -362,7 +362,7 @@ public sealed record VrProfile
     [JsonIgnore] public bool UsesDlssAutoExposure => DlssAutoExposure && UsesDlssImprovements;
     /// <summary>A part of DLSS improvements ("Canopy frame and aircraft trails"): after DCS's DLSS, what a nearer object (a
     /// canopy frame, the aircraft in the external view) has just uncovered is taken from the current frame (the engine
-    /// module's [DLSS] EdgeRepair=1, depth source): removes the trail such an edge leaves when the view turns. Live. On by
+    /// module's [DLSS] EdgeRepair=1, depth source): reduces the trail such an edge leaves when the view turns. Live. On by
     /// default.</summary>
     [WrittenWhenChanged] public bool DlssEdgeRepair { get; init; } = true;
     /// <summary>It runs: DLSS improvements run (the module's DLSS evaluation hook) and the part is on.</summary>
@@ -997,7 +997,7 @@ public static class DlssParts
             null, []),
         new("dlssEdgeRepair", p => p.DlssEdgeRepair, (p, v) => p with { DlssEdgeRepair = v }, true,
             "EdgeRepair", "1", null, "Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame", true,
-            "Canopy frame and aircraft trails", "Removes the trail of copies that canopy frames and aircraft leave behind when you turn your head.",
+            "Canopy frame and aircraft trails", "Cuts down the trail of copies that canopy frames and aircraft leave behind when you turn your head.",
             "edge trails", ["applied"]),
         // Always written (0 when off); the module's own default is 0 as well.
         new("dlssLightMotion", p => p.DlssLightMotion, (p, v) => p with { DlssLightMotion = v }, true,
