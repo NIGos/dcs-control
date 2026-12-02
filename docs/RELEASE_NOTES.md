@@ -7,7 +7,7 @@
 ## Added
 
 - **DLSS improvements** (DLSS page): one switch for cleaner DLSS when you move, mostly at dusk and at night. Its parts are in a fold below it and each works on its own. The switch is off by default; turned on, it starts with Canopy frame and aircraft trails and Light and afterburner trails. Works in flight, except DLSS auto exposure.
-  - **Canopy frame and aircraft trails**: no more trail of copies behind canopy frames and aircraft when you turn your head. About 0.3 ms per frame on an RTX 5090.
+  - **Canopy frame and aircraft trails**: far fewer trails of copies behind canopy frames and aircraft when you turn your head, mostly at dusk and at night. About 0.3 ms per frame on an RTX 5090.
   - **Light and afterburner trails**: formation lights, navigation lights and afterburner flames move with their aircraft instead of staying behind as dots.
   - **Wing vapour trails** (off by default): wing vapour and LERX vortices move with the aircraft instead of smearing behind it.
   - **Cockpit glass trails** (off by default): the edges of the canopy and HUD glass move with the cockpit when you turn your head.

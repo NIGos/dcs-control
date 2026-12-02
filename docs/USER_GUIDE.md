@@ -37,7 +37,7 @@
 
 ## New in 0.7.4
 
-- **DLSS improvements** (DLSS page, DLSS card, off by default): one switch for cleaner DLSS when you move. Its parts, in a fold below it, each turn on or off on their own: **Canopy frame and aircraft trails** (no more trail of copies behind canopy frames and aircraft when you turn your head, mostly at dusk and at night), **Light and afterburner trails**, **Wing vapour trails**, **Cockpit glass trails** and **DLSS auto exposure**. Canopy frame and aircraft trails and Light and afterburner trails are on by default. It works in flight, except DLSS auto exposure, which applies at the next mission. See [DLSS](#dlss).
+- **DLSS improvements** (DLSS page, DLSS card, off by default): one switch for cleaner DLSS when you move. Its parts, in a fold below it, each turn on or off on their own: **Canopy frame and aircraft trails** (far fewer trails of copies behind canopy frames and aircraft when you turn your head, mostly at dusk and at night), **Light and afterburner trails**, **Wing vapour trails**, **Cockpit glass trails** and **DLSS auto exposure**. Canopy frame and aircraft trails and Light and afterburner trails are on by default. It works in flight, except DLSS auto exposure, which applies at the next mission. See [DLSS](#dlss).
 - **Periphery DLSS preset** offers **M** again: fewer trails, at a higher GPU cost than E or F.
 - **Frame generation Fine-tune** options are off while **Canopy frame and aircraft trails** is on, and come back with your choices when it is off.
 - **A renamed `nvngx_dlss.dll`** (DLSS Super Resolution) is refused as the DLSS 5 runtime, and the DLSS 5 diagnosis no longer says Applied when DLSS 5 stopped after failures (#56). See [DLSS 5](#dlss).
