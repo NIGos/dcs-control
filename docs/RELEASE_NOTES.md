@@ -6,12 +6,12 @@
 
 ## Added
 
-- **DLSS improvements** (DLSS page): one switch for cleaner DLSS when you move, mostly at dusk and at night. Its parts are in a fold below it and each works on its own. The switch is off by default; turned on, it starts with Canopy frame and aircraft trails and Light and afterburner trails. Works in flight, except DLSS auto exposure.
+- **DLSS improvements** (DLSS page): one switch for cleaner DLSS when you move, mostly at dusk and at night. Its parts are in a fold below it and each works on its own. The switch is off by default; turning it on turns on all its parts. Works in flight, except DLSS auto exposure.
   - **Canopy frame and aircraft trails**: far fewer trails of copies behind canopy frames and aircraft when you turn your head, mostly at dusk and at night. About 0.3 ms per frame on an RTX 5090.
   - **Light and afterburner trails**: formation lights, navigation lights and afterburner flames move with their aircraft instead of staying behind as dots.
-  - **Wing vapour trails** (off by default): wing vapour and LERX vortices move with the aircraft instead of smearing behind it.
-  - **Cockpit glass trails** (off by default): the edges of the canopy and HUD glass move with the cockpit when you turn your head.
-  - **DLSS auto exposure** (off by default): DLSS sets the exposure itself instead of taking it from DCS. Applies at the next mission.
+  - **Wing vapour trails**: wing vapour and LERX vortices move with the aircraft instead of smearing behind it.
+  - **Cockpit glass trails**: the edges of the canopy and HUD glass move with the cockpit when you turn your head.
+  - **DLSS auto exposure**: DLSS sets the exposure itself instead of taking it from DCS. Applies at the next mission.
 - Checks says when DCS does not upscale with DLSS, which DLSS improvements need.
 
 ## Changed

@@ -414,10 +414,10 @@ window.runWebSmoke = async function() {
         for (const k of [...parts,'dlssImprovements','engineOptimizations']) edit(k,was[k]); ui.profile.desktop = was.desktop; ui.invalidate();
         check('DLSS improvements: one switch beside the DLSS presets, its five parts in its fold, greyed out while it is off, each usable on its own',off && alone && master);
         // The parts, their labels and help come from C# (DlssParts.All, window.dcsCatalog); the labels name the trouble.
-        check('DLSS improvements\' parts come from the app\'s list with labels that name the trouble; edge and light trails on by default',window.dcsCatalog?.dlssParts?.length === 5 && parts.join() === 'dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass,dlssAutoExposure'
+        check('DLSS improvements\' parts come from the app\'s list with labels that name the trouble; every part on by default',window.dcsCatalog?.dlssParts?.length === 5 && parts.join() === 'dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass,dlssAutoExposure'
           && ['Canopy frame and aircraft trails','Light and afterburner trails','Wing vapour trails','Cockpit glass trails','DLSS auto exposure'].every((l,i) => $('setting-'+parts[i]).textContent.includes(l))
           && !$('page-dlss').textContent.includes('Remove edge trails') && !$('page-dlss').textContent.includes('rain on the canopy')
-          && window.dcsCatalog.dlssParts.filter(x => x.default).map(x => x.json).join() === 'dlssEdgeRepair,dlssLightMotion'); }
+          && window.dcsCatalog.dlssParts.every(x => x.default)); }
       { const cards = ['engineControls','pupilControls','stabilityControls','farDepthControls','panelControls','packageCard','updatesCard','dlssFocusCard'];
         const bad = cards.filter(id => { const card = $(id), b = card?.querySelector('.card-heading .more-toggle'), detail = b && $(b.getAttribute('aria-controls'));
           return !b || b.type !== 'button' || b.getAttribute('aria-expanded') !== 'false' || !detail || !detail.hidden || !detail.textContent.trim() || !card.querySelector('.card-heading').contains(detail); });
