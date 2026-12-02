@@ -130,10 +130,10 @@ constexpr float kLitRatio = static_cast<float>(DREP_LIT_RATIO);
 //   kToneSmooth  the DLSS 5 transfer interpolated between the 3x3-tile fits of the 2x2 nearest tile centres (no 8 px
 //                blocks), the same window for all three channels.
 namespace fm {
-enum : uint32_t { kGate = 1, kChromaFlat = 2, kAccum = 4, kAccumFlat = 8, kToneSmooth = 16, kAccReset = 32 /* set by After */, kNGate = 64, kNGateLong = 128, kAccChroma = 256, kNGateAlias = 512 };
+enum : uint32_t { kGate = 1, kChromaFlat = 2, kAccum = 4, kAccumFlat = 8, kToneSmooth = 16, kAccReset = 32 /* set by After */, kNGate = 64, kNGateLong = 128, kAccChroma = 256, kNGateAlias = 512, kAccUnjit = 1024, kAccLumaFlat = 2048 };
 constexpr uint32_t kNeedAcc = kAccum | kAccumFlat | kNGate | kAccChroma;  // the variants that read the accumulation
 }
-#define DREP_FM "#define FM_GATE 1u\n#define FM_CHROMA_FLAT 2u\n#define FM_ACCUM 4u\n#define FM_ACCUM_FLAT 8u\n#define FM_TONE_SMOOTH 16u\n#define FM_ACC_RESET 32u\n#define FM_NGATE 64u\n#define FM_NGATE_LONG 128u\n#define FM_ACC_CHROMA 256u\n#define FM_NGATE_ALIAS 512u\n#define NGATE_ALIAS ((gFlatMode & FM_NGATE_ALIAS) ? 1.0 : 0.0)\n"
+#define DREP_FM "#define FM_GATE 1u\n#define FM_CHROMA_FLAT 2u\n#define FM_ACCUM 4u\n#define FM_ACCUM_FLAT 8u\n#define FM_TONE_SMOOTH 16u\n#define FM_ACC_RESET 32u\n#define FM_NGATE 64u\n#define FM_NGATE_LONG 128u\n#define FM_ACC_CHROMA 256u\n#define FM_NGATE_ALIAS 512u\n#define FM_ACC_UNJIT 1024u\n#define FM_ACC_LUMA_FLAT 2048u\n#define NGATE_ALIAS ((gFlatMode & FM_NGATE_ALIAS) ? 1.0 : 0.0)\n"
 // The constant buffer of every repair shader (drep::Params, 128 bytes; reach / partThr / glassThr: [DLSS]
 // EdgeRepairInjectReach, EdgeRepairParticles, EdgeRepairGlass).
 #define DREP_CBUF                                                                                              \
@@ -208,6 +208,10 @@ Texture2D<float4> gAccPrev : register(t7);  // FM_ACCUM / FM_ACCUM_FLAT: the pre
 RWTexture2D<float4> gAcc : register(u4);    // this frame's
 )" DREP_LIT R"(
 groupshared uint gsN, gsT;
+float CRW(float x) {  // Catmull-Rom weight
+  x = abs(x);
+  return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : (x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0);
+}
 bool In(int2 s) { return all(s >= int2(0, 0)) && all(s < gSize); }
 float ZNow(int2 s) { return DepthStored(gDepth.Load(int3(gDepthBase + clamp(s, int2(0, 0), gSize - 1), 0))); }
 // A lit emitter-mask texel, the test Repair() uses (brighter than 1.5x the ring of radius 3 around it).
@@ -271,7 +275,25 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     if (gFlatMode & (FM_ACCUM | FM_ACCUM_FLAT | FM_NGATE | FM_ACC_CHROMA)) {
       // The world's colour averaged over the frames since it was uncovered (up to gAccumN), carried like the age; restarted
       // where uncovered or without history. Texel p's samples sit at its centre + the jitter: the average is centred.
-      const float3 c = gColor.Load(int3(gColorBase + p, 0)).rgb;
+      float3 c = gColor.Load(int3(gColorBase + p, 0)).rgb;
+      if (gFlatMode & FM_ACC_UNJIT) {
+        // The colour at the texel's unjittered centre (Catmull-Rom over the world texels): averaging those keeps the
+        // texture sharp, where averaging the jittered samples is a one-texel box blur.
+        const float2 s = float2(p) - gJitter;
+        const int2 b = int2(floor(s));
+        const float2 f = s - float2(b);
+        float3 acc = 0.0;
+        float ws = 0.0;
+        [unroll] for (int j = -1; j <= 2; ++j)
+          [unroll] for (int i = -1; i <= 2; ++i) {
+            const int2 t = clamp(b + int2(i, j), int2(0, 0), gSize - 1);
+            if (FRONT_SCALED(ZNow(t), zc)) continue;
+            const float k = CRW(float(i) - f.x) * CRW(float(j) - f.y);
+            acc += k * gColor.Load(int3(gColorBase + t, 0)).rgb;
+            ws += k;
+          }
+        if (ws > 0.05) c = max(acc / ws, 0.0);
+      }
       // .a: the frame-to-frame variance of the colour against the accumulation (mean of the channels), averaged alike:
       // the per-frame noise FM_NGATE measures DLSS's difference against (0 where just restarted).
       float3 h = c;
@@ -652,7 +674,26 @@ bool Repair(float2 p, float4 old, bool cut, out float3 res) {
           ws += k;
         }
       const float lm = ws > 0.05 ? dot(m / ws, float3(0.2126, 0.7152, 0.0722)) : 0.0;
-      if (lm > 1e-6) cur = max(m / ws, 0.0) * (dot(cur, float3(0.2126, 0.7152, 0.0722)) / lm);
+      float lc = dot(cur, float3(0.2126, 0.7152, 0.0722));
+      // FM_ACC_LUMA_FLAT: in the flat window past the short one, where the accumulation itself is smooth (its 3x3 world
+      // texels within gGateK percent of their mean luminance: a background without texture, only noise), its luminance
+      // too: the frame's luminance noise goes as well; textured backgrounds (dusk terrain) keep the current frame's.
+      if ((gFlatMode & FM_ACC_LUMA_FLAT) && flatLong && lm > 1e-6) {
+        float a1 = 0.0, a2 = 0.0, an = 0.0;
+        const int2 cn = int2(floor(p));
+        [unroll] for (int y = -1; y <= 1; ++y)
+          [unroll] for (int x = -1; x <= 1; ++x) {
+            const int2 t = clamp(cn + int2(x, y), int2(0, 0), gSize - 1);
+            if (FG(t)) continue;
+            const float l = dot(gAccT.Load(int3(t, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+            a1 += l, a2 += l * l, an += 1.0;
+          }
+        if (an >= 4.0) {
+          a1 /= an;
+          if (sqrt(max(a2 / an - a1 * a1, 0.0)) <= gGateK * 0.01 * a1 + 1e-6) lc = lm;
+        }
+      }
+      if (lm > 1e-6) cur = max(m / ws, 0.0) * (lc / lm);
     }
 #ifdef DREP_TONE
     bool toneOk;
