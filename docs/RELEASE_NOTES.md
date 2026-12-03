@@ -12,6 +12,10 @@
 - With Depth boost and **Own aircraft at true depth**, the engine module's scan for the own aircraft reads each scene item once instead of twice, with the same result: a little less CPU time on the render thread in the cockpit.
 - The engine module does a little less work on DCS's render thread, with the same result: it looks up what it knows about each rendering pass once instead of several times, keeps the check of DCS's tone-map state while a color mode, eye-focus blur, G vision or Sharp HUD runs, and no longer records the 10-second collect census in the log (it still does with Diagnostics on).
 - **DLSS auto exposure** is off by default again when you turn DLSS improvements on: it made thin lines flicker more in the periphery. A profile that already has it on keeps it on.
+- **EdgeRepair** (DLSS improvements) works only on the parts of the image near moving edges and recent lights, with the same output bit for bit: about 0.23 ms less GPU time per frame with an RTX 5090.
+- The DLSS improvements' masks redraw DCS's transparent effects with fewer state changes and remember what each effect is, with the same masks: about 0.12 ms less per frame in the F-14B cockpit.
+- Under frame generation the engine's automatic tuning now judges DCS's GPU time per frame instead of standing still, and uses only its exact steps.
+- Cockpit drawing in DCS's G-buffer pass is prepared on worker threads like the world's, with the same image: about 0.15 ms less render-thread time per frame in the cockpit (checked on the F-4E, F-14B and F-16C).
 
 # 0.7.4 preview
 
