@@ -910,7 +910,76 @@ void ProbeScopeTests() {
   FreeTables(t);
 }
 
+// ---------------------------------------------------------------------------
+// 2026-12-03 (DCS 2.9.32, F-4E ramp, F1): world executions all tag 0, cockpit
+// executions all tag 600. The identity is dropped (ambiguous), the ordinals
+// skip the cockpit executions with the quad views known, and before this fix
+// no cockpit execution ever reached a cockpit slot. Replay of WrapBody's plain
+// ordinal path with CockpitSlotByVolume.
+// ---------------------------------------------------------------------------
+void CockpitByVolumeTests() {
+  int vol[4];
+  // One frame as on 2.9.32: per view cockpit (4, tag 600), world (0, tag 0), decal (3, tag 0), one volume per view.
+  FrameSeq seq;
+  for (uint16_t v = 0; v < 4; ++v) {
+    SeqAdd(seq, Key(kSmCockpit, 600, v));
+    SeqAdd(seq, Key(kSmGbuffer, 0, v));
+    SeqAdd(seq, Key(kSmDecal, 0, v));
+  }
+  const bool ambiguous = SeqAmbiguous(seq) && seq.n == 8 && seq.nck == 4;
+  struct Res {
+    int ck[4];
+    int paired;
+  };
+  auto run = [&](uint32_t scope, int frames) {
+    const void* lvol[kScopeSlots] = {};
+    uint16_t lsm[kScopeSlots] = {};
+    uint32_t used[kScopeSlots] = {};
+    Res r{{-1, -1, -1, -1}, 0};
+    for (uint32_t gen = 1; gen <= static_cast<uint32_t>(frames); ++gen) {
+      int ordinal = 0;
+      for (int v = 0; v < 4; ++v)
+        for (uint16_t sm : {kSmCockpit, kSmGbuffer, kSmDecal}) {
+          int s = -1;
+          if (sm == kSmCockpit) {
+            s = CockpitSlotByVolume(scope, lvol, lsm, &vol[v]);
+            if (s >= 0 && used[s - kScopeSlots] == gen) s = -1;
+            if (s >= 0) used[s - kScopeSlots] = gen;
+            if (gen == static_cast<uint32_t>(frames)) {
+              r.ck[v] = s;
+              r.paired += s >= 0;
+            }
+          } else {
+            s = SlotOfOrdinal(scope, ordinal++);
+          }
+          if (s >= 0) {  // WrapBody: the slot's last volume and model
+            lvol[s % kScopeSlots] = s < kScopeSlots ? static_cast<const void*>(&vol[v]) : lvol[s % kScopeSlots];
+            if (s < kScopeSlots) lsm[s] = sm;
+          }
+        }
+    }
+    return r;
+  };
+  const Res first = run(0x10055, 1);   // no slot has seen its view yet: stock
+  const Res all = run(0x10055, 3);     // ordinals 0, 2, 4, 6 = the four world passes
+  const Res one = run(0x10004, 3);     // ordinal 2 = view 1's world pass
+  const Res decal = run(0x10002, 3);   // ordinal 1 = view 0's decal pass: no cockpit slot
+  const bool allOk = all.paired == 4 && all.ck[0] == 4 && all.ck[1] == 5 && all.ck[2] == 6 && all.ck[3] == 7;
+  const bool oneOk = one.paired == 1 && one.ck[1] == 4 && one.ck[0] < 0 && one.ck[2] < 0 && one.ck[3] < 0;
+  // No volume read, or a scope whose slots never drew that view: no cockpit slot.
+  const void* lv[kScopeSlots] = {&vol[0], &vol[1], &vol[2], &vol[3]};
+  const uint16_t ls[kScopeSlots] = {kSmGbuffer, kSmGbuffer, kSmGbuffer, kSmGbuffer};
+  const bool nulls = CockpitSlotByVolume(0x10055, lv, ls, nullptr) < 0 && CockpitSlotByVolume(0x10001, lv, ls, &vol[3]) < 0;
+  printf("     cockpit by volume: 2.9.32 frame ambiguous %d; first frame paired %d; scope 0x10055 slots %d %d %d %d; "
+         "0x10004 view 1 -> %d; decal scope paired %d\n",
+         ambiguous, first.paired, all.ck[0], all.ck[1], all.ck[2], all.ck[3], one.ck[1], decal.paired);
+  Check(ambiguous && first.paired == 0 && allOk && oneOk && decal.paired == 0 && nulls,
+        "gbuffer rec cockpit by volume: with tags 0 / 600 (identity dropped) each view's cockpit execution reaches "
+        "the cockpit slot of the scoped slot that drew its world pass; unscoped or decal-scoped views stay stock");
+}
+
 void Run() {
+  CockpitByVolumeTests();
   IdentityTests();
   ProbeScopeTests();
   VolumeStartTests();

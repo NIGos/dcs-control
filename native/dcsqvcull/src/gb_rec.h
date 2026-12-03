@@ -62,7 +62,10 @@
 //    render-target texture of a segment must not be a target of the pass
 //    (else the segment is stock); whether it was drawn to since its last mip
 //    generation is counted at the exec entries (the writer-before-reader
-//    order, R24 3.4).
+//    order, R24 3.4). Under plain ordinals (identity dropped: DCS 2.9.32 tags
+//    every world execution 0 and every cockpit execution 600) the cockpit
+//    execution is paired by its ClippingVolume with the scoped slot that drew
+//    its view's SM_GBUFFER_PBR execution (CockpitSlotByVolume, 2026-12-03).
 //  - Recordable (S3): NGModel SceneRenderable items with ModelMaterialMT,
 //    model pass 1, opaque (props+0x33 == 0), not cockpit (ctx byte 0), blend
 //    mode in scope, key and mesh probed, sbPositions page view present, every
@@ -528,6 +531,26 @@ inline void BindSlots(uint32_t scope, bool cockpit, const FrameSeq& base, CollKe
     for (uint32_t k = 0; k < base.nck && k < static_cast<uint32_t>(kSeqCockpit); ++k)
       if (base.ck[k].ok && base.ck[k].tag == out[s].tag && base.ck[k].rank == out[s].rank) out[s + kScopeSlots] = base.ck[k];
   }
+}
+
+// Cockpit slots by view volume (plain ordinals). DCS 2.9.32 gives every world
+// G-buffer execution viewport tag 0 and every cockpit execution tag 600 (F-4E
+// ramp, 2026-12-03: "executions share a viewport tag: 8 non-cockpit, first tag
+// 0x0"; cockpit_ipd.h: tagOther 0), so the identity binding above is always
+// dropped in F1 and its cockpit pairing (same tag as the view's world pass)
+// never matches. With the quad views known the ordinals skip cockpit
+// executions, which then ran stock: 0 cockpit executions recorded. Every pass
+// of one view shares its ClippingVolume (R24 12), so the cockpit execution of
+// view V goes to cockpit slot s + 4 when scoped slot s last ran an
+// SM_GBUFFER_PBR execution on V. The cockpit pass runs before its view's world
+// pass, so the volume compared is the slot's from the previous frame (the
+// viewport object's own, stable). -1: no such slot. Plain (offline tests).
+inline int CockpitSlotByVolume(uint32_t scope, const void* const lvol[kScopeSlots], const uint16_t lsm[kScopeSlots],
+                               const void* vol) {
+  if (!vol) return -1;
+  for (int s = 0; s < kScopeSlots; ++s)
+    if (OrdinalOfSlot(scope, s) >= 0 && lvol[s] == vol && lsm[s] == kSmGbuffer) return s + kScopeSlots;
+  return -1;
 }
 
 enum ItemReason : int {
@@ -3381,6 +3404,10 @@ QuadSet g_frameQuad;     // the quad views' volumes for this frame (render threa
 uint32_t g_frameQuadGen = 0, g_frameExecs = 0, g_frameCounted = 0, g_quadMissFrames = 0;
 bool g_quadFilterOn = true;
 std::atomic<uint64_t> g_nonQuad{0};  // executions of other views (not counted, stock)
+// Plain ordinals with the quad views known: cockpit executions seen, paired with a cockpit slot by volume, and the
+// render entry each cockpit slot last served (one cockpit execution per slot and frame).
+std::atomic<uint64_t> g_ckOrdSeen{0}, g_ckOrdPaired{0};
+uint32_t g_ckSlotGen[kScopeSlots] = {};
 int64_t g_gbRgEntryQpc = 0;  // its last render entry
 std::atomic<uint64_t> g_graphChanges{0};
 int64_t g_lastPassQpc = 0, g_gbEntryQpc = 0;
@@ -5521,7 +5548,24 @@ void WrapBody(void* pass, void* ctx, gbpass::ExecFn orig) {
           s = SlotOfKey(k);
         }
       } else if (g_frameQuad.n && k.ok && k.sm == kSmCockpit) {
-        g_nonQuad++;  // with the quad views known, the ordinals count their non-cockpit executions
+        // With the quad views known the ordinals count their non-cockpit executions; a cockpit execution goes to
+        // the cockpit slot of the scoped slot that drew its view's world pass (CockpitSlotByVolume).
+        g_ckOrdSeen++;
+        if (g_cockpit.load(std::memory_order_relaxed) && g_poolSlots > kScopeSlots) {
+          const void* lv[kScopeSlots];
+          uint16_t ls[kScopeSlots];
+          for (int q = 0; q < kScopeSlots; ++q) {
+            lv[q] = g_slot[q].lvol;
+            ls[q] = g_slot[q].lsm;
+          }
+          s = CockpitSlotByVolume(g_scope.load(), lv, ls, k.vol);
+          if (s >= 0 && g_ckSlotGen[s - kScopeSlots] == g_entryGen) s = -1;  // a second one this frame: stock
+          if (s >= 0) {
+            g_ckSlotGen[s - kScopeSlots] = g_entryGen;
+            g_ckOrdPaired++;
+          }
+        }
+        if (s < 0) g_nonQuad++;
       } else {
         const int ord = g_ordinal++;
         NoteMax(g_ordMax, static_cast<uint64_t>(ord));
@@ -6066,10 +6110,12 @@ bool Install() {
   g_collOk = !collWhy;
   const char* idWhy = g_byOrdinal.load() ? "[Model] GBufferRecorderByOrdinal=1" : collWhy;
   g_idMode = !idWhy;
-  PoolShape(g_cockpit.load() && g_idMode, &g_poolSlots, &g_threads);
-  if (g_cockpit.load() && !g_idMode) {
-    Log("gbuffer recorder: cockpit executions need the execution identity (%s); cockpit items are recorded only in "
-        "scoped executions", idWhy);
+  // Cockpit slots: by identity, or by view volume under plain ordinals (CockpitSlotByVolume); both read the
+  // collection descriptors.
+  PoolShape(g_cockpit.load() && g_collOk, &g_poolSlots, &g_threads);
+  if (g_cockpit.load() && !g_collOk) {
+    Log("gbuffer recorder: cockpit executions need the collection descriptors (%s); cockpit items are recorded only "
+        "in scoped executions", collWhy);
   }
   defrec::PoolConfig pc;
   pc.workers = g_poolSlots * g_threads;
@@ -6280,6 +6326,15 @@ void LogSummary(const char* label, double frames) {
     waitMax = (std::max)(waitMax, st.waitMaxNs.load());
     execNs += st.execNs.load();
     cb += st.cbBytes.load();
+  }
+  if (const uint64_t ckSeen = g_ckOrdSeen.exchange(0)) {
+    const uint64_t ckPaired = g_ckOrdPaired.exchange(0);
+    Log("  gbuffer recorder %s cockpit executions by view volume (plain ordinals): %.2f/frame, %.2f/frame given to a "
+        "cockpit slot%s",
+        label, ckSeen / f, ckPaired / f,
+        !g_cockpit.load() ? " ([Model] GBufferRecorderCockpit=0)"
+                          : g_poolSlots <= kScopeSlots ? " (no cockpit slots: collection descriptors not as analysed)"
+                                                       : "");
   }
   const uint64_t stock = passes > exec + partial + late ? passes - exec - partial - late : 0;
   Log("  gbuffer recorder %s: %.0f frames, %d executions recorded (helpers %u)%s; fully executed %llu of %llu "
