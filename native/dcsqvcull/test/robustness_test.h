@@ -176,6 +176,27 @@ void SeenSetReuse() {
   for (size_t i = 0; i < kSeenSize; ++i) g_seen[i].store(saved[i]);
   g_seenFull[0] = savedFull;
   Check(ok, "shadow inst seen set: forgotten slots are reused; a full set is not rescanned per caster");
+  // 2026-12-03: the G-buffer cockpit set is apart from the G-buffer one, so a shader first seen on a material
+  // without a cockpit technique is snapshotted once more from a cockpit material (ObserveCockpit).
+  std::vector<void*> savedGb(kSeenSize), savedCk(kSeenSize);
+  for (size_t i = 0; i < kSeenSize; ++i) {
+    savedGb[i] = g_seenSetGb[i].load();
+    savedCk[i] = g_seenSetGbCk[i].load();
+    g_seenSetGb[i].store(nullptr);
+    g_seenSetGbCk[i].store(nullptr);
+  }
+  const bool fullGb = g_seenFull[1].load(), fullCk = g_seenFull[2].load();
+  g_seenFull[1] = g_seenFull[2] = false;
+  void* sh = fake(3);
+  const bool ck = MarkSeen(sh, kKindGb) && !MarkSeen(sh, kKindGb) && MarkSeen(sh, kKindGb, true) &&
+                  !MarkSeen(sh, kKindGb, true) && !MarkSeen(sh, kKindGb);
+  for (size_t i = 0; i < kSeenSize; ++i) {
+    g_seenSetGb[i].store(savedGb[i]);
+    g_seenSetGbCk[i].store(savedCk[i]);
+  }
+  g_seenFull[1] = fullGb;
+  g_seenFull[2] = fullCk;
+  Check(ck, "shadow inst seen set: a G-buffer shader already seen is taken once more for its cockpit technique, once");
 }
 
 // par_upload.h: (1) a size whose third is a multiple of 64 plus 1-2 bytes

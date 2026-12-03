@@ -6378,10 +6378,11 @@ void LogSummary(const char* label, double frames) {
     Log("  gbuffer recorder %s cockpit items: %.0f/frame, %.0f/frame residual for their shader; shaders made DCS's by "
         "(per frame) read set not built yet %.1f, read set rejected %.1f%s%s%s, a texture the pass reads inherited "
         "(not set on the item) %.1f (e.g. parameter record %d), sbPositions page missing %.1f, material in and out "
-        "of the cockpit %.1f, other pass or transparent %.1f",
+        "of the cockpit %.1f, other pass or transparent %.1f; cockpit shaders snapshotted again for normal_cockpit* %llu (since start)",
         label, ckItems / f, g_ckResidualUnclean.exchange(0) / f, w[kCkNoReads] / f, w[kCkReadsRejected] / f,
         rwhy ? " (" : "", rwhy ? rwhy : "", rwhy ? ")" : "", w[kCkInherit] / f, g_ckInheritRec.load(), w[kCkPage] / f,
-        w[kCkMixed] / f, w[kCkPassOrTransp] / f);
+        w[kCkMixed] / f, w[kCkPassOrTransp] / f,
+        static_cast<unsigned long long>(shadowinst::g_ckResnaps.load(std::memory_order_relaxed)));
   }
   const uint64_t stock = passes > exec + partial + late ? passes - exec - partial - late : 0;
   Log("  gbuffer recorder %s: %.0f frames, %d executions recorded (helpers %u)%s; fully executed %llu of %llu "
