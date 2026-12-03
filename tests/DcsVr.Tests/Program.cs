@@ -48,6 +48,7 @@ NvidiaSettings.DlssPresetForDcs = () => null; // no forced DLSS preset, whatever
 LaunchSafety.CurrentJob = () => default; // never the job object the test runner itself may run in
 DcsProcess.Provider = () => []; // never a DCS running on the build machine; the refusal tests set a fake one
 DcsProcess.HelperProvider = () => []; // nor its DCS_updater or DCS_server (HardwareTests set fake ones)
+VectorXr.ConfigPathProvider = () => Path.Combine(root, "no-vectorxr/settings.json"); // never the build machine's VectorXR settings
 // The diagnostic package reads Windows events, running programs, OpenXR layers and XR_* variables: never the build machine's.
 Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
 // A test that cannot run here calls Skip(reason) and returns: it is listed with its reason at the end of the run.
@@ -61,6 +62,8 @@ DcsVr.Tests.HrtfTests.Register(Test, Require, workspace);
 DcsVr.Tests.SofaTests.Register(Test, Require, Skip, workspace, root);
 // Hardware and compatibility: video memory, other OpenXR layers, -w, hybrid CPUs, eye lead, Tobii, DCS helpers (HardwareTests.cs).
 DcsVr.Tests.HardwareTests.Register(Test, Require, root, workspace);
+// Keep VectorXR head rotation: launch environment, VectorXR's settings for DCS, Checks, XRNeckSafer (VectorXrTests.cs).
+DcsVr.Tests.VectorXrTests.Register(Test, Require, root, workspace);
 // The ASCII folder for DCS's OpenXR layers when the Windows user folder has other letters (LayerLocationTests.cs).
 DcsVr.Tests.LayerLocationTests.Register(Test, Require, root);
 // Every preset, route and option: valid files, known keys, invariant culture, the round trip, Live mode (SettingsMatrixTests.cs).

@@ -27,7 +27,7 @@ window.runWebSmoke = async function() {
     'gVision','gVisionStrength','gVisionUseGaze','gVisionRedout','gVisionTolerance','gVisionMode',
     'binauralAudio','headCircumferenceCm','binauralHrtf','binauralLateHeadTracking','cockpitSpace','binauralNearField','cockpitSpaceFamily','cockpitSpaceCanopy','binauralMaxObjects','binauralLevelTrimDb','binauralCpuBudgetPercent','binauralLogVoices',
     'headsetPanel','diagnosticOverlayAtStart','headsetPanelPosition','diagnosticVram','diagnosticOverlayKey','engineToggleKey','neuralToggleKey','pupilShiftToggleKey','farDepthToggleKey',
-    'depthBoostToggleKey','colorModeKey','audioToggleKey','runtimeManifestPath'];
+    'depthBoostToggleKey','colorModeKey','audioToggleKey','keepVectorXrHeadRotation','runtimeManifestPath'];
   // Every folded disclosure (details.advanced), named by its id or the first setting inside it.
   const ADVANCED_FOLDS = ['quadSaccadeLead','quadViewsLayerDirectory','quadEdgeBlend','quadGazeGlideMs','quadNeuralEdgeFade','dlssParts','neuralAdvanced','frameGenPassThrough','frameGenFineTune','nvidiaFlowScale','showOverlay',
     'boostMoveVrRuntime','freeVramReopen','engineGBufferRecorder','engineFastShaderPaths','engineCpuOptInflate','engineShaderCachePrewarm','engineTimerRefreshUs','colorFixExposureEv','colorEnhancedExposureEv',
@@ -829,6 +829,14 @@ window.runWebSmoke = async function() {
     check('The launcher option reports whether the DCS launcher can start the game here',typeof ui.state.launcherBlocked === 'boolean' && typeof ui.state.launcherUnknown === 'boolean' && (!ui.state.launcherBlocked || ($('setting-keepDcsLauncher').textContent.includes('error 5') && (ui.profile.keepDcsLauncher || $('input-keepDcsLauncher').disabled))));
     if (ui.state.launcherBlocked) { ui.profile.keepDcsLauncher = true; ui.invalidate(); await ui.run('refresh'); check('With the launcher kept, Checks says why it cannot start the game',ui.checkItems().some(c => c.id === 'dcs-launcher' && c.group === 'fix')); ui.profile.keepDcsLauncher = false; ui.invalidate(); await ui.run('refresh'); }
     else { ui.profile.keepDcsLauncher = true; ui.invalidate(); await ui.run('refresh'); check('With the launcher kept and no job in the way, nothing blocks it',ui.profile.keepDcsLauncher && !ui.checkItems().some(c => c.id === 'dcs-launcher' && c.group === 'fix')); ui.profile.keepDcsLauncher = false; ui.invalidate(); await ui.run('refresh'); }
+    // VectorXR head rotation: off by default, on the DCS & headset page with the headset software; kept on, its Checks
+    // lines are never a blocker (VectorXr.Checks), and Optimizations only hides the switch.
+    { const f = ui.fields.find(x => x.path === 'keepVectorXrHeadRotation');
+      check('Keep VectorXR head rotation starts off, on the DCS & headset page',!ui.profile.keepVectorXrHeadRotation && f.page === 'setup' && Boolean($('headsetControls').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
+      edit('keepVectorXrHeadRotation',true); await ui.run('refresh');
+      check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
+      check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
+      edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation); }
     // Foveated frame generation: greyed out with its reason where it cannot run; left on there, the switch stays usable
     // and Checks says that it does not run.
     { const before = JSON.parse(JSON.stringify(ui.profile)), f = ui.fields.find(x => x.path === 'frameGenFoveated');

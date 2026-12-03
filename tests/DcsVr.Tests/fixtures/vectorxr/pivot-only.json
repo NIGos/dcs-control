@@ -1,0 +1,19 @@
+{
+  "version": 3,
+  "core": { "enabled": true },
+  "applications": [
+    { "id": "app-msfs", "name": "Flight Simulator", "enabled": true, "match": { "exe": "FlightSimulator2024.exe" } },
+    { "id": "app-dcs", "name": "DCS World", "enabled": true, "match": { "exe": "dcs.exe" } }
+  ],
+  "modules": {
+    "depthxr": { "enabled": false, "profiles": [ { "name": "MSFS depth", "enabled": true, "applicationIds": ["app-msfs"] } ] },
+    "pivotxr": {
+      "enabled": false,
+      "profiles": [ { "id": "pivot-dcs", "name": "DCS look around", "enabled": true, "applicationIds": ["app-dcs"], "settings": {} } ]
+    },
+    "quadviews": { "enabled": false, "profiles": [] },
+    "turbo": { "enabled": false, "profiles": [ { "name": "MSFS turbo", "applicationIds": ["app-msfs"] } ] },
+    "framegen": { "enabled": false, "profiles": [ { "name": "DCS frames", "enabled": false, "applicationIds": ["app-dcs"] } ] },
+    "mirror": { "enabled": true }
+  }
+}

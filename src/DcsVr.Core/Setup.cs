@@ -98,8 +98,8 @@ public static class Readiness
                     Add("audio-space-early", CheckState.Manual, "Cockpit space", $"At the last DCS start Cockpit space left out its close reflections {(space.EarlyOffs == 1 ? "once" : space.EarlyOffs + " times")} to stay within the CPU budget. Raise CPU budget on the Audio page if your CPU has room, or choose Subtle.");
             }
         }
-        if (!profile.Desktop && inventory.Layers.Any(l => l.Enabled && VectorXr.Is(l)))
-            Add("vectorxr", CheckState.Pass, "VectorXR", "Installed. Launch DCS keeps it off in DCS so it doesn't stack with these settings. Started from Steam or a shortcut, DCS still loads it; other games keep it.");
+        // VectorXR: off for DCS, or kept for its head rotation with its settings read (VectorXr.Checks).
+        checks.AddRange(VectorXr.Checks(profile, inventory));
         // Ultraleap with the bundled Quad Views is moved below it (GitHub #20, #35): not one of the add-ons that load first.
         var handsMoved = !profile.Desktop && profile.QuadViews == QuadProvider.QuadViewsFoveated && HandTrackingLayer.Plan(inventory).Load is not null;
         if (handsMoved)

@@ -1,3 +1,9 @@
+# Unreleased
+
+## Added
+
+- **Keep VectorXR head rotation** (DCS & headset page, off by default): VectorXR's Pivot stays on in DCS, so your view can turn further than your head. Checks reads VectorXR's settings and says when another of its modules is on for DCS, and when Pimax Quad Views is chosen. XRNeckSafer now has its own line in Checks.
+
 # 0.7.4 preview
 
 ## Compatibility

@@ -1,0 +1,145 @@
+using System.Text.Json;
+
+namespace DcsVr.Core;
+
+/// <summary>What VectorXR's settings turn on for one game (<see cref="VectorXr.ReadSettings"/>).</summary>
+/// <param name="Readable">The file was found and its layout recognised; false: <paramref name="Problem"/> says why.</param>
+/// <param name="Pivot">Its head rotation (Pivot) runs for the game.</param>
+/// <param name="OtherModules">Its other modules that run for the game, by the name its app shows (Frame Generation,
+/// Quadviews, Depth, Turbo): each would stack on a DCS Control VR profile's own.</param>
+public sealed record VectorXrSettings(string? Path, bool Readable, bool Pivot, IReadOnlyList<string> OtherModules, string? Problem = null)
+{
+    public static VectorXrSettings Unreadable(string? path, string problem) => new(path, false, false, [], problem);
+}
+
+/// <summary>VectorXR (DienerTech), an implicit OpenXR layer with head rotation (Pivot), frame generation, Quadviews,
+/// Depth and Turbo. Turned off for DCS started with a VR profile (its modules would stack on the profile's own), unless
+/// the profile keeps its head rotation (<see cref="VrProfile.KeepVectorXrHeadRotation"/>): then only Pivot may be on for
+/// DCS in VectorXR's own app, and <see cref="Checks"/> reads its settings file (never writes it) to say so.</summary>
+public static class VectorXr
+{
+    public const string LayerName = "XR_APILAYER_DIENERTECH_VECTORXR";
+    public const string DisableVariable = "DISABLE_XR_APILAYER_DIENERTECH_VECTORXR";
+    /// <summary>VectorXR's own override of its settings file; DCS started by DCS Control inherits the app's value.</summary>
+    public const string ConfigVariable = "VECTORXR_CONFIG_PATH";
+    /// <summary>The settings layout this reader knows (VectorXR 0.21, "version": 3). Another version is still read when
+    /// the parts used here are where they were; otherwise the check asks the pilot to look in VectorXR.</summary>
+    public const int KnownVersion = 3;
+
+    public static bool Is(LayerFact layer) => string.Equals(layer.Name, LayerName, StringComparison.OrdinalIgnoreCase);
+    public static bool Installed(InventorySnapshot inventory) => inventory.Layers.Any(l => l.Enabled && Is(l));
+
+    /// <summary>The settings file VectorXR reads: <see cref="ConfigVariable"/> when set, else
+    /// %LOCALAPPDATA%\VectorXR\config\settings.json. Replaceable so tests never read the build machine's.</summary>
+    public static Func<string?> ConfigPathProvider { get; set; } = DefaultConfigPath;
+
+    public static string? DefaultConfigPath()
+    {
+        var own = Environment.GetEnvironmentVariable(ConfigVariable);
+        if (!string.IsNullOrWhiteSpace(own)) return own.Trim().Trim('"');
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return string.IsNullOrEmpty(local) ? null : System.IO.Path.Combine(local, "VectorXR", "config", "settings.json");
+    }
+
+    /// <summary>Reads VectorXR's settings for <paramref name="exe"/> (a file name such as DCS.exe, or a full path). Read
+    /// only; any problem gives an unreadable result, never an exception.</summary>
+    public static VectorXrSettings ReadSettings(string? path, string exe)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return VectorXrSettings.Unreadable(path, "no settings file location");
+        try
+        {
+            if (!File.Exists(path)) return VectorXrSettings.Unreadable(path, "the settings file is missing");
+            // Shared read: VectorXR's app may be writing it.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return ParseSettings(reader.ReadToEnd(), path, exe);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        { return VectorXrSettings.Unreadable(path, "the settings file cannot be read"); }
+    }
+
+    /// <summary>The modules VectorXR runs for <paramref name="exe"/>, following how its layer resolves them (0.21): the
+    /// game is the first entry of "applications" whose match.exe has the same file name (any case); a module runs when
+    /// its "enabled" is true, or when one of its "profiles" that is not disabled lists that application's id in
+    /// "applicationIds". For Pivot, a module-wide "enabled" is its default profile, which applies to every game.</summary>
+    public static VectorXrSettings ParseSettings(string json, string? path, string exe)
+    {
+        JsonDocument document;
+        try { document = JsonDocument.Parse(json, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip }); }
+        catch (JsonException) { return VectorXrSettings.Unreadable(path, "the settings file is not valid JSON"); }
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("modules", out var modules) || modules.ValueKind != JsonValueKind.Object)
+                return VectorXrSettings.Unreadable(path, "the settings file has an unknown layout");
+            var exeName = FileName(exe);
+            string? appId = null;
+            if (root.TryGetProperty("applications", out var apps) && apps.ValueKind == JsonValueKind.Array)
+                foreach (var app in apps.EnumerateArray())
+                    if (app.ValueKind == JsonValueKind.Object && app.TryGetProperty("match", out var match) && match.ValueKind == JsonValueKind.Object
+                        && Text(match, "exe") is { } matched && string.Equals(FileName(matched), exeName, StringComparison.OrdinalIgnoreCase))
+                    { appId = Text(app, "id"); break; }
+            bool Runs(string key) => modules.TryGetProperty(key, out var module) && module.ValueKind == JsonValueKind.Object
+                && (Flag(module, "enabled") == true || ProfileFor(module, appId));
+            var others = OtherModuleKeys.Where(m => Runs(m.Key)).Select(m => m.Title).ToArray();
+            return new(path, true, Runs("pivotxr"), others);
+        }
+    }
+
+    /// <summary>VectorXR's modules besides Pivot that stack on a DCS Control VR profile, by settings key, with the name its
+    /// app shows. Mirror (a desktop window) is not one of them.</summary>
+    private static readonly (string Key, string Title)[] OtherModuleKeys =
+        [("framegen", "Frame Generation"), ("quadviews", "Quadviews"), ("depthxr", "Depth"), ("turbo", "Turbo")];
+
+    /// <summary>The Checks entries about VectorXR for <paramref name="profile"/> (VR profiles only).</summary>
+    public static IEnumerable<ReadinessCheck> Checks(VrProfile profile, InventorySnapshot inventory)
+    {
+        if (profile.Desktop) yield break;
+        var installed = Installed(inventory);
+        if (!profile.KeepsVectorXr)
+        {
+            if (installed)
+                yield return new("vectorxr", CheckState.Pass, "VectorXR", "Installed. Launch DCS keeps it off in DCS so it doesn't stack with these settings. To use its head rotation, turn on Keep VectorXR head rotation. Started from Steam or a shortcut, DCS still loads it; other games keep it.");
+            yield break;
+        }
+        if (!installed)
+        {
+            yield return new("vectorxr", CheckState.Manual, "VectorXR", "Keep VectorXR head rotation is on, but VectorXR is not installed or is turned off in Windows.");
+            yield break;
+        }
+        var settings = ReadSettings(ConfigPathProvider(), inventory.DcsExecutable ?? "DCS.exe");
+        if (!settings.Readable)
+            yield return new("vectorxr", CheckState.Manual, "VectorXR", $"VectorXR stays on in DCS for its head rotation. Its settings could not be read ({settings.Problem}). In VectorXR, check that only Pivot is on for DCS.");
+        else if (!settings.Pivot)
+            yield return new("vectorxr", CheckState.Manual, "VectorXR", "VectorXR stays on in DCS, but Pivot is off for DCS in its settings, so your view turns as usual. Turn on Pivot for DCS in VectorXR.");
+        else
+            yield return new("vectorxr", CheckState.Pass, "VectorXR", "VectorXR stays on in DCS for its head rotation (Pivot)." + (settings.OtherModules.Count == 0 ? " Its other modules are off for DCS." : ""));
+        if (settings.OtherModules.Count > 0)
+            yield return new("vectorxr-modules", CheckState.Warning, "VectorXR modules", $"VectorXR has {Join(settings.OtherModules)} on for DCS. {(settings.OtherModules.Count == 1 ? "It would" : "They would")} stack on this profile's own. In VectorXR, turn {(settings.OtherModules.Count == 1 ? "it" : "them")} off for DCS and keep only Pivot.");
+        if (profile.QuadViews == QuadProvider.PimaxNative)
+            yield return new("vectorxr-pimax-quad", CheckState.Warning, "VectorXR head rotation", "VectorXR head rotation does not work with Pimax Quad Views. Choose Bundled Quad Views on the Quad Views page, or turn off Keep VectorXR head rotation.");
+        if (inventory.Layers.Any(l => l.Enabled && OtherLayers.Classify(l) == OtherLayerKind.NeckSafer))
+            yield return new("vectorxr-necksafer", CheckState.Warning, "Head rotation", "XRNeckSafer is on too. Both turn your view and the turns add up: turn one of them off.");
+    }
+
+    private static string Join(IReadOnlyList<string> names) => names.Count == 1 ? names[0] : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
+
+    private static bool ProfileFor(JsonElement module, string? appId)
+    {
+        if (appId is null || !module.TryGetProperty("profiles", out var profiles) || profiles.ValueKind != JsonValueKind.Array) return false;
+        foreach (var profile in profiles.EnumerateArray())
+        {
+            // A profile is on unless it says "enabled": false (VectorXR's default is true).
+            if (profile.ValueKind != JsonValueKind.Object || Flag(profile, "enabled") == false) continue;
+            if (profile.TryGetProperty("applicationIds", out var ids) && ids.ValueKind == JsonValueKind.Array
+                && ids.EnumerateArray().Any(id => id.ValueKind == JsonValueKind.String && string.Equals(id.GetString(), appId, StringComparison.Ordinal)))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool? Flag(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) ? v.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } : null;
+    private static string? Text(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    private static string FileName(string exe) => exe.Replace('/', '\\') is var s && s.LastIndexOf('\\') is var i and >= 0 ? s[(i + 1)..] : exe;
+}

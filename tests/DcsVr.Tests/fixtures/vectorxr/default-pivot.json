@@ -1,0 +1,9 @@
+{
+  "version": 3,
+  "core": { "enabled": true },
+  "applications": [],
+  "modules": {
+    "depthxr": { "enabled": false },
+    "pivotxr": { "enabled": true, "profiles": [ { "id": "default", "name": "Default Profile", "applicationIds": [] } ] }
+  }
+}

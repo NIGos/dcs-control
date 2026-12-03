@@ -388,7 +388,11 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // VectorXR is an implicit layer that sits above every add-on here: its frame generation, Quadviews and Depth
         // would stack on Framegen, Quad Views, Cheeky and Depth boost (two frame generators, two Quad Views providers). It
         // is turned off for DCS started with any VR profile; other games keep it.
-        if (!profile.Desktop) environment[VectorXr.DisableVariable] = "1";
+        // Keep VectorXR head rotation leaves it on, for its Pivot module only (Checks reads its settings, VectorXr.Checks).
+        // The loader puts registered (implicit) layers before the ones XR_ENABLE_API_LAYERS names, so VectorXR is the
+        // nearest to DCS, above Pupil shift: DCS renders from the turned head, and VectorXR's xrEndFrame turns the views
+        // back to what Pupil shift handed up, which then puts the runtime's own poses back (docs/INTERFACE.md, VectorXR).
+        if (!profile.Desktop && !profile.KeepsVectorXr) environment[VectorXr.DisableVariable] = "1";
         if (layerNames.Count > 0)
         {
             environment["XR_API_LAYER_PATH"] = layersRoot;
@@ -544,13 +548,4 @@ public static class HandTrackingLayer
         }
         return new(stuck ? null : registrations.FirstOrDefault(l => l.Enabled && l.LibraryExists), variables);
     }
-}
-
-/// <summary>VectorXR (DienerTech), an implicit OpenXR layer with its own frame generation, Quadviews and Depth: turned
-/// off for DCS started with a profile that loads DCS Control's own layers.</summary>
-public static class VectorXr
-{
-    public const string LayerName = "XR_APILAYER_DIENERTECH_VECTORXR";
-    public const string DisableVariable = "DISABLE_XR_APILAYER_DIENERTECH_VECTORXR";
-    public static bool Is(LayerFact layer) => string.Equals(layer.Name, LayerName, StringComparison.OrdinalIgnoreCase);
 }

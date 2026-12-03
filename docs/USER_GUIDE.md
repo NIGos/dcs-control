@@ -465,7 +465,7 @@ The **Image quality** card holds how generated frames look:
 - **Smooth mouse cursor** (off by default) — DCS's mouse cursor is a small picture that frame generation cannot follow, so in generated frames it fades between where it was and where it is. On: generated frames find the cursor in the two real frames and draw it at its in-between position, so it moves at the headset's rate. Only the generated frames change; where you click doesn't change. When anything else could be the cursor (a look-alike symbol right next to it, or too much moving to search), that frame is left exactly as without the option. It works only while the mouse has moved in the last few seconds and costs about 0.05 ms of GPU time per real frame then (RTX 5090), nothing otherwise. See [Frame pacing](FRAME_PACING.md#smooth-mouse-cursor) for how to check it in a flight.
 - **Latency trade-off, measured on an earlier build:** about 55 ms in 2× and about 88 ms in 3× from the start of a DCS frame to its display. If 3× feels laggy, see the [FAQ](#framegen-3-feels-laggy).
 - **DCS's cockpit outline, depth and motion**: generated frames also use them, so the cockpit stays still and moving scenery shows fewer artifacts. This costs no FPS. The engine module hands them over; since 0.7 it is installed for this with frame generation in VR also when Engine Optimizations are off (in its Perception-only mode: none of the optimizations run).
-- **VectorXR** (if installed) is turned off when DCS Control starts DCS for VR, so its frame generation and Quad Views don't stack on the profile's own. Your other games keep it.
+- **VectorXR** (if installed) is turned off when DCS Control starts DCS for VR, so its frame generation and Quad Views don't stack on the profile's own. Your other games keep it. To keep its head rotation, see [VectorXR head rotation](#vectorxr-head-rotation).
 - **Optical flow** (folded; NVIDIA only) — **Optical flow resolution**, **Optical flow quality** and **Bidirectional flow**: higher costs more GPU. With foveated frame generation the resolution sets the focus area's; the rest of the view always uses its own full resolution.
 - **Diagnostics** (folded) — **FPS counter**, **Frame generation log**, **Log every frame** (the log can grow to 1 GB) and **Prepare in the background** (gets ready on another thread when a new view starts, for example when you leave the F10 map). Keep the defaults unless you are tracking down a problem.
 - **Before you fly:** turn off other limiters and smoothing that fight frame generation — NVIDIA *Max Frame Rate* / *Background Application Max Frame Rate*, RTSS, Pimax Smart Smoothing, SteamVR motion smoothing. The app does not change these; Checks reminds you, and on the Pimax route it reads whether Smart Smoothing is on.
@@ -539,7 +539,7 @@ Use stereo headphones in VR or on a monitor. On a monitor, head tracking lets yo
 At the top: **Read settings from this PC** and **Guided setup** (see [First run](#first-run)).
 
 - **DCS**: **DCS executable** (`DCS.exe` in your installation's `bin` folder) and **DCS settings file** (`options.lua` in `Saved Games\DCS\Config`), found automatically; change them only if DCS is somewhere else or you have more than one install. **Show the DCS launcher** (off by default) opens DCS's own launcher first (see [The DCS launcher option](#the-dcs-launcher-option)).
-- **Headset software**: the VR software of the route you chose (Pimax Play, SteamVR for Sboys, or Virtual Desktop for Quest 3 VD) and what runs now. On the Sboys route it also holds the **Sboys driver**: **Download / verify** (the official 1.3.0 release, checked before it is unpacked), **Import ZIP** and **Open Sboys tool** (install the driver from its About page; more in [SETUP.md](SETUP.md#sboys--steamvr-route)). **Runtime override** (folded) is only for an OpenXR runtime that is not registered in Windows; normally leave it empty.
+- **Headset software**: the VR software of the route you chose (Pimax Play, SteamVR for Sboys, or Virtual Desktop for Quest 3 VD) and what runs now. On the Sboys route it also holds the **Sboys driver**: **Download / verify** (the official 1.3.0 release, checked before it is unpacked), **Import ZIP** and **Open Sboys tool** (install the driver from its About page; more in [SETUP.md](SETUP.md#sboys--steamvr-route)). **Runtime override** (folded) is only for an OpenXR runtime that is not registered in Windows; normally leave it empty. **Keep VectorXR head rotation** (off by default) leaves VectorXR's head rotation on in DCS (see [VectorXR head rotation](#vectorxr-head-rotation)).
 
 ### Keys & headset panel
 
@@ -722,6 +722,20 @@ The headset panel shows "Engine Opt.: warming up 60%" (how far it is; the Engine
 - Turn on the **VRAM counter** (Keys & headset panel page) to see it in the headset.
 - On the CPU Boost page: **Free VRAM before flight**, **Smaller VR mirror window**, **Switch monitor mode during flight**. What Boost will do shows how much the listed programs hold now.
 - Frame generation reserves a fixed amount of memory, sized by the headset image it receives; it does not grow during a flight. DCS's own texture and terrain settings are the other big lever.
+
+### VectorXR head rotation
+
+[VectorXR](https://github.com/DienerTech/vectorxr)'s **Pivot** turns your view further than your head, so you can check six without turning all the way round. DCS Control turns VectorXR off in the DCS it starts, because its frame generation, Quad Views and Depth would stack on the profile's own. **Keep VectorXR head rotation** (DCS & headset page, off by default) leaves it on, for Pivot only:
+
+1. Install VectorXR and set up Pivot for DCS in its app (a profile for `DCS.exe`, or its Default Profile).
+2. In VectorXR, keep **Frame Generation**, **Quadviews**, **Depth** and **Turbo** off for DCS. DCS Control does those jobs.
+3. Turn on **Keep VectorXR head rotation** and press **Check this PC**. Checks reads VectorXR's settings (it never changes them) and names any VectorXR module besides Pivot that is on for DCS.
+
+- Use **Bundled Quad Views**, or Quad Views off. Pivot does not work with Pimax's own Quad Views, and Checks says so.
+- VectorXR loads before DCS Control's layers: DCS draws the turned view, the focus area still follows your eyes, and the headset gets your real head position, so the image stays steady.
+- With frame generation, fast turns beyond Pivot's dead zone move the picture further per frame, so generated frames can show a little more blur at edges.
+- **3D headphone audio** follows the turned view, as DCS hears it. **Follow the head between frames** adds your real head movement in the few milliseconds between two DCS frames.
+- **XRNeckSafer** works next to DCS Control too, and Checks shows it on its own line. Don't use it together with VectorXR's Pivot: the two turns add up.
 
 ### Multiplayer and Integrity Check
 
