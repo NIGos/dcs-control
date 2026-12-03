@@ -557,6 +557,15 @@ public sealed record VrProfile
     /// off writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineBillboardSpread { get; init; } = true;
     [JsonIgnore] public bool UsesBillboardSpread => EngineBillboardSpread && EngineOptimizations;
+    /// <summary>[ChainFast] AsubGpuGrid=1 (Faster object culling): DCS's addsubobjects culling kernel (about 9 dispatches
+    /// a frame, each launched over its whole 60,000-parent buffer) is launched with a grid the GPU sizes to the parents
+    /// actually present (DispatchIndirect, DCS's own shader and bindings); the groups no longer launched are the ones
+    /// that exit before any read or write, so the result is the same (only the order of atomic appends, as between two
+    /// stock runs). Identified by output on DCS's device, checked against DCS's own grid every few minutes (a difference
+    /// turns it off). Live A/B: −0.4 ms of GPU per frame in flight, −0.8 to −1.1 ms on the ramp. On by default; off
+    /// writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown keys).</summary>
+    [WrittenWhenChanged] public bool EngineAsubGpuGrid { get; init; } = true;
+    [JsonIgnore] public bool UsesAsubGpuGrid => EngineAsubGpuGrid && EngineOptimizations;
     /// <summary>[Shadows] CascadeCache: the far shadow cascades (about 70 to 1500 m) are drawn every few frames and reused
     /// in between. Measured −0.72 ms of GPU, 0.16 % of shadow texels differ; distant tree shadows update about 11 times a
     /// second, so their wind sway can look stepped. Off by default; forced off with the engine switched off or in the

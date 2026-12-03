@@ -3411,8 +3411,9 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
         return keys;
     }
     // Keys of features newer than the frozen template that are always written (0 when off), so no old file had them:
-    // [D3D] BillboardVbSpread (Faster distant trees, after 0.7.4; module default 0 = what the old file meant).
-    var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread") };
+    // [D3D] BillboardVbSpread (Faster distant trees) and [ChainFast] AsubGpuGrid (Faster object culling), after 0.7.4;
+    // module default 0 = what the old file meant.
+    var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("ChainFast", "AsubGpuGrid") };
     var qv = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EngineOptimizations = true };
     var profiles = new (string Name, VrProfile Profile)[]
     {
@@ -4095,7 +4096,7 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
     var fastOff = ConfigurationWriters.DcsQvCull(on with { EngineFastShaderPaths = false }).ReplaceLineEndings("\n");
     var d3dSection = fastOff[fastOff.IndexOf("\n[D3D]\n", StringComparison.Ordinal)..];
     d3dSection = d3dSection[..d3dSection.IndexOf("\n[", 1, StringComparison.Ordinal)];
-    Require(new VrProfile().EngineFastShaderPaths && !ini.Contains("ChainFast") && !ini.Contains("ShaderFast")
+    Require(new VrProfile().EngineFastShaderPaths && !ini.Contains("ChainFast=") && !ini.Contains("ShaderFast")
         && d3dSection.Contains("\nChainFast=0\n") && d3dSection.Contains("\nShaderFast=0"), "ChainFast / ShaderFast off under [D3D] only when the toggle is off");
     Require(LiveSettings.Find("engineFastShaderPaths") is { Kind: LiveSettings.Kind.Engine } && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.ChainFast", null, "0")
         && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.ShaderFast", "0", null), "Faster terrain and shader paths is live");
@@ -4115,6 +4116,24 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
         Require(!bbSaved.Contains("engineBillboardSpread", StringComparison.Ordinal) && JsonData.Serialize(bbOff).Contains("\"engineBillboardSpread\": false", StringComparison.Ordinal)
             && JsonData.Deserialize<VrProfile>(JsonData.Serialize(bbOff)) == bbOff && JsonData.ProfileNode(new VrProfile())["engineBillboardSpread"]?.GetValue<bool>() == true,
             "engineBillboardSpread is written only when off; the interface sees the default");
+    }
+    // Faster object culling ([ChainFast] AsubGpuGrid, asub_grid.h): on by default, 1 written under [ChainFast] with Engine
+    // Optimizations on; 0 with the toggle off or Engine Optimizations off (the module then installs nothing). Live; the
+    // profile keeps it only when changed (0.7.4 rejects unknown keys).
+    static string Cf(string text) { var t = text.ReplaceLineEndings("\n"); var i = t.IndexOf("\n[ChainFast]\n", StringComparison.Ordinal); if (i < 0) return ""; var d = t[i..]; var e = d.IndexOf("\n[", 1, StringComparison.Ordinal); return e < 0 ? d : d[..e]; }
+    Require(new VrProfile().EngineAsubGpuGrid && on.UsesAsubGpuGrid && Cf(ini).Contains("\nAsubGpuGrid=1")
+        && Cf(ConfigurationWriters.DcsQvCull(on with { EngineAsubGpuGrid = false })).Contains("\nAsubGpuGrid=0")
+        && !(on with { EngineOptimizations = false }).UsesAsubGpuGrid
+        && Cf(ConfigurationWriters.DcsQvCull(on with { EngineOptimizations = false })).Contains("\nAsubGpuGrid=0")
+        && !D3d(ini).Contains("AsubGpuGrid"), "AsubGpuGrid 1 on, 0 off or with Engine Optimizations off, under [ChainFast]");
+    Require(LiveSettings.Find("engineAsubGpuGrid") is { Kind: LiveSettings.Kind.Engine } && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "ChainFast.AsubGpuGrid", "0", "1")
+        && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "ChainFast.AsubGpuGrid", "1", "0"), "Faster object culling is live both ways");
+    {
+        var agSaved = JsonData.Serialize(new VrProfile());
+        var agOff = new VrProfile() with { EngineAsubGpuGrid = false };
+        Require(!agSaved.Contains("engineAsubGpuGrid", StringComparison.Ordinal) && JsonData.Serialize(agOff).Contains("\"engineAsubGpuGrid\": false", StringComparison.Ordinal)
+            && JsonData.Deserialize<VrProfile>(JsonData.Serialize(agOff)) == agOff && JsonData.ProfileNode(new VrProfile())["engineAsubGpuGrid"]?.GetValue<bool>() == true,
+            "engineAsubGpuGrid is written only when off; the interface sees the default");
     }
     // Developer mode: [Dev] paths only while it is on; full paths to existing files, otherwise refused or flagged.
     Require(ini.Contains("PayloadPath=\r\n") || ini.Contains("PayloadPath=\n"));
@@ -5550,7 +5569,12 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("billboard spread status: on", null, false),
         ("billboard spread status: disabled", null, false),
         ("billboard spread status: partial (a copy differed from DCS's buffer and is not used; those trees draw as usual)", null, false),
-        ("billboard spread status: off (safety: a fault in its draw hook; DCS draws the trees as usual)", "Faster distant trees turned itself off", false)];
+        ("billboard spread status: off (safety: a fault in its draw hook; DCS draws the trees as usual)", "Faster distant trees turned itself off", false),
+        // asub_grid.h StatusText: Faster object culling.
+        ("asub grid status: on", null, false),
+        ("asub grid status: disabled", null, false),
+        ("asub grid status: off (safety: a fault in its hooks; DCS's own grid from now on)", "Faster object culling turned itself off", false),
+        ("asub grid status: off (safety: an exactness check differed from DCS's own grid; DCS's own grid from now on)", "Faster object culling turned itself off", false)];
     foreach (var (line, warning, version) in lines)
     {
         File.WriteAllText(log, fixture + "17:05:00.000 " + line + "\n");

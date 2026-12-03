@@ -3,6 +3,7 @@
 ## Added
 
 - **Faster distant trees** (Engine page, GPU savings, on by default): DCS's distant tree billboards are drawn from a better memory layout, with the same image. Measured on an F-4E on the ramp with an RTX 5090: about 0.8 ms less GPU time per frame in the cockpit and 0.35 ms outside. Works in flight; with Engine Optimizations off it does nothing.
+- **Faster object culling** (Engine page, GPU savings, on by default): one of DCS's culling steps is sized to the objects actually present instead of launching for room for 60,000 every time, with the same result (checked against DCS's own version every few minutes; it turns itself off if they ever differ). Measured with an RTX 5090: about 0.4 ms less GPU time per frame in low flight, 0.8 to 1.1 ms on the ramp. With Engine Optimizations off it does nothing.
 
 # 0.7.4 preview
 

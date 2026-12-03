@@ -205,10 +205,10 @@ public static class EngineOptimizations
         return new("loaded", string.Join(" · ", parts) + ".", warnings, timerAvailable, timerActive, scene, running, module, log, report, reportAt, lastStats, noLists, version, cpuOpt);
     }
 
-    /// <summary>The parts with a status line (chain_fast.h, shader_fast.h, early_shaders.h, w1_water.h, vb_spread.h Status), as the
+    /// <summary>The parts with a status line (chain_fast.h, shader_fast.h, early_shaders.h, w1_water.h, vb_spread.h, asub_grid.h Status), as the
     /// Engine page names them.</summary>
     private static readonly (string Prefix, string Name)[] StatusParts = [("chain fast", "Faster terrain and shader paths (terrain)"), ("shader fast", "Faster terrain and shader paths (shaders)"),
-        ("early shaders", "Skip unused effects"), ("water skip", "Skip hidden water"), ("billboard spread", "Faster distant trees")];
+        ("early shaders", "Skip unused effects"), ("water skip", "Skip hidden water"), ("billboard spread", "Faster distant trees"), ("asub grid", "Faster object culling")];
 
     private static readonly (string Key, string Name)[] CpuOptKeys = [("zlib", "Faster asset decompression"), ("terrain", "Faster terrain lookups"),
         ("route", "Faster ground vehicle routes"), ("pacer", "Low-power frame pacing (AMD)"), ("sound", "Reduce sound update frequency")];

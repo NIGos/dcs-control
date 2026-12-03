@@ -297,6 +297,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "chain_fast_test.h"  // R34: shorter culling chains (variants, creation hook, substitution, live check)
 #include "chain_derive_test.h"  // audit A2/B4: focus chain = filtered periphery chain census (pure compare logic)
 #include "shader_fast_test.h"  // R36: wider grids for single-SM kernels (variants, identification, Dispatch hook, live check)
+#include "asub_grid_test.h"  // Faster object culling: addsubobjects live grid (pure parts, WARP exactness, hook path, verify latch)
 #include "night_tone_test.h"  // R37: [Night] opt-in night darkening through DCS's tone mapper (pure parts, hook, build checks)
 #include "color_grade_test.h"  // [Color] pure parts: the R41 probes (R40 grading removed in R107)
 #include "color_mode_test.h"  // R42 [Color] Mode: Fix / Enhanced (pure parts and the pass on WARP)
@@ -702,6 +703,12 @@ int main() {
   if (getenv("QV_REGRESS07_ONLY")) {
     regress07test::Run();
     r130test::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  // QV_ASUB_ONLY=1: only the addsubobjects live-grid tests (QV_ASUB_DXBC=<e24f7d0a .dxbc>: DCS's kernel too).
+  if (getenv("QV_ASUB_ONLY")) {
+    asubtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2120,6 +2127,8 @@ int main() {
   cdtest::Run();
   // R36 wider grids for single-SM kernels: variants vs stock stand-ins, identification by output, Dispatch hook.
   shfasttest::Run();
+  // Faster object culling: addsubobjects live grid (pure parts, WARP exactness, identification, hook path, verify latch).
+  asubtest::Run();
   // R37 [Night]: opt-in night darkening through DCS's tone mapper (pure parts, hook on a fake module, build checks).
   nttest::Run();
   // R40 [Color]: opt-in post-tonemap grading, pure parts (all keys default 0 = identity).

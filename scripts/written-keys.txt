@@ -56,6 +56,7 @@ DcsQvCull	Bench	BlockSec
 DcsQvCull	Bench	Blocks
 DcsQvCull	Bench	SettleSec
 DcsQvCull	Bench	ThreadsB
+DcsQvCull	ChainFast	AsubGpuGrid
 DcsQvCull	Color	Mode
 DcsQvCull	Color	ModeKey
 DcsQvCull	Color	PanelGamut

@@ -3,6 +3,10 @@
 # config_load.inc reads a key of such a section that is neither written (scripts/written-keys.txt) nor listed here, and
 # when a line here is stale (the key is written now, or no longer read). Add a key here only with a reason.
 Bench	PassMs	measure only (measurement kit, dev ini)
+ChainFast	AsubGpuGridBlock	measure only (Faster object culling A/B block tag, dev ini)
+ChainFast	AsubGpuGridLogSec	tuning of AsubGpuGrid (summary line period; default 60)
+ChainFast	AsubGpuGridTiming	measure only (Faster object culling A/B GPU timing and parent counts, dev ini)
+ChainFast	AsubGpuGridVerifySec	safety check of AsubGpuGrid (exactness check period; default 300 s ships, a FAIL turns the grid off; 0 only for a dev A/B)
 Color	ArmRepair	dev A/B of the tone-map arm repair (R47); default 3 is the shipped behaviour
 Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)

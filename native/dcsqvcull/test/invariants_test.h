@@ -75,7 +75,7 @@ const NotParts kNotParts[] = {
      "gbufferRecorderWaitUs gbufferRecorderIsland gbufferRecorderMaxSegments gbufferRecorderHelpers "
      "gbufferRecorderCockpit gbufferRecorderByOrdinal fxApplySkipVerify fxApplySkipVerifyEvery fxApplySkipLogSec "
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
-     "bigPageBytes billboardVbSpreadPasses"},
+     "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec"},
@@ -104,7 +104,8 @@ const NotParts kNotParts[] = {
      "eventLog holdYawDeg holdPitchDeg holdPose poseWallClock poseRotateDps suiteYawScan suiteYawProfile "
      "suiteYawProfileStep suiteRotationProfile suiteRotationDegPerSec suiteRotationSeconds suiteFrameStartGap "
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
-     "billboardVbSpreadTiming billboardVbSpreadLogSec billboardVbSpreadBlock "
+     "billboardVbSpreadTiming billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
+     "asubGpuGridBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec shadowDebugInvert"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
@@ -353,6 +354,7 @@ void PresetRequested() {
   sfast::g_mask = 3;
   eshd::g_mask = 3;
   vbsp::g_stride = 256;
+  asubg::g_on = true;
   plod::g_pct = 50;
   plod::g_swapOn = true;
   w1::g_mode = 3;
@@ -472,6 +474,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"ShaderFast", kNum, L"3", IV(g_cfg.shaderFast)},
     {L"D3D", L"EarlyShaders", kNum, L"0", IV(g_cfg.earlyShaders)},
     {L"D3D", L"BillboardVbSpread", kNum, L"0", IV(g_cfg.billboardVbSpread)},  // the app writes 256 (on) or 0
+    {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},
     {L"Model", L"AllocSlabs", kNum, L"0", IV(g_cfg.allocSlabs)},
     {L"Model", L"PlainTriangleCounter", kNum, L"0", IV(g_cfg.triPlain)},

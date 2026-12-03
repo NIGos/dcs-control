@@ -71,6 +71,7 @@ const EnginePart kEngineParts[] = {
     QV_PART("early shaders", "[D3D] EarlyShaders", c.earlyShaders != 0, QV_REQ(eshd::g_mask.load() != 0), kGateApplied),
     QV_PART("billboard VB spread", "[D3D] BillboardVbSpread", c.billboardVbSpread != 0, QV_REQ(vbsp::g_stride.load() != 0),
             kGateApplied),
+    QV_PART("addsubobjects grid", "[ChainFast] AsubGpuGrid", c.asubGpuGrid != 0, QV_REQ(asubg::g_on.load()), kGateApplied),
     QV_PART("shadow cascade cache", "[Shadows] CascadeCache", c.cascadeCache, QV_REQ(cascache::g_on.load()),
             kGateApplied),
     QV_PART("periphery LOD scale", "[Model] PeripheralLodScale", c.peripheralLodScale > 0 && c.peripheralLodScale < 100,

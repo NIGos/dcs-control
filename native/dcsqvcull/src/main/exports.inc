@@ -70,6 +70,7 @@ void OnMissionEvent(uint32_t event) {
   // regress-07: the ChainFast / ShaderFast identification windows open again while kinds are missing.
   chainfast::NoteMissionEvent();
   sfast::NoteMissionEvent();
+  asubg::NoteMissionEvent();  // addsubobjects grid: read-backs in flight dropped, identification open again
   Log("payload: %s; recorder jobs in flight are dropped",
       event == 2 ? "mission load begins" : event == 3 ? "local player changed slot" : "simulation stopped");
 }
@@ -222,6 +223,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   cpass::Shutdown();    // R42: our shaders and buffers (the draw hooks are out with fixation depth)
   w1::Shutdown();       // W1: held-back water passes flushed by the render thread, the pass intercept out
   gpt::Shutdown();      // GPU pass timing's context-table hooks and xrEndFrame hook, if a phase was running
+  asubg::Shutdown();     // addsubobjects grid: its callbacks on ShaderFast's hook and its setter hooks out (no-op unless used)
   sfast::Shutdown();     // R36: Dispatch hook out, identified kernels and variants released (no-op unless used)
   nighttone::Shutdown(); // R37: tone mapper fields and exposure bias back, addToneMappingPass import back (no-op unless used)
   chainderive::Shutdown(); // audit A2/B4 census: callbacks out, analysis thread stopped (no-op unless used)

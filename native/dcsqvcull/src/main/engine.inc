@@ -78,6 +78,7 @@ void SetEngineOff(bool off) {
   ApplyWaterSkip(off);  // W1 (nothing installed while the key stays 0)
   if (off) eshd::g_mask = 0;  // 0.7 early shaders: at once (the worker's next tick keeps it 0; back on there)
   if (off) vbsp::g_stride = 0;  // billboard VB spread: at once (the worker's next Configure logs the change)
+  if (off) asubg::g_on = false;  // addsubobjects grid (Faster object culling): DCS's own grid at once (the worker's next Configure logs it)
   ApplyPrefetch();
   // The texture hook only does work when dedupe is on: otherwise remove it.
   ApplyTextureHook();

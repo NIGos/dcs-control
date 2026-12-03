@@ -161,6 +161,16 @@ int g_slot = -1;
 void* volatile g_orig = nullptr;
 thread_local bool t_inside = false;
 
+// asub_grid.h ("Faster object culling", [ChainFast] AsubGpuGrid): rides on this Dispatch hook. g_extDispatch runs first in TryDispatch
+// for DCS's bound shader (true: it ran DCS's dispatch itself); g_extOnSet is told of every bind on DCS's context
+// (true: re-arm the Dispatch hook for this bind). g_extLive keeps the hook path in place with [D3D] ShaderFast at 0.
+// All nullptr / false until that key (or its timing key) is set.
+using ExtDispFn = bool (*)(ID3D11DeviceContext*, ID3D11ComputeShader* cur, UINT, UINT, UINT, DispFn next);
+using ExtSetFn = bool (*)(ID3D11DeviceContext*, ID3D11ComputeShader*);
+std::atomic<ExtDispFn> g_extDispatch{nullptr};
+std::atomic<ExtSetFn> g_extOnSet{nullptr};
+std::atomic<bool> g_extLive{false};
+
 inline HMODULE SelfModule() {
   static HMODULE m = [] {
     HMODULE h = nullptr;
@@ -945,6 +955,8 @@ void ReadChecks(ID3D11DeviceContext* c) {
 bool TryDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z, DispFn next) {
   if (!g_live.load(std::memory_order_relaxed) || c != chainfast::g_ctx || t_inside) return false;
   ID3D11ComputeShader* cur = chainfast::g_curCs;
+  if (ExtDispFn f = g_extDispatch.load(std::memory_order_acquire))
+    if (f(c, cur, x, y, z, next)) return true;
   const int k = KindOf(cur);
   if (k < 0) {
     if (g_identOn.load(std::memory_order_relaxed)) Classify(c, x, y, z);
@@ -1013,7 +1025,9 @@ void OnSet(ID3D11DeviceContext* c, ID3D11ComputeShader* s) {
   if (g_fpLive.load(std::memory_order_relaxed)) FpOnRender(c);
   if (g_pending.load(std::memory_order_relaxed) > 0) ReadChecks(c);
   if (!g_live.load(std::memory_order_relaxed)) return;
-  if (g_identOn.load(std::memory_order_relaxed) || KindOf(s) >= 0) Rearm(c);
+  bool ext = false;
+  if (ExtSetFn f = g_extOnSet.load(std::memory_order_acquire)) ext = f(c, s);
+  if (ext || g_identOn.load(std::memory_order_relaxed) || KindOf(s) >= 0) Rearm(c);
 }
 
 void Withdraw() {
@@ -1058,7 +1072,8 @@ void Status(const char* text) { g_status.Set(text); }
 void Apply(uint32_t mask) {
   mask &= (1u << kKinds) - 1;
   g_mask = mask;
-  if (!mask) {
+  const bool ext = g_extLive.load();  // asub_grid.h needs the hook path even with the mask at 0
+  if (!mask && !ext) {
     g_live = false;
     Status("disabled");  // the key is 0 or the kill switch is on (review L9)
     return;
@@ -1070,11 +1085,16 @@ void Apply(uint32_t mask) {
     g_vt = *reinterpret_cast<void***>(chainfast::g_ctx);
     chainfast::g_onSet = &OnSet;
     chainfast::g_onDispatch = &TryDispatchViaChainProbe;
-    Log("shader fast: mask 0x%x; Dispatch hook re-armed from the CSSetShader hook", mask);
+    Log("shader fast: mask 0x%x; Dispatch hook re-armed from the CSSetShader hook%s", mask,
+        ext ? " (also for the addsubobjects grid)" : "");
   }
   if (mask & (1u << kGrassCull)) PrepareGrass();
-  PrepareClear();
+  if (mask) PrepareClear();
   g_live = true;
+  if (!mask) {  // only the addsubobjects grid's hook path: nothing of ShaderFast's own runs
+    Status("disabled");
+    return;
+  }
   IdentTick(mask);
   static int last = -1;
   const int act = static_cast<int>(UsableMask() & mask);
