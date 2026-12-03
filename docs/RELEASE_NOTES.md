@@ -5,6 +5,7 @@
 - **Faster distant trees** (Engine page, GPU savings, on by default): DCS's distant tree billboards are drawn from a better memory layout, with the same image. Measured on an F-4E on the ramp with an RTX 5090: about 0.8 ms less GPU time per frame in the cockpit and 0.35 ms outside. Works in flight; with Engine Optimizations off it does nothing.
 - **Packed distant trees** (Engine page, GPU savings, on by default; needs Faster distant trees): DCS's distant tree billboards are drawn 16 at a time instead of one by one, with the same image. Before it is used, DCS's own tree shader is matched byte for byte on DCS's own draw, and the copies it draws from are checked; it turns itself off for the session if a check ever differs. Measured with an RTX 5090, on top of Faster distant trees: about 0.4 ms less GPU time per frame in the cockpit on the ramp, 0.2 ms outside, 0.1 to 0.3 ms in low flight.
 - **Faster object culling** (Engine page, GPU savings, on by default): one of DCS's culling steps is sized to the objects actually present instead of launching for room for 60,000 every time, with the same result (checked against DCS's own version every few minutes; it turns itself off if they ever differ). Measured with an RTX 5090: about 0.4 ms less GPU time per frame in low flight, 0.8 to 1.1 ms on the ramp. With Engine Optimizations off it does nothing.
+- **Horizontal offset** (Quad Views page, Set here, fixed focus): moves the focus area sideways in both eyes as a mirror image, inward toward the nose or outward. The preview shows it, presets keep it, and 0 (the default) changes nothing (GitHub #58).
 
 ## Changed
 
@@ -16,6 +17,11 @@
 - The DLSS improvements' masks redraw DCS's transparent effects with fewer state changes and remember what each effect is, with the same masks: about 0.12 ms less per frame in the F-14B cockpit.
 - Under frame generation the engine's automatic tuning now judges DCS's GPU time per frame instead of standing still, and uses only its exact steps.
 - Cockpit drawing in DCS's G-buffer pass is prepared on worker threads like the world's, with the same image: about 0.15 ms less render-thread time per frame in the cockpit (checked on the F-4E, F-14B and F-16C).
+
+## Fixed
+
+- **From Pimax Play** no longer says "Pimax Play settings not found" when a Quad View preset (Performance, Balanced, Quality or Extreme) is selected and Pimax Play never saved Custom values. The preset is now read and used (GitHub #63).
+- A DCS dedicated server started as `DCS.exe --server` (or `--norender`) no longer counts as "DCS running": Launch DCS works next to it and End DCS leaves it alone, as with `DCS_server.exe`. Only changes to DCS's bin folder, or to the server's own Saved Games folder (`-w`), wait until it is closed (GitHub #62).
 
 # 0.7.4 preview
 

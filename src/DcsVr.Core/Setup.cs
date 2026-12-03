@@ -32,7 +32,7 @@ public static class Readiness
         // finish first; a dedicated server stops only writes into DCS's bin folder, launching next to it works.
         foreach (var helper in DcsProcess.RunningHelpers().Where(h => SameInstall(h.ImagePath, inventory.DcsExecutable)))
             Add("dcs-helper-" + helper.Name.ToLowerInvariant(), helper.Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase) ? CheckState.Error : CheckState.Warning,
-                helper.Name + ".exe", DcsProcess.HelperCheck(helper));
+                helper.Name == DcsProcess.ServerName ? "DCS.exe (dedicated server)" : helper.FileName, DcsProcess.HelperCheck(helper));
         try
         {
             if (inventory.DcsExecutable is { } exe && File.Exists(exe)) LaunchSafety.EnsureNotElevated(exe);

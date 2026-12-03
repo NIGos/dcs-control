@@ -209,6 +209,15 @@ public sealed record VrProfile
     /// Vertical Offset, -100 to 100 (<see cref="PimaxPlayUnits.OffsetFromStored"/>). One of the profile's own focus
     /// values ("Set here"); 0, the default, writes nothing and is the layer as it was (GitHub #24).</summary>
     public double QuadVerticalOffset { get; init; }
+    /// <summary>Quad Views' horizontal_fixed_offset: a fixed focus moved sideways, mirrored per eye (GitHub #58). The layer
+    /// subtracts it from the left eye's resting point and adds it to the right eye's, in the same units as
+    /// <see cref="QuadVerticalOffset"/> (the view is 2 wide), so a positive value moves both focus areas outward and a
+    /// negative one toward the nose. -0.5 to 0.5, shown as -100 to 100. Written with a fixed focus only (an eye-tracked
+    /// focus follows the gaze); one of the profile's own focus values; 0, the default, writes nothing.</summary>
+    public double QuadHorizontalOffset { get; init; }
+    /// <summary>How far from the focus area's centre, left or right, the image is still fully the focus view's, in the units
+    /// of <see cref="QuadHorizontalOffset"/> (<see cref="QuadSharpHalfHeight"/> across).</summary>
+    public static double QuadSharpHalfWidth(VrProfile p) => Math.Min(p.FoveaWidth, .9) * (1 - Math.Clamp(2 * p.QuadEdgeBlend, .01, .95));
     /// <summary>How far from the focus area's centre, up or down, the image is still fully the focus view's, in the units
     /// of <see cref="QuadVerticalOffset"/>: the focus half-height (its share of the view, capped at 0.9 by the layer)
     /// less the edge band, which Quad Views' composition fades over 2 × edge blending of the half-height (0.01 to 0.95).</summary>

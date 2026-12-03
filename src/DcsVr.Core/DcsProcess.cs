@@ -7,8 +7,22 @@ namespace DcsVr.Core;
 /// <param name="SessionId">Its Windows session; -1 when unknown (counted as this session's).</param>
 public sealed record RunningDcs(int Pid, string? ImagePath, int SessionId = -1);
 
-/// <summary>A running DCS_updater.exe or DCS_server.exe (<see cref="DcsProcess.BinHelperNames"/>): Name without ".exe".</summary>
-public sealed record RunningDcsHelper(int Pid, string Name, string? ImagePath);
+/// <summary>A running DCS_updater.exe or DCS_server.exe (<see cref="DcsProcess.BinHelperNames"/>), or a DCS.exe started as a
+/// dedicated server (<see cref="DcsProcess.ServerName"/>, GitHub #62): Name without ".exe".</summary>
+/// <param name="SavedGames">The Saved Games folder name a dedicated server was started with (<c>-w DCS_Server</c>); null when
+/// not given or not known.</param>
+public sealed record RunningDcsHelper(int Pid, string Name, string? ImagePath, string? SavedGames = null)
+{
+    /// <summary>A dedicated server: DCS_server.exe or a DCS.exe started with --server or --norender.</summary>
+    public bool Server => !Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase);
+    /// <summary>"DCS_server.exe", or "DCS.exe" for a DCS.exe started as a server.</summary>
+    public string FileName => Name + ".exe";
+}
+
+/// <summary>What a DCS.exe command line says about how it runs (<see cref="DcsProcess.ParseCommandLine"/>).</summary>
+/// <param name="Server">Started with --server/-server or --norender/-norender: a dedicated server, not a game the pilot flies.</param>
+/// <param name="SavedGames">The value of -w (the Saved Games folder name), null when not given.</param>
+public sealed record DcsCommandLine(bool Server, string? SavedGames);
 
 /// <summary>Crashed: DCS shows its own crash window in place of the game window (it answers Windows, so it is not NotResponding).</summary>
 public enum DcsHealth { NotRunning, Healthy, NoWindow, NotResponding, Crashed }
@@ -107,6 +121,8 @@ public interface IDcsProcessEntry : IDisposable
     /// <summary>It has ended and is only still listed. False when that cannot be told: then it counts as running.</summary>
     bool Exited { get; }
     string? ImagePath();
+    /// <summary>Its command line; null when it cannot be read (then it counts as a game DCS, as before GitHub #62).</summary>
+    string? CommandLine() => null;
     /// <summary>Null: it has no main window. Throws <see cref="System.ComponentModel.Win32Exception"/> or
     /// <see cref="InvalidOperationException"/> when the window cannot be read.</summary>
     DcsWindow? MainWindow();
@@ -172,6 +188,8 @@ public static class DcsProcess
             try
             {
                 if (entry.Exited) { exited++; continue; }
+                // A dedicated server (GitHub #62) is never ended: End DCS is for the game.
+                if (IsServer(entry)) continue;
                 if (entry.Kill(TimeSpan.FromSeconds(5))) ended++; else lingering++;
             }
             // Access denied (GitHub #21): DCS has administrator rights this app does not have (started elevated, or set
@@ -238,7 +256,8 @@ public static class DcsProcess
     /// running: it has no window, so it would otherwise read as "no window" for ever.</remarks>
     internal static DcsHealth ReadHealth() => WithEntries(entries =>
     {
-        var live = entries.Where(e => !e.Exited).ToArray();
+        // A dedicated server has no game window to judge (GitHub #62).
+        var live = entries.Where(e => !e.Exited && !IsServer(e)).ToArray();
         // Another session's DCS is running, but not this pilot's to judge (it has no window here): healthy, never offered.
         var mine = live.Where(InThisSession).ToArray();
         if (live.Length == 0) return DcsHealth.NotRunning;
@@ -287,11 +306,12 @@ public static class DcsProcess
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, [Out] char[] name, int count);
 
-    /// <summary>The <see cref="Provider"/> over <see cref="Source"/>: only DCS.exe that have not exited (GitHub #49).</summary>
+    /// <summary>The <see cref="Provider"/> over <see cref="Source"/>: only DCS.exe that have not exited (GitHub #49) and
+    /// are not a dedicated server (GitHub #62, listed with the helpers instead).</summary>
     internal static IReadOnlyList<RunningDcs> ReadRunning() => WithEntries(entries =>
     {
         var running = new List<RunningDcs>(entries.Count);
-        foreach (var entry in entries.Where(e => !e.Exited))
+        foreach (var entry in entries.Where(e => !e.Exited && !IsServer(e)))
         {
             string? image = null;
             try { image = entry.ImagePath(); }
@@ -331,17 +351,83 @@ public static class DcsProcess
     public static string HelperMessage(RunningDcsHelper helper) =>
         helper.Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase)
             ? "DCS_updater.exe is running: DCS is being updated or repaired. Let it finish, then try again."
-            : $"{helper.Name}.exe (DCS's dedicated server) is running, and files in DCS's bin folder can't change while it runs. Close it, then try again.";
+            : $"{helper.FileName} (DCS's dedicated server) is running, and files in DCS's bin folder can't change while it runs. Close it, then try again.";
+
+    /// <summary>What to tell the pilot when a dedicated server uses the Saved Games folder an action writes to.</summary>
+    public static string SavedGamesMessage(RunningDcsHelper helper) =>
+        $"{helper.FileName} (DCS's dedicated server) is running with the Saved Games folder {helper.SavedGames}, which this change writes to. Close it, then try again.";
 
     /// <summary>The Checks page's line for <paramref name="helper"/> (ControlService.EnsureDcsClosed decides what it blocks).</summary>
     public static string HelperCheck(RunningDcsHelper helper) =>
         helper.Name.Equals("DCS_updater", StringComparison.OrdinalIgnoreCase)
             ? HelperMessage(helper)
-            : $"{helper.Name}.exe (DCS's dedicated server) is running. Launch DCS works next to it; only a change to files in DCS's bin folder (DLSS 5's files) waits until it is closed.";
+            : $"{helper.FileName} (DCS's dedicated server) is running. Launch DCS works next to it; only a change to files in DCS's bin folder (DLSS 5's files) waits until it is closed.";
 
-    private static IReadOnlyList<RunningDcsHelper> ReadHelpers()
+    /// <summary>The <see cref="RunningDcsHelper.Name"/> of a DCS.exe started as a dedicated server.</summary>
+    public const string ServerName = "DCS";
+
+    /// <summary>How a DCS.exe was started, from its command line: a dedicated server (--server, -server, --norender,
+    /// -norender; DCSServerBot and the DCS wiki start servers this way) and the -w Saved Games folder. Null when there is
+    /// no command line to read.</summary>
+    public static DcsCommandLine? ParseCommandLine(string? commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine)) return null;
+        var tokens = Tokens(commandLine);
+        var server = false; string? savedGames = null;
+        // The first token is the program itself, unless the line holds arguments only.
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            if (token.Equals("--server", StringComparison.OrdinalIgnoreCase) || token.Equals("-server", StringComparison.OrdinalIgnoreCase)
+                || token.Equals("--norender", StringComparison.OrdinalIgnoreCase) || token.Equals("-norender", StringComparison.OrdinalIgnoreCase)) server = true;
+            else if ((token.Equals("-w", StringComparison.OrdinalIgnoreCase) || token.Equals("--w", StringComparison.OrdinalIgnoreCase)) && i + 1 < tokens.Count)
+                savedGames = tokens[++i];
+        }
+        return new(server, string.IsNullOrWhiteSpace(savedGames) ? null : savedGames.Trim());
+    }
+
+    /// <summary>Command-line tokens split on white space, with double quotes grouping (enough for DCS's own switches).</summary>
+    private static List<string> Tokens(string line)
+    {
+        var tokens = new List<string>(); var current = new System.Text.StringBuilder(); var quoted = false; var any = false;
+        foreach (var c in line)
+        {
+            if (c == '"') { quoted = !quoted; any = true; continue; }
+            if (!quoted && char.IsWhiteSpace(c)) { if (any) tokens.Add(current.ToString()); current.Clear(); any = false; continue; }
+            current.Append(c); any = true;
+        }
+        if (any) tokens.Add(current.ToString());
+        return tokens;
+    }
+
+    /// <summary>A DCS.exe started as a dedicated server. One whose command line cannot be read (another user's, a
+    /// protected process) is a game DCS, as before.</summary>
+    internal static bool IsServer(IDcsProcessEntry entry) => ReadCommandLine(entry)?.Server == true;
+
+    private static DcsCommandLine? ReadCommandLine(IDcsProcessEntry entry)
+    {
+        try { return ParseCommandLine(entry.CommandLine()); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>The running DCS.exe dedicated servers over <see cref="Source"/> (not exited), as helpers.</summary>
+    internal static IReadOnlyList<RunningDcsHelper> ReadServers() => WithEntries(entries =>
     {
         var found = new List<RunningDcsHelper>();
+        foreach (var entry in entries.Where(e => !e.Exited))
+        {
+            if (ReadCommandLine(entry) is not { Server: true } line) continue;
+            string? image = null;
+            try { image = entry.ImagePath(); }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException) { }
+            found.Add(new(entry.Pid, ServerName, image, line.SavedGames));
+        }
+        return (IReadOnlyList<RunningDcsHelper>)found;
+    });
+
+    internal static IReadOnlyList<RunningDcsHelper> ReadHelpers()
+    {
+        var found = new List<RunningDcsHelper>(ReadServers());
         foreach (var name in BinHelperNames)
         {
             Process[] processes;
@@ -382,6 +468,13 @@ public static class DcsProcess
         }
         public bool Exited => _exited ??= HasExited(process);
         public string? ImagePath() => SystemPaths.ProcessImagePath(process.Id);
+        // Read once per listing: every reader of this entry asks.
+        private string? _commandLine; private bool _commandLineRead;
+        public string? CommandLine()
+        {
+            if (!_commandLineRead) { _commandLine = FreeVram.CommandLine(process.Id); _commandLineRead = true; }
+            return _commandLine;
+        }
         public DcsWindow? MainWindow()
         {
             var window = process.MainWindowHandle;

@@ -81,6 +81,8 @@ public static class ProfileValidation
         Range("fovea-height", profile.FoveaHeight, .1, 1);
         if (!double.IsFinite(profile.QuadVerticalOffset) || profile.QuadVerticalOffset is < -.5 or > .5)
             Error("quad-vertical-offset", "Vertical offset: allowed range -100 to 100.");
+        if (!double.IsFinite(profile.QuadHorizontalOffset) || profile.QuadHorizontalOffset is < -.5 or > .5)
+            Error("quad-horizontal-offset", "Horizontal offset: allowed range -100 to 100.");
         Range("peripheral-scale", profile.PeripheralScale, .15, 1);
         Range("quad-focus-scale", profile.QuadFocusScale, .5, 2);
         Range("quad-sharpening", profile.QuadSharpening, 0, 1);
@@ -275,6 +277,10 @@ public static class ProfileValidation
         if (profile.UsesBundledQuadViews && !PimaxFovea.UsesPimaxPlay(profile) && double.IsFinite(profile.QuadVerticalOffset)
             && Math.Abs(profile.QuadVerticalOffset) is > 0 and <= .5 && Math.Abs(profile.QuadVerticalOffset) >= VrProfile.QuadSharpHalfHeight(profile) - 1e-9)
             issues.Add(new("quad-offset-gaze", IssueSeverity.Warning, FormattableString.Invariant($"Vertical offset {PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(profile.QuadVerticalOffset))} moves the focus area so far that {(profile.Gaze == GazeMode.EyeTracked ? "the point you look at" : "the middle of the view")} is no longer in full detail. With this Vertical FOV and Focus edge blending, stay within ±{Math.Max(0, Math.Ceiling(PimaxPlayUnits.OffsetFromStored(VrProfile.QuadSharpHalfHeight(profile)) - 1e-6) - 1)}.")));
+        // The same across, for a fixed focus moved sideways: beyond the sharp half-width the middle of the view is not sharp.
+        if (profile.UsesBundledQuadViews && !PimaxFovea.UsesPimaxPlay(profile) && profile.Gaze == GazeMode.Fixed && double.IsFinite(profile.QuadHorizontalOffset)
+            && Math.Abs(profile.QuadHorizontalOffset) is > 0 and <= .5 && Math.Abs(profile.QuadHorizontalOffset) >= VrProfile.QuadSharpHalfWidth(profile) - 1e-9)
+            issues.Add(new("quad-offset-side", IssueSeverity.Warning, FormattableString.Invariant($"Horizontal offset {PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(profile.QuadHorizontalOffset))} moves the focus area so far that the middle of the view is no longer in full detail. With this Horizontal FOV and Focus edge blending, stay within ±{Math.Max(0, Math.Ceiling(PimaxPlayUnits.OffsetFromStored(VrProfile.QuadSharpHalfWidth(profile)) - 1e-6) - 1)}.")));
         if (profile.FrameGenFactor is not (VrProfile.FrameGenAuto or 2 or 3))
             Error("framegen-factor", "Select Auto, 2× or 3× for Generated frames.");
         // In-flight keys: any key with Ctrl/Alt/Shift (or an F-key, Pause, Scroll Lock … alone). A key DCS binds by

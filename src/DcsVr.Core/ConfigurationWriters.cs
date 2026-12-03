@@ -88,8 +88,14 @@ public static class ConfigurationWriters
     /// Written only when it is not 0: without it the file is byte for byte what it was, and the layer's own default applies.
     /// Bundled Quad Views only: its gaze export gives the pupil shift layer the gaze before the offset, while with another
     /// build without that export the layer reads the gaze from the focus views' centres, which the offset would move.</summary>
-    private static string QuadOffsetLines(VrProfile p) => p.QuadVerticalOffset == 0 || !double.IsFinite(p.QuadVerticalOffset) || !p.UsesBundledQuadViews ? "" :
-        $"\nvertical_fixed_offset={Number(Math.Clamp(p.QuadVerticalOffset, -.5, .5))}\nvertical_focus_offset={Number(Math.Clamp(p.QuadVerticalOffset, -.5, .5))}";
+    private static string QuadOffsetLines(VrProfile p) => (p.QuadVerticalOffset == 0 || !double.IsFinite(p.QuadVerticalOffset) || !p.UsesBundledQuadViews ? "" :
+        $"\nvertical_fixed_offset={Number(Math.Clamp(p.QuadVerticalOffset, -.5, .5))}\nvertical_focus_offset={Number(Math.Clamp(p.QuadVerticalOffset, -.5, .5))}")
+        + QuadHorizontalOffsetLine(p);
+    /// <summary>horizontal_fixed_offset (<see cref="VrProfile.QuadHorizontalOffset"/>, mirrored per eye by the layer): with a
+    /// fixed focus and bundled Quad Views only, and only when it is not 0, so the file is otherwise as it was.</summary>
+    private static string QuadHorizontalOffsetLine(VrProfile p) =>
+        p.QuadHorizontalOffset == 0 || !double.IsFinite(p.QuadHorizontalOffset) || !p.UsesBundledQuadViews || p.Gaze != GazeMode.Fixed ? ""
+        : $"\nhorizontal_fixed_offset={Number(Math.Clamp(p.QuadHorizontalOffset, -.5, .5))}";
     /// <summary>Foveated frame generation always sends the focus as Opaque focus: dcsvr_two_layers=2 with
     /// dcsvr_two_layers_alpha=3 (Quad Views patches 0024/0025: the soft edge composed into the focus image, the runtime
     /// blends only a thin rim). There is no choice in the app; an older draft's frameGenFocusLayer is dropped on load. Quad
