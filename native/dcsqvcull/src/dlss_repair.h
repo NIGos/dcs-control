@@ -158,7 +158,19 @@ inline bool FrontScaled(float zs, float zrefs, float ratio) { return zs > zrefs 
 // p - gJitter - 0.5 (its depth and the ages share it). The tests' CPU references use dlssrig::RenderPos / InputPos.
 #define DREP_INPUT_POS                                                     \
   "float2 RenderPos(uint2 o) { return (float2(o) + 0.5) * gRatio; }\n" \
-  "float2 InputPos(float2 p) { return p - gJitter - 0.5; }\n"
+  "float2 InputPos(float2 p) { return p - gJitter - 0.5; }\n"           \
+  DREP_GROUP_OF_DEF
+// The tone pass's and the blend's 8x8 output tile (gid) and pixel (id). DREP_TILE_LIST (the shipped build): the groups
+// are dispatched indirectly, one per entry of gList (kListShader: x | y << 16), only for the tiles where the pass can
+// do anything; otherwise (the tests' reference) one group per tile of the whole output. A group does the same work
+// for its tile either way, so the output is the same bit for bit (DispatchAfter, dlss_repair_perf_test.h).
+#define DREP_GROUP_OF_DEF                                                                                         \
+  "#ifdef DREP_TILE_LIST\n"                                                                                       \
+  "#define DREP_GROUP_OF(g, t) const uint gEntry_ = gList[(g).x]; const uint3 gid = uint3(gEntry_ & 0xFFFFu, gEntry_ >> 16, 0u); " \
+  "const uint3 id = uint3(gid.xy * 8u + (t).xy, 0u);\n"                                                          \
+  "#else\n"                                                                                                       \
+  "#define DREP_GROUP_OF(g, t) const uint3 gid = (g); const uint3 id = uint3(gid.xy * 8u + (t).xy, 0u);\n"       \
+  "#endif\n"
 // The lit-emitter test (DREP_LIT_RATIO): needs gColor, gColorBase and gSize declared before it.
 #define DREP_LIT                                                                                                  \
   "static const int2 kDir8[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};\n" \
@@ -272,7 +284,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 //     TONE_EDGE: the bilinear sample mixes two surfaces DLSS 5 keeps sharp) are left out. It fits log2 luma out = a +
 //     b * log2 luma in over the tile, keeps the pixels within TONE_GATE (half a stop) of that fit (antialiasing, a
 //     strut's trail, specular, DLSS 5's own detail), and stores the inliers' per-channel least-squares sums (n, sum x,
-//     sum y, sum x^2, sum x*y);
+//     sum y, sum x^2, sum x*y). Only tiles a blend group reads are fitted (kListShader's tone list: within 3 tiles of
+//     a group that can change a pixel); the others keep old, unread sums;
 //  2. the blend (DREP_TONE) adds the sums of the 3x3 tiles around its tile and of the 7x7 (24 and 56 output px) and
 //     fits per channel log2 out = a + b * log2 in for each, the slope shrunk toward 1 when the inputs span little
 //     (TONE_SHRINK: a tile of one colour fixes a gain, not a curve; b clamped to 0.25..4). A value goes through the
@@ -303,6 +316,9 @@ Texture2D<float4> gColor : register(t1);
 Texture2D<uint> gAge : register(t2);      // this frame's ages
 DREP_TONE_TILE
 RWStructuredBuffer<ToneTile> gToneOut : register(u1);
+#ifdef DREP_TILE_LIST
+RWStructuredBuffer<uint> gList : register(u2);  // the tiles a blend group reads (kListShader, DREP_LIST_TONE)
+#endif
 groupshared float gsR[64 * 13];
 float3 ColorAt(int2 t) { return gColor.Load(int3(gColorBase + clamp(t, int2(0, 0), gSize - 1), 0)).rgb; }
 float LumaT(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -315,7 +331,8 @@ void Reduce(uint gi, uint k) {
   }
 }
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+void main(uint3 gidRaw : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
+  DREP_GROUP_OF(gidRaw, gt)
   bool valid = false;
   float3 x = 0.0, y = 0.0;
   float xl = 0.0, yl = 0.0;
@@ -580,8 +597,12 @@ float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 groupshared float gsL[16 * 16];
 groupshared uint gsNeed;
 int2 ClampBase(uint2 i) { return int2(floor(InputPos(RenderPos(i)))); }
+#ifdef DREP_TILE_LIST
+RWStructuredBuffer<uint> gList : register(u1);  // the tiles where a pixel can change (kListShader)
+#endif
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+void main(uint3 gidRaw : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
+  DREP_GROUP_OF(gidRaw, gt)
   if (gi == 0) gsNeed = 0;
 #ifdef DREP_TONE
   if (gi == 0) gsToneNeed = 0;
@@ -677,6 +698,56 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     changed = true;
   }
   if (changed) gOut[gOutBase + int2(id.xy)] = old;
+}
+)";
+
+// The tile lists (output resolution, one thread an 8x8 output tile, a group 8x8 tiles): which groups of the blend and
+// of the tone pass can do anything, for their indirect dispatches (DREP_TILE_LIST). Most of the output is left alone in
+// most frames (nothing uncovered, no emitter lit lately), and a group per tile of the four Quad Views outputs (about
+// 150 000) cost about 80 us a pass even where each did nothing.
+//  - The blend list: a tile whose pixels' footprints (the 2x2 render texels at their input positions, whose tiles'
+//    bits the blend reads) can hold TILE_AGE, or TILE_EMITTER while the light clamp is on. A superset of the blend's
+//    own test: every render tile under the tile's output pixels, one render texel wider on each side (RenderPos and
+//    InputPos are monotonic). A group left out would have returned before writing (no pixel with TILE_AGE or
+//    clampMay). Where the clamp acts without the emitter gate (no F_EMITTER_AGES) every tile can change: the caller
+//    then dispatches every tile (ViewState::listAll) and this pass does not run.
+//  - DREP_LIST_TONE, the tone list too: a tile within 3 tiles of a blend-list tile (a blend group loads the 7x7 tone
+//    tiles around its own, and only when it has such a pixel). A tile left out keeps old sums no group reads.
+// The group decides the blend-list test for its 8x8 tiles and a 3-tile halo (14x14) into group memory, then each
+// thread appends its tile to the lists.
+inline const char kListShader[] = DREP_CBUF DREP_INPUT_POS R"(
+Texture2D<uint> gTiles : register(t0);              // the age pass's tile bits
+AppendStructuredBuffer<uint> gBlendList : register(u0);
+#ifdef DREP_LIST_TONE
+AppendStructuredBuffer<uint> gToneList : register(u1);
+#endif
+groupshared uint gsNeed[14 * 14];
+bool Need(int2 t, int2 nt) {
+  if (any(t < 0) || any(t >= nt)) return false;
+  const uint m = TILE_AGE | (gLightRatio > 0.0 ? TILE_EMITTER : 0u);
+  const int2 o0 = t * 8, o1 = min(o0 + 7, gOutSize - 1);
+  const int2 r0 = clamp(int2(floor(InputPos(RenderPos(uint2(o0))))) - 1, int2(0, 0), gSize - 1) >> 3;
+  const int2 r1 = clamp(int2(floor(InputPos(RenderPos(uint2(o1))))) + 2, int2(0, 0), gSize - 1) >> 3;
+  uint bits = 0u;
+  for (int y = r0.y; y <= r1.y; ++y)
+    for (int x = r0.x; x <= r1.x; ++x) bits |= gTiles.Load(int3(x, y, 0));
+  return (bits & m) != 0u;
+}
+[numthreads(8, 8, 1)]
+void main(uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
+  const int2 nt = (gOutSize + 7) / 8, base = int2(gid.xy) * 8 - 3;
+  for (uint k = gi; k < 14u * 14u; k += 64u) gsNeed[k] = Need(base + int2(int(k % 14u), int(k / 14u)), nt) ? 1u : 0u;
+  GroupMemoryBarrierWithGroupSync();
+  const int2 t = int2(gid.xy * 8u + gt.xy);
+  if (any(t >= nt)) return;
+  const uint e = uint(t.x) | (uint(t.y) << 16);
+  if (gsNeed[(gt.y + 3u) * 14u + gt.x + 3u]) gBlendList.Append(e);
+#ifdef DREP_LIST_TONE
+  uint used = 0u;
+  [unroll] for (uint y = 0u; y < 7u; ++y)
+    [unroll] for (uint x = 0u; x < 7u; ++x) used |= gsNeed[(gt.y + y) * 14u + gt.x + x];
+  if (used) gToneList.Append(e);
+#endif
 }
 )";
 
@@ -906,6 +977,15 @@ struct ViewState {
   ID3D11ShaderResourceView* toneSrv = nullptr;
   ID3D11UnorderedAccessView* toneUav = nullptr;
   uint32_t toneN = 0;
+  // The tile lists (kListShader; EnsureList, for an output of listN tiles): the blend's [0] and the tone pass's [1]
+  // lists, written each frame (append views for the list pass, plain views for the passes reading them), and [2] every
+  // tile in order (made once: the frames where every tile can change); their indirect arguments (two Dispatch argument
+  // triples, blend then tone: args counted each frame, argsAll the whole output).
+  ID3D11Buffer* list[3] = {};
+  ID3D11UnorderedAccessView* listApp[2] = {};
+  ID3D11UnorderedAccessView* listUav[3] = {};
+  ID3D11Buffer *args = nullptr, *argsAll = nullptr;
+  uint32_t listN = 0;
   uint32_t loggedGen = 0;  // the mission generation its 'first view' line was logged in (0: not yet)
 };
 
@@ -987,6 +1067,8 @@ inline std::atomic<bool> g_releasePending{false};
 // Shaders: compiled by the worker (no device), created on the render thread. g_blendInBlob: the blend reading DLSS's
 // output in place (DREP_INPLACE; empty when it does not compile: the copy path then).
 inline std::vector<uint8_t> g_ageBlob, g_blendBlob, g_blendInBlob, g_injBlob;
+// The tile lists' two stages (kListShader: the blend's, DREP_LIST_TONE the tone pass's).
+inline std::vector<uint8_t> g_listBlob, g_listToneBlob;
 // The tone pass and the toned blend, each over the copy and in place (optional: without them the repair
 // leaves DLSS 5's output alone).
 inline std::vector<uint8_t> g_toneBlob, g_toneInBlob, g_blendToneBlob, g_blendToneInBlob;
@@ -1079,6 +1161,7 @@ inline bool SetPassStates(bool repairNow, bool injNow) {
 // Render thread state.
 inline ID3D11Device* g_dev = nullptr;
 inline ID3D11ComputeShader* g_ageCs = nullptr;
+inline ID3D11ComputeShader *g_listCs = nullptr, *g_listToneCs = nullptr;
 inline ID3D11ComputeShader* g_blendCs = nullptr;
 inline ID3D11ComputeShader* g_blendInCs = nullptr;  // null: no in-place blend on this device (the copy path)
 inline int g_typedLoad = -1;  // the device's TypedUAVLoadAdditionalFormats (-1: not asked yet)
@@ -1204,17 +1287,22 @@ inline bool Compile() {
     if (err) err->Release();
     return ok;
   };
+  // The tone pass and the blend run over the tile lists (DREP_TILE_LIST, kListShader): every variant.
+  const D3D_SHADER_MACRO list[] = {{"DREP_TILE_LIST", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO listTone[] = {{"DREP_LIST_TONE", "1"}, {nullptr, nullptr}};
   if (!one(kAgeShader, sizeof(kAgeShader) - 1, "dlss_repair_age", g_ageBlob) ||
-      !one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend", g_blendBlob) ||
+      !one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend", g_blendBlob, "cs_5_0", list) ||
+      !one(kListShader, sizeof(kListShader) - 1, "dlss_repair_list", g_listBlob) ||
+      !one(kListShader, sizeof(kListShader) - 1, "dlss_repair_list_tone", g_listToneBlob, "cs_5_0", listTone) ||
       !one(kInjectShader, sizeof(kInjectShader) - 1, "dlss_repair_inject", g_injBlob))
     return false;
   // The in-place blend (a typed UAV load of DLSS's output): optional, the copy path without it.
-  const D3D_SHADER_MACRO inPlace[] = {{"DREP_INPLACE", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO inPlace[] = {{"DREP_INPLACE", "1"}, {"DREP_TILE_LIST", "1"}, {nullptr, nullptr}};
   one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_inplace", g_blendInBlob, "cs_5_0", inPlace, true);
   // The tone pass and the toned blend, both read paths; optional.
-  const D3D_SHADER_MACRO tone[] = {{"DREP_TONE", "1"}, {nullptr, nullptr}};
-  const D3D_SHADER_MACRO toneIn[] = {{"DREP_TONE", "1"}, {"DREP_INPLACE", "1"}, {nullptr, nullptr}};
-  one(kToneShader, sizeof(kToneShader) - 1, "dlss_repair_tone", g_toneBlob, "cs_5_0", nullptr, true);
+  const D3D_SHADER_MACRO tone[] = {{"DREP_TONE", "1"}, {"DREP_TILE_LIST", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO toneIn[] = {{"DREP_TONE", "1"}, {"DREP_INPLACE", "1"}, {"DREP_TILE_LIST", "1"}, {nullptr, nullptr}};
+  one(kToneShader, sizeof(kToneShader) - 1, "dlss_repair_tone", g_toneBlob, "cs_5_0", list, true);
   one(kToneShader, sizeof(kToneShader) - 1, "dlss_repair_tone_inplace", g_toneInBlob, "cs_5_0", inPlace, true);
   one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_tone", g_blendToneBlob, "cs_5_0", tone, true);
   one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_tone_inplace", g_blendToneInBlob, "cs_5_0", toneIn, true);
@@ -1275,15 +1363,17 @@ inline void RepairFault() {  // render thread, after a fault in After
 }
 
 inline bool EnsureBase(ID3D11Device* dev) {
-  if (g_dev == dev && g_ageCs && g_blendCs && g_injCs && g_cb) return true;
+  if (g_dev == dev && g_ageCs && g_blendCs && g_listCs && g_listToneCs && g_injCs && g_cb) return true;
   if (!g_blobs.load()) return false;
-  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb);
+  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb), Rel(g_listCs), Rel(g_listToneCs);
   Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs);
   g_dev = dev;
   g_typedLoad = -1;
   for (ViewState& v : g_v) v.inPlace = -1;  // decided again on this device
   if (FAILED(dev->CreateComputeShader(g_ageBlob.data(), g_ageBlob.size(), nullptr, &g_ageCs)) ||
       FAILED(dev->CreateComputeShader(g_blendBlob.data(), g_blendBlob.size(), nullptr, &g_blendCs)) ||
+      FAILED(dev->CreateComputeShader(g_listBlob.data(), g_listBlob.size(), nullptr, &g_listCs)) ||
+      FAILED(dev->CreateComputeShader(g_listToneBlob.data(), g_listToneBlob.size(), nullptr, &g_listToneCs)) ||
       FAILED(dev->CreateComputeShader(g_injBlob.data(), g_injBlob.size(), nullptr, &g_injCs))) {
     StopAll("compute shader creation failed");
     return false;
@@ -1309,6 +1399,12 @@ inline bool EnsureBase(ID3D11Device* dev) {
   return true;
 }
 
+inline void FreeList(ViewState& v) {
+  Rel(v.args), Rel(v.argsAll);
+  for (int k = 0; k < 2; ++k) Rel(v.listApp[k]);
+  for (int k = 0; k < 3; ++k) Rel(v.listUav[k]), Rel(v.list[k]);
+  v.listN = 0;
+}
 inline void FreeView(ViewState& v) {
   for (int k = 0; k < 2; ++k) Rel(v.ageUav[k]), Rel(v.ageSrv[k]), Rel(v.age[k]);
   for (int k = 0; k < 2; ++k) Rel(v.dzUav[k]), Rel(v.dzSrv[k]), Rel(v.dz[k]);
@@ -1318,6 +1414,7 @@ inline void FreeView(ViewState& v) {
   Rel(v.oldSrv), Rel(v.old);
   Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
   v.toneN = 0;
+  FreeList(v);
   FreeCache(v.color), FreeCache(v.mv), FreeCache(v.depth), FreeCache(v.out);
   v.injW = v.injH = v.oldW = v.oldH = 0;
   v.injFmt = v.oldFmt = v.inPlaceFmt = DXGI_FORMAT_UNKNOWN;
@@ -1336,7 +1433,7 @@ inline void ReleaseAll() {
     v.used = 0;
     v.lastUse = 0;
   }
-  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb);
+  Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb), Rel(g_listCs), Rel(g_listToneCs);
   Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs);
   FreeTiming();
   g_dev = nullptr;
@@ -1357,6 +1454,7 @@ inline void ReleaseUnused(bool repairOn, bool injOn) {
       Rel(v.oldSrv), Rel(v.old);
       Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
       v.toneN = 0;
+      FreeList(v);
       FreeCache(v.out);
       v.w = v.h = v.oldW = v.oldH = 0;
       v.oldFmt = DXGI_FORMAT_UNKNOWN;
@@ -1609,6 +1707,73 @@ inline int SlotOf(const void* h) {
   return lru;
 }
 
+// The tile lists for an output of outW x outH (render thread): the two lists, the list of every tile, the arguments.
+inline bool EnsureList(ID3D11Device* dev, ViewState& v, uint32_t outW, uint32_t outH) {
+  const uint32_t tw = TileCount(outW), th = TileCount(outH), n = tw * th;
+  if (v.args && v.listN == n) return true;
+  FreeList(v);
+  std::vector<uint32_t> all(n);
+  for (uint32_t y = 0; y < th; ++y)
+    for (uint32_t x = 0; x < tw; ++x) all[y * tw + x] = x | (y << 16);
+  D3D11_BUFFER_DESC bd{};
+  bd.ByteWidth = 4 * n, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+  bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, bd.StructureByteStride = 4;
+  D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+  ud.Format = DXGI_FORMAT_UNKNOWN, ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, ud.Buffer.NumElements = n;
+  const D3D11_SUBRESOURCE_DATA allData{all.data(), 0, 0};
+  bool ok = true;
+  for (int k = 0; k < 3 && ok; ++k) {
+    ok = SUCCEEDED(dev->CreateBuffer(&bd, k == 2 ? &allData : nullptr, &v.list[k])) &&
+         SUCCEEDED(dev->CreateUnorderedAccessView(v.list[k], &ud, &v.listUav[k]));
+    if (k < 2) {
+      D3D11_UNORDERED_ACCESS_VIEW_DESC ua = ud;
+      ua.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_APPEND;
+      ok = ok && SUCCEEDED(dev->CreateUnorderedAccessView(v.list[k], &ua, &v.listApp[k]));
+    }
+  }
+  const UINT init[6] = {0, 1, 1, 0, 1, 1}, whole[6] = {n, 1, 1, n, 1, 1};
+  D3D11_BUFFER_DESC ad{};
+  ad.ByteWidth = sizeof(init), ad.Usage = D3D11_USAGE_DEFAULT, ad.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+  const D3D11_SUBRESOURCE_DATA sd{init, 0, 0}, sw{whole, 0, 0};
+  ok = ok && SUCCEEDED(dev->CreateBuffer(&ad, &sd, &v.args)) && SUCCEEDED(dev->CreateBuffer(&ad, &sw, &v.argsAll));
+  if (!ok) {
+    FreeList(v);
+    return false;
+  }
+  v.listN = n;
+  return true;
+}
+
+// Where the tone pass and the blend run this frame: their indirect arguments (the blend's at 0 bytes, the tone pass's
+// at 12) and their lists.
+struct TileDispatch {
+  ID3D11Buffer* args = nullptr;
+  ID3D11UnorderedAccessView* blendList = nullptr;
+  ID3D11UnorderedAccessView* toneList = nullptr;
+};
+// The light clamp acts on every pixel (on, without the emitter gate): every tile can change.
+inline bool EveryTile(const Params& p) { return p.lightRatio > 0.f && !(p.flags & flag::kEmitterAges); }
+// The tile lists of an output of outW x outH (kListShader: listCs the blend's, listToneCs with the tone pass's for DLSS
+// 5), with the passes' constant buffer bound (b0), counted into v.args. everyTile (EveryTile): no list pass, the list
+// of every tile. Leaves t0 and u0..u1 unbound.
+inline TileDispatch BuildTileLists(ID3D11DeviceContext* c, ViewState& v, ID3D11ComputeShader* listCs, ID3D11ComputeShader* listToneCs,
+                                   ID3D11ShaderResourceView* tilesSrv, uint32_t outW, uint32_t outH, bool everyTile) {
+  if (everyTile) return TileDispatch{v.argsAll, v.listUav[2], v.listUav[2]};
+  ID3D11ShaderResourceView* none = nullptr;
+  ID3D11UnorderedAccessView* noUav[2] = {};
+  const UINT zero2[2] = {0, 0};  // the append views' counts start at 0
+  const bool tone = listToneCs != nullptr;
+  ID3D11UnorderedAccessView* ul[2] = {v.listApp[0], tone ? v.listApp[1] : nullptr};
+  c->CSSetShader(tone ? listToneCs : listCs, nullptr, 0);
+  c->CSSetShaderResources(0, 1, &tilesSrv);
+  c->CSSetUnorderedAccessViews(0, 2, ul, zero2);
+  c->Dispatch(TileCount(TileCount(outW)), TileCount(TileCount(outH)), 1);
+  c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
+  c->CSSetShaderResources(0, 1, &none);
+  c->CopyStructureCount(v.args, 0, v.listApp[0]);
+  if (tone) c->CopyStructureCount(v.args, 12, v.listApp[1]);
+  return TileDispatch{v.args, v.listUav[0], v.listUav[1]};
+}
 // The tone pass's per-tile sums for an output of outW x outH (render thread).
 inline bool EnsureTone(ID3D11Device* dev, ViewState& v, uint32_t outW, uint32_t outH) {
   const uint32_t n = TileCount(outW) * TileCount(outH);
@@ -1933,6 +2098,7 @@ inline bool ResolveAfter(ID3D11DeviceContext* c, const void* h, const NgxParam* 
     v.oldW = v.oldH = 0, v.oldFmt = DXGI_FORMAT_UNKNOWN;
   }
   if (ok && !pl.inPlace) ok = EnsureOutputCopy(dev, v, outW, outH, od.Format);
+  ok = ok && EnsureList(dev, v, outW, outH);
   if (ok) DecideDlss5(dev, h, pl);
   return ok;
 }
@@ -1995,7 +2161,7 @@ inline void LogFirstView(const AfterPlan& pl, const void* h, const Params& prm, 
 // tone pass and the blend. DCS's compute state is saved before and put back after (g_held while ours is bound).
 // light: the view's emitter mask (null: none found; the age pass then reads 0, no emitter).
 inline void DispatchAfter(ID3D11DeviceContext* c, ID3D11Device* dev, const AfterPlan& pl, ID3D11ShaderResourceView* light,
-                          bool histOk) {
+                          bool histOk, bool everyTile) {
   ViewState& v = *pl.v;
   const EvalInputs& in = pl.in;
   const bool inPlace = pl.inPlace, tone = pl.tone;
@@ -2033,25 +2199,28 @@ inline void DispatchAfter(ID3D11DeviceContext* c, ID3D11Device* dev, const After
       c->CopySubresourceRegion(v.old, 0, 0, 0, 0, reinterpret_cast<ID3D11Resource*>(pl.outR), 0, &box);
       MarkTiming(c, tm, kSegCopy);
     }
+    const TileDispatch td = BuildTileLists(c, v, g_listCs, tone ? g_listToneCs : nullptr, v.tilesSrv, pl.outW, pl.outH, everyTile);
     if (tone) {
-      // The tone pass (DLSS 5's output against the current frame, per 8x8 output tile), read by the toned blend (t7).
+      // The tone pass (DLSS 5's output against the current frame, per 8x8 output tile of its list), read by the toned
+      // blend (t7).
       ID3D11ShaderResourceView* st3[3] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur]};
-      ID3D11UnorderedAccessView* ut3[2] = {inPlace ? outUav : nullptr, v.toneUav};
+      ID3D11UnorderedAccessView* ut3[3] = {inPlace ? outUav : nullptr, v.toneUav, td.toneList};
       c->CSSetShader(inPlace ? g_toneInCs : g_toneCs, nullptr, 0);
-      c->CSSetUnorderedAccessViews(0, 2, ut3, nullptr);
+      c->CSSetUnorderedAccessViews(0, 3, ut3, nullptr);
       c->CSSetShaderResources(0, 3, st3);
-      c->Dispatch((pl.outW + 7) / 8, (pl.outH + 7) / 8, 1);
+      c->DispatchIndirect(td.args, 12);
       c->CSSetShaderResources(0, 3, none);
-      c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
+      c->CSSetUnorderedAccessViews(0, 3, noUav, nullptr);
     }
     ID3D11ShaderResourceView* s2[8] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur],
                                        v.tilesSrv, tone ? v.toneSrv : nullptr};
+    ID3D11UnorderedAccessView* ub[2] = {outUav, td.blendList};
     c->CSSetShader(tone ? (inPlace ? g_blendToneInCs : g_blendToneCs) : (inPlace ? g_blendInCs : g_blendCs), nullptr, 0);
-    c->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
+    c->CSSetUnorderedAccessViews(0, 2, ub, nullptr);
     c->CSSetShaderResources(0, tone ? 8 : 7, s2);
-    c->Dispatch((pl.outW + 7) / 8, (pl.outH + 7) / 8, 1);
+    c->DispatchIndirect(td.args, 0);
     c->CSSetShaderResources(0, tone ? 8 : 7, none);
-    c->CSSetUnorderedAccessViews(0, 1, noUav, nullptr);
+    c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
     MarkTiming(c, tm, kSegBlend);
     g_applied.fetch_add(1, std::memory_order_relaxed);
     (inPlace ? g_inPlaceN : g_copyN).fetch_add(1, std::memory_order_relaxed);
@@ -2104,7 +2273,7 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     if (SUCCEEDED(c->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
       memcpy(m.pData, &prm, sizeof(prm));
       c->Unmap(g_cb, 0);
-      DispatchAfter(c, g_held.dev, pl, light, histOk);
+      DispatchAfter(c, g_held.dev, pl, light, histOk, EveryTile(prm));
       v.cur ^= 1;            // dz[cur] is this frame's depth (the ages in age[cur] only when the blend ran: ageValid)
       v.ageValid = histOk;   // a gap or a reset: the ages start over as old (255) next frame
       v.havePrev = true;
