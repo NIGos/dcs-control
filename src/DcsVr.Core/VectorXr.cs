@@ -14,8 +14,9 @@ public sealed record VectorXrSettings(string? Path, bool Readable, bool Pivot, I
 
 /// <summary>VectorXR (DienerTech), an implicit OpenXR layer with head rotation (Pivot), frame generation, Quadviews,
 /// Depth and Turbo. Turned off for DCS started with a VR profile (its modules would stack on the profile's own), unless
-/// the profile keeps its head rotation (<see cref="VrProfile.KeepVectorXrHeadRotation"/>): then only Pivot may be on for
-/// DCS in VectorXR's own app, and <see cref="Checks"/> reads its settings file (never writes it) to say so.</summary>
+/// the profile keeps its head rotation (<see cref="VrProfile.KeepVectorXrHeadRotation"/>): then it is loaded explicitly
+/// below Quad Views (DeploymentPlanner, <see cref="InsertAt"/>), only Pivot may be on for DCS in VectorXR's own app, and
+/// <see cref="Checks"/> reads its settings file (never writes it) to say so.</summary>
 public static class VectorXr
 {
     public const string LayerName = "XR_APILAYER_DIENERTECH_VECTORXR";
@@ -27,6 +28,17 @@ public static class VectorXr
     public const int KnownVersion = 3;
 
     public static bool Is(LayerFact layer) => string.Equals(layer.Name, LayerName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Where the explicit copy goes in the profile's chain (first = nearest DCS): below Quad Views and the other
+    /// add-ons, above OFXR when frame generation loads it, else above the eye-tracker bridge, else last.</summary>
+    public static int InsertAt(IReadOnlyList<string> layerNames)
+    {
+        for (var i = 0; i < layerNames.Count; i++)
+            if (layerNames[i].Equals("XR_APILAYER_XRFrameBridge_diagnostic", StringComparison.OrdinalIgnoreCase)) return i;
+        for (var i = 0; i < layerNames.Count; i++)
+            if (GazeBridge.IsGazeLayerName(layerNames[i])) return i;
+        return layerNames.Count;
+    }
     public static bool Installed(InventorySnapshot inventory) => inventory.Layers.Any(l => l.Enabled && Is(l));
 
     /// <summary>The settings file VectorXR reads: <see cref="ConfigVariable"/> when set, else

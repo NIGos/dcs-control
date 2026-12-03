@@ -732,9 +732,9 @@ The headset panel shows "Engine Opt.: warming up 60%" (how far it is; the Engine
 3. Turn on **Keep VectorXR head rotation** and press **Check this PC**. Checks reads VectorXR's settings (it never changes them) and names any VectorXR module besides Pivot that is on for DCS.
 
 - Use **Bundled Quad Views**, or Quad Views off. Pivot does not work with Pimax's own Quad Views, and Checks says so.
-- VectorXR loads before DCS Control's layers: DCS draws the turned view, the focus area still follows your eyes, and the headset gets your real head position, so the image stays steady.
+- DCS Control loads VectorXR itself, below Quad Views, only for the DCS it starts: DCS draws the turned view, the focus area still follows your eyes, and the headset gets your real head position, so the image stays steady. Started from Steam or a shortcut, DCS loads VectorXR where Windows registers it, above everything, and loses Quad Views.
 - With frame generation, fast turns beyond Pivot's dead zone move the picture further per frame, so generated frames can show a little more blur at edges.
-- **3D headphone audio** follows the turned view, as DCS hears it. **Follow the head between frames** adds your real head movement in the few milliseconds between two DCS frames.
+- **3D headphone audio** follows the turned view, as DCS hears it, also between frames.
 - **XRNeckSafer** works next to DCS Control too, and Checks shows it on its own line. Don't use it together with VectorXR's Pivot: the two turns add up.
 
 ### Multiplayer and Integrity Check

@@ -452,12 +452,13 @@ public sealed record VrProfile
     /// <summary>Keep the DCS launcher window when launching from the app. Off: the profile sets
     /// miscellaneous.launcher = false (restored with the profile) and DCS goes straight into the game.</summary>
     public bool KeepDcsLauncher { get; init; }
-    /// <summary>VectorXR's head rotation (its Pivot module) stays on in DCS started with this VR profile: the launch does
-    /// not set <see cref="VectorXr.DisableVariable"/>. Its other modules (frame generation, Quadviews, Depth, Turbo) must
+    /// <summary>VectorXR's head rotation (its Pivot module) stays on in DCS started with this VR profile: its registration
+    /// stays off (<see cref="VectorXr.DisableVariable"/>) and the launch loads it explicitly below Quad Views
+    /// (<see cref="VectorXr.InsertAt"/>), since on top of the chain it takes DCS's quad views away. Its other modules (frame generation, Quadviews, Depth, Turbo) must
     /// be off for DCS in VectorXR's own app; Checks reads its settings and says so (<see cref="VectorXr.Checks"/>).
     /// Off by default: VectorXR is turned off for DCS, as since 0.5.11.</summary>
     [WrittenWhenChanged] public bool KeepVectorXrHeadRotation { get; init; }
-    /// <summary>VectorXR is left on for this launch (<see cref="KeepVectorXrHeadRotation"/> in a VR profile).</summary>
+    /// <summary>VectorXR is loaded for this launch (<see cref="KeepVectorXrHeadRotation"/> in a VR profile).</summary>
     [JsonIgnore] public bool KeepsVectorXr => KeepVectorXrHeadRotation && !Desktop;
     public string? NeuralRuntimePath { get; init; }
     public string? RuntimeManifestPath { get; init; }

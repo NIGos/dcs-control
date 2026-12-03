@@ -17,27 +17,60 @@ static class VectorXrTests
         LayerFact Layer(string name) => new("HKLM", Path.Combine(root, "vectorxr-layers", name + ".json"), true, name, null, true);
         const string Lua = "options = { VR = {enable=false, openxr_quadView = true}, graphics = { Upscaling = \"DLSS\", maxFPS=89, }, }";
 
-        test("Keep VectorXR head rotation: off sets VectorXR's disable variable for DCS, on leaves it out of the environment and launch.json", () =>
+        test("Keep VectorXR head rotation: every registration stays off; on, VectorXR is loaded explicitly below Quad Views (above OFXR, or last)", () =>
         {
             var exe = Make("vectorxr-plan/bin/DCS.exe", "fixture"); var options = Make("vectorxr-plan/options.lua", Lua);
             var runtime = Make("vectorxr-plan/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("vectorxr-plan/runtime.dll", "fixture");
-            var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime, Layers = [Layer(VectorXr.LayerName)] };
+            // VectorXR's registration as its installer writes it: a relative library path and its disable variable; a second,
+            // turned-off one in HKCU with another variable (both are set for DCS).
+            Make("vectorxr-plan/vxr/XR_APILAYER_DIENERTECH_VECTORXR.dll", "fixture layer");
+            var manifest = Make("vectorxr-plan/vxr/XR_APILAYER_DIENERTECH_VECTORXR.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_DIENERTECH_VECTORXR\",\"library_path\":\".\\\\XR_APILAYER_DIENERTECH_VECTORXR.dll\",\"api_version\":\"1.1\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"DISABLE_XR_APILAYER_DIENERTECH_VECTORXR\"}}");
+            var userManifest = Make("vectorxr-plan/vxr-user/vectorxr.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_DIENERTECH_VECTORXR\",\"library_path\":\"missing.dll\",\"api_version\":\"1.1\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"DISABLE_VECTORXR_USER\"}}");
+            var dll = Path.Combine(Path.GetDirectoryName(manifest)!, "XR_APILAYER_DIENERTECH_VECTORXR.dll");
+            var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime,
+                Layers = [new("HKLM", manifest, true, VectorXr.LayerName, dll, true), new("HKCU", userManifest, false, VectorXr.LayerName, null, false)] };
+            var ofxrDll = Make("vectorxr-plan/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "fixture ofxr");
+            ApplyPlan Build(VrProfile p, string folder) => new DeploymentPlanner(new(null, null, null, OfxrLayerDll: ofxrDll)).Build(p, inventory, Path.Combine(root, "vectorxr-plan", folder));
             Dictionary<string, string> Launch(ApplyPlan plan)
             {
-                var file = plan.Files.Single(f => Path.GetFileName(f.Path) == "launch.json");
-                using var json = JsonDocument.Parse(file.Source.Read());
+                using var json = JsonDocument.Parse(plan.Files.Single(f => Path.GetFileName(f.Path) == "launch.json").Source.Read());
                 return json.RootElement.GetProperty("environment").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!);
             }
-            ApplyPlan Build(VrProfile p, string folder) => new DeploymentPlanner(new(null, null, null)).Build(p, inventory, Path.Combine(root, "vectorxr-plan", folder));
+            string[] Chain(ApplyPlan plan) => plan.LaunchEnvironment.TryGetValue("XR_ENABLE_API_LAYERS", out var v) ? v.Split(';') : [];
+            bool Off(ApplyPlan plan) => plan.LaunchEnvironment[VectorXr.DisableVariable] == "1" && plan.LaunchEnvironment["DISABLE_VECTORXR_USER"] == "1" && Launch(plan)[VectorXr.DisableVariable] == "1";
             var off = Build(new VrProfile { QuadViews = QuadProvider.None }, "off");
-            Require(off.LaunchEnvironment[VectorXr.DisableVariable] == "1" && Launch(off)[VectorXr.DisableVariable] == "1", "off: VectorXR stays off in DCS, as before");
+            Require(Off(off) && !Chain(off).Contains(VectorXr.LayerName) && !off.Files.Any(f => Path.GetFileName(f.Path) == "vectorxr.json"), "off: every registration off in DCS, nothing loaded");
+            // On, frame generation off: last in the chain (the only layer here), the registration still off.
             var on = Build(new VrProfile { QuadViews = QuadProvider.None, KeepVectorXrHeadRotation = true }, "on");
-            Require(!on.LaunchEnvironment.ContainsKey(VectorXr.DisableVariable) && !Launch(on).ContainsKey(VectorXr.DisableVariable), "on: no disable variable, so the loader loads it");
-            // Nothing else changes: the same environment apart from that one variable.
-            Require(off.LaunchEnvironment.Where(e => e.Key != VectorXr.DisableVariable).OrderBy(e => e.Key).SequenceEqual(on.LaunchEnvironment.OrderBy(e => e.Key)), "on: the rest of the environment is the same");
-            // Optimizations only never set it, with the option or without.
+            Require(Off(on) && Chain(on).SequenceEqual([VectorXr.LayerName]), "on, no frame generation: loaded last; chain " + string.Join(";", Chain(on)));
+            var written = on.Files.Single(f => Path.GetFileName(f.Path) == "vectorxr.json");
+            using (var m = JsonDocument.Parse(written.Source.Read()))
+            {
+                var layer = m.RootElement.GetProperty("api_layer");
+                Require(layer.GetProperty("library_path").GetString() == Path.GetFullPath(dll) && !layer.TryGetProperty("disable_environment", out _) && layer.GetProperty("name").GetString() == VectorXr.LayerName,
+                    "explicit manifest: absolute library, no disable variable");
+            }
+            Require(on.LaunchEnvironment["XR_API_LAYER_PATH"] == Path.GetDirectoryName(written.Path), "its manifest is in the profile's layer folder");
+            using (var l = JsonDocument.Parse(on.Files.Single(f => Path.GetFileName(f.Path) == "launch.json").Source.Read()))
+                Require(l.RootElement.GetProperty("dependencies").EnumerateObject().Any(p => string.Equals(p.Name, Path.GetFullPath(dll), StringComparison.OrdinalIgnoreCase)), "its library is a launch dependency (a VectorXR update re-applies)");
+            // On, frame generation on: directly above OFXR, so OFXR and the runtime get the real head.
+            var fg = Build(new VrProfile { QuadViews = QuadProvider.None, FrameGen = FrameGeneration.Nvidia, KeepVectorXrHeadRotation = true }, "fg");
+            Require(Off(fg) && Chain(fg).SequenceEqual([VectorXr.LayerName, "XR_APILAYER_XRFrameBridge_diagnostic"]), "on, frame generation: above OFXR; chain " + string.Join(";", Chain(fg)));
+            // The place in a full chain: below Pupil shift, Cheeky, Quad Views and Ultraleap; above OFXR, else above the
+            // eye-tracker bridge, else last.
+            Require(VectorXr.InsertAt(["XR_APILAYER_DCSVR_pupil_shift", "XR_APILAYER_CHEEKY_foveated_dlss", "XR_APILAYER_MBUCCHIA_quad_views_foveated", HandTrackingLayer.LayerName, "XR_APILAYER_XRFrameBridge_diagnostic"]) == 4
+                && VectorXr.InsertAt(["XR_APILAYER_DCSVR_pupil_shift", "XR_APILAYER_MBUCCHIA_quad_views_foveated"]) == 2
+                && VectorXr.InsertAt(["XR_APILAYER_MBUCCHIA_quad_views_foveated", "XR_APILAYER_MBUCCHIA_eye_trackers"]) == 1, "chain positions");
+            Require(DeploymentPlanner.RegisteredLayersLoaded(new VrProfile { QuadViews = QuadProvider.None, KeepVectorXrHeadRotation = true }, inventory).Contains(VectorXr.LayerName)
+                && !DeploymentPlanner.RegisteredLayersLoaded(new VrProfile { QuadViews = QuadProvider.None }, inventory).Contains(VectorXr.LayerName)
+                && DeploymentPlanner.RegisteredLayerTitle(VectorXr.LayerName) == "VectorXR", "turned on or off in Windows: a change Launch DCS applies");
+            // On, but VectorXR turned off in Windows: nothing loaded, the variables still set.
+            var gone = new DeploymentPlanner(new(null, null, null)).Build(new VrProfile { QuadViews = QuadProvider.None, KeepVectorXrHeadRotation = true },
+                inventory with { Layers = [new("HKLM", manifest, false, VectorXr.LayerName, dll, true)] }, Path.Combine(root, "vectorxr-plan", "gone"));
+            Require(gone.LaunchEnvironment[VectorXr.DisableVariable] == "1" && !Chain(gone).Contains(VectorXr.LayerName), "turned off in Windows: not loaded");
+            // Optimizations only never sets it, with the option or without.
             var desktop = Build(new VrProfile { Desktop = true, KeepVectorXrHeadRotation = true }, "desktop");
-            Require(!desktop.LaunchEnvironment.ContainsKey(VectorXr.DisableVariable) && !new VrProfile { Desktop = true, KeepVectorXrHeadRotation = true }.KeepsVectorXr, "Optimizations only: the pilot's own layers");
+            Require(!desktop.LaunchEnvironment.ContainsKey(VectorXr.DisableVariable) && !Chain(desktop).Contains(VectorXr.LayerName) && !new VrProfile { Desktop = true, KeepVectorXrHeadRotation = true }.KeepsVectorXr, "Optimizations only: the pilot's own layers");
             // Saved only when on (WrittenWhenChanged): a profile without it is one older versions open unchanged.
             Require(!JsonData.Serialize(new VrProfile()).Contains("keepVectorXrHeadRotation", StringComparison.OrdinalIgnoreCase)
                 && JsonData.Deserialize<VrProfile>(JsonData.Serialize(new VrProfile { KeepVectorXrHeadRotation = true })).KeepVectorXrHeadRotation, "saved when on, read back");
