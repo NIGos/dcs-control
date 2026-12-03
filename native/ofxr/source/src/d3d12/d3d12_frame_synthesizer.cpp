@@ -718,13 +718,24 @@ constexpr UINT kQualityMaskBandBit = 1U << 19U;
 constexpr UINT kQualityHudGuardBit = 1U << 20U;
 constexpr UINT kQualityCoverBit = 1U << 21U; // DCS Control (0130)
 constexpr UINT kQualityShaderBits = 0x3FU << 16U;
+// DCS Control (0141): sharp_composition's bit (frame_synthesis.hlsl,
+// kSharpComposition): the compositions' frame reads (bilinear_*_source) take
+// a clamped Catmull-Rom. Its code is compiled into the twins only (the plain
+// compositions stay byte for byte as before: the branch alone, never taken,
+// cost the composed 3X composition 8 %), so a pair with it binds a twin: the
+// light _cover one where the composition has one, else _extras. Set in every
+// composition (apply_quality), never in a pack (their constants are their
+// own, use_game_motion 0).
+constexpr UINT kSharpCompositionBit = 1U << 23U;
 // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
-static_assert(implicit_layer::kFgQualityKeys.size() == 5U &&
+static_assert(implicit_layer::kFgQualityKeys.size() == 6U &&
     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
     implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
     implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
     implicit_layer::kFgQualityKeys[3].bit == kFgQualityHudGuard &&
     implicit_layer::kFgQualityKeys[4].bit == kFgQualityCover &&
+    implicit_layer::kFgQualityKeys[5].bit == kFgQualitySharpComposition && // DCS Control (0141)
+    (kFgQualitySharpComposition & kFgQualityAll) == 0U &&
     (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard | kFgQualityCover) ==
         kFgQualityAll);
 // The sky's MVs (the camera's motion at infinity, R70 T2) instead of its flow
@@ -2250,7 +2261,17 @@ struct D3D12FrameSynthesizer::Impl {
     // DCS Control (0104): the quality bits next to the MVs' (apply_dcs_motion
     // leaves the field as it was without MVs, or writes bits 0-8 alone).
     void apply_quality(SynthesisParameters& parameters) const noexcept {
-        parameters.use_game_motion = (parameters.use_game_motion & ~kQualityShaderBits) | quality_bits();
+        parameters.use_game_motion = (parameters.use_game_motion & ~(kQualityShaderBits | kSharpCompositionBit)) |
+            quality_bits() | sharp_composition_bit();
+    }
+    // DCS Control (0141): sharp_composition's shader bit for this synthesizer:
+    // the key, NVIDIA backend, foveated layers (a composed swapchain stays
+    // bilinear). Read per pair, as quality_bits.
+    [[nodiscard]] UINT sharp_composition_bit() const noexcept {
+        return backend == D3D12OpticalFlowBackend::nvidia && nvidia_options.foveated_layers &&
+                (nvidia_options.fg_quality & kFgQualitySharpComposition) != 0U
+            ? kSharpCompositionBit
+            : 0U;
     }
     // The target-view mask the pair being recorded binds (t10).
     [[nodiscard]] ID3D12Resource* bound_cockpit_mask_target() const noexcept {
@@ -2308,13 +2329,15 @@ struct D3D12FrameSynthesizer::Impl {
     [[nodiscard]] bool pair_extras() const noexcept {
         // DCS Control (0129): or a pair the diagnosis dump records (its code
         // is in the twins only; with no quality bit they compose as the plain).
-        return quality_bits() != 0U || fg_diag_pair;
+        // DCS Control (0141): or sharp_composition in effect (its code too).
+        return quality_bits() != 0U || sharp_composition_bit() != 0U || fg_diag_pair;
     }
     // DCS Control (0130): the pair's only quality key is dcs_motion_cover (and no diagnosis records): its _cover twin
     // (where the composition has one; the plain composition where it has no cover code).
     [[nodiscard]] bool pair_cover_only() const noexcept {
         const UINT bits = quality_bits();
-        return !fg_diag_pair && (bits & kQualityCoverBit) != 0U &&
+        // DCS Control (0141): sharp_composition alone takes the light twin too.
+        return !fg_diag_pair && ((bits & kQualityCoverBit) != 0U || (bits == 0U && sharp_composition_bit() != 0U)) &&
             (bits & kQualityShaderBits & ~(kQualityCoverBit | kQualityLinearInputBit)) == 0U;
     }
     // DCS Control (0125): with DCS's motion vectors (NVIDIA), the twins are
@@ -2426,12 +2449,18 @@ struct D3D12FrameSynthesizer::Impl {
         }
     }
     // DCS Control (0130): `cover`: the _cover twin instead (the plain composition where there is none).
-    [[nodiscard]] ID3D12PipelineState* extras_twin(ID3D12PipelineState* pipeline, bool cover = false) noexcept {
+    // DCS Control (0141): `extras_without_cover`: where there is no _cover twin, the _extras one (sharp_composition's
+    // code is in both) instead of the plain composition.
+    [[nodiscard]] ID3D12PipelineState* extras_twin(
+        ID3D12PipelineState* pipeline, bool cover = false, bool extras_without_cover = false) noexcept {
         if (pipeline == nullptr) return nullptr;
         for (std::size_t index = 0; index < extras_twins.size(); ++index) {
             ExtrasTwin& twin = extras_twins[index];
             if (twin.plain.Get() != pipeline) continue;
-            if (cover && !twin.has_cover) return pipeline;
+            if (cover && !twin.has_cover) {
+                if (!extras_without_cover) return pipeline;
+                cover = false;
+            }
             ComPtr<ID3D12PipelineState>& made = cover ? twin.cover_pipeline : twin.pipeline;
             bool& failed = cover ? twin.cover_failed : twin.failed;
             const D3D12_GRAPHICS_PIPELINE_STATE_DESC& description = cover ? twin.cover_description : twin.description;
@@ -2485,7 +2514,8 @@ struct D3D12FrameSynthesizer::Impl {
         // pipeline made here). Until a twin is there the pair composes with
         // the plain pipeline.
         start_extras_build_once();
-        ID3D12PipelineState* const twin = extras_twin(pipeline, pair_cover_only()); // DCS Control (0130)
+        ID3D12PipelineState* const twin = extras_twin(pipeline, pair_cover_only(), // DCS Control (0130)
+            sharp_composition_bit() != 0U); // DCS Control (0141)
         if (twin != pipeline) ++extras_binds;
         if (twin != pipeline && fg_diag_pair) fg_diag_twin = true; // DCS Control (0129)
         return twin;
@@ -8730,7 +8760,7 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0125): with every key off none is made: the first pair
         // a key is turned on for starts their background build (with_extras),
         // so it never waits for them on the frame thread.
-        if (quality_bits() != 0U) {
+        if (quality_bits() != 0U || sharp_composition_bit() != 0U) { // DCS Control (0141): or sharp_composition
             make_extras_twins();
         }
         step_done(1);
@@ -12160,7 +12190,7 @@ void D3D12FrameSynthesizer::set_fg_quality(std::uint32_t fg_quality) noexcept {
         if (impl_ != nullptr) {
             impl_->nvidia_options.fg_quality = fg_quality;
             // DCS Control (0125): a key turned on starts the _extras build in the background.
-            if (impl_->quality_bits() != 0U) impl_->start_extras_build_once();
+            if (impl_->quality_bits() != 0U || impl_->sharp_composition_bit() != 0U) impl_->start_extras_build_once(); // 0141
         }
     } catch (...) {
     }
@@ -12172,7 +12202,7 @@ D3D12FrameSynthesizer::FgSettings D3D12FrameSynthesizer::fg_settings() const noe
         std::scoped_lock lock(mutex_);
         if (impl_ != nullptr) {
             settings.quality = impl_->nvidia_options.fg_quality;
-            settings.shader_bits = impl_->quality_bits();
+            settings.shader_bits = impl_->quality_bits() | impl_->sharp_composition_bit(); // 0141: bit 23
             settings.extras_building = impl_->extras_build != nullptr && // DCS Control (0125)
                 !impl_->extras_build->done.load(std::memory_order_acquire);
             settings.extras_build_us = impl_->extras_build_microseconds;

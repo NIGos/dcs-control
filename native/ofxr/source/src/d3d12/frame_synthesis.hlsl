@@ -447,6 +447,59 @@ MappedCoordinate map_source_to_target(
     return output;
 }
 
+// DCS Control (0141): [ofxr] sharp_composition (foveated layers only; the
+// synthesizer's kSharpCompositionBit, UseGameMotion bit 23, set in the
+// compositions' constants and never in a pack's): the reads whose colour ends
+// in the output (final_previous_target / final_current_target, below) take a
+// Catmull-Rom instead of bilinear, so a vector that lands between pixels
+// keeps the real frames' fine detail (offline, 133 real triplets: detail
+// +6 to +9 points with the quality keys, error -5 % day, -1 % dusk, +1.4 %
+// night; numpy model of check 3: +7.5 to +11). Five
+// bilinear taps (the 4x4 kernel's corners left out, the weights
+// renormalised: about the nine taps' sharpness), then every channel clamped
+// to the four texels bilinear would have read (one Gather per channel at
+// their shared corner), so no value leaves the source's own range: no halo,
+// no ringing, and a premultiplied focus layer keeps colour within alpha.
+// Compiled into the twins only (XRFG_FG_EXTRAS: _extras and _cover): the plain
+// compositions are the same bytes as before (the branch alone, never taken,
+// cost the composed 3X composition about 8 %).
+static const uint kSharpComposition = 1u << 23;
+
+float4 catmull_rom_sample(Texture2DArray<float4> image, float2 bounded, float2 size, uint slice) {
+    float2 position = bounded + 0.5;
+    float2 center = floor(position - 0.5) + 0.5;
+    float2 f = position - center;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 o12 = w2 / max(w12, 1.0e-6);
+    float2 t0 = (center - 1.0) / size;
+    float2 t3 = (center + 2.0) / size;
+    float2 t12 = (center + o12) / size;
+    float s = float(slice);
+    float wc = w12.x * w12.y, wl = w0.x * w12.y, wr = w3.x * w12.y, wt = w12.x * w0.y, wb = w12.x * w3.y;
+    float4 r = image.SampleLevel(LinearClamp, float3(t12.x, t12.y, s), 0.0) * wc;
+    r += image.SampleLevel(LinearClamp, float3(t0.x, t12.y, s), 0.0) * wl;
+    r += image.SampleLevel(LinearClamp, float3(t3.x, t12.y, s), 0.0) * wr;
+    r += image.SampleLevel(LinearClamp, float3(t12.x, t0.y, s), 0.0) * wt;
+    r += image.SampleLevel(LinearClamp, float3(t12.x, t3.y, s), 0.0) * wb;
+    r /= wc + wl + wr + wt + wb;
+    // The four texels around `bounded` (floor and floor + 1 on each axis):
+    // Gather at their shared corner, (floor(bounded) + 1) / size.
+    float3 corner = float3((floor(bounded) + 1.0) / size, s);
+    float4 red = image.GatherRed(LinearClamp, corner);
+    float4 green = image.GatherGreen(LinearClamp, corner);
+    float4 blue = image.GatherBlue(LinearClamp, corner);
+    float4 alpha = image.GatherAlpha(LinearClamp, corner);
+    float4 lo = float4(min(min(red.x, red.y), min(red.z, red.w)), min(min(green.x, green.y), min(green.z, green.w)),
+        min(min(blue.x, blue.y), min(blue.z, blue.w)), min(min(alpha.x, alpha.y), min(alpha.z, alpha.w)));
+    float4 hi = float4(max(max(red.x, red.y), max(red.z, red.w)), max(max(green.x, green.y), max(green.z, green.w)),
+        max(max(blue.x, blue.y), max(blue.z, blue.w)), max(max(alpha.x, alpha.y), max(alpha.z, alpha.w)));
+    return clamp(r, lo, hi);
+}
+
 float4 bilinear_previous_source(float2 coordinate, uint slice) {
     float2 size = float2(float(Width), float(Height));
     float2 bounded = clamp(coordinate, float2(0.0, 0.0), size - 1.0);
@@ -521,6 +574,58 @@ CameraSample sample_current_target(
     }
     return output;
 }
+
+// DCS Control (0141): the reads whose colour ends in the output (the two
+// samples a composition cross-fades: along DCS's MV, along the flow, the
+// cockpit's, the stable midpoint's previous frame) go through
+// final_previous_target / final_current_target, sharp with the key; every
+// other read (the still-content guard, the sky and cover checks, the fast
+// checks, the foveated fill and periphery flow, the cursor) stays bilinear:
+// Catmull-Rom on all of them cost twice as much for the same detail. A read
+// at a whole pixel (the current frame at the pixel itself) is one texel
+// either way and takes the bilinear tap. Without the twins (no
+// XRFG_FG_EXTRAS) these are the bilinear reads themselves, so the plain
+// compositions are the same source as before.
+#if XRFG_FG_EXTRAS
+float4 final_source(Texture2DArray<float4> image, float2 coordinate, uint slice) {
+    float2 size = float2(float(Width), float(Height));
+    float2 bounded = clamp(coordinate, float2(0.0, 0.0), size - 1.0);
+    float4 value;
+    [branch] if ((UseGameMotion & kSharpComposition) != 0u && any(bounded != floor(bounded))) {
+        value = catmull_rom_sample(image, bounded, size, slice);
+    } else {
+        value = image.SampleLevel(LinearClamp, float3((bounded + 0.5) / size, float(slice)), 0.0);
+    }
+    return value;
+}
+
+CameraSample final_previous_target(float2 target_coordinate, uint slice, uint view_index) {
+    CameraSample output = (CameraSample)0;
+    output.color = float4(0.0, 0.0, 0.0, 1.0);
+    MappedCoordinate mapped = map_target_to_source(target_coordinate, PreviousMappings[view_index]);
+    if (mapped.valid > 0.5) {
+        output.color = final_source(PreviousFrame, mapped.coordinate, slice);
+        output.valid = 1.0;
+    }
+    return output;
+}
+
+CameraSample final_current_target(float2 target_coordinate, uint slice, uint view_index) {
+    CameraSample output = (CameraSample)0;
+    output.color = float4(0.0, 0.0, 0.0, 1.0);
+    float2 target_minimum = PreviousMappings[view_index].TargetRect.xy;
+    float2 target_maximum = target_minimum + PreviousMappings[view_index].TargetRect.zw;
+    if (target_coordinate.x >= target_minimum.x - 0.5 && target_coordinate.y >= target_minimum.y - 0.5 &&
+        target_coordinate.x <= target_maximum.x - 0.5 && target_coordinate.y <= target_maximum.y - 0.5) {
+        output.color = final_source(CurrentFrame, target_coordinate, slice);
+        output.valid = 1.0;
+    }
+    return output;
+}
+#else
+#define final_previous_target sample_previous_target
+#define final_current_target sample_current_target
+#endif
 
 [numthreads(8, 8, 1)]
 void PackFlowInput(uint3 thread_id : SV_DispatchThreadID) {
@@ -1320,10 +1425,10 @@ bool cockpit_depth_compose(float2 pixel, out float4 color) {
     CameraSample current = (CameraSample)0;
     CameraSample previous = (CameraSample)0;
     [branch] if (inverse_current > 0.0) {
-        current = sample_current_target(pixel + move * ((1.0 - t) * inverse_current), Slice, ViewIndex);
+        current = final_current_target(pixel + move * ((1.0 - t) * inverse_current), Slice, ViewIndex); // 0141
     }
     [branch] if (inverse_previous > 0.0) {
-        previous = sample_previous_target(pixel - move * (t * inverse_previous), Slice, ViewIndex);
+        previous = final_previous_target(pixel - move * (t * inverse_previous), Slice, ViewIndex);
     }
     bool done = false;
     if (current.valid >= 0.5 && previous.valid >= 0.5) {
@@ -1799,8 +1904,8 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                 }
             }
             [branch] if (use != 0u) {
-                CameraSample previous = sample_previous_target(pixel + t * motion, Slice, ViewIndex);
-                CameraSample current = sample_current_target(pixel - (1.0 - t) * motion, Slice, ViewIndex);
+                CameraSample previous = final_previous_target(pixel + t * motion, Slice, ViewIndex); // 0141
+                CameraSample current = final_current_target(pixel - (1.0 - t) * motion, Slice, ViewIndex);
                 diag_word = (diag_word & ~0xFu) | 3u; // DCS Control (0129)
                 [branch] if (previous.valid >= 0.5 && current.valid >= 0.5) {
                     eligible = true;
@@ -2497,7 +2602,7 @@ float4 synthesize_midpoint(
             CameraSample cockpit_previous = (CameraSample)0;
             float4 cockpit_current = current_fallback.color;
             [branch] if (!preserve_stationary && cockpit_code >= 0.75) {
-                cockpit_previous = sample_previous_target(pixel, Slice, ViewIndex);
+                cockpit_previous = final_previous_target(pixel, Slice, ViewIndex); // DCS Control (0141)
                 cockpit_pixel = sample_match(cockpit_previous, current_fallback) >= 0.5;
                 [branch] if (cockpit_pixel && cockpit_translated) {
                     float cockpit_spread = 0.0;
@@ -2511,9 +2616,9 @@ float4 synthesize_midpoint(
                     float2 current_end = pixel - cockpit_flow * (1.0 - t);
                     [branch] if (cockpit_masked(previous_end) && cockpit_masked(current_end)) {
                         CameraSample along_previous =
-                            sample_previous_target(previous_end, Slice, ViewIndex);
+                            final_previous_target(previous_end, Slice, ViewIndex); // DCS Control (0141)
                         CameraSample along_current =
-                            sample_current_target(current_end, Slice, ViewIndex);
+                            final_current_target(current_end, Slice, ViewIndex);
                         // The ends agree with each other and with the
                         // frames at the pixel (which agree: the cockpit is
                         // locally alike there, so a vector that stayed on it
@@ -2536,7 +2641,7 @@ float4 synthesize_midpoint(
                     synthesis_fraction()));
             } else if (preserve_stationary) {
                 output_color = saturate(lerp(
-                    sample_previous_target(pixel, Slice, ViewIndex).color,
+                    final_previous_target(pixel, Slice, ViewIndex).color, // DCS Control (0141)
                     current_fallback.color,
                     synthesis_fraction()));
             } else {
@@ -2587,9 +2692,9 @@ float4 synthesize_midpoint(
                         endpoints_valid = previous_endpoint.valid >= 0.5;
                     }
                     if (endpoints_valid) {
-                        previous_sample = sample_previous_target(
+                        previous_sample = final_previous_target( // DCS Control (0141)
                             previous_endpoint.coordinate, Slice, ViewIndex);
-                        current_sample = sample_current_target(
+                        current_sample = final_current_target(
                             current_endpoint, Slice, ViewIndex);
                     }
                 } else {
@@ -2672,9 +2777,9 @@ float4 synthesize_midpoint(
                             }
                         }
                     }
-                    previous_sample = sample_previous_target(
+                    previous_sample = final_previous_target( // DCS Control (0141)
                         pixel + residual_backward * synthesis_fraction(), Slice, ViewIndex);
-                    current_sample = sample_current_target(
+                    current_sample = final_current_target(
                         pixel - residual_backward * (1.0 - synthesis_fraction()),
                         Slice,
                         ViewIndex);
@@ -2707,7 +2812,7 @@ float4 synthesize_midpoint(
                     // moving focus edge; 0 elsewhere and without its data.
                     confidence *= 1.0 - kFocusBandDepth * cockpit_texel.y;
                     float4 stable_midpoint = lerp(
-                        sample_previous_target(pixel, Slice, ViewIndex).color,
+                        final_previous_target(pixel, Slice, ViewIndex).color, // DCS Control (0141)
                         current_fallback.color,
                         synthesis_fraction());
                     if (use_nvidia_cost) {

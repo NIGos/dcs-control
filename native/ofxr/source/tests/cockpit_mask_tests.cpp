@@ -2480,6 +2480,13 @@ void test_live_ini_section() {
     require(section.fg_quality == (xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityMaskBand) &&
             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality,
         "live ini: the quality keys' bits");
+    // DCS Control (0141): sharp_composition, a bit of the same set outside kFgQualityAll.
+    write("[ofxr]\nsharp_composition=1\ndcs_motion_cover=1\n");
+    section = same_as_readers("live ini: as the readers (sharp_composition)");
+    require(section.fg_quality == (xrfg::kFgQualitySharpComposition | xrfg::kFgQualityCover) &&
+            xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
+            (xrfg::kFgQualitySharpComposition & xrfg::kFgQualityAll) == 0U,
+        "live ini: sharp_composition's bit");
     // DCS Control (0140): the 2X/3X keys the session polls, as their readers; a
     // file that cannot be read, an empty one or one without [ofxr] gives
     // found=false, which the poll skips instead of taking 2X, adaptive off.

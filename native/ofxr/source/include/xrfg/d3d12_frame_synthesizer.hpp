@@ -404,6 +404,16 @@ inline constexpr std::uint32_t kFgQualityHudGuard = 8U;
 // (else, where the two samples differ, one frame alone).
 inline constexpr std::uint32_t kFgQualityCover = 16U;
 inline constexpr std::uint32_t kFgQualityAll = 31U;
+// DCS Control (0141): sharp composition ([ofxr] sharp_composition): with
+// foveated_layers the compositions read the two frames with a 5-tap
+// Catmull-Rom clamped to the four texels bilinear would use, instead of
+// bilinear (generated frames keep more of the real frames' fine detail).
+// The flow packs stay bilinear. Not one of kFgQualityAll (no quality shader
+// bit): its code is in the compositions' twins only, the light _cover twin
+// where there is one (else _extras), so the plain compositions are unchanged.
+// Without foveated layers it does nothing: a composed swapchain stays
+// bilinear (at 5424 px the taps cost about 0.4 ms a pair).
+inline constexpr std::uint32_t kFgQualitySharpComposition = 32U;
 
 
 // Foveated layers: the Waits a command queue already has queued, by fence.
@@ -974,7 +984,8 @@ public:
     // DCS Control (0123): what the next pair composes with, for the flight
     // log's live_settings result=5. quality= the fg_quality keys held,
     // shader_bits= the composition's quality bits they give here (0 off the
-    // NVIDIA backend).
+    // NVIDIA backend; DCS Control (0141): bit 23 sharp_composition's, where
+    // it is in effect).
     struct FgSettings {
         std::uint32_t quality{};
         std::uint32_t shader_bits{};

@@ -1934,11 +1934,12 @@ void run_dcs_motion_scene(D3D12WarpFixture& fixture, const char* name, const Dcs
     xrfg::D3D12NvidiaOpticalFlowOptions options{};
     auto counters = std::make_shared<xrfg::CockpitMaskPairCounters>();
     const auto run = [&](bool session, std::int64_t points_at, bool with_motion, const char* only,
-                         std::uint32_t fg_quality = 0U) {
+                         std::uint32_t fg_quality = 0U, bool foveated = false) {
         DcsMotionEnvironment environment(only, sky);
         xrfg::D3D12NvidiaOpticalFlowOptions session_options = options;
         session_options.dcs_motion = session;
         session_options.fg_quality = fg_quality; // DCS Control (0104)
+        session_options.foveated_layers = foveated; // DCS Control (0141)
         const auto previous = make_dcs_motion_frame(fixture, scene, width, height, views, 1000, 0, false, counters);
         const auto current =
             make_dcs_motion_frame(fixture, scene, width, height, views, 2000, points_at, with_motion, counters);
@@ -1976,6 +1977,23 @@ void run_dcs_motion_scene(D3D12WarpFixture& fixture, const char* name, const Dcs
             require(run(false, 1000, true, nullptr, inert) == flow,
                 std::string("dcs motion ") + name + ": an option that cannot act changed the flow's image");
         }
+    }
+    // DCS Control (0141): sharp_composition acts with foveated layers only: without them every composition is the
+    // same byte for byte; with them (a periphery layer's synthesizer) the frames are read sharper, and no worse.
+    {
+        constexpr std::uint32_t sharp = xrfg::kFgQualitySharpComposition;
+        require(run(true, 1000, true, nullptr, sharp) == mixed && run(false, 1000, true, nullptr, sharp) == flow,
+            std::string("dcs motion ") + name + ": sharp_composition changed a composition without foveated layers");
+        const StereoPattern soft = run(true, 1000, true, nullptr, 0U, true);
+        const StereoPattern sharpened = run(true, 1000, true, nullptr, sharp, true);
+        const auto all = [](UINT, UINT, UINT) { return true; };
+        const DepthTestError soft_error = depth_test_error(soft, truth.image, width, height, all);
+        const DepthTestError sharp_error = depth_test_error(sharpened, truth.image, width, height, all);
+        std::cout << "dcs motion " << name << ": foveated, bilinear mae " << soft_error.mae << " p99 " << soft_error.p99
+                  << "; sharp mae " << sharp_error.mae << " p99 " << sharp_error.p99 << std::endl;
+        require(sharpened != soft, std::string("dcs motion ") + name + ": sharp_composition did not act with foveated layers");
+        require(sharp_error.mae <= soft_error.mae * 1.1 + 0.05,
+            std::string("dcs motion ") + name + ": sharp_composition made the composition worse");
     }    // DCS Control (0104): XRFG_TEST_DUMP_DIR=<folder>: the first eye of the
     // truth and of each composition as PPM files, for a look.
     if (char folder[512]{}; GetEnvironmentVariableA("XRFG_TEST_DUMP_DIR", folder, sizeof(folder)) != 0) {
