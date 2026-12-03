@@ -391,6 +391,7 @@ Ofxr	ofxr	nvidia_occlusion_aware
 Ofxr	ofxr	nvidia_preset
 Ofxr	ofxr	parallel_eye_synthesis
 Ofxr	ofxr	pipelined_deep_hold
+Ofxr	ofxr	sharp_composition
 Ofxr	ofxr	smooth_cursor
 Ofxr	ofxr	triple_frame_gen
 Ofxr	ofxr	visibility_mask

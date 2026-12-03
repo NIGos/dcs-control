@@ -206,6 +206,11 @@ public sealed record VrProfile
     /// two places. Frame generation > Fine-tune, off by default; OFXR takes the key in live, the app writes it at the start (an older
     /// OFXR would not read it).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FrameGenCover { get; init; }
+    /// <summary>OFXR sharp_composition (fork patch 0141): with foveated frame generation the generated frames read the two
+    /// real frames with a clamped Catmull-Rom instead of bilinear, so they keep more of their fine detail (offline +7.5 to
+    /// +11 points, about +0.06 ms a pair). Written 1 only with <see cref="UsesFoveatedFrameGen"/>: a composed swapchain
+    /// stays bilinear. Off by default until flown; profile file only (no control). OFXR follows the key live.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FrameGenSharpComposition { get; init; }
     public GazeMode Gaze { get; init; } = GazeMode.EyeTracked;
     /// <summary>Foveated Super Resolution (Cheeky's own foveated DLSS SR), for stereo without Quad Views only. With Quad Views
     /// it would make Cheeky redo DCS's DLSS of the focus views privately instead of building DLSS 5 on it, so it is ignored

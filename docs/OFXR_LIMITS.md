@@ -174,7 +174,9 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `foveated_periphery_flow_scale` | 0080 | `100` | the reader accepts 50, 75 and 100; only 100 is written |
 
 **Written from a profile field that has no control in the app:** `pipelined_deep_hold`, `diag_vram`,
-`leader_lead_fixed` (0133, written `0`; see section 2).
+`leader_lead_fixed` (0133, written `0`; see section 2),
+`sharp_composition` (0141, written `0`; `1` only with the profile field and foveated frame generation: a clamped
+Catmull-Rom read of the frames in the compositions, followed live by OFXR; off until flown).
 
 **Not independent:** `foveated_layers`, `foveated_uncovered_fill`, `warm_private_images` and
 `lazy_runtime_reclaim_ms` all follow the one foveated switch; `cursor_follow_mouse` always equals `smooth_cursor`.

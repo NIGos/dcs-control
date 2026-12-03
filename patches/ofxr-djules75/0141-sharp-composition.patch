@@ -1,0 +1,348 @@
+Sharp composition for foveated frame generation (DCS Control, 2026-12-03). New [ofxr] key sharp_composition, default 0.
+- With foveated_layers (one synthesizer per Quad Views layer), NVIDIA backend: the compositions read the two frames
+  (bilinear_previous_source / bilinear_current_source, frame_synthesis.hlsl) with a 5-tap Catmull-Rom (the 4x4
+  kernel's corners left out, weights renormalised) clamped per channel to the four texels bilinear would read (one
+  Gather per channel, RGBA, at their shared corner): no value leaves the source's range, so no halo or ringing, and a
+  premultiplied focus layer keeps colour within alpha.
+- The flow packs (PackNvidiaFlowInput, PackFlowInput) stay bilinear: their constants are their own (UseGameMotion 0).
+- Without foveated_layers the key does nothing: a composed swapchain stays bilinear.
+- The code is compiled into the composition twins only (XRFG_FG_EXTRAS: _cover and _extras): the plain compositions
+  are byte for byte as before (the branch in them, never taken, cost the composed 3X composition 8 % on an RTX 5090).
+  A pair with the key in effect binds the light _cover twin where the composition has one (DCS's MVs), else _extras.
+- The key is a bit of fg_quality (kFgQualitySharpComposition = 32, implicit_layer::kFgQualityKeys), followed live like
+  the quality keys (0066's watcher, set_fg_quality: live_settings result=1 c bit 16, a= bit 37), outside kFgQualityAll
+  and kQualityShaderBits; its shader bit is UseGameMotion bit 23, shown in effect per synthesizer by live_settings
+  result=5 (a= bit 55).
+- Measured on the real shader (artifacts/fg-architecture-2026-12-03/sharp): 133 real triplets with DCS's MVs, quality
+  keys on: detail +8.9 / +7.9 / +6.2 points day / dusk / night, error -4.7 % / -0.4 % / +1.4 %; composition +0.13 ms
+  a pair in foveated 2X (periphery 1952 + focus 1076 px per eye), +0.33 ms in 3X.
+- Tests: the live-ini test reads the key; every DCS motion fixture checks that without foveated layers the key changes
+  no composition byte for byte, and that with them it acts and is no worse against the true middle frame.
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index ab964ef..af89967 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -404,6 +404,16 @@ inline constexpr std::uint32_t kFgQualityHudGuard = 8U;
+ // (else, where the two samples differ, one frame alone).
+ inline constexpr std::uint32_t kFgQualityCover = 16U;
+ inline constexpr std::uint32_t kFgQualityAll = 31U;
++// DCS Control (0141): sharp composition ([ofxr] sharp_composition): with
++// foveated_layers the compositions read the two frames with a 5-tap
++// Catmull-Rom clamped to the four texels bilinear would use, instead of
++// bilinear (generated frames keep more of the real frames' fine detail).
++// The flow packs stay bilinear. Not one of kFgQualityAll (no quality shader
++// bit): its code is in the compositions' twins only, the light _cover twin
++// where there is one (else _extras), so the plain compositions are unchanged.
++// Without foveated layers it does nothing: a composed swapchain stays
++// bilinear (at 5424 px the taps cost about 0.4 ms a pair).
++inline constexpr std::uint32_t kFgQualitySharpComposition = 32U;
+ 
+ 
+ // Foveated layers: the Waits a command queue already has queued, by fence.
+@@ -974,7 +984,8 @@ public:
+     // DCS Control (0123): what the next pair composes with, for the flight
+     // log's live_settings result=5. quality= the fg_quality keys held,
+     // shader_bits= the composition's quality bits they give here (0 off the
+-    // NVIDIA backend).
++    // NVIDIA backend; DCS Control (0141): bit 23 sharp_composition's, where
++    // it is in effect).
+     struct FgSettings {
+         std::uint32_t quality{};
+         std::uint32_t shader_bits{};
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 36d238c..12d071e 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -343,12 +343,13 @@ struct FgQualityKey {
+     const wchar_t* name;
+     std::uint32_t bit;
+ };
+-inline constexpr std::array<FgQualityKey, 5> kFgQualityKeys{{
++inline constexpr std::array<FgQualityKey, 6> kFgQualityKeys{{
+     {L"dcs_motion_sky_occlusion", 1U},
+     {L"nvidia_edge_choice", 2U},
+     {L"dcs_motion_mask_band", 4U},
+     {L"dcs_motion_hud_guard", 8U},
+     {L"dcs_motion_cover", 16U}, // DCS Control (0130)
++    {L"sharp_composition", 32U}, // DCS Control (0141): with foveated_layers only
+ }};
+ [[nodiscard]] std::uint32_t read_fg_quality(
+     const std::filesystem::path& module_directory) noexcept;
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 616c2a9..9b559c0 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -718,13 +718,24 @@ constexpr UINT kQualityMaskBandBit = 1U << 19U;
+ constexpr UINT kQualityHudGuardBit = 1U << 20U;
+ constexpr UINT kQualityCoverBit = 1U << 21U; // DCS Control (0130)
+ constexpr UINT kQualityShaderBits = 0x3FU << 16U;
++// DCS Control (0141): sharp_composition's bit (frame_synthesis.hlsl,
++// kSharpComposition): the compositions' frame reads (bilinear_*_source) take
++// a clamped Catmull-Rom. Its code is compiled into the twins only (the plain
++// compositions stay byte for byte as before: the branch alone, never taken,
++// cost the composed 3X composition 8 %), so a pair with it binds a twin: the
++// light _cover one where the composition has one, else _extras. Set in every
++// composition (apply_quality), never in a pack (their constants are their
++// own, use_game_motion 0).
++constexpr UINT kSharpCompositionBit = 1U << 23U;
+ // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
+-static_assert(implicit_layer::kFgQualityKeys.size() == 5U &&
++static_assert(implicit_layer::kFgQualityKeys.size() == 6U &&
+     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
+     implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
+     implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
+     implicit_layer::kFgQualityKeys[3].bit == kFgQualityHudGuard &&
+     implicit_layer::kFgQualityKeys[4].bit == kFgQualityCover &&
++    implicit_layer::kFgQualityKeys[5].bit == kFgQualitySharpComposition && // DCS Control (0141)
++    (kFgQualitySharpComposition & kFgQualityAll) == 0U &&
+     (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard | kFgQualityCover) ==
+         kFgQualityAll);
+ // The sky's MVs (the camera's motion at infinity, R70 T2) instead of its flow
+@@ -2250,7 +2261,17 @@ struct D3D12FrameSynthesizer::Impl {
+     // DCS Control (0104): the quality bits next to the MVs' (apply_dcs_motion
+     // leaves the field as it was without MVs, or writes bits 0-8 alone).
+     void apply_quality(SynthesisParameters& parameters) const noexcept {
+-        parameters.use_game_motion = (parameters.use_game_motion & ~kQualityShaderBits) | quality_bits();
++        parameters.use_game_motion = (parameters.use_game_motion & ~(kQualityShaderBits | kSharpCompositionBit)) |
++            quality_bits() | sharp_composition_bit();
++    }
++    // DCS Control (0141): sharp_composition's shader bit for this synthesizer:
++    // the key, NVIDIA backend, foveated layers (a composed swapchain stays
++    // bilinear). Read per pair, as quality_bits.
++    [[nodiscard]] UINT sharp_composition_bit() const noexcept {
++        return backend == D3D12OpticalFlowBackend::nvidia && nvidia_options.foveated_layers &&
++                (nvidia_options.fg_quality & kFgQualitySharpComposition) != 0U
++            ? kSharpCompositionBit
++            : 0U;
+     }
+     // The target-view mask the pair being recorded binds (t10).
+     [[nodiscard]] ID3D12Resource* bound_cockpit_mask_target() const noexcept {
+@@ -2308,13 +2329,15 @@ struct D3D12FrameSynthesizer::Impl {
+     [[nodiscard]] bool pair_extras() const noexcept {
+         // DCS Control (0129): or a pair the diagnosis dump records (its code
+         // is in the twins only; with no quality bit they compose as the plain).
+-        return quality_bits() != 0U || fg_diag_pair;
++        // DCS Control (0141): or sharp_composition in effect (its code too).
++        return quality_bits() != 0U || sharp_composition_bit() != 0U || fg_diag_pair;
+     }
+     // DCS Control (0130): the pair's only quality key is dcs_motion_cover (and no diagnosis records): its _cover twin
+     // (where the composition has one; the plain composition where it has no cover code).
+     [[nodiscard]] bool pair_cover_only() const noexcept {
+         const UINT bits = quality_bits();
+-        return !fg_diag_pair && (bits & kQualityCoverBit) != 0U &&
++        // DCS Control (0141): sharp_composition alone takes the light twin too.
++        return !fg_diag_pair && ((bits & kQualityCoverBit) != 0U || (bits == 0U && sharp_composition_bit() != 0U)) &&
+             (bits & kQualityShaderBits & ~(kQualityCoverBit | kQualityLinearInputBit)) == 0U;
+     }
+     // DCS Control (0125): with DCS's motion vectors (NVIDIA), the twins are
+@@ -2426,12 +2449,18 @@ struct D3D12FrameSynthesizer::Impl {
+         }
+     }
+     // DCS Control (0130): `cover`: the _cover twin instead (the plain composition where there is none).
+-    [[nodiscard]] ID3D12PipelineState* extras_twin(ID3D12PipelineState* pipeline, bool cover = false) noexcept {
++    // DCS Control (0141): `extras_without_cover`: where there is no _cover twin, the _extras one (sharp_composition's
++    // code is in both) instead of the plain composition.
++    [[nodiscard]] ID3D12PipelineState* extras_twin(
++        ID3D12PipelineState* pipeline, bool cover = false, bool extras_without_cover = false) noexcept {
+         if (pipeline == nullptr) return nullptr;
+         for (std::size_t index = 0; index < extras_twins.size(); ++index) {
+             ExtrasTwin& twin = extras_twins[index];
+             if (twin.plain.Get() != pipeline) continue;
+-            if (cover && !twin.has_cover) return pipeline;
++            if (cover && !twin.has_cover) {
++                if (!extras_without_cover) return pipeline;
++                cover = false;
++            }
+             ComPtr<ID3D12PipelineState>& made = cover ? twin.cover_pipeline : twin.pipeline;
+             bool& failed = cover ? twin.cover_failed : twin.failed;
+             const D3D12_GRAPHICS_PIPELINE_STATE_DESC& description = cover ? twin.cover_description : twin.description;
+@@ -2485,7 +2514,8 @@ struct D3D12FrameSynthesizer::Impl {
+         // pipeline made here). Until a twin is there the pair composes with
+         // the plain pipeline.
+         start_extras_build_once();
+-        ID3D12PipelineState* const twin = extras_twin(pipeline, pair_cover_only()); // DCS Control (0130)
++        ID3D12PipelineState* const twin = extras_twin(pipeline, pair_cover_only(), // DCS Control (0130)
++            sharp_composition_bit() != 0U); // DCS Control (0141)
+         if (twin != pipeline) ++extras_binds;
+         if (twin != pipeline && fg_diag_pair) fg_diag_twin = true; // DCS Control (0129)
+         return twin;
+@@ -8730,7 +8760,7 @@ struct D3D12FrameSynthesizer::Impl {
+         // DCS Control (0125): with every key off none is made: the first pair
+         // a key is turned on for starts their background build (with_extras),
+         // so it never waits for them on the frame thread.
+-        if (quality_bits() != 0U) {
++        if (quality_bits() != 0U || sharp_composition_bit() != 0U) { // DCS Control (0141): or sharp_composition
+             make_extras_twins();
+         }
+         step_done(1);
+@@ -12160,7 +12190,7 @@ void D3D12FrameSynthesizer::set_fg_quality(std::uint32_t fg_quality) noexcept {
+         if (impl_ != nullptr) {
+             impl_->nvidia_options.fg_quality = fg_quality;
+             // DCS Control (0125): a key turned on starts the _extras build in the background.
+-            if (impl_->quality_bits() != 0U) impl_->start_extras_build_once();
++            if (impl_->quality_bits() != 0U || impl_->sharp_composition_bit() != 0U) impl_->start_extras_build_once(); // 0141
+         }
+     } catch (...) {
+     }
+@@ -12172,7 +12202,7 @@ D3D12FrameSynthesizer::FgSettings D3D12FrameSynthesizer::fg_settings() const noe
+         std::scoped_lock lock(mutex_);
+         if (impl_ != nullptr) {
+             settings.quality = impl_->nvidia_options.fg_quality;
+-            settings.shader_bits = impl_->quality_bits();
++            settings.shader_bits = impl_->quality_bits() | impl_->sharp_composition_bit(); // 0141: bit 23
+             settings.extras_building = impl_->extras_build != nullptr && // DCS Control (0125)
+                 !impl_->extras_build->done.load(std::memory_order_acquire);
+             settings.extras_build_us = impl_->extras_build_microseconds;
+diff --git a/src/d3d12/frame_synthesis.hlsl b/src/d3d12/frame_synthesis.hlsl
+index e4ac888..ecdab53 100644
+--- a/src/d3d12/frame_synthesis.hlsl
++++ b/src/d3d12/frame_synthesis.hlsl
+@@ -447,16 +447,88 @@ MappedCoordinate map_source_to_target(
+     return output;
+ }
+ 
++// DCS Control (0141): [ofxr] sharp_composition (foveated layers only; the
++// synthesizer's kSharpCompositionBit, UseGameMotion bit 23, set in the
++// compositions' constants and never in a pack's): the frames are read with a
++// Catmull-Rom instead of bilinear, so a vector that lands between pixels
++// keeps the real frames' fine detail (offline, 133 real triplets: detail
++// +6 to +9 points with the quality keys, error -5 % day, -1 % dusk, +1.4 %
++// night; numpy model of check 3: +7.5 to +11). Five
++// bilinear taps (the 4x4 kernel's corners left out, the weights
++// renormalised: about the nine taps' sharpness), then every channel clamped
++// to the four texels bilinear would have read (one Gather per channel at
++// their shared corner), so no value leaves the source's own range: no halo,
++// no ringing, and a premultiplied focus layer keeps colour within alpha.
++// Compiled into the twins only (XRFG_FG_EXTRAS: _extras and _cover): the plain
++// compositions are the same bytes as before (the branch alone, never taken,
++// cost the composed 3X composition about 8 %).
++static const uint kSharpComposition = 1u << 23;
++
++float4 catmull_rom_sample(Texture2DArray<float4> image, float2 bounded, float2 size, uint slice) {
++    float2 position = bounded + 0.5;
++    float2 center = floor(position - 0.5) + 0.5;
++    float2 f = position - center;
++    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
++    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
++    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
++    float2 w3 = f * f * (-0.5 + 0.5 * f);
++    float2 w12 = w1 + w2;
++    float2 o12 = w2 / max(w12, 1.0e-6);
++    float2 t0 = (center - 1.0) / size;
++    float2 t3 = (center + 2.0) / size;
++    float2 t12 = (center + o12) / size;
++    float s = float(slice);
++    float wc = w12.x * w12.y, wl = w0.x * w12.y, wr = w3.x * w12.y, wt = w12.x * w0.y, wb = w12.x * w3.y;
++    float4 r = image.SampleLevel(LinearClamp, float3(t12.x, t12.y, s), 0.0) * wc;
++    r += image.SampleLevel(LinearClamp, float3(t0.x, t12.y, s), 0.0) * wl;
++    r += image.SampleLevel(LinearClamp, float3(t3.x, t12.y, s), 0.0) * wr;
++    r += image.SampleLevel(LinearClamp, float3(t12.x, t0.y, s), 0.0) * wt;
++    r += image.SampleLevel(LinearClamp, float3(t12.x, t3.y, s), 0.0) * wb;
++    r /= wc + wl + wr + wt + wb;
++    // The four texels around `bounded` (floor and floor + 1 on each axis):
++    // Gather at their shared corner, (floor(bounded) + 1) / size.
++    float3 corner = float3((floor(bounded) + 1.0) / size, s);
++    float4 red = image.GatherRed(LinearClamp, corner);
++    float4 green = image.GatherGreen(LinearClamp, corner);
++    float4 blue = image.GatherBlue(LinearClamp, corner);
++    float4 alpha = image.GatherAlpha(LinearClamp, corner);
++    float4 lo = float4(min(min(red.x, red.y), min(red.z, red.w)), min(min(green.x, green.y), min(green.z, green.w)),
++        min(min(blue.x, blue.y), min(blue.z, blue.w)), min(min(alpha.x, alpha.y), min(alpha.z, alpha.w)));
++    float4 hi = float4(max(max(red.x, red.y), max(red.z, red.w)), max(max(green.x, green.y), max(green.z, green.w)),
++        max(max(blue.x, blue.y), max(blue.z, blue.w)), max(max(alpha.x, alpha.y), max(alpha.z, alpha.w)));
++    return clamp(r, lo, hi);
++}
++
+ float4 bilinear_previous_source(float2 coordinate, uint slice) {
+     float2 size = float2(float(Width), float(Height));
+     float2 bounded = clamp(coordinate, float2(0.0, 0.0), size - 1.0);
++#if XRFG_FG_EXTRAS // DCS Control (0141): in the twins only
++    float4 value;
++    [branch] if ((UseGameMotion & kSharpComposition) != 0u) {
++        value = catmull_rom_sample(PreviousFrame, bounded, size, slice);
++    } else {
++        value = PreviousFrame.SampleLevel(LinearClamp, float3((bounded + 0.5) / size, float(slice)), 0.0);
++    }
++    return value;
++#else
+     return PreviousFrame.SampleLevel(LinearClamp, float3((bounded + 0.5) / size, float(slice)), 0.0);
++#endif
+ }
+ 
+ float4 bilinear_current_source(float2 coordinate, uint slice) {
+     float2 size = float2(float(Width), float(Height));
+     float2 bounded = clamp(coordinate, float2(0.0, 0.0), size - 1.0);
++#if XRFG_FG_EXTRAS // DCS Control (0141): in the twins only
++    float4 value;
++    [branch] if ((UseGameMotion & kSharpComposition) != 0u) {
++        value = catmull_rom_sample(CurrentFrame, bounded, size, slice);
++    } else {
++        value = CurrentFrame.SampleLevel(LinearClamp, float3((bounded + 0.5) / size, float(slice)), 0.0);
++    }
++    return value;
++#else
+     return CurrentFrame.SampleLevel(LinearClamp, float3((bounded + 0.5) / size, float(slice)), 0.0);
++#endif
+ }
+ 
+ // The ratio the flow input was packed at, relative to the source image.
+diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
+index 62bf0d8..9b1c9e9 100644
+--- a/tests/cockpit_mask_tests.cpp
++++ b/tests/cockpit_mask_tests.cpp
+@@ -2480,6 +2480,13 @@ void test_live_ini_section() {
+     require(section.fg_quality == (xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityMaskBand) &&
+             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality,
+         "live ini: the quality keys' bits");
++    // DCS Control (0141): sharp_composition, a bit of the same set outside kFgQualityAll.
++    write("[ofxr]\nsharp_composition=1\ndcs_motion_cover=1\n");
++    section = same_as_readers("live ini: as the readers (sharp_composition)");
++    require(section.fg_quality == (xrfg::kFgQualitySharpComposition | xrfg::kFgQualityCover) &&
++            xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
++            (xrfg::kFgQualitySharpComposition & xrfg::kFgQualityAll) == 0U,
++        "live ini: sharp_composition's bit");
+     // DCS Control (0140): the 2X/3X keys the session polls, as their readers; a
+     // file that cannot be read, an empty one or one without [ofxr] gives
+     // found=false, which the poll skips instead of taking 2X, adaptive off.
+diff --git a/tests/nvidia_fast_patterns.inc b/tests/nvidia_fast_patterns.inc
+index f4f9002..0712d9b 100644
+--- a/tests/nvidia_fast_patterns.inc
++++ b/tests/nvidia_fast_patterns.inc
+@@ -1934,11 +1934,12 @@ void run_dcs_motion_scene(D3D12WarpFixture& fixture, const char* name, const Dcs
+     xrfg::D3D12NvidiaOpticalFlowOptions options{};
+     auto counters = std::make_shared<xrfg::CockpitMaskPairCounters>();
+     const auto run = [&](bool session, std::int64_t points_at, bool with_motion, const char* only,
+-                         std::uint32_t fg_quality = 0U) {
++                         std::uint32_t fg_quality = 0U, bool foveated = false) {
+         DcsMotionEnvironment environment(only, sky);
+         xrfg::D3D12NvidiaOpticalFlowOptions session_options = options;
+         session_options.dcs_motion = session;
+         session_options.fg_quality = fg_quality; // DCS Control (0104)
++        session_options.foveated_layers = foveated; // DCS Control (0141)
+         const auto previous = make_dcs_motion_frame(fixture, scene, width, height, views, 1000, 0, false, counters);
+         const auto current =
+             make_dcs_motion_frame(fixture, scene, width, height, views, 2000, points_at, with_motion, counters);
+@@ -1976,6 +1977,23 @@ void run_dcs_motion_scene(D3D12WarpFixture& fixture, const char* name, const Dcs
+             require(run(false, 1000, true, nullptr, inert) == flow,
+                 std::string("dcs motion ") + name + ": an option that cannot act changed the flow's image");
+         }
++    }
++    // DCS Control (0141): sharp_composition acts with foveated layers only: without them every composition is the
++    // same byte for byte; with them (a periphery layer's synthesizer) the frames are read sharper, and no worse.
++    {
++        constexpr std::uint32_t sharp = xrfg::kFgQualitySharpComposition;
++        require(run(true, 1000, true, nullptr, sharp) == mixed && run(false, 1000, true, nullptr, sharp) == flow,
++            std::string("dcs motion ") + name + ": sharp_composition changed a composition without foveated layers");
++        const StereoPattern soft = run(true, 1000, true, nullptr, 0U, true);
++        const StereoPattern sharpened = run(true, 1000, true, nullptr, sharp, true);
++        const auto all = [](UINT, UINT, UINT) { return true; };
++        const DepthTestError soft_error = depth_test_error(soft, truth.image, width, height, all);
++        const DepthTestError sharp_error = depth_test_error(sharpened, truth.image, width, height, all);
++        std::cout << "dcs motion " << name << ": foveated, bilinear mae " << soft_error.mae << " p99 " << soft_error.p99
++                  << "; sharp mae " << sharp_error.mae << " p99 " << sharp_error.p99 << std::endl;
++        require(sharpened != soft, std::string("dcs motion ") + name + ": sharp_composition did not act with foveated layers");
++        require(sharp_error.mae <= soft_error.mae * 1.1 + 0.05,
++            std::string("dcs motion ") + name + ": sharp_composition made the composition worse");
+     }    // DCS Control (0104): XRFG_TEST_DUMP_DIR=<folder>: the first eye of the
+     // truth and of each composition as PPM files, for a look.
+     if (char folder[512]{}; GetEnvironmentVariableA("XRFG_TEST_DUMP_DIR", folder, sizeof(folder)) != 0) {
