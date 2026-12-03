@@ -1789,6 +1789,15 @@ inline int RecycledFilter(unsigned long code, const Job& j) {
 // (kBuildRecycled), DCS draws the pass stock. Steady state: DCS's objects are
 // heap allocations (16-aligned), so this never fires there.
 std::atomic<uint64_t> g_implausible{0};  // items whose pointers were not plausible (their jobs dropped)
+
+// Cockpit items (normal_cockpit* candidates in cockpit jobs) that made their DX11Shader DCS's ("unclean"), by
+// cause, and the cockpit items left residual because their shader was unclean (live 2026-12-03: 0 % of the cockpit
+// executions drawn from lists, ~80 % of their items "inherits an FX variable, or one not analysed yet").
+enum CkUnclean : int { kCkNoReads = 0, kCkReadsRejected, kCkInherit, kCkPage, kCkMixed, kCkPassOrTransp, kCkUncleanN };
+std::atomic<uint64_t> g_ckUnclean[kCkUncleanN] = {};
+std::atomic<uint64_t> g_ckItems{0}, g_ckResidualUnclean{0};
+std::atomic<const char*> g_ckReadsWhy{nullptr};  // the last rejected cockpit read set's reason (static strings)
+std::atomic<int> g_ckInheritRec{-1};             // one parameter record a cockpit item inherited (-1: none)
 inline void Implausible(Job& j, Pre& p) {
   g_implausible.fetch_add(1, std::memory_order_relaxed);
   j.recycled.store(1, std::memory_order_relaxed);
@@ -1842,7 +1851,14 @@ void PreOne(Job& j, int t, size_t i) {
       if (*reinterpret_cast<void* const*>(en + k * 0x18 + 8)) set[h >> 6] |= 1ull << (h & 63);
     }
     for (uint32_t w = 0; w < kRecWords; ++w)
-      if (rd->mask[w] & ~set[w]) p.inherit = 1;
+      if (rd->mask[w] & ~set[w]) {
+        p.inherit = 1;
+        if (ck) {  // diagnostics: one inherited record of a cockpit item (its parameter record index)
+          unsigned long b = 0;
+          _BitScanForward64(&b, rd->mask[w] & ~set[w]);
+          g_ckInheritRec.store(static_cast<int>(w * 64 + b), std::memory_order_relaxed);
+        }
+      }
   }
   const GbKey* key = PmKey(pm, ck);
   if (!key || key->state.load(std::memory_order_acquire) <= 0 || !rd || rd->state <= 0 || p.inherit || !p.pageOk)
@@ -2043,8 +2059,10 @@ int CommitBuild(Job& j) {
     it.shader = m->shaderIdx;
     m->last = static_cast<int32_t>(i);
     ShaderRec* sh = m->shaderIdx != ~0u ? &j.shaders[m->shaderIdx] : nullptr;
+    if (ck) g_ckItems.fetch_add(1, std::memory_order_relaxed);
     if (!p.pass1 || m->transparent) {
       m->excluded = true;  // another route writes other material bytes
+      if (sh && ck && !sh->unclean) g_ckUnclean[kCkPassOrTransp].fetch_add(1, std::memory_order_relaxed);
       if (sh) sh->unclean = 1;
       it.reason = static_cast<uint8_t>(!p.pass1 ? kRPass : kRTransparent);
       continue;
@@ -2056,6 +2074,7 @@ int CommitBuild(Job& j) {
     }
     if (j.cockpit && m->ck != ck) {  // one material, two techniques in this vector: DCS draws it
       m->excluded = m->mixed = true;
+      if (sh && !sh->unclean) g_ckUnclean[kCkMixed].fetch_add(1, std::memory_order_relaxed);
       if (sh) sh->unclean = 1;
       it.reason = kRCockpitMix;
       continue;
@@ -2076,11 +2095,27 @@ int CommitBuild(Job& j) {
         p.pm && p.pm->shader == m->shader && PmTech(p.pm, ck) == m->tech ? PmReads(p.pm, ck) : nullptr;
     if (!rd) {
       WantReads(j, m->shader, m->tech);
+      if (ck) g_ckUnclean[kCkNoReads].fetch_add(1, std::memory_order_relaxed);
       sh->unclean = 1;
       continue;
     }
+    if (ck) {  // the first cause only (as the shader turns unclean)
+      if (rd->state <= 0) {
+        g_ckUnclean[kCkReadsRejected].fetch_add(1, std::memory_order_relaxed);
+        if (rd->why) g_ckReadsWhy.store(rd->why, std::memory_order_relaxed);
+      } else if (p.inherit) {
+        g_ckUnclean[kCkInherit].fetch_add(1, std::memory_order_relaxed);
+      } else if (!p.pageOk) {
+        g_ckUnclean[kCkPage].fetch_add(1, std::memory_order_relaxed);
+      }
+    }
     if (rd->state <= 0 || p.inherit || !p.pageOk) sh->unclean = 1;
   }
+  if (j.cockpit)
+    for (size_t i = 0; i < j.n; ++i)
+      if (j.items[i].reason == kRecorded && j.pre[i].kind == kPreModel && j.pre[i].cockpit &&
+          j.items[i].shader != ~0u && j.shaders[j.items[i].shader].unclean)
+        g_ckResidualUnclean.fetch_add(1, std::memory_order_relaxed);
   uint32_t candSeen = 0;
   for (size_t i = 0; i < j.n; ++i) {
     Item& it = j.items[i];
@@ -6335,6 +6370,18 @@ void LogSummary(const char* label, double frames) {
         !g_cockpit.load() ? " ([Model] GBufferRecorderCockpit=0)"
                           : g_poolSlots <= kScopeSlots ? " (no cockpit slots: collection descriptors not as analysed)"
                                                        : "");
+  }
+  if (const uint64_t ckItems = g_ckItems.exchange(0)) {
+    uint64_t w[kCkUncleanN];
+    for (int k = 0; k < kCkUncleanN; ++k) w[k] = g_ckUnclean[k].exchange(0);
+    const char* rwhy = g_ckReadsWhy.load(std::memory_order_relaxed);
+    Log("  gbuffer recorder %s cockpit items: %.0f/frame, %.0f/frame residual for their shader; shaders made DCS's by "
+        "(per frame) read set not built yet %.1f, read set rejected %.1f%s%s%s, a texture the pass reads inherited "
+        "(not set on the item) %.1f (e.g. parameter record %d), sbPositions page missing %.1f, material in and out "
+        "of the cockpit %.1f, other pass or transparent %.1f",
+        label, ckItems / f, g_ckResidualUnclean.exchange(0) / f, w[kCkNoReads] / f, w[kCkReadsRejected] / f,
+        rwhy ? " (" : "", rwhy ? rwhy : "", rwhy ? ")" : "", w[kCkInherit] / f, g_ckInheritRec.load(), w[kCkPage] / f,
+        w[kCkMixed] / f, w[kCkPassOrTransp] / f);
   }
   const uint64_t stock = passes > exec + partial + late ? passes - exec - partial - late : 0;
   Log("  gbuffer recorder %s: %.0f frames, %d executions recorded (helpers %u)%s; fully executed %llu of %llu "
