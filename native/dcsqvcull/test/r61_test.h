@@ -1,7 +1,8 @@
 // GitHub NIGos/dcs-control#61: crash at mission load with DLSS improvements on a monitor, ReShade 6.8 as DCS\bin\dxgi.dll.
 // Checks: the wrapper found by its module (a D3D runtime name outside the system directory, ReShade's exports) and by
 // DCS's context (r146test's fake proxy: a table in another image), the DLSS masks refused under it ([D3D]
-// ProxyGuard=1) and not with ProxyGuard=0, fixation depth's ForeignTableHooks counting the wrapper's table, the hook
+// ProxyGuard=1) and not with ProxyGuard=0, a wrapped context refusing only the masks' draw arm (ForeignTableHooks
+// unchanged: the other in-pass features keep the wrapper's table), the hook
 // cycle guard (a foreign hook that forwards back into ours: broken at the depth limit, nesting below it forwarded),
 // and the DLSS CreateFeature flags read / written under SEH.
 #pragma once
@@ -139,7 +140,7 @@ void Run() {
     d3dproxy::ResetForTest();
   }
 
-  // ---- ForeignTableHooks counts the wrapper's table ----
+  // ---- a wrapped context: only the masks' draw arm refused, ForeignTableHooks unchanged ----
   {
     ID3D11DeviceContext1* real = nullptr;
     ic->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&real));
@@ -149,24 +150,32 @@ void Run() {
     d3dproxy::g_testNoPayloadSkip = true;  // the fake wrapper's code is in this image
     d3dproxy::ResetForTest();
     g_cfg.proxyGuard = true;
+    const bool refusedWas = fixdepth::g_masksRefused.load();
+    fixdepth::g_masksRefused = false;
     fixdepth::NoteContextTable(ic);
     const bool base = fixdepth::ForeignTableHooks();
-    Check(built && !fixdepth::g_ctxWrapped.load(), "#61: d3d11's own context is not a wrapper's table");
+    Check(built && !fixdepth::g_ctxWrapped.load() && !fixdepth::MaskHooksRefused(),
+          "#61: d3d11's own context is not a wrapper's table; the masks may arm");
     fixdepth::NoteContextTable(proxy);
-    Check(built && fixdepth::g_ctxWrapped.load() && fixdepth::ForeignTableHooks(),
-          "#61: a wrapper's table counts as foreign ([D3D] ProxyGuard=1): no upload or draw hooks in it");
+    Check(built && fixdepth::g_ctxWrapped.load() && fixdepth::MaskHooksRefused(),
+          "#61: a wrapped context ([D3D] ProxyGuard=1): the masks' draw arm is refused");
+    Check(fixdepth::ForeignTableHooks() == base,
+          "#61: a wrapped context leaves ForeignTableHooks as it was (dual camera, colour modes, far depth keep the "
+          "wrapper's table)");
     {
       std::lock_guard<std::mutex> lock(d3dproxy::g_lineMutex);
       Check(d3dproxy::g_line.find("found by fixation depth") != std::string::npos &&
-                d3dproxy::g_line.find("counts as foreign") != std::string::npos,
+                d3dproxy::g_line.find("DLSS masks are not drawn") != std::string::npos,
             "#61: one 'd3d proxy:' line says fixation depth found it and what it does");
     }
     g_cfg.proxyGuard = false;
-    Check(fixdepth::ForeignTableHooks() == base, "#61: [D3D] ProxyGuard=0: the wrapper's table is hooked as before");
+    Check(fixdepth::ForeignTableHooks() == base && !fixdepth::MaskHooksRefused(),
+          "#61: [D3D] ProxyGuard=0: the masks hook the wrapper's table as before");
     g_cfg.proxyGuard = true;
     fixdepth::NoteContextTable(ic);
-    Check(fixdepth::ForeignTableHooks() == base, "#61: back on d3d11's context: as before");
+    Check(fixdepth::ForeignTableHooks() == base && !fixdepth::MaskHooksRefused(), "#61: back on d3d11's context: as before");
     fixdepth::g_ctxWrapped = false;
+    fixdepth::g_masksRefused = refusedWas;
     d3dproxy::g_testNoPayloadSkip = false;
     d3dproxy::ResetForTest();
     if (real) real->Release();

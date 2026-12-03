@@ -1785,26 +1785,27 @@ void ckipd::RawUpload(ID3D11Resource* r, const D3D11_BOX* box, const void* src, 
 // meter (d3dstate.h: draws, OM). Two such re-arms on one slot adopt each
 // other's hook as the original: an endless call cycle (stack overflow). While
 // one of them holds the table, the upload and draw hooks stay out.
-// #61 (GitHub NIGos/dcs-control#61): the table of a D3D wrapper (ReShade, any proxy: d3d_proxy.h) counts as foreign
-// too. Its entries forward into code this payload never tested its re-arms against, and a wrapper may re-enter the
-// context it wraps; with [D3D] ProxyGuard=1 (default) the upload and draw hooks stay out of it (the DLSS masks,
-// cockpit ipd's uploads, the colour pass's tone-map draw arm). ProxyGuard=0 hooks the wrapper's table as before.
-// g_ctxWrapped: fixation depth's context (EnsureDevice) classified as a wrapper.
-std::atomic<bool> g_ctxWrapped{false};
-inline bool WrappedTableForeign() {
-  return g_ctxWrapped.load(std::memory_order_relaxed) && d3dproxy::GuardOn();
-}
+// A hook cycle broken by CycleGuard (#61) also keeps the upload and draw hooks out for the rest of the session.
 bool ForeignTableHooks() {
   return gpt::g_opsHooked.load(std::memory_order_relaxed) || d3ds::g_vtblCount.load(std::memory_order_relaxed) > 0 ||
-         WrappedTableForeign() || g_cycleLatched.load(std::memory_order_relaxed);
+         g_cycleLatched.load(std::memory_order_relaxed);
+}
+// #61 (GitHub NIGos/dcs-control#61): DCS's context behind a D3D wrapper (ReShade, any proxy: d3d_proxy.h). Only the
+// DLSS masks' draw arm stays out of the wrapper's table ([D3D] ProxyGuard=1; MaskHooksRefused): they were never tested
+// there and are the suspect of #61. The other in-pass features (cockpit ipd, the colour pass's tone-map draw, far
+// depth's uploads) keep hooking the wrapper's table as before (VR users run them under ReShade, e.g. #50).
+// g_ctxWrapped: fixation depth's context (EnsureDevice) classified as a wrapper.
+std::atomic<bool> g_ctxWrapped{false};
+inline bool WrappedTableForMasks() {
+  return g_ctxWrapped.load(std::memory_order_relaxed) && d3dproxy::GuardOn();
 }
 // EnsureDevice: DCS's immediate context (the one every arm patches). Logged once per session (d3d_proxy.h Report).
 void NoteContextTable(ID3D11DeviceContext* c) {
   const d3dproxy::Verdict v = d3dproxy::Classify(c);
   g_ctxWrapped = v.kind == d3dproxy::kProxy;
   d3dproxy::Report(v, c, "context", "fixation depth",
-                   d3dproxy::GuardOn() ? "its table counts as foreign: no upload or draw hooks of fixation depth in it "
-                                         "([D3D] ProxyGuard=1)"
+                   d3dproxy::GuardOn() ? "the DLSS masks are not drawn in it ([D3D] ProxyGuard=1); the other "
+                                         "fixation depth hooks follow the wrapper's table"
                                        : "fixation depth hooks the wrapper's table ([D3D] ProxyGuard=0)");
 }
 
@@ -5256,6 +5257,8 @@ bool g_mkPass = false;     // a transparent pass of an HMD view is open with the
 // #61: the masks refused under a D3D wrapper (Tick, config thread; read by MaskBoundary on the render thread).
 std::atomic<bool> g_masksRefused{false};
 bool g_masksRefusedLogged = false;  // config thread
+// The masks' draw arm refused: a wrapper found by Tick (module or object) or fixation depth's own context wrapped.
+inline bool MaskHooksRefused() { return g_masksRefused.load(std::memory_order_relaxed) || WrappedTableForMasks(); }
 bool g_cycleLogged = false;         // config thread (Tick: the hook-cycle line)
 bool g_mkArmOwn = false;
 int g_mkView = -1;
@@ -5439,7 +5442,7 @@ void MaskBoundary(void* pass, bool begin, int k) {
   }
   const int v = s.hmdOrd;
   if (v < 0 || v > 3 || !s.ctx || g_mkBroken || !::dmask::g_masksOn.load(std::memory_order_relaxed)) return;
-  if (g_masksRefused.load(std::memory_order_relaxed) || WrappedTableForeign()) return;  // #61: a D3D wrapper
+  if (MaskHooksRefused()) return;  // #61: a D3D wrapper
   if (g_mkFrame[v] != s.frame) {  // the view's first transparent pass of this frame: its mask starts empty
     g_mkFrame[v] = s.frame;
     if (g_pmMask.rtv[v] && ::dmask::PartMasksOn())  // a part turned off is not cleared (released at a boundary)
