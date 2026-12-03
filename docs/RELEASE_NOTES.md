@@ -8,6 +8,7 @@
 
 ## Changed
 
+- **Foveated frame generation** gives back about 117 MB of video memory during a mission load once it has gone unused for 60 s, instead of only after the load. Same image, same timings.
 - **DLSS auto exposure** is off by default again when you turn DLSS improvements on: it made thin lines flicker more in the periphery. A profile that already has it on keeps it on.
 
 # 0.7.4 preview

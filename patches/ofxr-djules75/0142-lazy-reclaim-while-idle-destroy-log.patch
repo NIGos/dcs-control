@@ -1,0 +1,192 @@
+VRAM review 2026-12-03, OFXR (DCS Control). Lazy runtime swapchains given back on time; two log records. No new ini key.
+1. reclaim_lazy_runtimes ran only at the top of the application's xrEndFrame. DCS makes no frame while it loads (10-344 s
+   in the pilot's four flights), so the runtime swapchains of the lazy ones (about 117 MB in foveated) whose time fell
+   inside a load were held to its end: 81-403 s against 60, and given back at the load's first frame in any case
+   (every such d3d11_bridge result=10 lands in the millisecond of a scene_change). With lazy swapchains the presenter's
+   wait for a frame now wakes once a second and, while the application is idle (cadence_application_idle_now, not inside
+   xrEndFrame), runs the same reclaim; the runtime call goes through the runtime-entry gate there. Same conditions (time,
+   pins, frames the presenter holds, copies complete), so the same swapchains are made again: only the moment of the
+   give-back moves, from the load's first frame into the load. Without lazy swapchains the wait is unchanged.
+   Not covered by the fork's call chain: its only lazy sessions (d3d11-bridge-fallback, triple-frame-gen-inline) present
+   inline, without the presenter thread, so they keep the old timing (d3d11-bridge-fallback still gives back at the
+   first frame after its 1.1 s pause). Checked on the rig instead (presenter tid on result=10 during a load).
+2. d3d11_bridge result=15: a lazy swapchain past its time that is kept (b: 1 a frame the presenter holds names it, 2 a
+   submission pins it, 4 its copies have not completed; c ms unused), once per 10 s per swapchain.
+3. swapchain_create result=3: the application destroys a swapchain (a its handle, b width/height, c array size << 32 |
+   lazy), to tell whether the menu's swapchains outlive it.
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -3280,6 +3280,9 @@
+         // given back under one.
+         std::uint32_t pins{};
+         std::uint32_t creations{};
++        // DCS Control (0142): when reclaim_lazy_runtimes last logged why it
++        // kept this runtime swapchain past its time (d3d11_bridge result=15).
++        std::chrono::steady_clock::time_point reclaim_skip_logged{};
+     } lazy;
+     std::mutex lazy_mutex;
+ };
+@@ -8424,6 +8427,19 @@
+     if (!state || state->session->dispatch->destroy_swapchain == nullptr) {
+         return XR_ERROR_HANDLE_INVALID;
+     }
++    // DCS Control (0142): swapchain_create result=3, the application
++    // destroys a swapchain: a the handle it was given (d3d11_bridge result=8's
++    // a for a lazy one, swapchain_create's a otherwise), b the width and
++    // height (as result=1), c the array size in the high half and 1 for a
++    // lazy swapchain. Tells whether the menu's swapchains outlive it.
++    xrfg::bridge_flight_logger().event(
++        xrfg::BridgeFlightOperation::swapchain_create,
++        3,
++        handle_value(swapchain),
++        (static_cast<std::uint64_t>(state->create_info.width) << 32) |
++            state->create_info.height,
++        (static_cast<std::uint64_t>(state->create_info.arraySize) << 32) |
++            (state->lazy.active ? 1U : 0U));
+ 
+     PresenterResourceLifetimeGuard presenter_guard(state->session);
+     const bool active_color_reconfiguration =
+@@ -11589,6 +11605,11 @@
+     }
+ }
+ 
++// DCS Control (0142): defined below; the presenter's idle wait calls it too.
++void reclaim_lazy_runtimes(
++    const std::shared_ptr<SessionState>& state,
++    bool idle_application = false) noexcept;
++
+ void continuous_presenter_main(
+     const std::shared_ptr<SessionState>& state) noexcept {
+     // DCS Control (0042): the thread's OS id, for tooling that looks for it.
+@@ -12068,7 +12089,35 @@
+                 }
+             }
+             if (!one_deadline_passed && !two_deadline_passed) { // 0138
+-                state->presenter_condition.wait(lock, composition_ready);
++                // DCS Control (0142): with lazy swapchains, the wait wakes
++                // once a second (or once a reclaim period, when shorter: the
++                // tests' 200 ms), and while the application is idle (a DCS
++                // load: no xrEndFrame for 10-344 s in the pilot's flights)
++                // gives back the runtime swapchains whose time has passed.
++                // Their reclaim ran only at the top of the application's
++                // xrEndFrame, so they were held through the whole load
++                // (81-403 s against 60) and given back at its first frame
++                // anyway. A wake that finds nothing to do waits again;
++                // the frame is never asked to wait longer (the condition is
++                // tested after every wake, as after a spurious one).
++                if (state->lazy_swapchain_count.load(std::memory_order_acquire) == 0) {
++                    state->presenter_condition.wait(lock, composition_ready);
++                } else {
++                    const std::chrono::milliseconds poll = std::min<std::chrono::milliseconds>(
++                        std::chrono::seconds(1), state->lazy_runtime_reclaim);
++                    while (!composition_ready()) {
++                        if (state->presenter_condition.wait_for(lock, poll) ==
++                                std::cv_status::timeout &&
++                            !composition_ready() &&
++                            state->application_end_frames_inside.load(
++                                std::memory_order_acquire) == 0 &&
++                            cadence_application_idle_now(*state)) {
++                            lock.unlock();
++                            reclaim_lazy_runtimes(state, true);
++                            lock.lock();
++                        }
++                    }
++                }
+             }
+             // DCS Control (0061): the session's teardown ended this slot's
+             // wait at 1X before the application counted idle (it closed
+@@ -18371,7 +18420,15 @@
+ // the application names its swapchain in every frame, and whether the frame
+ // goes down as its own is decided later; if it does, catch_up_lazy makes the
+ // runtime swapchain again. Logged as d3d11_bridge result=10.
+-void reclaim_lazy_runtimes(const std::shared_ptr<SessionState>& state) noexcept {
++// DCS Control (0142): `idle_application` - called by the presenter's wait
++// while the application makes no frame (a load); the runtime call goes
++// through the runtime-entry gate there. A swapchain past its time that is
++// kept is logged as d3d11_bridge result=15 (a= the swapchain, b= why: 1 a
++// frame the presenter holds names it, 2 a submission in flight pins it, 4 its
++// copies have not completed; c= ms unused), once per 10 s per swapchain.
++void reclaim_lazy_runtimes(
++    const std::shared_ptr<SessionState>& state,
++    bool idle_application) noexcept {
+     try {
+         if (state->lazy_swapchain_count.load(std::memory_order_acquire) == 0) {
+             return;
+@@ -18385,35 +18442,66 @@
+             }
+             std::scoped_lock lazy_lock(entry.lazy_state->lazy_mutex);
+             const auto& lazy = entry.lazy_state->lazy;
++            // 0142: a pinned one is due too, for result=15.
+             any_due = any_due ||
+-                (lazy.runtime != XR_NULL_HANDLE && lazy.pins == 0 &&
++                (lazy.runtime != XR_NULL_HANDLE &&
+                  now - lazy.last_used >= state->lazy_runtime_reclaim);
+         }
+         if (!any_due) {
+             return;
+         }
+         for (const auto& [handle, bridge, lazy_state] : walk.bridges()) {
+-            if (!lazy_state || presenter_names_swapchain(*state, handle)) {
++            if (!lazy_state) {
+                 continue;
+             }
++            const bool presenter_names = presenter_names_swapchain(*state, handle);
+             XrSwapchain runtime = XR_NULL_HANDLE;
+             std::int64_t idle_ms = 0;
++            std::uint64_t kept_because = 0;
+             {
+                 std::scoped_lock lazy_lock(lazy_state->lazy_mutex);
+                 auto& lazy = lazy_state->lazy;
+-                if (lazy.runtime == XR_NULL_HANDLE || lazy.pins != 0 ||
+-                    now - lazy.last_used < state->lazy_runtime_reclaim ||
+-                    !bridge->copies_complete()) {
++                if (lazy.runtime == XR_NULL_HANDLE ||
++                    now - lazy.last_used < state->lazy_runtime_reclaim) {
+                     continue;
+                 }
+-                runtime = lazy.runtime;
+                 idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                     now - lazy.last_used).count();
+-                lazy.runtime = XR_NULL_HANDLE;
+-                lazy.runtime_images.clear();
+-                lazy.unwaited = false;
++                const std::uint64_t because = (presenter_names ? 1U : 0U) |
++                    (lazy.pins != 0 ? 2U : 0U) |
++                    (!presenter_names && lazy.pins == 0 && !bridge->copies_complete()
++                         ? 4U : 0U);
++                if (because != 0) {
++                    if (lazy.reclaim_skip_logged == std::chrono::steady_clock::time_point{} ||
++                        now - lazy.reclaim_skip_logged >= std::chrono::seconds(10)) {
++                        lazy.reclaim_skip_logged = now;
++                        kept_because = because;
++                    }
++                } else {
++                    runtime = lazy.runtime;
++                    lazy.runtime = XR_NULL_HANDLE;
++                    lazy.runtime_images.clear();
++                    lazy.unwaited = false;
++                }
++            }
++            if (runtime == XR_NULL_HANDLE) {
++                if (kept_because != 0) {
++                    xrfg::bridge_flight_logger().event(
++                        xrfg::BridgeFlightOperation::d3d11_bridge,
++                        15,
++                        handle_value(handle),
++                        kept_because,
++                        static_cast<std::uint64_t>(std::max<std::int64_t>(0, idle_ms)));
++                }
++                continue;
++            }
++            if (idle_application) {
++                static_cast<void>(with_runtime_entry(state, [&] {
++                    return state->dispatch->destroy_swapchain(runtime);
++                }));
++            } else {
++                static_cast<void>(state->dispatch->destroy_swapchain(runtime));
+             }
+-            static_cast<void>(state->dispatch->destroy_swapchain(runtime));
+             xrfg::bridge_flight_logger().event(
+                 xrfg::BridgeFlightOperation::d3d11_bridge,
+                 10,
