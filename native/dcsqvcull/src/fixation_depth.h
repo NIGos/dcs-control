@@ -1071,6 +1071,7 @@ std::atomic<float> g_testGx{0}, g_testGy{0};
 // module's boundary callback, in-pass arm and upload hooks.
 void PassName(void* pass, char* out, size_t cap);
 bool ForeignTableHooks();
+void NoteContextTable(ID3D11DeviceContext* c);  // #61 (below)
 ID3D11Resource* PassDepthTexNow();
 #include "sym_trace.h"  // R94: [Perception] SymbologyTrace (dev, default off): the live HUD trace (ovl_cpu.h reports into it)
 #include "cockpit_ipd.h"
@@ -1432,6 +1433,7 @@ bool EnsureDevice(ID3D11Device* dev) {
   s.dev = dev;
   dev->GetImmediateContext(&s.ctx);
   s.ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&s.ctx1));
+  NoteContextTable(s.ctx);  // #61: a wrapper's table is foreign (ForeignTableHooks)
   for (int v = 0; v < 4; ++v)
     if (FAILED(dev->CreateComputeShader(g_blob[v].data(), g_blob[v].size(), nullptr, &s.cs[v]))) return false;
   D3D11_BUFFER_DESC pd{};
@@ -1603,6 +1605,29 @@ bool g_ovlAddedDraws = false;  // the draw entries were added to another feature
 // when the table shows them).
 bool g_ckLightArm = false;
 inline bool CkArm() { return g_usOnlyArm || g_fwdNested || g_ckLightArm; }
+// #61: a hook cycle on DCS's context. Two modules each re-arming over the other's entry (taking it as d3d11's) forward
+// to each other until the stack runs out (R47's crash: DCS gone without a usable report). Every upload and draw hook
+// of this module counts its nesting on the thread; a legitimate nesting is at most a few levels (an own upload inside
+// an upload hook, a three-views fill draw inside a mask replay's OM bind), a cycle grows without bound. At
+// kCycleDepth the call is not forwarded (the cycle never reaches d3d11 anyway), the module latches its fault and its
+// arms take no further hooks. Below that depth nothing changes: exact in normal operation.
+constexpr int kCycleDepth = 16;
+thread_local int t_hookDepth = 0;
+std::atomic<uint64_t> g_cycleBreaks{0};
+std::atomic<bool> g_cycleLatched{false};  // a cycle was broken: no further upload / draw hooks this session
+struct CycleGuard {
+  bool broken;
+  CycleGuard() : broken(++t_hookDepth > kCycleDepth) {
+    if (broken) {
+      g_cycleBreaks.fetch_add(1, std::memory_order_relaxed);
+      g_cycleLatched.store(true, std::memory_order_relaxed);
+      g_fault.store(true, std::memory_order_relaxed);
+    }
+  }
+  ~CycleGuard() { --t_hookDepth; }
+  CycleGuard(const CycleGuard&) = delete;
+  CycleGuard& operator=(const CycleGuard&) = delete;
+};
 void STDMETHODCALLTYPE UsHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                               const void* src, UINT rp, UINT dp);
 void STDMETHODCALLTYPE Us1Hook(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
@@ -1703,6 +1728,8 @@ inline const void* CkUpload(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, c
 }
 void STDMETHODCALLTYPE UsHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                               const void* src, UINT rp, UINT dp) {
+  CycleGuard cyc;
+  if (cyc.broken) return;  // #61: a hook cycle, not forwarded
   HookBusy busy;
   const bool ours = c == g_s.ctx && !g_ckRawUpload;
   if (ours) fdexport::NoteUpload(r, sub, box, src);  // DCS's original bytes, as before
@@ -1722,6 +1749,8 @@ void STDMETHODCALLTYPE UsHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT su
 }
 void STDMETHODCALLTYPE Us1Hook(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                                const void* src, UINT rp, UINT dp, UINT flags) {
+  CycleGuard cyc;
+  if (cyc.broken) return;  // #61
   HookBusy busy;
   // NO_OVERWRITE / DISCARD keep the bytes' meaning: the source is the new content of the box.
   const bool ours = static_cast<ID3D11DeviceContext*>(c) == g_s.ctx && !g_ckRawUpload;
@@ -1756,8 +1785,27 @@ void ckipd::RawUpload(ID3D11Resource* r, const D3D11_BOX* box, const void* src, 
 // meter (d3dstate.h: draws, OM). Two such re-arms on one slot adopt each
 // other's hook as the original: an endless call cycle (stack overflow). While
 // one of them holds the table, the upload and draw hooks stay out.
+// #61 (GitHub NIGos/dcs-control#61): the table of a D3D wrapper (ReShade, any proxy: d3d_proxy.h) counts as foreign
+// too. Its entries forward into code this payload never tested its re-arms against, and a wrapper may re-enter the
+// context it wraps; with [D3D] ProxyGuard=1 (default) the upload and draw hooks stay out of it (the DLSS masks,
+// cockpit ipd's uploads, the colour pass's tone-map draw arm). ProxyGuard=0 hooks the wrapper's table as before.
+// g_ctxWrapped: fixation depth's context (EnsureDevice) classified as a wrapper.
+std::atomic<bool> g_ctxWrapped{false};
+inline bool WrappedTableForeign() {
+  return g_ctxWrapped.load(std::memory_order_relaxed) && d3dproxy::GuardOn();
+}
 bool ForeignTableHooks() {
-  return gpt::g_opsHooked.load(std::memory_order_relaxed) || d3ds::g_vtblCount.load(std::memory_order_relaxed) > 0;
+  return gpt::g_opsHooked.load(std::memory_order_relaxed) || d3ds::g_vtblCount.load(std::memory_order_relaxed) > 0 ||
+         WrappedTableForeign() || g_cycleLatched.load(std::memory_order_relaxed);
+}
+// EnsureDevice: DCS's immediate context (the one every arm patches). Logged once per session (d3d_proxy.h Report).
+void NoteContextTable(ID3D11DeviceContext* c) {
+  const d3dproxy::Verdict v = d3dproxy::Classify(c);
+  g_ctxWrapped = v.kind == d3dproxy::kProxy;
+  d3dproxy::Report(v, c, "context", "fixation depth",
+                   d3dproxy::GuardOn() ? "its table counts as foreign: no upload or draw hooks of fixation depth in it "
+                                         "([D3D] ProxyGuard=1)"
+                                       : "fixation depth hooks the wrapper's table ([D3D] ProxyGuard=0)");
 }
 
 // Far depth 5b: the draw entries, redirected while a focus view's
@@ -1797,6 +1845,8 @@ void MaskReplayEndSeh();
 int64_t MaskCostStart();                  // [DLSS] Instrument: the replay's CPU time (0: not timed)
 void MaskCostAdd(int64_t t0, bool replay);
 #define FD_DRAW_BODY(KIND, FN, COUNT, INST, ...)                      \
+  CycleGuard cyc;                                                      \
+  if (cyc.broken) return; /* #61: a hook cycle, not forwarded */      \
   HookBusy busy;                                                       \
   ckipd::CostScopeIf cost(ckipd::kCostDraw, ckipd::g_on.load(std::memory_order_relaxed)); \
   const bool ours = c == g_s.ctx && !g_fault.load(std::memory_order_relaxed); \
@@ -1822,6 +1872,8 @@ void MaskCostAdd(int64_t t0, bool replay);
 bool SplitDrawSeh(ID3D11DeviceContext* c, UINT n, UINT sv);  // below (cockpit ipd phase 2)
 void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
   if (ckipd::t_cls == ckipd::kClsLight && c == g_s.ctx) {
+    CycleGuard cyc;
+    if (cyc.broken) return;  // #61
     HookBusy busy;
     ckipd::LightDrawSeen();
     if (SplitDrawSeh(c, n, sv)) {
@@ -5201,6 +5253,10 @@ void EffectsTraceDraw(int kind, UINT count, UINT inst, ID3D11RenderTargetView* r
 // hook gives those pixels the motion of the object they sit on, the neighbour nearest the emitter's own depth
 // (dlss_repair.h, injection). DCS's own draw and image are untouched.
 bool g_mkPass = false;     // a transparent pass of an HMD view is open with the draw arm
+// #61: the masks refused under a D3D wrapper (Tick, config thread; read by MaskBoundary on the render thread).
+std::atomic<bool> g_masksRefused{false};
+bool g_masksRefusedLogged = false;  // config thread
+bool g_cycleLogged = false;         // config thread (Tick: the hook-cycle line)
 bool g_mkArmOwn = false;
 int g_mkView = -1;
 bool g_mkReplay = false;   // DrawPre: the draw in flight is drawn again into a mask (g_mkKind 1..4)
@@ -5383,6 +5439,7 @@ void MaskBoundary(void* pass, bool begin, int k) {
   }
   const int v = s.hmdOrd;
   if (v < 0 || v > 3 || !s.ctx || g_mkBroken || !::dmask::g_masksOn.load(std::memory_order_relaxed)) return;
+  if (g_masksRefused.load(std::memory_order_relaxed) || WrappedTableForeign()) return;  // #61: a D3D wrapper
   if (g_mkFrame[v] != s.frame) {  // the view's first transparent pass of this frame: its mask starts empty
     g_mkFrame[v] = s.frame;
     if (g_pmMask.rtv[v] && ::dmask::PartMasksOn())  // a part turned off is not cleared (released at a boundary)
@@ -7771,7 +7828,20 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
   const bool tvOn = tvc::g_cfgOn.load();  // 0.7 three views: the periphery depth capture and the pass callback
   // The DLSS injection's masks ([DLSS] EdgeRepairLightMask) need the pass hooks too. Their configuration, not the run state: a fault that stops the
   // injection only stops the drawing (MaskBoundary checks g_masksOn), it does not reinstall fixation depth.
-  const bool lmOn = ::dmask::g_masksCfg.load(std::memory_order_relaxed);
+  // #61: never under a D3D wrapper ([D3D] ProxyGuard=1; d3d_proxy.h MasksRefused): the masks' draw hooks would go
+  // into the wrapper's table. The DLSS parts that need no mask (edge repair, presets, auto exposure, the lights'
+  // brightness fallback) stay on in dlss_views.h.
+  const bool lmCfg = ::dmask::g_masksCfg.load(std::memory_order_relaxed);
+  const bool lmRefused = lmCfg && d3dproxy::MasksRefused(GetTickCount64());
+  g_masksRefused.store(lmRefused, std::memory_order_relaxed);
+  if (lmRefused && !g_masksRefusedLogged) {
+    g_masksRefusedLogged = true;
+    const std::wstring name = d3dproxy::WrapperName();
+    Log("fixation depth: masks skipped: D3D wrapper %ls ([D3D] ProxyGuard=1); the DLSS light, wing vapour and cockpit "
+        "glass masks are not drawn, the other DLSS parts stay on",
+        name.empty() ? L"(unnamed)" : name.c_str());
+  }
+  const bool lmOn = lmCfg && !lmRefused;
   const bool on = coneOn || gridOn || farOn || ckOn || maskOn || cpass::Wanted() || tvOn || lmOn;  // R42: the colour modes use the pass hooks too
   // A change of which outputs are on: reinstall (mappings and state follow).
   static bool tvWith = false;
@@ -7845,6 +7915,12 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
   if (ckOn) ckipd::TickCfg();
   else if (symOn && maskOn) ckipd::TickSymbologyOnly();  // 0.7: Sharp HUD without the dual camera (its render point)
   if (maskOn) cmask::Tick();
+  if (g_cycleLatched.load() && !g_cycleLogged) {
+    g_cycleLogged = true;
+    Log("fixation depth: a hook cycle on DCS's context was broken (%llu calls not forwarded): another module re-arms "
+        "over our entries; upload and draw hooks off until the payload reloads",
+        static_cast<unsigned long long>(g_cycleBreaks.load()));
+  }
   if (g_fault.load()) {
     if (!g_faultLogged) {
       // R69: where (site = the SEH line in fixation_depth.h; the address as module + offset).
