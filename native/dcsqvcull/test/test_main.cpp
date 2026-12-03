@@ -374,6 +374,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "small_exact2_test.h"  // small exact 2: pass records = stock maps (seeded sequence), tone-map check cache = CheckBound (WARP)
 #include "invariants_test.h"  // engine parts: all off = stock, kill switch = stock, app ini round trip, defaults
 #include "dlss_validate_test.h"  // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
+#include "dlss_repair_perf_test.h"  // the DLSS repair's passes: the tone pass's tile skip is exact (WARP); QV_DLSS_REPAIR_PERF=1: GPU cost per pass
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
 
 // R60: QV_TEST_LOAD=<n> (off by default): n busy threads of normal priority inside this process for the whole run.
@@ -543,6 +544,12 @@ int main() {
   if (getenv("QV_DLSS_BENCH_ONLY")) {  // only the DLSS shader bench (WARP; QV_DLSS_BENCH_STRICT=1: the sub-pixel line too)
     dlssbench::Run();
     dlsslifetest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_DLSS_REPAIR_PERF")) {  // only the DLSS repair's cost per pass: WARP exactness, then the GPU (never with DCS running)
+    dlssperf::Run();
+    dlssperf::Perf();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2157,6 +2164,7 @@ int main() {
   dlsscosttest::Run();   // the DLSS repair's cost round (tiles, in-place read, R16F depth, shaders on WARP)
   dlsslifetest::Run();   // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
   dlssval::Run();        // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
+  dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
   r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
 #if DCSQV_DEV_RESEARCH
   vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)
