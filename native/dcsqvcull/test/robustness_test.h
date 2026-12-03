@@ -197,6 +197,35 @@ void SeenSetReuse() {
   g_seenFull[1] = fullGb;
   g_seenFull[2] = fullCk;
   Check(ck, "shadow inst seen set: a G-buffer shader already seen is taken once more for its cockpit technique, once");
+  // One (shader, cockpit technique) key per technique; ForgetShader's range test covers them.
+  void* k1 = CkSeenKey(sh, 3);
+  void* k2 = CkSeenKey(sh, 7);
+  const uintptr_t b = reinterpret_cast<uintptr_t>(sh);
+  Check(k1 != k2 && k1 != sh && reinterpret_cast<uintptr_t>(k2) - b <= kCkTechMax &&
+            reinterpret_cast<uintptr_t>(CkSeenKey(reinterpret_cast<void*>(b + 0xe0), 1)) - b > kCkTechMax,
+        "shadow inst cockpit seen keys: one per (shader, technique), within ForgetShader's range of their shader only");
+  // The result map key holds the technique names for the G-buffer kind (_cf vs _cf_db), not for the shadow kind.
+  auto* s1 = new Snapshot();
+  auto* s2 = new Snapshot();
+  memset(s1, 0, sizeof(*s1));
+  memset(s2, 0, sizeof(*s2));
+  for (Snapshot* s : {s1, s2}) {
+    s->kind = kKindGb;
+    strcpy_s(s->key, "model/def_material.fx:BLEND_MODE=0;");
+    s->passes[0] = 5;
+    s->passes[1] = 9;
+    strcpy_s(s->techName[0], "normal_cf");
+  }
+  strcpy_s(s1->techName[1], "normal_cockpit_cf");
+  strcpy_s(s2->techName[1], "normal_cockpit_cf_db");
+  const bool gbDiffer = ResultKey(*s1) != ResultKey(*s2);
+  s1->kind = s2->kind = kKindShadow;
+  const bool shSame = ResultKey(*s1) == ResultKey(*s2) && ResultKey(*s1) == s1->key;
+  delete s1;
+  delete s2;
+  Check(gbDiffer && shSame,
+        "shadow inst result key: G-buffer snapshots with other technique names (_cf_db) get their own compile; shadow "
+        "keys unchanged");
 }
 
 // par_upload.h: (1) a size whose third is a multiple of 64 plus 1-2 bytes
