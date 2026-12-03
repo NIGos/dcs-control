@@ -1000,17 +1000,17 @@ void CapTests() {
   StartReportCapture();
   double tt = 5000;
   perfmon::g_gov.Reset(tt);
-  for (int i = 0; i < 60; ++i) {
+  for (int i = 0; i < 60; ++i) {  // a refresh/1 cap (vsync at 90): held
     perfmon::Sec s;
     s.t = ++tt;
-    s.frames = 30;
-    s.fps = 30.0;
+    s.frames = 90;
+    s.fps = 90.0;
     s.renderPct = 50;
     s.gpuPct = 99;  // the thresholds alone would say GPU-bound
     s.verdict = kGpu;
-    s.cap.fps = 30.0;
+    s.cap.fps = 90.0;
     s.cap.hz = 90;
-    s.cap.div = 3;
+    s.cap.div = 1;
     perfmon::GovTick(s);
   }
   const int heldStage = g_govStage.load();
@@ -1025,10 +1025,96 @@ void CapTests() {
   size_t holds = 0;
   for (size_t p = text.find("governor holding"); p != std::string::npos; p = text.find("governor holding", p + 1))
     ++holds;
-  Check(heldStage == 0 && holds == 1 && text.find("capped at 30.0 fps (90 Hz / 3): governor holding") != std::string::npos &&
+  Check(heldStage == 0 && holds == 1 && text.find("capped at 90.0 fps (90 Hz / 1): governor holding") != std::string::npos &&
             text.find("frame rate no longer capped") != std::string::npos &&
             text.find("GPU-bound in") == std::string::npos,
         "cap: the governor holds while capped (no step, no trial, logged once) and says when the cap ends");
+  // perf-ground 2026-12-03 (REEVAL 3.2): under a frame-generation cadence (refresh/N, N >= 2) the GPU time per DCS
+  // frame against the refresh/(N-1) frame decides; exact stages only (1, 2), no fps trial; the render thread's
+  // headroom guards.
+  {
+    CadenceThresholds ct;
+    Cap c3;
+    c3.fps = 30, c3.hz = 90, c3.div = 3;
+    Cap c1;
+    c1.fps = 90, c1.hz = 90, c1.div = 1;
+    double ms = 0;
+    const bool budget = std::fabs(CadenceBudgetMs(c3) - 1000.0 * 2 / 90) < 1e-9 && CadenceBudgetMs(c1) == 0;
+    const Verdict vg = ClassifyCadence(30, 58, 64, c3, ct, &ms);  // session B: 64 % at 30 fps = 21.3 ms of 22.2
+    const bool msOk = std::fabs(ms - 64.0 / 100 * 1000 / 30) < 1e-9;
+    const Verdict vf = ClassifyCadence(30, 58, 50, c3, ct);         // 16.7 ms < 80 % of 22.2
+    const Verdict vm = ClassifyCadence(30, 58, 57, c3, ct);         // 19.0 ms: between
+    const Verdict vc = ClassifyCadence(30, 90, 64, c3, ct);         // render thread 90 % > 85 %
+    const Verdict vn = ClassifyCadence(90, 50, 99, c1, ct);         // refresh/1: no cadence
+    CadenceThresholds off;
+    off.gpuPct = 0;
+    Check(budget && msOk && vg == kGpu && vf == kCapped && vm == kMixed && vc == kCpu && vn == kNone &&
+              ClassifyCadence(30, 58, 64, c3, off) == kNone && ClassifyCadence(30, -1, 64, c3, ct) == kNone,
+          "cadence: DCS's GPU ms per frame against the next cadence's frame (90/3 -> 22.2 ms): >= 90 % GPU, < 80 % "
+          "headroom, between mixed, render thread > 85 % CPU; refresh/1, CadenceGpuPct=0 or no reading: no verdict");
+    perfmon::g_gov = Governor();
+    perfmon::g_capHoldLogged = false;
+    perfmon::g_cadenceCap = Cap();
+    perfmon::SetStage(3);  // a pause from before the cadence: not an exact stage
+    perfmon::g_gov.stage = 3;
+    double tc = 20000;
+    perfmon::g_gov.Reset(tc);
+    auto sec = [&](double dcs, double rt) {
+      perfmon::Sec s;
+      s.t = ++tc;
+      s.frames = 30;
+      s.fps = 30.0;
+      s.renderPct = rt;
+      s.gpuPct = 73;
+      s.dcsPct = dcs;
+      s.verdict = kCapped;
+      s.cap = c3;
+      perfmon::GovTick(s);
+    };
+    StartReportCapture();
+    sec(64, 58);
+    const bool leftPause = g_govStage.load() == 2;
+    int maxStage = 0;
+    bool trialSeen = false;
+    perfmon::SetStage(0);
+    perfmon::g_gov.stage = 0;
+    perfmon::g_gov.Reset(tc);
+    int downAt1 = -1, downAt2 = -1;
+    for (int i = 0; i < 60; ++i) {
+      sec(64, 58);
+      maxStage = (std::max)(maxStage, g_govStage.load());
+      trialSeen |= perfmon::g_gov.trial;
+      if (downAt1 < 0 && g_govStage.load() == 1) downAt1 = i;
+      if (downAt2 < 0 && g_govStage.load() == 2) downAt2 = i;
+    }
+    const bool down2 = g_govStage.load() == 2 && maxStage == 2 && !trialSeen && downAt1 >= 0 && downAt2 > downAt1;
+    for (int i = 0; i < 40; ++i) sec(50, 58);  // headroom: back up
+    const int afterFree = g_govStage.load();
+    for (int i = 0; i < 40; ++i) sec(64, 58);  // GPU-bound again
+    const int again = g_govStage.load();
+    for (int i = 0; i < 90; ++i) sec(64, 90);  // render thread full: back up (the up-dwell doubled by the bounce)
+    const int afterRt = g_govStage.load();
+    perfmon::Sec u;
+    u.t = ++tc;
+    u.frames = 60;
+    u.fps = 60;
+    u.verdict = kMixed;
+    perfmon::GovTick(u);
+    const std::string ctext = StopReportCapture();
+    perfmon::SetStage(0);
+    perfmon::g_gov = Governor();
+    printf("     cadence: left pause %d, down at %d / %d s, max stage %d, trial %d, after headroom %d, again %d, after RT %d\n",
+           leftPause, downAt1, downAt2, maxStage, trialSeen, afterFree, again, afterRt);
+    Check(leftPause && down2 && afterFree == 0 && again == 2 && afterRt == 0 &&
+              ctext.find("governor: cadence 30.0 fps (90 Hz / 3): judged by DCS's GPU time per frame against the 22.2 ms "
+                         "frame of 90 Hz / 2") != std::string::npos &&
+              ctext.find("governor: cadence 90 Hz / 3: stage 3 is not an exact stage") != std::string::npos &&
+              ctext.find("governor: cadence 90 Hz / 3: GPU-bound in") != std::string::npos &&
+              ctext.find("governor: cadence 90 Hz / 3: headroom in") != std::string::npos &&
+              ctext.find("frame rate no longer capped") != std::string::npos && ctext.find("trial:") == std::string::npos,
+          "cadence: GPU-bound per DCS frame -> stages 1 then 2 (never 3, a paused stage left at once), no fps trial; "
+          "headroom or a full render thread -> back to stage 0; logged; the cap's end said");
+  }
   // [Governor] Enabled=0 in the middle of a step's fps trial: stage 0 at once,
   // and the trial is dropped. It stayed armed: re-enabled, its old B seconds
   // and new seconds at stage 0 decided the step (recheck, then kept or

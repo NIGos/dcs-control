@@ -250,5 +250,11 @@ struct ReplayCost {
   std::atomic<uint64_t> passes{0}, seen{0}, seenTicks{0}, replays{0}, replayTicks{0};
 };
 inline ReplayCost g_rc[kRpCount];
+// [DLSS] ReplayLegacy (dev, live reload, default 0; perf-ground 2026-12-03 R1-R2): 1 = the replays as before, for a
+// same-session A/B with Instrument and for the tests' old-against-new comparison. 0 (shipped): an alpha effect's
+// depth replay reuses the first replay's state swap (one restore, R1); MaskDraw reads the RT0 blend and the VS t0
+// buffer's shape from a cache of the immutable objects it already saw (R2). The images and masks are the same either way.
+inline std::atomic<bool> g_replayLegacy{false};
+inline std::atomic<uint64_t> g_clsHits{0}, g_clsMisses{0};  // R2: cache lookups (the 30 s line with Instrument)
 
 }  // namespace dmask

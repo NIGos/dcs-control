@@ -187,6 +187,41 @@ inline Cap DetectCap(std::vector<float> iv, double tolPct = 1.5, double iqrPct =
   return c;
 }
 
+// ---------------------------------------------------------------------------
+// Frame-generation / reprojection cadence (a cap at refresh/N with N >= 2: OpenXR frame generation at 3X / 2X, SSW,
+// smart smoothing). The GPU's busy share is padded by the cadence (3X at 90 Hz: a 33.3 ms frame with ~22 ms of DCS's
+// GPU work reads 62-71 % busy: never "GPU"), and fps cannot move, so neither Classify nor an fps trial sees anything
+// (REEVAL 2026-12-03 3.2). What can change the cadence is DCS's GPU time per frame against the frame time of the next
+// faster cadence (refresh/(N-1)). One verdict per second:
+//   kCpu    the render thread above renderIdlePct busy: no headroom for the work a step down moves onto it
+//   kGpu    DCS's GPU ms per frame >= gpuPct % of the next cadence's frame time (30 fps at 90 Hz: >= 20.0 ms of 22.2)
+//   kCapped DCS's GPU ms per frame < freePct % of it (headroom: back up)
+//   kMixed  between
+// The governor then steps only through the exact stages (1, 2: helper lists; the same images, perf-ground 2026-12-03
+// session B: G-buffer + cascade GPU -0.31 ms, OFXR GPU per frame -0.12 ms on an F-4E ramp at 3X), without fps trials.
+// ---------------------------------------------------------------------------
+struct CadenceThresholds {
+  int gpuPct = 90;         // 0: off (a cap holds the stage, as before)
+  int freePct = 80;
+  int renderIdlePct = 85;
+};
+constexpr int kCadenceMaxStage = 2;  // stage 3 (recorders paused) moves whole passes onto the render thread: not here
+inline double CadenceBudgetMs(const Cap& c) { return c.div >= 2 && c.hz > 0 ? 1000.0 * (c.div - 1) / c.hz : 0.0; }
+// gpuPct: DCS's own GPU busy share (else the adapter's), fps: the second's frame rate; *gpuMs = DCS's GPU ms per frame
+// (-1 unknown). kNone without a reading or outside a cadence.
+inline Verdict ClassifyCadence(double fps, double renderPct, double gpuPct, const Cap& cap, const CadenceThresholds& t,
+                               double* gpuMs = nullptr) {
+  if (gpuMs) *gpuMs = -1;
+  const double budget = CadenceBudgetMs(cap);
+  if (t.gpuPct <= 0 || budget <= 0 || fps < 3 || renderPct < 0 || gpuPct < 0) return kNone;
+  const double ms = gpuPct / 100.0 * 1000.0 / fps;
+  if (gpuMs) *gpuMs = ms;
+  if (renderPct > t.renderIdlePct) return kCpu;
+  if (ms >= t.gpuPct / 100.0 * budget) return kGpu;
+  if (ms < t.freePct / 100.0 * budget) return kCapped;
+  return kMixed;
+}
+
 // A plateau is a cap only while the render thread or the GPU waits. With the render thread at or above cpuBusyPct
 // and the GPU at or above gpuFreePct both are working: the frame rate is DCS's own limit sitting near refresh/N by
 // chance (GitHub #27, AMD at 72 Hz: "capped" at 60 = 120/2, 45 = 90/2 and 26.7 = 80/3 with the render thread
@@ -303,6 +338,7 @@ struct GovConfig {
   int revertBackoffSec = 300;
   int maxRevertBackoffSec = 3600;
   int unsteadySec = 60;  // an unsteady trial's stage waits this long, doubling per unsteady trial of it (to maxRevertBackoffSec)
+  bool trials = true;    // false: steps by the verdicts alone (a cadence: fps cannot move; only exact stages usable)
 };
 
 // What the last Tick did (for the log).
@@ -393,7 +429,7 @@ struct Governor {
   void StartTrial(const GovConfig& c, int from, int to, double now) {
     int n = 0;
     const double base = MeanFps(now - c.trialSec - 0.5, now, &n);
-    trial = n * 2 >= c.trialSec && base > 0;
+    trial = c.trials && n * 2 >= c.trialSec && base > 0;
     trialPhase = 1;
     trialFrom = from;
     trialTo = to;

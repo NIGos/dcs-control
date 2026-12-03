@@ -1794,8 +1794,12 @@ extern bool g_mkDepthNext;
 extern bool g_mkArmOwn;
 bool MaskReplayBeginSeh();
 void MaskReplayEndSeh();
+bool MaskReplayFxDepthSwitchSeh();
 int64_t MaskCostStart();                  // [DLSS] Instrument: the replay's CPU time (0: not timed)
 void MaskCostAdd(int64_t t0, bool replay);
+// An alpha effect's depth replay (g_mkDepthNext) goes into the mask the first replay bound (same RTV, DCS's DSV, no
+// UAV): only its blend and pixel shader change, then one MaskReplayEnd puts DCS's state back for both (R1; no draw of
+// DCS's in between, so the restore in the middle left nothing). [DLSS] ReplayLegacy=1: the old restore + save between.
 #define FD_DRAW_BODY(KIND, FN, COUNT, INST, ...)                      \
   HookBusy busy;                                                       \
   ckipd::CostScopeIf cost(ckipd::kCostDraw, ckipd::g_on.load(std::memory_order_relaxed)); \
@@ -1808,10 +1812,16 @@ void MaskCostAdd(int64_t t0, bool replay);
     const int64_t lmT0 = MaskCostStart();                             \
     if (MaskReplayBeginSeh()) {                                       \
       reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                \
-      MaskReplayEndSeh();                                             \
-      if (g_mkDepthNext && MaskReplayBeginSeh()) {                    \
-        reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);              \
+      if (!::dmask::g_replayLegacy.load(std::memory_order_relaxed)) { \
+        if (g_mkDepthNext && MaskReplayFxDepthSwitchSeh())             \
+          reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);            \
         MaskReplayEndSeh();                                           \
+      } else {                                                         \
+        MaskReplayEndSeh();                                           \
+        if (g_mkDepthNext && MaskReplayBeginSeh()) {                  \
+          reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);            \
+          MaskReplayEndSeh();                                         \
+        }                                                              \
       }                                                                \
     }                                                                  \
     MaskCostAdd(lmT0, true);                                          \
@@ -5331,6 +5341,8 @@ void MaskDisarm() {
     DisarmOm();
   g_mkArmOwn = false;
 }
+void MaskClsCacheRelease();  // R2 (below MaskDraw's helpers)
+void MaskClsCachePrune();
 void MaskRelease() {
   AcquireSRWLockExclusive(&::dmask::g_masksLock);  // no DLSS evaluation holds a mask view unreferenced now
   for (auto& vm : ::dmask::g_viewMasks) vm = ::dmask::ViewMasks{};
@@ -5343,6 +5355,7 @@ void MaskRelease() {
   if (g_fxDepthPs) g_fxDepthPs->Release(), g_fxDepthPs = nullptr;
   if (g_fxDepthBlend) g_fxDepthBlend->Release(), g_fxDepthBlend = nullptr;
   g_fxDepthOff = false;
+  MaskClsCacheRelease();  // R2: the classification cache's references
 }
 // [DLSS] EdgeRepairParticles / EdgeRepairGlass turned 0 (or the injection stopped, dmask::g_fxOn): the
 // part's masks are no longer drawn nor cleared (MaskBoundary) and go here, at a pass boundary outside a mask pass,
@@ -5385,6 +5398,7 @@ void MaskBoundary(void* pass, bool begin, int k) {
   if (v < 0 || v > 3 || !s.ctx || g_mkBroken || !::dmask::g_masksOn.load(std::memory_order_relaxed)) return;
   if (g_mkFrame[v] != s.frame) {  // the view's first transparent pass of this frame: its mask starts empty
     g_mkFrame[v] = s.frame;
+    if (v == 0 && (s.frame & 31) == 0) MaskClsCachePrune();  // R2: objects DCS released leave the cache
     if (g_pmMask.rtv[v] && ::dmask::PartMasksOn())  // a part turned off is not cleared (released at a boundary)
       s.ctx->ClearRenderTargetView(g_pmMask.rtv[v], kPartMaskClear);  // transmittance 1 (nothing drawn), no effect depth
     if (g_gmMask.rtv[v] && ::dmask::GlassMasksOn()) {
@@ -5422,6 +5436,95 @@ void MaskBoundary(void* pass, bool begin, int k) {
 // HS: dmask::IsComposeDraw) is a compose, never an effect of its own; TransparentDecalPass is left out (its
 // alpha draws are terrain decals: a fg-particles cockpit trace showed one tinting 100k px of ground). An alpha effect
 // is replayed only when attached to an aircraft or of an unknown kind (dmask::ClassifyAlphaDraw, each its own channel).
+// R2 (perf-ground 2026-12-03): what MaskDraw reads from D3D11 objects that cannot change (a blend state's RT0 blend,
+// a VS t0 view's buffer shape), cached per object on the render thread. Each key holds a reference, so its address
+// cannot come back as another object while cached: a hit is the value GetDesc would give. At most kCap entries; an
+// entry whose only reference is ours (DCS released the object) goes at the next Prune (every 32 frames, at a full
+// cache, and with the masks: MaskRelease); a cache still full after a prune is emptied. Open addressing, 2x slots.
+template <class K, class V>
+struct ClsCache {
+  static constexpr int kCap = 256, kSlots = 512;
+  K* key[kSlots] = {};
+  V val[kSlots] = {};
+  int n = 0;
+  static int Slot(const void* k) {
+    return static_cast<int>((reinterpret_cast<uintptr_t>(k) >> 4) * 0x9e3779b97f4a7c15ull >> 55);  // 9 bits
+  }
+  bool Find(const K* k, V* v) const {
+    for (int i = Slot(k), probe = 0; probe < kSlots; ++probe, i = (i + 1) & (kSlots - 1)) {
+      if (!key[i]) return false;
+      if (key[i] == k) return *v = val[i], true;
+    }
+    return false;
+  }
+  void Put(K* k, const V& v) {
+    if (n >= kCap) Prune();
+    if (n >= kCap) Release();
+    int i = Slot(k);
+    while (key[i] && key[i] != k) i = (i + 1) & (kSlots - 1);
+    if (key[i]) return;
+    k->AddRef();
+    key[i] = k, val[i] = v, ++n;
+  }
+  // Drops the entries DCS no longer holds (our reference the last public one) and rebuilds the table.
+  void Prune() {
+    K* keep[kCap];
+    V kv[kCap];
+    int m = 0;
+    for (int i = 0; i < kSlots; ++i) {
+      if (!key[i]) continue;
+      key[i]->AddRef();
+      const ULONG refs = key[i]->Release();
+      if (refs <= 1) key[i]->Release();
+      else if (m < kCap) keep[m] = key[i], kv[m] = val[i], ++m;
+      else key[i]->Release();
+      key[i] = nullptr;
+    }
+    n = 0;
+    for (int j = 0; j < m; ++j) {
+      int i = Slot(keep[j]);
+      while (key[i]) i = (i + 1) & (kSlots - 1);
+      key[i] = keep[j], val[i] = kv[j], ++n;
+    }
+  }
+  void Release() {
+    for (K*& k : key) if (k) k->Release(), k = nullptr;
+    n = 0;
+  }
+  void Forget() {  // the device went away undrained: dropped without a Release (as the masks)
+    for (K*& k : key) k = nullptr;
+    n = 0;
+  }
+};
+struct T0Shape {
+  bool structured = false;
+  uint32_t stride = 0;
+};
+ClsCache<ID3D11BlendState, ::dmask::RtBlend> g_clsBlend;
+ClsCache<ID3D11ShaderResourceView, T0Shape> g_clsT0;
+void MaskClsCacheRelease() { g_clsBlend.Release(), g_clsT0.Release(); }
+void MaskClsCacheForget() { g_clsBlend.Forget(), g_clsT0.Forget(); }
+void MaskClsCachePrune() { g_clsBlend.Prune(), g_clsT0.Prune(); }
+// The VS t0 view's buffer shape, as AlphaDrawSigNow always read it (a structured buffer and its stride, else none).
+T0Shape T0ShapeOf(ID3D11ShaderResourceView* t0) {
+  T0Shape sh;
+  D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+  t0->GetDesc(&sd);
+  if (sd.ViewDimension == D3D11_SRV_DIMENSION_BUFFER || sd.ViewDimension == D3D11_SRV_DIMENSION_BUFFEREX) {
+    ID3D11Resource* r = nullptr;
+    t0->GetResource(&r);
+    D3D11_RESOURCE_DIMENSION dim{};
+    if (r) r->GetType(&dim);
+    if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
+      D3D11_BUFFER_DESC bd{};
+      static_cast<ID3D11Buffer*>(r)->GetDesc(&bd);
+      sh.structured = (bd.MiscFlags & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) != 0;
+      sh.stride = sh.structured ? bd.StructureByteStride : 0u;
+    }
+    if (r) r->Release();
+  }
+  return sh;
+}
 // The bound pipeline's shape for an alpha-blended draw (render thread, in DrawPre): what ClassifyAlphaDraw reads.
 ::dmask::AlphaDrawSig AlphaDrawSigNow(int blendKind) {
   ID3D11DeviceContext* c = g_s.ctx;
@@ -5451,21 +5554,18 @@ void MaskBoundary(void* pass, bool begin, int k) {
     ID3D11ShaderResourceView* t0 = nullptr;
     c->VSGetShaderResources(0, 1, &t0);
     if (t0) {
-      D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
-      t0->GetDesc(&sd);
-      if (sd.ViewDimension == D3D11_SRV_DIMENSION_BUFFER || sd.ViewDimension == D3D11_SRV_DIMENSION_BUFFEREX) {
-        ID3D11Resource* r = nullptr;
-        t0->GetResource(&r);
-        D3D11_RESOURCE_DIMENSION dim{};
-        if (r) r->GetType(&dim);
-        if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
-          D3D11_BUFFER_DESC bd{};
-          static_cast<ID3D11Buffer*>(r)->GetDesc(&bd);
-          sg.vsT0Structured = (bd.MiscFlags & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) != 0;
-          sg.vsT0Stride = sg.vsT0Structured ? bd.StructureByteStride : 0u;
-        }
-        if (r) r->Release();
+      T0Shape sh;
+      if (::dmask::g_replayLegacy.load(std::memory_order_relaxed)) {
+        sh = T0ShapeOf(t0);
+      } else if (g_clsT0.Find(t0, &sh)) {
+        ::dmask::g_clsHits.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        sh = T0ShapeOf(t0);
+        g_clsT0.Put(t0, sh);
+        ::dmask::g_clsMisses.fetch_add(1, std::memory_order_relaxed);
       }
+      sg.vsT0Structured = sh.structured;
+      sg.vsT0Stride = sh.stride;
       t0->Release();
     }
   }
@@ -5498,18 +5598,27 @@ void MaskDraw(int kind, UINT count) {
   UINT m = 0;
   g_s.ctx->OMGetBlendState(&bs, f, &m);
   if (!bs) return;
-  D3D11_BLEND_DESC d{};
-  bs->GetDesc(&d);
+  ::dmask::RtBlend rb;  // RT0's blend (R2: from the cache of blend states already read)
+  if (::dmask::g_replayLegacy.load(std::memory_order_relaxed) || !g_clsBlend.Find(bs, &rb)) {
+    D3D11_BLEND_DESC d{};
+    bs->GetDesc(&d);
+    rb = RtBlendOf(d.RenderTarget[0]);
+    if (!::dmask::g_replayLegacy.load(std::memory_order_relaxed)) {
+      g_clsBlend.Put(bs, rb);
+      ::dmask::g_clsMisses.fetch_add(1, std::memory_order_relaxed);
+    }
+  } else {
+    ::dmask::g_clsHits.fetch_add(1, std::memory_order_relaxed);
+  }
   bs->Release();
-  const D3D11_RENDER_TARGET_BLEND_DESC& r = d.RenderTarget[0];
   if (g_mkCockpit) {  // TransparentCockpitPass: only the glass (dmask::IsGlassBlend)
-    if (::dmask::IsGlassBlend(RtBlendOf(r)) && ::dmask::GlassMasksOn()) g_mkKind = ::dmask::kRkGlass;
+    if (::dmask::IsGlassBlend(rb) && ::dmask::GlassMasksOn()) g_mkKind = ::dmask::kRkGlass;
     g_mkReplay = g_mkKind != ::dmask::kRkNone;
     return;
   }
   // The blend kind (dmask::BlendKindOf: emitters additive or dest SRC1_COLOR without the ship wakes' foam; premultiplied
   // and plain alpha effects; ONE / INV_SRC_ALPHA "over" draws).
-  const int bk = ::dmask::BlendKindOf(RtBlendOf(r));
+  const int bk = ::dmask::BlendKindOf(rb);
   const bool emOn = ::dmask::g_emOn.load(std::memory_order_relaxed);  // neither the repair nor the lights: not drawn
   if (bk == ::dmask::kBkEmitter) {
     g_mkKind = emOn ? ::dmask::kRkEmitter : ::dmask::kRkNone;
@@ -5585,6 +5694,20 @@ bool MaskReplayFxDepthBegin() {
   g_omOrig(s.ctx, 1, &mine, sv.dsv);
   s.ctx->OMSetBlendState(g_fxDepthBlend, nullptr, 0xffffffffu);
   s.ctx->PSSetShader(g_fxDepthPs, nullptr, 0);
+  ::dmask::g_pmDepthDraws.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+// R1: the same depth replay inside the first replay's swap. The alpha-effect replay left the mask bound (g_pmMask's RTV
+// of the view, DCS's DSV, DCS's UAVs unbound) with DCS's own pixel shader: the blend and shader change, nothing else,
+// so the depth draw sees exactly the state MaskReplayFxDepthBegin binds. g_mkSaved still holds DCS's state from the
+// first Begin; the caller's MaskReplayEnd puts it back.
+bool MaskReplayFxDepthSwitch() {
+  g_mkDepthNext = false;
+  const int v = g_mkView;
+  if (!g_mkBound || v < 0 || v > 3 || !g_s.ctx || g_mkBroken || !g_fxDepthPs || !g_fxDepthBlend || !g_pmMask.rtv[v])
+    return false;
+  g_s.ctx->OMSetBlendState(g_fxDepthBlend, nullptr, 0xffffffffu);
+  g_s.ctx->PSSetShader(g_fxDepthPs, nullptr, 0);
   ::dmask::g_pmDepthDraws.fetch_add(1, std::memory_order_relaxed);
   return true;
 }
@@ -5829,6 +5952,16 @@ bool MaskReplayBeginSeh() {
   }
   if (g_mkBound) MaskReplayEndSeh();  // DCS's state was swapped: put it back
   else MaskSavedDropSeh();
+  return false;
+}
+// (the caller's MaskReplayEndSeh follows either way: it puts DCS's state back)
+bool MaskReplayFxDepthSwitchSeh() {
+  __try {
+    return MaskReplayFxDepthSwitch();
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_mkBroken = true;
+    MaskFailLog("off for the session: a fault in a mask replay");
+  }
   return false;
 }
 // R46: s.hmdOrd counts CopyToHMDPass ends since a frame start this install saw (EndFrame). Fixation depth installs
@@ -7584,6 +7717,7 @@ void Uninstall(bool keepExports = true) {
     g_fxDepthPs = nullptr;
     g_fxDepthBlend = nullptr;
     g_mkSaved = MaskSaved{};
+    MaskClsCacheForget();  // R2: its keys dropped unreleased, as the masks
   }
   MaskRelease();
   symtr::Reset();  // R94: its copies and the targets it holds (before the device reference goes)

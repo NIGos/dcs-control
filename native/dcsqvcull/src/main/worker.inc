@@ -140,6 +140,7 @@ void TickDlssParts() {
       }
     }
   }
+  ::dmask::g_replayLegacy.store(g_cfg.dlssReplayLegacy, std::memory_order_relaxed);  // R1-R2 off (dev A/B)
   dlssv::Tick(dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()), dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()),
               g_cfg.dlssIgnoreDriverPreset, g_dlssOff.load(), g_cfg.dlssInstrument,  // R130: + Instrument
               g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals,  // R132: + ReleaseIdleSets

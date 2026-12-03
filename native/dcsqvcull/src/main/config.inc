@@ -100,6 +100,7 @@ struct Config {
   std::wstring dlssPeripheryPreset;      // [DLSS] PeripheryPreset (dlss_views.h, R122: LOSSY opt-in; "" / 0 = off, nothing installed; A-F, J-M or the NGX number)
   std::wstring dlssFocusPreset;          // [DLSS] FocusPreset (R122: 0 = the focus keeps DCS's / the driver's preset; with or without PeripheryPreset)
   bool dlssIgnoreDriverPreset = false;   // [DLSS] IgnoreDriverPreset (R122: hide the driver profile's forced preset from DLSS; only before NGX starts)
+  bool dlssReplayLegacy = false;         // [DLSS] ReplayLegacy (perf-ground 2026-12-03, dev: the DLSS mask replays as before R1-R2, for A/Bs)
   bool dlssInstrument = false;           // [DLSS] Instrument (R130, dev: read-only DLSS feature lifetime counters and summaries; 0 = nothing installed)
   bool dlssReleaseIdleSets = false;      // [DLSS] ReleaseIdleSets (R132, opt-in: release DCS's never-again-evaluated DLSS sets; 0 = nothing installed)
   bool dlssForceAutoExposure = false;    // [DLSS] ForceAutoExposure (DLSS computes the exposure itself; applies at the next feature creation)
@@ -296,6 +297,8 @@ struct Config {
   int govTrialSec = 20;          // [Governor] TrialSec: fps window before and after a step (after a 2 s settle)
   int govRecheckSec = 10;        // [Governor] RecheckSec: the old stage again for this long (A-B-A; 0 = before/after only)
   int govRevertBackoffSec = 300; // [Governor] RevertBackoffSec: a reverted stage is blocked this long (doubling)
+  int govCadenceGpuPct = 90;     // [Governor] CadenceGpuPct: under a refresh/N cadence (N >= 2), DCS's GPU ms per frame at or above this % of the refresh/(N-1) frame time = GPU-bound (0 = hold the stage while capped, as before 2026-12-03)
+  int govCadenceFreePct = 80;    // [Governor] CadenceFreePct: below this % of it = headroom (step back up)
   // Depth boost's fixation depth (fixation_depth.h). Not an optimization:
   // outside the kill switch and the status word's features.
   bool fixationDepth = false;     // [Perception] FixationDepth: publish Local\DcsVrFixationDepth_v1
@@ -665,6 +668,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.dlssFocusPreset = c.dlssFocusPreset;
   p.dlssIgnoreDriverPreset = c.dlssIgnoreDriverPreset;
   p.dlssInstrument = c.dlssInstrument;
+  p.dlssReplayLegacy = c.dlssReplayLegacy;
   p.dlssReleaseIdleSets = c.dlssReleaseIdleSets;
   p.dlssReleaseAfterEvals = c.dlssReleaseAfterEvals;
   p.dlssForceAutoExposure = c.dlssForceAutoExposure;

@@ -404,6 +404,7 @@ double g_lastEnvT = -1e9, g_lastRollT = 0;
 perfgov::CapTracker g_capTrack;
 uint64_t g_framesCapAt = 0;
 bool g_capHoldLogged = false;
+perfgov::Cap g_cadenceCap;  // the frame-generation cadence the governor judges by GPU ms (fps 0: none)
 uint64_t g_framesAt = 0, g_framesPerfAt = 0;
 HANDLE g_rt = nullptr;
 DWORD g_rtTid = 0;
@@ -764,17 +765,36 @@ void GovTick(const Sec& s) {
         g_cfg.govCpuBusyPct, c.dwellSec, c.trialSec, c.trialSec, c.recheckSec, c.minGainPct, c.revertBackoffSec,
         g_govUsable);
   }
-  // Capped frame rate: fps cannot change, so no fps trial means anything: hold the stage.
-  if (s.cap.fps > 0) {
+  // Capped frame rate: fps cannot change, so no fps trial means anything. At refresh/N with N >= 2 (frame generation,
+  // reprojection) the GPU time per DCS frame decides, through the exact stages only (gov.h ClassifyCadence); at
+  // refresh/1, or with [Governor] CadenceGpuPct=0, the stage is held.
+  perfgov::CadenceThresholds ct;
+  ct.gpuPct = g_cfg.govCadenceGpuPct;
+  ct.freePct = g_cfg.govCadenceFreePct;
+  ct.renderIdlePct = g_cfg.govRenderIdlePct;
+  const bool cadence = s.cap.fps > 0 && s.cap.div >= 2 && ct.gpuPct > 0;
+  if (s.cap.fps > 0 && !cadence) {
     if (!g_capHoldLogged)
       Log("governor: capped at %.1f fps (%d Hz / %d): governor holding %s", s.cap.fps, s.cap.hz, s.cap.div,
           StageText(g_gov.stage).c_str());
     g_capHoldLogged = true;
+    g_cadenceCap = perfgov::Cap();
     g_gov.Reset(s.t);
     return;
   }
-  if (g_capHoldLogged) {
+  if (cadence && !(g_cadenceCap == s.cap)) {  // a cadence starts (or changes): its own verdicts from here
+    g_cadenceCap = s.cap;
     g_capHoldLogged = false;
+    g_gov.Reset(s.t);
+    Log("governor: cadence %.1f fps (%d Hz / %d): judged by DCS's GPU time per frame against the %.1f ms frame of %d Hz "
+        "/ %d (GPU-bound at >= %d%%, headroom below %d%%, render thread <= %d%% busy); exact stages only (up to %d), no "
+        "fps trial; now %s",
+        s.cap.fps, s.cap.hz, s.cap.div, perfgov::CadenceBudgetMs(s.cap), s.cap.hz, s.cap.div - 1, ct.gpuPct, ct.freePct,
+        ct.renderIdlePct, perfgov::kCadenceMaxStage, StageText(g_gov.stage).c_str());
+  } else if (!cadence && (g_capHoldLogged || g_cadenceCap.fps > 0)) {
+    g_capHoldLogged = false;
+    if (g_cadenceCap.fps > 0) g_gov.Reset(s.t);  // the cadence's verdicts are not fps verdicts
+    g_cadenceCap = perfgov::Cap();
     Log("governor: frame rate no longer capped; governing again");
   }
   // Frozen: kill switch, benchmark, nothing to govern. The window restarts afterwards.
@@ -785,10 +805,36 @@ void GovTick(const Sec& s) {
   const int from = g_gov.stage;
   const double held = s.t - g_gov.lastChange;
   const double fps = s.frames ? s.fps : -1.0;
-  const int d = g_gov.Tick(static_cast<perfgov::Verdict>(s.verdict), fps, s.t, c, g_govUsable);
+  perfgov::Verdict v = static_cast<perfgov::Verdict>(s.verdict);
+  uint32_t usable = g_govUsable;
+  double cadMs = -1;
+  if (cadence) {
+    v = perfgov::ClassifyCadence(s.fps, s.renderPct, s.dcsPct >= 0 ? s.dcsPct : s.gpuPct, s.cap, ct, &cadMs);
+    usable &= (1u << (perfgov::kCadenceMaxStage + 1)) - 1u;
+    c.trials = false;
+  }
+  const int d = g_gov.Tick(v, fps, s.t, c, usable);
   const int to = g_gov.stage;
   if (d) SetStage(to);
   const double gain = g_gov.evFpsBefore > 0 ? 100.0 * (g_gov.evFpsAfter / g_gov.evFpsBefore - 1.0) : 0.0;
+  if (cadence && (g_gov.lastEvent == perfgov::kEvDown || g_gov.lastEvent == perfgov::kEvUp ||
+                  (g_gov.lastEvent == perfgov::kEvUnusable && from > perfgov::kCadenceMaxStage))) {
+    const double budget = perfgov::CadenceBudgetMs(s.cap);
+    if (g_gov.lastEvent == perfgov::kEvDown)
+      Log("governor: cadence %d Hz / %d: GPU-bound in %d of the last %d s (DCS's GPU %.1f ms per frame of the %.1f ms "
+          "at %d Hz / %d, render thread %s busy) -> %s",
+          s.cap.hz, s.cap.div, g_gov.lastGpu, g_gov.lastN, cadMs, budget, s.cap.hz, s.cap.div - 1,
+          Pct(s.renderPct).c_str(), StageText(to).c_str());
+    else if (g_gov.lastEvent == perfgov::kEvUp)
+      Log("governor: cadence %d Hz / %d: headroom in %d of the last %d s (DCS's GPU %.1f ms per frame of the %.1f ms, "
+          "render thread %s busy) -> %s (after %.0f s in stage %d)",
+          s.cap.hz, s.cap.div, g_gov.lastFree, g_gov.lastN, cadMs, budget, Pct(s.renderPct).c_str(),
+          StageText(to).c_str(), held, from);
+    else
+      Log("governor: cadence %d Hz / %d: stage %d is not an exact stage -> %s", s.cap.hz, s.cap.div, from,
+          StageText(to).c_str());
+    return;
+  }
   switch (g_gov.lastEvent) {
     case perfgov::kEvDown:
       Log("governor: GPU-bound in %d of the last %d s (gpu %s, render thread %s busy) -> %s%s", g_gov.lastGpu,
