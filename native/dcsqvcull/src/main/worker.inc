@@ -67,7 +67,15 @@ void TickEngineParts() {
   // suite measures with the configured features instead of silently without them.
   // The held value is the configured mask; the kill switch applies on top in every tick (the engine A/B, mode 11,
   // switches it per block: before, an OFF block's tick zeroed the held mask and every later ON block ran without).
-  if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load()) {
+  // Billboard VB spread (vb_spread.h, "Faster distant trees"; key 0: nothing installed): rides on early shaders' per-pass
+  // draw arm. The configured stride is held while a benchmark runs, like the mask below, and the kill switch applies on
+  // top in every tick (the engine A/B's OFF blocks run stock, its ON blocks with the spread again).
+  static int vbCfg = 0;
+  if (!g_benchRunningFlag.load()) vbCfg = g_cfg.billboardVbSpread;
+  vbsp::Configure(g_engineOff.load() ? 0 : vbCfg, g_cfg.billboardVbSpreadPasses,
+                  g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
+                  g_cfg.billboardVbSpreadBlock);
+  if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted()) {
     static uint32_t esCfg = 0;
     if (!g_benchRunningFlag.load()) esCfg = g_cfg.earlyShaders;
     const uint32_t esMask = EarlyShadersMask(g_engineOff.load(), esCfg);
@@ -171,6 +179,7 @@ void OnPayloadThreadFault(const void* body) {
   directupload::g_disabled = true;
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
+  vbsp::g_disabled = true;  // billboard VB spread: DCS's own VB binding from the next draw on
   g_pacerLowPowerOn = false;
   pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
   // Split filter, srv tail trim, lean FX Apply: latched as after a verify mismatch (their hooks forward from now on;

@@ -77,6 +77,7 @@ void SetEngineOff(bool off) {
   ApplyFxApplySkip(off ? 0 : g_cfg.fxApplySkip, g_cfg.fxApplySkipVerify, g_cfg.fxApplySkipVerifyEvery);
   ApplyWaterSkip(off);  // W1 (nothing installed while the key stays 0)
   if (off) eshd::g_mask = 0;  // 0.7 early shaders: at once (the worker's next tick keeps it 0; back on there)
+  if (off) vbsp::g_stride = 0;  // billboard VB spread: at once (the worker's next Configure logs the change)
   ApplyPrefetch();
   // The texture hook only does work when dedupe is on: otherwise remove it.
   ApplyTextureHook();

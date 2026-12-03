@@ -550,6 +550,13 @@ public sealed record VrProfile
     /// grids, the same image). On writes nothing, so the module's defaults apply; off writes ChainFast=0 and
     /// ShaderFast=0, so someone isolating a problem can turn them off too (GitHub #28). Re-read every second.</summary>
     public bool EngineFastShaderPaths { get; init; } = true;
+    /// <summary>[D3D] BillboardVbSpread=256 (Faster distant trees): DCS's distant SpeedTree billboards are drawn from a
+    /// copy of their 720-byte vertex buffer with the vertices 256 bytes apart, so their vertex reads spread over the
+    /// GPU's memory instead of one slice; the same bytes, the same image (each copy read back and compared once). Live
+    /// A/B on the F-4E ramp: −0.83 ms of G-buffer GPU time per frame in the cockpit, −0.35 ms outside. On by default;
+    /// off writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown keys).</summary>
+    [WrittenWhenChanged] public bool EngineBillboardSpread { get; init; } = true;
+    [JsonIgnore] public bool UsesBillboardSpread => EngineBillboardSpread && EngineOptimizations;
     /// <summary>[Shadows] CascadeCache: the far shadow cascades (about 70 to 1500 m) are drawn every few frames and reused
     /// in between. Measured −0.72 ms of GPU, 0.16 % of shadow texels differ; distant tree shadows update about 11 times a
     /// second, so their wind sway can look stepped. Off by default; forced off with the engine switched off or in the

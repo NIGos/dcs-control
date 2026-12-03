@@ -254,6 +254,12 @@ void LoadConfig(bool initial) {
   }
   c.earlyShaders = qvini::Mask(L"D3D", L"EarlyShaders", 0, 0x1F, ini.c_str());  // 0.7 early_shaders.h, decimal or 0x hex
   c.suiteEarlyShaderCensus = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"EarlyShaderCensus", 0, ini.c_str()));
+  // billboard VB spread (vb_spread.h, "Faster distant trees"); live (the worker applies a changed value within a second)
+  c.billboardVbSpread = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpread", 0, ini.c_str()));
+  c.billboardVbSpreadPasses = qvini::Mask(L"D3D", L"BillboardVbSpreadPasses", 1, 0x3, ini.c_str());
+  c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0x3, ini.c_str());
+  c.billboardVbSpreadBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadBlock", 0, ini.c_str()));
+  c.billboardVbSpreadLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadLogSec", 60, ini.c_str()))));
   c.threeViews = GetPrivateProfileIntW(L"Views", L"ThreeViews", 0, ini.c_str()) != 0;  // 0.7 three_views.h
   c.threeViewsStripNdc = std::clamp(ReadDouble(L"Views", L"ThreeViewsStripNdc", 0.55, ini), 0.2, 0.9);
   c.threeViewsIsolate = static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsIsolate", 0, ini.c_str())) & 31;

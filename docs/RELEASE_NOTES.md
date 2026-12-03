@@ -1,3 +1,9 @@
+# Unreleased
+
+## Added
+
+- **Faster distant trees** (Engine page, GPU savings, on by default): DCS's distant tree billboards are drawn from a better memory layout, with the same image. Measured on an F-4E on the ramp with an RTX 5090: about 0.8 ms less GPU time per frame in the cockpit and 0.35 ms outside. Works in flight; with Engine Optimizations off it does nothing.
+
 # 0.7.4 preview
 
 ## Compatibility

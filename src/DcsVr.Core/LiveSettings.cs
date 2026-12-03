@@ -66,7 +66,7 @@ public static class LiveSettings
         E("engineTaskQueueClock"), E("boostPrefetch"), E("engineShadowRecorder"), E("engineShadowInstancing"), E("engineCostWeights"),
         E("enginePartitionBoost"), E("engineTextureDedupe"), E("engineEffectBufferSkip"), E("enginePlainCounter"), E("engineFrameHeap"),
         E("engineStateFilter"), E("engineBeeps"), E("engineTimerRefreshUs"), E("engineDevPayloadPath"), E("engineDevIniPath"), E("engineToggleKey"),
-        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
+        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineBillboardSpread"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
         // R122 per-view DLSS presets: the module takes another letter at its next tick, and DCS's next mission load creates
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
@@ -323,6 +323,9 @@ public static class LiveSettings
         // only flight time (180 s) and, once ended with kinds missing, opens again at the next mission load (regfix 82c5345).
         // So live, and the interface says the full gain can take a few minutes of flight.
         "D3D.ChainFast", "D3D.ShaderFast",
+        // [D3D] BillboardVbSpread (Faster distant trees): applied by the worker within a second; off puts DCS's own vertex
+        // buffers back at the next draw.
+        "D3D.BillboardVbSpread",
         // 3D headphone audio (binaural_config.h: every key Live) and its in-flight key; only with an audio payload (audio).
         // [AudioTest] (the listening test, DcsVr.Cli audio-test): a live write that ends a test left on is live too.
         "Audio.*", "Hotkeys.AudioToggle", "AudioTest.*",

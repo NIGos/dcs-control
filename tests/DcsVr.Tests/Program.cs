@@ -3410,6 +3410,9 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
         }
         return keys;
     }
+    // Keys of features newer than the frozen template that are always written (0 when off), so no old file had them:
+    // [D3D] BillboardVbSpread (Faster distant trees, after 0.7.4; module default 0 = what the old file meant).
+    var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread") };
     var qv = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EngineOptimizations = true };
     var profiles = new (string Name, VrProfile Profile)[]
     {
@@ -3434,7 +3437,7 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
             Require(dropped.TryGetValue((section, key), out var dflt), $"{name}: [{section}] {key} dropped but not a default-equal key");
             Require(value == dflt, $"{name}: [{section}] {key} was {value}, the module's default is {dflt}");
         }
-        Require(now.Keys.All(old.ContainsKey), name + ": a key the old template did not write: " + string.Join(", ", now.Keys.Where(k => !old.ContainsKey(k))));
+        Require(now.Keys.All(k => old.ContainsKey(k) || newSinceTrim.Contains(k)), name + ": a key the old template did not write: " + string.Join(", ", now.Keys.Where(k => !old.ContainsKey(k) && !newSinceTrim.Contains(k))));
         if (profile is { EngineOptimizations: true, EngineDevMode: true })
         {
             // A payload built elsewhere may be older than the vendored defaults: every constant is written, as the defaults.
@@ -4096,6 +4099,23 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
         && d3dSection.Contains("\nChainFast=0\n") && d3dSection.Contains("\nShaderFast=0"), "ChainFast / ShaderFast off under [D3D] only when the toggle is off");
     Require(LiveSettings.Find("engineFastShaderPaths") is { Kind: LiveSettings.Kind.Engine } && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.ChainFast", null, "0")
         && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.ShaderFast", "0", null), "Faster terrain and shader paths is live");
+    // Faster distant trees ([D3D] BillboardVbSpread, vb_spread.h): on by default, 256 written under [D3D] with Engine
+    // Optimizations on; 0 with the toggle off or Engine Optimizations off (the module then installs nothing). Live; the
+    // profile keeps it only when changed (0.7.4 rejects unknown keys).
+    static string D3d(string text) { var t = text.ReplaceLineEndings("\n"); var d = t[t.IndexOf("\n[D3D]\n", StringComparison.Ordinal)..]; return d[..d.IndexOf("\n[", 1, StringComparison.Ordinal)]; }
+    Require(new VrProfile().EngineBillboardSpread && on.UsesBillboardSpread && D3d(ini).Contains("\nBillboardVbSpread=256")
+        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardSpread = false })).Contains("\nBillboardVbSpread=0")
+        && !(on with { EngineOptimizations = false }).UsesBillboardSpread
+        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineOptimizations = false })).Contains("\nBillboardVbSpread=0"), "BillboardVbSpread 256 on, 0 off or with Engine Optimizations off");
+    Require(LiveSettings.Find("engineBillboardSpread") is { Kind: LiveSettings.Kind.Engine } && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardVbSpread", "0", "256")
+        && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardVbSpread", "256", "0"), "Faster distant trees is live both ways");
+    {
+        var bbSaved = JsonData.Serialize(new VrProfile());
+        var bbOff = new VrProfile() with { EngineBillboardSpread = false };
+        Require(!bbSaved.Contains("engineBillboardSpread", StringComparison.Ordinal) && JsonData.Serialize(bbOff).Contains("\"engineBillboardSpread\": false", StringComparison.Ordinal)
+            && JsonData.Deserialize<VrProfile>(JsonData.Serialize(bbOff)) == bbOff && JsonData.ProfileNode(new VrProfile())["engineBillboardSpread"]?.GetValue<bool>() == true,
+            "engineBillboardSpread is written only when off; the interface sees the default");
+    }
     // Developer mode: [Dev] paths only while it is on; full paths to existing files, otherwise refused or flagged.
     Require(ini.Contains("PayloadPath=\r\n") || ini.Contains("PayloadPath=\n"));
     var devPayload = Make("engine/dev/build/DcsQvCullPayload.dll", "dev"); var devIni = Make("engine/dev/DcsQvCull.dev.ini", "[Timing]");
@@ -5525,7 +5545,12 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("shader fast status: disabled", null, false),
         ("early shaders status: disabled", null, false),
         ("early shaders status: partial (hot-air idle skip on; SSAO water skip off (unknown build: DCS's SSAO shader is not the proven one; it runs stock))", null, false),
-        ("water skip status: off (unknown build: DCS's pass execute hook was not found; water draws as usual)", "Skip hidden water is off", true)];
+        ("water skip status: off (unknown build: DCS's pass execute hook was not found; water draws as usual)", "Skip hidden water is off", true),
+        // vb_spread.h StatusText: Faster distant trees.
+        ("billboard spread status: on", null, false),
+        ("billboard spread status: disabled", null, false),
+        ("billboard spread status: partial (a copy differed from DCS's buffer and is not used; those trees draw as usual)", null, false),
+        ("billboard spread status: off (safety: a fault in its draw hook; DCS draws the trees as usual)", "Faster distant trees turned itself off", false)];
     foreach (var (line, warning, version) in lines)
     {
         File.WriteAllText(log, fixture + "17:05:00.000 " + line + "\n");

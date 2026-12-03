@@ -93,6 +93,7 @@ DcsQvCull	Cull	NativeKeepFraction
 DcsQvCull	Cull	SaccadeDeg
 DcsQvCull	Cull	SaccadeHoldFrames
 DcsQvCull	Cull	SafetyNdc
+DcsQvCull	D3D	BillboardVbSpread
 DcsQvCull	D3D	ChainFast
 DcsQvCull	D3D	EarlyShaders
 DcsQvCull	D3D	Filter
