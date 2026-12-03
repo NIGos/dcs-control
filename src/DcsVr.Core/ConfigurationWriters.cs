@@ -393,8 +393,8 @@ public static class ConfigurationWriters
 
         [D3D]
         SplitFilter={(p.EngineStateFilter ? 1 : 0)}
-        ; Faster distant trees (0 = off).
-        BillboardVbSpread={(p.UsesBillboardSpread ? 256 : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\n; Skip idle effect work (0.7): SSAO on water pixels and the heat-haze passes when nothing is hot (same picture).\nEarlyShaders=3" : "")}
+        BillboardVbSpread={(p.UsesBillboardSpread ? 256 : 0)}
+        BillboardPack={(p.UsesBillboardPack ? 16 : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\n; Skip idle effect work (0.7): SSAO on water pixels and the heat-haze passes when nothing is hot (same picture).\nEarlyShaders=3" : "")}
 
         [ChainFast]
         ; Faster object culling (0 = off).

@@ -83,11 +83,13 @@ void TickEngineParts() {
   // Billboard VB spread (vb_spread.h, "Faster distant trees"; key 0: nothing installed): rides on early shaders' per-pass
   // draw arm. The configured stride is held while a benchmark runs, like the mask below, and the kill switch applies on
   // top in every tick (the engine A/B's OFF blocks run stock, its ON blocks with the spread again).
-  static int vbCfg = 0;
-  if (!g_benchRunningFlag.load()) vbCfg = g_cfg.billboardVbSpread;
+  // Billboard packing (bb_pack.h, "Packed distant trees") is configured with it: held and killed the same way, and
+  // applied only while the spread is on.
+  static int vbCfg = 0, pkCfg = 0;
+  if (!g_benchRunningFlag.load()) vbCfg = g_cfg.billboardVbSpread, pkCfg = g_cfg.billboardPack;
   vbsp::Configure(g_engineOff.load() ? 0 : vbCfg, g_cfg.billboardVbSpreadPasses,
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
-                  g_cfg.billboardVbSpreadBlock);
+                  g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : pkCfg);
   if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted()) {
     static uint32_t esCfg = 0;
     if (!g_benchRunningFlag.load()) esCfg = g_cfg.earlyShaders;
@@ -193,6 +195,7 @@ void OnPayloadThreadFault(const void* body) {
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
   vbsp::g_disabled = true;  // billboard VB spread: DCS's own VB binding from the next draw on
+  bbpk::LatchOff(bbpk::kOffFault);  // billboard packing: DCS's own tree draws from the next draw on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
   g_pacerLowPowerOn = false;
   pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)

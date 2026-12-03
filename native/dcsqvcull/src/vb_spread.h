@@ -48,8 +48,32 @@
 // every draw and by four state setters DCS calls before each instancer draw (d3d11's "after flush" table toggles);
 // never over another hook of this payload (refused, counted).
 //
+// Billboard packing ("Packed distant trees", [D3D] BillboardPack, bb_pack.h) rides on this hook, in the G-buffer passes
+// and only while the spread is on: at a matched draw bb_pack.h is asked first; a packed draw swaps VS, IB, VB and the
+// argument buffer (put back in DrawPost), else the spread / stock path below runs. Its counters are appended to the
+// window line (" | pack K=...").
+//
 // Included once from main.cpp (main/features.inc) before early_shaders.h (uses ptiming, plod, Log).
 #pragma once
+
+namespace vbsp {
+struct Window;
+}
+namespace bbpk {  // bb_pack.h (included after per_eye_pass.h)
+bool DrawPre(ID3D11DeviceContext* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11Buffer* vb, UINT vbStride,
+             UINT vbOff, ID3D11Buffer* ib, DXGI_FORMAT ibFmt, UINT ibOff, ID3D11Buffer* args, UINT argsOff,
+             ID3D11Buffer** argsOut, UINT* argsOutOff);
+void DrawPost(ID3D11DeviceContext* c);
+void Abort(ID3D11DeviceContext* c);
+void FrameStep(ID3D11DeviceContext* c, ID3D11Device* d, uint64_t frame);
+void ReleaseMeshes();
+void ReleaseAll();
+void OnConfigure(int K);
+void WorkerStatus(int wantK);
+void TakeWindow(vbsp::Window& w);
+void PassBegin(void* pass, uint64_t frame);
+bool Off();
+}  // namespace bbpk
 
 namespace vbsp {
 
@@ -105,6 +129,20 @@ inline int StrideFromKey(int key) {
   if (key < static_cast<int>(kVertexBytes) || key > kMaxStride || key % 4 != 0) return -1;
   return key;
 }
+// [D3D] BillboardPack (bb_pack.h): 0 = off; K = 1, 2, 4, 8, 16 or 32 billboards per instance (16 measured live and what
+// the app writes; 1 = the packed pipeline with the patch only, a control); anything else is refused (-1: logged, taken
+// as 0).
+inline int PackKFromKey(int key) {
+  if (key == 0) return 0;
+  for (int k : {1, 2, 4, 8, 16, 32})
+    if (key == k) return k;
+  return -1;
+}
+// The K applied: packing acts only with the spread on (stride > 0); a refused key, the spread off or the fault latch: 0.
+inline int PackKApplied(int packKey, int stride, bool disabled) {
+  const int k = PackKFromKey(packKey);
+  return k > 0 && stride > 0 && !disabled ? k : 0;
+}
 inline UINT CopyBytes(UINT srcBytes, UINT stride) { return srcBytes / kVertexBytes * stride; }
 // One 72-byte box per vertex: source [k x 72, k x 72 + 72) to destination k x stride.
 struct Box {
@@ -143,7 +181,8 @@ inline int Blocks1K(uint64_t a, uint64_t n) { return n ? static_cast<int>(((a + 
 inline uint64_t SpanBytes(UINT vertices, UINT stride) { return vertices ? uint64_t(vertices - 1) * stride + kVertexBytes : 0; }
 
 // Timestamp pairs of one frame, by kind.
-enum PairKind : uint8_t { kPairGBuffer = 0, kPairCascade = 1, kPairDraw = 2, kPairKinds = 3 };
+// kPairPrep: bb_pack.h's batched argument conversion (mirror copies + one dispatch per G-buffer pass execution)
+enum PairKind : uint8_t { kPairGBuffer = 0, kPairCascade = 1, kPairDraw = 2, kPairPrep = 3, kPairKinds = 4 };
 struct FrameGpu {
   double ms[kPairKinds] = {};
   uint32_t n[kPairKinds] = {};
@@ -183,7 +222,39 @@ struct Window {
   uint64_t armLost = 0;
   uint64_t indirect = 0;  // DrawIndexedInstancedIndirect calls seen by the arm in the selected passes (all, matched or not)
   uint64_t rpFull = 0, rpPartial = 0, rpRearms = 0, rpHeld = 0;  // re-arm points: passes with all 4 / fewer, entry put back, held by another hook
+  // billboard packing (bb_pack.h): per window, then totals
+  int packK = 0;
+  uint64_t packed = 0, pkStockVs = 0, pkStockMesh = 0, pkStockState = 0, pkStockCands = 0, pkProbes = 0;
+  uint64_t pkVsSeen = 0, pkVsIdent = 0, pkVsNoMatch = 0, pkVsRefused = 0, pkCands = 0, pkMeshes = 0, pkMeshOk = 0,
+           pkMeshFail = 0, pkArgsOk = 0, pkArgsFail = 0, pkAnom = 0;
+  uint64_t pkStockArgs = 0, pkConverts = 0, pkConvRecords = 0;  // draws whose record was new, dispatches, records
+  uint64_t pkInst = 0, pkMaxN = 0;  // DCS's billboard instances in the converted records (read back ~1/s), largest N
+  uint64_t pkNoMatch = 0, pkPsRecycled = 0, pkPsFull = 0, pkPsLive = 0;  // draws of a VS no candidate reproduces, pass table
+  double prepMs = 0;  // GPU ms of the conversions (sum over gpuFrames; timing bit 0)
+  uint64_t prepN = 0;
 };
+// The pack tail of the summary line (always there: " | pack K=0 ..." in a window without packing).
+inline std::string PackTail(const Window& w) {
+  auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+  char b[1100];
+  snprintf(b, sizeof(b),
+           " | pack K=%d packed=%llu (%.1f/f, %.1f %% of seen) stock: vs=%llu mesh=%llu state=%llu not-built=%llu probes=%llu | "
+           "vs seen=%llu identified=%llu no-match=%llu refused=%llu candidates=%llu | meshes=%llu ok=%llu fail=%llu | "
+           "args check ok=%llu fail=%llu anomalies=%llu | args-new=%llu converts=%llu (%.2f/f, %.1f records each) "
+           "prep_ms=%.4f | instances=%llu (%.0f/f) max-N=%llu | not-candidate=%llu (%.1f/f) packed of candidate draws=%.1f %% "
+           "| pass table live=%llu recycled=%llu full=%llu",
+           w.packK, u(w.packed), w.frames ? double(w.packed) / double(w.frames) : 0.0,
+           w.drawsSeen ? 100.0 * double(w.packed) / double(w.drawsSeen) : 0.0, u(w.pkStockVs), u(w.pkStockMesh),
+           u(w.pkStockState), u(w.pkStockCands), u(w.pkProbes), u(w.pkVsSeen), u(w.pkVsIdent), u(w.pkVsNoMatch),
+           u(w.pkVsRefused), u(w.pkCands), u(w.pkMeshes), u(w.pkMeshOk), u(w.pkMeshFail), u(w.pkArgsOk), u(w.pkArgsFail),
+           u(w.pkAnom), u(w.pkStockArgs), u(w.pkConverts), w.frames ? double(w.pkConverts) / double(w.frames) : 0.0,
+           w.pkConverts ? double(w.pkConvRecords) / double(w.pkConverts) : 0.0, w.gpuFrames ? w.prepMs / double(w.gpuFrames) : 0.0,
+           u(w.pkInst), w.frames ? double(w.pkInst) / double(w.frames) : 0.0, u(w.pkMaxN), u(w.pkNoMatch),
+           w.frames ? double(w.pkNoMatch) / double(w.frames) : 0.0,
+           w.drawsSeen > w.pkNoMatch ? 100.0 * double(w.packed) / double(w.drawsSeen - w.pkNoMatch) : 0.0, u(w.pkPsLive),
+           u(w.pkPsRecycled), u(w.pkPsFull));
+  return b;
+}
 inline std::string SummaryLine(const Window& w) {
   auto per = [](double v, uint64_t n) { return n ? v / double(n) : 0.0; };
   char b[1400];
@@ -210,7 +281,7 @@ inline std::string SummaryLine(const Window& w) {
            per(double(w.indirect), w.frames), static_cast<unsigned long long>(w.rpFull),
            static_cast<unsigned long long>(w.rpPartial), static_cast<unsigned long long>(w.rpRearms),
            static_cast<unsigned long long>(w.rpHeld));
-  return b;
+  return std::string(b) + PackTail(w);
 }
 
 // ===========================================================================
@@ -225,6 +296,7 @@ std::atomic<int> g_timing{0};         // bit 0 pass timing, bit 1 billboard draw
 std::atomic<uint32_t> g_window{1};    // GPU frames of another window are dropped
 std::atomic<bool> g_resetReq{false};  // the cache is dropped by the render thread at its next top-level pass
 std::atomic<bool> g_disabled{false};  // latched off (a fault in the module's hooks): DCS's binding from now on
+std::atomic<int> g_packK{0};          // [D3D] BillboardPack as applied (bb_pack.h; 0 = no packing; never > 0 without the spread)
 inline bool Wanted() {
   return !g_disabled.load(std::memory_order_relaxed) &&
          (g_stride.load(std::memory_order_relaxed) > 0 || g_timing.load(std::memory_order_relaxed) != 0);
@@ -238,7 +310,7 @@ std::atomic<uint64_t> c_frames{0}, c_passesArmed{0}, c_passesRefused{0}, c_draws
 std::atomic<uint64_t> g_rpRearmsTotal{0}, g_rpHeldTotal{0};
 // The re-arm points a spread pass got (early_shaders.h ArmRearmPoints: 0..4).
 inline void NoteRearmPoints(int n) { (n >= 4 ? c_rpFull : c_rpPartial).fetch_add(1, std::memory_order_relaxed); }
-std::atomic<uint64_t> c_gbNs{0}, c_cascNs{0}, c_drawNs{0};  // GPU time in ns
+std::atomic<uint64_t> c_gbNs{0}, c_cascNs{0}, c_drawNs{0}, c_prepNs{0}, c_prepN{0};  // GPU time in ns
 std::atomic<uint64_t> g_sources{0}, g_sourcesMutable{0}, g_verifyOk{0}, g_verifyFail{0}, g_verifyPending{0};  // totals
 
 // --- notes from the render thread, logged by the worker ---
@@ -291,6 +363,7 @@ void ReleaseCache() {
   for (Entry& e : g_cache) ReleaseEntry(e);
   g_cache.clear();
   g_sources = 0, g_sourcesMutable = 0, g_verifyPending = 0;
+  bbpk::ReleaseMeshes();  // the packed copies of the old scene's meshes (the VS identities stay)
 }
 
 // --- GPU timing ring (render thread) ---
@@ -316,6 +389,7 @@ struct Rt {
   int passKind = -1;       // kPairGBuffer / kPairCascade
   int passTs = -1;         // its begin timestamp
   int stride = 0;          // latched at the pass begin
+  int packK = 0;           // latched at the pass begin (G-buffer passes with the spread on only)
   char label[72] = {};     // the selected pass's label (the IA log)
   int passIndirect = 0;    // indirect draws seen in this pass
   int timing = 0;
@@ -325,6 +399,12 @@ struct Rt {
   ID3D11Buffer* dcsVb = nullptr;  // AddRef (IAGetVertexBuffers)
   UINT dcsStride = 0, dcsOff = 0;
   int drawTs = -1;
+  // DrawIndexedInstancedIndirect's arguments (early_shaders.h E_DrawIdxInd sets them before Pre) and the packed
+  // draw's replacement (bb_pack.h; E_DrawIdxInd passes it to d3d11 instead; cleared in DrawPost / DrawAbort)
+  ID3D11Buffer* dcsArgs = nullptr;
+  UINT dcsArgsOff = 0;
+  ID3D11Buffer* argsOverride = nullptr;
+  UINT argsOffset = 0;
 };
 Rt g_rt;
 
@@ -383,6 +463,8 @@ bool PollSlot(Ctx* c, Slot& s) {
   c_gbN.fetch_add(f.n[kPairGBuffer], std::memory_order_relaxed);
   c_cascN.fetch_add(f.n[kPairCascade], std::memory_order_relaxed);
   c_drawN.fetch_add(f.n[kPairDraw], std::memory_order_relaxed);
+  c_prepNs.fetch_add(static_cast<uint64_t>(f.ms[kPairPrep] * 1e6), std::memory_order_relaxed);
+  c_prepN.fetch_add(f.n[kPairPrep], std::memory_order_relaxed);
   return true;
 }
 
@@ -482,6 +564,7 @@ void FrameStep(Ctx* c, ID3D11Device* d, uint64_t frame) {
   for (int i = 0; i < kRing; ++i)
     if (g_ring[i].pending && PollSlot(c, g_ring[i])) g_ring[i].pending = false;
   if (g_verifyPending.load(std::memory_order_relaxed)) PollVerify(c);
+  bbpk::FrameStep(c, d, frame);  // packing: mesh / replay / argument / anomaly read-backs
 }
 
 // A top-level pass begins (after FrameStep): whether it is selected, and its begin timestamp. Returns true when the
@@ -506,6 +589,10 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   g_rt.passIndirect = 0;
   g_rt.stride = stride;
   g_rt.timing = timing;
+  // packing: G-buffer passes only (the cascades were never measured), only with the spread on
+  const int packK = g_packK.load(std::memory_order_relaxed);
+  g_rt.packK = kind == kPairGBuffer && stride > 0 && packK > 0 && !bbpk::Off() ? packK : 0;
+  if (g_rt.packK > 0) bbpk::PassBegin(pass, g_rt.frame);  // the pass execution's argument records
   if (timing & 1) g_rt.passTs = Stamp(c, d);
   // With any timing bit the arm is taken at stride 0 too: OFF and ON blocks then differ only in the VB binding.
   return true;
@@ -663,7 +750,16 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
   g_rt.dcsStride = ia.vbStride;
   g_rt.dcsOff = ia.vbOff;
   g_rt.pending = true;
-  if (g_rt.stride > 0) {
+  g_rt.argsOverride = nullptr;
+  // packing first (bb_pack.h): its VB is laid out at the spread stride. restore is set before it is asked, so that a
+  // fault inside it still puts DCS's slot-0 binding back (DrawAbort / Post).
+  g_rt.restore = g_rt.packK > 0;
+  if (g_rt.packK > 0 && g_rt.stride > 0 &&
+      bbpk::DrawPre(c, d, g_rt.packK, static_cast<UINT>(g_rt.stride), g_rt.frame, vb, ia.vbStride, ia.vbOff, ib, ia.ibFmt,
+                    ia.ibOff, g_rt.dcsArgs, g_rt.dcsArgsOff, &g_rt.argsOverride, &g_rt.argsOffset)) {
+    // packed: DCS's slot-0 binding back in Post (bb_pack.h's DrawPost puts VS and IB back first)
+  } else if (g_rt.stride > 0) {
+    g_rt.restore = false;
     Entry* e = GetCopy(c, d, vb, static_cast<UINT>(g_rt.stride), ib);
     if (e && e->ours) {
       ID3D11Buffer* ours = e->ours;
@@ -675,6 +771,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
       c_drawsStock.fetch_add(1, std::memory_order_relaxed);
     }
   } else {
+    g_rt.restore = false;
     c_drawsStock.fetch_add(1, std::memory_order_relaxed);
   }
   if (ib) ib->Release();
@@ -687,6 +784,8 @@ void DrawPost(Ctx* c, ID3D11Device* d) {
   g_rt.pending = false;
   if (g_rt.drawTs >= 0) AddPair(g_rt.drawTs, Stamp(c, d), kPairDraw);
   g_rt.drawTs = -1;
+  g_rt.argsOverride = nullptr;
+  bbpk::DrawPost(c);  // a packed draw: DCS's VS and IB back
   if (g_rt.restore) {
     ID3D11Buffer* b = g_rt.dcsVb;
     const UINT s = g_rt.dcsStride, o = g_rt.dcsOff;
@@ -697,9 +796,27 @@ void DrawPost(Ctx* c, ID3D11Device* d) {
   g_rt.dcsVb = nullptr;
 }
 
+// A fault in DrawPre (early_shaders.h Pre's handler, its own SEH frame, before DCS's draw): DCS's own state for the
+// draw about to run (bb_pack.h's replay or swap undone, DCS's slot-0 binding, DCS's argument buffer), nothing pending.
+void DrawAbort(Ctx* c) {
+  g_rt.argsOverride = nullptr;
+  bbpk::Abort(c);
+  if (g_rt.restore && g_rt.dcsVb) {
+    ID3D11Buffer* b = g_rt.dcsVb;
+    const UINT s = g_rt.dcsStride, o = g_rt.dcsOff;
+    c->IASetVertexBuffers(0, 1, &b, &s, &o);
+  }
+  g_rt.restore = false;
+  g_rt.pending = false;
+  g_rt.drawTs = -1;
+  if (g_rt.dcsVb) g_rt.dcsVb->Release();
+  g_rt.dcsVb = nullptr;
+}
+
 // Shutdown (worker, after early_shaders.h took its hooks and callback out): every object released.
 void ReleaseAll() {
   ReleaseCache();
+  bbpk::ReleaseAll();
   for (Slot& s : g_ring) {
     if (s.disjoint) s.disjoint->Release(), s.disjoint = nullptr;
     for (ID3D11Query*& q : s.ts)
@@ -720,6 +837,10 @@ struct WorkerState {
   int block = 0;
   int logSec = kLogSecDefault;
   int lastKey = 0;
+  int packK = 0;        // as applied
+  int packWant = 0;     // the key's K with the spread key on (the status line; 0 = the option off or the spread off)
+  int lastPackKey = 0;
+  bool packNoSpreadLogged = false;
   bool configured = false;
   ULONGLONG windowStart = 0;
   uint64_t armLost0 = 0, rpRearms0 = 0, rpHeld0 = 0;
@@ -734,6 +855,8 @@ Window TakeWindow(double sec, bool partial, uint64_t armLost) {
   w.passes = g_w.passes;
   w.timing = g_w.timing;
   w.block = g_w.block;
+  w.packK = g_w.packK;
+  bbpk::TakeWindow(w);
   auto take = [](std::atomic<uint64_t>& a) { return a.exchange(0, std::memory_order_relaxed); };
   w.frames = take(c_frames), w.passesArmed = take(c_passesArmed), w.passesRefused = take(c_passesRefused);
   w.drawsSeen = take(c_drawsSeen), w.drawsSpread = take(c_drawsSpread), w.drawsStock = take(c_drawsStock);
@@ -742,6 +865,7 @@ Window TakeWindow(double sec, bool partial, uint64_t armLost) {
   w.gpuFrames = take(c_gpuFrames), w.gpuDropped = take(c_gpuDropped), w.gpuDisjoint = take(c_gpuDisjoint);
   w.gbMs = double(take(c_gbNs)) / 1e6, w.cascMs = double(take(c_cascNs)) / 1e6, w.drawMs = double(take(c_drawNs)) / 1e6;
   w.gbN = take(c_gbN), w.cascN = take(c_cascN), w.drawN = take(c_drawN);
+  w.prepMs = double(take(c_prepNs)) / 1e6, w.prepN = take(c_prepN);
   w.sources = g_sources.load(), w.sourcesMutable = g_sourcesMutable.load();
   w.verifyOk = g_verifyOk.load(), w.verifyFail = g_verifyFail.load(), w.verifyPending = g_verifyPending.load();
   w.armLost = armLost - g_w.armLost0;
@@ -756,9 +880,13 @@ Window TakeWindow(double sec, bool partial, uint64_t armLost) {
 // early_shaders.h's arms-lost total (set by its Tick before WorkerLog; read by Configure for the partial window).
 std::atomic<uint64_t> g_armLostTotal{0};
 // Every second from the worker (worker.inc TickEngineParts). strideKey: [D3D] BillboardVbSpread as applied (0 under
-// the kill switch); block: [D3D] BillboardVbSpreadBlock (a tag the A/B runner writes with each block). A change of
-// the stride, passes, timing or block ends the current window first (its line, marked partial, under the old setting).
-void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block) {
+// the kill switch); block: [D3D] BillboardVbSpreadBlock (a tag the A/B runner writes with each block); packKey: [D3D]
+// BillboardPack as applied (0 under the kill switch; bb_pack.h; acts only with the spread on). A change of the stride,
+// passes, timing, packing or block ends the current window first (its line, marked partial, under the old setting).
+void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block, int packKey = 0) {
+  if (PackKFromKey(packKey) < 0 && packKey != g_w.lastPackKey)
+    Log("bb pack: [D3D] BillboardPack=%d refused (0, or 1, 2, 4, 8, 16, 32): taken as 0", packKey);
+  g_w.lastPackKey = packKey;
   int stride = StrideFromKey(strideKey);
   if (stride < 0) {
     if (strideKey != g_w.lastKey)
@@ -770,29 +898,44 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   g_w.logSec = (std::max)(2, (std::min)(3600, logSec));
   passes &= 3u;
   timing &= 3;
-  if (g_disabled.load()) stride = 0, timing = 0;
+  // packing: only with the spread on (the stride as applied), never latched off; the K's candidates are built once
+  // off the render thread (bb_pack.h OnConfigure: nothing when built)
+  const int packWant = PackKFromKey(packKey) > 0 && stride > 0 ? PackKFromKey(packKey) : 0;
+  if (PackKFromKey(packKey) > 0 && stride <= 0 && !g_w.packNoSpreadLogged) {
+    g_w.packNoSpreadLogged = true;
+    Log("bb pack: [D3D] BillboardPack=%d not applied: it needs [D3D] BillboardVbSpread (Faster distant trees) on", packKey);
+  }
+  if (stride > 0) g_w.packNoSpreadLogged = false;
+  g_w.packWant = packWant;
+  int packK = PackKApplied(packKey, stride, g_disabled.load() || bbpk::Off());
+  if (g_disabled.load()) stride = 0, timing = 0, packK = 0;
+  if (packK > 0) bbpk::OnConfigure(packK);
   const bool changed = !g_w.configured || stride != g_w.stride || passes != g_w.passes || timing != g_w.timing ||
-                       block != g_w.block;
+                       block != g_w.block || packK != g_w.packK;
   if (!changed) return;
-  const bool wasOn = g_w.configured && (g_w.stride > 0 || g_w.timing);
+  const bool wasOn = g_w.configured && (g_w.stride > 0 || g_w.timing || g_w.packK > 0);
   const ULONGLONG now = GetTickCount64();
   if (wasOn && g_w.windowStart) {  // the old setting's last (partial) window
     const Window w = TakeWindow((now - g_w.windowStart) / 1000.0, true, g_armLostTotal.load());
     if (w.frames || w.drawsSeen) Log("%s", SummaryLine(w).c_str());
   }
   // (the cache is keyed by source and stride: copies at another stride stay until a mission event or Shutdown)
-  const bool settingMoved = !g_w.configured || stride != g_w.stride || passes != g_w.passes || timing != g_w.timing;
+  const bool settingMoved = !g_w.configured || stride != g_w.stride || passes != g_w.passes || timing != g_w.timing ||
+                            packK != g_w.packK;
   g_w.configured = true;
-  g_w.stride = stride, g_w.passes = passes, g_w.timing = timing, g_w.block = block;
+  g_w.stride = stride, g_w.passes = passes, g_w.timing = timing, g_w.block = block, g_w.packK = packK;
   g_window.fetch_add(1);  // GPU frames still in flight belong to the old setting: dropped
   g_passes = passes;
   g_timing = timing;
+  g_packK = packK;
   g_stride = stride;
   TakeWindow(0, false, g_armLostTotal.load());  // what the render thread counted under the old setting
   g_w.windowStart = now;
   if (stride > 0 || timing || wasOn)
-    Log("vb spread: block %d: [D3D] BillboardVbSpread=%d (%s), passes 0x%x (%s%s), timing %d (%s%s); a new window starts%s",
-        block, stride, stride ? "billboard VB rebound to a spread copy" : "DCS's own binding", passes,
+    Log("vb spread: block %d: [D3D] BillboardVbSpread=%d (%s), BillboardPack=%d (%s), passes 0x%x (%s%s), timing %d "
+        "(%s%s); a new window starts%s",
+        block, stride, stride ? "billboard VB rebound to a spread copy" : "DCS's own binding", packK,
+        packK ? "K billboards per instance in the G-buffer passes where the VS is identified" : "no packing", passes,
         (passes & 1u) ? "G-buffer" : "", (passes & 2u) ? " cascades" : "", timing, (timing & 1) ? "pass GPU ms" : "",
         (timing & 2) ? " billboard draw GPU ms" : "", settingMoved ? "" : " (same setting, new block)");
 }
@@ -809,6 +952,7 @@ PartStatus g_status{"billboard spread"};
 // early_shaders.h Tick).
 void WorkerLog() {
   g_status.Set(StatusText(g_w.stride, g_disabled.load(), g_verifyFail.load()));
+  bbpk::WorkerStatus(g_w.packWant);  // the pack build thread's lines, its latch and status line
   {
     std::vector<std::string> notes;
     {
@@ -831,7 +975,7 @@ void WorkerLog() {
     g_w.armLost0 = lost;
     return;
   }
-  if (!(g_w.stride > 0 || g_w.timing)) {
+  if (!(g_w.stride > 0 || g_w.timing || g_w.packK > 0)) {
     g_w.windowStart = now;
     TakeWindow(0, false, lost);  // counters of an off window dropped
     return;

@@ -3411,9 +3411,9 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
         return keys;
     }
     // Keys of features newer than the frozen template that are always written (0 when off), so no old file had them:
-    // [D3D] BillboardVbSpread (Faster distant trees) and [ChainFast] AsubGpuGrid (Faster object culling), after 0.7.4;
-    // module default 0 = what the old file meant.
-    var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("ChainFast", "AsubGpuGrid") };
+    // [D3D] BillboardVbSpread (Faster distant trees), [D3D] BillboardPack (Packed distant trees) and [ChainFast]
+    // AsubGpuGrid (Faster object culling), after 0.7.4; module default 0 = what the old file meant.
+    var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("D3D", "BillboardPack"), ("ChainFast", "AsubGpuGrid") };
     var qv = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EngineOptimizations = true };
     var profiles = new (string Name, VrProfile Profile)[]
     {
@@ -4116,6 +4116,25 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
         Require(!bbSaved.Contains("engineBillboardSpread", StringComparison.Ordinal) && JsonData.Serialize(bbOff).Contains("\"engineBillboardSpread\": false", StringComparison.Ordinal)
             && JsonData.Deserialize<VrProfile>(JsonData.Serialize(bbOff)) == bbOff && JsonData.ProfileNode(new VrProfile())["engineBillboardSpread"]?.GetValue<bool>() == true,
             "engineBillboardSpread is written only when off; the interface sees the default");
+    }
+    // Packed distant trees ([D3D] BillboardPack, bb_pack.h): on by default, 16 written under [D3D] with Engine
+    // Optimizations and Faster distant trees on; 0 with the toggle off, the spread off or Engine Optimizations off (the
+    // module applies it only with the spread on anyway). Live; the profile keeps it only when changed.
+    Require(new VrProfile().EngineBillboardPack && on.UsesBillboardPack && D3d(ini).Contains("\nBillboardPack=16")
+        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardPack = false })).Contains("\nBillboardPack=0")
+        && !(on with { EngineBillboardSpread = false }).UsesBillboardPack
+        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardSpread = false })).Contains("\nBillboardPack=0")
+        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineBillboardSpread = false })).Contains("\nBillboardVbSpread=0")
+        && !(on with { EngineOptimizations = false }).UsesBillboardPack
+        && D3d(ConfigurationWriters.DcsQvCull(on with { EngineOptimizations = false })).Contains("\nBillboardPack=0"), "BillboardPack 16 on, 0 off, with the spread off or with Engine Optimizations off");
+    Require(LiveSettings.Find("engineBillboardPack") is { Kind: LiveSettings.Kind.Engine } && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "0", "16")
+        && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPack", "16", "0"), "Packed distant trees is live both ways");
+    {
+        var bpSaved = JsonData.Serialize(new VrProfile());
+        var bpOff = new VrProfile() with { EngineBillboardPack = false };
+        Require(!bpSaved.Contains("engineBillboardPack", StringComparison.Ordinal) && JsonData.Serialize(bpOff).Contains("\"engineBillboardPack\": false", StringComparison.Ordinal)
+            && JsonData.Deserialize<VrProfile>(JsonData.Serialize(bpOff)) == bpOff && JsonData.ProfileNode(new VrProfile())["engineBillboardPack"]?.GetValue<bool>() == true,
+            "engineBillboardPack is written only when off; the interface sees the default");
     }
     // Faster object culling ([ChainFast] AsubGpuGrid, asub_grid.h): on by default, 1 written under [ChainFast] with Engine
     // Optimizations on; 0 with the toggle off or Engine Optimizations off (the module then installs nothing). Live; the
@@ -5570,6 +5589,14 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("billboard spread status: disabled", null, false),
         ("billboard spread status: partial (a copy differed from DCS's buffer and is not used; those trees draw as usual)", null, false),
         ("billboard spread status: off (safety: a fault in its draw hook; DCS draws the trees as usual)", "Faster distant trees turned itself off", false),
+        // bb_pack.h StatusText: Packed distant trees.
+        ("billboard pack status: on", null, false),
+        ("billboard pack status: disabled", null, false),
+        ("billboard pack status: starting (reading DCS's shader cache)", null, false),
+        ("billboard pack status: waiting (no tree shaders in DCS's shader cache yet: read again at the next mission; trees draw as usual)", null, false),
+        ("billboard pack status: partial (a packed copy differed from DCS's buffer and is not used; those trees draw as usual)", null, false),
+        ("billboard pack status: off (safety: an argument check differed from DCS's draw; DCS draws the trees as usual)", "Packed distant trees turned itself off", false),
+        ("billboard pack status: off (unknown build: a tree pixel shader in DCS's shader cache reads the primitive id; DCS draws the trees as usual)", "Packed distant trees is off: it does not recognise this DCS version", true),
         // asub_grid.h StatusText: Faster object culling.
         ("asub grid status: on", null, false),
         ("asub grid status: disabled", null, false),

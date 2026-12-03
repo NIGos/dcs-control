@@ -66,7 +66,7 @@ public static class LiveSettings
         E("engineTaskQueueClock"), E("boostPrefetch"), E("engineShadowRecorder"), E("engineShadowInstancing"), E("engineCostWeights"),
         E("enginePartitionBoost"), E("engineTextureDedupe"), E("engineEffectBufferSkip"), E("enginePlainCounter"), E("engineFrameHeap"),
         E("engineStateFilter"), E("engineBeeps"), E("engineTimerRefreshUs"), E("engineDevPayloadPath"), E("engineDevIniPath"), E("engineToggleKey"),
-        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineBillboardSpread"), E("engineAsubGpuGrid"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
+        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineBillboardSpread"), E("engineBillboardPack"), E("engineAsubGpuGrid"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
         // R122 per-view DLSS presets: the module takes another letter at its next tick, and DCS's next mission load creates
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
@@ -326,6 +326,9 @@ public static class LiveSettings
         // [D3D] BillboardVbSpread (Faster distant trees): applied by the worker within a second; off puts DCS's own vertex
         // buffers back at the next draw.
         "D3D.BillboardVbSpread",
+        // [D3D] BillboardPack (Packed distant trees): the same worker tick; off puts DCS's own tree draws back at the next
+        // draw; on reads DCS's shader cache off the render thread first if it was not read yet (a few hundred ms).
+        "D3D.BillboardPack",
         // [ChainFast] AsubGpuGrid (Faster object culling): applied by the worker within a second; off puts DCS's own grid
         // back at the next dispatch; on identifies the kernel at its next dispatches if it was not yet.
         "ChainFast.AsubGpuGrid",

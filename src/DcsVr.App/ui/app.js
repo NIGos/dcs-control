@@ -37,9 +37,9 @@ const FEATURES = [
 ];
 /** The engine optimizations a profile turns on (Engine Optimizations page). */
 const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineShadowRecorder','engineGBufferRecorder'];
-// The Engine page's GPU savings (their own fold): Faster terrain and shader paths, Faster distant trees and Faster object
-// culling (on by default) and three more, off by default.
-const GPU_SAVINGS = ['engineFastShaderPaths','engineBillboardSpread','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'];
+// The Engine page's GPU savings (their own fold): Faster terrain and shader paths, Faster distant trees, Packed distant
+// trees and Faster object culling (on by default) and three more, off by default.
+const GPU_SAVINGS = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'];
 let state, profile, dcs = '', options = '', page = 'overview', busy = false, plan = null;
 let sequence = 0, toastTimer, searchResults = [], lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', savedDraftJson = null, draftTimer, flight = null;
 const pending = new Map(), fields = [], invalid = new Set();
@@ -952,11 +952,13 @@ function buildFields() {
   field(cpuOpt,'engineCpuOptSoundCull','Reduce sound update frequency',['Caps sound updates at 60 Hz and checks distant silent sources less often.', 'Some sounds may update later. Available on DCS 2.9.32.30490 for Steam.'],
     'toggle',null,p => !p.binauralAudio,'',null,null,['3D headphone audio takes priority.','binauralAudio']);
   // GPU savings in their own fold after the CPU parts, with how many are on: the card itself is about the CPU, and the
-  // rows at its top pushed the parts below the fold. Faster terrain and shader paths, Faster distant trees and Faster
-  // object culling first (on by default; [D3D] BillboardVbSpread=256 and [ChainFast] AsubGpuGrid=1, live).
+  // rows at its top pushed the parts below the fold. Faster terrain and shader paths, Faster distant trees, Packed distant
+  // trees and Faster object culling first (on by default; [D3D] BillboardVbSpread=256, BillboardPack=16 and [ChainFast]
+  // AsubGpuGrid=1, live). Packed distant trees rides on Faster distant trees (VrProfile.UsesBillboardPack).
   const gpuFold = toggleList(disclosure(c,'GPU savings','Less GPU time in some scenes. Some are off by default.',p => `${GPU_SAVINGS.filter(k => p[k]).length} of ${GPU_SAVINGS.length} on`));
   field(gpuFold,'engineFastShaderPaths','Faster terrain and shader paths','Reduces time spent on terrain and shaders while preserving image quality.','toggle',null,engine);
   field(gpuFold,'engineBillboardSpread','Faster distant trees',"Draws DCS's distant tree billboards from a better memory layout. Same image.",'toggle',null,engine);
+  field(gpuFold,'engineBillboardPack','Packed distant trees','Draws several distant trees in one go instead of one by one. Same image. Requires Faster distant trees.','toggle',null,p => engine(p) && p.engineBillboardSpread);
   field(gpuFold,'engineAsubGpuGrid','Faster object culling',"Sizes one of DCS's culling steps to the objects actually present. Same result.",'toggle',null,engine);
   field(gpuFold,'engineShadowCache','<span class="tag">EXPERIMENTAL</span> Cache distant shadows',['Reuses distant shadows for a few frames. Saved about 0.7 ms in testing.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine);
   // 0.7, off by default: [Water]
@@ -1181,6 +1183,7 @@ function buildFields() {
   because(at('renderedFpsCap'),'Choose Custom limit in Frame limit to use this.');
   because(at('engineTaskQueueClock','engineTimerRefreshUs'),p => !engine(p) ? engineWhy : 'Turn on Streaming timer cache to use this.');
   because(at('engineDevPayloadPath','engineDevIniPath'),p => !engine(p) ? engineWhy : 'Turn on Developer mode to use this.');
+  because(at('engineBillboardPack'),p => !engine(p) ? engineWhy : 'Turn on Faster distant trees to use this.');
   because(f => f.condition === engine,engineWhy);
   because(at('boostMoveVrRuntime'),p => !boost(p) ? boostWhy : 'Requires the Pimax route.');
   because(at('boostBackgroundApps'),p => !boost(p) ? boostWhy : 'Turn on Move background apps to edit this list.');

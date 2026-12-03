@@ -1145,6 +1145,16 @@ ID3D11PixelShader* PreBody(Ctx* c, int kind, UINT count, UINT inst) {
   if (kind == kDIdxInd && vbsp::g_rt.inPass) vbsp::DrawPre(c, g_dev);  // billboard VB spread (vb_spread.h)
   return g_swapPass && kind < kDDisp ? SsaoPre(c) : nullptr;
 }
+// Billboard VB spread / packing: a fault in their part of Pre (under Pre's handler): DCS's own state back for the draw
+// about to run, under an SEH frame of its own (a second fault leaves it as it is: latched off either way).
+void VbAbort(Ctx* c) {
+  __try {
+    vbsp::DrawAbort(c);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    vbsp::g_rt.pending = false;
+    vbsp::g_rt.argsOverride = nullptr;
+  }
+}
 // Before DCS's draw: census record, SSAO swap. Returns DCS's PS to restore (AddRef'd) or null.
 ID3D11PixelShader* Pre(Ctx* c, int kind, UINT count, UINT inst) {
   // Stopping: no swap to a variant Shutdown is about to release.
@@ -1156,7 +1166,8 @@ ID3D11PixelShader* Pre(Ctx* c, int kind, UINT count, UINT inst) {
     restore = PreBody(c, kind, count, inst);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_fault = true;
-    vbsp::g_disabled = true;  // Post still puts DCS's VB binding back when one was swapped
+    vbsp::g_disabled = true;
+    if (kind == kDIdxInd && c == g_ctx) VbAbort(c);  // DCS's own state for the draw about to run (spread / packing)
   }
   t_inHook = false;
   return restore;
@@ -1179,6 +1190,9 @@ void VbPost(Ctx* c) {
   t_inHook = false;
 }
 void Post(Ctx* c, ID3D11PixelShader* restore) {
+  // A draw made from inside our own hook (bb_pack.h's stream-output replays, when another draw entry is armed in the
+  // pass): Pre forwarded it untouched; the outer hook's Post does the rest.
+  if (t_inHook) return;
   if (restore) {
     t_inHook = true;
     c->PSSetShader(restore, nullptr, 0);
@@ -1208,7 +1222,19 @@ void STDMETHODCALLTYPE E_DrawIndexedInstanced(Ctx* c, UINT n, UINT k, UINT si, I
   ES_BODY(kDIdxInst, DrawIdxInstFn, n, k, c, n, k, si, bv, sk)
 }
 void STDMETHODCALLTYPE E_DrawAuto(Ctx* c) { ES_BODY(kDAuto, DrawAutoFn, 0, 0, c) }
-void STDMETHODCALLTYPE E_DrawIdxInd(Ctx* c, ID3D11Buffer* b, UINT o) { ES_BODY(kDIdxInd, IndFn, 0, 0, c, b, o) }
+// Billboard VB spread / packing (vb_spread.h, bb_pack.h): DCS's argument buffer is handed to Pre, and a packed draw
+// passes our argument slot to d3d11 instead (cleared again in Post).
+void STDMETHODCALLTYPE E_DrawIdxInd(Ctx* c, ID3D11Buffer* b, UINT o) {
+  const bool ours = c == g_ctx && !t_inHook;
+  if (ours) vbsp::g_rt.dcsArgs = b, vbsp::g_rt.dcsArgsOff = o, vbsp::g_rt.argsOverride = nullptr;
+  ID3D11PixelShader* r = Pre(c, kDIdxInd, 0, 0);
+  ID3D11Buffer* ab = b;
+  UINT ao = o;
+  if (ours && vbsp::g_rt.argsOverride) ab = vbsp::g_rt.argsOverride, ao = vbsp::g_rt.argsOffset;
+  reinterpret_cast<IndFn>(g_orig[kDIdxInd])(c, ab, ao);
+  if (ours) vbsp::g_rt.dcsArgs = nullptr;
+  Post(c, r);
+}
 void STDMETHODCALLTYPE E_DrawInstInd(Ctx* c, ID3D11Buffer* b, UINT o) { ES_BODY(kDInstInd, IndFn, 0, 0, c, b, o) }
 void STDMETHODCALLTYPE E_Dispatch(Ctx* c, UINT x, UINT y, UINT z) { ES_BODY(kDDisp, DispFn, x * y * z, 1, c, x, y, z) }
 void STDMETHODCALLTYPE E_DispatchInd(Ctx* c, ID3D11Buffer* b, UINT o) { ES_BODY(kDDispInd, IndFn, 0, 0, c, b, o) }

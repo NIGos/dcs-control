@@ -354,6 +354,7 @@ void PresetRequested() {
   sfast::g_mask = 3;
   eshd::g_mask = 3;
   vbsp::g_stride = 256;
+  vbsp::g_packK = 16;
   asubg::g_on = true;
   plod::g_pct = 50;
   plod::g_swapOn = true;
@@ -474,6 +475,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"ShaderFast", kNum, L"3", IV(g_cfg.shaderFast)},
     {L"D3D", L"EarlyShaders", kNum, L"0", IV(g_cfg.earlyShaders)},
     {L"D3D", L"BillboardVbSpread", kNum, L"0", IV(g_cfg.billboardVbSpread)},  // the app writes 256 (on) or 0
+    {L"D3D", L"BillboardPack", kNum, L"0", IV(g_cfg.billboardPack)},  // the app writes 16 (on) or 0
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},
     {L"Model", L"AllocSlabs", kNum, L"0", IV(g_cfg.allocSlabs)},

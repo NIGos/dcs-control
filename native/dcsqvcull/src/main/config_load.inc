@@ -260,6 +260,8 @@ void LoadConfig(bool initial) {
   c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0x3, ini.c_str());
   c.billboardVbSpreadBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadBlock", 0, ini.c_str()));
   c.billboardVbSpreadLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadLogSec", 60, ini.c_str()))));
+  // billboard packing (bb_pack.h, "Packed distant trees"; acts only with the spread on); live
+  c.billboardPack = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPack", 0, ini.c_str()));
   c.threeViews = GetPrivateProfileIntW(L"Views", L"ThreeViews", 0, ini.c_str()) != 0;  // 0.7 three_views.h
   c.threeViewsStripNdc = std::clamp(ReadDouble(L"Views", L"ThreeViewsStripNdc", 0.55, ini), 0.2, 0.9);
   c.threeViewsIsolate = static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsIsolate", 0, ini.c_str())) & 31;

@@ -557,6 +557,16 @@ public sealed record VrProfile
     /// off writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineBillboardSpread { get; init; } = true;
     [JsonIgnore] public bool UsesBillboardSpread => EngineBillboardSpread && EngineOptimizations;
+    /// <summary>[D3D] BillboardPack=16 (Packed distant trees): on top of Faster distant trees, DCS's distant SpeedTree
+    /// billboards are drawn 16 per instance (a copy of DCS's own tree vertex shader with the instance id rebuilt, found
+    /// in DCS's shader cache and proven byte-identical on DCS's own draw by stream output before it is used; the
+    /// argument and mesh copies are read back and checked, and any difference turns it off for the session). Live A/B on
+    /// top of the spread: −0.39 ms of G-buffer GPU time per frame in the cockpit on the F-4E ramp, −0.23 ms outside,
+    /// −0.09 to −0.30 ms in low flight. On by default; needs Faster distant trees (the module applies it only with the
+    /// spread on); off writes 0. Re-read every second. Written to the profile only when changed (0.7.4 rejects unknown
+    /// keys).</summary>
+    [WrittenWhenChanged] public bool EngineBillboardPack { get; init; } = true;
+    [JsonIgnore] public bool UsesBillboardPack => EngineBillboardPack && UsesBillboardSpread;
     /// <summary>[ChainFast] AsubGpuGrid=1 (Faster object culling): DCS's addsubobjects culling kernel (about 9 dispatches
     /// a frame, each launched over its whole 60,000-parent buffer) is launched with a grid the GPU sizes to the parents
     /// actually present (DispatchIndirect, DCS's own shader and bindings); the groups no longer launched are the ones

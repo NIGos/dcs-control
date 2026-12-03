@@ -132,6 +132,7 @@ struct Config {
   uint32_t billboardVbSpreadTiming = 0;  // [D3D] BillboardVbSpreadTiming (measure only): bit 0 GPU ms of the selected passes, bit 1 of each billboard draw (the draw hook is in at BillboardVbSpread=0 too)
   int billboardVbSpreadLogSec = 60;      // [D3D] BillboardVbSpreadLogSec: seconds per "vb spread:" summary line (2..3600, default 60)
   int billboardVbSpreadBlock = 0;        // [D3D] BillboardVbSpreadBlock: the A/B runner's block tag (a change starts a new summary window; measure only)
+  int billboardPack = 0;                 // [D3D] BillboardPack (bb_pack.h, "Packed distant trees": K SpeedTree billboards per instance with DCS's VS patched, G-buffer passes, only with BillboardVbSpread on; 0 = nothing installed; 1, 2, 4, 8, 16, 32; the app writes 16 on, 0 off; live)
   int suiteEarlyShaderCensus = 0;        // [Suite] EarlyShaderCensus (early_shaders.h: each new non-zero value runs one census of one frame, early_census_<N>.csv; measure only; non-zero at payload start also installs the shader creation record)
   int suitePeriphCensus = 0;             // [Suite] PeriphCensus (periph_census.h, audit B6: zero-coverage periphery instances, instance and triangle share; measure only; seconds per log line, 0 = off)
   int asubGpuGrid = 0;                   // [ChainFast] AsubGpuGrid (asub_grid.h, "Faster object culling": DCS's addsubobjects chain kernel dispatched with a GPU-sized grid, DispatchIndirect, DCS's own shader; the app writes 1 on, 0 off; module default 0 = nothing installed; live)
