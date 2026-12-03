@@ -8,6 +8,8 @@
 
 ## Changed
 
+- **Skip unused effects** (Engine page, GPU savings) is on by default and no longer marked experimental: it skips SSAO shading on water pixels and the heat-haze passes when nothing is hot, with the same image. The saving is small (about 0.2 ms over open sea, less for the heat haze), but it never costs anything. A profile saved by an earlier version keeps the value it had.
+- With Depth boost and **Own aircraft at true depth**, the engine module's scan for the own aircraft reads each scene item once instead of twice, with the same result: a little less CPU time on the render thread in the cockpit.
 - **DLSS auto exposure** is off by default again when you turn DLSS improvements on: it made thin lines flicker more in the periphery. A profile that already has it on keeps it on.
 
 # 0.7.4 preview

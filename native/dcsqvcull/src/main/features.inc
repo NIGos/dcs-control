@@ -63,6 +63,7 @@
 #include "three_views.h"  // 0.7 three views ([Views] ThreeViews, default 0): right periphery = strip + cockpit, Quad Views fills the rest
 #include "vb_spread.h"  // billboard VB spread, "Faster distant trees" ([D3D] BillboardVbSpread; the app writes 256 on, 0 off; module default 0)
 #include "early_shaders.h"  // 0.7: shaders DCS creates before load: identity by output, SSAO water skip, census ([D3D] EarlyShaders / [Suite] EarlyShaderCensus, default 0)
+#include "small_exact.h"  // small exact levers' A/B: [D3D] SmallExactOff / SmallExactLogSec / SmallExactBlock (measure only, default 0)
 #include "per_eye_pass.h"  // One geometry pass per eye, stage 0 (PER_EYE_PASS_DESIGN.md): pure parts, [Suite] PerEyePassCensus (default 0)
 #include "bb_pack.h"  // billboard packing, "Packed distant trees", on vb_spread.h's hook ([D3D] BillboardPack; the app writes 16 on, 0 off; module default 0; uses pep)
 #include "per_eye_live.h"  // ... stage 2: live captures C2 / C4 / C5 / C7 ([Suite] PerEyeC2 / C4 / C5 / C7 seconds, measure only, default 0)

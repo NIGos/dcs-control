@@ -206,6 +206,7 @@ DcsQvCull	Perception	CockpitTrueIpdLighting
 DcsQvCull	Perception	CockpitTrueIpdOverlayPath
 DcsQvCull	Perception	CockpitTrueIpdOverlays
 DcsQvCull	Perception	CockpitTrueIpdOwnship
+DcsQvCull	Perception	CockpitTrueIpdOwnshipOneRead
 DcsQvCull	Perception	CockpitTrueIpdToggle
 DcsQvCull	Perception	DepthGrid
 DcsQvCull	Perception	FarDepthCoverageMode

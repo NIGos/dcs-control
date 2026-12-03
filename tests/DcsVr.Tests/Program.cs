@@ -3368,6 +3368,11 @@ Test("Depth boost modes: Realistic by default (x1 to 150 m, x1.25 from 400 m), E
         && perceptionOnly.Contains("CockpitTrueIpdOwnship=2\n") && !perceptionOnly.Contains("CockpitTrueIpdOverlayPath") && !perceptionOnly.Contains("CockpitTrueIpdToggle"), "Perception-only with the dual camera (overlay path cpu and no pause key: the module's defaults)");
     var withEngine = ConfigurationWriters.DcsQvCull(realistic with { EngineOptimizations = true, OwnAircraftTrueDepth = false }).ReplaceLineEndings("\n");
     Require(withEngine.Contains("PerceptionOnly=0\n") && withEngine.Contains("CockpitTrueIpd=1\n") && withEngine.Contains("CockpitTrueIpdOwnship=0\n"), "with the engine; own aircraft off");
+    Require(withEngine.Contains("PerceptionOnly=0\n") && withEngine.Contains("CockpitTrueIpd=1\n") && withEngine.Contains("CockpitTrueIpdOwnship=0\n"), "with the engine; own aircraft off");
+    // Small exact lever R3: the ownship scan's one read per item, written on with the own aircraft (also Perception-only), live.
+    Require(perceptionOnly.Contains("CockpitTrueIpdOwnshipOneRead=1\n") && withEngine.Contains("CockpitTrueIpdOwnshipOneRead=0\n")
+        && ConfigurationWriters.DcsQvCull(realistic with { EngineOptimizations = true }).ReplaceLineEndings("\n").Contains("CockpitTrueIpdOwnshipOneRead=1\n")
+        && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Perception.CockpitTrueIpdOwnshipOneRead", "0", "1"), "CockpitTrueIpdOwnshipOneRead=1 with the own aircraft at the true eye, 0 without; live");
     Require(ConfigurationWriters.DcsQvCull(realistic with { EngineOptimizations = true, DepthBoost = false }).ReplaceLineEndings("\n").Contains("CockpitTrueIpd=0\n"), "no dual camera without Depth boost");
 });
 Test("Depth boost with the dual camera: always gradual, no transition switch; the engine's depth grid stays", () =>
@@ -3413,7 +3418,10 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
     // Keys of features newer than the frozen template that are always written (0 when off), so no old file had them:
     // [D3D] BillboardVbSpread (Faster distant trees), [D3D] BillboardPack (Packed distant trees) and [ChainFast]
     // AsubGpuGrid (Faster object culling), after 0.7.4; module default 0 = what the old file meant.
-    var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("D3D", "BillboardPack"), ("ChainFast", "AsubGpuGrid") };
+    // [Perception] CockpitTrueIpdOwnshipOneRead (small exact lever R3, module default 0 = what the old file meant), and
+    // [D3D] EarlyShaders=3, written for a new profile since Skip unused effects is on by default (small exact levers).
+    var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("D3D", "BillboardPack"), ("ChainFast", "AsubGpuGrid"),
+        ("Perception", "CockpitTrueIpdOwnshipOneRead"), ("D3D", "EarlyShaders") };
     var qv = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EngineOptimizations = true };
     var profiles = new (string Name, VrProfile Profile)[]
     {
@@ -7853,7 +7861,10 @@ Test("Engine settings: Cache distant shadows is off by default and written expli
 });
 Test("Engine settings 0.7: Skip hidden water and Skip unused effects are written only when on and usable; Three views never", () =>
 {
-    var engine = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Off, QuadViews = QuadProvider.QuadViewsFoveated };
+    // Skip unused effects is on by default since the small exact levers round (2026-12-03); Skip hidden water stays off.
+    Require(new VrProfile().EngineIdleEffectSkip && !new VrProfile().EngineWaterSkip, "Skip unused effects on, Skip hidden water off by default");
+    Require(ConfigurationWriters.DcsQvCull(new VrProfile { EngineOptimizations = true }).ReplaceLineEndings("\n").Contains("\nEarlyShaders=3\n"), "A new profile writes EarlyShaders=3");
+    var engine = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Off, QuadViews = QuadProvider.QuadViewsFoveated, EngineIdleEffectSkip = false };
     var off = ConfigurationWriters.DcsQvCull(engine).ReplaceLineEndings("\n");
     Require(!off.Contains("ThreeViews") && !off.Contains("[Views]") && !off.Contains("SkipHiddenWater") && !off.Contains("[Water]") && !off.Contains("EarlyShaders"), "Off: the file is as before");
     var on = ConfigurationWriters.DcsQvCull(engine with { EngineWaterSkip = true, EngineIdleEffectSkip = true }).ReplaceLineEndings("\n");
@@ -7892,9 +7903,10 @@ Test("Profiles from 0.6.7 load in 0.7: without the 0.7 settings (and with 0.6.7'
     var loaded = JsonData.Deserialize<VrProfile>(node.ToJsonString());
     var defaults = new VrProfile();
     Require(!loaded.FrameGenParallelEyes && !loaded.QuadEdgeMatch && !loaded.EngineThreeViews
-        && !loaded.EngineWaterSkip && !loaded.EngineIdleEffectSkip, "the off-by-default 0.7 settings are off");
+        && !loaded.EngineWaterSkip, "the off-by-default 0.7 settings are off");
     Require(loaded.QuadSaccadeTail == defaults.QuadSaccadeTail && loaded.QuadLostGazeEase == defaults.QuadLostGazeEase
-        && loaded.EngineFastShaderPaths == defaults.EngineFastShaderPaths, "the on-by-default 0.7 settings take the 0.7 defaults");
+        && loaded.EngineFastShaderPaths == defaults.EngineFastShaderPaths && loaded.EngineIdleEffectSkip == defaults.EngineIdleEffectSkip,
+        "the on-by-default 0.7 settings take the 0.7 defaults (Skip unused effects on since the small exact levers round)");
     Require(loaded.UsesFoveatedFrameGen && ConfigurationWriters.QuadViews(loaded).Contains("\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n"),
         "foveated frame generation from 0.6.7 is sent as Opaque focus, as every 0.7 profile");
 });

@@ -283,6 +283,13 @@ void LoadConfig(bool initial) {
   c.asubGpuGridVerifySec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"ChainFast", L"AsubGpuGridVerifySec", 300, ini.c_str()))));
   c.asubGpuGridLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"ChainFast", L"AsubGpuGridLogSec", 60, ini.c_str()))));
   c.asubGpuGridBlock = static_cast<int>(GetPrivateProfileIntW(L"ChainFast", L"AsubGpuGridBlock", 0, ini.c_str()));
+  // The small exact levers' A/B (measure only, live): the master switch, the window line and its block tag.
+  c.smallExactOff = GetPrivateProfileIntW(L"D3D", L"SmallExactOff", 0, ini.c_str()) != 0;
+  {
+    const int ls = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SmallExactLogSec", 0, ini.c_str()));
+    c.smallExactLogSec = ls <= 0 ? 0 : (std::max)(2, (std::min)(3600, ls));
+  }
+  c.smallExactBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SmallExactBlock", 0, ini.c_str()));
   c.suiteShaderFastTiming = GetPrivateProfileIntW(L"Suite", L"ShaderFastTiming", 0, ini.c_str()) != 0;
   c.suiteShaderFastVerify = (std::max)(0, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ShaderFastVerify", 0, ini.c_str()))));
   c.nightTone = static_cast<int>(GetPrivateProfileIntW(L"Night", L"NightTone", 0, ini.c_str()));  // R37
@@ -602,6 +609,8 @@ void LoadConfig(bool initial) {
   c.cockpitTrueIpdHelmet = GetPrivateProfileIntW(L"Perception", L"CockpitTrueIpdHelmet", 1, ini.c_str()) != 0;
   c.cockpitTrueIpdOwnship =
       std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Perception", L"CockpitTrueIpdOwnship", 0, ini.c_str())), 0, 2);
+  c.cockpitTrueIpdOwnshipOneRead =  // small exact lever R3 (the app writes 1 with the ownship)
+      GetPrivateProfileIntW(L"Perception", L"CockpitTrueIpdOwnshipOneRead", 0, ini.c_str()) != 0;
   c.cockpitIpdDormant = GetPrivateProfileIntW(L"Perception", L"CockpitIpdDormant", 1, ini.c_str()) != 0;  // R128
   c.cockpitTrueIpdOverlays = GetPrivateProfileIntW(L"Perception", L"CockpitTrueIpdOverlays", 1, ini.c_str()) != 0;
   c.cockpitTrueIpdOverlayMvp = GetPrivateProfileIntW(L"Perception", L"CockpitTrueIpdOverlayMvp", 1, ini.c_str()) != 0;

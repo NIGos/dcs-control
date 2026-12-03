@@ -140,6 +140,11 @@ struct Config {
   int asubGpuGridVerifySec = 300;        // [ChainFast] AsubGpuGridVerifySec: every N s (and ~20 s after each mission event) one dispatch also run stock on copies, outputs compared as sets; a FAIL latches the grid off (default 300; 0 = off; dev key)
   int asubGpuGridLogSec = 60;            // [ChainFast] AsubGpuGridLogSec: seconds per "asub grid:" window line (2..3600, default 60)
   int asubGpuGridBlock = 0;              // [ChainFast] AsubGpuGridBlock: the A/B runner's block tag (a change starts a new window; measure only)
+  // Small exact levers (2026-12-03, artifacts\perf-audit-2026-12-03\small-exact): [D3D] EarlyShaders bits 0 / 1 and
+  // [Perception] CockpitTrueIpdOwnshipOneRead, each behind its own key; the three keys below are the cumulative A/B's.
+  bool smallExactOff = false;            // [D3D] SmallExactOff (measure only, live): 1 holds every small exact lever off (EarlyShaders as 0, the ownship one-read off) whatever their own keys say
+  int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
+  int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
   uint32_t shaderFast = 3;               // [D3D] ShaderFast (shader_fast.h, R36: wider grids for single-SM kernels; bit 0 grass cull, bit 1 IM2 counts clear; default 3; 0 = off)
   bool suiteShaderFastTiming = false;    // [Suite] ShaderFastTiming (shader_fast.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
   int suiteShaderFastVerify = 0;         // [Suite] ShaderFastVerify: seconds of same-frame checks against the stock kernels (0 = off)
@@ -344,6 +349,7 @@ struct Config {
   bool cockpitTrueIpdForward = true;    // CockpitTrueIpdForward: also TransparentCockpitPass / ...DecalPass
   bool cockpitTrueIpdHelmet = true;     // CockpitTrueIpdHelmet: helmet models drawn with their eye's camera
   int cockpitTrueIpdOwnship = 0;        // CockpitTrueIpdOwnship: the own aircraft's exterior model at the true eye
+  bool cockpitTrueIpdOwnshipOneRead = false;  // CockpitTrueIpdOwnshipOneRead (small exact lever R3): the ownship scan reads each item once, same result; the app writes 1
   bool cockpitIpdDormant = true;        // CockpitIpdDormant (R128): frames at boost scale 1 skip the work unused at h 0
   bool cockpitTrueIpdOverlays = true;   // CockpitTrueIpdOverlays: also the per-view overlay passes (HUD / MFD symbology)
   bool cockpitTrueIpdOverlayMvp = true; // CockpitTrueIpdOverlayMvp: in them, the effect buffers' CPU-built MVPs too
@@ -646,6 +652,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.cockpitTrueIpdForward = c.cockpitTrueIpdForward;
   p.cockpitTrueIpdHelmet = c.cockpitTrueIpdHelmet;
   p.cockpitTrueIpdOwnship = c.cockpitTrueIpdOwnship;  // stage 2 runs as stage 1 (no G-buffer recorder)
+  p.cockpitTrueIpdOwnshipOneRead = c.cockpitTrueIpdOwnshipOneRead;  // small exact lever R3
   p.cockpitIpdDormant = c.cockpitIpdDormant;  // R128
   p.cockpitTrueIpdOverlays = c.cockpitTrueIpdOverlays;
   p.cockpitTrueIpdOverlayMvp = c.cockpitTrueIpdOverlayMvp;

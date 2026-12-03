@@ -13,6 +13,7 @@ void ChainFastAtStart() {
 }
 
 // [D3D] EarlyShaders as applied: the kill switch over the configured (or, while a bench runs, the held) mask.
+// engineOff: the kill switch, or [D3D] SmallExactOff (the small exact levers' A/B holds both of its bits off).
 inline uint32_t EarlyShadersMask(bool engineOff, uint32_t configured) { return engineOff ? 0u : configured; }
 
 // The worker's once-a-second engine applies (kill switch, retries until DCS's modules are there; not in PerceptionOnly).
@@ -93,7 +94,7 @@ void TickEngineParts() {
   if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted()) {
     static uint32_t esCfg = 0;
     if (!g_benchRunningFlag.load()) esCfg = g_cfg.earlyShaders;
-    const uint32_t esMask = EarlyShadersMask(g_engineOff.load(), esCfg);
+    const uint32_t esMask = EarlyShadersMask(g_engineOff.load() || g_cfg.smallExactOff, esCfg);
     eshd::Tick(esMask, g_benchRunningFlag.load() ? 0 : g_cfg.suiteEarlyShaderCensus, g_dir);
   }
   // (The DLSS parts are not engine parts: TickDlssParts below, outside this tick and the engine kill switch.)
@@ -491,6 +492,7 @@ DWORD WINAPI WorkerThread(void*) {
       // Fixation depth (Depth boost): not an optimization, so neither the kill
       // switch nor a benchmark turns it off.
       ConfigurePerception();  // scene cut, cockpit ipd, helmet, ownship (PerceptionOnly too)
+      if (!po) smallx::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.smallExactOff);  // the A/B line (measure only)
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)
       if (!po) {  // [Suite] GBufferRecVerifyLive (test only): the recorder's same-frame verify while flying, logged when off

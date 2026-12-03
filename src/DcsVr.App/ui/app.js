@@ -38,7 +38,7 @@ const FEATURES = [
 /** The engine optimizations a profile turns on (Engine Optimizations page). */
 const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineShadowRecorder','engineGBufferRecorder'];
 // The Engine page's GPU savings (their own fold): Faster terrain and shader paths, Faster distant trees, Packed distant
-// trees and Faster object culling (on by default) and three more, off by default.
+// trees, Faster object culling and Skip unused effects (on by default) and two more, off by default.
 const GPU_SAVINGS = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'];
 let state, profile, dcs = '', options = '', page = 'overview', busy = false, plan = null;
 let sequence = 0, toastTimer, searchResults = [], lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', savedDraftJson = null, draftTimer, flight = null;
@@ -961,11 +961,11 @@ function buildFields() {
   field(gpuFold,'engineBillboardPack','Packed distant trees','Draws several distant trees in one go instead of one by one. Same image. Requires Faster distant trees.','toggle',null,p => engine(p) && p.engineBillboardSpread);
   field(gpuFold,'engineAsubGpuGrid','Faster object culling',"Sizes one of DCS's culling steps to the objects actually present. Same result.",'toggle',null,engine);
   field(gpuFold,'engineShadowCache','<span class="tag">EXPERIMENTAL</span> Cache distant shadows',['Reuses distant shadows for a few frames. Saved about 0.7 ms in testing.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine);
-  // 0.7, off by default: [Water]
-  // SkipHiddenWater=3 (no-submit, not exact for a few frames) and [D3D] EarlyShaders=3 (SSAO water skip + hot-air idle
-  // skip, both the stock picture; small, so one switch). Live like the other engine parts.
+  // 0.7: [Water] SkipHiddenWater=3 (no-submit, not exact for a few frames; off by default) and [D3D] EarlyShaders=3
+  // (SSAO water skip + hot-air idle skip, both the stock picture; small, so one switch; on by default since the small
+  // exact levers round). Live like the other engine parts.
   field(gpuFold,'engineWaterSkip','<span class="tag">EXPERIMENTAL</span> Skip hidden water',['Skips rendering water when it is out of view.', 'Water may take a few frames to appear as it comes into view.'],'toggle',null,engine);
-  field(gpuFold,'engineIdleEffectSkip','<span class="tag">EXPERIMENTAL</span> Skip unused effects','Skips water shading that has no visible effect and heat haze when there are no hot objects.','toggle',null,engine);
+  field(gpuFold,'engineIdleEffectSkip','Skip unused effects','Skips water shading that has no visible effect and heat haze when there are no hot objects. Same image.','toggle',null,engine);
   // Shader preparation ([Model] ShaderCachePrewarm / ShaderCompileWorkers): read when DCS starts, so not live.
   more = disclosure(c,'Advanced','Shader cache and compilation settings.',p => `${p.engineShaderCachePrewarm ? 'Menu prep on' : 'Menu prep off'} · ${p.engineShaderCompileWorkers ? p.engineShaderCompileWorkers + ' threads' : 'Auto threads'}`);
   field(more,'engineShaderCachePrewarm','Prepare shaders in the main menu',['Prepares shaders in the main menu after a DCS or app update.', 'With this off, shader preparation runs during the first few minutes of flight.'],'toggle',null,engine);

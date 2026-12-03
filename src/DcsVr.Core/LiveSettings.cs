@@ -314,7 +314,7 @@ public static class LiveSettings
         "Model.ShadowPlanAsync", "Model.ShadowTextureSkip", "Model.ShadowRecorder", "Model.GBufferRecorder",
         "Texture.StreamDedupe", "Effects.SkipSameConstantBuffer", "Prefetch.Mode",
         "Color.Mode", "Color.PanelGamut", "Color.ModeKey", "ColorFix.*", "ColorEnhanced.*", "VrFx.*",
-        "Perception.FixationDepth", "Perception.CockpitTrueIpd", "Perception.CockpitTrueIpdOwnship", "Perception.AltitudeExport",
+        "Perception.FixationDepth", "Perception.CockpitTrueIpd", "Perception.CockpitTrueIpdOwnship", "Perception.CockpitTrueIpdOwnshipOneRead", "Perception.AltitudeExport",
         "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "Dev.PayloadPath", "Dev.IniPath",
         // 0.7: water no-submit (hot reload), early shaders (worker tick). [Views] ThreeViews is parked: the app no longer writes it.
         "Water.SkipHiddenWater", "D3D.EarlyShaders",

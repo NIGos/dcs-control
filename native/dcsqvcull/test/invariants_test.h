@@ -105,7 +105,7 @@ const NotParts kNotParts[] = {
      "suiteYawProfileStep suiteRotationProfile suiteRotationDegPerSec suiteRotationSeconds suiteFrameStartGap "
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
-     "asubGpuGridBlock "
+     "asubGpuGridBlock smallExactOff smallExactLogSec smallExactBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec shadowDebugInvert"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
@@ -116,7 +116,8 @@ const NotParts kNotParts[] = {
      "cockpitMaskLog cockpitDepthExport cockpitDepthDump cockpitMotionExport cockpitMotionClass cockpitMotionDump "
      "cockpitMotionFocus cockpitMotionDepth cockpitMotionFocusAssumeJitterFree "
      "cockpitFgDump symbologyExport symbologyAlpha symbologyPublishAlways cockpitTrueIpd cockpitTrueIpdLighting "
-     "cockpitTrueIpdForward cockpitTrueIpdHelmet cockpitTrueIpdOwnship cockpitIpdDormant cockpitTrueIpdOverlays "
+     "cockpitTrueIpdForward cockpitTrueIpdHelmet cockpitTrueIpdOwnship cockpitTrueIpdOwnshipOneRead cockpitIpdDormant "
+     "cockpitTrueIpdOverlays "
      "cockpitTrueIpdOverlayMvp cockpitTrueIpdLog cockpitTrueIpdPrevLog cockpitTrueIpdFrameDump cockpitTrueIpdMvpDump "
      "cockpitTrueIpdFrameDumpViews cockpitTrueIpdOverlayRestore cockpitTrueIpdOverlayPath cockpitTrueIpdTestShiftMm "
      "cockpitTrueIpdToggleVk cockpitTrueIpdToggleMods nightTone nightFloor nightToe nightEv nightGate"},
@@ -318,6 +319,44 @@ void EarlyShadersUnderBench() {
   g_engineOff = off0;
   eshd::g_mask = 0;
   Check(killed == 0, "invariants: the kill switch zeroes the early shaders mask in SetEngineOff");
+  {
+    // Small exact levers' A/B: [D3D] SmallExactOff holds EarlyShaders (both bits) and the ownship one-read off whatever
+    // their keys say, and gives them back when it returns to 0; the window line's pure part reports per frame.
+    const bool sx0 = g_cfg.smallExactOff, or0 = g_cfg.cockpitTrueIpdOwnshipOneRead;
+    const bool cfgOr0 = fixdepth::ckipd::g_cfgOwnOneRead.load();
+    g_cfg.earlyShaders = 3;
+    g_cfg.cockpitTrueIpdOwnshipOneRead = true;
+    g_engineOff = false;
+    auto apply = [](bool off) {
+      g_cfg.smallExactOff = off;
+      TickEngineParts();
+      fixdepth::ckipd::SetOwnOneRead(g_cfg.cockpitTrueIpdOwnshipOneRead && !g_cfg.smallExactOff);  // as ConfigurePerception
+      return std::make_pair(eshd::g_mask.load(), fixdepth::ckipd::g_cfgOwnOneRead.load());
+    };
+    const auto on1 = apply(false), offB = apply(true), on2 = apply(false);
+    const std::string pt = ReadText(SrcDir() + L"main\\perception_tick.inc");
+    const bool wired = pt.find("SetOwnOneRead(g_cfg.cockpitTrueIpdOwnshipOneRead && !g_cfg.smallExactOff)") != std::string::npos;
+    smallx::Counters a, b;
+    b.frames = 100, b.ssaoVariant = 400, b.heatSkipped = 200, b.ownCalls = 100, b.ownOne = 5000, b.ownTicks = 10000;
+    const std::string line = smallx::Line(10.0, 102, false, 3, true, false, smallx::Delta(a, b), 10.0);
+    const bool text = line.find("block=102 master=on (EarlyShaders=0x3, ownship one-read on)") != std::string::npos &&
+                      line.find("variant/f=4.000") != std::string::npos &&
+                      line.find("hot air skipped/f=2.000") != std::string::npos &&
+                      line.find("one-read=5000 two-read=0 scan_us/scan=10.00 scan_us/f=10.00") != std::string::npos;
+    g_cfg.smallExactOff = sx0;
+    g_cfg.cockpitTrueIpdOwnshipOneRead = or0;
+    g_cfg.earlyShaders = es0;
+    g_engineOff = off0;
+    TickEngineParts();
+    fixdepth::ckipd::SetOwnOneRead(cfgOr0);
+    eshd::g_mask = 0;
+    printf("     small exact master: on %u/%d, OFF %u/%d, on again %u/%d\n", on1.first, on1.second, offB.first,
+           offB.second, on2.first, on2.second);
+    if (!text) printf("     line: %s\n", line.c_str());
+    Check(on1.first == 3 && on1.second && offB.first == 0 && !offB.second && on2.first == 3 && on2.second && wired && text,
+          "invariants: [D3D] SmallExactOff holds the small exact levers off (EarlyShaders 0, ownship one-read off) and "
+          "gives them back at 0; the A/B line reports each lever per frame");
+  }
   // A mission event reaches the parts that keep per-scene state (exports.inc's text: OnMissionEvent is not run
   // offline, it touches every feature).
   const std::string ex = ReadText(SrcDir() + L"main\\exports.inc");
@@ -474,6 +513,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"ChainFast", kNum, L"7", IV(g_cfg.chainFast)},
     {L"D3D", L"ShaderFast", kNum, L"3", IV(g_cfg.shaderFast)},
     {L"D3D", L"EarlyShaders", kNum, L"0", IV(g_cfg.earlyShaders)},
+    {L"D3D", L"SmallExactOff", kNum, L"0", IV(g_cfg.smallExactOff)},  // the small exact levers' A/B master (dev ini only)
     {L"D3D", L"BillboardVbSpread", kNum, L"0", IV(g_cfg.billboardVbSpread)},  // the app writes 256 (on) or 0
     {L"D3D", L"BillboardPack", kNum, L"0", IV(g_cfg.billboardPack)},  // the app writes 16 (on) or 0
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
@@ -524,6 +564,7 @@ const KeyRow kKeys[] = {
     {L"Perception", L"SymbologyExport", kNum, L"0", IV(g_cfg.symbologyExport)},
     {L"Perception", L"CockpitTrueIpd", kNum, L"0", IV(g_cfg.cockpitTrueIpd)},
     {L"Perception", L"CockpitTrueIpdOwnship", kNum, L"0", IV(g_cfg.cockpitTrueIpdOwnship)},
+    {L"Perception", L"CockpitTrueIpdOwnshipOneRead", kNum, L"0", IV(g_cfg.cockpitTrueIpdOwnshipOneRead)},  // small exact R3; the app writes 1 with the ownship
     {L"Color", L"Mode", kNum, L"0", IV(g_colorCfg.mode)},
     {L"Color", L"PanelGamut", kNum, L"0", IVF(panelGamut)},
     {L"Color", L"ModeKey", kHotkey, L"0:0", IV(g_colorKeyVk * 8 + g_colorKeyMods)},

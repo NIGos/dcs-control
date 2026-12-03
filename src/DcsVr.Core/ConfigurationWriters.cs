@@ -394,10 +394,9 @@ public static class ConfigurationWriters
         [D3D]
         SplitFilter={(p.EngineStateFilter ? 1 : 0)}
         BillboardVbSpread={(p.UsesBillboardSpread ? 256 : 0)}
-        BillboardPack={(p.UsesBillboardPack ? 16 : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\n; Skip idle effect work (0.7): SSAO on water pixels and the heat-haze passes when nothing is hot (same picture).\nEarlyShaders=3" : "")}
+        BillboardPack={(p.UsesBillboardPack ? 16 : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
         [ChainFast]
-        ; Faster object culling (0 = off).
         AsubGpuGrid={(p.UsesAsubGpuGrid ? 1 : 0)}
 
         [Shadows]
@@ -451,7 +450,8 @@ public static class ConfigurationWriters
         ; Depth boost's dual camera: the cockpit, its lighting and its displays at the true eye distance while the world
         ; is rendered boosted; the HUD stays at DCS's camera.
         CockpitTrueIpd={(p.UsesDepthBoost ? 1 : 0)}
-        CockpitTrueIpdOwnship={(p.UsesDepthBoost && p.OwnAircraftTrueDepth ? 2 : 0)}{DlssSection(p)}{(p.DiagnosticReloadFrameTimes ? "\n\n[Log]\nReloadFrameTimes=1" : "")}{AudioSection(p, hrtf)}
+        CockpitTrueIpdOwnship={(p.UsesDepthBoost && p.OwnAircraftTrueDepth ? 2 : 0)}
+        CockpitTrueIpdOwnshipOneRead={(p.UsesDepthBoost && p.OwnAircraftTrueDepth ? 1 : 0)}{DlssSection(p)}{(p.DiagnosticReloadFrameTimes ? "\n\n[Log]\nReloadFrameTimes=1" : "")}{AudioSection(p, hrtf)}
 
         [Dev]
         ; Developer mode: a payload built elsewhere, hot-reloaded, and an ini that replaces this one. Empty: off.

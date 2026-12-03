@@ -6287,6 +6287,140 @@ void ReviewStress() {
         "(120000 world entries, 4000 churning models, 4096 linked records, a full member set): every frame's scan "
         "stops at the bound");
 }
+// Small exact lever R3 ([Perception] CockpitTrueIpdOwnshipOneRead): the ownship scan takes an item's origin from the
+// transform it has just read. (1) Per element, over rotations at and around the 0.5 / 2 norm bounds, non-finite values
+// in every position and elements outside their page: the one-read origin (ItemXfRaw, then OriginFromRows on its rows,
+// else ItemOriginRaw) equals ItemOriginRaw bit for bit, accepted or refused alike. (2) The whole scan (OwnNearCount)
+// with the key off and on: the same airframe count, near-model count and probe list, every eligible item read once.
+void TestOwnOneRead() {
+  constexpr size_t kN = 6000;
+  struct SItem {
+    uint8_t b[0xe0] = {};
+  };
+  struct SRend {
+    void* vt;
+    uint64_t pad;
+    uint8_t* item;
+  };
+  std::vector<SItem> items(kN);
+  std::vector<SRend> rends(kN);
+  std::vector<uint8_t*> vec(kN);
+  std::vector<float> elems(kN * 12);
+  static uint8_t keys[64][8];
+  static uint8_t mats[4][0x40];
+  static void* srVt[4] = {};
+  alignas(16) static uint8_t page[0x30];
+  alignas(16) static uint8_t globals[0x100];
+  static uint8_t* pages = page;
+  static uint8_t* globalsPtr = globals;
+  constexpr size_t kInPage = kN - 40;  // the last 40 elements lie past the page's used bytes: both reads refuse them
+  *reinterpret_cast<uint32_t*>(page + 4) = 48;
+  *reinterpret_cast<uint32_t*>(page + 0x14) = static_cast<uint32_t>(kInPage * 48);
+  *reinterpret_cast<float**>(page + 0x18) = elems.data();
+  *reinterpret_cast<uint8_t**>(globals + 0x80) = pages;
+  *reinterpret_cast<uint8_t**>(globals + 0x88) = pages + 0x30;
+  auto* const oldGlobals = gbrec::g_env.globals;
+  gbrec::g_env.globals = &globalsPtr;
+  uint32_t rng = 0x9e3779b9u;
+  auto next = [&rng] { rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5; return rng; };
+  auto unit = [&] { return (next() & 0xffffff) / double(0x1000000); };
+  const float special[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                           -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::max(),
+                           std::numeric_limits<float>::denorm_min(), 0.0f, -0.0f};
+  // Row scales at and around the bounds: 0.5 and 2 themselves are refused (strict), their neighbours accepted.
+  const float scales[] = {0.5f, std::nextafter(0.5f, 1.0f), std::nextafter(0.5f, 0.0f), 2.0f, std::nextafter(2.0f, 0.0f),
+                          std::nextafter(2.0f, 3.0f), 1.0f, 0.75f, 1.6f, 3.0f, 0.1f};
+  for (size_t i = 0; i < kN; ++i) {
+    rends[i] = SRend{srVt, 0, items[i].b};
+    vec[i] = reinterpret_cast<uint8_t*>(&rends[i]);
+    *reinterpret_cast<uint8_t**>(items[i].b + 0x10) = mats[i % 4];
+    *reinterpret_cast<uint8_t**>(items[i].b + 0x18) = keys[i % 64];
+    *reinterpret_cast<uintptr_t*>(items[i].b + 0xc0) = 0x1000 + i % 64;
+    *reinterpret_cast<uint32_t*>(items[i].b + 0xd0) = 0;
+    *reinterpret_cast<uint32_t*>(items[i].b + 0xd4) = static_cast<uint32_t>(i);
+    float* f = &elems[i * 12];
+    const double yaw = unit() * 6.2831853;
+    const float s = scales[next() % (sizeof(scales) / sizeof(scales[0]))];
+    const float rs[3] = {s, (next() & 3) ? s : scales[next() % 6], (next() & 7) ? s : 1.0f};
+    const float r[9] = {float(std::cos(yaw)), 0, float(-std::sin(yaw)), 0, 1, 0, float(std::sin(yaw)), 0, float(std::cos(yaw))};
+    for (int row = 0; row < 3; ++row)
+      for (int c = 0; c < 3; ++c) f[row * 3 + c] = r[row * 3 + c] * rs[row];
+    // Positions: most within 30 m of the eye (near and far of the 12 m radius), some far away.
+    const double reach = (next() % 5 == 0) ? 500.0 : 1.0;
+    for (int k = 0; k < 3; ++k) f[9 + k] = float((unit() * 2 - 1) * 20.0 * reach);
+    if (next() % 9 == 0) f[next() % 12] = special[next() % (sizeof(special) / sizeof(special[0]))];
+  }
+  // (1) per element
+  size_t same = 0, accepted = 0, refusedBoth = 0, viaXf = 0;
+  for (size_t i = 0; i < kN; ++i) {
+    double oA[3] = {7, 7, 7}, oB[3] = {7, 7, 7};
+    const bool a = ck::ItemOriginRaw(items[i].b, oA);
+    ownattach::RigidXf xf;
+    bool b;
+    if (ck::ItemXfRaw(items[i].b, &xf)) {
+      ++viaXf;
+      const double r9[9] = {xf.r[0][0], xf.r[0][1], xf.r[0][2], xf.r[1][0], xf.r[1][1],
+                            xf.r[1][2], xf.r[2][0], xf.r[2][1], xf.r[2][2]};
+      b = ck::OriginFromRows(r9, xf.p, oB);
+    } else {
+      b = ck::ItemOriginRaw(items[i].b, oB);
+    }
+    const bool eq = a == b && (!a || memcmp(oA, oB, sizeof(oA)) == 0);
+    same += eq ? 1 : 0;
+    accepted += a ? 1 : 0;
+    refusedBoth += !a && !b ? 1 : 0;
+  }
+  // (2) the scan, key off then on, the same frame and eye; the airframe = key 0
+  const ck::OwnLock own0 = ck::g_own;
+  const bool off0 = ck::g_ownNearOff.load(), cfg0 = ck::g_cfgOwnOneRead.load();
+  const uint64_t frame0 = ck::g_frame;
+  ck::g_ownNearOff = false;
+  ck::g_own = ck::OwnLock{};
+  ck::g_own.key = keys[0];
+  struct Out {
+    uint32_t nearN = 0, own = 0;
+    const void* probes[ownattach::kProbes] = {};
+    uint64_t one = 0, two = 0, calls = 0;
+  };
+  auto scan = [&](bool oneRead) {
+    ck::RigidReset();
+    ck::g_ownNearScanFrom = 0;
+    ck::g_frame = 31000;
+    ck::g_dcsEye[0][0] = ck::g_dcsEye[0][1] = ck::g_dcsEye[0][2] = 0;
+    ck::SetOwnOneRead(oneRead);
+    const uint64_t one0 = ck::g_ownOneReadItems.load(), two0 = ck::g_ownTwoReadItems.load(), c0 = ck::g_ownScanCalls.load();
+    ck::OwnNearCountGuarded(vec.data(), vec.data() + kN, srVt);
+    Out o;
+    o.nearN = ck::g_ownNearLast.load(), o.own = ck::g_ownItemsLast.load();
+    for (int k = 0; k < ownattach::kProbes; ++k) o.probes[k] = ownattach::g_probeKeys[k].load();
+    o.one = ck::g_ownOneReadItems.load() - one0, o.two = ck::g_ownTwoReadItems.load() - two0;
+    o.calls = ck::g_ownScanCalls.load() - c0;
+    return o;
+  };
+  const Out off = scan(false), on = scan(true);
+  const bool noFault = !ck::g_ownNearOff.load();
+  ck::SetOwnOneRead(cfg0);
+  ck::g_own = own0;
+  ck::g_ownNearOff = off0;
+  ck::RigidReset();
+  ck::g_ownNearScanFrom = 0;
+  ck::g_frame = frame0;
+  gbrec::g_env.globals = oldGlobals;
+  printf("     (ownship one-read: %zu of %zu elements equal (%zu accepted, %zu refused by both, %zu via the transform); "
+         "scan off: near %u airframe items %u, one-read %llu two-read %llu; on: near %u airframe %u, one-read %llu "
+         "two-read %llu)\n",
+         same, kN, accepted, refusedBoth, viaXf, off.nearN, off.own, static_cast<unsigned long long>(off.one),
+         static_cast<unsigned long long>(off.two), on.nearN, on.own, static_cast<unsigned long long>(on.one),
+         static_cast<unsigned long long>(on.two));
+  const bool probesSame = memcmp(off.probes, on.probes, sizeof(off.probes)) == 0;
+  Check(same == kN && accepted > kN / 5 && refusedBoth > kN / 10 && viaXf > accepted,
+        "cockpit ipd ownship one-read (small exact R3): the origin from the transform just read equals ItemOriginRaw "
+        "bit for bit on every element (norms at the 0.5 / 2 bounds, non-finite values, elements past the page)");
+  Check(noFault && off.calls == 1 && on.calls == 1 && off.nearN == on.nearN && off.own == on.own && probesSame &&
+            on.nearN > 0 && off.one == 0 && off.two > 0 && on.one > 0 && on.one + on.two == off.two,
+        "cockpit ipd ownship one-read (small exact R3): the scan with the key on gives the key-off result (near models, "
+        "airframe items, probe list) and reads each eligible item once");
+}
 void TestReviewEngine() {
   static ReviewHelmet rh;
   rh.Build();
@@ -6482,6 +6616,7 @@ void TestReviewEngine() {
           "boostctl)");
   }
   ReviewStress();
+  TestOwnOneRead();
   ck::ClearHelmetMats();
   ResetCk();
   gbrec::g_env.globals = oldGlobals;

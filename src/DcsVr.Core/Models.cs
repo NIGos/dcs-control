@@ -609,11 +609,12 @@ public sealed record VrProfile
     [JsonIgnore] public bool UsesCpuOpt => EngineCpuOptInflate || EngineCpuOptTerrain ||
         EngineCpuOptGroundRoutes || EngineCpuOptLowPowerPacer || UsesCpuOptSoundCull;
 
-    /// <summary>[D3D] EarlyShaders=3 (0.7, experimental): bit 0 SSAO water skip (SSAO not computed on water pixels, where
-    /// it adds nothing: proven bit-identical) and bit 1 hot-air idle skip (the heat-haze copy and compose passes skipped
-    /// when no heat was drawn that frame: the stock picture). Small gains (about 0.23 ms on open sea, 0.02-0.08 ms for
-    /// hot air), so one switch for both. Off by default.</summary>
-    public bool EngineIdleEffectSkip { get; init; }
+    /// <summary>[D3D] EarlyShaders=3: bit 0 SSAO water skip (SSAO not computed on water pixels, where it adds nothing:
+    /// proven bit-identical) and bit 1 hot-air idle skip (the heat-haze copy and compose passes skipped when no heat was
+    /// drawn that frame: the stock picture). Small gains (about 0.23 ms on open sea, 0.02-0.08 ms for hot air), so one
+    /// switch for both. On by default since the small exact levers round (2026-12-03: exact gains ship even when small);
+    /// 0.7.0-0.7.4 wrote the key always (off by default then), so a profile saved by them keeps the value it wrote.</summary>
+    public bool EngineIdleEffectSkip { get; init; } = true;
     [JsonIgnore] public bool UsesIdleEffectSkip => EngineIdleEffectSkip && EngineOptimizations;
     /// <summary>[Model] ShadowRecorder: the shadow cascades' draws are recorded on 8 worker threads (D3D11 deferred
     /// contexts) instead of DCS's render thread; cascade 1 stays as DCS draws it. Verified texel-identical live;
@@ -717,7 +718,8 @@ public sealed record VrProfile
     public bool DepthBoost { get; init; }
     /// <summary>With Depth boost, the own aircraft's exterior seen from the cockpit (a helicopter's other crew station,
     /// a two-seater's front seat) is drawn at the true eye distance too ([Perception] CockpitTrueIpdOwnship=2); without
-    /// it, it sits closer than it is. On by default.</summary>
+    /// it, it sits closer than it is. On by default. With it the app also writes [Perception] CockpitTrueIpdOwnshipOneRead=1
+    /// (a small exact lever: the module's scan for it reads each scene item once instead of twice, the same result).</summary>
     public bool OwnAircraftTrueDepth { get; init; } = true;
     /// <summary>Realistic (default) or Enhanced; each has its own strength.</summary>
     public DepthBoostMode DepthBoostMode { get; init; } = DepthBoostMode.Realistic;

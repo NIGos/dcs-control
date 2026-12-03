@@ -312,6 +312,15 @@ inline bool PauseKeepsShift(PauseHold& p, bool paused, bool boosted, uint64_t fr
 // R128: [Perception] CockpitIpdDormant (default 1): frames at scale 1 skip the work nothing uses at h 0.
 std::atomic<bool> g_cfgDormant{true};
 inline void SetDormant(bool on) { g_cfgDormant.store(on, std::memory_order_relaxed); }
+// Small exact levers 2026-12-03 (perf-ground OFFLINE.md R3): [Perception] CockpitTrueIpdOwnshipOneRead (module default 0,
+// the app writes 1 with the ownship; [D3D] SmallExactOff=1 holds it off for the A/B). The ownship scan (OwnNearCount)
+// takes an item's origin from the transform it has just read (ItemXfRaw) instead of reading the item a second time
+// (ItemOriginRaw): the same floats, the same norm test through the same function (OriginFromRows), so the same result.
+std::atomic<bool> g_cfgOwnOneRead{false};
+inline void SetOwnOneRead(bool on) { g_cfgOwnOneRead.store(on, std::memory_order_relaxed); }
+// Its counters (render thread writes, the worker's small exact line reads): items whose origin came from the one read,
+// items read a second time (key off, or the transform not readable), and the scan's own time (QPC ticks, both arms).
+std::atomic<uint64_t> g_ownOneReadItems{0}, g_ownTwoReadItems{0}, g_ownScanTicks{0}, g_ownScanCalls{0};
 // Seams and diagnostics (the off-path tests read them).
 std::atomic<uint64_t> g_gbInstallCalls{0}, g_boostOpens{0}, g_starts{0};
 std::wstring g_boostNameOverride;  // tests: their own mapping name
@@ -3316,6 +3325,20 @@ inline bool PageIndexOk(const uint8_t* g, uint32_t page) {
   const uint32_t n = PageCountFrame(g);
   return n ? page < n : page < kPageCap;
 }
+// An item's origin from its sbPositions element's 3x3 rows and position (the values as doubles): false unless each row
+// is a rotation axis (any scale between 0.5 and 2: the layout the trace showed) and the position is finite. One
+// function for both readers below, so ItemOriginRaw and the ownship scan's one-read path test the same arithmetic.
+inline bool OriginFromRows(const double r9[9], const double p3[3], double o[3]) {
+  for (int r = 0; r < 3; ++r) {
+    const double n = std::sqrt(r9[r * 3] * r9[r * 3] + r9[r * 3 + 1] * r9[r * 3 + 1] + r9[r * 3 + 2] * r9[r * 3 + 2]);
+    if (!(n > 0.5 && n < 2.0)) return false;
+  }
+  for (int k = 0; k < 3; ++k) {
+    o[k] = p3[k];
+    if (!std::isfinite(o[k])) return false;
+  }
+  return true;
+}
 bool ItemOriginRaw(const uint8_t* item, double o[3]) {
   const uint8_t* const* gl = gbrec::g_env.globals;
   const uint8_t* g = gl ? *gl : nullptr;
@@ -3331,16 +3354,10 @@ bool ItemOriginRaw(const uint8_t* item, double o[3]) {
   if (!data || stride < 48 || stride > 256 || (static_cast<uint64_t>(elem) + 1) * stride > used) return false;
   float f[12];
   memcpy(f, data + static_cast<size_t>(elem) * stride, sizeof(f));
-  for (int r = 0; r < 3; ++r) {  // a rotation (any scale between 0.5 and 2): the layout the trace showed
-    const double n = std::sqrt(double(f[r * 3]) * f[r * 3] + double(f[r * 3 + 1]) * f[r * 3 + 1] +
-                               double(f[r * 3 + 2]) * f[r * 3 + 2]);
-    if (!(n > 0.5 && n < 2.0)) return false;
-  }
-  for (int k = 0; k < 3; ++k) {
-    o[k] = f[9 + k];
-    if (!std::isfinite(o[k])) return false;
-  }
-  return true;
+  double r9[9], p3[3];  // float -> double is exact: the same values the old inline test promoted
+  for (int i = 0; i < 9; ++i) r9[i] = f[i];
+  for (int k = 0; k < 3; ++k) p3[k] = f[9 + k];
+  return OriginFromRows(r9, p3, o);
 }
 // An item's world transform (its sbPositions element: 3x3 rows, then the position), false when not readable.
 bool ItemXfRaw(const uint8_t* item, ownattach::RigidXf* xf) {
@@ -3915,6 +3932,8 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   const size_t from = g_ownNearScanFrom;
   size_t scanned = 0;
   bool cut = false;
+  const bool oneRead = g_cfgOwnOneRead.load(std::memory_order_relaxed);
+  uint64_t nOne = 0, nTwo = 0;
   for (; scanned < total; ++scanned) {
     if (scanned >= kOwnNearScanMax) {
       cut = true;
@@ -3948,7 +3967,18 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
       if (d2 < 30.0 * 30.0) otherObs[nOther++] = ownattach::RigidObs{key, ItemId(item), xf};
     }
     double o[3];
-    if (!ItemOriginRaw(item, o)) continue;
+    // Small exact lever R3: with the transform read (every float finite, the element within its page) the origin is
+    // the same element's rows and position, tested by the same function ItemOriginRaw uses; otherwise (key off, or the
+    // transform not readable) the item is read again as before.
+    if (oneRead && haveXf) {
+      const double r9[9] = {xf.r[0][0], xf.r[0][1], xf.r[0][2], xf.r[1][0], xf.r[1][1],
+                            xf.r[1][2], xf.r[2][0], xf.r[2][1], xf.r[2][2]};
+      ++nOne;
+      if (!OriginFromRows(r9, xf.p, o)) continue;
+    } else {
+      ++nTwo;
+      if (!ItemOriginRaw(item, o)) continue;
+    }
     double d2 = 0;
     for (int k = 0; k < 3; ++k) d2 += (o[k] - eye[k]) * (o[k] - eye[k]);
     const double d = std::sqrt(d2);
@@ -3960,6 +3990,14 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
     else if (f >= 0 && d < nearInst[f].d) nearInst[f].d = d;
   }
   g_ownNearScanFrom = cut ? (from + scanned) % total : 0;
+  {  // the scan's own time and the one-read counters (small exact line)
+    LARGE_INTEGER scanT1{};
+    QueryPerformanceCounter(&scanT1);
+    g_ownScanTicks.fetch_add(static_cast<uint64_t>(scanT1.QuadPart - scanT0.QuadPart), std::memory_order_relaxed);
+    g_ownScanCalls.fetch_add(1, std::memory_order_relaxed);
+    g_ownOneReadItems.fetch_add(nOne, std::memory_order_relaxed);
+    g_ownTwoReadItems.fetch_add(nTwo, std::memory_order_relaxed);
+  }
   if (cut) {
     g_ownNearCut++;
     if (!g_ownNearCutLogged) {

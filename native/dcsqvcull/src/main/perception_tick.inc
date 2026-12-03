@@ -96,6 +96,8 @@ void ConfigurePerception() {
   }
   ownattach::g_enabled.store(ownship != 0 && attachmentHook, std::memory_order_release);
   fixdepth::ckipd::SetDormant(g_cfg.cockpitIpdDormant);  // R128: [Perception] CockpitIpdDormant
+  // Small exact lever R3: [Perception] CockpitTrueIpdOwnshipOneRead; [D3D] SmallExactOff (the A/B) holds it off.
+  fixdepth::ckipd::SetOwnOneRead(g_cfg.cockpitTrueIpdOwnshipOneRead && !g_cfg.smallExactOff);
 }
 void TickFixationDepth() {
   // R65: the cockpit mask export rides on fixation depth's callback (fixdepth::Tick installs it).
