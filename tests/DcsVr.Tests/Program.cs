@@ -6179,6 +6179,35 @@ Test("Vertical focus offset (GitHub #24): 0 as before, Pimax Play's -100 to 100,
     var fg = down with { FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true };
     Require(fg.UsesFoveatedFrameGen && ConfigurationWriters.QuadViews(fg).Contains("dcsvr_two_layers=2") && ConfigurationWriters.QuadViews(fg).Contains("vertical_focus_offset=-0.1\n") && !ProfileValidation.Validate(fg).Any(i => i.Code is "quad-vertical-offset" or "quad-offset-gaze"), "with foveated frame generation too");
 });
+Test("Horizontal fixed offset (GitHub #58): mirrored per eye by the layer, written for a fixed focus only when set, 0 as before", () =>
+{
+    // The bundled layer (external/quadviews layer.cpp, populateFovTables): the left eye's resting point gets -offset, the right
+    // eye's +offset, in the view's normalised x (2 wide, right positive): a positive value is outward, a negative one inward.
+    var own = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaSource = FoveaSource.Profile, Gaze = GazeMode.Fixed };
+    Require(own.QuadHorizontalOffset == 0 && JsonData.Deserialize<VrProfile>("{\"quadViews\":\"QuadViewsFoveated\",\"gaze\":\"Fixed\"}")!.QuadHorizontalOffset == 0 && ProfilePresets.All.All(p => p.QuadHorizontalOffset == 0), "0 by default, old profiles and built-in presets too");
+    var plain = ConfigurationWriters.QuadViews(own);
+    Require(!plain.Contains("_offset", StringComparison.Ordinal), "0: no offset key");
+    var inward = own with { QuadHorizontalOffset = PimaxPlayUnits.StoredFromOffset(-20) };
+    var text = ConfigurationWriters.QuadViews(inward);
+    Require(inward.QuadHorizontalOffset == -.1 && text.Contains("horizontal_fixed_offset=-0.1\n") && !text.Contains("horizontal_focus_offset", StringComparison.Ordinal)
+        && text.Replace("\nhorizontal_fixed_offset=-0.1", "") == plain, "only its own line is added\n" + text);
+    var both = ConfigurationWriters.QuadViews(inward with { QuadVerticalOffset = -.1 });
+    Require(both.Contains("vertical_fixed_offset=-0.1\n") && both.Contains("horizontal_fixed_offset=-0.1\n"), "next to the vertical offset");
+    // Not written where it would do nothing or something else: eye tracked, Pimax Play's values, Pimax native, another build.
+    Require(!ConfigurationWriters.QuadViews(inward with { Gaze = GazeMode.EyeTracked }).Contains("horizontal_fixed_offset", StringComparison.Ordinal), "eye tracked: not written");
+    Require(!ConfigurationWriters.QuadViews(inward with { QuadViewsLayerDirectory = @"C:qv" }).Contains("_offset", StringComparison.Ordinal), "another Quad Views build: not written");
+    var pimax = PimaxFovea.Resolve(inward with { FoveaSource = FoveaSource.PimaxPlay }, Make("pimax-hoffset/global.json", PimaxJson(0, .33, .33, .33, .33)));
+    Require(pimax.Applies && pimax.Profile.QuadHorizontalOffset == 0 && AppliedFovea.From(pimax.Profile, "s").QuadHorizontalOffset == 0
+        && !PimaxFovea.SameFovea(pimax.Profile with { QuadHorizontalOffset = -.1 }, AppliedFovea.From(pimax.Profile, "s")), "Pimax Play's values: none, and pimax-fovea.json records it");
+    Require(ConfigurationWriters.QuadViews(inward with { QuadHorizontalOffset = .9 }).Contains("horizontal_fixed_offset=0.5\n"), "never more than the layer takes");
+    // Range and the warning when the middle of the view leaves the sharp part (width 0.57, blending 0.2: sharp to 0.342).
+    foreach (var bad in new[] { -.51, .6, double.NaN })
+        Require(ProfileValidation.Validate(own with { QuadHorizontalOffset = bad }).Any(i => i.Code == "quad-horizontal-offset" && i.Severity == IssueSeverity.Error && i.Message == "Horizontal offset: allowed range -100 to 100."), "refused: " + bad);
+    Require(!ProfileValidation.Validate(own with { QuadHorizontalOffset = PimaxPlayUnits.StoredFromOffset(-68) }).Any(i => i.Code == "quad-offset-side"), "-68 keeps the middle sharp");
+    Require(ProfileValidation.Validate(own with { QuadHorizontalOffset = PimaxPlayUnits.StoredFromOffset(-69) }).Single(i => i.Code == "quad-offset-side").Message.StartsWith("Horizontal offset -69 moves the focus area so far"), "-69 warns");
+    Require(!ProfileValidation.Validate(own with { QuadHorizontalOffset = -.4, Gaze = GazeMode.EyeTracked }).Any(i => i.Code == "quad-offset-side"), "eye tracked: no warning, nothing written");
+    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(inward)) == inward && JsonData.Serialize(inward).Contains("\"quadHorizontalOffset\": -0.1"), "profile.json round trip");
+});
 Test("CPU Boost lists reject empty names and processes that start DCS", () =>
 {
     var p = new VrProfile { CpuBoost = true };
@@ -7713,7 +7742,7 @@ Test("Every key the app writes is read by its component (scripts/written-keys.tx
         return (VrProfile)o;
     }
     var vr = AllOn(new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax,
-        ColorMode = ColorMode.Enhanced, QuadVerticalOffset = -10, FocusDlssPreset = 11, EngineDevPayloadPath = "C:/dev/p.dll", EngineDevIniPath = "C:/dev/p.ini" });
+        ColorMode = ColorMode.Enhanced, QuadVerticalOffset = -10, QuadHorizontalOffset = -.05, FocusDlssPreset = 11, EngineDevPayloadPath = "C:/dev/p.dll", EngineDevIniPath = "C:/dev/p.ini" });
     var profiles = new[]
     {
         new VrProfile(), vr, vr with { Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }, vr with { FrameGen = FrameGeneration.FidelityFx },

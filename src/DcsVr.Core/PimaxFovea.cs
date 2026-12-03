@@ -183,11 +183,12 @@ public sealed record FoveaResolution(VrProfile Profile, bool Applies, PimaxQuadV
 /// folder). profile.json keeps the user's own values; this keeps what DCS actually uses, for "changed since Apply".</summary>
 /// <param name="QuadVerticalOffset">The vertical offset written: 0 with Pimax Play's values, the profile's own when its own
 /// values were written (Quad View Off in Pimax). A file saved before the setting existed has none, which is 0 as written then.</param>
-public sealed record AppliedFovea(string? Stamp, double FoveaWidth, double FoveaHeight, double QuadFocusScale, double PeripheralScale, double QuadEdgeBlend, double QuadVerticalOffset = 0)
+/// <param name="QuadHorizontalOffset">The same for the horizontal offset of a fixed focus (GitHub #58).</param>
+public sealed record AppliedFovea(string? Stamp, double FoveaWidth, double FoveaHeight, double QuadFocusScale, double PeripheralScale, double QuadEdgeBlend, double QuadVerticalOffset = 0, double QuadHorizontalOffset = 0)
 {
     public const string FileName = "pimax-fovea.json";
     public static AppliedFovea From(VrProfile written, string? stamp) =>
-        new(stamp, written.FoveaWidth, written.FoveaHeight, written.QuadFocusScale, written.PeripheralScale, written.QuadEdgeBlend, written.QuadVerticalOffset);
+        new(stamp, written.FoveaWidth, written.FoveaHeight, written.QuadFocusScale, written.PeripheralScale, written.QuadEdgeBlend, written.QuadVerticalOffset, written.QuadHorizontalOffset);
 }
 
 /// <summary>
@@ -365,11 +366,11 @@ public static class PimaxFovea
         // is rendered as measured (PimaxPresets), like Custom values.
         if (pimax.Unreadable) return new(profile, true, pimax, Notes(pimax));
         var c = pimax.Converted;
-        // The vertical offset is one of the profile's own focus values: with Pimax Play's it is not written (Pimax Play's
-        // own Vertical Offset is shown, not converted, as before).
+        // The vertical and horizontal offsets are the profile's own focus values: with Pimax Play's they are not written
+        // (Pimax Play's own Vertical Offset is shown, not converted, as before).
         // A preset has one focus size with eye tracking and another without: the profile's Focus movement picks.
         var (width, height) = c.For(profile.Gaze);
-        var effective = profile with { FoveaWidth = width, FoveaHeight = height, QuadFocusScale = c.FocusScale, PeripheralScale = c.PeripheralScale, QuadEdgeBlend = c.Transition ? profile.QuadEdgeBlend : 0, QuadVerticalOffset = 0 };
+        var effective = profile with { FoveaWidth = width, FoveaHeight = height, QuadFocusScale = c.FocusScale, PeripheralScale = c.PeripheralScale, QuadEdgeBlend = c.Transition ? profile.QuadEdgeBlend : 0, QuadVerticalOffset = 0, QuadHorizontalOffset = 0 };
         return new(effective, true, pimax, Notes(pimax));
     }
 
@@ -477,7 +478,7 @@ public static class PimaxFovea
     {
         static bool Same(double a, double b) => Math.Abs(a - b) < 1e-6;
         return Same(now.FoveaWidth, written.FoveaWidth) && Same(now.FoveaHeight, written.FoveaHeight) && Same(now.QuadFocusScale, written.QuadFocusScale)
-            && Same(now.PeripheralScale, written.PeripheralScale) && Same(now.QuadEdgeBlend, written.QuadEdgeBlend) && Same(now.QuadVerticalOffset, written.QuadVerticalOffset);
+            && Same(now.PeripheralScale, written.PeripheralScale) && Same(now.QuadEdgeBlend, written.QuadEdgeBlend) && Same(now.QuadVerticalOffset, written.QuadVerticalOffset) && Same(now.QuadHorizontalOffset, written.QuadHorizontalOffset);
     }
 
     /// <summary>Reads pimax-fovea.json saved next to an applied profile.json; null when absent or unreadable.</summary>

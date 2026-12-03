@@ -459,6 +459,7 @@ QuadViews	exe:DCS	dcsvr_two_layers_alpha
 QuadViews	exe:DCS	focus_multiplier
 QuadViews	exe:DCS	focus_view_shape
 QuadViews	exe:DCS	force_no_eye_tracking
+QuadViews	exe:DCS	horizontal_fixed_offset
 QuadViews	exe:DCS	horizontal_fixed_section
 QuadViews	exe:DCS	horizontal_focus_section
 QuadViews	exe:DCS	peripheral_multiplier
