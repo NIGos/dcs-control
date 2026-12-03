@@ -213,6 +213,7 @@ void LoadConfig(bool initial) {
     c.dlssFocusPreset = v;
     c.dlssIgnoreDriverPreset = GetPrivateProfileIntW(L"DLSS", L"IgnoreDriverPreset", 0, ini.c_str()) != 0;
     c.dlssInstrument = GetPrivateProfileIntW(L"DLSS", L"Instrument", 0, ini.c_str()) != 0;  // R130 (dev, read-only)
+    c.dlssReplayLegacy = GetPrivateProfileIntW(L"DLSS", L"ReplayLegacy", 0, ini.c_str()) != 0;  // R1-R2 A/B (dev)
     c.dlssReleaseIdleSets = GetPrivateProfileIntW(L"DLSS", L"ReleaseIdleSets", 0, ini.c_str()) != 0;  // R132 (opt-in)
     c.dlssForceAutoExposure = GetPrivateProfileIntW(L"DLSS", L"ForceAutoExposure", 0, ini.c_str()) != 0;
     // [DLSS] edge repair and injection: every key read into c.dlss through its row of dkeys::kKeys (dlss_keys.h;
@@ -389,7 +390,7 @@ void LoadConfig(bool initial) {
   c.gbufferRecorderHelpers = GetPrivateProfileIntW(L"Model", L"GBufferRecorderHelpers", 2, ini.c_str());
   if (c.gbufferRecorderHelpers < 0) c.gbufferRecorderHelpers = 0;
   if (c.gbufferRecorderHelpers > 2) c.gbufferRecorderHelpers = 2;
-  c.gbufferRecorderCockpit = GetPrivateProfileIntW(L"Model", L"GBufferRecorderCockpit", 0, ini.c_str()) != 0;
+  c.gbufferRecorderCockpit = GetPrivateProfileIntW(L"Model", L"GBufferRecorderCockpit", 1, ini.c_str()) != 0;  // on since 2026-12-03 (GROUND #1: exact, RT -0.16 ms in G-buffer passes, F-4E)
   c.gbufferRecorderByOrdinal = GetPrivateProfileIntW(L"Model", L"GBufferRecorderByOrdinal", 1, ini.c_str()) != 0;
   c.suiteGBufferRecVerify = GetPrivateProfileIntW(L"Suite", L"GBufferRecVerify", 0, ini.c_str()) != 0;
   c.suiteGBufferRecVerifySec = GetPrivateProfileIntW(L"Suite", L"GBufferRecVerifySec", 6, ini.c_str());
@@ -542,6 +543,8 @@ void LoadConfig(bool initial) {
     c.govTrialSec = clampInt(L"Governor", L"TrialSec", 20, 5, 60);
     c.govRecheckSec = clampInt(L"Governor", L"RecheckSec", 10, 0, 60);
     c.govRevertBackoffSec = clampInt(L"Governor", L"RevertBackoffSec", 300, 10, 3600);
+    c.govCadenceGpuPct = clampInt(L"Governor", L"CadenceGpuPct", 90, 0, 200);
+    c.govCadenceFreePct = clampInt(L"Governor", L"CadenceFreePct", 80, 0, 200);
   }
   c.fixationDepth = GetPrivateProfileIntW(L"Perception", L"FixationDepth", 0, ini.c_str()) != 0;
   c.altitudeExport = GetPrivateProfileIntW(L"Perception", L"AltitudeExport", 0, ini.c_str()) != 0;

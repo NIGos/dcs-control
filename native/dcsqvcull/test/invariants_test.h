@@ -78,7 +78,7 @@ const NotParts kNotParts[] = {
      "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec passInfoCache"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
-     "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec"},
+     "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct"},
     {"measurement, test or log only: acts while a suite, benchmark, probe or dump runs (dev ini), or only logs",
      "statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec benchThreadsB "
      "profileSeconds profileThreads profilePeriodMs suiteProfile suiteSelfTest suiteBenchPartition suiteBenchIsolation "
@@ -89,7 +89,7 @@ const NotParts kNotParts[] = {
      "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suitePerEyePassCensus "
      "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
      "suiteForwardRecCount suiteForwardSplit suiteGpuPassTiming suiteGpuPassStats suitePeriphLodTiming "
-     "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument suiteCascadeCacheTiming suiteChainFastTiming "
+     "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy suiteCascadeCacheTiming suiteChainFastTiming "
      "suiteChainFastVerify suiteChainDeriveCensus suiteChainDeriveCensusMB suiteThreeViewsTiming suiteEarlyShaderCensus "
      "suitePeriphCensus suiteShaderFastTiming suiteShaderFastVerify suiteVramCount suiteVramCountSec "
      "suiteVramCountCreates suiteSplitFilterVerify suiteBenchSplitFilter suiteShadowInstVerify suiteBenchShadowInst "

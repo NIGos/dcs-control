@@ -52,7 +52,7 @@
 //    a base frame (one with no more executions than the frame before, seen
 //    twice with the same sequence), which is the plain ordinal in F2. [Model]
 //    GBufferRecorderByOrdinal=1: the plain ordinal (before R24).
-//  - Cockpit ([Model] GBufferRecorderCockpit, default 0; R24 4): for each
+//  - Cockpit ([Model] GBufferRecorderCockpit, default 1 since 2026-12-03; R24 4): for each
 //    scoped SM_GBUFFER_PBR execution, its view's cockpit execution in slot
 //    s + 4, and cockpit items (renderable byte 0x64) recorded with the
 //    normal_cockpit* technique [mat+0x1e0], P0 (stencil ref 40 from DCS's own
@@ -62,7 +62,10 @@
 //    render-target texture of a segment must not be a target of the pass
 //    (else the segment is stock); whether it was drawn to since its last mip
 //    generation is counted at the exec entries (the writer-before-reader
-//    order, R24 3.4).
+//    order, R24 3.4). Under plain ordinals (identity dropped: DCS 2.9.32 tags
+//    every world execution 0 and every cockpit execution 600) the cockpit
+//    execution is paired by its ClippingVolume with the scoped slot that drew
+//    its view's SM_GBUFFER_PBR execution (CockpitSlotByVolume, 2026-12-03).
 //  - Recordable (S3): NGModel SceneRenderable items with ModelMaterialMT,
 //    model pass 1, opaque (props+0x33 == 0), not cockpit (ctx byte 0), blend
 //    mode in scope, key and mesh probed, sbPositions page view present, every
@@ -528,6 +531,26 @@ inline void BindSlots(uint32_t scope, bool cockpit, const FrameSeq& base, CollKe
     for (uint32_t k = 0; k < base.nck && k < static_cast<uint32_t>(kSeqCockpit); ++k)
       if (base.ck[k].ok && base.ck[k].tag == out[s].tag && base.ck[k].rank == out[s].rank) out[s + kScopeSlots] = base.ck[k];
   }
+}
+
+// Cockpit slots by view volume (plain ordinals). DCS 2.9.32 gives every world
+// G-buffer execution viewport tag 0 and every cockpit execution tag 600 (F-4E
+// ramp, 2026-12-03: "executions share a viewport tag: 8 non-cockpit, first tag
+// 0x0"; cockpit_ipd.h: tagOther 0), so the identity binding above is always
+// dropped in F1 and its cockpit pairing (same tag as the view's world pass)
+// never matches. With the quad views known the ordinals skip cockpit
+// executions, which then ran stock: 0 cockpit executions recorded. Every pass
+// of one view shares its ClippingVolume (R24 12), so the cockpit execution of
+// view V goes to cockpit slot s + 4 when scoped slot s last ran an
+// SM_GBUFFER_PBR execution on V. The cockpit pass runs before its view's world
+// pass, so the volume compared is the slot's from the previous frame (the
+// viewport object's own, stable). -1: no such slot. Plain (offline tests).
+inline int CockpitSlotByVolume(uint32_t scope, const void* const lvol[kScopeSlots], const uint16_t lsm[kScopeSlots],
+                               const void* vol) {
+  if (!vol) return -1;
+  for (int s = 0; s < kScopeSlots; ++s)
+    if (OrdinalOfSlot(scope, s) >= 0 && lvol[s] == vol && lsm[s] == kSmGbuffer) return s + kScopeSlots;
+  return -1;
 }
 
 enum ItemReason : int {
@@ -1766,6 +1789,15 @@ inline int RecycledFilter(unsigned long code, const Job& j) {
 // (kBuildRecycled), DCS draws the pass stock. Steady state: DCS's objects are
 // heap allocations (16-aligned), so this never fires there.
 std::atomic<uint64_t> g_implausible{0};  // items whose pointers were not plausible (their jobs dropped)
+
+// Cockpit items (normal_cockpit* candidates in cockpit jobs) that made their DX11Shader DCS's ("unclean"), by
+// cause, and the cockpit items left residual because their shader was unclean (live 2026-12-03: 0 % of the cockpit
+// executions drawn from lists, ~80 % of their items "inherits an FX variable, or one not analysed yet").
+enum CkUnclean : int { kCkNoReads = 0, kCkReadsRejected, kCkInherit, kCkPage, kCkMixed, kCkPassOrTransp, kCkUncleanN };
+std::atomic<uint64_t> g_ckUnclean[kCkUncleanN] = {};
+std::atomic<uint64_t> g_ckItems{0}, g_ckResidualUnclean{0};
+std::atomic<const char*> g_ckReadsWhy{nullptr};  // the last rejected cockpit read set's reason (static strings)
+std::atomic<int> g_ckInheritRec{-1};             // one parameter record a cockpit item inherited (-1: none)
 inline void Implausible(Job& j, Pre& p) {
   g_implausible.fetch_add(1, std::memory_order_relaxed);
   j.recycled.store(1, std::memory_order_relaxed);
@@ -1819,7 +1851,14 @@ void PreOne(Job& j, int t, size_t i) {
       if (*reinterpret_cast<void* const*>(en + k * 0x18 + 8)) set[h >> 6] |= 1ull << (h & 63);
     }
     for (uint32_t w = 0; w < kRecWords; ++w)
-      if (rd->mask[w] & ~set[w]) p.inherit = 1;
+      if (rd->mask[w] & ~set[w]) {
+        p.inherit = 1;
+        if (ck) {  // diagnostics: one inherited record of a cockpit item (its parameter record index)
+          unsigned long b = 0;
+          _BitScanForward64(&b, rd->mask[w] & ~set[w]);
+          g_ckInheritRec.store(static_cast<int>(w * 64 + b), std::memory_order_relaxed);
+        }
+      }
   }
   const GbKey* key = PmKey(pm, ck);
   if (!key || key->state.load(std::memory_order_acquire) <= 0 || !rd || rd->state <= 0 || p.inherit || !p.pageOk)
@@ -2020,8 +2059,10 @@ int CommitBuild(Job& j) {
     it.shader = m->shaderIdx;
     m->last = static_cast<int32_t>(i);
     ShaderRec* sh = m->shaderIdx != ~0u ? &j.shaders[m->shaderIdx] : nullptr;
+    if (ck) g_ckItems.fetch_add(1, std::memory_order_relaxed);
     if (!p.pass1 || m->transparent) {
       m->excluded = true;  // another route writes other material bytes
+      if (sh && ck && !sh->unclean) g_ckUnclean[kCkPassOrTransp].fetch_add(1, std::memory_order_relaxed);
       if (sh) sh->unclean = 1;
       it.reason = static_cast<uint8_t>(!p.pass1 ? kRPass : kRTransparent);
       continue;
@@ -2033,6 +2074,7 @@ int CommitBuild(Job& j) {
     }
     if (j.cockpit && m->ck != ck) {  // one material, two techniques in this vector: DCS draws it
       m->excluded = m->mixed = true;
+      if (sh && !sh->unclean) g_ckUnclean[kCkMixed].fetch_add(1, std::memory_order_relaxed);
       if (sh) sh->unclean = 1;
       it.reason = kRCockpitMix;
       continue;
@@ -2053,11 +2095,27 @@ int CommitBuild(Job& j) {
         p.pm && p.pm->shader == m->shader && PmTech(p.pm, ck) == m->tech ? PmReads(p.pm, ck) : nullptr;
     if (!rd) {
       WantReads(j, m->shader, m->tech);
+      if (ck) g_ckUnclean[kCkNoReads].fetch_add(1, std::memory_order_relaxed);
       sh->unclean = 1;
       continue;
     }
+    if (ck) {  // the first cause only (as the shader turns unclean)
+      if (rd->state <= 0) {
+        g_ckUnclean[kCkReadsRejected].fetch_add(1, std::memory_order_relaxed);
+        if (rd->why) g_ckReadsWhy.store(rd->why, std::memory_order_relaxed);
+      } else if (p.inherit) {
+        g_ckUnclean[kCkInherit].fetch_add(1, std::memory_order_relaxed);
+      } else if (!p.pageOk) {
+        g_ckUnclean[kCkPage].fetch_add(1, std::memory_order_relaxed);
+      }
+    }
     if (rd->state <= 0 || p.inherit || !p.pageOk) sh->unclean = 1;
   }
+  if (j.cockpit)
+    for (size_t i = 0; i < j.n; ++i)
+      if (j.items[i].reason == kRecorded && j.pre[i].kind == kPreModel && j.pre[i].cockpit &&
+          j.items[i].shader != ~0u && j.shaders[j.items[i].shader].unclean)
+        g_ckResidualUnclean.fetch_add(1, std::memory_order_relaxed);
   uint32_t candSeen = 0;
   for (size_t i = 0; i < j.n; ++i) {
     Item& it = j.items[i];
@@ -3381,6 +3439,10 @@ QuadSet g_frameQuad;     // the quad views' volumes for this frame (render threa
 uint32_t g_frameQuadGen = 0, g_frameExecs = 0, g_frameCounted = 0, g_quadMissFrames = 0;
 bool g_quadFilterOn = true;
 std::atomic<uint64_t> g_nonQuad{0};  // executions of other views (not counted, stock)
+// Plain ordinals with the quad views known: cockpit executions seen, paired with a cockpit slot by volume, and the
+// render entry each cockpit slot last served (one cockpit execution per slot and frame).
+std::atomic<uint64_t> g_ckOrdSeen{0}, g_ckOrdPaired{0};
+uint32_t g_ckSlotGen[kScopeSlots] = {};
 int64_t g_gbRgEntryQpc = 0;  // its last render entry
 std::atomic<uint64_t> g_graphChanges{0};
 int64_t g_lastPassQpc = 0, g_gbEntryQpc = 0;
@@ -5521,7 +5583,24 @@ void WrapBody(void* pass, void* ctx, gbpass::ExecFn orig) {
           s = SlotOfKey(k);
         }
       } else if (g_frameQuad.n && k.ok && k.sm == kSmCockpit) {
-        g_nonQuad++;  // with the quad views known, the ordinals count their non-cockpit executions
+        // With the quad views known the ordinals count their non-cockpit executions; a cockpit execution goes to
+        // the cockpit slot of the scoped slot that drew its view's world pass (CockpitSlotByVolume).
+        g_ckOrdSeen++;
+        if (g_cockpit.load(std::memory_order_relaxed) && g_poolSlots > kScopeSlots) {
+          const void* lv[kScopeSlots];
+          uint16_t ls[kScopeSlots];
+          for (int q = 0; q < kScopeSlots; ++q) {
+            lv[q] = g_slot[q].lvol;
+            ls[q] = g_slot[q].lsm;
+          }
+          s = CockpitSlotByVolume(g_scope.load(), lv, ls, k.vol);
+          if (s >= 0 && g_ckSlotGen[s - kScopeSlots] == g_entryGen) s = -1;  // a second one this frame: stock
+          if (s >= 0) {
+            g_ckSlotGen[s - kScopeSlots] = g_entryGen;
+            g_ckOrdPaired++;
+          }
+        }
+        if (s < 0) g_nonQuad++;
       } else {
         const int ord = g_ordinal++;
         NoteMax(g_ordMax, static_cast<uint64_t>(ord));
@@ -6066,10 +6145,12 @@ bool Install() {
   g_collOk = !collWhy;
   const char* idWhy = g_byOrdinal.load() ? "[Model] GBufferRecorderByOrdinal=1" : collWhy;
   g_idMode = !idWhy;
-  PoolShape(g_cockpit.load() && g_idMode, &g_poolSlots, &g_threads);
-  if (g_cockpit.load() && !g_idMode) {
-    Log("gbuffer recorder: cockpit executions need the execution identity (%s); cockpit items are recorded only in "
-        "scoped executions", idWhy);
+  // Cockpit slots: by identity, or by view volume under plain ordinals (CockpitSlotByVolume); both read the
+  // collection descriptors.
+  PoolShape(g_cockpit.load() && g_collOk, &g_poolSlots, &g_threads);
+  if (g_cockpit.load() && !g_collOk) {
+    Log("gbuffer recorder: cockpit executions need the collection descriptors (%s); cockpit items are recorded only "
+        "in scoped executions", collWhy);
   }
   defrec::PoolConfig pc;
   pc.workers = g_poolSlots * g_threads;
@@ -6280,6 +6361,28 @@ void LogSummary(const char* label, double frames) {
     waitMax = (std::max)(waitMax, st.waitMaxNs.load());
     execNs += st.execNs.load();
     cb += st.cbBytes.load();
+  }
+  if (const uint64_t ckSeen = g_ckOrdSeen.exchange(0)) {
+    const uint64_t ckPaired = g_ckOrdPaired.exchange(0);
+    Log("  gbuffer recorder %s cockpit executions by view volume (plain ordinals): %.2f/frame, %.2f/frame given to a "
+        "cockpit slot%s",
+        label, ckSeen / f, ckPaired / f,
+        !g_cockpit.load() ? " ([Model] GBufferRecorderCockpit=0)"
+                          : g_poolSlots <= kScopeSlots ? " (no cockpit slots: collection descriptors not as analysed)"
+                                                       : "");
+  }
+  if (const uint64_t ckItems = g_ckItems.exchange(0)) {
+    uint64_t w[kCkUncleanN];
+    for (int k = 0; k < kCkUncleanN; ++k) w[k] = g_ckUnclean[k].exchange(0);
+    const char* rwhy = g_ckReadsWhy.load(std::memory_order_relaxed);
+    Log("  gbuffer recorder %s cockpit items: %.0f/frame, %.0f/frame residual for their shader; shaders made DCS's by "
+        "(per frame) read set not built yet %.1f, read set rejected %.1f%s%s%s, a texture the pass reads inherited "
+        "(not set on the item) %.1f (e.g. parameter record %d), sbPositions page missing %.1f, material in and out "
+        "of the cockpit %.1f, other pass or transparent %.1f; cockpit shaders snapshotted again for normal_cockpit* %llu (since start)",
+        label, ckItems / f, g_ckResidualUnclean.exchange(0) / f, w[kCkNoReads] / f, w[kCkReadsRejected] / f,
+        rwhy ? " (" : "", rwhy ? rwhy : "", rwhy ? ")" : "", w[kCkInherit] / f, g_ckInheritRec.load(), w[kCkPage] / f,
+        w[kCkMixed] / f, w[kCkPassOrTransp] / f,
+        static_cast<unsigned long long>(shadowinst::g_ckResnaps.load(std::memory_order_relaxed)));
   }
   const uint64_t stock = passes > exec + partial + late ? passes - exec - partial - late : 0;
   Log("  gbuffer recorder %s: %.0f frames, %d executions recorded (helpers %u)%s; fully executed %llu of %llu "

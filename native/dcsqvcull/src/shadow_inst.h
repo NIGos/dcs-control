@@ -2075,15 +2075,26 @@ std::vector<std::string> g_rejectLog;  // under g_mutex: why snapshots were unus
 constexpr size_t kSeenSize = 4096;
 std::atomic<void*> g_seen[kSeenSize];
 std::atomic<void*> g_seenSetGb[kSeenSize];
+// Shaders snapshotted again from a cockpit material (ObserveCockpit): the G-buffer set holds a shader from its
+// first material, and a shader first seen on a material without a cockpit technique (mat+0x1e0 out of range: an
+// external model) never published normal_cockpit*, so the G-buffer recorder's read set for it stayed pending.
+std::atomic<void*> g_seenSetGbCk[kSeenSize];
+std::atomic<uint64_t> g_ckResnaps{0};  // cockpit re-snapshots taken
+// Its keys: shader + technique handle (handles are 1-based and small; a DX11Shader object is far larger than that,
+// so two shaders never share a key).
+constexpr uint64_t kCkTechMax = 127;  // below the DX11Shader object size (fields up to +0xd8): no overlap
+inline void* CkSeenKey(void* shader, uint64_t tech) {
+  return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(shader) + static_cast<uintptr_t>(tech));
+}
 
 // Set when a whole scan found neither the shader nor a free or forgotten slot;
 // cleared by ForgetShader. Observe runs for every caster of every frame:
 // without it a full set cost a 4096-slot scan per caster on the render thread.
-std::atomic<bool> g_seenFull[2] = {};
+std::atomic<bool> g_seenFull[3] = {};  // shadow, G-buffer, G-buffer cockpit
 
-bool MarkSeen(void* shader, int kind = kKindShadow) {
-  std::atomic<void*>* set = kind == kKindGb ? g_seenSetGb : g_seen;
-  std::atomic<bool>& full = g_seenFull[kind == kKindGb ? 1 : 0];
+bool MarkSeen(void* shader, int kind = kKindShadow, bool cockpit = false) {
+  std::atomic<void*>* set = cockpit ? g_seenSetGbCk : kind == kKindGb ? g_seenSetGb : g_seen;
+  std::atomic<bool>& full = g_seenFull[cockpit ? 2 : kind == kKindGb ? 1 : 0];
   if (full.load(std::memory_order_relaxed)) return false;
   // Forgotten shaders (ForgetShader's tombstone, 1) are skipped by the
   // search and their slots reused by inserts: before, they were never
@@ -2121,7 +2132,17 @@ bool MarkSeen(void* shader, int kind = kKindShadow) {
 }
 
 // Result-map key: the DCS key, prefixed for the G-buffer kind.
-std::string ResultKey(int kind, const char* key) { return (kind == kKindGb ? "gb|" : "") + std::string(key); }
+// The G-buffer kind adds the snapshot's technique names: def_material.fx has each technique twice (TECHNIQUE_POSTFIX
+// _cf and _cf_db, depth bias), a key's compile analyses only the snapshot's two techniques, and a material on the
+// same key with the other pair (cockpit panels with normal_cockpit_cf_db, 2026-12-03) found the key's result
+// without its technique: nothing published, the recorder's read set pending for good. The disk cache identity
+// (WriteIdentity) already holds the names.
+std::string ResultKey(const Snapshot& s) {
+  if (s.kind != kKindGb) return std::string(s.key);
+  std::string k = "gb|" + std::string(s.key);
+  for (int t = 0; t < 2; ++t) k += std::string("|") + (s.passes[t] ? s.techName[t] : "");
+  return k;
+}
 
 // MSVC std::string at p: copies at most cap-1 chars; false if implausible.
 bool CopyStdString(const uint8_t* p, char* out, size_t cap) {
@@ -2602,9 +2623,15 @@ void ForgetShader(void* shader) {
     if (g_seen[i].load(std::memory_order_relaxed) == shader) g_seen[i].store(TexTomb());
     // The G-buffer set too: a new shader at this address is collected again.
     if (g_seenSetGb[i].load(std::memory_order_relaxed) == shader) g_seenSetGb[i].store(TexTomb());
+    {  // (shader, technique) keys: shader + handle
+      const uintptr_t v = reinterpret_cast<uintptr_t>(g_seenSetGbCk[i].load(std::memory_order_relaxed));
+      const uintptr_t b = reinterpret_cast<uintptr_t>(shader);
+      if (v > b && v - b <= kCkTechMax) g_seenSetGbCk[i].store(TexTomb());
+    }
   }
   g_seenFull[0].store(false, std::memory_order_relaxed);
   g_seenFull[1].store(false, std::memory_order_relaxed);
+  g_seenFull[2].store(false, std::memory_order_relaxed);
   auto kill = [&](Snapshot* s) {
     if (s && s->shader == shader) s->dead = true;
   };
@@ -3990,7 +4017,7 @@ DWORD WINAPI Worker(void*) {
       if (g_queue.empty()) continue;
       s = g_queue.front();
       g_queue.erase(g_queue.begin());
-      const std::string rk = ResultKey(s->kind, s->key);
+      const std::string rk = ResultKey(*s);
       auto it = g_results.find(rk);
       if (it != g_results.end()) {
         // Same key through another DX11Shader: publish now, or when the
@@ -4055,11 +4082,19 @@ DWORD WINAPI Worker(void*) {
 }
 
 // Render thread: first sight of a shader -> snapshot -> queue.
-void ObserveBody(uint8_t* mat, int kind) {
+void ObserveBody(uint8_t* mat, int kind, bool cockpit = false) {
   uint8_t* sh = *reinterpret_cast<uint8_t**>(mat + 0x30);
   if (!sh || *reinterpret_cast<void**>(sh) != g_shaderVtbl) return;
-  if (!MarkSeen(sh, kind)) return;
-  (kind == kKindGb ? g_seenGb : g_seenShaders).fetch_add(1, std::memory_order_relaxed);
+  if (cockpit) {  // once per shader, only while its cockpit technique's pass 0 has no entry
+    const uint64_t ckTech = *reinterpret_cast<uint64_t*>(mat + 0x1e0);
+    if (ckTech < 1 || ckTech > kCkTechMax || FindEntry(sh, ckTech, 0) ||
+        !MarkSeen(CkSeenKey(sh, ckTech), kind, true))  // once per (shader, cockpit technique)
+      return;
+    g_ckResnaps.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    if (!MarkSeen(sh, kind)) return;
+    (kind == kKindGb ? g_seenGb : g_seenShaders).fetch_add(1, std::memory_order_relaxed);
+  }
   Snapshot* s = new Snapshot;
   memset(s, 0, sizeof(*s));
   s->kind = kind;
@@ -4083,9 +4118,9 @@ void ObserveBody(uint8_t* mat, int kind) {
 // DCS's caster loop calls this: a std::bad_alloc (the 27 KB snapshot, the
 // queue) must not unwind into DCS's frames. The shader is then not compiled
 // this session (it is marked seen), as for any rejected snapshot.
-void Observe(uint8_t* mat, int kind = kKindShadow) {
+void Observe(uint8_t* mat, int kind = kKindShadow, bool cockpit = false) {
   try {
-    ObserveBody(mat, kind);
+    ObserveBody(mat, kind, cockpit);
   } catch (...) {
   }
 }
@@ -4515,6 +4550,9 @@ void GbObserver(void* self, void*) {
         if (g_selOk) NoteSelectionGuarded(r, item, mat);
         const uint32_t pass = *reinterpret_cast<uint32_t*>(r + 0x60);
         if (pass == 1 || pass == 2) Observe(mat, kKindGb);
+        // A cockpit item (ctx byte 0): its shader again from this material when normal_cockpit* is not published
+        // for it (the first material of the shader had no cockpit technique).
+        if (pass == 1 && r[0x64]) Observe(mat, kKindGb, true);
       }
     }
     if (g_deviceSingleThreaded && g_pendingCount.load(std::memory_order_relaxed)) DrainCreates();

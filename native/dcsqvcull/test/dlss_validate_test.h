@@ -506,7 +506,14 @@ void DrawChecked(ID3D11DeviceContext* c, const Scene& s, const Draw& d, DrawChec
   const std::vector<IUnknown*> objs = a.Objects();
   std::vector<ULONG> ra;
   for (IUnknown* p : objs) ra.push_back(Refs(p));
+  // R2: MaskDraw's classification cache takes one reference of a blend state / VS t0 view it caches (given back with
+  // the masks, MaskRelease): +1 once for an object cached by this draw, 0 otherwise.
+  ::dmask::RtBlend rbProbe;
+  fd::T0Shape t0Probe;
+  const bool bsWas = a.bs && fd::g_clsBlend.Find(a.bs, &rbProbe), t0Was = a.vsT0 && fd::g_clsT0.Find(a.vsT0, &t0Probe);
   Issue(c, d);
+  const bool bsNew = a.bs && !bsWas && fd::g_clsBlend.Find(a.bs, &rbProbe);
+  const bool t0New = a.vsT0 && !t0Was && fd::g_clsT0.Find(a.vsT0, &t0Probe);
   std::vector<ULONG> rb;  // while only snapshot a holds its references, as for ra
   for (IUnknown* p : objs) rb.push_back(Refs(p));
   Snap b;
@@ -524,7 +531,8 @@ void DrawChecked(ID3D11DeviceContext* c, const Scene& s, const Draw& d, DrawChec
       if (dr < 0 || *rtvHold > 1) ck->rtvHoldOk = false, ck->bad += std::string(" [rtv hold: ") + d.name + "]";
       continue;
     }
-    if (dr != 0) ck->refsBalanced = false, ck->bad += std::string(" [refs: ") + d.name + "]";
+    const long want = (bsNew && objs[i] == static_cast<IUnknown*>(a.bs)) || (t0New && objs[i] == static_cast<IUnknown*>(a.vsT0)) ? 1 : 0;
+    if (dr != want) ck->refsBalanced = false, ck->bad += std::string(" [refs: ") + d.name + "]";
   }
   a.Free(), b.Free();
 }
@@ -667,6 +675,7 @@ void ReplayHarness() {
     std::vector<uint16_t> imgOn = ReadTex<uint16_t>(sc.rt, kRw, kRh, 4);
     std::vector<uint32_t> depthOn = ReadTex<uint32_t>(sc.dsTex, kRw, kRh, 2);
     std::vector<ULONG> refsOn;
+    fd::MaskClsCacheRelease();  // R2: the classification cache's references given back (as MaskRelease does)
     for (IUnknown* p : objs) refsOn.push_back(Refs(p));
     // (d3d11 itself may switch its draw entries to another variant after a flush: not ours is what counts.)
     const bool tableBack = vt[drawSlots[0]] != fd::DrawHookOf(0) && vt[drawSlots[1]] != fd::DrawHookOf(1) &&
@@ -795,6 +804,126 @@ void ReplayHarness() {
           "DLSS replay harness: Particles / Glass turned 0 -> that part's mask textures released at a boundary (logged), "
           "the emitter mask kept");
     dmask::g_pmThr = 25, dmask::g_glThr = 10;
+
+    // 2b. perf-ground 2026-12-03 R1 + R2, old against new: the same three frames with [DLSS] ReplayLegacy=1 (the
+    // effect-depth replay with its own restore + save, no classification cache) and with 0 (one swap for both
+    // replays, RT0 blend and VS t0 shape from the cache: cold in the first frame, warm after), each from fresh masks.
+    // Byte-identical: DCS's image and depth, the emitter (R16G16F), alpha-effect (R11G11B10F) and glass (R8) masks;
+    // DCS's whole state after every draw (DrawChecked: 7 UAV slots, blend with factor and sample mask, PS, ...) and
+    // its references; the replay counters.
+    {
+      struct Out {
+        std::vector<uint16_t> img, em;
+        std::vector<uint32_t> depth, pm;
+        std::vector<uint8_t> gm;
+        uint64_t lm = 0, pmD = 0, pmd = 0, gmD = 0, hits = 0, misses = 0;
+        DrawCheck ck;
+        bool armed = false;
+      };
+      auto run = [&](bool legacy, uint64_t f0) {
+        Out o;
+        dmask::g_replayLegacy = legacy;
+        fd::MaskRelease();
+        fd::g_mkBroken = false;
+        const uint64_t a = dmask::g_lmDraws.load(), b = dmask::g_pmDraws.load(), d = dmask::g_pmDepthDraws.load(),
+                       g = dmask::g_gmDraws.load(), h = dmask::g_clsHits.load(), m = dmask::g_clsMisses.load();
+        for (uint64_t k = 0; k < 3; ++k) frame(f0 + k, true, &o.ck, &o.armed);
+        o.lm = dmask::g_lmDraws.load() - a, o.pmD = dmask::g_pmDraws.load() - b, o.pmd = dmask::g_pmDepthDraws.load() - d;
+        o.gmD = dmask::g_gmDraws.load() - g, o.hits = dmask::g_clsHits.load() - h, o.misses = dmask::g_clsMisses.load() - m;
+        o.img = ReadTex<uint16_t>(sc.rt, kRw, kRh, 4);
+        o.depth = ReadTex<uint32_t>(sc.dsTex, kRw, kRh, 2);
+        if (fd::g_lmMask.tex[0]) o.em = ReadTex<uint16_t>(fd::g_lmMask.tex[0], kRw, kRh, 2);
+        if (fd::g_pmMask.tex[0]) o.pm = ReadTex<uint32_t>(fd::g_pmMask.tex[0], kRw, kRh, 1);
+        if (fd::g_gmMask.tex[0]) o.gm = ReadTex<uint8_t>(fd::g_gmMask.tex[0], kRw, kRh, 1);
+        return o;
+      };
+      StartReportCapture();
+      const Out oldP = run(true, 3300), newP = run(false, 3400);
+      const std::string cmpLog = StopReportCapture();
+      dmask::g_replayLegacy = false;
+      const bool masksThere = !oldP.em.empty() && !oldP.pm.empty() && !oldP.gm.empty();
+      printf("  R1+R2 old/new: image %d depth %d emitter %d alpha-effect %d glass %d; replays emitter %llu/%llu alpha %llu/%llu "
+             "depth %llu/%llu glass %llu/%llu; state %d/%d refs %d/%d; cache hits %llu/%llu misses %llu/%llu\n",
+             oldP.img == newP.img, oldP.depth == newP.depth, oldP.em == newP.em, oldP.pm == newP.pm, oldP.gm == newP.gm,
+             (unsigned long long)oldP.lm, (unsigned long long)newP.lm, (unsigned long long)oldP.pmD, (unsigned long long)newP.pmD,
+             (unsigned long long)oldP.pmd, (unsigned long long)newP.pmd, (unsigned long long)oldP.gmD, (unsigned long long)newP.gmD,
+             oldP.ck.stateSame, newP.ck.stateSame, oldP.ck.refsBalanced && oldP.ck.rtvHoldOk, newP.ck.refsBalanced && newP.ck.rtvHoldOk,
+             (unsigned long long)oldP.hits, (unsigned long long)newP.hits, (unsigned long long)oldP.misses, (unsigned long long)newP.misses);
+      Check(masksThere && oldP.img == newP.img && oldP.depth == newP.depth && oldP.em == newP.em && oldP.pm == newP.pm &&
+                oldP.gm == newP.gm && oldP.img == imgOff && oldP.depth == depthOff,
+            "DLSS replay R1+R2: DCS's image and depth and the emitter, alpha-effect and glass masks byte-identical with "
+            "ReplayLegacy 1 and 0 over three frames (cache cold, then warm), and DCS's image as without the masks");
+      Check(oldP.ck.stateSame && newP.ck.stateSame && oldP.ck.refsBalanced && newP.ck.refsBalanced && oldP.ck.rtvHoldOk &&
+                newP.ck.rtvHoldOk && oldP.armed && newP.armed,
+            "DLSS replay R1+R2: after every draw DCS's state (targets, UAV slots, blend, factor, sample mask, PS, ...) is "
+            "the one it bound and every reference is balanced, on both paths");
+      Check(oldP.lm == newP.lm && oldP.pmD == newP.pmD && oldP.pmd == newP.pmd && oldP.gmD == newP.gmD && newP.pmd == 12 &&
+                oldP.hits == 0 && oldP.misses == 0 && newP.hits > 0 && newP.misses > 0 && newP.misses < newP.hits &&
+                !Has(cmpLog, "dlss masks:") && !fd::g_mkBroken,
+            "DLSS replay R1+R2: the same replays on both paths (4 alpha effects x 3 frames with their depth replay); the "
+            "cache is used only with ReplayLegacy=0 (misses in the cold frame, hits after); nothing logged");
+      // R2: a blend state DCS releases stays referenced by the cache (its address cannot come back as another state);
+      // a new state with another desc is read anew; a prune drops what only the cache holds.
+      fd::MaskRelease();
+      fd::g_mkBroken = false;
+      fd::g_s.frame = 3501;
+      dmask::g_masksOn = true;
+      c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
+      auto mkBlend = [&](D3D11_BLEND src, D3D11_BLEND dst) {
+        D3D11_BLEND_DESC bd{};
+        D3D11_RENDER_TARGET_BLEND_DESC& t = bd.RenderTarget[0];
+        t.BlendEnable = TRUE, t.SrcBlend = src, t.DestBlend = dst, t.BlendOp = D3D11_BLEND_OP_ADD;
+        t.SrcBlendAlpha = D3D11_BLEND_ONE, t.DestBlendAlpha = D3D11_BLEND_ONE, t.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        t.RenderTargetWriteMask = 0xF;
+        bd.IndependentBlendEnable = TRUE;  // RT1 differs from every scene state: new objects (d3d11 shares equal descs)
+        bd.RenderTarget[1].RenderTargetWriteMask = 0x1;
+        ID3D11BlendState* s = nullptr;
+        dev->CreateBlendState(&bd, &s);
+        return s;
+      };
+      Draw md = sc.transparent[8];  // the model material (attached alpha effect when plain alpha)
+      DrawCheck rc;
+      int hold = 0;
+      ID3D11BlendState* x = mkBlend(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA);
+      Boundary(tp, true);
+      md.bs = x;
+      uint64_t pm1 = dmask::g_pmDraws.load(), lm1 = dmask::g_lmDraws.load();
+      DrawChecked(c, sc, md, &rc, &hold);
+      const bool xAlpha = dmask::g_pmDraws.load() == pm1 + 1 && dmask::g_lmDraws.load() == lm1;
+      ::dmask::RtBlend got;
+      c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+      const bool xCached = fd::g_clsBlend.Find(x, &got) && Refs(x) == 2;  // ours + the cache's
+      x->Release();  // DCS releases it: the cache's reference keeps it
+      ID3D11BlendState* y = mkBlend(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ONE);  // additive: an emitter
+      md.bs = y;
+      pm1 = dmask::g_pmDraws.load(), lm1 = dmask::g_lmDraws.load();
+      DrawChecked(c, sc, md, &rc, &hold);
+      const bool yEmitter = y != x && dmask::g_lmDraws.load() == lm1 + 1 && dmask::g_pmDraws.load() == pm1;
+      c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+      Boundary(tp, false);
+      fd::MaskClsCachePrune();  // x: only the cache held it -> released; y: still ours -> kept
+      const bool pruned = !fd::g_clsBlend.Find(x, &got) && fd::g_clsBlend.Find(y, &got) && Refs(y) == 2;
+      // A state made after the prune (it may take x's address): read anew, the right kind.
+      ID3D11BlendState* z = mkBlend(D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA);  // premultiplied: alpha effect
+      fd::g_s.frame = 3502;
+      hold = 0;
+      Boundary(tp, true);
+      md.bs = z;
+      pm1 = dmask::g_pmDraws.load(), lm1 = dmask::g_lmDraws.load();
+      DrawChecked(c, sc, md, &rc, &hold);
+      const bool zAlpha = dmask::g_pmDraws.load() == pm1 + 1 && dmask::g_lmDraws.load() == lm1;
+      c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+      Boundary(tp, false);
+      fd::MaskRelease();  // the cache's references go with the masks
+      const bool released = fd::g_clsBlend.n == 0 && fd::g_clsT0.n == 0 && Refs(y) == 1 && Refs(z) == 1;
+      printf("  R2 blend recreate: x alpha %d cached %d, y emitter %d, prune %d, z (x's address %d) alpha %d, released %d\n",
+             xAlpha, xCached, yEmitter, pruned, static_cast<void*>(z) == static_cast<void*>(x), zAlpha, released);
+      y->Release(), z->Release();
+      Check(xAlpha && xCached && yEmitter && pruned && zAlpha && released && rc.stateSame && rc.refsBalanced,
+            "DLSS replay R2: a cached blend state DCS released stays referenced (no other state at its address); a new "
+            "state with another blend is classified anew (emitter); a prune drops what only the cache holds; a state "
+            "made afterwards is read anew; MaskRelease gives every reference back");
+    }
 
     // 3. A blend state that cannot be created: the masks latch off for the session, with their log line, DCS's draws
     // and state untouched. Emitter (the first replay), alpha effects (after an emitter made the emitter's), glass.

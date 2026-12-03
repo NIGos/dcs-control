@@ -34,9 +34,12 @@ DLSS	EdgeRepairLightMask	dev switch of every mask of DCS's draws (emitter, alpha
 DLSS	EdgeRepairLights	tuning of EdgeRepair (light trails after DLSS, percent; 0 off)
 DLSS	EdgeRepairStrength	tuning of EdgeRepair
 DLSS	Instrument	measure only (R130 read-only DLSS lifetime counters, dev ini)
+DLSS	ReplayLegacy	dev A/B only (perf-ground 2026-12-03: the DLSS mask replays as before R1-R2); default 0 ships
 DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0
 General	PatchMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
+Governor	CadenceFreePct	tuning of the governor under a frame-generation cadence (step back up below this share of the next cadence's frame time); default 80 ships
+Governor	CadenceGpuPct	tuning of the governor under a frame-generation cadence (exact stages 1-2 when DCS's GPU ms per frame reach this share of the next cadence's frame time; 0 = hold while capped, as before); default 90 ships
 Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for an A/B in a dev ini
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
 Model	FocusTwinInstancer	tuning of FocusTwin
