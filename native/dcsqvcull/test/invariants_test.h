@@ -75,7 +75,7 @@ const NotParts kNotParts[] = {
      "gbufferRecorderWaitUs gbufferRecorderIsland gbufferRecorderMaxSegments gbufferRecorderHelpers "
      "gbufferRecorderCockpit gbufferRecorderByOrdinal fxApplySkipVerify fxApplySkipVerifyEvery fxApplySkipLogSec "
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
-     "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec"},
+     "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec passInfoCache"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec"},
@@ -105,7 +105,8 @@ const NotParts kNotParts[] = {
      "suiteYawProfileStep suiteRotationProfile suiteRotationDegPerSec suiteRotationSeconds suiteFrameStartGap "
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
-     "asubGpuGridBlock smallExactOff smallExactLogSec smallExactBlock "
+     "asubGpuGridBlock smallExactOff smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
+     "suiteCheckBoundCacheVerify "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec shadowDebugInvert"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
@@ -120,7 +121,7 @@ const NotParts kNotParts[] = {
      "cockpitTrueIpdOverlays "
      "cockpitTrueIpdOverlayMvp cockpitTrueIpdLog cockpitTrueIpdPrevLog cockpitTrueIpdFrameDump cockpitTrueIpdMvpDump "
      "cockpitTrueIpdFrameDumpViews cockpitTrueIpdOverlayRestore cockpitTrueIpdOverlayPath cockpitTrueIpdTestShiftMm "
-     "cockpitTrueIpdToggleVk cockpitTrueIpdToggleMods nightTone nightFloor nightToe nightEv nightGate"},
+     "cockpitTrueIpdToggleVk cockpitTrueIpdToggleMods nightTone nightFloor nightToe nightEv nightGate colorCheckBoundCache"},
     {"DLSS part (fixes for DCS's own DLSS: per-view presets, edge repair, light / effect / glass motion, auto exposure, "
      "idle-set release): not an engine optimization since 0.7.4, ticked in PerceptionOnly too and outside the kill "
      "switch, with its own kill input (worker.inc TickDlssParts, toggle_dlss.flag)",
@@ -357,6 +358,38 @@ void EarlyShadersUnderBench() {
           "invariants: [D3D] SmallExactOff holds the small exact levers off (EarlyShaders 0, ownship one-read off) and "
           "gives them back at 0; the A/B line reports each lever per frame");
   }
+  {
+    // Small exact 2: [D3D] SmallExact2Off holds PassInfoCache and CheckBoundCache off and the collect census on, and
+    // gives them back at 0 (the worker's Apply2 and ApplyR90Config); the "small exact2:" line's pure part.
+    const Config saved = g_cfg;
+    const bool census0 = g_censusOn.load();
+    g_cfg.passInfoCache = true, g_cfg.colorCheckBoundCache = true, g_cfg.logCensus = false;
+    auto apply = [](bool off) {
+      g_cfg.smallExact2Off = off;
+      smallx::Apply2(g_cfg.passInfoCache, 0, g_cfg.colorCheckBoundCache, 0, g_cfg.smallExact2Off);
+      ApplyR90Config();
+      return std::make_tuple(eshd::g_recOn.load(), cpass::g_cbOn.load(), g_censusOn.load());
+    };
+    const auto on1 = apply(false), offB = apply(true), on2 = apply(false);
+    const std::string wk = ReadText(SrcDir() + L"main\\worker.inc");
+    const bool wired = wk.find("smallx::Apply2(g_cfg.passInfoCache, g_cfg.suitePassInfoCacheVerify, g_cfg.colorCheckBoundCache,") !=
+                       std::string::npos;
+    smallx::Counters2 a, b;
+    b.frames = 100, b.rtCycles = 500000, b.recLookups = 3000, b.recMemo = 2500, b.recNew = 7, b.cbHits = 400;
+    const std::string line = smallx::Line2(10.0, 102, false, true, true, false, false, smallx::Delta2(a, b), 1000.0);
+    const bool text = line.find("small exact2: 10.0 s block=102 master=on (PassInfoCache on, CheckBoundCache on, census off)") !=
+                          std::string::npos &&
+                      line.find("rt_us/f=5.0") != std::string::npos && line.find("lookups/f=30.00 memo/f=25.00 new=7") != std::string::npos &&
+                      line.find("hits=400 misses=0") != std::string::npos && line.find("census records=0") != std::string::npos;
+    g_cfg = saved;
+    smallx::Apply2(false, 0, false, 0, false);
+    g_censusOn = census0;
+    if (!text) printf("     line: %s\n", line.c_str());
+    Check(std::get<0>(on1) && std::get<1>(on1) && !std::get<2>(on1) && !std::get<0>(offB) && !std::get<1>(offB) &&
+              std::get<2>(offB) && std::get<0>(on2) && std::get<1>(on2) && !std::get<2>(on2) && wired && text,
+          "invariants: [D3D] SmallExact2Off holds PassInfoCache and CheckBoundCache off and the census on, and gives them "
+          "back at 0; the small exact2 line reports the render thread per frame and each lever's counters");
+  }
   // A mission event reaches the parts that keep per-scene state (exports.inc's text: OnMissionEvent is not run
   // offline, it touches every feature).
   const std::string ex = ReadText(SrcDir() + L"main\\exports.inc");
@@ -514,6 +547,8 @@ const KeyRow kKeys[] = {
     {L"D3D", L"ShaderFast", kNum, L"3", IV(g_cfg.shaderFast)},
     {L"D3D", L"EarlyShaders", kNum, L"0", IV(g_cfg.earlyShaders)},
     {L"D3D", L"SmallExactOff", kNum, L"0", IV(g_cfg.smallExactOff)},  // the small exact levers' A/B master (dev ini only)
+    {L"D3D", L"PassInfoCache", kNum, L"0", IV(g_cfg.passInfoCache)},  // small exact 2; the app writes 1
+    {L"D3D", L"SmallExact2Off", kNum, L"0", IV(g_cfg.smallExact2Off)},  // small exact 2's A/B master (dev ini only)
     {L"D3D", L"BillboardVbSpread", kNum, L"0", IV(g_cfg.billboardVbSpread)},  // the app writes 256 (on) or 0
     {L"D3D", L"BillboardPack", kNum, L"0", IV(g_cfg.billboardPack)},  // the app writes 16 (on) or 0
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
@@ -552,6 +587,7 @@ const KeyRow kKeys[] = {
     // Written 0 or 1 by the app with DLSS improvements on; absent: off.
     {L"DLSS", L"EdgeRepairLightMotion", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairLightMotion])},
     {L"Log", L"ReloadFrameTimes", kNum, L"0", IV(g_cfg.reloadFrameTimes)},
+    {L"Log", L"Census", kNum, L"1", IV(g_cfg.logCensus)},  // small exact 2: the app writes 0 (1 with Diagnostics)
     {L"Perception", L"FixationDepth", kNum, L"0", IV(g_cfg.fixationDepth)},
     {L"Perception", L"AltitudeExport", kNum, L"0", IV(g_cfg.altitudeExport)},  // Depth boost's low-altitude gate
     {L"Perception", L"FarDepthExport", kNum, L"0", IV(g_cfg.farDepthExport)},
@@ -566,6 +602,7 @@ const KeyRow kKeys[] = {
     {L"Perception", L"CockpitTrueIpdOwnship", kNum, L"0", IV(g_cfg.cockpitTrueIpdOwnship)},
     {L"Perception", L"CockpitTrueIpdOwnshipOneRead", kNum, L"0", IV(g_cfg.cockpitTrueIpdOwnshipOneRead)},  // small exact R3; the app writes 1 with the ownship
     {L"Color", L"Mode", kNum, L"0", IV(g_colorCfg.mode)},
+    {L"Color", L"CheckBoundCache", kNum, L"0", IV(g_cfg.colorCheckBoundCache)},  // small exact 2; the app writes 1
     {L"Color", L"PanelGamut", kNum, L"0", IVF(panelGamut)},
     {L"Color", L"ModeKey", kHotkey, L"0:0", IV(g_colorKeyVk * 8 + g_colorKeyMods)},
     {L"ColorFix", L"ExposureEV", kNum, nullptr, IVF(exposureEv)},

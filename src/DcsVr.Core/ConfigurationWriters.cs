@@ -393,6 +393,7 @@ public static class ConfigurationWriters
 
         [D3D]
         SplitFilter={(p.EngineStateFilter ? 1 : 0)}
+        PassInfoCache=1
         BillboardVbSpread={(p.UsesBillboardSpread ? 256 : 0)}
         BillboardPack={(p.UsesBillboardPack ? 16 : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
@@ -430,7 +431,7 @@ public static class ConfigurationWriters
         Mode={(p.UsesPrefetchFix ? p.BoostPrefetch.ToString().ToLowerInvariant() : "off")}
 
         [Color]{ColorModeLine(p)}
-        ModeKey={(p.UsesColorModeKey ? NeuralHotkeys.Environment(p.ColorModeKey, NeuralHotkeys.ColorModeDefault) : "0:0")}{VisualSections(p)}
+        ModeKey={(p.UsesColorModeKey ? NeuralHotkeys.Environment(p.ColorModeKey, NeuralHotkeys.ColorModeDefault) : "0:0")}{(p.UsesVisualRealism || p.UsesHudSymbology ? "\nCheckBoundCache=1" : "")}{VisualSections(p)}
 
         [Perception]
         ; Depth boost's scene depth: DCS's depth buffer sampled around the gaze and published for the pupil shift layer
@@ -441,8 +442,7 @@ public static class ConfigurationWriters
         ; Cockpit mask for Framegen (R65): the cockpit stays still in generated frames. The module computes it only while
         ; the frame generation layer reads it (its heartbeat), so it costs nothing otherwise.
         CockpitMaskExport={(p.FrameGen != FrameGeneration.Off && !p.Desktop ? 1 : 0)}
-        ; Cockpit depth and DCS's motion vectors for Framegen (R69/R70): computed only while the frame generation layer reads
-        ; them (its heartbeats), so they cost nothing otherwise.
+        ; Cockpit depth and DCS's motion vectors for Framegen (R69/R70): the same.
         CockpitDepthExport={(p.FrameGen != FrameGeneration.Off && !p.Desktop ? 1 : 0)}
         CockpitMotionExport={(p.FrameGen != FrameGeneration.Off && !p.Desktop ? 1 : 0)}{FocusMotionLines(p)}
         ; The HUD and helmet symbols as their own layer for frame generation (R95); with or without the dual camera.
@@ -451,7 +451,10 @@ public static class ConfigurationWriters
         ; is rendered boosted; the HUD stays at DCS's camera.
         CockpitTrueIpd={(p.UsesDepthBoost ? 1 : 0)}
         CockpitTrueIpdOwnship={(p.UsesDepthBoost && p.OwnAircraftTrueDepth ? 2 : 0)}
-        CockpitTrueIpdOwnshipOneRead={(p.UsesDepthBoost && p.OwnAircraftTrueDepth ? 1 : 0)}{DlssSection(p)}{(p.DiagnosticReloadFrameTimes ? "\n\n[Log]\nReloadFrameTimes=1" : "")}{AudioSection(p, hrtf)}
+        CockpitTrueIpdOwnshipOneRead={(p.UsesDepthBoost && p.OwnAircraftTrueDepth ? 1 : 0)}
+
+        [Log]
+        Census={(p.EngineDiagnosticHooks ? 1 : 0)}{(p.DiagnosticReloadFrameTimes ? "\nReloadFrameTimes=1" : "")}{DlssSection(p)}{AudioSection(p, hrtf)}
 
         [Dev]
         ; Developer mode: a payload built elsewhere, hot-reloaded, and an ini that replaces this one. Empty: off.

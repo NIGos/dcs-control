@@ -371,6 +371,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
 #include "vb_spread_test.h"  // billboard VB spread (identification, copy layout, the WARP draw path through the arm)
 #include "bb_pack_test.h"  // billboard packing (args, layout, VS patch, cache scan, status; WARP: identification + packed draw = stock, latches)
+#include "small_exact2_test.h"  // small exact 2: pass records = stock maps (seeded sequence), tone-map check cache = CheckBound (WARP)
 #include "invariants_test.h"  // engine parts: all off = stock, kill switch = stock, app ini round trip, defaults
 #include "dlss_validate_test.h"  // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
@@ -494,6 +495,11 @@ int main() {
 #if DCSQV_DEV_RESEARCH
     pepltest::Run();
 #endif
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_SX2_ONLY")) {  // only the small exact 2 tests
+    sx2test::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2202,6 +2208,7 @@ int main() {
   pctest::Run();  // audit B6 periphery instance census
   estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
+  sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
   invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
 

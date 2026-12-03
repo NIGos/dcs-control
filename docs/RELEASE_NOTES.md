@@ -10,6 +10,7 @@
 
 - **Skip unused effects** (Engine page, GPU savings) is on by default and no longer marked experimental: it skips SSAO shading on water pixels and the heat-haze passes when nothing is hot, with the same image. The saving is small (about 0.2 ms over open sea, less for the heat haze), but it never costs anything. A profile saved by an earlier version keeps the value it had.
 - With Depth boost and **Own aircraft at true depth**, the engine module's scan for the own aircraft reads each scene item once instead of twice, with the same result: a little less CPU time on the render thread in the cockpit.
+- The engine module does a little less work on DCS's render thread, with the same result: it looks up what it knows about each rendering pass once instead of several times, keeps the check of DCS's tone-map state while a color mode, eye-focus blur, G vision or Sharp HUD runs, and no longer records the 10-second collect census in the log (it still does with Diagnostics on).
 - **DLSS auto exposure** is off by default again when you turn DLSS improvements on: it made thin lines flicker more in the periphery. A profile that already has it on keeps it on.
 
 # 0.7.4 preview

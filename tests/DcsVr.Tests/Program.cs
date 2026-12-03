@@ -3420,8 +3420,10 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
     // AsubGpuGrid (Faster object culling), after 0.7.4; module default 0 = what the old file meant.
     // [Perception] CockpitTrueIpdOwnshipOneRead (small exact lever R3, module default 0 = what the old file meant), and
     // [D3D] EarlyShaders=3, written for a new profile since Skip unused effects is on by default (small exact levers).
+    // Small exact 2: [D3D] PassInfoCache=1, [Color] CheckBoundCache=1 (module default 0) and [Log] Census=0 (module
+    // default 1; 1 with Diagnostics), written since the second small exact round.
     var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("D3D", "BillboardPack"), ("ChainFast", "AsubGpuGrid"),
-        ("Perception", "CockpitTrueIpdOwnshipOneRead"), ("D3D", "EarlyShaders") };
+        ("Perception", "CockpitTrueIpdOwnshipOneRead"), ("D3D", "EarlyShaders"), ("D3D", "PassInfoCache"), ("Color", "CheckBoundCache"), ("Log", "Census") };
     var qv = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EngineOptimizations = true };
     var profiles = new (string Name, VrProfile Profile)[]
     {
@@ -3481,7 +3483,7 @@ Test("Visual realism: all off writes the ini as before; each mode, the key and [
         && !ConfigurationWriters.PupilShift(vr with { GazeDof = true }).Contains("QuadViewsFixedFocus"), "eye-focus blur with the layer's own gaze under a fixed focus");
     // Fix: Mode=1 and both modes' values (the module's defaults); the tuning curve, developer probes and [VrFx] are not written.
     var fix = Ini(vr with { ColorMode = ColorMode.Fix });
-    Require(fix.Contains("\n[Color]\nMode=1\nModeKey=0:0\n\n; Color modes"), "Fix: [Color]");
+    Require(fix.Contains("\n[Color]\nMode=1\nModeKey=0:0\nCheckBoundCache=1\n\n; Color modes"), "Fix: [Color] (and small exact 2's tone-map check cache)");
     Require(fix.Contains("\n[ColorFix]\nExposureEV=0\nNightEV=0\nSaturation=1\nWarmth=0\nAdaptBright=0\nAdaptDark=0\n\n[ColorEnhanced]\nExposureEV=0\nNightEV=0\nSaturation=1.15\nWarmth=0.35\nAdaptBright=0.4\nAdaptDark=1.5\n"
         + "NightVision=1\nNightVisionStrength=0.8\nNightVisionBlue=0.4\nNightVisionBlur=0.25\nNightVisionScotopic=0.005\nNightVisionPhotopic=5\nGlare=1\nGlareStrength=0.35\nGlareThresholdEV=3.5\nGlareRadius=5\nGlareStreak=0.3\n\n[Perception]\n"), "Fix: each mode's defaults");
     foreach (var key in new[] { "Slope=", "Toe=", "Shoulder=", "WhiteClip=", "HueKeep=", "HueShadow=", "ChromaNorm=", "WhiteStart=", "GamutKeepSat=", "DarkDesat=", "Dither=", "MeterFocus=", "SrgbMatch=", "EqualizeEc=", "NightFloor=", "NightGate=", "GlareDebug=", "\nTiming=", "ToneProbeViews=", "ToneProbeHdr=" })
@@ -3508,7 +3510,7 @@ Test("Visual realism: all off writes the ini as before; each mode, the key and [
     var g = vr with { GVision = true, GVisionMode = GVisionMode.Complement };
     var gIni = Ini(g);
     Require(g.UsesEngineModule && gIni.Contains("PerceptionOnly=1\n") && gIni.Contains("GazeDof=0\n") && gIni.Contains("GVision=1\n") && gIni.Contains("GVisionMode=1\n")
-        && gIni.Contains("\n[Color]\nModeKey=0:0\n\n; Gaze DoF"), "G vision alone");
+        && gIni.Contains("\n[Color]\nModeKey=0:0\nCheckBoundCache=1\n\n; Gaze DoF"), "G vision alone");
     // The module (loader, payload, ini and Lua hook) is deployed for a visual feature alone, in its Perception-only mode.
     var exe = Make("visual/game/bin/DCS.exe", "fixture"); var runtime = Make("visual/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("visual/runtime.dll", "fixture");
     var engine = Path.GetDirectoryName(Make("visual/components/dcsqvcull/DcsQvCull.dll", "loader"))!;
@@ -4088,8 +4090,10 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
     foreach (var line in new[] { "[General]\n", "PerceptionOnly=0\nDiagnostics=0", "[Timing]\nShaderTimeCache=1\nTaskQueueClock=1\nCacheUs=1000", "[Scene]\nPartitionBoost=1\nCostWeights=1\n", "[D3D]\nSplitFilter=1\n" })
         Require(ini.ReplaceLineEndings("\n").Contains(line), "DcsQvCull.ini lacks " + line);
     // The constant keys are left to the module's defaults (equal to what was written; test "DcsQvCull.ini trim").
-    foreach (var section in new[] { "[Cull]", "[Shadow]", "[Threads]", "[Log]", "[Governor]", "[Bench]", "[Suite]" })
+    foreach (var section in new[] { "[Cull]", "[Shadow]", "[Threads]", "[Governor]", "[Bench]", "[Suite]" })
         Require(!ini.Contains(section + "\r\n") && !ini.Contains(section + "\n"), "no constant-only section: " + section);
+    // [Log] holds only the collect census switch (small exact 2: Census=0, 1 with Diagnostics), no constant.
+    Require(ini.ReplaceLineEndings("\n").Contains("\n[Log]\nCensus=0\n\n"), "[Log]: Census=0 only");
     var tuned = ConfigurationWriters.DcsQvCull(on with { EngineShaderTimeCache = false, EnginePartitionBoost = false, EngineTimerRefreshUs = 500, EngineDiagnosticHooks = true });
     Require(tuned.Contains("ShaderTimeCache=0") && tuned.Contains("PartitionBoost=0") && tuned.Contains("CacheUs=500") && tuned.Contains("Diagnostics=1"));
     Require(ProfileValidation.Validate(on with { EngineTimerRefreshUs = 100 }).Any(i => i.Code == "engine-timer") && !ProfileValidation.Validate(on).Any(i => i.Code == "engine-timer"));
@@ -7876,6 +7880,35 @@ Test("Engine settings 0.7: Skip hidden water and Skip unused effects are written
     Require(!perceptionOnly.Contains("SkipHiddenWater") && !perceptionOnly.Contains("EarlyShaders"), "Engine parts: not with the engine off");
     Require(LiveSettings.Find("engineThreeViews") is null && LiveSettings.Find("engineWaterSkip") is not null && LiveSettings.Find("engineIdleEffectSkip") is not null
         && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Water.SkipHiddenWater", null, "3") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.EarlyShaders", "3", null), "Live like the other engine parts");
+});
+Test("Small exact levers 2: PassInfoCache and Census=0 always, CheckBoundCache with a tone-map user; live; the census back with Diagnostics", () =>
+{
+    // SMALL_EXACT2.md: exact render-thread savings, on by default through the app's ini (module defaults: 0, 0, Census 1).
+    string Ini(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
+    string Section(string ini, string name)
+    {
+        var a = ini.IndexOf("\n[" + name + "]\n", StringComparison.Ordinal);
+        Require(a >= 0, "no [" + name + "]");
+        var b = ini.IndexOf("\n[", a + 2, StringComparison.Ordinal);
+        return (b < 0 ? ini[a..] : ini[a..b]) + "\n";
+    }
+    var qv = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked };
+    foreach (var p in new[] { new VrProfile { EngineOptimizations = true }, qv with { EngineOptimizations = true }, qv with { DepthBoost = true },
+        qv with { EngineOptimizations = true, EngineDevMode = true, EngineDevPayloadPath = @"D:\dev\payload.dll" } })
+    {
+        var ini = Ini(p);
+        Require(Section(ini, "D3D").Contains("\nPassInfoCache=1\n"), "PassInfoCache=1 in [D3D]");
+        Require(Section(ini, "Log").Contains("\nCensus=0\n"), "Census=0 in [Log]");
+        Require(ini.Split('\n').Count(l => l == "[Log]") == 1 && ini.Split('\n').Count(l => l == "[D3D]") == 1, "one [Log] and one [D3D]");
+        Require(!Section(ini, "Color").Contains("CheckBoundCache"), "no tone-map user: no CheckBoundCache");
+    }
+    var diag = Ini(new VrProfile { EngineOptimizations = true, EngineDiagnosticHooks = true, DiagnosticReloadFrameTimes = true });
+    Require(Section(diag, "Log").Contains("\nCensus=1\nReloadFrameTimes=1\n"), "Diagnostics keeps the collect census lines; ReloadFrameTimes in the same [Log]");
+    Require(Section(Ini(qv with { ColorMode = ColorMode.Enhanced }), "Color").Contains("\nCheckBoundCache=1\n"), "a colour mode: CheckBoundCache=1");
+    Require(Section(Ini(qv with { DepthBoost = true, FrameGen = FrameGeneration.Nvidia, FrameGenHudSymbology = true }), "Color").Contains("\nCheckBoundCache=1\n"),
+        "Sharp HUD (its tone-map stage): CheckBoundCache=1");
+    Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.PassInfoCache", "0", "1") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Color.CheckBoundCache", "0", "1")
+        && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Log.Census", "1", "0"), "live (the worker applies them within a second)");
 });
 Test("Three views is parked in 0.7: a profile saved with engineThreeViews=true loads and writes no ThreeViews key", () =>
 {

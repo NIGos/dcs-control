@@ -145,6 +145,13 @@ struct Config {
   bool smallExactOff = false;            // [D3D] SmallExactOff (measure only, live): 1 holds every small exact lever off (EarlyShaders as 0, the ownship one-read off) whatever their own keys say
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
+  // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default
+  // 0, the app writes 1), with a verify key; their master below. The "small exact2:" line shares SmallExactLogSec / Block.
+  bool passInfoCache = false;            // [D3D] PassInfoCache (live): early_shaders.h's per-pass label, SSAO flag and hot-air kind in one record, one lookup per top-level pass (the intercept's record reused at the boundary)
+  int suitePassInfoCacheVerify = 0;      // [Suite] PassInfoCacheVerify=N: every Nth record use also takes the stock path's answer and counts differences (must stay 0; 0 = off)
+  bool colorCheckBoundCache = false;     // [Color] CheckBoundCache (live): the tone-map draw's bound-state verdict kept per bound views, references held (color_pass.h)
+  int suiteCheckBoundCacheVerify = 0;    // [Suite] CheckBoundCacheVerify=N: every Nth hit also runs the full check and counts differences (must stay 0; 0 = off)
+  bool smallExact2Off = false;           // [D3D] SmallExact2Off (measure only, live): 1 holds PassInfoCache and CheckBoundCache off and the collect census on whatever their keys say
   uint32_t shaderFast = 3;               // [D3D] ShaderFast (shader_fast.h, R36: wider grids for single-SM kernels; bit 0 grass cull, bit 1 IM2 counts clear; default 3; 0 = off)
   bool suiteShaderFastTiming = false;    // [Suite] ShaderFastTiming (shader_fast.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
   int suiteShaderFastVerify = 0;         // [Suite] ShaderFastVerify: seconds of same-frame checks against the stock kernels (0 = off)
@@ -653,6 +660,9 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.cockpitTrueIpdHelmet = c.cockpitTrueIpdHelmet;
   p.cockpitTrueIpdOwnship = c.cockpitTrueIpdOwnship;  // stage 2 runs as stage 1 (no G-buffer recorder)
   p.cockpitTrueIpdOwnshipOneRead = c.cockpitTrueIpdOwnshipOneRead;  // small exact lever R3
+  p.colorCheckBoundCache = c.colorCheckBoundCache;  // small exact 2: the colour pass runs in Perception-only too
+  p.suiteCheckBoundCacheVerify = c.suiteCheckBoundCacheVerify;
+  p.smallExact2Off = c.smallExact2Off;
   p.cockpitIpdDormant = c.cockpitIpdDormant;  // R128
   p.cockpitTrueIpdOverlays = c.cockpitTrueIpdOverlays;
   p.cockpitTrueIpdOverlayMvp = c.cockpitTrueIpdOverlayMvp;

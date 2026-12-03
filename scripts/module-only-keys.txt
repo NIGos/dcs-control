@@ -20,6 +20,7 @@ D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
 D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)
 D3D	FxApplySkipVerifyEvery	tuning of FxApplySkip (test only)
 D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev ini
+D3D	SmallExact2Off	measure only (small exact 2 A/B master: 1 holds PassInfoCache / CheckBoundCache off and the census on; default 0 ships, dev ini)
 D3D	SmallExactBlock	measure only (small exact levers A/B block tag, dev ini)
 D3D	SmallExactLogSec	measure only (small exact levers A/B window line period; default 0 = no line)
 D3D	SmallExactOff	measure only (small exact levers A/B master: 1 holds them off; default 0 ships, dev ini)
@@ -37,7 +38,6 @@ DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0
 General	PatchMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for an A/B in a dev ini
-Log	Census	diagnostic log lines (the 10-s collect census), default 1 ships; 0 skips its per-frame map lookup and lock
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
 Model	FocusTwinInstancer	tuning of FocusTwin
 Model	PeripheralLodScale	opt-in LOSSY prototype, default 0 = nothing installed; no app option
@@ -76,6 +76,7 @@ Suite	BenchPrefetchTableBits	measure only (suite / bench, dev ini)
 Suite	ChainCensusSec	measure only (suite / census, dev ini)
 Suite	ChainDeriveCensus	measure only (suite / census, dev ini)
 Suite	ChainDeriveCensusMB	measure only (suite / census, dev ini)
+Suite	CheckBoundCacheVerify	measure only (small exact 2: the tone-map check cache verified on hits, dev ini)
 Suite	EarlyShaderCensus	measure only (suite / census, dev ini)
 Suite	FocusTwinAuditEvery	tuning of FocusTwin (research, off)
 Suite	FocusTwinChunk	tuning of FocusTwin (research, off)
@@ -97,6 +98,7 @@ Suite	GpuBundleTiming	measure only (suite, dev ini)
 Suite	HoldPitchDeg	test only (synthetic pose, dev ini)
 Suite	HoldPose	test only (synthetic pose, dev ini)
 Suite	Label	measure only (suite report label, dev ini)
+Suite	PassInfoCacheVerify	measure only (small exact 2: the pass records verified against the stock maps, dev ini)
 Suite	PassTimelineSec	measure only (suite, dev ini)
 Suite	PerEyePassCensus	measure only (suite / census, dev ini)
 Suite	PeriphLodImage	measure only (suite, dev ini)

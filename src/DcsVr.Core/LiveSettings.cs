@@ -318,6 +318,8 @@ public static class LiveSettings
         "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "Dev.PayloadPath", "Dev.IniPath",
         // 0.7: water no-submit (hot reload), early shaders (worker tick). [Views] ThreeViews is parked: the app no longer writes it.
         "Water.SkipHiddenWater", "D3D.EarlyShaders",
+        // Small exact levers, second round: the worker applies them within a second (main/worker.inc Apply2, ApplyR90Config).
+        "D3D.PassInfoCache", "Color.CheckBoundCache", "Log.Census",
         // [D3D] ChainFast / ShaderFast: re-applied by the worker every second (worker.inc). Off takes effect at once. On: kinds
         // DCS creates afterwards are taken at creation, the ones it made earlier by the bind-time identification, which counts
         // only flight time (180 s) and, once ended with kinds missing, opens again at the next mission load (regfix 82c5345).

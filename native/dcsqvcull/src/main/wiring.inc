@@ -4,8 +4,11 @@ std::atomic<bool> g_censusOn{true};
 
 // R90: the keys of the hitch fixes that are not read where they act (LoadConfig, every config read).
 void ApplyR90Config() {
-  if (g_censusOn.exchange(g_cfg.logCensus) != g_cfg.logCensus)
-    Log("census: %s ([Log] Census=%d)", g_cfg.logCensus ? "on, a census line every 10 s" : "off", g_cfg.logCensus ? 1 : 0);
+  // Small exact 2: the app writes Census=0; [D3D] SmallExact2Off (the A/B master) keeps the census on as before.
+  const bool census = g_cfg.logCensus || g_cfg.smallExact2Off;
+  if (g_censusOn.exchange(census) != census)
+    Log("census: %s ([Log] Census=%d%s)", census ? "on, a census line every 10 s" : "off", g_cfg.logCensus ? 1 : 0,
+        g_cfg.smallExact2Off && !g_cfg.logCensus ? ", held on by [D3D] SmallExact2Off" : "");
   qvpatch::g_mode = g_cfg.patchMode;
   SetAsyncLogWanted(g_cfg.asyncLog);  // R115 (L3): g_on only while a writer runs (log_writer.inc)
   shadowbatch::g_planWaitCapUs = static_cast<uint32_t>(g_cfg.shadowPlanWaitUs);
@@ -170,6 +173,7 @@ void CensusRecord(uint32_t count, const uint8_t* infos, uint64_t us) {
   }
   uint64_t key = (static_cast<uint64_t>(count) << 40) | (static_cast<uint64_t>(shadingMask) << 8) | aux;
   std::lock_guard<std::mutex> lock(g_censusMutex);
+  smallx::g_censusCalls.store(smallx::g_censusCalls.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);  // the A/B's validity (under the lock)
   CensusEntry& e = g_census[key];
   e.calls++;
   e.us += us;

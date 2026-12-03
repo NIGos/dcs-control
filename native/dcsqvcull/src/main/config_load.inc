@@ -290,6 +290,13 @@ void LoadConfig(bool initial) {
     c.smallExactLogSec = ls <= 0 ? 0 : (std::max)(2, (std::min)(3600, ls));
   }
   c.smallExactBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SmallExactBlock", 0, ini.c_str()));
+  // Small exact levers, second round: [D3D] PassInfoCache and [Color] CheckBoundCache (the app writes 1), their verify
+  // keys and the master [D3D] SmallExact2Off (measure only); all live.
+  c.passInfoCache = GetPrivateProfileIntW(L"D3D", L"PassInfoCache", 0, ini.c_str()) != 0;
+  c.suitePassInfoCacheVerify = (std::max)(0, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PassInfoCacheVerify", 0, ini.c_str())));
+  c.colorCheckBoundCache = GetPrivateProfileIntW(L"Color", L"CheckBoundCache", 0, ini.c_str()) != 0;
+  c.suiteCheckBoundCacheVerify = (std::max)(0, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"CheckBoundCacheVerify", 0, ini.c_str())));
+  c.smallExact2Off = GetPrivateProfileIntW(L"D3D", L"SmallExact2Off", 0, ini.c_str()) != 0;
   c.suiteShaderFastTiming = GetPrivateProfileIntW(L"Suite", L"ShaderFastTiming", 0, ini.c_str()) != 0;
   c.suiteShaderFastVerify = (std::max)(0, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ShaderFastVerify", 0, ini.c_str()))));
   c.nightTone = static_cast<int>(GetPrivateProfileIntW(L"Night", L"NightTone", 0, ini.c_str()));  // R37

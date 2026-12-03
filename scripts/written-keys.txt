@@ -57,6 +57,7 @@ DcsQvCull	Bench	Blocks
 DcsQvCull	Bench	SettleSec
 DcsQvCull	Bench	ThreadsB
 DcsQvCull	ChainFast	AsubGpuGrid
+DcsQvCull	Color	CheckBoundCache
 DcsQvCull	Color	Mode
 DcsQvCull	Color	ModeKey
 DcsQvCull	Color	PanelGamut
@@ -101,6 +102,7 @@ DcsQvCull	D3D	EarlyShaders
 DcsQvCull	D3D	Filter
 DcsQvCull	D3D	FocusBroadcast
 DcsQvCull	D3D	Meter
+DcsQvCull	D3D	PassInfoCache
 DcsQvCull	D3D	PeriphInstFilter
 DcsQvCull	D3D	ShaderFast
 DcsQvCull	D3D	SplitFilter
@@ -140,6 +142,7 @@ DcsQvCull	Governor	WindowSec
 DcsQvCull	Hotkeys	AudioToggle
 DcsQvCull	Hotkeys	DeveloperKeys
 DcsQvCull	Hotkeys	Toggle
+DcsQvCull	Log	Census
 DcsQvCull	Log	DumpViews
 DcsQvCull	Log	PerfIntervalSec
 DcsQvCull	Log	RecorderDetail

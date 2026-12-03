@@ -492,7 +492,12 @@ DWORD WINAPI WorkerThread(void*) {
       // Fixation depth (Depth boost): not an optimization, so neither the kill
       // switch nor a benchmark turns it off.
       ConfigurePerception();  // scene cut, cockpit ipd, helmet, ownship (PerceptionOnly too)
-      if (!po) smallx::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.smallExactOff);  // the A/B line (measure only)
+      // Small exact 2: [D3D] PassInfoCache, [Color] CheckBoundCache and their verify keys, under [D3D] SmallExact2Off.
+      smallx::Apply2(g_cfg.passInfoCache, g_cfg.suitePassInfoCacheVerify, g_cfg.colorCheckBoundCache,
+                     g_cfg.suiteCheckBoundCacheVerify, g_cfg.smallExact2Off);
+      if (!po)  // the A/B lines (measure only)
+        smallx::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.smallExactOff, g_cfg.smallExact2Off,
+                     g_censusOn.load(std::memory_order_relaxed));
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)
       if (!po) {  // [Suite] GBufferRecVerifyLive (test only): the recorder's same-frame verify while flying, logged when off

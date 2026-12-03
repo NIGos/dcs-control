@@ -1175,8 +1175,11 @@ struct Bound {
     rtv = nullptr, b0 = nullptr, rtRes = t0Res = nullptr;
   }
 };
-// The tone-map draw's bound state; kRjCount when it is DCS's HMD tone map of view v.
-inline int CheckBound(ID3D11DeviceContext* c, int v, Bound& b) {
+// The tone-map draw's bound state; kRjCount when it is DCS's HMD tone map of view v. In three steps: the target
+// (CheckTarget), its size against the views' learnt sizes (the only part that changes for one set of bound views), the
+// inputs (CheckInputs). The first and the last depend only on the bound views and buffers (their descriptions and
+// resources never change), which small exact 2's verdict cache keeps (CheckBoundCached, below).
+inline int CheckTarget(ID3D11DeviceContext* c, Bound& b) {
   c->OMGetRenderTargets(1, &b.rtv, nullptr);
   if (!b.rtv) return kRjTarget;
   D3D11_RENDER_TARGET_VIEW_DESC rd{};
@@ -1190,9 +1193,16 @@ inline int CheckBound(ID3D11DeviceContext* c, int v, Bound& b) {
   if (dim != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return kRjTarget;
   static_cast<ID3D11Texture2D*>(b.rtRes)->GetDesc(&b.rtd);
   if (b.rtd.SampleDesc.Count != 1) return kRjTarget;
-  (void)v;
+  return kRjCount;
+}
+inline int CheckSize(const Bound& b) {
   if (!g_rt.knownN) return kRjUnknownSize;
   if (!SizeKnown(b.rtd.Width, b.rtd.Height)) return kRjSize;
+  return kRjCount;
+}
+// b.rtd from CheckTarget.
+inline int CheckInputs(ID3D11DeviceContext* c, Bound& b) {
+  D3D11_RESOURCE_DIMENSION dim{};
   c->PSGetShaderResources(0, 16, b.srv);
   for (int i = 0; i < 16; ++i)
     if (b.srv[i]) {
@@ -1234,6 +1244,158 @@ inline int CheckBound(ID3D11DeviceContext* c, int v, Bound& b) {
   b.b0->GetDesc(&bd);
   if (bd.ByteWidth < 160) return kRjCb;
   return kRjCount;
+}
+inline int CheckBound(ID3D11DeviceContext* c, int v, Bound& b) {
+  (void)v;
+  int r = CheckTarget(c, b);
+  if (r == kRjCount) r = CheckSize(b);
+  if (r == kRjCount) r = CheckInputs(c, b);
+  return r;
+}
+
+// Small exact 2, [Color] CheckBoundCache (SMALL_EXACT2.md #11; R126 7: about 35 COM calls per tone-map draw): the
+// target and input verdicts (and the descriptions and resources the draw uses afterwards) kept per set of bound views:
+// RTV 0, PS SRVs 0-15, PS b0, compared by pointer. The cache holds a reference on each of them, so none can be freed
+// and another object made at its address while its entry lives: an entry is the full check's result for those exact
+// objects. The size step runs every time (the learnt sizes change). A hit costs the three Get calls the full check
+// makes too and no description call. Render thread; the worker drops the entries (CbIdle) once no tone map came for
+// 2 s, and the render thread drops an entry unused for kCbAge tone-map frames, so DCS's views are never pinned for long
+// (a resolution change, a mission end). Off (the default, or [D3D] SmallExact2Off): CheckBound as before.
+constexpr int kCbEntries = 8;
+constexpr uint64_t kCbAge = 120;  // tone-map frames (g_rt.frame) without a use
+struct CbEntry {
+  bool used = false;
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11ShaderResourceView* srv[16] = {};
+  ID3D11Buffer* b0 = nullptr;
+  int target = kRjTarget, inputs = kRjCount;  // CheckTarget's verdict; CheckInputs' (only when the target passed)
+  D3D11_TEXTURE2D_DESC rtd{}, t0d{};
+  ID3D11Resource* rtRes = nullptr;
+  ID3D11Resource* t0Res = nullptr;
+  uint64_t lastFrame = 0;
+  void Release() {
+    if (rtv) rtv->Release();
+    for (auto& s : srv)
+      if (s) s->Release(), s = nullptr;
+    if (b0) b0->Release();
+    if (rtRes) rtRes->Release();
+    if (t0Res) t0Res->Release();
+    rtv = nullptr, b0 = nullptr, rtRes = t0Res = nullptr;
+    used = false;
+  }
+};
+inline std::atomic<bool> g_cbOn{false};    // [Color] CheckBoundCache as applied
+inline std::atomic<int> g_cbVerify{0};     // [Suite] CheckBoundCacheVerify: every Nth hit also runs the full check
+inline std::mutex g_cbMu;                  // the render thread's check against the worker's idle drop
+inline CbEntry g_cbe[kCbEntries];
+inline std::atomic<ULONGLONG> g_cbLastUse{0};
+inline std::atomic<uint64_t> g_cbHits{0}, g_cbMisses{0}, g_cbDropped{0}, g_cbChecks{0}, g_cbDiffs{0};
+inline void CbBump(std::atomic<uint64_t>& a, uint64_t n = 1) {
+  a.store(a.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
+// Drops every entry (caller holds g_cbMu).
+inline void CbDropAll() {
+  for (auto& e : g_cbe)
+    if (e.used) e.Release(), CbBump(g_cbDropped);
+}
+inline bool CbSameKey(const CbEntry& e, const Bound& b) {
+  if (e.rtv != b.rtv || e.b0 != b.b0) return false;
+  for (int i = 0; i < 16; ++i)
+    if (e.srv[i] != b.srv[i]) return false;
+  return true;
+}
+// The answer from an entry, into b as the full check would leave it (its own references).
+inline int CbAnswer(const CbEntry& e, Bound& b) {
+  if (e.target != kRjCount) return e.target;
+  b.rtd = e.rtd;
+  b.rtRes = e.rtRes;
+  if (b.rtRes) b.rtRes->AddRef();
+  const int s = CheckSize(b);
+  if (s != kRjCount) return s;
+  b.t0d = e.t0d;
+  b.t0Res = e.t0Res;
+  if (b.t0Res) b.t0Res->AddRef();
+  return e.inputs;
+}
+// Same contract as CheckBound (same verdict, the same fields of b set for the caller); b starts empty.
+inline int CheckBoundCached(ID3D11DeviceContext* c, int v, Bound& b) {
+  std::lock_guard<std::mutex> lock(g_cbMu);
+  const uint64_t frame = g_rt.frame;
+  g_cbLastUse.store(GetTickCount64(), std::memory_order_relaxed);
+  c->OMGetRenderTargets(1, &b.rtv, nullptr);
+  if (!b.rtv) return kRjTarget;  // as CheckTarget's first step (no entry: nothing to key on)
+  c->PSGetShaderResources(0, 16, b.srv);
+  c->PSGetConstantBuffers(0, 1, &b.b0);
+  CbEntry* hit = nullptr;
+  for (auto& e : g_cbe) {
+    if (e.used && frame - e.lastFrame > kCbAge) e.Release(), CbBump(g_cbDropped);  // not seen for a while
+    if (e.used && !hit && CbSameKey(e, b)) hit = &e;
+  }
+  if (hit) {
+    CbBump(g_cbHits);
+    hit->lastFrame = frame;
+    const int r = CbAnswer(*hit, b);
+    const int n = g_cbVerify.load(std::memory_order_relaxed);
+    if (n > 0 && g_cbHits.load(std::memory_order_relaxed) % n == 0) {  // the full check, compared field by field
+      CbBump(g_cbChecks);
+      Bound x;
+      const int rx = CheckBound(c, v, x);
+      bool same = rx == r && x.rtv == b.rtv;
+      if (same && rx != kRjTarget)
+        same = memcmp(&x.rtd, &b.rtd, sizeof(x.rtd)) == 0 && x.rtRes == b.rtRes;
+      if (same && rx != kRjTarget && rx != kRjSize && rx != kRjUnknownSize)
+        same = x.t0Res == b.t0Res && (!x.t0Res || memcmp(&x.t0d, &b.t0d, sizeof(x.t0d)) == 0);
+      if (!same) CbBump(g_cbDiffs);
+      x.Release();
+    }
+    return r;
+  }
+  CbBump(g_cbMisses);
+  // A miss: the full target and input checks (also when the size would stop the stock check: they only read), kept.
+  Bound x;
+  CbEntry n;
+  n.target = CheckTarget(c, x);
+  if (n.target == kRjCount) {
+    n.inputs = CheckInputs(c, x);
+    n.rtd = x.rtd, n.t0d = x.t0d;
+    n.rtRes = x.rtRes, n.t0Res = x.t0Res;  // x's references move into the entry
+    x.rtRes = x.t0Res = nullptr;
+  }
+  x.Release();
+  CbEntry* slot = nullptr;
+  for (auto& e : g_cbe)
+    if (!e.used) {
+      slot = &e;
+      break;
+    }
+  if (!slot) {  // full: the least recently used
+    slot = &g_cbe[0];
+    for (auto& e : g_cbe)
+      if (e.lastFrame < slot->lastFrame) slot = &e;
+    slot->Release();
+    CbBump(g_cbDropped);
+  }
+  *slot = n;
+  slot->used = true;
+  slot->lastFrame = frame;
+  slot->rtv = b.rtv, slot->b0 = b.b0;
+  slot->rtv->AddRef();
+  if (slot->b0) slot->b0->AddRef();
+  for (int i = 0; i < 16; ++i)
+    if ((slot->srv[i] = b.srv[i])) slot->srv[i]->AddRef();
+  return CbAnswer(*slot, b);
+}
+// Worker, each second: [Color] CheckBoundCache applied; every entry dropped when it is off or when no tone map came
+// for 2 s (the hooks out, the colour mode off, a menu or a load).
+inline void CbTick(bool on, int verify) {
+  g_cbVerify.store(verify, std::memory_order_relaxed);
+  g_cbOn.store(on, std::memory_order_relaxed);
+  const ULONGLONG last = g_cbLastUse.load(std::memory_order_relaxed);
+  if (on && last && GetTickCount64() - last < 2000) return;
+  std::lock_guard<std::mutex> lock(g_cbMu);
+  bool any = false;
+  for (auto& e : g_cbe) any = any || e.used;
+  if (any) CbDropAll();
 }
 
 // The current parameters (render thread copy, refreshed on a version change; the lock is only contended for the
@@ -1775,7 +1937,7 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
   const bool fxDue = vrfx::Wanted() && FxActive();
   if (g_tp.open) g_tp.modeOn = mode != 0 || fxDue, g_tp.mode = mode;
   Bound b;
-  const int why = CheckBound(c, v, b);
+  const int why = g_cbOn.load(std::memory_order_relaxed) ? CheckBoundCached(c, v, b) : CheckBound(c, v, b);
   if (why != kRjCount) {
     static bool lutHint = false;
     if (why == kRjLut && !lutHint && g_log) {
@@ -2244,6 +2406,11 @@ inline void Tick(const Cfg& cfg, bool sunValid, float sunY) {
 
 // Payload stop (config thread, after the render-thread hooks are out).
 inline void Shutdown() {
+  {  // small exact 2: the verdict cache's references on DCS's views
+    g_cbOn = false;
+    std::lock_guard<std::mutex> lock(g_cbMu);
+    CbDropAll();
+  }
   g_symPsReady = 0;  // R95
   g_obj.store(nullptr);
   for (int v = 0; v < 4; ++v) g_fxProjSeen[v] = false, g_fxView[v] = FxViewIn{};  // R51

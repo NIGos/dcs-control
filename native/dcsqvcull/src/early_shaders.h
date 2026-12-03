@@ -430,6 +430,53 @@ const std::string& LabelOf(void* pass) {
   g_passSsao[pass] = l.compare(0, 12, "SSAOPassData") == 0;
   return g_passLabel.emplace(pass, std::move(l)).first->second;
 }
+// Small exact 2, [D3D] PassInfoCache (SMALL_EXACT2.md #7): the three per-pass maps above and g_heatKind (below) hold
+// one pure function of the pass object each, filled at its first sight and dropped together (TakeCacheReset, the
+// copy / compose recheck in HeatIntercept). With the key on, one record holds all three (one lookup per top-level pass
+// instead of five with EarlyShaders=3), and the intercept's record is handed to the same execute's boundary (no lookup
+// there). Same values, filled and dropped at the same points, so the same decisions. Render thread only; the counters
+// are single-writer (relaxed load + store), read by the worker for the "small exact2:" line.
+struct PassRec {
+  std::string label;
+  bool ssao = false;
+  int heat = 0;  // HeatKindOf(label)
+};
+std::atomic<bool> g_recOn{false};            // [D3D] PassInfoCache as applied (and not held off by SmallExact2Off)
+std::atomic<int> g_recVerify{0};             // [Suite] PassInfoCacheVerify: every Nth use checked against the stock path
+std::unordered_map<void*, PassRec> g_rec;    // render thread
+void* g_memoPass = nullptr;                  // the record HeatIntercept found for this execute's pass, for its boundary
+PassRec* g_memoRec = nullptr;
+std::atomic<uint64_t> g_recLookups{0}, g_recMemo{0}, g_recNew{0}, g_recChecks{0}, g_recDiffs{0};
+inline void Bump(std::atomic<uint64_t>& a, uint64_t n = 1) {
+  a.store(a.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
+inline int HeatKindOf(const std::string& label);
+int HeatKind(void* pass, const std::string& label);
+// The stock path's answer for a pass (LabelOf, g_passSsao, HeatKind: fills their maps as the stock path does).
+inline bool RecSame(void* pass, const PassRec& r) {
+  const std::string& l = LabelOf(pass);
+  return l == r.label && g_passSsao[pass] == r.ssao && HeatKind(pass, l) == r.heat;
+}
+PassRec& RecOf(void* pass) {
+  Bump(g_recLookups);
+  auto it = g_rec.find(pass);
+  if (it == g_rec.end()) {
+    Bump(g_recNew);
+    PassRec r;
+    r.label = LabelOf(pass);  // the stock function: the same label (and the same SSAO test below)
+    r.ssao = r.label.compare(0, 12, "SSAOPassData") == 0;
+    r.heat = HeatKindOf(r.label);
+    it = g_rec.emplace(pass, std::move(r)).first;
+  }
+  return it->second;
+}
+// Every Nth use of a record ([Suite] PassInfoCacheVerify=N): the stock path's answer against the record's.
+inline void RecVerify(void* pass, const PassRec& r) {
+  const int n = g_recVerify.load(std::memory_order_relaxed);
+  if (n <= 0 || (g_recLookups.load(std::memory_order_relaxed) + g_recMemo.load(std::memory_order_relaxed)) % n) return;
+  Bump(g_recChecks);
+  if (!RecSame(pass, r)) Bump(g_recDiffs);
+}
 
 // --- creation record (census) ---
 std::mutex g_createMu;
@@ -1064,6 +1111,8 @@ inline void TakeCacheReset() {
   g_heatKind.clear();
   g_passLabel.clear();
   g_passSsao.clear();
+  g_rec.clear();  // small exact 2: the records with them
+  g_memoPass = nullptr, g_memoRec = nullptr;
 }
 int HeatKind(void* pass, const std::string& label) {
   auto it = g_heatKind.find(pass);
@@ -1086,7 +1135,9 @@ ptiming::ExecFn HeatIntercept(void* pass, uint64_t) {
   ptiming::ExecFn r = nullptr;
   __try {
     TakeCacheReset();
-    int k = HeatKind(pass, LabelOf(pass));
+    const bool rec = g_recOn.load(std::memory_order_relaxed);
+    PassRec* pr = rec ? &RecOf(pass) : nullptr;
+    int k = rec ? pr->heat : HeatKind(pass, LabelOf(pass));
     // The kind is cached per pass object at its first sight. An object freed and another one made at its address
     // (passes rebuilt on a mission load) would keep a copy / compose kind and not be executed: those two kinds are
     // checked by name again, and a mismatch classes the pass afresh (a mission event also drops every cache).
@@ -1094,7 +1145,14 @@ ptiming::ExecFn HeatIntercept(void* pass, uint64_t) {
       g_heatKind.erase(pass);
       g_passLabel.erase(pass);
       g_passSsao.erase(pass);
-      k = HeatKind(pass, LabelOf(pass));
+      g_rec.erase(pass);  // small exact 2: the record with them (pr is not used past this point unless taken again)
+      g_memoPass = nullptr, g_memoRec = nullptr;
+      pr = rec ? &RecOf(pass) : nullptr;
+      k = rec ? pr->heat : HeatKind(pass, LabelOf(pass));
+    }
+    if (pr) {
+      RecVerify(pass, *pr);
+      g_memoPass = pass, g_memoRec = pr;  // this execute's boundary (eb, the next callback but asub's) takes it
     }
     if (k == 2 || k == 3) {
       HeatFrame(ptiming::g_execFrame.load(std::memory_order_relaxed));
@@ -1516,6 +1574,31 @@ void CensusFrameStep(Ctx* c, uint64_t frame) {
   g_cState.store(4, std::memory_order_release);
 }
 
+// A top-level pass's begin (render thread, after TakeCacheReset): its label, SSAO flag and whether it is a heat pass
+// under `mask` (bit 1). Stock: LabelOf, g_passSsao, HeatKind (asked only with bit 1). Small exact 2 ([D3D]
+// PassInfoCache): the pass's record, the one this execute's intercept found when it ran (no lookup), else one lookup.
+struct BeginView {
+  const std::string* label;
+  bool ssao, heat;
+};
+inline BeginView BeginViewOf(void* pass, uint32_t mask) {
+  PassRec* pr = nullptr;
+  if (g_recOn.load(std::memory_order_relaxed)) {
+    if (g_memoPass == pass && g_memoRec) {
+      pr = g_memoRec;
+      Bump(g_recMemo);
+    } else {
+      pr = &RecOf(pass);
+    }
+    RecVerify(pass, *pr);
+  }
+  g_memoPass = nullptr, g_memoRec = nullptr;
+  if (pr) return {&pr->label, pr->ssao, (mask & 2u) && pr->heat == 1};
+  const std::string& label = LabelOf(pass);
+  const bool ssao = g_passSsao[pass];
+  return {&label, ssao, (mask & 2u) && HeatKind(pass, label) == 1};
+}
+
 void OnBoundaryBody(void* pass, bool begin, int depth) {
   {
     if (begin) {
@@ -1530,10 +1613,11 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
       }
       const bool census = g_cState.load(std::memory_order_relaxed) == 2;
       TakeCacheReset();
-      const std::string& label = LabelOf(pass);
+      const BeginView bv = BeginViewOf(pass, g_mask.load(std::memory_order_relaxed));
+      const std::string& label = *bv.label;
       // billboard VB spread: selected pass, its begin timestamp
       const bool vbWanted = vbsp::PassBegin(pass, label.c_str(), g_ctx, g_dev);
-      const bool ssao = g_passSsao[pass] && g_identWanted.load(std::memory_order_relaxed) && g_ssao.build.load() == 1;
+      const bool ssao = bv.ssao && g_identWanted.load(std::memory_order_relaxed) && g_ssao.build.load() == 1;
       if (census) {
         g_curPass = label;
         g_curOcc = g_passOcc[label]++;
@@ -1541,7 +1625,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
       }
       g_swapPass = false;
       if (ssao) g_ssaoPasses.fetch_add(1, std::memory_order_relaxed);
-      const bool heat = (g_mask.load(std::memory_order_relaxed) & 2u) && HeatKind(pass, label) == 1;
+      const bool heat = bv.heat;
       if (heat) {
         HeatFrame(ptiming::g_execFrame.load(std::memory_order_relaxed));
         ++g_heatSeen;
