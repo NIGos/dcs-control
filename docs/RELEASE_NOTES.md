@@ -13,6 +13,10 @@
 - The engine module does a little less work on DCS's render thread, with the same result: it looks up what it knows about each rendering pass once instead of several times, keeps the check of DCS's tone-map state while a color mode, eye-focus blur, G vision or Sharp HUD runs, and no longer records the 10-second collect census in the log (it still does with Diagnostics on).
 - **DLSS auto exposure** is off by default again when you turn DLSS improvements on: it made thin lines flicker more in the periphery. A profile that already has it on keeps it on.
 
+## Fixed
+
+- **From Pimax Play** no longer says "Pimax Play settings not found" when a Quad View preset (Performance, Balanced, Quality or Extreme) is selected and Pimax Play never saved Custom values. The preset is now read and used (GitHub #63).
+
 # 0.7.4 preview
 
 ## Compatibility

@@ -5894,6 +5894,29 @@ Test("A Pimax Quad View preset is not read as Custom values (issue 19, Pimax EVO
     var offDetected = SetupDetection.Detect(p, new InventorySnapshot(), new DetectionSources { PimaxPlaySettings = off.Path, SteamVrServerLog = sources.SteamVrServerLog, SteamVrSettings = sources.SteamVrSettings, NeuralRuntimeFolders = [], ProcessRunning = _ => false });
     Require(offDetected.Profile.FoveaWidth == .57 && offDetected.Profile.QuadFocusScale == 1, "Off: detection keeps the profile's own focus values");
 });
+Test("A Pimax preset saved alone is read, not 'settings not found' (GitHub #63)", () =>
+{
+    // tests/DcsVr.Tests/fixtures/pimax-preset-only: a reporter's real global.json (Crystal Light, preset Quality): the level and
+    // no Custom value at all (no gaze/periphery scale, no fine_fov).
+    var fixture = Path.Combine(workspace, "tests/DcsVr.Tests/fixtures/pimax-preset-only/global.json");
+    var read = PimaxFovea.Read(fixture);
+    Require(read is { Preset: true, Unreadable: false, Level: 2, Mismatch: null } && read.Measured == PimaxPresets.Quality && read.Converted == PimaxPresets.Convert(PimaxPresets.Quality) && read.Stamp == "preset 2", "preset only: the preset's conversion");
+    // The Custom page shows Pimax Play's defaults; only the preset's two notes, nothing about the missing values.
+    Require(read!.Play.Mode == "Quick" && read.Play.HorizontalFov == 33 && read.Play.VerticalFov == 33 && read.Play.CenterResolution == 113 && read.Play.PeripheralResolution == 20 && read.Play.VerticalOffset == -10
+        && PimaxFovea.Notes(read).Count == 2 && PimaxFovea.Summary(read).StartsWith("Pimax · Quad View preset Quality", StringComparison.Ordinal), read.Play.Short);
+    var p = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaWidth = .57, FoveaHeight = .34, QuadFocusScale = 1, PeripheralScale = .19 };
+    var resolved = PimaxFovea.Resolve(p, fixture);
+    Require(resolved.Pimax is not null && resolved.Profile.FoveaWidth == PimaxPresets.Quality.TrackedWidth && resolved.Profile.QuadFocusScale == 1.225 && resolved.Profile.PeripheralScale == .32
+        && PimaxFovea.Resolve(p with { Gaze = GazeMode.Fixed }, fixture).Profile.FoveaWidth == PimaxPresets.FocusWidth, "the preset reaches the profile");
+    // Every known preset, Quad View Off and an unknown level read the same way from a level alone.
+    foreach (var level in new[] { 0, 1, 2, 3 })
+        Require(PimaxFovea.Read(Make($"pimax-level-only/{level}.json", $"{{\"runtime_quadviews_rendering_level\":{level}}}")) is { } only && only.Measured == PimaxPresets.Find(level), "level " + level);
+    Require(PimaxFovea.Read(Make("pimax-level-only/off.json", "{\"runtime_quadviews_rendering_level\":-1}")) is { QuadViewsOff: true } offOnly && PimaxFovea.Resolve(p, offOnly.Path).Profile == p, "Off alone: the profile's own values");
+    Require(PimaxFovea.Read(Make("pimax-level-only/6.json", "{\"runtime_quadviews_rendering_level\":6}")) is { Unreadable: true }, "an unknown level alone");
+    // Custom (5 and 4) and no level still need the saved values: without them there is nothing to read.
+    foreach (var json in new[] { "{\"runtime_quadviews_rendering_level\":5}", "{\"runtime_quadviews_rendering_level\":4}", "{\"piplay_quadviews_fine_type\":0}" })
+        Require(PimaxFovea.Read(Make("pimax-level-only/custom.json", json)) is null, json);
+});
 Test("Pimax's Quad View presets: the fixed focus as measured, the eye-tracked one derived from the runtime's log by the fitted rule (2026-11-17, Crystal Super, 5424 x 5356)", () =>
 {
     // artifacts/issues/fovea-presets. The rule: a "focus fov" number is a half field of view in radians, and the focus share of

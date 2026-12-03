@@ -259,6 +259,10 @@ public static class PimaxFovea
     public static string SettingsPath { get; set; } = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Pimax", "AppConfig", "global.json");
     /// <summary>Quad-Views-Foveated caps each focus axis at 90 %.</summary>
     public const double ProviderCap = .9;
+    /// <summary>The Custom page's values shown when a preset is selected and Pimax Play saved none (Quick 33 %, Center
+    /// Resolution 113 %, Peripheral Resolution 20 %, the values <see cref="PimaxPlayUnits.QuickFov"/> also falls back to).
+    /// A preset never renders them.</summary>
+    public const double DefaultQuickFov = .33, DefaultGaze = .25, DefaultPeriphery = .1919;
     public const string SameLabelNote = "The focus is the percentage shown in Pimax Play: Quick Horizontal FOV 25% is a focus 25% of the view wide; Fine Left → Center 33% and Right → Center 10% add up to 43%.";
     public const string Explanation = "The focus is the percentage shown in Pimax Play: Quick, Horizontal and Vertical FOV per axis; Fine, Left → Center + Right → Center (and Top + Bottom). Center Resolution 120% is a 1.2× pixel density, as in Pimax's runtime log, and Peripheral Resolution 15% is 0.149.";
 
@@ -276,8 +280,15 @@ public static class PimaxFovea
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return null;
             double? Read(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number) ? number : null;
-            if (Read("runtime_quadviews_gaze_resolution_scale") is not { } gaze || Read("runtime_quadviews_periphery_resolution_scale") is not { } periphery) return null;
-            double? quickH = Read("piplay_quadviews_quick_horizontal_gaze_fov_scale"), quickV = Read("piplay_quadviews_quick_vertical_gaze_fov_scale");
+            // The level has two stores, Pimax's service and this file. Only this file is read; how Pimax Play writes the
+            // two has not been observed (docs/INTERFACE.md, "Pimax presets and the real focus size").
+            int? level = Read("runtime_quadviews_rendering_level") is { } lv ? (int)lv : null;
+            // With a preset (or Quad View Off) the Custom page's values are not used, and a Pimax Play that never had Custom
+            // selected saves none of them (GitHub #63: only the level). The page then shows Pimax Play's defaults.
+            var presetOnly = level is { } selected && selected != PimaxQuadViewsSettings.CustomLevel && selected != PimaxQuadViewsSettings.LegacyCustomLevel;
+            if ((Read("runtime_quadviews_gaze_resolution_scale") ?? (presetOnly ? DefaultGaze : null)) is not { } gaze
+                || (Read("runtime_quadviews_periphery_resolution_scale") ?? (presetOnly ? DefaultPeriphery : null)) is not { } periphery) return null;
+            double? quickH = Read("piplay_quadviews_quick_horizontal_gaze_fov_scale") ?? (presetOnly ? DefaultQuickFov : null), quickV = Read("piplay_quadviews_quick_vertical_gaze_fov_scale") ?? (presetOnly ? DefaultQuickFov : null);
             // The runtime_* fine values are what the runtime uses in both modes; the Quick sliders only fill gaps.
             PimaxEyeFov? Eye(string eye)
             {
@@ -296,9 +307,6 @@ public static class PimaxFovea
                 PimaxPlayUnits.FineFov(Read("piplay_quadviews_fine_fov_right_left_to_center"), inner: true), PimaxPlayUnits.FineFov(Read("piplay_quadviews_fine_fov_right_right_to_center")),
                 PimaxPlayUnits.TransitionMode(transitionType), PimaxPlayUnits.TransitionRange(Read("runtime_quadviews_focus_blend_area")),
                 PimaxPlayUnits.TransitionCurve(Read("runtime_quadviews_focus_blend_mode") is { } m ? (int)m : null), PimaxPlayUnits.Alpha(Read("runtime_quadviews_focus_transition_opacity_percent")));
-            // The level has two stores, Pimax's service and this file. Only this file is read; how Pimax Play writes the
-            // two has not been observed (docs/INTERFACE.md, "Pimax presets and the real focus size").
-            int? level = Read("runtime_quadviews_rendering_level") is { } lv ? (int)lv : null;
             return new(Path.GetFullPath(path), File.GetLastWriteTimeUtc(path), type, quickH, quickV, left, right, fromQuick, gaze, periphery,
                 transitionType ?? 0, Read("runtime_quadviews_focus_blend_area"),
                 PimaxPresets.Find(level) is { } preset ? PimaxPresets.Convert(preset) : Convert(left, right, gaze, periphery, play.TransitionMode != "Off"), play,
