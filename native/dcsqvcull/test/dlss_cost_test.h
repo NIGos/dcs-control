@@ -118,6 +118,13 @@ void Warp() {
   const bool made = SUCCEEDED(dev->CreateComputeShader(drep::g_ageBlob.data(), drep::g_ageBlob.size(), nullptr, &age)) &&
                     SUCCEEDED(dev->CreateComputeShader(drep::g_blendBlob.data(), drep::g_blendBlob.size(), nullptr, &blend));
   dev->CreateComputeShader(drep::g_blendInBlob.data(), drep::g_blendInBlob.size(), nullptr, &blendIn);
+  // The blend runs over its tile list (drep::BuildTileLists, an indirect dispatch), as DispatchAfter runs it.
+  ID3D11ComputeShader* listCs = nullptr;
+  dev->CreateComputeShader(drep::g_listBlob.data(), drep::g_listBlob.size(), nullptr, &listCs);
+  drep::ViewState lv;
+  const bool listOk = listCs && drep::EnsureList(dev, lv, 150, 113);
+  Check(listOk, "DLSS cost: WARP creates the tile list shader and its buffers");
+  drep::TileDispatch td{};
   D3D11_FEATURE_DATA_D3D11_OPTIONS2 o2{};
   dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &o2, sizeof(o2));
   D3D11_FEATURE_DATA_FORMAT_SUPPORT2 fs{DXGI_FORMAT_R16G16B16A16_FLOAT, 0};
@@ -138,7 +145,7 @@ void Warp() {
   ID3D11Buffer* cutB[2] = {};
   ID3D11ShaderResourceView* cutS[2] = {};
   ID3D11UnorderedAccessView* cutU[2] = {};
-  bool ok = made && cb;
+  bool ok = made && cb && listOk;
   for (int k = 0; k < 2 && ok; ++k)
     ok = MakeTex(w, h, DXGI_FORMAT_R16_FLOAT, nullptr, 0, true, dz[k]) && MakeTex(w, h, DXGI_FORMAT_R16_UINT, nullptr, 0, true, ages[k]);
   for (int k = 0; k < 2 && ok; ++k) {
@@ -172,7 +179,13 @@ void Warp() {
     c->CSSetConstantBuffers(0, 1, &cb);
     c->CSSetShaderResources(0, static_cast<UINT>(sv.size()), sv.data());
     c->CSSetUnorderedAccessViews(0, static_cast<UINT>(uv.size()), uv.data(), nullptr);
-    c->Dispatch(gx, gy, 1);
+    if (gx) {
+      c->Dispatch(gx, gy, 1);
+    } else {  // the blend: over its tile list (u1), built from the tiles just before
+      ID3D11UnorderedAccessView* l = td.blendList;
+      c->CSSetUnorderedAccessViews(1, 1, &l, nullptr);
+      c->DispatchIndirect(td.args, 0);
+    }
     ID3D11ShaderResourceView* ns[8] = {};
     ID3D11UnorderedAccessView* nu[4] = {};
     c->CSSetShaderResources(0, 8, ns);
@@ -219,11 +232,11 @@ void Warp() {
     if (frame > 0) {  // (the first frame only seeds the depth, as After without history)
       const D3D11_BOX box = {static_cast<UINT>(ox), static_cast<UINT>(oy), 0, ox + outW, oy + outH, 1};
       c->CopySubresourceRegion(copy.t, 0, 0, 0, 0, outA.t, 0, &box);
-      run(blend, {copy.srv, tC.srv, ages[nx].srv, dz[nx].srv, lit ? light.srv : nullptr, cutS[nx], tiles.srv}, {outA.uav}, (outW + 7) / 8,
-          (outH + 7) / 8);
+      c->CSSetConstantBuffers(0, 1, &cb);
+      td = drep::BuildTileLists(c, lv, listCs, nullptr, tiles.srv, outW, outH, drep::EveryTile(prm));  // (frames 0-2: the clamp ungated)
+      run(blend, {copy.srv, tC.srv, ages[nx].srv, dz[nx].srv, lit ? light.srv : nullptr, cutS[nx], tiles.srv}, {outA.uav}, 0, 0);
       if (inOk)
-        run(blendIn, {nullptr, tC.srv, ages[nx].srv, dz[nx].srv, lit ? light.srv : nullptr, cutS[nx], tiles.srv}, {outB.uav}, (outW + 7) / 8,
-            (outH + 7) / 8);
+        run(blendIn, {nullptr, tC.srv, ages[nx].srv, dz[nx].srv, lit ? light.srv : nullptr, cutS[nx], tiles.srv}, {outB.uav}, 0, 0);
       const auto a = ReadBytes(outA, 8), b = ReadBytes(outB, 8);
       for (size_t i = 0; i + 8 <= a.size() && i + 8 <= b.size(); i += 8) {
         if (inOk) blendDiff += memcmp(&a[i], &b[i], 8) != 0;
@@ -260,7 +273,8 @@ void Warp() {
   for (auto& t : ages) t.Free();
   tiles.Free(), copy.Free(), light.Free();
   for (int k = 0; k < 2; ++k) drep::Rel(cutU[k]), drep::Rel(cutS[k]), drep::Rel(cutB[k]);
-  drep::Rel(cb), drep::Rel(age), drep::Rel(blend), drep::Rel(blendIn);
+  drep::Rel(cb), drep::Rel(age), drep::Rel(blend), drep::Rel(blendIn), drep::Rel(listCs);
+  drep::FreeList(lv);
   dlssrig::CloseWarp();
 }
 
