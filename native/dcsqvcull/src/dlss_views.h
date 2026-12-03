@@ -78,6 +78,7 @@
 #pragma once
 #include "dlss_keys.h"   // the [DLSS] edge repair / injection keys: defaults and ranges
 #include "dlss_masks.h"  // the masks of DCS's draws the injection reads (fixation_depth.h writes them)
+#include "dlss_parts_cost.h"  // research only: the parts' GPU / CPU cost ([DLSS] PartsCost, default 0)
 
 namespace dlssv {
 
@@ -1953,6 +1954,13 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
   }
   // The repair's state is shared with the worker's idle release (drep::IdleTick): held around our use of it, not
   // across NGX. (Counted in g_inFlight first: the worker frees only with none in flight.)
+  ::dpc::NoteEval(h);  // research ([DLSS] PartsCost): the frame count, and the replay / pass timestamps read back here
+  if (::dpc::On(::dpc::kBitReplays | ::dpc::kBitSpans)) {
+    __try {
+      ::dpc::Poll(static_cast<ID3D11DeviceContext*>(ctx));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+  }
   AcquireSRWLockExclusive(&drep::g_evalLock);
   if (drep::g_releasePending.load(std::memory_order_acquire)) {
     drep::g_releasePending.store(false);
@@ -1973,8 +1981,10 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
   // The injection (lights, alpha effects, glass) runs on its own switch, with or without the repair below.
   if (drep::g_injOn.load(std::memory_order_relaxed) && drep::g_tuning.Load()[::dkeys::kEdgeRepairInject] > 0 &&
       !drep::g_injDead.load(std::memory_order_relaxed)) {
+    const int64_t pcT0 = ::dpc::CpuStart(::dpc::kBitPasses);
     __try {
       drep::Before(ctx, h, const_cast<NgxParam*>(p), &injSaved);  // [DLSS] EdgeRepairInject: emitters' motion
+      ::dpc::HookCpu(false, pcT0);
     } __except (drep::CatchFault(GetExceptionCode())) {
       drep::ReleaseHeldSeh();  // what Before held, and DCS's compute state put back
       // A fault: injection off for the session (the tick honours it and logs the code); DCS's parameters are still put
@@ -1990,8 +2000,10 @@ int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {
   }
   if (r == kNgxSuccess && drep::g_on.load(std::memory_order_relaxed)) {
     AcquireSRWLockExclusive(&drep::g_evalLock);
+    const int64_t pcT0 = ::dpc::CpuStart(::dpc::kBitPasses);
     __try {
       drep::After(ctx, h, p);  // [DLSS] EdgeRepair
+      ::dpc::HookCpu(true, pcT0);
     } __except (drep::CatchFault(GetExceptionCode())) {
       drep::ReleaseHeldSeh();  // what After held, and DCS's compute state put back
       drep::RepairFault();     // off for the session (logged once, with the exception code)

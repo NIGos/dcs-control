@@ -122,7 +122,7 @@ const NotParts kNotParts[] = {
      "idle-set release): not an engine optimization since 0.7.4, ticked in PerceptionOnly too and outside the kill "
      "switch, with its own kill input (worker.inc TickDlssParts, toggle_dlss.flag)",
      "dlssPeripheryPreset dlssFocusPreset dlssIgnoreDriverPreset dlssReleaseIdleSets dlssReleaseAfterEvals "
-     "dlssForceAutoExposure dlss"},
+     "dlssForceAutoExposure dlss dlssPartsCost dlssPartsCostLogSec dlssPartsCostBlock"},
     {"infrastructure: the mode latch, the keys, lossless patch / log / safety paths",
      "perceptionOnly toggleVk toggleMods developerKeys proxyGuard patchMode asyncLog"},
 };

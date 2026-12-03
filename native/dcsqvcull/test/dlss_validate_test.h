@@ -795,6 +795,47 @@ void ReplayHarness() {
           "DLSS replay harness: Particles / Glass turned 0 -> that part's mask textures released at a boundary (logged), "
           "the emitter mask kept");
     dmask::g_pmThr = 25, dmask::g_glThr = 10;
+#if DCSQV_DEV_RESEARCH
+    {  // Research ([DLSS] PartsCost=7, dlss_parts_cost.h): the same frame timed: DCS's image and state untouched, every
+       // replay counted by kind and timed, both transparent passes spanned, the timestamps read back.
+      ::dpc::Acc& a = ::dpc::g_acc;
+      auto rd = [](std::atomic<uint64_t>& x) { return x.load(); };
+      const uint64_t r0[4] = {rd(a.rpRuns[0]), rd(a.rpRuns[1]), rd(a.rpRuns[2]), rd(a.rpRuns[3])};
+      const uint64_t t0[4] = {rd(a.rpTimed[0]), rd(a.rpTimed[1]), rd(a.rpTimed[2]), rd(a.rpTimed[3])};
+      const uint64_t s0[3] = {rd(a.spanRuns[0]), rd(a.spanRuns[1]), rd(a.spanRuns[2])};
+      const uint64_t st0[3] = {rd(a.spanTimed[0]), rd(a.spanTimed[1]), rd(a.spanTimed[2])};
+      const uint64_t lmP = dmask::g_lmDraws.load(), pmP = dmask::g_pmDraws.load(), pmdP = dmask::g_pmDepthDraws.load(), gmP = dmask::g_gmDraws.load();
+      ::dpc::g_mode = 7;
+      DrawCheck pc;
+      bool armedPc = false;
+      frame(1003, true, &pc, &armedPc);
+      std::vector<uint16_t> imgPc = ReadTex<uint16_t>(sc.rt, kRw, kRh, 4);
+      for (int i = 0; i < 50; ++i) {  // the read-back without waiting, as the evaluate hook does it
+        c->Flush();
+        ::dpc::Poll(c);
+        if (rd(a.rpTimed[3]) > t0[3] && rd(a.spanTimed[2]) > st0[2]) break;
+        Sleep(2);
+      }
+      ::dpc::g_mode = 0;
+      uint64_t dr[4], dt[4], ds[3], dst[3];
+      for (int k = 0; k < 4; ++k) dr[k] = rd(a.rpRuns[k]) - r0[k], dt[k] = rd(a.rpTimed[k]) - t0[k];
+      for (int k = 0; k < 3; ++k) ds[k] = rd(a.spanRuns[k]) - s0[k], dst[k] = rd(a.spanTimed[k]) - st0[k];
+      printf("  parts cost (research): replays emitter %llu/%llu vapour %llu/%llu depth %llu/%llu glass %llu/%llu timed/run; spans "
+             "transparent %llu/%llu cockpit %llu/%llu; armed %d state %d refs %d\n",
+             (unsigned long long)dt[0], (unsigned long long)dr[0], (unsigned long long)dt[1], (unsigned long long)dr[1],
+             (unsigned long long)dt[2], (unsigned long long)dr[2], (unsigned long long)dt[3], (unsigned long long)dr[3],
+             (unsigned long long)dst[1], (unsigned long long)ds[1], (unsigned long long)dst[2], (unsigned long long)ds[2], armedPc,
+             pc.stateSame, pc.refsBalanced);
+      Check(armedPc && pc.stateSame && pc.refsBalanced && imgPc == imgOff && dmask::g_lmDraws.load() - lmP == 4 &&
+                dmask::g_pmDraws.load() - pmP == 4 && dmask::g_pmDepthDraws.load() - pmdP == 4 && dmask::g_gmDraws.load() - gmP == 1,
+            "DLSS parts cost (research): with [DLSS] PartsCost=7 the frame's image, state, references and replays are those "
+            "without it");
+      Check(dr[0] == 4 && dr[1] == 4 && dr[2] == 4 && dr[3] == 1 && dt[0] == 4 && dt[1] == 4 && dt[2] == 4 && dt[3] == 1 &&
+                ds[1] == 1 && ds[2] == 1 && dst[1] == 1 && dst[2] == 1,
+            "DLSS parts cost (research): every replay counted and timed by kind (4 emitter, 4 vapour, 4 vapour depth, 1 glass), "
+            "the transparent and cockpit passes spanned, all read back");
+    }
+#endif
 
     // 3. A blend state that cannot be created: the masks latch off for the session, with their log line, DCS's draws
     // and state untouched. Emitter (the first replay), alpha effects (after an emitter made the emitter's), glass.
