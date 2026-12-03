@@ -3602,21 +3602,21 @@ Test("Periphery DLSS preset: Off, E, F and M are offered; a saved K loads as E",
         Require(p.PeripheryDlssPreset == loaded && (loaded == PeripheryDlssPreset.Off || ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n").Contains("\nPeripheryPreset=" + loaded + "\n")), "periphery preset " + saved + " loads as " + loaded);
     }
 });
-Test("DLSS improvements: one switch, off by default; every part on by default, so turning it on runs them all; off writes no part key", () =>
+Test("DLSS improvements: one switch, off by default; every part but auto exposure on by default, so turning it on runs them; off writes no part key", () =>
 {
     string Module(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
     int Sections(string text) => text.Split('\n').Count(l => l.Trim() == "[DLSS]");
     var d = new VrProfile();
-    Require(!d.DlssImprovements && d.DlssEdgeRepair && d.DlssLightMotion && d.DlssEdgeRepairEffects && d.DlssEdgeRepairGlass && d.DlssAutoExposure, "defaults: switch off, every part on");
-    Require(string.Join(",", DlssParts.All.Where(x => x.Default).Select(x => x.Json)) == "dlssAutoExposure,dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass", "the descriptor list reads the same defaults");
+    Require(!d.DlssImprovements && d.DlssEdgeRepair && d.DlssLightMotion && d.DlssEdgeRepairEffects && d.DlssEdgeRepairGlass && !d.DlssAutoExposure, "defaults: switch off, every part on but auto exposure (off again after 0.7.4)");
+    Require(string.Join(",", DlssParts.All.Where(x => x.Default).Select(x => x.Json)) == "dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass", "the descriptor list reads the same defaults");
     var engine = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Nvidia };
     var off = Module(engine);
-    Require(!off.Contains("EdgeRepair") && !off.Contains("ForceAutoExposure") && Sections(off) == 0, "switch off, every part on: no part key, no [DLSS]");
+    Require(!off.Contains("EdgeRepair") && !off.Contains("ForceAutoExposure") && Sections(off) == 0, "switch off: no part key, no [DLSS]");
     var on = Module(engine with { DlssImprovements = true });
-    Require(Sections(on) == 1 && on.Contains("\nEdgeRepair=1") && on.Contains("\nEdgeRepairLightMotion=1") && on.Contains("\nEdgeRepairParticles=25") && on.Contains("\nEdgeRepairGlass=10") && on.Contains("\nForceAutoExposure=1"),
-        "switch on: every part in one [DLSS]:\n" + on);
+    Require(Sections(on) == 1 && on.Contains("\nEdgeRepair=1") && on.Contains("\nEdgeRepairLightMotion=1") && on.Contains("\nEdgeRepairParticles=25") && on.Contains("\nEdgeRepairGlass=10") && !on.Contains("ForceAutoExposure"),
+        "switch on: every part but auto exposure in one [DLSS]:\n" + on);
     // The [DLSS] lines exactly, from the descriptor list: comment, key=value; the light motion written 0 without its part.
-    var every = Module(engine with { DlssImprovements = true });
+    var every = Module(engine with { DlssImprovements = true, DlssAutoExposure = true });
     Require(every.Contains("\n[DLSS]\n; DLSS works out the exposure itself (applies at the next mission load).\nForceAutoExposure=1\n"
         + "; Trails behind canopy frames and aircraft: what a nearer object just uncovered, from the current frame (live).\nEdgeRepair=1\n"
         + "; Lights and afterburner flames take the motion of the aircraft they sit on (live).\nEdgeRepairLightMotion=1\n"
@@ -3696,10 +3696,10 @@ Test("DLSS improvements: a profile from before the switch keeps what it ran", ()
     var effectsWithRepair = Load("{\"engineOptimizations\":true,\"dlssEdgeRepair\":true,\"dlssEdgeRepairEffects\":true}");
     Require(effectsWithRepair.DlssImprovements && effectsWithRepair.DlssEdgeRepairEffects && effectsWithRepair.DlssEdgeRepair && effectsWithRepair.DlssLightMotion, "a part that ran keeps its value");
     var nothing = Load("{\"engineOptimizations\":true}");
-    Require(!nothing.DlssImprovements && nothing.DlssEdgeRepair && nothing.DlssLightMotion && nothing.DlssEdgeRepairEffects && nothing.DlssEdgeRepairGlass && nothing.DlssAutoExposure, "none on: the new defaults (switch off, every part on)");
+    Require(!nothing.DlssImprovements && nothing.DlssEdgeRepair && nothing.DlssLightMotion && nothing.DlssEdgeRepairEffects && nothing.DlssEdgeRepairGlass && !nothing.DlssAutoExposure, "none on: the new defaults (switch off, every part on but auto exposure)");
     // This version: the switch and every part are written whenever one of them differs from its default, so a saved
     // profile names every part and a later default change never alters it.
-    foreach (var p in new VrProfile[] { new() { DlssAutoExposure = false }, new() { DlssEdgeRepairEffects = false }, new() { DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false },
+    foreach (var p in new VrProfile[] { new() { DlssAutoExposure = true }, new() { DlssEdgeRepairEffects = false }, new() { DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false },
         new() { DlssImprovements = true }, new() { DlssImprovements = true, DlssEdgeRepairGlass = false, DlssEdgeRepairEffects = false, DlssAutoExposure = false }, new() { DlssEdgeRepair = false },
         new() { DlssImprovements = true, DlssAutoExposure = false }, new() { DlssEdgeRepairGlass = false, DlssAutoExposure = false } })
     {
@@ -3737,19 +3737,27 @@ Test("DLSS improvements: a profile from the 0.7.4 preview builds with the switch
         var saved = JsonData.Serialize(old);
         Require(DlssParts.All.All(x => saved.Contains("\"" + x.Json + "\"")) && Parts(Load(saved)) == Parts(old) && Load(saved).DlssImprovements == old.DlssImprovements, "saved again: " + saved);
     }
-    // This version's own profile with the switch on and every part at its default: auto exposure (on now, off in the
-    // preview builds) is written true, so it is not read as the preview builds' default. The same through the profile
-    // JSON the app passes to and from the page (ProfileNode), and with auto exposure turned off.
+    // This version's own profile with the switch on and every part at its default: every part written, auto exposure
+    // (off again after 0.7.4) written false. The same through the profile JSON the app passes to and from the page
+    // (ProfileNode), and with auto exposure turned on.
     const string allParts = "dlssAutoExposure,dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass";
+    const string fourParts = "dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass";
     var switchOn = new VrProfile { EngineOptimizations = true, DlssImprovements = true };
     var fresh = JsonData.Serialize(switchOn);
-    Require(fresh.Contains("\"dlssAutoExposure\": true") && DlssParts.All.All(x => fresh.Contains("\"" + x.Json + "\": true")) && Parts(Load(fresh)) == allParts && Load(fresh).UsesDlssAutoExposure,
-        "this version's switch-on profile: every part written and loaded on: " + fresh);
+    Require(fresh.Contains("\"dlssAutoExposure\": false") && DlssParts.All.Where(x => x.Json != "dlssAutoExposure").All(x => fresh.Contains("\"" + x.Json + "\": true"))
+        && Parts(Load(fresh)) == fourParts && !Load(fresh).UsesDlssAutoExposure,
+        "this version's switch-on profile: every part written, auto exposure off: " + fresh);
     var node = JsonData.ProfileNode(switchOn).ToJsonString();
-    Require(Parts(Load(node)) == allParts && Load(node).DlssImprovements, "the page's profile JSON: every part on: " + Parts(Load(node)));
-    var exposureOff = switchOn with { DlssAutoExposure = false };
-    Require(Parts(Load(JsonData.Serialize(exposureOff))) == "dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass"
-        && Parts(Load(JsonData.ProfileNode(exposureOff).ToJsonString())) == "dlssEdgeRepair,dlssLightMotion,dlssEdgeRepairEffects,dlssEdgeRepairGlass", "auto exposure turned off: stays off");
+    Require(Parts(Load(node)) == fourParts && Load(node).DlssImprovements, "the page's profile JSON: every part on but auto exposure: " + Parts(Load(node)));
+    var exposureOn = switchOn with { DlssAutoExposure = true };
+    Require(Parts(Load(JsonData.Serialize(exposureOn))) == allParts && Parts(Load(JsonData.ProfileNode(exposureOn).ToJsonString())) == allParts, "auto exposure turned on: stays on");
+    // 0.7.4 (auto exposure on by default) wrote the switch and every part whenever the switch was on: its true is kept,
+    // even when it was only the default then (a file cannot tell that from a choice). A 0.7.4 profile that wrote none of
+    // it (switch off, every part at 0.7.4's defaults) loads this version's defaults: auto exposure off.
+    var from074 = Load("{\"engineOptimizations\":true,\"dlssImprovements\":true,\"dlssAutoExposure\":true,\"dlssEdgeRepair\":true,\"dlssLightMotion\":true,\"dlssEdgeRepairEffects\":true,\"dlssEdgeRepairGlass\":true}");
+    Require(Parts(from074) == allParts && from074.UsesDlssAutoExposure, "a 0.7.4 profile with the switch on keeps auto exposure on");
+    var default074 = Load("{\"engineOptimizations\":true}");
+    Require(!default074.DlssImprovements && Parts(default074) == fourParts && !(default074 with { DlssImprovements = true }).UsesDlssAutoExposure, "a 0.7.4 profile at its defaults: auto exposure off");
     // Every combination of the switch and the five parts round-trips exactly through the file and the page's JSON.
     for (var mask = 0; mask < 64; mask++)
     {
@@ -3763,7 +3771,7 @@ Test("DLSS improvements: a profile from the 0.7.4 preview builds with the switch
     }
     // A preview profile at every default wrote no DLSS key: it loads the new defaults (the switch was off, nothing of it ran).
     var untouched = Load("{\"engineOptimizations\":true}");
-    Require(!untouched.DlssImprovements && Parts(untouched) == allParts, "no DLSS key at all: the new defaults");
+    Require(!untouched.DlssImprovements && Parts(untouched) == fourParts, "no DLSS key at all: the new defaults");
 });
 Test("Frame generation Fine-tune: developer-only since 0.7.4, a pilot profile loads them off; OFXR gets 0 while Canopy frame and aircraft trails runs", () =>
 {

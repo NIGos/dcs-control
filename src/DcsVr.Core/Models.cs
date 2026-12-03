@@ -357,8 +357,8 @@ public sealed record VrProfile
     /// <summary>DLSS improvements: the master switch of the DLSS card's fixes for DCS's own DLSS (its parts, one each in
     /// <see cref="DlssParts.All"/>: Canopy frame and aircraft trails, the light, effect and glass motion, DLSS auto
     /// exposure). Each part runs when this is on and its own switch is on: it needs no other part, and neither Engine
-    /// Optimizations nor VR (since 0.7.4 the engine module runs them in its Perception-only mode too, also on a monitor). Off by default; turning it on gives every part (each part is on by default), and each
-    /// stays switchable on its own. When this or any part differs
+    /// Optimizations nor VR (since 0.7.4 the engine module runs them in its Perception-only mode too, also on a monitor). Off by default; turning it on gives every part but DLSS auto exposure (off by default
+    /// after 0.7.4, on in 0.7.4), and each stays switchable on its own. When this or any part differs
     /// from its default, the switch and every part are written (JsonData), so a profile from before the switch (none of
     /// it written) or from the earlier preview builds (a part written only when it differed from that build's default) is
     /// told apart and migrated (<see cref="JsonData.MigrateDlssImprovements"/>). Live.</summary>
@@ -369,9 +369,13 @@ public sealed record VrProfile
     [JsonIgnore] public bool UsesDlssImprovements => DlssImprovements;
     /// <summary>A part of DLSS improvements: DLSS works out the exposure itself instead of taking DCS's (the engine
     /// module's [DLSS] ForceAutoExposure: the auto-exposure flag at DLSS creation). Meant for dark, low-contrast scenes
-    /// where DLSS keeps old frames too long (trails behind canopy struts at dusk). Applies at the next mission load. On by
-    /// default.</summary>
-    [WrittenWhenChanged] public bool DlssAutoExposure { get; init; } = true;
+    /// where DLSS keeps old frames too long (trails behind canopy struts at dusk). Applies at the next mission load. Off by
+    /// default again after 0.7.4 (0.7.4 had it on): on preset E (periphery) it made thin-line flicker 5-7x worse and strut
+    /// trails slightly worse, and on M/L (DLSS 310.9.16) it changed nothing (artifacts/dlss-architecture-2026-12-03,
+    /// A1_EXPOSURE.md). A 0.7.4 profile that wrote the DLSS block keeps the value it wrote, true included: 0.7.4 wrote
+    /// every part whenever the switch was on, so a true written only because it was the default cannot be told from a
+    /// choice (<see cref="JsonData.MigrateDlssImprovements"/>).</summary>
+    [WrittenWhenChanged] public bool DlssAutoExposure { get; init; }
     /// <summary>It runs: DLSS improvements run (the flag is set in the module's DLSS creation hook) and the part is on.</summary>
     [JsonIgnore] public bool UsesDlssAutoExposure => DlssAutoExposure && UsesDlssImprovements;
     /// <summary>A part of DLSS improvements ("Canopy frame and aircraft trails"): after DCS's DLSS, what a nearer object (a
@@ -1128,13 +1132,13 @@ public static class JsonData
     /// <item>With "dlssImprovements" (the 0.7.4 preview builds from 30ed7cc, and this version): a part that is not written
     /// takes its <see cref="DlssPart.PreviewDefault"/>, the default of the builds that wrote a part only when it differed
     /// from it. So a profile saved there with the switch on and every part at that build's default keeps auto exposure
-    /// off, although a new profile has it on. This version writes every part with the switch (and every profile JSON the
+    /// off (also this version's default; 0.7.4 had it on). This version writes every part with the switch (and every profile JSON the
     /// app passes around has every part, <see cref="ProfileNode"/>), so nothing is missing then.</item>
     /// <item>Without it, and with one of the separate switches of the first 0.7.4 preview builds on (off by default,
     /// written only when on): the master switch is on, the light motion follows the edge repair (its part then), and every
     /// part keeps the value it had (a part not written was off; vapour and glass ran only with the edge repair).</item>
     /// <item>Without it and with none of those on: the new defaults. The switch was off (nothing of it ran), and turning it
-    /// on gives every part (this also covers a preview profile at every default, whose parts had other defaults
+    /// on gives every part but auto exposure (this also covers a preview profile at every default, whose parts had other defaults
     /// then).</item>
     /// </list>
     /// Remove after 0.8 (noted 2026-12-01), with <see cref="OldDlssKeys"/> and <see cref="DlssPart.PreviewDefault"/>: only

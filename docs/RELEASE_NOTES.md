@@ -6,6 +6,10 @@
 - **Packed distant trees** (Engine page, GPU savings, on by default; needs Faster distant trees): DCS's distant tree billboards are drawn 16 at a time instead of one by one, with the same image. Before it is used, DCS's own tree shader is matched byte for byte on DCS's own draw, and the copies it draws from are checked; it turns itself off for the session if a check ever differs. Measured with an RTX 5090, on top of Faster distant trees: about 0.4 ms less GPU time per frame in the cockpit on the ramp, 0.2 ms outside, 0.1 to 0.3 ms in low flight.
 - **Faster object culling** (Engine page, GPU savings, on by default): one of DCS's culling steps is sized to the objects actually present instead of launching for room for 60,000 every time, with the same result (checked against DCS's own version every few minutes; it turns itself off if they ever differ). Measured with an RTX 5090: about 0.4 ms less GPU time per frame in low flight, 0.8 to 1.1 ms on the ramp. With Engine Optimizations off it does nothing.
 
+## Changed
+
+- **DLSS auto exposure** is off by default again when you turn DLSS improvements on: it made thin lines flicker more in the periphery. A profile that already has it on keeps it on.
+
 # 0.7.4 preview
 
 ## Compatibility
