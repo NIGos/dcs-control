@@ -365,6 +365,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "r142_test.h"  // R142: the ini reload diff, the engine key set, frame times around a reload
 #include "r144_test.h"  // R144: Live mode phase 2 (AllocSlabs / Diagnostics live, settings.cfg followed live)
 #include "r146_test.h"  // R146: DCS's D3D11 context behind a device proxy (ReShade): detection, split filter guard
+#include "r61_test.h"  // GitHub #61: DLSS masks refused under a D3D wrapper, hook cycle guard, CreateFeature flags under SEH
 #include "measure_kit_test.h"  // Perf audit 2026-11-10: the measurement kit's pure parts (measure_kit.h, bench.h)
 #include "bs_gating_test.h"  // blind-spot audit B3: bench / census hooks gated
 #include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
@@ -442,6 +443,7 @@ int main() {
   if (getenv("QV_R146_ONLY")) {
     sftest::Run();
     r146test::Run();
+    r61test::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2075,6 +2077,8 @@ int main() {
   sftest::Run();
   // R146: the split filter and table writes under a device proxy (ReShade, GitHub dcs-control#8).
   r146test::Run();
+  // GitHub dcs-control#61: the DLSS masks refused under a D3D wrapper, the hook cycle guard, CreateFeature's flags.
+  r61test::Run();
   // Deferred-context recording infrastructure (R15 A1): bit-exact cascade, state restore, pool.
   drtest::Run();
   drtest::RunEmulated();  // [Model] RecordersEmulatedLists: the CB ring on WARP's emulated command lists

@@ -29,6 +29,8 @@
 // One log line per session ("d3d proxy: ..."), whichever feature finds the wrapper first.
 // Included once from main.cpp (main/features.inc) after d3dstate.h and the globals it uses (Log, g_cfg).
 #pragma once
+#include <psapi.h>  // K32EnumProcessModules (kernel32: no import library needed)
+#include <algorithm>
 
 namespace d3dproxy {
 
@@ -140,6 +142,7 @@ inline Verdict Classify(const void* obj) {
 std::atomic<int> g_seen{kUnknown};  // the first verdict a feature reported (kProxy latches)
 std::mutex g_lineMutex;
 std::string g_line;                 // the logged line (tests)
+std::wstring g_seenModule;          // #61: the wrapper's module of the first kProxy verdict (under g_lineMutex)
 
 inline bool GuardOn() { return g_cfg.proxyGuard; }
 
@@ -150,6 +153,10 @@ inline void Report(const Verdict& v, const void* obj, const char* noun, const ch
     int none = kUnknown;
     if (v.kind == kD3d11) g_seen.compare_exchange_strong(none, kD3d11);
     return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_lineMutex);
+    if (g_seenModule.empty()) g_seenModule = v.module;
   }
   if (g_seen.exchange(kProxy) == kProxy) return;
   std::string api;
@@ -185,11 +192,141 @@ inline void NoteDevice(ID3D11Device* dev) {
                                         : "context-table features follow the wrapper's table");
 }
 
+// ---- #61 (GitHub NIGos/dcs-control#61): a wrapper found by its module, before any D3D11 object is known ----
+// Crash at mission load with DLSS improvements on a monitor, ReShade 6.8 as DCS\bin\dxgi.dll. Fixation depth draws
+// the DLSS masks through hooks in DCS's context table (fixation_depth.h MaskBoundary / ArmDraws); under a wrapper
+// that table is the wrapper's and those hooks were never tested there. The masks are therefore refused under a
+// wrapper ([D3D] ProxyGuard=1): fixation depth does not install for them, and they are never armed. Evidence, either:
+//  - a D3D11 object of DCS classified as a proxy by any feature (g_seen, Classify above: the exact test), or
+//  - a module of the process named dxgi.dll / d3d11.dll / d3d10*.dll loaded from outside the system directory
+//    (a proxy DLL in DCS's bin: ReShade, DXVK, Special K, OptiScaler), or a module exporting ReShade's add-on API
+//    (ReShade under any name). Read before DCS creates its device, so nothing is armed in the first frames.
+// This payload's own image is skipped (its own exports are never a wrapper; the tests' image is, g_testNoPayloadSkip).
+std::wstring g_testSystemDir;  // tests: this directory counts as the system directory (empty = GetSystemDirectory)
+
+inline std::wstring SystemDirPath() {
+  if (!g_testSystemDir.empty()) return g_testSystemDir;
+  wchar_t sys[MAX_PATH] = {};
+  const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+  return n && n < MAX_PATH ? std::wstring(sys, n) : std::wstring();
+}
+
+// The file name (after the last separator) of path, and whether path sits directly in dir (case-insensitive).
+inline std::wstring BaseName(const std::wstring& path) {
+  const size_t s = path.find_last_of(L"\\/");
+  return s == std::wstring::npos ? path : path.substr(s + 1);
+}
+inline bool InDir(const std::wstring& path, const std::wstring& dir) {
+  const size_t s = path.find_last_of(L"\\/");
+  if (s == std::wstring::npos || dir.empty()) return false;
+  std::wstring d = dir;
+  while (!d.empty() && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();
+  return s == d.size() && _wcsnicmp(path.c_str(), d.c_str(), s) == 0;
+}
+
+// The D3D runtime names a proxy DLL takes (DCS renders through dxgi + d3d11).
+inline bool IsD3dRuntimeName(const std::wstring& base) {
+  static const wchar_t* const kNames[] = {L"dxgi.dll", L"d3d11.dll", L"d3d10.dll", L"d3d10_1.dll", L"d3d10core.dll"};
+  for (const wchar_t* n : kNames)
+    if (_wcsicmp(base.c_str(), n) == 0) return true;
+  return false;
+}
+
+struct ModuleWrapper {
+  bool found = false;
+  bool reshade = false;
+  std::wstring module;
+  std::string version;
+};
+
+// One module: a wrapper by name (a D3D runtime name outside the system directory) or by ReShade's exports.
+inline bool ModuleIsWrapper(HMODULE m, const std::wstring& sysDir, ModuleWrapper* out) {
+  if (!m) return false;
+  if (!g_testNoPayloadSkip && d3ds::InPayload(m)) return false;
+  const std::wstring path = PathOf(m);
+  if (path.empty()) return false;
+  const bool reshade = ExportsReShadeApi(m);
+  const bool named = IsD3dRuntimeName(BaseName(path)) && !InDir(path, sysDir);
+  if (!reshade && !named) return false;
+  if (out) {
+    out->found = true;
+    out->reshade = reshade;
+    out->module = path;
+    out->version = ModuleVersion(m);
+  }
+  return true;
+}
+
+inline ModuleWrapper ScanModules() {
+  ModuleWrapper w;
+  std::vector<HMODULE> mods(1024);
+  DWORD need = 0;
+  if (!K32EnumProcessModules(GetCurrentProcess(), mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &need))
+    return w;
+  if (need > mods.size() * sizeof(HMODULE)) {
+    mods.resize(need / sizeof(HMODULE) + 64);
+    if (!K32EnumProcessModules(GetCurrentProcess(), mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &need))
+      return w;
+  }
+  const size_t n = std::min<size_t>(mods.size(), need / sizeof(HMODULE));
+  const std::wstring sysDir = SystemDirPath();
+  for (size_t i = 0; i < n; ++i)
+    if (ModuleIsWrapper(mods[i], sysDir, &w)) return w;
+  return w;
+}
+
+// The scan's latch: found once, kept for the session (a proxy DLL is never unloaded under DCS). Not found: scanned
+// again after 5 s (DCS may load its dxgi / d3d11 imports late).
+std::atomic<int> g_modState{0};  // 0 not scanned, 1 none yet, 2 found
+ULONGLONG g_modLast = 0;         // config thread
+ModuleWrapper g_mod;             // under g_lineMutex
+
+inline bool ModuleWrapperFound(ULONGLONG now) {
+  if (g_modState.load() == 2) return true;
+  if (g_modState.load() == 1 && now - g_modLast < 5000) return false;
+  g_modLast = now;
+  const ModuleWrapper w = ScanModules();
+  if (!w.found) {
+    g_modState = 1;
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_lineMutex);
+    g_mod = w;
+  }
+  g_modState = 2;
+  return true;
+}
+
+// The wrapper's name for a log line ("ReShade 6.8.0.0 (<path>)" / "<path>"), or empty when none is known.
+inline std::wstring WrapperName() {
+  std::lock_guard<std::mutex> lock(g_lineMutex);
+  if (g_modState.load() == 2) {
+    std::wstring s = g_mod.reshade ? L"ReShade " : L"";
+    if (!g_mod.version.empty()) s += std::wstring(g_mod.version.begin(), g_mod.version.end()) + L" ";
+    return s + L"(" + g_mod.module + L")";
+  }
+  return g_seen.load() == kProxy ? g_seenModule : std::wstring();
+}
+
+// The DLSS masks' in-pass hooks are refused: [D3D] ProxyGuard=1 and a wrapper found (a classified object or a
+// module). Config thread (fixdepth::Tick), once a second; render thread reads the latched flags only.
+inline bool MasksRefused(ULONGLONG now) {
+  if (!GuardOn()) return false;
+  const bool byObject = g_seen.load() == kProxy;
+  const bool byModule = ModuleWrapperFound(now);
+  return byObject || byModule;
+}
+
 // Tests: a fresh session.
 inline void ResetForTest() {
   g_seen = kUnknown;
+  g_modState = 0;
+  g_modLast = 0;
   std::lock_guard<std::mutex> lock(g_lineMutex);
   g_line.clear();
+  g_seenModule.clear();
+  g_mod = ModuleWrapper{};
 }
 
 }  // namespace d3dproxy

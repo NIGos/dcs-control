@@ -2189,6 +2189,28 @@ void ResetForTest() {
 }
 }  // namespace life
 
+// #61: DCS's creation flags read, and auto exposure added when [DLSS] ForceAutoExposure is on, under SEH: NGX's
+// parameter object is another module's (a fault there was not caught by the C++ try around it, /EHsc). No C++ object
+// with a destructor in this frame. Returns 0 when the flags were not readable, 1 when read and left as they were, 2
+// when auto exposure was added, -1 on a fault (the flags then count as DCS's: *after is written only after the Set).
+int CreateFlagsSeh(NgxParam* params, bool force, uint32_t* before, uint32_t* after) {
+  __try {
+    bool fok = false;
+    const uint32_t flags = GetU(params, "DLSS.Feature.Create.Flags", &fok);
+    if (!fok) return 0;
+    *before = flags;
+    if (!force || (flags & kNgxCreateAutoExposure)) {
+      *after = flags;
+      return 1;
+    }
+    params->Set("DLSS.Feature.Create.Flags", static_cast<int>(flags | kNgxCreateAutoExposure));
+    *after = flags | kNgxCreateAutoExposure;
+    return 2;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+
 int __cdecl CreateHook(void* ctx, int feature, NgxParam* params, void** handle) {
   CreateFn orig = g_createOrig.load(std::memory_order_acquire);
   if (!orig) orig = reinterpret_cast<CreateFn>(g_create.tramp);  // R130: the install instant (see life::EvalOrig)
@@ -2210,17 +2232,15 @@ int __cdecl CreateHook(void* ctx, int feature, NgxParam* params, void** handle) 
   char flagsNote[96] = {};
   // [DLSS] EdgeRepair: the flags DLSS was created with (default: depth inverted, as DCS creates it).
   uint32_t createFlags = life::drep::kNgxCreateDepthInverted;
-  try {  // fg-ghosting: DCS's creation flags (IsHDR 1, MVLowRes 2, MVJittered 4, DepthInverted 8, Sharpen 32, AutoExposure 64)
-    bool fok = false;
-    const uint32_t flags = GetU(params, "DLSS.Feature.Create.Flags", &fok);
-    uint32_t now = flags;
-    if (fok && g_autoExposure.load(std::memory_order_relaxed) && !(flags & kNgxCreateAutoExposure)) {
-      now = flags | kNgxCreateAutoExposure;
-      params->Set("DLSS.Feature.Create.Flags", static_cast<int>(now));
+  {  // fg-ghosting: DCS's creation flags (IsHDR 1, MVLowRes 2, MVJittered 4, DepthInverted 8, Sharpen 32, AutoExposure 64)
+    uint32_t flags = 0, now = 0;
+    const int fr = CreateFlagsSeh(params, g_autoExposure.load(std::memory_order_relaxed), &flags, &now);
+    if (fr > 0) {
+      createFlags = now;
+      sprintf_s(flagsNote, "; create flags 0x%x%s", now, fr == 2 ? " (auto exposure forced)" : "");
+    } else if (fr < 0) {
+      sprintf_s(flagsNote, "; create flags: a fault reading or setting them (left as DCS set them)");
     }
-    if (fok) createFlags = now;
-    if (fok) sprintf_s(flagsNote, "; create flags 0x%x%s", now, now != flags ? " (auto exposure forced)" : "");
-  } catch (...) {
   }
   if (d.preset) g_applied.fetch_add(1);
   life::Meas m0, m1;
