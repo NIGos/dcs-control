@@ -122,6 +122,7 @@ struct Scene {
   float vb, vs;                    // background pan and occluder screen speed (render px a frame)
   float x0;                        // the occluder's start (render px)
   float exposure = 1.f;            // DLSS's ExposureTexture value
+  float gain = 1.f;                // A1: every world value times this (DCS's real dusk / night magnitudes)
 };
 constexpr int kW = 768, kH = 512, kOW = 1152, kOH = 768;  // render / output (ratio 1.5, Quality)
 constexpr float kR = static_cast<float>(kOW) / kW;
@@ -178,6 +179,7 @@ Smp Sample(const Scene& s, float x, float y, int t) {
     if (fus || wing || tail)
       r = {s.occ + s.occTex * (VNoise(lx * 0.3f, ly * 0.3f, 13u) - 0.5f) * 2.f, 0.1f / 300.f, -s.vs, 0.f, true};
   }
+  r.v *= s.gain;
   return r;
 }
 void JitterOf(int t, float* jx, float* jy) {
@@ -297,7 +299,8 @@ SceneData Build(const Scene& s) {
   // The metrics' unit: the occluder against the background, at least a quarter of the background's range (a strut
   // that looks like the terrain is measured against the terrain's own contrast).
   const float range = s.kind == kAircraft ? s.skyHi - s.skyLo : s.bgHi - s.bgLo;
-  d.contrast = std::max({std::fabs(bgMean - d.occMean), 0.25f * range, 1e-6f});
+  d.contrast = std::max({std::fabs(bgMean - d.occMean), 0.25f * range, 1e-6f}) * s.gain;
+  d.occMean *= s.gain;
   return d;
 }
 
@@ -313,6 +316,8 @@ struct Variant {
   float jitterSign = -1.f;
   bool repairFlip = false;  // the repair reads the jitter with the opposite sign (DLSS evaluated with the right one)
   bool probe = false;       // mechanism probe: the age-0 texels' motion pointed into the sky (row 40)
+  float preExposure = 1.f;  // A1: DLSS.Pre.Exposure
+  bool autoExp = false;     // A1: NVSDK_NGX_DLSS_Feature_Flags_AutoExposure (0x40) at creation ([DLSS] ForceAutoExposure)
 };
 struct Metrics {
   double trail[8] = {}, frac[8] = {};
@@ -321,6 +326,7 @@ struct Metrics {
   long stableN = 0, edgeN = 0, ringN = 0, insideN = 0, allN = 0, flickN = 0, flickLineN = 0;
   long artefacts = 0;     // non-trail pixels with an error above half the contrast (summed over the measured frames)
   long redirected = 0;    // texels whose motion HistoryFix changed (summed)
+  double outSum = 0, gtSum = 0;  // A1: the stable world's mean output against its truth (does a lever rescale the image?)
   int frames = 0;
   bool failed = false;
   unsigned failCode = 0;
@@ -350,7 +356,7 @@ Metrics Run(const Scene& sc, const SceneData& d, const Variant& va, unsigned pre
   p->Set("Width", static_cast<unsigned>(kW)), p->Set("Height", static_cast<unsigned>(kH));
   p->Set("OutWidth", static_cast<unsigned>(kOW)), p->Set("OutHeight", static_cast<unsigned>(kOH));
   p->Set("PerfQualityValue", 2);  // MaxQuality (1.5)
-  p->Set("DLSS.Feature.Create.Flags", 0x2B);
+  p->Set("DLSS.Feature.Create.Flags", va.autoExp ? 0x6B : 0x2B);
   p->Set("CreationNodeMask", 1u), p->Set("VisibilityNodeMask", 1u);
   p->Set("DLSS.Enable.Output.Subrects", 0);
   for (const char* k : dlssv::kHintKeys) p->Set(k, preset);
@@ -409,7 +415,7 @@ Metrics Run(const Scene& sc, const SceneData& d, const Variant& va, unsigned pre
     JitterOf(t, &jx, &jy);
     p->Set("Color", Res(color)), p->Set("Depth", Res(depth)), p->Set("MotionVectors", Res(mv)), p->Set("Output", Res(out));
     p->Set("ExposureTexture", Res(expo));
-    p->Set("DLSS.Pre.Exposure", 1.f), p->Set("DLSS.Exposure.Scale", 1.f), p->Set("Sharpness", 0.f);
+    p->Set("DLSS.Pre.Exposure", va.preExposure), p->Set("DLSS.Exposure.Scale", 1.f), p->Set("Sharpness", 0.f);
     p->Set("MV.Scale.X", 1.f), p->Set("MV.Scale.Y", 1.f);
     p->Set("Jitter.Offset.X", va.jitterSign * jx), p->Set("Jitter.Offset.Y", va.jitterSign * jy);
     p->Set("Reset", t == 0 ? 1 : 0);
@@ -461,7 +467,7 @@ Metrics Run(const Scene& sc, const SceneData& d, const Variant& va, unsigned pre
           if (std::fabs(den) > 0.25f * C) m.frac[a] += (o[k] - g) / den, ++m.fracN[a];
         } else {
           if (e > 0.5f) ++m.artefacts;
-          if (r == kStable) m.stable += e, ++m.stableN;
+          if (r == kStable) m.stable += e, ++m.stableN, m.outSum += o[k], m.gtSum += g;
           else if (r == kEdge) m.edge += e, ++m.edgeN;
           else if (r == kRing) m.ring += e, ++m.ringN;
           else if (r == kInside) m.inside += e, ++m.insideN;
@@ -725,6 +731,141 @@ void Cost(unsigned preset) {
   dlssrig::Rel(color), dlssrig::Rel(depth), dlssrig::Rel(mv), dlssrig::Rel(out), dlssrig::Rel(expo);
 }
 
+// ---- A1: the exposure domain (artifacts/dlss-architecture-2026-12-03/A1_EXPOSURE.md) ------------------------------
+FILE* g_csv = nullptr;
+void RowA1(const char* dll, const char* scene, float mid, const char* preset, const char* variant, float ex, float pre, bool ae,
+           const Metrics& m) {
+  if (m.failed) {
+    Out("| %s | %s | %s | %s | FAILED 0x%08X |\n", dll, scene, preset, variant, m.failCode);
+    return;
+  }
+  double t02 = 0, t37 = 0, f02 = 0;
+  long n02 = 0, n37 = 0, fn02 = 0;
+  for (int a = 0; a < 8; ++a) (a < 3 ? t02 : t37) += m.trail[a], (a < 3 ? n02 : n37) += m.trailN[a];
+  for (int a = 0; a < 3; ++a) f02 += m.frac[a], fn02 += m.fracN[a];
+  const double exposedMid = ae ? -1.0 : static_cast<double>(mid) * ex / pre;
+  const double ratio = m.gtSum > 0 ? m.outSum / m.gtSum : 0.0;
+  Out("| %s | %s | %s | %s | %.3g | %.3g | %d | %.4f | %.2f | %.2f | %.2f | %.2f | %.3f | %.2f | %.2f | %.3f | %.3f | %.3f | %ld |\n", dll, scene, preset,
+      variant, ex, pre, ae ? 1 : 0, exposedMid, 100.0 * Avg(m.trail[0], m.trailN[0]), 100.0 * Avg(t02, n02), 100.0 * Avg(t37, n37),
+      100.0 * Avg(f02, fn02), 100.0 * Avg(m.stable, m.stableN), 100.0 * Avg(m.edge, m.edgeN), 100.0 * Avg(m.ring, m.ringN),
+      100.0 * Avg(m.flick, m.flickN), 100.0 * Avg(m.flickLine, m.flickLineN), ratio, m.artefacts);
+  if (g_csv) {
+    fprintf(g_csv, "%s,%s,%s,%s,%g,%g,%d,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%ld\n", dll, scene, preset, variant, ex, pre,
+            ae ? 1 : 0, exposedMid, 100.0 * Avg(m.trail[0], m.trailN[0]), 100.0 * Avg(t02, n02), 100.0 * Avg(t37, n37), 100.0 * Avg(f02, fn02),
+            100.0 * Avg(m.stable, m.stableN), 100.0 * Avg(m.edge, m.edgeN), 100.0 * Avg(m.ring, m.ringN), 100.0 * Avg(m.flick, m.flickN),
+            100.0 * Avg(m.flickLine, m.flickLineN), ratio, m.artefacts);
+    fflush(g_csv);
+  }
+}
+void HeaderA1() {
+  Out("| DLL | scene | preset | variant | exposure tex | pre-exposure | AE | exposed mid | trail age0 %% | trail age0-2 %% | trail age3-7 %% | "
+      "strut fraction age0-2 %% | stable %% | edge %% | ring %% | flicker all %% | flicker lines %% | out/truth (stable) | artefact px |\n");
+  Out("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+}
+// The DCS calibration (module logs, 2026-11-30 / 12-02 rig flights): DCS hands DLSS its own exposure texture =
+// ~0.22 / its adapted luminance: dusk (Iraq F-4E) 18.5 with a periphery log-average luminance ~0.0018; night (Kola F2)
+// 28.8 with ~0.0004. The harness scenes are scaled (gain) so their mean sits at those magnitudes.
+void RunA1(const char* dll, bool newDll, bool full) {
+  struct Cal {
+    const char* tag;
+    float lum, dcsExposure;
+  };
+  const Cal cals[] = {{"dusk", 0.0018f, 18.5f}, {"night", 0.0004f, 28.8f}};
+  struct Base {
+    Scene s;
+    float mean;  // the scene's mean world luminance at gain 1
+  };
+  const Base bases[] = {
+      {{"strut", kStrut, 0.018f, 0.034f, 0.030f, 0.045f, 0.014f, 0.003f, 3.f, 4.5f, 600.f}, 0.031f},
+      {{"strut_alike", kStrut, 0.018f, 0.034f, 0.030f, 0.045f, 0.023f, 0.004f, 3.f, 4.5f, 600.f}, 0.031f},
+      {{"strut_fast", kStrut, 0.018f, 0.034f, 0.030f, 0.045f, 0.014f, 0.003f, 3.f, 6.f, 650.f}, 0.031f},
+      {{"aircraft", kAircraft, 0.f, 0.f, 0.025f, 0.040f, 0.012f, 0.003f, 0.f, 6.f, 120.f}, 0.0325f},
+      {{"static_lines", kLines, 0.12f, 0.45f, 0.50f, 0.85f, 0.04f, 0.f, 0.f, 0.f, 0.f}, 0.47f},
+  };
+  std::vector<std::pair<const char*, unsigned>> presets = {{"E", 5}, {"K", 11}};
+  if (newDll) presets = {{"E", 5}, {"K", 11}, {"L", 12}, {"M", 13}};
+  for (const Cal& cal : cals) {
+    for (const Base& b : bases) {
+      if (!full && strcmp(cal.tag, "night") == 0 && strcmp(b.s.name, "strut_fast") == 0) continue;
+      Scene sc = b.s;
+      sc.gain = cal.lum / b.mean;
+      char sn[96];
+      snprintf(sn, sizeof(sn), "%s_%s", cal.tag, b.s.name);
+      sc.name = sn;
+      const SceneData d = Build(sc);
+      const float mid = cal.lum;                      // the scene's mean luminance as DCS renders it
+      const float correct = 0.18f / mid;             // the exposure that maps it to mid-grey
+      const float dcs = cal.dcsExposure;
+      printf("A1 scene %s (gain %.4f, contrast %.6f)\n", sn, sc.gain, d.contrast);
+      for (const auto& pc : presets) {
+        struct V {
+          const char* name;
+          float ex, pre;
+          bool ae, repair;
+        };
+        std::vector<V> vs = {
+            {"(a) DCS inputs", dcs, 1.f, false, false},
+            {"(b) exposure texture to mid-grey", correct, 1.f, false, false},
+            {"(c) pre-exposure to mid-grey", dcs, dcs / correct, false, false},
+            {"(d) auto exposure flag", dcs, 1.f, true, false},
+        };
+        if (pc.second == 5 || pc.second == 13) {
+          vs.push_back({"(a) DCS inputs + repair", dcs, 1.f, false, true});
+          vs.push_back({"(b) mid-grey + repair", correct, 1.f, false, true});
+        }
+        // The exposure curve: exposed mean 0.003 .. 1.5 (DCS's own point is (a)).
+        if (b.s.kind == kStrut && strcmp(b.s.name, "strut_fast") != 0)
+          for (float target : {0.003f, 0.01f, 0.06f, 0.5f, 1.5f}) {
+            static char nm[8][48];
+            static int ni = 0;
+            char* n = nm[ni++ & 7];
+            snprintf(n, 48, "sweep exposed mid %.3g", target);
+            vs.push_back({n, target / mid, 1.f, false, false});
+          }
+        for (const V& v : vs) {
+          Variant va{v.name};
+          va.exposure = v.ex, va.preExposure = v.pre, va.autoExp = v.ae, va.repair = v.repair;
+          const Metrics m = Run(sc, d, va, pc.second);
+          RowA1(dll, sn, mid, pc.first, v.name, v.ex, v.pre, v.ae, m);
+          if (m.failed && &v == &vs.front()) break;  // a preset this DLL does not take
+        }
+      }
+      // NGX masks as a control on the newer DLL (and IsParticleMask, never tried): preset E and M, DCS inputs.
+      if (newDll && b.s.kind == kStrut && strcmp(b.s.name, "strut_fast") != 0) {
+        for (const auto& pc : std::vector<std::pair<const char*, unsigned>>{{"E", 5}, {"M", 13}})
+          for (const char* mp : {"DLSS.Input.Bias.Current.Color.Mask", "DLSS.Input.Reduce.Ghost.Mask", "DLSS.DisocclusionMask",
+                                 "GBuffer.DisocclusionMask", "TransparencyMask", "AnimatedTextureMask", "IsParticleMask"}) {
+            Variant va{mp};
+            va.maskParam = mp, va.exposure = dcs;
+            char nm[128];
+            snprintf(nm, sizeof(nm), "(a) + ideal mask in %s", mp);
+            RowA1(dll, sn, mid, pc.first, nm, dcs, 1.f, false, Run(sc, d, va, pc.second));
+          }
+      }
+    }
+  }
+  // The harness's own darkest case (where the 10-80x came from): dusk_strut_alike / aircraft at exposure 0.1, gain 1.
+  for (const Base& b : {bases[1], bases[3]}) {
+    Scene sc = b.s;
+    char sn[96];
+    snprintf(sn, sizeof(sn), "harness_%s_gain1", b.s.name);
+    sc.name = sn;
+    const SceneData d = Build(sc);
+    for (const auto& pc : presets)
+      for (float ex : {0.1f, 1.f, 0.18f / b.mean}) {
+        Variant va{"x"};
+        va.exposure = ex;
+        RowA1(dll, sn, b.mean, pc.first, ex == 0.1f ? "exposure 0.1 (harness dark)" : ex == 1.f ? "exposure 1" : "exposure to mid-grey", ex, 1.f,
+              false, Run(sc, d, va, pc.second));
+      }
+    for (const auto& pc : presets) {
+      Variant va{"x"};
+      va.exposure = 0.1f, va.autoExp = true;
+      RowA1(dll, sn, b.mean, pc.first, "exposure 0.1 + auto exposure flag", 0.1f, 1.f, true, Run(sc, d, va, pc.second));
+    }
+  }
+}
+
 }  // namespace hh
 
 int wmain(int argc, wchar_t** argv) {
@@ -811,6 +952,19 @@ int wmain(int argc, wchar_t** argv) {
   }
   drep::g_testHistoryGap = INT64_MAX;
   dmask::g_lmOn = false, dmask::g_emOn = false, dmask::g_lightOn = false;
+  if (mode == L"a1" || mode == L"a1new") {
+    const std::string tag = argc > 5 ? narrow(argv[5]) : std::string(mode == L"a1new" ? "new" : "dcs");
+    _wfopen_s(&g_csv, (outDir + L"\\a1.csv").c_str(), L"w");
+    if (g_csv)
+      fputs("dll,scene,preset,variant,exposure,pre,ae,exposed_mid,trail0,trail02,trail37,frac02,stable,edge,ring,flick,flick_lines,out_gt,artefacts\n", g_csv);
+    HeaderA1();
+    RunA1(tag.c_str(), mode == L"a1new", true);
+    Out("\nPASS: A1 finished\n");
+    if (g_out) fclose(g_out);
+    if (g_csv) fclose(g_csv);
+    fflush(nullptr);
+    _exit(0);
+  }
   if (mode == L"cost") {
     Cost(5);
     Cost(11);
