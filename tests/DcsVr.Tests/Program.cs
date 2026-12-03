@@ -1669,6 +1669,64 @@ Test("A DCS that has exited but is still listed (OpenKneeboard holds a handle to
     child.StandardInput.Close(); Require(child.WaitForExit(10000), "the child exits");
     Require(DcsProcess.HasExited(found), "an exited process whose handle is still open reads as exited");
 });
+Test("A DCS.exe started as a dedicated server is not DCS running and is never ended (GitHub #62)", () =>
+{
+    // The command line: --server/-server/--norender/-norender, any case, and -w as the Saved Games folder.
+    Require(DcsProcess.ParseCommandLine("\"C:\\Program Files\\Eagle Dynamics\\DCS World\\bin\\DCS.exe\" --server --norender -w DCS_Server") == new DcsCommandLine(true, "DCS_Server"), "the reporter's server");
+    Require(DcsProcess.ParseCommandLine("DCS.exe -SERVER") is { Server: true, SavedGames: null } && DcsProcess.ParseCommandLine("DCS.exe --norender") is { Server: true }
+        && DcsProcess.ParseCommandLine("DCS.exe -w \"DCS Server 2\" -server") == new DcsCommandLine(true, "DCS Server 2"), "other spellings, a quoted folder");
+    Require(DcsProcess.ParseCommandLine("\"C:\\DCS World\\bin\\DCS.exe\" --force_enable_VR -w DCS_VR") == new DcsCommandLine(false, "DCS_VR") && DcsProcess.ParseCommandLine("\"C:\\server-tools\\DCS.exe\"") is { Server: false }
+        && DcsProcess.ParseCommandLine("DCS.exe --servers") is { Server: false } && DcsProcess.ParseCommandLine(null) is null && DcsProcess.ParseCommandLine("  ") is null, "a game DCS, a path that only looks like it, no command line");
+    var (source, provider, health, ender) = (DcsProcess.Source, DcsProcess.Provider, DcsProcess.HealthProvider, DcsProcess.Ender);
+    try
+    {
+        DcsProcess.Provider = DcsProcess.ReadRunning; DcsProcess.HealthProvider = DcsProcess.ReadHealth; DcsProcess.Ender = DcsProcess.EndProcesses;
+        int session; using (var self = Process.GetCurrentProcess()) session = self.SessionId;
+        FakeDcsEntry[] list = [];
+        DcsProcess.Source = () => list;
+        // Only the server (no window: it renders nothing): DCS is not running, nothing to judge or end.
+        var server = new FakeDcsEntry(5000, session, commandLine: "\"C:\\DCS World\\bin\\DCS.exe\" --server --norender -w DCS_Server");
+        list = [server];
+        Require(!DcsProcess.AnyRunning() && !DcsProcess.AnyRunningHere() && DcsProcess.Health() == DcsHealth.NotRunning && server.WindowReads == 0, "a server alone is not DCS running");
+        Require(DcsProcess.EndAll() is { Ended: 0, Denied: 0, Lingering: 0, Exited: 0 } && server.Kills == 0, "End DCS leaves the server alone");
+        Require(DcsProcess.ReadServers().Single() is { Pid: 5000, Name: DcsProcess.ServerName, SavedGames: "DCS_Server", Server: true, FileName: "DCS.exe" }, "listed as a dedicated server with its -w folder");
+        // Next to the pilot's DCS: the game is the one seen, judged and ended.
+        var game = new FakeDcsEntry(5001, session, window: new DcsWindow("DCS", "Digital Combat Simulator", true), commandLine: "\"C:\\DCS World\\bin\\DCS.exe\" -w DCS_VR");
+        list = [server, game];
+        Require(DcsProcess.Running().Single().Pid == 5001 && DcsProcess.Health() == DcsHealth.Healthy && DcsProcess.ReadServers().Single().Pid == 5000, "the game next to the server");
+        Require(DcsProcess.EndAll() is { Ended: 1 } && game.Kills == 1 && server.Kills == 0, "End DCS ends the game only");
+        // A command line that cannot be read (an elevated or another user's DCS): DCS running, as before.
+        var unreadable = new FakeDcsEntry(5002, session);
+        list = [unreadable];
+        Require(DcsProcess.AnyRunning() && DcsProcess.ReadServers().Count == 0, "unreadable: counted as DCS running");
+        // An exited server is not listed at all.
+        list = [new FakeDcsEntry(5003, session, exited: true, commandLine: "DCS.exe --server")];
+        Require(!DcsProcess.AnyRunning() && DcsProcess.ReadServers().Count == 0, "an exited server is gone");
+    }
+    finally { DcsProcess.Source = source; DcsProcess.Provider = provider; DcsProcess.HealthProvider = health; DcsProcess.Ender = ender; }
+    // EnsureDcsClosed: the server blocks only writes into its bin folder and its own -w Saved Games folder.
+    var bin = Path.GetDirectoryName(Make("server-62/game/bin/DCS.exe", "fixture"))!;
+    var managed = Path.Combine(root, "server-62/managed");
+    var pilotOptions = Path.Combine(SystemPaths.DefaultSavedGames, "DCS_VR", "Config", "options.lua");
+    var serverOptions = Path.Combine(SystemPaths.DefaultSavedGames, "DCS_Server", "Config", "options.lua");
+    var (helpers, running) = (DcsProcess.HelperProvider, DcsProcess.Provider);
+    void Refused(Action action, Func<string, bool> message) { try { action(); } catch (InvalidOperationException e) { Require(message(e.Message), e.Message); return; } throw new Exception("not refused"); }
+    try
+    {
+        DcsProcess.Provider = () => [];
+        DcsProcess.HelperProvider = () => [new(5000, DcsProcess.ServerName, Path.Combine(bin, "DCS.exe"), "DCS_Server")];
+        ControlService.EnsureDcsClosed([Path.Combine(bin, "DCS.exe"), pilotOptions], managed, writes: () => [pilotOptions, Path.Combine(managed, "layer.dll")]);
+        Refused(() => ControlService.EnsureDcsClosed([Path.Combine(bin, "DCS.exe")], managed, writes: () => [Path.Combine(bin, "nvngx_dlssnr.dll")]),
+            m => m.StartsWith("DCS.exe (DCS's dedicated server) is running", StringComparison.Ordinal) && m.Contains("bin folder"));
+        Refused(() => ControlService.EnsureDcsClosed([serverOptions], managed, writes: () => [serverOptions]),
+            m => m.Contains("Saved Games folder DCS_Server"));
+        // Without -w the server's Saved Games folder is not known: only its bin folder waits, as for DCS_server.exe.
+        DcsProcess.HelperProvider = () => [new(5000, DcsProcess.ServerName, Path.Combine(bin, "DCS.exe"))];
+        ControlService.EnsureDcsClosed([serverOptions], managed, writes: () => [serverOptions]);
+        Require(DcsProcess.HelperCheck(DcsProcess.HelperProvider().Single()).StartsWith("DCS.exe (DCS's dedicated server) is running. Launch DCS works next to it", StringComparison.Ordinal));
+    }
+    finally { DcsProcess.HelperProvider = helpers; DcsProcess.Provider = running; }
+});
 Test("ReShade or another dxgi/d3d11 proxy in DCS's bin is found and named (GitHub #50)", () =>
 {
     var bin = Path.Combine(root, "graphics-addons/bin"); Directory.CreateDirectory(bin);

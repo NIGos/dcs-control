@@ -9,13 +9,15 @@ sealed record E2eFixture(ControlService Service, string Base, string Exe, string
 
 /// <summary>One DCS.exe of a fake process list (<see cref="DcsProcess.Source"/>): <paramref name="Exited"/> for one that
 /// exited but is still listed (GitHub #49), <paramref name="Window"/> null for none; <paramref name="Refuse"/> denies ending it.</summary>
-sealed class FakeDcsEntry(int pid, int session, bool exited = false, DcsWindow? window = null, bool refuse = false, bool ends = true) : IDcsProcessEntry
+sealed class FakeDcsEntry(int pid, int session, bool exited = false, DcsWindow? window = null, bool refuse = false, bool ends = true, string? commandLine = null) : IDcsProcessEntry
 {
     public int Kills, Disposed, WindowReads;
     public int Pid => pid;
     public int SessionId => session;
     public bool Exited => exited;
     public string? ImagePath() => @"C:\DCS World\bin\DCS.exe";
+    /// <summary>Null: not readable (another user's or a protected DCS).</summary>
+    public string? CommandLine() => commandLine;
     public DcsWindow? MainWindow() { WindowReads++; return window; }
     public bool Kill(TimeSpan wait)
     {

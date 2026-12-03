@@ -16,6 +16,7 @@
 ## Fixed
 
 - **From Pimax Play** no longer says "Pimax Play settings not found" when a Quad View preset (Performance, Balanced, Quality or Extreme) is selected and Pimax Play never saved Custom values. The preset is now read and used (GitHub #63).
+- A DCS dedicated server started as `DCS.exe --server` (or `--norender`) no longer counts as "DCS running": Launch DCS works next to it and End DCS leaves it alone, as with `DCS_server.exe`. Only changes to DCS's bin folder, or to the server's own Saved Games folder (`-w`), wait until it is closed (GitHub #62).
 
 # 0.7.4 preview
 
