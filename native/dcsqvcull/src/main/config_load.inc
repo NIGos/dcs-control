@@ -376,7 +376,7 @@ void LoadConfig(bool initial) {
   c.gbufferRecorderHelpers = GetPrivateProfileIntW(L"Model", L"GBufferRecorderHelpers", 2, ini.c_str());
   if (c.gbufferRecorderHelpers < 0) c.gbufferRecorderHelpers = 0;
   if (c.gbufferRecorderHelpers > 2) c.gbufferRecorderHelpers = 2;
-  c.gbufferRecorderCockpit = GetPrivateProfileIntW(L"Model", L"GBufferRecorderCockpit", 0, ini.c_str()) != 0;
+  c.gbufferRecorderCockpit = GetPrivateProfileIntW(L"Model", L"GBufferRecorderCockpit", 1, ini.c_str()) != 0;  // on since 2026-12-03 (GROUND #1: exact, RT -0.16 ms in G-buffer passes, F-4E)
   c.gbufferRecorderByOrdinal = GetPrivateProfileIntW(L"Model", L"GBufferRecorderByOrdinal", 1, ini.c_str()) != 0;
   c.suiteGBufferRecVerify = GetPrivateProfileIntW(L"Suite", L"GBufferRecVerify", 0, ini.c_str()) != 0;
   c.suiteGBufferRecVerifySec = GetPrivateProfileIntW(L"Suite", L"GBufferRecVerifySec", 6, ini.c_str());

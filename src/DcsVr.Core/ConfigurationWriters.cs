@@ -294,7 +294,7 @@ public static class ConfigurationWriters
         Cull: Enabled=0 DebugHole=0 FocusKeepFraction=-1 SafetyNdc=0.05 NativeKeepFraction=0.35 SaccadeDeg=1.0 SaccadeHoldFrames=6 FocusRatio=0.80 ApexTolerance=0.02
         D3D: Meter=0 Filter=0 SplitFilterOps=0x4ff ChainFast=7 ShaderFast=3 PeriphInstFilter=0:retired FocusBroadcast=0:retired
         Shadow: TightCasters=0 DebugInvert=0
-        Model: SlabBytes=4096 BigPageBytes=4194304 GBufferBatching=0 ParallelUpload=0 DirectUpload=0 ShadowRecorderScope=0x30f ShadowRecorderWaitUs=200 ShadowRecorderPriority=0 ShadowRecorderSplit=0xf ShadowRecorderInstancing=1 GBufferRecorderScope=0x10055 GBufferRecorderMaxSegments=12 GBufferRecorderHelpers=2 GBufferRecorderWaitUs=300 GBufferRecorderIsland=30 GBufferRecorderRedo=1 GBufferRecorderSwapAhead=1 GBufferRecorderCockpit=0 GBufferRecorderByOrdinal=1 SrvTailTrim=0 PassFlush=0
+        Model: SlabBytes=4096 BigPageBytes=4194304 GBufferBatching=0 ParallelUpload=0 DirectUpload=0 ShadowRecorderScope=0x30f ShadowRecorderWaitUs=200 ShadowRecorderPriority=0 ShadowRecorderSplit=0xf ShadowRecorderInstancing=1 GBufferRecorderScope=0x10055 GBufferRecorderMaxSegments=12 GBufferRecorderHelpers=2 GBufferRecorderWaitUs=300 GBufferRecorderIsland=30 GBufferRecorderRedo=1 GBufferRecorderSwapAhead=1 GBufferRecorderCockpit=1 GBufferRecorderByOrdinal=1 SrvTailTrim=0 PassFlush=0
         Effects: SkipSameConstantUpload=0
         Prefetch: WindowMs=5000 TableBits=20
         Threads: Census=0 WorkerPlacement=2 PlaceRecheckSec=60

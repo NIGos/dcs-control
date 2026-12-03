@@ -198,7 +198,7 @@ struct Config {
   int gbufferRecorderIsland = 30;          // [Model] GBufferRecorderIsland: shortest recorded run
   int gbufferRecorderMaxSegments = 12;     // [Model] GBufferRecorderMaxSegments: lists per execution (1-16)
   int gbufferRecorderHelpers = 2;          // [Model] GBufferRecorderHelpers: helper workers per job (0-2)
-  bool gbufferRecorderCockpit = false;     // [Model] GBufferRecorderCockpit: cockpit draws and executions (R24)
+  bool gbufferRecorderCockpit = true;      // [Model] GBufferRecorderCockpit: cockpit draws and executions (R24; default on 2026-12-03)
   bool gbufferRecorderByOrdinal = true;    // [Model] GBufferRecorderByOrdinal: slots by plain ordinal (R107: default 1, shipped)
   bool suiteGBufferRecVerify = false;      // [Suite] GBufferRecVerify
   int suiteGBufferRecVerifySec = 6;        // [Suite] GBufferRecVerifySec

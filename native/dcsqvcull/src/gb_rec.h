@@ -52,7 +52,7 @@
 //    a base frame (one with no more executions than the frame before, seen
 //    twice with the same sequence), which is the plain ordinal in F2. [Model]
 //    GBufferRecorderByOrdinal=1: the plain ordinal (before R24).
-//  - Cockpit ([Model] GBufferRecorderCockpit, default 0; R24 4): for each
+//  - Cockpit ([Model] GBufferRecorderCockpit, default 1 since 2026-12-03; R24 4): for each
 //    scoped SM_GBUFFER_PBR execution, its view's cockpit execution in slot
 //    s + 4, and cockpit items (renderable byte 0x64) recorded with the
 //    normal_cockpit* technique [mat+0x1e0], P0 (stencil ref 40 from DCS's own

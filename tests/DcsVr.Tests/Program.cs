@@ -3414,6 +3414,9 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
     // [D3D] BillboardVbSpread (Faster distant trees), [D3D] BillboardPack (Packed distant trees) and [ChainFast]
     // AsubGpuGrid (Faster object culling), after 0.7.4; module default 0 = what the old file meant.
     var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("D3D", "BillboardPack"), ("ChainFast", "AsubGpuGrid") };
+    // Constants whose module default changed on purpose after the trim (old template value, default now): [Model]
+    // GBufferRecorderCockpit 0 -> 1 (2026-12-03, GROUND #1: cockpit G-buffer draws recorded, verified exact live).
+    var changedDefaults = new Dictionary<(string, string), (string Old, string Now)> { [("Model", "GBufferRecorderCockpit")] = ("0", "1") };
     var qv = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EngineOptimizations = true };
     var profiles = new (string Name, VrProfile Profile)[]
     {
@@ -3434,8 +3437,13 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
         var old = Parse(oldText); var now = Parse(newText);
         foreach (var ((section, key), value) in old)
         {
-            if (now.TryGetValue((section, key), out var kept)) { Require(kept == value, $"{name}: [{section}] {key}={kept}, was {value}"); continue; }
+            if (now.TryGetValue((section, key), out var kept))
+            {
+                var want = changedDefaults.TryGetValue((section, key), out var c0) && value == c0.Old ? c0.Now : value;  // developer mode writes the new default
+                Require(kept == want, $"{name}: [{section}] {key}={kept}, was {value}"); continue;
+            }
             Require(dropped.TryGetValue((section, key), out var dflt), $"{name}: [{section}] {key} dropped but not a default-equal key");
+            if (changedDefaults.TryGetValue((section, key), out var ch)) { Require(value == ch.Old && dflt == ch.Now, $"{name}: [{section}] {key}: intended change {ch.Old} -> {ch.Now}, got {value} -> {dflt}"); continue; }
             Require(value == dflt, $"{name}: [{section}] {key} was {value}, the module's default is {dflt}");
         }
         Require(now.Keys.All(k => old.ContainsKey(k) || newSinceTrim.Contains(k)), name + ": a key the old template did not write: " + string.Join(", ", now.Keys.Where(k => !old.ContainsKey(k) && !newSinceTrim.Contains(k))));
