@@ -185,3 +185,5 @@ ab8fa32b3dcce32afc5788aaf95fdeb23f9fc79c9bcda832eda96a02cc820b9c dcsqvcull/dcs_c
 5644f724034108243a144850cb5580801973d30bc5ce5d1757cce8a538f58999 dcsqvcull/DcsQvCullPayload.dll (0.7.4-preview)
 2468ae772abbb809880b68ae70fdfb41967c99ae561d1e8fbc7cb4b894597239 dcsqvcull/dcs_cpu_opt.dll (0.7.4-preview)
 9b82d58590cc5e8fda06070e096ea6186a65310bf7669751aac5e1b0d2ccaf57 dcsqvcull/DcsQvCullPayload.dll (0.7.4-preview)
+f2657c4cec0b8fb2d02845c354ebee40c0b7531ff4167c3882787e85e8e41452 dcsqvcull/dcs_cpu_opt.dll (0.7.4-preview)
+4b03cb4371f016e96f99ba8fa92aae5453b2f76d0dfe4a2618a0195934d0f2ad dcsqvcull/DcsQvCullPayload.dll (0.7.4-preview)
