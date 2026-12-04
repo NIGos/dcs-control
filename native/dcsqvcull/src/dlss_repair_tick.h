@@ -109,13 +109,13 @@ inline void LogRepairSummary(const char* why) {
   namespace P = life::drep::part;
   if (!g_partsEver.load()) return;
   enum { kApplied, kSkipped, kInjected, kMatched, kUnmatched, kInPlace, kCopy, kToned, kMissed, kAtt, kUnk, kWorld, kFreed, kFaults,
-         kLightInj, kPmDraws, kPmDepth, kGmDraws, kN };
+         kLightInj, kPmDraws, kPmDepth, kGmDraws, kGateStock, kGateFading, kN };
   const uint64_t now[kN] = {dr::g_applied.load(), dr::g_skipped.load(), dr::g_injected.load(), dr::g_lmMatched.load(),
                             dr::g_lmUnmatched.load(), dr::g_inPlaceAll.load(), dr::g_copyAll.load(), dr::g_toned.load(),
                             dr::g_toneMissed.load(), ::dmask::g_pmClass[::dmask::kFxAttached].load(),
                             ::dmask::g_pmClass[::dmask::kFxUnknown].load(), ::dmask::g_pmClass[::dmask::kFxWorld].load(),
                             dr::g_idleFreed.load(), dr::g_faultN.load(), dr::g_injLights.load(), ::dmask::g_pmDraws.load(),
-                            ::dmask::g_pmDepthDraws.load(), ::dmask::g_gmDraws.load()};
+                            ::dmask::g_pmDepthDraws.load(), ::dmask::g_gmDraws.load(), dr::g_gateStock.load(), dr::g_gateFading.load()};
   static uint64_t last[kN] = {};
   unsigned long long d[kN];
   for (int i = 0; i < kN; ++i) d[i] = static_cast<unsigned long long>(now[i] - last[i]), last[i] = now[i];
@@ -127,12 +127,13 @@ inline void LogRepairSummary(const char* why) {
   if (dr::g_injDead.load()) strncat_s(faults, "; injection off: ", _TRUNCATE), strncat_s(faults, dr::g_injWhy.load(), _TRUNCATE);
   Log("dlss repair: summary (%s): %s %s, %s %s, %s %s, %s %s; applied=%llu skipped=%llu injected=%llu masks=%llu/%llu "
       "inplace=%llu copy=%llu toned=%llu tonemissed=%llu attached=%llu unknown=%llu world=%llu freed=%llu lightinj=%llu "
-      "vapourdraws=%llu vapourdepth=%llu glassdraws=%llu faults=%llu%s",
+      "vapourdraws=%llu vapourdepth=%llu glassdraws=%llu lowlightstock=%llu lowlightfade=%llu level=%.5f faults=%llu%s",
       why, P::Name(P::kEdgeTrails), SummaryState(parts, P::kEdgeTrails, w.edge), P::Name(P::kLightMotion),
       SummaryState(parts, P::kLightMotion, w.lights), P::Name(P::kWingVapour), SummaryState(parts, P::kWingVapour, w.vapour),
       P::Name(P::kCockpitGlass), SummaryState(parts, P::kCockpitGlass, w.glass), d[kApplied], d[kSkipped], d[kInjected],
       d[kMatched], d[kUnmatched], d[kInPlace], d[kCopy], d[kToned], d[kMissed], d[kAtt], d[kUnk], d[kWorld], d[kFreed],
-      d[kLightInj], d[kPmDraws], d[kPmDepth], d[kGmDraws], d[kFaults], faults);
+      d[kLightInj], d[kPmDraws], d[kPmDepth], d[kGmDraws], d[kGateStock], d[kGateFading],
+      static_cast<double>(dr::g_gateLevel.load()), d[kFaults], faults);
 }
 // [DLSS] Instrument: the repair's and the injection's counters and cost, one line each every 30 s (worker).
 inline void LogRepairCounters(bool instrument) {
@@ -160,10 +161,37 @@ inline void LogRepairCounters(bool instrument) {
 inline void LogPartsRunning(int parts, const RepairConfig& rc) {
   namespace P = life::drep::part;
   auto on = [parts](int bit) { return (parts & bit) ? "on" : "off"; };
-  Log("dlss repair: parts running: %s %s, %s %s, %s %s, %s %s (mode %d, frames %d, strength %d%%, depth ratio %d%%)",
+  Log("dlss repair: parts running: %s %s, %s %s, %s %s, %s %s (mode %d, frames %d, strength %d%%, depth ratio %d%%, %s)",
       P::Name(P::kEdgeTrails), on(P::kEdgeTrails), P::Name(P::kLightMotion), on(P::kLightMotion), P::Name(P::kWingVapour),
       on(P::kWingVapour), P::Name(P::kCockpitGlass), on(P::kCockpitGlass), rc[::dkeys::kEdgeRepair],
-      rc[::dkeys::kEdgeRepairFrames], rc[::dkeys::kEdgeRepairStrength], rc[::dkeys::kEdgeRepairDepthRatio]);
+      rc[::dkeys::kEdgeRepairFrames], rc[::dkeys::kEdgeRepairStrength], rc[::dkeys::kEdgeRepairDepthRatio],
+      rc.On(::dkeys::kEdgeRepairLowLight) ? "low light only" : "always");
+}
+// The low-light gate's lines ([DLSS] EdgeRepairLowLight, dlss_repair.h gate): one when it opens or closes (with the scene
+// level), and the level every 10 s while the repair runs (also without the gate: the level is what a threshold is set from).
+inline void LogLowLightGate(bool repairNow, const RepairConfig& rc) {
+  namespace dr = life::drep;
+  static int lastOpen = -1;
+  static int64_t lastLine = 0;
+  if (!repairNow) return;  // the repair off: no line (the off path stays silent, as 0.7.3)
+  const int open = dr::g_gateOpen.load(std::memory_order_relaxed);
+  const double level = static_cast<double>(dr::g_gateLevel.load(std::memory_order_relaxed));
+  const double on = rc[::dkeys::kEdgeRepairLowLightLevel] * dr::gate::kLevelUnit;
+  if (open != lastOpen && open >= 0)
+    Log("dlss repair: low light gate %s: scene level %.5f (opens below %.5f, closes above %.5f)",
+        open ? "open (the repair fades in)" : "closed (the repair fades out, then DLSS's output is left as it is)", level, on,
+        on * dr::gate::kOffRatio);
+  lastOpen = open;
+  LARGE_INTEGER q, f;
+  QueryPerformanceCounter(&q);
+  QueryPerformanceFrequency(&f);
+  if (level >= 0.0 && q.QuadPart - lastLine > f.QuadPart * 10) {
+    lastLine = q.QuadPart;
+    Log("dlss repair: scene level %.5f, %s, weight %.2f", level,
+        rc.On(::dkeys::kEdgeRepairLowLight) ? (open == 1 ? "low light gate open" : open == 0 ? "low light gate closed" : "low light gate unknown")
+                                            : "always",
+        static_cast<double>(dr::g_gateW.load(std::memory_order_relaxed)));
+  }
 }
 // Worker tick, the edge repair and the injection (dlss_repair.h): the passes' tunings and states, their masks, the
 // fault latches' lines, the idle release, the parts line, and the CreateFeature / evaluate hooks while either runs.
@@ -242,6 +270,7 @@ inline void TickRepair(const RepairConfig& rc, bool killed, bool instrument) {
       LogPartsRunning(d.parts, rc);
     }
   }
+  LogLowLightGate(repairNow, rc);
   if (repairNow || injNow) {
     LogRepairCounters(instrument);  // every 30 s, [DLSS] Instrument only
     if (g_createState.load() == 0) TryInstallCreate();

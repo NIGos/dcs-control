@@ -216,10 +216,13 @@ public static class ConfigurationWriters
         [DLSS]{DlssFixLines(p)}
         """ : "";
     /// <summary>The DLSS improvements' lines in [DLSS], one per part of <see cref="DlssParts.All"/>, each on its own: its
-    /// key while it runs, its off value (the light motion's 0) while DLSS improvements run without it, else nothing.</summary>
+    /// key while it runs, its off value (the light motion's 0) while DLSS improvements run without it, else nothing; then
+    /// EdgeRepairLowLight=1 while the edge repair runs only in low light (<see cref="VrProfile.UsesDlssEdgeRepairLowLight"/>;
+    /// Always writes nothing: the module's default).</summary>
     private static string DlssFixLines(VrProfile p) => !p.UsesDlssImprovements ? "" : string.Concat(DlssParts.All.Select(part =>
         (part.Get(p) ? part.IniOn : part.IniOff) is { } value
-            ? $"\n; {part.IniComment} ({(part.Live ? "live" : "applies at the next mission load")}).\n{part.IniKey}={value}" : ""));
+            ? $"\n; {part.IniComment} ({(part.Live ? "live" : "applies at the next mission load")}).\n{part.IniKey}={value}" : ""))
+        + (p.UsesDlssEdgeRepairLowLight ? "\n; The trails behind canopy frames and aircraft are fixed only in low light; by day DLSS's own image is kept (live).\nEdgeRepairLowLight=1" : "");
 
     /// <summary>What the per-view presets of this profile are called in the files' comments.</summary>
     private static string DlssPresetsName(VrProfile p) => p.UsesPeripheryDlssPreset ? "Periphery DLSS preset" : "Focus DLSS preset";

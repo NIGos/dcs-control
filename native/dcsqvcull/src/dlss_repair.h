@@ -773,6 +773,40 @@ void main(uint3 t : SV_GroupThreadID) {
 }
 )";
 
+// The scene meter ([DLSS] EdgeRepairLowLight, fix/day-gate 2026-12-04): one sample of DCS's colour (DLSS's Color input,
+// scene-referred, before exposure) at the centre of each 8x8 render tile, its luminance's log2 clamped to
+// [METER_LO, METER_HI] and summed as fixed point ((log2 - METER_LO) * METER_FIX) with the count (u0: [0] sum, [1]
+// samples; cleared before the pass). The CPU reads it back two evaluations later (no wait) and makes the scene level the
+// gate below compares (MeterLevel). A NaN / Inf / negative sample is skipped. One thread per tile, one atomic per group.
+#define DREP_METER_LO -16
+#define DREP_METER_HI 8
+#define DREP_METER_FIX 64
+inline const char kMeterShader[] = DREP_CBUF "#define METER_LO " DREP_STR(DREP_METER_LO) ".0\n#define METER_HI " DREP_STR(
+    DREP_METER_HI) ".0\n#define METER_FIX " DREP_STR(DREP_METER_FIX) ".0\n" R"(
+Texture2D<float4> gColor : register(t0);
+RWBuffer<uint> gMeter : register(u0);
+groupshared uint gsS, gsN;
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+  if (gi == 0) gsS = 0, gsN = 0;
+  GroupMemoryBarrierWithGroupSync();
+  const int2 t = int2(id.xy) * 8 + 4;
+  if (all(t < gSize)) {
+    const float l = dot(gColor.Load(int3(gColorBase + t, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+    if (l == l && l >= 0.0 && l < 1e30) {
+      const float v = clamp(log2(max(l, 1e-30)), METER_LO, METER_HI);
+      InterlockedAdd(gsS, (uint)((v - METER_LO) * METER_FIX + 0.5));
+      InterlockedAdd(gsN, 1u);
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (gi == 0 && gsN) {
+    InterlockedAdd(gMeter[0], gsS);
+    InterlockedAdd(gMeter[1], gsN);
+  }
+}
+)";
+
 // Injection (before DLSS, [DLSS] EdgeRepairInject, 0 = off): emitters that write no motion and no depth of their own
 // (formation, navigation and strobe lights, afterburner flames), DCS's alpha effects and the cockpit glass's edges take
 // the motion of the object they sit on. Which texels are emitters:
@@ -935,6 +969,75 @@ struct Params {
 };
 static_assert(sizeof(Params) == 112, "drep::Params layout");
 
+// The low-light gate ([DLSS] EdgeRepairLowLight=1, fix/day-gate 2026-12-04). By day DLSS's own history is right where an
+// object uncovers the world (bright, distinct colours: its colour check drops the stale history), and the repair's
+// replacement (one frame at render resolution) is the worse image: the pilot saw a slight trail behind an aircraft
+// taking off in daylight. The trail the repair exists for comes at dusk and at night. So with the gate the repair after
+// DLSS (age pass, tone pass, blend, light clamp) runs only while the scene is dark:
+//  - the level: the log-average luminance of DCS's colour over every view (the meter pass, one sample per 8x8 render
+//    tile; the views' means weighted by their samples, readings older than kMeterStaleSec dropped). Scene-referred,
+//    before DCS's exposure: day ~0.07-0.2, dusk ~0.002, night ~0.0004 (A1_EXPOSURE.md);
+//  - open (repair) below EdgeRepairLowLightLevel / 100000 (default 0.01), closed above kOffRatio times that (0.02): the
+//    band between keeps the state, so a scene near the threshold does not flicker between the two;
+//  - a fade of kFadeSec between the states: the weight multiplies the repair's strength and divides the light clamp's
+//    ratio (a weaker clamp), so the change is never a step. The first reading of a mission sets the state at once;
+//  - weight 0 (closed): nothing of the repair runs and DLSS's output is left exactly as DLSS made it (the meter alone
+//    runs, a few microseconds); the ages start over when it opens again.
+// The injection before DLSS (lights, vapour, glass) is not gated. EdgeRepairLowLight=0 (the module's default): the
+// repair always runs, as before; the meter runs to log the level.
+namespace gate {
+constexpr double kFadeSec = 2.0;
+constexpr double kOffRatio = 2.0;
+constexpr double kLevelUnit = 1e-5;  // EdgeRepairLowLightLevel's unit
+constexpr double kMeterStaleSec = 1.0;
+// The weight's state: w -1 until the first reading (then 0 or 1 at once), open = the target of the fade.
+struct State {
+  double w = -1.0;
+  bool open = false;
+};
+// One step of the gate: the level (scene log-average luminance), the open threshold, the seconds since the last step.
+inline State Step(State s, double level, double on, double dtSec) {
+  if (level < on) s.open = true;
+  else if (level > on * kOffRatio) s.open = false;
+  else if (s.w < 0.0) s.open = level < on * 1.41421356;  // the first reading inside the band: its nearer side
+  const double target = s.open ? 1.0 : 0.0;
+  if (s.w < 0.0) {
+    s.w = target;
+  } else {
+    const double step = dtSec > 0.0 ? dtSec / kFadeSec : 0.0;
+    s.w = s.w < target ? (std::min)(target, s.w + step) : (std::max)(target, s.w - step);
+  }
+  return s;
+}
+// The meter's fixed-point sum and count as a mean log2 luminance (false without samples).
+inline bool MeterMean(uint32_t sum, uint32_t n, double* meanLog2) {
+  if (!n) return false;
+  *meanLog2 = static_cast<double>(sum) / static_cast<double>(n) / DREP_METER_FIX + DREP_METER_LO;
+  return true;
+}
+// The views' readings into one scene level (2^ weighted mean log2), false when none is recent.
+struct Reading {
+  double meanLog2 = 0.0;
+  uint32_t n = 0;
+  int64_t qpc = 0;
+};
+inline bool SceneLevel(const Reading* r, int count, int64_t now, int64_t freq, double* level) {
+  double s = 0.0, w = 0.0;
+  for (int i = 0; i < count; ++i)
+    if (r[i].n && r[i].qpc && static_cast<double>(now - r[i].qpc) <= kMeterStaleSec * static_cast<double>(freq))
+      s += r[i].meanLog2 * r[i].n, w += r[i].n;
+  if (w <= 0.0) return false;
+  *level = std::exp2(s / w);
+  return true;
+}
+// The repair's strength and the light clamp's ratio under weight w (w 1: as they are, bit for bit).
+inline void Apply(double w, float* strength, float* lightRatio) {
+  if (w >= 1.0) return;
+  *strength = static_cast<float>(*strength * w);
+  if (*lightRatio > 0.f) *lightRatio = w > 1e-3 ? static_cast<float>(*lightRatio / w) : 1e30f;
+}
+}  // namespace gate
+
 template <class T>
 inline void Rel(T*& p) {
   if (p) p->Release(), p = nullptr;
@@ -1015,6 +1118,12 @@ struct ViewState {
   ID3D11ComputeShader* argsCs = nullptr;
   uint32_t listN = 0;
   uint32_t loggedGen = 0;  // the mission generation its 'first view' line was logged in (0: not yet)
+  // The scene meter (kMeterShader): its sum and count (2 x R32_UINT) and three staging copies read back two
+  // evaluations later without waiting (meterN: evaluations metered since the buffers were made).
+  ID3D11Buffer* meter = nullptr;
+  ID3D11UnorderedAccessView* meterUav = nullptr;
+  ID3D11Buffer* meterStage[3] = {};
+  uint64_t meterN = 0;
 };
 
 // Config (worker), counters (any thread). g_on: the repair pass (After, [DLSS] EdgeRepair) runs; g_injOn: the injection
@@ -1102,7 +1211,18 @@ inline std::vector<uint8_t> g_listArgsBlob;
 // The tone pass and the toned blend, each over the copy and in place (optional: without them the repair
 // leaves DLSS 5's output alone).
 inline std::vector<uint8_t> g_toneBlob, g_toneInBlob, g_blendToneBlob, g_blendToneInBlob;
+inline std::vector<uint8_t> g_meterBlob;  // the scene meter (optional: without it the gate stays open)
 inline std::atomic<bool> g_blobs{false};
+// The low-light gate (render thread: g_gate, g_gateRd, g_gateQpc, g_gateGen; the worker reads the atomics for its lines).
+inline gate::State g_gate;
+inline gate::Reading g_gateRd[8];  // by view slot (g_v)
+inline int64_t g_gateQpc = 0;
+inline uint32_t g_gateGen = 0;
+inline std::atomic<float> g_gateLevel{-1.f};   // the last scene level (-1: none yet)
+inline std::atomic<float> g_gateW{-1.f};       // the last weight (-1: unknown)
+inline std::atomic<int> g_gateOpen{-1};        // the last state (-1: unknown, 0 closed, 1 open)
+inline std::atomic<uint64_t> g_gateStock{0};   // evaluations the gate left as DLSS made them
+inline std::atomic<uint64_t> g_gateFading{0};  // evaluations repaired at a weight below 1
 // Diagnostics: totals for the always-on summary (the Instrument line's in-place / copy counts are
 // reset by its 30 s line), DLSS 5 evaluations toned / left out, the mission generation ('first view' again after a
 // mission change) and the summary request (dlssv::life::NoteMissionEvent).
@@ -1205,6 +1325,7 @@ inline ID3D11ComputeShader* g_blendCs = nullptr;
 inline ID3D11ComputeShader* g_blendInCs = nullptr;  // null: no in-place blend on this device (the copy path)
 inline int g_typedLoad = -1;  // the device's TypedUAVLoadAdditionalFormats (-1: not asked yet)
 inline ID3D11ComputeShader* g_injCs = nullptr;
+inline ID3D11ComputeShader* g_meterCs = nullptr;  // the scene meter (null: the gate stays open)
 inline ID3D11ComputeShader *g_toneCs = nullptr, *g_toneInCs = nullptr, *g_blendToneCs = nullptr, *g_blendToneInCs = nullptr;
 inline ID3D11Buffer* g_cb = nullptr;
 inline ViewState g_v[8];  // the DLSS features (by handle; four with Quad Views, two in stereo)
@@ -1346,6 +1467,8 @@ inline bool Compile() {
   one(kToneShader, sizeof(kToneShader) - 1, "dlss_repair_tone_inplace", g_toneInBlob, "cs_5_0", inPlace, true);
   one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_tone", g_blendToneBlob, "cs_5_0", tone, true);
   one(kBlendShader, sizeof(kBlendShader) - 1, "dlss_repair_blend_tone_inplace", g_blendToneInBlob, "cs_5_0", toneIn, true);
+  // The scene meter of the low-light gate: optional (without it the gate stays open: the repair runs as before).
+  one(kMeterShader, sizeof(kMeterShader) - 1, "dlss_repair_meter", g_meterBlob, "cs_5_0", nullptr, true);
   if (g_toneBlob.empty() || g_blendToneBlob.empty())
     Log("dlss repair: the DLSS 5 colour transfer shaders did not compile (%s): with DLSS 5 the repair leaves its output alone",
         g_optWhy);
@@ -1406,7 +1529,7 @@ inline bool EnsureBase(ID3D11Device* dev) {
   if (g_dev == dev && g_ageCs && g_blendCs && g_listCs && g_listToneCs && g_injCs && g_cb) return true;
   if (!g_blobs.load()) return false;
   Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb), Rel(g_listCs), Rel(g_listToneCs);
-  Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs);
+  Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs), Rel(g_meterCs);
   g_dev = dev;
   g_typedLoad = -1;
   for (ViewState& v : g_v) v.inPlace = -1;  // decided again on this device
@@ -1427,6 +1550,7 @@ inline bool EnsureBase(ID3D11Device* dev) {
     if (!b.empty() && FAILED(dev->CreateComputeShader(b.data(), b.size(), nullptr, cs))) *cs = nullptr;
   };
   opt(g_toneBlob, &g_toneCs), opt(g_toneInBlob, &g_toneInCs), opt(g_blendToneBlob, &g_blendToneCs), opt(g_blendToneInBlob, &g_blendToneInCs);
+  opt(g_meterBlob, &g_meterCs);
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = sizeof(Params);
   bd.Usage = D3D11_USAGE_DYNAMIC;
@@ -1455,6 +1579,9 @@ inline void FreeView(ViewState& v) {
   Rel(v.oldSrv), Rel(v.old);
   Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
   v.toneN = 0;
+  Rel(v.meterUav), Rel(v.meter);
+  for (ID3D11Buffer*& b : v.meterStage) Rel(b);
+  v.meterN = 0;
   FreeList(v);
   FreeCache(v.color), FreeCache(v.mv), FreeCache(v.depth), FreeCache(v.out);
   v.injW = v.injH = v.oldW = v.oldH = 0;
@@ -1475,7 +1602,7 @@ inline void ReleaseAll() {
     v.lastUse = 0;
   }
   Rel(g_ageCs), Rel(g_blendCs), Rel(g_blendInCs), Rel(g_injCs), Rel(g_cb), Rel(g_listCs), Rel(g_listToneCs);
-  Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs);
+  Rel(g_toneCs), Rel(g_toneInCs), Rel(g_blendToneCs), Rel(g_blendToneInCs), Rel(g_meterCs);
   FreeTiming();
   g_dev = nullptr;
   g_typedLoad = -1;
@@ -1495,6 +1622,9 @@ inline void ReleaseUnused(bool repairOn, bool injOn) {
       Rel(v.oldSrv), Rel(v.old);
       Rel(v.toneUav), Rel(v.toneSrv), Rel(v.tone);
       v.toneN = 0;
+      Rel(v.meterUav), Rel(v.meter);
+      for (ID3D11Buffer*& b : v.meterStage) Rel(b);
+      v.meterN = 0;
       FreeList(v);
       FreeCache(v.out);
       v.w = v.h = v.oldW = v.oldH = 0;
@@ -2234,11 +2364,69 @@ inline void LogFirstView(const AfterPlan& pl, const void* h, const Params& prm, 
       pl.dlss5 ? (pl.tone ? "on (toned)" : "on (left alone)") : "off");
 }
 
+// The scene meter's buffers of a view (the low-light gate): made on first need, kept with the view.
+inline bool EnsureMeter(ID3D11Device* dev, ViewState& v) {
+  if (v.meter && v.meterUav && v.meterStage[0] && v.meterStage[1] && v.meterStage[2]) return true;
+  Rel(v.meterUav), Rel(v.meter);
+  for (ID3D11Buffer*& b : v.meterStage) Rel(b);
+  v.meterN = 0;
+  D3D11_BUFFER_DESC bd{};
+  bd.ByteWidth = 8, bd.Usage = D3D11_USAGE_DEFAULT, bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+  D3D11_UNORDERED_ACCESS_VIEW_DESC bu{};
+  bu.Format = DXGI_FORMAT_R32_UINT, bu.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, bu.Buffer.NumElements = 2;
+  if (FAILED(dev->CreateBuffer(&bd, nullptr, &v.meter)) || FAILED(dev->CreateUnorderedAccessView(v.meter, &bu, &v.meterUav)))
+    return false;
+  D3D11_BUFFER_DESC sd{};
+  sd.ByteWidth = 8, sd.Usage = D3D11_USAGE_STAGING, sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  for (ID3D11Buffer*& b : v.meterStage)
+    if (FAILED(dev->CreateBuffer(&sd, nullptr, &b))) return false;
+  return true;
+}
+// The view's meter reading from two evaluations ago (no wait: a copy still in flight is skipped), into g_gateRd.
+inline void ReadMeter(ID3D11DeviceContext* c, ViewState& v, int vi, int64_t now) {
+  if (!v.meter || v.meterN < 2) return;
+  ID3D11Buffer* st = v.meterStage[(v.meterN + 1) % 3];  // copied at evaluation meterN - 2
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (FAILED(c->Map(st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)) || !m.pData) return;
+  const uint32_t* u = static_cast<const uint32_t*>(m.pData);
+  const uint32_t sum = u[0], n = u[1];
+  c->Unmap(st, 0);
+  double mean = 0.0;
+  if (gate::MeterMean(sum, n, &mean)) g_gateRd[vi] = gate::Reading{mean, n, now};
+}
+// The gate's weight for this evaluation (render thread): the readings into the scene level, one step of the gate. -1
+// while no level is known (the repair then runs at full weight, as without the gate).
+inline double GateWeight(const Tuning& tu, int64_t now, int64_t freq) {
+  const uint32_t gen = g_missionGen.load(std::memory_order_relaxed);
+  if (gen != g_gateGen) {  // a new mission: its first reading sets the state at once
+    g_gateGen = gen;
+    g_gate = gate::State{};
+    for (gate::Reading& r : g_gateRd) r = gate::Reading{};
+    g_gateQpc = 0;
+  }
+  double level = 0.0;
+  if (!gate::SceneLevel(g_gateRd, 8, now, freq, &level)) return g_gate.w;
+  g_gateLevel.store(static_cast<float>(level), std::memory_order_relaxed);
+  if (!tu[::dkeys::kEdgeRepairLowLight]) {  // always: the level is logged, the gate's state follows it for the log
+    g_gate = gate::State{};
+    g_gateW.store(-1.f, std::memory_order_relaxed);
+    g_gateOpen.store(-1, std::memory_order_relaxed);
+    return -1.0;
+  }
+  const double dt = g_gateQpc ? static_cast<double>(now - g_gateQpc) / static_cast<double>(freq) : 0.0;
+  g_gateQpc = now;
+  g_gate = gate::Step(g_gate, level, tu[::dkeys::kEdgeRepairLowLightLevel] * gate::kLevelUnit, (std::min)(dt, 0.25));
+  g_gateW.store(static_cast<float>(g_gate.w), std::memory_order_relaxed);
+  g_gateOpen.store(g_gate.open ? 1 : 0, std::memory_order_relaxed);
+  return g_gate.w;
+}
+
 // After, step 3 (dispatch), with the constant buffer mapped: the age pass, then (with history) the output copy, the
 // tone pass and the blend. DCS's compute state is saved before and put back after (g_held while ours is bound).
 // light: the view's emitter mask (null: none found; the age pass then reads 0, no emitter).
+// repair false (the low-light gate closed): the scene meter alone, DLSS's output untouched.
 inline void DispatchAfter(ID3D11DeviceContext* c, ID3D11Device* dev, const AfterPlan& pl, ID3D11ShaderResourceView* light,
-                          bool histOk, bool everyTile) {
+                          bool histOk, bool everyTile, bool repair = true, bool meter = false) {
   ViewState& v = *pl.v;
   const EvalInputs& in = pl.in;
   const bool inPlace = pl.inPlace, tone = pl.tone;
@@ -2251,59 +2439,73 @@ inline void DispatchAfter(ID3D11DeviceContext* c, ID3D11Device* dev, const After
   ID3D11UnorderedAccessView* noUav[4] = {};
   const int cur = v.cur ^ 1, prv = v.cur;
   c->CSSetConstantBuffers(0, 1, &g_cb);
-  // Pass 1: this frame's depth into dz[cur] (dz[prv] holds the previous frame's), the ages, the count of uncovered
-  // texels (u1, from 0; t5: the previous frame's, a cut there: no history) and the tiles. Without history (the first
-  // frame, a gap, a reset) only the depth counts: the ages and the count are not read next frame (ageValid false).
-  {
+  if (meter) {  // the scene meter (the low-light gate): its sum and count, copied for the read two evaluations later
     const UINT zero[4] = {};
-    c->ClearUnorderedAccessViewUint(v.cutUav[cur], zero);
-    ID3D11ShaderResourceView* s1[7] = {in.depthSrv, v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv], in.colorSrv};
-    ID3D11UnorderedAccessView* u1[4] = {v.ageUav[cur], v.cutUav[cur], v.dzUav[cur], v.tilesUav};
-    c->CSSetShader(g_ageCs, nullptr, 0);
-    c->CSSetUnorderedAccessViews(0, 4, u1, nullptr);
-    c->CSSetShaderResources(0, 7, s1);
-    c->Dispatch(TileCount(in.w), TileCount(in.hh), 1);
-    c->CSSetShaderResources(0, 7, none);
-    c->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
-    MarkTiming(c, tm, kSegAge);
+    c->ClearUnorderedAccessViewUint(v.meterUav, zero);
+    c->CSSetShader(g_meterCs, nullptr, 0);
+    c->CSSetUnorderedAccessViews(0, 1, &v.meterUav, nullptr);
+    c->CSSetShaderResources(0, 1, &in.colorSrv);
+    c->Dispatch(TileCount(TileCount(in.w)), TileCount(TileCount(in.hh)), 1);
+    c->CSSetShaderResources(0, 1, none);
+    c->CSSetUnorderedAccessViews(0, 1, noUav, nullptr);
+    c->CopyResource(v.meterStage[v.meterN % 3], v.meter);
+    ++v.meterN;
   }
-  if (histOk && pl.dlss5 && !tone) {
-    g_toneMissed.fetch_add(1, std::memory_order_relaxed);  // DLSS 5 without the transfer: its output left alone
-  } else if (histOk) {
-    // Pass 2: the blend, over DLSS's output in place or over its copy (t5: the count, a cut repairs nothing; t6: the tiles).
-    if (!inPlace) {
-      const D3D11_BOX box = {pl.ox, pl.oy, 0, pl.ox + pl.outW, pl.oy + pl.outH, 1};
-      c->CopySubresourceRegion(v.old, 0, 0, 0, 0, reinterpret_cast<ID3D11Resource*>(pl.outR), 0, &box);
-      MarkTiming(c, tm, kSegCopy);
+  if (repair) {
+    // Pass 1: this frame's depth into dz[cur] (dz[prv] holds the previous frame's), the ages, the count of uncovered
+    // texels (u1, from 0; t5: the previous frame's, a cut there: no history) and the tiles. Without history (the first
+    // frame, a gap, a reset) only the depth counts: the ages and the count are not read next frame (ageValid false).
+    {
+      const UINT zero[4] = {};
+      c->ClearUnorderedAccessViewUint(v.cutUav[cur], zero);
+      ID3D11ShaderResourceView* s1[7] = {in.depthSrv, v.dzSrv[prv], v.ageSrv[prv], in.mvSrv, light, v.cutSrv[prv], in.colorSrv};
+      ID3D11UnorderedAccessView* u1[4] = {v.ageUav[cur], v.cutUav[cur], v.dzUav[cur], v.tilesUav};
+      c->CSSetShader(g_ageCs, nullptr, 0);
+      c->CSSetUnorderedAccessViews(0, 4, u1, nullptr);
+      c->CSSetShaderResources(0, 7, s1);
+      c->Dispatch(TileCount(in.w), TileCount(in.hh), 1);
+      c->CSSetShaderResources(0, 7, none);
+      c->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
+      MarkTiming(c, tm, kSegAge);
     }
-    const TileDispatch td = BuildTileLists(c, v, g_listCs, tone ? g_listToneCs : nullptr, v.tilesSrv, pl.outW, pl.outH, everyTile);
-    if (tone) {
-      // The tone pass (DLSS 5's output against the current frame, per 8x8 output tile of its list), read by the toned
-      // blend (t7).
-      ID3D11ShaderResourceView* st3[4] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], td.counts};
-      ID3D11UnorderedAccessView* ut3[3] = {inPlace ? outUav : nullptr, v.toneUav, td.toneList};
-      c->CSSetShader(inPlace ? g_toneInCs : g_toneCs, nullptr, 0);
-      c->CSSetUnorderedAccessViews(0, 3, ut3, nullptr);
-      c->CSSetShaderResources(0, 4, st3);
-      c->DispatchIndirect(td.args, 12);
-      c->CSSetShaderResources(0, 4, none);
-      c->CSSetUnorderedAccessViews(0, 3, noUav, nullptr);
+    if (histOk && pl.dlss5 && !tone) {
+      g_toneMissed.fetch_add(1, std::memory_order_relaxed);  // DLSS 5 without the transfer: its output left alone
+    } else if (histOk) {
+      // Pass 2: the blend, over DLSS's output in place or over its copy (t5: the count, a cut repairs nothing; t6: the tiles).
+      if (!inPlace) {
+        const D3D11_BOX box = {pl.ox, pl.oy, 0, pl.ox + pl.outW, pl.oy + pl.outH, 1};
+        c->CopySubresourceRegion(v.old, 0, 0, 0, 0, reinterpret_cast<ID3D11Resource*>(pl.outR), 0, &box);
+        MarkTiming(c, tm, kSegCopy);
+      }
+      const TileDispatch td = BuildTileLists(c, v, g_listCs, tone ? g_listToneCs : nullptr, v.tilesSrv, pl.outW, pl.outH, everyTile);
+      if (tone) {
+        // The tone pass (DLSS 5's output against the current frame, per 8x8 output tile of its list), read by the toned
+        // blend (t7).
+        ID3D11ShaderResourceView* st3[4] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], td.counts};
+        ID3D11UnorderedAccessView* ut3[3] = {inPlace ? outUav : nullptr, v.toneUav, td.toneList};
+        c->CSSetShader(inPlace ? g_toneInCs : g_toneCs, nullptr, 0);
+        c->CSSetUnorderedAccessViews(0, 3, ut3, nullptr);
+        c->CSSetShaderResources(0, 4, st3);
+        c->DispatchIndirect(td.args, 12);
+        c->CSSetShaderResources(0, 4, none);
+        c->CSSetUnorderedAccessViews(0, 3, noUav, nullptr);
+      }
+      ID3D11ShaderResourceView* s2[9] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur],
+                                         v.tilesSrv, tone ? v.toneSrv : nullptr, td.counts};
+      ID3D11UnorderedAccessView* ub[2] = {outUav, td.blendList};
+      c->CSSetShader(tone ? (inPlace ? g_blendToneInCs : g_blendToneCs) : (inPlace ? g_blendInCs : g_blendCs), nullptr, 0);
+      c->CSSetUnorderedAccessViews(0, 2, ub, nullptr);
+      c->CSSetShaderResources(0, 9, s2);
+      c->DispatchIndirect(td.args, 0);
+      c->CSSetShaderResources(0, 9, none);
+      c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
+      MarkTiming(c, tm, kSegBlend);
+      g_applied.fetch_add(1, std::memory_order_relaxed);
+      (inPlace ? g_inPlaceN : g_copyN).fetch_add(1, std::memory_order_relaxed);
+      (inPlace ? g_inPlaceAll : g_copyAll).fetch_add(1, std::memory_order_relaxed);
+      if (tone) g_toned.fetch_add(1, std::memory_order_relaxed);
     }
-    ID3D11ShaderResourceView* s2[9] = {inPlace ? nullptr : v.oldSrv, in.colorSrv, v.ageSrv[cur], v.dzSrv[cur], light, v.cutSrv[cur],
-                                       v.tilesSrv, tone ? v.toneSrv : nullptr, td.counts};
-    ID3D11UnorderedAccessView* ub[2] = {outUav, td.blendList};
-    c->CSSetShader(tone ? (inPlace ? g_blendToneInCs : g_blendToneCs) : (inPlace ? g_blendInCs : g_blendCs), nullptr, 0);
-    c->CSSetUnorderedAccessViews(0, 2, ub, nullptr);
-    c->CSSetShaderResources(0, 9, s2);
-    c->DispatchIndirect(td.args, 0);
-    c->CSSetShaderResources(0, 9, none);
-    c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
-    MarkTiming(c, tm, kSegBlend);
-    g_applied.fetch_add(1, std::memory_order_relaxed);
-    (inPlace ? g_inPlaceN : g_copyN).fetch_add(1, std::memory_order_relaxed);
-    (inPlace ? g_inPlaceAll : g_copyAll).fetch_add(1, std::memory_order_relaxed);
-    if (tone) g_toned.fetch_add(1, std::memory_order_relaxed);
-  }
+  }  // repair
   EndTiming(c, tm);
   Restore(c, st);
   g_held.saved = false, g_held.st = CsState{};
@@ -2344,16 +2546,33 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
                                                 ::dmask::g_emOn.load(std::memory_order_relaxed));
     if (maskExpected)
       FindViewMasks(static_cast<const void*>(pl.in.colorR), pl.in.bx, pl.in.by, pl.in.w, pl.in.hh, &light, nullptr, nullptr);
-    const Params prm = AfterParams(pl, tu, jx, jy, sx, sy, maskExpected);
+    Params prm = AfterParams(pl, tu, jx, jy, sx, sy, maskExpected);
     LogFirstView(pl, h, prm, jx, jy, sx, sy);
+    // The low-light gate ([DLSS] EdgeRepairLowLight): this view's meter reading, the scene level, the weight. Closed
+    // (0): only the meter runs and DLSS's output stays as DLSS made it.
+    // Without the meter (its shader or buffers not made) the gate cannot see the scene: the repair runs as without it.
+    // With it, until the first reading (two evaluations) the gate counts as closed: a day mission is stock from its
+    // first frame.
+    const bool meter = g_meterCs && EnsureMeter(g_held.dev, v);
+    if (meter) ReadMeter(c, v, pl.vi, now.QuadPart);
+    double gw = GateWeight(tu, now.QuadPart, f.QuadPart);
+    if (tu[::dkeys::kEdgeRepairLowLight] && meter && gw < 0.0) gw = 0.0;
+    const bool repair = !(gw >= 0.0 && gw <= 0.0);
+    if (gw >= 0.0) gate::Apply(gw, &prm.strength, &prm.lightRatio);
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(c->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
       memcpy(m.pData, &prm, sizeof(prm));
       c->Unmap(g_cb, 0);
-      DispatchAfter(c, g_held.dev, pl, light, histOk, EveryTile(prm));
-      v.cur ^= 1;            // dz[cur] is this frame's depth (the ages in age[cur] only when the blend ran: ageValid)
-      v.ageValid = histOk;   // a gap or a reset: the ages start over as old (255) next frame
-      v.havePrev = true;
+      DispatchAfter(c, g_held.dev, pl, light, histOk, EveryTile(prm), repair, meter);
+      if (repair) {
+        v.cur ^= 1;            // dz[cur] is this frame's depth (the ages in age[cur] only when the blend ran: ageValid)
+        v.ageValid = histOk;   // a gap or a reset: the ages start over as old (255) next frame
+        v.havePrev = true;
+        if (gw >= 0.0 && gw < 1.0) g_gateFading.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        v.ageValid = false, v.havePrev = false;  // the ages start over when the gate opens again
+        g_gateStock.fetch_add(1, std::memory_order_relaxed);
+      }
       v.lastQpc = now.QuadPart;
     }
   }

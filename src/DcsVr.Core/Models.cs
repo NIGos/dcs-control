@@ -23,6 +23,8 @@ public enum PassThroughPreference { Steady, Balanced, PreferRefresh }
 /// The app offers Off, E, F and M (M: fewer trails, heavier: R122, E 0.138 ms against M 0.261 ms per view); K (offered
 /// until 0.7) stays so a saved one parses, and a profile that has it loads as E (JsonData).</summary>
 public enum PeripheryDlssPreset { Off, E, F, K, M }
+/// <summary>When DLSS improvements' edge repair runs (<see cref="VrProfile.DlssEdgeRepairLight"/>).</summary>
+public enum DlssRepairLight { LowLight, Always }
 public enum FpsLimitMode { Preserve, RuntimeHeadroom, MatchRefresh, Custom }
 public enum IssueSeverity { Info, Warning, Error }
 /// <summary>Depth boost's curve from the distance looked at to the eye-distance scale (docs/FIXATION_DEPTH.md, "Modes").
@@ -427,6 +429,16 @@ public sealed record VrProfile
     [WrittenWhenChanged] public bool DlssEdgeRepairGlass { get; init; } = true;
     /// <summary>It runs: DLSS improvements run and the part is on.</summary>
     [JsonIgnore] public bool UsesDlssEdgeRepairGlass => DlssEdgeRepairGlass && UsesDlssImprovements;
+    /// <summary>When "Canopy frame and aircraft trails" runs (after 0.7.4, fix/day-gate 2026-12-04): LowLight (the default)
+    /// only while the scene is dark (the engine module's [DLSS] EdgeRepairLowLight=1: its log-average luminance below
+    /// 0.01, back off above 0.02, a 2 s fade; by day DLSS's output is left as DLSS made it), or Always (the module's
+    /// default, as in 0.7.4). By day DLSS needs no help where an aircraft uncovers the world, and the repair's one-frame
+    /// replacement left a slight trail behind an aircraft taking off (pilot, 2026-12-04); the trail it exists for comes at
+    /// dusk and at night. Live. Written only when changed (not part of the DLSS block): a profile at LowLight opens in
+    /// 0.7.0-0.7.4, one with Always does not.</summary>
+    [WrittenWhenChanged] public DlssRepairLight DlssEdgeRepairLight { get; init; }
+    /// <summary>The edge repair runs only in low light: it runs and the choice is LowLight.</summary>
+    [JsonIgnore] public bool UsesDlssEdgeRepairLowLight => UsesDlssEdgeRepair && DlssEdgeRepairLight == DlssRepairLight.LowLight;
     /// <summary>A part of DLSS improvements runs (the [DLSS] section is written for it).</summary>
     [JsonIgnore] public bool UsesAnyDlssImprovement => UsesDlssImprovements && DlssParts.All.Any(part => part.Get(this));
     public static IReadOnlyList<int> NeuralAreas { get; } = [100, 90, 80, 70, 50];

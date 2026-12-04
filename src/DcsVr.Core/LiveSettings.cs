@@ -338,7 +338,7 @@ public static class LiveSettings
         // [AudioTest] (the listening test, DcsVr.Cli audio-test): a live write that ends a test left on is live too.
         "Audio.*", "Hotkeys.AudioToggle", "AudioTest.*",
     });
-    private static HashSet<string> WithDlssParts(HashSet<string> keys) { keys.UnionWith(DlssParts.All.Select(part => "DLSS." + part.IniKey)); return keys; }
+    private static HashSet<string> WithDlssParts(HashSet<string> keys) { keys.UnionWith(DlssParts.All.Select(part => "DLSS." + part.IniKey)); keys.Add("DLSS.EdgeRepairLowLight"); return keys; }
     private static bool IsAudioKey(string key) => key.StartsWith("Audio.", StringComparison.OrdinalIgnoreCase) || key.StartsWith("AudioTest.", StringComparison.OrdinalIgnoreCase)
         || key.Equals("Hotkeys.AudioToggle", StringComparison.OrdinalIgnoreCase);
     // PupilShift.ini keys the layer re-reads (pupil_shift_layer.cpp:241-320). Not OpenXrEyeGaze, QuadViewsFixedFocus or [DlssPreset] (instance creation).
