@@ -735,6 +735,17 @@ void ReleaseVerify() {
 struct VPre {
   ID3D11UnorderedAccessView* u[4] = {};  // DCS's (AddRef)
 };
+// What a hooked dispatch has rebound at this moment, for DispatchSeh's fault restore (REVIEW_R1 #12). Only our arm
+// (RunLive: the arguments kernel, b13, u4) and the check (VerifyEnd: the scratch u0..u3) rebind DCS's state, and both
+// already hold DCS's bindings they put back (AddRef'd): those are noted while rebound, so a dispatch without a fault
+// reads and releases nothing more (REVIEW_R2 #9). Lives in DispatchSeh's frame.
+struct FaultNote {
+  ID3D11Buffer* cb = nullptr;               // RunLive: DCS's b13 ...
+  ID3D11UnorderedAccessView* u4 = nullptr;  // ... and u4, while the arguments kernel is bound
+  bool arm = false;
+  ID3D11UnorderedAccessView* vu[4] = {};  // VerifyEnd: DCS's u0..u3, while the scratch copies are bound
+  bool check = false;
+};
 bool VerifyBegin(Ctx* c, ID3D11Device* d, VPre& p) {
   const int sec = g_verifySec.load(std::memory_order_relaxed);
   if (!sec || g_v.phase != 0 || !d) return false;
@@ -769,7 +780,8 @@ bool VerifyBegin(Ctx* c, ID3D11Device* d, VPre& p) {
 }
 // After DCS's dispatch (its object bound again): our arm's outputs copied, stock re-run on the pre-dispatch copies,
 // the small read-backs queued.
-void VerifyEnd(Ctx* c, ID3D11Device* d, UINT x, UINT y, UINT z, sfast::DispFn next, VPre& p, bool on) {
+void VerifyEnd(Ctx* c, ID3D11Device* d, UINT x, UINT y, UINT z, sfast::DispFn next, VPre& p, bool on,
+               FaultNote& fn) {
   for (int i = 0; i < 4; ++i) {
     ID3D11Resource* r = nullptr;
     p.u[i]->GetResource(&r);
@@ -778,11 +790,14 @@ void VerifyEnd(Ctx* c, ID3D11Device* d, UINT x, UINT y, UINT z, sfast::DispFn ne
   }
   ID3D11UnorderedAccessView* su[4] = {g_S[0].u, g_S[1].u, g_S[2].u, g_S[3].u};
   UINT keep[4] = {~0u, ~0u, ~0u, ~0u};
+  for (int i = 0; i < 4; ++i) fn.vu[i] = p.u[i];
+  fn.check = true;
   c->CSSetUnorderedAccessViews(0, 4, su, keep);
   sfast::t_inside = true;
   next(c, x, y, z);
   sfast::t_inside = false;
   c->CSSetUnorderedAccessViews(0, 4, p.u, keep);
+  fn.check = false;
   // S: u0 words at [48, 80), u3 at [80, 84); O: u0 at [96, 128), u3 at [128, 132)
   UINT off0 = 0, off3 = 0;
   {
@@ -1382,7 +1397,7 @@ ID3D11Buffer* GridCbFor(ID3D11Device* d, UINT x, UINT y) {
   return b;
 }
 // Our arm: arguments kernel, then DCS's object with DispatchIndirect. DCS's b13 / u4 put back. False: not run (stock).
-bool RunLive(Ctx* c, ID3D11Device* d, ID3D11ComputeShader* cur, UINT x, UINT y, sfast::DispFn next) {
+bool RunLive(Ctx* c, ID3D11Device* d, ID3D11ComputeShader* cur, UINT x, UINT y, sfast::DispFn next, FaultNote& fn) {
   ID3D11ComputeShader* argsCs = g_argsCs.load(std::memory_order_acquire);
   ID3D11UnorderedAccessView* argsUav = g_argsUav.load(std::memory_order_acquire);
   ID3D11Buffer* gcb = GridCbFor(d, x, y);
@@ -1392,6 +1407,9 @@ bool RunLive(Ctx* c, ID3D11Device* d, ID3D11ComputeShader* cur, UINT x, UINT y, 
   t_own = true;
   c->CSGetConstantBuffers(kOurCbSlot, 1, &oldCb);
   c->CSGetUnorderedAccessViews(kOurUavSlot, 1, &oldU);
+  fn.cb = oldCb;
+  fn.u4 = oldU;
+  fn.arm = true;
   chainfast::g_setOrig(c, argsCs, nullptr, 0);
   c->CSSetConstantBuffers(kOurCbSlot, 1, &gcb);
   c->CSSetUnorderedAccessViews(kOurUavSlot, 1, &argsUav, nullptr);
@@ -1402,6 +1420,7 @@ bool RunLive(Ctx* c, ID3D11Device* d, ID3D11ComputeShader* cur, UINT x, UINT y, 
   c->CSSetUnorderedAccessViews(kOurUavSlot, 1, &oldU, &keep);
   c->CSSetConstantBuffers(kOurCbSlot, 1, &oldCb);
   chainfast::g_setOrig(c, cur, nullptr, 0);
+  fn.arm = false;
   t_own = false;
   Rel(oldCb);
   Rel(oldU);
@@ -1451,7 +1470,10 @@ void SampleEnd(Ctx* c, SSlot* s, bool ran) {
   s->tries = 0;
 }
 
-void DispatchBody(Ctx* c, ID3D11ComputeShader* cur, UINT x, UINT y, UINT z, sfast::DispFn next, bool* dispatched) {
+// Not inlined into DispatchSeh: the FaultNote it fills lives in DispatchSeh's frame, so each note is in memory before
+// the D3D11 call it covers (an inlined body could keep it in a register the __except block never sees).
+__declspec(noinline) void DispatchBody(Ctx* c, ID3D11ComputeShader* cur, UINT x, UINT y, UINT z, sfast::DispFn next,
+                                       bool* dispatched, FaultNote& fn) {
   ID3D11ComputeShader* bound = nullptr;
   c->CSGetShader(&bound, nullptr, nullptr);
   Rel(bound);
@@ -1470,7 +1492,7 @@ void DispatchBody(Ctx* c, ID3D11ComputeShader* cur, UINT x, UINT y, UINT z, sfas
   const bool ver = VerifyBegin(c, d, vp);
   if (ver && g_rt.cur >= 0) g_ring[g_rt.cur].verify = true;
   const int t0 = timing ? Stamp(c, d) : -1;
-  bool ran = on && RunLive(c, d, cur, x, y, next);
+  bool ran = on && RunLive(c, d, cur, x, y, next, fn);
   if (!ran) {
     sfast::t_inside = true;
     next(c, x, y, z);
@@ -1480,7 +1502,7 @@ void DispatchBody(Ctx* c, ID3D11ComputeShader* cur, UINT x, UINT y, UINT z, sfas
   (ran ? c_replaced : on ? c_fail : c_stock).fetch_add(1, std::memory_order_relaxed);
   if (t0 >= 0) AddPair(t0, Stamp(c, d), kPairAsub);
   if (sm) SampleEnd(c, sm, ran);
-  if (ver) VerifyEnd(c, d, x, y, z, next, vp, ran);
+  if (ver) VerifyEnd(c, d, x, y, z, next, vp, ran, fn);
 }
 int FaultFilter(EXCEPTION_POINTERS* ep) {
   (void)ep;
@@ -1488,38 +1510,40 @@ int FaultFilter(EXCEPTION_POINTERS* ep) {
 }
 // After a fault inside DispatchBody (REVIEW_R1 #12): DCS's compute state as it was at the dispatch, which our arm
 // (RunLive: the arguments kernel, b13, u4) or the check (VerifyEnd: the scratch u0..u3) may have left rebound, so the
-// stock dispatch that follows (shader_fast.h, dispatched false) or DCS's next one runs on DCS's own bindings.
-void FaultRestore(Ctx* c, ID3D11ComputeShader* cur, ID3D11Buffer* cb, ID3D11UnorderedAccessView* const* u) {
+// stock dispatch that follows (shader_fast.h, dispatched false) or DCS's next one runs on DCS's own bindings. The
+// shader always; b13 / u4 and u0..u3 when the note says they were rebound at the fault (the others are DCS's as they
+// were). The noted references are not released: after a fault their state is not known (a small leak, once).
+void FaultRestore(Ctx* c, ID3D11ComputeShader* cur, const FaultNote& fn) {
   __try {
     t_own = true;
     if (chainfast::g_setOrig) chainfast::g_setOrig(c, cur, nullptr, 0);
     else c->CSSetShader(cur, nullptr, 0);
-    c->CSSetConstantBuffers(kOurCbSlot, 1, &cb);
-    UINT keep[kOurUavSlot + 1];
-    for (UINT& k : keep) k = ~0u;  // the append counters as they are
-    c->CSSetUnorderedAccessViews(0, kOurUavSlot + 1, u, keep);
+    UINT keep[4] = {~0u, ~0u, ~0u, ~0u};  // the append counters as they are
+    if (fn.arm) {
+      ID3D11Buffer* cb = fn.cb;
+      ID3D11UnorderedAccessView* u4 = fn.u4;
+      c->CSSetConstantBuffers(kOurCbSlot, 1, &cb);
+      c->CSSetUnorderedAccessViews(kOurUavSlot, 1, &u4, keep);
+    }
+    if (fn.check) {
+      ID3D11UnorderedAccessView* vu[4] = {fn.vu[0], fn.vu[1], fn.vu[2], fn.vu[3]};
+      c->CSSetUnorderedAccessViews(0, 4, vu, keep);
+    }
   } __except (EXCEPTION_EXECUTE_HANDLER) {
   }
   t_own = false;
 }
 bool DispatchSeh(Ctx* c, ID3D11ComputeShader* cur, UINT x, UINT y, UINT z, sfast::DispFn next) {
   bool dispatched = false;
-  ID3D11Buffer* cb = nullptr;
-  ID3D11UnorderedAccessView* u[kOurUavSlot + 1] = {};
-  t_own = true;  // (the setter hooks only forward; the getters are not hooked)
-  c->CSGetConstantBuffers(kOurCbSlot, 1, &cb);
-  c->CSGetUnorderedAccessViews(0, kOurUavSlot + 1, u);
-  t_own = false;
+  FaultNote fn;  // filled by RunLive / VerifyEnd while they hold DCS's bindings rebound
   __try {
-    DispatchBody(c, cur, x, y, z, next, &dispatched);
+    DispatchBody(c, cur, x, y, z, next, &dispatched, fn);
   } __except (FaultFilter(GetExceptionInformation())) {
     g_disabled = true;
     sfast::t_inside = false;
     t_own = false;
-    FaultRestore(c, cur, cb, u);
+    FaultRestore(c, cur, fn);
   }
-  Rel(cb);
-  for (ID3D11UnorderedAccessView*& v : u) Rel(v);
   return dispatched;
 }
 // shader_fast.h's TryDispatch, for DCS's bound shader.

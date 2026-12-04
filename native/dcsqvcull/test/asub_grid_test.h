@@ -283,6 +283,14 @@ Agree Compare(ID3D11Device* d, Ctx* c, ID3D11ComputeShader* cs, ID3D11ComputeSha
   return g;
 }
 
+// A Dispatch "next" that raises an access violation at its n-th call (the others forward to d3d11's): a fault in the
+// middle of our arm (RunLive's arguments kernel, 1st call) or of the check (VerifyEnd's stock re-run, 2nd call).
+int g_faultAt = 0, g_nextCalls = 0;
+void STDMETHODCALLTYPE FaultingNext(ID3D11DeviceContext* c, UINT x, UINT y, UINT z) {
+  if (++g_nextCalls == g_faultAt) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+  reinterpret_cast<sfast::DispFn>(sfast::g_orig)(c, x, y, z);
+}
+
 void Warp() {
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* ctx = nullptr;
@@ -570,7 +578,64 @@ void Warp() {
           "exactness check ...))");
     g_disabled = false;
     g_verifyLatched = false;
-  }  // shutdown
+  }
+  // A fault in the middle of a hooked dispatch (REVIEW_R1 #12, REVIEW_R2 #9): DCS's shader, b13 and u0..u4 are bound
+  // again afterwards, whether the fault hit our arm (arguments kernel, b13, u4 rebound) or the check (scratch u0..u3).
+  {
+    GBuf dcsU4;
+    const uint32_t zero = 0;
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = 16;
+    cbd.Usage = D3D11_USAGE_DEFAULT;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    ID3D11Buffer* dcsCb = nullptr;
+    const bool made = MakeGBuf(dev, 1, 4, DXGI_FORMAT_UNKNOWN, &zero, false, true, 0, dcsU4) &&
+                      SUCCEEDED(dev->CreateBuffer(&cbd, nullptr, &dcsCb));
+    for (int kind = 0; kind < 2; ++kind) {
+      g_disabled = false;  // the previous fault's latch (Configure keeps everything off while it is set)
+      if (kind == 0)
+        configure(1, 0, 0, 40);  // the live arm, no check: the fault in RunLive's arguments kernel
+      else
+        configure(0, 1, 1, 41);  // the stock control with a check: the fault in VerifyEnd's stock re-run
+      g_v.next = 0;
+      rb.Release();
+      MakeRun(dev, sc.s, rb);
+      setP(700);
+      BindStock(ctx, stock, sc, rb);
+      ctx->CSSetConstantBuffers(kOurCbSlot, 1, &dcsCb);
+      ctx->CSSetUnorderedAccessViews(kOurUavSlot, 1, &dcsU4.uav, nullptr);
+      g_nextCalls = 0;
+      g_faultAt = kind == 0 ? 1 : 2;
+      const uint64_t r0 = c_replaced.load();
+      const bool dispatched = made && DispatchSeh(ctx, stock, X, sc.s.y, 1, &FaultingNext);
+      const bool faulted = g_nextCalls == g_faultAt && g_disabled.load() && !sfast::t_inside;
+      ID3D11ComputeShader* bs = nullptr;
+      ID3D11Buffer* bc = nullptr;
+      ID3D11UnorderedAccessView* bu[kOurUavSlot + 1] = {};
+      ctx->CSGetShader(&bs, nullptr, nullptr);
+      ctx->CSGetConstantBuffers(kOurCbSlot, 1, &bc);
+      ctx->CSGetUnorderedAccessViews(0, kOurUavSlot + 1, bu);
+      const bool back = bs == stock && bc == dcsCb && bu[0] == rb.u0.uav && bu[1] == rb.u1.uav && bu[2] == rb.u2.uav &&
+                        bu[3] == rb.u3.uav && bu[4] == dcsU4.uav;
+      Rel(bs);
+      Rel(bc);
+      for (auto*& v : bu) Rel(v);
+      Unbind(ctx);
+      ReleaseScratch();  // the check stopped half way (its scratch copies stay with it after a fault)
+      g_v.phase = 0;
+      sprintf_s(what, "asub grid: a fault in %s: DCS's shader, b13 and u0..u4 bound again (REVIEW_R1 #12 with the "
+                "bindings noted only while rebound, REVIEW_R2 #9; next calls %d, faulted %d, dispatched %d, bound back %d)",
+                kind == 0 ? "our arm (arguments kernel)" : "the check's stock re-run", g_nextCalls, faulted ? 1 : 0,
+                dispatched ? 1 : 0, back ? 1 : 0);
+      // (the check runs after DCS's own dispatch: that one counts as dispatched)
+      Check(made && dispatched == (kind == 1) && faulted && back && (kind == 1 || c_replaced.load() == r0), what);
+    }
+    g_faultAt = 0;
+    g_disabled = false;
+    dcsU4.Release();
+    Rel(dcsCb);
+  }
+  // shutdown
   {
     void** vt = *reinterpret_cast<void***>(ctx);
     const int slot = sfast::g_slot;
