@@ -207,6 +207,10 @@ struct CadenceThresholds {
 };
 constexpr int kCadenceMaxStage = 2;  // stage 3 (recorders paused) moves whole passes onto the render thread: not here
 inline double CadenceBudgetMs(const Cap& c) { return c.div >= 2 && c.hz > 0 ? 1000.0 * (c.div - 1) / c.hz : 0.0; }
+// One cadence for the governor's window (REVIEW_R1 #7): every refresh/N with N >= 2 of the same refresh. Frame
+// generation hunts between 2X and 3X; each second is judged against its own cap's budget (ClassifyCadence), so the
+// window keeps its seconds across such a change instead of starting over at every switch (and never reaching a verdict).
+inline bool SameCadence(const Cap& a, const Cap& b) { return a.hz == b.hz && a.div >= 2 && b.div >= 2; }
 // gpuPct: DCS's own GPU busy share (else the adapter's), fps: the second's frame rate; *gpuMs = DCS's GPU ms per frame
 // (-1 unknown). kNone without a reading or outside a cadence.
 inline Verdict ClassifyCadence(double fps, double renderPct, double gpuPct, const Cap& cap, const CadenceThresholds& t,

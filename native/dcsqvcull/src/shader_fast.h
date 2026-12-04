@@ -387,6 +387,7 @@ struct FpJob {
   size_t mapped = 0;
   std::atomic<int> state{0};  // 1 recorded, 2 executed, 3 read back, -1 failed
   ULONGLONG t0 = 0;
+  std::atomic<bool> inUse{false};  // the render thread is inside FpOnRender with this job (FpRetire, as asub_grid.h)
   void ReleaseGpu() {
     for (FpOut& o : outs)
       if (o.stage) o.stage->Release(), o.stage = nullptr;
@@ -398,9 +399,7 @@ std::atomic<bool> g_fpLive{false};
 std::vector<FpJob*> g_fpDone;
 
 // Render thread (from the CSSetShader hook): run the recorded test, read it back without waiting.
-void FpOnRender(ID3D11DeviceContext* c) {
-  FpJob* j = g_fpJob.load(std::memory_order_acquire);
-  if (!j) return;
+void FpOnRenderJob(ID3D11DeviceContext* c, FpJob* j) {
   const int st = j->state.load(std::memory_order_acquire);
   if (st == 1) {
     j->state.store(2, std::memory_order_release);
@@ -423,6 +422,21 @@ void FpOnRender(ID3D11DeviceContext* c) {
     ++j->mapped;
   }
   j->state.store(3, std::memory_order_release);
+}
+// Marked in use before it is read, read only while still published; the worker unpublishes it, then waits (FpRetire).
+void FpOnRender(ID3D11DeviceContext* c) {
+  FpJob* j = g_fpJob.load();
+  if (!j) return;
+  j->inUse.store(true);
+  if (g_fpJob.load() == j) FpOnRenderJob(c, j);
+  j->inUse.store(false, std::memory_order_release);
+}
+// Worker: the job taken back; true when its GPU objects may be released (the render thread not inside FpOnRender with
+// it, waited for up to 2 s; else they are leaked, never freed under it).
+bool FpRetire(FpJob* j) {
+  g_fpJob.store(nullptr);
+  for (int i = 0; i < 2000 && j->inUse.load(); ++i) Sleep(1);
+  return !j->inUse.load();
 }
 
 // Worker: record DCS's object (and, for the grass kind, our variant) on the synthetic cases.
@@ -602,11 +616,11 @@ void IdentTick(uint32_t mask) {
     const int st = j->state.load();
     if (st != 3 && st != -1 && now - j->t0 <= 20000) return;
     g_fpLive = false;
-    g_fpJob = nullptr;
+    const bool freeable = FpRetire(j);  // (timed out: the render thread may still be in FpOnRender with it)
     int cases = 0;
     const bool pass = st == 3 && FpEvaluate(*j, &cases);
     ++g_candTested;
-    j->ReleaseGpu();
+    if (freeable) j->ReleaseGpu();
     if (pass) {
       TakeCandidate(*j, cases);
     } else {

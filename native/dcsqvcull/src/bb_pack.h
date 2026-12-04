@@ -1058,8 +1058,13 @@ bool ProbeBuffers(ID3D11Device* d) {
     D3D11_QUERY_DESC qd{D3D11_QUERY_SO_STATISTICS, 0};
     if (FAILED(d->CreateBuffer(&bd, nullptr, &g_soRef[i])) || FAILED(d->CreateBuffer(&bd, nullptr, &g_soCand[i])) ||
         FAILED(d->CreateBuffer(&sd, nullptr, &g_stRef[i])) || FAILED(d->CreateBuffer(&sd, nullptr, &g_stCand[i])) ||
-        FAILED(d->CreateQuery(&qd, &g_qRef[i])) || FAILED(d->CreateQuery(&qd, &g_qCand[i])))
+        FAILED(d->CreateQuery(&qd, &g_qRef[i])) || FAILED(d->CreateQuery(&qd, &g_qCand[i]))) {
+      for (int k = 0; k <= i; ++k) {  // what this attempt made (a later one would overwrite the pointers: REVIEW_R1 #16)
+        RelP(g_soRef[k]), RelP(g_soCand[k]), RelP(g_stRef[k]), RelP(g_stCand[k]);
+        RelP(g_qRef[k]), RelP(g_qCand[k]);
+      }
       return false;
+    }
   }
   g_soBytes = bytes;
   return true;
@@ -1471,8 +1476,12 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   g_rt.active = g_rt.vsSwapped = g_rt.ibSwapped = false;
   const int ki = KIndex(K);
   if (ki < 0 || !args || g_off.load(std::memory_order_relaxed) != kOffNone) return false;
-  if (!g_scanned.load(std::memory_order_acquire) || !g_kReady[ki].load(std::memory_order_acquire) ||
-      !g_ringReady.load(std::memory_order_acquire) || !g_cs[ki].load(std::memory_order_relaxed)) {
+  // No candidate (a scan of a cache DCS had not filled yet, read again after the next mission event): the draw stays
+  // stock and its VS is not probed, so no VS is marked "no match" (state 3) and no probe buffer is sized before the
+  // rescan's candidates are known (REVIEW_R1 #8).
+  if (!g_scanned.load(std::memory_order_acquire) || g_nCands.load(std::memory_order_acquire) == 0 ||
+      !g_kReady[ki].load(std::memory_order_acquire) || !g_ringReady.load(std::memory_order_acquire) ||
+      !g_cs[ki].load(std::memory_order_relaxed)) {
     c_stockCands.fetch_add(1, std::memory_order_relaxed);
     return false;
   }

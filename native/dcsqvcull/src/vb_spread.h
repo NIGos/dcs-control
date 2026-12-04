@@ -910,7 +910,10 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   int packK = PackKApplied(packKey, stride, g_disabled.load() || bbpk::Off());
   if (g_disabled.load()) stride = 0, timing = 0, packK = 0;
   if (packK > 0) bbpk::OnConfigure(packK);
-  const bool changed = !g_w.configured || stride != g_w.stride || passes != g_w.passes || timing != g_w.timing ||
+  // drift: the kill switch zeroed g_stride / g_packK directly (engine.inc SetEngineOff) and was turned back on within
+  // one worker tick: the applied keys did not change, the live values did; written again (REVIEW_R1 #11).
+  const bool drift = g_w.configured && (g_stride.load() != g_w.stride || g_packK.load() != g_w.packK);
+  const bool changed = !g_w.configured || drift || stride != g_w.stride || passes != g_w.passes || timing != g_w.timing ||
                        block != g_w.block || packK != g_w.packK;
   if (!changed) return;
   const bool wasOn = g_w.configured && (g_w.stride > 0 || g_w.timing || g_w.packK > 0);

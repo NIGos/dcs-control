@@ -1115,6 +1115,46 @@ void CapTests() {
           "cadence: GPU-bound per DCS frame -> stages 1 then 2 (never 3, a paused stage left at once), no fps trial; "
           "headroom or a full render thread -> back to stage 0; logged; the cap's end said");
   }
+  // REVIEW_R1 #7: frame generation hunting between 2X and 3X every second (90 Hz / 3 and 90 Hz / 2), GPU-bound in both:
+  // one cadence, the window goes on and reaches its verdicts; the cadence line once, not at every switch.
+  {
+    Cap c3, c2, c2b;
+    c3.fps = 30, c3.hz = 90, c3.div = 3;
+    c2.fps = 45, c2.hz = 90, c2.div = 2;
+    c2b.fps = 60, c2b.hz = 120, c2b.div = 2;
+    const bool same = SameCadence(c3, c2) && SameCadence(c2, c3) && !SameCadence(c2, c2b) && !SameCadence(Cap(), c2);
+    perfmon::g_gov = Governor();
+    perfmon::g_capHoldLogged = false;
+    perfmon::g_cadenceCap = Cap();
+    perfmon::SetStage(0);
+    double th = 30000;
+    perfmon::g_gov.Reset(th);
+    StartReportCapture();
+    int maxStage = 0;
+    for (int i = 0; i < 60; ++i) {
+      perfmon::Sec s;
+      s.t = ++th;
+      s.cap = (i & 1) ? c2 : c3;
+      s.fps = s.cap.fps;
+      s.frames = static_cast<uint32_t>(s.fps);
+      s.renderPct = 58, s.gpuPct = 73, s.dcsPct = 64;  // 21.3 ms of 22.2 at 3X, 14.2 ms of 11.1 at 2X: GPU-bound
+      s.verdict = kCapped;
+      perfmon::GovTick(s);
+      maxStage = (std::max)(maxStage, g_govStage.load());
+    }
+    const std::string htext = StopReportCapture();
+    perfmon::SetStage(0);
+    perfmon::g_gov = Governor();
+    perfmon::g_cadenceCap = Cap();
+    size_t starts = 0;
+    for (size_t at = htext.find("judged by DCS's GPU time per frame"); at != std::string::npos;
+         at = htext.find("judged by DCS's GPU time per frame", at + 1))
+      ++starts;
+    printf("     cadence hunting 2X/3X: max stage %d, cadence lines %zu\n", maxStage, starts);
+    Check(same && maxStage == 2 && starts == 1,
+          "cadence: 2X <-> 3X every second at the same refresh is one cadence: the governor still steps down to stage 2, "
+          "the cadence line logged once");
+  }
   // [Governor] Enabled=0 in the middle of a step's fps trial: stage 0 at once,
   // and the trial is dropped. It stayed armed: re-enabled, its old B seconds
   // and new seconds at stage 0 decided the step (recheck, then kept or

@@ -428,6 +428,9 @@ void Warp() {
         what);
   configure(1, 1, 0, 2);
   Check(!g_identOpen.load(), "asub grid hook: identification closes once an object is known");
+  asubg::g_on = false;  // the kill switch off (engine.inc SetEngineOff) and on again within one worker tick
+  configure(1, 1, 0, 2);
+  Check(asubg::g_on.load(), "asub grid: kill switch off and on within one worker tick: the grid is back on (REVIEW_R1 #11)");
   // ON vs OFF through the hook (a configure change starts a new window: counters are read around each dispatch)
   {
     Outputs on, off;

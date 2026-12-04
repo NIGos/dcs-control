@@ -791,6 +791,10 @@ void ConfigureTests() {
         "bbpk: BillboardPack=16 with the spread off: not applied, nothing wanted, said once");
   vbsp::Configure(vbsp::kAppStride, 1, 0, 10, 0, kAppK);
   Check(vbsp::g_packK.load() == kAppK && vbsp::g_stride.load() == vbsp::kAppStride, "bbpk: the app's pair (256, 16) applied");
+  vbsp::g_stride = 0, vbsp::g_packK = 0;  // the kill switch off (engine.inc SetEngineOff) and on again within one tick
+  vbsp::Configure(vbsp::kAppStride, 1, 0, 10, 0, kAppK);
+  Check(vbsp::g_packK.load() == kAppK && vbsp::g_stride.load() == vbsp::kAppStride,
+        "bbpk: kill switch off and on within one worker tick: the spread and packing are back on (REVIEW_R1 #11)");
   vbsp::g_disabled = true;
   vbsp::Configure(vbsp::kAppStride, 1, 0, 10, 0, kAppK);
   Check(vbsp::g_packK.load() == 0 && vbsp::g_stride.load() == 0, "bbpk: the spread's fault latch: packing not applied either");

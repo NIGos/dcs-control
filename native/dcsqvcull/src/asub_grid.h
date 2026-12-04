@@ -417,6 +417,7 @@ struct GridCb {
 constexpr int kMaxCb = 8;
 GridCb g_cb[kMaxCb];  // render thread
 int g_nCb = 0;
+int g_cbNext = 0;  // full: the slot a new grid size takes (round robin, GridCbFor)
 
 // --- counters (render thread adds, worker takes per window) ---
 std::atomic<uint64_t> c_frames{0}, c_binds{0}, c_seen{0}, c_replaced{0}, c_stock{0}, c_fail{0}, c_mismatch{0},
@@ -984,6 +985,9 @@ struct FpJob {
   size_t mapped = 0;
   std::atomic<int> state{0};  // 1 recorded, 2 executed, 3 read back, -1 failed
   ULONGLONG t0 = 0;
+  // The render thread is inside FpOnRender with this job (REVIEW_R1 #10): the worker takes the job back (g_fpJob null)
+  // and frees its command list and staging buffers only once this is false (FpRetire).
+  std::atomic<bool> inUse{false};
   void ReleaseGpu() {
     for (FpOut& o : outs) RelP(o.st);
     RelP(cl);
@@ -1222,9 +1226,7 @@ bool FpEvaluate(const FpJob& j, std::string* why) {
   return nontrivial;
 }
 // Render thread (from the bind notice): execute the recorded test, then read it back without waiting.
-void FpOnRender(Ctx* c) {
-  FpJob* j = g_fpJob.load(std::memory_order_acquire);
-  if (!j) return;
+void FpOnRenderJob(Ctx* c, FpJob* j) {
   const int st = j->state.load(std::memory_order_acquire);
   if (st == 1) {
     j->state.store(2, std::memory_order_release);
@@ -1248,6 +1250,24 @@ void FpOnRender(Ctx* c) {
   }
   j->state.store(3, std::memory_order_release);
 }
+// The job is marked in use before it is read, and read only while it is still the published one: the worker, which
+// unpublishes it first and then waits for inUse to clear (FpRetire), never frees what this thread is using (both
+// sides sequentially consistent: one of them sees the other's store).
+void FpOnRender(Ctx* c) {
+  FpJob* j = g_fpJob.load();
+  if (!j) return;
+  j->inUse.store(true);
+  if (g_fpJob.load() == j) FpOnRenderJob(c, j);
+  j->inUse.store(false, std::memory_order_release);
+}
+// Worker: the job taken back from the render thread. True when its GPU objects may be released: the render thread is
+// not inside FpOnRender with it (waited for up to 2 s; a fault there leaves inUse set: then they are leaked, never freed
+// under it).
+bool FpRetire(FpJob* j) {
+  g_fpJob.store(nullptr);
+  for (int i = 0; i < 2000 && j->inUse.load(); ++i) Sleep(1);
+  return !j->inUse.load();
+}
 // Worker, every second: one fingerprint job at a time.
 void IdentTick() {
   const ULONGLONG now = GetTickCount64();
@@ -1255,10 +1275,10 @@ void IdentTick() {
     const int st = j->state.load();
     if (st != 3 && st != -1 && now - j->t0 <= 20000) return;
     g_fpLive = false;
-    g_fpJob = nullptr;
+    const bool freeable = FpRetire(j);  // (timed out: the render thread may still be in FpOnRender with it)
     std::string why;
     const bool pass = st == 3 && FpEvaluate(*j, &why);
-    j->ReleaseGpu();
+    if (freeable) j->ReleaseGpu();
     const int n = g_nObj.load();
     if (pass && n < kMaxObj) {
       g_obj[n].store(j->cand.cs);  // keeps the probe's reference
@@ -1345,11 +1365,20 @@ thread_local bool t_own = false;  // our own CS setter calls: the setter hooks o
 ID3D11Buffer* GridCbFor(ID3D11Device* d, UINT x, UINT y) {
   for (int i = 0; i < g_nCb; ++i)
     if (g_cb[i].x == x && g_cb[i].y == y) return g_cb[i].b;
-  if (g_nCb >= kMaxCb || !d) return nullptr;
+  if (!d) return nullptr;
   const uint32_t w[4] = {x, y, 1, 0};
   ID3D11Buffer* b = MakeImmCb(d, w, 4);
   if (!b) return nullptr;
-  g_cb[g_nCb++] = GridCb{x, y, b};
+  if (g_nCb < kMaxCb) {
+    g_cb[g_nCb++] = GridCb{x, y, b};
+    return b;
+  }
+  // Full (REVIEW_R1 #18: more than kMaxCb grid sizes in a session): the oldest size's buffer is replaced, not the new
+  // size left stock. Nothing keeps it bound (RunLive puts DCS's b13 back) and D3D11 holds it for work in flight.
+  GridCb& slot = g_cb[g_cbNext];
+  g_cbNext = (g_cbNext + 1) % kMaxCb;
+  RelP(slot.b);
+  slot = GridCb{x, y, b};
   return b;
 }
 // Our arm: arguments kernel, then DCS's object with DispatchIndirect. DCS's b13 / u4 put back. False: not run (stock).
@@ -1457,15 +1486,40 @@ int FaultFilter(EXCEPTION_POINTERS* ep) {
   (void)ep;
   return EXCEPTION_EXECUTE_HANDLER;
 }
+// After a fault inside DispatchBody (REVIEW_R1 #12): DCS's compute state as it was at the dispatch, which our arm
+// (RunLive: the arguments kernel, b13, u4) or the check (VerifyEnd: the scratch u0..u3) may have left rebound, so the
+// stock dispatch that follows (shader_fast.h, dispatched false) or DCS's next one runs on DCS's own bindings.
+void FaultRestore(Ctx* c, ID3D11ComputeShader* cur, ID3D11Buffer* cb, ID3D11UnorderedAccessView* const* u) {
+  __try {
+    t_own = true;
+    if (chainfast::g_setOrig) chainfast::g_setOrig(c, cur, nullptr, 0);
+    else c->CSSetShader(cur, nullptr, 0);
+    c->CSSetConstantBuffers(kOurCbSlot, 1, &cb);
+    UINT keep[kOurUavSlot + 1];
+    for (UINT& k : keep) k = ~0u;  // the append counters as they are
+    c->CSSetUnorderedAccessViews(0, kOurUavSlot + 1, u, keep);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  t_own = false;
+}
 bool DispatchSeh(Ctx* c, ID3D11ComputeShader* cur, UINT x, UINT y, UINT z, sfast::DispFn next) {
   bool dispatched = false;
+  ID3D11Buffer* cb = nullptr;
+  ID3D11UnorderedAccessView* u[kOurUavSlot + 1] = {};
+  t_own = true;  // (the setter hooks only forward; the getters are not hooked)
+  c->CSGetConstantBuffers(kOurCbSlot, 1, &cb);
+  c->CSGetUnorderedAccessViews(0, kOurUavSlot + 1, u);
+  t_own = false;
   __try {
     DispatchBody(c, cur, x, y, z, next, &dispatched);
   } __except (FaultFilter(GetExceptionInformation())) {
     g_disabled = true;
     sfast::t_inside = false;
     t_own = false;
+    FaultRestore(c, cur, cb, u);
   }
+  Rel(cb);
+  for (ID3D11UnorderedAccessView*& v : u) Rel(v);
   return dispatched;
 }
 // shader_fast.h's TryDispatch, for DCS's bound shader.
@@ -1687,7 +1741,10 @@ void Configure(int on, int timing, int verifySec, int logSec, int block) {
   if (!on && !timing) verifySec = 0;
   const bool wanted = on || timing;
   g_status.Set(StatusText(on != 0, g_disabled.load(), g_verifyLatched.load()));
-  const bool changed = !g_w.configured || on != g_w.on || timing != g_w.timing || verifySec != g_w.verifySec ||
+  // drift: the kill switch turned g_on off directly (engine.inc SetEngineOff) and back on within one worker tick: the
+  // keys as applied did not change, the live flag did; written again (REVIEW_R1 #11).
+  const bool drift = g_w.configured && g_on.load() != (g_w.on != 0);
+  const bool changed = !g_w.configured || drift || on != g_w.on || timing != g_w.timing || verifySec != g_w.verifySec ||
                        block != g_w.block;
   g_w.logSec = logSec;
   if (changed) {
@@ -1777,6 +1834,7 @@ void ReleaseObjects() {
   g_argsDev = nullptr;
   for (int i = 0; i < g_nCb; ++i) RelP(g_cb[i].b);
   g_nCb = 0;
+  g_cbNext = 0;
   for (TSlot& s : g_ring) {
     RelP(s.disjoint);
     for (ID3D11Query*& q : s.ts) RelP(q);

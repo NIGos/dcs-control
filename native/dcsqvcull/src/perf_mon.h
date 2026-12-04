@@ -782,7 +782,9 @@ void GovTick(const Sec& s) {
     g_gov.Reset(s.t);
     return;
   }
-  if (cadence && !(g_cadenceCap == s.cap)) {  // a cadence starts (or changes): its own verdicts from here
+  if (cadence && perfgov::SameCadence(g_cadenceCap, s.cap)) {
+    g_cadenceCap = s.cap;  // 2X <-> 3X at the same refresh: the window goes on (each second judged by its own cap)
+  } else if (cadence) {  // a cadence starts (or its refresh changes): its own verdicts from here
     g_cadenceCap = s.cap;
     g_capHoldLogged = false;
     g_gov.Reset(s.t);
