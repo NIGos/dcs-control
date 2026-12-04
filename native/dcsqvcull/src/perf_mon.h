@@ -407,9 +407,9 @@ uint64_t g_framesCapAt = 0;
 bool g_capHoldLogged = false;
 perfgov::CadenceRegime g_cadence;  // the frame-generation cadence the governor judges by GPU ms (inactive: none)
 // The refresh a second's intervals are sampled against: the steady cap's at refresh/N (N >= 2), else the running
-// cadence's (0: none).
+// cadence's, else the refresh of a cadence a governor pause ended (REVIEW_R3 #6: its first second after the pause), 0: none.
 int CadenceHzFor(const perfgov::Cap& cap) {
-  return cap.fps > 0 && cap.div >= 2 ? cap.hz : g_cadence.active ? g_cadence.hz : 0;
+  return cap.fps > 0 && cap.div >= 2 ? cap.hz : g_cadence.active ? g_cadence.hz : g_cadence.resumeHz;
 }
 uint64_t g_framesAt = 0, g_framesPerfAt = 0;
 HANDLE g_rt = nullptr;
@@ -720,11 +720,12 @@ std::atomic<uint32_t> g_missionEvents{0};
 uint32_t g_missionEventsSeen = 0;  // worker
 
 // The governor is not judging (PerceptionOnly, [Governor] Enabled=0): its window restarts and so does the cadence
-// regime, which no second updates meanwhile. Judging again, a cadence starts afresh from a steady refresh/N cap (its
-// line logged again) instead of carrying the regime from before the pause for up to exitSec seconds.
+// regime, which no second updates meanwhile. Judging again, a cadence starts afresh (its line logged again) instead of
+// carrying the regime from before the pause for up to exitSec seconds: from a steady refresh/N cap, or (REVIEW_R3 #6)
+// already from the first second after the pause when it sits on the paused regime's grid (2X / 3X mixed included).
 void GovIdle(double t) {
   g_gov.Reset(t);
-  g_cadence.Clear();
+  g_cadence.Pause();
   g_capHoldLogged = false;
 }
 

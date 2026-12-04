@@ -1179,6 +1179,46 @@ void CadenceRegimeTests() {
     perfmon::g_gov = Governor();
     perfmon::g_cadence.Clear();
   }
+  // REVIEW_R3 #6: paused while OFXR hunts 2X / 3X (no steady 5-s cap meanwhile): judging again, the first second on the
+  // paused regime's grid re-enters it at once (mixed 2X / 3X included) instead of waiting for a steady cap. A first
+  // second off the grid forgets it (the strict entry, as at the session's start).
+  {
+    g_cfg.govEnabled = true;
+    g_perceptionOnly = false;
+    perfmon::g_gov = Governor();
+    perfmon::g_capHoldLogged = false;
+    perfmon::g_cadence.Clear();
+    perfmon::SetStage(0);
+    CadRig rig;
+    rig.t = 70000;
+    perfmon::g_gov.Reset(rig.t);
+    for (int i = 0; i < 10; ++i) rig.Second(CadSec(72, 24, 0, 1.6, 400 + i), 26.0);  // 3X at 72 Hz: the regime
+    const bool inCadence = perfmon::g_cadence.active;
+    g_perceptionOnly = true;
+    for (int i = 0; i < 6; ++i) rig.Second(CadSec(72, 12, 18, 1.6, 410 + i), 26.0);  // hunting: half 3X, half 2X
+    const bool noCapInPause = rig.tr.last.fps <= 0 && !perfmon::g_cadence.active && perfmon::g_cadence.resumeHz == 72;
+    g_perceptionOnly = false;
+    StartReportCapture();
+    rig.Second(CadSec(72, 12, 18, 1.6, 420), 26.0);
+    const bool back = perfmon::g_cadence.active && perfmon::g_cadence.inSec && perfmon::g_gov.filled == 1 &&
+                      perfmon::g_cadence.hz == 72 && perfmon::g_cadence.slow == 3 && rig.tr.last.fps <= 0;
+    for (int i = 0; i < 6; ++i) rig.Second(CadSec(72, 12, 18, 1.6, 421 + i), 26.0);
+    const std::string rtext = StopReportCapture();
+    const bool judged = perfmon::g_cadence.active && perfmon::g_cadence.inSec;
+    // A first second off the grid after a pause (DCS free-running): forgotten, no cadence.
+    g_perceptionOnly = true;
+    rig.Second(CadSec(72, 12, 18, 1.6, 430), 26.0);
+    g_perceptionOnly = false;
+    rig.Second(Steady(16.7, 60, 2.0, 431), 12.0);
+    const bool forgot = !perfmon::g_cadence.active && perfmon::g_cadence.resumeHz == 0 && perfmon::CadenceHzFor(Cap()) == 0;
+    Check(inCadence && noCapInPause && back && judged && forgot && CountOf(rtext, "judged by DCS's GPU time per frame") == 1 &&
+              CountOf(rtext, "frame rate no longer capped") == 0,
+          "cadence: after a governor pause during 2X / 3X hunting (no steady cap), the first second on the paused "
+          "regime's grid re-enters it (its line once, judged from that second); a first second off the grid forgets it");
+    perfmon::SetStage(0);
+    perfmon::g_gov = Governor();
+    perfmon::g_cadence.Clear();
+  }
   // Without frame generation nothing changes: uncapped seconds never sample a grid and never start a cadence.
   {
     perfmon::g_cadence.Clear();

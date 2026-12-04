@@ -594,7 +594,8 @@ inline bool FovEqualsLocated(const double dcs[4], const float ang[4], int conven
 }
 // Defined after cockpit_mask.h (its xrLocateViews ring): 1 = one of DCS's last located views sets has view `view`
 // with the run's FOV (the identity holds: the GazeOut it was checked against belongs to another frame), 0 = none has,
-// -1 = no record to tell (the hook not recording).
+// -1 = no record to tell (the hook not recording: it records only with the cockpit mask export and a reader, i.e.
+// frame generation; REVIEW_R3 #3).
 int LocatedViewHasFov(uint32_t view, const double dcs[4], int convention);
 
 // ---------------------------------------------------------------------------
@@ -1247,6 +1248,14 @@ void ProcessJob(const Job& j) {
         // and the run seemed to match the other focus view. The FOV of view `view` that DCS itself located for a
         // recent frame is the run's: no mismatch, no retarget (before, 3 in a row set the HMD offset to -1 for
         // ~4 frames, and the cockpit mask, far depth and the other HMD consumers skipped those frames).
+        // REVIEW_R3 #3, the limit: DCS's located views come from the cockpit mask's xrLocateViews ring, which records
+        // only while the mask export runs with a reader (frame generation with OFXR). Without it (Depth boost, far depth
+        // or cockpit ipd alone) LocatedViewHasFov returns -1 and the rule before applies: a burst of mismatches in a fast
+        // head turn can still retarget for a few frames there. Recording the ring for them too would install the mask's
+        // xrEndFrame / xrLocateViews hooks without the export: not a small or exact change, so not done.
+        // REVIEW_R3 #7: the sample stays valid (`ok` unchanged), although its window was placed with the GazeOut of
+        // another frame (N + 1): about one frame of focus motion (~0.004 of tangent, ~0.25 deg), negligible for the
+        // fixation depth. Before round 5 a mismatch made the sample invalid.
         g_matchOk++;
         g_mismatchLocated++;
         g_mismatchStreak = 0;
@@ -3911,7 +3920,7 @@ void TvReleaseFill() {
 // #64 round 5: the frame-boundary trace. One letter per boundary of the passes that number the views and end the
 // frame (begin upper case, end lower case; '^' before a nested one): L/l LightsBuffersPass, M/m HeightMapPass,
 // C/c CascadeShadowPass*, G/g GBufferPass, H/h CopyToHMDPass; a digit after 'R' = the closed run's HMD ordinal.
-// Logged (rate-limited) for a frame whose CopyToHMDPass count is not 2 / 4 and for the frame after it, with the
+// Logged (rate-limited: 24 lines, then one every 30 s with the count of those not logged) for a frame whose CopyToHMDPass count is not 2 / 4 and for the frame after it, with the
 // previous frame's trace: why the cockpit mask's identity rule (NoteRun) skips a frame's views.
 namespace hmdtr {
 constexpr int kCap = 224;
@@ -3941,7 +3950,7 @@ void FrameEnd(uint64_t frame, int count, int lastCount, int offset) {
   if (odd) {
     ++g_odd;
     const ULONGLONG now = GetTickCount64();
-    if (g_logged < 24 || now - g_lastLog >= 1000) {
+    if (g_logged < 24 || now - g_lastLog >= 30000) {  // (REVIEW_R3 #4: then one every 30 s, was one a second)
       g_cur[g_curN] = 0;
       g_prev[g_prevN] = 0;
       Log("view count: engine frame %llu had %d CopyToHMDPass (the frame before %d, HMD offset %d; %llu odd frames, "

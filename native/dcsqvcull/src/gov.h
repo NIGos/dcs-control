@@ -269,7 +269,18 @@ struct CadenceRegime {
   bool inSec = false;   // this second belongs to the cadence (else no verdict for it)
   int miss = 0;         // seconds in a row off the grid
   double seen[5] = {};  // per division 2..4: the last second it was seen
+  // REVIEW_R3 #6: the refresh of the regime a governor pause ended (0: none). The first second judged after the pause
+  // re-enters on it when that second is on its grid (CadenceLike), mixed 2X / 3X included, instead of waiting for a
+  // steady 5-s cap (hunting OFXR may give none for a while, and fps trials judged meanwhile: REVIEW_R1 #7). Any other
+  // first second forgets it: the strict entry, as at the session's start.
+  int resumeHz = 0;
   void Clear() { *this = CadenceRegime(); }
+  // A governor pause (perf_mon.h GovIdle, every paused second): the regime ends, its refresh is kept for the resume.
+  void Pause() {
+    const int h = active ? hz : resumeHz;
+    Clear();
+    resumeHz = h;
+  }
   Cap BudgetCap() const {
     Cap c;
     if (!active || slow < 2) return c;
@@ -286,7 +297,18 @@ struct CadenceRegime {
       if (!strict) return kRegExit;
     }
     if (!active) {
-      if (!strict) return kRegNone;
+      const int resume = resumeHz;
+      resumeHz = 0;  // (only the first second after a pause)
+      if (!strict) {
+        if (!(resume > 0 && cap.fps <= 0 && CadenceLike(cs, resume))) return kRegNone;
+        active = true;  // REVIEW_R3 #6: back on the paused regime's grid
+        hz = resume;
+        slow = prevSlow = cs.div;
+        seen[cs.div] = t;
+        inSec = true;
+        miss = 0;
+        return kRegEnter;
+      }
       active = true;
       hz = cap.hz;
       slow = prevSlow = cap.div;

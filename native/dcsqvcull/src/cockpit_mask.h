@@ -2022,12 +2022,14 @@ void NoteRun(const Run& r, int idx, int hmdCount, ID3D11RenderTargetView* mvRtv 
   if (g_idle || !Active() || idx < 0 || idx > 3 || !(cfgViews & (1u << idx))) return;
   if ((hmdCount != 2 && hmdCount != 4) || idx >= hmdCount || g_hmdOffset.load() != 0) {
     g_skipIdentity++;
-    // #64 round 5: which rule, for which view and frame (rate-limited: 16 lines, then one a second)
+    // #64 round 5: which rule, for which view and frame (rate-limited: 16 lines, then one every 30 s with the count of
+    // those not logged; REVIEW_R3 #4: was one a second, ~3600 lines an hour in a persistent state such as a real HMD
+    // offset or a steady CopyToHMDPass count other than 2 / 4)
     static uint32_t logged = 0;
     static uint64_t notLogged = 0;
     static ULONGLONG last = 0;
     const ULONGLONG now = GetTickCount64();
-    if (logged < 16 || now - last >= 1000) {
+    if (logged < 16 || now - last >= 30000) {
       Log("cockpit mask: view %d of engine frame %llu not kept (identity): HMD views in the previous frame %d, HMD "
           "offset %d, this frame's CopyToHMDPass so far %d (%llu skips, %llu not logged since the last line)",
           idx, static_cast<unsigned long long>(g_s.frame), hmdCount, g_hmdOffset.load(), g_s.hmdOrd,
