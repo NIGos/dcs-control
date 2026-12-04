@@ -82,15 +82,31 @@ void TestDecide() {
   const sy::WinOut wp = sy::DecideWindow(P, p, kPW, kPH, 512, 2);
   const bool whole = wp.any && !wp.overflow && !P.helClip && wp.w < 512 && int(wp.x) < kIhadssPeri.x0 &&
                      int(wp.x + wp.w) > kIhadssPeri.x1;
-  // A HUD in view whose union with the helmet overflows while the HUD alone fits: R97's HUD-only fallback, unchanged
-  // (no cut window: the HUD is what that window keeps).
+  // R2 #4: a HUD in view whose union with the helmet overflows (Sharp HUD on): the helmet kept in its own (cut)
+  // window, the HUD's runs left in the image (helFirst), not R97's HUD-only fallback; the union back after
+  // kHelmetBack fitting frames; with g_helmetFirst off (R97's replays) the HUD-only fallback as before.
   sy::Field H;
   H.col.ok = true;
   H.col.az0 = -4 * 3.14159265358979 / 180, H.col.az1 = 4 * 3.14159265358979 / 180;
   H.col.el0 = -4 * 3.14159265358979 / 180, H.col.el1 = 4 * 3.14159265358979 / 180;
   sy::NoteHelmet(H, kIhadssFocus, 1);
   const sy::WinOut wh = sy::DecideWindow(H, p, kFW, kFH, 1024, 2);
-  const bool hudOnly = wh.any && !wh.overflow && H.hudOnly && !H.helClip;
+  const bool helFirst = wh.any && !wh.overflow && H.helFirst && !H.hudOnly && H.helClip && wh.w == 1024;
+  sy::Field H2 = H;
+  sy::ForgetHelmet(H2);
+  sy::NoteHelmet(H2, Box{true, 900, 900, 1000, 1000}, 3);  // the helmet small again: the union fits
+  int still = 0;
+  uint64_t hf = 3;
+  for (; hf < 3 + sy::kHelmetBack - 1; ++hf) sy::DecideWindow(H2, p, kFW, kFH, 1024, hf), still += H2.helFirst;
+  sy::DecideWindow(H2, p, kFW, kFH, 1024, hf);
+  const bool back = still == sy::kHelmetBack - 1 && !H2.helFirst;
+  sy::Field H3 = H;
+  H3.helFirst = false;
+  sy::g_helmetFirst = false;
+  const sy::WinOut wh3 = sy::DecideWindow(H3, p, kFW, kFH, 1024, 2);
+  sy::g_helmetFirst = true;
+  const bool r97 = wh3.any && !wh3.overflow && H3.hudOnly && !H3.helFirst;
+  const bool hudOnly = helFirst && back && r97;
   // Leaving: the helmet out of the view (its extent decays away): no window, the cut flag cleared.
   sy::Field G = F;
   for (int i = 0; i < sy::kHelBuckets; ++i) G.helK[i] = 0;
@@ -106,10 +122,52 @@ void TestDecide() {
   char what[700];
   sprintf_s(what,
             "#64 DecideWindow: the IHADSS alone above the focus capacity -> a cut %ux%u window, present (overflow %d, "
-            "helClip %d) %d; in the periphery the whole helmet window (%ux%u) %d; a HUD in view: R97's HUD-only "
-            "fallback unchanged %d; the helmet gone: no window %d; scans of a cut window %d / 640 frames (normal %d)",
-            w.w, w.h, w.overflow, F.helClip, cut, wp.w, wp.h, whole, hudOnly, gone, scans, normal);
+            "helClip %d) %d; in the periphery the whole helmet window (%ux%u) %d; a HUD in view, the union over: the "
+            "helmet kept (R2 #4) %d (helFirst %d, back after %d frames %d, R97's HUD-only with the switch off %d); the helmet gone: no window %d; scans of a cut window %d / 640 frames (normal %d)",
+            w.w, w.h, w.overflow, F.helClip, cut, wp.w, wp.h, whole, hudOnly, helFirst, still, back, r97, gone, scans,
+            normal);
   Check(cut && whole && hudOnly && gone && scans == 90 && normal == 10, what);
+}
+
+// R2 #3: the cut window centred on the head's direction, not the view's pixel centre: a canted periphery (the view's
+// axis 10 deg outward of the head), a fixed focus moved by an offset (its axis off its pixel centre), a focus clamped
+// at the edge (the head direction outside the view: the nearest edge).
+void TestCentre() {
+  const double kD = 3.14159265358979 / 180;
+  Pose p;  // a view rotated 10 deg to the right (yaw -10 about +y), symmetric tangents
+  p.ok = true;
+  p.q[0] = 0, p.q[1] = float(std::sin(-5 * kD)), p.q[2] = 0, p.q[3] = float(std::cos(-5 * kD));
+  p.tan[0] = -0.6f, p.tan[1] = 0.6f, p.tan[2] = 0.6f, p.tan[3] = -0.6f;
+  const double head[3] = {0, 0, -1};
+  int cx, cy;
+  sy::HeadPixel(p, 1000, 1000, head, cx, cy);
+  const bool canted = std::abs(cx - (500 - int(std::lround(std::tan(10 * kD) / 1.2 * 1000)))) <= 1 && std::abs(cy - 500) <= 1;
+  // An asymmetric focus (tangents -0.1 .. 0.5: the offset moved it right): the axis at x = 1/6 of the view.
+  Pose f;
+  f.ok = true;
+  f.tan[0] = -0.1f, f.tan[1] = 0.5f, f.tan[2] = 0.3f, f.tan[3] = -0.3f;
+  sy::HeadPixel(f, 1200, 1200, nullptr, cx, cy);
+  const bool offset = std::abs(cx - 200) <= 1 && std::abs(cy - 600) <= 1;
+  const sy::WinOut w = sy::HelmetClipWindow(Box{true, 0, 0, 1200, 1200}, 1200, 1200, 512, 0, cx, cy);
+  const bool winAt = w.any && w.x == 0 && w.w == 512 && w.y == 600 - 256;  // centred at 200, clamped into the view
+  // Clamped: the head direction outside the view (tangents 0.2 .. 0.8): the left edge.
+  Pose e;
+  e.ok = true;
+  e.tan[0] = 0.2f, e.tan[1] = 0.8f, e.tan[2] = 0.3f, e.tan[3] = -0.3f;
+  int ex, ey;
+  sy::HeadPixel(e, 1200, 1200, head, ex, ey);
+  const bool edge = ex == 0 && std::abs(ey - 600) <= 1;
+  // HeadDir: two eyes canted +-10 deg: the head straight ahead.
+  Pose l = p, r = p;
+  r.q[1] = float(std::sin(5 * kD));
+  double d[3];
+  const bool mid = sy::HeadDir(l, r, d) && std::fabs(d[0]) < 1e-6 && std::fabs(d[2] + 1) < 1e-6;
+  char what[400];
+  sprintf_s(what, "#64 R2 #3 cut window centre: a canted view (head 10 deg off its axis) %d; an offset focus (axis at x = "
+                  "%d) %d, its window clamped at the view (x %u) %d; the head outside the view: the edge %d; the head "
+                  "between two canted eyes %d",
+            canted, cx, offset, w.x, winAt, edge, mid);
+  Check(canted && offset && winAt && edge && mid, what);
 }
 
 void TestEdges() {
@@ -164,11 +222,44 @@ void TestSweep() {
   Check(absent == 0 && changesF == 0 && changesP == 0, what);
 }
 
+// R2 #1: records that draw nothing (an aircraft without an active helmet display): the scans back off to one every
+// 64 frames; one that finds symbols starts the normal schedule again.
+void TestBackoff() {
+  uint32_t empty[sy::kStatU] = {}, found[sy::kStatU] = {};
+  found[sy::kStScan2 + 0] = 0xffffffffu - 100, found[sy::kStScan2 + 1] = 0xffffffffu - 100;
+  found[sy::kStScan2 + 2] = 140, found[sy::kStScan2 + 3] = 140;
+  sy::Field L;
+  L.scanReq = false;
+  int scans = 0;
+  for (uint64_t f = 1; f <= 1280; ++f) {
+    if (!sy::ScanDue(L, f, 0, false)) continue;
+    ++scans;
+    L.lastScan = f;
+    sy::StatMeta m;
+    m.scan = true, m.frame = f;
+    sy::LearnCount n;
+    sy::LearnStats(L, m, empty, n);
+  }
+  const bool slow = scans <= 30 && L.emptyScans == sy::kScanBackoffMax;  // 4 + 8 + 16 + 32, then every 64: ~24
+  sy::StatMeta m;
+  m.scan = true, m.frame = 1281;
+  sy::LearnCount n;
+  sy::LearnStats(L, m, found, n);
+  const bool reset = L.emptyScans == 0 && sy::HelmetExtent(L, 1281).ok;
+  char what[300];
+  sprintf_s(what, "#64 R2 #1 scan back-off: nothing drawn, %d scans in 1280 frames (was 320 every 4 frames) %d; a scan "
+                  "that finds symbols resets it %d",
+            scans, slow, reset);
+  Check(slow && reset, what);
+}
+
 inline void Run() {
   printf("-- #64 helmet symbology with frame generation --\n");
   TestClipWindow();
   TestDecide();
+  TestCentre();
   TestEdges();
+  TestBackoff();
   TestSweep();
 }
 

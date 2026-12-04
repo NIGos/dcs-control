@@ -847,6 +847,7 @@ function buildFields() {
   // frameGenPipelinedDeepHold has no control: it follows the Smoothness buffer (on with it, off without it) and stays in
   // the profile file only (ConfigurationWriters.Ofxr writes pipelined_deep_hold only with frameGenDeepPipeline).
   // frameGenLeaderLeadFixed (OFXR leader_lead_fixed, patch 0133) has no control either: off until a flight shows a gain.
+  // frameGenHelmetSymbologyOff (GitHub #64) neither: the helmet symbology layer off, for a live A/B of its cost.
   // The custom limit right under the select that enables it; the refresh rate source before the value it replaces.
   c = card('pacingControls','DCS frame limit','Applied at launch. Back to stock DCS restores the original limit.');
   segmented(field(c,'fpsLimit','Frame limit',['Match refresh caps DCS at the rate needed by the headset and frame generation.', 'Keep uses the DCS cap unless Only when needed is active. Custom sets a cap in FPS.'],'select',[['Preserve','Keep the current DCS limit'],['MatchRefresh','Match refresh (recommended)'],['RuntimeHeadroom','Very high (300 FPS)'],['Custom','Custom limit']]),{Preserve:'Keep',MatchRefresh:'Match refresh',RuntimeHeadroom:'300 FPS',Custom:'Custom'});

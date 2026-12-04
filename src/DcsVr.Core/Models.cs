@@ -150,7 +150,11 @@ public sealed record VrProfile
     /// HMCS: DCS's HELMET indicators) still go through the same layer ([Perception] SymbologyExport=1 with
     /// SymbologyHelmetOnly=1, OFXR hud_symbology=1): they are fixed to the head, and the generated frames moved them
     /// with the cockpit or the world (ghosting during head turns). The HUD stays in the image as without Sharp HUD.</summary>
-    [JsonIgnore] public bool UsesHelmetSymbology => !FrameGenHudSymbology && FrameGen != FrameGeneration.Off && !Desktop;
+    [JsonIgnore] public bool UsesHelmetSymbology => !FrameGenHudSymbology && !FrameGenHelmetSymbologyOff && FrameGen != FrameGeneration.Off && !Desktop;
+    /// <summary>GitHub #64 (review R2 #1): the helmet's symbology layer off without Sharp HUD, as before #64. In the
+    /// profile file only (no control): the live A/B that measures what the layer costs an aircraft without a helmet
+    /// display, and a way back should it misbehave.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FrameGenHelmetSymbologyOff { get; init; }
     /// <summary>The symbology layer runs (Sharp HUD, or the helmet alone): the engine module's export and OFXR's
     /// consumer.</summary>
     [JsonIgnore] public bool UsesSymbologyLayer => UsesHudSymbology || UsesHelmetSymbology;

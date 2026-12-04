@@ -56,6 +56,13 @@ std::atomic<bool> g_waitReadbacks{false};
 constexpr int kTsOps = 24;             // timestamped GPU operations per frame
 constexpr uint64_t kScanEvery = 64;    // frames between a view's periodic scans
 constexpr uint64_t kScanRetry = 4;     // frames between scans while nothing is learnt
+// #64 R2 #1: scans that keep finding nothing back off (4, 8, 16, 32, then every 64 frames): records of a type that
+// draw nothing in DCS's HDR target (an F-16 HMCS switched off, a HUD drawn in another pass) no longer cost two
+// full-view scans every 4 frames for the whole flight. A symbol that appears is found within 64 frames.
+constexpr int kScanBackoffMax = 4;
+inline uint64_t ScanRetryEvery(int emptyScans) {
+  return kScanRetry << std::min(std::max(emptyScans, 0), kScanBackoffMax);
+}
 constexpr int kMaxExtra = 64;          // px: the most symbols at the window edge add to the margin
 // R97: the helmet's view-pixel extent decays: the union of its observations in the last kHelBuckets buckets of
 // kHelBucket frames (6 x 32 = 192 frames, ~4 s at 45 fps; at least two of the view's 64-frame scans). R95 kept a union
@@ -461,26 +468,58 @@ inline WinOut ChooseWindow(const Box& col, const Box& hel, uint32_t outW, uint32
 // inside the helmet's extent (with ChooseWindow's margin) and the view. The symbols inside it are head-locked in the
 // generated frames; the rest stays in the image (the contract's "a symbol pixel outside the window is not in E":
 // today's behaviour there, never worse). An axis that fits keeps ChooseWindow's window. Not any: no helmet in view.
-inline WinOut HelmetClipWindow(const Box& hel, uint32_t outW, uint32_t outH, uint32_t cap, int extra) {
+// R2 #3: (cx, cy) the centre in view pixels: the head's direction in the view (HeadPixel), so an asymmetric (canted)
+// periphery, a fixed focus moved by its offsets (#58) or a focus clamped at the periphery's edge still centre the
+// window on the helmet's boresight; < 0: the view's pixel centre.
+inline WinOut HelmetClipWindow(const Box& hel, uint32_t outW, uint32_t outH, uint32_t cap, int extra, int cx = -1,
+                               int cy = -1) {
   WinOut o;
   const Box u = Clip(hel, static_cast<int>(outW), static_cast<int>(outH));
   if (!u.ok || !cap) return o;
-  auto axis = [&](int a0, int a1, int lim, int& g0, int& g1) {
+  auto axis = [&](int a0, int a1, int lim, int c, int& g0, int& g1) {
     const int m = static_cast<int>(std::ceil(0.05 * (a1 - a0))) + 4 + extra;
     g0 = std::max(a0 - m, 0), g1 = std::min(a1 + m, lim);
     const int C = static_cast<int>(std::min<uint32_t>(cap, static_cast<uint32_t>(lim)));
     if (g1 - g0 <= C) return;
-    const int lo = std::clamp(lim / 2 - C / 2, g0, g1 - C);
+    const int lo = std::clamp((c < 0 ? lim / 2 : std::min(c, lim)) - C / 2, g0, g1 - C);
     g0 = lo, g1 = lo + C;
   };
   int x0, x1, y0, y1;
-  axis(u.x0, u.x1, static_cast<int>(outW), x0, x1);
-  axis(u.y0, u.y1, static_cast<int>(outH), y0, y1);
+  axis(u.x0, u.x1, static_cast<int>(outW), cx, x0, x1);
+  axis(u.y0, u.y1, static_cast<int>(outH), cy, y0, y1);
   if (x1 <= x0 || y1 <= y0) return o;
   o.any = true;
   o.x = static_cast<uint32_t>(x0), o.y = static_cast<uint32_t>(y0);
   o.w = static_cast<uint32_t>(x1 - x0), o.h = static_cast<uint32_t>(y1 - y0);
   return o;
+}
+
+// R2 #3: the head's forward direction in the tracking space from the two eyes' (periphery) poses: the mean of their
+// forward axes (a canted headset's eyes look outward by the cant; the head between them). False: no usable pose.
+inline bool HeadDir(const Pose& a, const Pose& b, double d[3]) {
+  if (!a.ok || !b.ok) return false;
+  const double f[3] = {0, 0, -1};
+  double fa[3], fb[3];
+  QRot(a.q, f, fa, false);
+  QRot(b.q, f, fb, false);
+  for (int k = 0; k < 3; ++k) d[k] = fa[k] + fb[k];
+  const double n = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  if (!(n > 1e-6)) return false;
+  for (int k = 0; k < 3; ++k) d[k] /= n;
+  return true;
+}
+// The head direction's pixel in a view (clamped to the view), else the view's own axis (tangent 0), else -1 (the
+// view's pixel centre).
+inline void HeadPixel(const Pose& p, uint32_t W, uint32_t H, const double* head, int& cx, int& cy) {
+  cx = cy = -1;
+  if (!p.ok || !W || !H) return;
+  double px = 0, py = 0;
+  const double axis[3] = {0, 0, -1};
+  double ax[3];
+  QRot(p.q, axis, ax, false);  // (the view's axis: tangent 0)
+  if (!(head && DirPixel(p, W, H, head, px, py)) && !DirPixel(p, W, H, ax, px, py)) return;
+  cx = static_cast<int>(std::lround(std::clamp(px, 0.0, double(W))));
+  cy = static_cast<int>(std::lround(std::clamp(py, 0.0, double(H))));
 }
 
 // Stability (Dev's 0049: a pair of real frames is used only when both carry symbology for the same views): the window's
@@ -611,12 +650,15 @@ struct Field {
   uint64_t helK[kHelBuckets] = {};  // the bucket index (frame / kHelBucket) + 1 of each box (0: empty)
   int extra = 0;
   uint64_t lastEdge = 0, lastScan = 0;
+  int emptyScans = 0;   // #64 R2 #1: scans in a row that found nothing (ScanRetryEvery)
   bool scanReq = true;
   int alpha = 0;        // 1 the coverage alpha checked valid in the last read-back, -1 invalid, 0 not known yet
   Hold hold;            // the window's stability
   bool hudOnly = false; // R97: the helmet left out (its union with the HUD overflowed)
   int helFit = 0;       // frames in a row the union fitted while hudOnly
   bool helClip = false; // #64: the window is the helmet's alone, cut to the capacity (HelmetClipWindow)
+  bool helFirst = false; // #64 R2 #4: HUD + helmet over the capacity: the helmet kept, the HUD left in the image
+  int helFirstFit = 0;   // frames in a row the union fitted while helFirst
   // R97 render-thread caches (a still head repeats the frame's inputs): the cone's outline, the last projection, the
   // last angle observation per kind (accumulation / scan).
   Cone dirsOf;
@@ -739,11 +781,14 @@ inline Box ProjectCached(ProjCache& c, const Cone& cone, const Pose& pose, uint3
 // kScanFallback frames in the recent fallback, in overflow or in a cut helmet window (#64: its extent is learnt from
 // the scans, the window does not hold all of it).
 inline bool ScanDue(const Field& L, uint64_t frame, int v, bool learnt) {
-  return L.scanReq || (!learnt && frame - L.lastScan >= kScanRetry) ||
+  return L.scanReq || (!learnt && frame - L.lastScan >= ScanRetryEvery(L.emptyScans)) ||
          (learnt && (frame + static_cast<uint64_t>(v) * 16) % kScanEvery == 0) ||
-         (learnt && (L.recent || L.hold.over || L.helClip) && (frame + static_cast<uint64_t>(v) * 2) % kScanFallback == 0);
+         (learnt && (L.recent || L.hold.over || L.helClip || L.helFirst) && (frame + static_cast<uint64_t>(v) * 2) % kScanFallback == 0);
 }
-inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, uint32_t cap, uint64_t frame) {
+// head (optional): the head's forward direction in the tracking space (HeadDir), the cut window's centre (R2 #3).
+std::atomic<bool> g_helmetFirst{true};  // #64 R2 #4 (tests of R97 / R101's HUD-only logic switch it off)
+inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, uint32_t cap, uint64_t frame,
+                           const double* head = nullptr) {
   L.obsWinL = L.obsViewL = L.obsWinR = L.obsViewR = 0;
   L.helClip = false;
   Box col;
@@ -803,12 +848,35 @@ inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, u
     // #64: the helmet alone (no HUD in view, or SymbologyHelmetOnly) larger than the capacity: its window cut to the
     // capacity around the view's centre instead of an overflow (HelmetClipWindow; the HUD-only fallback has nothing to
     // keep without a HUD in view).
+    int hx = -1, hy = -1;
+    if (hel.ok) HeadPixel(pose, W, H, head, hx, hy);
     if (!col.ok && hel.ok && both.overflow) {
-      const WinOut k = HelmetClipWindow(hel, W, H, cap, L.extra);
+      const WinOut k = HelmetClipWindow(hel, W, H, cap, L.extra, hx, hy);
       if (k.any) {
         c = k;
         L.helClip = true;
         L.hudOnly = false, L.helFit = 0;
+      }
+    }
+    // #64 R2 #4: the HUD in view and HUD + helmet over the capacity (Sharp HUD on: the F/A-18 / F-16 JHMCS beside the
+    // HUD). R97 kept the HUD and left the helmet out, so the helmet ghosted while it is fixed with Sharp HUD off. Now
+    // the helmet is kept (its own window, cut if it is alone too large) and the HUD's runs stay in the image, as with
+    // Sharp HUD off: Sharp HUD on is never worse than off for either kind. The union comes back after kHelmetBack
+    // fitting frames. (A helmet's ghost was measured at 25-50 % of its pixels missing; the HUD's smear without Sharp
+    // HUD is small, R98 / R100.)
+    if (!hel.ok || !col.ok || !g_helmetFirst.load(std::memory_order_relaxed)) {
+      L.helFirst = false, L.helFirstFit = 0;
+    } else {
+      if (both.overflow) {
+        L.helFirst = true, L.helFirstFit = 0;
+      } else if (L.helFirst && ++L.helFirstFit >= kHelmetBack) {
+        L.helFirst = false, L.helFirstFit = 0;
+      }
+      if (L.helFirst) {
+        L.hudOnly = false, L.helFit = 0;
+        const WinOut hw = ChooseWindow(Box{}, hel, W, H, cap, cap, L.extra);
+        c = hw.overflow ? HelmetClipWindow(hel, W, H, cap, L.extra, hx, hy) : hw;
+        L.helClip = hw.overflow && c.any;
       }
     }
     if (c.overflow && col.ok && L.rec.ok) {  // R101: even the HUD alone overflows: the recent field, if it fits
@@ -888,6 +956,11 @@ inline int LearnStats(Field& L, const StatMeta& m, const uint32_t* s, LearnCount
   for (int k : {kStBox2, kStScan2}) {
     const Box b = DecodeBox(s + k);
     if (b.ok) NoteHelmet(L, b, m.frame), ++n.hel;
+  }
+  if (m.scan) {  // #64 R2 #1: the retry's back-off
+    const bool found = DecodeBox(s + kStScan1).ok || DecodeBox(s + kStScan2).ok || DecodeBox(s + kStBox1).ok ||
+                       DecodeBox(s + kStBox2).ok;
+    L.emptyScans = found ? 0 : std::min(L.emptyScans + 1, kScanBackoffMax);
   }
   if (m.win && !m.clip && s[kStEdge]) {  // (#64: a cut window's edges cut the helmet by design: no wider margin)
     L.scanReq = true;
@@ -1327,6 +1400,7 @@ struct FrameView {
   bool win = false, overflow = false, scan = false, learnOnly = false;
   bool hudOnly = false;    // R97: the helmet's runs are not accumulated (the union overflowed, the HUD alone fits)
   bool clip = false;       // #64: the window is the helmet's, cut to the capacity (HelmetClipWindow)
+  bool helFirst = false;   // #64 R2 #4: the HUD's runs are not accumulated (HUD + helmet overflowed, the helmet kept)
   uint32_t wx = 0, wy = 0, ww = 0, wh = 0;  // the window (view pixels)
   bool tgtChecked = false, tgtBad = false;
   int cur = 0;             // the open run's type (0: none / COMMON)
@@ -1378,7 +1452,7 @@ std::atomic<uint64_t> g_frames{0}, g_commits{0}, g_viewsPresent{0}, g_viewsWin{0
     g_learnCol{0}, g_learnHel{0}, g_pupilFrames{0}, g_noRenderPoint{0}, g_predicted{0}, g_predictFallback{0},
     g_alphaValid{0}, g_alphaInvalid{0}, g_readbacks{0}, g_resets{0}, g_ringFull{0}, g_focusRepeats{0},
     g_hudOnlyViews{0}, g_alphaVotes[3] = {}, g_cbWrites{0}, g_recentViews{0}, g_staleReadbacks{0}, g_noPoseViews{0},
-    g_helClipViews{0};  // #64
+    g_helClipViews{0}, g_helFirstViews{0};  // #64
 std::atomic<ULONGLONG> g_lastCommitMs{0};
 std::mutex g_statMu;
 // under g_statMu: GPU us per timed frame by kind, render-thread us per frame by stage
@@ -1509,6 +1583,14 @@ Pose PredictPose(int v) {
   return g_lastPose[v];
 }
 
+// R2 #3: the head's forward direction of the frame being rendered: the located periphery views (PredictPose's record),
+// else the last committed ones.
+bool FrameHeadDir(double d[3]) {
+  if (g_predFrame == g_frameN && g_predOk && g_predRec.vn >= 2)
+    return HeadDir(PoseOf(g_predRec.vq[0], g_predRec.vfov[0]), PoseOf(g_predRec.vq[1], g_predRec.vfov[1]), d);
+  return HeadDir(g_lastPose[0], g_lastPose[1], d);
+}
+
 // The view's constants (R97: only written when they change: a still head keeps them).
 void WriteConstants(int v, const FrameView& fv, const Learn& L, const Pack& pk) {
   const uint32_t tx = std::min((L.bw + kTile - 1) / kTile, kScanTiles), ty = std::min((L.bh + kTile - 1) / kTile, kScanTiles);
@@ -1572,7 +1654,9 @@ void PassBegin(int v) {
     L.lastScan = g_frameN;
     g_scans++;
   }
-  const WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, pk.cap[v], g_frameN);
+  double head[3];
+  const bool headOk = FrameHeadDir(head);  // R2 #3: the cut window's centre
+  const WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, pk.cap[v], g_frameN, headOk ? head : nullptr);
   if (w.overflow) {
     fv.overflow = true;
     g_overflows++;
@@ -1581,9 +1665,11 @@ void PassBegin(int v) {
     fv.wx = w.x, fv.wy = w.y, fv.ww = w.w, fv.wh = w.h;
     fv.hudOnly = L.hudOnly;
     fv.clip = L.helClip;
+    fv.helFirst = L.helFirst;
     g_viewsWin++;
     if (fv.hudOnly) g_hudOnlyViews++;
     if (fv.clip) g_helClipViews++;  // #64
+    if (fv.helFirst) g_helFirstViews++;  // #64 R2 #4
     if (L.recent) g_recentViews++;
   }
   fv.obsWinL = L.obsWinL, fv.obsViewL = L.obsViewL, fv.obsWinR = L.obsWinR, fv.obsViewR = L.obsViewR;  // R101
@@ -1744,7 +1830,8 @@ void RunSym(ID3D11ComputeShader* cs, ID3D11Buffer* cb, ID3D11ShaderResourceView*
 
 // R97: a helmet (type 2) run is accumulated only outside the HUD-only fallback; its scan runs either way (the helmet's
 // extent is learnt from the scans while it is left out).
-inline bool AccRun(const FrameView& fv, int t) { return fv.win && (t == 1 || !fv.hudOnly); }
+// #64 R2 #4: a HUD (type 1) run likewise only outside the helmet-first fallback.
+inline bool AccRun(const FrameView& fv, int t) { return fv.win && (t == 1 ? !fv.helFirst : !fv.hudOnly); }
 void RunStart(int v, int t) {
   FrameView& fv = g_fv[v];
   const Learn& L = g_l[v];
@@ -1977,8 +2064,10 @@ void FrameEnd(bool committed) {
   ID3D11DeviceContext* c = g_s.ctx;
   ckipd::ocpu::g_symViews = 0;
   g_watch = -1;
+  // #64 R2 #1: the statistics copy and read-back only for a frame that ran a symbology draw (a view armed for a scan
+  // in an aircraft without HUD or helmet records reports nothing: no copy, no clear, no poll entry).
   bool any = false;
-  for (const FrameView& f : g_fv) any = any || f.armed;
+  for (const FrameView& f : g_fv) any = any || (f.armed && f.runs > 0);
   if (c && g_b.ok && any) {
     RingMeta& m = g_ring[g_ringCur];
     if (!m.pending) {
@@ -2425,12 +2514,12 @@ std::string StatsText(std::string* extra = nullptr) {
             "us/frame; constant writes %llu; HUD-only view-frames %llu; coverage alpha votes valid / neutral / invalid "
             "%llu / %llu / %llu, flips %u%s; recent-field view-frames %llu (R101); read-backs from before a reset %llu, "
             "views without a submitted pose %llu, record render point faults %llu%s (R115); helmet windows cut to the "
-            "capacity %llu view-frames, %s (#64)",
+            "capacity %llu view-frames, helmet kept over the HUD %llu view-frames, %s (#64)",
             g[kGCopy], g[kGAcc], g[kGScan], g[kGFinal], g[kGTone], gOps + g[kGTone], c[kCWin], c[kCRec], c[kCTone],
             c[kCCommit], c[kCEnd], u(g_cbWrites), u(g_hudOnlyViews), u(g_alphaVotes[2]), u(g_alphaVotes[1]),
             u(g_alphaVotes[0]), g_alphaHold.flips, g_alphaHold.latched ? ", latched off for this generation" : "",
             u(g_recentViews), u(g_staleReadbacks), u(g_noPoseViews), u(ckipd::ocpu::g_symFaults),
-            g_fault.load() ? ", latched off until the next install" : "", u(g_helClipViews),
+            g_fault.load() ? ", latched off until the next install" : "", u(g_helClipViews), u(g_helFirstViews),
             g_symHelmetOnly.load() ? "helmet symbols only" : "HUD and helmet symbols");
   if (extra) *extra = x;
   return b;

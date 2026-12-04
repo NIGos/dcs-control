@@ -482,19 +482,24 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
     Frame(p, dt++);
     const SymRec s = ReadSym(p);
     const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
-    int over = 0;
+    int over = 0, kept = 0;
     for (int v = 0; v < 4 && sl >= 0; ++v) {
       const uint32_t fl = s.h.slot[sl].view[v].flags;
-      over += (fl & csy::view_flags::overflow) && !(fl & csy::view_flags::present) && !csy::view_present(s.h, sl, v);
+      if (v & 1)  // #64 R2 #4: HUD + helmet over the capacity: the helmet kept (a cut window), the HUD left in the image
+        kept += !(fl & csy::view_flags::overflow) && csy::view_present(s.h, sl, v) &&
+                s.h.slot[sl].view[v].winW == s.h.slot[sl].view[v].capW;
+      else
+        over += (fl & csy::view_flags::overflow) && !(fl & csy::view_flags::present) && !csy::view_present(s.h, sl, v);
     }
     const bool gen = s.ok && s.h.generation != g0 && s.h.generation == MaskGen(p) && s.h.atlasW == 24 + 2 * 48 &&
                      s.h.atlasH == 48;
     cmask::sym::g_capPeri = csy::default_capacity_periphery, cmask::sym::g_capFocus = csy::default_capacity_focus;
     for (int f = 0; f < 6; ++f) Frame(p, dt++);
     const SymRec s2 = ReadSym(p);
-    Check(over == 4 && gen && s2.h.atlasW == 2560 && s2.h.generation != s.h.generation,
-          "R95 overflow: the symbology's extent above the capacity: present 0 and view_flags::overflow in every view; "
-          "the capacity change made a new generation (the mask's too), and back");
+    Check(over == 2 && kept == 2 && gen && s2.h.atlasW == 2560 && s2.h.generation != s.h.generation,
+          "R95 overflow: the HUD's extent above the capacity: present 0 and view_flags::overflow in the HUD-only views "
+          "0 / 2; #64 R2 #4: in the views with the helmet (1 / 3) the helmet kept in a window cut to the capacity "
+          "(present); the capacity change made a new generation (the mask's too), and back");
   }
   // The coverage alpha's validity: DCS's alpha before the symbols not 0 in view 0 (the F-4E case) clears
   // emission_flags::alpha_valid after its agreeing read-backs (not at the first one); E.a is 0 at such texels.
@@ -628,6 +633,42 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
       cutTex += k.symTex, cutBad += k.idBad + (hw ? 0 : k.nearOne), cutZero += k.zeroBad, cutCls += k.clsBad, cutOut += k.outside;
     }
     const uint64_t clips = cmask::sym::g_helClipViews.load() - clip0;
+    // Live run 20261204-0425: generated frames showed the helmet doubled by the head's step during fast turns. The
+    // module's side of that: every frame of a head turn (the helmet head-locked, the head yawing 3 deg a frame) and of
+    // a moving helmet extent (the symbols 3 px further left every frame: the cut window moves with its clamp) must publish
+    // a window whose E is exact for THAT frame (E of the frame's own window, at the texels the record names): any
+    // offset between the published window and where E was written shows up as wrong texels here.
+    int moveFrames = 0, movePresent = 0, moveBad = 0, moveZero = 0, moveCls = 0, moveTex = 0, moveWinChanges = 0;
+    uint32_t lastWinX[4] = {};
+    for (int k = 0; k < 8; ++k) {
+      g_helDx = -3 * k;  // (its extent grows left every frame: the clamped cut window moves with it)
+      p.yaw += 3.0;
+      Frame(p, dt++);  // (the extent learns the moved symbols before the checked pair)
+      helmetFrames(A, B, dA);
+      s = ReadSym(p);
+      sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+      if (sl < 0 || !ReadAtlas(p, s.h, sl, a)) continue;
+      ++moveFrames;
+      for (int v = 1; v < 4; v += 2) {
+        const csy::EmissionView& m = s.h.slot[sl].view[v];
+        if (!csy::view_present(s.h, sl, v)) continue;
+        ++movePresent;
+        if (k && m.winX != lastWinX[v]) ++moveWinChanges;
+        lastWinX[v] = m.winX;
+        const ViewCheck c = CheckView(m, a, A, B, v);
+        moveTex += c.symTex, moveBad += c.idBad + (hw ? 0 : c.nearOne), moveZero += c.zeroBad, moveCls += c.clsBad;
+      }
+    }
+    g_helDx = 0;
+    p.yaw = 0;
+    sprintf_s(what,
+              "%s #64 head turn (3 deg a frame) with the helmet head-locked and its extent moving: %d / %d frames read, "
+              "%d / %d views present, the cut window moved %d times; E exact in every frame's own window (%d texels, %d "
+              "wrong, %d not 0 elsewhere, %d class wrong)",
+              tag, moveFrames, 8, movePresent, 2 * moveFrames, moveWinChanges, moveTex, moveBad, moveZero, moveCls);
+    Check(moveFrames == 8 && movePresent == 16 && moveWinChanges > 0 && moveTex > 100 && moveBad == 0 && moveZero == 0 &&
+              moveCls == 0,
+          what);
     cmask::sym::g_capPeri = csy::default_capacity_periphery, cmask::sym::g_capFocus = csy::default_capacity_focus;
     cmask::ConfigureSymbology(true, true, false, false);
     for (int f = 0; f < 12; ++f) Frame(p, dt++);
