@@ -205,7 +205,9 @@ Test("OFXR per-frame records only on request, with a larger log", () =>
     Require(!off.Contains("frame_records") && off.Contains("max_file_mb=256\n"), "off: unchanged");
     Require(on.Contains("flush_each_event=0\nframe_records=1\n") && on.Contains("max_file_mb=1024\n"), "on");
     Require(off.Contains("\npipelined_deep_hold=1\nasync_arm=0\n") && ConfigurationWriters.Ofxr(new() { FrameGen = FrameGeneration.Nvidia, FrameGenDeepPipeline = false }).Contains("\npipelined_deep_hold=0\n"), "the deep hold follows the smoothness buffer; async arm off");
-    Require(off.Contains("\nhud_symbology=0\n"), "HUD symbology off by default");
+    // GitHub #64: with frame generation the symbology layer runs for the helmet's symbols even with Sharp HUD off.
+    Require(off.Contains("\nhud_symbology=1\n") && ConfigurationWriters.Ofxr(new VrProfile()).Contains("\nhud_symbology=0\n")
+        && ConfigurationWriters.Ofxr(new VrProfile { FrameGen = FrameGeneration.Nvidia, Desktop = true }).Contains("\nhud_symbology=0\n"), "symbology layer: the helmet's with frame generation in VR, none without");
     var hud = new VrProfile { FrameGen = FrameGeneration.Nvidia, FrameGenHudSymbology = true, DepthBoost = true, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked };
     Require(hud.UsesHudSymbology && ConfigurationWriters.Ofxr(hud).Contains("\nhud_symbology=1\n"), "HUD symbology on with the dual camera");
     // 0.7: without Depth boost too (the module hooks the overlay render point on its own), with the engine on or off.
@@ -3499,8 +3501,10 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
     // [D3D] EarlyShaders=3, written for a new profile since Skip unused effects is on by default (small exact levers).
     // Small exact 2: [D3D] PassInfoCache=1, [Color] CheckBoundCache=1 (module default 0) and [Log] Census=0 (module
     // default 1; 1 with Diagnostics), written since the second small exact round.
+    // GitHub #64: [Perception] SymbologyHelmetOnly=1 with frame generation and Sharp HUD off (module default 0).
     var newSinceTrim = new HashSet<(string, string)> { ("D3D", "BillboardVbSpread"), ("D3D", "BillboardPack"), ("ChainFast", "AsubGpuGrid"),
-        ("Perception", "CockpitTrueIpdOwnshipOneRead"), ("D3D", "EarlyShaders"), ("D3D", "PassInfoCache"), ("Color", "CheckBoundCache"), ("Log", "Census") };
+        ("Perception", "CockpitTrueIpdOwnshipOneRead"), ("D3D", "EarlyShaders"), ("D3D", "PassInfoCache"), ("Color", "CheckBoundCache"), ("Log", "Census"),
+        ("Perception", "SymbologyHelmetOnly") };
     // Constants whose module default changed on purpose after the trim (old template value, default now): [Model]
     // GBufferRecorderCockpit 0 -> 1 (2026-12-03, GROUND #1: cockpit G-buffer draws recorded, verified exact live).
     var changedDefaults = new Dictionary<(string, string), (string Old, string Now)> { [("Model", "GBufferRecorderCockpit")] = ("0", "1") };
@@ -3527,6 +3531,8 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
             if (now.TryGetValue((section, key), out var kept))
             {
                 var want = changedDefaults.TryGetValue((section, key), out var c0) && value == c0.Old ? c0.Now : value;  // developer mode writes the new default
+                // GitHub #64: a profile-driven change, not the trim's: the symbology layer runs for the helmet with frame generation.
+                if ((section, key) == ("Perception", "SymbologyExport") && profile.UsesHelmetSymbology) want = "1";
                 Require(kept == want, $"{name}: [{section}] {key}={kept}, was {value}"); continue;
             }
             Require(dropped.TryGetValue((section, key), out var dflt), $"{name}: [{section}] {key} dropped but not a default-equal key");
@@ -7472,7 +7478,8 @@ Test("0.7: frame generation's cockpit exports and Far depth with Engine Optimiza
     var fg = new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.QuadViewsFoveated };
     var ini = ConfigurationWriters.DcsQvCull(fg).ReplaceLineEndings("\n");
     Require(fg.UsesEngineModule && !fg.EngineModuleRequired && ini.Contains("PerceptionOnly=1\n") && ini.Contains("\nCockpitMaskExport=1\n") && ini.Contains("\nCockpitDepthExport=1\n") && ini.Contains("\nCockpitMotionExport=1\n")
-        && ini.Contains("\nSymbologyExport=0\n") && ini.Contains("\nFarDepthExport=0\n") && ini.Contains("\nCockpitTrueIpd=0\n"), "frame generation alone: the three exports, nothing else");
+        && ini.Contains("\nSymbologyExport=1\n; Without Sharp HUD") && ini.Contains("\nSymbologyHelmetOnly=1\n") && ini.Contains("\nFarDepthExport=0\n") && ini.Contains("\nCockpitTrueIpd=0\n"),
+        "frame generation alone: the three exports and the helmet's symbology (GitHub #64), nothing else");
     var far = ConfigurationWriters.DcsQvCull(fg with { FrameGen = FrameGeneration.Off, FarDepth = true }).ReplaceLineEndings("\n");
     Require((fg with { FrameGen = FrameGeneration.Off, FarDepth = true }).UsesEngineModule && far.Contains("PerceptionOnly=1\n") && far.Contains("\nFarDepthExport=1\n") && far.Contains("\nCockpitMaskExport=0\n"), "Far depth alone: its export only");
     Require(!(fg with { Desktop = true }).UsesEngineModule && !new VrProfile().UsesEngineModule && !(fg with { FrameGen = FrameGeneration.Off }).UsesEngineModule, "not for a desktop flight or with everything off");
@@ -7778,6 +7785,7 @@ Test("Every key the app writes is read by its component (scripts/written-keys.tx
     {
         new VrProfile(), vr, vr with { Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }, vr with { FrameGen = FrameGeneration.FidelityFx },
         vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr },
+        vr with { FrameGenHudSymbology = false },  // GitHub #64: the helmet's symbology alone (SymbologyHelmetOnly)
         // The keys written only for a non-default value that is not a switch (all switches on leaves them out).
         vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1", DepthBoostMinAglM = 150 },
     };

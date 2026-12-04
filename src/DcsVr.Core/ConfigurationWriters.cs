@@ -437,7 +437,7 @@ public static class ConfigurationWriters
         Mode={(p.UsesPrefetchFix ? p.BoostPrefetch.ToString().ToLowerInvariant() : "off")}
 
         [Color]{ColorModeLine(p)}
-        ModeKey={(p.UsesColorModeKey ? NeuralHotkeys.Environment(p.ColorModeKey, NeuralHotkeys.ColorModeDefault) : "0:0")}{(p.UsesVisualRealism || p.UsesHudSymbology ? "\nCheckBoundCache=1" : "")}{VisualSections(p)}
+        ModeKey={(p.UsesColorModeKey ? NeuralHotkeys.Environment(p.ColorModeKey, NeuralHotkeys.ColorModeDefault) : "0:0")}{(p.UsesVisualRealism || p.UsesSymbologyLayer ? "\nCheckBoundCache=1" : "")}{VisualSections(p)}
 
         [Perception]
         ; Depth boost's scene depth: DCS's depth buffer sampled around the gaze and published for the pupil shift layer
@@ -452,7 +452,7 @@ public static class ConfigurationWriters
         CockpitDepthExport={(p.FrameGen != FrameGeneration.Off && !p.Desktop ? 1 : 0)}
         CockpitMotionExport={(p.FrameGen != FrameGeneration.Off && !p.Desktop ? 1 : 0)}{FocusMotionLines(p)}
         ; The HUD and helmet symbols as their own layer for frame generation (R95); with or without the dual camera.
-        SymbologyExport={(p.UsesHudSymbology ? 1 : 0)}
+        SymbologyExport={(p.UsesSymbologyLayer ? 1 : 0)}{(p.UsesHelmetSymbology ? "\n; Without Sharp HUD: only the helmet's symbols, which are fixed to the head (GitHub #64); the HUD stays in the image.\nSymbologyHelmetOnly=1" : "")}
         ; Depth boost's dual camera: the cockpit, its lighting and its displays at the true eye distance while the world
         ; is rendered boosted; the HUD stays at DCS's camera.
         CockpitTrueIpd={(p.UsesDepthBoost ? 1 : 0)}
@@ -537,8 +537,9 @@ public static class ConfigurationWriters
         ; The engine module's cockpit mask keeps the cockpit still in generated frames (with Engine Optimizations off the
         ; module runs for it in its Perception-only mode).
         cockpit_mask=1
-        ; The engine module's HUD symbols: taken out before frame generation and put back on the generated frames.
-        hud_symbology={(p.UsesHudSymbology ? 1 : 0)}
+        ; The engine module's HUD symbols: taken out before frame generation and put back on the generated frames
+        ; (without Sharp HUD the helmet's symbols only, GitHub #64).
+        hud_symbology={(p.UsesSymbologyLayer ? 1 : 0)}
         ; With the engine module's cockpit depth too, the cockpit is reprojected exactly when the head moves (no block: no cost).
         cockpit_depth=1
         ; DCS's own motion vectors for terrain, aircraft, water and sky, checked against the colours (NVIDIA path only).

@@ -564,13 +564,14 @@ void Run() {
     // Sharp HUD and the frame-generation exports are [Perception] keys: kept (SymbologyExport was dropped before).
     Config in;
     in.cockpitMaskExport = in.cockpitDepthExport = in.cockpitMotionExport = true;
-    in.symbologyExport = in.symbologyPublishAlways = true;
+    in.symbologyExport = in.symbologyPublishAlways = in.symbologyHelmetOnly = true;
     in.symbologyAlpha = false;
     in.cockpitFgDump = 3;
     const Config q = PerceptionOnlyConfig(in);
     Check(q.cockpitMaskExport && q.cockpitDepthExport && q.cockpitMotionExport && q.symbologyExport &&
-              !q.symbologyAlpha && q.symbologyPublishAlways && q.cockpitFgDump == 3,
-          "perception only: Sharp HUD (SymbologyExport, SymbologyAlpha, SymbologyPublishAlways) and the FG exports kept");
+              !q.symbologyAlpha && q.symbologyPublishAlways && q.symbologyHelmetOnly && q.cockpitFgDump == 3,
+          "perception only: Sharp HUD (SymbologyExport, SymbologyAlpha, SymbologyPublishAlways, #64 SymbologyHelmetOnly) "
+          "and the FG exports kept");
     // 0.7.4: the DLSS parts are not engine optimizations: every [DLSS] key is kept (the worker ticks them in this mode;
     // dlss_validate_test.h NotEngine runs that tick).
     Config d;

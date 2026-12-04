@@ -1876,7 +1876,9 @@ void PublishSet(bool depth, bool motion, bool sym) {
     }
     g_shdr.classFormat = csy::format_r8_uint;
     g_shdr.fenceHandle = reinterpret_cast<uint64_t>(g_r.fenceH);
-    g_shdr.emissionFlags = csy::emission_flags::hdr_overlay | csy::emission_flags::class_collimated |
+    // (#64: class_collimated without SymbologyHelmetOnly; the commits keep it in step with the key, symbology.h Commit)
+    g_shdr.emissionFlags = csy::emission_flags::hdr_overlay |
+                           (g_symHelmetOnly.load(std::memory_order_relaxed) ? 0u : csy::emission_flags::class_collimated) |
                            csy::emission_flags::class_head_locked | csy::emission_flags::common_excluded;
     // (emission_flags::alpha_valid: set by the commits once the read-backs agree, symbology.h AlphaVote)
     for (csy::EmissionSlot& s : g_shdr.slot) s = csy::EmissionSlot{};
@@ -4465,8 +4467,18 @@ void ConfigureMotion(bool on, bool cls = true, int dump = 0, bool focus = false,
 // tone-map draw's second evaluation).
 // R97: publishAlways = [Dev] SymbologyPublishAlways (default 0): produced and published without the symbology block's
 // reader heartbeat (OFXR 0053's OFF arm reads the windows with hud_symbology=0); read live by the render thread.
-void ConfigureSymbology(bool on, bool alpha = true, bool publishAlways = false) {
+// #64: helmetOnly = [Perception] SymbologyHelmetOnly (g_symHelmetOnly); a change while the export runs makes every view
+// learn afresh (its HUD field belongs to the other mode).
+void ConfigureSymbology(bool on, bool alpha = true, bool publishAlways = false, bool helmetOnly = false) {
   if (on != g_symOn.load()) g_symVramNote = on ? 1 : 2;  // R97 (Dev): logged by the render thread (its device)
+  if (helmetOnly != g_symHelmetOnly.load()) {
+    if (on)
+      Log("cockpit mask: [Perception] SymbologyHelmetOnly=%d (%s)", helmetOnly ? 1 : 0,
+          helmetOnly ? "only the helmet's symbols in the symbology layer; the HUD stays in the image (#64)"
+                     : "the HUD and the helmet's symbols in the symbology layer");
+    g_symHelmetOnly = helmetOnly;
+    sym::NoteMissionEvent();  // (the render thread's ResetLearn at the next overlay pass)
+  }
   if (publishAlways != g_symPublishAlways.load())
     Log("cockpit mask: [Dev] SymbologyPublishAlways=%d (the symbology %s)", publishAlways ? 1 : 0,
         publishAlways ? "is produced and published without its reader's heartbeat; the mask's heartbeat still applies"
@@ -4606,8 +4618,9 @@ void Install() {
         g_mIdle ? "absent: no copy until a reader stores one" : "fresh");
   if (g_sview.load())  // R95
     Log("cockpit mask: symbology companion on (%ls, E RGBA16F + class R8_UINT, capacities %u / %u, coverage alpha %s, "
-        "contract revision %u; record render point %s); its reader heartbeat %s%s",
+        "%s, contract revision %u; record render point %s); its reader heartbeat %s%s",
         g_sBlockName.c_str(), sym::g_capPeri.load(), sym::g_capFocus.load(), g_symAlpha.load() ? "on" : "off",
+        g_symHelmetOnly.load() ? "helmet symbols only (SymbologyHelmetOnly, #64)" : "HUD and helmet symbols",
         csy::contract_revision,
         sym::RenderPoint() ? "hooked"
                            : "not hooked yet (ovl_cpu.h installs it with the cockpit dual camera, CockpitTrueIpd with "

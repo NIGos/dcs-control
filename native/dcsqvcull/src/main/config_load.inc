@@ -606,6 +606,7 @@ void LoadConfig(bool initial) {
       (std::max)(0, (std::min)(300, static_cast<int>(GetPrivateProfileIntW(L"Perception", L"CockpitFgDump", 0, ini.c_str()))));
   c.symbologyExport = GetPrivateProfileIntW(L"Perception", L"SymbologyExport", 0, ini.c_str()) != 0;  // R95
   c.symbologyAlpha = GetPrivateProfileIntW(L"Perception", L"SymbologyAlpha", 1, ini.c_str()) != 0;
+  c.symbologyHelmetOnly = GetPrivateProfileIntW(L"Perception", L"SymbologyHelmetOnly", 0, ini.c_str()) != 0;  // #64
   {  // R97: [Dev] SymbologyPublishAlways (default 0) from the settings' ini, else from the deployed one
     int pa = static_cast<int>(GetPrivateProfileIntW(L"Dev", L"SymbologyPublishAlways", -1, ini.c_str()));
     if (pa < 0 && ini != deployedIni)

@@ -146,6 +146,14 @@ public sealed record VrProfile
     /// render point on its own, passing DCS's records through. "Sharp HUD" on the Framegen page, experimental, off by default.</summary>
     public bool FrameGenHudSymbology { get; init; }
     public bool UsesHudSymbology => FrameGenHudSymbology && FrameGen != FrameGeneration.Off && !Desktop;
+    /// <summary>GitHub #64: with frame generation in VR and Sharp HUD off, the helmet's symbols alone (IHADSS, JHMCS,
+    /// HMCS: DCS's HELMET indicators) still go through the same layer ([Perception] SymbologyExport=1 with
+    /// SymbologyHelmetOnly=1, OFXR hud_symbology=1): they are fixed to the head, and the generated frames moved them
+    /// with the cockpit or the world (ghosting during head turns). The HUD stays in the image as without Sharp HUD.</summary>
+    [JsonIgnore] public bool UsesHelmetSymbology => !FrameGenHudSymbology && FrameGen != FrameGeneration.Off && !Desktop;
+    /// <summary>The symbology layer runs (Sharp HUD, or the helmet alone): the engine module's export and OFXR's
+    /// consumer.</summary>
+    [JsonIgnore] public bool UsesSymbologyLayer => UsesHudSymbology || UsesHelmetSymbology;
     /// <summary>Foveated frame generation: the bundled Quad Views submits the focus area and the rest of the view as two
     /// projection layers (dcsvr_two_layers) and OFXR generates each on its own (foveated_layers), instead of generating
     /// the composed full image; OFXR then joins them into one image per eye for the runtime (foveated_single_layer,

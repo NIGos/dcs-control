@@ -135,7 +135,7 @@ void TickFixationDepth() {
       Log("config: [Perception] SymbologyExport=1 needs CockpitMaskExport=1; symbology companion off");
     }
     fixdepth::cmask::ConfigureSymbology(g_cfg.symbologyExport && g_cfg.cockpitMaskExport, g_cfg.symbologyAlpha,
-                                        g_cfg.symbologyPublishAlways);
+                                        g_cfg.symbologyPublishAlways, g_cfg.symbologyHelmetOnly);
   }
   fixdepth::cmask::Configure(g_cfg.cockpitMaskExport, g_cfg.cockpitMaskDivisor, g_cfg.cockpitMaskViews,
                              g_cfg.cockpitMaskNearM, g_cfg.cockpitMaskDilate, g_cfg.cockpitMaskDump, g_cfg.cockpitMaskLog,
