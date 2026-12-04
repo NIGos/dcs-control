@@ -678,6 +678,20 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     (0 in place; 1 [ofxr] hud_full_clean_copies, 2 the previous frame's
     //     history cannot be drawn into (no render-target flag), 3 the
     //     current one's).
+    //   result=25 (DCS Control 0143), a frame whose lookup found no slot
+    //     (no_slot) while frames pair (one paired within the last second),
+    //     at most every 100 ms (xrfg::describe_cockpit_mask_miss): what the
+    //     three slots held. a= the display time looked for; b= per slot i
+    //     (16 bits at 16i, i = 0-2) its displayTime minus a in 0.1 ms (int16,
+    //     -32768 = not pairable), why (48-51: 1 every slot newer, the slot
+    //     was reused; 2 the time between the slots' and in none, never
+    //     written; 3 every slot older, not committed yet; 4 a slot has the
+    //     time but is not pairable; 5 no display time; 6 no pairable slot),
+    //     the newest slot (52-53), misses since the previous record that were
+    //     not logged (54-63); c= per slot (8 bits at 8i) newestMaskSeq minus
+    //     its maskSeq (255: never written), per slot (8 bits at 24 + 8i) its
+    //     engineFrame minus the newest slot's (int8), the newest slot's
+    //     commit age at the lookup in 0.1 ms (48-63).
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second

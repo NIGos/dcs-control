@@ -115,6 +115,11 @@ namespace {
 }
 
 constexpr std::uint64_t kStatsLogMilliseconds = 10000;
+// DCS Control (0143): a lookup miss (no slot) is described at most this often,
+// and only within this long of the last frame that paired (a session that
+// pairs and drops the odd frame, not F10 or a pause, where none pair).
+constexpr std::uint64_t kMissLogMilliseconds = 100;
+constexpr std::uint64_t kMissLogPairedWithinMilliseconds = 1000;
 
 // The reader heartbeat (R67): "masks wanted", the header's reader_heartbeat().
 void store_reader_heartbeat(void* block, std::int64_t qpc) noexcept {
@@ -251,6 +256,10 @@ struct CockpitMaskConsumer::Impl {
     // Logging: presence from what the last second saw.
     std::uint64_t last_paired_ms{};
     std::uint64_t last_usable_ms{};
+    // DCS Control (0143): the last miss described (result=25), and the
+    // misses since that were not.
+    std::uint64_t last_miss_log_ms{};
+    std::uint64_t misses_unlogged{};
     std::uint64_t last_block_ms{};
     CockpitMaskPresence logged_presence{CockpitMaskPresence::absent};
     std::uint64_t last_presence_log_ms{};
@@ -2138,6 +2147,7 @@ struct CockpitMaskConsumer::Impl {
         }
         const int slot = cm::find_slot(header, display_time);
         if (slot < 0) {
+            log_miss(header, display_time, now, now_ms); // DCS Control (0143)
             signal_release(header.newestMaskSeq);
             return CockpitMaskLookup::no_slot;
         }
@@ -2412,6 +2422,33 @@ struct CockpitMaskConsumer::Impl {
         last_paired_ms = now_ms;
         *output = entry->frame;
         return CockpitMaskLookup::paired;
+    }
+
+    // DCS Control (0143): result=25, a no-slot miss while frames pair, with
+    // what the three slots held (describe_cockpit_mask_miss), at most once a
+    // kMissLogMilliseconds; the misses in between are counted in the next.
+    void log_miss(const cm::Header& header, std::int64_t display_time, std::int64_t now,
+        std::uint64_t now_ms) noexcept {
+        if (last_paired_ms == 0 || now_ms - last_paired_ms > kMissLogPairedWithinMilliseconds) {
+            return;
+        }
+        if (last_miss_log_ms != 0 && now_ms - last_miss_log_ms < kMissLogMilliseconds) {
+            ++misses_unlogged;
+            return;
+        }
+        std::array<CockpitMaskMissSlot, 3> slots{};
+        static_assert(cm::slot_count == 3, "result=25 describes three slots");
+        for (int i = 0; i < cm::slot_count; ++i) {
+            const cm::MaskSlot& source = header.slot[i];
+            const std::uint32_t need = cm::slot_flags::valid | cm::slot_flags::display_time;
+            slots[static_cast<std::size_t>(i)] = {source.displayTime, source.engineFrame, source.maskSeq,
+                source.qpcCommit, (source.flags & need) == need && source.maskSeq != 0};
+        }
+        const CockpitMaskMissRecord record = describe_cockpit_mask_miss(display_time, slots,
+            header.newestMaskSeq, header.newestSlot, now, header.qpcFrequency, misses_unlogged);
+        log(25, record.a, record.b, record.c);
+        last_miss_log_ms = now_ms;
+        misses_unlogged = 0;
     }
 
     // DCS Control (0036): a frame's motion pairing, by reason.

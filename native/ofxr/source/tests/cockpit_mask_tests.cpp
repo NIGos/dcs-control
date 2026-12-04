@@ -966,6 +966,10 @@ void test_pairing_gpu_wait_release_and_heartbeat(Gpu& gpu) {
     require(consumer.acquire(999) == nullptr, "pairing: another frame's display time gets no mask");
     require(consumer.stats().last == xrfg::CockpitMaskLookup::no_slot, "pairing: no slot for it");
     require(consumer.acquire(0) == nullptr, "pairing: display time 0 never pairs");
+    // DCS Control (0143): the first miss after a pairing is described
+    // (result=25), the second within 100 ms only counted.
+    require(std::count(logged.begin(), logged.end(), 25) == 1,
+        "miss record: one result=25 for two misses within 100 ms of each other");
 
     // A slot whose eyes are not valid.
     producer.commit(1100, 255, 0U);
@@ -1353,6 +1357,61 @@ void test_inactive_header_at_open(Gpu& gpu) {
 // DCS Control (0040): a rect whose x + w wraps in 32 bits passes the
 // contracts' own view_usable(); the consumer checks in 64 bits and leaves
 // that eye out (its mask and its MVs), the other eye as before.
+// DCS Control (0143): result=25's fields, without a GPU.
+void test_miss_record() {
+    constexpr std::int64_t kFrame = 13'888'889; // ns, 72 Hz
+    constexpr std::int64_t kFrequency = 10'000'000;
+    const std::int64_t t0 = 5'000'000'000;
+    std::array<xrfg::CockpitMaskMissSlot, 3> slots{};
+    // Slots 0-2 hold frames 10, 11, 12 (slot 2 the newest).
+    for (int i = 0; i < 3; ++i) {
+        slots[static_cast<std::size_t>(i)] = {t0 + kFrame * (10 + i), static_cast<std::uint64_t>(100 + i),
+            static_cast<std::uint64_t>(50 + i), 1'000'000 + 100'000 * i, true};
+    }
+    const auto field16 = [](std::uint64_t value, int i) {
+        return static_cast<std::int16_t>(static_cast<std::uint16_t>(value >> (16 * i)));
+    };
+    const auto field8 = [](std::uint64_t value, int shift) {
+        return static_cast<std::int8_t>(static_cast<std::uint8_t>(value >> shift));
+    };
+    // Frame 9 asked for: every slot newer, the slot was reused.
+    auto record = xrfg::describe_cockpit_mask_miss(t0 + kFrame * 9, slots, 52, 2, 1'300'000, kFrequency, 3);
+    require(record.kind == xrfg::CockpitMaskMissKind::reused && ((record.b >> 48) & 15U) == 1U,
+        "miss record: older than every slot = reused");
+    require(record.a == static_cast<std::uint64_t>(t0 + kFrame * 9), "miss record: a = the display time");
+    require(field16(record.b, 0) == 138 && field16(record.b, 1) == 277 && field16(record.b, 2) == 416,
+        "miss record: the slots' times relative to it, 0.1 ms");
+    require(((record.b >> 52) & 3U) == 2U && (record.b >> 54) == 3U, "miss record: newest slot, misses not logged");
+    require((record.c & 0xffU) == 2U && ((record.c >> 8) & 0xffU) == 1U && ((record.c >> 16) & 0xffU) == 0U,
+        "miss record: the slots' maskSeq behind the newest");
+    require(field8(record.c, 24) == -2 && field8(record.c, 32) == -1 && field8(record.c, 40) == 0,
+        "miss record: the slots' engine frames relative to the newest");
+    require((record.c >> 48) == 100U, "miss record: the newest commit's age, 0.1 ms");
+    // Between frames 10 and 12 with a time none carries: never written.
+    record = xrfg::describe_cockpit_mask_miss(t0 + kFrame * 11 + 1'000'000, slots, 52, 2, 1'300'000, kFrequency, 0);
+    require(record.kind == xrfg::CockpitMaskMissKind::never_written, "miss record: inside the slots' times = never written");
+    // Frame 13: not committed yet.
+    record = xrfg::describe_cockpit_mask_miss(t0 + kFrame * 13, slots, 52, 2, 1'300'000, kFrequency, 0);
+    require(record.kind == xrfg::CockpitMaskMissKind::ahead && field16(record.b, 2) == -138,
+        "miss record: newer than every slot = ahead");
+    // A slot with the time that is not pairable (a late commit).
+    slots[1].pairable = false;
+    record = xrfg::describe_cockpit_mask_miss(t0 + kFrame * 11, slots, 52, 2, 1'300'000, kFrequency, 0);
+    require(record.kind == xrfg::CockpitMaskMissKind::unusable && field16(record.b, 1) == -32768,
+        "miss record: the time in a slot that is not pairable");
+    // Never written slots; no display time; saturation.
+    slots[0] = {};
+    slots[1] = {};
+    slots[2].pairable = false;
+    record = xrfg::describe_cockpit_mask_miss(t0, slots, 52, 2, 0, kFrequency, 5000);
+    require(record.kind == xrfg::CockpitMaskMissKind::no_slot && (record.c & 0xffU) == 255U &&
+            (record.b >> 54) == 0x3ffU && (record.c >> 48) == 0U,
+        "miss record: no pairable slot, never written = 255, counts saturated");
+    record = xrfg::describe_cockpit_mask_miss(0, slots, 52, 2, 0, kFrequency, 0);
+    require(record.kind == xrfg::CockpitMaskMissKind::no_time, "miss record: no display time");
+    std::cout << "cockpit mask: a no-slot miss is described by what the three slots held (result=25)\n";
+}
+
 void test_wrapped_rects(Gpu& gpu) {
     const std::wstring suffix = test_suffix(L"wrap");
     FakeProducer producer(gpu, suffix);
@@ -2798,6 +2857,7 @@ int main() {
         test_missing_block_retries_once_a_second(gpu);
         test_open_failure_backs_off(gpu); // DCS Control (0097)
         test_pairing_gpu_wait_release_and_heartbeat(gpu);
+        test_miss_record(); // DCS Control (0143)
         test_heartbeat_is_throttled(gpu);
         test_focus_views_and_counters(gpu); // DCS Control (0034)
         test_focus_view_texels(gpu); // foveated layers
