@@ -421,6 +421,77 @@ void TestMatch() {
   Check(MatchFov(s, off).best == -1, "fixdepth: nothing within tolerance -> no match");
 }
 
+// #64 round 5: the live sequence of runs 0732 / 0806. DCS locates frame N+1's views (its simulation thread) while the
+// render thread draws frame N; in a fast head turn QV's focus FOVs move, so the GazeOut read at frame N's run is
+// N+1's and the run of HMD view 2 (left focus) matched GazeOut view 3 decisively, three frames in a row: the HMD
+// offset went to -1 for ~4 frames and the cockpit mask (NoteRun), far depth and the other HMD consumers skipped those
+// frames (38 frames without a mask per flight, the doubled helmet of #64). Now a mismatch that one of DCS's own
+// recent located views sets explains (view 2 had the run's FOV) is no mismatch.
+void TestLocatedIdentity() {
+  namespace ct = cmask::ctime;
+  auto ang = [](const float t[4], float out[4]) {
+    for (int k = 0; k < 4; ++k) out[k] = std::atan(t[k]);
+  };
+  // Frame N as DCS located and rendered it: focus views 2 / 3 (periphery 0 / 1 as in TestMatch).
+  const float frN[4][4] = {{-1.4f, 1.1f, 1.2f, -1.3f},
+                           {-1.1f, 1.4f, 1.2f, -1.3f},
+                           {-0.62f, 0.58f, 0.6f, -0.62f},
+                           {-0.58f, 0.62f, 0.6f, -0.62f}};
+  // Frame N+1 (GazeOut when the run is checked): the focus FOVs moved by a fast turn.
+  GazeOut next{};
+  next.viewCount = 4;
+  const float frN1[4][4] = {{-1.4f, 1.1f, 1.2f, -1.3f},
+                            {-1.1f, 1.4f, 1.2f, -1.3f},
+                            {-0.66f, 0.54f, 0.6f, -0.62f},
+                            {-0.62f, 0.58f, 0.6f, -0.62f}};
+  memcpy(next.fovTan, frN1, sizeof(frN1));
+  const double run[4] = {-0.62, 0.58, 0.6, -0.62};  // HMD view 2's projection (frame N)
+  const Match m = MatchFov(next, run);
+  Check(m.best == 3 && m.decisive, "fixdepth #64 r5: against the next frame's GazeOut the left focus run matches view 3 "
+                                   "decisively (the false mismatch of the live flights)");
+  // The pure FOV comparison: angles against tangents, both conventions.
+  float a2[4];
+  ang(frN[2], a2);
+  const double runMag[4] = {0.62, 0.58, 0.6, 0.62};  // left / down as magnitudes (convention 1)
+  float a3[4];
+  ang(frN[3], a3);
+  Check(FovEqualsLocated(run, a2, 0) && FovEqualsLocated(runMag, a2, 1) && !FovEqualsLocated(run, a3, 0) &&
+            !FovEqualsLocated(runMag, a2, 0),
+        "fixdepth #64 r5: FovEqualsLocated (angles vs tangents, convention 1 flips left / down, the other focus view "
+        "differs)");
+  // DCS's ring: frame N and frame N+1 located (newest last), recorded now.
+  auto push = [&](const float fr[4][4]) {
+    ct::Rec r;
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    r.q0 = q.QuadPart;
+    r.q1 = q.QuadPart + 1;
+    r.dt = 1;
+    r.vn = 4;
+    for (int v = 0; v < 4; ++v) ang(fr[v], r.vfov[v]);
+    ct::Push(r);
+  };
+  const uint32_t n0 = ct::g_ringN;
+  push(frN);
+  push(frN1);
+  const int ok2 = LocatedViewHasFov(2, run, 0);
+  // Three frames in a row: each run (frame N's view 2) has its FOV in DCS's located sets -> confirmed every time.
+  int confirmed = 0;
+  for (int f = 0; f < 3; ++f) confirmed += LocatedViewHasFov(2, run, m.convention) == 1;
+  // A real swap (DCS drew view 3's FOV in ordinal 2): view 2 never had it in any located set -> still a mismatch.
+  const double swapped[4] = {-0.50, 0.70, 0.6, -0.62};
+  const int sw = LocatedViewHasFov(2, swapped, 0);
+  const int bad = LocatedViewHasFov(5, run, 0);
+  Check(ok2 == 1 && confirmed == 3 && sw == 0 && bad == -1 && ct::g_ringN == n0 + 2,
+        "fixdepth #64 r5: LocatedViewHasFov confirms frame N's view 2 in DCS's located sets three frames in a row (no "
+        "streak, no retarget); a FOV view 2 never had is still a mismatch; a view out of range -> -1");
+  // Records older than half a second do not count (the hook not recording any more).
+  for (uint32_t i = 0; i < static_cast<uint32_t>(ct::kRing); ++i) ct::g_ring[i].q0 = 1;
+  Check(LocatedViewHasFov(2, run, 0) == -1, "fixdepth #64 r5: no recent located call -> -1 (the old FOV check rules)");
+  for (auto& r : ct::g_ring) r = ct::Rec{};
+  ct::g_ringN = 0;
+}
+
 // ---------------------------------------------------------------------------
 // Pipeline on a device
 // ---------------------------------------------------------------------------
@@ -1121,6 +1192,7 @@ void Run() {
   TestPlanAndHist();
   TestSummary();
   TestMatch();
+  TestLocatedIdentity();
   TestFallbackMath();
   TestTestWriter();
   TestPipeline();

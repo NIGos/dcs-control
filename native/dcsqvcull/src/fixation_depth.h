@@ -581,6 +581,22 @@ Match MatchFov(const GazeOut& g, const double dcs[4], double tol = 0.03, double 
   return m;
 }
 
+// #64 round 5: the FOV the run was rendered with (tangents, MatchFov's convention) against one view of one of DCS's
+// own xrLocateViews calls (XrFovf angles). Exact up to float rounding: DCS builds its projection from that FOV.
+inline bool FovEqualsLocated(const double dcs[4], const float ang[4], int convention, double tol = 2e-3) {
+  for (int k = 0; k < 4; ++k) {
+    if (!(ang[k] > -1.5f && ang[k] < 1.5f)) return false;
+    double t = std::tan(static_cast<double>(ang[k]));
+    if (convention == 1 && (k == 0 || k == 3)) t = -t;
+    if (!(std::fabs(t - dcs[k]) <= tol)) return false;
+  }
+  return true;
+}
+// Defined after cockpit_mask.h (its xrLocateViews ring): 1 = one of DCS's last located views sets has view `view`
+// with the run's FOV (the identity holds: the GazeOut it was checked against belongs to another frame), 0 = none has,
+// -1 = no record to tell (the hook not recording).
+int LocatedViewHasFov(uint32_t view, const double dcs[4], int convention);
+
 // ---------------------------------------------------------------------------
 // Compute shader
 // ---------------------------------------------------------------------------
@@ -889,7 +905,7 @@ DXGI_FORMAT SrvFormat(DXGI_FORMAT tex) {
 // ---------------------------------------------------------------------------
 
 std::atomic<uint64_t> g_frames{0}, g_runs{0}, g_dispatches{0}, g_published{0}, g_publishedValid{0},
-    g_noGaze{0}, g_staleGaze{0}, g_noTarget{0}, g_ringFull{0}, g_noSrv{0}, g_badProj{0}, g_mismatch{0},
+    g_noGaze{0}, g_staleGaze{0}, g_noTarget{0}, g_ringFull{0}, g_noSrv{0}, g_badProj{0}, g_mismatch{0}, g_mismatchLocated{0},
     g_noMatch{0}, g_matchOk{0}, g_retarget{0}, g_omUnbinds{0}, g_mapLate{0}, g_badCb{0};
 std::atomic<bool> g_fault{false};
 // R69: the first fault of this load, for the log (fault latched line): the SEH site (its source line), the
@@ -1224,6 +1240,16 @@ void ProcessJob(const Job& j) {
       m = MatchFov(j.meta.gaze, s.dcsFov);
       if (m.best < 0) {
         g_noMatch++;
+      } else if (m.decisive && m.best != static_cast<int>(j.meta.view) && j.meta.hmdMode &&
+                 LocatedViewHasFov(j.meta.view, s.dcsFov, m.convention) == 1) {
+        // #64 round 5: DCS locates the next frame's views (its simulation thread) while the render thread draws
+        // this one, so the GazeOut read at the run can be the next frame's; in a fast head turn its focus FOVs move
+        // and the run seemed to match the other focus view. The FOV of view `view` that DCS itself located for a
+        // recent frame is the run's: no mismatch, no retarget (before, 3 in a row set the HMD offset to -1 for
+        // ~4 frames, and the cockpit mask, far depth and the other HMD consumers skipped those frames).
+        g_matchOk++;
+        g_mismatchLocated++;
+        g_mismatchStreak = 0;
       } else if (m.decisive && m.best != static_cast<int>(j.meta.view)) {
         g_mismatch++;
         ok = false;
@@ -3219,6 +3245,31 @@ bool Dispatch(const Run& r, Slot& sl) {
 
 #include "cockpit_mask.h"  // R65: [Perception] CockpitMaskExport (per-view cockpit mask for a frame-generation layer)
 
+// #64 round 5 (declared above ProcessJob): the last kLocatedLook records of the cockpit mask's xrLocateViews ring.
+constexpr int kLocatedLook = 8;
+int LocatedViewHasFov(uint32_t view, const double dcs[4], int convention) {
+  namespace ct = cmask::ctime;
+  if (view > 3) return -1;
+  ct::Rec recs[kLocatedLook];
+  int n = 0;
+  AcquireSRWLockShared(&ct::g_lock);
+  const uint32_t total = ct::g_ringN;
+  for (uint32_t i = 0; i < static_cast<uint32_t>(kLocatedLook) && i < total; ++i)
+    recs[n++] = ct::g_ring[(total - 1 - i) % ct::kRing];
+  ReleaseSRWLockShared(&ct::g_lock);
+  LARGE_INTEGER now, freq;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&freq);
+  int seen = 0;
+  for (int i = 0; i < n; ++i) {
+    // (calls of the last half second only: the ring keeps old records while the hook does not record)
+    if (!recs[i].q0 || recs[i].rc < 0 || recs[i].vn <= view || now.QuadPart - recs[i].q0 > freq.QuadPart / 2) continue;
+    ++seen;
+    if (FovEqualsLocated(dcs, recs[i].vfov[view], convention)) return 1;
+  }
+  return seen ? 0 : -1;
+}
+
 // Debug (with a dump request): the whole depth texture copied and read back
 // right away (one stall), to check the shader's samples against the truth.
 void DebugWholeTexture(const Run& r) {
@@ -3857,6 +3908,59 @@ void TvReleaseFill() {
   tvexp::g_leftDepth = nullptr;
 }
 
+// #64 round 5: the frame-boundary trace. One letter per boundary of the passes that number the views and end the
+// frame (begin upper case, end lower case; '^' before a nested one): L/l LightsBuffersPass, M/m HeightMapPass,
+// C/c CascadeShadowPass*, G/g GBufferPass, H/h CopyToHMDPass; a digit after 'R' = the closed run's HMD ordinal.
+// Logged (rate-limited) for a frame whose CopyToHMDPass count is not 2 / 4 and for the frame after it, with the
+// previous frame's trace: why the cockpit mask's identity rule (NoteRun) skips a frame's views.
+namespace hmdtr {
+constexpr int kCap = 224;
+char g_cur[kCap + 1] = {}, g_prev[kCap + 1] = {};
+int g_curN = 0, g_prevN = 0;
+int g_depth = 0;  // the boundary's nesting depth (OnBoundaryBody)
+uint64_t g_odd = 0, g_logged = 0, g_unlogged = 0;
+ULONGLONG g_lastLog = 0;
+void Put(char c) {
+  if (g_curN < kCap) g_cur[g_curN++] = c;
+}
+void Boundary(int k, bool begin) {
+  static const char kU[] = {0, 'L', 'M', 'C', 'H', 'G'};
+  if (k <= 0 || k > 5) return;
+  if (g_depth > 0) Put('^');
+  Put(begin ? kU[k] : static_cast<char>(kU[k] + ('a' - 'A')));
+}
+void RunClosed(int idx) {
+  Put('R');
+  Put(idx >= 0 && idx <= 9 ? static_cast<char>('0' + idx) : '?');
+}
+// At the frame end (before lastHmdCount takes this frame's count): count = this frame's CopyToHMDPass ends.
+void FrameEnd(uint64_t frame, int count, int lastCount, int offset) {
+  auto hmd = [](int n) { return n == 2 || n == 4; };
+  // (0 after 0: a frame without HMD views, the monitor; not logged)
+  const bool odd = (!hmd(count) && (count != 0 || hmd(lastCount))) || (!hmd(lastCount) && lastCount != 0);
+  if (odd) {
+    ++g_odd;
+    const ULONGLONG now = GetTickCount64();
+    if (g_logged < 24 || now - g_lastLog >= 1000) {
+      g_cur[g_curN] = 0;
+      g_prev[g_prevN] = 0;
+      Log("view count: engine frame %llu had %d CopyToHMDPass (the frame before %d, HMD offset %d; %llu odd frames, "
+          "%llu not logged since the last line): frame [%s] | before [%s]",
+          static_cast<unsigned long long>(frame), count, lastCount, offset, static_cast<unsigned long long>(g_odd),
+          static_cast<unsigned long long>(g_unlogged), g_cur, g_prev);
+      ++g_logged;
+      g_unlogged = 0;
+      g_lastLog = now;
+    } else {
+      ++g_unlogged;
+    }
+  }
+  memcpy(g_prev, g_cur, static_cast<size_t>(g_curN));
+  g_prevN = g_curN;
+  g_curN = 0;
+}
+}  // namespace hmdtr
+
 void CloseRun() {
   State& s = g_s;
   Run& r = s.run;
@@ -3926,6 +4030,7 @@ void CloseRun() {
     // 0.7 three views: the periphery views' depth for Quad Views, copied before their transparents (TvFlush).
     if (hmd && (idx == 0 || idx == 1) && tvc::g_cfgOn.load(std::memory_order_relaxed)) TvKeepRun(r, idx);
     // R65 cockpit mask: the configured HMD views, sampled at their WaterSeaPass end (or before their transparents).
+    if (hmd) hmdtr::RunClosed(idx);  // #64 round 5
     if (hmd && cmask::Active()) cmask::NoteRun(r, idx, s.lastHmdCount, g_runMv);  // R70: with the run's MV target
     // R51 VrFx: every HMD view's run (GazeDof's depth; both effects' projection).
     if (hmd && idx >= 0 && idx <= 3 && vrfx::Wanted()) FxKeepRun(r, idx);
@@ -6955,6 +7060,7 @@ void EndFrame() {
   s.sizes.clear();
   s.runsThisFrame = 0;
   s.sampled = false;
+  hmdtr::FrameEnd(s.frame, s.hmdOrd, s.lastHmdCount, g_hmdOffset.load(std::memory_order_relaxed));  // #64 round 5
   s.lastHmdCount = s.hmdOrd;
   s.hmdOrd = 0;
   g_cpSynced = true;  // R46: hmdOrd counts from a frame start from here on
@@ -7168,6 +7274,9 @@ void DumpPassBoundary(void* pass, bool begin) {
 void OnBoundaryInner(void* pass, bool begin) {
   State& s = g_s;
   const int k = plod::KindRaw(pass);
+  // #64 round 5: the boundary trace (a frame-ending pass goes into the next frame's trace, after EndFrame)
+  const bool endsFrame = begin && (k == plod::kCascade || k == plod::kHeight) && s.content;
+  if (!endsFrame) hmdtr::Boundary(k, begin);
   // 0.7 three views: the frame's wanted mask, the right periphery's passes (three_views.h narrows their terrain
   // chain), and the periphery depth copies (after the water, before the transparents, at the latest at the next view).
   if (tvc::g_cfgOn.load(std::memory_order_relaxed)) {
@@ -7349,7 +7458,10 @@ void OnBoundaryInner(void* pass, bool begin) {
       return;
     }
     if (s.run.open) CloseRun();
-    if ((k == plod::kCascade || k == plod::kHeight) && s.content) EndFrame();
+    if ((k == plod::kCascade || k == plod::kHeight) && s.content) {
+      EndFrame();
+      hmdtr::Boundary(k, true);  // #64 round 5
+    }
     return;
   }
   if (k == plod::kHmd) {
@@ -7460,6 +7572,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
   MaskPartsDrop();  // B5: an alpha-effect / glass mask whose part is off (cheap: four pointer tests each)
   if (g_traceLeft.load(std::memory_order_relaxed) > 0 && depth <= 1) TraceStep(pass, begin, depth);
   if (depth == 0 && ckipd::Active()) ckipd::Poll();  // BoostOut / GazeOut records
+  hmdtr::g_depth = depth;  // #64 round 5
   OnBoundaryInner(pass, begin);
 }
 
@@ -7904,7 +8017,8 @@ void LogStats() {
   }
   Log("fixation depth: frames %llu, runs %llu, dispatches %llu, published %llu (valid %llu); no gaze %llu, stale "
       "%llu, no target %llu, ring full %llu, map late %llu, no SRV %llu, bad cPerView %llu, bad projection %llu; "
-      "view check ok %llu / mismatch %llu / no match %llu (convention %d), retargets %llu, OM unbinds %llu",
+      "view check ok %llu (of which %llu confirmed by DCS's located views against a GazeOut of another frame) / "
+      "mismatch %llu / no match %llu (convention %d), retargets %llu, OM unbinds %llu",
       static_cast<unsigned long long>(g_frames.load()), static_cast<unsigned long long>(g_runs.load()),
       static_cast<unsigned long long>(g_dispatches.load()), static_cast<unsigned long long>(g_published.load()),
       static_cast<unsigned long long>(g_publishedValid.load()), static_cast<unsigned long long>(g_noGaze.load()),
@@ -7912,7 +8026,7 @@ void LogStats() {
       static_cast<unsigned long long>(g_ringFull.load()), static_cast<unsigned long long>(g_mapLate.load()),
       static_cast<unsigned long long>(g_noSrv.load()), static_cast<unsigned long long>(g_badCb.load()),
       static_cast<unsigned long long>(g_badProj.load()), static_cast<unsigned long long>(g_matchOk.load()),
-      static_cast<unsigned long long>(g_mismatch.load()), static_cast<unsigned long long>(g_noMatch.load()),
+      static_cast<unsigned long long>(g_mismatchLocated.load()), static_cast<unsigned long long>(g_mismatch.load()), static_cast<unsigned long long>(g_noMatch.load()),
       conv, static_cast<unsigned long long>(g_retarget.load()),
       static_cast<unsigned long long>(g_omUnbinds.load()));
   if (g_gridOn.load())
