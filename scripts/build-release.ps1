@@ -180,6 +180,15 @@ Write-Sha256Sidecar $deferredOfxr
 Wait-NativeBuilds $nativeBuilds
 $nativeBuilds = @(Start-NativeBuild 'binaural' 'build-binaural.ps1')
 Wait-NativeBuilds $nativeBuilds
+# REVIEW_R3 #5: A12 SKIPPED on a busy PC in its run and in every serial re-run (build-binaural.ps1 prints "A12 NOT
+# VERIFIED") is no pass: a release to publish (-Sign) stops; any other build warns, here and again at its end.
+$binauralLog = Join-Path $workspaceRoot 'artifacts/native/binaural-release.log'
+$a12Unverified = (Test-Path -LiteralPath $binauralLog) -and [bool](Select-String -LiteralPath $binauralLog -SimpleMatch 'A12 NOT VERIFIED' -Quiet)
+if ($a12Unverified) {
+    $a12Why = "BinauralCore's real-time test (A12) was SKIPPED on a busy PC in every run (artifacts/native/binaural-release.log): close DCS and other heavy programs and build again, or run binaural_core_test --real-time on a quiet PC."
+    if ($Sign) { throw $a12Why }
+    Write-Warning "A12 NOT VERIFIED. $a12Why"
+}
 New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/dcsqvcull') -Force | Out-Null
 foreach ($source in @('artifacts/native/dcsqvcull/DcsQvCull.dll','artifacts/native/dcsqvcull/DcsQvCullPayload.dll','native/dcsqvcull/lua/DcsQvCull.lua')) {
     $target = Join-Path $payloadRoot ('components/dcsqvcull/' + (Split-Path -Leaf $source))
@@ -436,5 +445,6 @@ if ($LocalOnly) {
     zipSha256 = (Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256).Hash.ToLowerInvariant()
     setupSha256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-build.json") -Encoding utf8
+if ($a12Unverified) { Write-Warning "A12 NOT VERIFIED (see above): BinauralCore's real-time limits were not checked in this build." }
 Write-Output $setup
 Write-Output $releaseZip
