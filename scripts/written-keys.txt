@@ -223,6 +223,7 @@ DcsQvCull	Perception	FixationDepthVerify
 DcsQvCull	Perception	SceneCutReset
 DcsQvCull	Perception	SymbologyAlpha
 DcsQvCull	Perception	SymbologyExport
+DcsQvCull	Perception	SymbologyHelmetOnly
 DcsQvCull	Prefetch	Mode
 DcsQvCull	Prefetch	TableBits
 DcsQvCull	Prefetch	WindowMs

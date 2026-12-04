@@ -856,7 +856,7 @@ function buildFields() {
   field(c,'headsetRefreshHz','Headset refresh rate','Refresh rate used for frame pacing.','number',[50,240,.5],p => !p.refreshFromHeadset || !state?.headsetRefresh,'Hz');
   field(c,'disableDcsVSync','Disable desktop VSync','Prevents monitor VSync from limiting DCS. Headset sync is unchanged.','toggle');
   c = card('pacingControls','Image quality','Control artifacts in generated frames.');
-  field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps HUD and helmet symbols sharper during fast motion.', 'Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
+  field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps the HUD sharper during fast motion. Helmet symbols stay fixed to your head with frame generation even without it.', 'Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
   field(c,'smoothCursor','Smooth mouse cursor','Interpolates cursor position in generated frames. Click positions are unchanged.','toggle',null,p => p.frameGen !== 'Off');
   // Generated-frame quality options (OFXR 0104), NVIDIA only: Developer options only (data-dev). None showed a visible
   // gain in flight and DLSS improvements removes the trails they were for, so a pilot profile loads them off
@@ -2435,9 +2435,9 @@ const FEATURE_GUIDE = [
    gives:'Generated frames between the ones DCS renders, so the headset gets a frame at every refresh.',
    expect:'Smooth motion even when DCS can\'t keep up. With Auto and Only when needed (the default), DCS renders at the refresh rate and frames are generated only while it falls behind, so you get less latency whenever DCS keeps up.',
    cost:'A little latency while frames are generated (more in 3×); the mouse moves at DCS\'s own frame rate unless Smooth mouse cursor is on.',
-   needs:'An NVIDIA RTX card, or FidelityFX on other cards. Only when needed sets the DCS frame limit to the refresh rate unless you chose Custom or 300 FPS. Generated frames also use DCS\'s cockpit outline, depth and motion.'},
+   needs:'An NVIDIA RTX card, or FidelityFX on other cards. Only when needed sets the DCS frame limit to the refresh rate unless you chose Custom or 300 FPS. Generated frames also use DCS\'s cockpit outline, depth and motion, and keep helmet symbols fixed to your head.'},
   {section:'vr', page:'framegen', name:'Sharp HUD', impact:'Sharper HUD', on:usesHudSymbology,
-   gives:'HUD and helmet symbols a little crisper in fast motion.',
+   gives:'HUD symbols a little crisper in fast motion. Helmet symbols stay fixed to your head with frame generation alone.',
    expect:'A clean HUD while you turn. The symbols update at DCS\'s own HUD rate, about 20 times a second.',
    cost:'About 0.15 ms of GPU and 160 MB of video memory.',
    needs:'Frame generation.'},

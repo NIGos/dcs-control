@@ -335,6 +335,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "r95_hw_test.h"    // R95: the GPU cost bench (QV_R95_HW=1) and r95test::Run
 #include "r99_test.h"       // R99: the pose hook by displayTime; the symbology replay stage's cost
 #include "r101_test.h"      // R101: the learnt HUD field recovers after a bank (aging, recent fallback)
+#include "r64_test.h"       // GitHub #64: the helmet's symbology alone (cut windows) for frame generation
 #include "r122_test.h"      // R122: the optional per-view DLSS preset (fake NGX / NvAPI)
 #if DCSQV_DEV_RESEARCH
 #include "focus_twin_test.h"  // R123: the focus twin (census TerrainContexts; WARP pipeline vs stock, byte-exact)
@@ -576,6 +577,7 @@ int main() {
     r97test::Run();  // R97
     r99test::Run();  // R99
     r101test::Run();  // R101
+    r64test::Run();  // GitHub #64
     if (const char* hw = getenv("QV_R95_HW"); hw && atoi(hw) != 0) cktest::r128t::Run(true);  // R128 (GPU too)
     if (const char* hw = getenv("QV_R95_HW"); hw && atoi(hw) != 0) r133test::Run(true);  // R133 (driver command lists)
     PrintSummary();
@@ -2214,6 +2216,7 @@ int main() {
   r97test::Run();  // R97: its fixes after the first live run
   r99test::Run();  // R99: the pose hook by displayTime; the symbology replay stage's cost
   r101test::Run();  // R101: the learnt HUD field recovers after a bank
+  r64test::Run();  // GitHub #64: the helmet's symbology alone for frame generation (cut windows)
   r144test::Run();  // R144: after the allocator test (it reads the global allocate counters)
   mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)
   bsgate::Run();  // blind-spot audit B3: bench / census gating

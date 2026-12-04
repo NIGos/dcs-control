@@ -555,6 +555,92 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
               tag, stillOn, off, maxA, latched, back);
     Check((f0 & csy::view_flags::present) && off && maxA == 0.0f && latched && back, what);
   }
+  // GitHub #64: [Perception] SymbologyHelmetOnly (frame generation without Sharp HUD): only the helmet's records go into
+  // E and the class plane (class 2, the right-eye views 1 / 3); the HUD's records count as COMMON and stay in the image
+  // (E 0 and class 0 at its texels, views 0 / 2 without a window); dec(F) - E == the frame without the helmet (with
+  // the HUD). Then the helmet larger than the capacity: its window cut to the capacity (HelmetClipWindow) instead of an
+  // overflow, E exact inside it, the rest of the helmet left in the image.
+  {
+    auto helmetFrames = [&](FrameOut& A, FrameOut& B, int64_t& dA) {
+      p.readback = true;
+      dA = dt;
+      A = Frame(p, dt++);
+      p.helmetOn = false;
+      B = Frame(p, dt++);
+      p.helmetOn = true;
+      p.readback = false;
+    };
+    const uint64_t runs0 = cmask::sym::g_runs.load();
+    cmask::ConfigureSymbology(true, true, false, true);
+    for (int f = 0; f < 12; ++f) Frame(p, dt++);  // (the key's change made every view learn afresh)
+    FrameOut A, B;
+    int64_t dA = 0;
+    helmetFrames(A, B, dA);
+    const uint64_t runs1 = cmask::sym::g_runs.load();
+    SymRec s = ReadSym(p);
+    int sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    Atl a;
+    bool read = sl >= 0 && ReadAtlas(p, s.h, sl, a);
+    int symTex = 0, idBad = 0, nearOne = 0, zeroBad = 0, clsBad = 0, outside = 0, presentHel = 0, absentHud = 0;
+    double worst = 0;
+    for (int v = 0; v < 4 && read; ++v) {
+      const csy::EmissionView& m = s.h.slot[sl].view[v];
+      if (!(v & 1)) {  // HUD only: no window, no overflow
+        absentHud += (m.flags & csy::view_flags::valid) && !(m.flags & (csy::view_flags::present | csy::view_flags::overflow));
+        continue;
+      }
+      if (!csy::view_present(s.h, sl, v) || !Contains(m, kHelmet[v])) continue;
+      ++presentHel;
+      const ViewCheck k = CheckView(m, a, A, B, v);
+      symTex += k.symTex, idBad += k.idBad, nearOne += k.nearOne, zeroBad += k.zeroBad, clsBad += k.clsBad;
+      outside += k.outside, worst = std::max(worst, k.worst);
+    }
+    const bool flags = s.ok && !(s.h.emissionFlags & csy::emission_flags::class_collimated) &&
+                       (s.h.emissionFlags & csy::emission_flags::class_head_locked);
+    char what[600];
+    sprintf_s(what,
+              "%s #64 SymbologyHelmetOnly: only the helmet in E (views 1 / 3 present with the helmet's window: %d / 2; "
+              "views 0 / 2 without a window: %d / 2); dec(F) - E re-encoded == the frame with the HUD and without the "
+              "helmet at %d symbol texels (worst %.2e, %d off by more than one code, %d by one); E 0 and class 0 at "
+              "the HUD's texels inside the windows (%d / %d wrong); class 2 only; %d helmet texels outside; "
+              "emission_flags without class_collimated; %llu type runs per frame pair (helmet only)",
+              tag, presentHel, absentHud, symTex, worst, idBad, nearOne, zeroBad, clsBad, outside,
+              static_cast<unsigned long long>(runs1 - runs0));
+    Check(read && presentHel == 2 && absentHud == 2 && symTex > 200 && idBad == 0 && (hw || nearOne == 0) &&
+              zeroBad == 0 && clsBad == 0 && outside == 0 && flags,
+          what);
+    // The helmet larger than the capacities (periphery 24, focus 40: the helmet's boxes 28 x 22 and 46 x 32 plus their
+    // margins): cut windows, present, not overflow.
+    const uint64_t clip0 = cmask::sym::g_helClipViews.load();
+    cmask::sym::g_capPeri = 24, cmask::sym::g_capFocus = 40;
+    for (int f = 0; f < 8; ++f) Frame(p, dt++);
+    helmetFrames(A, B, dA);
+    s = ReadSym(p);
+    sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    read = sl >= 0 && ReadAtlas(p, s.h, sl, a);
+    int cut = 0, cutTex = 0, cutBad = 0, cutZero = 0, cutCls = 0, cutOut = 0;
+    for (int v = 1; v < 4 && read; v += 2) {
+      const csy::EmissionView& m = s.h.slot[sl].view[v];
+      const uint32_t cap = v < 2 ? 24u : 40u;
+      if (!csy::view_present(s.h, sl, v) || (m.flags & csy::view_flags::overflow) || m.winW != cap || m.winH != cap) continue;
+      ++cut;
+      const ViewCheck k = CheckView(m, a, A, B, v);
+      cutTex += k.symTex, cutBad += k.idBad + (hw ? 0 : k.nearOne), cutZero += k.zeroBad, cutCls += k.clsBad, cutOut += k.outside;
+    }
+    const uint64_t clips = cmask::sym::g_helClipViews.load() - clip0;
+    cmask::sym::g_capPeri = csy::default_capacity_periphery, cmask::sym::g_capFocus = csy::default_capacity_focus;
+    cmask::ConfigureSymbology(true, true, false, false);
+    for (int f = 0; f < 12; ++f) Frame(p, dt++);
+    const SymRec back = ReadSym(p);
+    sprintf_s(what,
+              "%s #64 the helmet alone above the capacity: its window cut to the capacity (%d / 2 views present, not "
+              "overflow, %llu cut view-frames), E exact inside (%d texels, %d wrong, %d / %d not 0 elsewhere), the rest "
+              "left in the image (%d texels outside); SymbologyHelmetOnly off again: class_collimated back",
+              tag, cut, static_cast<unsigned long long>(clips), cutTex, cutBad, cutZero, cutCls, cutOut);
+    Check(cut == 2 && clips > 0 && cutTex > 20 && cutBad == 0 && cutZero == 0 && cutCls == 0 && cutOut > 0 && back.ok &&
+              (back.h.emissionFlags & csy::emission_flags::class_collimated),
+          what);
+  }
   // Cost (this device): the export's render-thread time per frame and its GPU copies / dispatches.
   // Steady state: the averages reset after a warm-up; 120 frames of four views (HUD runs in all, helmet in 1 / 3).
   {

@@ -84,6 +84,7 @@ const AppKey kAppKeys[] = {
     {L"Perception", L"CockpitMotionFocus", false}, {L"Perception", L"CockpitMotionDepth", false},  // revision 4
     {L"Perception", L"CockpitFgDump", true}, {L"Perception", L"CockpitMaskOverlay", true},
     {L"Perception", L"SymbologyExport", false}, {L"Perception", L"SymbologyAlpha", true},
+    {L"Perception", L"SymbologyHelmetOnly", false},  // #64
     {L"Perception", L"FarDepthCoverageMode", true}, {L"Perception", L"FarDepthLogProj", true},
     {L"Perception", L"CockpitTrueIpd", false}, {L"Perception", L"CockpitTrueIpdLighting", true},
     {L"Perception", L"CockpitTrueIpdForward", true}, {L"Perception", L"CockpitTrueIpdHelmet", true},

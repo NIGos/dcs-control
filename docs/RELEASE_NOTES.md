@@ -20,6 +20,7 @@
 
 ## Fixed
 
+- **Helmet symbols with frame generation** (AH-64D IHADSS, F/A-18C and F-16C JHMCS, other helmet displays) should no longer fade or double while you turn your head with Sharp HUD off: the engine module now hands the helmet's symbols to frame generation separately whenever frame generation runs, and the generated frames keep them where they were, fixed to your head. Sharp HUD still adds the HUD. A helmet display larger than the layer's capacity (the IHADSS in a high-resolution focus area) is kept fixed around the middle of the view instead of not at all (GitHub #64).
 - **From Pimax Play** no longer says "Pimax Play settings not found" when a Quad View preset (Performance, Balanced, Quality or Extreme) is selected and Pimax Play never saved Custom values. The preset is now read and used (GitHub #63).
 - A DCS dedicated server started as `DCS.exe --server` (or `--norender`) no longer counts as "DCS running": Launch DCS works next to it and End DCS leaves it alone, as with `DCS_server.exe`. Only changes to DCS's bin folder, or to the server's own Saved Games folder (`-w`), wait until it is closed (GitHub #62).
 

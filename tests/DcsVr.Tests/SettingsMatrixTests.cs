@@ -474,6 +474,7 @@ static class SettingsMatrixTests
         {
             Expect(ofxr, "ofxr.enabled", launch.FrameGen == FrameGeneration.Off ? "0" : "1");
             Expect(ofxr, "ofxr.foveated_layers", launch.UsesFoveatedFrameGen ? "1" : "0");
+            Expect(ofxr, "ofxr.hud_symbology", launch.UsesSymbologyLayer ? "1" : "0");
             if (quad is null && launch.UsesFoveatedFrameGen) problem($"{what}: foveated frame generation without the bundled Quad Views' half");
         }
         if (pupil is not null)
@@ -485,7 +486,9 @@ static class SettingsMatrixTests
         {
             Expect(engine, "General.PerceptionOnly", launch.EngineOptimizations ? "0" : "1");
             Expect(engine, "Perception.CockpitTrueIpd", launch.UsesDepthBoost ? "1" : "0");
-            Expect(engine, "Perception.SymbologyExport", launch.UsesHudSymbology ? "1" : "0");
+            Expect(engine, "Perception.SymbologyExport", launch.UsesSymbologyLayer ? "1" : "0");
+            // GitHub #64: the helmet's symbols alone with frame generation in VR and Sharp HUD off.
+            if (engine.GetValueOrDefault("Perception.SymbologyHelmetOnly") != (launch.UsesHelmetSymbology ? "1" : null)) problem($"{what}: SymbologyHelmetOnly does not follow frame generation without Sharp HUD");
             if (launch.UsesDepthBoost && pupil is null) problem($"{what}: Depth boost's engine half without the pupil shift layer");
             if (engine.ContainsKey("Views.ThreeViews")) problem($"{what}: the parked Three views key is written");
         }

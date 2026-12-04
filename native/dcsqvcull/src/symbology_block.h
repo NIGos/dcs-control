@@ -11,6 +11,13 @@ std::atomic<bool> g_symOn{false};     // [Perception] SymbologyExport (default 0
 std::atomic<bool> g_symAlpha{true};   // [Perception] SymbologyAlpha (default 1: the coverage alpha in E.a)
 // R97: [Dev] SymbologyPublishAlways (default 0): the symbology block's reader heartbeat is not required (the mask's is)
 std::atomic<bool> g_symPublishAlways{false};
+// GitHub #64: [Perception] SymbologyHelmetOnly (default 0): only DCS's HELMET indicators (type 2: IHADSS, JHMCS, HMCS)
+// are taken into E and the class plane; COLLIMATOR records (the HUD, gunsights) are left in the image like the COMMON
+// ones. The app writes it with frame generation on and Sharp HUD off: the helmet's symbols are head-locked, and frame
+// generation moved them with the cockpit / the world (25-50 % of the IHADSS's pixels missing in generated frames during
+// 60-90 deg/s head turns, live 2026-12-04); OFXR's consumer (0049) puts class 2 back where it was. Read live by the
+// render thread (symbology.h Record / DecideWindow); a change resets what the views learnt.
+std::atomic<bool> g_symHelmetOnly{false};
 std::atomic<int> g_symVramNote{0};  // R97: the export turned on (1) / off (2): the render thread logs DXGI's usage
 std::wstring g_sBlockName = csy::block_name;  // + DCSVR_PERCEPTION_SHM_SUFFIX (Configure)
 bool SymWanted() { return g_on.load(std::memory_order_relaxed) && g_symOn.load(std::memory_order_relaxed); }
