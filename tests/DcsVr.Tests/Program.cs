@@ -295,12 +295,12 @@ Test("OFXR per-frame records only on request, with a larger log", () =>
 Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has none of their keys, and 0.7.0's strict reader opens it", () =>
 {
     // Every profile setting new since 0.7.0 (3D audio, the Fine-tune options, emulated lists made automatic, the
-    // horizontal focus offset #58, the engine switches of the 2026-12-03 levers). 0.7.0 refuses keys it does not know:
-    // simulated by these options' strict reader with exactly these members taken out.
+    // horizontal focus offset #58, the engine switches of the 2026-12-03 levers, the #64 helmet layer's A/B switch,
+    // REVIEW_R3 #9). 0.7.0 refuses keys it does not know: simulated by these options' strict reader with exactly these members taken out.
     string[] newSince070 = ["binauralAudio", "binauralHrtf", "headCircumferenceCm", "binauralLateHeadTracking", "binauralNearField", "binauralMaxObjects",
         "binauralLevelTrimDb", "binauralCpuBudgetPercent", "binauralExcludeContexts", "binauralLogVoices", "audioToggleKey",
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
-        "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover",
+        "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff",
         "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
     var strict070 = new System.Text.Json.JsonSerializerOptions
     {
@@ -324,10 +324,11 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
     var changed = new VrProfile { BinauralAudio = true, BinauralHrtf = "My ears", HeadCircumferenceCm = 60, BinauralLateHeadTracking = false, BinauralNearField = false,
         BinauralMaxObjects = 16, BinauralLevelTrimDb = -3, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3", BinauralLogVoices = true, AudioToggleKey = "Off", EngineRecordersEmulatedLists = false,
         DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false,
-        QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false };
+        QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false, FrameGenHelmetSymbologyOff = true };
     var written = JsonData.Serialize(changed);
     var writtenKeys = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject().Select(k => k.Key).ToHashSet();
-    Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(6).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists"), "changed: written");
+    Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(6).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
+        && writtenKeys.Contains("frameGenHelmetSymbologyOff"), "changed: written");
     Require(JsonData.Serialize(JsonData.Deserialize<VrProfile>(written)) == written, "changed: round-trips");
     Require(JsonData.Serialize(new VrProfile { HeadCircumferenceCm = Binaural.HeadCircumferenceDefault, BinauralNearField = true, BinauralHrtf = "DEFAULT" }) == JsonData.Serialize(new VrProfile()), "57 cm, on by default and any case of default: unchanged, not written");
     Require(throws(() => System.Text.Json.JsonSerializer.Deserialize<VrProfile>(written, strict070)), "a profile that changed one does not open in 0.7.0 (the reader is strict)");

@@ -1268,7 +1268,9 @@ static void TestRealTime(const std::vector<std::uint32_t>& file) {
     //   worktree's test suite at 11-13 % load made it 0.302-0.347 ms (+7 to +23 %), a compile at 22 % 0.306 ms;
     // - below kBusy the limits grow by the scene's load (x1.06 at 6 %, a desktop's own load), never more than x1.10.
     //   A renderer 17 % slower (an experiment, 0.330 ms at 6 % load) fails, and on a quiet PC the limits are the spec's.
-    // The release build runs this suite alone, after the other native builds (scripts/build-release.ps1).
+    // The release build runs this suite alone, after the other native builds (scripts/build-release.ps1). A SKIPPED
+    // line is no pass there (REVIEW_R3 #5): scripts/build-binaural.ps1 looks for "SKIPPED (PC busy" and runs A12 alone
+    // again on a quieter PC; "A12 NOT VERIFIED" if every run skips (a signed release stops). Keep that text.
     // BINAURAL_RT_STRICT=1 holds the spec's limits whatever the load. The allocation check never skips.
     constexpr double kBusy = 0.10;
     char strictEnv[4] = {};

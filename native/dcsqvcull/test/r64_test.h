@@ -170,6 +170,89 @@ void TestCentre() {
   Check(canted && offset && winAt && edge && mid, what);
 }
 
+// REVIEW_R3 #1: a focus view (2 / 3) with eye tracking centres the cut window on the gaze, not on the head: with the
+// gaze off-axis the window centred on the head left the point looked at at its edge or outside it. The periphery (0 / 1)
+// and a focus view without a gaze stay on the head's direction.
+void TestGazeCentre() {
+  Pose p;  // a focus view straight ahead, tangents +-0.6 over 1200 px (1000 px per unit of tangent)
+  p.ok = true;
+  p.tan[0] = -0.6f, p.tan[1] = 0.6f, p.tan[2] = 0.6f, p.tan[3] = -0.6f;
+  const double head[3] = {0, 0, -1};
+  const float gaze[2] = {0.3f, -0.2f};  // ~17 deg right, ~11 deg down: pixel (900, 800)
+  auto window = [&](int v, const float* g) {
+    sy::Field F;
+    sy::NoteHelmet(F, Box{true, 0, 0, 1200, 1200}, 1);  // a helmet display over the whole view
+    double out[3];
+    const double* c = sy::WindowCentreDir(v, p, g, head, out);
+    const sy::WinOut w = sy::DecideWindow(F, p, 1200, 1200, 512, 2, c);
+    return std::make_pair(w, F.helClip);
+  };
+  const auto [wf, cf] = window(2, gaze);
+  const auto [wr, cr] = window(3, gaze);
+  const bool onGaze = cf && cr && wf.any && wf.w == 512 && wf.h == 512 && wf.x == 900 - 256 && wf.y == 800 - 256 &&
+                      wr.x == wf.x && wr.y == wf.y;
+  const bool gazeInside = wf.x < 900 && wf.x + wf.w > 900 && wf.y < 800 && wf.y + wf.h > 800;
+  const auto [wp, cp] = window(0, gaze);  // the periphery: the head, whatever the gaze
+  const auto [wn, cn] = window(2, nullptr);  // no eye tracking: the head
+  const bool onHead = cp && cn && wp.x == 600 - 256 && wp.y == 600 - 256 && wn.x == wp.x && wn.y == wp.y;
+  // Before (the head in every view): the gaze pixel x = 900 outside the window 344..856.
+  const bool wasOutside = !(wp.x < 900 && wp.x + wp.w > 900);
+  // A non-finite gaze: the head.
+  const float bad[2] = {std::numeric_limits<float>::quiet_NaN(), 0.0f};
+  double out[3];
+  const bool badHead = sy::WindowCentreDir(2, p, bad, head, out) == head && sy::WindowCentreDir(1, p, gaze, nullptr, out) == nullptr;
+  char what[400];
+  sprintf_s(what, "REVIEW_R3 #1 cut window centre with eye tracking: focus views on the gaze (window x %u, y %u) %d, the "
+                  "gaze inside it %d; periphery / no gaze on the head (x %u, y %u) %d, where the gaze was outside %d; "
+                  "an unusable gaze: the head %d",
+            wf.x, wf.y, onGaze, gazeInside, wp.x, wp.y, onHead, wasOutside, badHead);
+  Check(onGaze && gazeInside && onHead && wasOutside && badHead, what);
+}
+
+// REVIEW_R3 #2: Sharp HUD on never worse than off. (a) The recent fallback active (the HUD alone over the long field's
+// capacity) when a helmet comes into view: the helmet kept at once (helmet-first), not left out until the HUD fits.
+// (b) The recent fallback, or the HUD-only state it leaves, with the HUD out of view and a helmet that fits: the
+// helmet's window at once (before: no window for up to kRecentBack + kHelmetBack frames). Switch off: as before.
+void TestHelmetFirstFallback() {
+  const Pose p = StillPose();
+  const double kD = 3.14159265358979 / 180;
+  sy::Field A;
+  A.col.ok = true;
+  A.col.az0 = -4 * kD, A.col.az1 = 4 * kD, A.col.el0 = -4 * kD, A.col.el1 = 4 * kD;
+  A.rec = A.col;
+  A.recent = true, A.hudOnly = true;
+  sy::NoteHelmet(A, kIhadssFocus, 1);
+  sy::Field A0 = A;
+  const sy::WinOut wa = sy::DecideWindow(A, p, kFW, kFH, 1024, 2);
+  const bool a = wa.any && !wa.overflow && !A.recent && A.helFirst && !A.hudOnly && A.helClip;
+  sy::g_helmetFirst = false;
+  sy::DecideWindow(A0, p, kFW, kFH, 1024, 2);
+  sy::g_helmetFirst = true;
+  const bool aOff = A0.recent && A0.hudOnly && !A0.helFirst;
+  // (b) the HUD out of view (no collimated field in view), a small helmet; in the fallback and after it.
+  const Box smallHel{true, 900, 900, 1000, 1000};
+  sy::Field B;
+  B.recent = true, B.hudOnly = true;
+  sy::NoteHelmet(B, smallHel, 1);
+  sy::Field B2 = B;
+  B2.recent = false;  // the HUD-only state the fallback leaves (R101's exit)
+  sy::Field B0 = B;
+  const sy::WinOut wb = sy::DecideWindow(B, p, kFW, kFH, 1024, 2);
+  const sy::WinOut wb2 = sy::DecideWindow(B2, p, kFW, kFH, 1024, 2);
+  const bool b = wb.any && !wb.overflow && !B.recent && !B.hudOnly && int(wb.x) < smallHel.x0 &&
+                 int(wb.x + wb.w) > smallHel.x1 && wb2.any && !wb2.overflow && !B2.hudOnly;
+  sy::g_helmetFirst = false;
+  const sy::WinOut wb0 = sy::DecideWindow(B0, p, kFW, kFH, 1024, 2);
+  sy::g_helmetFirst = true;
+  const bool bOff = !wb0.any && B0.recent;
+  char what[400];
+  sprintf_s(what, "REVIEW_R3 #2 helmet first in the fallback: (a) recent fallback + helmet: the helmet kept at once "
+                  "(helFirst %d, recent %d, cut %d) %d, switch off as before %d; (b) the HUD out of view, a helmet that "
+                  "fits: its window at once in the fallback and after it %d, switch off no window %d",
+            A.helFirst, A.recent, A.helClip, a, aOff, b, bOff);
+  Check(a && aOff && b && bOff, what);
+}
+
 void TestEdges() {
   // A read-back whose window was cut: symbols at its edges (by design) neither widen the margin nor request a scan;
   // the same hits in an uncut window do (R95).
@@ -258,6 +341,8 @@ inline void Run() {
   TestClipWindow();
   TestDecide();
   TestCentre();
+  TestGazeCentre();
+  TestHelmetFirstFallback();
   TestEdges();
   TestBackoff();
   TestSweep();

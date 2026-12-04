@@ -521,6 +521,23 @@ inline void HeadPixel(const Pose& p, uint32_t W, uint32_t H, const double* head,
   cx = static_cast<int>(std::lround(std::clamp(px, 0.0, double(W))));
   cy = static_cast<int>(std::lround(std::clamp(py, 0.0, double(H))));
 }
+// REVIEW_R3 #1: the gaze's tracking-space direction from its tangents in view p's own frame (GazeOut gazeTan: x right,
+// y up). A focus view (2 / 3) with eye tracking is centred on the gaze, not on the head: the cut window centred on the
+// head moved toward the boresight and left the point looked at at its edge or outside it. False: no usable pose or gaze.
+inline bool GazeDir(const Pose& p, float gx, float gy, double d[3]) {
+  if (!p.ok || !std::isfinite(gx) || !std::isfinite(gy) || std::fabs(gx) > 20.0f || std::fabs(gy) > 20.0f) return false;
+  const double n = std::sqrt(double(gx) * gx + double(gy) * gy + 1);
+  const double c[3] = {gx / n, gy / n, -1 / n};
+  QRot(p.q, c, d, false);
+  return true;
+}
+// The cut window's centre direction for view v: in a focus view (2 / 3) the gaze when eye tracking gives one
+// (gaze: its tangents in that view, nullptr none), else the head's direction (head, nullptr none: the view's axis).
+// Returns the direction to pass to DecideWindow (out or head), or nullptr.
+inline const double* WindowCentreDir(int v, const Pose& p, const float* gaze, const double* head, double out[3]) {
+  if ((v == 2 || v == 3) && gaze && GazeDir(p, gaze[0], gaze[1], out)) return out;
+  return head;
+}
 
 // Stability (Dev's 0049: a pair of real frames is used only when both carry symbology for the same views): the window's
 // size grows at once and shrinks only after kShrinkFrames frames in a row below it (centred on the frame's own window,
@@ -785,7 +802,8 @@ inline bool ScanDue(const Field& L, uint64_t frame, int v, bool learnt) {
          (learnt && (frame + static_cast<uint64_t>(v) * 16) % kScanEvery == 0) ||
          (learnt && (L.recent || L.hold.over || L.helClip || L.helFirst) && (frame + static_cast<uint64_t>(v) * 2) % kScanFallback == 0);
 }
-// head (optional): the head's forward direction in the tracking space (HeadDir), the cut window's centre (R2 #3).
+// head (optional): the cut window's centre direction in the tracking space (WindowCentreDir: the head's forward
+// direction, HeadDir (R2 #3), or in a focus view with eye tracking the gaze, REVIEW_R3 #1).
 std::atomic<bool> g_helmetFirst{true};  // #64 R2 #4 (tests of R97 / R101's HUD-only logic switch it off)
 inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, uint32_t cap, uint64_t frame,
                            const double* head = nullptr) {
@@ -824,6 +842,16 @@ inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, u
     L.hudOnly = true, L.helFit = 0;  // (the helmet comes back after kHelmetBack fitting frames, as R97's)
   } else if (L.recent && hudL.overflow) {
     L.recFit = 0;
+  }
+  // REVIEW_R3 #2: with the helmet kept first (Sharp HUD on never worse than off), the HUD-only states never keep a
+  // helmet in view out of the layer. (a) The recent fallback (R101: the helmet left out for the HUD's sake) ends at once
+  // with a helmet in view; the HUD-only state it leaves becomes helmet-first below (the helmet kept, the HUD in the image
+  // until the union fits for kHelmetBack frames). (b) Without a HUD in view nothing is kept in the helmet's place: the
+  // HUD-only state ends at once, so a helmet that fits gets its window this frame (before: up to kRecentBack frames in
+  // the fallback, then kHelmetBack frames without a window). With g_helmetFirst off (R97 / R101's replays) as before.
+  if (hel.ok && g_helmetFirst.load(std::memory_order_relaxed)) {
+    if (L.recent) L.recent = false, L.recFit = 0;
+    if (!col.ok) L.hudOnly = false, L.helFit = 0;
   }
   WinOut c;
   SideVis visR;
@@ -867,7 +895,7 @@ inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, u
     if (!hel.ok || !col.ok || !g_helmetFirst.load(std::memory_order_relaxed)) {
       L.helFirst = false, L.helFirstFit = 0;
     } else {
-      if (both.overflow) {
+      if (both.overflow || L.hudOnly) {  // (REVIEW_R3 #2: also a HUD-only state the recent fallback left)
         L.helFirst = true, L.helFirstFit = 0;
       } else if (L.helFirst && ++L.helFirstFit >= kHelmetBack) {
         L.helFirst = false, L.helFirstFit = 0;
@@ -1591,6 +1619,30 @@ bool FrameHeadDir(double d[3]) {
   return HeadDir(g_lastPose[0], g_lastPose[1], d);
 }
 
+// REVIEW_R3 #1: the frame's gaze (GazeOut, the pupil shift layer's block), read once per frame at its first view: valid,
+// four views and fresh (a new record within the last 30 frames, as ReadGaze). nullptr: no eye tracking (or no block);
+// else view v's gaze tangents (x right, y up, in that view's frame; the views in located order, as PredictPose's).
+uint64_t g_gazeFrame = ~0ull, g_gazeSeq = 0, g_gazeSeqFrame = 0;
+bool g_gazeOk = false;
+float g_gazeTan[4][2] = {};
+const float* FrameGaze(int v) {
+  if (g_gazeFrame != g_frameN) {
+    g_gazeFrame = g_frameN;
+    g_gazeOk = false;
+    if (void* gv = g_gazeView.load(std::memory_order_relaxed)) {
+      GazeOut g{};
+      if (SeqRead(gv, g)) {
+        if (g.seq != g_gazeSeq) g_gazeSeq = g.seq, g_gazeSeqFrame = g_frameN;
+        if ((g.flags & kGazeValid) && g.viewCount >= 4 && g_frameN - g_gazeSeqFrame <= 30) {
+          memcpy(g_gazeTan, g.gazeTan, sizeof(g_gazeTan));
+          g_gazeOk = true;
+        }
+      }
+    }
+  }
+  return g_gazeOk && v >= 0 && v < 4 ? g_gazeTan[v] : nullptr;
+}
+
 // The view's constants (R97: only written when they change: a still head keeps them).
 void WriteConstants(int v, const FrameView& fv, const Learn& L, const Pack& pk) {
   const uint32_t tx = std::min((L.bw + kTile - 1) / kTile, kScanTiles), ty = std::min((L.bh + kTile - 1) / kTile, kScanTiles);
@@ -1654,9 +1706,11 @@ void PassBegin(int v) {
     L.lastScan = g_frameN;
     g_scans++;
   }
-  double head[3];
+  double head[3], centre[3];
   const bool headOk = FrameHeadDir(head);  // R2 #3: the cut window's centre
-  const WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, pk.cap[v], g_frameN, headOk ? head : nullptr);
+  // REVIEW_R3 #1: a focus view with eye tracking centres it on the gaze (the periphery stays on the head)
+  const double* ctr = WindowCentreDir(v, fv.pose, v >= 2 ? FrameGaze(v) : nullptr, headOk ? head : nullptr, centre);
+  const WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, pk.cap[v], g_frameN, ctr);
   if (w.overflow) {
     fv.overflow = true;
     g_overflows++;

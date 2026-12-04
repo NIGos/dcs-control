@@ -153,8 +153,10 @@ public sealed record VrProfile
     [JsonIgnore] public bool UsesHelmetSymbology => !FrameGenHudSymbology && !FrameGenHelmetSymbologyOff && FrameGen != FrameGeneration.Off && !Desktop;
     /// <summary>GitHub #64 (review R2 #1): the helmet's symbology layer off without Sharp HUD, as before #64. In the
     /// profile file only (no control): the live A/B that measures what the layer costs an aircraft without a helmet
-    /// display, and a way back should it misbehave.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FrameGenHelmetSymbologyOff { get; init; }
+    /// display, and a way back should it misbehave. Written only when set ([WrittenWhenChanged], REVIEW_R3 #9), like every
+    /// setting new since 0.7.0: a profile that never set it stays one 0.7.0-0.7.4 open; one with it set does not (their
+    /// reader refuses unknown keys), so it belongs in A/B profiles only.</summary>
+    [WrittenWhenChanged] public bool FrameGenHelmetSymbologyOff { get; init; }
     /// <summary>The symbology layer runs (Sharp HUD, or the helmet alone): the engine module's export and OFXR's
     /// consumer.</summary>
     [JsonIgnore] public bool UsesSymbologyLayer => UsesHudSymbology || UsesHelmetSymbology;
