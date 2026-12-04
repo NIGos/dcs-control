@@ -719,9 +719,18 @@ std::string RecheckText() {
 std::atomic<uint32_t> g_missionEvents{0};
 uint32_t g_missionEventsSeen = 0;  // worker
 
+// The governor is not judging (PerceptionOnly, [Governor] Enabled=0): its window restarts and so does the cadence
+// regime, which no second updates meanwhile. Judging again, a cadence starts afresh from a steady refresh/N cap (its
+// line logged again) instead of carrying the regime from before the pause for up to exitSec seconds.
+void GovIdle(double t) {
+  g_gov.Reset(t);
+  g_cadence.Clear();
+  g_capHoldLogged = false;
+}
+
 void GovTick(const Sec& s) {
   if (g_perceptionOnly.load()) {  // [General] PerceptionOnly: no recorder to govern, no governor action
-    g_gov.Reset(s.t);
+    GovIdle(s.t);
     return;
   }
   {  // a step down no fps trial proved was taken for the previous scene: back to the stage below it
@@ -756,7 +765,7 @@ void GovTick(const Sec& s) {
     }
     // A trial in progress is dropped with its stage: re-enabled, it would
     // otherwise decide on seconds from before the pause.
-    g_gov.Reset(s.t);
+    GovIdle(s.t);
     g_govAnnounced = false;
     return;
   }

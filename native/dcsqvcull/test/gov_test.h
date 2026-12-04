@@ -1118,6 +1118,67 @@ void CadenceRegimeTests() {
     perfmon::g_gov = Governor();
     perfmon::g_cadence.Clear();
   }
+  // REVIEW_R2 #8: a pause of the governor ([General] PerceptionOnly, [Governor] Enabled=0) restarts the cadence regime
+  // with the window. Kept across the pause, the regime from before it stayed "active" with old data: up to exitSec
+  // seconds after the pause were taken as cadence seconds (and then ended with a "no longer capped" line).
+  for (int how = 0; how < 2; ++how) {
+    const char* const name = how == 0 ? "PerceptionOnly" : "[Governor] Enabled=0";
+    auto pause = [&](bool on) {
+      if (how == 0)
+        g_perceptionOnly = on;
+      else
+        g_cfg.govEnabled = !on;
+    };
+    g_cfg.govEnabled = true;
+    g_perceptionOnly = false;
+    perfmon::g_gov = Governor();
+    perfmon::g_capHoldLogged = false;
+    perfmon::g_cadence.Clear();
+    perfmon::SetStage(0);
+    CadRig rig;
+    rig.t = 60000 + 1000 * how;
+    perfmon::g_gov.Reset(rig.t);
+    for (int i = 0; i < 10; ++i) rig.Second(CadSec(72, 24, 0, 1.6, 300 + i), 26.0);  // 3X at 72 Hz
+    const bool inCadence = perfmon::g_cadence.active;
+    // Paused while frame generation ends (DCS free-running at 60 fps): no second updates the regime meanwhile.
+    pause(true);
+    bool clearedInPause = true;
+    for (int i = 0; i < 8; ++i) {
+      rig.Second(Steady(16.7, 60, 2.0, 320 + i), 12.0);
+      clearedInPause &= !perfmon::g_cadence.active;
+    }
+    pause(false);
+    StartReportCapture();
+    rig.Second(Steady(16.7, 60, 2.0, 340), 12.0);
+    const bool freshAfter = !perfmon::g_cadence.active && perfmon::CadenceHzFor(Cap()) == 0;
+    for (int i = 0; i < 8; ++i) rig.Second(Steady(16.7, 60, 2.0, 341 + i), 12.0);
+    const std::string ftext = StopReportCapture();
+    // Paused during a cadence that goes on: judging again, it starts afresh (its line once), judged at once.
+    perfmon::g_gov = Governor();
+    perfmon::g_cadence.Clear();
+    for (int i = 0; i < 10; ++i) rig.Second(CadSec(72, 24, 0, 1.6, 360 + i), 26.0);
+    pause(true);
+    for (int i = 0; i < 3; ++i) rig.Second(CadSec(72, 24, 0, 1.6, 370 + i), 26.0);
+    const bool clearedInCadence = !perfmon::g_cadence.active;
+    pause(false);
+    StartReportCapture();
+    rig.Second(CadSec(72, 24, 0, 1.6, 380), 26.0);
+    const bool again = perfmon::g_cadence.active && perfmon::g_cadence.inSec && perfmon::g_gov.filled == 1;
+    for (int i = 0; i < 6; ++i) rig.Second(CadSec(72, 24, 0, 1.6, 381 + i), 26.0);
+    const std::string ctext = StopReportCapture();
+    pause(false);
+    Check(inCadence && clearedInPause && freshAfter && CountOf(ftext, "frame rate no longer capped") == 0 &&
+              CountOf(ftext, "cadence") == 0 && clearedInCadence && again &&
+              CountOf(ctext, "judged by DCS's GPU time per frame") == 1 &&
+              CountOf(ctext, "frame rate no longer capped") == 0,
+          (std::string("cadence: a governor pause (") + name +
+           ") restarts the cadence regime: no stale cadence seconds after it; a cadence still running starts afresh "
+           "(its line once) and is judged from the first second")
+              .c_str());
+    perfmon::SetStage(0);
+    perfmon::g_gov = Governor();
+    perfmon::g_cadence.Clear();
+  }
   // Without frame generation nothing changes: uncapped seconds never sample a grid and never start a cadence.
   {
     perfmon::g_cadence.Clear();
