@@ -586,6 +586,7 @@ const KeyRow kKeys[] = {
     {L"DLSS", L"EdgeRepairGlass", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairGlass])},
     // Written 0 or 1 by the app with DLSS improvements on; absent: off.
     {L"DLSS", L"EdgeRepairLightMotion", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairLightMotion])},
+    {L"DLSS", L"EdgeRepairLowLight", kNum, L"0", IV(g_cfg.dlss[dkeys::kEdgeRepairLowLight])},
     {L"Log", L"ReloadFrameTimes", kNum, L"0", IV(g_cfg.reloadFrameTimes)},
     {L"Log", L"Census", kNum, L"1", IV(g_cfg.logCensus)},  // small exact 2: the app writes 0 (1 with Diagnostics)
     {L"Perception", L"FixationDepth", kNum, L"0", IV(g_cfg.fixationDepth)},

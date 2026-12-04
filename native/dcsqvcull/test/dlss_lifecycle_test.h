@@ -363,12 +363,120 @@ void ToneWarp() {
   CloseWarp();
 }
 
+// ---- the low-light gate ([DLSS] EdgeRepairLowLight, fix/day-gate) ------------------------------------------------------
+void LowLightGateStep() {
+  namespace G = drep::gate;
+  const double on = 0.01;
+  G::State s;
+  s = G::Step(s, 0.1, on, 0.0);
+  Check(s.w == 0.0 && !s.open, "low light gate: the first reading by day closes it at once (no fade at a mission start)");
+  G::State n;
+  n = G::Step(n, 0.002, on, 0.0);
+  Check(n.w == 1.0 && n.open, "low light gate: the first reading at dusk opens it at once");
+  G::State b1 = G::Step(G::State{}, 0.012, on, 0.0), b2 = G::Step(G::State{}, 0.018, on, 0.0);
+  Check(b1.open && b1.w == 1.0 && !b2.open && b2.w == 0.0, "low light gate: a first reading inside the band takes its nearer side");
+  // hysteresis: inside the band the state stays, whichever it is
+  G::State h = G::Step(n, 0.015, on, 0.1);
+  G::State h2 = G::Step(s, 0.015, on, 0.1);
+  Check(h.open && h.w == 1.0 && !h2.open && h2.w == 0.0, "low light gate: between the thresholds (0.01..0.02) the state is kept (no flicker at the edge)");
+  // fade: 2 s from full to stock, monotonic, then exactly 0
+  G::State f = n;
+  int steps = 0;
+  double last = 1.0;
+  bool mono = true;
+  while (f.w > 0.0 && steps < 1000) {
+    f = G::Step(f, 0.05, on, 0.1);
+    mono = mono && f.w <= last;
+    last = f.w;
+    ++steps;
+  }
+  Check(mono && f.w == 0.0 && steps == 20, "low light gate: closing fades the weight 1 -> 0 over 2 s (20 steps of 0.1 s), ending at exactly 0");
+  // Apply: weight 1 changes nothing bit for bit; weight 0.5 halves the strength and weakens the light clamp
+  float st = 1.f, lr = 2.f;
+  G::Apply(1.0, &st, &lr);
+  float st2 = 1.f, lr2 = 2.f, lr0 = 0.f;
+  G::Apply(0.5, &st2, &lr2);
+  G::Apply(0.5, &st2, &lr0);
+  Check(st == 1.f && lr == 2.f && st2 == 0.25f && lr2 == 4.f && lr0 == 0.f,
+        "low light gate: weight 1 leaves strength and clamp as they are; below 1 the strength scales and the clamp ratio grows (off stays off)");
+  double m = 0.0;
+  Check(G::MeterMean(64u * 10u * 4u, 4u, &m) && std::fabs(m - (10.0 + DREP_METER_LO)) < 1e-9 && !G::MeterMean(5u, 0u, &m),
+        "low light gate: the meter's fixed-point sum reads back as the mean log2 luminance");
+  G::Reading rd[3] = {{-6.0, 100, 1000}, {-8.0, 300, 1000}, {0.0, 1000, 1}};  // the third is stale
+  double level = 0.0;
+  Check(G::SceneLevel(rd, 3, 1000, 100, &level) && std::fabs(level - std::exp2(-7.5)) < 1e-12,
+        "low light gate: the scene level is the views' log means weighted by their samples, stale readings left out");
+}
+// On WARP through drep::After: the moving box over a bright world (day) and a dark one (x 0.01, dusk); the gate on.
+// Day: DLSS's output is never touched (bit for bit); dusk: the repair runs.
+void LowLightGateWarp() {
+  if (!OpenWarp()) {
+    QvSkip("low light gate: no WARP device\n");
+    return;
+  }
+  if (!drep::Compile() || drep::g_meterBlob.empty()) {
+    Check(false, "low light gate: the scene meter compiles");
+    CloseWarp();
+    return;
+  }
+  SavedGlobals saved;
+  RepairDefaults();
+  auto run = [](float scale, bool gateOn, int* changed, int* frames) {
+    drep::Tuning t = drep::g_tuning.Load();
+    t.Set(::dkeys::kEdgeRepairFlatFrames, 0);
+    t.Set(::dkeys::kEdgeRepairLowLight, gateOn ? 1 : 0);
+    drep::g_tuning.Store(t);
+    drep::g_missionGen.fetch_add(1);  // a new mission: the gate starts unknown
+    static int handle;
+    Feature ft;
+    *changed = 0, *frames = 0;
+    if (!ft.Make(&handle)) return;
+    for (int k = 0; k < 10; ++k) {
+      const float x0 = 6.3f + 4.f * k;
+      Frame fr = Scene2(k, x0, 4.f);
+      for (size_t i = 0; i < fr.col.size(); ++i)
+        if (i % 4 != 3) fr.col[i] *= scale;
+      std::vector<float> in = Dlss5Out(x0, TrailLen(k));
+      for (size_t i = 0; i < in.size(); ++i)
+        if (i % 4 != 3) in[i] *= scale;
+      const std::vector<float> res = Eval(ft, fr, in);
+      if (res.empty()) continue;
+      ++*frames;
+      int d = 0;
+      for (size_t i = 0; i < in.size(); ++i) d += res[i] != in[i];
+      *changed += d;
+    }
+    drep::ReleaseAll();
+    ft.Free();
+  };
+  WarmUp();
+  int dayOn = 0, dayOff = 0, duskOn = 0, nf = 0;
+  const uint64_t stock0 = drep::g_gateStock.load();
+  run(1.f, true, &dayOn, &nf);
+  const uint64_t stockDay = drep::g_gateStock.load() - stock0;
+  const float dayLevel = drep::g_gateLevel.load();
+  run(1.f, false, &dayOff, &nf);
+  run(0.01f, true, &duskOn, &nf);
+  const float duskLevel = drep::g_gateLevel.load();
+  printf("  low light gate on WARP: day level %.4f, %d values changed with the gate (%llu evaluations left stock), %d without; "
+         "dusk level %.5f, %d values changed with the gate\n",
+         dayLevel, dayOn, static_cast<unsigned long long>(stockDay), dayOff, duskLevel, duskOn);
+  Check(nf == 10 && dayLevel > 0.02f && duskLevel < 0.01f, "low light gate: the meter reads the bright world above 0.02 and the dark one below 0.01");
+  Check(dayOn == 0 && stockDay == 10 && dayOff > 0,
+        "low light gate: by day DLSS's output is left exactly as DLSS made it (every evaluation, the first ones included); without the gate the repair changes it");
+  Check(duskOn > 0, "low light gate: at dusk the repair runs with the gate on");
+  Check(!drep::g_dead.load(), "low light gate: the repair did not stop itself");
+  CloseWarp();
+}
+
 void Run() {
   printf("-- DLSS lifecycle: idle release, DLSS 5 signal and colour transfer --\n");
   IdleDecision();
   IdleTickFrees();
   Dlss5Signal();
   ToneWarp();
+  LowLightGateStep();
+  LowLightGateWarp();
 }
 
 }  // namespace dlsslifetest
