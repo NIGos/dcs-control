@@ -213,8 +213,9 @@ public sealed record VrProfile
     /// subtracts it from the left eye's resting point and adds it to the right eye's, in the same units as
     /// <see cref="QuadVerticalOffset"/> (the view is 2 wide), so a positive value moves both focus areas outward and a
     /// negative one toward the nose. -0.5 to 0.5, shown as -100 to 100. Written with a fixed focus only (an eye-tracked
-    /// focus follows the gaze); one of the profile's own focus values; 0, the default, writes nothing.</summary>
-    public double QuadHorizontalOffset { get; init; }
+    /// focus follows the gaze); one of the profile's own focus values; 0, the default, writes nothing (to the layer's
+    /// settings and to the profile: 0.7.0-0.7.4 reject unknown keys).</summary>
+    [WrittenWhenChanged] public double QuadHorizontalOffset { get; init; }
     /// <summary>How far from the focus area's centre, left or right, the image is still fully the focus view's, in the units
     /// of <see cref="QuadHorizontalOffset"/> (<see cref="QuadSharpHalfHeight"/> across).</summary>
     public static double QuadSharpHalfWidth(VrProfile p) => Math.Min(p.FoveaWidth, .9) * (1 - Math.Clamp(2 * p.QuadEdgeBlend, .01, .95));
