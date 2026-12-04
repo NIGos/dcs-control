@@ -181,14 +181,15 @@ void Warp() {
     c->CSSetUnorderedAccessViews(0, static_cast<UINT>(uv.size()), uv.data(), nullptr);
     if (gx) {
       c->Dispatch(gx, gy, 1);
-    } else {  // the blend: over its tile list (u1), built from the tiles just before
+    } else {  // the blend: over its tile list (u1, its count t8), built from the tiles just before
       ID3D11UnorderedAccessView* l = td.blendList;
       c->CSSetUnorderedAccessViews(1, 1, &l, nullptr);
+      c->CSSetShaderResources(8, 1, &td.counts);
       c->DispatchIndirect(td.args, 0);
     }
-    ID3D11ShaderResourceView* ns[8] = {};
+    ID3D11ShaderResourceView* ns[9] = {};
     ID3D11UnorderedAccessView* nu[4] = {};
-    c->CSSetShaderResources(0, 8, ns);
+    c->CSSetShaderResources(0, 9, ns);
     c->CSSetUnorderedAccessViews(0, 4, nu, nullptr);
   };
   for (int frame = 0; frame < 6 && ok; ++frame) {

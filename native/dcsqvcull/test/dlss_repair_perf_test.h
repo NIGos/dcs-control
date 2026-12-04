@@ -262,7 +262,7 @@ struct Stamps {
 // tone pass and the blend of every view (as DispatchAfter, in place). Stamps around each pass group when st is given.
 inline void Frame(Gpu& g, Shaders& sh, std::vector<View>& views, int t, const SceneOpt& o, Stamps* st, int order) {
   ID3D11DeviceContext* c = g.c;
-  ID3D11ShaderResourceView* none[8] = {};
+  ID3D11ShaderResourceView* none[9] = {};
   ID3D11UnorderedAccessView* noUav[4] = {};
   const float jx = dlssrig::Halton(t % 8 + 1, 2) - 0.5f, jy = dlssrig::Halton(t % 8 + 1, 3) - 0.5f;
   for (View& v : views) {
@@ -333,14 +333,14 @@ inline void Frame(Gpu& g, Shaders& sh, std::vector<View>& views, int t, const Sc
       if (!var.ageValid) continue;
       params(v, var);
       const int cur = var.cur ^ 1;
-      ID3D11ShaderResourceView* st3[3] = {nullptr, v.color.srv, var.age[cur].srv};
+      ID3D11ShaderResourceView* st3[4] = {nullptr, v.color.srv, var.age[cur].srv, listed ? var.td.counts : nullptr};
       ID3D11UnorderedAccessView* ut[3] = {var.out.uav, var.tone.uav, listed ? var.td.toneList : nullptr};
       c->CSSetShader(sh.tone[vi], nullptr, 0);
       c->CSSetUnorderedAccessViews(0, 3, ut, nullptr);
-      c->CSSetShaderResources(0, 3, st3);
+      c->CSSetShaderResources(0, 4, st3);
       if (listed) c->DispatchIndirect(var.td.args, 12);
       else c->Dispatch((v.ow + 7) / 8, (v.oh + 7) / 8, 1);
-      c->CSSetShaderResources(0, 3, none);
+      c->CSSetShaderResources(0, 4, none);
       c->CSSetUnorderedAccessViews(0, 3, noUav, nullptr);
     }
     if (st) c->End(st->ts[vi][3]);
@@ -349,15 +349,15 @@ inline void Frame(Gpu& g, Shaders& sh, std::vector<View>& views, int t, const Sc
       if (var.ageValid) {
         params(v, var);
         const int cur = var.cur ^ 1;
-        ID3D11ShaderResourceView* s2[8] = {nullptr, v.color.srv, var.age[cur].srv, var.dz[cur].srv, v.light.srv, var.cut[cur].srv,
-                                           var.tiles.srv, var.tone.srv};
+        ID3D11ShaderResourceView* s2[9] = {nullptr, v.color.srv, var.age[cur].srv, var.dz[cur].srv, v.light.srv, var.cut[cur].srv,
+                                           var.tiles.srv, var.tone.srv, listed ? var.td.counts : nullptr};
         ID3D11UnorderedAccessView* ub[2] = {var.out.uav, listed ? var.td.blendList : nullptr};
         c->CSSetShader(sh.blend[vi], nullptr, 0);
         c->CSSetUnorderedAccessViews(0, 2, ub, nullptr);
-        c->CSSetShaderResources(0, 8, s2);
+        c->CSSetShaderResources(0, 9, s2);
         if (listed) c->DispatchIndirect(var.td.args, 0);
         else c->Dispatch((v.ow + 7) / 8, (v.oh + 7) / 8, 1);
-        c->CSSetShaderResources(0, 8, none);
+        c->CSSetShaderResources(0, 9, none);
         c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
       }
     }
@@ -371,24 +371,48 @@ inline void Frame(Gpu& g, Shaders& sh, std::vector<View>& views, int t, const Sc
 }
 
 // The shipped variant's tile lists of this frame (all views): the blend's and the tone pass's groups against the
-// tiles of the whole outputs (read back from the indirect arguments).
-inline void ListFractions(Gpu& g, std::vector<View>& views, double* blend, double* tone) {
+// tiles of the whole outputs (read back from the lists' counts), the largest list, and the indirect arguments checked
+// against drep::ListArgs of the counts (each dimension within D3D11's 65535; argsBad counts the mismatches).
+inline void ListFractions(Gpu& g, std::vector<View>& views, double* blend, double* tone, uint32_t* maxList = nullptr,
+                          uint32_t* argsBad = nullptr) {
   uint64_t nb = 0, nt = 0, all = 0;
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = 24, bd.Usage = D3D11_USAGE_STAGING, bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ID3D11Buffer* st = nullptr;
+  ID3D11Buffer *st = nullptr, *sc = nullptr;
   if (FAILED(g.dev->CreateBuffer(&bd, nullptr, &st))) return;
+  bd.ByteWidth = 8;
+  if (FAILED(g.dev->CreateBuffer(&bd, nullptr, &sc))) {
+    Rel(st);
+    return;
+  }
   for (View& v : views) {
+    if (!v.var[0].td.countBuf || !v.var[0].td.args) continue;
     g.c->CopyResource(st, v.var[0].td.args);
+    g.c->CopyResource(sc, v.var[0].td.countBuf);
+    UINT a[6] = {}, n[2] = {};
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(g.c->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
-      const UINT* a = static_cast<const UINT*>(m.pData);
-      nb += a[0], nt += a[3];
+      memcpy(a, m.pData, sizeof(a));
       g.c->Unmap(st, 0);
+    }
+    if (SUCCEEDED(g.c->Map(sc, 0, D3D11_MAP_READ, 0, &m))) {
+      memcpy(n, m.pData, sizeof(n));
+      g.c->Unmap(sc, 0);
+    }
+    nb += n[0], nt += n[1];
+    if (maxList) *maxList = std::max(*maxList, std::max(n[0], n[1]));
+    for (int k = 0; k < 2; ++k) {
+      uint32_t want[3];
+      drep::ListArgs(n[k], want);
+      // (an output of up to kListRow tiles has its counts copied as they are: X = count, Y = 1, also an empty list)
+      if (static_cast<uint64_t>(drep::TileCount(v.ow)) * drep::TileCount(v.oh) <= drep::kListRow) want[0] = n[k], want[1] = 1;
+      if (argsBad && (a[3 * k] != want[0] || a[3 * k + 1] != want[1] || a[3 * k + 2] != want[2] || a[3 * k] > 65535u ||
+                      a[3 * k + 1] > 65535u))
+        ++*argsBad;
     }
     all += static_cast<uint64_t>(drep::TileCount(v.ow)) * drep::TileCount(v.oh);
   }
-  Rel(st);
+  Rel(st), Rel(sc);
   *blend = all ? static_cast<double>(nb) / all : 0, *tone = all ? static_cast<double>(nt) / all : 0;
 }
 // Both variants' outputs of every view, compared byte for byte. Returns the differing bytes (and adds the outputs to
@@ -421,9 +445,11 @@ struct Outcome {
   uint64_t diff = 0, frames = 0;
   double us[2][4] = {};  // per variant: age, lists, tone, blend (us per frame, all views)
   double blendList = 0, toneList = 0;  // the shipped lists' groups against all tiles (mean over the measured frames)
+  uint32_t maxList = 0, argsBad = 0;   // the largest list seen; indirect arguments not ListArgs of their count
   uint64_t hash = 0;
 };
-inline Outcome RunScene(Gpu& g, const std::vector<Sizes>& sizes, const SceneOpt& o, int frames, int warm, bool time, bool compare) {
+inline Outcome RunScene(Gpu& g, const std::vector<Sizes>& sizes, const SceneOpt& o, int frames, int warm, bool time, bool compare,
+                        int listEvery = 8) {
   Outcome r;
   Shaders sh;
   std::vector<View> views(sizes.size());
@@ -451,9 +477,9 @@ inline Outcome RunScene(Gpu& g, const std::vector<Sizes>& sizes, const SceneOpt&
       r.diff += CompareOutputs(g, views, &h, nullptr);
       ++r.frames;
     }
-    if (measure && (t % 8) == 0) {
+    if (measure && (t % listEvery) == 0) {
       double b = 0, tn = 0;
-      ListFractions(g, views, &b, &tn);
+      ListFractions(g, views, &b, &tn, &r.maxList, &r.argsBad);
       blendSum += b, toneSum += tn, ++usedN;
     }
     // Read the stamps of 3 frames ago (a ring of 4: never stalls on the frame just sent).
@@ -530,6 +556,36 @@ inline void Run() {
     printf("  %-9s %llu frames compared, %llu differing half values; listed tiles: blend %.1f %%, tone %.1f %%\n", k.name,
            static_cast<unsigned long long>(r.frames), static_cast<unsigned long long>(r.diff), 100.0 * r.blendList, 100.0 * r.toneList);
     Check(r.ok && r.frames == 12 && r.diff == 0, (std::string("DLSS repair cost: ") + k.name + ": the tile lists leave the output bit for bit").c_str());
+    Check(r.argsBad == 0, (std::string("DLSS repair cost: ") + k.name + ": the indirect arguments are ListArgs of the counts").c_str());
+  }
+  // Monitor outputs (REVIEW_R1 #1): 3840x2160 (129600 tiles) and 3440x1440 (77400), both over D3D11's 65535 groups a
+  // dimension. The lists go through the 2D grid (kListArgsShader; every tile: argsAll), still the reference's bytes.
+  const std::vector<Sizes> big = {{2560, 1440, 3840, 2160}, {2293, 960, 3440, 1440}};
+  uint32_t bigMax = 0;
+  for (const Case& k : Cases()) {
+    if (strcmp(k.name, "turn") != 0 && strcmp(k.name, "nomask") != 0 && strcmp(k.name, "fastturn") != 0) continue;
+    const Outcome r = RunScene(g, big, k.o, 3, 2, false, true, 1);
+    if (strcmp(k.name, "nomask") != 0) bigMax = std::max(bigMax, r.maxList);  // (nomask: every tile, argsAll)
+    printf("  monitor %-9s %llu frames compared, %llu differing half values; largest list %u tiles; listed: blend %.1f %%, tone %.1f %%\n",
+           k.name, static_cast<unsigned long long>(r.frames), static_cast<unsigned long long>(r.diff), r.maxList, 100.0 * r.blendList,
+           100.0 * r.toneList);
+    Check(r.ok && r.frames == 3 && r.diff == 0,
+          (std::string("DLSS repair cost: monitor outputs (3840x2160, 3440x1440), ") + k.name + ": the tile lists leave the output bit for bit").c_str());
+    Check(r.argsBad == 0, (std::string("DLSS repair cost: monitor outputs, ") + k.name +
+                           ": the indirect arguments are ListArgs of the counts (each dimension <= 65535)").c_str());
+  }
+  Check(bigMax > drep::kListRow, "DLSS repair cost: a monitor output's counted list holds more than 65535 tiles (kListArgsShader is exercised)");
+  {  // ListArgs itself
+    uint32_t a[3];
+    drep::ListArgs(0, a);
+    bool ok = a[0] == 0 && a[1] == 0;
+    drep::ListArgs(65535, a);
+    ok = ok && a[0] == 65535 && a[1] == 1;
+    drep::ListArgs(65536, a);
+    ok = ok && a[0] == 65535 && a[1] == 2;
+    drep::ListArgs(129600, a);
+    ok = ok && a[0] == 65535 && a[1] == 2 && static_cast<uint64_t>(a[0]) * a[1] >= 129600;
+    Check(ok, "DLSS repair cost: ListArgs keeps each dimension within 65535 and covers the list");
   }
   dlssrig::CloseWarp();
 }
