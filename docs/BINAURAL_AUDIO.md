@@ -310,10 +310,14 @@ Pass: `0 failure(s)`.
     apply to both); 64 sources all sweeping ~190°/s (stress, p99 < 1 ms). SSE2 budget 2x. `binaural_core_test
     --real-time` runs A12 alone. The measuring thread runs at above-normal priority, and a scene over its limits
     is measured again (up to 3 times). Thread CPU time still grows when other programs share the core's SMT
-    sibling and cache (0.341 ms p50 once during a release build), so the test also records how busy the rest of
-    the PC was: a time limit missed while other programs kept at least 25 % of the logical processors busy even in
-    the quietest measurement is printed as SKIPPED with that load instead of failing; on a quieter PC it fails.
-    `BINAURAL_RT_STRICT=1` fails it regardless. The zero-allocation check never skips. A delay change glides over at least 64 frames (`kMinGlideFrames`), so very short
+    sibling and cache (0.341 ms p50 once during a release build; 0.302-0.347 ms against 0.281 quiet with another
+    test suite at 11-13 % load), so the test also records how busy the rest of the PC was while each scene was
+    measured. A scene that misses its limits while other programs kept at least 10 % of the logical processors
+    busy during all its attempts is printed as SKIPPED with that load instead of failing; below 10 % its limits
+    grow by the load (x1.06 at 6 %), and on a quiet PC they are the ones above. Each scene is judged on its own
+    load, not on the quietest of all scenes. A renderer made 17 % slower for the test (0.330 ms) fails at 6 % load.
+    The release build runs this suite alone, after the other native builds. `BINAURAL_RT_STRICT=1` fails it
+    regardless. The zero-allocation check never skips. A delay change glides over at least 64 frames (`kMinGlideFrames`), so very short
     calls stay smooth; a floor of a whole sub-block (256) carried 1/8 of the 224-frame tail of every 480-frame call
     into the next one, sent 48 % more sub-blocks to the per-sample interpolator and cost 5 % at 64 moving sources
     (p50 0.289 against 0.274 ms, measured interleaved with the earlier renderer); with 64 frames the 7-frame-call

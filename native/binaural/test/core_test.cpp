@@ -1112,6 +1112,7 @@ struct Timing {
     double p50, p99, worst;     // thread CPU time per block (ms): preemption by other programs excluded
     double wallP50, wallP99;    // the renderer's own Stats::lastBlockNs (wall clock), for the record
     long long allocs;
+    double load = 1.0;          // TestRealTime: other programs' share of the PC while this scene was measured (0..1)
 };
 // Thread cycle counter -> nanoseconds (it counts at the invariant TSC rate while the thread runs).
 static double CyclesPerNs() {
@@ -1209,10 +1210,10 @@ static void TestRealTime(const std::vector<std::uint32_t>& file) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     SYSTEM_INFO si;
     GetSystemInfo(&si);
-    double quietest = 1.0;  // the lowest load from other programs seen during any measurement
+    double quietest = 1.0;  // the lowest load from other programs seen during any measurement (for the record)
     auto best = [&](std::uint32_t sources, int motion) {
         // Each statistic's best of 5 runs: the build PC runs other work (other builds, the desktop) at the same time,
-        // and a block's CPU time also grows with what shares its core and cache.
+        // and a block's CPU time also grows with what shares its core and cache. t.load: the others' load meanwhile.
         Timing t{1e9, 1e9, 1e9, 1e9, 1e9, 0};
         LoadProbe probe;
         probe.Start();
@@ -1222,19 +1223,26 @@ static void TestRealTime(const std::vector<std::uint32_t>& file) {
             t.wallP50 = std::min(t.wallP50, r.wallP50), t.wallP99 = std::min(t.wallP99, r.wallP99);
             t.allocs = std::max(t.allocs, r.allocs);
         }
-        quietest = std::min(quietest, probe.OthersShare());
+        t.load = probe.OthersShare();
+        quietest = std::min(quietest, t.load);
         return t;
     };
     // A scene that misses its limits is measured again (up to 3 times, 2 s apart): a build or test running alongside
-    // on the same PC slows every block; a slow renderer misses every attempt.
+    // on the same PC slows every block; a slow renderer misses every attempt. The scene's load is the lowest of its own
+    // attempts: a miss is excused only when every attempt of that scene ran on a busy PC (REVIEW_R2 #7: the lowest load
+    // of all scenes let one quiet scene make a scene measured during a compile strict).
     auto measure = [&](std::uint32_t sources, int motion, double p50Limit, double p99Limit) {
         Timing t = best(sources, motion);
+        double sceneLoad = t.load;
         for (int attempt = 1; attempt < 3 && !(t.p50 < p50Limit && t.p99 < p99Limit); ++attempt) {
-            std::printf("    (%u sources, motion %d: p50 %.3f ms, p99 %.3f ms over the limits, measuring again)\n", sources, motion, t.p50, t.p99);
+            std::printf("    (%u sources, motion %d: p50 %.3f ms, p99 %.3f ms over the limits at %.0f %% load from other programs, measuring again)\n",
+                        sources, motion, t.p50, t.p99, t.load * 100.0);
             Sleep(2000);
             const Timing again = best(sources, motion);
+            sceneLoad = std::min(sceneLoad, again.load);
             if (again.p99 < t.p99 || again.p50 < t.p50) t = again;
         }
+        t.load = sceneLoad;
         return t;
     };
     detail::ForceKernels(0);
@@ -1250,23 +1258,39 @@ static void TestRealTime(const std::vector<std::uint32_t>& file) {
     std::printf("    64 sources, stress (all ~190 deg/s, every filter crossfading): p50 %.3f ms, p99 %.3f ms (limit p99 1.0 = 10 %% of the block)\n", x64.p50, x64.p99);
     std::printf("    heap allocations on the audio path: %lld; point-location full scans so far: %llu\n", m64.allocs + s64.allocs + m48.allocs + x64.allocs,
                 (unsigned long long)detail::LocateScans());
-    // A missed time limit fails the run when the PC was quiet. When other programs kept at least a quarter of the
-    // logical processors busy even during the quietest measurement (a missing scene is measured up to 3 times), the
-    // numbers say more about the PC than about the renderer: the miss is printed as SKIPPED with the load, so a real
-    // slowdown still shows in the log. BINAURAL_RT_STRICT=1 fails it anyway. The allocation check never skips.
+    // Each scene is judged on the load of its own attempts (REVIEW_R2 #7), never on another scene's (one quiet scene
+    // made a scene measured during a compile strict):
+    // - within its limits: passes;
+    // - other programs kept at least kBusy of the logical processors busy during every attempt (a missing scene is
+    //   measured up to 3 times): the numbers say more about the PC than about the renderer, the miss is printed as
+    //   SKIPPED with the load, so a real slowdown still shows in the log. A block's CPU time grows with what shares
+    //   its core's SMT sibling, cache and clock: measured on a 16-thread PC (p50 0.281 ms quiet, limit 0.3), another
+    //   worktree's test suite at 11-13 % load made it 0.302-0.347 ms (+7 to +23 %), a compile at 22 % 0.306 ms;
+    // - below kBusy the limits grow by the scene's load (x1.06 at 6 %, a desktop's own load), never more than x1.10.
+    //   A renderer 17 % slower (an experiment, 0.330 ms at 6 % load) fails, and on a quiet PC the limits are the spec's.
+    // The release build runs this suite alone, after the other native builds (scripts/build-release.ps1).
+    // BINAURAL_RT_STRICT=1 holds the spec's limits whatever the load. The allocation check never skips.
+    constexpr double kBusy = 0.10;
     char strictEnv[4] = {};
     const bool strict = GetEnvironmentVariableA("BINAURAL_RT_STRICT", strictEnv, sizeof(strictEnv)) > 0 && strictEnv[0] == '1';
-    auto timeCheck = [&](bool ok, const char* what) {
-        if (ok || strict || quietest < 0.25) {
-            CHECKM(ok, "%s over its time limit", what);
+    auto timeCheck = [&](const Timing& t, double p50Limit, double p99Limit, const char* what) {
+        const bool ok = t.p50 < p50Limit && t.p99 < p99Limit;
+        if (ok || strict) {
+            CHECKM(ok, "%s over its time limit (%.0f %% load from other programs)", what, t.load * 100.0);
+        } else if (t.load >= kBusy) {
+            std::printf("    SKIPPED (PC busy: %.0f %% load from other programs during this scene): %s over its time limit; run `binaural_core_test --real-time` on a quiet PC\n",
+                        t.load * 100.0, what);
         } else {
-            std::printf("    SKIPPED (PC busy: %.0f %% load from other programs): %s over its time limit; run `binaural_core_test --real-time` on a quiet PC\n",
-                        quietest * 100.0, what);
+            const double k = 1.0 + t.load;
+            const bool okLoaded = t.p50 < p50Limit * k && t.p99 < p99Limit * k;
+            CHECKM(okLoaded, "%s over its time limit, also with the x%.2f allowed for %.0f %% load from other programs", what, k, t.load * 100.0);
+            if (okLoaded)
+                std::printf("    (%s within its limits x%.2f, allowed for %.0f %% load from other programs during this scene)\n", what, k, t.load * 100.0);
         }
     };
-    timeCheck(m64.p50 < 0.3 && m64.p99 < 0.5, "64 sources, typical motion");
-    timeCheck(s64.p50 < 0.3 && s64.p99 < 0.5, "64 static sources");
-    timeCheck(x64.p99 < 1.0, "64 sources, stress");
+    timeCheck(m64, 0.3, 0.5, "64 sources, typical motion");
+    timeCheck(s64, 0.3, 0.5, "64 static sources");
+    timeCheck(x64, 1e9, 1.0, "64 sources, stress");
     CHECK(m64.allocs == 0 && s64.allocs == 0 && m48.allocs == 0 && x64.allocs == 0);
     detail::ForceKernels(1);
     const Timing sse = measure(64, 1, 1e9, 1.0);
@@ -1275,7 +1299,7 @@ static void TestRealTime(const std::vector<std::uint32_t>& file) {
         std::printf("    %s fallback, 64 sources, typical motion: p50 %.3f ms, p99 %.3f ms (budget 2x: p99 < 1.0)\n", detail::KernelName(probe.r), sse.p50, sse.p99);
         ReleaseHrtf(probe.set);
     }
-    timeCheck(sse.p99 < 1.0, "SSE2 fallback, 64 sources");
+    timeCheck(sse, 1e9, 1.0, "SSE2 fallback, 64 sources");
     std::printf("    other programs' load, quietest measurement: %.0f %% of %lu logical processors\n", quietest * 100.0,
                 static_cast<unsigned long>(si.dwNumberOfProcessors));
     detail::ForceKernels(0);
