@@ -112,6 +112,45 @@ void Run() {
           "#61: a dxgi.dll / d3d11.dll loaded from outside the system directory is a wrapper");
   }
 
+  // ---- REVIEW_R1 #2: DCS Control's own Cheeky loader (<DCS>\bin\dxgi.dll with DLSS 5 / Foveated SR) is no wrapper ----
+  {
+    Check(d3dproxy::IsD3dRuntimeName(L"dxgi2.dll"), "#61: dxgi2.dll (the pilot's dxgi.dll chained behind Cheeky's loader) is a D3D runtime name");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const std::wstring dir = std::wstring(exe).substr(0, std::wstring(exe).find_last_of(L"\\/") + 1);
+    const std::wstring cheekyPath = dir + L"r61_cheeky\\dxgi.dll", proxyPath = dir + L"r61_proxy\\dxgi.dll";
+    HMODULE cheeky = LoadLibraryExW(cheekyPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    HMODULE proxy = LoadLibraryExW(proxyPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    const bool loaded = cheeky && proxy && cheeky != proxy && cheeky != GetModuleHandleW(L"dxgi.dll");
+    Check(loaded, "#61: the two stand-in dxgi.dll proxies load beside the system's (r61_cheeky, r61_proxy)");
+    if (loaded) {
+      d3dproxy::ModuleWrapper w;
+      Check(d3dproxy::IsCheekyLoader(cheeky) && !d3dproxy::ModuleIsWrapper(cheeky, sysDir, &w) && !w.found,
+            "#61: DCS Control's Cheeky loader as dxgi.dll outside the system directory is not a wrapper (CheekyBootstrap_Status)");
+      Check(!d3dproxy::IsCheekyLoader(proxy) && d3dproxy::ModuleIsWrapper(proxy, sysDir, &w) && w.found && !w.reshade &&
+                _wcsicmp(w.module.c_str(), proxyPath.c_str()) == 0,
+            "#61: another program's dxgi.dll outside the system directory is still a wrapper");
+      // The whole scan: only the other program's proxy is found, never the loader.
+      FreeLibrary(proxy);
+      proxy = nullptr;
+      d3dproxy::ResetForTest();
+      const d3dproxy::ModuleWrapper onlyCheeky = d3dproxy::ScanModules();
+      Check(!onlyCheeky.found, "#61: a process with DCS Control's Cheeky loader and no other proxy has no wrapper (the masks are drawn)");
+      g_cfg.proxyGuard = true;
+      d3dproxy::ResetForTest();
+      Check(!d3dproxy::MasksRefused(GetTickCount64()), "#61: with DLSS 5's loader only, [D3D] ProxyGuard=1 does not refuse the masks");
+      proxy = LoadLibraryExW(proxyPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+      d3dproxy::ResetForTest();
+      const d3dproxy::ModuleWrapper both = d3dproxy::ScanModules();
+      Check(proxy && both.found && _wcsicmp(both.module.c_str(), proxyPath.c_str()) == 0,
+            "#61: the loader and another program's dxgi.dll: the scan names the other one");
+      g_cfg.proxyGuard = guardWas;
+      d3dproxy::ResetForTest();
+    }
+    if (proxy) FreeLibrary(proxy);
+    if (cheeky) FreeLibrary(cheeky);
+  }
+
   // ---- the masks refused ----
   {
     d3dproxy::ResetForTest();

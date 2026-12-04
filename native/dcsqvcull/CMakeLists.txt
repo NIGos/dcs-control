@@ -81,8 +81,17 @@ set_target_properties(DcsQvCullTests PROPERTIES OUTPUT_NAME test_main)
 # as in the module's own tree: test_main goes to <build>	est, the hook to <build>\lua.
 set_target_properties(DcsQvCullTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
 add_dependencies(DcsQvCullTests DcsQvCullFakePayload)
+# #61 / REVIEW_R1 #2 (r61_test.h): two stand-in dxgi.dll proxies, DCS Control's Cheeky loader and another program's.
+add_library(DcsQvCullFakeCheekyDxgi SHARED test/r61_fake_dxgi.cpp)
+target_compile_definitions(DcsQvCullFakeCheekyDxgi PRIVATE R61_CHEEKY=1 NOMINMAX)
+add_library(DcsQvCullFakeProxyDxgi SHARED test/r61_fake_dxgi.cpp)
+target_compile_definitions(DcsQvCullFakeProxyDxgi PRIVATE NOMINMAX)
+add_dependencies(DcsQvCullTests DcsQvCullFakeCheekyDxgi DcsQvCullFakeProxyDxgi)
 add_custom_command(TARGET DcsQvCullTests POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakePayload> $<TARGET_FILE_DIR:DcsQvCullTests>/qv_fake_payload.dll
+  COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:DcsQvCullTests>/r61_cheeky $<TARGET_FILE_DIR:DcsQvCullTests>/r61_proxy
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakeCheekyDxgi> $<TARGET_FILE_DIR:DcsQvCullTests>/r61_cheeky/dxgi.dll
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakeProxyDxgi> $<TARGET_FILE_DIR:DcsQvCullTests>/r61_proxy/dxgi.dll
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/lua/DcsQvCull.lua ${CMAKE_CURRENT_BINARY_DIR}/lua/DcsQvCull.lua
   # The log-phrase and ini-key checks (R107) read the sources at ..\src next to test_main, as in the module's tree.
   COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/src

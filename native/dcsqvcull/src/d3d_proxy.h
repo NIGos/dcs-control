@@ -201,6 +201,8 @@ inline void NoteDevice(ID3D11Device* dev) {
 //  - a module of the process named dxgi.dll / d3d11.dll / d3d10*.dll loaded from outside the system directory
 //    (a proxy DLL in DCS's bin: ReShade, DXVK, Special K, OptiScaler), or a module exporting ReShade's add-on API
 //    (ReShade under any name). Read before DCS creates its device, so nothing is armed in the first frames.
+//    DCS Control's own Cheeky loader (DLSS 5 / Foveated Super Resolution install it as <DCS>\bin\dxgi.dll) is not a
+//    wrapper (IsCheekyLoader); the pilot's own dxgi.dll chained behind it as dxgi2.dll is.
 // This payload's own image is skipped (its own exports are never a wrapper; the tests' image is, g_testNoPayloadSkip).
 std::wstring g_testSystemDir;  // tests: this directory counts as the system directory (empty = GetSystemDirectory)
 
@@ -224,9 +226,10 @@ inline bool InDir(const std::wstring& path, const std::wstring& dir) {
   return s == d.size() && _wcsnicmp(path.c_str(), d.c_str(), s) == 0;
 }
 
-// The D3D runtime names a proxy DLL takes (DCS renders through dxgi + d3d11).
+// The D3D runtime names a proxy DLL takes (DCS renders through dxgi + d3d11). dxgi2.dll: the pilot's own dxgi.dll
+// (ReShade, an overlay) moved behind DCS Control's Cheeky loader, which chains to it (DeploymentPlanner AddLoader).
 inline bool IsD3dRuntimeName(const std::wstring& base) {
-  static const wchar_t* const kNames[] = {L"dxgi.dll", L"d3d11.dll", L"d3d10.dll", L"d3d10_1.dll", L"d3d10core.dll"};
+  static const wchar_t* const kNames[] = {L"dxgi.dll", L"d3d11.dll", L"d3d10.dll", L"d3d10_1.dll", L"d3d10core.dll", L"dxgi2.dll"};
   for (const wchar_t* n : kNames)
     if (_wcsicmp(base.c_str(), n) == 0) return true;
   return false;
@@ -239,14 +242,22 @@ struct ModuleWrapper {
   std::string version;
 };
 
-// One module: a wrapper by name (a D3D runtime name outside the system directory) or by ReShade's exports.
+// DCS Control's Cheeky loader (cheeky/dxgi.dll, cheeky-focus/dxgi.dll): it forwards DXGI's exports to the system
+// DXGI (or to the chained dxgi2.dll) and hands back their objects unwrapped, so DCS's device and context stay d3d11's.
+// Recognised by the export Cheeky's loaders tell each other apart by (CheekyBootstrap_Status, bootstrap/loader.cpp;
+// dxgi_proxy.cpp ignores a dxgi2.dll that has it): in every Cheeky build and update, which a hash list is not. Should a
+// build ever wrap an object, the object test (Classify) still finds it.
+inline bool IsCheekyLoader(HMODULE m) { return m && GetProcAddress(m, "CheekyBootstrap_Status") != nullptr; }
+
+// One module: a wrapper by name (a D3D runtime name outside the system directory, not our Cheeky loader) or by
+// ReShade's exports.
 inline bool ModuleIsWrapper(HMODULE m, const std::wstring& sysDir, ModuleWrapper* out) {
   if (!m) return false;
   if (!g_testNoPayloadSkip && d3ds::InPayload(m)) return false;
   const std::wstring path = PathOf(m);
   if (path.empty()) return false;
   const bool reshade = ExportsReShadeApi(m);
-  const bool named = IsD3dRuntimeName(BaseName(path)) && !InDir(path, sysDir);
+  const bool named = IsD3dRuntimeName(BaseName(path)) && !InDir(path, sysDir) && !IsCheekyLoader(m);
   if (!reshade && !named) return false;
   if (out) {
     out->found = true;
