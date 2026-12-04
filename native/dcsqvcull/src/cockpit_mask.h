@@ -2549,14 +2549,16 @@ void SwapIn(Built& b) {
       }
     }
     if (b.haveSym) {  // R95
+      // #64 R2 #1: the symbology atlases are not cleared here (R95 did): a view's window is written whole in every
+      // frame that publishes it (the tone map's E, 0 outside the symbols; the class at the accumulation), and a reader
+      // reads only the windows of present views. So an aircraft without HUD or helmet records never writes them, and
+      // they are never made resident (WDDM commits an allocation at its first use).
       g_r.stex[i] = b.stex[i];
       g_r.suav[i] = b.suav[i];
       g_r.stexH[i] = b.stexH[i];
-      ctx->ClearUnorderedAccessViewFloat(g_r.suav[i], zero);
       g_r.sctex[i] = b.sctex[i];
       g_r.scuav[i] = b.scuav[i];
       g_r.sctexH[i] = b.sctexH[i];
-      ctx->ClearUnorderedAccessViewUint(g_r.scuav[i], zu);
     }
   }
   if (b.haveSym) g_sUse0 = b.sUse0, g_sUse1 = b.sUse1;  // R97

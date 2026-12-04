@@ -219,6 +219,13 @@ Test("OFXR per-frame records only on request, with a larger log", () =>
     }
     Require(!ProfileValidation.Validate(hud with { DepthBoost = false }).Any(i => i.Code == "hud-symbology-needs"), "no Depth boost warning any more");
     Require(!(hud with { FrameGen = FrameGeneration.Off }).UsesHudSymbology && !(hud with { Desktop = true }).UsesHudSymbology, "only with frame generation in VR");
+    // GitHub #64 R2 #1: the helmet layer's profile-file switch (the live A/B): off writes the pre-#64 files, and is only
+    // written to the profile when set.
+    var helmetOff = new VrProfile { FrameGen = FrameGeneration.Nvidia, FrameGenHelmetSymbologyOff = true };
+    var helmetOffIni = ConfigurationWriters.DcsQvCull(helmetOff).ReplaceLineEndings("\n");
+    Require(!helmetOff.UsesHelmetSymbology && !helmetOff.UsesSymbologyLayer && helmetOffIni.Contains("\nSymbologyExport=0\n") && !helmetOffIni.Contains("SymbologyHelmetOnly")
+        && ConfigurationWriters.Ofxr(helmetOff).Contains("\nhud_symbology=0\n") && !JsonData.Serialize(new VrProfile()).Contains("frameGenHelmetSymbologyOff")
+        && JsonData.Serialize(helmetOff).Contains("frameGenHelmetSymbologyOff"), "the helmet layer off: as before #64; the key in the profile only when set");
     Require(ConfigurationWriters.Ofxr(new() { FrameGen = FrameGeneration.Nvidia, FrameGenPipelinedDeepHold = true, FrameGenAsyncArm = true }).Contains("\npipelined_deep_hold=1\nasync_arm=1\n"));
     Require(ConfigurationWriters.Ofxr(new() { FrameGen = FrameGeneration.Nvidia }).Contains("\nparallel_eye_synthesis=0") && ConfigurationWriters.Ofxr(new() { FrameGen = FrameGeneration.Nvidia, FrameGenParallelEyes = true }).Contains("\nparallel_eye_synthesis=1")
         && ConfigurationWriters.Ofxr(new() { FrameGenParallelEyes = true }).Contains("\nparallel_eye_synthesis=0") && !new VrProfile().FrameGenParallelEyes, "Both eyes at once: off by default, 1 only with frame generation");
@@ -7785,7 +7792,7 @@ Test("Every key the app writes is read by its component (scripts/written-keys.tx
     {
         new VrProfile(), vr, vr with { Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }, vr with { FrameGen = FrameGeneration.FidelityFx },
         vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr },
-        vr with { FrameGenHudSymbology = false },  // GitHub #64: the helmet's symbology alone (SymbologyHelmetOnly)
+        vr with { FrameGenHudSymbology = false, FrameGenHelmetSymbologyOff = false },  // GitHub #64: the helmet's symbology alone (SymbologyHelmetOnly)
         // The keys written only for a non-default value that is not a switch (all switches on leaves them out).
         vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1", DepthBoostMinAglM = 150 },
     };

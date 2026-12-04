@@ -24,6 +24,13 @@ const float kFov[4][4] = {{-0.95f, 0.80f, 0.85f, -0.85f},
 // The HUD's field in the tracking space (degrees: azimuth, elevation) and the helmet's screen-locked boxes.
 constexpr double kHudAz0 = -7, kHudAz1 = 7, kHudEl0 = -13, kHudEl1 = 2;
 const cmask::sym::Box kHelmet[4] = {{}, {true, 112, 18, 140, 40}, {}, {true, 168, 26, 214, 58}};
+// GitHub #64: the helmet's symbols moved right by g_helDx view pixels (its extent, and so a cut window, moves); 0: as R95.
+int g_helDx = 0;
+inline cmask::sym::Box HelBox(int v) {
+  cmask::sym::Box b = kHelmet[v];
+  if (b.ok) b.x0 += g_helDx, b.x1 += g_helDx;
+  return b;
+}
 
 float g_lq[4][4], g_lf[4][4];  // the fake runtime's located views
 int32_t __stdcall FakeLocate4(void*, const void*, void*, uint32_t cap, uint32_t* count, void* views) {
@@ -365,7 +372,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
     if (v & 1) {
       cmask::sym::Record(v, 2);
       cmask::sym::Record(v, 2);
-      if (p.helmetOn) DrawRect(r, v, kHelmet[v], 2, helCol, r.bHud);
+      if (p.helmetOn) DrawRect(r, v, HelBox(v), 2, helCol, r.bHud);
     }
     cmask::sym::ReplayEnd(v);
     BindDefault(r);
@@ -490,8 +497,8 @@ ViewCheck CheckView(const csy::EmissionView& m, const Atl& a, const FrameOut& A,
       for (int c = 0; c < 4; ++c) sym = sym || A.P[v][tp + c] != B.P[v][tp + c];
       const cmask::sym::Box& h = A.hud[v];
       const bool inHud = h.ok && int(x) >= h.x0 && int(x) < h.x1 && int(y) >= h.y0 && int(y) < h.y1;
-      const bool inHel = kHelmet[v].ok && int(x) >= kHelmet[v].x0 && int(x) < kHelmet[v].x1 && int(y) >= kHelmet[v].y0 &&
-                         int(y) < kHelmet[v].y1;
+      const cmask::sym::Box hb = HelBox(v);  // (#64: moved by g_helDx)
+      const bool inHel = hb.ok && int(x) >= hb.x0 && int(x) < hb.x1 && int(y) >= hb.y0 && int(y) < hb.y1;
       if (!sym) {
         for (int c = 0; c < 4; ++c) k.zeroBad += a.E[at * 4 + c] != 0.0f;
         k.clsBad += a.cls[at] != 0;

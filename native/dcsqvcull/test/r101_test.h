@@ -602,6 +602,10 @@ void TestScanDue() {
 
 inline void Run() {
   printf("-- R101 symbology window decay --\n");
+  struct HelmetFirstOff {  // #64 R2 #4: R101's replay is R97's HUD-only logic (r97_test.h Run)
+    HelmetFirstOff() { fixdepth::cmask::sym::g_helmetFirst = false; }
+    ~HelmetFirstOff() { fixdepth::cmask::sym::g_helmetFirst = true; }
+  } helmetFirstOff;
   TestAging();
   TestSideMasks();
   TestFitWindow();
