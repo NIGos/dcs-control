@@ -207,10 +207,120 @@ struct CadenceThresholds {
 };
 constexpr int kCadenceMaxStage = 2;  // stage 3 (recorders paused) moves whole passes onto the render thread: not here
 inline double CadenceBudgetMs(const Cap& c) { return c.div >= 2 && c.hz > 0 ? 1000.0 * (c.div - 1) / c.hz : 0.0; }
-// One cadence for the governor's window (REVIEW_R1 #7): every refresh/N with N >= 2 of the same refresh. Frame
-// generation hunts between 2X and 3X; each second is judged against its own cap's budget (ClassifyCadence), so the
-// window keeps its seconds across such a change instead of starting over at every switch (and never reaching a verdict).
-inline bool SameCadence(const Cap& a, const Cap& b) { return a.hz == b.hz && a.div >= 2 && b.div >= 2; }
+
+// One second's frame intervals on a refresh's vsync grid (REVIEW_R1 round 2). OFXR's adaptive cadence moves between 2X
+// and 3X within seconds: the 5-s cap window (CapTracker) then spans both rates and is no cap for seconds at a time,
+// which ended the cadence and restarted the governor's window every 4-10 s (live 2026-12-04 03:34, 72 Hz: "cadence
+// 24.0 fps" x5, "36.0 fps" x3, "no longer capped" x8 in two minutes, never a verdict). A second belongs to the cadence
+// when most of its intervals sit on k vsyncs (k = 2..4) of that refresh, whatever the mix of k, and its frame rate is
+// at most refresh/2 (a free-running 50 fps at 90 Hz has 20-ms frames near 2 vsyncs, but is no cadence).
+struct CadenceSecond {
+  int hz = 0;      // the refresh sampled against (0: not sampled)
+  int frames = 0;  // intervals in the second
+  int onGrid = 0;  // of them within kCadenceGridTol vsyncs of k = 2..4 vsyncs
+  int div = 0;     // the slowest k holding at least a quarter of the intervals (0: none)
+  double fps = 0;  // frames over the intervals' sum
+};
+constexpr double kCadenceGridTol = 0.3;  // vsyncs (72 Hz: 4.2 ms, 90 Hz: 3.3 ms; the k grid is 1 vsync apart)
+constexpr double kCadenceShare = 0.6;    // on-grid share for a cadence second
+inline CadenceSecond SampleCadence(const std::vector<float>& iv, int hz) {
+  CadenceSecond c;
+  c.hz = hz;
+  if (hz <= 0) return c;
+  int perK[5] = {};
+  double sum = 0;
+  for (float v : iv) {
+    if (v <= 0) continue;
+    ++c.frames;
+    sum += v;
+    const double slots = v * hz / 1000.0;
+    const int k = static_cast<int>(slots + 0.5);
+    if (k < 2 || k > 4 || (slots > k ? slots - k : k - slots) > kCadenceGridTol) continue;
+    ++c.onGrid;
+    ++perK[k];
+  }
+  for (int k = 4; k >= 2 && !c.div; --k)
+    if (perK[k] * 4 >= c.frames && perK[k] > 0) c.div = k;
+  c.fps = sum > 0 ? 1000.0 * c.frames / sum : 0;
+  return c;
+}
+inline bool CadenceLike(const CadenceSecond& c, int hz) {
+  return hz > 0 && c.hz == hz && c.frames >= 3 && c.div >= 2 && c.onGrid >= kCadenceShare * c.frames &&
+         c.fps <= 1.04 * hz / 2;
+}
+
+// The frame-generation cadence as one regime with hysteresis (REVIEW_R1 round 2). It starts on a steady cap at
+// refresh/N, N >= 2 (CapTracker, as before), and then lasts while the seconds stay on that refresh's grid at any mix of
+// 2X..4X (CadenceLike) or the cap says refresh/N again; exitSec seconds in a row off the grid end it (short blips: a
+// loading hitch, a second between rates, keep it). A steady cap at refresh/1 or at another refresh ends it at once (a
+// real change). The budget is the frame of the next faster cadence below the slowest division seen in the last
+// refHoldSec: hunting 2X/3X is judged against the 2X frame in every second (can DCS hold 2X?), steady 3X likewise,
+// steady 2X against refresh/1 as before.
+enum RegimeEvent : int { kRegNone = 0, kRegEnter, kRegSlow, kRegExit };
+struct CadenceRegimeConfig {
+  int exitSec = 5;
+  int refHoldSec = 20;
+};
+struct CadenceRegime {
+  bool active = false;
+  int hz = 0;
+  int slow = 0;         // the slowest division of the last refHoldSec (budget = refresh/(slow-1))
+  int prevSlow = 0;     // before the last kRegSlow (for the log)
+  bool inSec = false;   // this second belongs to the cadence (else no verdict for it)
+  int miss = 0;         // seconds in a row off the grid
+  double seen[5] = {};  // per division 2..4: the last second it was seen
+  void Clear() { *this = CadenceRegime(); }
+  Cap BudgetCap() const {
+    Cap c;
+    if (!active || slow < 2) return c;
+    c.hz = hz;
+    c.div = slow;
+    c.fps = static_cast<double>(hz) / slow;
+    return c;
+  }
+  // cap: this second's steady cap (fps 0 = none), cs: its intervals sampled on the regime's refresh (or the cap's).
+  RegimeEvent Update(const Cap& cap, const CadenceSecond& cs, double t, const CadenceRegimeConfig& rc) {
+    const bool strict = cap.fps > 0 && cap.div >= 2 && cap.div <= 4;
+    if (active && cap.fps > 0 && (cap.div < 2 || cap.hz != hz)) {
+      Clear();  // a steady cap at refresh/1 or at another refresh: a real change
+      if (!strict) return kRegExit;
+    }
+    if (!active) {
+      if (!strict) return kRegNone;
+      active = true;
+      hz = cap.hz;
+      slow = prevSlow = cap.div;
+      if (CadenceLike(cs, hz) && cs.div > slow) slow = prevSlow = cs.div;
+      seen[cap.div] = t;
+      if (CadenceLike(cs, hz)) seen[cs.div] = t;
+      inSec = true;
+      miss = 0;
+      return kRegEnter;
+    }
+    int div = CadenceLike(cs, hz) ? cs.div : 0;
+    if (strict && cap.div > div) div = cap.div;
+    if (div < 2) {
+      inSec = false;
+      if (++miss >= (rc.exitSec < 1 ? 1 : rc.exitSec)) {
+        Clear();
+        return kRegExit;
+      }
+      return kRegNone;
+    }
+    inSec = true;
+    miss = 0;
+    seen[div] = t;
+    int s = div;
+    for (int k = 4; k > s; --k)
+      if (seen[k] > 0 && t - seen[k] <= rc.refHoldSec) s = k;
+    if (s != slow) {
+      prevSlow = slow;
+      slow = s;
+      return kRegSlow;
+    }
+    return kRegNone;
+  }
+};
 // gpuPct: DCS's own GPU busy share (else the adapter's), fps: the second's frame rate; *gpuMs = DCS's GPU ms per frame
 // (-1 unknown). kNone without a reading or outside a cadence.
 inline Verdict ClassifyCadence(double fps, double renderPct, double gpuPct, const Cap& cap, const CadenceThresholds& t,

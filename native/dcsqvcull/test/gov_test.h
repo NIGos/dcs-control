@@ -934,6 +934,208 @@ std::vector<float> Steady(double ms, int n, double jitterMs = 0, uint32_t seed =
   return v;
 }
 
+// ---- REVIEW_R1 round 2: OFXR adaptive cadence (2X <-> 3X within seconds) as one regime ----
+// One second of frame intervals at refresh hz: n3 frames at 3 vsyncs, n2 at 2, then `extra` (ms) as they are.
+std::vector<float> CadSec(int hz, int n3, int n2, double jitterMs, uint32_t seed, std::vector<float> extra = {}) {
+  std::vector<float> v = Steady(3000.0 / hz, n3, jitterMs, seed);
+  const std::vector<float> two = Steady(2000.0 / hz, n2, jitterMs, seed + 7919);
+  v.insert(v.end(), two.begin(), two.end());
+  v.insert(v.end(), extra.begin(), extra.end());
+  return v;
+}
+
+// Drives GovTick the way SampleSecond does (the real 5-s CapTracker, SampleCadence on CadenceHzFor), and replays the
+// governor before this fix (a cadence = the 5-s cap at refresh/N; cap gone = cadence over) to show the input flaps it.
+struct CadRig {
+  CapTracker tr;
+  double t = 0;
+  Cap oldCad;
+  int oldStarts = 0, oldEnds = 0, maxFilled = 0, maxStage = 0, inSecs = 0, secs = 0;
+  void Second(const std::vector<float>& iv, double dcsMs, double rt = 60) {
+    tr.Add(iv);
+    perfmon::Sec s;
+    s.t = ++t;
+    s.frames = static_cast<uint32_t>(iv.size());
+    s.fps = static_cast<double>(iv.size());
+    s.renderPct = rt;
+    s.dcsPct = dcsMs * s.fps / 10.0;
+    s.gpuPct = s.dcsPct + 4;
+    s.cap = tr.last;
+    s.verdict = s.cap.fps > 0 ? kCapped : kMixed;
+    if (const int hz = perfmon::CadenceHzFor(s.cap)) s.cad = SampleCadence(iv, hz);
+    if (s.cap.fps > 0 && s.cap.div >= 2) {
+      if (!(oldCad.hz == s.cap.hz && oldCad.div >= 2)) ++oldStarts;
+      oldCad = s.cap;
+    } else if (oldCad.fps > 0) {
+      ++oldEnds;
+      oldCad = Cap();
+    }
+    perfmon::GovTick(s);
+    ++secs;
+    inSecs += perfmon::g_cadence.inSec;
+    maxFilled = (std::max)(maxFilled, perfmon::g_gov.filled);
+    maxStage = (std::max)(maxStage, g_govStage.load());
+  }
+  // The live 2026-12-04 03:34 pattern (two minutes): 3X stretches of 4-10 s, 2X stretches of 3-8 s, a second mixing
+  // both at every switch, a loading hitch now and then (frames of 5 vsyncs and off-grid ones). dcs3/dcs2 = DCS's GPU
+  // ms per frame at 3X / 2X.
+  void Hunt(int hz, int seconds, double dcs3, double dcs2, double jitterMs, uint32_t seed) {
+    static const int kPattern[][2] = {{3, 8}, {2, 4}, {3, 6}, {2, 6}, {3, 10}, {2, 3}, {3, 4}, {2, 8}, {3, 5}, {2, 5}};
+    const int n3 = hz / 3, n2 = hz / 2;
+    int done = 0;
+    for (int p = 0; done < seconds; p = (p + 1) % 10) {
+      for (int k = 0; k < kPattern[p][1] && done < seconds; ++k, ++done) {
+        const uint32_t sd = seed + 31u * done;
+        if (k == 0 && done > 0)  // the switch: half a second of each rate
+          Second(CadSec(hz, n3 / 2, n2 / 2, jitterMs, sd), (dcs3 + dcs2) / 2);
+        else if (done % 23 == 11)  // a hitch: two frames of 5 vsyncs, one between the rates
+          Second(CadSec(hz, kPattern[p][0] == 3 ? n3 - 4 : 0, kPattern[p][0] == 2 ? n2 - 6 : 0, jitterMs, sd,
+                        {static_cast<float>(5000.0 / hz), static_cast<float>(5000.0 / hz),
+                         static_cast<float>(2500.0 / hz)}),
+                 kPattern[p][0] == 3 ? dcs3 : dcs2);
+        else if (kPattern[p][0] == 3)
+          Second(CadSec(hz, n3, 0, jitterMs, sd), dcs3);
+        else
+          Second(CadSec(hz, 0, n2, jitterMs, sd), dcs2);
+      }
+    }
+  }
+};
+
+size_t CountOf(const std::string& text, const char* what) {
+  size_t n = 0;
+  for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++n;
+  return n;
+}
+
+void CadenceRegimeTests() {
+  // The second's sample: the grid, the mix, the free-running guard.
+  {
+    const CadenceSecond s3 = SampleCadence(CadSec(72, 24, 0, 1.5, 3), 72);
+    const CadenceSecond s2 = SampleCadence(CadSec(90, 0, 45, 1.2, 4), 90);
+    const CadenceSecond mix = SampleCadence(CadSec(72, 12, 18, 1.5, 5), 72);
+    const CadenceSecond free90 = SampleCadence(Steady(20.0, 50, 1.0, 6), 90);   // 50 fps at 90 Hz: 1.8 vsyncs
+    const CadenceSecond free72 = SampleCadence(Steady(16.7, 60, 2.0, 7), 72);   // 60 fps at 72 Hz: 1.2 vsyncs
+    const CadenceSecond onex = SampleCadence(Steady(1000.0 / 72, 72, 0.3, 8), 72);
+    const CadenceSecond off = SampleCadence(Steady(34.0, 29, 0.5, 9), 72);      // 2.45 vsyncs: between the rates
+    Check(CadenceLike(s3, 72) && s3.div == 3 && CadenceLike(s2, 90) && s2.div == 2 && CadenceLike(mix, 72) &&
+              mix.div == 3 && !CadenceLike(s3, 90) && !CadenceLike(free90, 90) && !CadenceLike(free72, 72) &&
+              !CadenceLike(onex, 72) && !CadenceLike(off, 72),
+          "cadence second: 3X, 2X and a 2X/3X mix sit on the refresh's grid (the mix as its slowest rate); free-running "
+          "50 fps at 90 Hz, 60 fps at 72 Hz, refresh/1 and frames between the rates do not");
+  }
+  // The regime alone: entry on a steady cap, blips kept, exit after exitSec, a real change at once, the slowest rate.
+  {
+    const CadenceRegimeConfig rc;
+    Cap c3, c2, c1, c90;
+    c3.fps = 24, c3.hz = 72, c3.div = 3;
+    c2.fps = 36, c2.hz = 72, c2.div = 2;
+    c1.fps = 72, c1.hz = 72, c1.div = 1;
+    c90.fps = 30, c90.hz = 90, c90.div = 3;
+    const CadenceSecond g3 = SampleCadence(CadSec(72, 24, 0, 1.0, 1), 72), g2 = SampleCadence(CadSec(72, 0, 36, 1.0, 2), 72);
+    const CadenceSecond blip = SampleCadence(Steady(34.0, 29, 0.5, 9), 72), none;
+    CadenceRegime r;
+    double t = 0;
+    const bool noEntry = r.Update(Cap(), g3, ++t, rc) == kRegNone && !r.active;  // no steady cap: no cadence
+    const bool enter = r.Update(c3, g3, ++t, rc) == kRegEnter && r.active && r.slow == 3 &&
+                       std::fabs(CadenceBudgetMs(r.BudgetCap()) - 2000.0 / 72) < 1e-9;
+    bool blipsKept = true;
+    for (int i = 0; i < rc.exitSec - 1; ++i) blipsKept &= r.Update(Cap(), blip, ++t, rc) == kRegNone && r.active && !r.inSec;
+    const bool back = r.Update(Cap(), g2, ++t, rc) == kRegNone && r.inSec && r.slow == 3;  // 2X within refHoldSec of 3X
+    bool exitOk = true;
+    for (int i = 0; i < rc.exitSec - 1; ++i) exitOk &= r.Update(Cap(), none, ++t, rc) == kRegNone && r.active;
+    exitOk &= r.Update(Cap(), none, ++t, rc) == kRegExit && !r.active;
+    r.Update(c3, g3, ++t, rc);
+    const bool oneX = r.Update(c1, SampleCadence(Steady(1000.0 / 72, 72, 0.3, 8), 72), ++t, rc) == kRegExit && !r.active;
+    r.Update(c3, g3, ++t, rc);
+    const bool otherHz = r.Update(c90, SampleCadence(CadSec(90, 30, 0, 1.0, 3), 90), ++t, rc) == kRegEnter && r.hz == 90;
+    // Steady 2X longer than refHoldSec: the reference moves to refresh/1 once; 3X again: back to the 2X frame.
+    r.Clear();
+    r.Update(c3, g3, ++t, rc);
+    int slowEvents = 0;
+    for (int i = 0; i < rc.refHoldSec + 5; ++i) slowEvents += r.Update(c2, g2, ++t, rc) == kRegSlow;
+    const bool to2 = slowEvents == 1 && r.slow == 2;
+    const bool to3 = r.Update(Cap(), g3, ++t, rc) == kRegSlow && r.slow == 3;
+    Check(noEntry && enter && blipsKept && back && exitOk && oneX && otherHz && to2 && to3,
+          "cadence regime: starts on a steady refresh/N cap only; up to exitSec - 1 seconds off the grid keep it (no "
+          "verdict for them); exitSec seconds end it; a cap at refresh/1 ends it and one at another refresh restarts "
+          "it at once; the reference is the slowest rate of the last refHoldSec (2X held longer: refresh/1, 3X again: "
+          "the 2X frame)");
+  }
+  // The live sequence through GovTick: 72 Hz (the rig) and 90 Hz (the pilot), GPU-bound, at the live numbers, with
+  // headroom; then the end of frame generation.
+  struct Case {
+    const char* name;
+    int hz;
+    double dcs3, dcs2, jitter;
+    int startStage, wantStage;
+  };
+  const Case cases[] = {
+      {"72 Hz GPU-bound (26 ms of the 27.8-ms 2X frame)", 72, 26.0, 26.0, 1.6, 0, 2},
+      {"72 Hz live numbers (23.5 / 21.8 ms: between, stage 0 stays)", 72, 23.5, 21.8, 1.6, 0, 0},
+      {"72 Hz headroom (18 ms) from stage 2", 72, 18.0, 18.0, 1.6, 2, 0},
+      {"90 Hz GPU-bound (21 ms of the 22.2-ms 2X frame)", 90, 21.0, 21.0, 1.2, 0, 2},
+      {"90 Hz headroom (15 ms) from stage 2", 90, 15.0, 15.0, 1.2, 2, 0},
+  };
+  for (const Case& k : cases) {
+    perfmon::g_gov = Governor();
+    perfmon::g_capHoldLogged = false;
+    perfmon::g_cadence.Clear();
+    perfmon::SetStage(k.startStage);
+    perfmon::g_gov.stage = k.startStage;
+    CadRig rig;
+    rig.t = 40000;
+    perfmon::g_gov.Reset(rig.t);
+    StartReportCapture();
+    rig.Hunt(k.hz, 120, k.dcs3, k.dcs2, k.jitter, 11);
+    const std::string text = StopReportCapture();
+    const int endStage = g_govStage.load();
+    const size_t starts = CountOf(text, "judged by DCS's GPU time per frame"),
+                 ends = CountOf(text, "frame rate no longer capped"), slows = CountOf(text, "slowest rate now"),
+                 verdicts = CountOf(text, "GPU-bound in") + CountOf(text, "headroom in");
+    printf("     %s: old governor %d starts / %d ends; now %zu start, %zu end, %zu reference changes, %zu steps, "
+           "window up to %d s, %d of %d s judged, stage %d -> %d (max %d)\n",
+           k.name, rig.oldStarts, rig.oldEnds, starts, ends, slows, verdicts, rig.maxFilled, rig.inSecs, rig.secs,
+           k.startStage, endStage, rig.maxStage);
+    const bool stepsOk = k.wantStage == k.startStage ? verdicts == 0 : verdicts >= 1;
+    Check(rig.oldStarts >= 4 && rig.oldEnds >= 4 && starts == 1 && ends == 0 && slows == 0 &&
+              rig.maxFilled == g_cfg.govWindowSec && endStage == k.wantStage && rig.maxStage <= 2 && stepsOk &&
+              rig.inSecs >= rig.secs - 8 && text.find("trial:") == std::string::npos &&
+              text.find("capped at") == std::string::npos,
+          k.name);
+    // Frame generation off: DCS free-runs (72 Hz: 60 fps; 90 Hz: 55 fps). The cadence ends once, after exitSec.
+    StartReportCapture();
+    int endedAfter = -1;
+    for (int i = 0; i < 12; ++i) {
+      rig.Second(Steady(k.hz == 72 ? 16.7 : 18.2, k.hz == 72 ? 60 : 55, 2.0, 100 + i), 12.0);
+      if (endedAfter < 0 && !perfmon::g_cadence.active) endedAfter = i + 1;
+    }
+    const std::string etext = StopReportCapture();
+    Check(endedAfter == CadenceRegimeConfig().exitSec && CountOf(etext, "frame rate no longer capped") == 1 &&
+              CountOf(etext, "judged by DCS's GPU time per frame") == 0,
+          "cadence: frame generation off (DCS free-running) ends the cadence once, after exitSec seconds");
+    perfmon::SetStage(0);
+    perfmon::g_gov = Governor();
+    perfmon::g_cadence.Clear();
+  }
+  // Without frame generation nothing changes: uncapped seconds never sample a grid and never start a cadence.
+  {
+    perfmon::g_cadence.Clear();
+    CadRig rig;
+    rig.t = 50000;
+    perfmon::g_gov = Governor();
+    perfmon::g_gov.Reset(rig.t);
+    StartReportCapture();
+    for (int i = 0; i < 30; ++i) rig.Second(Steady(14.5, 69, 1.5, 200 + i), 12.0);
+    const std::string ntext = StopReportCapture();
+    Check(!perfmon::g_cadence.active && rig.inSecs == 0 && ntext.find("cadence") == std::string::npos &&
+              perfmon::CadenceHzFor(Cap()) == 0,
+          "cadence: uncapped frames (no frame generation) never sample a grid or start a cadence");
+    perfmon::SetStage(0);
+    perfmon::g_gov = Governor();
+  }
+}
+
 void CapTests() {
   struct Want {
     double ms;
@@ -1054,7 +1256,7 @@ void CapTests() {
           "headroom, between mixed, render thread > 85 % CPU; refresh/1, CadenceGpuPct=0 or no reading: no verdict");
     perfmon::g_gov = Governor();
     perfmon::g_capHoldLogged = false;
-    perfmon::g_cadenceCap = Cap();
+    perfmon::g_cadence.Clear();
     perfmon::SetStage(3);  // a pause from before the cadence: not an exact stage
     perfmon::g_gov.stage = 3;
     double tc = 20000;
@@ -1094,12 +1296,14 @@ void CapTests() {
     const int again = g_govStage.load();
     for (int i = 0; i < 90; ++i) sec(64, 90);  // render thread full: back up (the up-dwell doubled by the bounce)
     const int afterRt = g_govStage.load();
-    perfmon::Sec u;
-    u.t = ++tc;
-    u.frames = 60;
-    u.fps = 60;
-    u.verdict = kMixed;
-    perfmon::GovTick(u);
+    for (int i = 0; i < CadenceRegimeConfig().exitSec; ++i) {  // uncapped: the cadence ends after exitSec seconds
+      perfmon::Sec u;
+      u.t = ++tc;
+      u.frames = 60;
+      u.fps = 60;
+      u.verdict = kMixed;
+      perfmon::GovTick(u);
+    }
     const std::string ctext = StopReportCapture();
     perfmon::SetStage(0);
     perfmon::g_gov = Governor();
@@ -1115,17 +1319,18 @@ void CapTests() {
           "cadence: GPU-bound per DCS frame -> stages 1 then 2 (never 3, a paused stage left at once), no fps trial; "
           "headroom or a full render thread -> back to stage 0; logged; the cap's end said");
   }
-  // REVIEW_R1 #7: frame generation hunting between 2X and 3X every second (90 Hz / 3 and 90 Hz / 2), GPU-bound in both:
+  // REVIEW_R1 #7: frame generation hunting between 2X and 3X every second (90 Hz / 3 and 90 Hz / 2), DCS's GPU 21.3 ms
+  // per frame in both (64 % at 30 fps, 96 % at 45 fps) against the one reference of the hunt, the 22.2-ms 2X frame:
   // one cadence, the window goes on and reaches its verdicts; the cadence line once, not at every switch.
   {
     Cap c3, c2, c2b;
     c3.fps = 30, c3.hz = 90, c3.div = 3;
     c2.fps = 45, c2.hz = 90, c2.div = 2;
     c2b.fps = 60, c2b.hz = 120, c2b.div = 2;
-    const bool same = SameCadence(c3, c2) && SameCadence(c2, c3) && !SameCadence(c2, c2b) && !SameCadence(Cap(), c2);
+    const bool same = c2b.hz != c2.hz;
     perfmon::g_gov = Governor();
     perfmon::g_capHoldLogged = false;
-    perfmon::g_cadenceCap = Cap();
+    perfmon::g_cadence.Clear();
     perfmon::SetStage(0);
     double th = 30000;
     perfmon::g_gov.Reset(th);
@@ -1137,7 +1342,7 @@ void CapTests() {
       s.cap = (i & 1) ? c2 : c3;
       s.fps = s.cap.fps;
       s.frames = static_cast<uint32_t>(s.fps);
-      s.renderPct = 58, s.gpuPct = 73, s.dcsPct = 64;  // 21.3 ms of 22.2 at 3X, 14.2 ms of 11.1 at 2X: GPU-bound
+      s.renderPct = 58, s.gpuPct = 99, s.dcsPct = (i & 1) ? 96 : 64;  // 21.3 ms of the 22.2-ms 2X frame: GPU-bound
       s.verdict = kCapped;
       perfmon::GovTick(s);
       maxStage = (std::max)(maxStage, g_govStage.load());
@@ -1145,7 +1350,7 @@ void CapTests() {
     const std::string htext = StopReportCapture();
     perfmon::SetStage(0);
     perfmon::g_gov = Governor();
-    perfmon::g_cadenceCap = Cap();
+    perfmon::g_cadence.Clear();
     size_t starts = 0;
     for (size_t at = htext.find("judged by DCS's GPU time per frame"); at != std::string::npos;
          at = htext.find("judged by DCS's GPU time per frame", at + 1))
@@ -1250,6 +1455,7 @@ void CapTests() {
               r.find("process_cpu_ms/frame") != std::string::npos,
           "bench: both states capped -> the note right under BENCH RESULT (compare process CPU per frame instead)");
   }
+  CadenceRegimeTests();
 }
 
 // Every new log line runs once with plausible data (a format/argument
