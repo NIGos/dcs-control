@@ -1723,9 +1723,25 @@ Test("A DCS.exe started as a dedicated server is not DCS running and is never en
             m => m.StartsWith("DCS.exe (DCS's dedicated server) is running", StringComparison.Ordinal) && m.Contains("bin folder"));
         Refused(() => ControlService.EnsureDcsClosed([serverOptions], managed, writes: () => [serverOptions]),
             m => m.Contains("Saved Games folder DCS_Server"));
-        // Without -w the server's Saved Games folder is not known: only its bin folder waits, as for DCS_server.exe.
+        // Without -w the server uses the install's default Saved Games folder (REVIEW_R1 #6): Saved Games\DCS, or
+        // DCS.<variant> from dcs_variant.txt. A write there waits; another folder (DCS_Server, the pilot's -w) does not.
         DcsProcess.HelperProvider = () => [new(5000, DcsProcess.ServerName, Path.Combine(bin, "DCS.exe"))];
         ControlService.EnsureDcsClosed([serverOptions], managed, writes: () => [serverOptions]);
+        var defaultOptions = Path.Combine(SystemPaths.DefaultSavedGames, "DCS", "Config", "options.lua");
+        Refused(() => ControlService.EnsureDcsClosed([defaultOptions], managed, writes: () => [defaultOptions]), m => m.Contains("Saved Games folder DCS,"));
+        var variantFile = Path.Combine(Path.GetDirectoryName(bin)!, "dcs_variant.txt");
+        File.WriteAllText(variantFile, "openbeta");
+        try
+        {
+            var betaOptions = Path.Combine(SystemPaths.DefaultSavedGames, "DCS.openbeta", "Config", "options.lua");
+            Refused(() => ControlService.EnsureDcsClosed([betaOptions], managed, writes: () => [betaOptions]), m => m.Contains("Saved Games folder DCS.openbeta"));
+            ControlService.EnsureDcsClosed([defaultOptions], managed, writes: () => [defaultOptions]);
+        }
+        finally { File.Delete(variantFile); }
+        // DCS_server.exe (its own folder, not known here): only its bin folder waits, as before.
+        DcsProcess.HelperProvider = () => [new(5000, "DCS_server", Path.Combine(bin, "DCS_server.exe"))];
+        ControlService.EnsureDcsClosed([defaultOptions], managed, writes: () => [defaultOptions]);
+        DcsProcess.HelperProvider = () => [new(5000, DcsProcess.ServerName, Path.Combine(bin, "DCS.exe"))];
         Require(DcsProcess.HelperCheck(DcsProcess.HelperProvider().Single()).StartsWith("DCS.exe (DCS's dedicated server) is running. Launch DCS works next to it", StringComparison.Ordinal));
     }
     finally { DcsProcess.HelperProvider = helpers; DcsProcess.Provider = running; }
@@ -6562,6 +6578,10 @@ Test("Boost attach follows the Steam self-restart and never picks a young or for
     Require(BoostAttach.Choose([foreign with { ImagePath = null }], 111, exe, min, now) is null, "an unreadable path is not trusted");
     Require(BoostAttach.Choose([foreign, restarted], 222, exe, min, now) == 222, "a live hint wins");
     Require(BoostAttach.Choose([foreign], null, null, min, now) == 333, "no hint and no executable: any DCS");
+    // GitHub #62 / REVIEW_R1 #5: a dedicated server DCS.exe from the same executable, older than the game, is never chosen.
+    var server = new DcsCandidate(444, now.AddMinutes(-30), exe, Server: true);
+    Require(BoostAttach.Choose([server, restarted], 111, exe, min, now) == 222 && BoostAttach.Choose([server], 111, exe, min, now) is null
+        && BoostAttach.Choose([server], null, null, min, now) is null && BoostAttach.Choose([server], 444, exe, min, now) is null, "a dedicated server is never the game");
     Require(BoostAttach.Choose([], 111, exe, min, now) is null);
 });
 Test("Boost topology is limited to the system mask and skips affinity with several processor groups", () =>

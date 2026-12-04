@@ -52,8 +52,9 @@ public sealed record BoostArguments(string? ProfilePath, int? DcsPid, string? St
 }
 
 /// <summary>A running DCS.exe as seen while waiting to attach. <paramref name="ImagePath"/> is canonical (or null when
-/// it could not be read).</summary>
-public sealed record DcsCandidate(int Pid, DateTime StartTime, string? ImagePath);
+/// it could not be read). <paramref name="Server"/>: started as a dedicated server (--server / --norender, GitHub #62),
+/// never the game CPU Boost tunes.</summary>
+public sealed record DcsCandidate(int Pid, DateTime StartTime, string? ImagePath, bool Server = false);
 
 /// <summary>Which running DCS CPU Boost attaches to. Pure, so the Steam self-restart case is unit-testable.</summary>
 public static class BoostAttach
@@ -64,6 +65,8 @@ public static class BoostAttach
     /// process about to restart is never chosen. Returns null to keep waiting.</summary>
     public static int? Choose(IReadOnlyList<DcsCandidate> candidates, int? hintPid, string? executable, TimeSpan minLifetime, DateTime now)
     {
+        // A dedicated server DCS.exe beside the game (GitHub #62) is never chosen, not even as the oldest of the executable.
+        candidates = candidates.Where(c => !c.Server).ToArray();
         var hintAlive = hintPid is { } hint && candidates.Any(c => c.Pid == hint);
         foreach (var candidate in candidates.OrderBy(c => c.StartTime))
         {

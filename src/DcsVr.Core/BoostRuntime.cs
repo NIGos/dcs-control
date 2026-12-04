@@ -579,7 +579,7 @@ public sealed class BoostRuntime
             if (handover.WaitOne(0)) { Log("A new launch started its own CPU Boost; this flight's changes are restored."); return null; }
             foreach (var candidate in DcsCandidates())
             {
-                if (candidate.Pid == endedPid) continue;
+                if (candidate.Pid == endedPid || candidate.Server) continue;
                 if (_dcsExecutable is not null && (candidate.ImagePath is null || !candidate.ImagePath.Equals(_dcsExecutable, StringComparison.OrdinalIgnoreCase))) continue;
                 Process? process = null;
                 try
@@ -607,7 +607,7 @@ public sealed class BoostRuntime
                     // candidate: as the oldest one from the executable it would be chosen again and again over the new DCS.
                     if (DcsProcess.HasExited(process)) continue;
                     var image = SystemPaths.ProcessImagePath(process.Id);
-                    result.Add(new DcsCandidate(process.Id, process.StartTime, image is null ? null : SystemPaths.Canonical(image)));
+                    result.Add(new DcsCandidate(process.Id, process.StartTime, image is null ? null : SystemPaths.Canonical(image), DcsProcess.IsServerProcess(process.Id)));
                 }
                 catch (Exception e) when (IsProcessAccess(e)) { }
         return result;

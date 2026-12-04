@@ -482,7 +482,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// repair is changing that install). DCS_server.exe of the same install blocks only an action that writes into its
     /// bin folder (<paramref name="writes"/>: the paths the action changes, read only while a server runs); launching DCS
     /// next to it, or writing elsewhere, goes ahead. A DCS.exe started as a dedicated server (--server or --norender,
-    /// GitHub #62) is such a server, not a running DCS; started with -w, a write into that Saved Games folder waits too.</summary>
+    /// GitHub #62) is such a server, not a running DCS; a write into its Saved Games folder (the -w one, else the install's
+    /// default, the pilot's own) waits too.</summary>
     public static void EnsureDcsClosed(IEnumerable<string>? paths = null, string? managedRoot = null, bool binHelpers = true, Func<IEnumerable<string>>? writes = null)
     {
         var running = DcsProcess.Running();
@@ -508,12 +509,15 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             if (written.Any(w => install is null ? InBinFolder(w) : SystemPaths.IsUnderOrSame(w, Path.Combine(install, "bin"))))
                 throw new InvalidOperationException(DcsProcess.HelperMessage(helper));
             // A DCS.exe server started with -w uses that Saved Games folder (GitHub #62): a write there waits for it too.
-            // Another folder (the pilot's own) does not.
-            if (helper.SavedGames is { } folderName && SavedGamesFolder(folderName) is { } name)
+            // Another folder (the pilot's own) does not. Without -w it uses the install's default folder (Saved Games\DCS,
+            // or DCS.<variant> from dcs_variant.txt), the pilot's own: a write there waits as well.
+            var serverFolder = helper.SavedGames is { } folderName ? SavedGamesFolder(folderName)
+                : helper.Name.Equals(DcsProcess.ServerName, StringComparison.OrdinalIgnoreCase) ? WindowsInventory.DcsVariantFolder(install) ?? "DCS" : null;
+            if (serverFolder is { } name)
             {
                 var folders = SystemPaths.SavedGamesCandidates().Select(root => SystemPaths.Canonical(Path.Combine(root, name))).ToArray();
                 if (written.Any(w => folders.Any(folder => SystemPaths.IsUnderOrSame(w, folder))))
-                    throw new InvalidOperationException(DcsProcess.SavedGamesMessage(helper));
+                    throw new InvalidOperationException(DcsProcess.SavedGamesMessage(helper with { SavedGames = name }));
             }
         }
         if (running.Count == 0) return;

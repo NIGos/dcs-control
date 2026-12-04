@@ -403,6 +403,12 @@ public static class DcsProcess
     /// <summary>A DCS.exe started as a dedicated server. One whose command line cannot be read (another user's, a
     /// protected process) is a game DCS, as before.</summary>
     internal static bool IsServer(IDcsProcessEntry entry) => ReadCommandLine(entry)?.Server == true;
+    /// <summary><see cref="IsServer(IDcsProcessEntry)"/> for a process id (CPU Boost's candidates).</summary>
+    internal static bool IsServerProcess(int pid)
+    {
+        try { return ParseCommandLine(FreeVram.CommandLine(pid))?.Server == true; }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException or UnauthorizedAccessException) { return false; }
+    }
 
     private static DcsCommandLine? ReadCommandLine(IDcsProcessEntry entry)
     {
