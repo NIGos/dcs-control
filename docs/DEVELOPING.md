@@ -33,9 +33,13 @@ instead leaves `external\` patched for the other line, and the next build starts
   was copied from.
 - No git command and no build command inside another checkout's `external\`. The build scripts reset and patch those
   trees; a second hand in them changes what the first one builds.
-- Inputs that are not tracked (`.cache`, `external`, `artifacts\native`, a built release) can be lent to a worktree
-  with directory junctions. Remove the junction itself afterwards, never its target, and never delete recursively
-  through one.
+- Never lend untracked inputs (`.tools`, `.cache`, `external`, `artifacts\native`, a built release) to a worktree with
+  directory junctions: on 2026-12-05 removing worktrees deleted through such links and emptied the main checkout's
+  `.cache` and `.tools`. Each worktree has its own copies: `scripts/seed-toolchain.ps1 -From <another checkout>`
+  copies `.tools` and `.cache` (and checks them), the build scripts clone `external\*` and build `artifacts\native`.
+- Before removing a worktree or deleting a folder recursively, list its links
+  (`Get-ChildItem -Recurse -Force -Attributes ReparsePoint`) and remove each with `cmd /c rmdir <link>` (the link
+  only), then check none is left.
 - Nothing a test run or a tool writes belongs in the tree: rig output goes to `artifacts\rig`, runtime-probe output
   to `artifacts\runtime-probe`. `artifacts\` and `external\` are ignored by git.
 
