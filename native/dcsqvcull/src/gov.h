@@ -193,7 +193,11 @@ inline Cap DetectCap(std::vector<float> iv, double tolPct = 1.5, double iqrPct =
 // GPU work reads 62-71 % busy: never "GPU"), and fps cannot move, so neither Classify nor an fps trial sees anything
 // (REEVAL 2026-12-03 3.2). What can change the cadence is DCS's GPU time per frame against the frame time of the next
 // faster cadence (refresh/(N-1)). One verdict per second:
-//   kCpu    the render thread above renderIdlePct busy: no headroom for the work a step down moves onto it
+//   kCpu    the render thread's ms per DCS frame >= renderPct % of the next cadence's frame time (30 fps at 90 Hz:
+//           >= 18.9 ms of 22.2): no headroom for the work a step down moves onto it (EXACT, GROUND: +0.3..+1.9 ms).
+//           Judged per frame like the GPU, not as a busy share of the wall time, which the cap pads as it pads the
+//           GPU's (fable audit 2026-12-05 #4: 17.3 ms at 30 fps reads 52 % busy; perf-ground session B, F-14B ramp
+//           at 3X: 21.5-22.2 ms per frame at 64-66 % busy, read as headroom before).
 //   kGpu    DCS's GPU ms per frame >= gpuPct % of the next cadence's frame time (30 fps at 90 Hz: >= 20.0 ms of 22.2)
 //   kCapped DCS's GPU ms per frame < freePct % of it (headroom: back up)
 //   kMixed  between
@@ -203,7 +207,7 @@ inline Cap DetectCap(std::vector<float> iv, double tolPct = 1.5, double iqrPct =
 struct CadenceThresholds {
   int gpuPct = 90;         // 0: off (a cap holds the stage, as before)
   int freePct = 80;
-  int renderIdlePct = 85;
+  int renderPct = 85;      // render thread ms per DCS frame, % of the next cadence's frame (0: the render thread not judged)
 };
 constexpr int kCadenceMaxStage = 2;  // stage 3 (recorders paused) moves whole passes onto the render thread: not here
 inline double CadenceBudgetMs(const Cap& c) { return c.div >= 2 && c.hz > 0 ? 1000.0 * (c.div - 1) / c.hz : 0.0; }
@@ -343,16 +347,20 @@ struct CadenceRegime {
     return kRegNone;
   }
 };
-// gpuPct: DCS's own GPU busy share (else the adapter's), fps: the second's frame rate; *gpuMs = DCS's GPU ms per frame
-// (-1 unknown). kNone without a reading or outside a cadence.
+// gpuPct: DCS's own GPU busy share (else the adapter's), renderPct: the render thread's busy share, fps: the second's
+// frame rate; *gpuMs / *renderMs = DCS's GPU / the render thread's ms per frame (-1 unknown). kNone without a reading or
+// outside a cadence.
 inline Verdict ClassifyCadence(double fps, double renderPct, double gpuPct, const Cap& cap, const CadenceThresholds& t,
-                               double* gpuMs = nullptr) {
+                               double* gpuMs = nullptr, double* renderMs = nullptr) {
   if (gpuMs) *gpuMs = -1;
+  if (renderMs) *renderMs = -1;
   const double budget = CadenceBudgetMs(cap);
   if (t.gpuPct <= 0 || budget <= 0 || fps < 3 || renderPct < 0 || gpuPct < 0) return kNone;
   const double ms = gpuPct / 100.0 * 1000.0 / fps;
+  const double rtMs = renderPct / 100.0 * 1000.0 / fps;
   if (gpuMs) *gpuMs = ms;
-  if (renderPct > t.renderIdlePct) return kCpu;
+  if (renderMs) *renderMs = rtMs;
+  if (t.renderPct > 0 && rtMs >= t.renderPct / 100.0 * budget) return kCpu;
   if (ms >= t.gpuPct / 100.0 * budget) return kGpu;
   if (ms < t.freePct / 100.0 * budget) return kCapped;
   return kMixed;

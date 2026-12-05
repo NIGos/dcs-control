@@ -78,7 +78,8 @@ const NotParts kNotParts[] = {
      "bigPageBytes billboardVbSpreadPasses asubGpuGridVerifySec passInfoCache"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
-     "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct"},
+     "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
+     "govCadenceRenderPct"},
     {"measurement, test or log only: acts while a suite, benchmark, probe or dump runs (dev ini), or only logs",
      "statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec benchThreadsB "
      "profileSeconds profileThreads profilePeriodMs suiteProfile suiteSelfTest suiteBenchPartition suiteBenchIsolation "
