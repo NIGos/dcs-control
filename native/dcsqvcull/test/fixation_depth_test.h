@@ -668,7 +668,8 @@ std::vector<uint8_t> ReadTex(ID3D11Device* dev, ID3D11DeviceContext* c, ID3D11Te
   c->CopyResource(st, t);
   const bool wide = d.Format == DXGI_FORMAT_R32G8X24_TYPELESS || d.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS ||
                     d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-  const UINT bpp = wide ? 8 : 4;
+  const bool narrow = d.Format == DXGI_FORMAT_R8_UNORM || d.Format == DXGI_FORMAT_R8_TYPELESS;  // far depth 5f masks
+  const UINT bpp = wide ? 8 : narrow ? 1 : 4;
   for (UINT s = 0; s < d.ArraySize; ++s) {
     D3D11_MAPPED_SUBRESOURCE m{};
     if (FAILED(c->Map(st, s, D3D11_MAP_READ, 0, &m))) break;

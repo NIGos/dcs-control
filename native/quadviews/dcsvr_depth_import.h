@@ -62,6 +62,8 @@ inline bool PreOverlayViewFormatSupported(uint32_t v) {
     }
 }
 inline bool PreOverlayViewCompatible(uint32_t t, uint32_t v) {
+    // The engine's overlay mask (FarDepthOverlayMask, dcsvr_depth_export.h): R8_UNORM, only as a pair (Push checks).
+    if (v == DXGI_FORMAT_R8_UNORM) return t == DXGI_FORMAT_R8_UNORM || t == DXGI_FORMAT_R8_TYPELESS;
     if (!PreOverlayViewFormatSupported(v)) return false;
     if (t == v) return true;
     switch (t) {
@@ -174,8 +176,9 @@ class DepthImport {
             D3D11_TEXTURE2D_DESC cd{};
             preOverlay->GetDesc(&cd);
             if (cd.SampleDesc.Count != 1) return DCSVR_DEPTH_PUSH_MSAA;
-            if (!PreOverlayViewCompatible(cd.Format, d->preOverlayFormat) || !(cd.BindFlags & D3D11_BIND_SHADER_RESOURCE))
-                return DCSVR_DEPTH_PUSH_FORMAT;
+            if (!PreOverlayViewCompatible(cd.Format, d->preOverlayFormat) || !(cd.BindFlags & D3D11_BIND_SHADER_RESOURCE) ||
+                (d->preOverlayFormat == DXGI_FORMAT_R8_UNORM && !(d->flags & DCSVR_DEPTH_PRE_POST_OVERLAY)))
+                return DCSVR_DEPTH_PUSH_FORMAT;  // an R8 mask is never a colour copy of its own
             const uint32_t w = d->preOverlaySize & 0xffffu, h = d->preOverlaySize >> 16;
             const uint32_t needW = (d->flags & DCSVR_DEPTH_PRE_POST_OVERLAY) ? 2 * w : w;
             if (!w || !h || cd.Width < needW || cd.Height < h || cd.ArraySize != 1 || cd.MipLevels != 1) return DCSVR_DEPTH_PUSH_LAYOUT;

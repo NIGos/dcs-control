@@ -151,6 +151,6 @@ void TickFixationDepth() {
   fixdepth::Tick(g_cfg.fixationDepth || wantDof, g_cfg.depthGrid, g_cfg.fixationDepthVerify, g_cfg.fixationTestGaze.c_str(),
                  g_cfg.fixationDepthDump, g_devDir.empty() ? g_dir : g_devDir, g_cfg.farDepthExport,
                  g_cfg.farDepthSlots, g_cfg.farDepthLogProj, g_cfg.farDepthPreOverlay, g_cfg.farDepthOverlayTrace,
-                 g_cfg.farDepthPostOverlay, g_cfg.farDepthCoverageMode);
+                 g_cfg.farDepthPostOverlay, g_cfg.farDepthCoverageMode, g_cfg.farDepthOverlayMask);
 }
 

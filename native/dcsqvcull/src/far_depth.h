@@ -150,6 +150,22 @@
 //     thread to do it (bounded wait) and does it itself only when the render
 //     thread does not come (DCS not rendering). Quad Views AddRefs, so a
 //     texture it still holds never dangles either way.
+//  5f. Overlay mask ([Perception] FarDepthOverlayMask, default 0, hdr mode
+//     only; far_depth_mask.h): instead of pushing the HDR pair (2w x h,
+//     RGBA16F, ~60 MB per view and slot at 1952x1928), the pre and post
+//     copies go into a scratch pair shared by both eyes (DCS draws one focus
+//     view's DLSSPass..ToneMappingPass before the other's; a second scratch is
+//     made only when they overlap, counted and logged once), and right after
+//     the post copy MaskMain writes the per-pixel "the overlays changed it"
+//     test into the right half of the view's 2w x h R8_UNORM ring texture
+//     (left half zero from creation). That texture is pushed as an ordinary
+//     pair (HAS_PRE_OVERLAY | PRE_POST_OVERLAY, preOverlayFormat R8_UNORM):
+//     Quad Views' CoverageMain takes its sRGB path and finds a change of 1.0
+//     exactly where the mask is set, so the coverage is the same texel for
+//     texel (tests/depthwarp builds every coverage of its fixtures both ways)
+//     and Quad Views needs no change. The dispatch saves and restores every
+//     CS binding it touches (t0-t1, u0, b0-b1, the shader). No CS (compile or
+//     create failed): the pair as before, logged once.
 // [Perception] FarDepthLogProj = N logs P20/P21/P23 and the viewport origin of
 // the focus views for the next N frames (DLSS jitter measurement); it arms the
 // upload capture even when Quad Views wants nothing.
@@ -166,6 +182,7 @@ constexpr int kUnwantedRelease = 120;
 std::atomic<bool> g_on{false};        // [Perception] FarDepthExport
 std::atomic<bool> g_preOn{true};      // [Perception] FarDepthPreOverlay
 std::atomic<bool> g_postOn{true};     // [Perception] FarDepthPostOverlay (only with the pre-overlay)
+std::atomic<bool> g_maskOn{false};    // [Perception] FarDepthOverlayMask (5f; hdr mode, with the post copy)
 // [Perception] FarDepthCoverageMode: 1 hdr, the default (5d: the DLSS output
 // from the DLSSPass end to the ToneMappingPass begin; per view 5e falls back
 // to overlay), 0 overlay (pre at the OverlayLDRPass, post at CopyToHMDPass
@@ -224,7 +241,8 @@ std::atomic<uint64_t> g_frames{0}, g_wantedFrames{0}, g_noLayer{0}, g_noExport{0
     g_preNoViewport{0}, g_preArms{0}, g_dropped{0}, g_postCopies{0}, g_postSkipWide{0}, g_postMissing{0},
     g_hdrPre{0}, g_hdrPost{0}, g_hdrNoSource{0}, g_hdrMismatch{0}, g_hdrNoPost{0}, g_hdrLearns{0}, g_hdrFallback{0},
     g_hdrBadFormat{0}, g_hdrToOverlay{0}, g_hdrToHdr{0}, g_hdrOverlayFrames{0}, g_hdrNoPair[4] = {},
-    g_notPushedReleases{0}, g_msaaNotices{0};
+    g_notPushedReleases{0}, g_msaaNotices{0}, g_maskRuns{0}, g_maskFails{0}, g_maskNoCs{0}, g_scratchCreates{0},
+    g_scratchSecond{0};
 std::atomic<bool> g_msaaLogged{false};  // GitHub #53: "far depth: off, DCS uses MSAA" written once
 std::atomic<uint32_t> g_lastMask{0};
 std::atomic<bool> g_loggedFirst{false};
@@ -431,10 +449,19 @@ struct PendingPush {
   UINT postSub = 0;
   D3D11_BOX postBox{};
   ID3D11Texture2D* postDst = nullptr;
+  // 5f. The overlay mask: the scratch pair this view holds until its post copy (-1: none), the ring texture the mask
+  // goes to, and the SRV format of the pair (the HDR source's).
+  int scratch = -1;
+  ID3D11Texture2D* maskDst = nullptr;
+  DXGI_FORMAT maskViewFmt = DXGI_FORMAT_UNKNOWN;
 };
+// 5f. The scratch pairs (2w x h, the HDR source's typeless format) and the HMD view holding each (-1: free).
+Tex g_scratch[2];
+int g_scratchOwner[2] = {-1, -1};
 // Drops a waiting descriptor and the post-overlay source reference.
 void ClearPend(PendingPush& p) {
   if (p.postSrc) p.postSrc->Release();
+  if (p.scratch >= 0 && p.scratch < 2) g_scratchOwner[p.scratch] = -1;
   p = PendingPush{};
 }
 PendingPush g_pend[2];
@@ -539,6 +566,8 @@ bool HaveTextures() {
   for (auto& v : g_pre)
     for (Tex& t : v)
       if (t.t) return true;
+  for (Tex& t : g_scratch)
+    if (t.t) return true;
   return false;
 }
 
@@ -563,6 +592,110 @@ void NoteHeld(uint32_t gen) {
   g_held[g_heldN++] = gen;
 }
 
+// 5f. The views MaskMain binds (the scratch pair's SRV, the ring texture's UAV), cached per texture: a view holds its
+// texture, so every cached view goes when the generation changes (every release of a ring makes a new one) and at
+// ReleaseAll.
+struct MaskView {
+  ID3D11Texture2D* tex = nullptr;  // identity
+  DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+  bool uav = false;
+  uint32_t gen = 0;
+  ID3D11View* v = nullptr;
+};
+MaskView g_maskViews[8];
+void ReleaseMaskViews() {
+  for (MaskView& m : g_maskViews) {
+    if (m.v) m.v->Release();
+    m = MaskView{};
+  }
+}
+ID3D11View* MaskViewFor(ID3D11Device* dev, ID3D11Texture2D* tex, DXGI_FORMAT fmt, bool uav) {
+  MaskView* free = nullptr;
+  for (MaskView& m : g_maskViews) {
+    if (m.v && m.gen != g_gen) {
+      m.v->Release();
+      m = MaskView{};
+    }
+    if (m.v && m.tex == tex && m.fmt == fmt && m.uav == uav) return m.v;
+    if (!m.v && !free) free = &m;
+  }
+  if (!free) {  // full (never in practice: 2 scratch SRVs + 4 ring UAVs): start over
+    ReleaseMaskViews();
+    free = &g_maskViews[0];
+  }
+  ID3D11View* v = nullptr;
+  if (uav) {
+    D3D11_UNORDERED_ACCESS_VIEW_DESC d{};
+    d.Format = fmt;
+    d.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+    ID3D11UnorderedAccessView* u = nullptr;
+    if (FAILED(dev->CreateUnorderedAccessView(tex, &d, &u)) || !u) return nullptr;
+    v = u;
+  } else {
+    D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+    d.Format = fmt;
+    d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    d.Texture2D.MipLevels = 1;
+    ID3D11ShaderResourceView* r = nullptr;
+    if (FAILED(dev->CreateShaderResourceView(tex, &d, &r)) || !r) return nullptr;
+    v = r;
+  }
+  *free = MaskView{tex, fmt, uav, g_gen, v};
+  return v;
+}
+
+// 5f. Frees the scratch pairs nobody holds (all of them at ReleaseAll, where the waiting descriptors went first).
+void ReleaseScratch() {
+  for (int i = 0; i < 2; ++i) {
+    if (g_scratchOwner[i] >= 0 && g_pend[g_scratchOwner[i] - 2].scratch == i) continue;
+    if (g_scratch[i].t) g_scratch[i].t->Release();
+    g_scratch[i] = Tex{};
+    g_scratchOwner[i] = -1;
+  }
+}
+
+// 5f. A free scratch pair of fmt / w x h for HMD view `view`, taken (owner = view) until its post copy or ClearPend;
+// null when both are held or the texture cannot be made. The first is preferred; the second exists only while the
+// two eyes' HDR windows overlap (counted, logged once). A free scratch of another size or format is remade.
+ID3D11Texture2D* TakeScratch(ID3D11Device* dev, int view, DXGI_FORMAT fmt, UINT w, UINT h, int& index) {
+  index = -1;
+  for (int i = 0; i < 2; ++i) {
+    if (g_scratchOwner[i] >= 0) continue;
+    Tex& t = g_scratch[i];
+    // Large enough is enough (the pair is copied to (0, 0) and (w, 0), MaskMain reads only w x h of each): two focus
+    // views of different sizes share one scratch instead of remaking it at every view. A remake grows to both sizes.
+    if (!(t.t && t.fmt == fmt && t.w >= w && t.h >= h)) {
+      if (t.t && t.fmt == fmt) {
+        w = std::max(w, t.w);
+        h = std::max(h, t.h);
+      }
+      if (t.t) t.t->Release();
+      t = Tex{};
+      D3D11_TEXTURE2D_DESC d{};
+      d.Width = w;
+      d.Height = h;
+      d.MipLevels = 1;
+      d.ArraySize = 1;
+      d.Format = fmt;
+      d.SampleDesc.Count = 1;
+      d.Usage = D3D11_USAGE_DEFAULT;
+      d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      ID3D11Texture2D* nt = nullptr;
+      if (FAILED(dev->CreateTexture2D(&d, nullptr, &nt)) || !nt) return nullptr;
+      t = Tex{nt, fmt, w, h};
+      g_scratchCreates++;
+      if (i == 1 && g_scratchSecond++ == 0)
+        Log("far depth: overlay mask: the two focus views' HDR windows overlap (view %d's pre copy while the other "
+            "view waits for its post copy): a second scratch pair %ux%u format %u (logged once)",
+            view, w, h, static_cast<unsigned>(fmt));
+    }
+    g_scratchOwner[i] = view;
+    index = i;
+    return t.t;
+  }
+  return nullptr;
+}
+
 // Releases the layer's references first, then ours; a new generation.
 void ReleaseAll() {
   ReleaseHeld();
@@ -578,6 +711,8 @@ void ReleaseAll() {
       if (t.t) t.t->Release();
       t = Tex{};
     }
+  ReleaseScratch();
+  ReleaseMaskViews();
   if (any) {
     g_releases++;
     NewGeneration();
@@ -736,7 +871,9 @@ ID3D11Texture2D* EnsureTex(ID3D11Device* dev, int view, int slot, DXGI_FORMAT fm
 // mismatched copies under a new generation (the layer's references to the old
 // one are dropped first), not without a flight frame (0.7, RemakeRing).
 // R91: the view's first `slots` slots are made together (as EnsureTex).
-ID3D11Texture2D* EnsurePreTex(ID3D11Device* dev, int view, int slot, DXGI_FORMAT fmt, UINT w, UINT h, int slots = 1) {
+// 5f. mask: the ring holds overlay masks (R8_UNORM, 2w x h): also a UAV, and created zeroed (the left half stays 0).
+ID3D11Texture2D* EnsurePreTex(ID3D11Device* dev, int view, int slot, DXGI_FORMAT fmt, UINT w, UINT h, int slots = 1,
+                              bool mask = false) {
   g_deferredNow = false;
   Tex* ring = g_pre[view - 2];
   auto fits = [&](const Tex& t) { return t.t && t.fmt == fmt && t.w == w && t.h == h; };
@@ -754,12 +891,18 @@ ID3D11Texture2D* EnsurePreTex(ID3D11Device* dev, int view, int slot, DXGI_FORMAT
   d.Format = fmt;
   d.SampleDesc.Count = 1;
   d.Usage = D3D11_USAGE_DEFAULT;
-  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (mask ? D3D11_BIND_UNORDERED_ACCESS : 0u);
+  std::vector<uint8_t> zeros;
+  D3D11_SUBRESOURCE_DATA zi{};
+  if (mask) {
+    zeros.assign(static_cast<size_t>(w) * h, 0);
+    zi = D3D11_SUBRESOURCE_DATA{zeros.data(), w, 0};
+  }
   const int n = std::clamp(std::max(slots, slot + 1), 1, kMaxSlots);
   for (int k = 0; k < n; ++k) {
     if (fits(ring[k])) continue;
     ID3D11Texture2D* nt = nullptr;
-    if (FAILED(dev->CreateTexture2D(&d, nullptr, &nt)) || !nt) {
+    if (FAILED(dev->CreateTexture2D(&d, mask ? &zi : nullptr, &nt)) || !nt) {
       if (k == slot) return nullptr;
       continue;
     }
