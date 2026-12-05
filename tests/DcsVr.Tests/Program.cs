@@ -4852,7 +4852,9 @@ Test("Profile migration (REVIEW_R5): presets an earlier version saved come back 
     Require(ProfileMigrations.Run(fresh, lockedLog.Add).SequenceEqual(ProfileMigrations.All), "the next start: done");
     Require(File.ReadAllText(P("Saved")) == chosen && File.ReadAllText(P("Hidden")) == chosen && Updated(File.ReadAllText(P("Untouched"))),
         "saved after the failed try (readable or not then): the pilot's values stay; the file nobody saved is updated");
-    Require(lockedLog.Count(l => l.Contains("was saved after the update could not write it")) == 2 * ProfileMigrations.All.Count, "app.log says why: " + string.Join(" | ", lockedLog));
+    // Saved (readable while locked) had nothing to change for dlss-auto-exposure-off (no DLSS block), so only two of
+    // the updates were waiting on it; Hidden (unreadable) waited on all three.
+    Require(lockedLog.Count(l => l.Contains("was saved after the update could not write it")) == 2 * ProfileMigrations.All.Count - 1, "app.log says why: " + string.Join(" | ", lockedLog));
 
     // The start the app and the CLI's launch share: the applied profile with this start's updates.
     var atStart = Path.GetFullPath(Path.Combine(root, "migration-r5-start")); if (Directory.Exists(atStart)) Directory.Delete(atStart, true);
