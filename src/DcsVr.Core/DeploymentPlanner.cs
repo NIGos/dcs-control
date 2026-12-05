@@ -388,7 +388,31 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // VectorXR is an implicit layer that sits above every add-on here: its frame generation, Quadviews and Depth
         // would stack on Framegen, Quad Views, Cheeky and Depth boost (two frame generators, two Quad Views providers). It
         // is turned off for DCS started with any VR profile; other games keep it.
-        if (!profile.Desktop) environment[VectorXr.DisableVariable] = "1";
+        // Keep VectorXR head rotation keeps it, for its Pivot module only (Checks reads its settings, VectorXr.Checks), but
+        // not where Windows registers it: on top of the chain VectorXR 0.21 takes XR_VARJO_quad_views for itself (it cannot
+        // see that the Quad Views below provides it) and DCS falls back to full-size stereo (rig 2026-12-03, run 0848). Every
+        // registration stays off for this DCS and the same library is loaded explicitly BELOW Quad Views, as Ultraleap is:
+        // above OFXR with frame generation (OFXR and the runtime get the real head), else above the eye-tracker bridge or
+        // at the bottom of the chain. Quad Views and Pupil shift then see the turned head; at xrEndFrame VectorXR turns the
+        // submitted views back (rig runs 0916 / 0930: Pivot exact, quad views kept, focus follows the gaze).
+        if (!profile.Desktop)
+        {
+            var vectorPlan = HandTrackingLayer.PlanFor(inventory, VectorXr.LayerName);
+            environment[VectorXr.DisableVariable] = "1";
+            foreach (var off in vectorPlan.DisableVariables) environment[off] = "1";
+            if (profile.KeepsVectorXr && vectorPlan.Load is { } vector && !layerNames.Contains(vector.Name!, StringComparer.OrdinalIgnoreCase))
+            {
+                var vectorManifest = ConfigurationWriters.ExplicitManifest(File.ReadAllText(vector.ManifestPath), vector.ManifestPath);
+                AddText(PathPolicy.UnderRoot(layersRoot, "vectorxr.json"), vectorManifest, "Profile VectorXR manifest (below Quad Views)");
+                using (var parsed = JsonDocument.Parse(vectorManifest))
+                {
+                    var vectorDll = parsed.RootElement.GetProperty("api_layer").GetProperty("library_path").GetString()!;
+                    dependencies[vectorDll] = Hashing.FileSha256Cached(vectorDll);
+                }
+                dependencies[Path.GetFullPath(vector.ManifestPath)] = Hashing.FileSha256Cached(vector.ManifestPath);
+                layerNames.Insert(VectorXr.InsertAt(layerNames), vector.Name!);
+            }
+        }
         if (layerNames.Count > 0)
         {
             environment["XR_API_LAYER_PATH"] = layersRoot;
@@ -440,7 +464,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     }
 
     /// <summary>The registered (implicit) layers <see cref="Build"/> loads again in its own place for this profile, by name:
-    /// the eye-tracker bridge and Ultraleap hand tracking. Read from the inventory alone, as Build decides it.</summary>
+    /// the eye-tracker bridge, Ultraleap hand tracking and VectorXR (Keep VectorXR head rotation). Read from the inventory alone, as Build decides it.</summary>
     public static IReadOnlyList<string> RegisteredLayersLoaded(VrProfile profile, InventorySnapshot inventory)
     {
         var names = new List<string>();
@@ -450,12 +474,14 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
         }
         if (profile.QuadViews == QuadProvider.QuadViewsFoveated && HandTrackingLayer.Plan(inventory).Load is { Name: { } hands }) names.Add(hands);
+        if (profile.KeepsVectorXr && HandTrackingLayer.PlanFor(inventory, VectorXr.LayerName).Load is { Name: { } vector }) names.Add(vector);
         return names;
     }
 
     /// <summary>What the pilot calls a registered layer <see cref="Build"/> moves; null for any other layer name.</summary>
     public static string? RegisteredLayerTitle(string layerName) =>
         layerName.Equals(HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) ? "Ultraleap hand tracking"
+        : layerName.Equals(VectorXr.LayerName, StringComparison.OrdinalIgnoreCase) ? "VectorXR"
         : GazeBridge.IsGazeLayerName(layerName) ? "the eye-tracker bridge (" + layerName + ")" : null;
 
     /// <summary>A component file to copy. One the release ships with its .sha256 (ControlService checks those before it
@@ -528,9 +554,12 @@ public static class HandTrackingLayer
     public sealed record HandsPlan(LayerFact? Load, IReadOnlyList<string> DisableVariables);
 
     /// <summary>What the bundled Quad Views does with Ultraleap's registrations for DCS.</summary>
-    public static HandsPlan Plan(InventorySnapshot inventory)
+    public static HandsPlan Plan(InventorySnapshot inventory) => PlanFor(inventory, LayerName);
+
+    /// <summary>The same for any registered layer loaded again in a place of its own (VectorXR, <see cref="VectorXr"/>).</summary>
+    internal static HandsPlan PlanFor(InventorySnapshot inventory, string layerName)
     {
-        var registrations = inventory.Layers.Where(l => string.Equals(l.Name, LayerName, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var registrations = inventory.Layers.Where(l => string.Equals(l.Name, layerName, StringComparison.OrdinalIgnoreCase)).ToArray();
         var variables = new List<string>();
         var stuck = false;
         foreach (var layer in registrations)
@@ -544,13 +573,4 @@ public static class HandTrackingLayer
         }
         return new(stuck ? null : registrations.FirstOrDefault(l => l.Enabled && l.LibraryExists), variables);
     }
-}
-
-/// <summary>VectorXR (DienerTech), an implicit OpenXR layer with its own frame generation, Quadviews and Depth: turned
-/// off for DCS started with a profile that loads DCS Control's own layers.</summary>
-public static class VectorXr
-{
-    public const string LayerName = "XR_APILAYER_DIENERTECH_VECTORXR";
-    public const string DisableVariable = "DISABLE_XR_APILAYER_DIENERTECH_VECTORXR";
-    public static bool Is(LayerFact layer) => string.Equals(layer.Name, LayerName, StringComparison.OrdinalIgnoreCase);
 }

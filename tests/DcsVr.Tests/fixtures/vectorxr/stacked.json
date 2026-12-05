@@ -1,0 +1,14 @@
+{
+  "version": 3,
+  "core": { "enabled": true },
+  "applications": [
+    { "id": "dcs", "name": "DCS", "enabled": false, "match": { "exe": "C:/Games/DCS World/bin/DCS.exe" } }
+  ],
+  "modules": {
+    "depthxr": { "enabled": false, "profiles": [ { "name": "DCS depth", "applicationIds": ["dcs"] } ] },
+    "pivotxr": { "enabled": false, "profiles": [ { "id": "p1", "name": "DCS pivot", "enabled": true, "applicationIds": ["dcs"] } ] },
+    "quadviews": { "enabled": true },
+    "turbo": { "enabled": false },
+    "framegen": { "enabled": false, "profiles": [ { "name": "DCS frames", "enabled": true, "applicationIds": ["dcs"] } ] },
+  }
+}

@@ -106,7 +106,7 @@ static class HardwareTests
         test("Other OpenXR layers: harmless ones pass, OpenXR Toolkit and motion compensation get their own line, others today's warning", () =>
         {
             LayerFact Layer(string name, string manifest = "layer.json") => new("HKLM", Path.Combine(root, "layers", manifest), true, name, null, true);
-            Require(OtherLayers.Classify(Layer("XR_APILAYER_FREDEMMOTT_OpenKneeboard")) == OtherLayerKind.Harmless && OtherLayers.Classify(Layer("XR_APILAYER_NOVENDOR_XRNeckSafer")) == OtherLayerKind.Harmless
+            Require(OtherLayers.Classify(Layer("XR_APILAYER_FREDEMMOTT_OpenKneeboard")) == OtherLayerKind.Harmless
                 && OtherLayers.Classify(Layer("XR_APILAYER_NOVENDOR_OBSMirror")) == OtherLayerKind.Harmless, "harmless");
             Require(OtherLayers.Classify(Layer("XR_APILAYER_MBUCCHIA_toolkit")) == OtherLayerKind.OpenXrToolkit, "OpenXR Toolkit");
             Require(OtherLayers.Classify(Layer("XR_APILAYER_NOVENDOR_motion_compensation")) == OtherLayerKind.MotionCompensation

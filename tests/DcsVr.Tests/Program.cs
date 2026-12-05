@@ -48,6 +48,7 @@ NvidiaSettings.DlssPresetForDcs = () => null; // no forced DLSS preset, whatever
 LaunchSafety.CurrentJob = () => default; // never the job object the test runner itself may run in
 DcsProcess.Provider = () => []; // never a DCS running on the build machine; the refusal tests set a fake one
 DcsProcess.HelperProvider = () => []; // nor its DCS_updater or DCS_server (HardwareTests set fake ones)
+VectorXr.ConfigPathProvider = () => Path.Combine(root, "no-vectorxr/settings.json"); // never the build machine's VectorXR settings
 // The diagnostic package reads Windows events, running programs, OpenXR layers and XR_* variables: never the build machine's.
 Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
 // A test that cannot run here calls Skip(reason) and returns: it is listed with its reason at the end of the run.
@@ -61,6 +62,8 @@ DcsVr.Tests.HrtfTests.Register(Test, Require, workspace);
 DcsVr.Tests.SofaTests.Register(Test, Require, Skip, workspace, root);
 // Hardware and compatibility: video memory, other OpenXR layers, -w, hybrid CPUs, eye lead, Tobii, DCS helpers (HardwareTests.cs).
 DcsVr.Tests.HardwareTests.Register(Test, Require, root, workspace);
+// Keep VectorXR head rotation: launch environment, VectorXR's settings for DCS, Checks, XRNeckSafer (VectorXrTests.cs).
+DcsVr.Tests.VectorXrTests.Register(Test, Require, root, workspace);
 // The ASCII folder for DCS's OpenXR layers when the Windows user folder has other letters (LayerLocationTests.cs).
 DcsVr.Tests.LayerLocationTests.Register(Test, Require, root);
 // Every preset, route and option: valid files, known keys, invariant culture, the round trip, Live mode (SettingsMatrixTests.cs).
@@ -296,13 +299,13 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
 {
     // Every profile setting new since 0.7.0 (3D audio, the Fine-tune options, emulated lists made automatic, the
     // horizontal focus offset #58, the engine switches of the 2026-12-03 levers, the #64 helmet layer's A/B switch,
-    // REVIEW_R3 #9, when the canopy and trail fix runs, REVIEW_R4 #4). 0.7.0 refuses keys it does not know: simulated by
+    // REVIEW_R3 #9, when the canopy and trail fix runs, REVIEW_R4 #4, Keep VectorXR head rotation). 0.7.0 refuses keys it does not know: simulated by
     // these options' strict reader with exactly these members taken out.
     string[] newSince070 = ["binauralAudio", "binauralHrtf", "headCircumferenceCm", "binauralLateHeadTracking", "binauralNearField", "binauralMaxObjects",
         "binauralLevelTrimDb", "binauralCpuBudgetPercent", "binauralExcludeContexts", "binauralLogVoices", "audioToggleKey",
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
         "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff",
-        "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight"];
+        "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation"];
     var strict070 = new System.Text.Json.JsonSerializerOptions
     {
         PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -326,10 +329,10 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         BinauralMaxObjects = 16, BinauralLevelTrimDb = -3, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3", BinauralLogVoices = true, AudioToggleKey = "Off", EngineRecordersEmulatedLists = false,
         DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false,
         QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false, FrameGenHelmetSymbologyOff = true,
-        DlssEdgeRepairLight = DlssRepairLight.Always };
+        DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true };
     var written = JsonData.Serialize(changed);
     var writtenKeys = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject().Select(k => k.Key).ToHashSet();
-    Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(7).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
+    Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(8).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
         && writtenKeys.Contains("frameGenHelmetSymbologyOff"), "changed: written");
     Require(JsonData.Serialize(JsonData.Deserialize<VrProfile>(written)) == written, "changed: round-trips");
     Require(JsonData.Serialize(new VrProfile { HeadCircumferenceCm = Binaural.HeadCircumferenceDefault, BinauralNearField = true, BinauralHrtf = "DEFAULT" }) == JsonData.Serialize(new VrProfile()), "57 cm, on by default and any case of default: unchanged, not written");
@@ -354,6 +357,19 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         && throws(() => System.Text.Json.JsonSerializer.Deserialize<VrProfile>(always, strict070))
         && throws(() => System.Text.Json.JsonSerializer.Deserialize<VrProfile>(always, strict074)),
         "Always: written as the string, read back, refused by 0.7.0-0.7.4's strict reader:\n" + always);
+    // keepVectorXrHeadRotation (after 0.7.4, off by default): written only when on, so 0.7.0-0.7.4 refuse only a profile that keeps it.
+    var strict074Vx = new System.Text.Json.JsonSerializerOptions(strict070)
+    {
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver { Modifiers = { info =>
+        {
+            if (info.Type != typeof(VrProfile)) return;
+            foreach (var gone in info.Properties.Where(p => p.Name == "keepVectorXrHeadRotation").ToArray()) info.Properties.Remove(gone);
+        } } }
+    };
+    var vxOff = JsonData.Serialize(new VrProfile { KeepVectorXrHeadRotation = false }); var vxOn = JsonData.Serialize(new VrProfile { KeepVectorXrHeadRotation = true });
+    Require(!vxOff.Contains("keepVectorXrHeadRotation") && System.Text.Json.JsonSerializer.Deserialize<VrProfile>(vxOff, strict074Vx) is not null
+        && vxOn.Contains("\"keepVectorXrHeadRotation\": true") && throws(() => System.Text.Json.JsonSerializer.Deserialize<VrProfile>(vxOn, strict074Vx)),
+        "Keep VectorXR head rotation: off not written (0.7.4 opens it), on written and refused by 0.7.0-0.7.4");
     static bool throws(Action a) { try { a(); return false; } catch (System.Text.Json.JsonException) { return true; } }
 });
 Test("Explicit manifest keeps extension metadata", () =>

@@ -1,0 +1,9 @@
+{
+  "version": 3,
+  "core": { "enabled": true },
+  "applications": [ { "id": "dcs", "name": "DCS", "enabled": true, "match": { "exe": "DCS.exe" } } ],
+  "modules": {
+    "depthxr": { "enabled": false },
+    "pivotxr": { "enabled": false, "profiles": [ { "id": "p1", "name": "DCS pivot", "enabled": false, "applicationIds": ["dcs"] } ] }
+  }
+}

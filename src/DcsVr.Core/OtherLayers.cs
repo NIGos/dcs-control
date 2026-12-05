@@ -5,8 +5,11 @@ namespace DcsVr.Core;
 /// Layers GUI.</summary>
 public enum OtherLayerKind
 {
-    /// <summary>Known to work next to these add-ons (a kneeboard, a mirror, a neck-saver): a short info line.</summary>
+    /// <summary>Known to work next to these add-ons (a kneeboard, a mirror): a short info line.</summary>
     Harmless,
+    /// <summary>XRNeckSafer (head rotation): works next to these add-ons, with its own line, since its author now points
+    /// to VectorXR, which a profile can keep on for the same job (VrProfile.KeepVectorXrHeadRotation).</summary>
+    NeckSafer,
     /// <summary>OpenXR Toolkit: not compatible with Quad Views.</summary>
     OpenXrToolkit,
     /// <summary>Motion compensation (OpenXR-MotionCompensation, Next Level Racing's MotionSystems): not tested with
@@ -22,7 +25,6 @@ public static class OtherLayers
     private static readonly (string Part, string Title)[] HarmlessNames =
     [
         ("OpenKneeboard", "OpenKneeboard"),
-        ("XRNeckSafer", "XRNeckSafer"),
         ("OBSMirror", "OBS Mirror"),
         ("HandTrackedCockpitClicking", "Hand Tracked Cockpit Clicking"),
     ];
@@ -40,6 +42,8 @@ public static class OtherLayers
         if (name.Contains("motion_compensation", StringComparison.OrdinalIgnoreCase) || name.StartsWith("XR_APILAYER_MOSY_", StringComparison.OrdinalIgnoreCase)
             || file.StartsWith("MotionSystems", StringComparison.OrdinalIgnoreCase))
             return OtherLayerKind.MotionCompensation;
+        // XR_APILAYER_NOVENDOR_XRNeckSafer.
+        if (name.Contains("XRNeckSafer", StringComparison.OrdinalIgnoreCase) || file.Contains("XRNeckSafer", StringComparison.OrdinalIgnoreCase)) return OtherLayerKind.NeckSafer;
         if (HarmlessTitle(layer) is not null) return OtherLayerKind.Harmless;
         return OtherLayerKind.Unknown;
     }
@@ -66,6 +70,10 @@ public static class OtherLayers
         if (byKind.TryGetValue(OtherLayerKind.MotionCompensation, out var motion))
             yield return new("layer-motion-compensation", CheckState.Manual, "Motion compensation",
                 "Motion compensation is on (" + string.Join(", ", motion.Select(Label)) + "). It has not been tested with Pupil shift and frame generation. If the view drifts, shakes or doubles, try a flight with it off.");
+        if (byKind.ContainsKey(OtherLayerKind.NeckSafer))
+            yield return new("layer-xrnecksafer", CheckState.Pass, "XRNeckSafer",
+                "XRNeckSafer is on and works with these settings. Its author now recommends VectorXR"
+                + (profile.KeepsVectorXr ? "." : ", which you can keep on for DCS with Keep VectorXR head rotation (DCS & headset page)."));
         if (byKind.TryGetValue(OtherLayerKind.Harmless, out var harmless))
         {
             var titles = harmless.Select(l => HarmlessTitle(l)!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
