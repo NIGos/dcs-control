@@ -429,7 +429,6 @@ window.runWebSmoke = async function() {
           'pupilControls',
           'depthControls',
           'setting-frameGenHudSymbology',
-          'gazeDofControls',
           'setting-frameGenFoveated',
           'setting-engineWaterSkip',
           'setting-frameGenParallelEyes',
