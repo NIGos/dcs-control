@@ -603,15 +603,54 @@ bool WritePointerSeh(void** slot, void* value) {
 SRWLOCK g_protectLock = SRWLOCK_INIT;
 std::atomic<uint64_t> g_protectWrites{0}, g_protectRetries{0};
 
+// rt-audit 2026-12-05 A_RENDERTHREAD.md lever 2 ([D3D] RtLeanOff bit 16 holds it off, live): the in-pass arms of
+// early_shaders, w1_water, chain_fast, asub_grid, shader_fast and split_filter write table slots hundreds of times
+// per frame, and every write asked VirtualQuery first (a system call, ~1.5 us: ZwQueryVirtualMemory 1.4 % of the
+// F-14B cockpit's render thread). Each thread now remembers the last two regions VirtualQuery found plainly
+// writable (PAGE_READWRITE / PAGE_EXECUTE_READWRITE, committed, no guard; fixation_depth.h FdWriteSlot has done the
+// same since 2026-10) and writes a slot inside one directly. Protection can change under a remembered region (a proxy's
+// page made writable for a moment by this payload's protect path, another module's VirtualProtect, a freed context):
+// the only stale answer that matters is "writable" for a page that no longer is, and that write faults inside
+// WritePointerSeh, which forgets the region and takes the checked path below, as before. A page that became writable
+// is simply found by the checked path. A guard or write-copy region is never remembered (asked every time, as before).
+// Per thread: no lock, no shared state (the render thread and chain fast's 1 s re-arm on a worker both write).
+constexpr uint32_t kLeanTableWrite = 16;
+std::atomic<bool> g_tableWriteCache{true};
+std::atomic<uint64_t> g_tableWrites{0}, g_tableQueries{0};  // all writes, writes that asked VirtualQuery
+struct RwRegion {
+  uintptr_t base = 0, end = 0;
+};
+thread_local RwRegion t_rw[2];
+thread_local uint32_t t_rwNext = 0;
+thread_local uint64_t t_tableQueries = 0;  // this thread's (the offline test reads it; other threads may write tables meanwhile)
+
 // Writes one vtable entry. DCS's immediate context keeps its table on the
 // heap (writable), other contexts may point into d3d11.dll's read-only data
 // (or a device proxy's: d3d_proxy.h).
 void WriteTablePointer(void** slot, void* value) {
+  g_tableWrites.fetch_add(1, std::memory_order_relaxed);
+  const uintptr_t a = reinterpret_cast<uintptr_t>(slot);
+  const bool cache = g_tableWriteCache.load(std::memory_order_relaxed);
+  if (cache)
+    for (RwRegion& r : t_rw)
+      if (a >= r.base && a + sizeof(void*) <= r.end) {
+        if (WritePointerSeh(slot, value)) return;
+        r = RwRegion();  // no longer writable: the checked path
+        break;
+      }
   MEMORY_BASIC_INFORMATION mbi{};
+  g_tableQueries.fetch_add(1, std::memory_order_relaxed);
+  ++t_tableQueries;
   if (VirtualQuery(slot, &mbi, sizeof(mbi)) &&
       (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY)) &&
-      WritePointerSeh(slot, value))
+      WritePointerSeh(slot, value)) {
+    if (cache && mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) &&
+        !(mbi.Protect & PAGE_GUARD)) {
+      const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+      t_rw[t_rwNext++ & 1] = RwRegion{base, base + mbi.RegionSize};
+    }
     return;
+  }
   AcquireSRWLockExclusive(&g_protectLock);
   for (int attempt = 0; attempt < 4; ++attempt) {
     DWORD old;

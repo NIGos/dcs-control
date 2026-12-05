@@ -3175,11 +3175,11 @@ std::atomic<uint64_t> g_meshRelearnt{0};  // meshes relearnt because another obj
 std::atomic<uint32_t> g_diffLogBudget{32};
 // Why a wanted item was not probed (10 s line; a stall shows as wants with 0 probes).
 enum ProbeSkip : int { kSkNotModel = 0, kSkRejected, kSkCooling, kSkKnown, kSkNoReads, kSkStatic, kSkRenderer,
-                       kSkBudget, kSkips };
+                       kSkBudget, kSkBackoff, kSkips };
 const char* const kSkipName[kSkips] = {"not a pass-1 opaque model draw", "key not recordable", "key cooling down",
                                        "key and mesh known under the pass's scope", "reads not resolved yet",
                                        "published without a probe (static)", "renderer vtable not DCS's",
-                                       "pass probe budget used"};
+                                       "pass probe budget used", "key backed off (its probes learnt nothing)"};
 std::atomic<uint64_t> g_probeSkip[kSkips] = {};
 std::atomic<uint64_t> g_probeWants{0};  // probe requests of the jobs taken by passes
 
@@ -3333,14 +3333,175 @@ bool ReadSetsGuarded(const ProbeIn& in, const ReadsEntry& rd, Facts& f) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Probe lean (rt-audit 2026-12-05 A_RENDERTHREAD.md lever 1): a key whose probes stay inconclusive (CheckKey: the
+// same view at two PS slots, two records with one view, a record without a view; for some cockpit materials for
+// good) is never published, so its items stay wanted and were probed again at every execution of every frame, each
+// probe redoing StaticFor (a copy of the VS bytecode and D3DReflect) on the render thread: 10.2 % of the render
+// thread in the F-14B cockpit (2.2 ms per frame). Two exact changes, each a bit of [D3D] RtLeanOff (live):
+//   4 kLeanVsMemo   StaticFor's answer kept per (shadow_inst KeyResult, technique name). A KeyResult is immutable once
+//                   published to the map and freed only when shadow_inst unloads, which never re-installs in this
+//                   payload (Shutdown: g_state -2), so its address names one (bytecode, cbName) for the payload's life
+//                   and cannot alias another compile. A DX11Shader address can (mission reloads reuse them): it is
+//                   only the way in (FindEntry checks its fingerprint), never the memo's key. AnalyseGbVs is a pure
+//                   function of (bytecode, cbName). Not kept: "D3DReflect failed" (could be an allocation failure).
+//   8 kLeanBackoff  a key without a GbKey whose probe learnt nothing (inconclusive, an odd capture, the sampler pool
+//                   differing) is probed again at once kBackoffFree times, then after 3, 5, 9, ... 257 render
+//                   entries (kBackoffMax); any probe that learns something (a publish) ends it. A probe only observes DCS's own draw
+//                   of the item (ProbeCall calls the original), so a skipped probe draws the item exactly as an
+//                   unprobed one does; the back-off can only delay when a key that becomes conclusive later is learnt,
+//                   and a recorded item's replay equals DCS's draw bit for bit (the device tests).
+// The memo and the back-off table are render-thread only (TryProbe; the offline tests on their thread).
+// ---------------------------------------------------------------------------
+enum : uint32_t { kLeanVsMemo = 4, kLeanBackoff = 8 };
+std::atomic<uint32_t> g_probeLeanOff{0};  // [D3D] RtLeanOff, these bits (main/perception_tick.inc)
+inline bool ProbeLean(uint32_t bit) { return (g_probeLeanOff.load(std::memory_order_relaxed) & bit) == 0; }
+// The 10-s line's counters (render thread writes; zeroed by ResetCounters).
+std::atomic<uint64_t> g_vsReflects{0}, g_vsMemoHits{0}, g_backoffSkips{0}, g_probeNoLearn{0};
+std::atomic<uint32_t> g_backoffKeys{0};  // keys waiting out a back-off now (a gauge)
+inline void RtCount(std::atomic<uint64_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+
+struct StaticMemoEntry {
+  const void* result = nullptr;  // shadowinst::KeyResult
+  char tech[64] = {};
+  VsStatic st;
+};
+constexpr size_t kStaticMemo = 2048;  // power of two; cleared when 3/4 full (only costs a reflection again)
+StaticMemoEntry* g_staticMemo = nullptr;
+uint32_t g_staticMemoUsed = 0;
+
+inline size_t StaticMemoHash(const void* result, const char* tech) {
+  uint64_t h = 1469598103934665603ull;
+  for (const char* p = tech; *p; ++p) h = (h ^ static_cast<uint8_t>(*p)) * 1099511628211ull;
+  return static_cast<size_t>(Mix(reinterpret_cast<uintptr_t>(result) * 0x9E3779B97F4A7C15ull ^ h)) & (kStaticMemo - 1);
+}
+const VsStatic* StaticMemoFind(const void* result, const char* tech) {
+  if (!g_staticMemo) return nullptr;
+  size_t i = StaticMemoHash(result, tech);
+  for (size_t p = 0; p < kStaticMemo; ++p, i = (i + 1) & (kStaticMemo - 1)) {
+    const StaticMemoEntry& e = g_staticMemo[i];
+    if (!e.result) return nullptr;
+    if (e.result == result && strcmp(e.tech, tech) == 0) return &e.st;
+  }
+  return nullptr;
+}
+void StaticMemoPut(const void* result, const char* tech, const VsStatic& st) {
+  if (!g_staticMemo) {
+    g_staticMemo = new (std::nothrow) StaticMemoEntry[kStaticMemo];
+    if (!g_staticMemo) return;
+  }
+  if (strlen(tech) >= sizeof(StaticMemoEntry::tech)) return;
+  if (g_staticMemoUsed >= kStaticMemo * 3 / 4) {
+    for (size_t i = 0; i < kStaticMemo; ++i) g_staticMemo[i] = StaticMemoEntry();
+    g_staticMemoUsed = 0;
+  }
+  size_t i = StaticMemoHash(result, tech);
+  for (size_t p = 0; p < kStaticMemo; ++p, i = (i + 1) & (kStaticMemo - 1)) {
+    StaticMemoEntry& e = g_staticMemo[i];
+    if (e.result == result && strcmp(e.tech, tech) == 0) return;
+    if (e.result) continue;
+    e.result = result;
+    strcpy_s(e.tech, tech);
+    e.st = st;
+    ++g_staticMemoUsed;
+    return;
+  }
+}
+
+struct BackoffEntry {
+  void* shader = nullptr;
+  uint64_t tech = 0;
+  uint32_t flags = 0, scope = 0;
+  void* effect = nullptr;
+  void* techBegin = nullptr;
+  uint32_t fails = 0;  // probes in a row that learnt nothing (0: learnt since)
+  uint32_t until = 0;  // the render entry from which it is probed again
+};
+constexpr size_t kBackoff = 1024;          // power of two; cleared when 3/4 full (only costs probes again)
+constexpr uint32_t kBackoffFree = 2;       // failures in a row probed again at once (transients)
+// The waits are 2^n + 1 render entries (3, 5, 9, ... 257): a key conclusive only at some phase of a period P (a
+// draw-history pattern) is not missed for ever by waits that stay in step with it, as powers of two would with
+// P = 4 or 16; 257 is prime, so at the longest wait every phase of any P < 257 comes round within P probes.
+constexpr uint32_t kBackoffMax = 257;      // the longest wait, render entries
+BackoffEntry* g_backoff = nullptr;
+uint32_t g_backoffUsed = 0;
+
+BackoffEntry* BackoffFind(const ProbeIn& in, uint32_t flags, bool add) {
+  if (!g_backoff) {
+    if (!add) return nullptr;
+    g_backoff = new (std::nothrow) BackoffEntry[kBackoff];
+    if (!g_backoff) return nullptr;
+  }
+  if (add && g_backoffUsed >= kBackoff * 3 / 4) {
+    for (size_t i = 0; i < kBackoff; ++i) g_backoff[i] = BackoffEntry();
+    g_backoffUsed = 0;
+    g_backoffKeys.store(0, std::memory_order_relaxed);
+  }
+  size_t i = KeyHash(in.shader, in.tech, ScopedFlags(flags, in.scope)) & (kBackoff - 1);
+  for (size_t p = 0; p < kBackoff; ++p, i = (i + 1) & (kBackoff - 1)) {
+    BackoffEntry& e = g_backoff[i];
+    if (!e.shader) {
+      if (!add) return nullptr;
+      e.shader = in.shader;
+      e.tech = in.tech;
+      e.flags = flags;
+      e.scope = in.scope;
+      e.effect = in.effect;
+      e.techBegin = in.techBegin;
+      ++g_backoffUsed;
+      return &e;
+    }
+    if (e.shader == in.shader && e.tech == in.tech && e.flags == flags && e.scope == in.scope &&
+        e.effect == in.effect && e.techBegin == in.techBegin)
+      return &e;
+  }
+  return nullptr;
+}
+// The key (no GbKey yet) waits out a back-off at render entry `now`.
+bool BackoffWaiting(const ProbeIn& in, uint32_t flags, uint32_t now) {
+  const BackoffEntry* e = BackoffFind(in, flags, false);
+  return e && e->fails > kBackoffFree && static_cast<int32_t>(e->until - now) > 0;
+}
+// A probe of the key (no GbKey before it) at render entry `now`: learnt something (published) or not.
+void BackoffNote(const ProbeIn& in, uint32_t flags, uint32_t now, bool learnt) {
+  BackoffEntry* e = BackoffFind(in, flags, !learnt);
+  if (!e) return;
+  if (learnt) {
+    if (e->fails > kBackoffFree) g_backoffKeys.fetch_sub(1, std::memory_order_relaxed);
+    e->fails = 0;
+    return;
+  }
+  if (++e->fails <= kBackoffFree) return;
+  if (e->fails == kBackoffFree + 1) g_backoffKeys.fetch_add(1, std::memory_order_relaxed);
+  const uint32_t step = (std::min)(e->fails - kBackoffFree, 8u);
+  e->until = now + (std::min)((1u << step) + 1, kBackoffMax);
+}
+// Both tables emptied (install, unload, the offline tests between fixtures).
+void ResetProbeLean() {
+  delete[] g_staticMemo;
+  g_staticMemo = nullptr;
+  g_staticMemoUsed = 0;
+  delete[] g_backoff;
+  g_backoff = nullptr;
+  g_backoffUsed = 0;
+  g_backoffKeys.store(0, std::memory_order_relaxed);
+}
+
 // Static facts of (shader, technique): reflection of shadow_inst's (b)
-// G-buffer VS of pass 0 (render thread, once per key).
+// G-buffer VS of pass 0 (render thread; kept per compile with kLeanVsMemo).
 const char* StaticFor(uint8_t* shader, uint64_t tech, VsStatic& st) {
   st = VsStatic();
   const shadowinst::MapEntry* e = shadowinst::FindEntry(shader, tech, 0);
   if (!e || !e->result || e->kind != shadowinst::kKindGb) return st.why = "shadow inst has no G-buffer compile of the key";
   char name[64];
   if (!shrec::TechNameGuarded(shader, tech, name, sizeof(name))) return st.why = "technique name not readable";
+  const bool memo = ProbeLean(kLeanVsMemo);
+  if (memo)
+    if (const VsStatic* m = StaticMemoFind(e->result, name)) {
+      RtCount(g_vsMemoHits);
+      st = *m;
+      return st.why;
+    }
   std::vector<uint8_t> code;
   std::string cbName;
   {
@@ -3355,9 +3516,16 @@ const char* StaticFor(uint8_t* shader, uint64_t tech, VsStatic& st) {
       break;
     }
   }
-  if (code.empty()) return st.why = "shadow inst has no VS of pass 0";
+  if (code.empty()) {
+    st.why = "shadow inst has no VS of pass 0";
+    if (memo) StaticMemoPut(e->result, name, st);
+    return st.why;
+  }
   if (cbName.empty()) cbName = "def_uniforms";
-  return AnalyseGbVs(shadowinst::g_compiler.reflect, code.data(), code.size(), cbName.c_str(), st);
+  RtCount(g_vsReflects);
+  const char* why = AnalyseGbVs(shadowinst::g_compiler.reflect, code.data(), code.size(), cbName.c_str(), st);
+  if (memo && !(why && strcmp(why, "D3DReflect failed") == 0)) StaticMemoPut(e->result, name, st);
+  return why;
 }
 
 // ---------------------------------------------------------------------------
@@ -4623,6 +4791,12 @@ bool TryProbe(PassCtx& pc, void* self, void* ctx, uint64_t* ret) {
   if (k && k->state.load() <= 0) return skip(kSkRejected);
   if (!k && KeyCooling(g_tab, in.shader, in.tech, pc.flags, in.effect, in.techBegin, in.scope, g_entryGen, false))
     return skip(kSkCooling);
+  // Probe lean: a key whose probes learnt nothing lately waits out its back-off (drawn by DCS as usual).
+  const bool backoff = !k && ProbeLean(kLeanBackoff);
+  if (backoff && BackoffWaiting(in, pc.flags, g_entryGen)) {
+    RtCount(g_backoffSkips);
+    return skip(kSkBackoff);
+  }
   if (k) {
     // Learned, unless another mesh took the address (and was not relearnt lately).
     const shrec::MeshEntry* m = shrec::FindMesh(g_tab.mesh, in.mesh, in.shader, in.tech, in.effect, in.techBegin);
@@ -4670,6 +4844,7 @@ bool TryProbe(PassCtx& pc, void* self, void* ctx, uint64_t* ret) {
   }
   const bool poolOk = pc.front && PoolSame(reinterpret_cast<void* const*>(g_extra.vsSamp), pc.pool[0]) &&
                       PoolSame(reinterpret_cast<void* const*>(g_cap.psSamp), pc.pool[1]);
+  bool learnt = false;  // the probe published something (or the recorder stopped): no back-off
   if (g_cap.draws != 1 || !g_cap.rendererOk || (g_cap.dbg & kDbgBits)) {
     g_probeOdd++;
   } else if (!poolOk) {
@@ -4681,7 +4856,13 @@ bool TryProbe(PassCtx& pc, void* self, void* ctx, uint64_t* ret) {
           "entry's (front entry %s); not learnt",
           static_cast<void*>(in.shader), static_cast<unsigned long long>(in.tech), pc.front ? "seen" : "not seen");
   } else if (!g_disabled.load()) {
-    ProcessProbe(g_tab, in, st, f, g_cap, g_extra, g_entryGen);
+    learnt = ProcessProbe(g_tab, in, st, f, g_cap, g_extra, g_entryGen);
+  } else {
+    learnt = true;
+  }
+  if (!k) {
+    if (!learnt) RtCount(g_probeNoLearn);
+    if (backoff) BackoffNote(in, pc.flags, g_entryGen, learnt);
   }
   if (g_cap.draws == 1 && g_cap.rendererOk && g_dumpOn.load(std::memory_order_relaxed))
     DumpState(in.shader, in.tech, g_cap);
@@ -6111,6 +6292,7 @@ bool Install() {
   if (!gbverify::Install()) return fail("the G-buffer verifier could not start");
   if (!gbbatch::g_ctx) dev->GetImmediateContext(&gbbatch::g_ctx);  // the verifier's context (released by gb_batch)
   if (!AllocTables(g_tab) || !AllocTex(g_tex, 1u << 14)) return fail("no memory for the tables");
+  ResetProbeLean();  // the probe memo and back-offs start empty
   if (!EnsureSlots()) return fail("no memory for the jobs");
   g_env.srVt = ng + gbcount::SrVtblRva(ng);
   g_env.modelVt = gbcount::g_modelMatVtbl;
@@ -6272,6 +6454,7 @@ bool Shutdown() {
   }
   FreeTables(g_tab);
   FreeTables(g_tabOld);  // no job runs: nothing reads the replaced tables either
+  ResetProbeLean();
   g_plan = shrec::CompactPlan();
   FreeTex(g_tex);
   PollStateDump();  // the queued lines
@@ -6310,6 +6493,7 @@ void ResetCounters() {
     s.verifyBracket = s.verifyC2Failed = s.verifyLater = s.verifyOnset = s.verifyDumps = 0;
   }
   g_probes = g_probeOdd = g_probePool = g_probeWants = 0;
+  g_vsReflects = g_vsMemoHits = g_backoffSkips = g_probeNoLearn = 0;
   for (auto& a : g_probeSkip) a = 0;
   g_entries = g_gbExecs = g_ordMax = g_nonQuad = 0;
   g_texBuilt = g_texRefreshed = g_texFull = g_texDeferred = 0;
@@ -6336,6 +6520,19 @@ bool LogNoFrames(const char* who, const char* label, double frames) {
   Log("  %s %s: no Quad Views frame in this interval (menu, loading screen or F10 map): no per-frame figures", who,
       label);
   return true;
+}
+
+// Probe lean (A_RENDERTHREAD.md lever 1): probes, VS reflections and back-offs per frame of the block.
+std::string ProbeLeanText(double f) {
+  char b[320];
+  const uint32_t off = g_probeLeanOff.load(std::memory_order_relaxed);
+  snprintf(b, sizeof(b),
+           "probe lean (memo %s, back-off %s): probes %.2f/frame (learnt nothing %.2f), VS reflections %.2f/frame "
+           "(memo hits %.2f), probes skipped by a back-off %.2f/frame, keys backed off %u",
+           (off & kLeanVsMemo) ? "off" : "on", (off & kLeanBackoff) ? "off" : "on", g_probes.load() / f,
+           g_probeNoLearn.load() / f, g_vsReflects.load() / f, g_vsMemoHits.load() / f, g_backoffSkips.load() / f,
+           g_backoffKeys.load(std::memory_order_relaxed));
+  return b;
 }
 
 void LogSummary(const char* label, double frames) {
@@ -6394,7 +6591,7 @@ void LogSummary(const char* label, double frames) {
       "meshes relearnt %llu, compactions %llu; render-entry starts %llu (%llu of them on an empty "
       "unsorted vector), skipped (no G-buffer collection sorted since the last heap reset) %llu, implausible "
       "items %llu, "
-      "G-buffer collection sorts %.1f/frame",
+      "G-buffer collection sorts %.1f/frame; %s",
       label, frames, slots, g_helpers.load(), g_disabled.load() ? ", DISABLED" : "",
       static_cast<unsigned long long>(exec), static_cast<unsigned long long>(passes),
       passes ? 100.0 * exec / passes : 0.0, static_cast<unsigned long long>(partial),
@@ -6410,7 +6607,8 @@ void LogSummary(const char* label, double frames) {
       static_cast<unsigned long long>(g_entryStarts.exchange(0)),
       static_cast<unsigned long long>(g_unsortedEmpty.exchange(0)),
       static_cast<unsigned long long>(g_unsortedStarts.exchange(0)),
-      static_cast<unsigned long long>(g_implausible.exchange(0)), g_sortsNoted.exchange(0) / f);
+      static_cast<unsigned long long>(g_implausible.exchange(0)), g_sortsNoted.exchange(0) / f,
+      ProbeLeanText(f).c_str());
 }
 
 void LogCounters(const char* label, double frames) {
@@ -6581,9 +6779,10 @@ void LogCounters(const char* label, double frames) {
       sk += b;
     }
     Log("  gbuffer recorder %s probes: requests %.1f/frame in the jobs used, probed %.2f/frame%s; not probed/frame: "
-        "%s",
+        "%s; %s",
         label, g_probeWants.load() / f, g_probes.load() / f,
-        g_probeWants.load() && !g_probes.load() ? " (STALLED: requests but no probe)" : "", sk.empty() ? "none" : sk.c_str());
+        g_probeWants.load() && !g_probes.load() && !g_backoffSkips.load() ? " (STALLED: requests but no probe)" : "",
+        sk.empty() ? "none" : sk.c_str(), ProbeLeanText(f).c_str());
   }
   if (g_idMode)
     Log("  gbuffer recorder %s identity: %llu frames, %llu base, %llu with more executions (MFD frames); last base "
