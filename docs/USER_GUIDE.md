@@ -389,9 +389,9 @@ On the **Quest 3 VD** route Pimax Play is not read and the focus is fixed in the
 
 **Cost/benefit, measured on the test PC (Crystal Super, RTX 5090):** with Pimax Play's own Quad View values, bundled Quad Views ran at about **78 FPS** with working eye tracking, against about 37 FPS with the much larger old defaults. At the same Pimax percentages, bundled Quad Views draws a smaller focus than Pimax's own runtime does. The bundled provider is limited to 90% of the view per axis.
 
-#### Periphery stability (experimental)
+#### Periphery stability
 
-Its own card on the **Quad Views** page (tagged EXPERIMENTAL). Outside the sharp focus area the enlarged periphery shimmers on thin lines (canopy frame, power lines, horizon), and there the eye is most sensitive to flicker. Periphery stability blends each periphery frame with the previous one, moved with your head, and leaves the focus area untouched. A jump of the eyes, a pause or a large head turn starts it over. Bundled Quad Views only, fixed or eye-tracked focus; about 0.03 ms of GPU time; off by default.
+Its own card on the **Quad Views** page. Outside the sharp focus area the enlarged periphery shimmers on thin lines (canopy frame, power lines, horizon), and there the eye is most sensitive to flicker. Periphery stability blends each periphery frame with the previous one, moved with your head, and leaves the focus area untouched. A jump of the eyes, a pause or a large head turn starts it over. Bundled Quad Views only, fixed or eye-tracked focus; about 0.03 ms of GPU time; off by default.
 
 - **Strength** (0.5 by default): higher steadies more but can leave a faint trail on scenery that moves on its own, such as the ground while the aircraft rolls.
 - With Pimax native Quad Views or without Quad Views it is not applied; the page and Checks say so. Details and measurements: [PERCEPTION.md](PERCEPTION.md).
@@ -484,7 +484,7 @@ How deep and steady the world looks: **Eye distance**, then **Pupil shift**, **D
 (experimental, all off by default), then **Status in DCS** (read from the last flight) and **Check in flight** (each feature's key, to compare off and on).
 Pupil shift needs eye tracking and Depth boost needs eye-tracked Quad Views, so both are off on the Quest 3 VD route;
 Far depth needs the bundled Quad Views.
-Periphery stability is on the [Quad Views](#periphery-stability-experimental) page.
+Periphery stability is on the [Quad Views](#periphery-stability) page.
 
 #### Eye distance
 

@@ -1003,7 +1003,7 @@ function buildFields() {
   field(more,'pupilShiftVirtualImageM','Lens image distance','The headset’s virtual image distance. Typical range is 1–2 m.','number',[.5,5,.1],pupil,'m');
   // Periphery stability (native/quadviews/dcsvr_perception.h): a pass in the bundled Quad Views, fixed or eye-tracked focus.
   const stability = p => p.peripheryStability;
-  c = card('stabilityControls','<span class="tag">EXPERIMENTAL</span> Periphery stability',['Reduces edge shimmer in the periphery. Requires Bundled Quad Views.','Applies to lines such as canopy frames, power lines and the horizon outside the focus area.']);
+  c = card('stabilityControls','Periphery stability',['Reduces edge shimmer in the periphery. Requires Bundled Quad Views.','Applies to lines such as canopy frames, power lines and the horizon outside the focus area.']);
   field(c,'peripheryStability','Periphery stability','Reduces flicker from frame to frame outside the focus area.','toggle');
   field(c,'peripheryStabilityStrength','Strength','Higher values reduce shimmer and may leave faint trails behind moving objects. Try 0.5 to start.','number',[0,1,.05],stability,'ratio');
   // Depth boost (same layer, its own switch): the render IPD rises while you look far and returns in the cockpit.

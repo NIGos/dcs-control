@@ -319,7 +319,7 @@ window.runWebSmoke = async function() {
       { const b = $('setting-frameGenDeepPipeline').querySelector('.more-toggle'); b.click(); const opened = !$('more-frameGenDeepPipeline').hidden && b.getAttribute('aria-expanded') === 'true' && b.textContent === 'Less';
         b.click(); check('More shows the detail and Less hides it again',opened && $('more-frameGenDeepPipeline').hidden && b.getAttribute('aria-expanded') === 'false' && b.textContent === 'More'); }
       { const b = $('stabilityControls').querySelector('.card-heading .more-toggle'), detail = b && $(b.getAttribute('aria-controls')); b?.click(); const opened = detail && !detail.hidden && detail.textContent.includes('power lines');
-        b?.click(); check('A card subtitle keeps its detail behind More too',opened && detail.hidden && $('stabilityControls').textContent.includes('EXPERIMENTAL')); }
+        b?.click(); check('A card subtitle keeps its detail behind More too',opened && detail.hidden); }
       $('searchOpen').click(); $('searchInput').value = 'arriving late'; $('searchInput').dispatchEvent(new Event('input'));
       check('Search also finds the words behind More',[...$('searchResults').querySelectorAll('b')].some(b => b.textContent === 'Smoothness buffer')); $('searchDialog').close();
       { const diag = $('setting-showOverlay').closest('details'), value = () => diag.querySelector(':scope > summary > .fold-value').textContent, keys = ['showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm'];
@@ -427,7 +427,6 @@ window.runWebSmoke = async function() {
       // One id a line, each one that may lose its tag between two that keep it: a change to one leaves the others' lines alone.
       { const tagged = [
           'pupilControls',
-          'stabilityControls',
           'depthControls',
           'farDepthControls',
           'setting-frameGenHudSymbology',
@@ -511,7 +510,7 @@ window.runWebSmoke = async function() {
       await new Promise(r => setTimeout(r,300)); check('The pupil shift status reads the log through the bridge',!!$('pupilStatus').querySelector('.engine-state')); }
     { const was = {on:ui.profile.peripheryStability, quadViews:ui.profile.quadViews, strength:ui.profile.peripheryStabilityStrength, neural:ui.profile.neuralRendering, foveated:ui.profile.foveatedDlss}; ui.navigate('foveation');
       const f = ui.fields.find(x => x.path === 'peripheryStabilityStrength');
-      check('Periphery stability is a card on the Quad Views page, off by default, marked experimental',f.page === 'foveation' && $('stabilityControls').textContent.includes('Periphery stability') && $('stabilityControls').textContent.includes('EXPERIMENTAL') && (was.on || f.input.disabled) && ui.fields.find(x => x.path === 'peripheryStability').type === 'toggle');
+      check('Periphery stability is a card on the Quad Views page, off by default, not marked experimental',f.page === 'foveation' && $('stabilityControls').textContent.includes('Periphery stability') && ![...$('stabilityControls').querySelectorAll('.tag')].some(t => t.textContent.trim() === 'EXPERIMENTAL') && (was.on || f.input.disabled) && ui.fields.find(x => x.path === 'peripheryStability').type === 'toggle');
       edit('peripheryStability',true); edit('quadViews','QuadViewsFoveated'); edit('peripheryStabilityStrength','0.25');
       check('With the bundled Quad Views it needs nothing and its strength is editable',$('stabilityNeeds').hidden && !f.input.disabled && ui.profile.peripheryStabilityStrength === 0.25);
       // Pimax native needs DLSS 5 and Foveated DLSS off (they force the bundled provider).
