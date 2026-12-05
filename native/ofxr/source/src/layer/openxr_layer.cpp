@@ -1166,6 +1166,19 @@ struct ThroughputPartP90s {
             p90(other_blocked, other_blocked_n)};
 }
 
+// DCS Control (0145): synthesis_busy result=3 (bridge_flight_logger.hpp):
+// the sink of the session's xrfg::BusyFenceWatch (pair_busy.hpp), called on
+// a thread-pool thread when the fence of a pair refused as busy came after
+// all.
+void busy_fence_watch_sink(std::uint64_t elapsed_us, std::uint64_t a, std::uint64_t b,
+                           std::uint64_t c) noexcept {
+    try {
+        xrfg::bridge_flight_logger().timed_event(
+            xrfg::BridgeFlightOperation::synthesis_busy, 3, elapsed_us, a, b, c);
+    } catch (...) {
+    }
+}
+
 struct SessionState {
     explicit SessionState(std::shared_ptr<Dispatch> next_dispatch)
         : dispatch(std::move(next_dispatch)), manual_control(current_layer_directory()) {}
@@ -1785,6 +1798,12 @@ struct SessionState {
     // GeneratedFrameEndInfo::leader_ready is ever filled and that case is
     // 0.7.2's.
     bool leader_lead_fixed_enabled{};
+    // DCS Control (0145): synthesis_busy result=3, with logging only; a
+    // watch whose fence changed or never came is re-armed (REVIEW_R7 #7).
+    xrfg::BusyFenceWatch busy_fence_watch{&busy_fence_watch_sink};
+    // DCS Control (0145): the one high-resolution timer `[ofxr]
+    // busy_wait_us`'s waits sleep on, made at its first use (REVIEW_R7 #6).
+    xrfg::PairBusyWaitTimer busy_wait_timer;
     // DCS Control (0138): `[ofxr] steady_2x_deadline` (on unless 0), read at
     // the session's creation; see steady_two_deadline_due_locked.
     bool steady_two_deadline_enabled{};
@@ -16368,7 +16387,14 @@ void fetch_output_fence(
     bool foveated_two_layers = false,
     // DCS Control (0092): this swapchain's layer is a focus layer with
     // premultiplied colour (SOURCE_ALPHA without UNPREMULTIPLIED).
-    bool foveated_premultiplied = false) noexcept {
+    bool foveated_premultiplied = false,
+    // DCS Control (0145): an earlier swapchain of the same frame has paired
+    // (prepare_projection_frame); a pair refused as busy here may then wait
+    // for its fence, `[ofxr] busy_wait_us`.
+    bool earlier_swapchain_paired = false,
+    // DCS Control (0145): the frame's one bound for those waits, shared by
+    // all its swapchains (prepare_projection_frame); null: no wait.
+    xrfg::PairBusyFrameBudget* busy_frame_budget = nullptr) noexcept {
     PreparedGeneration output{};
     try {
         const auto state = find_swapchain(application_swapchain);
@@ -16531,6 +16557,62 @@ void fetch_output_fence(
             frame_cockpit_mask != nullptr
                 ? *frame_cockpit_mask
                 : acquire_cockpit_mask(*state->session, display_time);
+        // DCS Control (0145): `[ofxr] busy_wait_us`. When an earlier
+        // swapchain of this frame has paired, a pair this swapchain's
+        // synthesizer would refuse as busy (its previous pair still on the
+        // GPU, queued behind the earlier swapchain's) waits for that one
+        // fence, up to the bound, instead of failing the whole frame into a
+        // pass-through and a continuity reset. Off (0) and for the frame's
+        // first swapchain nothing is asked here: submit_pair's checks answer
+        // as before. The wait holds no lock; the checks are asked under the
+        // GPU lock, as submit_pair is. The bound is the frame's
+        // (busy_frame_budget, REVIEW_R7 #1): every swapchain of the frame
+        // waits up to the same deadline, so the application's thread is held
+        // at most the bound in total.
+        const std::optional<std::uint32_t> busy_extra = extra_synthetic
+            ? std::optional<std::uint32_t>(extra_synthetic->destination_index)
+            : std::nullopt;
+        const std::uint32_t busy_budget_us =
+            request_pair && earlier_swapchain_paired && busy_frame_budget != nullptr
+            ? busy_frame_budget->budget_us()
+            : 0U;
+        const std::uint64_t busy_flags =
+            (state->session->foveated_layers && foveated_focus ? 1U : 0U) |
+            (earlier_swapchain_paired ? 2U : 0U) |
+            (request_extra ? 4U : 0U);
+        xrfg::PairBusy busy_first{};
+        std::chrono::nanoseconds busy_waited{};
+        if (busy_budget_us != 0) {
+            const auto wait_started = std::chrono::steady_clock::now();
+            Microsoft::WRL::ComPtr<ID3D12Fence> busy_fence;
+            for (;;) {
+                xrfg::PairBusy busy{};
+                {
+                    std::scoped_lock gpu_lock(state->session->gpu_mutex);
+                    busy = generation->synthesizer->pair_busy(
+                        synthetic_destination_index, current_destination_index, busy_extra);
+                }
+                if (busy.check == xrfg::PairBusyCheck::none) {
+                    break;
+                }
+                if (busy_first.check == xrfg::PairBusyCheck::none) {
+                    busy_first = busy;
+                }
+                const auto left = busy_frame_budget->remaining(std::chrono::steady_clock::now());
+                if (left <= std::chrono::nanoseconds::zero() ||
+                    (busy_fence == nullptr &&
+                     FAILED(generation->synthesizer->completion_fence(
+                         busy_fence.ReleaseAndGetAddressOf()))) ||
+                    !xrfg::wait_fence_bounded(
+                         busy_fence.Get(), busy.fence_value, left,
+                         state->session->busy_wait_timer)
+                         .reached) {
+                    break;
+                }
+            }
+            busy_waited = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - wait_started);
+        }
         xrfg::D3D12FrameSynthesisTicket ticket{};
         const auto debug_marker = request_pair && xrfg::bridge_flight_logger().enabled() &&
                 state->session->fps_overlay
@@ -16800,6 +16882,43 @@ void fetch_output_fence(
             }
         }
 
+        // DCS Control (0145): synthesis_busy (bridge_flight_logger.hpp).
+        if (request_pair &&
+            (busy_first.check != xrfg::PairBusyCheck::none ||
+             classify_synthesis_failure(submit_result) ==
+                 GenerationPrepareReason::synthesis_busy)) {
+            const auto waited_us = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(busy_waited).count());
+            xrfg::PairBusy refused = busy_first;
+            if (FAILED(submit_result)) {
+                std::scoped_lock gpu_lock(state->session->gpu_mutex);
+                const xrfg::PairBusy now = generation->synthesizer->pair_busy(
+                    synthetic_destination_index, current_destination_index, busy_extra);
+                if (now.check != xrfg::PairBusyCheck::none) {
+                    refused = now;
+                }
+            }
+            const std::uint64_t record_b = static_cast<std::uint64_t>(refused.check) |
+                (busy_flags << 8) |
+                (static_cast<std::uint64_t>(busy_budget_us) << 32);
+            xrfg::bridge_flight_logger().timed_event(
+                xrfg::BridgeFlightOperation::synthesis_busy,
+                SUCCEEDED(submit_result) ? 2 : 1,
+                waited_us,
+                handle_value(application_swapchain),
+                record_b,
+                refused.distance());
+            if (FAILED(submit_result) && refused.check != xrfg::PairBusyCheck::none &&
+                xrfg::bridge_flight_logger().enabled()) {
+                Microsoft::WRL::ComPtr<ID3D12Fence> refused_fence;
+                if (SUCCEEDED(generation->synthesizer->completion_fence(
+                        refused_fence.GetAddressOf()))) {
+                    state->session->busy_fence_watch.watch(
+                        refused_fence.Get(), refused.fence_value,
+                        handle_value(application_swapchain), record_b, refused.distance());
+                }
+            }
+        }
         if (FAILED(submit_result)) {
             output.reason = classify_synthesis_failure(submit_result);
             if (request_pair) {
@@ -17228,6 +17347,12 @@ void note_foveated_mode(
             }
             mappings = std::span<const ProjectionResourceMapping>(focus_first.data(), focus_first.size());
         }
+        bool earlier_swapchain_paired = false; // DCS Control (0145)
+        // DCS Control (0145): `[ofxr] busy_wait_us` read once per frame; the
+        // frame's one bound for every swapchain's wait (REVIEW_R7 #1).
+        xrfg::PairBusyFrameBudget busy_frame_budget(request_pair
+            ? xrfg::pair_busy_wait_budget_us(xrfg::embedded::live_busy_wait_us())
+            : 0U);
         for (const ProjectionResourceMapping& mapping : mappings) {
             const auto reprojection_views =
                 build_reprojection_views(snapshot, mapping);
@@ -17250,7 +17375,11 @@ void note_foveated_mode(
                 periphery_layer, // Foveated layers
                 frame_cockpit_mask_shared ? &frame_cockpit_mask : nullptr,
                 foveated_two_layers, // round 4
-                foveated_premultiplied_layer(snapshot, mapping, periphery_layer)); // 0092
+                foveated_premultiplied_layer(snapshot, mapping, periphery_layer), // 0092
+                earlier_swapchain_paired, // DCS Control (0145)
+                &busy_frame_budget);
+            earlier_swapchain_paired = earlier_swapchain_paired ||
+                (request_pair && generation.kind == PreparedGenerationKind::pair);
             all_expected_kind =
                 all_expected_kind && generation.kind == expected_kind;
             all_anchor_current =

@@ -161,6 +161,7 @@ constexpr std::size_t diag_vram_index() noexcept {
 constexpr std::size_t kDiagVramIndex = diag_vram_index();
 static_assert(kDiagVramIndex < implicit_layer::kOfxrStartOnlyKeys.size(), "diag_vram is in kOfxrStartOnlyKeys");
 std::atomic<int> g_live_diag_vram{-1};
+std::atomic<int> g_live_busy_wait_us{-1}; // DCS Control (0145)
 // DCS Control (0099): foveated_single_layer, the last of kOfxrStartOnlyKeys.
 constexpr std::size_t kFoveatedSingleLayerIndex = implicit_layer::kOfxrStartOnlyKeys.size() - 1;
 static_assert(implicit_layer::kOfxrStartOnlyKeys[kFoveatedSingleLayerIndex][0] == L'f' &&
@@ -171,6 +172,7 @@ std::atomic<int> g_live_foveated_single_layer{-1};
 }
 
 int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_acquire); }
+int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
 int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
 
 struct LiveIniWatcher::Impl {
@@ -221,6 +223,19 @@ struct LiveIniWatcher::Impl {
             if (diag_vram_before >= 0 && diag_vram_before != diag_vram) {
                 bridge_flight_logger().event(BridgeFlightOperation::live_settings, 3,
                     static_cast<std::uint64_t>(diag_vram), static_cast<std::uint64_t>(diag_vram_before), 0);
+            }
+            // DCS Control (0145): busy_wait_us, read as GetPrivateProfileIntW
+            // reads it (a missing key: 0). live_settings result=145: a= the
+            // new value, b= the old; none for the first read.
+            {
+                const int busy_wait = static_cast<int>(
+                    GetPrivateProfileIntW(L"ofxr", L"busy_wait_us", 0, ini.c_str()));
+                const int busy_wait_before =
+                    g_live_busy_wait_us.exchange(busy_wait, std::memory_order_acq_rel);
+                if (busy_wait_before >= 0 && busy_wait_before != busy_wait) {
+                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 145,
+                        static_cast<std::uint64_t>(busy_wait), static_cast<std::uint64_t>(busy_wait_before), 0);
+                }
             }
             // DCS Control (0099): foveated_single_layer, 1 unless it reads 0
             // (a missing key: on). live_settings result=4: a= the new value,

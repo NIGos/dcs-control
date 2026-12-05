@@ -1,0 +1,290 @@
+// DCS Control (0145): the busy checks of a pair (xrfg::classify_pair_busy, in
+// submit_pair's order), the bound of `[ofxr] busy_wait_us`, and the bounded
+// fence wait on a WARP device's fence signalled from the CPU. REVIEW_R7: the
+// bound is one per frame (four refused swapchains wait the budget in total),
+// the waits use one timer per session and never spin, and a stale fence
+// watch is re-armed.
+
+#include "xrfg/pair_busy.hpp"
+
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool condition, const char* what) {
+    if (!condition) {
+        std::fprintf(stderr, "FAILED: %s\n", what);
+        ++g_failures;
+    }
+}
+
+using xrfg::PairBusyCheck;
+
+void classify_sequences() {
+    const std::array<std::uint64_t, 3> slots_free{5, 9, 0};
+    const std::array<std::uint64_t, 3> slots_busy{11, 12, 13};
+    const std::array<std::uint64_t, 3> slots_one_done{11, 10, 13};
+    // Nothing pending: none.
+    {
+        const auto busy = xrfg::classify_pair_busy(10, 9, 10, std::nullopt, slots_free);
+        check(busy.check == PairBusyCheck::none, "all complete reads none");
+        check(busy.distance() == 0, "none has no distance");
+    }
+    // Never used (0) is ready.
+    check(xrfg::classify_pair_busy(0, 0, 0, std::uint64_t{0}, slots_free).check == PairBusyCheck::none,
+        "values of 0 are ready");
+    // The current destination is asked first, even with the others pending.
+    {
+        const auto busy = xrfg::classify_pair_busy(10, 12, 14, std::uint64_t{15}, slots_busy);
+        check(busy.check == PairBusyCheck::current_destination, "current destination first");
+        check(busy.fence_value == 12 && busy.distance() == 2, "current destination's value and distance");
+    }
+    // Then the synthetic destination: the 3X case of the second swapchain
+    // (its previous pair, queued behind the first swapchain's, still owes
+    // the slot both of 3X's synthetics use).
+    {
+        const auto busy = xrfg::classify_pair_busy(10, 10, 11, std::uint64_t{11}, slots_free);
+        check(busy.check == PairBusyCheck::synthetic_destination, "synthetic destination second");
+        check(busy.fence_value == 11 && busy.distance() == 1, "synthetic destination's value");
+    }
+    // Then 3X's second synthetic, only when asked for.
+    {
+        const auto busy = xrfg::classify_pair_busy(10, 10, 9, std::uint64_t{13}, slots_free);
+        check(busy.check == PairBusyCheck::extra_synthetic_destination, "extra synthetic third");
+        check(busy.fence_value == 13, "extra synthetic's value");
+        check(xrfg::classify_pair_busy(10, 10, 9, std::nullopt, slots_free).check == PairBusyCheck::none,
+            "no extra synthetic asked: none");
+    }
+    // Then the work slots: busy only when every one is, and the value is
+    // the one that completes first.
+    {
+        const auto busy = xrfg::classify_pair_busy(10, 10, 10, std::nullopt, slots_busy);
+        check(busy.check == PairBusyCheck::work_slot, "every work slot in flight");
+        check(busy.fence_value == 11 && busy.distance() == 1, "the soonest work slot");
+        check(xrfg::classify_pair_busy(10, 10, 10, std::nullopt, slots_one_done).check ==
+                  PairBusyCheck::none,
+            "one work slot complete: none");
+        check(xrfg::classify_pair_busy(10, 10, 10, std::nullopt, {}).check == PairBusyCheck::none,
+            "no work slots known: none");
+    }
+    // A removed device's fence: none (the submission fails on its own).
+    check(xrfg::classify_pair_busy(UINT64_MAX, 12, 14, std::nullopt, slots_busy).check ==
+              PairBusyCheck::none,
+        "device removed reads none");
+    // The sequence of one late frame at 90 Hz: refused while the GPU owes
+    // the value, ready once it has passed it.
+    for (std::uint64_t completed = 20; completed <= 23; ++completed) {
+        const auto busy = xrfg::classify_pair_busy(completed, 19, 22, std::uint64_t{22}, slots_free);
+        check((busy.check == PairBusyCheck::synthetic_destination) == (completed < 22),
+            "refused exactly until the fence passes the value");
+    }
+}
+
+void budget_bounds() {
+    check(xrfg::pair_busy_wait_budget_us(0) == 0, "0 is off");
+    check(xrfg::pair_busy_wait_budget_us(-5) == 0, "negative is off");
+    check(xrfg::pair_busy_wait_budget_us(1500) == 1500, "1500 kept");
+    check(xrfg::pair_busy_wait_budget_us(2000) == 2000, "2000 kept");
+    check(xrfg::pair_busy_wait_budget_us(50000) == 2000, "above 2000 is 2000");
+}
+
+// REVIEW_R7 #1: the frame's one deadline, on made-up times.
+void frame_budget() {
+    using namespace std::chrono;
+    const steady_clock::time_point t0{};
+    {
+        xrfg::PairBusyFrameBudget off(0);
+        check(off.remaining(t0) == nanoseconds::zero() && !off.started(), "budget 0: no wait, no deadline");
+    }
+    xrfg::PairBusyFrameBudget budget(2000);
+    check(budget.budget_us() == 2000 && !budget.started(), "a frame's budget starts unstarted");
+    check(budget.remaining(t0 + microseconds(300)) == microseconds(2000) && budget.started(),
+        "the first wait of the frame gets the whole budget and fixes the deadline");
+    check(budget.remaining(t0 + microseconds(1300)) == microseconds(1000),
+        "a later swapchain's wait ends by the same deadline");
+    check(budget.remaining(t0 + microseconds(2300)) == nanoseconds::zero(),
+        "at the deadline nothing is left");
+    check(budget.remaining(t0 + microseconds(9000)) == nanoseconds::zero(),
+        "after the deadline nothing is left");
+}
+
+// REVIEW_R7 #7: when a pending watch is given up for a new one.
+void watch_rearm_rule() {
+    using namespace std::chrono;
+    check(!xrfg::busy_fence_watch_rearm(true, milliseconds(10)), "same fence, fresh: kept");
+    check(xrfg::busy_fence_watch_rearm(false, milliseconds(10)), "another fence: re-armed");
+    check(xrfg::busy_fence_watch_rearm(true, seconds(1)), "same fence, a second old: re-armed");
+    check(xrfg::busy_fence_watch_rearm(true, milliseconds(60), milliseconds(50)), "stale bound is the caller's");
+}
+
+std::atomic<int> g_sink_calls{0};
+std::atomic<std::uint64_t> g_sink_b{0};
+void test_sink(std::uint64_t, std::uint64_t, std::uint64_t b, std::uint64_t) noexcept {
+    g_sink_b = b;
+    ++g_sink_calls;
+}
+
+int fence_waits() {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<ID3D12Device> device;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()))) ||
+        FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(adapter.GetAddressOf()))) ||
+        FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0,
+            IID_PPV_ARGS(device.GetAddressOf())))) {
+        std::fprintf(stderr, "FAILED: no WARP D3D12 device\n");
+        return 1;
+    }
+    ComPtr<ID3D12Fence> fence;
+    if (FAILED(device->CreateFence(5, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf())))) {
+        std::fprintf(stderr, "FAILED: CreateFence\n");
+        return 1;
+    }
+    using namespace std::chrono;
+    xrfg::PairBusyWaitTimer timers;
+    // Reached already: no wait at all.
+    {
+        const auto result = xrfg::wait_fence_bounded(fence.Get(), 5, microseconds(2000), timers);
+        check(result.reached && result.waited == nanoseconds::zero(), "a reached value returns at once");
+    }
+    // Never reached: the bound is kept. Its lower side exactly; its upper
+    // side with slack for a loaded test machine (a 100 us step overshoots by
+    // the scheduler's latency at most once).
+    {
+        const auto result = xrfg::wait_fence_bounded(fence.Get(), 6, microseconds(2000), timers);
+        check(!result.reached, "an unreached value is given up");
+        check(result.waited >= microseconds(2000), "the bound is waited out");
+        check(result.waited < milliseconds(25), "the bound is not overrun");
+    }
+    // A zero bound never waits.
+    {
+        const auto result = xrfg::wait_fence_bounded(fence.Get(), 6, nanoseconds::zero(), timers);
+        check(!result.reached && result.waited < milliseconds(5), "a zero bound does not wait");
+    }
+    // Reached within the bound: the wait ends soon after the signal, well
+    // before the bound (a generous one here, so a slow machine still tells
+    // the two apart).
+    {
+        std::thread signaller([&] {
+            std::this_thread::sleep_for(milliseconds(1));
+            static_cast<void>(fence->Signal(7));
+        });
+        const auto result = xrfg::wait_fence_bounded(fence.Get(), 7, milliseconds(500), timers);
+        signaller.join();
+        check(result.reached, "a value signalled within the bound is reached");
+        check(result.waited >= microseconds(500) && result.waited < milliseconds(400),
+            "the wait ends with the signal, not the bound");
+    }
+    // A null fence is not waited for.
+    check(!xrfg::wait_fence_bounded(nullptr, 1, microseconds(2000), timers).reached, "no fence: not reached");
+
+    // REVIEW_R7 #6: one timer for every wait of the session, made once; a
+    // timer another thread holds means no wait at all (never a spin).
+    check(timers.made(), "the session's timer was made at the first wait");
+    {
+        const HANDLE held = timers.acquire();
+        check(held != nullptr, "the timer can be taken");
+        const auto result = xrfg::wait_fence_bounded(fence.Get(), 100, microseconds(2000), timers);
+        check(!result.reached && result.waited == nanoseconds::zero(),
+            "the timer in use: no wait, no spin");
+        check(timers.acquire() == nullptr, "a held timer is not given twice");
+        timers.release();
+        check(timers.acquire() == held, "released, the same timer is given again");
+        timers.release();
+    }
+
+    // REVIEW_R7 #1: four swapchains of one frame each refused on a fence
+    // that never comes, as prepare_frame_generation asks: all of them
+    // together wait the frame's budget, not the budget each.
+    {
+        constexpr std::uint32_t kBudgetUs = 2000;
+        xrfg::PairBusyFrameBudget frame(kBudgetUs);
+        const auto frame_started = steady_clock::now();
+        nanoseconds waited_each[4]{};
+        for (int swapchain = 0; swapchain < 4; ++swapchain) {
+            const auto left = frame.remaining(steady_clock::now());
+            if (left <= nanoseconds::zero()) {
+                continue; // prepare_frame_generation gives the pair up at once
+            }
+            waited_each[swapchain] =
+                xrfg::wait_fence_bounded(fence.Get(), 1000, left, timers).waited;
+        }
+        const auto total = steady_clock::now() - frame_started;
+        check(waited_each[0] >= microseconds(kBudgetUs), "the first refused swapchain waits the budget");
+        check(waited_each[1] + waited_each[2] + waited_each[3] < microseconds(500),
+            "the frame's later refused swapchains find the deadline passed");
+        // the old bound per swapchain held the thread 4 x 2 ms; the slack is
+        // one timer step overshoot on a loaded machine
+        check(total < microseconds(kBudgetUs) + milliseconds(2),
+            "four refused swapchains in one frame wait the budget in total");
+        std::printf("  4 refused swapchains: %.3f ms in total (budget %.3f ms)\n",
+            duration<double, std::milli>(total).count(), kBudgetUs / 1000.0);
+    }
+
+    // REVIEW_R7 #7: a watch on a fence that never comes is re-armed for a
+    // new refusal on another fence or once stale, and the new one fires.
+    {
+        ComPtr<ID3D12Fence> never;
+        ComPtr<ID3D12Fence> later;
+        if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(never.GetAddressOf()))) ||
+            FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(later.GetAddressOf())))) {
+            std::fprintf(stderr, "FAILED: CreateFence\n");
+            return 1;
+        }
+        {
+            xrfg::BusyFenceWatch watch(&test_sink, milliseconds(50));
+            g_sink_calls = 0;
+            watch.watch(never.Get(), 10, 1, 11, 1);
+            check(watch.armed(), "a refusal is watched");
+            watch.watch(never.Get(), 11, 1, 12, 1);
+            check(watch.armed() && watch.rearmed() == 0, "same fence, fresh: the pending watch is kept");
+            watch.watch(later.Get(), 5, 2, 22, 1);
+            check(watch.armed() && watch.rearmed() == 1, "another fence: the stale watch is re-armed");
+            static_cast<void>(later->Signal(5));
+            for (int i = 0; i < 200 && g_sink_calls.load() == 0; ++i) {
+                std::this_thread::sleep_for(milliseconds(5));
+            }
+            check(g_sink_calls.load() == 1 && g_sink_b.load() == 22 && !watch.armed(),
+                "the re-armed watch fires for the new fence (result=3 measured again)");
+            watch.watch(never.Get(), 20, 3, 33, 1);
+            std::this_thread::sleep_for(milliseconds(80));
+            watch.watch(never.Get(), 21, 3, 34, 1);
+            check(watch.armed() && watch.rearmed() == 2, "same fence, older than the stale bound: re-armed");
+            static_cast<void>(never->Signal(21));
+            for (int i = 0; i < 200 && g_sink_calls.load() < 2; ++i) {
+                std::this_thread::sleep_for(milliseconds(5));
+            }
+            check(g_sink_calls.load() == 2 && g_sink_b.load() == 34, "the re-armed watch on the same fence fires");
+            check(watch.abandoned() == 2, "the two events whose fence had not come yet when re-armed are left open, counted");
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+int main() {
+    classify_sequences();
+    budget_bounds();
+    frame_budget();
+    watch_rearm_rule();
+    if (fence_waits() != 0) {
+        return 1;
+    }
+    if (g_failures != 0) {
+        std::fprintf(stderr, "%d check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("pair busy tests passed\n");
+    return 0;
+}

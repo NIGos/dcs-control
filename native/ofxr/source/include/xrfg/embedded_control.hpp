@@ -78,6 +78,13 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // memory reading on or off (an atomic read: no file IO on a frame thread).
 [[nodiscard]] int live_diag_vram() noexcept;
 
+// DCS Control (0145): `[ofxr] busy_wait_us` as the live watcher last read it
+// (0, off, when the key is missing; clamped to 0-2000 by its reader,
+// xrfg::pair_busy_wait_budget_us); -1 before any read. The bound, per frame
+// (xrfg::PairBusyFrameBudget), of the waits for pairs refused as busy after
+// an earlier swapchain of the frame paired.
+[[nodiscard]] int live_busy_wait_us() noexcept;
+
 // DCS Control (0099): `[ofxr] foveated_single_layer` as the live watcher last
 // read it (1 also when the key is missing, 0 when it is 0); -1 before any
 // read. Each session's presenter follows it from its next fresh submission.

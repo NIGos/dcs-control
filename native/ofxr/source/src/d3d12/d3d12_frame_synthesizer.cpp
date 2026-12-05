@@ -9154,6 +9154,36 @@ struct D3D12FrameSynthesizer::Impl {
         return status;
     }
 
+    // DCS Control (0145): see D3D12FrameSynthesizer::pair_busy. The same
+    // fence values submit_pair's checks read (destination_available,
+    // acquire_work_slot), asked in the same order, nothing harvested.
+    [[nodiscard]] PairBusy pair_busy(
+        std::uint32_t synthetic_destination_index,
+        std::uint32_t current_destination_index,
+        std::optional<std::uint32_t> extra_destination_index) noexcept {
+        if (!synthesis_enabled || fence == nullptr ||
+            synthetic_destination_index >= synthetic_destinations.size() ||
+            current_destination_index >= current_destinations.size() ||
+            (extra_destination_index &&
+             *extra_destination_index >= synthetic_destinations.size())) {
+            return {};
+        }
+        static_cast<void>(flush_pending_copy());
+        std::array<std::uint64_t, kWorkSlotCount> slot_values{};
+        for (std::size_t index = 0; index < work_slots.size(); ++index) {
+            slot_values[index] = work_slots[index].fence_value;
+        }
+        return classify_pair_busy(
+            fence->GetCompletedValue(),
+            current_destinations[current_destination_index].fence_value,
+            synthetic_destinations[synthetic_destination_index].fence_value,
+            extra_destination_index
+                ? std::optional<std::uint64_t>(
+                      synthetic_destinations[*extra_destination_index].fence_value)
+                : std::nullopt,
+            std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
+    }
+
     [[nodiscard]] HRESULT acquire_work_slot(std::uint32_t* output_index) noexcept {
         if (output_index == nullptr) {
             return E_POINTER;
@@ -12433,6 +12463,23 @@ HRESULT D3D12FrameSynthesizer::completion_fence(
         return S_OK;
     } catch (...) {
         return E_FAIL;
+    }
+}
+
+PairBusy D3D12FrameSynthesizer::pair_busy(
+    std::uint32_t synthetic_destination_index,
+    std::uint32_t current_destination_index,
+    std::optional<std::uint32_t> extra_synthetic_destination_index) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ == nullptr
+            ? PairBusy{}
+            : impl_->pair_busy(
+                  synthetic_destination_index,
+                  current_destination_index,
+                  extra_synthetic_destination_index);
+    } catch (...) {
+        return {};
     }
 }
 

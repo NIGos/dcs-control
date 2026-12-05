@@ -4,6 +4,7 @@
 #include "xrfg/d3d12_history.hpp"
 #include "xrfg/dlss_motion_vectors.hpp"
 #include "xrfg/fps_overlay_model.hpp"
+#include "xrfg/pair_busy.hpp" // DCS Control (0145)
 #include "xrfg/pose.hpp"
 
 #include <d3d12.h>
@@ -1067,6 +1068,16 @@ public:
     // safe from any thread, so the presenter can poll it while the
     // application thread is inside a submission.
     [[nodiscard]] HRESULT completion_fence(ID3D12Fence** fence) const noexcept;
+
+    // DCS Control (0145): which of submit_pair's checks would refuse a pair
+    // with these destinations now (PairBusyCheck::none: none would), with
+    // the fence value it waits for. Nonblocking; flushes a held-back current
+    // copy first, as submit_pair does. Callers hold the session's GPU lock.
+    // With `extra_synthetic_destination_index`, 3X's second synthetic.
+    [[nodiscard]] PairBusy pair_busy(
+        std::uint32_t synthetic_destination_index,
+        std::uint32_t current_destination_index,
+        std::optional<std::uint32_t> extra_synthetic_destination_index) noexcept;
 
     [[nodiscard]] bool initialized() const noexcept;
 

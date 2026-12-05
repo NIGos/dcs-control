@@ -2047,6 +2047,17 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 WIN32_LEAN_AND_MEAN)
         endif()
         add_test(NAME xrfg_d3d12_history_tests COMMAND xrfg_d3d12_history_tests)
+        # DCS Control (0145): a pair's busy checks in submit_pair's order, the
+        # bound of [ofxr] busy_wait_us and the bounded fence wait (WARP).
+        add_executable(xrfg_pair_busy_tests tests/pair_busy_tests.cpp)
+        target_include_directories(xrfg_pair_busy_tests PRIVATE include)
+        target_link_libraries(xrfg_pair_busy_tests PRIVATE d3d12 dxgi)
+        target_compile_features(xrfg_pair_busy_tests PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(xrfg_pair_busy_tests PRIVATE /W4 /permissive- /EHsc)
+            target_compile_definitions(xrfg_pair_busy_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        endif()
+        add_test(NAME xrfg_pair_busy_tests COMMAND xrfg_pair_busy_tests)
         # DCS Control (0099): the foveated single layer's composition on WARP
         # (both eyes against a CPU reference of the runtime's blend), and its
         # GPU time at a Pimax flight's sizes on hardware (label bench).

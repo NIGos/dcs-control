@@ -926,6 +926,30 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=6 (0099), every 900 compositions: a= how many so far, b= the
     //     mean GPU time of the last ones in microseconds, c= the largest.
     foveated_mode,
+    // DCS Control (0145): a pair synthesis refused as busy (ERROR_BUSY from
+    // submit_pair's nonblocking checks; generation_prepare result=19 follows
+    // for the frame), and `[ofxr] busy_wait_us`, the bounded wait on that
+    // one fence. a= the application's swapchain; b= the check in bits 0-7
+    // (xrfg::PairBusyCheck: 1 the current destination, 2 the synthetic
+    // destination, 3 3X's second synthetic destination, 4 every work slot;
+    // 0 none any more when asked again), flags in bits 8-15 (1 a focus
+    // layer's swapchain under foveated_layers, 2 an earlier swapchain of the
+    // same frame had paired, 4 the pair asked for 3X's second synthetic), the
+    // frame's wait bound in us in bits 32-47 (one bound for all the frame's
+    // swapchains); c= the fence distance (submissions
+    // the GPU was short of the value that check waits for) when first seen.
+    //   result=1, refused: the pair is given up (dur_us= how long the bounded
+    //     wait ran before it was, 0 without one).
+    //   result=2, the bounded wait kept it: the fence came within the bound
+    //     and the pair went on as usual (dur_us= the wait, the time the
+    //     application's thread was held for it).
+    //   result=3, diagnostic, with logging only: when the fence of a refused
+    //     check came after all (dur_us= microseconds from the refusal,
+    //     measured on a thread-pool wait: nothing waits for it), i.e. the
+    //     wait a bound that large would have needed. One at a time per
+    //     session; a pending one is given up for a new refusal when its fence
+    //     changed or it is a second old; none when the fence never comes.
+    synthesis_busy,
 };
 
 struct BridgeFlightToken {
