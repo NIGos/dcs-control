@@ -481,7 +481,7 @@ The **Image quality** card holds how generated frames look:
 ![Perception page](screenshots/perception.png)
 
 How deep and steady the world looks: **Eye distance**, then **Pupil shift**, **Depth boost** and **Far depth**
-(experimental, all off by default), then **Status in DCS** (read from the last flight) and **Check in flight** (each feature's key, to compare off and on).
+(all off by default; the first two experimental), then **Status in DCS** (read from the last flight) and **Check in flight** (each feature's key, to compare off and on).
 Pupil shift needs eye tracking and Depth boost needs eye-tracked Quad Views, so both are off on the Quest 3 VD route;
 Far depth needs the bundled Quad Views.
 Periphery stability is on the [Quad Views](#periphery-stability) page.
@@ -510,7 +510,7 @@ More depth for the world outside, following where you look. The world is rendere
 
 Details: [PERCEPTION.md](PERCEPTION.md#depth-boost).
 
-#### Far depth (experimental)
+#### Far depth
 
 On the **Perception** page. It adds depth to distant scenery (about 50 m to 2 km): aircraft, ships and terrain stand out more, and the cockpit is not touched. It needs the bundled Quad Views, but no eye tracking; the engine module measures the depth DCS draws (with Engine Optimizations off it is installed for this alone, in its Perception-only mode). **Strength**: Subtle, Default or Strong; the strength and the in-flight key (Alt+Shift+F8) can be changed while DCS runs, turning it on or off waits for the next launch. The OSD shows "Far depth: ON", or "waiting for engine" until the depth arrives. It doesn't work with MSAA: DCS's depth is then multisampled, and the OSD shows "Far depth: off with MSAA". In DCS, set Anti-aliasing to DLAA, DLSS or off; Checks warns when options.lua has MSAA. MSAA also stops the color modes, Eye-focus blur and G vision, and Depth boost then lights the world outside from your real eye position.
 
