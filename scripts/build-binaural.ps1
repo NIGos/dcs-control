@@ -10,9 +10,11 @@
 # run without SKIPPED that passes verifies A12. If none does, the line "A12 NOT VERIFIED" is printed (build-release.ps1
 # looks for it: a signed release fails, an unsigned build warns) and the test cache is not saved, so the next build tests
 # again. BINAURAL_RT_STRICT=1 still holds the spec's limits whatever the load (the test then fails instead of skipping).
-# REVIEW_R4 #5: a run of A12 without SKIPPED stamps the hash of native/binaural (a12-verified.stamp in the build folder).
-# When A12 is SKIPPED again with the same sources (a build with DCS open, say), it counts as verified and nothing re-runs:
-# the code A12 measures has not changed since it passed. DCSC_FORCE_TESTS=1 ignores the stamp. BINAURAL_RT_RETRIES=0
+# REVIEW_R4 #5: a run of A12 without SKIPPED stamps the hash of native/binaural and of the toolchain that built it (the
+# compiler, its version and the build flags from the CMake cache: REVIEW_R5 #13), in a12-verified.stamp in the build
+# folder. When A12 is SKIPPED again with the same sources and toolchain (a build with DCS open, say), it counts as
+# verified and nothing re-runs: the binary A12 measures has not changed since it passed. A new compiler (an MSVC update,
+# a seeded toolchain) measures again. DCSC_FORCE_TESTS=1 ignores the stamp. BINAURAL_RT_RETRIES=0
 # turns the re-runs off (a development build): A12 is then verified only by the stamp or a quiet ctest run.
 param([string]$DumpDir)
 $ErrorActionPreference = 'Stop'
@@ -29,8 +31,20 @@ if ($LASTEXITCODE -ne 0) { throw 'BinauralCore build failed.' }
 $testSources = @((Join-Path $workspaceRoot 'native/binaural'))  # its data and the C# fixture included
 $testFingerprint = Get-NativeTestFingerprint $build $testSources
 $skipMark = 'SKIPPED (PC busy'
-# The binaural sources' hash (every file under native/binaural, by path and content) and the stamp of the last A12 run
-# that passed without SKIPPED on them.
+# The binaural sources' hash (every file under native/binaural, by path and content) with the toolchain's identity, and
+# the stamp of the last A12 run that passed without SKIPPED on them.
+function Get-BinauralToolchain {
+    $cache = Join-Path $build 'CMakeCache.txt'
+    $lines = @(if (Test-Path -LiteralPath $cache) {
+        Get-Content -LiteralPath $cache | Where-Object { $_ -match '^(CMAKE_CXX_COMPILER|CMAKE_CXX_FLAGS|CMAKE_CXX_FLAGS_RELEASE|CMAKE_BUILD_TYPE|CMAKE_LINKER|CMAKE_EXE_LINKER_FLAGS|CMAKE_GENERATOR)(:[A-Z]+)?=' }
+    })
+    $compiler = ($lines | Where-Object { $_ -match '^CMAKE_CXX_COMPILER(:[A-Z]+)?=' } | Select-Object -First 1) -replace '^[^=]*=', ''
+    # The compiler's own file version (an MSVC update in place keeps its path).
+    if ($compiler -and (Test-Path -LiteralPath $compiler)) { $lines += 'version ' + (Get-Item -LiteralPath $compiler).VersionInfo.FileVersion }
+    $lines += @(Get-ChildItem -LiteralPath (Join-Path $build 'CMakeFiles') -Filter 'CMakeCXXCompiler.cmake' -Recurse -File -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-Content -LiteralPath $_.FullName | Where-Object { $_ -match 'CMAKE_CXX_COMPILER_(ID|VERSION|ARCHITECTURE_ID) ' } })
+    return ($lines | Sort-Object) -join "`n"
+}
 function Get-BinauralSourcesHash {
     $sha = [Security.Cryptography.SHA256]::Create()
     $root = Join-Path $workspaceRoot 'native/binaural'
@@ -38,6 +52,7 @@ function Get-BinauralSourcesHash {
         $stream = [IO.File]::OpenRead($file.FullName)
         try { $file.FullName.Substring($root.Length) + ' ' + [Convert]::ToHexString($sha.ComputeHash($stream)) } finally { $stream.Dispose() }
     })
+    $lines += 'toolchain ' + (Get-BinauralToolchain)
     return [Convert]::ToHexString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))))
 }
 $a12Stamp = Join-Path $build 'a12-verified.stamp'
@@ -60,7 +75,7 @@ if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
     if ($verified) {
         Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii
     } elseif ($env:DCSC_FORCE_TESTS -ne '1' -and (Test-Path -LiteralPath $a12Stamp) -and (Get-Content -LiteralPath $a12Stamp -Raw).Trim() -eq $sourcesHash) {
-        Write-Host ("A12 real time: a scene was SKIPPED on a busy PC, but A12 already passed on these binaural sources ({0}, {1:yyyy-MM-dd HH:mm}): verified, no re-runs (DCSC_FORCE_TESTS=1 measures again)." -f $sourcesHash.Substring(0, 12), (Get-Item -LiteralPath $a12Stamp).LastWriteTime)
+        Write-Host ("A12 real time: a scene was SKIPPED on a busy PC, but A12 already passed on these binaural sources and toolchain ({0}, {1:yyyy-MM-dd HH:mm}): verified, no re-runs (DCSC_FORCE_TESTS=1 measures again)." -f $sourcesHash.Substring(0, 12), (Get-Item -LiteralPath $a12Stamp).LastWriteTime)
         $verified = $true
     } elseif ($attempts -eq 0) {
         Write-Host "A12 real time: a scene was SKIPPED on a busy PC; no re-runs (BINAURAL_RT_RETRIES=0)."
