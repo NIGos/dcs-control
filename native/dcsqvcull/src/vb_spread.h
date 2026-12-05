@@ -13,7 +13,8 @@
 // -0.35 ms; every copy verified equal; images the same (artifacts\geometry-2026-12-02\vbspread\results.txt).
 //
 // What this does, per draw, only inside the passes [D3D] BillboardVbSpreadPasses selects (bit 0 G-buffer passes =
-// GBufferPass, bit 1 cascade passes = CascadeShadowPassN; default 1, the cascades unmeasured): at a
+// GBufferPass, bit 1 cascade passes = CascadeShadowPassN, bit 2 the flat shadow pass = SimpleFlatShadowPass; default
+// 1, the cascades and the flat shadows off until measured where it matters): at a
 // DrawIndexedInstancedIndirect on DCS's immediate context whose IA state is exactly the billboard's (Identify below:
 // IB R32_UINT, offset 0, ByteWidth 72; VB slot 0 stride 72, offset 0, ByteWidth 720; triangle list), slot 0 is rebound
 // to our copy of that VB laid out with the configured stride (vertex k's 72 bytes at k x stride), and DCS's own binding
@@ -47,6 +48,16 @@
 // this arm encloses every other feature's per-pass arm), only the DrawIndexedInstancedIndirect entry, re-armed after
 // every draw and by four state setters DCS calls before each instancer draw (d3d11's "after flush" table toggles);
 // never over another hook of this payload (refused, counted).
+//
+// Flat shadows (bit 2 of BillboardVbSpreadPasses, off by default): the flat shadow pass
+// (SimplePassData:SimpleFlatShadowPass, picked by its label) draws the same 720-byte billboard VB (~26 draws per frame
+// on the F-4E ramp, 136 in the F-14B cockpit; artifacts\perf-ground-2026-12-03\GROUND.md G1); the same identification,
+// copy, verify and put-back as above, nothing else. Measured with the 2026-12-03 research payload (the same mechanism):
+// F-14B Afghanistan cockpit F1 flat pass 0.87 -> 0.61 ms (artifacts\perf-audit-2026-12-03\LIVE_CHECKS.md 5a), F-4E
+// Germany external 0.35 -> 0.39 ms (artifacts\fable-audit-2026-12-05\CLOSURES.md item 2): the default waits for a
+// Germany cockpit check. [D3D] BillboardVbSpreadTimePasses (measure only, dev ini): passes armed for timing and
+// counting while the spread stays off in them, so an A/B of one pass bit keeps that pass timed in its OFF blocks too.
+// The flat pass has its own counters and GPU ms in the line's " | flat ..." tail (only when the window selects it).
 //
 // Billboard packing ("Packed distant trees", [D3D] BillboardPack, bb_pack.h) rides on this hook, in the G-buffer passes
 // and only while the spread is on: at a matched draw bb_pack.h is asked first; a packed draw swaps VS, IB, VB and the
@@ -182,7 +193,31 @@ inline uint64_t SpanBytes(UINT vertices, UINT stride) { return vertices ? uint64
 
 // Timestamp pairs of one frame, by kind.
 // kPairPrep: bb_pack.h's batched argument conversion (mirror copies + one dispatch per G-buffer pass execution)
-enum PairKind : uint8_t { kPairGBuffer = 0, kPairCascade = 1, kPairDraw = 2, kPairPrep = 3, kPairKinds = 4 };
+// kPairFlat / kPairFlatDraw: the flat shadow pass and its billboard draws (bit 2)
+enum PairKind : uint8_t { kPairGBuffer = 0, kPairCascade = 1, kPairDraw = 2, kPairPrep = 3, kPairFlat = 4, kPairFlatDraw = 5,
+                          kPairKinds = 6 };
+// Pass bits of BillboardVbSpreadPasses / TimePasses: 1 G-buffer, 2 cascades, 4 the flat shadow pass.
+constexpr uint32_t kPassMask = 7u;
+inline bool IsFlatShadowLabel(const char* label) { return label && strstr(label, "SimpleFlatShadowPass") != nullptr; }
+// Which pair kind a top-level pass gets and the stride its billboard draws use there (pure; the tests' reference).
+// plodKind: periph_lod's kind of the pass; flat: its label names the flat shadow pass. A pass is selected by the spread
+// mask, or by the timing mask while a timing bit is set; the stride applies only where the spread mask selects it.
+struct PassSel {
+  int kind = -1;   // kPairGBuffer / kPairCascade / kPairFlat, -1 not selected
+  int stride = 0;  // the spread stride in this pass (0: counted / timed only)
+};
+inline PassSel SelectPass(bool gbuffer, bool cascade, bool flat, uint32_t passes, uint32_t timePasses, int timing, int stride) {
+  PassSel r;
+  passes &= kPassMask;
+  timePasses &= kPassMask;
+  const uint32_t sel = passes | (timing ? timePasses : 0u);
+  uint32_t bit = 0;
+  if (gbuffer && (sel & 1u)) r.kind = kPairGBuffer, bit = 1u;
+  else if (cascade && (sel & 2u)) r.kind = kPairCascade, bit = 2u;
+  else if (flat && (sel & 4u)) r.kind = kPairFlat, bit = 4u;
+  if (r.kind >= 0) r.stride = (passes & bit) && stride > 0 ? stride : 0;
+  return r;
+}
 struct FrameGpu {
   double ms[kPairKinds] = {};
   uint32_t n[kPairKinds] = {};
@@ -232,7 +267,27 @@ struct Window {
   uint64_t pkNoMatch = 0, pkPsRecycled = 0, pkPsFull = 0, pkPsLive = 0;  // draws of a VS no candidate reproduces, pass table
   double prepMs = 0;  // GPU ms of the conversions (sum over gpuFrames; timing bit 0)
   uint64_t prepN = 0;
+  // the flat shadow pass (bit 2): passes selected, billboard draws seen / spread / stock there,
+  // indirect draws there, GPU ms of the pass and of its billboard draws (sums over gpuFrames)
+  uint32_t timePasses = 0;
+  uint64_t flatPasses = 0, flatSeen = 0, flatSpread = 0, flatStock = 0, flatIndirect = 0;
+  double flatMs = 0, flatDrawMs = 0;
+  uint64_t flatN = 0, flatDrawN = 0;
 };
+// The flat shadow tail of the summary line (SummaryLine appends it when the window selects the flat pass).
+inline std::string FlatTail(const Window& w) {
+  auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+  auto per = [](double v, uint64_t n) { return n ? v / double(n) : 0.0; };
+  char b[400];
+  snprintf(b, sizeof(b),
+           " | flat time-passes=0x%x passes=%llu (%.2f/f) draws seen=%llu (%.1f/f) spread=%llu stock=%llu indirect=%llu "
+           "(%.1f/f) flat_ms=%.4f (%.2f passes/f) flat_billboard_ms=%.4f (%.1f draws/f)",
+           w.timePasses, u(w.flatPasses), per(double(w.flatPasses), w.frames), u(w.flatSeen),
+           per(double(w.flatSeen), w.frames), u(w.flatSpread), u(w.flatStock), u(w.flatIndirect),
+           per(double(w.flatIndirect), w.frames), per(w.flatMs, w.gpuFrames), per(double(w.flatN), w.gpuFrames),
+           per(w.flatDrawMs, w.gpuFrames), per(double(w.flatDrawN), w.gpuFrames));
+  return b;
+}
 // The pack tail of the summary line (always there: " | pack K=0 ..." in a window without packing).
 inline std::string PackTail(const Window& w) {
   auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
@@ -281,7 +336,9 @@ inline std::string SummaryLine(const Window& w) {
            per(double(w.indirect), w.frames), static_cast<unsigned long long>(w.rpFull),
            static_cast<unsigned long long>(w.rpPartial), static_cast<unsigned long long>(w.rpRearms),
            static_cast<unsigned long long>(w.rpHeld));
-  return std::string(b) + PackTail(w);
+  // the flat shadow tail only in a window that selects the flat pass (spread or time-only): the line is otherwise the
+  // one it always was
+  return std::string(b) + PackTail(w) + (((w.passes | w.timePasses) & 4u) ? FlatTail(w) : std::string());
 }
 
 // ===========================================================================
@@ -291,7 +348,8 @@ using Ctx = ID3D11DeviceContext;
 
 // --- configuration (worker writes, render thread reads) ---
 std::atomic<int> g_stride{0};         // applied stride (0 = no spread)
-std::atomic<uint32_t> g_passes{1};    // bit 0 G-buffer passes, bit 1 cascade passes
+std::atomic<uint32_t> g_passes{1};    // bit 0 G-buffer passes, bit 1 cascade passes, bit 2 the flat shadow pass
+std::atomic<uint32_t> g_timePasses{0};  // [D3D] BillboardVbSpreadTimePasses: passes timed / counted, no spread (measure only)
 std::atomic<int> g_timing{0};         // bit 0 pass timing, bit 1 billboard draw timing
 std::atomic<uint32_t> g_window{1};    // GPU frames of another window are dropped
 std::atomic<bool> g_resetReq{false};  // the cache is dropped by the render thread at its next top-level pass
@@ -311,6 +369,9 @@ std::atomic<uint64_t> g_rpRearmsTotal{0}, g_rpHeldTotal{0};
 // The re-arm points a spread pass got (early_shaders.h ArmRearmPoints: 0..4).
 inline void NoteRearmPoints(int n) { (n >= 4 ? c_rpFull : c_rpPartial).fetch_add(1, std::memory_order_relaxed); }
 std::atomic<uint64_t> c_gbNs{0}, c_cascNs{0}, c_drawNs{0}, c_prepNs{0}, c_prepN{0};  // GPU time in ns
+// the flat shadow pass (bit 2)
+std::atomic<uint64_t> c_flatPasses{0}, c_flatSeen{0}, c_flatSpread{0}, c_flatStock{0}, c_flatIndirect{0}, c_flatNs{0},
+    c_flatN{0}, c_flatDrawNs{0}, c_flatDrawN{0};
 std::atomic<uint64_t> g_sources{0}, g_sourcesMutable{0}, g_verifyOk{0}, g_verifyFail{0}, g_verifyPending{0};  // totals
 
 // --- notes from the render thread, logged by the worker ---
@@ -465,6 +526,10 @@ bool PollSlot(Ctx* c, Slot& s) {
   c_drawN.fetch_add(f.n[kPairDraw], std::memory_order_relaxed);
   c_prepNs.fetch_add(static_cast<uint64_t>(f.ms[kPairPrep] * 1e6), std::memory_order_relaxed);
   c_prepN.fetch_add(f.n[kPairPrep], std::memory_order_relaxed);
+  c_flatNs.fetch_add(static_cast<uint64_t>(f.ms[kPairFlat] * 1e6), std::memory_order_relaxed);
+  c_flatN.fetch_add(f.n[kPairFlat], std::memory_order_relaxed);
+  c_flatDrawNs.fetch_add(static_cast<uint64_t>(f.ms[kPairFlatDraw] * 1e6), std::memory_order_relaxed);
+  c_flatDrawN.fetch_add(f.n[kPairFlatDraw], std::memory_order_relaxed);
   return true;
 }
 
@@ -578,20 +643,22 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   const int timing = g_timing.load(std::memory_order_relaxed);
   if (stride <= 0 && !timing) return false;
   const uint32_t passes = g_passes.load(std::memory_order_relaxed);
+  const uint32_t timePasses = g_timePasses.load(std::memory_order_relaxed);
   const int k = plod::KindRaw(pass);
-  int kind = -1;
-  if (k == plod::kGBuffer && (passes & 1u)) kind = kPairGBuffer;
-  else if (k == plod::kCascade && (passes & 2u)) kind = kPairCascade;
+  const bool flat = ((passes | timePasses) & 4u) && IsFlatShadowLabel(label);
+  const PassSel ps = SelectPass(k == plod::kGBuffer, k == plod::kCascade, flat, passes, timePasses, timing, stride);
+  const int kind = ps.kind;
   if (kind < 0) return false;
+  if (kind == kPairFlat) c_flatPasses.fetch_add(1, std::memory_order_relaxed);
   g_rt.passOpen = true;
   g_rt.passKind = kind;
   strncpy_s(g_rt.label, label ? label : "?", _TRUNCATE);
   g_rt.passIndirect = 0;
-  g_rt.stride = stride;
+  g_rt.stride = ps.stride;  // 0 in a pass selected for timing only
   g_rt.timing = timing;
   // packing: G-buffer passes only (the cascades were never measured), only with the spread on
   const int packK = g_packK.load(std::memory_order_relaxed);
-  g_rt.packK = kind == kPairGBuffer && stride > 0 && packK > 0 && !bbpk::Off() ? packK : 0;
+  g_rt.packK = kind == kPairGBuffer && ps.stride > 0 && packK > 0 && !bbpk::Off() ? packK : 0;
   if (g_rt.packK > 0) bbpk::PassBegin(pass, g_rt.frame);  // the pass execution's argument records
   if (timing & 1) g_rt.passTs = Stamp(c, d);
   // With any timing bit the arm is taken at stride 0 too: OFF and ON blocks then differ only in the VB binding.
@@ -736,7 +803,8 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
   }
   c->IAGetPrimitiveTopology(&ia.topo);
   const Match m = Identify(ia);
-  c_indirect.fetch_add(1, std::memory_order_relaxed);
+  const bool flatPass = g_rt.passKind == kPairFlat;
+  (flatPass ? c_flatIndirect : c_indirect).fetch_add(1, std::memory_order_relaxed);
   ++g_rt.passIndirect;
   LogIa(ia, m);
   if (m != kMatch) {
@@ -745,7 +813,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
     if (vb) vb->Release();
     return false;
   }
-  c_drawsSeen.fetch_add(1, std::memory_order_relaxed);
+  (flatPass ? c_flatSeen : c_drawsSeen).fetch_add(1, std::memory_order_relaxed);
   g_rt.dcsVb = vb;  // the reference IAGetVertexBuffers took: kept until Post
   g_rt.dcsStride = ia.vbStride;
   g_rt.dcsOff = ia.vbOff;
@@ -766,13 +834,13 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
       const UINT s = e->stride, o = 0;
       c->IASetVertexBuffers(0, 1, &ours, &s, &o);
       g_rt.restore = true;
-      c_drawsSpread.fetch_add(1, std::memory_order_relaxed);
+      (flatPass ? c_flatSpread : c_drawsSpread).fetch_add(1, std::memory_order_relaxed);
     } else {
-      c_drawsStock.fetch_add(1, std::memory_order_relaxed);
+      (flatPass ? c_flatStock : c_drawsStock).fetch_add(1, std::memory_order_relaxed);
     }
   } else {
     g_rt.restore = false;
-    c_drawsStock.fetch_add(1, std::memory_order_relaxed);
+    (flatPass ? c_flatStock : c_drawsStock).fetch_add(1, std::memory_order_relaxed);
   }
   if (ib) ib->Release();
   if (g_rt.timing & 2) g_rt.drawTs = Stamp(c, d);  // last before DCS's draw
@@ -782,7 +850,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d) {
 void DrawPost(Ctx* c, ID3D11Device* d) {
   if (!g_rt.pending) return;
   g_rt.pending = false;
-  if (g_rt.drawTs >= 0) AddPair(g_rt.drawTs, Stamp(c, d), kPairDraw);
+  if (g_rt.drawTs >= 0) AddPair(g_rt.drawTs, Stamp(c, d), g_rt.passKind == kPairFlat ? kPairFlatDraw : kPairDraw);
   g_rt.drawTs = -1;
   g_rt.argsOverride = nullptr;
   bbpk::DrawPost(c);  // a packed draw: DCS's VS and IB back
@@ -833,6 +901,7 @@ constexpr int kLogSecDefault = 60;
 struct WorkerState {
   int stride = 0;
   uint32_t passes = 1;
+  uint32_t timePasses = 0;
   int timing = 0;
   int block = 0;
   int logSec = kLogSecDefault;
@@ -853,6 +922,7 @@ Window TakeWindow(double sec, bool partial, uint64_t armLost) {
   w.partial = partial;
   w.stride = g_w.stride;
   w.passes = g_w.passes;
+  w.timePasses = g_w.timePasses;
   w.timing = g_w.timing;
   w.block = g_w.block;
   w.packK = g_w.packK;
@@ -866,6 +936,10 @@ Window TakeWindow(double sec, bool partial, uint64_t armLost) {
   w.gbMs = double(take(c_gbNs)) / 1e6, w.cascMs = double(take(c_cascNs)) / 1e6, w.drawMs = double(take(c_drawNs)) / 1e6;
   w.gbN = take(c_gbN), w.cascN = take(c_cascN), w.drawN = take(c_drawN);
   w.prepMs = double(take(c_prepNs)) / 1e6, w.prepN = take(c_prepN);
+  w.flatPasses = take(c_flatPasses), w.flatSeen = take(c_flatSeen), w.flatSpread = take(c_flatSpread);
+  w.flatStock = take(c_flatStock), w.flatIndirect = take(c_flatIndirect);
+  w.flatMs = double(take(c_flatNs)) / 1e6, w.flatN = take(c_flatN);
+  w.flatDrawMs = double(take(c_flatDrawNs)) / 1e6, w.flatDrawN = take(c_flatDrawN);
   w.sources = g_sources.load(), w.sourcesMutable = g_sourcesMutable.load();
   w.verifyOk = g_verifyOk.load(), w.verifyFail = g_verifyFail.load(), w.verifyPending = g_verifyPending.load();
   w.armLost = armLost - g_w.armLost0;
@@ -883,7 +957,8 @@ std::atomic<uint64_t> g_armLostTotal{0};
 // the kill switch); block: [D3D] BillboardVbSpreadBlock (a tag the A/B runner writes with each block); packKey: [D3D]
 // BillboardPack as applied (0 under the kill switch; bb_pack.h; acts only with the spread on). A change of the stride,
 // passes, timing, packing or block ends the current window first (its line, marked partial, under the old setting).
-void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block, int packKey = 0) {
+// timePasses: [D3D] BillboardVbSpreadTimePasses (measure only, acts with a timing bit).
+void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block, int packKey = 0, uint32_t timePasses = 0) {
   if (PackKFromKey(packKey) < 0 && packKey != g_w.lastPackKey)
     Log("bb pack: [D3D] BillboardPack=%d refused (0, or 1, 2, 4, 8, 16, 32): taken as 0", packKey);
   g_w.lastPackKey = packKey;
@@ -896,7 +971,8 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   }
   g_w.lastKey = strideKey;
   g_w.logSec = (std::max)(2, (std::min)(3600, logSec));
-  passes &= 3u;
+  passes &= kPassMask;
+  timePasses &= kPassMask;
   timing &= 3;
   // packing: only with the spread on (the stride as applied), never latched off; the K's candidates are built once
   // off the render thread (bb_pack.h OnConfigure: nothing when built)
@@ -914,7 +990,7 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   // one worker tick: the applied keys did not change, the live values did; written again (REVIEW_R1 #11).
   const bool drift = g_w.configured && (g_stride.load() != g_w.stride || g_packK.load() != g_w.packK);
   const bool changed = !g_w.configured || drift || stride != g_w.stride || passes != g_w.passes || timing != g_w.timing ||
-                       block != g_w.block || packK != g_w.packK;
+                       block != g_w.block || packK != g_w.packK || timePasses != g_w.timePasses;
   if (!changed) return;
   const bool wasOn = g_w.configured && (g_w.stride > 0 || g_w.timing || g_w.packK > 0);
   const ULONGLONG now = GetTickCount64();
@@ -924,23 +1000,30 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   }
   // (the cache is keyed by source and stride: copies at another stride stay until a mission event or Shutdown)
   const bool settingMoved = !g_w.configured || stride != g_w.stride || passes != g_w.passes || timing != g_w.timing ||
-                            packK != g_w.packK;
+                            packK != g_w.packK || timePasses != g_w.timePasses;
   g_w.configured = true;
   g_w.stride = stride, g_w.passes = passes, g_w.timing = timing, g_w.block = block, g_w.packK = packK;
+  g_w.timePasses = timePasses;
   g_window.fetch_add(1);  // GPU frames still in flight belong to the old setting: dropped
   g_passes = passes;
+  g_timePasses = timePasses;
   g_timing = timing;
   g_packK = packK;
   g_stride = stride;
   TakeWindow(0, false, g_armLostTotal.load());  // what the render thread counted under the old setting
   g_w.windowStart = now;
   if (stride > 0 || timing || wasOn)
-    Log("vb spread: block %d: [D3D] BillboardVbSpread=%d (%s), BillboardPack=%d (%s), passes 0x%x (%s%s), timing %d "
+  {
+    char timeOnly[48] = "";  // only when set: the line is otherwise the one it always was
+    if (timePasses) snprintf(timeOnly, sizeof(timeOnly), ", time-only passes 0x%x", timePasses);
+    Log("vb spread: block %d: [D3D] BillboardVbSpread=%d (%s), BillboardPack=%d (%s), passes 0x%x (%s%s%s)%s, timing %d "
         "(%s%s); a new window starts%s",
         block, stride, stride ? "billboard VB rebound to a spread copy" : "DCS's own binding", packK,
         packK ? "K billboards per instance in the G-buffer passes where the VS is identified" : "no packing", passes,
-        (passes & 1u) ? "G-buffer" : "", (passes & 2u) ? " cascades" : "", timing, (timing & 1) ? "pass GPU ms" : "",
-        (timing & 2) ? " billboard draw GPU ms" : "", settingMoved ? "" : " (same setting, new block)");
+        (passes & 1u) ? "G-buffer" : "", (passes & 2u) ? " cascades" : "", (passes & 4u) ? " flat shadows" : "",
+        timeOnly, timing, (timing & 1) ? "pass GPU ms" : "", (timing & 2) ? " billboard draw GPU ms" : "",
+        settingMoved ? "" : " (same setting, new block)");
+  }
 }
 // The status line DCS Control's Engine page reads ("billboard spread status: ..."; EngineOptimizations.StatusParts),
 // written when it changes. Pure (the tests' reference): stride as applied, the fault latch, read-back FAILs so far.

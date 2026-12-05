@@ -105,7 +105,7 @@ const NotParts kNotParts[] = {
      "eventLog holdYawDeg holdPitchDeg holdPose poseWallClock poseRotateDps suiteYawScan suiteYawProfile "
      "suiteYawProfileStep suiteRotationProfile suiteRotationDegPerSec suiteRotationSeconds suiteFrameStartGap "
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
-     "billboardVbSpreadTiming billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
+     "billboardVbSpreadTiming billboardVbSpreadTimePasses billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
      "asubGpuGridBlock smallExactOff rtLeanOff smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
      "suiteCheckBoundCacheVerify "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "

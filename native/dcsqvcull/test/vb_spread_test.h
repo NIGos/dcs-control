@@ -98,6 +98,41 @@ void SumAndLineTests() {
         "vbsp: summary line tail: indirect draws per frame and the re-arm points");
   w.partial = true;
   Check(SummaryLine(w).find("10.0 s (partial: setting changed) block=0 stride=256") != std::string::npos, "vbsp: a partial window is marked");
+  Check(SummaryLine(w).find(" | flat ") == std::string::npos, "vbsp: no flat shadow tail in a window without bit 2");
+  // the pass selection (spread mask, timing-only mask) and the flat shadow tail
+  PassSel a = SelectPass(true, false, false, 1, 0, 0, 256);
+  Check(a.kind == kPairGBuffer && a.stride == 256, "vbsp: G-buffer pass with bit 0: spread at 256");
+  a = SelectPass(false, true, false, 1, 0, 1, 256);
+  Check(a.kind < 0, "vbsp: a cascade pass without bit 1: not selected");
+  a = SelectPass(false, true, false, 1, 2, 1, 256);
+  Check(a.kind == kPairCascade && a.stride == 0, "vbsp: a cascade pass in the timing-only mask: timed, not spread");
+  a = SelectPass(false, true, false, 1, 2, 0, 256);
+  Check(a.kind < 0, "vbsp: the timing-only mask needs a timing bit");
+  a = SelectPass(true, false, false, 0, 1, 1, 256);
+  Check(a.kind == kPairGBuffer && a.stride == 0, "vbsp: G-buffer timed only (spread mask 0): stock binding");
+  Check(IsFlatShadowLabel("SimplePassData:SimpleFlatShadowPass") && !IsFlatShadowLabel("GBufferPassData") && !IsFlatShadowLabel(nullptr),
+        "vbsp: the flat shadow pass by its label");
+  a = SelectPass(false, false, true, 5, 0, 0, 256);
+  Check(a.kind == kPairFlat && a.stride == 256, "vbsp: flat shadow pass with bit 2: spread");
+  a = SelectPass(false, false, true, 1, 0, 1, 256);
+  Check(a.kind < 0, "vbsp: flat shadow pass without bit 2: not selected (the default mask 1)");
+  a = SelectPass(false, false, true, 1, 4, 1, 256);
+  Check(a.kind == kPairFlat && a.stride == 0, "vbsp: flat shadow pass timed only: stock binding");
+  a = SelectPass(false, false, true, 5, 0, 0, 0);
+  Check(a.kind < 0 || a.stride == 0, "vbsp: flat shadow pass at stride 0: never spread");
+  a = SelectPass(false, false, true, 0xFFu, 0, 0, 256);
+  Check(a.kind == kPairFlat && a.stride == 256 && SelectPass(false, false, false, 0xFFu, 0, 0, 256).kind < 0,
+        "vbsp: bits above 2 select nothing more");
+  Window fw;
+  fw.frames = 100, fw.gpuFrames = 100, fw.timePasses = 4, fw.flatPasses = 100, fw.flatSeen = 2600, fw.flatSpread = 2600;
+  fw.flatIndirect = 9800, fw.flatMs = 105.0, fw.flatN = 100, fw.flatDrawMs = 40.0, fw.flatDrawN = 2600;
+  Check(SummaryLine(fw).find(" | flat time-passes=0x4 passes=100 (1.00/f) draws seen=2600 (26.0/f) spread=2600 stock=0 "
+                             "indirect=9800 (98.0/f) flat_ms=1.0500 (1.00 passes/f) flat_billboard_ms=0.4000 (26.0 draws/f)") !=
+            std::string::npos,
+        "vbsp: the flat shadow tail (a window that times the flat pass)");
+  fw.timePasses = 0, fw.passes = 5;
+  Check(SummaryLine(fw).find(" | flat time-passes=0x0 passes=100") != std::string::npos,
+        "vbsp: the flat shadow tail (a window that spreads in the flat pass)");
 }
 
 // --- WARP: the whole path through the table arm ------------------------------------------------------------------
@@ -398,6 +433,106 @@ void WarpPathTests() {
     g_passes = 1;
   }
 
+  // the flat shadow pass (bit 2; SimplePassData:SimpleFlatShadowPass, picked by its label): not armed at the default
+  // mask 1; with bit 2 the same draw is spread there, bit for bit DCS's picture, DCS's IA state and every reference
+  // count back; counted on the flat counters only; never packed; time-only (TimePasses bit 2) counts and times it on
+  // DCS's own binding.
+  {
+    FakePass flat{&g_vt[0], 20, "SimpleFlatShadowPass"};
+    void* fp = &flat;
+    eshd::g_passLabel[fp] = "SimplePassData:SimpleFlatShadowPass";
+    eshd::g_passSsao[fp] = false;
+    auto refs = [](IUnknown* p) {
+      p->AddRef();
+      return p->Release();
+    };
+    g_stride = 256, g_timing = 0, g_timePasses = 0, g_passes = 1;
+    g_resetReq = true;
+    FrameStep(r.w.c, r.w.d, 7150);  // the cache dropped: the reference counts below start from DCS's own
+    const ULONG vbRefs0 = refs(r.vb), ibRefs0 = refs(r.ib), ilRefs0 = refs(r.il), argsRefs0 = refs(r.args);
+    const uint64_t seen0 = c_drawsSeen.load(), sp0 = c_drawsSpread.load(), fs0 = c_flatSeen.load(),
+                   fsp0 = c_flatSpread.load(), fp0 = c_flatPasses.load(), arm0 = c_passesArmed.load(),
+                   ind0 = c_flatIndirect.load();
+    bool backOff = false;
+    const std::vector<uint8_t> off = Frame(r, fp, 7160, r.vb, &backOff);
+    Check(off == stock && backOff && c_passesArmed.load() == arm0 && c_flatSeen.load() == fs0 &&
+              c_flatPasses.load() == fp0 && c_flatIndirect.load() == ind0,
+          "vbsp: flat shadow pass at BillboardVbSpreadPasses=1: not armed, DCS's picture");
+
+    g_passes = 5;
+    back = false;
+    const std::vector<uint8_t> on = Frame(r, fp, 7170, r.vb, &back);
+    ID3D11Buffer* ibNow = nullptr;
+    DXGI_FORMAT ibFmt = DXGI_FORMAT_UNKNOWN;
+    UINT ibOff = 1;
+    r.w.c->IAGetIndexBuffer(&ibNow, &ibFmt, &ibOff);
+    ID3D11InputLayout* ilNow = nullptr;
+    r.w.c->IAGetInputLayout(&ilNow);
+    D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    r.w.c->IAGetPrimitiveTopology(&topo);
+    const bool ia = ibNow == r.ib && ibFmt == DXGI_FORMAT_R32_UINT && ibOff == 0 && ilNow == r.il &&
+                    topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    if (ibNow) ibNow->Release();
+    if (ilNow) ilNow->Release();
+    Check(c_flatSeen.load() == fs0 + 1 && c_flatSpread.load() == fsp0 + 1 && c_flatPasses.load() == fp0 + 1 &&
+              c_drawsSeen.load() == seen0 && c_drawsSpread.load() == sp0,
+          "vbsp: flat shadow pass with bit 2: the billboard draw is spread, on the flat counters only");
+    Check(on == stock, "vbsp: flat shadow pass with bit 2: the image equals DCS's binding's bit for bit");
+    Check(back && ia, "vbsp: flat shadow pass with bit 2: DCS's VB / stride / offset, index buffer, layout and topology back");
+    Check(!eshd::AnyArmed() && eshd::g_vt[eshd::g_slot[eshd::kDIdxInd]] != eshd::kHooks[eshd::kDIdxInd],
+          "vbsp: the flat shadow pass end takes the arm out of the table");
+    // reference counts: DCS's VB holds one more (the cache's AddRef, until a reset); nothing else moved
+    Check(refs(r.vb) == vbRefs0 + 1 && refs(r.ib) == ibRefs0 && refs(r.il) == ilRefs0 && refs(r.args) == argsRefs0,
+          "vbsp: flat shadow pass: reference counts after the draw (DCS's VB +1 for the cached copy only)");
+    // the copy's read-back check passes for the flat pass's VB too
+    for (int i = 0; i < 50 && g_verifyPending.load(); ++i) {
+      r.w.c->Flush();
+      Sleep(2);
+      FrameStep(r.w.c, r.w.d, 7180 + i);
+    }
+    Check(g_verifyFail.load() == 0 && g_verifyPending.load() == 0, "vbsp: flat shadow pass: read-back check of the copy OK");
+    g_resetReq = true;
+    FrameStep(r.w.c, r.w.d, 7240);
+    Check(refs(r.vb) == vbRefs0 && g_cache.empty(), "vbsp: flat shadow pass: the reset gives DCS's VB its reference back");
+
+    // packing never rides on the flat pass (G-buffer passes only)
+    g_packK = 16;
+    ptiming::g_execFrame = 7250;
+    const bool want = PassBegin(fp, "SimplePassData:SimpleFlatShadowPass", r.w.c, r.w.d);
+    Check(want && g_rt.passKind == kPairFlat && g_rt.stride == 256 && g_rt.packK == 0,
+          "vbsp: flat shadow pass: spread at the stride, never packed");
+    PassEnd(r.w.c, r.w.d);
+    g_rt.inPass = g_rt.passOpen = false;
+    g_packK = 0;
+
+    // time-only: TimePasses bit 2 with a timing bit, spread mask 1: armed, counted stock, timed, DCS's picture
+    g_passes = 1, g_timePasses = 4, g_timing = 1;
+    g_window.fetch_add(1);
+    const uint64_t fst1 = c_flatStock.load(), fsp1 = c_flatSpread.load(), fn0 = c_flatN.load(), gf0 = c_gpuFrames.load();
+    std::vector<uint8_t> timed;
+    bool allBack = true, allStock = true;
+    for (int i = 0; i < 12; ++i) {
+      timed = Frame(r, fp, 7300 + i, r.vb, &back);
+      allBack = allBack && back, allStock = allStock && timed == stock;
+      r.w.c->Flush();
+      Sleep(2);
+    }
+    for (int i = 0; i < 40 && c_gpuFrames.load() < gf0 + 4; ++i) {
+      r.w.c->Flush();
+      Sleep(2);
+      FrameStep(r.w.c, r.w.d, 7400 + i);
+    }
+    Check(allStock && c_flatStock.load() == fst1 + 12 && c_flatSpread.load() == fsp1 && allBack,
+          "vbsp: flat shadow pass time-only: counted on DCS's own binding, DCS's picture");
+    if (c_gpuFrames.load() == gf0 && c_gpuDisjoint.load() > 0)
+      QvSkip("vbsp: WARP reported every flat timing frame disjoint\n");
+    else
+      Check(c_flatN.load() >= fn0 + 4 && c_flatNs.load() > 0, "vbsp: flat shadow pass time-only: its GPU time read back");
+    g_timing = 0, g_timePasses = 0, g_passes = 1;
+    g_window.fetch_add(1);
+    eshd::g_passLabel.erase(fp), eshd::g_passSsao.erase(fp);
+  }
+
   // live aborted run 1: a d3d11 table toggle inside the pass (Flush here; Map / GetData / ExecuteCommandList live) and
   // the first call through a toggled entry put d3d11's normal entries over our indirect hook; the re-arm points (the
   // setters DCS calls before every instancer draw) must put it back so the billboard draw is still seen.
@@ -461,6 +596,15 @@ void ConfigureTests() {
   Check(g_stride.load() == 0 && g_window.load() == w0 + 3, "vbsp: stride 250 refused: taken as 0");
   Configure(0, 1, 0, 10, 0);
   Check(g_stride.load() == 0 && g_timing.load() == 0 && !Wanted(), "vbsp: all keys 0: nothing wanted");
+  // the flat shadow bit (4) and the time-only mask: applied live, masked to bits 0-2, each a new window
+  const uint32_t w1 = g_window.load();
+  Configure(256, 5, 0, 10, 0);
+  Check(g_passes.load() == 5 && g_stride.load() == 256 && g_window.load() == w1 + 1, "vbsp: passes 5 (G-buffer + flat shadows) applied");
+  Configure(256, 0xFF, 1, 10, 0, 0, 0xFF);
+  Check(g_passes.load() == 7 && g_timePasses.load() == 7 && g_window.load() == w1 + 2, "vbsp: passes and time-only passes masked to 0x7");
+  Configure(256, 1, 0, 10, 0);
+  Check(g_passes.load() == 1 && g_timePasses.load() == 0 && g_window.load() == w1 + 3, "vbsp: back to passes 1, no time-only passes");
+  Configure(0, 1, 0, 10, 0);
   // the fault latch: Configure applies nothing while it is set, and nothing is wanted
   g_disabled = true;
   Configure(kAppStride, 1, 0, 10, 0);
