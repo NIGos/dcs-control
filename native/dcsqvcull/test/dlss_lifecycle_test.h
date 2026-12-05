@@ -416,28 +416,80 @@ void LowLightGateStep() {
   Check(G::SceneLevel(fo, 2, 1000, 100, &level) && std::fabs(level - std::exp2(-7.5)) < 1e-12,
         "low light gate: without a periphery reading every view counts");
   // REVIEW_R4 #2: a readback that never lands opens the gate after kBlindReads failed reads; one reading closes the case
+  // (QPC at 1 MHz; a reading at 1 s, then reads failing from 40 s on, past kBlindHoldSec.)
+  const int64_t hz = 1000000, late = 40 * hz;
   G::Ctl c;
-  for (uint32_t i = 0; i + 1 < G::kBlindReads; ++i) G::Read(c, i % 2 ? -1 : 0);  // 'not due yet' neither counts nor resets
+  for (uint32_t i = 0; i + 1 < G::kBlindReads; ++i) G::Read(c, i % 2 ? -1 : 0, 0, hz);  // 'not due yet' neither counts nor resets
   bool notYet = !c.blind;
-  for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(c, -1);
+  for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(c, -1, 0, hz);
   const bool blindNow = c.blind;
-  G::Read(c, 1);
+  G::Read(c, 1, hz, hz);
   Check(notYet && blindNow && !c.blind && c.miss == 0,
         "low light gate: kBlindReads failed meter reads in a row make it blind; a reading ends it");
-  G::Ctl b;  // a closed gate by day, then the meter goes blind: it fades open as without the meter
+  G::Ctl b;  // a closed gate by day, then the meter goes blind for good: it fades open as without the meter
+  G::Read(b, 1, hz, hz);
   G::Weight(b, true, true, 0.1, on, 0.0);
   const bool closed0 = b.s.w == 0.0;
-  for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(b, -1);
+  for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(b, -1, late, hz);
   int bs = 0;
   while (b.s.w < 1.0 && bs < 1000) G::Weight(b, true, false, 0.0, on, 0.125), ++bs;
   G::Ctl u;  // never a reading at all (every read failed from the start): counted as closed (-1), then full once blind
   const double u0 = G::Weight(u, true, false, 0.0, on, 0.125);
-  for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(u, -1);
+  for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(u, -1, 0, hz);
   double u1 = -2.0;
   for (int i = 0; i < 25; ++i) u1 = G::Weight(u, true, false, 0.0, on, 0.125);
   Check(closed0 && bs == 16 && b.s.w == 1.0, "low light gate: a blind meter fades a closed gate open over 2 s");
   Check(u0 < 0.0 && u1 == 1.0,
         "low light gate: blind from the start (never a level): counted closed until blind, then fades open to full weight");
+  // REVIEW_R5 #1: by day on a PC whose readback lands only now and then (quad views at 72 fps: 288 reads a second, one
+  // reading every 1.5 s). Before the fix the gate went blind between readings and the repair ran at 0.2-0.4 weight
+  // by day; now it keeps the last state (closed) while the last reading is recent.
+  {
+    G::Ctl d;
+    G::Reading dr[1];
+    const int64_t step = hz / 288, every = hz * 3 / 2;
+    double wMax = -1.0;
+    bool everBlind = false, closedAtStart = false;
+    int64_t lastRead = -every;
+    for (int64_t t = hz; t < 120 * hz; t += step) {
+      int r = -1;
+      if (t - lastRead >= every) r = 1, lastRead = t, dr[0] = G::Reading{std::log2(0.1), 1000, t, false};
+      G::Read(d, r, t, hz);
+      double level = 0.0;
+      const bool have = G::SceneLevel(dr, 1, t, hz, &level);
+      const double w = G::Weight(d, true, have, level, on, static_cast<double>(step) / hz);
+      if (t == hz) closedAtStart = w == 0.0;
+      wMax = (std::max)(wMax, w);
+      everBlind = everBlind || d.blind;
+    }
+    Check(closedAtStart && wMax == 0.0 && !everBlind,
+          "low light gate: by day with sparse meter readings (one every 1.5 s) the gate stays closed, never blind, weight 0 throughout");
+    // The same PC at dusk: the gate stays open between readings (the last state kept, not re-decided).
+    G::Ctl n2;
+    G::Read(n2, 1, hz, hz);
+    G::Weight(n2, true, true, 0.002, on, 0.0);
+    for (uint32_t i = 0; i < 2 * G::kBlindReads; ++i) G::Read(n2, -1, hz + i * step, hz);
+    const double nw = G::Weight(n2, true, false, 0.0, on, 0.125);
+    Check(!n2.blind && nw == 1.0, "low light gate: at dusk a run of failed reads keeps the gate open (last state)");
+    // Then no reading at all for kBlindHoldSec: blind, and the closed gate fades open.
+    G::Ctl e;
+    G::Read(e, 1, hz, hz);
+    G::Weight(e, true, true, 0.1, on, 0.0);
+    for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(e, -1, hz + 20 * hz, hz);
+    const bool heldAt20 = !e.blind && G::Weight(e, true, false, 0.0, on, 0.125) == 0.0;
+    G::Read(e, -1, hz + 31 * hz, hz);
+    const double ew = G::Weight(e, true, false, 0.0, on, 0.125);
+    Check(heldAt20 && e.blind && ew > 0.0 && ew < 1.0,
+          "low light gate: held 20 s after the last reading, blind past kBlindHoldSec (30 s): the closed gate starts to fade open");
+    // A fade under way when the readings stop goes on to its end (no weight frozen mid-way).
+    G::Ctl g;
+    G::Read(g, 1, hz, hz);
+    G::Weight(g, true, true, 0.002, on, 0.0);       // open
+    G::Weight(g, true, true, 0.1, on, 0.5);         // day: closing, w 0.75
+    int fs = 0;
+    while (g.s.w > 0.0 && fs < 100) G::Weight(g, true, false, 0.0, on, 0.125), ++fs;
+    Check(fs == 12 && g.s.w == 0.0 && !g.s.open, "low light gate: a fade under way finishes without new readings");
+  }
   // REVIEW_R4 #3: Always with no reading at all is full weight, never the last Low light only weight
   G::Ctl a;
   const double a0 = G::Weight(a, false, false, 0.0, on, 0.0);

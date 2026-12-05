@@ -336,7 +336,11 @@ the flags, the Quad Views exports and the rejection codes.
    pushes a 2w x h `R8_UNORM` pair (left half 0, right half the mask) instead of the RGBA16F pair, in one scratch
    shared by both focus views. Quad Views accepts `R8_UNORM` as a pair only (`dcsvr_depth_import.h`) and its sRGB path
    gives the same coverage (`tests/depthwarp`: 13 coverages both ways, 0 texels differ). Saves about 45 MB of video
-   memory with one export slot, about 150 MB with two.
+   memory with one export slot, about 150 MB with two: computed at 1952 x 1928 ((60.2 - 7.5) x 2 views - 60.2 of
+   scratch), not measured live. When the two eyes' HDR windows overlap the engine makes a second scratch, and with one
+   slot the mask then costs about 15 MB more than the RGBA16F pair. The scratch and the R8 rings are released when the
+   mask goes off live and when a scratch is made larger (`ReleaseScratch` drops their cached views too); a scratch
+   that could not be taken (both in use, or the texture refused) is counted as `scratch not available` in the summary.
 
 ### Quad Views' checks per frame (tested, M8)
 

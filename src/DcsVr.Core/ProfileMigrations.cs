@@ -10,14 +10,18 @@ namespace DcsVr.Core;
 /// runs again, and it runs at this version's first start, before this version saves anything.
 /// The record belongs to the profile files: Go back sets it aside with them and puts back the earlier version's set
 /// (<see cref="Rollback"/>), whose record lacks this version's migrations, so after going back and updating again the
-/// files the earlier version left are migrated too; presets that come back from the set-aside copy are skipped (this
-/// version saved them).
+/// files the earlier version left are migrated too. A preset that comes back from a set-aside copy gets the migrations
+/// that copy's own record does not list (REVIEW_R5 #3): none for the copy this version set aside (it saved them), all
+/// of them for the presets an earlier version saved meanwhile (kept when a going back was undone). An imported profile
+/// gets the migrations whose change predates the file (<see cref="ForImport"/>).
 /// Each migration is written first, as pending, and marked done when every file is handled: a start that cannot write
-/// the record changes nothing, and a file that could not be written is tried again at the next start, alone. A record
-/// that cannot be read counts as done (an earlier choice is never undone on a guess); a record that is gone means a new
-/// state folder. The applied profile (managed\profiles\&lt;id&gt;\profile.json, part of the install record) is never
-/// rewritten: the editor shows it with the migrations of this start (<see cref="Applied"/>, <see cref="StartProfile"/>),
-/// keeps that as the draft, and Launch DCS applies it.
+/// the record changes nothing, and a file that could not be written is tried again at the next start, alone, unless it
+/// changed meanwhile (its fingerprint at the failed try is recorded: the app may have saved it in that session, and the
+/// pilot's value then stays, REVIEW_R5 #5). A record that cannot be read counts as done (an earlier choice is never
+/// undone on a guess); a record that is gone means a new state folder. The applied profile
+/// (managed\profiles\&lt;id&gt;\profile.json, part of the install record) is never rewritten: the editor shows it with the
+/// migrations of this start (<see cref="Applied"/>, <see cref="StartProfile"/>), keeps that as the draft, and Launch DCS
+/// applies it; the CLI's launch runs the same start (<see cref="AtStart"/>) and applies it at once.
 /// </summary>
 public static class ProfileMigrations
 {
@@ -47,20 +51,23 @@ public static class ProfileMigrations
     /// <param name="Log">What app.log says, the files after it.</param>
     /// <param name="Status">The editor's line when it changes what runs (<see cref="Effect"/>).</param>
     /// <param name="Effect">What the pilot gets from the setting: the status line names it only when this changes.</param>
-    private sealed record Migration(string Id, string Key, JsonValueKind From, JsonValueKind? To, string? Requires, string Log, string Status, Func<VrProfile, bool> Effect);
+    /// <param name="Since">When the change was made (UTC): a profile file last written before it was written by an earlier
+    /// version (<see cref="ForImport"/>).</param>
+    private sealed record Migration(string Id, string Key, JsonValueKind From, JsonValueKind? To, string? Requires, string Log, string Status, Func<VrProfile, bool> Effect, DateTime Since);
 
     /// <summary>In the order they run (and are applied to the applied profile).</summary>
     private static readonly Migration[] Migrations =
     [
         new(EmulatedListsOn, "engineRecordersEmulatedLists", JsonValueKind.False, null, null,
             "Multi-threading without driver support is now automatic (on for AMD-only graphics)",
-            "Multi-threading without driver support is now on for AMD graphics", p => p.RecordersEmulatedListsOn),
+            "Multi-threading without driver support is now on for AMD graphics", p => p.RecordersEmulatedListsOn,
+            new DateTime(2026, 11, 25, 1, 17, 48, DateTimeKind.Utc)),
         new(DlssAutoExposureOff, "dlssAutoExposure", JsonValueKind.True, JsonValueKind.False, "dlssImprovements",
             "DLSS auto exposure is now off (the new default)",
-            "DLSS auto exposure is now off", p => p.UsesDlssAutoExposure),
+            "DLSS auto exposure is now off", p => p.UsesDlssAutoExposure, new DateTime(2026, 12, 5, 15, 16, 7, DateTimeKind.Utc)),
         new(IdleEffectSkipOn, "engineIdleEffectSkip", JsonValueKind.False, JsonValueKind.True, null,
             "Skip unused effects is now on (the new default)",
-            "Skip unused effects is now on", p => p.UsesIdleEffectSkip),
+            "Skip unused effects is now on", p => p.UsesIdleEffectSkip, new DateTime(2026, 12, 5, 15, 16, 7, DateTimeKind.Utc)),
     ];
     /// <summary>Every migration's id, in the order they run.</summary>
     public static IReadOnlyList<string> All { get; } = [.. Migrations.Select(m => m.Id)];
@@ -68,54 +75,147 @@ public static class ProfileMigrations
     public static string MarkerPath(string stateRoot) => Path.Combine(stateRoot, FileName);
 
     /// <summary>Runs the migrations not done in <paramref name="stateRoot"/>, in order; returns those that completed now.
-    /// <paramref name="skipPresets"/>: preset names Go back returned at this start (saved by this version). Never throws
-    /// for one file: a file that cannot be read as JSON is left as it is (the app reports it when it loads it).</summary>
-    public static IReadOnlyList<string> Run(string stateRoot, Action<string>? log = null, IReadOnlyCollection<string>? skipPresets = null)
+    /// <paramref name="returned"/>: the presets Go back returned at this start, each with the migrations the record of the
+    /// copy it came from lists as done (<see cref="RollbackReconciled.ReturnedDone"/>): those are left out for it, the
+    /// others run on it, also a migration done here before. Never throws for one file: a file that cannot be read as JSON
+    /// is left as it is (the app reports it when it loads it).</summary>
+    public static IReadOnlyList<string> Run(string stateRoot, Action<string>? log = null, IReadOnlyDictionary<string, IReadOnlyCollection<string>>? returned = null)
     {
         var record = Read(stateRoot, log);
         var ran = new List<string>();
         foreach (var migration in Migrations)
         {
             if (record is null) break;
-            if (record.Done.Contains(migration.Id)) continue;
-            record = RunOne(stateRoot, record, migration, log, skipPresets, out var completed);
-            if (completed) ran.Add(migration.Id);
+            // The returned presets this migration has not seen (their copy's record does not list it).
+            var unseen = returned is null ? [] : returned.Where(r => !r.Value.Contains(migration.Id)).Select(r => Path.Combine("presets", r.Key + ".json")).ToList();
+            var isDone = record.Done.Contains(migration.Id);
+            // Relative paths of the files to do: those recorded as pending (then also the returned presets it has not seen);
+            // else, done here before, only those returned presets; else every profile file now but the returned presets
+            // whose copy had it done.
+            List<string> todo;
+            if (record.Pending.TryGetValue(migration.Id, out var pending) || isDone)
+            {
+                todo = pending is null ? [] : [.. pending];
+                todo.AddRange(unseen.Where(f => File.Exists(Path.Combine(stateRoot, f)) && !todo.Contains(f, StringComparer.OrdinalIgnoreCase)));
+                if (isDone && todo.Count == 0) continue;
+            }
+            else
+            {
+                var skip = returned?.Where(r => r.Value.Contains(migration.Id)).Select(r => r.Key).ToList();
+                todo = [.. ProfileFiles(stateRoot).Where(f => skip is null || !IsPreset(f, skip))];
+            }
+            record = RunOne(stateRoot, record, migration, todo, log, out var completed);
+            if (completed && !isDone) ran.Add(migration.Id);
         }
         return ran;
     }
 
-    /// <summary>One migration; the record after it, or null when the record could not be written (nothing more runs this
-    /// start).</summary>
-    private static Record? RunOne(string stateRoot, Record record, Migration migration, Action<string>? log, IReadOnlyCollection<string>? skipPresets, out bool completed)
+    /// <summary>The migrations done in the record of <paramref name="folder"/> (a state folder or a copy of one): none
+    /// without a record, every one when it cannot be read (an earlier choice is never undone on a guess).</summary>
+    public static IReadOnlyCollection<string> DoneIn(string folder) => Read(folder, null) is { } record ? [.. record.Done] : All;
+
+    /// <summary>The migrations done here that run at a start (the app's editor, the CLI's launch), then the applied
+    /// profile with those of this start (null: they change nothing in it, or it could not be read). The record says what
+    /// ran, so a later start (the app after a CLI launch) finds them done.</summary>
+    public static (IReadOnlyList<string> Ran, VrProfile? MigratedApplied) AtStart(string stateRoot, string? appliedProfilePath, Action<string>? log, IReadOnlyDictionary<string, IReadOnlyCollection<string>>? returned = null)
+    {
+        var ran = Run(stateRoot, log, returned);
+        if (appliedProfilePath is null || ran.Count == 0) return (ran, null);
+        try
+        {
+            var migrated = Applied(File.ReadAllText(appliedProfilePath), ran);
+            if (migrated is not null) log?.Invoke($"Profile update: the applied profile is shown with {string.Join(", ", ran)}; Launch DCS applies it.");
+            return (ran, migrated);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log?.Invoke($"Profile update: the applied profile could not be read ({e.Message}); it is shown as it is.");
+            return (ran, null);
+        }
+    }
+
+    /// <summary>An imported profile file (Import): the migrations whose change came after the file was last written
+    /// (<paramref name="writtenUtc"/> before <see cref="Migration.Since"/>: an earlier version wrote it), as if it had
+    /// been a saved profile here. A file written later is left as it is: it may hold the pilot's own choice. A copy
+    /// that got a new date on the way (a download) is not recognised as old.</summary>
+    public static string ForImport(string profileJson, DateTime writtenUtc, Action<string>? log = null)
+    {
+        var text = profileJson;
+        foreach (var migration in Migrations.Where(m => writtenUtc < m.Since))
+            if (Transform(text, inDraft: false, migration) is { } bytes)
+            {
+                text = System.Text.Encoding.UTF8.GetString(bytes);
+                log?.Invoke($"Profile update ({migration.Id}): {migration.Log} in the imported profile (written before the change).");
+            }
+        return text;
+    }
+
+    /// <summary>One migration on <paramref name="todo"/> (relative paths); the record after it, or null when the record
+    /// could not be written (nothing more runs this start). Completed: no file left (the migration is marked done).</summary>
+    private static Record? RunOne(string stateRoot, Record record, Migration migration, List<string> todo, Action<string>? log, out bool completed)
     {
         completed = false;
-        // Relative paths of the files still to do: those recorded as pending, else every profile file now.
-        List<string> todo = record.Pending.TryGetValue(migration.Id, out var pending) ? pending
-            : [.. ProfileFiles(stateRoot).Where(f => skipPresets is null || !IsPreset(f, skipPresets))];
         if (!Write(stateRoot, record with { Pending = new(record.Pending) { [migration.Id] = todo } }, log)) return null;
         var left = new List<string>(); var changed = new List<string>();
+        var seenBefore = record.Seen.TryGetValue(migration.Id, out var s) ? s : [];
+        var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in todo)
         {
-            try { if (Rewrite(Path.Combine(stateRoot, file), file == "draft.json", migration)) changed.Add(file); }
+            var path = Path.Combine(stateRoot, file);
+            // Tried before and found locked: changed since (the app saved it in that session), it keeps what it has now.
+            if (seenBefore.TryGetValue(file, out var then) && Fingerprint(path, then) is { } now && now != then)
+            {
+                log?.Invoke($"Profile update ({migration.Id}): {file} was saved after the update could not write it; it is left as it is.");
+                continue;
+            }
+            try { if (Rewrite(path, file == "draft.json", migration)) changed.Add(file); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 left.Add(file);
+                var print = then ?? Fingerprint(path, null);
+                if (print is not null) seen[file] = print;
                 log?.Invoke($"Profile update ({migration.Id}): {file} could not be written now ({e.Message}); it is tried again at the next start.");
             }
         }
         if (changed.Count > 0) log?.Invoke($"Profile update ({migration.Id}): {migration.Log} in {changed.Count} saved profile file(s): {string.Join(", ", changed)}.");
         var rest = new Dictionary<string, List<string>>(record.Pending);
+        var restSeen = new Dictionary<string, Dictionary<string, string>>(record.Seen);
+        // A file this migration rewrote has a new fingerprint for the others still waiting on it (their own change is
+        // not the pilot's).
+        foreach (var file in changed)
+            foreach (var (id, prints) in restSeen.ToList())
+                if (id != migration.Id && prints.TryGetValue(file, out var print) && Fingerprint(Path.Combine(stateRoot, file), print) is { } after)
+                    restSeen[id] = new(prints, StringComparer.OrdinalIgnoreCase) { [file] = after };
         if (left.Count > 0)
         {
             rest[migration.Id] = left;
-            var waiting = record with { Pending = rest };
+            restSeen[migration.Id] = seen;
+            var waiting = record with { Pending = rest, Seen = restSeen };
             return Write(stateRoot, waiting, log) ? waiting : null;
         }
         rest.Remove(migration.Id);
-        var done = new Record([.. record.Done, migration.Id], rest);
+        restSeen.Remove(migration.Id);
+        var done = new Record([.. record.Done.Append(migration.Id).Distinct()], rest, restSeen);
         if (!Write(stateRoot, done, log)) return null;
         completed = true;
         return done;
+    }
+
+    /// <summary>A file's fingerprint: "sha256:…" of its bytes, or (unreadable, or <paramref name="like"/> is one) "time:…"
+    /// of its last write and length. Like another fingerprint: the same kind, null when that kind cannot be taken now
+    /// (still locked: the file is tried as before). Null when the file is gone.</summary>
+    private static string? Fingerprint(string path, string? like)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists) return null;
+            string Time() => $"time:{info.LastWriteTimeUtc.Ticks}:{info.Length}";
+            if (like is not null && like.StartsWith("time:", StringComparison.Ordinal)) return Time();
+            try { return "sha256:" + Hashing.BytesSha256(File.ReadAllBytes(path)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return like is null ? Time() : null; }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>The applied profile (its profile.json text) with the migrations <paramref name="ids"/> (those that ran at
@@ -204,7 +304,8 @@ public static class ProfileMigrations
         writer.WriteEndObject();
     }
 
-    private sealed record Record(IReadOnlyList<string> Done, Dictionary<string, List<string>> Pending);
+    /// <param name="Seen">Per migration, the fingerprint of each pending file at the try that could not write it.</param>
+    private sealed record Record(IReadOnlyList<string> Done, Dictionary<string, List<string>> Pending, Dictionary<string, Dictionary<string, string>> Seen);
 
     /// <summary>The record; an empty one when there is none; null when it cannot be read now (locked: nothing runs this
     /// start) or is damaged (counts as done, said in the log).</summary>
@@ -213,7 +314,7 @@ public static class ProfileMigrations
         var path = MarkerPath(stateRoot);
         try
         {
-            if (!File.Exists(path)) return new([], []);
+            if (!File.Exists(path)) return new([], [], []);
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) throw new JsonException("not an object");
@@ -223,7 +324,12 @@ public static class ProfileMigrations
             if (root.TryGetProperty("pending", out var p) && p.ValueKind == JsonValueKind.Object)
                 foreach (var item in p.EnumerateObject().Where(i => i.Value.ValueKind == JsonValueKind.Array))
                     pending[item.Name] = [.. item.Value.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)];
-            return new(done, pending);
+            var seen = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+            if (root.TryGetProperty("seen", out var s) && s.ValueKind == JsonValueKind.Object)
+                foreach (var item in s.EnumerateObject().Where(i => i.Value.ValueKind == JsonValueKind.Object))
+                    seen[item.Name] = item.Value.EnumerateObject().Where(f => f.Value.ValueKind == JsonValueKind.String)
+                        .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Last().Value.GetString()!, StringComparer.OrdinalIgnoreCase);
+            return new(done, pending, seen);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -242,7 +348,7 @@ public static class ProfileMigrations
         try
         {
             Directory.CreateDirectory(stateRoot);
-            AtomicFile.WriteText(MarkerPath(stateRoot), JsonSerializer.Serialize(new { done = record.Done.Distinct().ToArray(), pending = record.Pending }, Indented));
+            AtomicFile.WriteText(MarkerPath(stateRoot), JsonSerializer.Serialize(new { done = record.Done.Distinct().ToArray(), pending = record.Pending, seen = record.Seen }, Indented));
             return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

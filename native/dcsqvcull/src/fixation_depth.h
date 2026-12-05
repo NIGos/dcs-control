@@ -6816,7 +6816,10 @@ void FarHdrPre(int view) {
     pre = fdexport::EnsurePreTex(s.dev, view, slot, DXGI_FORMAT_R8_UNORM, 2 * bw, bh, slots, true);
     if (pre) {
       scratch = fdexport::TakeScratch(s.dev, view, dstFmt, 2 * bw, bh, scratchIndex);
-      if (!scratch) pre = nullptr;
+      if (!scratch) {  // both held, or the texture refused: its own count, not the format's (REVIEW_R5 #8)
+        fdexport::g_scratchFails++;
+        return;
+      }
     }
   } else {
     pre = fdexport::EnsurePreTex(s.dev, view, slot, dstFmt, 2 * bw, bh, slots);  // R91
@@ -8098,6 +8101,13 @@ void FarLogStats() {
       fdexport::g_hw[1].fb ? "yes" : "no", u(fdexport::g_hdrToOverlay), u(fdexport::g_hdrToHdr),
       u(fdexport::g_hdrOverlayFrames), u(fdexport::g_hdrNoPair[0]), u(fdexport::g_hdrNoPair[1]),
       u(fdexport::g_hdrNoPair[2]), u(fdexport::g_hdrNoPair[3]));
+  // 5f: the R8 overlay mask's own counters (FarDepthOverlayMask), only once it ran or was wanted.
+  if (fdexport::g_maskOn.load() || fdexport::g_maskRuns.load() || fdexport::g_maskNoCs.load() || fdexport::g_scratchFails.load())
+    Log("far depth: overlay mask %s: runs %llu, failed %llu, without its shader %llu; scratch pairs made %llu (a second "
+        "one %llu times), scratch not available %llu",
+        fdexport::g_maskOn.load() ? "on" : "off", u(fdexport::g_maskRuns), u(fdexport::g_maskFails),
+        u(fdexport::g_maskNoCs), u(fdexport::g_scratchCreates), u(fdexport::g_scratchSecond),
+        u(fdexport::g_scratchFails));
   static const char* const kMode[3] = {"learning", "viewport", "after composite"};
   // In hdr coverage the copy point is not used (the colour comes from the DLSS output): "learning" read as a
   // learning that never ends (regress-07).

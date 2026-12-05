@@ -108,9 +108,14 @@ public static class VectorXr
     {
         if (profile.Desktop) yield break;
         var installed = Installed(inventory);
+        // A registration on in Windows without its disable variable cannot be turned off for DCS alone: it loads where
+        // Windows puts it, above Quad Views, whatever Launch DCS sets (REVIEW_R5 #15; VectorXR 0.21 has the variable).
+        var stuck = installed && HandTrackingLayer.PlanFor(inventory, LayerName).Load is null;
         if (!profile.KeepsVectorXr)
         {
-            if (installed)
+            if (stuck)
+                yield return new("vectorxr", CheckState.Manual, "VectorXR", "Installed, but this version can't be turned off for DCS alone, so it still loads in DCS on top of these settings. Update VectorXR, or turn it off in Windows while you fly.");
+            else if (installed)
                 yield return new("vectorxr", CheckState.Pass, "VectorXR", "Installed. Launch DCS keeps it off in DCS so it doesn't stack with these settings. To use its head rotation, turn on Keep VectorXR head rotation. Started from Steam or a shortcut, DCS still loads it; other games keep it.");
             yield break;
         }
@@ -120,7 +125,9 @@ public static class VectorXr
             yield break;
         }
         var settings = ReadSettings(ConfigPathProvider(), inventory.DcsExecutable ?? "DCS.exe");
-        if (!settings.Readable)
+        if (stuck)
+            yield return new("vectorxr", CheckState.Manual, "VectorXR", "This version of VectorXR can't be moved below Quad Views for DCS, so it loads above it and DCS may lose quad views. Update VectorXR, or turn off Keep VectorXR head rotation.");
+        else if (!settings.Readable)
             yield return new("vectorxr", CheckState.Manual, "VectorXR", $"VectorXR stays on in DCS for its head rotation. Its settings could not be read ({settings.Problem}). In VectorXR, check that only Pivot is on for DCS.");
         else if (!settings.Pivot)
             yield return new("vectorxr", CheckState.Manual, "VectorXR", "VectorXR stays on in DCS, but Pivot is off for DCS in its settings, so your view turns as usual. Turn on Pivot for DCS in VectorXR.");

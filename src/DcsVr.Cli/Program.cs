@@ -155,10 +155,17 @@ try
             var applied = service.ReadAppliedProfile();
             var inventory = new WindowsInventory().Capture(Option("--dcs") ?? applied?.Executable, Option("--options") ?? applied?.OptionsPath);
             var in2D = args.Contains("--2d");
-            var (sync, process) = service.SyncAndLaunch(null, inventory, in2D);
+            var appLog = Path.Combine(service.StateRoot, "app.log");
+            // The app's start first (REVIEW_R5 #4): the one-time profile updates of this version, then the applied profile
+            // with those of this start is what launches (the app would show it and apply it at Launch DCS). Not while a
+            // going back is pending: the files may be the earlier version's, the app's next start decides.
+            VrProfile? migrated = null;
+            if (!new Rollback(service.StateRoot, null).GoingBackPending)
+                try { migrated = ProfileMigrations.AtStart(service.StateRoot, applied?.ProfilePath, line => Diagnostics.AppendAppLog(appLog, line)).MigratedApplied; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("The profile update could not run: " + e.Message); }
+            var (sync, process) = service.SyncAndLaunch(migrated, inventory, in2D);
             using (process) Console.WriteLine(sync.Message + (in2D ? " DCS launched in 2D." : " DCS launched."));
             // As the app's Launch DCS: app.log's "DCS launch:" line and the headset software of this flight. Never fails the launch.
-            var appLog = Path.Combine(service.StateRoot, "app.log");
             try { service.RecordLaunch(in2D, inventory, (service.ReadAppliedProfile() ?? applied)?.Profile ?? new VrProfile(), line => Diagnostics.AppendAppLog(appLog, line)); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("The launch could not be recorded in app.log: " + e.Message); }
             break;
@@ -175,7 +182,7 @@ try
         default:
             // An unknown command is an error (a typo must not look like success to a script); "help" is not.
             if (command != "help") Console.Error.WriteLine("Unknown command: " + command);
-            Console.WriteLine("DCS Control " + ProductInfo.Version + "\nCommands: inventory, readiness, detect, presets, validate, preview, apply, live-apply, status, restore, diagnostic, inspect-binary, launch-check, launch, boost, tobii-resume, end-dcs, nvidia, clear-shader-cache, app-verify, app-install, app-uninstall, hrtf-convert, audio-test\nOptions: --profile file.json --dcs DCS.exe --options options.lua --state folder --distribution folder --out report.json --2d\npreview leaves DCS and registry unchanged. apply writes the profile over whatever is installed; the first time it writes a path it backs up the original. live-apply writes now, also while DCS runs, only the settings DCS Control applies live (the engine module's, pupil shift layer's, Quad Views', OFXR's and Cheeky's files); the rest waits for the next launch. status lists the original files and the applied profile (with --leftovers also the count of DCS Control files in DCS the record does not list). restore puts every original back (owned options.lua settings only). launch first brings the applied profile up to date (Pimax Play focus values); launch --2d starts DCS on the monitor and keeps the profile applied. hrtf-convert <in.sofa> <out.dcshrtf> [--name N] [--source S] [--generic] converts a SOFA HRTF file for 3D audio. audio-test runs the cockpit space listening test (audio-test help)."); if (command != "help") return 1; break;
+            Console.WriteLine("DCS Control " + ProductInfo.Version + "\nCommands: inventory, readiness, detect, presets, validate, preview, apply, live-apply, status, restore, diagnostic, inspect-binary, launch-check, launch, boost, tobii-resume, end-dcs, nvidia, clear-shader-cache, app-verify, app-install, app-uninstall, hrtf-convert, audio-test\nOptions: --profile file.json --dcs DCS.exe --options options.lua --state folder --distribution folder --out report.json --2d\npreview leaves DCS and registry unchanged. apply writes the profile over whatever is installed; the first time it writes a path it backs up the original. live-apply writes now, also while DCS runs, only the settings DCS Control applies live (the engine module's, pupil shift layer's, Quad Views', OFXR's and Cheeky's files); the rest waits for the next launch. status lists the original files and the applied profile (with --leftovers also the count of DCS Control files in DCS the record does not list). restore puts every original back (owned options.lua settings only). launch first brings the applied profile up to date (Pimax Play focus values, this version's one-time profile updates); launch --2d starts DCS on the monitor and keeps the profile applied. hrtf-convert <in.sofa> <out.dcshrtf> [--name N] [--source S] [--generic] converts a SOFA HRTF file for 3D audio. audio-test runs the cockpit space listening test (audio-test help)."); if (command != "help") return 1; break;
     }
     return 0;
 }

@@ -436,12 +436,20 @@ window.runWebSmoke = async function() {
           'setting-cockpitSpace'];
         const tags = [...document.querySelectorAll('#pages .tag')].filter(t => t.textContent.trim() === 'EXPERIMENTAL' && !t.closest('#page-guide'));
         check('EXPERIMENTAL stays on exactly the settings, cards and folds listed here',tagged.every(id => [...$(id).querySelectorAll('.tag')].some(t => t.textContent.trim() === 'EXPERIMENTAL')) && tags.length === tagged.length); }
-      // Red-out: greyed out unless G vision does the full effect (Full, or Auto with DCS's G-EFFECT None or not read) (options review 2026-12-02).
+      // Red-out: greyed out unless G vision does the full effect (Full, or Auto with DCS's G-EFFECT read as None; not read,
+      // the engine's Auto complements DCS: REVIEW_R5 #11) (options review 2026-12-02).
       { const was = {g:ui.profile.gVision, mode:ui.profile.gVisionMode, desktop:ui.profile.desktop}, editable = () => !$('input-gVisionRedout').disabled;
+        const settings = ui.state.inventory?.dcsSettings, hadKey = settings && 'difficulty.geffect' in settings, wasG = settings?.['difficulty.geffect'];
+        const setG = v => { if (!settings) return; if (v === undefined) delete settings['difficulty.geffect']; else settings['difficulty.geffect'] = v; };
         Object.assign(ui.profile,{gVision:true,desktop:false,gVisionMode:'Complement'}); ui.invalidate(); const complement = editable();
-        ui.profile.gVisionMode = 'Full'; ui.invalidate(); const full = editable(); ui.profile.gVisionMode = 'Auto'; ui.invalidate(); const auto = editable();
+        ui.profile.gVisionMode = 'Full'; ui.invalidate(); const full = editable();
+        ui.profile.gVisionMode = 'Auto'; setG(undefined); ui.invalidate(); const autoUnread = editable(), why = $('why-gVisionRedout')?.textContent ?? '';
+        setG('"none"'); ui.invalidate(); const autoNone = editable();
+        setG('"realistic"'); ui.invalidate(); const autoRealistic = editable();
+        setG(hadKey ? wasG : undefined);
         Object.assign(ui.profile,{gVision:was.g,gVisionMode:was.mode,desktop:was.desktop}); ui.invalidate();
-        check('Red-out is greyed out with Complement, editable with Full and with Auto while DCS\x27s G-EFFECT is not read',!complement && full && auto); }
+        check('Red-out is greyed out with Complement and with Auto while DCS\x27s G-EFFECT is not read or not None; editable with Full and with Auto at None',
+          !complement && full && !autoUnread && why.includes('couldn’t be read') && (!settings || autoNone && !autoRealistic)); }
       ui.navigate('framegen'); const refreshInput = getComputedStyle($('input-headsetRefreshHz')).minHeight, row = getComputedStyle($('setting-headsetRefreshHz'));
       ui.navigate('boost'); const monitorSelect = getComputedStyle($('input-flightDisplayMode')).minHeight;
       check('Density: 34 px controls and 11 px setting rows at 1320 x 920',innerWidth === 1320 && refreshInput === '34px' && monitorSelect === '34px' && row.paddingTop === '11px' && row.paddingBottom === '11px'); }

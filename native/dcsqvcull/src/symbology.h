@@ -509,15 +509,20 @@ inline bool HeadDir(const Pose& a, const Pose& b, double d[3]) {
   return true;
 }
 // The head direction's pixel in a view (clamped to the view), else the view's own axis (tangent 0), else -1 (the
-// view's pixel centre).
-inline void HeadPixel(const Pose& p, uint32_t W, uint32_t H, const double* head, int& cx, int& cy) {
+// view's pixel centre). onAxis (optional): set when the axis was used (no head direction, or it is outside the view).
+inline void HeadPixel(const Pose& p, uint32_t W, uint32_t H, const double* head, int& cx, int& cy,
+                      bool* onAxis = nullptr) {
   cx = cy = -1;
+  if (onAxis) *onAxis = false;
   if (!p.ok || !W || !H) return;
   double px = 0, py = 0;
   const double axis[3] = {0, 0, -1};
   double ax[3];
   QRot(p.q, axis, ax, false);  // (the view's axis: tangent 0)
-  if (!(head && DirPixel(p, W, H, head, px, py)) && !DirPixel(p, W, H, ax, px, py)) return;
+  if (!(head && DirPixel(p, W, H, head, px, py))) {
+    if (!DirPixel(p, W, H, ax, px, py)) return;
+    if (onAxis) *onAxis = true;
+  }
   cx = static_cast<int>(std::lround(std::clamp(px, 0.0, double(W))));
   cy = static_cast<int>(std::lround(std::clamp(py, 0.0, double(H))));
 }
@@ -1716,10 +1721,11 @@ void PassBegin(int v) {
   const WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, pk.cap[v], g_frameN, ctr);
   if ((g_frameN + static_cast<uint64_t>(v)) % 64 == 0) {  // the centre for the log, sampled (a projection per view)
     int cx = -1, cy = -1;
-    HeadPixel(fv.pose, L.bw, L.bh, ctr, cx, cy);
-    if (cx >= 0) {
+    bool onAxis = false;
+    HeadPixel(fv.pose, L.bw, L.bh, ctr, cx, cy, &onAxis);
+    if (cx >= 0) {  // REVIEW_R5 #14: a head or gaze direction outside the view fell back to the axis: said so
       g_ctrX[v].store(cx, std::memory_order_relaxed), g_ctrY[v].store(cy, std::memory_order_relaxed);
-      g_ctrSrc[v].store(!ctr ? 3 : ctr == centre ? 2 : 1, std::memory_order_relaxed);
+      g_ctrSrc[v].store(!ctr || onAxis ? 3 : ctr == centre ? 2 : 1, std::memory_order_relaxed);
     }
   }
   if (w.overflow) {
@@ -2542,15 +2548,17 @@ void ClosePupil() {
 }
 
 // The views' last cut-window centres (g_ctrX / g_ctrY / g_ctrSrc): "0 periphery head (512, 400), ..., 2 focus gaze
-// (900, 800)"; views 0 / 1 are the periphery, 2 / 3 the focus (quad views).
+// (900, 800)"; with quad views (a view 2 or 3 seen) views 0 / 1 are the periphery and 2 / 3 the focus, else "eye".
 std::string CentresText() {
   static const char* const kSrc[] = {"", "head", "gaze", "view axis"};
+  bool quad = false;
+  for (int v = 2; v < kViews; ++v) quad = quad || g_ctrSrc[v].load(std::memory_order_relaxed) > 0;
   std::string t;
   for (int v = 0; v < kViews; ++v) {
     const int s = g_ctrSrc[v].load(std::memory_order_relaxed);
     if (s <= 0 || s > 3) continue;
     char one[80];
-    sprintf_s(one, "%s%d %s %s (%d, %d)", t.empty() ? "" : ", ", v, v >= 2 ? "focus" : "periphery", kSrc[s],
+    sprintf_s(one, "%s%d %s %s (%d, %d)", t.empty() ? "" : ", ", v, !quad ? "eye" : v >= 2 ? "focus" : "periphery", kSrc[s],
               g_ctrX[v].load(std::memory_order_relaxed), g_ctrY[v].load(std::memory_order_relaxed));
     t += one;
   }

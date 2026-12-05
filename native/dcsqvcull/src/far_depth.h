@@ -242,7 +242,7 @@ std::atomic<uint64_t> g_frames{0}, g_wantedFrames{0}, g_noLayer{0}, g_noExport{0
     g_hdrPre{0}, g_hdrPost{0}, g_hdrNoSource{0}, g_hdrMismatch{0}, g_hdrNoPost{0}, g_hdrLearns{0}, g_hdrFallback{0},
     g_hdrBadFormat{0}, g_hdrToOverlay{0}, g_hdrToHdr{0}, g_hdrOverlayFrames{0}, g_hdrNoPair[4] = {},
     g_notPushedReleases{0}, g_msaaNotices{0}, g_maskRuns{0}, g_maskFails{0}, g_maskNoCs{0}, g_scratchCreates{0},
-    g_scratchSecond{0};
+    g_scratchSecond{0}, g_scratchFails{0};
 std::atomic<bool> g_msaaLogged{false};  // GitHub #53: "far depth: off, DCS uses MSAA" written once
 std::atomic<uint32_t> g_lastMask{0};
 std::atomic<bool> g_loggedFirst{false};
@@ -609,6 +609,15 @@ void ReleaseMaskViews() {
     m = MaskView{};
   }
 }
+// The cached views of tex and those of an earlier generation (rings released since): a view holds its texture, so a
+// scratch or a ring would stay in video memory through them (REVIEW_R5 #7: the mask off live, a scratch grown).
+void ReleaseMaskViewsOf(const ID3D11Texture2D* tex) {
+  for (MaskView& m : g_maskViews)
+    if (m.v && (m.tex == tex || m.gen != g_gen)) {
+      m.v->Release();
+      m = MaskView{};
+    }
+}
 ID3D11View* MaskViewFor(ID3D11Device* dev, ID3D11Texture2D* tex, DXGI_FORMAT fmt, bool uav) {
   MaskView* free = nullptr;
   for (MaskView& m : g_maskViews) {
@@ -648,6 +657,7 @@ ID3D11View* MaskViewFor(ID3D11Device* dev, ID3D11Texture2D* tex, DXGI_FORMAT fmt
 void ReleaseScratch() {
   for (int i = 0; i < 2; ++i) {
     if (g_scratchOwner[i] >= 0 && g_pend[g_scratchOwner[i] - 2].scratch == i) continue;
+    ReleaseMaskViewsOf(g_scratch[i].t);
     if (g_scratch[i].t) g_scratch[i].t->Release();
     g_scratch[i] = Tex{};
     g_scratchOwner[i] = -1;
@@ -669,7 +679,7 @@ ID3D11Texture2D* TakeScratch(ID3D11Device* dev, int view, DXGI_FORMAT fmt, UINT 
         w = std::max(w, t.w);
         h = std::max(h, t.h);
       }
-      if (t.t) t.t->Release();
+      if (t.t) ReleaseMaskViewsOf(t.t), t.t->Release();
       t = Tex{};
       D3D11_TEXTURE2D_DESC d{};
       d.Width = w;

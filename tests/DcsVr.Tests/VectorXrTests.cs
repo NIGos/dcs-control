@@ -14,7 +14,10 @@ static class VectorXrTests
         void Require(bool value, string message = "Assertion failed") => require(value, message);
         string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }
         string Fixture(string name) => Path.Combine(workspace, "tests/DcsVr.Tests/fixtures/vectorxr", name);
-        LayerFact Layer(string name) => new("HKLM", Path.Combine(root, "vectorxr-layers", name + ".json"), true, name, null, true);
+        // A registration with its manifest (and its disable variable, as VectorXR 0.21 and XRNeckSafer write it).
+        LayerFact Layer(string name, bool disable = true) => new("HKLM", Make($"vectorxr-layers/{name}{(disable ? "" : "-stuck")}.json",
+            "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"" + name + "\",\"library_path\":\"layer.dll\",\"api_version\":\"1.1\",\"implementation_version\":\"1\",\"description\":\"fixture\""
+            + (disable ? ",\"disable_environment\":\"DISABLE_" + name + "\"" : "") + "}}"), true, name, null, true);
         const string Lua = "options = { VR = {enable=false, openxr_quadView = true}, graphics = { Upscaling = \"DLSS\", maxFPS=89, }, }";
 
         test("Keep VectorXR head rotation: every registration stays off; on, VectorXR is loaded explicitly below Quad Views (above OFXR, or last)", () =>
@@ -139,6 +142,10 @@ static class VectorXrTests
                 var both = Run(keep, installed with { Layers = [Layer(VectorXr.LayerName), Layer("XR_APILAYER_NOVENDOR_XRNeckSafer")] }, Fixture("pivot-only.json"));
                 Require(both.Single(c => c.Id == "vectorxr-necksafer") is { State: CheckState.Warning } n && n.Detail.Contains("add up"), "XRNeckSafer and VectorXR together: the turns add up");
                 Require(good.Concat(stacked).Concat(pimax).Concat(both).All(c => c.State != CheckState.Error), "never a blocker");
+                // REVIEW_R5 #15: a registration without a disable variable cannot be turned off or moved for DCS alone.
+                var stuck = installed with { Layers = [Layer(VectorXr.LayerName, disable: false)] };
+                Require(Run(keep, stuck, Fixture("pivot-only.json")).Single() is { Id: "vectorxr", State: CheckState.Manual } sk && sk.Detail.Contains("can't be moved below Quad Views"), "on, a registration that cannot be moved: said, not a pass");
+                Require(Run(bundled, stuck, Fixture("pivot-only.json")).Single() is { Id: "vectorxr", State: CheckState.Manual } so && so.Detail.Contains("can't be turned off for DCS alone"), "off, a registration that cannot be turned off: said, not 'keeps it off'");
                 // Through the Checks: the VectorXR lines are there, and VectorXR is never in the general other-layers warning.
                 VectorXr.ConfigPathProvider = () => Fixture("stacked.json");
                 var report = Readiness.Check(keep, installed, new ControlService(root, Path.Combine(root, "vectorxr-check/state")));

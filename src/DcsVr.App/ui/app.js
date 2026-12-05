@@ -1074,10 +1074,11 @@ function buildFields() {
   more = disclosure(c,'Advanced','G effect mode, tolerance and gaze tracking.',() => `${shown('gVisionMode')} · ${shown('gVisionTolerance')}`);
   segmented(field(more,'gVisionMode','Mode',['Auto follows the DCS G-EFFECT setting.', 'Complement adds tunnel vision and color loss. Full also darkens the view. Setting G-EFFECT to None in DCS also disables DCS G-LOC.'],'select',[['Auto','Auto · default'],['Complement','Complement DCS'],['Full','Full']],gVisionOn),{Auto:'Auto',Complement:'Complement',Full:'Full'});
   field(more,'gVisionTolerance','G tolerance','Sustained G at which blackout begins. Gray-out starts about 1.2 G lower.','number',[4,10,.5],gVisionOn,'G');
-  // Red-out is drawn only when G vision does the full effect (vrfx ShapeOf, mode 2): Full, or Auto with DCS's G-EFFECT at
-  // None (Auto with the option unknown stays editable). Greyed out otherwise, value kept (options review 2026-12-02).
+  // Red-out is drawn only when G vision does the full effect (vrfx EffectiveGvMode 2): Full, or Auto with DCS's G-EFFECT
+  // read as None. Auto with the option not read is Complement in the engine (no red-out): greyed out too (REVIEW_R5 #11).
+  // Greyed out otherwise, value kept (options review 2026-12-02).
   field(more,'gVisionRedout','Red-out (negative G)','Adds a red tint below about −2 G when DCS Control handles the full effect.','toggle',null,redoutRuns,'',null,null,
-    p => gVisionOn(p) ? ['Needs Mode Full, or Auto with G-EFFECT set to None in DCS.','gVisionMode'] : null);
+    p => gVisionOn(p) ? [p.gVisionMode === 'Auto' && dcsGEffect() === '' ? 'Needs Mode Full. With Auto, DCS’s G-EFFECT setting couldn’t be read.' : 'Needs Mode Full, or Auto with G-EFFECT set to None in DCS.','gVisionMode'] : null);
   field(more,'gVisionUseGaze','Follow eye tracking','Centers tunnel vision on your gaze. With eye tracking off, it stays centered.','toggle',null,gVisionOn,'',vdRoute);
   c = card('gazeDofControls','Eye-focus blur','Softens objects outside the distance you’re looking at. Requires eye tracking.');
   needsNote(c,'gazeDofNeeds');
@@ -1457,8 +1458,11 @@ const colorOn = p => !p.desktop && (p.colorMode !== 'Off' || usesColorKey(p));
 /** Gaze DoF needs the gaze, which the pupil shift layer publishes from the eye-tracked Quad Views focus. */
 const usesGazeDof = p => Boolean(p.gazeDof && layerGaze(p));
 const gVisionOn = p => Boolean(!p.desktop && p.gVision);
-/** DCS's G-EFFECT option (options.lua difficulty.geffect) is None, or not read: G vision's Auto mode then does the full effect. */
-const dcsGEffectNone = () => { const v = String(state?.inventory?.dcsSettings?.['difficulty.geffect'] ?? '').replace(/"/g,'').trim().toLowerCase(); return !v || v === 'none'; };
+/** DCS's G-EFFECT option (options.lua difficulty.geffect), lower case without quotes; '' when not read. */
+const dcsGEffect = () => String(state?.inventory?.dcsSettings?.['difficulty.geffect'] ?? '').replace(/"/g,'').trim().toLowerCase();
+/** G-EFFECT read as None: G vision's Auto mode then does the full effect. Not read: the engine's Auto complements DCS
+ *  (vrfx EffectiveGvMode with -1), so no red-out. */
+const dcsGEffectNone = () => dcsGEffect() === 'none';
 /** Red-out runs: G vision on and doing the full effect (Full, or Auto with G-EFFECT None). */
 const redoutRuns = p => gVisionOn(p) && (p.gVisionMode === 'Full' || p.gVisionMode === 'Auto' && dcsGEffectNone());
 const usesVisualRealism = p => colorOn(p) || usesGazeDof(p) || gVisionOn(p);

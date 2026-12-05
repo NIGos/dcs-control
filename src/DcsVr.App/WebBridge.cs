@@ -36,26 +36,18 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// settings on screen are the ones DCS will launch with.</summary>
     private void ShowAppliedProfile()
     {
-        // Defaults this version changed in profiles saved before (the draft and the presets), once per PC; under the draft
-        // lock, never while Go back has the earlier version's settings in place, and never in the way of opening the app.
-        IReadOnlyList<string> migrated = [];
-        lock (_draftLock)
-            if (!_stateFrozen)
-                try { migrated = ProfileMigrations.Run(service.StateRoot, AppLog.Info, _start.ReturnedPresets); }
-                catch (Exception e) when (e is not OutOfMemoryException) { AppLog.Error("Profile update at start", e); }
         // The applied profile (with the DCS files it was written for, not whatever detection would find first), or the
         // draft left on screen last time when it differs; Reset to applied is one click (StartProfile.Choose).
         var applied = service.ReadAppliedProfile();
+        // Defaults this version changed in profiles saved before (the draft and the presets), once per PC; under the draft
+        // lock, never while Go back has the earlier version's settings in place, and never in the way of opening the app.
         // The applied profile's own file is part of the install record and stays as it is: the editor shows it with this
-        // start's updates, keeps that as the draft, and Launch DCS applies it.
+        // start's updates, keeps that as the draft, and Launch DCS applies it (the CLI's launch runs the same start).
         VrProfile? migratedApplied = null;
-        if (applied is not null && migrated.Count > 0)
-            try
-            {
-                migratedApplied = ProfileMigrations.Applied(File.ReadAllText(applied.ProfilePath), migrated);
-                if (migratedApplied is not null) AppLog.Info($"Profile update: the applied profile is shown with {string.Join(", ", migrated)}; Launch DCS applies it.");
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { AppLog.Info($"Profile update: the applied profile could not be read ({e.Message}); it is shown as it is."); }
+        lock (_draftLock)
+            if (!_stateFrozen)
+                try { migratedApplied = ProfileMigrations.AtStart(service.StateRoot, applied?.ProfilePath, AppLog.Info, _start.ReturnedDone).MigratedApplied; }
+                catch (Exception e) when (e is not OutOfMemoryException) { AppLog.Error("Profile update at start", e); }
         if (StartProfile.Choose(applied?.Profile, applied?.Executable, applied?.OptionsPath, Drafts.Load(AppLog.Info), migratedApplied) is not { } start) return;
         _profile = start.Profile;
         if (start.Dcs is { } dcs) _dcs = dcs;
@@ -140,20 +132,21 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private bool _committed;
     /// <summary>Go back: one step, to the version this installation replaced. Created at start, where a going back that
     /// did not happen is undone and presets set aside return, before the draft is read.</summary>
-    private readonly (Rollback Rollback, IReadOnlyList<string> ReturnedPresets) _start = StartRollback(service, offline);
+    private readonly (Rollback Rollback, IReadOnlyDictionary<string, IReadOnlyCollection<string>> ReturnedDone) _start = StartRollback(service, offline);
     private Rollback _rollback => _start.Rollback;
     /// <summary>Set (under the draft lock) once the earlier version's settings are in place: nothing saves over them.</summary>
     private bool _stateFrozen;
     /// <summary>The offline verification's stand-in for an installation: its smoke test writes what it "replaced" there.</summary>
     private static string OfflineInstallRoot(ControlService service) => Path.Combine(service.StateRoot, "rollback-fixture");
-    /// <summary>Also the presets that came back at this start (saved by this version: the profile update leaves them alone).</summary>
-    private static (Rollback, IReadOnlyList<string>) StartRollback(ControlService service, bool offline)
+    /// <summary>Also the presets that came back at this start, each with the profile updates its copy had (the profile
+    /// update gives it the others).</summary>
+    private static (Rollback, IReadOnlyDictionary<string, IReadOnlyCollection<string>>) StartRollback(ControlService service, bool offline)
     {
         var rollback = new Rollback(service.StateRoot, offline ? OfflineInstallRoot(service) : Installed ? AppRoot : null);
         var found = rollback.Reconcile(new AppSettingsStore(service.StateRoot));
         if (found.Undone) AppLog.Info("Going back to the earlier version did not happen: the settings set aside for it are back.");
         if (found.ReturnedPresets.Count > 0) AppLog.Info("Presets set aside when going back are back: " + string.Join(", ", found.ReturnedPresets));
-        return (rollback, found.ReturnedPresets);
+        return (rollback, found.ReturnedDone);
     }
     /// <summary>The version the offline verification goes back to: one patch before this one, or for an x.y.0 the earlier minor's .9 (0.7.0 -> 0.6.9:
     /// 0.6.0 would be older than the oldest version Go back can reach, 0.6.3); its
@@ -1026,7 +1019,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     if (save.ShowDialog(owner) == true) { service.SaveProfile(_profile, save.FileName); _status = "Settings exported."; } break;
                 case "import":
                     EnsureInteractive(); var import = new OpenFileDialog { Filter = "DCS Control profile|*.json" };
-                    if (import.ShowDialog(owner) == true) { _profile = service.LoadProfile(import.FileName, keepDeveloper: _profile.DeveloperOptions); lock (_draftLock) Presets.SetActive(null); Invalidate(); _status = "Settings imported. Save them as a preset to keep them by name."; } break;
+                    if (import.ShowDialog(owner) == true) { _profile = service.LoadProfile(import.FileName, keepDeveloper: _profile.DeveloperOptions, imported: true, log: AppLog.Info); lock (_draftLock) Presets.SetActive(null); Invalidate(); _status = "Settings imported. Save them as a preset to keep them by name."; } break;
                 case "export":
                     EnsureInteractive(); var export = new SaveFileDialog { Filter = "Diagnostic report|*.json", FileName = "dcs-control-report.json" };
                     if (export.ShowDialog(owner) == true) { await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));

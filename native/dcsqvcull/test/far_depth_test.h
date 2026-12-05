@@ -1385,6 +1385,10 @@ void TestPipeline() {
       bool scratchGone = true;
       for (const fdexport::Tex& t : fdexport::g_scratch) scratchGone = scratchGone && !t.t;
       Check(back && scratchGone, "far depth overlay mask off again: the HDR pair as before, the scratch pairs freed");
+      // REVIEW_R5 #7: no cached mask view keeps a scratch or an R8 ring alive once the mask is off.
+      bool viewsGone = true;
+      for (const fdexport::MaskView& m : fdexport::g_maskViews) viewsGone = viewsGone && !m.v;
+      Check(viewsGone, "far depth overlay mask off again: its cached views released (no scratch or R8 ring kept in video memory)");
     }
     // Overlay mode on the same sequence: both copies already have the HUD.
     fdexport::g_covMode = fdexport::kCovOverlay;
