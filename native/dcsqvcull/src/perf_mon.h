@@ -811,10 +811,13 @@ void GovTick(const Sec& s) {
   if (rev == perfgov::kRegEnter) {  // a cadence starts (or its refresh changes): its own verdicts from here
     g_capHoldLogged = false;
     g_gov.Reset(s.t);
+    // The rate in the line: this second's steady cap, or (a resume on the paused regime's grid, REVIEW_R3 #6, with no
+    // steady cap) the regime's own refresh and slowest division (RC live: it printed the empty cap, "0.0 fps (0 Hz / 0)").
+    const perfgov::Cap shown = s.cap.fps > 0 ? s.cap : cadCap;
     Log("governor: cadence %.1f fps (%d Hz / %d): judged by DCS's GPU time per frame against the %.1f ms frame of %d Hz "
         "/ %d (GPU-bound at >= %d%%, headroom below %d%%, render thread <= %d%% busy); exact stages only (up to %d), no "
         "fps trial; now %s",
-        s.cap.fps, s.cap.hz, s.cap.div, perfgov::CadenceBudgetMs(cadCap), cadCap.hz, cadCap.div - 1, ct.gpuPct,
+        shown.fps, shown.hz, shown.div, perfgov::CadenceBudgetMs(cadCap), cadCap.hz, cadCap.div - 1, ct.gpuPct,
         ct.freePct, ct.renderIdlePct, perfgov::kCadenceMaxStage, StageText(g_gov.stage).c_str());
   } else if (rev == perfgov::kRegSlow) {  // the slowest rate of the hunt moved: the reference follows, the window goes on
     Log("governor: cadence %d Hz: slowest rate now %d Hz / %d (was / %d): judged against the %.1f ms frame of %d Hz / %d",

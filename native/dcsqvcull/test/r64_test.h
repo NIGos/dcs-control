@@ -207,6 +207,15 @@ void TestGazeCentre() {
                   "an unusable gaze: the head %d",
             wf.x, wf.y, onGaze, gazeInside, wp.x, wp.y, onHead, wasOutside, badHead);
   Check(onGaze && gazeInside && onHead && wasOutside && badHead, what);
+  // RC live: the centres reach the symbology cost line (CentresText), per view, focus / periphery, gaze / head.
+  for (int v = 0; v < sy::kViews; ++v) sy::g_ctrSrc[v] = 0;
+  const std::string none = sy::CentresText();
+  sy::g_ctrX[0] = 600, sy::g_ctrY[0] = 600, sy::g_ctrSrc[0] = 1;
+  sy::g_ctrX[2] = 900, sy::g_ctrY[2] = 800, sy::g_ctrSrc[2] = 2;
+  const std::string two = sy::CentresText();
+  for (int v = 0; v < sy::kViews; ++v) sy::g_ctrSrc[v] = 0;
+  Check(none == "none yet" && two == "0 periphery head (600, 600), 2 focus gaze (900, 800)",
+        ("REVIEW_R3 #1 log: the cut-window centres by view in the cost line: '" + two + "'").c_str());
 }
 
 // REVIEW_R3 #2: Sharp HUD on never worse than off. (a) The recent fallback active (the HUD alone over the long field's

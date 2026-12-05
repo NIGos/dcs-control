@@ -1211,10 +1211,16 @@ void CadenceRegimeTests() {
     g_perceptionOnly = false;
     rig.Second(Steady(16.7, 60, 2.0, 431), 12.0);
     const bool forgot = !perfmon::g_cadence.active && perfmon::g_cadence.resumeHz == 0 && perfmon::CadenceHzFor(Cap()) == 0;
+    // RC live: the line names the regime's own rate (no steady cap in that second), never the empty cap.
+    const bool values = rtext.find("governor: cadence 24.0 fps (72 Hz / 3): judged by DCS's GPU time per frame against the "
+                                   "27.8 ms frame of 72 Hz / 2") != std::string::npos &&
+                        rtext.find("0.0 fps (0 Hz / 0)") == std::string::npos;
+    if (!values) printf("     resume line: %s\n", rtext.c_str());
     Check(inCadence && noCapInPause && back && judged && forgot && CountOf(rtext, "judged by DCS's GPU time per frame") == 1 &&
-              CountOf(rtext, "frame rate no longer capped") == 0,
+              CountOf(rtext, "frame rate no longer capped") == 0 && values,
           "cadence: after a governor pause during 2X / 3X hunting (no steady cap), the first second on the paused "
-          "regime's grid re-enters it (its line once, judged from that second); a first second off the grid forgets it");
+          "regime's grid re-enters it (its line once, with the regime's 24.0 fps (72 Hz / 3), judged from that second); a "
+          "first second off the grid forgets it");
     perfmon::SetStage(0);
     perfmon::g_gov = Governor();
     perfmon::g_cadence.Clear();
