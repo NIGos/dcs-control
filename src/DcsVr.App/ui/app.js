@@ -1074,7 +1074,7 @@ function buildFields() {
   field(more,'gVisionTolerance','G tolerance','Sustained G at which blackout begins. Gray-out starts about 1.2 G lower.','number',[4,10,.5],gVisionOn,'G');
   field(more,'gVisionRedout','Red-out (negative G)','Adds a red tint below about −2 G when DCS Control handles the full effect.','toggle',null,gVisionOn);
   field(more,'gVisionUseGaze','Follow eye tracking','Centers tunnel vision on your gaze. With eye tracking off, it stays centered.','toggle',null,gVisionOn,'',vdRoute);
-  c = card('gazeDofControls','<span class="tag">EXPERIMENTAL</span> Eye-focus blur','Softens objects outside the distance you’re looking at. Requires eye tracking.');
+  c = card('gazeDofControls','Eye-focus blur','Softens objects outside the distance you’re looking at. Requires eye tracking.');
   needsNote(c,'gazeDofNeeds');
   field(c,'gazeDof','Eye-focus blur',['Blurs objects nearer or farther than the point you’re looking at. Requires eye tracking.', 'The blur clears during eye movements. Some users find the effect uncomfortable. Costs about 0.18 ms.'],'toggle',null,p => layerGaze(p) || Boolean(p.gazeDof),'',vdRoute);
   field(c,'gazeDofStrength','Blur strength','Sets the amount of blur. Try 0.5 for a subtle effect.','number',[0,1,.05],usesGazeDof,'ratio');
