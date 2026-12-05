@@ -255,8 +255,8 @@ public sealed record VrProfile
     public bool QuadSharpenTaper { get; init; } = true;
     /// <summary>Bundled Quad Views: inside the focus area's edge band its detail first tapers to the periphery's own
     /// resolution, then fades out (dcsvr_edge_match; round and rounded-rectangle shapes). Without it the band crossfades
-    /// two images of very different sharpness, which reads as a ring around where you look. Off by default until seen in
-    /// the headset. With <see cref="UsesFoveatedFrameGen"/> the focus layer's output pass does the same taper, with the
+    /// two images of very different sharpness, which reads as a ring around where you look. Off by default (seen in the
+    /// headset: the pilot uses it). With <see cref="UsesFoveatedFrameGen"/> the focus layer's output pass does the same taper, with the
     /// periphery's resolution computed from the two views' sizes and fields of view (patch 0021). Part of
     /// <see cref="QuadHideFocusEdge"/>: written only while it is on.</summary>
     public bool QuadEdgeMatch { get; init; }
