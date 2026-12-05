@@ -435,7 +435,6 @@ window.runWebSmoke = async function() {
           'setting-frameGenFoveated',
           'setting-engineShadowCache',
           'setting-engineWaterSkip',
-          'setting-quadSaccadeTail',
           'setting-frameGenParallelEyes',
           'setting-quadLostGazeEase',
           'audioControls',
