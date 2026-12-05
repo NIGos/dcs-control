@@ -378,6 +378,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "dlss_validate_test.h"  // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
 #include "rt_lean_test.h"  // render-thread efficiency round: [D3D] RtLeanOff levers = the old code (QV_RT_LEAN_PERF=1: timings)
 #include "dlss_repair_perf_test.h"  // the DLSS repair's passes: the tone pass's tile skip is exact (WARP); QV_DLSS_REPAIR_PERF=1: GPU cost per pass
+#include "dlss_inject_perf_test.h"  // QV_DLSS_INJECT_PERF=1: the DLSS injection = its 2026-12-05 reference (WARP, GPU) and its GPU cost
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
 
 // R60: QV_TEST_LOAD=<n> (off by default): n busy threads of normal priority inside this process for the whole run.
@@ -560,6 +561,12 @@ int main() {
   if (getenv("QV_RT_LEAN_ONLY") || getenv("QV_RT_LEAN_PERF")) {  // render-thread efficiency round (perf: no DCS running)
     rtlean::Run();
     if (getenv("QV_RT_LEAN_PERF")) rtlean::Perf();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_DLSS_INJECT_PERF")) {  // only the DLSS injection: WARP exactness, then the GPU cost (never with DCS running)
+    dlssinjperf::Run();
+    dlssinjperf::Perf();
     PrintSummary();
     return g_fail ? 1 : 0;
   }

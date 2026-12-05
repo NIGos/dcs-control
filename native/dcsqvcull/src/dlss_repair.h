@@ -329,13 +329,22 @@ Buffer<uint> gListN : register(t3);             // the lists' counts (ListCounts
 groupshared float gsR[64 * 13];
 float3 ColorAt(int2 t) { return gColor.Load(int3(gColorBase + clamp(t, int2(0, 0), gSize - 1), 0)).rgb; }
 float LumaT(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
-// The group's sum of k floats per thread (gsR[gi * 13 + j]) into thread 0's; every thread passes every barrier.
+// The group's sum of k floats per thread (gsR[gi * 13 + j]): the tree's steps 32, 16 and 8 in group memory (every
+// thread passes every barrier), leaving 8 partial sums in gsR[0..7]; Sum8 adds them as the steps 4, 2 and 1 of the same
+// tree would (efficiency round 2026-12-05: 3 barriers fewer a reduction; the same additions in the same order).
 void Reduce(uint gi, uint k) {
-  [unroll] for (uint s = 32u; s > 0u; s >>= 1u) {
+  [unroll] for (uint s = 32u; s > 4u; s >>= 1u) {
     if (gi < s)
       for (uint j = 0u; j < k; ++j) gsR[gi * 13u + j] += gsR[(gi + s) * 13u + j];
     GroupMemoryBarrierWithGroupSync();
   }
+}
+float Sum8(uint j) {
+  const float b0 = gsR[j] + gsR[52u + j], b1 = gsR[13u + j] + gsR[65u + j];
+  const float b2 = gsR[26u + j] + gsR[78u + j], b3 = gsR[39u + j] + gsR[91u + j];
+  const float c0 = b0 + b2, c1 = b1 + b3;
+  const float d = c0 + c1;
+  return d;
 }
 [numthreads(8, 8, 1)]
 void main(uint3 gidRaw : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
@@ -373,11 +382,11 @@ void main(uint3 gidRaw : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_G
   gsR[B + 0u] = valid ? 1.0 : 0.0, gsR[B + 1u] = xl, gsR[B + 2u] = yl, gsR[B + 3u] = xl * xl, gsR[B + 4u] = xl * yl;
   GroupMemoryBarrierWithGroupSync();
   Reduce(gi, 5u);
-  const float n1 = gsR[0];
+  const float n1 = Sum8(0u), s1 = Sum8(1u), s2 = Sum8(2u), s3 = Sum8(3u), s4 = Sum8(4u);  // (every thread)
   float a1 = 0.0, b1 = 1.0;
   if (n1 >= 1.0) {
-    const float mx = gsR[1] / n1, my = gsR[2] / n1;
-    b1 = TONE_SLOPE(max(gsR[3] / n1 - mx * mx, 0.0), gsR[4] / n1 - mx * my);
+    const float mx = s1 / n1, my = s2 / n1;
+    b1 = TONE_SLOPE(max(s3 / n1 - mx * mx, 0.0), s4 / n1 - mx * my);
     a1 = my - b1 * mx;
   }
   GroupMemoryBarrierWithGroupSync();  // every thread read the sums before they are overwritten
@@ -393,9 +402,9 @@ void main(uint3 gidRaw : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_G
   const int2 nt = (gOutSize + 7) / 8;
   if (gi == 0u && all(int2(gid.xy) < nt)) {  // (a spare group of the indirect grid has no tile)
     ToneTile t;
-    t.n = gsR[0];
-    t.sx = float3(gsR[1], gsR[2], gsR[3]), t.sy = float3(gsR[4], gsR[5], gsR[6]);
-    t.sxx = float3(gsR[7], gsR[8], gsR[9]), t.sxy = float3(gsR[10], gsR[11], gsR[12]);
+    t.n = Sum8(0u);
+    t.sx = float3(Sum8(1u), Sum8(2u), Sum8(3u)), t.sy = float3(Sum8(4u), Sum8(5u), Sum8(6u));
+    t.sxx = float3(Sum8(7u), Sum8(8u), Sum8(9u)), t.sxy = float3(Sum8(10u), Sum8(11u), Sum8(12u));
     gToneOut[int(gid.y) * nt.x + int(gid.x)] = t;
   }
 }
