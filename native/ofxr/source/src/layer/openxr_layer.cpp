@@ -1828,6 +1828,12 @@ struct SessionState {
     // xrEndFrame past the slot arms it without a GPU slow enough to leave
     // the output unwritten (the call chain's dcs-cadence-held).
     bool test_leader_unwritten{};
+    // DCS Control (0146): tests only (XRFG_TEST_PAIR_BUSY set when the
+    // session is created): the manual-reset event XRFG_TEST_PAIR_BUSY_<pid>.
+    // Set by the test, the next pair any swapchain asks for is refused as
+    // busy before its synthesis, as submit_pair refuses one, and the event is
+    // reset. Never closed: a test process's one handle.
+    HANDLE test_pair_busy{};
     // DCS Control (0134): tests only (XRFG_TEST_CADENCE_WORK_US=<cpu>,<gpu>
     // set when the session is created; -1, unset, the product's): every
     // application frame's work as adaptive cadence is given it is these
@@ -7158,6 +7164,11 @@ XrResult layer_create_session_impl(
     // test_leader_unwritten.
     state->test_leader_unwritten =
         GetEnvironmentVariableW(L"XRFG_TEST_LEADER_UNWRITTEN", nullptr, 0) != 0;
+    // DCS Control (0146): see SessionState::test_pair_busy.
+    if (GetEnvironmentVariableW(L"XRFG_TEST_PAIR_BUSY", nullptr, 0) != 0) {
+        state->test_pair_busy = CreateEventW(nullptr, TRUE, FALSE,
+            (L"XRFG_TEST_PAIR_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+    }
     {
         // DCS Control (0134): see SessionState::test_cadence_cpu.
         wchar_t work[32]{};
@@ -16187,6 +16198,14 @@ enum class GenerationPrepareReason : std::int64_t {
     // bound; frames pass through until the latch is re-armed (see
     // xrfg::latency::GenerationStall).
     generation_stalled = 22,
+    // DCS Control (0146): `[ofxr] reset_prime_private`. A swapchain refused
+    // its pair as busy (synthesis_busy, 19) and the frame went down as a
+    // prime on the private swapchains instead of passing through: a= the
+    // swapchain that refused, b= the swapchains primed again here, c= those
+    // whose pair had already been made and whose real frame was kept.
+    // Logged as its own record before the frame's generation_prepare (0,
+    // ready: a prime).
+    synthesis_busy_primed = 23,
 };
 
 [[nodiscard]] constexpr GenerationPrepareReason classify_synthesis_failure(
@@ -16359,6 +16378,16 @@ void fetch_output_fence(
             ? ticket.synthetic_fence_value
             : ticket.fence_value;
     }
+}
+
+// DCS Control (0146): see SessionState::test_pair_busy (tests only).
+[[nodiscard]] bool take_test_pair_busy(SessionState& session) noexcept {
+    if (session.test_pair_busy == nullptr ||
+        WaitForSingleObject(session.test_pair_busy, 0) != WAIT_OBJECT_0) {
+        return false;
+    }
+    ResetEvent(session.test_pair_busy);
+    return true;
 }
 
 [[nodiscard]] PreparedGeneration prepare_frame_generation(
@@ -16692,7 +16721,10 @@ void fetch_output_fence(
                         pointer.x, pointer.y, GetTickCount64());
                 }
             }
-            if (!generation->interop || SUCCEEDED(submit_result)) {
+            // DCS Control (0146): tests only, a pair refused as busy.
+            if (request_pair && take_test_pair_busy(*state->session)) {
+                submit_result = HRESULT_FROM_WIN32(ERROR_BUSY);
+            } else if (!generation->interop || SUCCEEDED(submit_result)) {
                 // Foveated layers: the smooth cursor and the HUD symbology
                 // model the composed image, so they are left out of every
                 // swapchain that is not the periphery layer's. Said once per
@@ -17426,6 +17458,132 @@ void note_foveated_mode(
     } catch (...) {
         output.reason = GenerationPrepareReason::exception;
         return output;
+    }
+}
+
+// DCS Control (0146): `[ofxr] reset_prime_private`. A frame whose pair one
+// of its swapchains refused as busy (the GPU still owed that swapchain's
+// previous pair; 2026-12-05 drops analysis #1) went down as the
+// application's own composition: a pass-through that names the
+// application's swapchains, so a lazy one whose runtime swapchain was given
+// back (reclaim_lazy_runtimes, 0142) had it made again on this thread inside
+// xrEndFrame, 2 x 25-70 ms (drops analysis #2), and the continuity reset
+// that followed cost the next frame its synthetics too. Here the frame goes
+// down as a prime instead, on the private swapchains, with the same real
+// frame:
+//  - a swapchain that refused is primed now (prepare_frame_generation with
+//    no pair asked: its current image gets this frame's capture, as every
+//    prime's does; its previous was retired by the refusal);
+//  - a swapchain whose pair was made keeps its current image, which that
+//    pair wrote with the same capture; its synthetic images go unnamed and
+//    are released with the frame's other leftovers (the caller's batches).
+// Every synthesizer then holds this frame as its previous, so the next frame
+// pairs (the caller keeps the snapshot: anchor_is_current) and no
+// continuity reset is needed. Nothing names the application's swapchains.
+// Not done, and `refused` is returned for the old path, when any swapchain
+// failed for another reason or its pair left its current copy deferred to
+// the hand-over (the shallow pipeline's, D3D12 without the interop: its
+// image is not written yet). When a prime fails here the frame takes the
+// old path too: the resources primed so far stand in for the refused ones,
+// so their images are released by the same batches, and the caller resets
+// the continuity as before.
+[[nodiscard]] PreparedProjectionFrame prime_busy_frame(
+    const ProjectionSnapshot& snapshot,
+    std::span<const ProjectionResourceMapping> mappings,
+    PreparedProjectionFrame refused,
+    bool release_at_handover) noexcept {
+    try {
+        if (refused.kind != PreparedGenerationKind::none ||
+            refused.reason != GenerationPrepareReason::synthesis_busy ||
+            refused.resources.size() != mappings.size() || mappings.empty()) {
+            return refused;
+        }
+        for (const PreparedProjectionResource& resource : refused.resources) {
+            const PreparedGeneration& generation = resource.generation;
+            const bool paired = generation.kind == PreparedGenerationKind::pair &&
+                generation.synthesizer == nullptr &&
+                generation.current_handle != XR_NULL_HANDLE;
+            const bool busy = generation.kind == PreparedGenerationKind::none &&
+                generation.reason == GenerationPrepareReason::synthesis_busy;
+            if (!paired && !busy) {
+                return refused;
+            }
+        }
+        const std::size_t periphery_layer = foveated_periphery_layer(snapshot);
+        bool foveated_two_layers = false;
+        if (const auto first = find_swapchain(mappings.front().application_swapchain);
+            first && first->session && first->session->foveated_layers) {
+            foveated_two_layers = snapshot.layers.size() >= 2;
+        }
+        PreparedProjectionFrame primed = refused;
+        std::uint64_t reprimed = 0;
+        std::uint64_t kept = 0;
+        bool complete = true;
+        // The periphery layer's swapchains first, as prepare_projection_frame
+        // submits them (the focus layer's synthesizer follows its cursor).
+        for (const bool focus_group : {false, true}) {
+            for (std::size_t index = 0; complete && index < mappings.size(); ++index) {
+                const ProjectionResourceMapping& mapping = mappings[index];
+                const bool focus = !mapping.views.empty() &&
+                    mapping.views.front().projection_index != periphery_layer;
+                if (focus != focus_group) {
+                    continue;
+                }
+                PreparedGeneration& generation = primed.resources[index].generation;
+                if (generation.kind == PreparedGenerationKind::pair) {
+                    generation.kind = PreparedGenerationKind::prime;
+                    ++kept;
+                    continue;
+                }
+                const auto reprojection_views = build_reprojection_views(snapshot, mapping);
+                if (!reprojection_views) {
+                    complete = false;
+                    break;
+                }
+                PreparedGeneration prime = prepare_frame_generation(
+                    mapping.application_swapchain,
+                    false,
+                    std::span<const xrfg::D3D12ReprojectionView>(
+                        reprojection_views->data(), reprojection_views->size()),
+                    0.5F,
+                    std::nullopt,
+                    release_at_handover,
+                    snapshot.display_time,
+                    focus,
+                    periphery_layer,
+                    nullptr,
+                    foveated_two_layers,
+                    foveated_premultiplied_layer(snapshot, mapping, periphery_layer));
+                const bool prime_ready = prime.kind == PreparedGenerationKind::prime;
+                generation = std::move(prime);
+                if (!prime_ready) {
+                    complete = false;
+                    break;
+                }
+                ++reprimed;
+            }
+        }
+        if (!complete) {
+            // The old path, with what was primed standing in for the refused
+            // swapchains (its images released by the caller's batches, which
+            // read only the resources' deferred images, not their kind).
+            primed.kind = PreparedGenerationKind::none;
+            primed.reason = GenerationPrepareReason::synthesis_busy;
+            primed.anchor_is_current = false;
+            return primed;
+        }
+        primed.kind = PreparedGenerationKind::prime;
+        primed.reason = GenerationPrepareReason::ready;
+        primed.anchor_is_current = true;
+        xrfg::bridge_flight_logger().event(
+            xrfg::BridgeFlightOperation::generation_prepare,
+            static_cast<std::int64_t>(GenerationPrepareReason::synthesis_busy_primed),
+            handle_value(refused.failed_swapchain),
+            reprimed,
+            kept);
+        return primed;
+    } catch (...) {
+        return refused;
     }
 }
 
@@ -20676,14 +20834,8 @@ XrResult layer_end_frame_impl(
     if (capture_epoch_pass_through) {
         return bypass_stalled(false);
     }
-    PreparedProjectionFrame prepared = prepare_projection_frame(
-        current_snapshot,
-        std::span<const ProjectionResourceMapping>(
-            resource_mappings.mappings.data(),
-            resource_mappings.mappings.size()),
-        metadata_pairable,
-        interpolation_fraction,
-        extra_interpolation_fraction,
+    // DCS Control (0146): named, for prime_busy_frame as well.
+    const bool prepare_release_at_handover =
         // Released at the hand-over where the runtime has the layer's own
         // queue, in either pipeline: see the note on the release in
         // prepare_frame_generation. The shallow pipeline admits the next
@@ -20697,7 +20849,30 @@ XrResult layer_end_frame_impl(
             (state->binding_queue != nullptr ||
              (state->foveated_layers && current_snapshot.layers.size() == 2 &&
               state->graphics_binding == SessionGraphicsBinding::d3d12 &&
-              !state->foveated_composer_failed && foveated_single_layer_enabled(*state))));
+              !state->foveated_composer_failed && foveated_single_layer_enabled(*state)));
+    PreparedProjectionFrame prepared = prepare_projection_frame(
+        current_snapshot,
+        std::span<const ProjectionResourceMapping>(
+            resource_mappings.mappings.data(),
+            resource_mappings.mappings.size()),
+        metadata_pairable,
+        interpolation_fraction,
+        extra_interpolation_fraction,
+        prepare_release_at_handover);
+    // DCS Control (0146): `[ofxr] reset_prime_private` (live; off unless 1):
+    // a frame a swapchain refused as busy goes down as a prime on the
+    // private swapchains (prime_busy_frame), not as the application's own.
+    if (metadata_pairable && prepared.kind == PreparedGenerationKind::none &&
+        prepared.reason == GenerationPrepareReason::synthesis_busy &&
+        xrfg::embedded::live_reset_prime_private() > 0) {
+        prepared = prime_busy_frame(
+            current_snapshot,
+            std::span<const ProjectionResourceMapping>(
+                resource_mappings.mappings.data(),
+                resource_mappings.mappings.size()),
+            std::move(prepared),
+            prepare_release_at_handover);
+    }
     // Collected before anything below can reset `prepared`, so every image
     // left acquired is accounted for on every path out of this call.
     PrivateReleaseBatch synthetic_releases;

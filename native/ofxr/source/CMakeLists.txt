@@ -1865,6 +1865,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DEXPECT_LAZY=ON"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
         set_tests_properties(xrfg_layer_d3d11_bridge_fallback PROPERTIES TIMEOUT 60)
+        # DCS Control (0146): a pair refused as busy after the lazy runtime
+        # swapchain was given back: with [ofxr] reset_prime_private=1 the
+        # frame is primed on the private swapchains and nothing is made
+        # again; with 0 it passes through and the runtime swapchain is made
+        # again on the frame's thread (both runs, compared).
+        add_test(
+            NAME xrfg_layer_busy_prime
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_logging.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/layer-busy-prime"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_busy_prime.cmake")
+        set_tests_properties(xrfg_layer_busy_prime PROPERTIES TIMEOUT 120)
 
         # DCS VR Control (0008): lazy runtime swapchains are the default; the
         # bridge's own runtime swapchains (`lazy_runtime_swapchains=0`) keep

@@ -293,6 +293,15 @@ std::atomic<std::uint32_t> g_bridge_named_stale{0};
 // d3d11-bridge-fallback: a frame whose sub-image changes mid-run, so
 // generation is quarantined and frames pass through while it lasts.
 bool g_bridge_fallback_mode = false;
+// DCS Control (0146): d3d11-bridge-busy, the d3d11-bridge run with one pair
+// refused as busy (the layer's test switch XRFG_TEST_PAIR_BUSY) after a gap
+// past the lazy runtime swapchain's reclaim. With `[ofxr]
+// reset_prime_private=1` that frame goes down as a prime on the private
+// swapchains (its real frame in a current image, checked below as any
+// generated frame's); without it, as the application's own, which makes
+// the runtime swapchain again (tests/layer_busy_prime.cmake tells the two
+// apart in the flight log).
+bool g_bridge_busy_mode = false;
 // DCS Control (0123): an application swapchain no projection layer ever names
 // (DCS makes several before its first frame), 6 wide and outside the call
 // numbering, as g_application_unused_swapchain in d3d11-bridge-fallback
@@ -4035,8 +4044,14 @@ int call_chain_main(int argc, char** argv) {
         argc == 4 && std::strcmp(argv[3], "d3d11-bridge-unsubmitted") == 0;
     g_bridge_fallback_mode =
         argc == 4 && std::strcmp(argv[3], "d3d11-bridge-fallback") == 0;
+    // DCS Control (0146).
+    g_bridge_busy_mode =
+        argc == 4 && std::strcmp(argv[3], "d3d11-bridge-busy") == 0;
+    if (g_bridge_busy_mode) {
+        SetEnvironmentVariableA("XRFG_TEST_PAIR_BUSY", "1");
+    }
     g_d3d11_bridge_mode = g_acquire_ahead_mode || g_unsubmitted_mode ||
-        g_bridge_fallback_mode ||
+        g_bridge_fallback_mode || g_bridge_busy_mode ||
         (argc == 4 && std::strcmp(argv[3], "d3d11-bridge") == 0);
     g_adaptive_latency_mode =
         argc == 4 && std::strcmp(argv[3], "dcs-adaptive") == 0;
@@ -5560,7 +5575,7 @@ int call_chain_main(int argc, char** argv) {
         constexpr int kFallbackResume = 9;
         const int frame_count = g_unsubmitted_mode
             ? kUnsubmittedBefore + kUnsubmittedGap + kUnsubmittedAfter
-            : g_bridge_fallback_mode ? 16 : 10;
+            : g_bridge_fallback_mode ? 16 : g_bridge_busy_mode ? 12 : 10;
         std::uint32_t synthetic_at_resume = 0;
         int stale_checks = 0;
         // DCS VR Control (0006): frames generated with the runtime's image
@@ -5582,6 +5597,18 @@ int call_chain_main(int argc, char** argv) {
             if (g_unsubmitted_mode && gap_index == kUnsubmittedGap) {
                 synthetic_at_resume =
                     g_synthetic_acquire_calls.load(std::memory_order_relaxed);
+            }
+            // DCS Control (0146): d3d11-bridge-busy, frame 8: past the lazy
+            // runtime swapchain's reclaim (200 ms in the ini) while
+            // generation runs, then its pair refused as busy.
+            if (g_bridge_busy_mode && index == 8) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                if (HANDLE busy = CreateEventW(nullptr, TRUE, FALSE,
+                        (L"XRFG_TEST_PAIR_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+                    busy != nullptr) {
+                    SetEvent(busy);
+                    CloseHandle(busy);
+                }
             }
             if (g_bridge_fallback_mode) {
                 for (auto& view : projection_views) {

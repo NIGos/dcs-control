@@ -248,6 +248,19 @@ struct LiveIniWatcher::Impl {
                 bridge_flight_logger().event(BridgeFlightOperation::live_settings, 4,
                     static_cast<std::uint64_t>(single_layer), static_cast<std::uint64_t>(single_layer_before), 0);
             }
+            // DCS Control (0146): reset_prime_private, 1 unless it is missing
+            // or reads 0. live_settings result=146: a= the new value, b= the
+            // old; none for the first read.
+            {
+                const int prime_private =
+                    GetPrivateProfileIntW(L"ofxr", L"reset_prime_private", 0, ini.c_str()) != 0 ? 1 : 0;
+                const int prime_private_before = exchange_live_reset_prime_private(prime_private);
+                if (prime_private_before >= 0 && prime_private_before != prime_private) {
+                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 146,
+                        static_cast<std::uint64_t>(prime_private),
+                        static_cast<std::uint64_t>(prime_private_before), 0);
+                }
+            }
             if (!baseline_known) {
                 baseline = values.start_only;
                 baseline_known = true;
@@ -302,6 +315,19 @@ LiveIniWatcher::~LiveIniWatcher() {
     }
     impl_->wake.notify_all();
     if (impl_->thread.joinable()) impl_->thread.join();
+}
+}
+
+// DCS Control (0146): see live_reset_prime_private.
+namespace xrfg::embedded {
+namespace {
+std::atomic<int> g_live_reset_prime_private{-1};
+}
+int live_reset_prime_private() noexcept {
+    return g_live_reset_prime_private.load(std::memory_order_acquire);
+}
+int exchange_live_reset_prime_private(int value) noexcept {
+    return g_live_reset_prime_private.exchange(value, std::memory_order_acq_rel);
 }
 }
 

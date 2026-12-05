@@ -90,6 +90,14 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // read. Each session's presenter follows it from its next fresh submission.
 [[nodiscard]] int live_foveated_single_layer() noexcept;
 
+// DCS Control (0146): `[ofxr] reset_prime_private` as the live watcher last
+// read it (0 when the key is missing or 0, 1 otherwise); -1 before any read.
+// On: a frame whose pair a swapchain refused as busy goes down as a prime on
+// the private swapchains instead of as the application's own composition.
+// The setter is the watcher's: it returns the value before.
+[[nodiscard]] int live_reset_prime_private() noexcept;
+int exchange_live_reset_prime_private(int value) noexcept;
+
 // DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
 // (on the xrCreateSession thread), then every 250 ms on a thread of its own:
 // only when the file's time or size changed, and then the [ofxr] section in
