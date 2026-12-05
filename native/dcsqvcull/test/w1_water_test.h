@@ -34,6 +34,9 @@ const FxRun kFxLowA[] = {
 const FxRun kFxLowB[] = {{0xff, 3736}, {0x33, 8}, {0x00, 594}, {0xff, 15586}};
 // s1a_ramp: F-4E on the Germany ramp, F2, paused (no water): 6090 frames.
 const FxRun kFxRamp[] = {{0x00, 6090}};
+// g7_water coast, verify run 20261205-1957 (mode 4, DCS 2.9.32, frames 1-4977 of engine-rc2\DcsQvCull_water.csv): the rig's
+// simulated head, pitch sky <-> water at 45 fps. Views left out there (state 7) ran no test: their test bit is the real one.
+const FxRun kFx1957[] = {{0xff, 745}, {0x00, 205}, {0x33, 7}, {0xff, 8}, {0x33, 214}, {0x77, 1}, {0xff, 6}, {0x33, 9}, {0x00, 213}, {0x33, 8}, {0xff, 8}, {0x33, 213}, {0xff, 7}, {0x33, 9}, {0x00, 213}, {0x33, 8}, {0xff, 8}, {0x33, 215}, {0xff, 6}, {0x33, 9}, {0x00, 260}, {0x33, 9}, {0xff, 217}, {0x33, 11}, {0x00, 213}, {0x33, 9}, {0xff, 208}, {0x33, 12}, {0x00, 212}, {0x22, 1}, {0x33, 9}, {0xff, 215}, {0x33, 12}, {0x00, 281}, {0x33, 11}, {0xff, 229}, {0x33, 13}, {0x00, 215}, {0x33, 11}, {0xff, 228}, {0x33, 7}, {0x00, 211}, {0x33, 11}, {0xff, 228}, {0x33, 13}, {0x00, 18}, {0xff, 1}};
 
 struct ReplayOut {
   uint64_t frames = 0, tested = 0, skipped = 0, stock = 0, forced = 0, wrong = 0, wrongWithoutGuard = 0;
@@ -139,7 +142,7 @@ struct Replay3Out {
   w1::BadRuns bad;
 };
 template <size_t N>
-Replay3Out Replay3(const FxRun (&runs)[N], int lat, int every) {
+Replay3Out Replay3(const FxRun (&runs)[N], int lat, int every, uint64_t firstFrame = 0) {
   std::vector<uint8_t> seq;
   for (const FxRun& r : runs) seq.insert(seq.end(), r.n, r.bits);
   std::vector<bool> water(seq.size(), false);
@@ -152,7 +155,7 @@ Replay3Out Replay3(const FxRun (&runs)[N], int lat, int every) {
     bool w = false, frameBad = false;
     for (int v = 0; v < 4; ++v) {
       const bool test = (seq[i] >> v) & 1, real = (seq[i] >> (4 + v)) & 1;
-      const w1::ViewPlan p = w1::PlanFor(g, 3, i, v, every);
+      const w1::ViewPlan p = w1::PlanFor(g, 3, firstFrame + i, v, every);
       if (p == w1::kPlanStock) w = w || real;
       else if (p == w1::kPlanForced || p == w1::kPlanTest) w = w || test;
       if (p == w1::kPlanSkip) ++o.skipped;
@@ -211,6 +214,264 @@ void Fixtures() {
   Check(ok, "W1 replay of recorded live frames (coast, rivers, towns, ramp; read-back latency 1-4 frames): no view "
             "skipped while its real water passes had a sample; the coast's first frame needs the start guard; the "
             "ramp skips every view after the guard; 594 dry frames over towns skip after 90");
+}
+
+// ---------------------------------------------------------------------------
+// Modes 3 / 4, the spatial guard (fix/water-mode3-margin): the geometry, then a replay of verify run 20261205-1957
+// (w1p_coast, F-16 in F1 on the coast, the rig's simulated head: pitch sky <-> water at 45 fps)
+// ---------------------------------------------------------------------------
+// A camera from a head direction (yaw, pitch in degrees; x east, y up, z north) and the view's tangents (left, right,
+// down, up): the image-plane corners at distance 1 along forward, in winding order, as views.inc publishes them.
+struct ViewSpec {
+  double l, r, d, u;  // half-angles, degrees
+};
+// The Pimax periphery views as Quad Views gives them (horizontal -56.8..+45.9 for the left eye, mirrored for the right;
+// vertical assumed 54 down / 50 up) and a +-20 deg focus view at the centre (the run's gaze was fixed at 0,0).
+const ViewSpec kSpec1957[4] = {{56.8, 45.9, 54, 50}, {45.9, 56.8, 54, 50}, {20, 20, 20, 20}, {20, 20, 20, 20}};
+struct Basis {
+  w1::D3 f, r, u;
+};
+inline Basis HeadBasis(double yawDeg, double pitchDeg) {
+  const double y = yawDeg * 0.017453292519943295, p = pitchDeg * 0.017453292519943295;
+  const w1::D3 f{std::cos(p) * std::sin(y), std::sin(p), std::cos(p) * std::cos(y)};
+  w1::D3 r = w1::Cross3({0, 1, 0}, f);  // east when looking north
+  r = w1::Scale3(r, 1.0 / std::sqrt(w1::Dot3(r, r)));
+  return {f, r, w1::Cross3(f, r)};
+}
+inline w1::D3 Dir(const Basis& b, double x, double y) {
+  return {b.f.x + x * b.r.x + y * b.u.x, b.f.y + x * b.r.y + y * b.u.y, b.f.z + x * b.r.z + y * b.u.z};
+}
+inline w1cam::Cam MakeCam(double yawDeg, double pitchDeg, const ViewSpec& s) {
+  const Basis b = HeadBasis(yawDeg, pitchDeg);
+  const double t = 0.017453292519943295;
+  const double xs[4] = {-std::tan(s.l * t), std::tan(s.r * t), std::tan(s.r * t), -std::tan(s.l * t)};
+  const double ys[4] = {-std::tan(s.d * t), -std::tan(s.d * t), std::tan(s.u * t), std::tan(s.u * t)};
+  w1cam::Cam c;
+  c.ok = true;
+  for (int i = 0; i < 4; ++i) {
+    const w1::D3 d = Dir(b, xs[i], ys[i]);
+    c.c[i][0] = d.x, c.c[i][1] = d.y, c.c[i][2] = d.z;
+  }
+  return c;
+}
+// The coast's water as the view sees it: sea below the horizon (dip 0.5 deg at the run's 248 m) and above the cockpit
+// sill (-30 deg; the sill is fixed in the world here: the aircraft stands still). A view has a water sample when some
+// direction of it has an elevation in (-30, -0.5): its elevation range from its edges (2048 points each) and from
+// the zenith / nadir when inside.
+inline bool WaterIn(double yawDeg, double pitchDeg, const ViewSpec& s) {
+  const Basis b = HeadBasis(yawDeg, pitchDeg);
+  const double t = 0.017453292519943295;
+  const double xs[4] = {-std::tan(s.l * t), std::tan(s.r * t), std::tan(s.r * t), -std::tan(s.l * t)};
+  const double ys[4] = {-std::tan(s.d * t), -std::tan(s.d * t), std::tan(s.u * t), std::tan(s.u * t)};
+  double lo = 1e9, hi = -1e9;
+  for (int e = 0; e < 4; ++e)
+    for (int k = 0; k <= 2048; ++k) {
+      const double a = k / 2048.0;
+      const w1::D3 d = Dir(b, xs[e] + (xs[(e + 1) & 3] - xs[e]) * a, ys[e] + (ys[(e + 1) & 3] - ys[e]) * a);
+      const double el = std::asin(d.y / std::sqrt(w1::Dot3(d, d))) / t;
+      lo = (std::min)(lo, el), hi = (std::max)(hi, el);
+    }
+  // Zenith / nadir inside the view: its image-plane coordinates inside the rectangle.
+  for (double sy : {1.0, -1.0}) {
+    const double fz = sy * b.f.y;
+    if (fz <= 0) continue;
+    const double x = sy * b.r.y / fz, y = sy * b.u.y / fz;
+    if (x >= xs[0] && x <= xs[1] && y >= ys[0] && y <= ys[2]) (sy > 0 ? hi : lo) = sy * 90.0;
+  }
+  return lo < -0.5 && hi > -30.0;
+}
+
+void Geometry() {
+  const ViewSpec p = kSpec1957[0];
+  const w1cam::Cam a = MakeCam(0, 10, p);
+  bool ok = w1::Covered(a, &a, 1, w1::kSlackDeg);                          // the same camera
+  ok = ok && !w1::Covered(a, nullptr, 0, w1::kSlackDeg);                    // nothing proven
+  const w1cam::Cam up02 = MakeCam(0, 10.2, p), dn02 = MakeCam(0, 9.8, p), l02 = MakeCam(-0.2, 10, p),
+                   r02 = MakeCam(0.2, 10, p), tiny = MakeCam(0.001, 10.001, p), off = MakeCam(0.05, 10, p);
+  ok = ok && !w1::Covered(a, &up02, 1, w1::kSlackDeg) && !w1::Covered(a, &off, 1, w1::kSlackDeg);  // an edge outside
+  ok = ok && w1::Covered(a, &tiny, 1, w1::kSlackDeg);  // inside the slack (0.0014 deg; at the edges the slack is in tangent units, so stricter)
+  const w1cam::Cam four[4] = {up02, dn02, l02, r02}, two[2] = {up02, l02};
+  ok = ok && w1::Covered(a, four, 4, w1::kSlackDeg);  // jitter around the camera: the union covers it
+  ok = ok && !w1::Covered(a, two, 2, w1::kSlackDeg);  // only up and left: the bottom and right edges are not covered
+  // A focus view inside its periphery view's proof; a big turn; a camera that is not ok.
+  ok = ok && w1::Covered(MakeCam(5, 12, kSpec1957[2]), &a, 1, w1::kSlackDeg) &&
+       !w1::Covered(MakeCam(60, 10, p), &a, 1, w1::kSlackDeg) && !w1::Covered(w1cam::Cam{}, &a, 1, w1::kSlackDeg);
+  // Roll: the same direction turned about the forward axis is not inside (corners leave).
+  w1cam::Cam roll = a;
+  {
+    const Basis b = HeadBasis(0, 10);
+    const double ang = 0.5 * 0.017453292519943295, cs = std::cos(ang), sn = std::sin(ang);
+    for (int i = 0; i < 4; ++i) {
+      const w1::D3 d{a.c[i][0], a.c[i][1], a.c[i][2]};
+      const double x = w1::Dot3(d, b.r), y = w1::Dot3(d, b.u);
+      const w1::D3 n = Dir(b, x * cs - y * sn, x * sn + y * cs);
+      roll.c[i][0] = n.x, roll.c[i][1] = n.y, roll.c[i][2] = n.z;
+    }
+  }
+  ok = ok && !w1::Covered(a, &roll, 1, w1::kSlackDeg);
+  // Proofs: kept up to ProofAge frames, newest first; a cut clears them.
+  w1::Proofs pr;
+  for (uint64_t fr = 1; fr <= 10; ++fr) pr.Add(fr, MakeCam(0, 10 + fr * 0.5, p));
+  const bool full = pr.n == w1::kMaxProofs && pr.e[pr.n - 1].frame == 10;
+  pr.Prune(12, w1::ProofAge(4));  // keeps frames >= 4
+  const bool pruned = pr.n == 7 && pr.e[0].frame == 4 && pr.Covers(MakeCam(0, 15, p), w1::kSlackDeg) &&
+                      !pr.Covers(MakeCam(0, 16, p), w1::kSlackDeg);
+  if (!(ok && full && pruned))
+    printf("     geometry: self %d none %d up %d off %d tiny %d four %d two %d focus %d turn %d bad %d roll %d full %d "
+           "pruned %d (n %d first %llu)\n",
+           w1::Covered(a, &a, 1, w1::kSlackDeg), w1::Covered(a, nullptr, 0, w1::kSlackDeg),
+           w1::Covered(a, &up02, 1, w1::kSlackDeg), w1::Covered(a, &off, 1, w1::kSlackDeg),
+           w1::Covered(a, &tiny, 1, w1::kSlackDeg), w1::Covered(a, four, 4, w1::kSlackDeg),
+           w1::Covered(a, two, 2, w1::kSlackDeg), w1::Covered(MakeCam(5, 12, kSpec1957[2]), &a, 1, w1::kSlackDeg),
+           w1::Covered(MakeCam(60, 10, p), &a, 1, w1::kSlackDeg), w1::Covered(w1cam::Cam{}, &a, 1, w1::kSlackDeg),
+           w1::Covered(a, &roll, 1, w1::kSlackDeg), full, pruned, pr.n, (unsigned long long)pr.e[0].frame);
+  Check(ok && full && pruned && w1::GuardPlan(w1::kPlanSkip, false) == w1::kPlanUncovered &&
+            w1::GuardPlan(w1::kPlanTest, false) == w1::kPlanUncovered && w1::GuardPlan(w1::kPlanSkip, true) == w1::kPlanSkip &&
+            w1::GuardPlan(w1::kPlanStock, false) == w1::kPlanStock && !w1::NoSubmitWrong(w1::kPlanUncovered, 1),
+        "W1 spatial guard geometry: a camera is covered by itself and by a union of cameras around it, not by one "
+        "turned 0.05 deg or rolled 0.5 deg; turns under the 0.01 deg slack are covered; a focus view inside its "
+        "periphery's proof is; no proof covers nothing; proofs age out; an uncovered view is drawn (never wrong)");
+}
+
+// The run's head program (marks of steps.log, tap\head.taken-1..3.txt): each phase loops its targets with a move of
+// move_ms (the capture layer's easing: smootherstep, peak 1.875 x the mean speed; trace: 55 -> -20 deg in 27 frames,
+// 5.2 deg in the fastest frame) and a dwell of 4500 ms, at the run's 45 fps (22.2 ms frames). Phase 1: pitch 55 <-> -20,
+// 600 ms; phase 2: 55 <-> 5, 500 ms; phase 3: (0,55) -> (-60,-10) -> (0,55) -> (60,-10), 700 ms; 31 s each.
+struct HeadPose {
+  double yaw, pitch;
+};
+std::vector<HeadPose> Program1957(int jitterMdeg = 0) {
+  struct Phase {
+    std::vector<HeadPose> targets;
+    double moveMs;
+  };
+  const Phase phases[3] = {{{{0, 55}, {0, -20}}, 600}, {{{0, 55}, {0, 5}}, 500},
+                           {{{0, 55}, {-60, -10}, {0, 55}, {60, -10}}, 700}};
+  const double frameMs = 1000.0 / 45.0;
+  std::vector<HeadPose> out;
+  uint32_t rng = 12345;
+  auto jit = [&]() {  // uniform in +-jitterMdeg millidegrees
+    rng = rng * 1664525u + 1013904223u;
+    return jitterMdeg * ((rng >> 8) / 8388608.0 - 1.0) / 1000.0;
+  };
+  HeadPose cur{0, 0};
+  for (const Phase& ph : phases) {
+    const double phaseEnd = (out.size() * frameMs) + 31000.0;
+    size_t ti = 0;
+    while (out.size() * frameMs < phaseEnd) {
+      const HeadPose from = cur, to = ph.targets[ti % ph.targets.size()];
+      const int moveFrames = static_cast<int>(ph.moveMs / frameMs + 0.5);
+      for (int k = 1; k <= moveFrames; ++k) {
+        const double s = static_cast<double>(k) / moveFrames, e = s * s * s * (s * (s * 6 - 15) + 10);
+        out.push_back({from.yaw + (to.yaw - from.yaw) * e + jit(), from.pitch + (to.pitch - from.pitch) * e + jit()});
+      }
+      cur = to;
+      for (int k = 0; k < static_cast<int>(4500.0 / frameMs); ++k) out.push_back({cur.yaw + jit(), cur.pitch + jit()});
+      ++ti;
+    }
+  }
+  return out;
+}
+
+struct GuardOut {
+  uint64_t frames = 0, skipped = 0, probes = 0, uncovered = 0, viewWater = 0, wrongViews[4] = {};
+  w1::BadRuns bad;
+};
+// Mode 3 over the head program: probes every `every`, each frame's counts read back `lat` frames later (the gate and,
+// with `guard`, the proofs). The probe's test is taken as exact here (live it can undercount by the stale shore wave).
+GuardOut ReplayHead(const std::vector<HeadPose>& head, int lat, int every, bool guard) {
+  struct FR {
+    uint8_t state[4];
+    bool water[4];
+    w1cam::Cam cam[4];
+  };
+  std::vector<FR> rec(head.size());
+  w1::Gate g;
+  g.Start();
+  w1::Proofs pr[4];
+  GuardOut o;
+  for (size_t i = 0; i < head.size(); ++i) {
+    if (i >= static_cast<size_t>(lat)) {
+      const FR& r = rec[i - lat];
+      bool any = false;
+      for (int v = 0; v < 4; ++v) {
+        const uint8_t s = r.state[v];
+        const bool known = s == w1::kStStock || s == w1::kStUncovered || s == w1::kStProbe || s == w1::kStForced;
+        if (known && r.water[v]) any = true;
+        if (guard && known && !r.water[v]) pr[v].Add(i - lat, r.cam[v]);
+      }
+      g.OnFrameRead(any);
+    }
+    for (w1::Proofs& p : pr) p.Prune(i, w1::ProofAge(every));
+    g.BeginFrame();
+    bool bad = false;
+    FR& r = rec[i];
+    for (int v = 0; v < 4; ++v) {
+      r.cam[v] = MakeCam(head[i].yaw, head[i].pitch, kSpec1957[v]);
+      r.water[v] = WaterIn(head[i].yaw, head[i].pitch, kSpec1957[v]);
+      o.viewWater += r.water[v] ? 1 : 0;
+      w1::ViewPlan p = w1::PlanFor(g, 3, i, v, every);
+      if (guard && (p == w1::kPlanTest || p == w1::kPlanSkip)) p = w1::GuardPlan(p, pr[v].Covers(r.cam[v], w1::kSlackDeg));
+      r.state[v] = p == w1::kPlanStock ? w1::kStStock : p == w1::kPlanForced ? w1::kStForced : p == w1::kPlanTest
+                 ? w1::kStProbe : p == w1::kPlanSkip ? w1::kStSkipped : w1::kStUncovered;
+      o.skipped += p == w1::kPlanSkip, o.probes += p == w1::kPlanTest, o.uncovered += p == w1::kPlanUncovered;
+      if (w1::NoSubmitWrong(p, r.water[v])) ++o.wrongViews[v], bad = true;
+    }
+    o.bad.Frame(bad);
+    ++o.frames;
+  }
+  return o;
+}
+
+void Head1957() {
+  // The recorded frames of the run through the time-only rule (its frame ids, read-back latency 1 as live): the run's
+  // misses frame for frame (951, 1409-1411, 1867, 2373-2375, 2823, 3264-3267, 4250-4251, 4707), plus one more turn at
+  // 3782-3783 that live drew by chance: a pause re-armed the start guard at frame 3780 (reason 4 in the CSV), which a
+  // replay without the pause does not have. So every one of the nine sky -> water turns is a miss.
+  {
+    const Replay3Out r = Replay3(kFx1957, 1, 4, 1);
+    printf("     1957 recorded frames, time-only rule, probe 4, latency 1: %llu wrong frames in %llu episodes, longest "
+           "%llu (live: 16 in 8, longest 4, the 9th turn drawn under a re-armed start guard)\n",
+           (unsigned long long)r.bad.frames, (unsigned long long)r.bad.episodes, (unsigned long long)r.bad.longest);
+    Check(r.bad.frames == 18 && r.bad.episodes == 9 && r.bad.longest == 4,
+          "W1 no-submit replay of verify run 20261205-1957's recorded frames: the time-only rule misses at every "
+          "sky -> water turn (live 16 frames in 8 episodes, longest 4, + 2 frames the run's pause guard hid)");
+  }
+  const std::vector<HeadPose> head = Program1957();
+  bool ok = true;
+  for (int lat = 1; lat <= 3; ++lat) {
+    const GuardOut old = ReplayHead(head, lat, 4, false), now = ReplayHead(head, lat, 4, true);
+    const uint64_t periphOld = old.wrongViews[0] + old.wrongViews[1];
+    // Mode 3 without the guard reproduces the run: misses at every sky -> water turn, periphery views, 1-4 frames
+    // (run: 16 frames in 8 episodes, longest 4, v0 15 / v1 16 view-frames). With it: none, and the skipping during
+    // the dwells is kept.
+    const bool l = old.bad.episodes >= 6 && old.bad.longest >= 1 && old.bad.longest <= 3 + lat && periphOld > 0 &&
+                   now.bad.frames == 0 && now.skipped + now.probes >= (old.skipped + old.probes) * 9 / 10;
+    printf("     1957 head program, probe 4, latency %d: time-only %llu wrong frames in %llu episodes (longest %llu; "
+           "view-frames %llu/%llu/%llu/%llu), %llu skipped + %llu probes; with the spatial guard %llu wrong frames, "
+           "%llu skipped + %llu probes, %llu drawn uncovered, of %llu frames\n",
+           lat, (unsigned long long)old.bad.frames, (unsigned long long)old.bad.episodes,
+           (unsigned long long)old.bad.longest, (unsigned long long)old.wrongViews[0],
+           (unsigned long long)old.wrongViews[1], (unsigned long long)old.wrongViews[2],
+           (unsigned long long)old.wrongViews[3], (unsigned long long)old.skipped, (unsigned long long)old.probes,
+           (unsigned long long)now.bad.frames, (unsigned long long)now.skipped, (unsigned long long)now.probes,
+           (unsigned long long)now.uncovered, (unsigned long long)now.frames);
+    ok = ok && l;
+  }
+  // Tracking noise: +-4 mdeg (under the slack) and +-30 mdeg (over it) on every frame: never wrong; the first keeps
+  // at least 85 % of the skipping (two jitters of 4 mdeg can add to more than the slack), the second is printed (the union of the last proofs covers part of it).
+  const GuardOut ref = ReplayHead(head, 2, 4, true);
+  const GuardOut j4 = ReplayHead(Program1957(4), 2, 4, true), j30 = ReplayHead(Program1957(30), 2, 4, true);
+  printf("     1957 head program with tracking noise (latency 2): +-4 mdeg %llu skipped + %llu probes (%llu wrong), "
+         "+-30 mdeg %llu + %llu (%llu wrong); still head %llu + %llu\n",
+         (unsigned long long)j4.skipped, (unsigned long long)j4.probes, (unsigned long long)j4.bad.frames,
+         (unsigned long long)j30.skipped, (unsigned long long)j30.probes, (unsigned long long)j30.bad.frames,
+         (unsigned long long)ref.skipped, (unsigned long long)ref.probes);
+  ok = ok && j4.bad.frames == 0 && j30.bad.frames == 0 && j4.skipped + j4.probes >= (ref.skipped + ref.probes) * 85 / 100;
+  Check(ok, "W1 spatial guard, replay of verify run 20261205-1957's head program (coast, pitch / diagonal sweeps up to "
+            "5 deg per frame, read-back latency 1-3): the time-only rule misses water entering the periphery at every "
+            "turn (1-4 frames, as live); with the guard no view-frame is left out with water in it, at least 90 % of "
+            "the skipping stays, and tracking noise never makes it wrong");
 }
 
 // ---------------------------------------------------------------------------
@@ -374,9 +635,16 @@ bool Setup() {
   return SUCCEEDED(r.dev->CreateDepthStencilState(&d, &r.dssOff));
 }
 
+// The cameras the collect hook would publish (modes 3 / 4): a still head unless a check turns it.
+double g_camPitch = 0;
 void Frame(bool otherBetween = false) {
   ++g_rig.tag;
   ++g_quadFrame;
+  {
+    w1cam::Cam cams[4];
+    for (int v = 0; v < 4; ++v) cams[v] = MakeCam(0, g_camPitch, kSpec1957[v]);
+    w1cam::Publish(g_quadFrame.load(), cams);
+  }
   ptiming::Hook(&g_pTerrain, 0);
   for (int v = 0; v < 4; ++v) {
     ptiming::Hook(&g_pM, 0);
@@ -595,11 +863,63 @@ void Device() {
         "W1 device no-submit verify: everything drawn; dry frames count nothing; the frame water appears in counts "
         "3 skipped and 1 probed view as mode 3's error (1 frame, 1 episode), then every view is stock");
 
+  // 10. The spatial guard: water appears in the same frame the camera turns (3 deg). Mode 3 draws it in that frame
+  //     (every view uncovered); mode 4 counts no error and 4 view-frames the time-only rule would have left out.
+  bool g10 = false, g10v = false;
+  for (int attempt = 0; attempt < 3 && !(g10 && g10v); ++attempt) {
+    g_camPitch = 0;
+    r.waterDepth = 0.3f;
+    w1::g_mode = 3;
+    Frame();
+    untilTested();
+    const uint64_t lost10 = w1::g_cUpdLost.load();
+    for (int i = 0; i < 8; ++i) Frame();
+    const uint64_t sk10 = Sum(w1::g_cSkipped), un10 = Sum(w1::g_cUncov);
+    for (int i = 0; i < 4; ++i) Frame();
+    const bool skipping = Sum(w1::g_cSkipped) >= sk10 + 10 && Sum(w1::g_cUncov) == un10;
+    g_camPitch = 3;
+    r.waterDepth = 0.7f;
+    Frame();
+    const uint32_t ds10 = ReadTexel(r.ds);
+    Frame();
+    g10 = skipping && ((ds10 >> 24) & 0x38) == 0x10 && Sum(w1::g_cUncov) >= un10 + 4 && w1::g_gate.stock;
+    // Mode 4, the same turn from a covered, tested state.
+    r.waterDepth = 0.3f;
+    w1::g_mode = 4;
+    Frame();
+    untilTested();
+    for (int i = 0; i < 8; ++i) Frame();
+    const uint64_t wS = Sum(w1::g_cWrongSkip), wP = Sum(w1::g_cWrongProbe), bf = w1::g_cBadFrames.load(),
+                   rs = Sum(w1::g_cRescued);
+    g_camPitch = 6;
+    r.waterDepth = 0.7f;
+    for (int i = 0; i < 3; ++i) Frame();
+    g10v = Sum(w1::g_cWrongSkip) == wS && Sum(w1::g_cWrongProbe) == wP && w1::g_cBadFrames.load() == bf &&
+           Sum(w1::g_cRescued) == rs + 4 && w1::g_gate.stock;
+    if (!(g10 && g10v))
+      printf("     spatial guard device: mode 3 skipping %d drawn %d (uncovered +%llu, stock %d); mode 4 wrong +%llu/+%llu "
+             "bad +%llu rescued +%llu (upload hook lost +%llu)\n", skipping ? 1 : 0, ((ds10 >> 24) & 0x38) == 0x10 ? 1 : 0,
+             (unsigned long long)(Sum(w1::g_cUncov) - un10), w1::g_gate.stock ? 1 : 0,
+             (unsigned long long)(Sum(w1::g_cWrongSkip) - wS), (unsigned long long)(Sum(w1::g_cWrongProbe) - wP),
+             (unsigned long long)(w1::g_cBadFrames.load() - bf), (unsigned long long)(Sum(w1::g_cRescued) - rs),
+             (unsigned long long)(w1::g_cUpdLost.load() - lost10));
+  }
+  g_camPitch = 0;
+  Check(g10 && g10v, "W1 device spatial guard: a still camera keeps skipping; water appearing as the camera turns is "
+                     "drawn in that very frame (mode 3), and mode 4 counts it as prevented, not as an error");
+
   // 7. Key off: stock at the next pass, then Shutdown releases everything.
   w1::g_mode = 0;
   r.waterDepth = 0.3f;
   Frame();
-  const bool off = w1::g_rMode == 0 && MaskTag(ReadTexel(r.mask)) == (r.tag & 0xffff) && tableStock();
+  // No W1 hook left in DCS's context table. (Not "every slot equals what it held at the start": d3d11 itself swaps
+  // these entries for a moment around its own submits, seen here as a stock table one read later.)
+  const bool noHook = vt[sDss] != reinterpret_cast<void*>(&w1::H_Dss) && vt[sBs] != reinterpret_cast<void*>(&w1::H_Bs) &&
+                      vt[sUpd] != reinterpret_cast<void*>(&w1::H_Upd);
+  const bool off = w1::g_rMode == 0 && MaskTag(ReadTexel(r.mask)) == (r.tag & 0xffff) && noHook;
+  if (!off)
+    printf("     key 0: mode %d mask %x tag %x, a W1 hook left in the table %d (stock now %d)\n", w1::g_rMode,
+           MaskTag(ReadTexel(r.mask)), r.tag & 0xffff, noHook ? 0 : 1, tableStock() ? 1 : 0);
   w1::Shutdown();
   Check(off && !ptiming::g_intercept.load() && !w1::g_ctx && w1::g_dssMap.empty() && w1::g_nMt == -1,
         "W1 device: key 0 runs DCS's passes untouched; Shutdown takes the intercept out and releases its objects");
@@ -627,6 +947,8 @@ void Run() {
   Pure();
   Fixtures();
   Fixtures3();
+  Geometry();
+  Head1957();
   Device();
 }
 

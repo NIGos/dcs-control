@@ -46,15 +46,20 @@
 // have drawn wrong. Other values: off.
 // 3 no-submit (0.7): a view that the earlier frames found dry is not submitted at all (DCS's water mask, refraction,
 // rivers and sea pass objects are not called), so the render thread saves their time as well. The decision comes from
-// earlier frames, read back on the CPU, so it is NOT exact: the guard is temporal only. While no view has seen water
+// earlier frames, read back on the CPU. Since 2026-12-05 it is guarded in space as well as in time (the "spatial
+// guard" section below): a view is left out only while its camera of this frame stays inside directions it was proven
+// dry in; anything else is drawn in that frame. The paragraph that follows is the time guard, which now covers only
+// water appearing inside directions already proven dry (the 1957 verify run's misses all came at the view's edge
+// during head turns, which the time guard alone left undrawn for up to 4 frames). While no view has seen water
 // (the gate's test state), each view is probed once every [Water] NoSubmitProbe frames (default 4, 1-16; staggered:
 // view v probes when (frame + v) % N == 0): the probe is mode 1's test alone (M's CPU side under a FALSE predicate,
 // the rivers / sea test with writes off, counted), the real passes are not drawn. In the other frames the view is not
 // submitted. A probe that sees a sample turns the gate to stock (every view drawn) when its queries are read back
 // (1-3 frames later); the start guard and the 90-dry-frame return work as in mode 1. Worst case after water enters
 // the view: the view stays undrawn until a probe of any view sees it and is read back: N - 1 + read-back latency
-// frames (N = 4, latency 2: up to 5 frames, ~55 ms at 90 Hz); there is no spatial margin, so the strip that enters
-// during that time (head turn rate x that time, e.g. 100 deg/s x 55 ms = 5.5 deg) is missing for those frames.
+// frames (N = 4, latency 2: up to 5 frames, ~55 ms at 90 Hz). Without the spatial guard the strip that entered during
+// that time (head turn rate x that time, e.g. 100 deg/s x 55 ms = 5.5 deg) was missing for those frames; with it a
+// view whose camera moved is drawn, so this bound applies only to water appearing in a still camera's view.
 // What the skipped passes write that later passes read: on the GPU nothing, the same as a predicated view without
 // water in mode 1 (M's and R's targets keep older contents, no stencil WATER); their constant-buffer uploads are not
 // made, so DCS's effect framework and the GPU buffers agree (both hold the last upload that did run).
@@ -65,7 +70,9 @@
 // The "water skip:" line every 10 s while on: per view tested / skipped / kept / forced / stock frames, forced reasons,
 // switches, start-guard arms, and in verify mode the frames with real water while the test saw none (rivers, sea).
 // In modes 3 / 4 "tested" = probe and start-guard frames, "skipped" = frames not submitted (4: that mode 3 would not
-// submit), "kept" = probes that saw water.
+// submit), "kept" = probes that saw water. A second line gives the spatial guard: view-frames drawn because the
+// camera was not covered, proofs taken, frames without cameras; in mode 4 a third gives the uncovered view-frames with
+// real water that the time-only rule would have left out (the errors the guard prevented).
 //
 // Included once from main.cpp inside its anonymous namespace, after pass_timing.h, d3dstate.h, split_filter.h,
 // shadow_inst.h, scene_cut.h and gpu_pass_timing.h.
@@ -116,7 +123,9 @@ struct Gate {
 Gate g_gate;  // render thread
 
 // What mode 1 does with one view in the current frame (modes 3 / 4: kPlanTest = a probe, kPlanSkip = not submitted).
-enum ViewPlan : uint8_t { kPlanTest = 0, kPlanStock = 1, kPlanForced = 2, kPlanSkip = 3 };
+// kPlanUncovered (modes 3 / 4, the spatial guard below): a view the time-only plan would probe or skip, drawn for
+// real (counted) because its camera of this frame is not inside directions proven dry.
+enum ViewPlan : uint8_t { kPlanTest = 0, kPlanStock = 1, kPlanForced = 2, kPlanSkip = 3, kPlanUncovered = 4 };
 inline ViewPlan PlanView(const Gate& g) { return g.stock ? kPlanStock : g.forced ? kPlanForced : kPlanTest; }
 
 // Mode 1 skips a tested view when the test saw no sample: exact when that never happens while the real passes have one.
@@ -137,6 +146,201 @@ inline ViewPlan PlanFor(const Gate& g, int mode, uint64_t frame, int view, int e
 inline bool NoSubmitWrong(ViewPlan p, uint64_t realSamples) {
   return (p == kPlanTest || p == kPlanSkip) && realSamples != 0;
 }
+// ---------------------------------------------------------------------------
+// Modes 3 / 4, spatial guard (2026-12-05, fix/water-mode3-margin). The time-only guard missed water that entered a
+// periphery view at its edge during a head turn: verify run 20261205-1957 (coast, pitch sweeps of 100-230 deg/s),
+// 16 frames in 8 episodes, longest 4, all in the two periphery views, one per sky -> water turn. A probe sees a
+// view's water only after it is in the view, and the answer comes back 1-3 frames later.
+//
+// Now a view is left out (not submitted, or probed) only when ITS camera of THIS frame lies inside directions where
+// the view was proven dry: the union of its own cameras in frames read back with no water sample (a probe whose test
+// saw none, or a frame drawn for real whose water passes had none), at most ProofAge frames old. Anything else is drawn
+// for real in this frame and counted ("uncovered"): water coming in at an edge, a head or aircraft turn, a saccade
+// of the focus view are drawn in the frame they happen, as in stock DCS; a dry uncovered frame is a new proof. The
+// cameras come from DCS's own culling of the frame (w1cam, views.inc), so there is no prediction and no lag. What is
+// left to the time guard (probes every NoSubmitProbe frames, as before) is water that appears inside directions
+// already proven dry: something moving in front of a still camera, which over sea / rivers / lakes means the aircraft
+// translating (a far shore over a ridge) or a cockpit edge sliding over water with the head moving in the cockpit by
+// less than the slack. Proofs are per view (each view's own resolution, cockpit occlusion and culling) and cleared at
+// a camera cut, a pause or a re-arm.
+// Geometry: in the plane of the current camera's corners (distance 1 along its forward axis) the camera is a convex
+// quadrilateral and each proof is the intersection of four half-planes (its side planes through the apex); the
+// quadrilateral minus every proof is computed exactly as convex pieces (at most kMaxPieces, else not covered). Pieces
+// thinner than kSlackDeg are ignored: two identical cameras leave only zero-width pieces, and tracking noise smaller
+// than the slack does not force a drawn frame. 0.01 deg is a tenth of a periphery pixel (10.5 px/deg) and a third of
+// a focus pixel.
+// ---------------------------------------------------------------------------
+constexpr double kSlackDeg = 0.01;
+constexpr int kMaxPieces = 64;
+constexpr int kMaxProofs = 8;  // per view
+inline int ProofAge(int probeEvery) { return probeEvery + 4; }  // frames; the newest probe is at most N - 1 + 3 old
+
+struct V2 {
+  double x, y;
+};
+constexpr int kPolyMax = 40;  // a convex piece has at most 4 + 4 * kMaxProofs edges
+struct Poly {
+  int n = 0;
+  V2 p[kPolyMax];
+};
+// Keeps a x + b y + c >= 0 (Sutherland-Hodgman, one edge).
+inline Poly ClipHalf(const Poly& in, double a, double b, double c) {
+  Poly o;
+  for (int i = 0; i < in.n; ++i) {
+    const V2 &s = in.p[i], &e = in.p[(i + 1) % in.n];
+    const double ds = a * s.x + b * s.y + c, de = a * e.x + b * e.y + c;
+    if (ds >= 0 && o.n < kPolyMax) o.p[o.n++] = s;
+    if ((ds >= 0) != (de >= 0) && o.n < kPolyMax) {
+      const double t = ds / (ds - de);
+      o.p[o.n++] = {s.x + (e.x - s.x) * t, s.y + (e.y - s.y) * t};
+    }
+  }
+  return o;
+}
+// The smallest width of a convex polygon (rotating calipers: one side flush with an edge); 0 for fewer than 3 points.
+inline double MinWidth(const Poly& q) {
+  if (q.n < 3) return 0;
+  double best = 1e300;
+  for (int i = 0; i < q.n; ++i) {
+    const V2 &a = q.p[i], &b = q.p[(i + 1) % q.n];
+    const double ex = b.x - a.x, ey = b.y - a.y, len = std::sqrt(ex * ex + ey * ey);
+    if (len < 1e-15) continue;
+    double farD = 0;
+    for (int j = 0; j < q.n; ++j) farD = (std::max)(farD, std::fabs((q.p[j].x - a.x) * ey - (q.p[j].y - a.y) * ex) / len);
+    best = (std::min)(best, farD);
+  }
+  return best == 1e300 ? 0 : best;
+}
+struct D3 {
+  double x, y, z;
+};
+inline D3 Sub3(D3 a, D3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline double Dot3(D3 a, D3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline D3 Cross3(D3 a, D3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+inline D3 Scale3(D3 a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+inline D3 Corner(const w1cam::Cam& c, int i) { return {c.c[i][0], c.c[i][1], c.c[i][2]}; }
+inline bool Finite3(D3 a) { return std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.z); }
+
+// Is camera `cur` inside the union of the `n` proof cameras (same apex assumed: directions only)? `piecesOut`: the
+// uncovered pieces left (0 when covered; kMaxPieces + 1 when the piece budget ran out).
+inline bool Covered(const w1cam::Cam& cur, const w1cam::Cam* proofs, int n, double slackDeg, int* piecesOut = nullptr) {
+  if (piecesOut) *piecesOut = kMaxPieces + 1;
+  if (!cur.ok) return false;
+  D3 c[4];
+  D3 o{0, 0, 0};
+  for (int i = 0; i < 4; ++i) {
+    c[i] = Corner(cur, i);
+    if (!Finite3(c[i])) return false;
+    o = {o.x + c[i].x * 0.25, o.y + c[i].y * 0.25, o.z + c[i].z * 0.25};
+  }
+  // The image plane's axes (the corners are coplanar at distance 1 along the forward axis).
+  D3 u = Sub3(c[1], c[0]);
+  const double ul = std::sqrt(Dot3(u, u));
+  if (!(ul > 1e-9)) return false;
+  u = Scale3(u, 1.0 / ul);
+  D3 w = Sub3(c[3], c[0]);
+  w = Sub3(w, Scale3(u, Dot3(w, u)));
+  const double wl = std::sqrt(Dot3(w, w));
+  if (!(wl > 1e-9)) return false;
+  w = Scale3(w, 1.0 / wl);
+  // Two piece buffers (render thread only, like the rest of w1's per-frame state; not thread_local: a DLL's static TLS
+  // would be given to every thread of DCS): nothing allocated per call.
+  static Poly bufA[kMaxPieces], bufB[kMaxPieces];
+  Poly* pieces = bufA;
+  Poly* next = bufB;
+  int np = 1;
+  Poly& f = pieces[0];
+  f.n = 4;
+  for (int i = 0; i < 4; ++i) f.p[i] = {Dot3(Sub3(c[i], o), u), Dot3(Sub3(c[i], o), w)};
+  // Plane units: 1 = the forward distance, so the slack is at most tan(slack) wide anywhere in the view.
+  const double slack = std::tan(slackDeg * 0.017453292519943295);
+  for (int k = 0; k < n && np > 0; ++k) {
+    const w1cam::Cam& pc = proofs[k];
+    if (!pc.ok) continue;
+    D3 pcorner[4], pcen{0, 0, 0};
+    bool fin = true;
+    for (int i = 0; i < 4; ++i) {
+      pcorner[i] = Corner(pc, i);
+      fin = fin && Finite3(pcorner[i]);
+      pcen = {pcen.x + pcorner[i].x, pcen.y + pcorner[i].y, pcen.z + pcorner[i].z};
+    }
+    if (!fin) continue;
+    // The proof's four side half-planes in the current image plane: n . (o + x u + y w) >= 0.
+    double ha[4], hb[4], hc[4];
+    bool usable = true;
+    for (int i = 0; i < 4; ++i) {
+      D3 nn = Cross3(pcorner[i], pcorner[(i + 1) & 3]);
+      if (Dot3(nn, pcen) < 0) nn = Scale3(nn, -1.0);
+      const double a = Dot3(nn, u), b = Dot3(nn, w), cc = Dot3(nn, o), l = std::sqrt(a * a + b * b);
+      if (!(l > 1e-12)) {  // parallel to the image plane: all in or all out
+        if (cc >= 0) ha[i] = 0, hb[i] = 0, hc[i] = 1;
+        else usable = false;  // contains nothing of this plane
+        continue;
+      }
+      ha[i] = a / l, hb[i] = b / l, hc[i] = cc / l;
+    }
+    if (!usable) continue;
+    int nn = 0;
+    for (int qi = 0; qi < np; ++qi) {
+      // A piece minus the proof = the union over i of (inside half-planes 0..i-1, outside half-plane i): disjoint.
+      Poly in = pieces[qi];
+      for (int i = 0; i < 4 && in.n >= 3; ++i) {
+        const Poly out = ClipHalf(in, -ha[i], -hb[i], -hc[i]);
+        if (out.n >= 3 && MinWidth(out) > slack) {
+          if (nn >= kMaxPieces) return false;  // too fragmented to tell: not covered
+          next[nn++] = out;
+        }
+        in = ClipHalf(in, ha[i], hb[i], hc[i]);
+      }
+    }
+    Poly* t = pieces;
+    pieces = next, next = t, np = nn;
+  }
+  // Pieces no proof touched keep their full width (the camera itself when n == 0).
+  int left = 0;
+  for (int qi = 0; qi < np; ++qi)
+    if (pieces[qi].n >= 3 && MinWidth(pieces[qi]) > slack) ++left;
+  if (piecesOut) *piecesOut = left;
+  return left == 0;
+}
+
+// One view's proofs: its cameras of frames read back dry, newest last.
+struct Proofs {
+  struct E {
+    uint64_t frame = 0;
+    w1cam::Cam cam;
+  };
+  E e[kMaxProofs];
+  int n = 0;
+  void Clear() { n = 0; }
+  void Add(uint64_t frame, const w1cam::Cam& cam) {
+    if (!cam.ok) return;
+    if (n == kMaxProofs) {
+      for (int i = 1; i < n; ++i) e[i - 1] = e[i];
+      --n;
+    }
+    e[n].frame = frame, e[n].cam = cam;
+    ++n;
+  }
+  // Drops proofs older than `age` frames before `now`.
+  void Prune(uint64_t now, int age) {
+    int k = 0;
+    for (int i = 0; i < n; ++i)
+      if (e[i].frame + static_cast<uint64_t>(age) >= now) e[k++] = e[i];
+    n = k;
+  }
+  bool Covers(const w1cam::Cam& cur, double slackDeg) const {
+    w1cam::Cam cams[kMaxProofs];
+    for (int i = 0; i < n; ++i) cams[i] = e[n - 1 - i].cam;  // newest first: the likeliest to cover the most
+    return n > 0 && Covered(cur, cams, n, slackDeg);
+  }
+};
+
+// Modes 3 / 4: a view the time-only plan would probe or skip is drawn for real when its camera is not covered.
+inline ViewPlan GuardPlan(ViewPlan p, bool covered) {
+  return (p == kPlanTest || p == kPlanSkip) && !covered ? kPlanUncovered : p;
+}
+
 // Runs of frames with at least one view drawn wrong (mode 4's account; also the offline replay).
 struct BadRuns {
   uint64_t frames = 0, episodes = 0, longest = 0, cur = 0;
@@ -214,9 +418,10 @@ struct Rec {
 };
 // kStSkipped: mode 3, not submitted. kStProbe: mode 3, the test alone. kStVerifySkip: mode 4, a view mode 3 would not
 // submit (its real passes run counted).
+// kStUncovered: modes 3 / 4, a view whose camera is not covered by its dry proofs, drawn for real and counted.
 enum State : uint8_t {
   kStNone = 0, kStPredicated = 1, kStForced = 2, kStVerify = 3, kStStock = 4, kStSkipped = 5, kStProbe = 6,
-  kStVerifySkip = 7
+  kStVerifySkip = 7, kStUncovered = 8
 };
 enum Reason : uint8_t { kRsNone = 0, kRsUnknownDraw = 1, kRsHookTaken = 2, kRsPassOrder = 3, kRsStart = 4, kRsCount = 5 };
 struct FrameRec {
@@ -227,6 +432,7 @@ struct FrameRec {
   uint8_t plan[kViews] = {};  // verify: what mode 1 would have done (ViewPlan)
   bool testOn[kViews] = {}, gtOn[kViews] = {};
   Rec r[kViews];
+  w1cam::Cam cam[kViews];  // modes 3 / 4: the frame's cameras (all !ok when the collect hook gave none for it)
 };
 FrameRec g_ring[kRing];
 int g_cur = -1;  // ring slot of the frame being recorded
@@ -570,6 +776,31 @@ std::atomic<uint64_t> g_cTested[kViews], g_cSkipped[kViews], g_cKept[kViews], g_
 // Mode 4: view-frames with real water that mode 3 would not have drawn (skipped / probed), and the frame runs.
 std::atomic<uint64_t> g_cWrongSkip[kViews], g_cWrongProbe[kViews], g_cBadFrames{0}, g_cBadEpisodes{0}, g_cBadLongest{0};
 BadRuns g_bad;  // render thread
+// Modes 3 / 4, the spatial guard: each view's dry proofs (render thread), the view-frames drawn because the camera was
+// not covered, the frames without cameras from the collect hook, and (mode 4) the uncovered view-frames with real
+// water that the time-only plan would have left out: the errors the guard prevented.
+Proofs g_proofs[kViews];
+std::atomic<uint64_t> g_cUncov[kViews], g_cRescued[kViews], g_cNoCam{0}, g_cProofs{0};
+bool g_noCamLogged = false;
+void ClearProofs() {
+  for (Proofs& p : g_proofs) p.Clear();
+}
+// What a view read back tells the guard: dry (its camera of that frame becomes a proof) only from counts mode 3 has.
+inline bool DryProof(uint8_t state, uint8_t plan, uint8_t reason, bool testOn, bool gtOn, uint64_t test, uint64_t real) {
+  switch (state) {
+    case kStStock:
+    case kStUncovered:
+      return gtOn && real == 0;
+    case kStProbe:
+      return testOn && test == 0;
+    case kStForced:
+      return testOn && reason == kRsStart && test == 0;
+    case kStVerify:  // mode 4: what mode 3 would have counted in that view
+      return plan == kPlanStock ? gtOn && real == 0 : testOn && test == 0 && (reason == kRsNone || reason == kRsStart);
+    default:
+      return false;  // skipped: nothing known
+  }
+}
 FILE* g_csv = nullptr;
 std::wstring g_csvPath;
 
@@ -751,9 +982,20 @@ void Poll() {
       const uint8_t s = f.state[v];
       if (!s) continue;
       const uint64_t test = oR[v] + oS[v], real = gR[v] + gS[v];
+      if (NoSubmit(g_rMode) && f.cam[v].ok &&
+          DryProof(s, f.plan[v], f.reason[v], f.testOn[v], f.gtOn[v], test, real)) {
+        g_proofs[v].Add(f.frame, f.cam[v]);
+        g_cProofs.fetch_add(1, std::memory_order_relaxed);
+      }
       if (s == kStStock) {
         g_cStock[v].fetch_add(1, std::memory_order_relaxed);
         if (real) water = true;
+      } else if (s == kStUncovered) {
+        g_cUncov[v].fetch_add(1, std::memory_order_relaxed);
+        if (real) water = true;
+        // Mode 4: the time-only plan would have probed or skipped this view with water in it.
+        if (g_rMode == 4 && NoSubmitWrong(static_cast<ViewPlan>(f.plan[v]), real))
+          g_cRescued[v].fetch_add(1, std::memory_order_relaxed);
       } else if (s == kStSkipped) {
         g_cSkipped[v].fetch_add(1, std::memory_order_relaxed);  // nothing known: nothing for the gate
       } else if (s == kStVerifySkip) {
@@ -811,6 +1053,7 @@ void NewFrame(uint64_t frame) {
     if (gap) ReleaseMTargets();  // a mission load may have made new ones
     g_gate.Arm();
     g_cArms.fetch_add(1, std::memory_order_relaxed);
+    ClearProofs();  // another scene, or what a view draws changed: no direction is known dry
   }
   g_lastCuts = cuts;
   g_lastRearms = rearms;
@@ -822,6 +1065,23 @@ void NewFrame(uint64_t frame) {
   f.used = true, f.frame = frame;
   memset(f.state, 0, sizeof(f.state)), memset(f.reason, 0, sizeof(f.reason)), memset(f.plan, 0, sizeof(f.plan));
   memset(f.testOn, 0, sizeof(f.testOn)), memset(f.gtOn, 0, sizeof(f.gtOn));
+  // Modes 3 / 4: this frame's cameras (the collect hook ran just before the frame's first pass) and the proofs young
+  // enough to use. No cameras: every view the time-only plan would leave out is drawn.
+  for (w1cam::Cam& c : f.cam) c.ok = false;
+  if (NoSubmit(g_rMode)) {
+    if (!w1cam::Read(frame, f.cam)) {
+      for (w1cam::Cam& c : f.cam) c.ok = false;
+      g_cNoCam.fetch_add(1, std::memory_order_relaxed);
+      if (!g_noCamLogged && g_gate.warm == 0 && !g_gate.stock) {
+        g_noCamLogged = true;
+        Log("water skip: no-submit: no camera from the culling hook for frame %llu (Quad Views not in use, or its "
+            "views not classified): the views are drawn; counted in the water skip line",
+            static_cast<unsigned long long>(frame));
+      }
+    }
+    const int age = ProofAge(g_probeEvery.load(std::memory_order_relaxed));
+    for (Proofs& p : g_proofs) p.Prune(frame, age);
+  }
 }
 
 void OpenCsv() {
@@ -840,6 +1100,7 @@ ExecFn Intercept(void* pass, uint64_t frame) {
     g_rMode = want;
     g_gate.Start();
     g_bad.cur = 0;
+    ClearProofs();
     if (g_csv && !IsVerify(want)) fclose(g_csv), g_csv = nullptr;
     if (IsVerify(want)) OpenCsv();
   }
@@ -874,6 +1135,16 @@ ExecFn Intercept(void* pass, uint64_t frame) {
       g_execArg = frame;
       g_skipView = false;
       g_plan = PlanFor(g_gate, g_rMode, g_frame, g_view, g_probeEvery.load(std::memory_order_relaxed));
+      if (NoSubmit(g_rMode) && (g_plan == kPlanTest || g_plan == kPlanSkip)) {
+        // The spatial guard: left out only inside directions this view was proven dry in.
+        const w1cam::Cam& cam = Cur().cam[g_view];
+        if (GuardPlan(g_plan, cam.ok && g_proofs[g_view].Covers(cam, kSlackDeg)) == kPlanUncovered) {
+          Cur().state[g_view] = kStUncovered;
+          Cur().plan[g_view] = g_plan;  // what the time-only plan would have done (mode 4's account)
+          g_st = kStockRefr;
+          return nullptr;
+        }
+      }
       if ((g_rMode == 1 || g_rMode == 3) && g_plan == kPlanStock) {
         Cur().state[g_view] = kStStock;
         g_st = kStockRefr;
@@ -953,6 +1224,7 @@ void Apply(int m, int probe, const std::wstring& csvPath) {
   waitedSec = 0;
   if (g_csvPath.empty()) g_csvPath = csvPath;
   g_mode = m;
+  w1cam::g_want = NoSubmit(m);  // the collect hook publishes the frame's cameras only for modes 3 / 4
   if (m) ptiming::g_intercept.store(&Intercept);
   Status(m ? "on" : "disabled");
   char probeNote[48] = "";
@@ -961,8 +1233,8 @@ void Apply(int m, int probe, const std::wstring& csvPath) {
       m == 0   ? "off"
       : m == 1 ? "on: a view's water mask, refraction and water passes are drawn only when its water test sees water"
       : m == 2 ? "verify: the test runs and is logged next to the real water passes, nothing is skipped"
-      : m == 3 ? "no-submit: a view found dry is not submitted, probed one frame in NoSubmitProbe; not exact after water "
-                 "enters the view"
+      : m == 3 ? "no-submit: a view found dry is not submitted while its camera stays inside the directions proven dry, "
+                 "probed one frame in NoSubmitProbe; a camera that moves out of them is drawn"
                : "verify of no-submit: everything drawn; the view-frames mode 3 would have drawn without their water are "
                  "counted",
       probeNote);
@@ -972,7 +1244,7 @@ void Apply(int m, int probe, const std::wstring& csvPath) {
 void LogCounters() {
   static uint64_t last = 0;
   uint64_t tot = 0;
-  for (int v = 0; v < kViews; ++v) tot += g_cTested[v].load() + g_cStock[v].load();
+  for (int v = 0; v < kViews; ++v) tot += g_cTested[v].load() + g_cStock[v].load() + g_cUncov[v].load();
   if (tot == last) return;
   last = tot;
   auto u = [](const std::atomic<uint64_t>& a) { return static_cast<unsigned long long>(a.load()); };
@@ -993,6 +1265,15 @@ void LogCounters() {
         g_probeEvery.load(), u(g_cWrongSkip[0]), u(g_cWrongSkip[1]), u(g_cWrongSkip[2]), u(g_cWrongSkip[3]),
         u(g_cWrongProbe[0]), u(g_cWrongProbe[1]), u(g_cWrongProbe[2]), u(g_cWrongProbe[3]), u(g_cBadFrames),
         u(g_cBadEpisodes), u(g_cBadLongest));
+  if (NoSubmit(g_mode.load()))
+    Log("water skip: spatial guard (slack %.3f deg, proofs up to %d frames old): view-frames drawn because the camera "
+        "left the directions proven dry %llu/%llu/%llu/%llu; proofs %llu; frames without cameras %llu",
+        kSlackDeg, ProofAge(g_probeEvery.load()), u(g_cUncov[0]), u(g_cUncov[1]), u(g_cUncov[2]), u(g_cUncov[3]),
+        u(g_cProofs), u(g_cNoCam));
+  if (g_mode.load() == 4)
+    Log("water skip: spatial guard verify: of those, with real water the time-only rule would have left out "
+        "%llu/%llu/%llu/%llu",
+        u(g_cRescued[0]), u(g_cRescued[1]), u(g_cRescued[2]), u(g_cRescued[3]));
 }
 
 // ---------------------------------------------------------------------------
