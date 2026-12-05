@@ -1,0 +1,558 @@
+Drops analysis 2026-12-05 #2 (DCS Control): a frame refused as busy goes down as a prime on the private swapchains. Live
+key [ofxr] reset_prime_private, 0 (off) by default until the live A/B (artifacts\drops-2026-12-05\FIXES.md).
+A frame whose pair one swapchain refused as busy (generation_prepare result=19) passed through as the application's own
+composition. Naming the application's swapchains, a lazy one whose runtime swapchain had been given back (0142's reclaim,
+60 s in the app's foveated profile) had it made again inside DCS's xrEndFrame: 2 x 25-70 ms, hitches of 60-230 ms that
+make the in-flight p99.9 and maximum. The continuity reset after it cost the next frame its synthetics as well.
+1. prime_busy_frame: with the key, such a frame is a prime instead, on the private swapchains, with the same real frame:
+   a refused swapchain is primed now (its current image gets this frame's capture), a swapchain whose pair was made
+   keeps its current image (that pair wrote it with the same capture) and its synthetic images go unnamed (released
+   with the frame's leftovers). Every synthesizer then holds this frame as its previous: the next frame pairs, no
+   continuity reset, nothing names the application's swapchains, so nothing is made again in the frame. Logged as
+   generation_prepare result=23 (a the refusing swapchain, b swapchains primed again, c pairs whose real frame was
+   kept). Not taken (the old path) when a swapchain failed for another reason or its pair deferred its current copy to
+   the hand-over (shallow D3D12 pipeline). 0142's reclaim is unchanged: it still gives the runtime swapchains back;
+   only this frame no longer brings one back.
+2. reset_prime_private, live through the ini watcher (live_settings result=146).
+3. Test switch XRFG_TEST_PAIR_BUSY (session creation; event XRFG_TEST_PAIR_BUSY_<pid>): the next pair is refused as
+   busy before its synthesis. Call chain mode d3d11-bridge-busy and tests/layer_busy_prime.cmake: the pair at frame 8,
+   300 ms after generation started (past the 200 ms reclaim), refused: with the key 0 the runtime swapchain is made
+   again and the continuity reset, with 1 the frame is primed, nothing is made again, no reset; the real pixels reach
+   what the runtime is given in both (the call chain's own checks).
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9dda134..4f08ac6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1865,6 +1865,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                 "-DEXPECT_LAZY=ON"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_lazy_history.cmake")
+         set_tests_properties(xrfg_layer_d3d11_bridge_fallback PROPERTIES TIMEOUT 60)
++        # DCS Control (0146): a pair refused as busy after the lazy runtime
++        # swapchain was given back: with [ofxr] reset_prime_private=1 the
++        # frame is primed on the private swapchains and nothing is made
++        # again; with 0 it passes through and the runtime swapchain is made
++        # again on the frame's thread (both runs, compared).
++        add_test(
++            NAME xrfg_layer_busy_prime
++            COMMAND "${CMAKE_COMMAND}"
++                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_logging.ini"
++                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/layer-busy-prime"
++                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_busy_prime.cmake")
++        set_tests_properties(xrfg_layer_busy_prime PROPERTIES TIMEOUT 120)
+ 
+         # DCS VR Control (0008): lazy runtime swapchains are the default; the
+         # bridge's own runtime swapchains (`lazy_runtime_swapchains=0`) keep
+diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
+index 44d95ab..6db0ed7 100644
+--- a/include/xrfg/embedded_control.hpp
++++ b/include/xrfg/embedded_control.hpp
+@@ -89,6 +89,14 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+ // read. Each session's presenter follows it from its next fresh submission.
+ [[nodiscard]] int live_foveated_single_layer() noexcept;
+ 
++// DCS Control (0146): `[ofxr] reset_prime_private` as the live watcher last
++// read it (0 when the key is missing or 0, 1 otherwise); -1 before any read.
++// On: a frame whose pair a swapchain refused as busy goes down as a prime on
++// the private swapchains instead of as the application's own composition.
++// The setter is the watcher's: it returns the value before.
++[[nodiscard]] int live_reset_prime_private() noexcept;
++int exchange_live_reset_prime_private(int value) noexcept;
++
+ // DCS Control (0066): one per session. It reads ofxr_bridge.ini once when made
+ // (on the xrCreateSession thread), then every 250 ms on a thread of its own:
+ // only when the file's time or size changed, and then the [ofxr] section in
+diff --git a/layer/ofxr_bridge.ini b/layer/ofxr_bridge.ini
+index 24aa3c9..b448dc2 100644
+--- a/layer/ofxr_bridge.ini
++++ b/layer/ofxr_bridge.ini
+@@ -99,6 +99,11 @@ lazy_runtime_reclaim_ms=5000
+ ; With it, frame generation reads the game's frames in place instead of
+ ; copying each into a history of its own. 1 on (default), 0 off.
+ history_in_place=1
++; A frame whose generated frames could not be made in time (the GPU still
++; busy) is shown as a plain frame through frame generation's own images,
++; instead of through the game's, which can have to be made again first
++; (a long stall). 1 on, 0 off (default). Read live.
++reset_prime_private=0
+ ; Generated frames skip what the headset's lens never shows (the runtime's
+ ; visibility mask, where it has one). 1 on (default), 0 off.
+ visibility_mask=1
+diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
+index a1d9842..9c4b568 100644
+--- a/src/common/embedded_control.cpp
++++ b/src/common/embedded_control.cpp
+@@ -248,6 +248,19 @@ struct LiveIniWatcher::Impl {
+                 bridge_flight_logger().event(BridgeFlightOperation::live_settings, 4,
+                     static_cast<std::uint64_t>(single_layer), static_cast<std::uint64_t>(single_layer_before), 0);
+             }
++            // DCS Control (0146): reset_prime_private, 1 unless it is missing
++            // or reads 0. live_settings result=146: a= the new value, b= the
++            // old; none for the first read.
++            {
++                const int prime_private =
++                    GetPrivateProfileIntW(L"ofxr", L"reset_prime_private", 0, ini.c_str()) != 0 ? 1 : 0;
++                const int prime_private_before = exchange_live_reset_prime_private(prime_private);
++                if (prime_private_before >= 0 && prime_private_before != prime_private) {
++                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 146,
++                        static_cast<std::uint64_t>(prime_private),
++                        static_cast<std::uint64_t>(prime_private_before), 0);
++                }
++            }
+             if (!baseline_known) {
+                 baseline = values.start_only;
+                 baseline_known = true;
+@@ -305,6 +318,19 @@ LiveIniWatcher::~LiveIniWatcher() {
+ }
+ }
+ 
++// DCS Control (0146): see live_reset_prime_private.
++namespace xrfg::embedded {
++namespace {
++std::atomic<int> g_live_reset_prime_private{-1};
++}
++int live_reset_prime_private() noexcept {
++    return g_live_reset_prime_private.load(std::memory_order_acquire);
++}
++int exchange_live_reset_prime_private(int value) noexcept {
++    return g_live_reset_prime_private.exchange(value, std::memory_order_acq_rel);
++}
++}
++
+ // DCS Control (0095): private, for the live-ini test: diag_vram as the live
+ // watcher last read it (-1 before any read); each session follows it on its
+ // next xrEndFrame.
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 7dc24de..02b511b 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1899,6 +1899,12 @@ struct SessionState {
+     // xrEndFrame past the slot arms it without a GPU slow enough to leave
+     // the output unwritten (the call chain's dcs-cadence-held).
+     bool test_leader_unwritten{};
++    // DCS Control (0146): tests only (XRFG_TEST_PAIR_BUSY set when the
++    // session is created): the manual-reset event XRFG_TEST_PAIR_BUSY_<pid>.
++    // Set by the test, the next pair any swapchain asks for is refused as
++    // busy before its synthesis, as submit_pair refuses one, and the event is
++    // reset. Never closed: a test process's one handle.
++    HANDLE test_pair_busy{};
+     // DCS Control (0134): tests only (XRFG_TEST_CADENCE_WORK_US=<cpu>,<gpu>
+     // set when the session is created; -1, unset, the product's): every
+     // application frame's work as adaptive cadence is given it is these
+@@ -7229,6 +7235,11 @@ XrResult layer_create_session_impl(
+     // test_leader_unwritten.
+     state->test_leader_unwritten =
+         GetEnvironmentVariableW(L"XRFG_TEST_LEADER_UNWRITTEN", nullptr, 0) != 0;
++    // DCS Control (0146): see SessionState::test_pair_busy.
++    if (GetEnvironmentVariableW(L"XRFG_TEST_PAIR_BUSY", nullptr, 0) != 0) {
++        state->test_pair_busy = CreateEventW(nullptr, TRUE, FALSE,
++            (L"XRFG_TEST_PAIR_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
++    }
+     {
+         // DCS Control (0134): see SessionState::test_cadence_cpu.
+         wchar_t work[32]{};
+@@ -16258,6 +16269,14 @@ enum class GenerationPrepareReason : std::int64_t {
+     // bound; frames pass through until the latch is re-armed (see
+     // xrfg::latency::GenerationStall).
+     generation_stalled = 22,
++    // DCS Control (0146): `[ofxr] reset_prime_private`. A swapchain refused
++    // its pair as busy (synthesis_busy, 19) and the frame went down as a
++    // prime on the private swapchains instead of passing through: a= the
++    // swapchain that refused, b= the swapchains primed again here, c= those
++    // whose pair had already been made and whose real frame was kept.
++    // Logged as its own record before the frame's generation_prepare (0,
++    // ready: a prime).
++    synthesis_busy_primed = 23,
+ };
+ 
+ [[nodiscard]] constexpr GenerationPrepareReason classify_synthesis_failure(
+@@ -16432,6 +16451,16 @@ void fetch_output_fence(
+     }
+ }
+ 
++// DCS Control (0146): see SessionState::test_pair_busy (tests only).
++[[nodiscard]] bool take_test_pair_busy(SessionState& session) noexcept {
++    if (session.test_pair_busy == nullptr ||
++        WaitForSingleObject(session.test_pair_busy, 0) != WAIT_OBJECT_0) {
++        return false;
++    }
++    ResetEvent(session.test_pair_busy);
++    return true;
++}
++
+ [[nodiscard]] PreparedGeneration prepare_frame_generation(
+     XrSwapchain application_swapchain,
+     bool request_pair,
+@@ -16758,7 +16787,10 @@ void fetch_output_fence(
+                         pointer.x, pointer.y, GetTickCount64());
+                 }
+             }
+-            if (!generation->interop || SUCCEEDED(submit_result)) {
++            // DCS Control (0146): tests only, a pair refused as busy.
++            if (request_pair && take_test_pair_busy(*state->session)) {
++                submit_result = HRESULT_FROM_WIN32(ERROR_BUSY);
++            } else if (!generation->interop || SUCCEEDED(submit_result)) {
+                 // Foveated layers: the smooth cursor and the HUD symbology
+                 // model the composed image, so they are left out of every
+                 // swapchain that is not the periphery layer's. Said once per
+@@ -17489,6 +17521,132 @@ void note_foveated_mode(
+     }
+ }
+ 
++// DCS Control (0146): `[ofxr] reset_prime_private`. A frame whose pair one
++// of its swapchains refused as busy (the GPU still owed that swapchain's
++// previous pair; 2026-12-05 drops analysis #1) went down as the
++// application's own composition: a pass-through that names the
++// application's swapchains, so a lazy one whose runtime swapchain was given
++// back (reclaim_lazy_runtimes, 0142) had it made again on this thread inside
++// xrEndFrame, 2 x 25-70 ms (drops analysis #2), and the continuity reset
++// that followed cost the next frame its synthetics too. Here the frame goes
++// down as a prime instead, on the private swapchains, with the same real
++// frame:
++//  - a swapchain that refused is primed now (prepare_frame_generation with
++//    no pair asked: its current image gets this frame's capture, as every
++//    prime's does; its previous was retired by the refusal);
++//  - a swapchain whose pair was made keeps its current image, which that
++//    pair wrote with the same capture; its synthetic images go unnamed and
++//    are released with the frame's other leftovers (the caller's batches).
++// Every synthesizer then holds this frame as its previous, so the next frame
++// pairs (the caller keeps the snapshot: anchor_is_current) and no
++// continuity reset is needed. Nothing names the application's swapchains.
++// Not done, and `refused` is returned for the old path, when any swapchain
++// failed for another reason or its pair left its current copy deferred to
++// the hand-over (the shallow pipeline's, D3D12 without the interop: its
++// image is not written yet). When a prime fails here the frame takes the
++// old path too: the resources primed so far stand in for the refused ones,
++// so their images are released by the same batches, and the caller resets
++// the continuity as before.
++[[nodiscard]] PreparedProjectionFrame prime_busy_frame(
++    const ProjectionSnapshot& snapshot,
++    std::span<const ProjectionResourceMapping> mappings,
++    PreparedProjectionFrame refused,
++    bool release_at_handover) noexcept {
++    try {
++        if (refused.kind != PreparedGenerationKind::none ||
++            refused.reason != GenerationPrepareReason::synthesis_busy ||
++            refused.resources.size() != mappings.size() || mappings.empty()) {
++            return refused;
++        }
++        for (const PreparedProjectionResource& resource : refused.resources) {
++            const PreparedGeneration& generation = resource.generation;
++            const bool paired = generation.kind == PreparedGenerationKind::pair &&
++                generation.synthesizer == nullptr &&
++                generation.current_handle != XR_NULL_HANDLE;
++            const bool busy = generation.kind == PreparedGenerationKind::none &&
++                generation.reason == GenerationPrepareReason::synthesis_busy;
++            if (!paired && !busy) {
++                return refused;
++            }
++        }
++        const std::size_t periphery_layer = foveated_periphery_layer(snapshot);
++        bool foveated_two_layers = false;
++        if (const auto first = find_swapchain(mappings.front().application_swapchain);
++            first && first->session && first->session->foveated_layers) {
++            foveated_two_layers = snapshot.layers.size() >= 2;
++        }
++        PreparedProjectionFrame primed = refused;
++        std::uint64_t reprimed = 0;
++        std::uint64_t kept = 0;
++        bool complete = true;
++        // The periphery layer's swapchains first, as prepare_projection_frame
++        // submits them (the focus layer's synthesizer follows its cursor).
++        for (const bool focus_group : {false, true}) {
++            for (std::size_t index = 0; complete && index < mappings.size(); ++index) {
++                const ProjectionResourceMapping& mapping = mappings[index];
++                const bool focus = !mapping.views.empty() &&
++                    mapping.views.front().projection_index != periphery_layer;
++                if (focus != focus_group) {
++                    continue;
++                }
++                PreparedGeneration& generation = primed.resources[index].generation;
++                if (generation.kind == PreparedGenerationKind::pair) {
++                    generation.kind = PreparedGenerationKind::prime;
++                    ++kept;
++                    continue;
++                }
++                const auto reprojection_views = build_reprojection_views(snapshot, mapping);
++                if (!reprojection_views) {
++                    complete = false;
++                    break;
++                }
++                PreparedGeneration prime = prepare_frame_generation(
++                    mapping.application_swapchain,
++                    false,
++                    std::span<const xrfg::D3D12ReprojectionView>(
++                        reprojection_views->data(), reprojection_views->size()),
++                    0.5F,
++                    std::nullopt,
++                    release_at_handover,
++                    snapshot.display_time,
++                    focus,
++                    periphery_layer,
++                    nullptr,
++                    foveated_two_layers,
++                    foveated_premultiplied_layer(snapshot, mapping, periphery_layer));
++                const bool prime_ready = prime.kind == PreparedGenerationKind::prime;
++                generation = std::move(prime);
++                if (!prime_ready) {
++                    complete = false;
++                    break;
++                }
++                ++reprimed;
++            }
++        }
++        if (!complete) {
++            // The old path, with what was primed standing in for the refused
++            // swapchains (its images released by the caller's batches, which
++            // read only the resources' deferred images, not their kind).
++            primed.kind = PreparedGenerationKind::none;
++            primed.reason = GenerationPrepareReason::synthesis_busy;
++            primed.anchor_is_current = false;
++            return primed;
++        }
++        primed.kind = PreparedGenerationKind::prime;
++        primed.reason = GenerationPrepareReason::ready;
++        primed.anchor_is_current = true;
++        xrfg::bridge_flight_logger().event(
++            xrfg::BridgeFlightOperation::generation_prepare,
++            static_cast<std::int64_t>(GenerationPrepareReason::synthesis_busy_primed),
++            handle_value(refused.failed_swapchain),
++            reprimed,
++            kept);
++        return primed;
++    } catch (...) {
++        return refused;
++    }
++}
++
+ // DCS Control (0032): the same lookup as latest_pending_application_period
+ // below (see there for why it is made this way), returning the whole record:
+ // the frame's cadence with its period.
+@@ -20736,14 +20894,8 @@ XrResult layer_end_frame_impl(
+     if (capture_epoch_pass_through) {
+         return bypass_stalled(false);
+     }
+-    PreparedProjectionFrame prepared = prepare_projection_frame(
+-        current_snapshot,
+-        std::span<const ProjectionResourceMapping>(
+-            resource_mappings.mappings.data(),
+-            resource_mappings.mappings.size()),
+-        metadata_pairable,
+-        interpolation_fraction,
+-        extra_interpolation_fraction,
++    // DCS Control (0146): named, for prime_busy_frame as well.
++    const bool prepare_release_at_handover =
+         // Released at the hand-over where the runtime has the layer's own
+         // queue, in either pipeline: see the note on the release in
+         // prepare_frame_generation. The shallow pipeline admits the next
+@@ -20757,7 +20909,30 @@ XrResult layer_end_frame_impl(
+             (state->binding_queue != nullptr ||
+              (state->foveated_layers && current_snapshot.layers.size() == 2 &&
+               state->graphics_binding == SessionGraphicsBinding::d3d12 &&
+-              !state->foveated_composer_failed && foveated_single_layer_enabled(*state))));
++              !state->foveated_composer_failed && foveated_single_layer_enabled(*state)));
++    PreparedProjectionFrame prepared = prepare_projection_frame(
++        current_snapshot,
++        std::span<const ProjectionResourceMapping>(
++            resource_mappings.mappings.data(),
++            resource_mappings.mappings.size()),
++        metadata_pairable,
++        interpolation_fraction,
++        extra_interpolation_fraction,
++        prepare_release_at_handover);
++    // DCS Control (0146): `[ofxr] reset_prime_private` (live; off unless 1):
++    // a frame a swapchain refused as busy goes down as a prime on the
++    // private swapchains (prime_busy_frame), not as the application's own.
++    if (metadata_pairable && prepared.kind == PreparedGenerationKind::none &&
++        prepared.reason == GenerationPrepareReason::synthesis_busy &&
++        xrfg::embedded::live_reset_prime_private() > 0) {
++        prepared = prime_busy_frame(
++            current_snapshot,
++            std::span<const ProjectionResourceMapping>(
++                resource_mappings.mappings.data(),
++                resource_mappings.mappings.size()),
++            std::move(prepared),
++            prepare_release_at_handover);
++    }
+     // Collected before anything below can reset `prepared`, so every image
+     // left acquired is accounted for on every path out of this call.
+     PrivateReleaseBatch synthetic_releases;
+diff --git a/tests/layer_busy_prime.cmake b/tests/layer_busy_prime.cmake
+new file mode 100644
+index 0000000..482b076
+--- /dev/null
++++ b/tests/layer_busy_prime.cmake
+@@ -0,0 +1,108 @@
++# DCS Control (0146): a frame whose pair was refused as busy, after the lazy
++# runtime swapchain was given back. The call chain's d3d11-bridge-busy mode,
++# twice: with `[ofxr] reset_prime_private=0` the frame passes through as the
++# application's own, which makes the runtime swapchain again on the frame's
++# thread (d3d11_bridge result=9 a second time) and resets the continuity;
++# with 1 it goes down as a prime on the private swapchains (generation_prepare
++# result=23), no runtime swapchain is made again and no continuity reset
++# follows. Both runs pass the call chain's own checks: every frame's real
++# pixels reach what the runtime is given (a generated frame's current image,
++# a pass-through's runtime image).
++foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN PIPELINE_INI WORK_DIR)
++    if(NOT DEFINED ${required_variable})
++        message(FATAL_ERROR "${required_variable} was not provided")
++    endif()
++endforeach()
++
++file(READ "${PIPELINE_INI}" base_ini)
++string(FIND "${base_ini}" "lazy_runtime_reclaim_ms=200" reclaim_at)
++if(reclaim_at EQUAL -1)
++    message(FATAL_ERROR "${PIPELINE_INI} has no lazy_runtime_reclaim_ms=200")
++endif()
++get_filename_component(layer_name "${LAYER_DLL}" NAME)
++
++function(run_busy_arm arm prime_private out_contents)
++    set(arm_dir "${WORK_DIR}/${arm}")
++    file(REMOVE_RECURSE "${arm_dir}")
++    file(MAKE_DIRECTORY "${arm_dir}")
++    file(COPY "${LAYER_DLL}" DESTINATION "${arm_dir}")
++    string(REPLACE "lazy_runtime_reclaim_ms=200"
++        "lazy_runtime_reclaim_ms=200\nreset_prime_private=${prime_private}"
++        arm_ini "${base_ini}")
++    file(WRITE "${arm_dir}/ofxr_bridge.ini" "${arm_ini}")
++    execute_process(
++        COMMAND "${CALL_CHAIN}" "${arm_dir}/${layer_name}" "${arm_dir}/fake-runtime.log"
++            d3d11-bridge-busy
++        RESULT_VARIABLE result
++        OUTPUT_VARIABLE output
++        ERROR_VARIABLE error)
++    if(NOT result EQUAL 0)
++        message(FATAL_ERROR "busy prime (${arm}): call chain failed (${result}):\n${output}\n${error}")
++    endif()
++    file(GLOB flight_logs "${arm_dir}/ofxr-bridge-flight-*.log")
++    list(LENGTH flight_logs flight_log_count)
++    if(NOT flight_log_count EQUAL 1)
++        message(FATAL_ERROR "busy prime (${arm}): expected one flight log, found ${flight_log_count}")
++    endif()
++    list(GET flight_logs 0 flight_log)
++    file(READ "${flight_log}" contents)
++    set(${out_contents} "${contents}" PARENT_SCOPE)
++endfunction()
++
++function(count_matches contents pattern out_count)
++    string(REGEX MATCHALL "${pattern}" matches "${contents}")
++    list(LENGTH matches count)
++    set(${out_count} ${count} PARENT_SCOPE)
++endfunction()
++
++run_busy_arm(off 0 off_log)
++run_busy_arm(on 1 on_log)
++
++# Both: the runtime swapchain was given back before the refused pair. Off:
++# the frame passed through for it (generation_prepare result=19, synthesis
++# busy); on, it was primed instead (result=23, counted below).
++foreach(arm IN ITEMS off on)
++    string(FIND "${${arm}_log}" "op=d3d11_bridge result=10 " found)
++    if(found EQUAL -1)
++        message(FATAL_ERROR "busy prime (${arm}): the runtime swapchain was never given back")
++    endif()
++endforeach()
++string(FIND "${off_log}" "op=generation_prepare result=19 " found)
++if(found EQUAL -1)
++    message(FATAL_ERROR "busy prime (off): no frame passed through as busy")
++endif()
++
++# From the give-back on (the first d3d11_bridge result=10).
++foreach(arm IN ITEMS off on)
++    string(FIND "${${arm}_log}" "op=d3d11_bridge result=10 " reclaimed_at)
++    string(SUBSTRING "${${arm}_log}" ${reclaimed_at} -1 ${arm}_after)
++endforeach()
++count_matches("${off_after}" "op=d3d11_bridge result=9 " off_creations)
++count_matches("${on_after}" "op=d3d11_bridge result=9 " on_creations)
++count_matches("${off_after}" "op=continuity_reset result=0 " off_resets)
++count_matches("${on_after}" "op=continuity_reset result=0 " on_resets)
++count_matches("${on_log}" "op=generation_prepare result=23 " on_primed)
++count_matches("${off_log}" "op=generation_prepare result=23 " off_primed)
++
++# Off: the old path, which the on run must not take.
++if(off_creations LESS 1)
++    message(FATAL_ERROR "busy prime (off): the runtime swapchain was not made again after its give-back: the test no longer reaches the path")
++endif()
++if(off_resets LESS 1)
++    message(FATAL_ERROR "busy prime (off): no continuity reset after the refused pair")
++endif()
++if(NOT off_primed EQUAL 0)
++    message(FATAL_ERROR "busy prime (off): a frame was primed with reset_prime_private=0")
++endif()
++# On: primed, nothing made again, no reset.
++if(NOT on_primed EQUAL 1)
++    message(FATAL_ERROR "busy prime (on): ${on_primed} frames primed, expected 1")
++endif()
++if(NOT on_creations EQUAL 0)
++    message(FATAL_ERROR "busy prime (on): the runtime swapchain was made again ${on_creations} times after its give-back")
++endif()
++if(NOT on_resets EQUAL 0)
++    message(FATAL_ERROR "busy prime (on): ${on_resets} continuity resets after the give-back")
++endif()
++
++message(STATUS "busy frame primed on the private swapchains: after the give-back, off ${off_creations} creations / ${off_resets} resets, on ${on_creations} / ${on_resets}")
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index aeae007..bf12d44 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -293,6 +293,15 @@ std::atomic<std::uint32_t> g_bridge_named_stale{0};
+ // d3d11-bridge-fallback: a frame whose sub-image changes mid-run, so
+ // generation is quarantined and frames pass through while it lasts.
+ bool g_bridge_fallback_mode = false;
++// DCS Control (0146): d3d11-bridge-busy, the d3d11-bridge run with one pair
++// refused as busy (the layer's test switch XRFG_TEST_PAIR_BUSY) after a gap
++// past the lazy runtime swapchain's reclaim. With `[ofxr]
++// reset_prime_private=1` that frame goes down as a prime on the private
++// swapchains (its real frame in a current image, checked below as any
++// generated frame's); without it, as the application's own, which makes
++// the runtime swapchain again (tests/layer_busy_prime.cmake tells the two
++// apart in the flight log).
++bool g_bridge_busy_mode = false;
+ // DCS Control (0123): an application swapchain no projection layer ever names
+ // (DCS makes several before its first frame), 6 wide and outside the call
+ // numbering, as g_application_unused_swapchain in d3d11-bridge-fallback
+@@ -4035,8 +4044,14 @@ int call_chain_main(int argc, char** argv) {
+         argc == 4 && std::strcmp(argv[3], "d3d11-bridge-unsubmitted") == 0;
+     g_bridge_fallback_mode =
+         argc == 4 && std::strcmp(argv[3], "d3d11-bridge-fallback") == 0;
++    // DCS Control (0146).
++    g_bridge_busy_mode =
++        argc == 4 && std::strcmp(argv[3], "d3d11-bridge-busy") == 0;
++    if (g_bridge_busy_mode) {
++        SetEnvironmentVariableA("XRFG_TEST_PAIR_BUSY", "1");
++    }
+     g_d3d11_bridge_mode = g_acquire_ahead_mode || g_unsubmitted_mode ||
+-        g_bridge_fallback_mode ||
++        g_bridge_fallback_mode || g_bridge_busy_mode ||
+         (argc == 4 && std::strcmp(argv[3], "d3d11-bridge") == 0);
+     g_adaptive_latency_mode =
+         argc == 4 && std::strcmp(argv[3], "dcs-adaptive") == 0;
+@@ -5560,7 +5575,7 @@ int call_chain_main(int argc, char** argv) {
+         constexpr int kFallbackResume = 9;
+         const int frame_count = g_unsubmitted_mode
+             ? kUnsubmittedBefore + kUnsubmittedGap + kUnsubmittedAfter
+-            : g_bridge_fallback_mode ? 16 : 10;
++            : g_bridge_fallback_mode ? 16 : g_bridge_busy_mode ? 12 : 10;
+         std::uint32_t synthetic_at_resume = 0;
+         int stale_checks = 0;
+         // DCS VR Control (0006): frames generated with the runtime's image
+@@ -5583,6 +5598,18 @@ int call_chain_main(int argc, char** argv) {
+                 synthetic_at_resume =
+                     g_synthetic_acquire_calls.load(std::memory_order_relaxed);
+             }
++            // DCS Control (0146): d3d11-bridge-busy, frame 8: past the lazy
++            // runtime swapchain's reclaim (200 ms in the ini) while
++            // generation runs, then its pair refused as busy.
++            if (g_bridge_busy_mode && index == 8) {
++                std::this_thread::sleep_for(std::chrono::milliseconds(300));
++                if (HANDLE busy = CreateEventW(nullptr, TRUE, FALSE,
++                        (L"XRFG_TEST_PAIR_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
++                    busy != nullptr) {
++                    SetEvent(busy);
++                    CloseHandle(busy);
++                }
++            }
+             if (g_bridge_fallback_mode) {
+                 for (auto& view : projection_views) {
+                     view.subImage.imageRect.extent =
