@@ -46,7 +46,17 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // The applied profile (with the DCS files it was written for, not whatever detection would find first), or the
         // draft left on screen last time when it differs; Reset to applied is one click (StartProfile.Choose).
         var applied = service.ReadAppliedProfile();
-        if (StartProfile.Choose(applied?.Profile, applied?.Executable, applied?.OptionsPath, Drafts.Load(AppLog.Info), migrated.Contains(ProfileMigrations.EmulatedListsOn)) is not { } start) return;
+        // The applied profile's own file is part of the install record and stays as it is: the editor shows it with this
+        // start's updates, keeps that as the draft, and Launch DCS applies it.
+        VrProfile? migratedApplied = null;
+        if (applied is not null && migrated.Count > 0)
+            try
+            {
+                migratedApplied = ProfileMigrations.Applied(File.ReadAllText(applied.ProfilePath), migrated);
+                if (migratedApplied is not null) AppLog.Info($"Profile update: the applied profile is shown with {string.Join(", ", migrated)}; Launch DCS applies it.");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { AppLog.Info($"Profile update: the applied profile could not be read ({e.Message}); it is shown as it is."); }
+        if (StartProfile.Choose(applied?.Profile, applied?.Executable, applied?.OptionsPath, Drafts.Load(AppLog.Info), migratedApplied) is not { } start) return;
         _profile = start.Profile;
         if (start.Dcs is { } dcs) _dcs = dcs;
         if (start.Options is { } options) _options = options;
