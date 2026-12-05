@@ -1828,6 +1828,9 @@ function updateControls() {
   // the profile then loads them at their safe values. The prefetch fix's Observe choice is one of them.
   document.querySelectorAll('[data-dev]').forEach(e => { if (!profile.developerOptions) e.hidden = true; else if (!e.matches('details[data-hide]')) e.hidden = false; });
   { const observe = $('seg-boostPrefetch')?.querySelector('[data-value="Observe"]'); if (observe) observe.hidden = !profile.developerOptions; }
+  // Optical flow quality Slow: the same as Medium on real frames, for more GPU (options review 2026-12-02). Shown with Developer
+  // options, or while chosen so the choice stays visible; a profile keeps it either way.
+  { const slow = $('seg-flowPreset')?.querySelector('[data-value="Slow"]'); if (slow) slow.hidden = !profile.developerOptions && profile.flowPreset !== 'Slow'; }
   if ($('colorTuneTip')) $('colorTuneTip').hidden = !profile || profile.desktop || profile.colorMode !== 'Off';
   // 3D audio: the HRTF choices, the chosen set's report, what it still needs; Small, Medium and Large follow the switch.
   renderHrtfOptions(); renderHrtfReport(); renderAudioNeeds();

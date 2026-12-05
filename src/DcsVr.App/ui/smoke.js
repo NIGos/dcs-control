@@ -254,6 +254,10 @@ window.runWebSmoke = async function() {
         delete ui.profile.developerOptions; ui.profile.bidirectionalFlow = was; ui.invalidate();
         check('Bidirectional flow is shown with Developer options or while it is on (options review 2026-12-02)',off && !on && !dev); }
       edit('frameGen','FidelityFx'); check('With FidelityFX the NVIDIA-only optical flow settings are gone',!flowShown().some(Boolean)); edit('frameGen','Off');
+      { const was = ui.profile.flowPreset, slow = () => !$('seg-flowPreset').querySelector('[data-value="Slow"]').hidden; ui.profile.flowPreset = 'Medium'; delete ui.profile.developerOptions; ui.invalidate(); const off = slow();
+        ui.profile.flowPreset = 'Slow'; ui.invalidate(); const chosen = slow(); ui.profile.flowPreset = 'Medium'; ui.profile.developerOptions = true; ui.invalidate(); const dev = slow();
+        delete ui.profile.developerOptions; ui.profile.flowPreset = was; ui.invalidate();
+        check('Optical flow quality Slow is shown with Developer options or while chosen (options review 2026-12-02)',!off && chosen && dev); }
       const refreshOn = ui.profile.refreshFromHeadset, hz = ui.state.headsetRefresh?.hz; edit('refreshFromHeadset',true);
       check('Read from the headset: the refresh rate help says which value is used',$('help-headsetRefreshHz').textContent === (hz ? `Read from the headset: ${hz} Hz.` : 'Not read yet: this value is used until the headset software reports one.'));
       edit('refreshFromHeadset',false); check('Set by hand: the refresh rate help is the plain description',$('help-headsetRefreshHz').textContent === ui.fields.find(f => f.path === 'headsetRefreshHz').description); edit('refreshFromHeadset',refreshOn); }
