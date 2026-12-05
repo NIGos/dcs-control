@@ -787,7 +787,7 @@ void GovTick(const Sec& s) {
   perfgov::CadenceThresholds ct;
   ct.gpuPct = g_cfg.govCadenceGpuPct;
   ct.freePct = g_cfg.govCadenceFreePct;
-  ct.renderIdlePct = g_cfg.govRenderIdlePct;
+  ct.renderPct = g_cfg.govCadenceRenderPct;
   // The cadence is one regime with hysteresis (gov.h CadenceRegime): 2X <-> 3X and short blips off the grid keep it
   // and its window; only a real change (exitSec seconds off the grid, a cap at refresh/1 or another refresh) ends it.
   const bool wasCadence = g_cadence.active;
@@ -815,10 +815,10 @@ void GovTick(const Sec& s) {
     // steady cap) the regime's own refresh and slowest division (RC live: it printed the empty cap, "0.0 fps (0 Hz / 0)").
     const perfgov::Cap shown = s.cap.fps > 0 ? s.cap : cadCap;
     Log("governor: cadence %.1f fps (%d Hz / %d): judged by DCS's GPU time per frame against the %.1f ms frame of %d Hz "
-        "/ %d (GPU-bound at >= %d%%, headroom below %d%%, render thread <= %d%% busy); exact stages only (up to %d), no "
-        "fps trial; now %s",
+        "/ %d (GPU-bound at >= %d%%, headroom below %d%%, the render thread's ms per frame below %d%% of it); exact stages "
+        "only (up to %d), no fps trial; now %s",
         shown.fps, shown.hz, shown.div, perfgov::CadenceBudgetMs(cadCap), cadCap.hz, cadCap.div - 1, ct.gpuPct,
-        ct.freePct, ct.renderIdlePct, perfgov::kCadenceMaxStage, StageText(g_gov.stage).c_str());
+        ct.freePct, ct.renderPct, perfgov::kCadenceMaxStage, StageText(g_gov.stage).c_str());
   } else if (rev == perfgov::kRegSlow) {  // the slowest rate of the hunt moved: the reference follows, the window goes on
     Log("governor: cadence %d Hz: slowest rate now %d Hz / %d (was / %d): judged against the %.1f ms frame of %d Hz / %d",
         cadCap.hz, cadCap.hz, cadCap.div, g_cadence.prevSlow, perfgov::CadenceBudgetMs(cadCap), cadCap.hz,
@@ -838,11 +838,12 @@ void GovTick(const Sec& s) {
   const double fps = s.frames ? s.fps : -1.0;
   perfgov::Verdict v = static_cast<perfgov::Verdict>(s.verdict);
   uint32_t usable = g_govUsable;
-  double cadMs = -1;
+  double cadMs = -1, cadRtMs = -1;
   if (cadence) {
     // A second off the grid (a blip the regime rides out) gives no verdict.
     v = g_cadence.inSec
-            ? perfgov::ClassifyCadence(s.fps, s.renderPct, s.dcsPct >= 0 ? s.dcsPct : s.gpuPct, cadCap, ct, &cadMs)
+            ? perfgov::ClassifyCadence(s.fps, s.renderPct, s.dcsPct >= 0 ? s.dcsPct : s.gpuPct, cadCap, ct, &cadMs,
+                                       &cadRtMs)
             : perfgov::kNone;
     usable &= (1u << (perfgov::kCadenceMaxStage + 1)) - 1u;
     c.trials = false;
@@ -856,14 +857,14 @@ void GovTick(const Sec& s) {
     const double budget = perfgov::CadenceBudgetMs(cadCap);
     if (g_gov.lastEvent == perfgov::kEvDown)
       Log("governor: cadence %d Hz / %d: GPU-bound in %d of the last %d s (DCS's GPU %.1f ms per frame of the %.1f ms "
-          "at %d Hz / %d, render thread %s busy) -> %s",
-          cadCap.hz, cadCap.div, g_gov.lastGpu, g_gov.lastN, cadMs, budget, cadCap.hz, cadCap.div - 1,
-          Pct(s.renderPct).c_str(), StageText(to).c_str());
+          "at %d Hz / %d, render thread %.1f ms) -> %s",
+          cadCap.hz, cadCap.div, g_gov.lastGpu, g_gov.lastN, cadMs, budget, cadCap.hz, cadCap.div - 1, cadRtMs,
+          StageText(to).c_str());
     else if (g_gov.lastEvent == perfgov::kEvUp)
-      Log("governor: cadence %d Hz / %d: headroom in %d of the last %d s (DCS's GPU %.1f ms per frame of the %.1f ms, "
-          "render thread %s busy) -> %s (after %.0f s in stage %d)",
-          cadCap.hz, cadCap.div, g_gov.lastFree, g_gov.lastN, cadMs, budget, Pct(s.renderPct).c_str(),
-          StageText(to).c_str(), held, from);
+      Log("governor: cadence %d Hz / %d: headroom in %d of the last %d s (on the GPU, or none on the render thread for a "
+          "step down: DCS's GPU %.1f ms, render thread %.1f ms per frame of the %.1f ms) -> %s (after %.0f s in stage %d)",
+          cadCap.hz, cadCap.div, g_gov.lastFree, g_gov.lastN, cadMs, cadRtMs, budget, StageText(to).c_str(), held,
+          from);
     else
       Log("governor: cadence %d Hz / %d: stage %d is not an exact stage -> %s", cadCap.hz, cadCap.div, from,
           StageText(to).c_str());
