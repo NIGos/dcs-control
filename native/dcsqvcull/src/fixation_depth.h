@@ -128,6 +128,7 @@
 // has <algorithm>, <condition_variable>, <thread>, d3d11_1.h, d3dcompiler.h.)
 
 #include "perception_suffix.h"  // R79: DCSVR_PERCEPTION_SHM_SUFFIX, one rule for every block
+#include "far_depth_mask.h"     // [Perception] FarDepthOverlayMask: MaskMain (far_depth.h 5f)
 
 namespace fixdepth {
 
@@ -1393,6 +1394,7 @@ bool g_tvArm = false, g_tvOwnArm = false;
 int g_tvView = -1;
 void TvOnBind(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d);
 void TvReleaseFill();
+void ReleaseOverlayMaskCs();  // far depth 5f (defined after FarPostOverlay's helpers)
 void ReleaseRun(Run& r) {
   if (r.dsv) r.dsv->Release();
   if (r.cb) r.cb->Release();
@@ -1409,6 +1411,7 @@ void ReleaseD3D() {
   // Far depth: the layer's references first (every generation pushed), then
   // our copies (before the device reference goes).
   fdexport::ReleaseAll();
+  ReleaseOverlayMaskCs();  // 5f
   tvexp::ReleaseAll();  // 0.7 three views: the layer's references to our periphery copies, then the copies
   TvReleaseFill();
   cmask::DropPending();  // R65: DCS's targets held for the mask (its own objects: cmask::Uninstall / EnsureBase)
@@ -6553,6 +6556,112 @@ void FarPreOverlay(ID3D11RenderTargetView* rtv, const D3D11_VIEWPORT& vp) {
   FarPreCopy(view, rtv, res, vp, 0);
 }
 
+// 5f. MaskMain on DCS's device: compiled once (d3dcompiler_47 from System32, as CompileShaders), created per device.
+// False (logged once) when it cannot be: the HDR pair is pushed as before.
+struct OverlayMaskCs {
+  std::vector<uint8_t> blob;
+  bool compileFailed = false;
+  ID3D11Device* dev = nullptr;  // identity
+  ID3D11ComputeShader* cs = nullptr;
+  ID3D11Buffer* cb = nullptr;
+  bool createFailed = false;
+  bool logged = false;
+};
+OverlayMaskCs g_omc;
+void ReleaseOverlayMaskCs() {
+  if (g_omc.cs) g_omc.cs->Release();
+  if (g_omc.cb) g_omc.cb->Release();
+  g_omc.cs = nullptr;
+  g_omc.cb = nullptr;
+  g_omc.dev = nullptr;
+  g_omc.createFailed = false;
+}
+bool OverlayMaskReady(ID3D11Device* dev) {
+  if (!dev) return false;
+  if (g_omc.dev == dev) return g_omc.cs && g_omc.cb;
+  ReleaseOverlayMaskCs();
+  g_omc.dev = dev;
+  std::string why;
+  if (g_omc.blob.empty() && !g_omc.compileFailed) {
+    wchar_t sys[MAX_PATH];
+    const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+    HMODULE m = n && n < MAX_PATH ? LoadLibraryW((std::wstring(sys) + L"\\d3dcompiler_47.dll").c_str()) : nullptr;
+    auto compile = m ? reinterpret_cast<pD3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
+    ID3DBlob* code = nullptr;
+    ID3DBlob* err = nullptr;
+    if (!compile) {
+      why = "d3dcompiler_47.dll / D3DCompile not available";
+    } else if (FAILED(compile(fdmask::kMaskHlsl, sizeof(fdmask::kMaskHlsl) - 1, "far_depth_mask", nullptr, nullptr,
+                              "MaskMain", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err)) ||
+               !code) {
+      why = err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize())
+                : std::string("D3DCompile failed");
+    } else {
+      const uint8_t* b = static_cast<const uint8_t*>(code->GetBufferPointer());
+      g_omc.blob.assign(b, b + code->GetBufferSize());
+    }
+    if (code) code->Release();
+    if (err) err->Release();
+    if (g_omc.blob.empty()) g_omc.compileFailed = true;
+  }
+  if (!g_omc.blob.empty()) {
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof(fdmask::MaskConstants);
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(dev->CreateComputeShader(g_omc.blob.data(), g_omc.blob.size(), nullptr, &g_omc.cs)) || !g_omc.cs ||
+        FAILED(dev->CreateBuffer(&bd, nullptr, &g_omc.cb)) || !g_omc.cb) {
+      if (g_omc.cs) g_omc.cs->Release();
+      if (g_omc.cb) g_omc.cb->Release();
+      g_omc.cs = nullptr;
+      g_omc.cb = nullptr;
+      why = "CreateComputeShader / CreateBuffer failed";
+    }
+  } else if (why.empty()) {
+    why = "not compiled (earlier failure)";
+  }
+  const bool ok = g_omc.cs && g_omc.cb;
+  if (!ok) g_omc.createFailed = true;
+  if (!g_omc.logged) {
+    g_omc.logged = true;
+    if (ok)
+      Log("far depth: overlay mask on (FarDepthOverlayMask=1): each focus view pushes a %s R8 mask instead of the "
+          "HDR pair; the pair lives in a scratch shared by both eyes",
+          "2w x h");
+    else
+      Log("far depth: overlay mask unavailable (%s): the HDR pair is pushed as before (logged once)", why.c_str());
+  }
+  return ok;
+}
+
+// 5f. MaskMain from the scratch pair `pair` (pre at (0, 0), post at (w, 0), SRV format viewFmt) into the right half
+// of `mask` (R8_UNORM, 2w x h). Every CS binding it touches is saved before and put back after (SaveState covers
+// t0-t1, u0, b0-b1 and the shader). False when a view cannot be made.
+bool RunOverlayMask(ID3D11Texture2D* pair, DXGI_FORMAT viewFmt, ID3D11Texture2D* mask, UINT w, UINT h) {
+  State& s = g_s;
+  if (!OverlayMaskReady(s.dev) || !pair || !mask || !w || !h) return false;
+  auto* srv = static_cast<ID3D11ShaderResourceView*>(fdexport::MaskViewFor(s.dev, pair, viewFmt, false));
+  auto* uav = static_cast<ID3D11UnorderedAccessView*>(fdexport::MaskViewFor(s.dev, mask, DXGI_FORMAT_R8_UNORM, true));
+  if (!srv || !uav) return false;
+  ID3D11DeviceContext* c = s.ctx;
+  const fdmask::MaskConstants k = fdmask::MakeMaskConstants(w, h, w, 0, true, fdmask::kSrgbThreshold);
+  c->UpdateSubresource(g_omc.cb, 0, nullptr, &k, 0, 0);
+  Saved sv;
+  SaveState(c, s.ctx1, sv);
+  ID3D11Buffer* cbs[2] = {g_omc.cb, nullptr};
+  c->CSSetConstantBuffers(0, 2, cbs);
+  c->CSSetShader(g_omc.cs, nullptr, 0);
+  ID3D11ShaderResourceView* srvs[2] = {srv, srv};
+  c->CSSetShaderResources(0, 2, srvs);
+  const UINT keep = static_cast<UINT>(-1);
+  c->CSSetUnorderedAccessViews(0, 1, &uav, &keep);
+  c->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+  ID3D11ShaderResourceView* nullSrv[2] = {};
+  c->CSSetShaderResources(0, 2, nullSrv);
+  RestoreState(c, s.ctx1, sv);
+  return true;
+}
+
 // 5c. At view `view`'s CopyToHMDPass begin: the post-overlay copy of the
 // pre-overlay box to (w, 0) of the same texture, then the push.
 void FarPostOverlay(int view) {
@@ -6567,10 +6676,23 @@ void FarPostOverlay(int view) {
   if (check) before = ReadBind(c, s.ctx1);
   const UINT w = p.postBox.right - p.postBox.left;
   c->CopySubresourceRegion(p.postDst, 0, w, 0, 0, p.postSrc, p.postSub, &p.postBox);
+  bool masked = true;
+  if (p.maskDst) {
+    // 5f: the overlay mask from the scratch pair into the view's ring texture; the scratch is free again after it.
+    masked = RunOverlayMask(p.postDst, p.maskViewFmt, p.maskDst, w, p.postBox.bottom - p.postBox.top);
+    if (p.scratch >= 0) fdexport::g_scratchOwner[p.scratch] = -1;
+    p.scratch = -1;
+  }
   if (check) {
     fdexport::g_stateChecks++;
     if (!(ReadBind(c, s.ctx1) == before)) fdexport::g_stateDiffs++;
   }
+  if (!masked) {  // no mask: no coverage this frame (as a pre copy that could not be made)
+    p.d.flags &= ~static_cast<uint32_t>(DCSVR_DEPTH_HAS_PRE_OVERLAY | DCSVR_DEPTH_PRE_POST_OVERLAY);
+    fdexport::g_maskFails++;
+    return;
+  }
+  if (p.maskDst) fdexport::g_maskRuns++;
   p.d.flags |= DCSVR_DEPTH_PRE_POST_OVERLAY;
   fdexport::g_postCopies++;
 }
@@ -6682,16 +6804,33 @@ void FarHdrPre(int view) {
   const int slots = std::clamp(fdexport::g_slots.load(), 1, fdexport::kMaxSlots);
   const int slot = static_cast<int>(s.frame % static_cast<uint64_t>(slots));
   const DXGI_FORMAT dstFmt = fdexport::TypelessOf(h.texFmt);
-  ID3D11Texture2D* pre = fdexport::EnsurePreTex(s.dev, view, slot, dstFmt, 2 * bw, bh, slots);  // R91
+  // 5f: with the overlay mask the pair goes into a shared scratch and the ring holds the R8 mask the push names.
+  const bool mask = fdexport::g_maskOn.load(std::memory_order_relaxed) &&
+                    fdexport::g_postOn.load(std::memory_order_relaxed) && OverlayMaskReady(s.dev);
+  if (!mask) fdexport::ReleaseScratch();  // the mask was turned off: the free scratch pairs go
+  if (fdexport::g_maskOn.load(std::memory_order_relaxed) && !mask) fdexport::g_maskNoCs++;
+  ID3D11Texture2D* pre = nullptr;
+  ID3D11Texture2D* scratch = nullptr;
+  int scratchIndex = -1;
+  if (mask) {
+    pre = fdexport::EnsurePreTex(s.dev, view, slot, DXGI_FORMAT_R8_UNORM, 2 * bw, bh, slots, true);
+    if (pre) {
+      scratch = fdexport::TakeScratch(s.dev, view, dstFmt, 2 * bw, bh, scratchIndex);
+      if (!scratch) pre = nullptr;
+    }
+  } else {
+    pre = fdexport::EnsurePreTex(s.dev, view, slot, dstFmt, 2 * bw, bh, slots);  // R91
+  }
   if (!pre) {
     if (!fdexport::g_deferredNow) fdexport::g_preSkipFormat++;  // 0.7 fardepth: as FarCapture
     return;
   }
+  ID3D11Texture2D* pairTex = mask ? scratch : pre;
   ID3D11DeviceContext* c = s.ctx;
   const bool check = g_verify.load(std::memory_order_relaxed) != 0;
   Bind before;
   if (check) before = ReadBind(c, s.ctx1);
-  c->CopySubresourceRegion(pre, 0, 0, 0, 0, h.res, h.sub, &box);
+  c->CopySubresourceRegion(pairTex, 0, 0, 0, 0, h.res, h.sub, &box);
   if (check) {
     fdexport::g_stateChecks++;
     if (!(ReadBind(c, s.ctx1) == before)) fdexport::g_stateDiffs++;
@@ -6699,7 +6838,7 @@ void FarHdrPre(int view) {
   fdexport::g_hdrPre++;
   fdexport::g_preCopies++;
   p.d.preOverlay = pre;
-  p.d.preOverlayFormat = static_cast<uint32_t>(h.viewFmt);
+  p.d.preOverlayFormat = static_cast<uint32_t>(mask ? DXGI_FORMAT_R8_UNORM : h.viewFmt);
   p.d.preOverlaySize = bw | (bh << 16);
   p.d.flags |= DCSVR_DEPTH_HAS_PRE_OVERLAY;
   p.d.flags &= ~static_cast<uint32_t>(DCSVR_DEPTH_PRE_POST_OVERLAY);
@@ -6708,7 +6847,11 @@ void FarHdrPre(int view) {
   h.res->AddRef();
   p.postSub = h.sub;
   p.postBox = box;
-  p.postDst = pre;
+  p.postDst = pairTex;
+  if (p.scratch >= 0) fdexport::g_scratchOwner[p.scratch] = -1;
+  p.scratch = scratchIndex;
+  p.maskDst = mask ? pre : nullptr;
+  p.maskViewFmt = h.viewFmt;
   if (!fdexport::g_preLogged[view - 2]) {
     fdexport::g_preLogged[view - 2] = true;
     Log("far depth: HDR coverage of HMD view %d: pre at the %s, post at the ToneMappingPass begin: source %ux%u "
@@ -8078,7 +8221,7 @@ void LogStats() {
 // Once per second from the config loop.
 void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool dump, const std::wstring& dumpDir,
           bool farOn = false, int farSlots = 2, int farLogProj = 0, bool farPreOverlay = true,
-          int farOverlayTrace = 0, bool farPostOverlay = true, int farCoverageMode = 1) {
+          int farOverlayTrace = 0, bool farPostOverlay = true, int farCoverageMode = 1, bool farOverlayMask = false) {
   ckipd::DrainTick();  // a CockpitTrueIpd 1 -> 0 drain may end here
   const bool ckOn = ckipd::Wanted();  // [Perception] CockpitTrueIpd (ckipd::Configure, before this call)
   const bool maskOn = cmask::Wanted();  // R65: [Perception] CockpitMaskExport (cmask::Configure, before this call)
@@ -8119,6 +8262,7 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
   fdexport::g_slots = std::clamp(farSlots, 1, fdexport::kMaxSlots);
   fdexport::g_preOn = farPreOverlay;
   fdexport::g_postOn = farPreOverlay && farPostOverlay;
+  fdexport::g_maskOn = farOverlayMask;
   fdexport::g_covMode = farCoverageMode == fdexport::kCovHdr ? fdexport::kCovHdr : fdexport::kCovOverlay;
   // [Perception] FarDepthLogProj: a new value (re)starts the projection log.
   static int lastLogProj = 0;

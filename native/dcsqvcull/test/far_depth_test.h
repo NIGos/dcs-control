@@ -1313,6 +1313,79 @@ void TestPipeline() {
             "far depth hdr coverage: no DLSSPass -> pre at the OverlayHDRPass begin, same result");
     }
     dlssOn = true;
+    // 5f. FarDepthOverlayMask=1 on the same sequence: the pushed texture is the R8 mask (2w x h, left half 0, right
+    // half 255 exactly where the HDR box at the ToneMappingPass begin differs from the DLSS output), the pair lives in
+    // one scratch shared by both views (DCS draws them one after the other), DCS's bindings are the same around it.
+    {
+      const uint64_t mr0 = fdexport::g_maskRuns.load(), mf0 = fdexport::g_maskFails.load(),
+                     sc1 = fdexport::g_scratchCreates.load(), sd1 = fdexport::g_stateDiffs.load(),
+                     sk1 = fdexport::g_stateChecks.load(), s2 = fdexport::g_scratchSecond.load();
+      fdexport::g_maskOn = true;
+      for (int f = 0; f < 3; ++f) frame(order);  // the rings become R8 masks (recreated under a new generation)
+      bool fmt = true, left = true, right = true, any = true;
+      for (int f = 0; f < 2; ++f) {
+        frame(order);
+        for (int view = 2; view <= 3; ++view) {
+          ID3D11Texture2D* p = heldPre(view);
+          const std::vector<uint8_t> got = p ? fdtest::ReadTex(dev, c, p) : std::vector<uint8_t>{};
+          const std::vector<uint8_t> hdr = fdtest::ReadTex(dev, c, hdrTex[view - 2]);
+          D3D11_TEXTURE2D_DESC pd{};
+          if (p) p->GetDesc(&pd);
+          const D3D11_VIEWPORT& cv = colVp[view - 2];
+          const UINT w = static_cast<UINT>(cv.Width), h = static_cast<UINT>(cv.Height);
+          const UINT x0 = static_cast<UINT>(cv.TopLeftX), y0 = static_cast<UINT>(cv.TopLeftY);
+          const Push a = lastPush(view);
+          fmt = fmt && p && pd.Format == DXGI_FORMAT_R8_UNORM && pd.Width == 2 * w && pd.Height == h &&
+                (pd.BindFlags & D3D11_BIND_UNORDERED_ACCESS) && a.d.preOverlayFormat == DXGI_FORMAT_R8_UNORM &&
+                a.d.preOverlaySize == (w | (h << 16)) && (a.d.flags & DCSVR_DEPTH_HAS_PRE_OVERLAY) &&
+                (a.d.flags & DCSVR_DEPTH_PRE_POST_OVERLAY) && a.result == DCSVR_DEPTH_PUSH_ACCEPTED;
+          if (got.size() < static_cast<size_t>(2) * w * h || hdr.empty()) {
+            left = right = false;
+            Rel(p);
+            continue;
+          }
+          const uint64_t scene = px(hdr, 300, 8, 1 + x0, 1 + y0);
+          uint32_t set = 0;
+          for (UINT y = 0; y < h; ++y)
+            for (UINT x = 0; x < w; ++x) {
+              left = left && got[static_cast<size_t>(y) * 2 * w + x] == 0;
+              const bool changed = px(hdr, 300, 8, x0 + x, y0 + y) != scene;
+              const uint8_t m = got[static_cast<size_t>(y) * 2 * w + w + x];
+              right = right && m == (changed ? 255 : 0);
+              set += m != 0;
+            }
+          any = any && set > 0;
+          Rel(p);
+        }
+      }
+      printf("     overlay mask: runs %llu, fails %llu, scratch pairs made %llu (second %llu), flags 0x%x, format %u\n",
+             static_cast<unsigned long long>(fdexport::g_maskRuns.load() - mr0),
+             static_cast<unsigned long long>(fdexport::g_maskFails.load() - mf0),
+             static_cast<unsigned long long>(fdexport::g_scratchCreates.load() - sc1),
+             static_cast<unsigned long long>(fdexport::g_scratchSecond.load() - s2), lastPush(2).d.flags,
+             lastPush(2).d.preOverlayFormat);
+      Check(fmt, "far depth overlay mask: pushed texture R8_UNORM 2w x h with a UAV, preOverlayFormat R8_UNORM, "
+                 "preOverlaySize w | h << 16, HAS_PRE | PRE_POST, accepted");
+      Check(left && right && any, "far depth overlay mask: left half 0, right half 255 exactly where the HDR box at "
+                                  "the ToneMappingPass begin differs from the DLSS output (the HUD), 0 elsewhere");
+      Check(fdexport::g_maskRuns.load() - mr0 == 10 && fdexport::g_maskFails.load() == mf0 &&
+                fdexport::g_scratchCreates.load() - sc1 <= 2 && fdexport::g_scratchSecond.load() == s2,
+            "far depth overlay mask: one mask per focus view and frame, one scratch pair for both views (views of "
+            "two sizes: made once, grown once, then kept)");
+      Check(fdexport::g_stateChecks.load() >= sk1 + 20 && fdexport::g_stateDiffs.load() == sd1,
+            "far depth overlay mask: DCS's bindings identical around the copies and the dispatch");
+      fdexport::g_maskOn = false;
+      for (int f = 0; f < 3; ++f) frame(order);  // back to the HDR pair
+      bool back = true;
+      for (int view = 2; view <= 3; ++view) {
+        bool hp = false, hq = false, hz = false;
+        checkHdr(view, &hp, &hq, &hz);
+        back = back && hp && hq && hz;
+      }
+      bool scratchGone = true;
+      for (const fdexport::Tex& t : fdexport::g_scratch) scratchGone = scratchGone && !t.t;
+      Check(back && scratchGone, "far depth overlay mask off again: the HDR pair as before, the scratch pairs freed");
+    }
     // Overlay mode on the same sequence: both copies already have the HUD.
     fdexport::g_covMode = fdexport::kCovOverlay;
     for (int f = 0; f < 3; ++f) frame(order);  // back to LDR textures (recreated, see above)

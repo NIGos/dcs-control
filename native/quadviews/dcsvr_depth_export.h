@@ -68,6 +68,10 @@ struct DcsVrDepthView {
     // With PRE_POST_OVERLAY the same texture also holds the colour after the overlay passes, copied from the same box at
     // the end of the last one (before CopyToHMDPass) to (w, 0): the texture is then at least 2w x h, and Quad Views
     // compares the two halves (one target, one format) instead of the submitted image.
+    // The engine's overlay mask ([Perception] FarDepthOverlayMask, far_depth_mask.h): the same pair form with
+    // preOverlayFormat R8_UNORM, (0, 0) half 0 and (w, 0) half 1 where the overlays changed the pixel (the engine ran
+    // CoverageMain's per-pixel test on its HDR pair): Quad Views' sRGB comparison of the halves gives the same coverage.
+    // R8_UNORM is accepted only with PRE_POST_OVERLAY.
     ID3D11Texture2D* preOverlay;
     uint32_t preOverlayFormat;  // DXGI_FORMAT of the render target view the overlays draw with (e.g. R8G8B8A8_UNORM_SRGB)
     uint32_t preOverlaySize;    // w | (h << 16): the copied box, in output pixels

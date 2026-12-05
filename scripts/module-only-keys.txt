@@ -58,6 +58,7 @@ Perception	CockpitTrueIpdOverlayMvp	tuning of CockpitTrueIpd overlays, default 1
 Perception	CockpitTrueIpdOverlayRestore	developer A/B (dev ini), default 0
 Perception	CockpitTrueIpdPrevLog	developer trace (dev ini)
 Perception	CockpitTrueIpdTestShiftMm	developer test shift (dev ini), default 0
+Perception	FarDepthOverlayMask	FarDepthExport VRAM option (R8 overlay mask, exact), default 0 ships until a live HUD check
 Perception	FarDepthOverlayTrace	developer trace (dev ini)
 Perception	FarDepthPostOverlay	tuning of FarDepthExport, default 1 ships
 Perception	FixationDepthTestGaze	developer test gaze (dev ini)

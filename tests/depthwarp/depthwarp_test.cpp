@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -39,6 +40,7 @@
 
 #include "dcsvr_depthwarp.h"
 #include "dcsvr_depth_import.h"
+#include "../../native/dcsqvcull/src/far_depth_mask.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -46,6 +48,10 @@ namespace {
 
 int failures = 0;
 bool g_perf = false;  // --perf: assert the GPU cost limits (else they are reported only: a busy GPU, DCS running, skews them)
+// The engine's overlay mask (FarDepthOverlayMask, native/dcsqvcull/src/far_depth_mask.h): every coverage this test
+// builds is built a second time from the R8 pair the engine would push instead (MaskMain, then CoverageMain's sRGB
+// path over [0 | mask]); the two coverages must not differ in a single texel.
+uint64_t g_maskCalls = 0, g_maskTexels = 0, g_maskDiffer = 0, g_maskCountDiffer = 0, g_maskSet = 0;
 std::string g_only;  // --only=<tag>: one section of the shader checks (identity, s7, fovea, canopy, overlay, s3, s9, s9move, s8, solve, reuse, robust, formats, fallback, cost)
 bool Want(const char* tag) {
     return g_only.empty() || g_only == tag;
@@ -997,10 +1003,10 @@ static_assert(sizeof(PsConstants) == 96);
 struct Gpu {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> fieldCs, field2Cs, field3itCs, field64itCs, warpCs, coverageCs;
+    ComPtr<ID3D11ComputeShader> fieldCs, field2Cs, field3itCs, field64itCs, warpCs, coverageCs, maskCs;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> psShipping, psFarDepth;
-    ComPtr<ID3D11Buffer> cb, cbWarp, cbCoverage, psCb, vsCb;
+    ComPtr<ID3D11Buffer> cb, cbWarp, cbCoverage, cbMask, psCb, vsCb;
     ComPtr<ID3D11SamplerState> linearClamp;
     ComPtr<ID3D11RasterizerState> raster;
     std::string adapter;
@@ -1033,6 +1039,8 @@ struct Gpu {
         Hr(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &field64itCs), "FieldMain 64 iterations");
         b = Compile(ReadText(native / "dcsvr_coverage_cs.hlsl"), "dcsvr_coverage_cs.hlsl", "CoverageMain", "cs_5_0", inc);
         Hr(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &coverageCs), "CoverageMain");
+        b = Compile(fdmask::kMaskHlsl, "far_depth_mask.h", "MaskMain", "cs_5_0", inc);
+        Hr(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &maskCs), "MaskMain");
         b = Compile(cs, "dcsvr_depthwarp_cs.hlsl", "WarpMain", "cs_5_0", inc);
         Hr(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &warpCs), "WarpMain");
         b = Compile(ReadText(layer / "ProjectionVS.hlsl"), "ProjectionVS.hlsl", "main", "vs_5_0", inc);
@@ -1055,6 +1063,7 @@ struct Gpu {
         cbWarp = Buffer(16);
         psCb = Buffer(sizeof(PsConstants));
         cbCoverage = Buffer(sizeof(dcsvr::CoverageConstants));
+        cbMask = Buffer(sizeof(fdmask::MaskConstants));
         vsCb = Buffer(64);
         D3D11_SAMPLER_DESC s{};
         s.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;  // the layer's m_linearClampSampler
@@ -1146,6 +1155,56 @@ struct Gpu {
     // the coverage itself when asked.
     uint32_t BuildCoverage(DepthTex& t, const dcsvr::CoverageConstants& k, ID3D11ShaderResourceView* pre, ID3D11ShaderResourceView* submitted,
                            std::vector<uint8_t>* readback = nullptr, double* timeMs = nullptr) {
+        std::vector<uint8_t> own;
+        std::vector<uint8_t>& cov = readback ? *readback : own;
+        const uint32_t changed = BuildCoverageRaw(t, k, pre, submitted, &cov, timeMs);
+        // The engine's mask of the same pair: MaskMain into the right half of a zeroed 2w x h R8_UNORM texture, then
+        // CoverageMain as Quad Views runs it on a pushed pair of format R8_UNORM (the sRGB path, the same threshold).
+        const UINT w = UINT(k.image[2]), h = UINT(k.image[3]);
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = 2 * w;
+        d.Height = h;
+        d.MipLevels = d.ArraySize = 1;
+        d.SampleDesc.Count = 1;
+        d.Format = DXGI_FORMAT_R8_UNORM;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        const std::vector<uint8_t> zeros(size_t(2) * w * h, 0);
+        const D3D11_SUBRESOURCE_DATA zi{zeros.data(), 2 * w, 0};
+        ComPtr<ID3D11Texture2D> maskTex;
+        Hr(device->CreateTexture2D(&d, &zi, &maskTex), "mask texture");
+        ComPtr<ID3D11ShaderResourceView> maskSrv;
+        ComPtr<ID3D11UnorderedAccessView> maskUav;
+        Hr(device->CreateShaderResourceView(maskTex.Get(), nullptr, &maskSrv), "mask view");
+        Hr(device->CreateUnorderedAccessView(maskTex.Get(), nullptr, &maskUav), "mask uav");
+        fdmask::MaskConstants mk = fdmask::MakeMaskConstants(w, h, UINT(k.image[0]), UINT(k.image[1]), k.misc[1] > 0.5f, k.misc[0]);
+        if (k.misc[1] > 0.5f) std::memcpy(mk.misc, k.misc, sizeof(mk.misc));  // the exact numbers the coverage used
+        Upload(cbMask.Get(), &mk, sizeof(mk));
+        ID3D11ShaderResourceView* srvs[2] = {pre, submitted};
+        context->CSSetShader(maskCs.Get(), nullptr, 0);
+        context->CSSetConstantBuffers(0, 1, cbMask.GetAddressOf());
+        context->CSSetShaderResources(0, 2, srvs);
+        context->CSSetUnorderedAccessViews(0, 1, maskUav.GetAddressOf(), nullptr);
+        context->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+        ID3D11ShaderResourceView* none[2] = {};
+        ID3D11UnorderedAccessView* noUav = nullptr;
+        context->CSSetShaderResources(0, 2, none);
+        context->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+        dcsvr::CoverageConstants ck = k;
+        ck.image[0] = float(w), ck.image[1] = 0.f;
+        ck.misc[1] = ck.misc[2] = ck.misc[3] = 0.f;  // CoverageFormatIsHdr(R8_UNORM) is false: the sRGB path
+        DepthTex shadow;
+        std::vector<uint8_t> maskCov;
+        const uint32_t maskChanged = BuildCoverageRaw(shadow, ck, maskSrv.Get(), maskSrv.Get(), &maskCov, nullptr);
+        ++g_maskCalls;
+        g_maskTexels += cov.size();
+        g_maskCountDiffer += maskChanged != changed;
+        g_maskSet += changed;
+        for (size_t i = 0; i < cov.size() && i < maskCov.size(); ++i) g_maskDiffer += cov[i] != maskCov[i];
+        if (cov.size() != maskCov.size()) g_maskDiffer += cov.size() > maskCov.size() ? cov.size() - maskCov.size() : maskCov.size() - cov.size();
+        return changed;
+    }
+    uint32_t BuildCoverageRaw(DepthTex& t, const dcsvr::CoverageConstants& k, ID3D11ShaderResourceView* pre, ID3D11ShaderResourceView* submitted,
+                              std::vector<uint8_t>* readback = nullptr, double* timeMs = nullptr) {
         const UINT fw = UINT(k.field[0]), fh = UINT(k.field[1]);
         D3D11_TEXTURE2D_DESC d{};
         d.Width = fw;
@@ -2153,6 +2212,81 @@ void ShaderChecks(const std::filesystem::path& native, const std::filesystem::pa
                   Fmt("coverage: an HDR pair is compared relatively: strokes on a sky at 6 and on dark ground both found (%u texels; the sRGB path %u)",
                       hdrPath, sRgbPath));
         }
+        // 7. The engine's overlay mask on HDR pairs made to break it: half-float values (the export's RGBA16F), strokes
+        //    exactly at, just under and just over the relative threshold, colour-only changes, NaN and infinity in either
+        //    copy, values in the thousands and denormals; and a pair in two textures with the post copy at an offset.
+        //    BuildCoverage builds every coverage of this test both ways; the totals are checked at the end.
+        {
+            const int w = rig.cw, h = rig.ch;
+            uint32_t rng = 12345u;
+            const auto next = [&] { rng = rng * 1664525u + 1013904223u; return rng; };
+            const auto half = [](float v) { return DirectX::PackedVector::XMConvertHalfToFloat(DirectX::PackedVector::XMConvertFloatToHalf(v)); };
+            std::vector<float> rgba(size_t(w) * 2 * h * 4);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const float base = (y < h / 3) ? 2000.f + float(next() % 1000) : (y < 2 * h / 3 ? 0.5f + float(next() % 1000) * 1e-3f : 1e-7f * float(next() % 50));
+                    float* a = &rgba[(size_t(y) * w * 2 + x) * 4];
+                    float* b = &rgba[(size_t(y) * w * 2 + w + x) * 4];
+                    for (int c = 0; c < 3; ++c) a[c] = b[c] = half(base * (1.f + 0.1f * c));
+                    a[3] = b[3] = 1.f;
+                    const uint32_t r = next() % 97;
+                    const int c = int(next() % 3);
+                    const float thr = 1e-4f + 0.01f * std::max(std::fabs(a[c]), std::fabs(b[c]));
+                    if (r == 0) b[c] = half(a[c] + thr);                   // at the threshold (after rounding)
+                    else if (r == 1) b[c] = half(a[c] + 0.99f * thr);      // just under
+                    else if (r == 2) b[c] = half(a[c] + 1.02f * thr);      // just over
+                    else if (r == 3) b[c] = half(a[c] * 1.5f + 0.3f);      // a stroke
+                    else if (r == 4) b[c] = std::numeric_limits<float>::quiet_NaN();
+                    else if (r == 5) a[c] = std::numeric_limits<float>::infinity();
+                    else if (r == 6) b[c] = -std::numeric_limits<float>::infinity();
+                    else if (r == 7) b[c] = half(-a[c]);                   // a sign flip
+                }
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = w * 2;
+            d.Height = h;
+            d.MipLevels = d.ArraySize = 1;
+            d.SampleDesc.Count = 1;
+            d.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            const D3D11_SUBRESOURCE_DATA init{rgba.data(), UINT(w * 2 * 16), 0};
+            ComPtr<ID3D11Texture2D> tex;
+            Hr(gpu.device->CreateTexture2D(&d, &init, &tex), "HDR stress pair");
+            ComPtr<ID3D11ShaderResourceView> srv;
+            Hr(gpu.device->CreateShaderResourceView(tex.Get(), nullptr, &srv), "HDR stress view");
+            dcsvr::CoverageConstants hk;
+            dcsvr::MakeCoverageConstants(rig.dw, rig.dh, w, h, w, 0, w, h, defaults.overlayThreshold, hk);
+            dcsvr::SetCoverageHdr(hk);
+            DepthTex t1;
+            const uint64_t before = g_maskDiffer, calls = g_maskCalls;
+            const uint32_t n = gpu.BuildCoverage(t1, hk, srv.Get(), srv.Get());
+            // The same pair as two textures, the post copy at (12, 4) of a larger one.
+            std::vector<float> preOnly(size_t(w) * h * 4), postOnly(size_t(w + 20) * (h + 10) * 4, 0.f);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                    for (int c = 0; c < 4; ++c) {
+                        preOnly[(size_t(y) * w + x) * 4 + c] = rgba[(size_t(y) * w * 2 + x) * 4 + c];
+                        postOnly[(size_t(y + 4) * (w + 20) + x + 12) * 4 + c] = rgba[(size_t(y) * w * 2 + w + x) * 4 + c];
+                    }
+            const auto make = [&](std::vector<float>& v, int tw, int th) {
+                D3D11_TEXTURE2D_DESC dd = d;
+                dd.Width = tw, dd.Height = th;
+                const D3D11_SUBRESOURCE_DATA ii{v.data(), UINT(tw * 16), 0};
+                ComPtr<ID3D11Texture2D> tt;
+                Hr(gpu.device->CreateTexture2D(&dd, &ii, &tt), "HDR stress copy");
+                ComPtr<ID3D11ShaderResourceView> vv;
+                Hr(gpu.device->CreateShaderResourceView(tt.Get(), nullptr, &vv), "HDR stress copy view");
+                return vv;
+            };
+            const auto preSrv2 = make(preOnly, w, h), postSrv2 = make(postOnly, w + 20, h + 10);
+            dcsvr::CoverageConstants hk2;
+            dcsvr::MakeCoverageConstants(rig.dw, rig.dh, w, h, 12, 4, w, h, defaults.overlayThreshold, hk2);
+            dcsvr::SetCoverageHdr(hk2);
+            DepthTex t2;
+            const uint32_t n2 = gpu.BuildCoverage(t2, hk2, preSrv2.Get(), postSrv2.Get());
+            Check(g_maskCalls == calls + 2 && g_maskDiffer == before && n > 0 && n2 == n,
+                  Fmt("overlay mask: an HDR stress pair (half floats, threshold edges, NaN, infinity, sign flips; one texture and two): "
+                      "the engine's R8 mask gives the same coverage (%u changed texels, %llu differing)", n, (unsigned long long)(g_maskDiffer - before)));
+        }
     }
 
     // ---- Thin far aircraft and the footprint ----
@@ -3128,6 +3262,16 @@ void ImportChecks(bool forceWarp) {
         const uint32_t pairAlone = g.Push(&pairView);
         Check(pairOk == DCSVR_DEPTH_PUSH_ACCEPTED && pairNarrow == DCSVR_DEPTH_PUSH_LAYOUT && pairAlone == DCSVR_DEPTH_PUSH_LAYOUT,
               "M8 pre/post pair: accepted at 2w, rejected narrower or without HAS_PRE_OVERLAY (7)");
+        // The engine's overlay mask (FarDepthOverlayMask): R8_UNORM at 2w, as a pair only.
+        ComPtr<ID3D11Texture2D> maskTex = tex(device.Get(), DXGI_FORMAT_R8_UNORM, 4056, 2004);
+        auto maskView = l;
+        maskView.flags |= DCSVR_DEPTH_PRE_POST_OVERLAY;
+        maskView.preOverlay = maskTex.Get(), maskView.preOverlayFormat = DXGI_FORMAT_R8_UNORM;
+        const uint32_t maskOk = g.Push(&maskView);
+        maskView.flags &= ~(uint32_t)DCSVR_DEPTH_PRE_POST_OVERLAY;
+        const uint32_t maskAlone = g.Push(&maskView);
+        Check(maskOk == DCSVR_DEPTH_PUSH_ACCEPTED && maskAlone == DCSVR_DEPTH_PUSH_FORMAT,
+              "M8 overlay mask: R8_UNORM accepted as a 2w pair (PRE_POST_OVERLAY), rejected as a single copy (3)");
         g.ReleaseAll();
         Check(RefCount(preL.Get()) == preBase, "M8 session end releases the pre-overlay copy too");
     }
@@ -3188,6 +3332,11 @@ int main(int argc, char** argv) {
         ControllerChecks();
         ImportChecks(warp);
         ShaderChecks(argv[1], argv[2], warp, quick);
+        std::printf("\nOverlay mask (FarDepthOverlayMask): %llu coverages built both ways, %llu field texels compared, %llu changed before the dilation\n",
+                    (unsigned long long)g_maskCalls, (unsigned long long)g_maskTexels, (unsigned long long)g_maskSet);
+        Check(g_maskCalls > 0 && g_maskDiffer == 0 && g_maskCountDiffer == 0,
+              Fmt("overlay mask: every coverage of this run is the same from the engine's R8 mask as from the pair (%llu texels differ, %llu counts differ)",
+                  (unsigned long long)g_maskDiffer, (unsigned long long)g_maskCountDiffer));
     } catch (const std::exception& e) {
         std::printf("FAIL exception: %s\n", e.what());
         return 2;

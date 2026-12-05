@@ -327,6 +327,7 @@ struct Config {
   bool farDepthPreOverlay = true; // [Perception] FarDepthPreOverlay: each focus view's colour before the overlays
   int farDepthCoverageMode = 1;   // [Perception] FarDepthCoverageMode: hdr (1, the default; per-view fallback to overlay) or overlay (0)
   bool farDepthPostOverlay = true; // [Perception] FarDepthPostOverlay: also each focus view's colour after the overlays (at (w, 0))
+  bool farDepthOverlayMask = false; // [Perception] FarDepthOverlayMask: push an R8 overlay mask instead of the HDR pair (far_depth.h 5f)
   int farDepthOverlayTrace = 0;   // [Perception] FarDepthOverlayTrace: log the focus views' tone-map..overlay draws for N frames
   // R65 cockpit mask export (cockpit_mask.h, contract dcsvr_cockpit_mask.h): per HMD view, where DCS drew cockpit
   // geometry, for a frame-generation layer. Off by default.
@@ -638,6 +639,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.farDepthPreOverlay = c.farDepthPreOverlay;
   p.farDepthCoverageMode = c.farDepthCoverageMode;
   p.farDepthPostOverlay = c.farDepthPostOverlay;
+  p.farDepthOverlayMask = c.farDepthOverlayMask;
   p.farDepthOverlayTrace = c.farDepthOverlayTrace;
   p.cockpitMaskExport = c.cockpitMaskExport;  // R65
   p.cockpitMaskDivisor = c.cockpitMaskDivisor;
