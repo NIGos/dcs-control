@@ -424,10 +424,25 @@ window.runWebSmoke = async function() {
         check('Card subtitles with more to say keep it behind More'+(bad.length ? ' ('+bad.join(', ')+')' : ''),!bad.length);
         const b = $('packageCard').querySelector('.card-heading .more-toggle'), detail = $(b.getAttribute('aria-controls')); b.click(); const opened = !detail.hidden && b.textContent === 'Less'; b.click();
         check('More works on the static cards of the page too',opened && detail.hidden && b.textContent === 'More' && detail.textContent.includes('DCS starts its log anew')); }
-      { const tagged = ['pupilControls','stabilityControls','depthControls','farDepthControls','gazeDofControls','setting-engineShadowCache','setting-frameGenHudSymbology','setting-frameGenFoveated',
-          'setting-quadSaccadeTail','setting-quadLostGazeEase','setting-quadEdgeMatch','setting-engineWaterSkip','setting-frameGenParallelEyes','audioControls','setting-cockpitSpace'];
+      // One id a line, each one that may lose its tag between two that keep it: a change to one leaves the others' lines alone.
+      { const tagged = [
+          'pupilControls',
+          'stabilityControls',
+          'depthControls',
+          'farDepthControls',
+          'setting-frameGenHudSymbology',
+          'gazeDofControls',
+          'setting-frameGenFoveated',
+          'setting-engineShadowCache',
+          'setting-engineWaterSkip',
+          'setting-quadSaccadeTail',
+          'setting-frameGenParallelEyes',
+          'setting-quadLostGazeEase',
+          'audioControls',
+          'setting-quadEdgeMatch',
+          'setting-cockpitSpace'];
         const tags = [...document.querySelectorAll('#pages .tag')].filter(t => t.textContent.trim() === 'EXPERIMENTAL' && !t.closest('#page-guide'));
-        check('EXPERIMENTAL stays on exactly its fifteen settings, cards and folds (3D headphone audio and Cockpit space included; Skip unused effects is not one since it is on by default)',tagged.every(id => [...$(id).querySelectorAll('.tag')].some(t => t.textContent.trim() === 'EXPERIMENTAL')) && tags.length === tagged.length); }
+        check('EXPERIMENTAL stays on exactly the settings, cards and folds listed here',tagged.every(id => [...$(id).querySelectorAll('.tag')].some(t => t.textContent.trim() === 'EXPERIMENTAL')) && tags.length === tagged.length); }
       ui.navigate('framegen'); const refreshInput = getComputedStyle($('input-headsetRefreshHz')).minHeight, row = getComputedStyle($('setting-headsetRefreshHz'));
       ui.navigate('boost'); const monitorSelect = getComputedStyle($('input-flightDisplayMode')).minHeight;
       check('Density: 34 px controls and 11 px setting rows at 1320 x 920',innerWidth === 1320 && refreshInput === '34px' && monitorSelect === '34px' && row.paddingTop === '11px' && row.paddingBottom === '11px'); }

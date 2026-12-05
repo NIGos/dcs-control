@@ -480,7 +480,11 @@ The **Image quality** card holds how generated frames look:
 
 ![Perception page](screenshots/perception.png)
 
-How deep and steady the world looks: **Eye distance**, then **Pupil shift**, **Depth boost** and **Far depth** (experimental, all off by default), then **Status in DCS** (read from the last flight) and **Check in flight** (each feature's key, to compare off and on). Pupil shift needs eye tracking and Depth boost needs eye-tracked Quad Views, so both are off on the Quest 3 VD route; Far depth needs the bundled Quad Views. Periphery stability is on the [Quad Views](#periphery-stability-experimental) page.
+How deep and steady the world looks: **Eye distance**, then **Pupil shift**, **Depth boost** and **Far depth**
+(experimental, all off by default), then **Status in DCS** (read from the last flight) and **Check in flight** (each feature's key, to compare off and on).
+Pupil shift needs eye tracking and Depth boost needs eye-tracked Quad Views, so both are off on the Quest 3 VD route;
+Far depth needs the bundled Quad Views.
+Periphery stability is on the [Quad Views](#periphery-stability-experimental) page.
 
 #### Eye distance
 
