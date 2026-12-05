@@ -375,11 +375,16 @@ window.runWebSmoke = async function() {
         const before = {engine:ui.profile.engineOptimizations, audio:ui.profile.binauralAudio, inflate:ui.profile.engineCpuOptInflate, cull:ui.profile.engineCpuOptSoundCull};
         check('The five CPU optimization switches start off, together on the Engine page', keys.every(k => !ui.profile[k] && $('setting-'+k).closest('details') === fold && $('setting-'+k).closest('.page').id === 'page-engine'));
         edit('engineOptimizations',true); edit('binauralAudio',false); edit('engineCpuOptInflate',true); edit('engineCpuOptSoundCull',true);
-        const selected = value.textContent === '2 of 5 selected';
+        const selected = value.textContent === '2 of 4 selected';
         edit('binauralAudio',true);
         check('CPU optimization selections reflect the headphone-audio priority and keep the saved sound choice',
-          selected && value.textContent === '1 of 5 selected' && $('input-engineCpuOptSoundCull').disabled && ui.profile.engineCpuOptSoundCull && !$('why-engineCpuOptSoundCull').hidden);
-        edit('engineCpuOptInflate',before.inflate); edit('engineCpuOptSoundCull',before.cull); edit('binauralAudio',before.audio); edit('engineOptimizations',before.engine); }
+          selected && value.textContent === '1 of 4 selected' && $('input-engineCpuOptSoundCull').disabled && ui.profile.engineCpuOptSoundCull && !$('why-engineCpuOptSoundCull').hidden);
+        edit('engineCpuOptInflate',before.inflate); edit('engineCpuOptSoundCull',before.cull); edit('binauralAudio',before.audio); edit('engineOptimizations',before.engine);
+        // Low-power frame pacing (AMD): shown with Developer options, or while on (options review 2026-12-02); the fold counts it then.
+        const pacer = ui.profile.engineCpuOptLowPowerPacer, hiddenOff = $('setting-engineCpuOptLowPowerPacer').hidden; ui.profile.engineCpuOptLowPowerPacer = true; ui.invalidate();
+        const shownOn = !$('setting-engineCpuOptLowPowerPacer').hidden && value.textContent.endsWith('of 5 selected'); ui.profile.engineCpuOptLowPowerPacer = false; ui.profile.developerOptions = true; ui.invalidate();
+        const shownDev = !$('setting-engineCpuOptLowPowerPacer').hidden; delete ui.profile.developerOptions; ui.profile.engineCpuOptLowPowerPacer = pacer; ui.invalidate();
+        check('Low-power frame pacing (AMD) is shown with Developer options or while it is on',hiddenOff && shownOn && shownDev); }
       { const value = p => $('setting-'+p).closest('details').querySelector(':scope > summary > .fold-value').textContent, p = ui.profile, fg = p.frameGen, desktop = p.desktop;
         const shape = value('quadEdgeBlend') === (p.quadRoundFocus ? 'Round · ' : 'Rounded rectangle · ')+(ui.effectiveFovea(p).blend > 0 ? 'Edge '+Number(ui.effectiveFovea(p).blend.toFixed(4)) : ui.effectiveFovea(p).pimax ? 'Hard edge (Pimax Play)' : 'Hard edge');
         const nrDefaults = !p.neuralRendering ? value('quadNeuralEdgeFade') === 'Off' : !p.quadNeuralEdgeFade || !p.neuralBeforeUpscaling || value('quadNeuralEdgeFade') === 'Defaults';
