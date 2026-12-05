@@ -311,7 +311,7 @@ public sealed record VrProfile
     /// the landing (<see cref="QuadSaccadeHoldMs"/>). Off: the filter exactly as without these keys (tests/quadviews-gaze
     /// checks it). With frame generation tests/quadviews-gaze places the focus once per rendered frame (2X, 3X) with
     /// the 55 / 85 ms leads: the tail never leaves the eye outside the sharp part more often than without it, and widens
-    /// about a quarter fewer rendered frames (no hold). Not flown with frame generation yet.</summary>
+    /// about a quarter fewer rendered frames (no hold). In the pilot's daily use with frame generation, no open issue (options review 2026-12-02).</summary>
     public bool QuadSaccadeTail { get; init; } = true;
     [JsonIgnore] public bool UsesQuadSaccadeTail => QuadSaccadeTail && QuadSaccadeLead && Gaze == GazeMode.EyeTracked;
     /// <summary>How long the focus area stays widened after a saccade, fading out (dcsvr_saccade_hold_ms). Without the tail
