@@ -966,7 +966,7 @@ function buildFields() {
   field(gpuFold,'engineBillboardSpread','Faster distant trees',"Draws DCS's distant tree billboards from a better memory layout. Same image.",'toggle',null,engine);
   field(gpuFold,'engineBillboardPack','Packed distant trees','Draws several distant trees in one go instead of one by one. Same image. Requires Faster distant trees.','toggle',null,p => engine(p) && p.engineBillboardSpread);
   field(gpuFold,'engineAsubGpuGrid','Faster object culling',"Sizes one of DCS's culling steps to the objects actually present. Same result.",'toggle',null,engine);
-  field(gpuFold,'engineShadowCache','<span class="tag">EXPERIMENTAL</span> Cache distant shadows',['Reuses distant shadows for a few frames. Saved about 0.7 ms in testing.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine);
+  field(gpuFold,'engineShadowCache','Cache distant shadows',['Reuses distant shadows for a few frames. Saved about 0.7 ms in testing.', 'Tree shadows from roughly 70 m to 1.5 km may move less smoothly.'],'toggle',null,engine);
   // 0.7: [Water] SkipHiddenWater=3 (no-submit, not exact for a few frames; off by default) and [D3D] EarlyShaders=3
   // (SSAO water skip + hot-air idle skip, both the stock picture; small, so one switch; on by default since the small
   // exact levers round). Live like the other engine parts.
