@@ -354,7 +354,7 @@ The app uses its **bundled Quad Views** (Quad-Views-Foveated). This is the one t
   - **Anticipate fast eye movements** (on) — with frame generation the focus area follows your eyes only on the frames DCS renders and reaches the headset 55–88 ms later, so after a quick glance your eye can land outside the sharp area for a frame or two. This makes the focus area reach ahead along a fast eye movement while it lasts, by about that latency (25 ms without frame generation, 40 ms with the option below, 55 ms in 2×, 85 ms in Auto and 3×).
   - **Anticipate the end of a glance** (on; needs the option above) — eyes slow down just before they land. The focus area stays ahead of them through that last part of the jump and is back to its normal size as soon as they have landed.
   - **Stabilize focus at rest** (on) — movements under half a degree are ignored, so eye-tracker noise does not make the focus edge shimmer. Real eye movements are followed at once.
-  - **Smooth return to center** (EXPERIMENTAL, on) — when the eye tracker loses your eyes for more than a moment (a long blink, the headset shifting), the focus area slides to the centre and to the fixed focus size over 150 ms instead of jumping. When your eyes are found again it follows them at once.
+  - **Smooth return to center** (on) — when the eye tracker loses your eyes for more than a moment (a long blink, the headset shifting), the focus area slides to the centre and to the fixed focus size over 150 ms instead of jumping. When your eyes are found again it follows them at once.
 
 ![Quad Views with the Eye-tracking options open](screenshots/quad-views-eye-tracking.png)
 
