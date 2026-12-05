@@ -368,6 +368,9 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "bs_gating_test.h"  // blind-spot audit B3: bench / census hooks gated
 #include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
+#include "vb_spread_test.h"  // research: billboard VB spread (identification, copy layout; research build: the WARP draw path)
+#include "inst_census_test.h"  // research: instanced-draw census (pure parts; research build: a census on WARP)
+#include "bb_pack_test.h"  // research: billboard packing (args, layout, VS patch, cache scan; research build: identification + packed draw on WARP)
 #include "invariants_test.h"  // engine parts: all off = stock, kill switch = stock, app ini round trip, defaults
 #include "dlss_validate_test.h"  // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
@@ -496,6 +499,13 @@ int main() {
   }
   if (getenv("QV_EARLY_ONLY")) {  // 0.7: only the early-shader tests (QV_EARLY_OUT=<folder>: the SSAO blobs too)
     estest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_VBSP_ONLY")) {  // research: only the billboard VB spread tests
+    vbsptest::Run();
+    icentest::Run();
+    bbpktest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2184,6 +2194,9 @@ int main() {
   bsgate::Run();  // blind-spot audit B3: bench / census gating
   pctest::Run();  // audit B6 periphery instance census
   estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
+  vbsptest::Run();  // research: billboard VB spread (pure parts; research build: the WARP draw path through the arm)
+  icentest::Run();  // research: instanced-draw census (pure parts; research build: a census through the arm on WARP)
+  bbpktest::Run();  // research: billboard packing (pure parts and the patch; research build: packed draw = stock on WARP)
   invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
 
   // Suite: configuration check + short profile, report file written.

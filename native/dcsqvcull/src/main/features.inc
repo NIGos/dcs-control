@@ -60,8 +60,11 @@
 #include "measure_kit.h"  // Perf audit 2026-11-10: pass timeline, chain census, GPU bundle (measure only, default 0)
 #include "periph_census.h"  // Perf audit B6: periphery instance census ([Suite] PeriphCensus, measure only, default 0)
 #include "three_views.h"  // 0.7 three views ([Views] ThreeViews, default 0): right periphery = strip + cockpit, Quad Views fills the rest
+#include "vb_spread.h"  // research (geometry-2026-12-02 K1P): billboard VB spread A/B ([D3D] BillboardVbSpread, default 0; research build only)
+#include "inst_census.h"  // research (geometry-2026-12-02 hotspots): instanced-draw census, every pass ([D3D] InstancedCensusSec, default 0; research build only)
 #include "early_shaders.h"  // 0.7: shaders DCS creates before load: identity by output, SSAO water skip, census ([D3D] EarlyShaders / [Suite] EarlyShaderCensus, default 0)
 #include "per_eye_pass.h"  // One geometry pass per eye, stage 0 (PER_EYE_PASS_DESIGN.md): pure parts, [Suite] PerEyePassCensus (default 0)
+#include "bb_pack.h"  // research (geometry-2026-12-02 K16): billboard packing on vb_spread.h's hook ([D3D] BillboardPack, default 0; research build only; uses pep)
 #include "per_eye_live.h"  // ... stage 2: live captures C2 / C4 / C5 / C7 ([Suite] PerEyeC2 / C4 / C5 / C7 seconds, measure only, default 0)
 #include "audio_voice.h"   // binaural audio ([Audio] Binaural, default 0): ed_sound structures, mono gain rule, VoiceMeta
 #include "audio_render.h"  // binaural audio: the output rule inside ed_sound's mix, re-pan fallback, budget, events

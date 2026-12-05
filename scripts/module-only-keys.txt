@@ -7,10 +7,18 @@ Color	ArmRepair	dev A/B of the tone-map arm repair (R47); default 3 is the shipp
 Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
+D3D	BillboardPack	research A/B (bb_pack.h, research build only), default 0 = nothing installed; no app option
+D3D	BillboardVbSpread	research A/B (vb_spread.h, research build only), default 0 = nothing installed; no app option
+D3D	BillboardVbSpreadBlock	measure only (BillboardVbSpread A/B block tag, dev ini)
+D3D	BillboardVbSpreadLogSec	tuning of BillboardVbSpread (log period)
+D3D	BillboardVbSpreadPasses	tuning of BillboardVbSpread (passes it acts in)
+D3D	BillboardVbSpreadTiming	measure only (BillboardVbSpread A/B GPU timing, dev ini)
 D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option
 D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
 D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)
 D3D	FxApplySkipVerifyEvery	tuning of FxApplySkip (test only)
+D3D	InstancedCensusRun	measure only (InstancedCensusSec run tag, dev ini)
+D3D	InstancedCensusSec	measure only (instanced-draw census, inst_census.h, research build only), default 0 = nothing installed
 D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev ini
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
 DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)

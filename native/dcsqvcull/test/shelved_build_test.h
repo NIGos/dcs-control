@@ -67,6 +67,36 @@ void Run() {
           "shelved: [Suite] PerEyeC5=3 in a build without it: one \"not in this build\" line");
   }
   {
+    vbsp::g_notBuiltLogged = false;
+    StartReportCapture();
+    vbsp::Configure(0, 1, 0, 10, 0);  // keys at 0: nothing said
+    vbsp::Configure(256, 1, 1, 10, 3);
+    vbsp::Configure(256, 1, 1, 10, 4);
+    const std::string log = StopReportCapture();
+    Check(Count(log, "vb spread: not in this build") == 1 && !vbsp::Wanted(),
+          "shelved: [D3D] BillboardVbSpread=256 in a build without it: one \"not in this build\" line, nothing wanted");
+  }
+  {
+    icen::g_notBuiltLogged = false;
+    StartReportCapture();
+    icen::Configure(0, 1, L"");  // key 0: nothing said
+    icen::Configure(60, 1, L"");
+    icen::Configure(60, 2, L"");
+    const std::string log = StopReportCapture();
+    Check(Count(log, "inst census: not in this build") == 1 && !icen::Wanted(),
+          "shelved: [D3D] InstancedCensusSec=60 in a build without it: one \"not in this build\" line, nothing wanted");
+  }
+  {
+    vbsp::g_packNotBuiltLogged = false;
+    StartReportCapture();
+    vbsp::Configure(0, 1, 0, 10, 0, 0);  // key 0: nothing said
+    vbsp::Configure(256, 1, 1, 10, 3, 16);
+    vbsp::Configure(256, 1, 1, 10, 4, 16);
+    const std::string log = StopReportCapture();
+    Check(Count(log, "bb pack: not in this build") == 1 && !vbsp::Wanted(),
+          "shelved: [D3D] BillboardPack=16 in a build without it: one \"not in this build\" line, nothing wanted");
+  }
+  {
     tviews::g_notBuiltLogged = false;
     StartReportCapture();
     tviews::Tick(false, 0.55, 0, 0, false, true, false);

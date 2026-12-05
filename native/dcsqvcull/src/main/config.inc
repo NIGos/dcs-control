@@ -127,6 +127,14 @@ struct Config {
   int threeViewsIsolate = 0;             // [Views] ThreeViewsIsolate (dev bitmask, default 0): 1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no motion target record, 16 terrain planes in our own constant buffer instead of DCS's
   int threeViewsKeyVk = 0, threeViewsKeyMods = 0;  // [Views] ThreeViewsKey (vk:mods, default 0:0 = none): toggles it in flight
   int suiteThreeViewsTiming = 0;         // [Suite] ThreeViewsTiming: OFF / ON pairs (0 = off), [Suite] WaterSkipTimingFrames frames per block
+  int billboardVbSpread = 0;             // [D3D] BillboardVbSpread (vb_spread.h, research build only: the SpeedTree billboard draws' 720-byte VB rebound to a copy with this stride, 72..4096 multiple of 4; default 0 = nothing installed)
+  uint32_t billboardVbSpreadPasses = 1;  // [D3D] BillboardVbSpreadPasses: bit 0 G-buffer passes, bit 1 cascade passes (default 1)
+  uint32_t billboardVbSpreadTiming = 0;  // [D3D] BillboardVbSpreadTiming (measure only): bit 0 GPU ms of the selected passes, bit 1 of each billboard draw (the draw hook is in at BillboardVbSpread=0 too), bit 2 time (and arm, stock) the G-buffer and cascade passes whatever BillboardVbSpreadPasses selects for the spread
+  int billboardVbSpreadLogSec = 10;      // [D3D] BillboardVbSpreadLogSec: seconds per "vb spread:" summary line (2..3600)
+  int billboardVbSpreadBlock = 0;        // [D3D] BillboardVbSpreadBlock: the A/B runner's block tag (a change starts a new summary window; measure only)
+  int instancedCensusSec = 0;            // [D3D] InstancedCensusSec (inst_census.h, research build only: seconds of the instanced-draw census of every pass; 0 = nothing installed; measure only)
+  int instancedCensusRun = 0;            // [D3D] InstancedCensusRun: run tag (a new value with InstancedCensusSec > 0 starts the next census, inst_census_<run>.csv)
+  int billboardPack = 0;                 // [D3D] BillboardPack (bb_pack.h, research build only: K SpeedTree billboards per instance with DCS's VS patched; 0 = nothing installed; 1, 2, 4, 8, 16, 32)
   int suiteEarlyShaderCensus = 0;        // [Suite] EarlyShaderCensus (early_shaders.h: each new non-zero value runs one census of one frame, early_census_<N>.csv; measure only; non-zero at payload start also installs the shader creation record)
   int suitePeriphCensus = 0;             // [Suite] PeriphCensus (periph_census.h, audit B6: zero-coverage periphery instances, instance and triangle share; measure only; seconds per log line, 0 = off)
   uint32_t shaderFast = 3;               // [D3D] ShaderFast (shader_fast.h, R36: wider grids for single-SM kernels; bit 0 grass cull, bit 1 IM2 counts clear; default 3; 0 = off)

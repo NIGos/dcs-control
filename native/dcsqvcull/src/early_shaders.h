@@ -496,6 +496,17 @@ bool CreatedHash(void* obj, std::array<uint8_t, 16>* h) {
   *h = it->second;
   return true;
 }
+// The instanced-draw census's VS column: the DXBC checksum, "early" (created before the record), "none" (no VS) or
+// "no-record" (the record is not in).
+std::string VsHashText(const void* vs) {
+  if (!vs) return "none";
+  if (!g_createHooked.load(std::memory_order_relaxed)) return "no-record";
+  std::array<uint8_t, 16> h;
+  if (!CreatedHash(const_cast<void*>(vs), &h)) return "early";
+  char b[40];
+  for (int i = 0; i < 16; ++i) snprintf(b + 2 * i, 3, "%02x", h[i]);
+  return b;
+}
 
 // --- SSAO recipe: our builds, the fingerprint job, the identified objects ---
 struct SsaoBuild {
@@ -1055,7 +1066,12 @@ inline bool HeatSkipOk(int kind, int heatSeen, int composeSeen, bool allIdle) {
 // A mission event (main/exports.inc): the pass objects are rebuilt and new ones may reuse old addresses, so every
 // per-pass cache (labels, SSAO flag, hot-air kind) is dropped by the render thread at its next top-level pass.
 std::atomic<bool> g_cacheReset{false};
-inline void NoteMissionEvent() { g_cacheReset.store(true, std::memory_order_release); }
+inline void NoteMissionEvent() {
+  g_cacheReset.store(true, std::memory_order_release);
+#if DCSQV_DEV_RESEARCH
+  vbsp::g_resetReq.store(true, std::memory_order_release);  // billboard VB spread: the copies of the old scene's VBs
+#endif
+}
 inline void TakeCacheReset() {
   if (!g_cacheReset.load(std::memory_order_relaxed) || !g_cacheReset.exchange(false, std::memory_order_acq_rel)) return;
   g_heatKind.clear();
@@ -1139,6 +1155,10 @@ ID3D11PixelShader* SsaoPre(Ctx* c) {
 ID3D11PixelShader* PreBody(Ctx* c, int kind, UINT count, UINT inst) {
   if (g_cState.load(std::memory_order_relaxed) == 2) Record(c, kind, count, inst);
   if (g_heatPass && kind < kDDisp) ++g_heatDraws;
+#if DCSQV_DEV_RESEARCH
+  if (kind < kDDisp && icen::g_inPass) icen::OnDraw(c, g_dev, kind, count, inst);  // instanced-draw census (measure only)
+  if (kind == kDIdxInd && vbsp::g_rt.inPass) vbsp::DrawPre(c, g_dev);  // billboard VB spread (vb_spread.h)
+#endif
   return g_swapPass && kind < kDDisp ? SsaoPre(c) : nullptr;
 }
 // Before DCS's draw: census record, SSAO swap. Returns DCS's PS to restore (AddRef'd) or null.
@@ -1152,6 +1172,10 @@ ID3D11PixelShader* Pre(Ctx* c, int kind, UINT count, UINT inst) {
     restore = PreBody(c, kind, count, inst);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_fault = true;
+#if DCSQV_DEV_RESEARCH
+    vbsp::g_disabled = true;  // Post still puts DCS's VB binding back when one was swapped
+    icen::g_disabled = true, icen::g_inPass = false;
+#endif
   }
   t_inHook = false;
   return restore;
@@ -1161,6 +1185,20 @@ ID3D11PixelShader* Pre(Ctx* c, int kind, UINT count, UINT inst) {
 // the slot, ours stays out of the chain for the rest of the pass - DCS's stock path, no gain, nothing wrong).
 std::atomic<uint64_t> g_rearms{0};
 void Rearm(Ctx* c);
+#if DCSQV_DEV_RESEARCH
+// Billboard VB spread: the draw's end timestamp and DCS's slot-0 binding back (vb_spread.h), under an SEH frame.
+void VbPost(Ctx* c) {
+  t_inHook = true;
+  __try {
+    vbsp::DrawPost(c, g_dev);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_fault = true;
+    vbsp::g_disabled = true;
+    vbsp::g_rt.pending = false;
+  }
+  t_inHook = false;
+}
+#endif
 void Post(Ctx* c, ID3D11PixelShader* restore) {
   if (restore) {
     t_inHook = true;
@@ -1168,6 +1206,9 @@ void Post(Ctx* c, ID3D11PixelShader* restore) {
     restore->Release();
     t_inHook = false;
   }
+#if DCSQV_DEV_RESEARCH
+  if (vbsp::g_rt.pending && c == g_ctx) VbPost(c);
+#endif
   Rearm(c);
 }
 using DrawFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT);
@@ -1190,8 +1231,33 @@ void STDMETHODCALLTYPE E_DrawIndexedInstanced(Ctx* c, UINT n, UINT k, UINT si, I
   ES_BODY(kDIdxInst, DrawIdxInstFn, n, k, c, n, k, si, bv, sk)
 }
 void STDMETHODCALLTYPE E_DrawAuto(Ctx* c) { ES_BODY(kDAuto, DrawAutoFn, 0, 0, c) }
+#if DCSQV_DEV_RESEARCH
+// Billboard VB spread / packing (vb_spread.h, bb_pack.h): DCS's argument buffer is handed to Pre, and a packed draw
+// passes our argument slot to d3d11 instead (cleared again in Post).
+void STDMETHODCALLTYPE E_DrawIdxInd(Ctx* c, ID3D11Buffer* b, UINT o) {
+  const bool ours = c == g_ctx;
+  if (ours) vbsp::g_rt.dcsArgs = b, vbsp::g_rt.dcsArgsOff = o, vbsp::g_rt.argsOverride = nullptr;
+  if (ours) icen::g_args = b, icen::g_argsOff = o;  // instanced-draw census: the arguments it samples
+  ID3D11PixelShader* r = Pre(c, kDIdxInd, 0, 0);
+  ID3D11Buffer* ab = b;
+  UINT ao = o;
+  if (ours && vbsp::g_rt.argsOverride) ab = vbsp::g_rt.argsOverride, ao = vbsp::g_rt.argsOffset;
+  reinterpret_cast<IndFn>(g_orig[kDIdxInd])(c, ab, ao);
+  if (ours) vbsp::g_rt.dcsArgs = nullptr, icen::g_args = nullptr;
+  Post(c, r);
+}
+void STDMETHODCALLTYPE E_DrawInstInd(Ctx* c, ID3D11Buffer* b, UINT o) {
+  const bool ours = c == g_ctx;
+  if (ours) icen::g_args = b, icen::g_argsOff = o;  // instanced-draw census: the arguments it samples
+  ID3D11PixelShader* r = Pre(c, kDInstInd, 0, 0);
+  reinterpret_cast<IndFn>(g_orig[kDInstInd])(c, b, o);
+  if (ours) icen::g_args = nullptr;
+  Post(c, r);
+}
+#else
 void STDMETHODCALLTYPE E_DrawIdxInd(Ctx* c, ID3D11Buffer* b, UINT o) { ES_BODY(kDIdxInd, IndFn, 0, 0, c, b, o) }
 void STDMETHODCALLTYPE E_DrawInstInd(Ctx* c, ID3D11Buffer* b, UINT o) { ES_BODY(kDInstInd, IndFn, 0, 0, c, b, o) }
+#endif
 void STDMETHODCALLTYPE E_Dispatch(Ctx* c, UINT x, UINT y, UINT z) { ES_BODY(kDDisp, DispFn, x * y * z, 1, c, x, y, z) }
 void STDMETHODCALLTYPE E_DispatchInd(Ctx* c, ID3D11Buffer* b, UINT o) { ES_BODY(kDDispInd, IndFn, 0, 0, c, b, o) }
 #undef ES_BODY
@@ -1214,6 +1280,112 @@ void Rearm(Ctx* c) {
     g_rearms.fetch_add(1, std::memory_order_relaxed);
   }
 }
+
+#if DCSQV_DEV_RESEARCH
+// --- billboard VB spread: re-arm points (live 2026-12-03 aborted run 1: in the G-buffer passes the arm saw 0.5 of
+// the ~68 billboard draws per frame, and 38 % of the armed passes ended with the entry not ours). d3d11 toggles its
+// 22 draw / copy / update / clear entries on Flush, ExecuteCommandList, GetData or a waiting Map, and the first call
+// through a toggled entry writes d3d11's NORMAL entries over every one of them (fixation_depth.h R32 4.5; fixation
+// depth's own toggle points also normalize the table inside the G-buffer pass): our DrawIndexedInstancedIndirect hook
+// was gone long before the forest. Rearm after our own draws cannot bring it back (our draw never runs again). So in
+// a pass armed for the spread, the state setters DCS calls right before every instancer draw (VS / PS shader
+// resources, vertex and index buffers; none of them toggled by d3d11, none owned by the split filter) put the entry
+// back after forwarding: d3d11's current entry (normal or "after flush") becomes the original, as Rearm does. A setter
+// slot holding another hook of this payload or another module's is not taken (counted).
+enum Rp : int { kRpVsSrv, kRpPsSrv, kRpIaVb, kRpIaIb, kRpCount };
+const char* const kRpNames[kRpCount] = {"VSSetShaderResources", "PSSetShaderResources", "IASetVertexBuffers",
+                                        "IASetIndexBuffer"};
+int g_rpSlot[kRpCount] = {-1, -1, -1, -1};
+void* volatile g_rpOrig[kRpCount] = {};
+bool g_rpArmed[kRpCount] = {};
+std::atomic<uint64_t> g_rpRefused{0}, g_rpRearms{0}, g_rpHeld{0};
+// The armed draw entries back (render thread, after a re-arm point forwarded): the DrawIndexedInstancedIndirect entry
+// of a spread pass, every draw entry of an instanced-census pass.
+void RearmIndirect(Ctx* c) {
+  if (c != g_ctx || t_inHook || g_armDepth < 0 || !g_vt || *reinterpret_cast<void***>(c) != g_vt) return;
+  if (g_stopping.load(std::memory_order_relaxed) || g_fault.load(std::memory_order_relaxed)) return;
+  for (int k = 0; k < kDDisp; ++k) {
+    if (!g_armed[k]) continue;
+    void* cur = g_vt[g_slot[k]];
+    if (cur == kHooks[k]) continue;
+    if (d3ds::InPayload(cur) || !fixdepth::InD3d11(cur)) {
+      g_rpHeld.fetch_add(1, std::memory_order_relaxed);  // another hook in front: it forwards to whatever it adopted
+      continue;
+    }
+    g_orig[k] = cur;
+    d3ds::WriteTablePointer(&g_vt[g_slot[k]], kHooks[k]);
+    g_rpRearms.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+using SrvFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11ShaderResourceView* const*);
+using IaVbFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, ID3D11Buffer* const*, const UINT*, const UINT*);
+using IaIbFn = void(STDMETHODCALLTYPE*)(Ctx*, ID3D11Buffer*, DXGI_FORMAT, UINT);
+void RearmIndirectSeh(Ctx* c) {
+  __try {
+    RearmIndirect(c);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_fault = true;
+    vbsp::g_disabled = true;
+    icen::g_disabled = true, icen::g_inPass = false;
+  }
+}
+void STDMETHODCALLTYPE R_VsSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
+  reinterpret_cast<SrvFn>(g_rpOrig[kRpVsSrv])(c, s, n, v);
+  RearmIndirectSeh(c);
+}
+void STDMETHODCALLTYPE R_PsSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
+  reinterpret_cast<SrvFn>(g_rpOrig[kRpPsSrv])(c, s, n, v);
+  RearmIndirectSeh(c);
+}
+void STDMETHODCALLTYPE R_IaVb(Ctx* c, UINT s, UINT n, ID3D11Buffer* const* b, const UINT* st, const UINT* o) {
+  reinterpret_cast<IaVbFn>(g_rpOrig[kRpIaVb])(c, s, n, b, st, o);
+  RearmIndirectSeh(c);
+}
+void STDMETHODCALLTYPE R_IaIb(Ctx* c, ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
+  reinterpret_cast<IaIbFn>(g_rpOrig[kRpIaIb])(c, b, f, o);
+  RearmIndirectSeh(c);
+}
+void* const kRpHooks[kRpCount] = {reinterpret_cast<void*>(&R_VsSrv), reinterpret_cast<void*>(&R_PsSrv),
+                                  reinterpret_cast<void*>(&R_IaVb), reinterpret_cast<void*>(&R_IaIb)};
+// At the begin of a pass armed for the spread (after Arm took the indirect entry): the setters' slots that hold
+// d3d11's own entry (or our hook from an earlier arm). Returns how many are armed.
+int ArmRearmPoints() {
+  if (!g_vt) return 0;
+  int n = 0;
+  for (int k = 0; k < kRpCount; ++k) {
+    if (g_rpSlot[k] < 0) g_rpSlot[k] = DcsQv_ContextSlot(kRpNames[k]);
+    if (g_rpSlot[k] < 0 || g_rpArmed[k]) {
+      n += g_rpArmed[k] ? 1 : 0;
+      continue;
+    }
+    void* cur = g_vt[g_rpSlot[k]];
+    if (cur == kRpHooks[k]) {
+      g_rpArmed[k] = true;  // still ours from an earlier arm: calls through it already reach g_rpOrig
+      ++n;
+      continue;
+    }
+    if (d3ds::InPayload(cur) || !fixdepth::InD3d11(cur)) {
+      g_rpRefused.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
+    g_rpOrig[k] = cur;
+    d3ds::WriteTablePointer(&g_vt[g_rpSlot[k]], kRpHooks[k]);
+    g_rpArmed[k] = true;
+    ++n;
+  }
+  return n;
+}
+void DisarmRearmPoints() {
+  for (int k = 0; k < kRpCount; ++k) {
+    if (!g_rpArmed[k]) continue;
+    g_rpArmed[k] = false;
+    if (g_vt && g_rpSlot[k] >= 0 && g_vt[g_rpSlot[k]] == kRpHooks[k])
+      d3ds::WriteTablePointer(&g_vt[g_rpSlot[k]], g_rpOrig[k]);
+  }
+}
+#else
+inline void DisarmRearmPoints() {}
+#endif
 
 // Another table hook of this payload that re-arms over whatever it finds (gpu_pass_timing.h, the D3D meter) is in:
 // stay out (two such hooks adopt each other as the original: a call cycle).
@@ -1272,8 +1444,12 @@ void NoteOwner(int k, void* cur, SlotOwner o, bool inContext, const char* done) 
 // hook still in a slot from an earlier arm is taken back as armed (calls through it already reach g_orig); over
 // another module's hook in d3d11's own table it chains in front, as fixation depth's draw arms always did (Disarm puts
 // that hook back; Rearm never adopts one, so a module that writes its hook again only takes ours out: "lost").
-bool Arm(int k0, int k1) {
-  if (!g_ctx || ForeignTable()) return false;
+// drawsOnly (billboard VB spread, instanced-draw census): only draw entries are asked for (k1 <= kDDisp), so the GPU
+// pass timing's table hooks (copy / clear / dispatch slots, never a draw slot) are no conflict; the D3D meter still is.
+bool Arm(int k0, int k1, bool drawsOnly = false) {
+  if (!g_ctx) return false;
+  if (drawsOnly && k1 > kDDisp) k1 = kDDisp;
+  if (drawsOnly ? d3ds::g_vtblCount.load(std::memory_order_relaxed) > 0 : ForeignTable()) return false;
   Normalize();
   void** vt = *reinterpret_cast<void***>(g_ctx);
   g_vt = vt;
@@ -1379,10 +1555,24 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
       if (!AnyArmed()) {
         FpRenderStep(g_ctx);
         CensusFrameStep(g_ctx, ptiming::g_execFrame.load(std::memory_order_relaxed));
+#if DCSQV_DEV_RESEARCH
+        if (vbsp::Wanted() || vbsp::g_rt.cur >= 0 || vbsp::g_resetReq.load(std::memory_order_relaxed) ||
+            vbsp::g_verifyPending.load(std::memory_order_relaxed))
+          vbsp::FrameStep(g_ctx, g_dev, ptiming::g_execFrame.load(std::memory_order_relaxed));
+        if (icen::g_state.load(std::memory_order_relaxed) != 0)
+          icen::FrameStep(g_ctx, g_dev, ptiming::g_execFrame.load(std::memory_order_relaxed));
+#endif
       }
       const bool census = g_cState.load(std::memory_order_relaxed) == 2;
       TakeCacheReset();
       const std::string& label = LabelOf(pass);
+#if DCSQV_DEV_RESEARCH
+      // billboard VB spread: selected pass, its begin timestamp
+      const bool vbWanted = vbsp::PassBegin(pass, label.c_str(), g_ctx, g_dev);
+      const bool icWanted = icen::PassBegin(label.c_str());  // instanced-draw census: every top-level pass while it runs
+#else
+      const bool vbWanted = false, icWanted = false;
+#endif
       const bool ssao = g_passSsao[pass] && g_identWanted.load(std::memory_order_relaxed) && g_ssao.build.load() == 1;
       if (census) {
         g_curPass = label;
@@ -1414,14 +1604,35 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
           g_heatAllIdle = false;
           g_heatUnwatched.fetch_add(1, std::memory_order_relaxed);
         }
+#if DCSQV_DEV_RESEARCH
+        const int rp = (vbWanted || icWanted) && armed ? ArmRearmPoints() : 0;
+        if (vbWanted && armed && g_armed[kDIdxInd]) vbsp::NoteRearmPoints(rp);
+        vbsp::PassArmed(vbWanted, armed && g_armed[kDIdxInd]);
+        icen::PassArmed(icWanted, armed);
+#endif
+      } else if (vbWanted || icWanted) {
+        // Billboard VB spread alone: only the DrawIndexedInstancedIndirect entry, for this pass; the instanced-draw
+        // census: every draw entry.
+        const bool armed = icWanted ? Arm(0, kDDisp, true) : Arm(kDIdxInd, kDIdxInd + 1, true);
+        g_armDepth = armed ? 0 : -1;
+#if DCSQV_DEV_RESEARCH
+        const int rp = armed ? ArmRearmPoints() : 0;
+        if (vbWanted && armed && g_armed[kDIdxInd]) vbsp::NoteRearmPoints(rp);
+        vbsp::PassArmed(vbWanted, armed && g_armed[kDIdxInd]);
+        icen::PassArmed(icWanted, armed);
+#endif
       }
       return;
     }
+#if DCSQV_DEV_RESEARCH
+    if (depth == 0) vbsp::PassEnd(g_ctx, g_dev), icen::PassEnd();  // the selected pass's end timestamp (armed or not)
+#endif
     if (depth != g_armDepth) return;
     g_armDepth = -1;
     g_swapPass = false;
     const bool wasHeat = g_heatPass;
     g_heatPass = false;
+    DisarmRearmPoints();
     const bool kept = Disarm();
     if (wasHeat) {
       const bool ecl = !g_heatEclWatched || sfilt::g_eclCount.load(std::memory_order_relaxed) != g_heatEcl0;
@@ -1446,10 +1657,15 @@ void OnBoundary(void* pass, bool begin, int depth) {
       g_armDepth = -1;
       g_swapPass = g_heatPass = false;
       __try {
+        DisarmRearmPoints();
         Disarm();
       } __except (EXCEPTION_EXECUTE_HANDLER) {
       }
     }
+#if DCSQV_DEV_RESEARCH
+    vbsp::g_rt.inPass = vbsp::g_rt.passOpen = false;
+    icen::g_inPass = false;
+#endif
     return;
   }
   __try {
@@ -1458,6 +1674,12 @@ void OnBoundary(void* pass, bool begin, int depth) {
     g_fault = true;
     g_armDepth = -1;
     g_swapPass = g_heatPass = false;
+#if DCSQV_DEV_RESEARCH
+    vbsp::g_disabled = true;
+    vbsp::g_rt.inPass = vbsp::g_rt.passOpen = false;
+    icen::g_disabled = true, icen::g_inPass = false;
+#endif
+    DisarmRearmPoints();
     if (AnyArmed()) Disarm();
   }
 }
@@ -1646,6 +1868,9 @@ bool Install() {
   ptiming::Install();
   g_stopping = false;
   ptiming::g_earlyBoundary = &OnBoundary;
+#if DCSQV_DEV_RESEARCH
+  icen::g_vsHashOf = &VsHashText;
+#endif
   g_installed = true;
   return true;
 }
@@ -1716,8 +1941,31 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   // unless bit 0 is on.
   g_identWanted = (mask & 1u) || censusKey != 0;
   const bool wantCensus = censusKey != 0 && censusKey != g_cKey.load();
-  if (!g_identWanted.load() && !wantCensus && !(mask & 2u) && !g_installed.load() && g_cState.load() == 0) return;
+  if (!g_identWanted.load() && !wantCensus && !(mask & 2u) && !g_installed.load() && g_cState.load() == 0 &&
+      !vbsp::Wanted() && !icen::Wanted())
+    return;
   if (!Install()) return;
+#if DCSQV_DEV_RESEARCH
+  vbsp::g_armLostTotal = g_armLost.load();
+  vbsp::g_rpRearmsTotal = g_rpRearms.load();
+  vbsp::g_rpHeldTotal = g_rpHeld.load();
+  static uint64_t rpRefusedLogged = 0;  // a re-arm point refused (its setter held by another hook): said when it grows
+  static ULONGLONG rpRefusedAt = 0;
+  if (const uint64_t r = g_rpRefused.load(); r != rpRefusedLogged && GetTickCount64() - rpRefusedAt >= 30000) {
+    rpRefusedLogged = r;
+    rpRefusedAt = GetTickCount64();
+    std::string who;
+    for (int k = 0; k < kRpCount; ++k)
+      if (g_rpSlot[k] >= 0 && g_vt) {
+        char where[MAX_PATH + 48];
+        d3ds::DescribeAddress(g_vt[g_rpSlot[k]], where, sizeof(where));
+        who += std::string(who.empty() ? "" : ", ") + kRpNames[k] + " = " + where;
+      }
+    Log("vb spread: re-arm point(s) refused %llu times so far (a setter slot held by another hook); now: %s",
+        static_cast<unsigned long long>(r), who.c_str());
+  }
+  vbsp::WorkerLog();  // billboard VB spread: the render thread's notes, the window's summary line
+#endif
   if (mask & 2u) ptiming::g_intercept2.store(&HeatIntercept);  // stays in once set; it checks the bit itself
   // SSAO build (once per payload)
   if (g_identWanted.load() && g_ssao.build.load() == 0) {
@@ -1851,11 +2099,14 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   }
 }
 
-// Payload start: the creation record goes in only when the census key is already set (dev ini).
-void AtStart(int censusKey) {
-  if (censusKey == 0 || g_createHooked.load()) return;
+// Payload start: the creation record goes in only when the census key is already set (dev ini), or, research build,
+// one of the instanced-draw census's keys ([D3D] InstancedCensusSec / InstancedCensusRun: its VS checksum column).
+void AtStart(int censusKey, bool instCensus = false) {
+  const bool inst = instCensus && icen::kBuilt;
+  if ((censusKey == 0 && !inst) || g_createHooked.load()) return;
   if (InstallCreateRecord())
-    Log("early shaders: shader creation record in (census key %d set at payload start)", censusKey);
+    Log("early shaders: shader creation record in (%s set at payload start)",
+        censusKey ? "[Suite] EarlyShaderCensus" : "[D3D] InstancedCensusSec / InstancedCensusRun");
   else
     Log("early shaders: shader creation record NOT installed (a census will count every shader as early)");
 }
@@ -1876,6 +2127,7 @@ void Shutdown() {
     for (int k = 0; k < kDkCount; ++k)
       if (g_armed[k] && g_vt && g_vt[g_slot[k]] == kHooks[k]) d3ds::WriteTablePointer(&g_vt[g_slot[k]], g_orig[k]);
     for (bool& a : g_armed) a = false;
+    DisarmRearmPoints();
     Sleep(20);
   }
   if (g_createHooked.exchange(false)) {
@@ -1883,6 +2135,10 @@ void Shutdown() {
     for (int i = 0; i < 3; ++i)
       if (g_createSlot[i]) UnhookSlot(g_createSlot[i], o[i]);
   }
+#if DCSQV_DEV_RESEARCH
+  vbsp::ReleaseAll();  // billboard VB spread: copies, DCS's VBs, queries (the hooks and the callback are out)
+  icen::ReleaseAll();  // instanced-draw census: its argument pool and table
+#endif
   if (FpJob* j = g_ssao.job.exchange(nullptr)) g_ssao.done.push_back(j);
   for (FpJob* j : g_ssao.done) {
     j->ReleaseGpu();

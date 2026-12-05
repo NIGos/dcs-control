@@ -9,7 +9,7 @@ void ChainFastAtStart() {
   // R90 F4: the self tests' private device now, not when the first kernel turns up mid-flight.
   if (g_cfg.chainFast || g_cfg.shaderFast) chainfast::AcquirePrivate();
   // 0.7 early shaders: the census's shader creation record, only when its key is set at payload start (dev ini).
-  eshd::AtStart(g_cfg.suiteEarlyShaderCensus);
+  eshd::AtStart(g_cfg.suiteEarlyShaderCensus, g_cfg.instancedCensusSec != 0 || g_cfg.instancedCensusRun != 0);
 }
 
 // [D3D] EarlyShaders as applied: the kill switch over the configured (or, while a bench runs, the held) mask.
@@ -67,7 +67,16 @@ void TickEngineParts() {
   // suite measures with the configured features instead of silently without them.
   // The held value is the configured mask; the kill switch applies on top in every tick (the engine A/B, mode 11,
   // switches it per block: before, an OFF block's tick zeroed the held mask and every later ON block ran without).
-  if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load()) {
+  // Billboard VB spread (research, vb_spread.h; default 0: nothing installed): rides on early shaders' per-pass draw
+  // arm. Held like the mask while a benchmark runs; the kill switch takes it to 0.
+  // (The shipped build's Configure only logs "not in this build" once when a key is set.)
+  if (!g_benchRunningFlag.load())
+    vbsp::Configure(g_engineOff.load() ? 0 : g_cfg.billboardVbSpread, g_cfg.billboardVbSpreadPasses,
+                    g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming),
+                    g_cfg.billboardVbSpreadLogSec, g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : g_cfg.billboardPack);
+  // Instanced-draw census (research, inst_census.h; default 0: nothing installed): same arm; the kill switch ends it.
+  if (!g_benchRunningFlag.load()) icen::Configure(g_engineOff.load() ? 0 : g_cfg.instancedCensusSec, g_cfg.instancedCensusRun, g_dir);
+  if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted() || icen::Wanted()) {
     static uint32_t esCfg = 0;
     if (!g_benchRunningFlag.load()) esCfg = g_cfg.earlyShaders;
     const uint32_t esMask = EarlyShadersMask(g_engineOff.load(), esCfg);
@@ -171,6 +180,10 @@ void OnPayloadThreadFault(const void* body) {
   directupload::g_disabled = true;
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
+#if DCSQV_DEV_RESEARCH
+  vbsp::g_disabled = true;  // billboard VB spread: DCS's own VB binding from the next draw on
+  icen::g_disabled = true;  // instanced-draw census: no more recording
+#endif
   g_pacerLowPowerOn = false;
   pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
   // Split filter, srv tail trim, lean FX Apply: latched as after a verify mismatch (their hooks forward from now on;

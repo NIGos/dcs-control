@@ -123,6 +123,10 @@ const NotParts kNotParts[] = {
      "switch, with its own kill input (worker.inc TickDlssParts, toggle_dlss.flag)",
      "dlssPeripheryPreset dlssFocusPreset dlssIgnoreDriverPreset dlssReleaseIdleSets dlssReleaseAfterEvals "
      "dlssForceAutoExposure dlss"},
+    {"research A/B of the research build only (vb_spread.h, geometry-2026-12-02 K1P): the shipped payload reads the "
+     "keys and logs \"not in this build\"; the research build applies 0 under the kill switch (worker.inc)",
+     "billboardVbSpread billboardVbSpreadPasses billboardVbSpreadTiming billboardVbSpreadLogSec billboardVbSpreadBlock "
+     "billboardPack instancedCensusSec instancedCensusRun"},
     {"infrastructure: the mode latch, the keys, lossless patch / log / safety paths",
      "perceptionOnly toggleVk toggleMods developerKeys proxyGuard patchMode asyncLog"},
 };
