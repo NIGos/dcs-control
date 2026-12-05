@@ -129,7 +129,8 @@ struct Config {
   int threeViewsKeyVk = 0, threeViewsKeyMods = 0;  // [Views] ThreeViewsKey (vk:mods, default 0:0 = none): toggles it in flight
   int suiteThreeViewsTiming = 0;         // [Suite] ThreeViewsTiming: OFF / ON pairs (0 = off), [Suite] WaterSkipTimingFrames frames per block
   int billboardVbSpread = 0;             // [D3D] BillboardVbSpread (vb_spread.h, "Faster distant trees": the SpeedTree billboard draws' 720-byte VB rebound to a copy with this stride, 72..4096 multiple of 4; the app writes 256 on, 0 off; default 0 = nothing installed)
-  uint32_t billboardVbSpreadPasses = 1;  // [D3D] BillboardVbSpreadPasses: bit 0 G-buffer passes, bit 1 cascade passes (default 1; the cascades are unmeasured)
+  uint32_t billboardVbSpreadPasses = 1;  // [D3D] BillboardVbSpreadPasses: bit 0 G-buffer passes, bit 1 cascade passes, bit 2 the flat shadow pass (default 1; the cascades are unmeasured, the flat shadows wait for a Germany cockpit check; live)
+  uint32_t billboardVbSpreadTimePasses = 0;  // [D3D] BillboardVbSpreadTimePasses (measure only): passes timed / counted with a timing bit, the spread off in them
   uint32_t billboardVbSpreadTiming = 0;  // [D3D] BillboardVbSpreadTiming (measure only): bit 0 GPU ms of the selected passes, bit 1 of each billboard draw (the draw hook is in at BillboardVbSpread=0 too)
   int billboardVbSpreadLogSec = 60;      // [D3D] BillboardVbSpreadLogSec: seconds per "vb spread:" summary line (2..3600, default 60)
   int billboardVbSpreadBlock = 0;        // [D3D] BillboardVbSpreadBlock: the A/B runner's block tag (a change starts a new summary window; measure only)

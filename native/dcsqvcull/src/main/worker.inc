@@ -90,7 +90,7 @@ void TickEngineParts() {
   if (!g_benchRunningFlag.load()) vbCfg = g_cfg.billboardVbSpread, pkCfg = g_cfg.billboardPack;
   vbsp::Configure(g_engineOff.load() ? 0 : vbCfg, g_cfg.billboardVbSpreadPasses,
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
-                  g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : pkCfg);
+                  g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : pkCfg, g_cfg.billboardVbSpreadTimePasses);
   if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted()) {
     static uint32_t esCfg = 0;
     if (!g_benchRunningFlag.load()) esCfg = g_cfg.earlyShaders;
