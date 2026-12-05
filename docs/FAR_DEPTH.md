@@ -331,6 +331,12 @@ the flags, the Quad Views exports and the rejection codes.
    interval: the F-16 HUD with `HUD_MFD_after_DLSS` is drawn after DLSS and before the tonemap, so the engine brackets
    that (DcsQvCull's HUD mode `hdr`). With only `HAS_PRE_OVERLAY`, Quad Views compares against the submitted swapchain
    image instead (works only when CopyToHMDPass copies 1:1).
+   **R8 overlay mask** (DcsQvCull.ini `[Perception] FarDepthOverlayMask=1`, module-only, default 0 until a live HUD
+   check): the engine runs CoverageMain's per-pixel test itself (`far_depth_mask.h`) right after the post copy and
+   pushes a 2w x h `R8_UNORM` pair (left half 0, right half the mask) instead of the RGBA16F pair, in one scratch
+   shared by both focus views. Quad Views accepts `R8_UNORM` as a pair only (`dcsvr_depth_import.h`) and its sRGB path
+   gives the same coverage (`tests/depthwarp`: 13 coverages both ways, 0 texels differ). Saves about 45 MB of video
+   memory with one export slot, about 150 MB with two.
 
 ### Quad Views' checks per frame (tested, M8)
 
