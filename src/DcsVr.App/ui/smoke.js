@@ -437,7 +437,6 @@ window.runWebSmoke = async function() {
           'setting-engineWaterSkip',
           'setting-frameGenParallelEyes',
           'audioControls',
-          'setting-quadEdgeMatch',
           'setting-cockpitSpace'];
         const tags = [...document.querySelectorAll('#pages .tag')].filter(t => t.textContent.trim() === 'EXPERIMENTAL' && !t.closest('#page-guide'));
         check('EXPERIMENTAL stays on exactly the settings, cards and folds listed here',tagged.every(id => [...$(id).querySelectorAll('.tag')].some(t => t.textContent.trim() === 'EXPERIMENTAL')) && tags.length === tagged.length); }
