@@ -256,7 +256,7 @@ void LoadConfig(bool initial) {
   c.suiteEarlyShaderCensus = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"EarlyShaderCensus", 0, ini.c_str()));
   c.threeViews = GetPrivateProfileIntW(L"Views", L"ThreeViews", 0, ini.c_str()) != 0;  // 0.7 three_views.h
   c.threeViewsStripNdc = std::clamp(ReadDouble(L"Views", L"ThreeViewsStripNdc", 0.55, ini), 0.2, 0.9);
-  c.threeViewsIsolate = static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsIsolate", 0, ini.c_str())) & 31;
+  c.threeViewsIsolate = static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsIsolate", 0, ini.c_str())) & 63;
   {
     wchar_t hk[64];
     GetPrivateProfileStringW(L"Views", L"ThreeViewsKey", L"0:0", hk, 64, ini.c_str());
@@ -264,6 +264,20 @@ void LoadConfig(bool initial) {
       Log("config: [Views] ThreeViewsKey=%ls is invalid; key disabled", hk);
   }
   c.suiteThreeViewsTiming = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ThreeViewsTiming", 0, ini.c_str()))));
+  // Re-test 2026-12-03 (three_views.h, research build): forced state, blind hotkey, the monitor window and its block tag.
+  c.threeViewsForce = (std::max)(-1, (std::min)(1, static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsForce", -1, ini.c_str()))));
+  c.threeViewsKeyBlind = GetPrivateProfileIntW(L"Views", L"ThreeViewsKeyBlind", 0, ini.c_str()) != 0;
+  c.threeViewsMonitorSec = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsMonitorSec", 0, ini.c_str()))));
+  c.threeViewsBlock = static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsBlock", 0, ini.c_str()));
+  {
+    wchar_t hk[64];
+    GetPrivateProfileStringW(L"Views", L"ThreeViewsVoteOnKey", L"0:0", hk, 64, ini.c_str());
+    if (!ParseHotkey(hk, c.threeViewsVoteOnVk, c.threeViewsVoteOnMods) && wcscmp(hk, L"0:0") != 0)
+      Log("config: [Views] ThreeViewsVoteOnKey=%ls is invalid; key disabled", hk);
+    GetPrivateProfileStringW(L"Views", L"ThreeViewsVoteOffKey", L"0:0", hk, 64, ini.c_str());
+    if (!ParseHotkey(hk, c.threeViewsVoteOffVk, c.threeViewsVoteOffMods) && wcscmp(hk, L"0:0") != 0)
+      Log("config: [Views] ThreeViewsVoteOffKey=%ls is invalid; key disabled", hk);
+  }
   {  // periph_census.h (audit B6): seconds per census line, 0 = off (values 1..4 are taken as 5)
     const int s = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphCensus", 0, ini.c_str()));
     c.suitePeriphCensus = s <= 0 ? 0 : (std::max)(5, (std::min)(3600, s));

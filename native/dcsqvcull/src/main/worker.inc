@@ -224,6 +224,16 @@ DWORD WINAPI WorkerThread(void*) {
           "least recently used past %u MB or %u files, orphaned cache temp files)",
           ps.files, ps.dirs, ps.bytes / 1048576.0, static_cast<unsigned long long>(GetTickCount64() - t0),
           prune::kKeepFiles, static_cast<unsigned>(prune::kQvcCapBytes >> 20), prune::kQvcCapFiles);
+    // [Log] ArchiveSessions=N (default 0 = off): the previous DCS session's log (DcsQvCull.prev.log, kept by the
+    // loader) copied once into logs\DcsQvCull_<its last write time>.log, newest N kept (log_archive.h). The dev ini
+    // wins in developer mode. Read here, before the config: the copy is made once per payload start.
+    {
+      const int keep = qvlogarch::ReadKeep(deployedIni, dp.state == qvdev::kDevOk ? dp.path : std::wstring());
+      if (keep > 0) {
+        const qvlogarch::Result ar = qvlogarch::ArchivePrevious(g_dir, keep);
+        Log("log archive: %ls (%u older removed, newest %d kept in logs\\)", ar.what.c_str(), ar.pruned, keep);
+      }
+    }
   }
   // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (the pacer installs
   // with g_tscHz), so a 0 there latched a too-early install.
@@ -345,6 +355,19 @@ DWORD WINAPI WorkerThread(void*) {
             "motion target record, 16 terrain planes in our own constant buffer)", tvc::g_isolate.load());
       }
       const bool tvKey = g_cfg.threeViewsKeyVk > 0 && KeyDown(g_cfg.threeViewsKeyVk) && ModifiersMatch(g_cfg.threeViewsKeyMods);
+      tviews::SetExtras(g_cfg.threeViewsForce, g_cfg.threeViewsKeyBlind);  // re-test 2026-12-03 (research build)
+      {  // the blind test's two vote keys (the pilot's guess per interval, logged with the truth)
+        static bool vOnPrev = false, vOffPrev = false;
+        const bool vOn = g_cfg.threeViewsVoteOnVk > 0 && KeyDown(g_cfg.threeViewsVoteOnVk) && ModifiersMatch(g_cfg.threeViewsVoteOnMods);
+        const bool vOff = g_cfg.threeViewsVoteOffVk > 0 && KeyDown(g_cfg.threeViewsVoteOffVk) && ModifiersMatch(g_cfg.threeViewsVoteOffMods);
+        if (tvc::g_cfgOn.load()) {
+          if (vOn && !vOnPrev) tviews::Vote(true);
+          if (vOff && !vOffPrev) tviews::Vote(false);
+        }
+        vOnPrev = vOn;
+        vOffPrev = vOff;
+      }
+      tviews::tvmon::Configure(g_cfg.threeViewsMonitorSec, g_cfg.threeViewsBlock);
       if (g_cfg.threeViews || tvc::g_cfgOn.load() || tviews::vstrip::CbOnTable())
         tviews::Tick(g_cfg.threeViews && !g_perceptionOnly.load(), g_cfg.threeViewsStripNdc, g_cfg.threeViewsKeyVk,
                      g_cfg.threeViewsKeyMods, g_engineOff.load() || g_faulted.load(), fixdepth::g_installed.load(), tvKey);
@@ -353,6 +376,7 @@ DWORD WINAPI WorkerThread(void*) {
         lastTv = GetTickCount64();
         tviews::LogStatus();
       }
+      tviews::tvmon::Tick(g_quadFrame, g_tscHz);  // the monitor's windows (nothing while ThreeViewsMonitorSec is 0)
     }
     static bool f8 = false;
     if (k8 && !f8) {

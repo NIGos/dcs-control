@@ -21,6 +21,12 @@
 // [Views] ThreeViewsKey (vk:mods, default 0:0 = none): toggles the mode in flight (a high beep on, a low one off); an
 // ini change of ThreeViews resets the toggle to the ini value. [Suite] ThreeViewsTiming=<pairs>: OFF / ON blocks with
 // the GPU frame period (the layer's fill included: it follows the flag).
+// Re-test 2026-12-03 (artifacts\perf-audit-2026-12-02\threeviews): [Views] ThreeViewsForce (-1 / 0 / 1: the rig's
+// live A/B with the periphery depth copies running in both states), ThreeViewsKeyBlind (the hotkey draws the state at
+// random with one neutral beep; the log has the truth per press), ThreeViewsMonitorSec + ThreeViewsBlock (tvmon below:
+// the GPU ms per frame, per view and of the G-buffer passes from pass timestamps, with the engine fill's counters, one
+// "three views mon:" line per window). With frame generation the right view's MVs are now re-sampled after the engine
+// fill (cockpit_mask.h TvResampleRight), so that eye keeps valid MVs on every filled frame.
 #pragma once
 
 // Parked since the 2026-11-21 headset test (build_flags.h): this file (the decision half: Tick, the terrain chain's
@@ -371,6 +377,36 @@ std::atomic<int> g_suiteForce{-1};  // [Suite] ThreeViewsTiming: -1 none, 0 off,
 bool g_userOn = false;              // the hotkey's state (reset to the ini value when the key changes)
 int g_lastCfg = -1;
 std::string g_lastWhy;
+// Re-test 2026-12-03: [Views] ThreeViewsForce (-1 none, 0 off, 1 on; the suite's timing phase wins while it runs) and
+// [Views] ThreeViewsKeyBlind (worker).
+std::atomic<int> g_iniForce{-1};
+std::atomic<bool> g_blind{false};
+uint64_t g_blindPresses = 0;
+uint64_t g_blindState = 0x9E3779B97F4A7C15ull;
+void SetExtras(int iniForce, bool blind) {
+  const int f = iniForce < -1 || iniForce > 1 ? -1 : iniForce;
+  if (f != g_iniForce.load()) Log("three views: [Views] ThreeViewsForce=%d", f);
+  g_iniForce = f;
+  g_blind = blind;
+}
+// The pilot's vote in a blind test ([Views] ThreeViewsVoteOnKey / ThreeViewsVoteOffKey): his guess for the interval since
+// the last blind press, logged with the truth (scored afterwards by tools\blind_score.py); one short neutral tick.
+void Vote(bool saysOn) {
+  Log("three views vote: after blind press #%llu the pilot says %s (truth %s, engaged %d)",
+      static_cast<unsigned long long>(g_blindPresses), saysOn ? "ON" : "OFF", g_userOn ? "ON" : "OFF",
+      tvc::g_engaged.load() ? 1 : 0);
+  Chime(600, 40);
+}
+// The blind press's draw: ON or OFF with probability 1/2 each, independent of the state before (splitmix64 of the QPC).
+bool BlindDraw() {
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  uint64_t z = (g_blindState += 0x9E3779B97F4A7C15ull ^ static_cast<uint64_t>(q.QuadPart));
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+  z ^= z >> 31;
+  return (z >> 63) != 0;
+}
 
 // Worker, every loop: decides tvc::g_engaged and installs / removes the render-thread parts.
 void Tick(bool cfgOn, double stripNdc, int keyVk, int keyMods, bool engineOff, bool fixInstalled,
@@ -381,24 +417,33 @@ void Tick(bool cfgOn, double stripNdc, int keyVk, int keyMods, bool engineOff, b
   tvc::g_onPass = cfgOn ? &OnPass : nullptr;
   if (static_cast<int>(cfgOn) != g_lastCfg) {
     g_lastCfg = cfgOn ? 1 : 0;
-    g_userOn = cfgOn;
+    g_userOn = cfgOn && !g_blind.load();  // a blind test starts OFF (the baseline minute), then each press draws
   }
   static bool kPrev = false;
   if (cfgOn && keyVk > 0 && keyDown && !kPrev) {
-    g_userOn = !g_userOn;
-    Log("hotkey: three views %s", g_userOn ? "ON" : "OFF");
-    if (g_userOn)
-      Chime(1400, 90);
-    else
-      Chime(450, 120);
+    if (g_blind.load()) {  // blind headset test: a random state, the same beep either way
+      g_userOn = BlindDraw();
+      ++g_blindPresses;
+      Log("hotkey: three views blind press #%llu -> %s", static_cast<unsigned long long>(g_blindPresses),
+          g_userOn ? "ON" : "OFF");
+      Chime(800, 100);
+    } else {
+      g_userOn = !g_userOn;
+      Log("hotkey: three views %s", g_userOn ? "ON" : "OFF");
+      if (g_userOn)
+        Chime(1400, 90);
+      else
+        Chime(450, 120);
+    }
   }
   kPrev = keyDown;
   const uint32_t mask = tvc::g_layerMask.load(std::memory_order_relaxed);
-  const int force = g_suiteForce.load();
+  const int suiteForce = g_suiteForce.load();
+  const int force = suiteForce >= 0 ? suiteForce : g_iniForce.load();
   const bool want = force >= 0 ? force == 1 : g_userOn;
   std::string why;
   if (!cfgOn) why = "[Views] ThreeViews=0";
-  else if (!want) why = force >= 0 ? "timing OFF block" : "hotkey OFF";
+  else if (!want) why = suiteForce >= 0 ? "timing OFF block" : force >= 0 ? "[Views] ThreeViewsForce=0" : "hotkey OFF";
   else if (engineOff) why = "engine optimizations off (kill switch)";
   else if (!fixInstalled) why = "fixation depth's pass hooks not installed";
   else if ((mask & 3u) != 3u) why = "the Quad Views layer does not ask for the periphery views (not a three-views build)";
@@ -426,7 +471,7 @@ void Tick(bool cfgOn, double stripNdc, int keyVk, int keyMods, bool engineOff, b
       Log("three views: disengaged (%s)", why.c_str());
     }
     g_lastWhy = why;
-  } else if (!on && why != g_lastWhy && force < 0) {
+  } else if (!on && why != g_lastWhy && suiteForce < 0) {
     Log("three views: not engaged (%s)", why.c_str());
     g_lastWhy = why;
   }
@@ -448,7 +493,11 @@ void Tick(bool cfgOn, double stripNdc, int keyVk, int keyMods, bool engineOff, b
 
 // Payload stop (before fixdepth::Shutdown and chainfast::Shutdown): disengaged, our table entry and callback out,
 // the kernel's objects released.
+namespace tvmon {
+void Stop();
+}
 void Shutdown() {
+  tvmon::Stop();
   tvc::g_engaged = false;
   g_cbWanted = false;
   tvc::g_onPass = nullptr;
@@ -486,18 +535,24 @@ void LogStatus() {
       (unsigned long long)fixdepth::tvexp::g_skipIdentity.load(), (unsigned long long)fixdepth::tvexp::g_skipFormat.load(),
       (unsigned long long)fixdepth::tvexp::g_skipProj.load(), tvc::g_layerMask.load());
   // The fill inside the engine (option C): per periphery TransparentCockpitPass, left copies and right fills.
-  Log("three views: engine fill: left copies %llu, right fills %llu, not run %llu, no left copy %llu, target not float %llu, "
+  Log("three views: engine fill: right views culled %llu, left copies %llu, right fills %llu (with motion %llu, motion "
+      "re-sampled for frame generation %llu), not run %llu, no left copy %llu, target not float %llu, "
       "left without motion %llu; right view not culled (DCS's own, not flagged) %llu; pushes deferred after a copy texture "
       "was made %llu, idle layer releases %llu, post-transparent copies left out %llu, after the glass %llu / later %llu; "
-      "copy textures made %llu, released %llu; constant-buffer entry refused %llu (isolate 0x%x)",
-      (unsigned long long)fixdepth::tvexp::g_leftCopies.load(), (unsigned long long)fixdepth::tvexp::g_fills.load(),
+      "copy textures made %llu, released %llu; constant-buffer entry refused %llu (isolate 0x%x); external view (no "
+      "TransparentCockpitPass, filled at TransparentPass end): left copies %llu, right fills %llu, no colour target %llu",
+      (unsigned long long)fixdepth::tvexp::g_culledFrames.load(), (unsigned long long)fixdepth::tvexp::g_leftCopies.load(),
+      (unsigned long long)fixdepth::tvexp::g_fills.load(), (unsigned long long)fixdepth::tvexp::g_fillsWithMv.load(),
+      (unsigned long long)fixdepth::tvexp::g_mvResamples.load(),
       (unsigned long long)fixdepth::tvexp::g_fillSkips.load(), (unsigned long long)fixdepth::tvexp::g_noLeft.load(),
       (unsigned long long)fixdepth::tvexp::g_badTarget.load(), (unsigned long long)fixdepth::tvexp::g_noMv.load(),
       (unsigned long long)fixdepth::tvexp::g_notCulled.load(), (unsigned long long)fixdepth::tvexp::g_deferredPushes.load(),
       (unsigned long long)fixdepth::tvexp::g_idleReleases.load(), (unsigned long long)fixdepth::tvexp::g_postSkipped.load(),
       (unsigned long long)fixdepth::tvexp::g_postCopies.load(), (unsigned long long)fixdepth::tvexp::g_postFallback.load(),
       (unsigned long long)fixdepth::tvexp::g_texCreates.load(), (unsigned long long)fixdepth::tvexp::g_releases.load(),
-      (unsigned long long)vstrip::g_cbRefused.load(), tvc::g_isolate.load());
+      (unsigned long long)vstrip::g_cbRefused.load(), tvc::g_isolate.load(),
+      (unsigned long long)fixdepth::tvexp::g_worldLeft.load(), (unsigned long long)fixdepth::tvexp::g_worldFills.load(),
+      (unsigned long long)fixdepth::tvexp::g_worldNoTarget.load());
 }
 
 // ---------------------------------------------------------------------------
@@ -611,6 +666,192 @@ void TimingPhase(int pairs, int frames, std::atomic<uint64_t>& fc, double tscHz,
       offC, name);
 }
 
+// ---------------------------------------------------------------------------
+// Re-test 2026-12-03: the monitor ([Views] ThreeViewsMonitorSec, ThreeViewsBlock; worker thread)
+// ---------------------------------------------------------------------------
+// gpu_pass_timing.h in light mode (timestamps at every pass boundary, nothing else hooked; the suite's GpuPassTiming
+// and ThreeViewsTiming use the same session) for as long as the key is non-zero, so ON and OFF windows carry the same
+// measuring cost. Per window (N seconds, or up to a [Views] ThreeViewsBlock change: a change closes the window and
+// the next one is marked first=1, to be dropped as warm-up), over the frames read back:
+//   busy   GPU time inside top-level passes per frame (gpt::FrameGpu), span first pass start -> last pass end,
+//   period first pass start -> next frame's first pass start (consecutive frames only),
+//   view   busy per HMD view: top-level passes up to and including the k-th CopyToHMDPass (v0 also holds the frame's
+//          shared work before view 0: cascades, height map; v4 = after the last CopyToHMDPass),
+//   gbuf   the outermost GBufferPass executions, total and per view (the right periphery is v1),
+//   rt_cpu render-thread CPU per frame (thread cycle time), and the engine fill's counters over the window:
+//          culled (right views drawn as strip + cockpit), fills (engine), layer_fallback (culled - fills: frames Quad
+//          Views must fill itself), not_run / no_left (why the engine did not), mv_resampled (frame generation's view
+//          1 sampled again after the fill), mv_left_out (view 1 published without valid MVs).
+namespace tvmon {
+std::atomic<int> g_sec{0}, g_block{0};
+bool g_on = false;
+bool g_first = true;
+bool g_failLogged = false;
+ULONGLONG g_retryAt = 0;
+int g_curBlock = 0;
+ULONGLONG g_t0 = 0;
+uint64_t g_f0 = 0, g_cyc0 = 0;
+bool g_eng0 = false;
+struct Ctr {
+  uint64_t culled, fills, notRun, noLeft, notCulled, fillsMv, resampled, leftOut, flagged;
+};
+Ctr g_c0{};
+std::unordered_map<void*, int> g_kind;
+Ctr TakeCtr() {
+  using namespace fixdepth::tvexp;
+  return Ctr{g_culledFrames.load(), g_fills.load(), g_fillSkips.load(), g_noLeft.load(), g_notCulled.load(),
+             g_fillsWithMv.load(), g_mvResamples.load(), fixdepth::cmask::g_mTvViews.load(), g_flagged.load()};
+}
+int Kind(void* p) {
+  auto it = g_kind.find(p);
+  if (it != g_kind.end()) return it->second;
+  const int k = plod::KindRaw(p);
+  if (g_kind.size() < 8192) g_kind.emplace(p, k);
+  return k;
+}
+void Configure(int sec, int block) {
+  g_sec = sec;
+  g_block = block;
+}
+void StartWindow(std::atomic<uint64_t>& fc) {
+  g_t0 = GetTickCount64();
+  g_f0 = fc.load();
+  g_cyc0 = w1::RenderThreadCycles(ptiming::g_topTid.load());
+  g_c0 = TakeCtr();
+  g_eng0 = tvc::g_engaged.load();
+}
+// The window's line (and a new window).
+void Emit(std::atomic<uint64_t>& fc, double tscHz, int block, const char* why) {
+  std::vector<gpt::Done> done = gpt::TakeDone();
+  std::sort(done.begin(), done.end(), [](const gpt::Done& a, const gpt::Done& b) { return a.serial < b.serial; });
+  const uint64_t frames = fc.load() - g_f0;
+  const uint64_t cyc = w1::RenderThreadCycles(ptiming::g_topTid.load()) - g_cyc0;
+  const Ctr c1 = TakeCtr();
+  const bool eng1 = tvc::g_engaged.load();
+  double busy = 0, span = 0, per = 0, view[5] = {}, gb = 0, gbv[5] = {}, gbN = 0;
+  int n = 0, nPer = 0;
+  uint64_t prevSerial = ~0ull, prevFreq = 0;
+  int64_t prevFirst = -1;
+  struct Open {
+    void* p;
+    int kind;
+    uint64_t t;
+  };
+  std::vector<Open> st;
+  for (const gpt::Done& d : done) {
+    double sp = 0, bz = 0, xr = 0;
+    if (!gpt::FrameGpu(d, &sp, &bz, &xr)) continue;
+    const double ms = 1000.0 / static_cast<double>(d.freq);
+    double fv[5] = {}, fg = 0, fgv[5] = {};
+    int hmd = 0, gbDepth = 0, fgN = 0;
+    uint64_t gbStart = 0;
+    int64_t first = -1;
+    bool bad = false;
+    st.clear();
+    for (size_t i = 0; i < d.ev.size() && !bad; ++i) {
+      const gpt::Event& e = d.ev[i];
+      const uint64_t t = d.ticks[i];
+      if (e.type == gpt::kBegin) {
+        const int k = Kind(e.pass);
+        if (st.empty() && first < 0) first = static_cast<int64_t>(t);
+        if (k == plod::kGBuffer && gbDepth++ == 0) gbStart = t;
+        st.push_back({e.pass, k, t});
+      } else if (e.type == gpt::kEnd) {
+        if (st.empty() || st.back().p != e.pass) {
+          bad = true;
+          break;
+        }
+        const Open o = st.back();
+        st.pop_back();
+        if (o.kind == plod::kGBuffer && --gbDepth == 0 && t >= gbStart) {
+          fg += (t - gbStart) * ms;
+          fgv[hmd] += (t - gbStart) * ms;
+          ++fgN;
+        }
+        if (st.empty()) {
+          if (t >= o.t) fv[hmd] += (t - o.t) * ms;
+          if (o.kind == plod::kHmd && hmd < 4) ++hmd;
+        }
+      }
+    }
+    if (bad) continue;
+    ++n;
+    busy += bz, span += sp, gb += fg, gbN += fgN;
+    for (int v = 0; v < 5; ++v) view[v] += fv[v], gbv[v] += fgv[v];
+    if (prevFirst >= 0 && d.serial == prevSerial + 1 && d.freq == prevFreq && first > prevFirst) {
+      per += (first - prevFirst) * ms;
+      ++nPer;
+    }
+    prevSerial = d.serial, prevFreq = d.freq, prevFirst = first;
+  }
+  const double secs = (GetTickCount64() - g_t0) / 1000.0;
+  const double dn = n ? static_cast<double>(n) : 1.0;
+  const double rt = tscHz > 0 && frames ? cyc / tscHz * 1000.0 / static_cast<double>(frames) : -1.0;
+  auto d = [](uint64_t a, uint64_t b) { return static_cast<unsigned long long>(a - b); };
+  const uint64_t culled = c1.culled - g_c0.culled, fills = c1.fills - g_c0.fills;
+  Log("three views mon: %.1f s block=%d first=%d end=%s engaged=%d%s frames=%llu gpu_frames=%d | busy_ms=%.3f span_ms=%.3f "
+      "period_ms=%.3f rt_cpu_ms=%.3f | view_ms=%.3f/%.3f/%.3f/%.3f/%.3f gbuf_ms=%.3f (v %.3f/%.3f/%.3f/%.3f/%.3f, %.2f "
+      "passes/f) | culled=%llu fills=%llu layer_fallback=%llu not_run=%llu no_left=%llu not_culled=%llu fills_mv=%llu "
+      "mv_resampled=%llu mv_left_out=%llu flagged=%llu | timing overhead %.3f ms/f",
+      secs, block, g_first ? 1 : 0, why, eng1 ? 1 : 0, eng1 != g_eng0 ? " (changed)" : "", static_cast<unsigned long long>(frames), n,
+      busy / dn, span / dn, nPer ? per / nPer : -1.0, rt, view[0] / dn, view[1] / dn, view[2] / dn, view[3] / dn,
+      view[4] / dn, gb / dn, gbv[0] / dn, gbv[1] / dn, gbv[2] / dn, gbv[3] / dn, gbv[4] / dn, gbN / dn, d(culled, 0),
+      d(fills, 0), static_cast<unsigned long long>(culled > fills ? culled - fills : 0), d(c1.notRun, g_c0.notRun),
+      d(c1.noLeft, g_c0.noLeft), d(c1.notCulled, g_c0.notCulled), d(c1.fillsMv, g_c0.fillsMv),
+      d(c1.resampled, g_c0.resampled), d(c1.leftOut, g_c0.leftOut), d(c1.flagged, g_c0.flagged),
+      gpt::OverheadMsPerFrame());
+  StartWindow(fc);
+}
+// Worker, every loop.
+void Tick(std::atomic<uint64_t>& fc, double tscHz) {
+  const int sec = g_sec.load();
+  if (sec <= 0 || g_benchRunningFlag.load()) {
+    if (g_on) {
+      gpt::End();
+      g_on = false;
+      Log("three views mon: stopped (%s)", sec <= 0 ? "[Views] ThreeViewsMonitorSec=0" : "a suite run took the pass timing");
+    }
+    return;
+  }
+  if (!g_on || !gpt::g_sessDev) {
+    if (GetTickCount64() < g_retryAt) return;
+    if (!gpt::Begin(fc, true)) {
+      gpt::End();
+      g_retryAt = GetTickCount64() + 10000;
+      if (!g_failLogged) Log("three views mon: GPU pass timing did not start (no frame yet?); retrying every 10 s");
+      g_failLogged = true;
+      return;
+    }
+    g_on = true;
+    g_failLogged = false;
+    g_curBlock = g_block.load();
+    g_first = true;
+    gpt::TakeDone();
+    StartWindow(fc);
+    Log("three views mon: started, %d s windows, block %d (pass timestamps in light mode)", sec, g_curBlock);
+    return;
+  }
+  const int blk = g_block.load();
+  if (blk != g_curBlock) {
+    Emit(fc, tscHz, g_curBlock, "block");
+    Log("three views mon: block %d -> %d (engaged %d, [Views] ThreeViewsForce=%d)", g_curBlock, blk,
+        tvc::g_engaged.load() ? 1 : 0, g_iniForce.load());
+    g_curBlock = blk;
+    g_first = true;
+    return;
+  }
+  if (GetTickCount64() - g_t0 >= static_cast<ULONGLONG>(sec) * 1000) {
+    Emit(fc, tscHz, blk, "time");
+    g_first = false;
+  }
+}
+void Stop() {
+  if (!g_on) return;
+  gpt::End();
+  g_on = false;
+}
+}  // namespace tvmon
+
 }  // namespace tviews
 #else   // !DCSQV_DEV_RESEARCH: the stand-in (the names the worker, the suite and the stop path use)
 namespace tviews {
@@ -629,5 +870,18 @@ void LogStatus() {}
 void TimingPhase(int, int, std::atomic<uint64_t>&, double, const std::wstring&) {
   Log("  three views timing: not in this build; phase skipped");
 }
+void SetExtras(int, bool) {}  // re-test 2026-12-03 keys: read, nothing to apply ([Views] ThreeViews is never on here)
+void Vote(bool) {}
+namespace tvmon {
+bool g_notBuiltLogged = false;
+void Configure(int sec, int) {
+  if (sec > 0 && !g_notBuiltLogged) {
+    g_notBuiltLogged = true;
+    Log("three views mon: not in this build ([Views] ThreeViewsMonitorSec ignored)");
+  }
+}
+void Tick(std::atomic<uint64_t>&, double) {}
+void Stop() {}
+}  // namespace tvmon
 }  // namespace tviews
 #endif  // DCSQV_DEV_RESEARCH

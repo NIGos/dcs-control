@@ -124,8 +124,14 @@ struct Config {
   uint32_t earlyShaders = 0;             // [D3D] EarlyShaders (early_shaders.h, 0.7: bit 0 SSAO water skip on DCS's SSAO shaders identified at bind time; bit 1 hot-air idle skip (copy / compose passes not run when every HotAirPass of the frame drew nothing); bits 2-4 reserved, refused; default 0 = nothing installed)
   bool threeViews = false;               // [Views] ThreeViews (three_views.h, 0.7: right periphery = strip + cockpit, the bundled Quad Views fills the rest; default 0)
   double threeViewsStripNdc = 0.55;      // [Views] ThreeViewsStripNdc (0.2-0.9): the right periphery's world is drawn for NDC x >= it
-  int threeViewsIsolate = 0;             // [Views] ThreeViewsIsolate (dev bitmask, default 0): 1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no motion target record, 16 terrain planes in our own constant buffer instead of DCS's
+  int threeViewsIsolate = 0;             // [Views] ThreeViewsIsolate (dev bitmask, default 0): 1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no motion target record, 16 terrain planes in our own constant buffer instead of DCS's, 32 no motion-vector re-sample after the engine fill
   int threeViewsKeyVk = 0, threeViewsKeyMods = 0;  // [Views] ThreeViewsKey (vk:mods, default 0:0 = none): toggles it in flight
+  int threeViewsForce = -1;              // [Views] ThreeViewsForce (re-test 2026-12-03, research build): -1 ini + hotkey (default), 0 forced off, 1 forced on (with ThreeViews=1)
+  bool threeViewsKeyBlind = false;       // [Views] ThreeViewsKeyBlind: the hotkey draws ON / OFF at random with one neutral beep (blind headset test; the log has the truth)
+  int threeViewsMonitorSec = 0;          // [Views] ThreeViewsMonitorSec (0 off, 1-60): GPU pass timestamps + engine-fill counters, one "three views mon:" line per window
+  int threeViewsBlock = 0;               // [Views] ThreeViewsBlock: the A/B block tag of the monitor lines (a change starts a new window)
+  int threeViewsVoteOnVk = 0, threeViewsVoteOnMods = 0;    // [Views] ThreeViewsVoteOnKey (vk:mods, 0:0 none): the pilot's "I see three views" in a blind test (logged)
+  int threeViewsVoteOffVk = 0, threeViewsVoteOffMods = 0;  // [Views] ThreeViewsVoteOffKey (vk:mods, 0:0 none): the pilot's "I see stock" (logged)
   int suiteThreeViewsTiming = 0;         // [Suite] ThreeViewsTiming: OFF / ON pairs (0 = off), [Suite] WaterSkipTimingFrames frames per block
   int suiteEarlyShaderCensus = 0;        // [Suite] EarlyShaderCensus (early_shaders.h: each new non-zero value runs one census of one frame, early_census_<N>.csv; measure only; non-zero at payload start also installs the shader creation record)
   int suitePeriphCensus = 0;             // [Suite] PeriphCensus (periph_census.h, audit B6: zero-coverage periphery instances, instance and triangle share; measure only; seconds per log line, 0 = off)

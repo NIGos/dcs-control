@@ -1126,6 +1126,10 @@ void TestPipeline() {
   // flushMode per view: 0 WaterSeaPass, 1 GBufferLightingPass only, 2 neither (the first Transparent* pass).
   int flushMode[4] = {0, 1, 2, 0};
   std::function<void(int)> atHmd;  // R71: DCS's CopyToHMDPass draw of view i (the frame-generation dump test)
+  std::function<void(int)> atTcock;  // three views re-test: view i's TransparentCockpitPass, before DCS's first draw
+  std::function<void(int)> atTrans;  // three views, external view: view i's TransparentPass (DCS's binds)
+  bool noTcock = false;              // three views, external view: the frame has no TransparentCockpitPass
+  int* transEndBad = nullptr;        // counts TransparentPass ends that changed DCS's pipeline state
   // R74b: view i's OverlayHDRPass: phase 0 before its begin (the DLSS output), 1 inside (DCS's binds and symbols);
   // atOverlayEndBound(i): DCS leaves the target bound at the pass end; overlaySnap: DCS's bindings around both ends.
   std::function<void(int, int)> atOverlay;
@@ -1181,10 +1185,20 @@ void TestPipeline() {
         ob(&lit, false);
       }
       ob(&trans, true);
-      ob(&trans, false);
-      ob(&tcock, true);
-      c->CopyResource(v[i].tex, glassy[i]);  // DCS's transparent cockpit materials write COCKPIT where the glass is
-      ob(&tcock, false);
+      if (atTrans) atTrans(i);
+      if (transEndBad) {  // three views, external view: the fill at this pass's end leaves DCS's state as it was
+        const fdtest::Snap t0 = fdtest::TakeSnap(c);
+        OnBoundary(&trans, false, 0);
+        if (!(t0 == fdtest::TakeSnap(c))) ++*transEndBad;
+      } else {
+        ob(&trans, false);
+      }
+      if (!noTcock) {  // an external view (F2) draws no cockpit: no TransparentCockpitPass
+        ob(&tcock, true);
+        if (atTcock) atTcock(i);
+        c->CopyResource(v[i].tex, glassy[i]);  // DCS's transparent cockpit materials write COCKPIT where the glass is
+        ob(&tcock, false);
+      }
       bindDefault();
       if (atOverlay) {  // R74b
         atOverlay(i, 0);
@@ -1520,6 +1534,255 @@ void TestPipeline() {
     Check(engaged && tail && back,
           "three views x FG: engaged -> the right periphery's MVs not valid (slot partial, viewMask 1; left eye usable "
           "and pairable; the mask keeps both views); held for the tail after a disengage, then both views valid again");
+  }
+  // Three views re-test 2026-12-03: the engine fill wrote the right view's MV target (at its TransparentCockpitPass,
+  // with DCS's targets bound); TvResampleRight samples view 1 again there: the slot keeps view 1 valid (viewMask 3, not
+  // partial), its atlas rect holds the filled MVs (pattern B, not the G-buffer's), DCS's pipeline state is exactly as
+  // it was around the call (the output merger included), and nothing is left out.
+  {
+    const bool eng0 = tvc::g_engaged.load();
+    const uint64_t tv0 = cmask::g_mTvViews.load(), rs0 = cmask::g_mTvResampled.load();
+    auto mvB = [&](int x, int y, float out[2]) {
+      mvAt(1, x, y, out);
+      out[0] += 5.0f;
+      out[1] -= 2.0f;
+    };
+    ID3D11Texture2D *texB = nullptr, *texOrig = nullptr;
+    {
+      std::vector<uint16_t> px(static_cast<size_t>(v[1].w) * v[1].h * 4, 0);
+      for (int y = 0; y < v[1].h; ++y)
+        for (int x = 0; x < v[1].w; ++x) {
+          float m[2];
+          mvB(x, y, m);
+          uint16_t* o = px.data() + (static_cast<size_t>(y) * v[1].w + x) * 4;
+          o[0] = HalfOf(m[0]);
+          o[1] = HalfOf(m[1]);
+        }
+      D3D11_TEXTURE2D_DESC td{};
+      mvTex[1]->GetDesc(&td);
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      D3D11_SUBRESOURCE_DATA init{px.data(), static_cast<UINT>(v[1].w * 8), 0};
+      dev->CreateTexture2D(&td, &init, &texB);
+      dev->CreateTexture2D(&td, nullptr, &texOrig);
+      if (texOrig) c->CopyResource(texOrig, mvTex[1]);
+    }
+    int rsOk = 0, rsCalls = 0, snapBad = 0;
+    atTcock = [&](int i) {
+      if (i != 1 || !texB) return;
+      c->CopyResource(mvTex[1], texB);  // the engine fill's MVs
+      ID3D11RenderTargetView* rt[2] = {mvRtv[1], nullptr};
+      c->OMSetRenderTargets(1, rt, v[1].dsv);  // DCS's MV target and depth bound, as inside the pass
+      const fdtest::Snap s0 = fdtest::TakeSnap(c);
+      ++rsCalls;
+      if (cmask::TvResampleRight(c, nullptr)) ++rsOk;
+      if (!(s0 == fdtest::TakeSnap(c))) ++snapBad;
+      bindDefault();
+    };
+    tvc::g_engaged = true;
+    frame(1270, true);
+    frame(1271, true);
+    atTcock = nullptr;
+    cmv::Header hv{};
+    cmv::seqlock_read(mblk, hv);
+    const int s1 = cmv::find_slot(hv, 1271);
+    const cmv::MotionSlot* sl = s1 >= 0 ? &hv.slot[s1] : nullptr;
+    const bool flags = sl && sl->viewMask == 3u && !(sl->flags & cmv::slot_flags::partial) && cmv::view_usable(hv, s1, 0) &&
+                       cmv::view_usable(hv, s1, 1) && (sl->view[1].flags & cmv::view_flags::valid) &&
+                       cmask::g_mTvViews.load() == tv0 && cmask::g_mTvResampled.load() == rs0 + 2 && rsOk == 2 &&
+                       rsCalls == 2 && snapBad == 0;
+    int bad[2] = {-1, -1};
+    ID3D11Texture2D* mt = nullptr;
+    if (d1 && s1 >= 0)
+      d1->OpenSharedResource1(reinterpret_cast<HANDLE>(hv.textureHandle[s1]), __uuidof(ID3D11Texture2D),
+                              reinterpret_cast<void**>(&mt));
+    if (fence && s1 >= 0) {
+      c->Flush();
+      for (int k = 0; k < 200 && fence->GetCompletedValue() < hv.slot[s1].seq; ++k) Sleep(5);
+    }
+    if (mt && sl) {
+      const std::vector<float> a = ReadRG16F(dev, c, mt);
+      for (int i = 0; i < 2; ++i) {
+        bad[i] = 0;
+        const cmv::MotionView& mvw = sl->view[i];
+        for (uint32_t y = 0; y < mvw.h; ++y)
+          for (uint32_t x = 0; x < mvw.w; ++x) {
+            const size_t at = static_cast<size_t>(y) * hv.atlasW + mvw.x + x;
+            float w[2];
+            if (i == 1)
+              mvB(static_cast<int>(x), static_cast<int>(y), w);
+            else
+              mvAt(i, static_cast<int>(x), static_cast<int>(y), w);
+            if (a[at * 2] != w[0] || a[at * 2 + 1] != w[1]) ++bad[i];
+          }
+      }
+    }
+    Rel(mt);
+    tvc::g_engaged = false;
+    for (int k = 0; k <= cmask::kTvMvTail; ++k) frame(1272 + k, true);  // the tail, then steady again
+    if (texOrig) c->CopyResource(mvTex[1], texOrig);
+    Rel(texB);
+    Rel(texOrig);
+    tvc::g_engaged = eng0;
+    char what[400];
+    sprintf_s(what, "three views x FG, re-sample after the engine fill: view 1 valid (viewMask 3, not partial, none left "
+                    "out, 2 re-samples), DCS's state as it was (%d differences), the atlas holds the filled MVs for view 1 "
+                    "and DCS's for view 0 (mismatches %d %d)",
+              snapBad, bad[0], bad[1]);
+    Check(flags && bad[0] == 0 && bad[1] == 0, what);
+  }
+  // Three views re-test 2026-12-03, the external view (F2): DCS draws no cockpit, so no TransparentCockpitPass comes
+  // and the fill inside the engine never ran (live: engine fills 0, every culled right view left to the layer). A view
+  // without one in the previous frame takes its TransparentPass: the bind of DCS's lit colour with the view's depth is
+  // recorded there, the left copy / right fill made at the pass end. Checks, with the fake Quad Views wanting views
+  // 0 and 1: cockpit frames fill at TransparentCockpitPass (none at TransparentPass end); the first external frame is
+  // left to the layer, every later one is filled at TransparentPass end (left copy, right fill, the right colour
+  // outside the strip and the cockpit replaced by the left's), DCS's state as it was around that pass end; back in
+  // the cockpit, the first frame is filled once (TransparentPass end, the cockpit pass does not fill again), then the
+  // cockpit anchor again.
+  {
+    const std::wstring oldMod = fdexport::g_module;
+    fdexport::g_module = L"test_main.exe";
+    fdexport::SetExportPrefix("DcsQvCullTest_QV");
+    const uint32_t oldMask = fartest::g_mask.load();
+    fartest::g_mask = 3u;
+    const bool eng0 = tvc::g_engaged.load(), cfg0 = tvc::g_cfgOn.load();
+    ID3D11Texture2D* colTex[2] = {};
+    ID3D11RenderTargetView* colRtv[2] = {};
+    for (int i = 0; i < 2; ++i) {
+      D3D11_TEXTURE2D_DESC td{};
+      td.Width = v[i].w;
+      td.Height = v[i].h;
+      td.MipLevels = td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+      td.SampleDesc.Count = 1;
+      td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+      if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &colTex[i]))) dev->CreateRenderTargetView(colTex[i], nullptr, &colRtv[i]);
+    }
+    // The fill writes the left view's MVs into the right view's MV target: DCS's pattern is put back afterwards (the
+    // later checks read it).
+    ID3D11Texture2D* mvOrig = nullptr;
+    {
+      D3D11_TEXTURE2D_DESC td{};
+      mvTex[1]->GetDesc(&td);
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &mvOrig))) c->CopyResource(mvOrig, mvTex[1]);
+    }
+    const float leftCol[4] = {0.25f, 0.5f, 0.75f, 1.f}, culled[4] = {0.f, 0.f, 0.f, 1.f};
+    // DCS's lit colour of the periphery views (left: its scene; right: what the culled view holds), bound with the
+    // view's depth in the transparent pass, then the default frame buffer before the pass end.
+    auto litBind = [&](int i) {
+      if (i > 1 || !colRtv[i]) return;
+      c->ClearRenderTargetView(colRtv[i], i == 0 ? leftCol : culled);
+      c->OMSetRenderTargets(1, &colRtv[i], v[i].dsv);
+      D3D11_VIEWPORT vp{0, 0, static_cast<float>(v[i].w), static_cast<float>(v[i].h), 0, 1};
+      c->RSSetViewports(1, &vp);
+      bindDefault();
+    };
+    // The right colour's texels holding the left's colour, among those left of the strip.
+    auto filledRight = [&](int* total) {
+      int n = 0;
+      *total = 0;
+      D3D11_TEXTURE2D_DESC td{};
+      colTex[1]->GetDesc(&td);
+      td.BindFlags = 0;
+      td.Usage = D3D11_USAGE_STAGING;
+      td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ID3D11Texture2D* st = nullptr;
+      if (FAILED(dev->CreateTexture2D(&td, nullptr, &st)) || !st) return -1;
+      c->CopyResource(st, colTex[1]);
+      D3D11_MAPPED_SUBRESOURCE m{};
+      if (SUCCEEDED(c->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+        const double strip = tvc::g_stripNdc.load();
+        for (int y = 0; y < v[1].h; ++y)
+          for (int x = 0; x < v[1].w; ++x) {
+            if ((x + 0.5) / v[1].w * 2 - 1 >= strip - 0.02) continue;
+            ++*total;
+            const uint16_t* px = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(m.pData) + y * m.RowPitch) + x * 4;
+            if (px[0] == HalfOf(leftCol[0]) && px[1] == HalfOf(leftCol[1]) && px[2] == HalfOf(leftCol[2])) ++n;
+          }
+        c->Unmap(st, 0);
+      }
+      Rel(st);
+      return n;
+    };
+    namespace tx = fixdepth::tvexp;
+    tvc::g_cfgOn = true;
+    tvc::g_engaged = true;
+    atTcock = litBind;
+    atTrans = nullptr;
+    // Cockpit (F1): the colour is bound in TransparentCockpitPass (and in TransparentPass, never taken there).
+    for (int f = 0; f < 3; ++f) {
+      tvc::g_patched++;  // the collect hook culled this frame's right view
+      if (f == 0) atTrans = nullptr; else atTrans = litBind;
+      frame(1280 + f, true);
+    }
+    const uint64_t fl0 = tx::g_fills.load(), wf0 = tx::g_worldFills.load(), wl0 = tx::g_worldLeft.load(),
+                   lc0 = tx::g_leftCopies.load(), nt0 = tx::g_worldNoTarget.load();
+    tvc::g_patched++;
+    frame(1283, true);
+    const uint64_t fl1 = tx::g_fills.load(), wf1 = tx::g_worldFills.load();
+    // External (F2): no TransparentCockpitPass; the colour is bound in TransparentPass only.
+    noTcock = true;
+    atTcock = nullptr;
+    atTrans = litBind;
+    int endBad = 0;
+    transEndBad = &endBad;
+    tvc::g_patched++;
+    frame(1284, true);  // the first external frame: the cockpit pass came last frame (left to the layer)
+    const uint64_t fl2 = tx::g_fills.load();
+    for (int f = 0; f < 3; ++f) {
+      tvc::g_patched++;
+      frame(1285 + f, true);
+    }
+    const uint64_t fl3 = tx::g_fills.load(), wf3 = tx::g_worldFills.load(), wl3 = tx::g_worldLeft.load(),
+                   lc3 = tx::g_leftCopies.load(), nt3 = tx::g_worldNoTarget.load();
+    int total = 0;
+    const int filled = filledRight(&total);
+    transEndBad = nullptr;
+    // Back in the cockpit: the first frame is filled at TransparentPass end, once; then at TransparentCockpitPass.
+    noTcock = false;
+    atTcock = litBind;
+    tvc::g_patched++;
+    frame(1288, true);
+    const uint64_t fl4 = tx::g_fills.load(), wf4 = tx::g_worldFills.load();
+    tvc::g_patched++;
+    frame(1289, true);
+    const uint64_t fl5 = tx::g_fills.load(), wf5 = tx::g_worldFills.load();
+    atTcock = nullptr;
+    atTrans = nullptr;
+    tvc::g_engaged = false;
+    for (int k = 0; k <= tx::kTvTail; ++k) frame(1290 + k, true);
+    tx::ReleaseAll();
+    fixdepth::TvReleaseFill();
+    tvc::g_cfgOn = cfg0;
+    tvc::g_engaged = eng0;
+    fartest::g_mask = oldMask;
+    fdexport::g_module = oldMod;
+    fdexport::SetExportPrefix("DcsVr_QuadViews");
+    for (int i = 0; i < 2; ++i) Rel(colRtv[i]), Rel(colTex[i]);
+    if (mvOrig) c->CopyResource(mvTex[1], mvOrig);
+    Rel(mvOrig);
+    const bool cockpitOk = fl1 == fl0 + 1 && wf1 == wf0 && wf0 == 0;
+    const bool firstExt = fl2 == fl1;
+    const bool extOk = fl3 == fl2 + 3 && wf3 == wf1 + 3 && wl3 == wl0 + 3 && lc3 == lc0 + 4 && nt3 == nt0;
+    const bool backOk = fl4 == fl3 + 1 && wf4 == wf3 + 1 && fl5 == fl4 + 1 && wf5 == wf4;
+    const bool imageOk = total > 0 && filled * 2 > total;
+    char what[700];
+    sprintf_s(what, "three views, external view (F2: no TransparentCockpitPass): cockpit frames fill at the cockpit pass "
+                    "(fills +%llu, at TransparentPass end %llu); first external frame left to the layer (+%llu); then "
+                    "filled at TransparentPass end every frame (fills +%llu, there +%llu, left copies there +%llu, no "
+                    "target %llu), right colour left of the strip = the left's at %d of %d texels, DCS's state as it was "
+                    "around the pass end (%d differences); back in the cockpit one fill per frame (+%llu, +%llu)",
+              (unsigned long long)(fl1 - fl0), (unsigned long long)wf1, (unsigned long long)(fl2 - fl1),
+              (unsigned long long)(fl3 - fl2), (unsigned long long)(wf3 - wf1), (unsigned long long)(wl3 - wl0),
+              (unsigned long long)(nt3 - nt0), filled, total, endBad, (unsigned long long)(fl4 - fl3),
+              (unsigned long long)(fl5 - fl4));
+    Check(cockpitOk && firstExt && extOk && backOk && imageOk && endBad == 0, what);
+    Check(fixdepth::tvexp::NoCockpitPass(10, ~0ull) && !fixdepth::tvexp::NoCockpitPass(10, 10) &&
+              !fixdepth::tvexp::NoCockpitPass(10, 9) && fixdepth::tvexp::NoCockpitPass(10, 8) &&
+              fixdepth::tvexp::NoCockpitPass(10, 500),
+          "three views, external view: the anchor rule (no cockpit pass last frame nor this one, never seen, or a "
+          "frame count from before a restart)");
   }
   // R70: reset reasons. A camera cut between two frames, then a steady frame; the motion reader stops (idle: nothing
   // copied, one Signal per frame still) and resumes (the first slot after it is a reset).

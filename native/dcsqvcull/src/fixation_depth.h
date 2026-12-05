@@ -1353,8 +1353,13 @@ void ReleaseAll();
 }
 // 0.7 three views, the fill inside the engine (TvOnBind, after tvexp): armed for the periphery views'
 // TransparentCockpitPass; the OM entries call it after DCS's first render-target bind in that pass.
+// Re-test 2026-12-03: an external view (F2, F10...) has no TransparentCockpitPass: there the bind of DCS's lit colour
+// with the view's depth is recorded in its TransparentPass (g_tvRecord) and the fill runs at that pass's end.
 bool g_tvArm = false, g_tvOwnArm = false;
 int g_tvView = -1;
+bool g_tvRecord = false, g_tvWorldOpen = false;
+int g_tvWorldView = -1;
+ID3D11RenderTargetView* g_tvRtv = nullptr;  // reference: the recorded colour target (external view)
 void TvOnBind(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d);
 void TvReleaseFill();
 void ReleaseRun(Run& r) {
@@ -3445,6 +3450,7 @@ std::atomic<bool> g_loggedFirst{false};
 // disengage is DCS's complete view and stays as it is.
 uint64_t g_patchedSeen = 0, g_culledFrame = ~0ull;
 std::atomic<uint64_t> g_notCulled{0};
+std::atomic<uint64_t> g_culledFrames{0};  // re-test 2026-12-03: right views collected with the strip volume (flagged)
 // A copy texture (re)made in this frame: nothing of this frame is pushed (Quad Views first sees a texture one frame
 // after it was made and filled), counted.
 uint64_t g_madeFrame = ~0ull;
@@ -3575,6 +3581,7 @@ void Capture(const Run& r, int idx, bool afterWater) {
     if (pc != g_patchedSeen) {
       d.flags |= DCSVR_DEPTH_THREE_VIEWS;
       g_culledFrame = s.frame;
+      g_culledFrames++;
     } else {
       g_notCulled++;
     }
@@ -3665,7 +3672,29 @@ DcsVrDepthView g_leftDesc{};
 ID3D11Texture2D* g_leftDepth = nullptr;  // this frame's pre copy of the left view (g_tex, no reference)
 D3D11_VIEWPORT g_leftVp{};
 std::atomic<uint64_t> g_fills{0}, g_fillSkips{0}, g_leftCopies{0}, g_noLeft{0}, g_badTarget{0}, g_noMv{0};
+// Re-test 2026-12-03: fills that wrote the right view's motion target too (the left view's MVs were copied), and the
+// motion companion's re-sample of view 1 after them (cockpit_mask.h TvResampleRight; only while the FG layer reads it).
+std::atomic<uint64_t> g_fillsWithMv{0}, g_mvResamples{0};
+// Re-test 2026-12-03, the external view: the frame each periphery view last had a TransparentCockpitPass; a view
+// without one in the previous frame takes the TransparentPass-end anchor. Counted: left copies and right fills made
+// there, and TransparentPass ends that found no colour target of the view.
+uint64_t g_cpFrame[2] = {~0ull, ~0ull};
+std::atomic<uint64_t> g_worldLeft{0}, g_worldFills{0}, g_worldNoTarget{0};
+std::atomic<bool> g_worldLogged{false}, g_worldMissLogged{false};
+// Diagnostics for an external view whose TransparentPass gave no target: the binds seen there and the first one's
+// colour format and depth (0 none, 1 the view's, 2 another).
+uint64_t g_worldBinds = 0;
+DXGI_FORMAT g_worldFirstFmt = DXGI_FORMAT_UNKNOWN;
+int g_worldFirstDepth = 0;
+std::string g_seq;          // the right periphery's pass names of this frame (render thread; logged once per kind)
+uint32_t g_seqLogged = 0;   // bit 0 cockpit view, bit 1 external view
 std::atomic<int> g_fillLog{3};
+// The view had no TransparentCockpitPass in the previous frame (nor yet in this one): DCS draws no cockpit (F2, F10,
+// an external camera). A cockpit pass that came last frame keeps the cockpit anchor (the first external frame after
+// F1 is left to the layer; the first F1 frame after an external one is filled at TransparentPass end, once).
+inline bool NoCockpitPass(uint64_t frame, uint64_t lastCockpitFrame) {
+  return lastCockpitFrame == ~0ull || lastCockpitFrame > frame || frame - lastCockpitFrame > 1;
+}
 bool FloatColour(DXGI_FORMAT f) {
   return f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R11G11B10_FLOAT || f == DXGI_FORMAT_R32G32B32A32_FLOAT;
 }
@@ -3706,16 +3735,55 @@ bool CopyBox(ID3D11DeviceContext* c, ID3D11RenderTargetView* v, const D3D11_VIEW
 }
 }  // namespace tvexp
 
+// The external view's colour target (TransparentPass): a float render target bound with the depth of view v's run.
+bool TvWorldTarget(int v, ID3D11RenderTargetView* rt, ID3D11DepthStencilView* d) {
+  using namespace tvexp;
+  if (!rt || !d || (v != 0 && v != 1) || !g_hasDesc[v] || !g_postRun[v].tex) return false;
+  D3D11_RENDER_TARGET_VIEW_DESC rd{};
+  rt->GetDesc(&rd);
+  if (!FloatColour(rd.Format)) return false;
+  ID3D11Resource* dr = nullptr;
+  d->GetResource(&dr);
+  if (dr) dr->Release();  // identity only
+  return dr == g_postRun[v].tex;
+}
+
+void TvAnchor(ID3D11DeviceContext* c, int v, ID3D11RenderTargetView* rt, bool world);
 // DCS's first render-target bind in a periphery view's TransparentCockpitPass (render thread, OM entry, after DCS's own
 // call): the left view's lit colour and motion are copied; in the right view the fill runs before DCS's first draw.
-void TvOnBind(ID3D11DeviceContext* c, UINT, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView*) {
-  using namespace tvexp;
+// In an external view's TransparentPass (g_tvRecord): the first bind of a float colour target with the view's depth is
+// kept for the fill at the pass end.
+void TvOnBind(ID3D11DeviceContext* c, UINT, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d) {
+  if (g_tvRecord) {
+    if (tvexp::g_worldBinds++ == 0 || tvexp::g_worldFirstFmt == DXGI_FORMAT_UNKNOWN) {  // diagnostics: the pass's first bind
+      D3D11_RENDER_TARGET_VIEW_DESC fd{};
+      r[0]->GetDesc(&fd);
+      tvexp::g_worldFirstFmt = fd.Format;
+      ID3D11Resource* dr = nullptr;
+      if (d) d->GetResource(&dr);
+      if (dr) dr->Release();
+      tvexp::g_worldFirstDepth = !d ? 0 : (g_tvView >= 0 && g_tvView < 2 && dr == tvexp::g_postRun[g_tvView].tex) ? 1 : 2;
+    }
+    if (!g_tvRtv && TvWorldTarget(g_tvView, r[0], d)) {
+      g_tvRtv = r[0];
+      g_tvRtv->AddRef();
+      g_tvArm = false;  // the first one
+    }
+    return;
+  }
   g_tvArm = false;  // once per pass
+  TvAnchor(c, g_tvView, r[0], false);
+}
+
+// The left copy (v 0) or the right fill (v 1) at the view's anchor: DCS's lit colour target rt bound (cockpit anchor)
+// or recorded in the view's TransparentPass (world: the pass end of an external view).
+void TvAnchor(ID3D11DeviceContext* c, int v, ID3D11RenderTargetView* rt, bool world) {
+  using namespace tvexp;
   State& s = g_s;
-  const int v = g_tvView;
-  if ((v != 0 && v != 1) || !g_hasDesc[v]) return;
+  if ((v != 0 && v != 1) || !g_hasDesc[v] || !rt) return;
+  if (v == 1 && (g_desc[1].flags & DCSVR_DEPTH_FILLED_IN_ENGINE)) return;  // filled at TransparentPass end already
   D3D11_RENDER_TARGET_VIEW_DESC rd{};
-  r[0]->GetDesc(&rd);
+  rt->GetDesc(&rd);
   if (!FloatColour(rd.Format)) {
     g_badTarget++;
     return;
@@ -3724,7 +3792,7 @@ void TvOnBind(ID3D11DeviceContext* c, UINT, ID3D11RenderTargetView* const* r, ID
   ID3D11RenderTargetView* mv = g_runMv;
   if (v == 0) {
     DXGI_FORMAT cf{}, mf{};
-    if (!CopyBox(c, r[0], run.vp, &g_lcol, &cf)) {
+    if (!CopyBox(c, rt, run.vp, &g_lcol, &cf)) {
       g_badTarget++;
       return;
     }
@@ -3737,6 +3805,7 @@ void TvOnBind(ID3D11DeviceContext* c, UINT, ID3D11RenderTargetView* const* r, ID
     g_leftVp = run.vp;
     g_leftFrame = s.frame;
     g_leftCopies++;
+    if (world) g_worldLeft++;
     return;
   }
   if (g_culledFrame != s.frame) return;  // DCS's complete right view (counted at the capture)
@@ -3759,7 +3828,7 @@ void TvOnBind(ID3D11DeviceContext* c, UINT, ID3D11RenderTargetView* const* r, ID
   in.depthFmt = static_cast<DXGI_FORMAT>(g_leftDesc.format);
   in.vpL = D3D11_VIEWPORT{g_leftDesc.viewport[0], g_leftDesc.viewport[1], g_leftDesc.viewport[2], g_leftDesc.viewport[3], 0, 1};
   in.vpR = run.vp;
-  in.rCol = r[0];
+  in.rCol = rt;
   in.rMv = mv;  // the run's motion target (bound by the fill itself next to DCS's colour)
   ID3D11Texture2D* rd2 = nullptr;
   if (run.tex) run.tex->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&rd2));
@@ -3780,6 +3849,16 @@ void TvOnBind(ID3D11DeviceContext* c, UINT, ID3D11RenderTargetView* const* r, ID
     return;
   }
   g_desc[1].flags |= DCSVR_DEPTH_FILLED_IN_ENGINE;
+  // Re-test 2026-12-03: the right view's MVs are complete now (the fill wrote the left view's MVs at each filled
+  // pixel's source): the motion companion samples view 1 again, so frame generation gets valid MVs for that eye.
+  if (in.rMv && in.leftMv) {
+    g_fillsWithMv++;
+    if (!(tvc::g_isolate.load(std::memory_order_relaxed) & 32u) && cmask::TvResampleRight(c, g_omOrig)) g_mvResamples++;
+  }
+  if (world && g_worldFills++ == 0 && !g_worldLogged.exchange(true))
+    Log("three views: external view (no TransparentCockpitPass): the engine fill runs at the end of TransparentPass "
+        "(colour format %u, viewport %.0fx%.0f)",
+        (unsigned)rd.Format, run.vp.Width, run.vp.Height);
   if (g_fills++ == 0)
     Log("three views: first engine fill: colour format %u (left %u), motion %s (left %u), viewport %.0f,%.0f %.0fx%.0f, depth "
         "format %u, strip from NDC x %.3f",
@@ -3792,6 +3871,9 @@ void TvReleaseFill() {
     if (*t) (*t)->Release(), *t = nullptr;
   tvexp::g_leftFrame = ~0ull;
   tvexp::g_leftDepth = nullptr;
+  tvexp::g_cpFrame[0] = tvexp::g_cpFrame[1] = ~0ull;
+  if (g_tvRtv) g_tvRtv->Release(), g_tvRtv = nullptr;
+  g_tvRecord = g_tvWorldOpen = false;
 }
 
 void CloseRun() {
@@ -6998,9 +7080,68 @@ void OnBoundaryInner(void* pass, bool begin) {
     else if (begin && (k == plod::kGBuffer || k == plod::kLights || k == plod::kHmd) && (tvexp::g_hasDesc[0] || tvexp::g_hasDesc[1]))
       tvexp::PostAll();
     // The fill inside the engine: the OM entries armed for the periphery views' TransparentCockpitPass (TvOnBind).
-    if (k == plod::kOther &&
-        (g_tvArm || g_tvOwnArm || (begin && tvexp::Flag() && !(tvc::g_isolate.load(std::memory_order_relaxed) & 2u))) &&
-        PassIs(pass, "TransparentCockpitPass")) {
+    // Re-test 2026-12-03: a view that had no TransparentCockpitPass in the previous frame (an external view: F2 draws
+    // no cockpit) takes its TransparentPass instead: the colour bind recorded there, the fill at that pass's end.
+    char tpn[48];
+    tpn[0] = 0;
+    const bool tv01 = s.hmdOrd == 0 || s.hmdOrd == 1;
+    if (k == plod::kOther && (tv01 || g_tvArm || g_tvOwnArm || g_tvWorldOpen)) PassName(pass, tpn, sizeof(tpn));
+    const bool tvCockpitPass = strcmp(tpn, "TransparentCockpitPass") == 0;
+    const bool tvFillOk = tvexp::Flag() && !(tvc::g_isolate.load(std::memory_order_relaxed) & 2u);
+    if (tvCockpitPass && begin && tv01) tvexp::g_cpFrame[s.hmdOrd] = s.frame;
+    // Once per kind of view (cockpit / external) while engaged: the right periphery's passes between its G-buffer and
+    // its CopyToHMDPass, logged (where the fill's anchor sits in DCS's pass order).
+    if (s.hmdOrd == 1 && tvexp::Flag() && tvexp::g_seqLogged != 3u) {
+      if (begin && k == plod::kOther && tpn[0] && tvexp::g_seq.size() < 900) tvexp::g_seq += ' ', tvexp::g_seq += tpn;
+      if (begin && k == plod::kHmd) {
+        const bool ext = tvexp::NoCockpitPass(s.frame, tvexp::g_cpFrame[1]);
+        const uint32_t bit = ext ? 2u : 1u;
+        if (!(tvexp::g_seqLogged & bit) && !tvexp::g_seq.empty()) {
+          tvexp::g_seqLogged |= bit;
+          Log("three views: right periphery passes (%s view):%s", ext ? "external" : "cockpit", tvexp::g_seq.c_str());
+        }
+        tvexp::g_seq.clear();
+      }
+    }
+    if (strcmp(tpn, "TransparentPass") == 0) {
+      if (begin && !g_tvWorldOpen && !g_tvArm && !g_tvOwnArm && tvFillOk && tv01 && s.lastHmdCount == 4 &&
+          tvexp::g_hasDesc[s.hmdOrd] && tvexp::NoCockpitPass(s.frame, tvexp::g_cpFrame[s.hmdOrd])) {
+        g_tvWorldOpen = true;
+        g_tvWorldView = s.hmdOrd;
+        if (!g_armTable) g_tvOwnArm = ArmOm(true);
+        if (g_armTable && !g_usOnlyArm) g_tvArm = true, g_tvRecord = true, g_tvView = s.hmdOrd;
+      } else if (!begin && g_tvWorldOpen) {
+        g_tvWorldOpen = false;
+        g_tvArm = false;
+        g_tvRecord = false;
+        if (g_tvOwnArm) {
+          g_tvOwnArm = false;
+          if (!g_overlayArm && !g_trOpen && !g_cmOvlArm) DisarmOm();
+        }
+        ID3D11RenderTargetView* rt = g_tvRtv;
+        g_tvRtv = nullptr;
+        if (!rt && s.ctx) {  // no bind seen (no arm of ours there): what DCS left bound at the pass end, if it is the view's
+          ID3D11DepthStencilView* d = nullptr;
+          s.ctx->OMGetRenderTargets(1, &rt, &d);
+          if (!TvWorldTarget(g_tvWorldView, rt, d) && rt) rt->Release(), rt = nullptr;
+          if (d) d->Release();
+        }
+        if (rt) {
+          TvAnchor(s.ctx, g_tvWorldView, rt, true);
+          rt->Release();
+        } else {
+          tvexp::g_worldNoTarget++;
+          if (!tvexp::g_worldMissLogged.exchange(true))
+            Log("three views: external view: no colour target with the view's depth in TransparentPass (view %d; binds "
+                "seen %llu, first: format %u, depth %s); the layer fills this view",
+                g_tvWorldView, (unsigned long long)tvexp::g_worldBinds, (unsigned)tvexp::g_worldFirstFmt,
+                tvexp::g_worldFirstDepth == 0 ? "none" : tvexp::g_worldFirstDepth == 1 ? "the view's" : "another");
+        }
+        tvexp::g_worldBinds = 0;
+        tvexp::g_worldFirstFmt = DXGI_FORMAT_UNKNOWN;
+      }
+    }
+    if (k == plod::kOther && (g_tvArm || g_tvOwnArm || (begin && tvFillOk)) && tvCockpitPass && !g_tvWorldOpen) {
       if (begin && (s.hmdOrd == 0 || s.hmdOrd == 1) && s.lastHmdCount == 4 && tvexp::g_hasDesc[s.hmdOrd]) {
         if (!g_armTable) g_tvOwnArm = ArmOm(true);
         if (g_armTable && !g_usOnlyArm) g_tvArm = true, g_tvView = s.hmdOrd;
@@ -7114,8 +7255,10 @@ void OnBoundaryInner(void* pass, bool begin) {
         if ((g_cpArmOwn || g_cpLearnArmOwn) && !g_overlayArm && !g_trOpen && !g_hdrArmOwn) DisarmOm();
         g_cpArmOwn = g_cpLearnArmOwn = false;
       }
-      if (g_tvArm || g_tvOwnArm) {  // 0.7 three views: a TransparentCockpitPass whose end did not come
+      if (g_tvArm || g_tvOwnArm || g_tvWorldOpen) {  // 0.7 three views: a TransparentCockpitPass / TransparentPass whose end did not come
         g_tvArm = false;
+        g_tvRecord = g_tvWorldOpen = false;
+        if (g_tvRtv) g_tvRtv->Release(), g_tvRtv = nullptr;
         if (g_tvOwnArm) {
           g_tvOwnArm = false;
           if (!g_overlayArm && !g_trOpen && !g_cmOvlArm && !g_hdrArmOwn) DisarmOm();

@@ -79,6 +79,20 @@ void Run() {
           "engaged, no pass callback");
   }
   {
+    tviews::tvmon::g_notBuiltLogged = false;
+    StartReportCapture();
+    tviews::SetExtras(1, true);
+    tviews::tvmon::Configure(0, 0);  // key at 0: nothing said
+    tviews::tvmon::Configure(2, 101);
+    tviews::tvmon::Configure(2, 102);
+    std::atomic<uint64_t> fc{0};
+    tviews::tvmon::Tick(fc, 3e9);
+    const std::string log = StopReportCapture();
+    Check(Count(log, "three views mon: not in this build") == 1 && !tvc::g_engaged.load() && !gpt::g_sessDev,
+          "shelved: [Views] ThreeViewsMonitorSec=2 / ThreeViewsForce=1 in a build without them: one \"not in this "
+          "build\" line, never engaged, no pass timing session");
+  }
+  {
     plod::g_notBuiltLogged = false;
     const auto boundary0 = ptiming::g_viewBoundary.load();
     StartReportCapture();

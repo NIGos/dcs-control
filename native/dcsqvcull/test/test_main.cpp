@@ -288,6 +288,7 @@ void Build(Scene& s, int count, const int64_t* handles, int props8, int transp, 
 #include "scene_cut_test.h"
 #include "far_depth_test.h"  // Far depth engine export to Quad Views (layout, fake layer, WARP copy and push)
 #include "three_views_test.h"  // 0.7 three views: the fill inside the engine on WARP (colour, depth, motion, state restore)
+#include "log_archive_test.h"  // [Log] ArchiveSessions: the previous session's log kept per start (re-test 2026-12-03)
 #include "r84_test.h"  // R84 (R1b): live-object / handle / VRAM probe of the depth-export reinstall (used by the next)
 #include "cockpit_mask_test.h"  // R65: cockpit mask export (contract, layout, WARP max filter, xrEndFrame commit, reader fence)
 #include "cockpit_ipd_test.h"  // R31 option 3: cockpit at the true eye distance (patch, matcher, WARP pipeline, split)
@@ -2099,6 +2100,7 @@ int main() {
   fartest::Run();
   // 0.7 three views: the fill inside the engine (WARP).
   tvtest::Run();
+  logarchtest::Run();  // [Log] ArchiveSessions
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).
   mask65test::Run();
   // Cockpit at the true eye distance (R31 option 3: patch math, matcher, upload filter, WARP pipeline, stencil split, off path).

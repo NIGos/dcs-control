@@ -243,22 +243,25 @@ std::atomic<ULONGLONG> g_lastMotionMs{0};
 // Revision 4: focus views copied, depth-plane views written, slots with focus_partial, larger sets that failed.
 std::atomic<uint64_t> g_mFocusViews{0}, g_mPlaneViews{0}, g_mFocusPartial{0}, g_mExtFails{0};
 // 0.7 three views x frame generation: while the right periphery is drawn as strip + cockpit (tvc::g_engaged), DCS's
-// MVs of that view outside the strip are the culled view's (the engine fill writes its MVs later, at the view's
-// TransparentCockpitPass, after this sample point). The commit then publishes view 1 WITHOUT view_flags::valid (and
-// the slot partial, the contract's existing per-view rule): a reader uses flow for that eye. The mask and the cockpit
-// depth stay as they are (the cockpit is still drawn). The flag holds kTvMvTail commits after a disengage (a frame
-// culled before the worker's change may commit after it). g_mTvViews counts the views left out.
+// MVs of that view outside the strip are the culled view's at this sample point (the engine fill writes its MVs later,
+// at the view's TransparentCockpitPass). Re-test 2026-12-03: when the engine fill ran with motion (the left view's MVs
+// at each filled pixel's source), TvResampleRight (below) samples view 1 again right after the fill, before DCS's first
+// draw of that pass: its MVs, its depth (the fill's reprojected depth) and its mask come from the complete view, and
+// the frame keeps view 1 valid (Frame::tvResampled). A frame culled WITHOUT that re-sample (fill not run, no left MVs,
+// [Views] ThreeViewsIsolate 32) still publishes view 1 WITHOUT view_flags::valid (slot partial: a reader uses flow for
+// that eye). The rule holds kTvMvTail commits after a disengage (a frame culled before the worker's change may commit
+// after it). g_mTvViews counts the views left out, g_mTvResampled the views re-sampled.
 constexpr int kTvMvTail = 3;
 int g_tvMvHold = 0;  // render thread (the commit)
-std::atomic<uint64_t> g_mTvViews{0};
-inline bool TvRightMvUnproven(bool engaged) {
+std::atomic<uint64_t> g_mTvViews{0}, g_mTvResampled{0}, g_mTvResampleSkips{0};
+inline bool TvRightMvUnproven(bool engaged, bool resampled = false) {
   if (engaged) {
     g_tvMvHold = kTvMvTail;
-    return true;
+    return !resampled;
   }
   if (g_tvMvHold <= 0) return false;
   --g_tvMvHold;
-  return true;
+  return !resampled;
 }
 // R70: the live checks (R70 �10): T1 (still frames, DLSS jitter 0.3-0.95 px between frames): DCS's MVs are 0 +- 0.001
 // px, i.e. JITTER-FREE (includes_jitter is never set; jitter_free is); T2 (synthetic yaw turns): every terrain / sky /
@@ -1951,6 +1954,7 @@ struct Frame {
   ProjNote proj[4] = {};         // R69
   double cpuUs = 0;
   uint32_t ovlDone = 0, ovlPre = 0, ovlMask = 0;  // R74b: overlay pass seen / pre signature taken / 128 applied, per view
+  bool tvResampled = false;  // three views: view 1 sampled again after the engine fill (TvResampleRight)
 };
 
 // R69: DCS's submitted frame as the xrEndFrame hook read it (XrFrameEndInfo and its first projection layer).
@@ -1989,6 +1993,19 @@ int g_tsNext = 0;
 Run g_pend[4];
 bool g_hasPend[4] = {};
 ID3D11RenderTargetView* g_pendMv[4] = {};  // R70: the pending run's MV target (reference)
+// Three views (re-test 2026-12-03): view 1's run as captured this frame, kept (with its references) while three views
+// is engaged or in its tail, so TvResampleRight can sample it again after the engine fill. Render thread.
+Run g_tvRun;
+bool g_hasTvRun = false;
+ID3D11RenderTargetView* g_tvRunMv = nullptr;
+uint64_t g_tvRunFrame = ~0ull;
+int g_tvRunPoint = 0;
+void DropTvRun() {
+  if (g_hasTvRun) ReleaseRun(g_tvRun);
+  g_hasTvRun = false;
+  RelP(g_tvRunMv);
+  g_tvRunFrame = ~0ull;
+}
 
 // The configured views the previous frame had (two HMD views: the periphery pair only).
 // Revision 4: once CockpitMotionFocus was on, the focus views too (their runs give the focus MVs; 15. at the top).
@@ -2012,6 +2029,7 @@ void DropPending() {
     }
     RelP(g_pendMv[i]);  // R70
   }
+  DropTvRun();  // three views
 }
 
 // CloseRun: HMD view idx's G-buffer run (hmdCount HMD views in the previous frame).
@@ -2425,9 +2443,61 @@ void Flush(int point) {
     if (g_hasPend[i]) {
       g_hasPend[i] = false;
       Capture(g_pend[i], i, point, g_pendMv[i]);
+      // Three views: view 1's run kept for the re-sample after the engine fill (only when its MVs were copied).
+      if (i == 1 && (tvc::g_engaged.load(std::memory_order_relaxed) || g_tvMvHold > 0) && g_f.begun && !g_f.skipped &&
+          (g_f.motionMask & 2u) && g_pendMv[i]) {
+        DropTvRun();
+        g_tvRun = g_pend[i];
+        if (g_tvRun.dsv) g_tvRun.dsv->AddRef();
+        if (g_tvRun.cb) g_tvRun.cb->AddRef();
+        g_hasTvRun = true;
+        g_tvRunMv = g_pendMv[i];
+        g_tvRunMv->AddRef();
+        g_tvRunFrame = g_f.engineFrame;
+        g_tvRunPoint = point;
+      }
       ReleaseRun(g_pend[i]);
       RelP(g_pendMv[i]);  // R70
     }
+}
+
+// Three views (re-test 2026-12-03): view 1 sampled again right after the engine fill ran with motion (fixation_depth.h
+// TvOnBind: in the right periphery's TransparentCockpitPass, after DCS's first render-target bind, before its first
+// draw). DCS's targets are bound to the output merger there: its depth-stencil and MV target cannot be read while bound
+// (the runtime would refuse the shader-resource views), so the bind is taken off (DCS's own entry, omSet) and put back
+// exactly after the capture. The capture overwrites this frame's view-1 records (mask, depth, motion) with the complete
+// view's: stencil unchanged by the fill (its stencil writes are off), depth = the fill's reprojected depth, MVs = the
+// left view's at each filled pixel's source. True: the motion copy ran (the commit keeps view 1 valid).
+using TvOmSetFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
+bool TvResampleRight(ID3D11DeviceContext* c, TvOmSetFn omSet) {
+  if (!c || !g_hasTvRun || !g_f.begun || g_f.skipped || g_tvRunFrame != g_f.engineFrame || g_f.engineFrame != g_s.frame ||
+      !(g_f.motionMask & 2u)) {
+    g_mTvResampleSkips++;
+    return false;
+  }
+  ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+  ID3D11DepthStencilView* dsv = nullptr;
+  c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv);
+  if (omSet)
+    omSet(c, 0, nullptr, nullptr);
+  else
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+  const uint64_t m0 = g_mViews.load(std::memory_order_relaxed);
+  Capture(g_tvRun, 1, g_tvRunPoint, g_tvRunMv);
+  const bool ok = g_mViews.load(std::memory_order_relaxed) != m0;
+  if (omSet)
+    omSet(c, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, dsv);
+  else
+    c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, dsv);
+  for (auto* v : rtv) RelP(v);
+  RelP(dsv);
+  if (ok) {
+    g_f.tvResampled = true;
+    g_mTvResampled++;
+  } else {
+    g_mTvResampleSkips++;
+  }
+  return ok;
 }
 
 const char* HoldBlocker();  // (below)
@@ -3905,7 +3975,7 @@ bool CommitMotion(const Frame& f, uint64_t seq, int64_t displayTime, bool paired
   }
   // 0.7 three views: the right periphery's MVs are unproven while it is culled (see TvRightMvUnproven).
   uint32_t mvMask = f.motionMask;
-  if (TvRightMvUnproven(tvc::g_engaged.load(std::memory_order_relaxed)) && (mvMask & 2u)) {
+  if (TvRightMvUnproven(tvc::g_engaged.load(std::memory_order_relaxed), f.tvResampled) && (mvMask & 2u)) {
     mvMask &= ~2u;
     ms.view[1].flags &= ~cmv::view_flags::valid;
     g_mTvViews++;
@@ -4035,6 +4105,7 @@ void Commit(int64_t displayTime, bool paired, const XrFrameInfo* xr = nullptr) {
   QueryPerformanceCounter(&t0);
   const Frame f = g_f;
   g_f = Frame{};
+  DropTvRun();  // three views: view 1's kept run serves its own frame only (no reference of DCS's held past it)
   double sigUs = 0;
   bool symCommitted = false;  // R95
   ID3D11DeviceContext* c = g_s.ctx;
@@ -5003,10 +5074,10 @@ void LogStats() {
       sprintf_s(age, "%.0f ms ago", (q.QuadPart - static_cast<int64_t>(hb)) * 1000.0 / static_cast<double>(g_qpcFreq));
     Log("cockpit mask: motion companion %llu commits, %llu views copied, %llu partial; reset %llu (first / after idle "
         "%llu, generation %llu, sequence %llu, camera cut %llu, jitter unknown %llu; origin rebases not counted as cuts %llu); no MV target %llu, no SRV %llu, "
-        "size %llu, ambiguous binds %llu; three views: right view left out %llu; motion reader %s (heartbeat %s; %llu -> idle, %llu -> active)",
+        "size %llu, ambiguous binds %llu; three views: right view left out %llu, re-sampled after the engine fill %llu (not %llu); motion reader %s (heartbeat %s; %llu -> idle, %llu -> active)",
         u(g_mCommits), u(g_mViews), u(g_mPartial), u(g_mResets), u(g_mResetPrev), u(g_mResetGen), u(g_mResetSeq),
         u(g_mResetCut), u(g_mResetJit), u(g_mRebaseNoCut.load()), u(g_mNoMv), u(g_mNoSrv), u(g_mBadFmt), u(fixdepth::g_mvAmbiguous), u(g_mTvViews),
-        g_mIdleA.load() ? "idle" : "active", age, u(g_mToIdle), u(g_mToActive));
+        u(g_mTvResampled), u(g_mTvResampleSkips), g_mIdleA.load() ? "idle" : "active", age, u(g_mToIdle), u(g_mToActive));
     if (g_motionFocus.load() || g_motionPlane.load() || g_mFocusViews.load() || g_mPlaneViews.load())
       Log("cockpit mask: motion revision 4: focus views copied %llu (focus_partial slots %llu), depth-plane views %llu, "
           "larger set failed %llu%s",
