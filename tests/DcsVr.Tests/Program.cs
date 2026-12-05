@@ -296,12 +296,13 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
 {
     // Every profile setting new since 0.7.0 (3D audio, the Fine-tune options, emulated lists made automatic, the
     // horizontal focus offset #58, the engine switches of the 2026-12-03 levers, the #64 helmet layer's A/B switch,
-    // REVIEW_R3 #9). 0.7.0 refuses keys it does not know: simulated by these options' strict reader with exactly these members taken out.
+    // REVIEW_R3 #9, when the canopy and trail fix runs, REVIEW_R4 #4). 0.7.0 refuses keys it does not know: simulated by
+    // these options' strict reader with exactly these members taken out.
     string[] newSince070 = ["binauralAudio", "binauralHrtf", "headCircumferenceCm", "binauralLateHeadTracking", "binauralNearField", "binauralMaxObjects",
         "binauralLevelTrimDb", "binauralCpuBudgetPercent", "binauralExcludeContexts", "binauralLogVoices", "audioToggleKey",
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
         "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff",
-        "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
+        "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight"];
     var strict070 = new System.Text.Json.JsonSerializerOptions
     {
         PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -324,14 +325,35 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
     var changed = new VrProfile { BinauralAudio = true, BinauralHrtf = "My ears", HeadCircumferenceCm = 60, BinauralLateHeadTracking = false, BinauralNearField = false,
         BinauralMaxObjects = 16, BinauralLevelTrimDb = -3, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3", BinauralLogVoices = true, AudioToggleKey = "Off", EngineRecordersEmulatedLists = false,
         DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false,
-        QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false, FrameGenHelmetSymbologyOff = true };
+        QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false, FrameGenHelmetSymbologyOff = true,
+        DlssEdgeRepairLight = DlssRepairLight.Always };
     var written = JsonData.Serialize(changed);
     var writtenKeys = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject().Select(k => k.Key).ToHashSet();
-    Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(6).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
+    Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(7).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
         && writtenKeys.Contains("frameGenHelmetSymbologyOff"), "changed: written");
     Require(JsonData.Serialize(JsonData.Deserialize<VrProfile>(written)) == written, "changed: round-trips");
     Require(JsonData.Serialize(new VrProfile { HeadCircumferenceCm = Binaural.HeadCircumferenceDefault, BinauralNearField = true, BinauralHrtf = "DEFAULT" }) == JsonData.Serialize(new VrProfile()), "57 cm, on by default and any case of default: unchanged, not written");
     Require(throws(() => System.Text.Json.JsonSerializer.Deserialize<VrProfile>(written, strict070)), "a profile that changed one does not open in 0.7.0 (the reader is strict)");
+    // dlssEdgeRepairLight (REVIEW_R4 #4): written only when changed (Always), also beside a written DLSS block; LowLight
+    // never, so the default profile opens in 0.7.0-0.7.4 and one with the DLSS block written (0.7.4's keys) in 0.7.4.
+    var strict074 = new System.Text.Json.JsonSerializerOptions(strict070)
+    {
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver { Modifiers = { info =>
+        {
+            if (info.Type != typeof(VrProfile)) return;
+            foreach (var gone in info.Properties.Where(p => p.Name == "dlssEdgeRepairLight").ToArray()) info.Properties.Remove(gone);
+        } } }
+    };
+    var dlssBlock = new VrProfile { DlssImprovements = true, DlssEdgeRepairGlass = false };
+    var blockKeys = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(dlssBlock))!.AsObject().Select(k => k.Key).ToArray();
+    Require(blockKeys.Contains("dlssImprovements") && blockKeys.Contains("dlssEdgeRepair") && !blockKeys.Contains("dlssEdgeRepairLight")
+        && System.Text.Json.JsonSerializer.Deserialize<VrProfile>(JsonData.Serialize(dlssBlock), strict074) is not null,
+        "Low light only (the default) beside the written DLSS block: not written, 0.7.4's strict reader opens it");
+    var always = JsonData.Serialize(new VrProfile { DlssEdgeRepairLight = DlssRepairLight.Always });
+    Require(always.Contains("\"dlssEdgeRepairLight\": \"Always\"") && JsonData.Deserialize<VrProfile>(always)!.DlssEdgeRepairLight == DlssRepairLight.Always
+        && throws(() => System.Text.Json.JsonSerializer.Deserialize<VrProfile>(always, strict070))
+        && throws(() => System.Text.Json.JsonSerializer.Deserialize<VrProfile>(always, strict074)),
+        "Always: written as the string, read back, refused by 0.7.0-0.7.4's strict reader:\n" + always);
     static bool throws(Action a) { try { a(); return false; } catch (System.Text.Json.JsonException) { return true; } }
 });
 Test("Explicit manifest keeps extension metadata", () =>
@@ -3757,6 +3779,14 @@ Test("DLSS improvements: one switch, off by default; every part but auto exposur
     Require(none.UsesDlssImprovements && !none.UsesAnyDlssImprovement && Sections(Module(none)) == 0, "switch on, every part off: nothing written");
     foreach (var name in new[] { "dlssImprovements", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssAutoExposure" })
         Require(LiveSettings.Find(name) is not null, name + " is live");
+    // EdgeRepairLowLight=1 (REVIEW_R4 #4): only with Low light only and the edge repair part running; Always writes nothing.
+    var lowLight = engine with { DlssImprovements = true };
+    Require(lowLight.DlssEdgeRepairLight == DlssRepairLight.LowLight && Module(lowLight).Contains("\nEdgeRepairLowLight=1")
+        && !Module(lowLight with { DlssEdgeRepairLight = DlssRepairLight.Always }).Contains("EdgeRepairLowLight")
+        && !Module(lowLight with { DlssEdgeRepair = false }).Contains("EdgeRepairLowLight")
+        && !Module(engine).Contains("EdgeRepairLowLight") && !Module(lowLight with { DlssImprovements = false }).Contains("EdgeRepairLowLight"),
+        "EdgeRepairLowLight=1 only with Low light only while the edge repair part runs");
+    Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, "DLSS.EdgeRepairLowLight", "1", null), "DLSS.EdgeRepairLowLight is a live key");
     foreach (var (key, value) in new[] { ("DLSS.EdgeRepair", "1"), ("DLSS.EdgeRepairLightMotion", "0"), ("DLSS.EdgeRepairParticles", "25"), ("DLSS.EdgeRepairGlass", "10") })
         Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, key, value, null), key + " is a live key");
 });

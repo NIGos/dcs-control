@@ -320,7 +320,10 @@ Pass: `0 failure(s)`.
     regardless. A SKIPPED scene is never taken as a pass: `scripts/build-binaural.ps1` then runs A12 alone again,
     one run at a time, each after waiting up to 60 s for the PC to go under 10 % CPU, up to `BINAURAL_RT_RETRIES`
     times (default 3). If every run still skips, it prints `A12 NOT VERIFIED` and keeps no test-cache pass, and
-    `scripts/build-release.ps1` stops a signed release (`-Sign`) and warns in any other build. The zero-allocation check never skips. A delay change glides over at least 64 frames (`kMinGlideFrames`), so very short
+    `scripts/build-release.ps1` stops a signed release (`-Sign`) and warns in any other build. A run without SKIPPED stamps
+    the hash of `native/binaural`; while the sources keep that hash, a later SKIPPED counts as verified and nothing re-runs
+    (a build with DCS open no longer waits minutes; `DCSC_FORCE_TESTS=1` measures again). `BINAURAL_RT_RETRIES=0` turns
+    the re-runs off. The zero-allocation check never skips. A delay change glides over at least 64 frames (`kMinGlideFrames`), so very short
     calls stay smooth; a floor of a whole sub-block (256) carried 1/8 of the 224-frame tail of every 480-frame call
     into the next one, sent 48 % more sub-blocks to the per-sample interpolator and cost 5 % at 64 moving sources
     (p50 0.289 against 0.274 ms, measured interleaved with the earlier renderer); with 64 frames the 7-frame-call

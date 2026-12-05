@@ -974,22 +974,32 @@ static_assert(sizeof(Params) == 112, "drep::Params layout");
 // replacement (one frame at render resolution) is the worse image: the pilot saw a slight trail behind an aircraft
 // taking off in daylight. The trail the repair exists for comes at dusk and at night. So with the gate the repair after
 // DLSS (age pass, tone pass, blend, light clamp) runs only while the scene is dark:
-//  - the level: the log-average luminance of DCS's colour over every view (the meter pass, one sample per 8x8 render
-//    tile; the views' means weighted by their samples, readings older than kMeterStaleSec dropped). Scene-referred,
-//    before DCS's exposure: day ~0.07-0.2, dusk ~0.002, night ~0.0004 (A1_EXPOSURE.md);
+//  - the level: the log-average luminance of DCS's colour (the meter pass, one sample per 8x8 render tile; the views'
+//    means weighted by their samples, readings older than kMeterStaleSec dropped). Scene-referred, before DCS's
+//    exposure: day ~0.07-0.2, dusk ~0.002, night ~0.0004 (A1_EXPOSURE.md). With quad views only the periphery views
+//    count (REVIEW_R4 #6): they cover the whole field of view around the head, while the focus views (about 3/4 of the
+//    samples) follow the gaze, so a level near the threshold would open and close the gate as the pilot looks from the
+//    cockpit to the sky. Without a periphery reading (one view, or the class unknown) every view counts;
 //  - open (repair) below EdgeRepairLowLightLevel / 100000 (default 0.01), closed above kOffRatio times that (0.02): the
 //    band between keeps the state, so a scene near the threshold does not flicker between the two;
 //  - a fade of kFadeSec between the states: the weight multiplies the repair's strength and divides the light clamp's
 //    ratio (a weaker clamp), so the change is never a step. The first reading of a mission sets the state at once;
 //  - weight 0 (closed): nothing of the repair runs and DLSS's output is left exactly as DLSS made it (the meter alone
 //    runs, a few microseconds); the ages start over when it opens again.
+//  - the meter blind (REVIEW_R4 #2): its readback is taken two evaluations later without waiting; a PC where it never
+//    lands in time (kBlindReads failed reads in a row, no success between) would keep the gate closed even at night.
+//    The gate then counts as open, as without the meter (fading in), until a read lands again.
 // The injection before DLSS (lights, vapour, glass) is not gated. EdgeRepairLowLight=0 (the module's default): the
-// repair always runs, as before; the meter runs to log the level.
+// repair always runs, as before; the meter runs to log the level. A live switch between the two modes fades over
+// kFadeSec too (REVIEW_R4 #9): Always is the gate held open.
 namespace gate {
 constexpr double kFadeSec = 2.0;
 constexpr double kOffRatio = 2.0;
 constexpr double kLevelUnit = 1e-5;  // EdgeRepairLowLightLevel's unit
 constexpr double kMeterStaleSec = 1.0;
+// Failed or empty meter reads in a row (every view counts, one success resets) before the gate counts the meter as
+// blind: ~1 s with quad views at 72 fps, ~4 s with one view at 60 fps.
+constexpr uint32_t kBlindReads = 240;
 // The weight's state: w -1 until the first reading (then 0 or 1 at once), open = the target of the fade.
 struct State {
   double w = -1.0;
@@ -1016,19 +1026,60 @@ inline bool MeterMean(uint32_t sum, uint32_t n, double* meanLog2) {
   return true;
 }
 // The views' readings into one scene level (2^ weighted mean log2), false when none is recent.
+// focus: a quad views focus view (dlssv::Class 2); its reading counts only without a periphery reading.
 struct Reading {
   double meanLog2 = 0.0;
   uint32_t n = 0;
   int64_t qpc = 0;
+  bool focus = false;
 };
-inline bool SceneLevel(const Reading* r, int count, int64_t now, int64_t freq, double* level) {
-  double s = 0.0, w = 0.0;
+// all (optional): the level over every view, focus included (for the log).
+inline bool SceneLevel(const Reading* r, int count, int64_t now, int64_t freq, double* level, double* all = nullptr) {
+  double sp = 0.0, wp = 0.0, sa = 0.0, wa = 0.0;
   for (int i = 0; i < count; ++i)
-    if (r[i].n && r[i].qpc && static_cast<double>(now - r[i].qpc) <= kMeterStaleSec * static_cast<double>(freq))
-      s += r[i].meanLog2 * r[i].n, w += r[i].n;
-  if (w <= 0.0) return false;
-  *level = std::exp2(s / w);
+    if (r[i].n && r[i].qpc && static_cast<double>(now - r[i].qpc) <= kMeterStaleSec * static_cast<double>(freq)) {
+      sa += r[i].meanLog2 * r[i].n, wa += r[i].n;
+      if (!r[i].focus) sp += r[i].meanLog2 * r[i].n, wp += r[i].n;
+    }
+  if (wa <= 0.0) return false;
+  *level = wp > 0.0 ? std::exp2(sp / wp) : std::exp2(sa / wa);
+  if (all) *all = std::exp2(sa / wa);
   return true;
+}
+// The gate's controller (render thread): the state, the last step's time, the meter's failed reads in a row.
+struct Ctl {
+  State s;
+  int64_t qpc = 0;
+  uint32_t miss = 0;
+  bool blind = false;
+};
+// One meter read: 1 a reading, 0 none due yet (no meter, its first two evaluations), -1 failed (still in flight, Map
+// failed, or no valid sample).
+inline void Read(Ctl& c, int r) {
+  if (r > 0) {
+    c.miss = 0, c.blind = false;
+  } else if (r < 0 && c.miss < kBlindReads) {
+    if (++c.miss >= kBlindReads) c.blind = true;
+  }
+}
+// The weight for one evaluation: -1 while nothing is known (Low light only: counted as closed by the caller; Always:
+// full, as without the gate). Always (lowLight false) or a blind meter: the gate held open, fading in from where it
+// was (a live switch from Low light only fades over kFadeSec); Low light only: one Step with the level when there is
+// one, else the weight as it was.
+inline double Weight(Ctl& c, bool lowLight, bool haveLevel, double level, double on, double dtSec) {
+  if (!lowLight || c.blind) {
+    if (c.s.w < 0.0) {
+      // Always from the start: full (a later switch to Low light only fades from there). Blind before any reading:
+      // from closed, as the caller counted it, fading in.
+      c.s = State{lowLight ? 0.0 : 1.0, true};
+    } else {
+      c.s.open = true;
+      c.s.w = (std::min)(1.0, c.s.w + (dtSec > 0.0 ? dtSec / kFadeSec : 0.0));
+    }
+    return c.s.w;
+  }
+  if (haveLevel) c.s = Step(c.s, level, on, dtSec);
+  return c.s.w;
 }
 // The repair's strength and the light clamp's ratio under weight w (w 1: as they are, bit for bit).
 inline void Apply(double w, float* strength, float* lightRatio) {
@@ -1213,12 +1264,14 @@ inline std::vector<uint8_t> g_listArgsBlob;
 inline std::vector<uint8_t> g_toneBlob, g_toneInBlob, g_blendToneBlob, g_blendToneInBlob;
 inline std::vector<uint8_t> g_meterBlob;  // the scene meter (optional: without it the gate stays open)
 inline std::atomic<bool> g_blobs{false};
-// The low-light gate (render thread: g_gate, g_gateRd, g_gateQpc, g_gateGen; the worker reads the atomics for its lines).
-inline gate::State g_gate;
+// The low-light gate (render thread: g_gate, g_gateRd, g_gateGen; the worker reads the atomics for its lines).
+inline gate::Ctl g_gate;
 inline gate::Reading g_gateRd[8];  // by view slot (g_v)
-inline int64_t g_gateQpc = 0;
 inline uint32_t g_gateGen = 0;
 inline std::atomic<float> g_gateLevel{-1.f};   // the last scene level (-1: none yet)
+inline std::atomic<float> g_gateLevelAll{-1.f};  // the same over every view, the focus views included
+inline std::atomic<int> g_gateBlind{0};        // 1 while the meter's reads keep failing (the gate held open)
+inline std::atomic<int> g_gateNoMeter{0};      // Low light only without the meter: 1 shader missing, 2 buffers failed
 inline std::atomic<float> g_gateW{-1.f};       // the last weight (-1: unknown)
 inline std::atomic<int> g_gateOpen{-1};        // the last state (-1: unknown, 0 closed, 1 open)
 inline std::atomic<uint64_t> g_gateStock{0};   // evaluations the gate left as DLSS made them
@@ -2383,42 +2436,46 @@ inline bool EnsureMeter(ID3D11Device* dev, ViewState& v) {
   return true;
 }
 // The view's meter reading from two evaluations ago (no wait: a copy still in flight is skipped), into g_gateRd.
-inline void ReadMeter(ID3D11DeviceContext* c, ViewState& v, int vi, int64_t now) {
-  if (!v.meter || v.meterN < 2) return;
+// 1: a reading; 0: none due yet; -1: failed (gate::Read).
+inline int ReadMeter(ID3D11DeviceContext* c, ViewState& v, int vi, bool focus, int64_t now) {
+  if (!v.meter || v.meterN < 2) return 0;
   ID3D11Buffer* st = v.meterStage[(v.meterN + 1) % 3];  // copied at evaluation meterN - 2
   D3D11_MAPPED_SUBRESOURCE m{};
-  if (FAILED(c->Map(st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)) || !m.pData) return;
+  if (FAILED(c->Map(st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)) || !m.pData) return -1;
   const uint32_t* u = static_cast<const uint32_t*>(m.pData);
   const uint32_t sum = u[0], n = u[1];
   c->Unmap(st, 0);
   double mean = 0.0;
-  if (gate::MeterMean(sum, n, &mean)) g_gateRd[vi] = gate::Reading{mean, n, now};
+  if (!gate::MeterMean(sum, n, &mean)) return -1;
+  g_gateRd[vi] = gate::Reading{mean, n, now, focus};
+  return 1;
 }
-// The gate's weight for this evaluation (render thread): the readings into the scene level, one step of the gate. -1
-// while no level is known (the repair then runs at full weight, as without the gate).
-inline double GateWeight(const Tuning& tu, int64_t now, int64_t freq) {
+// The gate's weight for this evaluation (render thread): the meter read (rd, ReadMeter's result), the readings into the
+// scene level, one step of the gate. -1 while nothing is known (gate::Weight).
+inline double GateWeight(const Tuning& tu, int rd, int64_t now, int64_t freq) {
   const uint32_t gen = g_missionGen.load(std::memory_order_relaxed);
   if (gen != g_gateGen) {  // a new mission: its first reading sets the state at once
     g_gateGen = gen;
-    g_gate = gate::State{};
+    g_gate = gate::Ctl{};
     for (gate::Reading& r : g_gateRd) r = gate::Reading{};
-    g_gateQpc = 0;
   }
-  double level = 0.0;
-  if (!gate::SceneLevel(g_gateRd, 8, now, freq, &level)) return g_gate.w;
-  g_gateLevel.store(static_cast<float>(level), std::memory_order_relaxed);
-  if (!tu[::dkeys::kEdgeRepairLowLight]) {  // always: the level is logged, the gate's state follows it for the log
-    g_gate = gate::State{};
-    g_gateW.store(-1.f, std::memory_order_relaxed);
-    g_gateOpen.store(-1, std::memory_order_relaxed);
-    return -1.0;
+  const bool lowLight = tu[::dkeys::kEdgeRepairLowLight] != 0;
+  if (lowLight) gate::Read(g_gate, rd);
+  else g_gate.miss = 0, g_gate.blind = false;  // Always: the meter's reads do not matter
+  double level = 0.0, all = 0.0;
+  const bool have = gate::SceneLevel(g_gateRd, 8, now, freq, &level, &all);
+  if (have) {
+    g_gateLevel.store(static_cast<float>(level), std::memory_order_relaxed);
+    g_gateLevelAll.store(static_cast<float>(all), std::memory_order_relaxed);
   }
-  const double dt = g_gateQpc ? static_cast<double>(now - g_gateQpc) / static_cast<double>(freq) : 0.0;
-  g_gateQpc = now;
-  g_gate = gate::Step(g_gate, level, tu[::dkeys::kEdgeRepairLowLightLevel] * gate::kLevelUnit, (std::min)(dt, 0.25));
-  g_gateW.store(static_cast<float>(g_gate.w), std::memory_order_relaxed);
-  g_gateOpen.store(g_gate.open ? 1 : 0, std::memory_order_relaxed);
-  return g_gate.w;
+  const double dt = g_gate.qpc ? static_cast<double>(now - g_gate.qpc) / static_cast<double>(freq) : 0.0;
+  g_gate.qpc = now;
+  const double w = gate::Weight(g_gate, lowLight, have, level, tu[::dkeys::kEdgeRepairLowLightLevel] * gate::kLevelUnit,
+                                (std::min)(dt, 0.25));
+  g_gateBlind.store(g_gate.blind ? 1 : 0, std::memory_order_relaxed);
+  g_gateW.store(lowLight ? static_cast<float>(w) : -1.f, std::memory_order_relaxed);
+  g_gateOpen.store(lowLight && !g_gate.blind && g_gate.s.w >= 0.0 ? (g_gate.s.open ? 1 : 0) : -1, std::memory_order_relaxed);
+  return w;
 }
 
 // After, step 3 (dispatch), with the constant buffer mapped: the age pass, then (with history) the output copy, the
@@ -2550,12 +2607,14 @@ inline void After(void* ctxv, const void* h, const NgxParam* p) {
     LogFirstView(pl, h, prm, jx, jy, sx, sy);
     // The low-light gate ([DLSS] EdgeRepairLowLight): this view's meter reading, the scene level, the weight. Closed
     // (0): only the meter runs and DLSS's output stays as DLSS made it.
-    // Without the meter (its shader or buffers not made) the gate cannot see the scene: the repair runs as without it.
-    // With it, until the first reading (two evaluations) the gate counts as closed: a day mission is stock from its
-    // first frame.
+    // Without the meter (its shader or buffers not made) the gate cannot see the scene: the repair runs as without it
+    // (logged once by the worker). With it, until the first reading (two evaluations) the gate counts as closed: a day
+    // mission is stock from its first frame; a readback that never lands in time opens it (gate::kBlindReads).
     const bool meter = g_meterCs && EnsureMeter(g_held.dev, v);
-    if (meter) ReadMeter(c, v, pl.vi, now.QuadPart);
-    double gw = GateWeight(tu, now.QuadPart, f.QuadPart);
+    if (tu[::dkeys::kEdgeRepairLowLight] && !meter) g_gateNoMeter.store(g_meterCs ? 2 : 1, std::memory_order_relaxed);
+    const bool focusView = Dlss5LogClass(IsCheekyStandIn(h), pl.in.sz ? pl.in.sz->cls : 0) == 2;  // a Cheeky stand-in too
+    const int rd = meter ? ReadMeter(c, v, pl.vi, focusView, now.QuadPart) : 0;
+    double gw = GateWeight(tu, rd, now.QuadPart, f.QuadPart);
     if (tu[::dkeys::kEdgeRepairLowLight] && meter && gw < 0.0) gw = 0.0;
     const bool repair = !(gw >= 0.0 && gw <= 0.0);
     if (gw >= 0.0) gate::Apply(gw, &prm.strength, &prm.lightRatio);

@@ -1481,6 +1481,9 @@ std::atomic<uint64_t> g_frames{0}, g_commits{0}, g_viewsPresent{0}, g_viewsWin{0
     g_alphaValid{0}, g_alphaInvalid{0}, g_readbacks{0}, g_resets{0}, g_ringFull{0}, g_focusRepeats{0},
     g_hudOnlyViews{0}, g_alphaVotes[3] = {}, g_cbWrites{0}, g_recentViews{0}, g_staleReadbacks{0}, g_noPoseViews{0},
     g_helClipViews{0}, g_helFirstViews{0};  // #64
+// RC live (REVIEW_R3 #1 could not be shown in a log): each view's last cut-window centre in its pixels and what it was
+// centred on (0 none yet, 1 head, 2 gaze, 3 the view's axis), for the cost line (StatsText), no line of its own.
+std::atomic<int> g_ctrX[kViews] = {}, g_ctrY[kViews] = {}, g_ctrSrc[kViews] = {};
 std::atomic<ULONGLONG> g_lastCommitMs{0};
 std::mutex g_statMu;
 // under g_statMu: GPU us per timed frame by kind, render-thread us per frame by stage
@@ -1711,6 +1714,14 @@ void PassBegin(int v) {
   // REVIEW_R3 #1: a focus view with eye tracking centres it on the gaze (the periphery stays on the head)
   const double* ctr = WindowCentreDir(v, fv.pose, v >= 2 ? FrameGaze(v) : nullptr, headOk ? head : nullptr, centre);
   const WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, pk.cap[v], g_frameN, ctr);
+  if ((g_frameN + static_cast<uint64_t>(v)) % 64 == 0) {  // the centre for the log, sampled (a projection per view)
+    int cx = -1, cy = -1;
+    HeadPixel(fv.pose, L.bw, L.bh, ctr, cx, cy);
+    if (cx >= 0) {
+      g_ctrX[v].store(cx, std::memory_order_relaxed), g_ctrY[v].store(cy, std::memory_order_relaxed);
+      g_ctrSrc[v].store(!ctr ? 3 : ctr == centre ? 2 : 1, std::memory_order_relaxed);
+    }
+  }
   if (w.overflow) {
     fv.overflow = true;
     g_overflows++;
@@ -2530,6 +2541,21 @@ void ClosePupil() {
   g_pupilName.clear();
 }
 
+// The views' last cut-window centres (g_ctrX / g_ctrY / g_ctrSrc): "0 periphery head (512, 400), ..., 2 focus gaze
+// (900, 800)"; views 0 / 1 are the periphery, 2 / 3 the focus (quad views).
+std::string CentresText() {
+  static const char* const kSrc[] = {"", "head", "gaze", "view axis"};
+  std::string t;
+  for (int v = 0; v < kViews; ++v) {
+    const int s = g_ctrSrc[v].load(std::memory_order_relaxed);
+    if (s <= 0 || s > 3) continue;
+    char one[80];
+    sprintf_s(one, "%s%d %s %s (%d, %d)", t.empty() ? "" : ", ", v, v >= 2 ? "focus" : "periphery", kSrc[s],
+              g_ctrX[v].load(std::memory_order_relaxed), g_ctrY[v].load(std::memory_order_relaxed));
+    t += one;
+  }
+  return t.empty() ? std::string("none yet") : t;
+}
 // extra (R97): the cost breakdown and the alpha votes (a second log line: the first stays R96's format).
 std::string StatsText(std::string* extra = nullptr) {
   auto u = [](const std::atomic<uint64_t>& a) { return static_cast<unsigned long long>(a.load()); };
@@ -2547,7 +2573,7 @@ std::string StatsText(std::string* extra = nullptr) {
   const double gOps = g[kGCopy] + g[kGAcc] + g[kGScan] + g[kGFinal];
   double cTot = 0;
   for (double x : c) cTot += x;
-  char b[1100], x[1300];
+  char b[1100], x[1700];
   sprintf_s(b,
             "symbology: %llu commits, views present %llu (window %llu, overflow %llu), alpha valid %llu / not %llu; "
             "type runs %llu, scans %llu, learnt rectangle %llu / helmet %llu, edge hits %llu, read-backs %llu; not "
@@ -2568,13 +2594,14 @@ std::string StatsText(std::string* extra = nullptr) {
             "us/frame; constant writes %llu; HUD-only view-frames %llu; coverage alpha votes valid / neutral / invalid "
             "%llu / %llu / %llu, flips %u%s; recent-field view-frames %llu (R101); read-backs from before a reset %llu, "
             "views without a submitted pose %llu, record render point faults %llu%s (R115); helmet windows cut to the "
-            "capacity %llu view-frames, helmet kept over the HUD %llu view-frames, %s (#64)",
+            "capacity %llu view-frames, helmet kept over the HUD %llu view-frames, %s (#64); cut-window centre by view "
+            "(REVIEW_R3 #1) %s",
             g[kGCopy], g[kGAcc], g[kGScan], g[kGFinal], g[kGTone], gOps + g[kGTone], c[kCWin], c[kCRec], c[kCTone],
             c[kCCommit], c[kCEnd], u(g_cbWrites), u(g_hudOnlyViews), u(g_alphaVotes[2]), u(g_alphaVotes[1]),
             u(g_alphaVotes[0]), g_alphaHold.flips, g_alphaHold.latched ? ", latched off for this generation" : "",
             u(g_recentViews), u(g_staleReadbacks), u(g_noPoseViews), u(ckipd::ocpu::g_symFaults),
             g_fault.load() ? ", latched off until the next install" : "", u(g_helClipViews), u(g_helFirstViews),
-            g_symHelmetOnly.load() ? "helmet symbols only" : "HUD and helmet symbols");
+            g_symHelmetOnly.load() ? "helmet symbols only" : "HUD and helmet symbols", CentresText().c_str());
   if (extra) *extra = x;
   return b;
 }

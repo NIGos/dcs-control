@@ -406,6 +406,61 @@ void LowLightGateStep() {
   double level = 0.0;
   Check(G::SceneLevel(rd, 3, 1000, 100, &level) && std::fabs(level - std::exp2(-7.5)) < 1e-12,
         "low light gate: the scene level is the views' log means weighted by their samples, stale readings left out");
+  // REVIEW_R4 #6: with quad views only the periphery counts (the focus follows the gaze); focus alone: every view
+  G::Reading q[4] = {{-6.0, 100, 1000, false}, {-8.0, 100, 1000, false}, {-2.0, 900, 1000, true}, {-2.0, 900, 1000, true}};
+  double all = 0.0;
+  Check(G::SceneLevel(q, 4, 1000, 100, &level, &all) && std::fabs(level - std::exp2(-7.0)) < 1e-12 &&
+            std::fabs(all - std::exp2((-6.0 * 100 - 8.0 * 100 - 2.0 * 1800) / 2000.0)) < 1e-12,
+        "low light gate: with quad views the level is the periphery's (the focus views' bright sky does not move it); 'all' keeps every view");
+  G::Reading fo[2] = {{-6.0, 100, 1000, true}, {-8.0, 300, 1000, true}};
+  Check(G::SceneLevel(fo, 2, 1000, 100, &level) && std::fabs(level - std::exp2(-7.5)) < 1e-12,
+        "low light gate: without a periphery reading every view counts");
+  // REVIEW_R4 #2: a readback that never lands opens the gate after kBlindReads failed reads; one reading closes the case
+  G::Ctl c;
+  for (uint32_t i = 0; i + 1 < G::kBlindReads; ++i) G::Read(c, i % 2 ? -1 : 0);  // 'not due yet' neither counts nor resets
+  bool notYet = !c.blind;
+  for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(c, -1);
+  const bool blindNow = c.blind;
+  G::Read(c, 1);
+  Check(notYet && blindNow && !c.blind && c.miss == 0,
+        "low light gate: kBlindReads failed meter reads in a row make it blind; a reading ends it");
+  G::Ctl b;  // a closed gate by day, then the meter goes blind: it fades open as without the meter
+  G::Weight(b, true, true, 0.1, on, 0.0);
+  const bool closed0 = b.s.w == 0.0;
+  for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(b, -1);
+  int bs = 0;
+  while (b.s.w < 1.0 && bs < 1000) G::Weight(b, true, false, 0.0, on, 0.125), ++bs;
+  G::Ctl u;  // never a reading at all (every read failed from the start): counted as closed (-1), then full once blind
+  const double u0 = G::Weight(u, true, false, 0.0, on, 0.125);
+  for (uint32_t i = 0; i < G::kBlindReads; ++i) G::Read(u, -1);
+  double u1 = -2.0;
+  for (int i = 0; i < 25; ++i) u1 = G::Weight(u, true, false, 0.0, on, 0.125);
+  Check(closed0 && bs == 16 && b.s.w == 1.0, "low light gate: a blind meter fades a closed gate open over 2 s");
+  Check(u0 < 0.0 && u1 == 1.0,
+        "low light gate: blind from the start (never a level): counted closed until blind, then fades open to full weight");
+  // REVIEW_R4 #3: Always with no reading at all is full weight, never the last Low light only weight
+  G::Ctl a;
+  const double a0 = G::Weight(a, false, false, 0.0, on, 0.0);
+  Check(a0 == 1.0, "low light gate: Always without a reading is full weight");
+  // REVIEW_R4 #9: live switches fade over 2 s both ways, with or without a reading
+  G::Ctl l;
+  G::Weight(l, true, true, 0.1, on, 0.0);  // Low light only, day: closed at once
+  int up = 0;
+  double lastW = l.s.w;
+  bool monoUp = true;
+  while (l.s.w < 1.0 && up < 1000) {
+    const double w = G::Weight(l, false, false, 0.0, on, 0.125);  // Always, the readback not landing
+    monoUp = monoUp && w > lastW;
+    lastW = w, ++up;
+  }
+  int down = 0;
+  while (l.s.w > 0.0 && down < 1000) G::Weight(l, true, true, 0.1, on, 0.125), ++down;  // back to Low light only by day
+  Check(monoUp && up == 16 && down == 16 && l.s.w == 0.0,
+        "low light gate: Low light only -> Always fades in over 2 s (even with no reading), Always -> Low light only by day fades out over 2 s");
+  G::Ctl a2;
+  G::Weight(a2, false, false, 0.0, on, 0.0);  // Always from the mission start
+  const double first = G::Weight(a2, true, true, 0.1, on, 0.125);
+  Check(first > 0.9 && first < 1.0, "low light gate: Always from the start, then Low light only by day: a fade, not a step");
 }
 // On WARP through drep::After: the moving box over a bright world (day) and a dark one (x 0.01, dusk); the gate on.
 // Day: DLSS's output is never touched (bit for bit); dusk: the repair runs.
