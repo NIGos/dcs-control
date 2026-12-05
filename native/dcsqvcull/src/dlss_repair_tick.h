@@ -168,28 +168,48 @@ inline void LogPartsRunning(int parts, const RepairConfig& rc) {
       rc.On(::dkeys::kEdgeRepairLowLight) ? "low light only" : "always");
 }
 // The low-light gate's lines ([DLSS] EdgeRepairLowLight, dlss_repair.h gate): one when it opens or closes (with the scene
-// level), and the level every 10 s while the repair runs (also without the gate: the level is what a threshold is set from).
+// level), and the level at most once a minute while the repair runs (also without the gate: the level is what a
+// threshold is set from; REVIEW_R4 #7). Once per session each: the meter missing (its shader or buffers), the meter
+// blind (its readback never in time: the gate held open).
 inline void LogLowLightGate(bool repairNow, const RepairConfig& rc) {
   namespace dr = life::drep;
   static int lastOpen = -1;
   static int64_t lastLine = 0;
+  static bool noMeterLogged = false, blindLogged = false;
   if (!repairNow) return;  // the repair off: no line (the off path stays silent, as 0.7.3)
   const int open = dr::g_gateOpen.load(std::memory_order_relaxed);
   const double level = static_cast<double>(dr::g_gateLevel.load(std::memory_order_relaxed));
+  const double all = static_cast<double>(dr::g_gateLevelAll.load(std::memory_order_relaxed));
   const double on = rc[::dkeys::kEdgeRepairLowLightLevel] * dr::gate::kLevelUnit;
-  if (open != lastOpen && open >= 0)
-    Log("dlss repair: low light gate %s: scene level %.5f (opens below %.5f, closes above %.5f)",
-        open ? "open (the repair fades in)" : "closed (the repair fades out, then DLSS's output is left as it is)", level, on,
-        on * dr::gate::kOffRatio);
-  lastOpen = open;
+  const bool lowLight = rc.On(::dkeys::kEdgeRepairLowLight);
+  const int noMeter = dr::g_gateNoMeter.load(std::memory_order_relaxed);
+  if (lowLight && noMeter && !noMeterLogged) {
+    noMeterLogged = true;
+    Log("dlss repair: low light gate without its scene meter (%s): the repair runs as without the gate",
+        noMeter == 1 ? "the meter shader did not compile or the device refused it" : "its buffers could not be made");
+  }
+  if (lowLight && dr::g_gateBlind.load(std::memory_order_relaxed) && !blindLogged) {
+    blindLogged = true;
+    Log("dlss repair: low light gate: no scene level after %u meter reads in a row (the readback never ready in time): "
+        "the gate counts as open, as without the meter, until a reading lands",
+        static_cast<unsigned>(dr::gate::kBlindReads));
+  }
   LARGE_INTEGER q, f;
   QueryPerformanceCounter(&q);
   QueryPerformanceFrequency(&f);
-  if (level >= 0.0 && q.QuadPart - lastLine > f.QuadPart * 10) {
+  if (open != lastOpen && open >= 0) {
+    Log("dlss repair: low light gate %s: scene level %.5f (all views %.5f; opens below %.5f, closes above %.5f)",
+        open ? "open (the repair fades in)" : "closed (the repair fades out, then DLSS's output is left as it is)", level, all,
+        on, on * dr::gate::kOffRatio);
+    lastLine = q.QuadPart;  // the level is in this line: the next level line a minute later
+  }
+  lastOpen = open;
+  if (level >= 0.0 && q.QuadPart - lastLine > f.QuadPart * 60) {
     lastLine = q.QuadPart;
-    Log("dlss repair: scene level %.5f, %s, weight %.2f", level,
-        rc.On(::dkeys::kEdgeRepairLowLight) ? (open == 1 ? "low light gate open" : open == 0 ? "low light gate closed" : "low light gate unknown")
-                                            : "always",
+    Log("dlss repair: scene level %.5f (all views %.5f), %s, weight %.2f", level, all,
+        lowLight ? (dr::g_gateBlind.load(std::memory_order_relaxed) ? "low light gate blind (held open)"
+                    : open == 1 ? "low light gate open" : open == 0 ? "low light gate closed" : "low light gate unknown")
+                 : "always",
         static_cast<double>(dr::g_gateW.load(std::memory_order_relaxed)));
   }
 }
