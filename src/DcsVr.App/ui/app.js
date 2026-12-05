@@ -726,7 +726,7 @@ function buildFields() {
   more.dataset.hide = 'gaze';
   let toggles = toggleList(more);
   field(toggles,'quadSaccadeLead','Anticipate fast eye movements',['Moves the focus area ahead of fast eye movements.', 'This reduces the delay after a glance, especially with frame generation. The focus area briefly loses some sharpness.'],'toggle',null,tracked,'',vdRoute);
-  field(toggles,'quadSaccadeTail','<span class="tag">EXPERIMENTAL</span> Anticipate the end of a glance',['Keeps the focus area ahead of the eye until it settles.', 'The focus area returns to its normal size as soon as your gaze settles.'],'toggle',null,p => tracked(p) && p.quadSaccadeLead,'',vdRoute);
+  field(toggles,'quadSaccadeTail','Anticipate the end of a glance',['Keeps the focus area ahead of the eye until it settles.', 'The focus area returns to its normal size as soon as your gaze settles.'],'toggle',null,p => tracked(p) && p.quadSaccadeLead,'',vdRoute);
   field(toggles,'quadGazeStabilize','Stabilize focus at rest',['Filters eye-tracker movement under half a degree.', 'This reduces shimmer along the focus edge while you look at a fixed point.'],'toggle',null,tracked,'',vdRoute);
   field(toggles,'quadLostGazeEase','<span class="tag">EXPERIMENTAL</span> Smooth return to center',['Returns the focus area to center over 150 ms when tracking is lost.', 'The focus area follows your gaze as soon as tracking resumes.'],'toggle',null,p => tracked(p),'',vdRoute);
   field(c,'quadTurbo','Turbo mode',['Starts rendering the next frame while the headset displays the previous one.', 'Can help when the CPU limits frame rate. Available with frame generation off.'],'toggle',null,p => quad(p) && p.frameGen === 'Off','',devHidden);
