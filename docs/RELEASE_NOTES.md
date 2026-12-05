@@ -23,6 +23,7 @@
 - With frame generation on, the engine's automatic tuning keeps working: it judges DCS's own GPU time per frame and the render thread's time per frame, so it no longer takes a busy render thread for spare room, and it uses only the steps that leave the image the same.
 - **Foveated frame generation** frees video memory it no longer uses during a mission load, instead of only after the load.
 - **No longer marked experimental**: Anticipate the end of a glance, Smooth return to center, Soft focus edge, Periphery stability, Cache distant shadows, Far depth and Eye-focus blur.
+- **Generate both eyes in parallel** (frame generation) is removed from the Advanced fold and turned off: in DCS the two eyes never ran at the same time on the GPU, and it cost slightly more GPU time. Profiles that had it on get it off once (see Saved profiles).
 - **Prepare in the background** (frame generation) moves from the Diagnostics fold to the Advanced fold, next to the other pacing settings. Still off by default.
 - **Red-out** (Visual realism, G vision) is greyed out unless G vision draws the full effect (Mode Full, or Auto while DCS's own G-effect is off): with Complement DCS draws its own red, so the switch did nothing. It is greyed out too when DCS Control can't read that DCS setting.
 
@@ -35,7 +36,7 @@
 
 ## Saved profiles
 
-- At the first start, profiles and presets saved by 0.7.4 and earlier get the new defaults once: **DLSS auto exposure** off and **Skip unused effects** on. You can change them back; they are not changed again.
+- At the first start, profiles and presets saved by 0.7.4 and earlier get the new defaults once: **DLSS auto exposure** off, **Skip unused effects** on and **Generate both eyes in parallel** off. You can change them back; they are not changed again.
 
 # 0.7.4 preview
 

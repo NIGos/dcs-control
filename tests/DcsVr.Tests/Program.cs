@@ -4677,7 +4677,7 @@ Test("Start profile: the applied profile, the draft, and the one-time update of 
     Require(StartProfile.Choose(applied, exe, lua, Draft(applied), null) is { Status: StartProfile.AppliedStatus } s5 && s5.Profile == applied, "a draft equal to the applied profile: the applied one");
     Require(StartProfile.Choose(null, null, null, Draft(on, null), null) is { Dcs: null, Status: "Your last draft is back. Launch DCS applies it." }, "no applied profile: the draft");
 });
-Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, the applied profile) get DLSS auto exposure off and Skip unused effects on once", () =>
+Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, the applied profile) get DLSS auto exposure off, Skip unused effects on and both eyes in parallel off once", () =>
 {
     // tests/DcsVr.Tests/fixtures/profiles-0.7.x: written by the v0.7.3-preview and v0.7.4-preview tags' own DcsVr.Core
     // (JsonData.Serialize of a SavedDraft and of presets): an everyday Pimax + NVIDIA frame generation profile with Engine
@@ -4701,13 +4701,16 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         // A preset of the first 0.7.4 preview builds (separate DLSS switches, no "dlssImprovements"): auto exposure was switched on by hand there.
         var previewSwitches = "{\"id\": \"pimax-framegen\", \"name\": \"Preview\", \"frameGen\": \"Nvidia\", \"engineOptimizations\": true, \"engineIdleEffectSkip\": true, \"dlssAutoExposure\": true}";
         if (is074) File.WriteAllText(Path.Combine(state, "presets", "Preview switches.json"), previewSwitches);
+        // Generate both eyes in parallel switched on by hand (0.7.0-0.7.4 wrote the key always): the parallel-eyes-off update turns it off.
+        var daily0 = Path.Combine(state, "presets", "Daily.json");
+        File.WriteAllText(Path.Combine(state, "presets", "Both eyes.json"), File.ReadAllText(daily0).Replace("\"frameGenParallelEyes\": false", "\"frameGenParallelEyes\": true"));
         var files = new[] { "draft.json" }.Concat(Directory.GetFiles(Path.Combine(state, "presets")).Select(f => Path.Combine("presets", Path.GetFileName(f)))).ToArray();
         var before = files.ToDictionary(f => f, f => (Text: File.ReadAllText(Path.Combine(state, f)), Profile: Load(Path.Combine(state, f), f == "draft.json")));
         var appliedText = File.ReadAllText(appliedPath);
         var log = new List<string>();
 
         var ran = ProfileMigrations.Run(state, log.Add);
-        Require(ran.SequenceEqual([ProfileMigrations.DlssAutoExposureOff, ProfileMigrations.IdleEffectSkipOn]), version + ": the two new updates run, the 0.7.1 one stays done: " + string.Join(",", ran));
+        Require(ran.SequenceEqual([ProfileMigrations.DlssAutoExposureOff, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff]), version + ": the three new updates run, the 0.7.1 one stays done: " + string.Join(",", ran));
         Require(File.ReadAllText(appliedPath) == appliedText, version + ": the applied profile's own file is never rewritten (part of the install record)");
         foreach (var file in files)
         {
@@ -4720,13 +4723,14 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
             {
                 DlssAutoExposure = old.Profile.DlssAutoExposure && !hadDlssBlock,
                 EngineIdleEffectSkip = true,
+                FrameGenParallelEyes = false,
             };
-            Require(ControlService.SameDraft(now, expected), $"{version} {file}: only the two settings changed");
+            Require(ControlService.SameDraft(now, expected), $"{version} {file}: only the three settings changed");
             // The earlier version still reads it: the same keys in the same order, every other value as written.
             var nowNode = Node(path, inDraft);
             Require(nowNode.Select(p => p.Key).SequenceEqual(oldProfile.Select(p => p.Key)), $"{version} {file}: the same keys as {version} wrote");
             foreach (var (key, value) in oldProfile)
-                if (key is not ("dlssAutoExposure" or "engineIdleEffectSkip"))
+                if (key is not ("dlssAutoExposure" or "engineIdleEffectSkip" or "frameGenParallelEyes"))
                     Require(System.Text.Json.Nodes.JsonNode.DeepEquals(value, nowNode[key]), $"{version} {file}: {key} unchanged");
             if (inDraft)
             {
@@ -4747,7 +4751,8 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
             Require(File.ReadAllText(Path.Combine(state, "presets", "Preview switches.json")) == previewSwitches && preview.DlssImprovements && preview.DlssAutoExposure, "a first preview build's separate switch: left alone (a choice, and false would turn DLSS improvements off)");
         }
         Require(log.Any(l => l.Contains(ProfileMigrations.IdleEffectSkipOn) && l.Contains("Skip unused effects is now on") && l.Contains("draft.json") && l.Contains("Daily.json"))
-            && log.Any(l => l.Contains(ProfileMigrations.DlssAutoExposureOff)) == is074, version + ": app.log names each update and its files: " + string.Join(" | ", log));
+            && log.Any(l => l.Contains(ProfileMigrations.DlssAutoExposureOff)) == is074
+            && log.Any(l => l.Contains(ProfileMigrations.ParallelEyesOff) && l.Contains("Both eyes.json") && !l.Contains("Daily.json")), version + ": app.log names each update and its files: " + string.Join(" | ", log));
         var record = System.Text.Json.JsonDocument.Parse(File.ReadAllText(ProfileMigrations.MarkerPath(state))).RootElement;
         Require(record.GetProperty("done").EnumerateArray().Select(e => e.GetString()).SequenceEqual(ProfileMigrations.All) && !record.GetProperty("pending").EnumerateObject().Any(), version + ": recorded done");
 
@@ -4852,9 +4857,9 @@ Test("Profile migration (REVIEW_R5): presets an earlier version saved come back 
     Require(ProfileMigrations.Run(fresh, lockedLog.Add).SequenceEqual(ProfileMigrations.All), "the next start: done");
     Require(File.ReadAllText(P("Saved")) == chosen && File.ReadAllText(P("Hidden")) == chosen && Updated(File.ReadAllText(P("Untouched"))),
         "saved after the failed try (readable or not then): the pilot's values stay; the file nobody saved is updated");
-    // Saved (readable while locked) had nothing to change for dlss-auto-exposure-off (no DLSS block), so only two of
-    // the updates were waiting on it; Hidden (unreadable) waited on all three.
-    Require(lockedLog.Count(l => l.Contains("was saved after the update could not write it")) == 2 * ProfileMigrations.All.Count - 1, "app.log says why: " + string.Join(" | ", lockedLog));
+    // Saved (readable while locked) had nothing to change for dlss-auto-exposure-off (no DLSS block) or parallel-eyes-off
+    // (both eyes off), so only two of the updates were waiting on it; Hidden (unreadable) waited on all of them.
+    Require(lockedLog.Count(l => l.Contains("was saved after the update could not write it")) == ProfileMigrations.All.Count + 2, "app.log says why: " + string.Join(" | ", lockedLog));
 
     // The start the app and the CLI's launch share: the applied profile with this start's updates.
     var atStart = Path.GetFullPath(Path.Combine(root, "migration-r5-start")); if (Directory.Exists(atStart)) Directory.Delete(atStart, true);

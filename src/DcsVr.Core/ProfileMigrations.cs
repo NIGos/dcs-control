@@ -42,6 +42,11 @@ public static class ProfileMigrations
     /// there becomes true. Earlier versions did not have the key (their profiles load the new default). 0.7.0 reads
     /// true.</summary>
     public const string IdleEffectSkipOn = "idle-effect-skip-on";
+    /// <summary>Generate both eyes in parallel (OFXR parallel_eye_synthesis) is shown only with Developer options after 0.7.4
+    /// and off: in DCS the two eyes never overlapped on the GPU (0 of 11,120 pairs, one optical-flow engine) and a pair cost
+    /// 0.09-0.29 ms more. Pilot decision 2026-12-05: a saved true becomes false (0.7.0-0.7.4 always wrote the key; earlier
+    /// versions did not have it). 0.7.0 reads false.</summary>
+    public const string ParallelEyesOff = "parallel-eyes-off";
     public const string FileName = "migrations.json";
 
     /// <param name="Key">The profile key (JSON name; any casing, every occurrence in a hand-edited file).</param>
@@ -68,6 +73,10 @@ public static class ProfileMigrations
         new(IdleEffectSkipOn, "engineIdleEffectSkip", JsonValueKind.False, JsonValueKind.True, null,
             "Skip unused effects is now on (the new default)",
             "Skip unused effects is now on", p => p.UsesIdleEffectSkip, new DateTime(2026, 12, 5, 15, 16, 7, DateTimeKind.Utc)),
+        new(ParallelEyesOff, "frameGenParallelEyes", JsonValueKind.True, JsonValueKind.False, null,
+            "Generate both eyes in parallel is now off (slower in DCS)",
+            "Generate both eyes in parallel is now off", p => p.FrameGenParallelEyes && p.FrameGen != FrameGeneration.Off,
+            new DateTime(2026, 12, 5, 20, 38, 0, DateTimeKind.Utc)),
     ];
     /// <summary>Every migration's id, in the order they run.</summary>
     public static IReadOnlyList<string> All { get; } = [.. Migrations.Select(m => m.Id)];

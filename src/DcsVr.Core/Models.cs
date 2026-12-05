@@ -182,7 +182,8 @@ public sealed record VrProfile
     public bool SmoothCursor { get; init; }
     /// <summary>OFXR parallel_eye_synthesis=1 (fork patch 0038): each eye's generated frame on a GPU queue of its own, so
     /// one eye no longer waits for the other: about 1 ms sooner, the same pixels (the fork's byte-for-byte test on NVIDIA).
-    /// Not flown yet; off by default. "Both eyes at once" on the Framegen page.</summary>
+    /// Flown 2026-12: in DCS the eyes never overlap (one optical-flow engine) and a pair costs 0.09-0.29 ms more, so it is
+    /// off and shown only with Developer options (<see cref="ProfileMigrations.ParallelEyesOff"/>).</summary>
     public bool FrameGenParallelEyes { get; init; }
     // Generated-frame quality options (OFXR patch 0104, NVIDIA Optical Flow only), one [ofxr] key each. All off by
     // default until a flight A/B (docs/FRAME_PACING.md, Generated-frame quality options, has what each one measured

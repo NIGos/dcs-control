@@ -170,7 +170,7 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `cockpit_mask` | 0031 | `1` | constant (costs nothing without the engine module) |
 | `cockpit_depth` | 0035 | `1` | constant |
 | `[diagnostics] flush_each_event` | upstream | `0` | constant |
-| `parallel_eye_synthesis` | 0038 | `0` | experimental app option *Both eyes at once* (Framegen page, off by default; writes `1`); not flown yet |
+| `parallel_eye_synthesis` | 0038 | `0` | app option *Generate both eyes in parallel*, Developer options only since 0.7.5 (writes `1`). Flown 2026-12: the two eyes' syntheses never overlapped on the GPU (0 of 11,120 pairs; one optical-flow engine) and a pair cost 0.09-0.29 ms more at the same 2X/3X; off |
 | `foveated_periphery_flow_scale` | 0080 | `100` | the reader accepts 50, 75 and 100; only 100 is written |
 
 **Written from a profile field that has no control in the app:** `pipelined_deep_hold`, `diag_vram`,
