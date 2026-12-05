@@ -141,6 +141,13 @@ window.runWebSmoke = async function() {
       const off = shown(); ui.profile.developerOptions = true; ui.invalidate(); const on = shown(); delete ui.profile.developerOptions; ui.invalidate(); const back = shown();
       check('Developer-only settings are hidden without developerOptions and shown with it',off.every(x => !x) && on.every(x => x) && back.every(x => !x)
         && [...$('seg-boostPrefetch').querySelectorAll('button')].filter(b => !b.hidden).map(b => b.dataset.value).join() === 'Off,Skip'); }
+    // Generate both eyes in parallel: shown with Developer options, or while on so a pilot who has it can turn it off (options review 2026-12-02).
+    { const was = ui.profile.frameGenParallelEyes, hidden = () => $('setting-frameGenParallelEyes').hidden;
+      ui.profile.frameGenParallelEyes = false; delete ui.profile.developerOptions; ui.invalidate(); const off = hidden();
+      ui.profile.frameGenParallelEyes = true; ui.invalidate(); const on = hidden();
+      ui.profile.frameGenParallelEyes = false; ui.profile.developerOptions = true; ui.invalidate(); const dev = hidden();
+      delete ui.profile.developerOptions; ui.profile.frameGenParallelEyes = was; ui.invalidate();
+      check('Generate both eyes in parallel is shown with Developer options or while it is on',off && !on && !dev); }
     // The frame generation Fine-tune fold: Developer options only (data-dev), with NVIDIA; hidden with FidelityFX (data-hide).
     { const keep = ['frameGen','developerOptions','engineOptimizations','desktop','dlssImprovements','dlssEdgeRepair'], was = Object.fromEntries(keep.map(k => [k, ui.profile[k]]));
       const fold = () => !$('frameGenFineTune').hidden, set = (k, v) => { if (v === undefined) delete ui.profile[k]; else ui.profile[k] = v; };

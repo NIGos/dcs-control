@@ -454,7 +454,7 @@ OFXR generates frames between the frames DCS renders. The top of the page shows 
 
   A try that fails is not repeated for 30 seconds, then 1, 2 and 4 minutes, so it cannot flip back and forth; after 3 failed tries in a row (6 with Prefer refresh rate) frames stay generated until the next mission, or until DCS has run three minutes without a late frame. On a scene that only just holds the refresh rate with frame generation off (GPU above about 90%), passing through does not last yet: in flown tests it held 90 FPS for seconds to under a minute, then DCS fell behind after a slow frame and frames were generated again. Balanced and Prefer refresh rate help between that and Steady's 80%.
 - **Smoothness buffer** (on by default) — holds one extra frame to even out uneven DCS frame times: smoother, but about one refresh more latency (about 11 ms at 90 Hz) while frames are generated. In 3× it holds it only while frames keep arriving late; while Only when needed generates no frames, it adds nothing. Off = lower latency, more stutter when frame times jump.
-- **Generate both eyes in parallel** (EXPERIMENTAL, off by default) — each eye's generated frame is made on its own GPU queue instead of one after the other, so generated frames are ready about 1 ms sooner. The image is the same. It has had less testing than the rest.
+- **Generate both eyes in parallel** (EXPERIMENTAL, off by default; shown with Developer options, or while it is on) — each eye's generated frame is made on its own GPU queue instead of one after the other. The image is the same.
 
 The **DCS frame limit** card sets DCS's own limit at launch; Back to stock DCS puts your values back:
 
