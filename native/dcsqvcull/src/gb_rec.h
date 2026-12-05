@@ -6263,11 +6263,25 @@ void LogSummary(const char* label, double frames) {
   const uint32_t scope = g_scope.load();
   uint64_t passes = 0, exec = 0, partial = 0, late = 0, refused = 0, items = 0, draws = 0;
   uint64_t waitNs = 0, waitMax = 0, execNs = 0, cb = 0;
+  // ground session (2026-12-03): the cockpit executions' share (slots s + 4, [Model] GBufferRecorderCockpit) and the
+  // cockpit-technique items left to DCS in the scoped executions, as a tail of the line
+  uint64_t cPasses = 0, cExec = 0, cPartial = 0, cLate = 0, cItems = 0, cDraws = 0, cUsed = 0, cExecNs = 0, ckResidual = 0;
   int slots = 0;
   for (int s = 0; s < kSlots; ++s) {
     if (OrdinalOfSlot(scope, s % kScopeSlots) < 0) continue;
     const Stat& st = g_slot[s].st;
+    ckResidual += st.itemReason[kRCockpit].load() + st.itemReason[kRCockpitMix].load();
     if (!st.passes.load()) continue;
+    if (s >= kScopeSlots) {
+      cPasses += st.passes.load();
+      cExec += st.passReason[kPExecuted].load();
+      cPartial += st.partial.load();
+      cLate += st.passReason[kPLate].load();
+      cItems += st.items.load();
+      cDraws += st.draws.load();
+      cUsed += st.jobsUsed.load();
+      cExecNs += st.execNs.load();
+    }
     ++slots;
     passes += st.passes.load();
     exec += st.passReason[kPExecuted].load();
@@ -6308,6 +6322,19 @@ void LogSummary(const char* label, double frames) {
       static_cast<unsigned long long>(g_unsortedEmpty.exchange(0)),
       static_cast<unsigned long long>(g_unsortedStarts.exchange(0)),
       static_cast<unsigned long long>(g_implausible.exchange(0)), g_sortsNoted.exchange(0) / f);
+#if DCSQV_DEV_RESEARCH  // the cockpit tail: research build only (the shipped log is unchanged)
+  Log("  gbuffer recorder %s cockpit: %s; executions %.2f/frame, fully executed %llu of %llu (%.1f%%), partly %llu, late %llu; "
+      "jobs used %.2f/frame; items in the used jobs %.0f/frame, drawn from lists %.0f/frame (%.1f%%); replay+execute "
+      "%.3f ms/frame; cockpit-technique items left to DCS in the other executions %.0f/frame",
+      label, g_cockpit.load() ? (g_poolSlots > kScopeSlots ? "on (items and executions)" : "on (items only)") : "off",
+      cPasses / f, static_cast<unsigned long long>(cExec), static_cast<unsigned long long>(cPasses),
+      cPasses ? 100.0 * cExec / cPasses : 0.0, static_cast<unsigned long long>(cPartial),
+      static_cast<unsigned long long>(cLate), cUsed / f, cItems / f, cDraws / f, cItems ? 100.0 * cDraws / cItems : 0.0,
+      cExecNs / 1e6 / f, ckResidual / f);
+#else
+  (void)cPasses, (void)cExec, (void)cPartial, (void)cLate, (void)cItems, (void)cDraws, (void)cUsed, (void)cExecNs,
+      (void)ckResidual;
+#endif
 }
 
 void LogCounters(const char* label, double frames) {

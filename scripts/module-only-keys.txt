@@ -14,6 +14,7 @@ Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
 D3D	BillboardVbSpreadBlock	measure only (Faster distant trees A/B block tag, dev ini)
 D3D	BillboardVbSpreadLogSec	tuning of BillboardVbSpread (summary line period; default 60)
 D3D	BillboardVbSpreadPasses	tuning of BillboardVbSpread (passes it acts in); default 1 = G-buffer only is what was measured, the cascades bit stays off
+D3D	BillboardVbSpreadTimePasses	measure only (research build: passes timed without the spread, dev ini)
 D3D	BillboardVbSpreadTiming	measure only (Faster distant trees A/B GPU timing, dev ini)
 D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option
 D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
@@ -35,6 +36,7 @@ DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on
 General	PatchMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for an A/B in a dev ini
 Log	Census	diagnostic log lines (the 10-s collect census), default 1 ships; 0 skips its per-frame map lookup and lock
+Log	ThreadBusy	measure only (research build: the per-thread busy line, dev ini)
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
 Model	FocusTwinInstancer	tuning of FocusTwin
 Model	PeripheralLodScale	opt-in LOSSY prototype, default 0 = nothing installed; no app option

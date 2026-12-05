@@ -98,6 +98,35 @@ void SumAndLineTests() {
         "vbsp: summary line tail: indirect draws per frame and the re-arm points");
   w.partial = true;
   Check(SummaryLine(w).find("10.0 s (partial: setting changed) block=0 stride=256") != std::string::npos, "vbsp: a partial window is marked");
+  // ground session: the pass selection (spread mask, timing-only mask) and the flat shadow tail
+  PassSel a = SelectPass(true, false, false, 1, 0, 0, 256);
+  Check(a.kind == kPairGBuffer && a.stride == 256, "vbsp: G-buffer pass with bit 0: spread at 256");
+  a = SelectPass(false, true, false, 1, 0, 1, 256);
+  Check(a.kind < 0, "vbsp: a cascade pass without bit 1: not selected");
+  a = SelectPass(false, true, false, 1, 2, 1, 256);
+  Check(a.kind == kPairCascade && a.stride == 0, "vbsp: a cascade pass in the timing-only mask: timed, not spread");
+  a = SelectPass(false, true, false, 1, 2, 0, 256);
+  Check(a.kind < 0, "vbsp: the timing-only mask needs a timing bit");
+  a = SelectPass(true, false, false, 0, 1, 1, 256);
+  Check(a.kind == kPairGBuffer && a.stride == 0, "vbsp: G-buffer timed only (spread mask 0): stock binding");
+  Check(IsFlatShadowLabel("SimplePassData:SimpleFlatShadowPass") && !IsFlatShadowLabel("GBufferPassData") && !IsFlatShadowLabel(nullptr),
+        "vbsp: the flat shadow pass by its label");
+#if DCSQV_DEV_RESEARCH
+  a = SelectPass(false, false, true, 5, 0, 0, 256);
+  Check(a.kind == kPairFlat && a.stride == 256, "vbsp: flat shadow pass with bit 2 (research build): spread");
+  a = SelectPass(false, false, true, 1, 4, 1, 256);
+  Check(a.kind == kPairFlat && a.stride == 0, "vbsp: flat shadow pass timed only: stock binding");
+  Window fw;
+  fw.frames = 100, fw.gpuFrames = 100, fw.timePasses = 4, fw.flatPasses = 100, fw.flatSeen = 2600, fw.flatSpread = 2600;
+  fw.flatIndirect = 9800, fw.flatMs = 105.0, fw.flatN = 100, fw.flatDrawMs = 40.0, fw.flatDrawN = 2600;
+  Check(SummaryLine(fw).find(" | flat time-passes=0x4 passes=100 (1.00/f) draws seen=2600 (26.0/f) spread=2600 stock=0 "
+                             "indirect=9800 (98.0/f) flat_ms=1.0500 (1.00 passes/f) flat_billboard_ms=0.4000 (26.0 draws/f)") !=
+            std::string::npos,
+        "vbsp: the flat shadow tail (research build)");
+#else
+  a = SelectPass(false, false, true, 5, 4, 1, 256);
+  Check(a.kind < 0, "vbsp: no flat shadow bit in the shipped build");
+#endif
 }
 
 // --- WARP: the whole path through the table arm ------------------------------------------------------------------

@@ -960,6 +960,102 @@ std::string ProcCountsText(const ProcCounts& c) {
   return text;
 }
 
+#if DCSQV_DEV_RESEARCH
+// [Log] ThreadBusy=1 (ground session 2026-12-03, research build only, measure only): with each perf line, one
+// "threads:" line: every thread of DCS's process walked (NtGetNextThread, no system snapshot), its cycle time since the
+// last line (QueryThreadCycleTime) as busy % of the wall time and ms per DCS frame; "main" = the earliest-created
+// thread (DCS's main thread: the sim loop and xrWaitFrame, R15), "render" = the pass hooks' thread (the perf line's),
+// then the busiest others (their Windows thread description when DCS set one). Worker thread, ~0.1 ms per line.
+struct ThrSample {
+  ULONG64 cyc = 0;
+  bool seen = false;
+};
+std::unordered_map<DWORD, ThrSample> g_thr;
+double g_thrT = -1;
+using GetThreadDescriptionFn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+std::string ThreadName(HANDLE h) {
+  static GetThreadDescriptionFn fn = reinterpret_cast<GetThreadDescriptionFn>(
+      GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription"));
+  if (!fn) return std::string();
+  PWSTR w = nullptr;
+  std::string out;
+  if (SUCCEEDED(fn(h, &w)) && w) {
+    for (const wchar_t* p = w; *p && out.size() < 24; ++p) out += (*p >= 0x20 && *p < 0x7f && *p != '\'') ? static_cast<char>(*p) : '?';
+    LocalFree(w);
+  }
+  return out;
+}
+void ThreadLine(double t, uint64_t frames) {
+  struct Row {
+    DWORD tid;
+    double pct, msf;
+    std::string name;
+  };
+  std::vector<Row> rows;
+  const DWORD self = GetCurrentThreadId();
+  DWORD mainTid = 0;
+  ULONGLONG mainCreated = ~0ull;
+  const double secs = g_thrT >= 0 ? t - g_thrT : 0;
+  const bool have = g_thrT >= 0 && secs > 0.5 && g_tscHz > 0;
+  double allPct = 0;
+  for (auto& kv : g_thr) kv.second.seen = false;
+  qvpatch::ForEachProcessThread(THREAD_QUERY_LIMITED_INFORMATION, [&](HANDLE h) {
+    const DWORD tid = GetThreadId(h);
+    if (!tid) return false;
+    FILETIME cr{}, ex{}, k{}, u{};
+    if (GetThreadTimes(h, &cr, &ex, &k, &u)) {
+      const ULONGLONG c = (static_cast<ULONGLONG>(cr.dwHighDateTime) << 32) | cr.dwLowDateTime;
+      if (c && c < mainCreated) mainCreated = c, mainTid = tid;
+    }
+    ULONG64 cyc = 0;
+    if (!QueryThreadCycleTime(h, &cyc)) return false;
+    ThrSample& s = g_thr[tid];
+    const bool had = s.cyc != 0;
+    const ULONG64 d = had && cyc >= s.cyc ? cyc - s.cyc : 0;
+    s.cyc = cyc;
+    s.seen = true;
+    if (have && had) {
+      const double pct = 100.0 * d / g_tscHz / secs;
+      allPct += pct;
+      if (pct >= 1.0 || tid == RenderTid()) rows.push_back({tid, pct, frames ? 1000.0 * d / g_tscHz / frames : 0.0, ThreadName(h)});
+    }
+    return false;
+  });
+  for (auto it = g_thr.begin(); it != g_thr.end();) it = it->second.seen ? std::next(it) : g_thr.erase(it);
+  g_thrT = t;
+  if (!have) return;
+  std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.pct > b.pct; });
+  const DWORD rt = RenderTid();
+  auto find = [&](DWORD tid) -> const Row* {
+    for (const Row& r : rows)
+      if (r.tid == tid) return &r;
+    return nullptr;
+  };
+  char head[320];
+  const Row* m = find(mainTid);
+  const Row* r = find(rt);
+  snprintf(head, sizeof(head),
+           "threads: %.1f s, %llu frames | main %lu busy=%.1f%% (%.2f ms/frame)%s%s%s | render %lu busy=%.1f%% (%.2f ms/frame) "
+           "| all threads %.2f cores | top:",
+           secs, static_cast<unsigned long long>(frames), static_cast<unsigned long>(mainTid), m ? m->pct : 0.0,
+           m ? m->msf : 0.0, m && !m->name.empty() ? " '" : "", m ? m->name.c_str() : "",
+           m && !m->name.empty() ? "'" : "", static_cast<unsigned long>(rt), r ? r->pct : 0.0, r ? r->msf : 0.0,
+           allPct / 100.0);
+  std::string line = head;
+  int n = 0;
+  for (const Row& x : rows) {
+    if (n >= 10) break;
+    char b[96];
+    snprintf(b, sizeof(b), " %lu%s%s%s %.1f%%%s;", static_cast<unsigned long>(x.tid), x.name.empty() ? "" : " '",
+             x.name.c_str(), x.name.empty() ? "" : "'", x.pct,
+             x.tid == mainTid ? " (main)" : x.tid == rt ? " (render)" : x.tid == self ? " (this worker)" : "");
+    line += b;
+    ++n;
+  }
+  Log("%s", line.c_str());
+}
+#endif  // DCSQV_DEV_RESEARCH
+
 void PerfLine(double t) {
   const double secs = t - g_lastPerfT;
   g_lastPerfT = t;
@@ -995,6 +1091,9 @@ void PerfLine(double t) {
       Pct(a.Dcs()).c_str(), vtext, a.verdicts[perfgov::kGpu], a.verdicts[perfgov::kCpu],
       a.verdicts[perfgov::kCapped], a.verdicts[perfgov::kMixed], a.n, g_engineOff.load() ? "off" : "on",
       g_govStage.load(), perfgov::g_views.load(), perfgov::g_pairs.load(), ProcCountsText(ReadProcCounts()).c_str());
+#if DCSQV_DEV_RESEARCH
+  if (g_cfg.threadBusy) ThreadLine(t, frames);
+#endif
 }
 
 void Start() {

@@ -256,7 +256,8 @@ void LoadConfig(bool initial) {
   c.suiteEarlyShaderCensus = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"EarlyShaderCensus", 0, ini.c_str()));
   // billboard VB spread (vb_spread.h, "Faster distant trees"); live (the worker applies a changed value within a second)
   c.billboardVbSpread = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpread", 0, ini.c_str()));
-  c.billboardVbSpreadPasses = qvini::Mask(L"D3D", L"BillboardVbSpreadPasses", 1, 0x3, ini.c_str());
+  c.billboardVbSpreadPasses = qvini::Mask(L"D3D", L"BillboardVbSpreadPasses", 1, DCSQV_DEV_RESEARCH ? 0x7u : 0x3u, ini.c_str());
+  c.billboardVbSpreadTimePasses = qvini::Mask(L"D3D", L"BillboardVbSpreadTimePasses", 0, DCSQV_DEV_RESEARCH ? 0x7u : 0x3u, ini.c_str());
   c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0x3, ini.c_str());
   c.billboardVbSpreadBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadBlock", 0, ini.c_str()));
   c.billboardVbSpreadLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadLogSec", 60, ini.c_str()))));
@@ -513,6 +514,7 @@ void LoadConfig(bool initial) {
     c.recorderDetail = GetPrivateProfileIntW(L"Log", L"RecorderDetail", 0, ini.c_str()) != 0;
     c.logCensus = GetPrivateProfileIntW(L"Log", L"Census", 1, ini.c_str()) != 0;  // blind-spot audit B3
     c.perfIntervalSec = clampInt(L"Log", L"PerfIntervalSec", 10, 0, 3600);
+    c.threadBusy = GetPrivateProfileIntW(L"Log", L"ThreadBusy", 0, ini.c_str()) != 0;
     c.vramIntervalSec = clampInt(L"Log", L"VramIntervalSec", 60, 0, 3600);
     c.reloadFrameTimes = GetPrivateProfileIntW(L"Log", L"ReloadFrameTimes", 0, ini.c_str()) != 0;  // R142
     c.govEnabled = GetPrivateProfileIntW(L"Governor", L"Enabled", 1, ini.c_str()) != 0;
