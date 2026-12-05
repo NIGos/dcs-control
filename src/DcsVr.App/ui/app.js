@@ -903,7 +903,9 @@ function buildFields() {
   more = disclosure(c,'Optical flow','Motion estimation for NVIDIA frame generation.',() => `${shown('nvidiaFlowScale')} · ${shown('flowPreset')}${profile.bidirectionalFlow ? ' · Both ways' : ''}`); more.dataset.hide = 'flow';
   segmented(field(more,'nvidiaFlowScale','Optical flow resolution',['Higher resolution estimates motion in more detail and uses more GPU.', 'With foveated frame generation, this applies to the focus area. The periphery uses its own resolution.'],'select',[[50,'50% · default'],[75,'75%'],[100,'100% · full']],flow,'',fidelity),{50:'50%',75:'75%',100:'100%'});
   segmented(field(more,'flowPreset','Optical flow quality','Slower presets analyze motion more closely and use more GPU time.','select',[['Fast','Fast'],['Medium','Medium · default'],['Slow','Slow · most analysis']],flow,'',fidelity),{Fast:'Fast',Medium:'Medium',Slow:'Slow'});
-  field(more,'bidirectionalFlow','Bidirectional flow','Estimates motion in both directions for cleaner results at higher GPU cost.','toggle',null,flow,'',fidelity);
+  // Offline it made the flow 4-17 % worse on dusk and night frames (fg-lowlight 2026-11-29): shown with Developer options, or while
+  // on so it can be turned off (options review 2026-12-02); the profile keeps it either way.
+  field(more,'bidirectionalFlow','Bidirectional flow','Estimates motion in both directions. Uses more GPU.','toggle',null,flow,'',p => fidelity(p) || !p.developerOptions && !p.bidirectionalFlow);
   more = disclosure(c,'Diagnostics','Overlay and frame generation logs.',p => `${['showOverlay','diagnosticRecorder','diagnosticFrameRecords'].filter(k => p[k]).length} of 3 on`);
   toggles = toggleList(more);
   field(toggles,'showOverlay','FPS counter',['Shows the always-visible frame generation FPS counter.', 'Use the headset panel for an in-flight toggle.'],'toggle',null,p => p.frameGen !== 'Off');

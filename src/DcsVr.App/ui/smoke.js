@@ -247,8 +247,12 @@ window.runWebSmoke = async function() {
     check('OFXR matching mode shows 45 rendered FPS for 90 Hz',$('cadenceMetrics').textContent.includes('45 FPS') && $('cadenceMetrics').textContent.includes('Up to 90 FPS'));
     edit('frameGenAdaptiveCadence',true);
     edit('frameGen','Off'); check('Turning framegen off restores a 90 FPS cadence',$('cadenceMetrics').textContent.includes('90 FPS') && !$('cadenceMetrics').textContent.includes('45 FPS'));
-    { const flowShown = () => ['nvidiaFlowScale','flowPreset','bidirectionalFlow'].map(f => !$('setting-'+f).hidden);
+    { const flowShown = () => ['nvidiaFlowScale','flowPreset'].map(f => !$('setting-'+f).hidden);
       check('NVIDIA-only optical flow settings stay greyed while frame generation is off',flowShown().every(Boolean) && $('input-flowPreset').disabled);
+      { const was = ui.profile.bidirectionalFlow, hidden = () => $('setting-bidirectionalFlow').hidden; ui.profile.bidirectionalFlow = false; delete ui.profile.developerOptions; ui.invalidate(); const off = hidden();
+        ui.profile.bidirectionalFlow = true; ui.invalidate(); const on = hidden(); ui.profile.bidirectionalFlow = false; ui.profile.developerOptions = true; ui.invalidate(); const dev = hidden();
+        delete ui.profile.developerOptions; ui.profile.bidirectionalFlow = was; ui.invalidate();
+        check('Bidirectional flow is shown with Developer options or while it is on (options review 2026-12-02)',off && !on && !dev); }
       edit('frameGen','FidelityFx'); check('With FidelityFX the NVIDIA-only optical flow settings are gone',!flowShown().some(Boolean)); edit('frameGen','Off');
       const refreshOn = ui.profile.refreshFromHeadset, hz = ui.state.headsetRefresh?.hz; edit('refreshFromHeadset',true);
       check('Read from the headset: the refresh rate help says which value is used',$('help-headsetRefreshHz').textContent === (hz ? `Read from the headset: ${hz} Hz.` : 'Not read yet: this value is used until the headset software reports one.'));

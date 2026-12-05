@@ -491,6 +491,9 @@ public sealed record VrProfile
     public double NeuralMotionScaleY { get; init; } = 1;
     public int NvidiaFlowScale { get; init; } = 50;
     public NvidiaFlowPreset FlowPreset { get; init; } = NvidiaFlowPreset.Medium;
+    /// <summary>OFXR bidirectional optical flow. Offline it made the flow 4-17 % worse on dusk and night frames (fg-lowlight
+    /// 2026-11-29), so the page shows it with Developer options or while it is on (options review 2026-12-02); the profile
+    /// keeps it either way. Off by default.</summary>
     public bool BidirectionalFlow { get; init; }
     public bool DiagnosticRecorder { get; init; } = true;
     /// <summary>OFXR's per-frame records (frame_records, fork patch 0048) for hitch analysis; "Per-frame records" in Frame generation diagnostics (Framegen page), off by
