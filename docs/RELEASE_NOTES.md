@@ -27,6 +27,10 @@
 - A DCS dedicated server started as `DCS.exe --server` (or `--norender`) no longer counts as "DCS running": Launch DCS works next to it and End DCS leaves it alone, as with `DCS_server.exe`. Only changes to DCS's bin folder, or to the server's Saved Games folder, wait until it is closed: its `-w` folder, or without `-w` the default one it shares with your DCS. CPU Boost never takes the server for the game (GitHub #62).
 - **Crash at mission load** with DLSS improvements on a monitor and ReShade (or another D3D wrapper such as Special K or DXVK) in DCS's bin folder should be fixed. Under such a wrapper the masks for lights, wing vapour and cockpit glass are not drawn; the rest of DLSS improvements stays on, and the log says `masks skipped: D3D wrapper`. DCS Control's own DLSS 5 loader does not count as a wrapper (GitHub #61).
 
+## Saved profiles
+
+- At the first start, profiles and presets saved by 0.7.4 and earlier get the new defaults once: **DLSS auto exposure** off and **Skip unused effects** on. You can change them back; they are not changed again.
+
 # 0.7.4 preview
 
 ## Compatibility

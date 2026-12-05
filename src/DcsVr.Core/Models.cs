@@ -398,9 +398,10 @@ public sealed record VrProfile
     /// where DLSS keeps old frames too long (trails behind canopy struts at dusk). Applies at the next mission load. Off by
     /// default again after 0.7.4 (0.7.4 had it on): on preset E (periphery) it made thin-line flicker 5-7x worse and strut
     /// trails slightly worse, and on M/L (DLSS 310.9.16) it changed nothing (artifacts/dlss-architecture-2026-12-03,
-    /// A1_EXPOSURE.md). A 0.7.4 profile that wrote the DLSS block keeps the value it wrote, true included: 0.7.4 wrote
+    /// A1_EXPOSURE.md). Loading a 0.7.4 profile that wrote the DLSS block keeps the value it wrote, true included: 0.7.4 wrote
     /// every part whenever the switch was on, so a true written only because it was the default cannot be told from a
-    /// choice (<see cref="JsonData.MigrateDlssImprovements"/>).</summary>
+    /// choice (<see cref="JsonData.MigrateDlssImprovements"/>); the one-time update of the saved profiles at the first start
+    /// sets such a true to false (pilot, 2026-12-05: <see cref="ProfileMigrations.DlssAutoExposureOff"/>).</summary>
     [WrittenWhenChanged] public bool DlssAutoExposure { get; init; }
     /// <summary>It runs: DLSS improvements run (the flag is set in the module's DLSS creation hook) and the part is on.</summary>
     [JsonIgnore] public bool UsesDlssAutoExposure => DlssAutoExposure && UsesDlssImprovements;
@@ -649,7 +650,8 @@ public sealed record VrProfile
     /// proven bit-identical) and bit 1 hot-air idle skip (the heat-haze copy and compose passes skipped when no heat was
     /// drawn that frame: the stock picture). Small gains (about 0.23 ms on open sea, 0.02-0.08 ms for hot air), so one
     /// switch for both. On by default since the small exact levers round (2026-12-03: exact gains ship even when small);
-    /// 0.7.0-0.7.4 wrote the key always (off by default then), so a profile saved by them keeps the value it wrote.</summary>
+    /// 0.7.0-0.7.4 wrote the key always (off by default then); the one-time update of the saved profiles at the first
+    /// start turns their false on (pilot, 2026-12-05: <see cref="ProfileMigrations.IdleEffectSkipOn"/>).</summary>
     public bool EngineIdleEffectSkip { get; init; } = true;
     [JsonIgnore] public bool UsesIdleEffectSkip => EngineIdleEffectSkip && EngineOptimizations;
     /// <summary>[Model] ShadowRecorder: the shadow cascades' draws are recorded on 8 worker threads (D3D11 deferred

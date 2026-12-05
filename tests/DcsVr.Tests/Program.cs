@@ -4581,7 +4581,7 @@ Test("Profile migration: Multi-threading without driver support made automatic o
     File.WriteAllText(presets.PathOf("Broken"), "{ not json");
     var keysBefore = System.Text.Json.Nodes.JsonNode.Parse(oldJson)!.AsObject().Select(p => p.Key).ToList();
     var ran = ProfileMigrations.Run(state);
-    Require(ran.SequenceEqual([ProfileMigrations.EmulatedListsOn]), "runs once on a state folder without the record");
+    Require(ran.SequenceEqual(ProfileMigrations.All), "runs once on a state folder without the record");
     var draft = drafts.Load()!;
     Require(draft.Profile.EngineRecordersEmulatedLists is null && draft.Dcs == @"C:\DCS\bin\DCS.exe" && draft.Profile with { EngineRecordersEmulatedLists = false } == ProfileValidation.ResolveFeatures(old), "the draft: automatic, everything else as it was");
     var preset = File.ReadAllText(presets.PathOf("Airfield"));
@@ -4599,7 +4599,7 @@ Test("Profile migration: Multi-threading without driver support made automatic o
     Require(ProfileMigrations.Run(state).Count == 0 && File.ReadAllText(presets.PathOf("Airfield")) == oldJson, "damaged record: nothing changes");
     // A new installation: nothing to change, recorded at once.
     var fresh = Path.GetFullPath(Path.Combine(root, "migration-fresh")); if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
-    Require(ProfileMigrations.Run(fresh).Count == 1 && File.Exists(ProfileMigrations.MarkerPath(fresh)) && ProfileMigrations.Run(fresh).Count == 0, "a new installation: recorded, nothing else");
+    Require(ProfileMigrations.Run(fresh).SequenceEqual(ProfileMigrations.All) && File.Exists(ProfileMigrations.MarkerPath(fresh)) && ProfileMigrations.Run(fresh).Count == 0, "a new installation: recorded, nothing else");
     Directory.Delete(state, true); Directory.Delete(fresh, true);
 });
 Test("Profile migration: a hand-edited file with a repeated key, a file that cannot be written now, a record that cannot be written", () =>
@@ -4625,7 +4625,7 @@ Test("Profile migration: a hand-edited file with a repeated key, a file that can
     Require(File.ReadAllText(presets.PathOf("Locked")) == oldJson, "the locked file: unchanged for now");
     // Meanwhile the pilot turns it off in an updated preset: only the file left over is tried again.
     File.WriteAllText(presets.PathOf("Hand"), oldJson);
-    Require(ProfileMigrations.Run(state).SequenceEqual([ProfileMigrations.EmulatedListsOn]) && JsonData.Deserialize<VrProfile>(File.ReadAllText(presets.PathOf("Locked"))).EngineRecordersEmulatedLists is null
+    Require(ProfileMigrations.Run(state).SequenceEqual(ProfileMigrations.All) && JsonData.Deserialize<VrProfile>(File.ReadAllText(presets.PathOf("Locked"))).EngineRecordersEmulatedLists is null
         && File.ReadAllText(presets.PathOf("Hand")) == oldJson, "the next start: only the file left over, the pilot's off elsewhere stays");
     // A record that cannot be written: nothing changes at all this start.
     var blocked = Path.GetFullPath(Path.Combine(root, "migration-blocked")); if (Directory.Exists(blocked)) Directory.Delete(blocked, true);
@@ -4633,7 +4633,7 @@ Test("Profile migration: a hand-edited file with a repeated key, a file that can
     Directory.CreateDirectory(ProfileMigrations.MarkerPath(blocked)); // a folder where the record goes: it cannot be written
     Require(ProfileMigrations.Run(blocked).Count == 0 && File.ReadAllText(Path.Combine(blocked, "presets", "Day.json")) == oldJson, "no record, no change");
     Directory.Delete(ProfileMigrations.MarkerPath(blocked));
-    Require(ProfileMigrations.Run(blocked).Count == 1 && JsonData.Deserialize<VrProfile>(File.ReadAllText(Path.Combine(blocked, "presets", "Day.json"))).EngineRecordersEmulatedLists is null, "next start: done");
+    Require(ProfileMigrations.Run(blocked).SequenceEqual(ProfileMigrations.All) && JsonData.Deserialize<VrProfile>(File.ReadAllText(Path.Combine(blocked, "presets", "Day.json"))).EngineRecordersEmulatedLists is null, "next start: done");
     Directory.Delete(state, true); Directory.Delete(blocked, true);
 });
 Test("Start profile: the applied profile, the draft, and the one-time update of Multi-threading without driver support", () =>
@@ -4642,19 +4642,122 @@ Test("Start profile: the applied profile, the draft, and the one-time update of 
     var on = applied with { EngineRecordersEmulatedLists = null }; // automatic: on with AMD-only graphics
     SavedDraft Draft(VrProfile p, string? dcs = @"C:\DCS\bin\DCS.exe") => new(p, dcs, @"C:\SG\Config\options.lua", DateTimeOffset.UtcNow);
     const string exe = @"C:\DCS\bin\DCS.exe", lua = @"C:\SG\Config\options.lua";
-    Require(StartProfile.Choose(null, null, null, null, true) is null, "nothing saved: the defaults");
+    // The applied profile's file with the update that ran at this start (the file itself is never rewritten).
+    var migrated = ProfileMigrations.Applied(JsonData.Serialize(applied), [ProfileMigrations.EmulatedListsOn])!;
+    Require(migrated is not null && ControlService.SameDraft(migrated, on), "the applied profile with the update: automatic");
+    Require(ProfileMigrations.Applied(JsonData.Serialize(on), [ProfileMigrations.EmulatedListsOn]) is null && ProfileMigrations.Applied(JsonData.Serialize(applied), []) is null, "nothing to change, or no update this start: null");
+    Require(StartProfile.Choose(null, null, null, null, migrated) is null, "nothing saved: the defaults");
     // Without a usable draft (none, damaged or newer): the update ran now, so the applied profile gets it and is kept as the draft.
-    Require(StartProfile.Choose(applied, exe, lua, null, true) is { SaveDraft: true, Status: StartProfile.AppliedStatus, Dcs: exe } s1 && s1.Profile == on, "applied without a draft: automatic, saved as the draft (NVIDIA: nothing changes, the applied line)");
+    Require(StartProfile.Choose(applied, exe, lua, null, migrated) is { SaveDraft: true, Status: StartProfile.AppliedStatus, Dcs: exe } s1 && s1.Profile == migrated, "applied without a draft: automatic, saved as the draft (NVIDIA: nothing changes, the applied line)");
     { var gpus = GpuInfo.Adapters; try { GpuInfo.Adapters = () => [new("AMD Radeon RX 7900 XTX", "AMD", "31.0")];
-        Require(StartProfile.Choose(applied, exe, lua, null, true) is { SaveDraft: true, Status: StartProfile.EmulatedListsStatus } && StartProfile.Choose(applied, exe, lua, Draft(on), true) is { Status: StartProfile.EmulatedListsStatus, SaveDraft: false }, "AMD only: it turns on, said plainly"); }
+        Require(StartProfile.Choose(applied, exe, lua, null, migrated) is { SaveDraft: true, Status: StartProfile.EmulatedListsStatus } && StartProfile.Choose(applied, exe, lua, Draft(on), migrated) is { Status: StartProfile.EmulatedListsStatus, SaveDraft: false }, "AMD only: it turns on, said plainly"); }
       finally { GpuInfo.Adapters = gpus; } }
-    Require(StartProfile.Choose(applied, exe, lua, null, false) is { SaveDraft: false, Status: StartProfile.AppliedStatus } s2 && s2.Profile == applied, "the update ran earlier: the applied profile as it is");
-    Require(StartProfile.Choose(on, exe, lua, null, true) is { SaveDraft: false } s3 && s3.Profile == on, "applied already automatic: nothing to save");
+    Require(StartProfile.Choose(applied, exe, lua, null, null) is { SaveDraft: false, Status: StartProfile.AppliedStatus } s2 && s2.Profile == applied, "the update ran earlier: the applied profile as it is");
+    Require(StartProfile.Choose(on, exe, lua, null, null) is { SaveDraft: false } s3 && s3.Profile == on, "applied already automatic: nothing to save");
     // The migrated draft equals the applied profile but for this setting: said plainly, not "differs".
-    Require(StartProfile.Choose(applied, exe, lua, Draft(on), true) is { Status: StartProfile.AppliedStatus, SaveDraft: false } s4 && s4.Profile == on, "only the update differs: not \"differs\"");
-    Require(StartProfile.Choose(applied, exe, lua, Draft(on with { FrameGen = FrameGeneration.Nvidia }), true)!.Status.Contains("differs", StringComparison.Ordinal), "other changes too: the draft differs");
-    Require(StartProfile.Choose(applied, exe, lua, Draft(applied), false) is { Status: StartProfile.AppliedStatus } s5 && s5.Profile == applied, "a draft equal to the applied profile: the applied one");
-    Require(StartProfile.Choose(null, null, null, Draft(on, null), false) is { Dcs: null, Status: "Your last draft is back. Launch DCS applies it." }, "no applied profile: the draft");
+    Require(StartProfile.Choose(applied, exe, lua, Draft(on), migrated) is { Status: StartProfile.AppliedStatus, SaveDraft: false } s4 && s4.Profile.EngineRecordersEmulatedLists is null, "only the update differs: not \"differs\"");
+    Require(StartProfile.Choose(applied, exe, lua, Draft(on with { FrameGen = FrameGeneration.Nvidia }), migrated)!.Status.Contains("differs", StringComparison.Ordinal), "other changes too: the draft differs");
+    Require(StartProfile.Choose(applied, exe, lua, Draft(on), null)!.Status.Contains("differs", StringComparison.Ordinal), "a later start (no update now): the draft differs until Launch DCS applies it");
+    Require(StartProfile.Choose(applied, exe, lua, Draft(applied), null) is { Status: StartProfile.AppliedStatus } s5 && s5.Profile == applied, "a draft equal to the applied profile: the applied one");
+    Require(StartProfile.Choose(null, null, null, Draft(on, null), null) is { Dcs: null, Status: "Your last draft is back. Launch DCS applies it." }, "no applied profile: the draft");
+});
+Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, the applied profile) get DLSS auto exposure off and Skip unused effects on once", () =>
+{
+    // tests/DcsVr.Tests/fixtures/profiles-0.7.x: written by the v0.7.3-preview and v0.7.4-preview tags' own DcsVr.Core
+    // (JsonData.Serialize of a SavedDraft and of presets): an everyday Pimax + NVIDIA frame generation profile with Engine
+    // Optimizations (and in 0.7.4 DLSS improvements on, so every part is written, auto exposure true), the defaults, Skip
+    // unused effects turned on by hand, and in 0.7.4 the switch off with one part changed and auto exposure turned off by
+    // hand. applied-profile.json is what Launch DCS left in managed\profiles\<id>\profile.json. migrations.json as 0.7.4
+    // left it: the 0.7.1 update done.
+    System.Text.Json.Nodes.JsonObject Node(string path, bool inDraft) { var n = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject(); return inDraft ? n["profile"]!.AsObject() : n; }
+    VrProfile Load(string path, bool inDraft) => JsonData.Deserialize<VrProfile>(Node(path, inDraft).ToJsonString());
+    foreach (var version in new[] { "0.7.3", "0.7.4" })
+    {
+        var is074 = version == "0.7.4";
+        var fixture = Path.Combine(workspace, "tests/DcsVr.Tests/fixtures/profiles-" + version);
+        var state = Path.GetFullPath(Path.Combine(root, "migration-075-" + version)); if (Directory.Exists(state)) Directory.Delete(state, true);
+        Directory.CreateDirectory(Path.Combine(state, "presets"));
+        File.Copy(Path.Combine(fixture, "draft.json"), Path.Combine(state, "draft.json"));
+        foreach (var file in Directory.GetFiles(Path.Combine(fixture, "presets"))) File.Copy(file, Path.Combine(state, "presets", Path.GetFileName(file)));
+        var appliedPath = Path.Combine(state, "managed", "profiles", "pimax-framegen", "profile.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(appliedPath)!); File.Copy(Path.Combine(fixture, "applied-profile.json"), appliedPath);
+        File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\"], \"pending\": {}}");
+        // A preset of the first 0.7.4 preview builds (separate DLSS switches, no "dlssImprovements"): auto exposure was switched on by hand there.
+        var previewSwitches = "{\"id\": \"pimax-framegen\", \"name\": \"Preview\", \"frameGen\": \"Nvidia\", \"engineOptimizations\": true, \"engineIdleEffectSkip\": true, \"dlssAutoExposure\": true}";
+        if (is074) File.WriteAllText(Path.Combine(state, "presets", "Preview switches.json"), previewSwitches);
+        var files = new[] { "draft.json" }.Concat(Directory.GetFiles(Path.Combine(state, "presets")).Select(f => Path.Combine("presets", Path.GetFileName(f)))).ToArray();
+        var before = files.ToDictionary(f => f, f => (Text: File.ReadAllText(Path.Combine(state, f)), Profile: Load(Path.Combine(state, f), f == "draft.json")));
+        var appliedText = File.ReadAllText(appliedPath);
+        var log = new List<string>();
+
+        var ran = ProfileMigrations.Run(state, log.Add);
+        Require(ran.SequenceEqual([ProfileMigrations.DlssAutoExposureOff, ProfileMigrations.IdleEffectSkipOn]), version + ": the two new updates run, the 0.7.1 one stays done: " + string.Join(",", ran));
+        Require(File.ReadAllText(appliedPath) == appliedText, version + ": the applied profile's own file is never rewritten (part of the install record)");
+        foreach (var file in files)
+        {
+            var path = Path.Combine(state, file); var inDraft = file == "draft.json";
+            var old = before[file]; var now = Load(path, inDraft);
+            var oldNode = System.Text.Json.Nodes.JsonNode.Parse(old.Text)!.AsObject(); var oldProfile = inDraft ? oldNode["profile"]!.AsObject() : oldNode;
+            var hadDlssBlock = oldProfile.ContainsKey("dlssImprovements");
+            // What the pilot decided: a 0.7.4 auto exposure true with the DLSS switch written goes off; Skip unused effects off goes on.
+            var expected = old.Profile with
+            {
+                DlssAutoExposure = old.Profile.DlssAutoExposure && !hadDlssBlock,
+                EngineIdleEffectSkip = true,
+            };
+            Require(ControlService.SameDraft(now, expected), $"{version} {file}: only the two settings changed");
+            // The earlier version still reads it: the same keys in the same order, every other value as written.
+            var nowNode = Node(path, inDraft);
+            Require(nowNode.Select(p => p.Key).SequenceEqual(oldProfile.Select(p => p.Key)), $"{version} {file}: the same keys as {version} wrote");
+            foreach (var (key, value) in oldProfile)
+                if (key is not ("dlssAutoExposure" or "engineIdleEffectSkip"))
+                    Require(System.Text.Json.Nodes.JsonNode.DeepEquals(value, nowNode[key]), $"{version} {file}: {key} unchanged");
+            if (inDraft)
+            {
+                var draft = new DraftStore(state).Load()!;
+                Require(draft.Dcs == JsonData.Deserialize<SavedDraft>(old.Text).Dcs && draft.Options == JsonData.Deserialize<SavedDraft>(old.Text).Options, version + ": the draft keeps its DCS files");
+            }
+        }
+        var daily = Load(Path.Combine(state, "presets", "Daily.json"), false);
+        Require(daily.EngineIdleEffectSkip && daily.UsesIdleEffectSkip && !daily.UsesDlssAutoExposure && daily.DlssImprovements == is074, version + ": the everyday preset: Skip unused effects runs, auto exposure does not, DLSS improvements as it was");
+        Require(Load(Path.Combine(state, "presets", "Defaults.json"), false).EngineIdleEffectSkip, version + ": the defaults preset: Skip unused effects on");
+        Require(File.ReadAllText(Path.Combine(state, "presets", "Skip on.json")) == before[Path.Combine("presets", "Skip on.json")].Text == !is074, version + ": Skip unused effects turned on by hand: " + (is074 ? "only auto exposure changes" : "untouched"));
+        if (is074)
+        {
+            var switchOff = Load(Path.Combine(state, "presets", "Switch off.json"), false);
+            Require(!switchOff.DlssImprovements && !switchOff.DlssAutoExposure && !switchOff.DlssEdgeRepairGlass && switchOff.DlssEdgeRepair, "0.7.4: switch off with a part changed: auto exposure off, the rest as it was");
+            Require(!Load(Path.Combine(state, "presets", "Exposure off.json"), false).DlssAutoExposure, "0.7.4: auto exposure turned off by hand stays off");
+            var preview = Load(Path.Combine(state, "presets", "Preview switches.json"), false);
+            Require(File.ReadAllText(Path.Combine(state, "presets", "Preview switches.json")) == previewSwitches && preview.DlssImprovements && preview.DlssAutoExposure, "a first preview build's separate switch: left alone (a choice, and false would turn DLSS improvements off)");
+        }
+        Require(log.Any(l => l.Contains(ProfileMigrations.IdleEffectSkipOn) && l.Contains("Skip unused effects is now on") && l.Contains("draft.json") && l.Contains("Daily.json"))
+            && log.Any(l => l.Contains(ProfileMigrations.DlssAutoExposureOff)) == is074, version + ": app.log names each update and its files: " + string.Join(" | ", log));
+        var record = System.Text.Json.JsonDocument.Parse(File.ReadAllText(ProfileMigrations.MarkerPath(state))).RootElement;
+        Require(record.GetProperty("done").EnumerateArray().Select(e => e.GetString()).SequenceEqual(ProfileMigrations.All) && !record.GetProperty("pending").EnumerateObject().Any(), version + ": recorded done");
+
+        // The applied profile as the editor shows it: with this start's updates; the migrated draft differs only by them.
+        var applied = JsonData.Deserialize<VrProfile>(appliedText);
+        var migratedApplied = ProfileMigrations.Applied(appliedText, ran)!;
+        Require(migratedApplied is not null && ControlService.SameDraft(migratedApplied, applied with { DlssAutoExposure = false, EngineIdleEffectSkip = true }), version + ": the applied profile with the updates");
+        var status = is074 ? "DLSS auto exposure is now off; Skip unused effects is now on; Launch DCS applies them." : "Skip unused effects is now on; Launch DCS applies it.";
+        var savedDraft = new DraftStore(state).Load();
+        Require(StartProfile.Choose(applied, savedDraft!.Dcs, savedDraft.Options, savedDraft, migratedApplied) is { SaveDraft: false } withDraft && withDraft.Status == status, version + ": the migrated draft: what changed, not \"differs\": " + StartProfile.Choose(applied, savedDraft.Dcs, savedDraft.Options, savedDraft, migratedApplied)!.Status);
+        Require(StartProfile.Choose(applied, savedDraft.Dcs, savedDraft.Options, null, migratedApplied) is { SaveDraft: true } noDraft && noDraft.Profile == migratedApplied && noDraft.Status == status, version + ": without a draft: the updated applied profile, kept as the draft");
+
+        // Never again: the pilot turns Skip unused effects off (and auto exposure on) after the update; a later start keeps it.
+        var chosen = JsonData.Serialize(daily with { EngineIdleEffectSkip = false, DlssAutoExposure = true });
+        File.WriteAllText(Path.Combine(state, "presets", "Daily.json"), chosen);
+        Require(ProfileMigrations.Run(state, log.Add).Count == 0 && File.ReadAllText(Path.Combine(state, "presets", "Daily.json")) == chosen, version + ": never again: the pilot's choice stays");
+        Directory.Delete(state, true);
+    }
+    // Profiles this version saves are not touched even on a state folder without the record (a new installation that
+    // imported them): Skip unused effects is written true, auto exposure false, both their defaults.
+    var fresh = Path.GetFullPath(Path.Combine(root, "migration-075-fresh")); if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
+    Directory.CreateDirectory(Path.Combine(fresh, "presets"));
+    var mine = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true });
+    File.WriteAllText(Path.Combine(fresh, "presets", "Mine.json"), mine);
+    Require(ProfileMigrations.Run(fresh).SequenceEqual(ProfileMigrations.All) && File.ReadAllText(Path.Combine(fresh, "presets", "Mine.json")) == mine, "this version's defaults: nothing to change");
+    Directory.Delete(fresh, true);
 });
 Test("Go back and update again: the files the earlier version left get the profile update, presets saved by this version keep their value", () =>
 {
@@ -4666,7 +4769,7 @@ Test("Go back and update again: the files the earlier version left get the profi
     installer.Install(six, stateRoot: state); installer.Install(seven, stateRoot: state);
     bool On(string relative) => JsonData.Deserialize<VrProfile>(relative == "draft.json" ? System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(state, relative))).RootElement.GetProperty("profile").GetRawText() : File.ReadAllText(Path.Combine(state, relative))).EngineRecordersEmulatedLists is null;
     // The new version: the update runs; the pilot then saves a preset with it off.
-    Require(new Rollback(state, target, "0.6.7-preview", () => now).Reconcile(settings).ReturnedPresets.Count == 0 && ProfileMigrations.Run(state).Count == 1 && On("draft.json") && On("presets/Day.json"), "updated");
+    Require(new Rollback(state, target, "0.6.7-preview", () => now).Reconcile(settings).ReturnedPresets.Count == 0 && ProfileMigrations.Run(state).SequenceEqual(ProfileMigrations.All) && On("draft.json") && On("presets/Day.json"), "updated");
     File.WriteAllText(Path.Combine(state, "presets", "Night.json"), old);
     // Go back: the earlier version gets its own files (no record), this version's are set aside with the record.
     new Rollback(state, target, "0.6.7-preview", () => now.AddDays(1)).Prepare("0.6.6-preview", settings);
@@ -4676,7 +4779,7 @@ Test("Go back and update again: the files the earlier version left get the profi
     // Update again: the earlier version's files are updated; Night (saved by this version, off) comes back as it was.
     installer.Install(seven, stateRoot: state);
     var returned = new Rollback(state, target, "0.6.7-preview", () => now.AddDays(3)).Reconcile(settings).ReturnedPresets;
-    Require(returned.SequenceEqual(["Night"]) && ProfileMigrations.Run(state, skipPresets: returned).Count == 1, "the update runs again on return");
+    Require(returned.SequenceEqual(["Night"]) && ProfileMigrations.Run(state, skipPresets: returned).SequenceEqual(ProfileMigrations.All), "the update runs again on return");
     Require(On("draft.json") && On("presets/Day.json") && !On("presets/Night.json"), "the earlier version's files on; the returned preset keeps the pilot's off");
 });
 Test("Engine shader warm-up: settings in DcsQvCull.ini and warmup.json for the Engine page", () =>
