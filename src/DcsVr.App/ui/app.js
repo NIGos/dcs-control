@@ -1024,7 +1024,7 @@ function buildFields() {
   field(more,'depthBoostMinAglM','Off near the ground','Below this height above the ground, depth boost fades out smoothly. Useful for landings. 0 is off.','number',[0,3000,10],depth,'m');
   field(more,'ownAircraftTrueDepth','Own aircraft at true depth','Keeps other seats and crew stations at their real distance.','toggle',null,depth);
   // Far depth (docs/FAR_DEPTH.md): bundled Quad Views shifts each eye's image with the depth the engine module measures.
-  c = card('farDepthControls','<span class="tag">EXPERIMENTAL</span> Far depth',['Increases perceived depth for distant aircraft, ships and terrain.','Applies from 50 m to 2 km, with or without Depth boost or eye tracking.']);
+  c = card('farDepthControls','Far depth',['Increases perceived depth for distant aircraft, ships and terrain.','Applies from 50 m to 2 km, with or without Depth boost or eye tracking.']);
   needsNote(c,'farDepthNeeds');
   field(c,'farDepth','Far depth',['Adds depth to distant objects while keeping cockpit depth unchanged. Costs under 0.1 ms per frame.', 'With Depth boost on, it grows with the boosted eye distance too.'],'toggle');
   segmented(field(c,'farDepthPreset','Strength','Default is a good starting point.','select',[['Subtle','Subtle'],['Default','Default'],['Strong','Strong']],p => p.farDepth),{Subtle:'Subtle',Default:'Default',Strong:'Strong'});
