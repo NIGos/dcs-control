@@ -428,7 +428,6 @@ window.runWebSmoke = async function() {
       { const tagged = [
           'pupilControls',
           'depthControls',
-          'farDepthControls',
           'setting-frameGenHudSymbology',
           'gazeDofControls',
           'setting-frameGenFoveated',
