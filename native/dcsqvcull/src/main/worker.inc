@@ -117,6 +117,10 @@ void TickDlssParts() {
       }
     }
   }
+  // Research ([DLSS] PartsCost, dlss_parts_cost.h; measure only, 0 under the DLSS kill input): read by the tick below.
+  ::dpc::g_mode.store(g_dlssOff.load() ? 0 : g_cfg.dlssPartsCost, std::memory_order_relaxed);
+  ::dpc::g_logSec.store(g_cfg.dlssPartsCostLogSec, std::memory_order_relaxed);
+  ::dpc::g_block.store(g_cfg.dlssPartsCostBlock, std::memory_order_relaxed);
   dlssv::Tick(dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()), dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()),
               g_cfg.dlssIgnoreDriverPreset, g_dlssOff.load(), g_cfg.dlssInstrument,  // R130: + Instrument
               g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals,  // R132: + ReleaseIdleSets

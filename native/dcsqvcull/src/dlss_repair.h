@@ -1101,7 +1101,10 @@ struct Timing {
   bool after = false;       // After's span (g_gpuUs)
   bool pending = false;
 };
-inline Timing g_t[16];
+// Research build ([DLSS] PartsCost): 64 slots, so that eight evaluations a frame (four views, Before and After) are
+// nearly all timed (with 16, slots still in flight skip views in a fixed pattern).
+constexpr int kTimingRing = DCSQV_DEV_RESEARCH ? 64 : 16;
+inline Timing g_t[kTimingRing];
 inline int g_tNext = 0;
 inline std::atomic<uint64_t> g_gpuUs{0}, g_gpuN{0};
 inline std::atomic<uint64_t> g_segUs[kSegCount] = {}, g_segN[kSegCount] = {};
@@ -1120,6 +1123,8 @@ inline void PollTiming(ID3D11DeviceContext* c) {
       if (s[i + 1] >= s[i]) {
         g_segUs[t.seg[i]].fetch_add((s[i + 1] - s[i]) * 1000000ull / dj.Frequency, std::memory_order_relaxed);
         g_segN[t.seg[i]].fetch_add(1, std::memory_order_relaxed);
+        if (::dpc::On(::dpc::kBitPasses))
+          ::dpc::SegTimed(t.seg[i], static_cast<uint64_t>(static_cast<double>(s[i + 1] - s[i]) * 1e9 / static_cast<double>(dj.Frequency)));
       }
     if (t.after && t.n && s[t.n] > s[0]) {
       g_gpuUs.fetch_add((s[t.n] - s[0]) * 1000000ull / dj.Frequency, std::memory_order_relaxed);
@@ -1129,7 +1134,7 @@ inline void PollTiming(ID3D11DeviceContext* c) {
 }
 // Null (nothing timed) without [DLSS] Instrument, while the ring's slot is still in flight, or without queries.
 inline Timing* BeginTiming(ID3D11Device* dev, ID3D11DeviceContext* c, bool after) {
-  if (!g_instr.load(std::memory_order_relaxed)) return nullptr;
+  if (!g_instr.load(std::memory_order_relaxed) && !::dpc::On(::dpc::kBitPasses)) return nullptr;
   PollTiming(c);
   Timing& t = g_t[g_tNext];
   if (t.pending) return nullptr;  // still in flight: this one is not timed
@@ -1144,13 +1149,14 @@ inline Timing* BeginTiming(ID3D11Device* dev, ID3D11DeviceContext* c, bool after
       return nullptr;
     }
   }
-  g_tNext = (g_tNext + 1) & 15;
+  g_tNext = (g_tNext + 1) % kTimingRing;
   t.n = 0, t.after = after;
   c->Begin(t.dj);
   c->End(t.ts[0]);
   return &t;
 }
 inline void MarkTiming(ID3D11DeviceContext* c, Timing* t, int seg) {
+  ::dpc::SegRan(seg);  // research ([DLSS] PartsCost): every run of the segment, timed or not
   if (!t || t->n >= 3) return;
   t->seg[t->n] = seg;
   c->End(t->ts[++t->n]);

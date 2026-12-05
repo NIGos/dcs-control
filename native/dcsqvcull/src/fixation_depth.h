@@ -1791,6 +1791,7 @@ void DrawRearm() {
 void OvlDrawSeh(ID3D11DeviceContext* c);  // below (cockpit ipd: an overlay pass's draw, probe)
 extern bool g_mkReplay;  // [DLSS] EdgeRepairLightMask (below)
 extern bool g_mkDepthNext;
+extern ::dmask::ReplayKind g_mkKind;  // research ([DLSS] PartsCost): the replay's kind for its timer
 extern bool g_mkArmOwn;
 bool MaskReplayBeginSeh();
 void MaskReplayEndSeh();
@@ -1806,15 +1807,22 @@ void MaskCostAdd(int64_t t0, bool replay);
   reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                    \
   if (ours && g_mkReplay) {                                            \
     const int64_t lmT0 = MaskCostStart();                             \
+    const int64_t pcT0 = ::dpc::CpuStart(::dpc::kBitReplays);          \
+    const int pcK = ::dpc::KindIndex(g_mkKind, false);                 \
     if (MaskReplayBeginSeh()) {                                       \
+      const int pcQ = ::dpc::ReplayBegin(c, pcK);                      \
       reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                \
+      ::dpc::ReplayEnd(c, pcQ);                                        \
       MaskReplayEndSeh();                                             \
       if (g_mkDepthNext && MaskReplayBeginSeh()) {                    \
+        const int pcQ2 = ::dpc::ReplayBegin(c, ::dpc::kRkFxDepth);     \
         reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);              \
+        ::dpc::ReplayEnd(c, pcQ2);                                     \
         MaskReplayEndSeh();                                           \
       }                                                                \
     }                                                                  \
     MaskCostAdd(lmT0, true);                                          \
+    ::dpc::ReplayCpu(pcK, pcT0);                                       \
   }                                                                    \
   g_mkReplay = false;                                                  \
   g_mkDepthNext = false;                                               \
@@ -5368,6 +5376,13 @@ void MaskBoundary(void* pass, bool begin, int k) {
   char n[48];
   PassName(pass, n, sizeof(n));
   const bool cockpit = strcmp(n, "TransparentCockpitPass") == 0;
+  if (::dpc::On(::dpc::kBitReplays | ::dpc::kBitSpans)) {  // research ([DLSS] PartsCost): every transparent pass, masks or not
+    const bool decalN = strcmp(n, "TransparentDecalPass") == 0;
+    if ((cockpit || decalN || strcmp(n, "TransparentPass") == 0) && s.hmdOrd >= 0 && s.hmdOrd <= 3) {
+      if (begin) ::dpc::PassBegin(s.dev, s.ctx, cockpit ? 2 : decalN ? 0 : 1, s.frame);
+      else ::dpc::PassEnd(s.ctx);
+    }
+  }
   const bool transparent = strcmp(n, "TransparentPass") == 0 || strcmp(n, "TransparentDecalPass") == 0 ||
                            (cockpit && (::dmask::GlassMasksOn() || g_mkPass));
   if (!transparent) return;
@@ -6042,8 +6057,10 @@ int DrawPre(int kind, UINT count, UINT inst) {
   if (g_etrPass) EffectsTraceDraw(kind, count, inst, rtv, vp);  // fg-ghosting effects trace
   if (g_mkPass) {  // [DLSS] EdgeRepairLightMask: an emitter is drawn again into the mask after it
     const int64_t lmT0 = MaskCostStart();
+    const int64_t pcT0 = ::dpc::CpuStart(::dpc::kBitReplays);  // research ([DLSS] PartsCost)
     MaskDraw(kind, count);
     MaskCostAdd(lmT0, false);
+    ::dpc::ClassifyCpu(pcT0);
   }
   if (g_spView >= 0) SwapProbeDraw(vp);
   if (g_fgView >= 0) FgDraw(vp);  // R71: CockpitFgDump
@@ -7024,7 +7041,8 @@ void OnBoundaryInner(void* pass, bool begin) {
   if ((symtr::g_on.load(std::memory_order_relaxed) && symtrcfg::g_fx.load(std::memory_order_relaxed) > 0) || g_etrPass ||
       g_etrArmOwn)
     EffectsTraceBoundary(pass, begin, k);  // fg-ghosting effects trace (dev, measure only)
-  if (::dmask::g_masksOn.load(std::memory_order_relaxed) || g_mkPass || g_mkArmOwn)
+  if (::dmask::g_masksOn.load(std::memory_order_relaxed) || g_mkPass || g_mkArmOwn ||
+      ::dpc::On(::dpc::kBitReplays | ::dpc::kBitSpans))  // research ([DLSS] PartsCost): the pass spans also with no mask
     MaskBoundary(pass, begin, k);  // [DLSS] EdgeRepairLightMask
   if (cpass::Wanted() || g_cpView >= 0 || g_cpLearnView >= 0 || g_cpArmOwn || g_cpLearnArmOwn || cpass::g_tp.open)
     ColorBoundary(pass, begin, k);  // R42 colour modes

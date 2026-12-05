@@ -215,6 +215,10 @@ void LoadConfig(bool initial) {
     c.dlssInstrument = GetPrivateProfileIntW(L"DLSS", L"Instrument", 0, ini.c_str()) != 0;  // R130 (dev, read-only)
     c.dlssReleaseIdleSets = GetPrivateProfileIntW(L"DLSS", L"ReleaseIdleSets", 0, ini.c_str()) != 0;  // R132 (opt-in)
     c.dlssForceAutoExposure = GetPrivateProfileIntW(L"DLSS", L"ForceAutoExposure", 0, ini.c_str()) != 0;
+    // Research ([DLSS] PartsCost, dlss_parts_cost.h: research build only, measure only; the shipped build logs "not in this build").
+    c.dlssPartsCost = (std::max)(0, (std::min)(7, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"PartsCost", 0, ini.c_str()))));
+    c.dlssPartsCostLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"PartsCostLogSec", 10, ini.c_str()))));
+    c.dlssPartsCostBlock = static_cast<int>(GetPrivateProfileIntW(L"DLSS", L"PartsCostBlock", 0, ini.c_str()));
     // [DLSS] edge repair and injection: every key read into c.dlss through its row of dkeys::kKeys (dlss_keys.h;
     // Values::Set clamps it). The section and name stay literal here (scripts/check-written-keys.ps1 reads them);
     // QV_DLSS_KEY checks the name against the table's row at compile time.

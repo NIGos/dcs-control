@@ -103,6 +103,9 @@ struct Config {
   bool dlssInstrument = false;           // [DLSS] Instrument (R130, dev: read-only DLSS feature lifetime counters and summaries; 0 = nothing installed)
   bool dlssReleaseIdleSets = false;      // [DLSS] ReleaseIdleSets (R132, opt-in: release DCS's never-again-evaluated DLSS sets; 0 = nothing installed)
   bool dlssForceAutoExposure = false;    // [DLSS] ForceAutoExposure (DLSS computes the exposure itself; applies at the next feature creation)
+  int dlssPartsCost = 0;                 // [DLSS] PartsCost (dlss_parts_cost.h, research build only, measure only: bit 0 passes, 1 mask replays, 2 transparent pass spans; 0 = nothing timed)
+  int dlssPartsCostLogSec = 10;          // [DLSS] PartsCostLogSec: seconds per "dlss parts cost:" line (2..3600)
+  int dlssPartsCostBlock = 0;            // [DLSS] PartsCostBlock: the A/B runner's block tag (a change closes the window)
   // [DLSS] EdgeRepair* (dlss_keys.h: one value per dkeys::Id, each clamped by the loader as it reads it): EdgeRepair
   // (dlss_repair.h: the world just uncovered by the cockpit, after DLSS; 1 replace from the current frame, 3 clip into
   // its colour box, 2 painted, diagnosis), its tunings Frames, Strength, DepthRatio, FlatFrames, Lights, and the
@@ -658,6 +661,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.dlssReleaseAfterEvals = c.dlssReleaseAfterEvals;
   p.dlssForceAutoExposure = c.dlssForceAutoExposure;
   p.dlss = c.dlss;
+  p.dlssPartsCost = c.dlssPartsCost, p.dlssPartsCostLogSec = c.dlssPartsCostLogSec, p.dlssPartsCostBlock = c.dlssPartsCostBlock;
   return p;
 }
 

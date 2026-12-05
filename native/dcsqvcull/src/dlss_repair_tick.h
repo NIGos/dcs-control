@@ -156,6 +156,122 @@ inline void LogRepairCounters(bool instrument) {
     LogRepairCost(f.QuadPart);
   }
 }
+// Research ([DLSS] PartsCost, dlss_parts_cost.h): one "dlss parts cost:" line every PartsCostLogSec seconds, and at
+// each PartsCostBlock change (the window before it closes, marked 'partial'; a line never mixes two blocks). Everything
+// per frame, frames = the evaluations of the most evaluated feature handle in the window (fdframes: fixation depth's
+// frames that reached a transparent pass, a cross-check). GPU in microseconds per frame = mean of the timed runs x
+// runs per frame (a run not timed: its ring slot was still in flight). The parts' counters (summary keys) per frame
+// too, so the parser can tell an idle part (nothing to do in this scene) from a part switched off.
+inline void LogPartsCost(int parts) {
+#if DCSQV_DEV_RESEARCH
+  namespace dr = life::drep;
+  static int64_t winStart = 0;
+  static int lastBlock = INT32_MIN, lastMode = 0;
+  static bool notedOn = false;
+  const int mode = ::dpc::g_mode.load(std::memory_order_relaxed);
+  const int block = ::dpc::g_block.load(std::memory_order_relaxed);
+  LARGE_INTEGER q, f;
+  QueryPerformanceCounter(&q);
+  QueryPerformanceFrequency(&f);
+  // The parts' counters (cumulative): deltas over the window.
+  enum { kApplied, kInjected, kLightInj, kToned, kLm, kPm, kPmDepth, kGm, kAtt, kUnk, kWorld, kN };
+  const uint64_t now[kN] = {dr::g_applied.load(), dr::g_injected.load(), dr::g_injLights.load(), dr::g_toned.load(),
+                            ::dmask::g_lmDraws.load(), ::dmask::g_pmDraws.load(), ::dmask::g_pmDepthDraws.load(),
+                            ::dmask::g_gmDraws.load(), ::dmask::g_pmClass[::dmask::kFxAttached].load(),
+                            ::dmask::g_pmClass[::dmask::kFxUnknown].load(), ::dmask::g_pmClass[::dmask::kFxWorld].load()};
+  static uint64_t last[kN] = {};
+  auto drain = [](std::atomic<uint64_t>& a) { return a.exchange(0, std::memory_order_relaxed); };
+  if (!mode) {
+    if (lastMode) Log("dlss parts cost: off");
+    lastMode = 0, notedOn = false, winStart = 0;
+    return;
+  }
+  if (!notedOn) {
+    notedOn = true;
+    Log("dlss parts cost: on (mode %d: %s%s%s), a line every %d s and at each block change (research build, measure only)", mode,
+        (mode & ::dpc::kBitPasses) ? "passes " : "", (mode & ::dpc::kBitReplays) ? "replays " : "",
+        (mode & ::dpc::kBitSpans) ? "spans" : "", ::dpc::g_logSec.load());
+  }
+  const bool blockChanged = block != lastBlock;
+  if (!winStart || mode != lastMode) {  // a new window: everything up to now dropped
+    winStart = q.QuadPart, lastBlock = block, lastMode = mode;
+    for (int i = 0; i < kN; ++i) last[i] = now[i];
+    ::dpc::Acc& a = ::dpc::g_acc;
+    for (int s = 0; s < 4; ++s) drain(a.segRuns[s]), drain(a.segTimed[s]), drain(a.segNs[s]);
+    drain(a.beforeTicks), drain(a.beforeN), drain(a.afterTicks), drain(a.afterN), drain(a.evals);
+    for (auto& e : a.slotEvals) drain(e);
+    for (int k = 0; k < ::dpc::kRkN; ++k) drain(a.rpRuns[k]), drain(a.rpTimed[k]), drain(a.rpNs[k]), drain(a.rpTicks[k]);
+    drain(a.classifyN), drain(a.classifyTicks);
+    for (int s = 0; s < 3; ++s) drain(a.spanRuns[s]), drain(a.spanTimed[s]), drain(a.spanNs[s]);
+    drain(a.fdFrames), drain(a.dropped), drain(a.disjoint), drain(a.capped);
+    return;
+  }
+  const double secs = static_cast<double>(q.QuadPart - winStart) / static_cast<double>(f.QuadPart);
+  if (!blockChanged && secs < ::dpc::g_logSec.load()) return;
+  ::dpc::Acc& a = ::dpc::g_acc;
+  uint64_t frames = 0;
+  for (auto& e : a.slotEvals) frames = (std::max)(frames, drain(e));
+  const uint64_t evals = drain(a.evals), fdFrames = drain(a.fdFrames);
+  const double fr = frames ? static_cast<double>(frames) : 0.0;
+  const double usPerTick = 1e6 / static_cast<double>(f.QuadPart);
+  auto perFrame = [fr](uint64_t runs, uint64_t timed, uint64_t ns) {  // us per frame (-1: runs but nothing timed)
+    if (!fr || !runs) return 0.0;
+    if (!timed) return -1.0;
+    return static_cast<double>(ns) / static_cast<double>(timed) * static_cast<double>(runs) / fr / 1000.0;
+  };
+  char seg[4][64];
+  double segSum = 0.0;
+  for (int s = 0; s < 4; ++s) {
+    const uint64_t r = drain(a.segRuns[s]), t = drain(a.segTimed[s]), ns = drain(a.segNs[s]);
+    const double v = perFrame(r, t, ns);
+    if (v > 0) segSum += v;
+    snprintf(seg[s], sizeof(seg[s]), "%.2f (%llu/%llu)", v, static_cast<unsigned long long>(t), static_cast<unsigned long long>(r));
+  }
+  char rp[::dpc::kRkN][96];
+  double rpSum = 0.0, rpCpu = 0.0;
+  for (int k = 0; k < ::dpc::kRkN; ++k) {
+    const uint64_t r = drain(a.rpRuns[k]), t = drain(a.rpTimed[k]), ns = drain(a.rpNs[k]), tk = drain(a.rpTicks[k]);
+    const double v = perFrame(r, t, ns), cpu = fr ? static_cast<double>(tk) * usPerTick / fr : 0.0;
+    if (v > 0) rpSum += v;
+    rpCpu += cpu;
+    snprintf(rp[k], sizeof(rp[k]), "%s=%.2f (%llu/%llu, %.1f/f, cpu %.2f)", ::dpc::kRkNames[k], v, static_cast<unsigned long long>(t),
+             static_cast<unsigned long long>(r), fr ? static_cast<double>(r) / fr : 0.0, cpu);
+  }
+  char sp[3][64];
+  for (int s = 0; s < 3; ++s) {
+    const uint64_t r = drain(a.spanRuns[s]), t = drain(a.spanTimed[s]), ns = drain(a.spanNs[s]);
+    snprintf(sp[s], sizeof(sp[s]), "%s=%.2f (%llu/%llu)", ::dpc::kSpanNames[s], perFrame(r, t, ns), static_cast<unsigned long long>(t),
+             static_cast<unsigned long long>(r));
+  }
+  const double cpuBefore = fr ? static_cast<double>(drain(a.beforeTicks)) * usPerTick / fr : 0.0;
+  const double cpuAfter = fr ? static_cast<double>(drain(a.afterTicks)) * usPerTick / fr : 0.0;
+  const uint64_t nBefore = drain(a.beforeN), nAfter = drain(a.afterN);
+  const uint64_t clsN = drain(a.classifyN);
+  const double cpuCls = fr ? static_cast<double>(drain(a.classifyTicks)) * usPerTick / fr : 0.0;
+  const uint64_t dropped = drain(a.dropped), disjoint = drain(a.disjoint), capped = drain(a.capped);
+  double c[kN];
+  for (int i = 0; i < kN; ++i) c[i] = fr ? static_cast<double>(now[i] - last[i]) / fr : 0.0, last[i] = now[i];
+  Log("dlss parts cost: %.1f s block=%d%s mode=%d parts=0x%x | frames=%llu evals=%llu fdframes=%llu | gpu us/f: ours=%.2f "
+      "inject=%s age=%s copy=%s toneblend=%s | replay gpu us/f: %.2f %s %s %s %s | span gpu us/f: %s %s %s | cpu us/f: "
+      "before=%.2f (%llu) after=%.2f (%llu) classify=%.2f (%llu) replay=%.2f | per frame: applied=%.2f injected=%.2f "
+      "lightinj=%.2f toned=%.2f emitterdraws=%.2f vapourdraws=%.2f vapourdepth=%.2f glassdraws=%.2f attached=%.2f "
+      "unknown=%.2f world=%.2f | groups dropped=%llu disjoint=%llu capped=%llu",
+      secs, lastBlock, blockChanged ? " partial" : "", mode, parts, static_cast<unsigned long long>(frames),
+      static_cast<unsigned long long>(evals), static_cast<unsigned long long>(fdFrames), segSum + rpSum, seg[0], seg[1], seg[2],
+      seg[3], rpSum, rp[0], rp[1], rp[2], rp[3], sp[0], sp[1], sp[2], cpuBefore, static_cast<unsigned long long>(nBefore),
+      cpuAfter, static_cast<unsigned long long>(nAfter), cpuCls, static_cast<unsigned long long>(clsN), rpCpu, c[kApplied],
+      c[kInjected], c[kLightInj], c[kToned], c[kLm], c[kPm], c[kPmDepth], c[kGm], c[kAtt], c[kUnk], c[kWorld],
+      static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(disjoint), static_cast<unsigned long long>(capped));
+  winStart = q.QuadPart, lastBlock = block;
+#else
+  (void)parts;
+  static bool told = false;
+  if (::dpc::g_mode.load(std::memory_order_relaxed) && !told) {
+    told = true;
+    Log("dlss parts cost: [DLSS] PartsCost ignored: not in this build (research build only)");
+  }
+#endif
+}
 // The 'parts running' line: each part on / off and the repair's main tunings (the counters are the summary's).
 inline void LogPartsRunning(int parts, const RepairConfig& rc) {
   namespace P = life::drep::part;
@@ -168,6 +284,7 @@ inline void LogPartsRunning(int parts, const RepairConfig& rc) {
 // Worker tick, the edge repair and the injection (dlss_repair.h): the passes' tunings and states, their masks, the
 // fault latches' lines, the idle release, the parts line, and the CreateFeature / evaluate hooks while either runs.
 inline void TickRepair(const RepairConfig& rc, bool killed, bool instrument) {
+  LogPartsCost(g_partsNow.load());  // research ([DLSS] PartsCost): the window of the parts as they ran until now
   // [DLSS] EdgeRepair and the injection (dlss_repair.h): the CreateFeature and evaluate hooks, for either.
   const RepairDecision want = DecideRepair(rc, killed, false, false, false);  // the keys' part (no faults)
   const bool repairOn = want.repairOn, lightsOn = want.lightsOn, injOn = want.injOn;

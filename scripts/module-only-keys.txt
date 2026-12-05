@@ -22,6 +22,9 @@ DLSS	EdgeRepairLightMask	dev switch of every mask of DCS's draws (emitter, alpha
 DLSS	EdgeRepairLights	tuning of EdgeRepair (light trails after DLSS, percent; 0 off)
 DLSS	EdgeRepairStrength	tuning of EdgeRepair
 DLSS	Instrument	measure only (R130 read-only DLSS lifetime counters, dev ini)
+DLSS	PartsCost	research measure only (dlss_parts_cost.h, research build only), default 0 = nothing timed; no app option
+DLSS	PartsCostBlock	measure only (PartsCost A/B block tag, dev ini)
+DLSS	PartsCostLogSec	tuning of PartsCost (log period)
 DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0
 General	PatchMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
