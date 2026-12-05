@@ -847,6 +847,23 @@ void GovTick(const Sec& s) {
             : perfgov::kNone;
     usable &= (1u << (perfgov::kCadenceMaxStage + 1)) - 1u;
     c.trials = false;
+    // REVIEW_R5 #2 (the rule unchanged): a second the render thread's ms call CPU while DCS's GPU ms alone would be
+    // GPU-bound. QueryThreadCycleTime also counts a driver's spin-wait inside the thread (Present, Map), so a GPU-bound
+    // frame can look like a busy render thread: this line puts the two ms side by side, at most once a minute, with the
+    // number of such seconds since the last line. If both rise together the spin is the likely cause.
+    static double cpuHoldLineT = -1e9;
+    static int cpuHoldSecs = 0;
+    const double budget = perfgov::CadenceBudgetMs(cadCap);
+    if (v == perfgov::kCpu && cadMs >= 0 && budget > 0 && cadMs >= ct.gpuPct / 100.0 * budget) {
+      ++cpuHoldSecs;
+      if (s.t - cpuHoldLineT >= 60.0) {
+        Log("governor: cadence %d Hz / %d: render thread %.1f ms, DCS's GPU %.1f ms per frame of the %.1f ms: the render "
+            "thread counts as busy, so the GPU's load does not step down (%d such s since the last line)",
+            cadCap.hz, cadCap.div, cadRtMs, cadMs, budget, cpuHoldSecs);
+        cpuHoldLineT = s.t;
+        cpuHoldSecs = 0;
+      }
+    }
   }
   const int d = g_gov.Tick(v, fps, s.t, c, usable);
   const int to = g_gov.stage;
