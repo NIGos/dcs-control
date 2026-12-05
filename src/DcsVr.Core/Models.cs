@@ -115,7 +115,9 @@ public sealed record VrProfile
     /// flight with it showed no gain (docs/OFXR_LIMITS.md section 2). Profile file only (no control).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FrameGenLeaderLeadFixed { get; init; }
     /// <summary>OFXR async_arm (fork patch 0050): frame generation for a new swapchain (leaving the F10 map) is prepared on
-    /// a worker thread; frames pass through meanwhile. Off until flown; "Prepare in the background" in the Framegen page's Advanced fold.</summary>
+    /// a worker thread; frames pass through meanwhile (R92: leaving the F10 map 40.5 instead of 52.3 ms). Off until a flight
+    /// decides the default; "Prepare in the background" in the Framegen page's Advanced fold (moved there from Diagnostics
+    /// by the options review 2026-12-02).</summary>
     public bool FrameGenAsyncArm { get; init; }
     /// <summary>OFXR adaptive_cadence (fork patches 0032, 0059, 0060): frame generation only when needed. DCS renders at
     /// the full refresh rate; frames pass through (1X, less latency) while it holds that, and 2X/3X Auto takes over while
