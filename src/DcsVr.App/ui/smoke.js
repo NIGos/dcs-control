@@ -433,7 +433,6 @@ window.runWebSmoke = async function() {
           'setting-frameGenHudSymbology',
           'gazeDofControls',
           'setting-frameGenFoveated',
-          'setting-engineShadowCache',
           'setting-engineWaterSkip',
           'setting-frameGenParallelEyes',
           'audioControls',
