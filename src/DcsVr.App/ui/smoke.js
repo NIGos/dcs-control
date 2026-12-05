@@ -436,6 +436,12 @@ window.runWebSmoke = async function() {
           'setting-cockpitSpace'];
         const tags = [...document.querySelectorAll('#pages .tag')].filter(t => t.textContent.trim() === 'EXPERIMENTAL' && !t.closest('#page-guide'));
         check('EXPERIMENTAL stays on exactly the settings, cards and folds listed here',tagged.every(id => [...$(id).querySelectorAll('.tag')].some(t => t.textContent.trim() === 'EXPERIMENTAL')) && tags.length === tagged.length); }
+      // Red-out: greyed out unless G vision does the full effect (Full, or Auto with DCS's G-EFFECT None or not read) (options review 2026-12-02).
+      { const was = {g:ui.profile.gVision, mode:ui.profile.gVisionMode, desktop:ui.profile.desktop}, editable = () => !$('input-gVisionRedout').disabled;
+        Object.assign(ui.profile,{gVision:true,desktop:false,gVisionMode:'Complement'}); ui.invalidate(); const complement = editable();
+        ui.profile.gVisionMode = 'Full'; ui.invalidate(); const full = editable(); ui.profile.gVisionMode = 'Auto'; ui.invalidate(); const auto = editable();
+        Object.assign(ui.profile,{gVision:was.g,gVisionMode:was.mode,desktop:was.desktop}); ui.invalidate();
+        check('Red-out is greyed out with Complement, editable with Full and with Auto while DCS\x27s G-EFFECT is not read',!complement && full && auto); }
       ui.navigate('framegen'); const refreshInput = getComputedStyle($('input-headsetRefreshHz')).minHeight, row = getComputedStyle($('setting-headsetRefreshHz'));
       ui.navigate('boost'); const monitorSelect = getComputedStyle($('input-flightDisplayMode')).minHeight;
       check('Density: 34 px controls and 11 px setting rows at 1320 x 920',innerWidth === 1320 && refreshInput === '34px' && monitorSelect === '34px' && row.paddingTop === '11px' && row.paddingBottom === '11px'); }
