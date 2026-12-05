@@ -106,7 +106,7 @@ const NotParts kNotParts[] = {
      "suiteYawProfileStep suiteRotationProfile suiteRotationDegPerSec suiteRotationSeconds suiteFrameStartGap "
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
-     "asubGpuGridBlock smallExactOff smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
+     "asubGpuGridBlock smallExactOff rtLeanOff smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
      "suiteCheckBoundCacheVerify "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec shadowDebugInvert"},
@@ -548,6 +548,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"ShaderFast", kNum, L"3", IV(g_cfg.shaderFast)},
     {L"D3D", L"EarlyShaders", kNum, L"0", IV(g_cfg.earlyShaders)},
     {L"D3D", L"SmallExactOff", kNum, L"0", IV(g_cfg.smallExactOff)},  // the small exact levers' A/B master (dev ini only)
+    {L"D3D", L"RtLeanOff", kNum, L"0", IV(g_cfg.rtLeanOff)},  // the render-thread efficiency levers' A/B kill bits (dev ini only)
     {L"D3D", L"PassInfoCache", kNum, L"0", IV(g_cfg.passInfoCache)},  // small exact 2; the app writes 1
     {L"D3D", L"SmallExact2Off", kNum, L"0", IV(g_cfg.smallExact2Off)},  // small exact 2's A/B master (dev ini only)
     {L"D3D", L"BillboardVbSpread", kNum, L"0", IV(g_cfg.billboardVbSpread)},  // the app writes 256 (on) or 0

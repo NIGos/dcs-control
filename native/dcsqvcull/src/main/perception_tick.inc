@@ -98,6 +98,17 @@ void ConfigurePerception() {
   fixdepth::ckipd::SetDormant(g_cfg.cockpitIpdDormant);  // R128: [Perception] CockpitIpdDormant
   // Small exact lever R3: [Perception] CockpitTrueIpdOwnshipOneRead; [D3D] SmallExactOff (the A/B) holds it off.
   fixdepth::ckipd::SetOwnOneRead(g_cfg.cockpitTrueIpdOwnshipOneRead && !g_cfg.smallExactOff);
+  // Render-thread efficiency round: [D3D] RtLeanOff (the A/B's kill bits; logged when it changes).
+  {
+    static uint32_t logged = ~0u;
+    fixdepth::ckipd::SetRtLeanOff(g_cfg.rtLeanOff);
+    if (logged != g_cfg.rtLeanOff) {
+      if (logged != ~0u || g_cfg.rtLeanOff)
+        Log("rt lean: RtLeanOff=%u (ownship scan prefetch %s, masks-only draw path %s)", g_cfg.rtLeanOff,
+            (g_cfg.rtLeanOff & 1) ? "off" : "on", (g_cfg.rtLeanOff & 2) ? "off" : "on");
+      logged = g_cfg.rtLeanOff;
+    }
+  }
 }
 void TickFixationDepth() {
   // R65: the cockpit mask export rides on fixation depth's callback (fixdepth::Tick installs it).

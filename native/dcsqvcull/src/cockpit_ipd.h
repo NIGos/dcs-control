@@ -321,6 +321,26 @@ inline void SetOwnOneRead(bool on) { g_cfgOwnOneRead.store(on, std::memory_order
 // Its counters (render thread writes, the worker's small exact line reads): items whose origin came from the one read,
 // items read a second time (key off, or the transform not readable), and the scan's own time (QPC ticks, both arms).
 std::atomic<uint64_t> g_ownOneReadItems{0}, g_ownTwoReadItems{0}, g_ownScanTicks{0}, g_ownScanCalls{0};
+// Render-thread efficiency round (artifacts\efficiency-audit-2026-12-05\B_RENDERTHREAD.md): exact speed-ups of our
+// render-thread paths, each a bit of [D3D] RtLeanOff (default 0: all on; a set bit holds that lever off, live; 3 = the
+// old code everywhere, for the A/B):
+//   1 kLeanOwnScan  the ownship scan (OwnNearCount) prefetches the entries, items and sbPositions elements it reads a
+//                   few entries ahead, and skips the norm test of an item already beyond kOwnNearDist (it was dropped
+//                   after the test either way);
+//   2 kLeanDrawPre  fixation_depth.h DrawPre: a draw that only the DLSS masks look at skips the RTV / viewport reads
+//                   nothing in that draw uses.
+// (A third one, the draw hooks' cost scope batched per thread instead of one locked add per draw, was measured and
+// left out: ~8 ns per draw, and the cost lines and their tests read the counters right after a scope.)
+// None changes a D3D11 call that sets state, draws or uploads, nor a value any decision reads.
+enum : uint32_t { kLeanOwnScan = 1, kLeanDrawPre = 2, kLeanAll = 3 };
+std::atomic<uint32_t> g_leanOff{0};
+inline void SetRtLeanOff(uint32_t bits) { g_leanOff.store(bits & kLeanAll, std::memory_order_relaxed); }
+inline bool Lean(uint32_t bit) { return (g_leanOff.load(std::memory_order_relaxed) & bit) == 0; }
+// Its counters (one writer, the render thread: a plain load and store, no locked add; the log lines read them).
+std::atomic<uint64_t> g_leanDrawPreFast{0};  // draws DrawPre handled on the masks-only path
+inline void LeanCount(std::atomic<uint64_t>& c, uint64_t n = 1) {
+  c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
 // Seams and diagnostics (the off-path tests read them).
 std::atomic<uint64_t> g_gbInstallCalls{0}, g_boostOpens{0}, g_starts{0};
 std::wstring g_boostNameOverride;  // tests: their own mapping name
@@ -3864,6 +3884,7 @@ constexpr double kOwnNearDist = 12.0;
 std::atomic<uint32_t> g_ownNearLast{0}, g_ownNearMax{0}, g_ownItemsLast{0};
 constexpr size_t kOwnNearScanMax = 16384;
 constexpr double kOwnNearBudgetUs = 1500;
+double g_ownNearBudgetUs = kOwnNearBudgetUs;  // (tests: a scan's time budget they can lift, so two arms compare)
 std::atomic<uint64_t> g_ownNearCut{0};  // frames whose scan stopped at the bound
 bool g_ownNearCutLogged = false;
 size_t g_ownNearScanFrom = 0;  // where a cut scan goes on (render thread)
@@ -3905,6 +3926,61 @@ void RigidReset() {
   ownattach::PublishRigid(nullptr, nullptr, 0);
 }
 int g_ownNearTraced = 0;
+// The rigid-follow observations of the last scan (OwnNearCount fills them for g_rigid.Frame; tests compare them).
+ownattach::RigidObs g_ownRootObs[kRigidRootObs], g_ownOtherObs[kRigidOtherObs];
+int g_ownRootN = 0, g_ownOtherN = 0;
+// kLeanOwnScan: the scan is bound by dependent cache misses (entry -> renderable -> item -> its sbPositions element,
+// ~75 ns per item live on the F-14B ramp). The entries a few places ahead are walked in three stages, each one level
+// further down the chain, and their lines prefetched, so the scan's own reads find them in cache. Every read a stage
+// makes is one the scan itself makes for that entry (the same tests guard it: renderable class, item, key, page index)
+// and only for entries the scan reaches for sure (before its next budget check and within its bounds): the same reads,
+// earlier, of memory only the render thread writes. A prefetch never faults.
+constexpr size_t kOwnAheadEntry = 16, kOwnAheadItem = 8, kOwnAheadElem = 4;
+std::atomic<uint64_t> g_ownLeanScans{0}, g_ownLeanFar{0};  // scans with the prefetch, norm tests skipped (beyond 12 m)
+struct OwnAheadGlobals {
+  bool read = false;
+  const uint8_t* g = nullptr;
+  const uint8_t* base = nullptr;
+};
+inline void OwnScanAhead(uint8_t* const* b, size_t at, size_t stage, const void* srVt, OwnAheadGlobals* gv) {
+  const uint8_t* r = b[at];
+  if (stage == kOwnAheadEntry) {
+    if (r) _mm_prefetch(reinterpret_cast<const char*>(r), _MM_HINT_T0);
+    return;
+  }
+  if (!r || IsSwitchEntry(r) || *reinterpret_cast<void* const*>(r) != srVt) return;
+  const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
+  if (!item) return;
+  if (stage == kOwnAheadItem) {
+    _mm_prefetch(reinterpret_cast<const char*>(item + 0x10), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(item + 0xc0), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(item + 0xd4), _MM_HINT_T0);
+    return;
+  }
+  // kOwnAheadElem: ItemXfRaw's own reads up to the element's address (the scan reads the key first, then the item);
+  // its globals read at the first entry that gets that far (the scan's ItemXfRaw reads them for that entry too).
+  if (!*reinterpret_cast<void* const*>(item + 0x18)) return;
+  if (!gv->read) {
+    gv->read = true;
+    const uint8_t* const* gl = gbrec::g_env.globals;
+    gv->g = gl ? *gl : nullptr;
+    gv->base = gv->g ? *reinterpret_cast<const uint8_t* const*>(gv->g + 0x80) : nullptr;
+  }
+  const uint8_t* const g = gv->g;
+  const uint8_t* const base = gv->base;
+  if (!base) return;
+  const uint32_t page = *reinterpret_cast<const uint32_t*>(item + 0xd0);
+  const uint32_t elem = *reinterpret_cast<const uint32_t*>(item + 0xd4);
+  if (!PageIndexOk(g, page)) return;
+  const uint8_t* ps = base + static_cast<size_t>(page) * 0x30;
+  const uint32_t stride = *reinterpret_cast<const uint32_t*>(ps + 4);
+  const uint32_t used = *reinterpret_cast<const uint32_t*>(ps + 0x14);
+  const uint8_t* data = *reinterpret_cast<const uint8_t* const*>(ps + 0x18);
+  if (!data || stride < 48 || stride > 256 || (static_cast<uint64_t>(elem) + 1) * stride > used) return;
+  const char* el = reinterpret_cast<const char*>(data + static_cast<size_t>(elem) * stride);
+  _mm_prefetch(el, _MM_HINT_T0);
+  _mm_prefetch(el + 47, _MM_HINT_T0);
+}
 void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   const double* eye = g_dcsEye[0];
   struct Inst {
@@ -3915,7 +3991,8 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   Inst nearInst[32];
   int nn = 0;
   uint32_t own = 0;
-  static ownattach::RigidObs rootObs[kRigidRootObs], otherObs[kRigidOtherObs];
+  ownattach::RigidObs* const rootObs = g_ownRootObs;
+  ownattach::RigidObs* const otherObs = g_ownOtherObs;
   int nRoot = 0, nOther = 0;
   // The render thread's bound (live 2026-11-29 f16confirm round 1 stalled the render thread; cause unproven): at most
   // kOwnNearScanMax entries and kOwnNearBudgetUs per frame, checked every 256 entries. A cut scan starts the next frame
@@ -3934,6 +4011,11 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   bool cut = false;
   const bool oneRead = g_cfgOwnOneRead.load(std::memory_order_relaxed);
   uint64_t nOne = 0, nTwo = 0;
+  const bool lean = Lean(kLeanOwnScan);
+  OwnAheadGlobals aheadGv;
+  const size_t bound = std::min(total, kOwnNearScanMax);
+  uint64_t nFar = 0;
+  if (lean) g_ownLeanScans.fetch_add(1, std::memory_order_relaxed);
   for (; scanned < total; ++scanned) {
     if (scanned >= kOwnNearScanMax) {
       cut = true;
@@ -3942,9 +4024,20 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
     if ((scanned & 255) == 255) {
       LARGE_INTEGER now{};
       QueryPerformanceCounter(&now);
-      if (static_cast<double>(now.QuadPart - scanT0.QuadPart) > kOwnNearBudgetUs * qpcPerUs) {
+      if (static_cast<double>(now.QuadPart - scanT0.QuadPart) > g_ownNearBudgetUs * qpcPerUs) {
         cut = true;
         break;
+      }
+    }
+    if (lean) {
+      // The entries the scan reaches for sure: up to its next budget check (exclusive) and its bounds.
+      const size_t check = (scanned & 255) == 255 ? scanned + 256 : (scanned | 255);
+      const size_t sure = std::min(check, bound);
+      for (const size_t ahead : {kOwnAheadEntry, kOwnAheadItem, kOwnAheadElem}) {
+        const size_t s = scanned + ahead;
+        if (s >= sure) continue;
+        const size_t at = from + s < total ? from + s : from + s - total;
+        OwnScanAhead(b, at, ahead, srVt, &aheadGv);
       }
     }
     const size_t i = from + scanned < total ? from + scanned : from + scanned - total;
@@ -3961,19 +4054,26 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
       if (haveXf && nRoot < kRigidRootObs) rootObs[nRoot++] = ownattach::RigidObs{key, ItemId(item), xf};
       continue;
     }
+    double dXf2 = 0;  // the position's squared distance from the eye (OriginFromRows' origin is xf.p, bit for bit)
+    if (haveXf)
+      for (int k = 0; k < 3; ++k) dXf2 += (xf.p[k] - eye[k]) * (xf.p[k] - eye[k]);
     if (haveXf && nOther < kRigidOtherObs) {
-      double d2 = 0;
-      for (int k = 0; k < 3; ++k) d2 += (xf.p[k] - eye[k]) * (xf.p[k] - eye[k]);
-      if (d2 < 30.0 * 30.0) otherObs[nOther++] = ownattach::RigidObs{key, ItemId(item), xf};
+      if (dXf2 < 30.0 * 30.0) otherObs[nOther++] = ownattach::RigidObs{key, ItemId(item), xf};
     }
     double o[3];
     // Small exact lever R3: with the transform read (every float finite, the element within its page) the origin is
     // the same element's rows and position, tested by the same function ItemOriginRaw uses; otherwise (key off, or the
     // transform not readable) the item is read again as before.
     if (oneRead && haveXf) {
+      ++nOne;
+      // kLeanOwnScan: an item beyond kOwnNearDist is dropped below whatever its norm test says (the same d from the
+      // same doubles): the test is skipped for it.
+      if (lean && std::sqrt(dXf2) > kOwnNearDist) {
+        ++nFar;
+        continue;
+      }
       const double r9[9] = {xf.r[0][0], xf.r[0][1], xf.r[0][2], xf.r[1][0], xf.r[1][1],
                             xf.r[1][2], xf.r[2][0], xf.r[2][1], xf.r[2][2]};
-      ++nOne;
       if (!OriginFromRows(r9, xf.p, o)) continue;
     } else {
       ++nTwo;
@@ -3997,14 +4097,16 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
     g_ownScanCalls.fetch_add(1, std::memory_order_relaxed);
     g_ownOneReadItems.fetch_add(nOne, std::memory_order_relaxed);
     g_ownTwoReadItems.fetch_add(nTwo, std::memory_order_relaxed);
+    if (nFar) g_ownLeanFar.fetch_add(nFar, std::memory_order_relaxed);
   }
+  g_ownRootN = nRoot, g_ownOtherN = nOther;
   if (cut) {
     g_ownNearCut++;
     if (!g_ownNearCutLogged) {
       g_ownNearCutLogged = true;
       Log("cockpit ipd: ownship: store matching scanned %zu of a %zu-entry world vector this frame (bound %zu "
           "entries, %.1f ms); the next frames go on from there", scanned, total, kOwnNearScanMax,
-          kOwnNearBudgetUs / 1000.0);
+          g_ownNearBudgetUs / 1000.0);
     }
   }
   // Rigid-follow: one frame of observations, then the joined keys published for ForRoot (this frame's passes).
@@ -6906,6 +7008,14 @@ void LogStats() {
         g_cfgDormant.load() ? 1 : 0, static_cast<unsigned long long>(en), static_cast<unsigned long long>(rn), saved,
         saved * static_cast<double>(dn) / static_cast<double>(nf), fUs, static_cast<unsigned long long>(cfN), dUs,
         static_cast<unsigned long long>(cdN), u(g_dormToDormant), u(g_dormToActive), u(g_dormLogSuppressed));
+    // Render-thread efficiency round: what its levers did in the window (RtLeanOff bits held off: 0 here).
+    static uint64_t scans0 = 0, drop0 = 0, fast0 = 0;
+    const uint64_t scans = g_ownLeanScans.load(), drop = g_ownLeanFar.load(), fast = g_leanDrawPreFast.load();
+    Log("cockpit ipd: rt lean (RtLeanOff=%u): ownship scans with the prefetch %llu, items dropped before the norm test "
+        "%.0f per frame; draws on the masks-only path %.0f per frame",
+        g_leanOff.load(), static_cast<unsigned long long>(scans - scans0),
+        static_cast<double>(drop - drop0) / static_cast<double>(nf), static_cast<double>(fast - fast0) / static_cast<double>(nf));
+    scans0 = scans, drop0 = drop, fast0 = fast;
   }
   const Matcher& m = g_match;
   Log("cockpit ipd: frames %llu patched %llu off(stale %llu scale1 %llu foreign %llu fault %llu inert %llu next %llu "

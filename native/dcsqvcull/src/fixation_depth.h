@@ -6334,6 +6334,17 @@ int DrawPre(int kind, UINT count, UINT inst) {
   if (!s.ctx || (!g_cmp.pending && !g_trOpen && g_hdrLearnView < 0 && g_tpView < 0 && g_spView < 0 && g_cpView < 0 &&
                  g_cpLearnView < 0 && g_fgView < 0 && g_stTmView < 0 && !g_etrPass && !g_mkPass))
     return 0;
+  // Render-thread efficiency round, ckipd::kLeanDrawPre: a draw that only the DLSS masks look at (every transparent
+  // pass's draw with the repair on, ~2,600 per frame in a heavy cockpit) needs none of the RTV / viewport reads below:
+  // MaskDraw reads its own state. The reads set nothing, so the draw sees the same state without them.
+  if (g_mkPass && !g_cmp.pending && !g_trOpen && g_hdrLearnView < 0 && g_tpView < 0 && g_spView < 0 && g_cpView < 0 &&
+      g_cpLearnView < 0 && g_fgView < 0 && g_stTmView < 0 && !g_etrPass && ckipd::Lean(ckipd::kLeanDrawPre)) {
+    ckipd::LeanCount(ckipd::g_leanDrawPreFast);
+    const int64_t lmT0 = MaskCostStart();
+    MaskDraw(kind, count);
+    MaskCostAdd(lmT0, false);
+    return 0;
+  }
   ID3D11RenderTargetView* rtv = nullptr;
   s.ctx->OMGetRenderTargets(1, &rtv, nullptr);
   ID3D11Resource* res = nullptr;

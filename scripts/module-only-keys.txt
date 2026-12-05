@@ -20,6 +20,7 @@ D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
 D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)
 D3D	FxApplySkipVerifyEvery	tuning of FxApplySkip (test only)
 D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev ini
+D3D	RtLeanOff	measure only (render-thread efficiency levers A/B: a set bit holds one off; default 0 ships, dev ini)
 D3D	SmallExact2Off	measure only (small exact 2 A/B master: 1 holds PassInfoCache / CheckBoundCache off and the census on; default 0 ships, dev ini)
 D3D	SmallExactBlock	measure only (small exact levers A/B block tag, dev ini)
 D3D	SmallExactLogSec	measure only (small exact levers A/B window line period; default 0 = no line)
