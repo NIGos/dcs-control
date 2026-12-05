@@ -10,6 +10,10 @@
 # run without SKIPPED that passes verifies A12. If none does, the line "A12 NOT VERIFIED" is printed (build-release.ps1
 # looks for it: a signed release fails, an unsigned build warns) and the test cache is not saved, so the next build tests
 # again. BINAURAL_RT_STRICT=1 still holds the spec's limits whatever the load (the test then fails instead of skipping).
+# REVIEW_R4 #5: a run of A12 without SKIPPED stamps the hash of native/binaural (a12-verified.stamp in the build folder).
+# When A12 is SKIPPED again with the same sources (a build with DCS open, say), it counts as verified and nothing re-runs:
+# the code A12 measures has not changed since it passed. DCSC_FORCE_TESTS=1 ignores the stamp. BINAURAL_RT_RETRIES=0
+# turns the re-runs off (a development build): A12 is then verified only by the stamp or a quiet ctest run.
 param([string]$DumpDir)
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
@@ -25,6 +29,19 @@ if ($LASTEXITCODE -ne 0) { throw 'BinauralCore build failed.' }
 $testSources = @((Join-Path $workspaceRoot 'native/binaural'))  # its data and the C# fixture included
 $testFingerprint = Get-NativeTestFingerprint $build $testSources
 $skipMark = 'SKIPPED (PC busy'
+# The binaural sources' hash (every file under native/binaural, by path and content) and the stamp of the last A12 run
+# that passed without SKIPPED on them.
+function Get-BinauralSourcesHash {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $root = Join-Path $workspaceRoot 'native/binaural'
+    $lines = @(foreach ($file in (Get-ChildItem -LiteralPath $root -Recurse -File | Sort-Object FullName)) {
+        $stream = [IO.File]::OpenRead($file.FullName)
+        try { $file.FullName.Substring($root.Length) + ' ' + [Convert]::ToHexString($sha.ComputeHash($stream)) } finally { $stream.Dispose() }
+    })
+    return [Convert]::ToHexString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))))
+}
+$a12Stamp = Join-Path $build 'a12-verified.stamp'
+$sourcesHash = Get-BinauralSourcesHash
 # The whole PC's CPU load in percent (WMI, any Windows language), or -1 when it cannot be read.
 function Get-CpuLoad {
     try { return [double](Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorTime }
@@ -38,12 +55,19 @@ if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
         if ($code -ne 0) { throw 'BinauralCore tests failed.' }
     } finally { if ($DumpDir) { Remove-Item Env:BINAURAL_DUMP_DIR } }
     $verified = -not ($lines | Where-Object { $_.Contains($skipMark) })
-    if (-not $verified) {
+    $attempts = 3
+    if ($env:BINAURAL_RT_RETRIES -match '^\d+$') { $attempts = [int]$env:BINAURAL_RT_RETRIES }
+    if ($verified) {
+        Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii
+    } elseif ($env:DCSC_FORCE_TESTS -ne '1' -and (Test-Path -LiteralPath $a12Stamp) -and (Get-Content -LiteralPath $a12Stamp -Raw).Trim() -eq $sourcesHash) {
+        Write-Host ("A12 real time: a scene was SKIPPED on a busy PC, but A12 already passed on these binaural sources ({0}, {1:yyyy-MM-dd HH:mm}): verified, no re-runs (DCSC_FORCE_TESTS=1 measures again)." -f $sourcesHash.Substring(0, 12), (Get-Item -LiteralPath $a12Stamp).LastWriteTime)
+        $verified = $true
+    } elseif ($attempts -eq 0) {
+        Write-Host "A12 real time: a scene was SKIPPED on a busy PC; no re-runs (BINAURAL_RT_RETRIES=0)."
+    } else {
         Write-Host "A12 real time: a scene was SKIPPED on a busy PC; measuring A12 again, alone."
         $exe = Get-ChildItem -LiteralPath $build -Filter 'binaural_core_test.exe' -Recurse -File | Select-Object -First 1
         if (-not $exe) { throw 'binaural_core_test.exe not found after the build.' }
-        $attempts = 3
-        if ($env:BINAURAL_RT_RETRIES -match '^\d+$' -and [int]$env:BINAURAL_RT_RETRIES -ge 1) { $attempts = [int]$env:BINAURAL_RT_RETRIES }
         for ($attempt = 1; $attempt -le $attempts -and -not $verified; $attempt++) {
             $load = Get-CpuLoad
             for ($waited = 0; $waited -lt 60 -and $load -ge 10; $waited += 5) { Start-Sleep -Seconds 5; $load = Get-CpuLoad }
@@ -53,6 +77,7 @@ if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
             if ($againCode -ne 0) { throw "BinauralCore A12 (real time) failed on re-run $attempt." }
             $verified = -not ($again | Where-Object { $_.Contains($skipMark) })
         }
+        if ($verified) { Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii }
     }
     if ($verified) {
         Save-NativeTestsPassed $build $testFingerprint
