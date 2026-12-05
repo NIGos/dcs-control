@@ -46,7 +46,17 @@ void TickEngineParts() {
   if (!g_benchRunningFlag.load() && (g_cfg.cascadeCache || cascache::g_on.load())) ApplyCascadeCache();
   if (!g_benchRunningFlag.load() && (g_cfg.chainFast || chainfast::g_mask.load()))
     chainfast::Apply(g_engineOff.load() ? 0 : g_cfg.chainFast);  // R34 (default 7; off at 0)
-  if (!g_benchRunningFlag.load() && (g_cfg.shaderFast || sfast::g_mask.load()))
+  // Research (asub_grid.h, ChainFast 2; default 0: nothing installed): rides on ShaderFast's Dispatch hook, so it is
+  // configured first (sfast::g_extLive keeps that hook path with [D3D] ShaderFast at 0). The kill switch takes it to 0.
+  // (The shipped build's Configure only logs "not in this build" once when a key is set.)
+  if (!g_benchRunningFlag.load()) {
+    const bool off = g_engineOff.load();
+    asubg::Configure(off ? 0 : g_cfg.asubGpuGrid, off ? 0 : g_cfg.asubGpuGridTiming, off ? 0 : g_cfg.asubGpuGridVerifySec,
+                     g_cfg.asubGpuGridLogSec, g_cfg.asubGpuGridBlock);
+  }
+  asubg::WorkerLog();
+  if (!g_benchRunningFlag.load() &&
+      (g_cfg.shaderFast || sfast::g_mask.load() || sfast::g_extLive.load() || sfast::g_live.load()))
     sfast::Apply(g_engineOff.load() ? 0 : g_cfg.shaderFast);  // R36 (default 3; off at 0)
   if (!g_benchRunningFlag.load()) ApplyWaterSkip(g_engineOff.load());  // W1 (default 0: nothing installed)
   {  // W1: the "water skip:" line every 10 s while its intercept is in (only when counters moved)
@@ -171,6 +181,9 @@ void OnPayloadThreadFault(const void* body) {
   directupload::g_disabled = true;
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
+#if DCSQV_DEV_RESEARCH
+  asubg::g_disabled = true;  // research addsubobjects grid: DCS's own grid from the next dispatch on
+#endif
   g_pacerLowPowerOn = false;
   pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
   // Split filter, srv tail trim, lean FX Apply: latched as after a verify mismatch (their hooks forward from now on;

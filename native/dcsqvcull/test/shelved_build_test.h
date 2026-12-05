@@ -67,6 +67,18 @@ void Run() {
           "shelved: [Suite] PerEyeC5=3 in a build without it: one \"not in this build\" line");
   }
   {
+    asubg::g_notBuiltLogged = false;
+    StartReportCapture();
+    asubg::Configure(0, 0, 0, 5, 0);  // keys at 0: nothing said
+    asubg::Configure(1, 1, 10, 5, 3);
+    asubg::Configure(1, 1, 10, 5, 4);
+    const std::string log = StopReportCapture();
+    Check(Count(log, "asub grid: not in this build") == 1 && !asubg::Wanted() && !sfast::g_extLive.load() &&
+              sfast::g_extDispatch.load() == nullptr,
+          "shelved: [ChainFast] AsubGpuGrid=1 in a build without it: one \"not in this build\" line, nothing wanted, no "
+          "callback on ShaderFast's hook");
+  }
+  {
     tviews::g_notBuiltLogged = false;
     StartReportCapture();
     tviews::Tick(false, 0.55, 0, 0, false, true, false);
