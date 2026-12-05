@@ -64,6 +64,14 @@ target_include_directories(DcsQvCullPayload PRIVATE ${DCSQV_BINAURAL_INCLUDE})
 target_link_libraries(DcsQvCullPayload PRIVATE DcsQvBinauralCore)
 target_link_options(DcsQvCullPayload PRIVATE /Brepro)
 target_compile_definitions(DcsQvCullPayload PRIVATE DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
+# Measurement builds only (rt-audit 2026-12-05 measure): the linker map next to the payload, so a render-thread profile
+# (profile_*.txt: "active_<n>.dll+0x...") can be read with our function names offline
+# (artifacts/rt-audit-2026-12-05/measure/tools/symbolize_profile.py). /MAP writes a text file only: the DLL's bytes are
+# the same with or without it. Off by default (the shipped build never writes it).
+option(DCSQV_LINK_MAP "Write DcsQvCullPayload.map next to the payload (measurement builds)" OFF)
+if(DCSQV_LINK_MAP)
+  target_link_options(DcsQvCullPayload PRIVATE /MAP:$<TARGET_FILE_DIR:DcsQvCullPayload>/DcsQvCullPayload.map)
+endif()
 
 # Offline checks (frustum decoding, Scene.dll export lookup, timer cache, partition boost, kill switch, suite report).
 # The audio module's scenarios link a stand-in BinauralCore (test/audio_fake_core.cpp: a core whose output and refusals

@@ -149,6 +149,15 @@ struct Config {
   uint32_t rtLeanOff = 0;                // [D3D] RtLeanOff (measure only, live): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache; 31 = all off
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
+  // rt-audit 2026-12-05 measurement round (rt_measure.h; measure only, developer ini, all live; default 0 = nothing installed)
+  bool rtmLightDiag = false;             // [RtMeasure] LightDiag: cascade cache "light moved" refusals, which parts of the light view changed
+  bool rtmEmptyIndirect = false;         // [RtMeasure] EmptyIndirect: DCS's indexed indirect draws per pass, how many had zero instances
+  int rtmEmptyEvery = 8;                 // [RtMeasure] EmptyIndirectEvery: frames between the read-back of the instance counts
+  bool rtmTerrainRt = false;             // [RtMeasure] TerrainRt: TerrainRenderable::render calls and ms per shading model and pass
+  bool rtmQuadtreeWalk = false;          // [RtMeasure] QuadtreeWalk: the collect's terrain quadtree walks per frame and the focus/periphery pairs
+  int rtmQuadtreeEvery = 30;             // [RtMeasure] QuadtreeWalkEvery: frames between kept walks
+  int rtmLogSec = 10;                    // [RtMeasure] LogSec: seconds per line (2..3600)
+  int rtmBlock = 0;                      // [RtMeasure] Block: the runner's block tag (a change starts a new window)
   // Small exact levers, second round (2026-12-03, small-exact\SMALL_EXACT2.md): each behind its own key (module default
   // 0, the app writes 1), with a verify key; their master below. The "small exact2:" line shares SmallExactLogSec / Block.
   bool passInfoCache = false;            // [D3D] PassInfoCache (live): early_shaders.h's per-pass label, SSAO flag and hot-air kind in one record, one lookup per top-level pass (the intercept's record reused at the boundary)

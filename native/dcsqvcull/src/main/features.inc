@@ -61,6 +61,7 @@
 #include "periph_census.h"  // Perf audit B6: periphery instance census ([Suite] PeriphCensus, measure only, default 0)
 #include "asub_grid.h"  // "Faster object culling": addsubobjects with a GPU-sized grid ([ChainFast] AsubGpuGrid; the app writes 1 on, 0 off; module default 0)
 #include "three_views.h"  // 0.7 three views ([Views] ThreeViews, default 0): right periphery = strip + cockpit, Quad Views fills the rest
+#include "rt_measure.h"  // rt-audit 2026-12-05 measurement round ([RtMeasure] keys; measure only, developer ini, default 0)
 #include "vb_spread.h"  // billboard VB spread, "Faster distant trees" ([D3D] BillboardVbSpread; the app writes 256 on, 0 off; module default 0)
 #include "early_shaders.h"  // 0.7: shaders DCS creates before load: identity by output, SSAO water skip, census ([D3D] EarlyShaders / [Suite] EarlyShaderCensus, default 0)
 #include "small_exact.h"  // small exact levers' A/B: [D3D] SmallExactOff / SmallExactLogSec / SmallExactBlock (measure only, default 0)

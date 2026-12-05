@@ -499,6 +499,13 @@ DWORD WINAPI WorkerThread(void*) {
       if (!po)  // the A/B lines (measure only)
         smallx::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.smallExactOff, g_cfg.smallExact2Off,
                      g_censusOn.load(std::memory_order_relaxed));
+      if (!po) {  // rt-audit 2026-12-05 measurement round ([RtMeasure], measure only; all 0: nothing installed)
+        rtm::Keys k;
+        k.lightDiag = g_cfg.rtmLightDiag, k.emptyIndirect = g_cfg.rtmEmptyIndirect, k.terrainRt = g_cfg.rtmTerrainRt;
+        k.quadtreeWalk = g_cfg.rtmQuadtreeWalk, k.emptyEvery = g_cfg.rtmEmptyEvery, k.quadtreeEvery = g_cfg.rtmQuadtreeEvery;
+        k.logSec = g_cfg.rtmLogSec, k.block = g_cfg.rtmBlock;
+        rtm::Tick(k);
+      }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)
       if (!po) {  // [Suite] GBufferRecVerifyLive (test only): the recorder's same-frame verify while flying, logged when off
