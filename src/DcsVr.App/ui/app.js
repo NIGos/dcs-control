@@ -801,7 +801,7 @@ function buildFields() {
   // One toggle per part of C#'s DlssParts.All (the engine module's [DLSS] keys), with its label and help from there.
   DLSS_PART_LIST.forEach(x => field(toggles,x.json,x.label,x.live ? x.help : [x.help, 'Changes made in flight apply at the next mission.'],'toggle',null,usesDlssImprovements));
   // When the canopy frame and aircraft trail fix runs (VrProfile.DlssEdgeRepairLight): only in low light by default.
-  segmented(field(more,'dlssEdgeRepairLight','Fix canopy and aircraft trails','By day DLSS handles these itself and the fix can leave a faint trail. Low light only turns it on at dusk and at night.','select',[['LowLight','Low light only · default'],['Always','Always']],p => usesDlssPart(p,'dlssEdgeRepair')),{LowLight:'Low light only',Always:'Always'});
+  segmented(field(more,'dlssEdgeRepairLight','Canopy and trail fix','By day DLSS handles these itself and the fix can leave a faint trail. Low light only turns it on at dusk and at night.','select',[['LowLight','Low light only · default'],['Always','Always']],p => usesDlssPart(p,'dlssEdgeRepair')),{LowLight:'Low light only',Always:'Always'});
   // Hidden with Quad Views (updateControls): there DLSS 5 builds on DCS's own DLSS of the focus views.
   c = card('foveatedDlssControls','Foveated Super Resolution','Available with Quad Views off. Works with or without DLSS 5.');
   field(c,'foveatedDlss','Use Foveated Super Resolution',['Uses full-quality DLSS in the focus area and a lighter mode outside it.', 'Available in stereo with Quad Views off.'],'toggle',null,null,'',p => p.quadViews !== 'None');
