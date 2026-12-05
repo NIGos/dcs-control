@@ -1438,11 +1438,15 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     public void SaveProfile(VrProfile profile, string path) => AtomicFile.WriteText(path, JsonData.Serialize(profile));
     /// <param name="keepDeveloper">False for a file the interface opens while the current profile has no Developer
     /// options: they and the developer paths are left out (<see cref="VrProfile.ForImport"/>). The CLI keeps them.</param>
-    public VrProfile LoadProfile(string path, bool keepDeveloper = true)
+    /// <param name="imported">The app's Import: a file an earlier version wrote gets the one-time profile updates
+    /// (<see cref="ProfileMigrations.ForImport"/>), said in <paramref name="log"/>.</param>
+    public VrProfile LoadProfile(string path, bool keepDeveloper = true, bool imported = false, Action<string>? log = null)
     {
         // Settled exactly like the interface's feature checklist, so a combination it fixes by itself is not an error here.
         VrProfile loaded;
-        try { loaded = JsonData.Deserialize<VrProfile>(File.ReadAllText(path)); }
+        var text = File.ReadAllText(path);
+        if (imported) text = ProfileMigrations.ForImport(text, File.GetLastWriteTimeUtc(path), log);
+        try { loaded = JsonData.Deserialize<VrProfile>(text); }
         // A report, another app's JSON or a profile from a newer version: say so instead of a serializer message.
         catch (System.Text.Json.JsonException e) { throw new InvalidDataException($"This is not a DCS Control profile, or it was saved by a newer version of DCS Control. ({e.Message})", e); }
         var p = ProfileValidation.ResolveFeatures(loaded.ForImport(keepDeveloper));

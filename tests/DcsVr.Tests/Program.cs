@@ -4794,9 +4794,74 @@ Test("Go back and update again: the files the earlier version left get the profi
     Require(new Rollback(state, target, "0.6.6-preview", () => now.AddDays(2)).Reconcile(settings).Undone == false, "the earlier version runs");
     // Update again: the earlier version's files are updated; Night (saved by this version, off) comes back as it was.
     installer.Install(seven, stateRoot: state);
-    var returned = new Rollback(state, target, "0.6.7-preview", () => now.AddDays(3)).Reconcile(settings).ReturnedPresets;
-    Require(returned.SequenceEqual(["Night"]) && ProfileMigrations.Run(state, skipPresets: returned).SequenceEqual(ProfileMigrations.All), "the update runs again on return");
+    var reconciled = new Rollback(state, target, "0.6.7-preview", () => now.AddDays(3)).Reconcile(settings);
+    Require(reconciled.ReturnedPresets.SequenceEqual(["Night"]) && reconciled.ReturnedDone["Night"].SequenceEqual(ProfileMigrations.All)
+        && ProfileMigrations.Run(state, returned: reconciled.ReturnedDone).SequenceEqual(ProfileMigrations.All), "the update runs again on return; Night's copy had every update done");
     Require(On("draft.json") && On("presets/Day.json") && !On("presets/Night.json"), "the earlier version's files on; the returned preset keeps the pilot's off");
+});
+Test("Profile migration (REVIEW_R5): presets an earlier version saved come back updated, imports written before a change get it, a file saved after a failed try keeps its value", () =>
+{
+    var state = Path.GetFullPath(Path.Combine(root, "migration-r5")); if (Directory.Exists(state)) Directory.Delete(state, true);
+    Directory.CreateDirectory(Path.Combine(state, "presets"));
+    // As 0.7.0 saved it: Multi-threading without driver support false, Skip unused effects false (both written).
+    var old = JsonData.Serialize(new VrProfile { EngineOptimizations = true, EngineRecordersEmulatedLists = false, EngineIdleEffectSkip = false });
+    bool Updated(string text) => JsonData.Deserialize<VrProfile>(text) is { EngineRecordersEmulatedLists: null, EngineIdleEffectSkip: true };
+    // Every update done here already; two presets come back from set-aside copies: one an earlier version saved (its copy
+    // has no record), one this version saved (its copy's record lists every update).
+    Require(ProfileMigrations.Run(state).SequenceEqual(ProfileMigrations.All), "recorded");
+    File.WriteAllText(Path.Combine(state, "presets", "Kept.json"), old); File.WriteAllText(Path.Combine(state, "presets", "Mine.json"), old);
+    var returned = new Dictionary<string, IReadOnlyCollection<string>> { ["Kept"] = [], ["Mine"] = ProfileMigrations.All };
+    var log = new List<string>();
+    Require(ProfileMigrations.Run(state, log.Add, returned).Count == 0, "nothing new runs for the applied profile");
+    Require(Updated(File.ReadAllText(Path.Combine(state, "presets", "Kept.json"))) && File.ReadAllText(Path.Combine(state, "presets", "Mine.json")) == old,
+        "the preset an earlier version saved gets every update; the one this version saved keeps its values");
+    Require(log.Any(l => l.Contains("Kept.json")) && !log.Any(l => l.Contains("Mine.json")), "app.log names the updated preset: " + string.Join(" | ", log));
+    var copy = Path.Combine(root, "migration-r5-copy"); Directory.CreateDirectory(copy);
+    Require(ProfileMigrations.DoneIn(copy).Count == 0, "a copy without a record: no update done there");
+    File.Copy(ProfileMigrations.MarkerPath(state), ProfileMigrations.MarkerPath(copy));
+    Require(ProfileMigrations.DoneIn(copy).SequenceEqual(ProfileMigrations.All), "a copy with this version's record: every update done");
+    File.WriteAllText(ProfileMigrations.MarkerPath(copy), "{ damaged");
+    Require(ProfileMigrations.DoneIn(copy).SequenceEqual(ProfileMigrations.All), "a damaged record counts as done");
+    Directory.Delete(copy, true);
+
+    // Import: a file written before a change gets it; one written after keeps its values (it may be the pilot's choice).
+    Require(Updated(ProfileMigrations.ForImport(old, new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc))), "written before every change: every update");
+    var between = JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(old, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)));
+    Require(between is { EngineRecordersEmulatedLists: false, EngineIdleEffectSkip: true }, "written by 0.7.4: only the 0.7.5 updates");
+    Require(ProfileMigrations.ForImport(old, new DateTime(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc)) == old, "written after the changes: as it is");
+    var exported = Path.Combine(root, "migration-r5-export.json"); File.WriteAllText(exported, old);
+    File.SetLastWriteTimeUtc(exported, new DateTime(2026, 12, 2, 18, 0, 0, DateTimeKind.Utc));
+    var service = new ControlService(root, Path.Combine(root, "migration-r5-service"));
+    var importLog = new List<string>();
+    Require(service.LoadProfile(exported, imported: true, log: importLog.Add).EngineIdleEffectSkip && !service.LoadProfile(exported).EngineIdleEffectSkip
+        && importLog.Any(l => l.Contains(ProfileMigrations.IdleEffectSkipOn)), "Import of a 0.7.4 export gets the update; --profile reads the file as it is");
+
+    // A file locked at the start (readable) and saved by the app in that session: the next start leaves it as it is.
+    var fresh = Path.GetFullPath(Path.Combine(root, "migration-r5-locked")); if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
+    Directory.CreateDirectory(Path.Combine(fresh, "presets"));
+    string P(string name) => Path.Combine(fresh, "presets", name + ".json");
+    foreach (var name in new[] { "Saved", "Untouched", "Hidden" }) File.WriteAllText(P(name), old);
+    using (new FileStream(P("Saved"), FileMode.Open, FileAccess.Read, FileShare.Read))
+    using (new FileStream(P("Untouched"), FileMode.Open, FileAccess.Read, FileShare.Read))
+    using (new FileStream(P("Hidden"), FileMode.Open, FileAccess.Read, FileShare.None))
+        Require(ProfileMigrations.Run(fresh).Count == 0, "three files locked: not done yet");
+    var chosen = JsonData.Serialize(new VrProfile { Name = "Chosen", EngineOptimizations = true, EngineRecordersEmulatedLists = false, EngineIdleEffectSkip = false });
+    File.WriteAllText(P("Saved"), chosen);
+    File.WriteAllText(P("Hidden"), chosen); File.SetLastWriteTimeUtc(P("Hidden"), DateTime.UtcNow.AddMinutes(1));
+    var lockedLog = new List<string>();
+    Require(ProfileMigrations.Run(fresh, lockedLog.Add).SequenceEqual(ProfileMigrations.All), "the next start: done");
+    Require(File.ReadAllText(P("Saved")) == chosen && File.ReadAllText(P("Hidden")) == chosen && Updated(File.ReadAllText(P("Untouched"))),
+        "saved after the failed try (readable or not then): the pilot's values stay; the file nobody saved is updated");
+    Require(lockedLog.Count(l => l.Contains("was saved after the update could not write it")) == 2 * ProfileMigrations.All.Count, "app.log says why: " + string.Join(" | ", lockedLog));
+
+    // The start the app and the CLI's launch share: the applied profile with this start's updates.
+    var atStart = Path.GetFullPath(Path.Combine(root, "migration-r5-start")); if (Directory.Exists(atStart)) Directory.Delete(atStart, true);
+    Directory.CreateDirectory(atStart); var appliedPath = Path.Combine(atStart, "profile.json"); File.WriteAllText(appliedPath, old);
+    var started = ProfileMigrations.AtStart(atStart, appliedPath, null);
+    Require(started.Ran.SequenceEqual(ProfileMigrations.All) && started.MigratedApplied is { EngineRecordersEmulatedLists: null, EngineIdleEffectSkip: true } && File.ReadAllText(appliedPath) == old,
+        "the applied profile with the updates (its file unchanged)");
+    Require(ProfileMigrations.AtStart(atStart, appliedPath, null) is { Ran.Count: 0, MigratedApplied: null }, "a later start (the app after a CLI launch): nothing again");
+    Directory.Delete(state, true); Directory.Delete(fresh, true); Directory.Delete(atStart, true);
 });
 Test("Engine shader warm-up: settings in DcsQvCull.ini and warmup.json for the Engine page", () =>
 {

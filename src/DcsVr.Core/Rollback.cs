@@ -19,8 +19,13 @@ public sealed record PendingRollback(string From, string To, DateTimeOffset At, 
 /// GitHub is used.</summary>
 public sealed record RollbackTarget(string? Version, string? Reason);
 
-/// <summary>What the start found: a going back that did not happen was undone, or presets set aside came back.</summary>
-public sealed record RollbackReconciled(bool Undone, IReadOnlyList<string> ReturnedPresets);
+/// <summary>What the start found: a going back that did not happen was undone, or presets set aside came back.
+/// <paramref name="ReturnedDone"/>: each returned preset with the profile updates the record of the copy it came from
+/// lists as done (<see cref="ProfileMigrations.Run"/> gives it the others).</summary>
+public sealed record RollbackReconciled(bool Undone, IReadOnlyList<string> ReturnedPresets, IReadOnlyDictionary<string, IReadOnlyCollection<string>> ReturnedDone)
+{
+    public RollbackReconciled(bool undone, IReadOnlyList<string> returnedPresets) : this(undone, returnedPresets, new Dictionary<string, IReadOnlyCollection<string>>()) { }
+}
 
 /// <summary>
 /// Going back to the version installed before this one, one step only. The earlier version's own signed setup does the
@@ -54,6 +59,9 @@ public sealed class Rollback
     }
     public string Current { get; }
     public string VersionsRoot => VersionsIn(_state);
+    /// <summary>A going back was started and the app has not looked yet whether it happened: the profile files may be the
+    /// earlier version's (the CLI's launch then leaves them to the app's next start).</summary>
+    public bool GoingBackPending => File.Exists(PendingPath);
     private string PendingPath => Path.Combine(VersionsRoot, "going-back.json");
     private static string VersionsIn(string stateRoot) => Path.Combine(stateRoot, "versions");
     public static string RecordPath(string installRoot) => Path.Combine(installRoot, ".installer", "previous.json");
@@ -198,10 +206,14 @@ public sealed class Rollback
             }
             if (settings.Read() is { SkippedVersion: { } skipped } saved && !ReleaseVersion.IsNewer(skipped, Current)) settings.Save(saved with { SkippedVersion = null });
             var returned = new List<string>();
+            var done = new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.OrdinalIgnoreCase);
             if (ReleaseVersion.Parse(Current) is { } current)
                 foreach (var (folder, info) in Copies(_state).Where(c => c.Info is { SetAside: true, Returned: false }).OrderBy(c => c.Info.At))
                 {
                     if (ReleaseVersion.Parse(info.Version) is not { } version || version.CompareTo(current) > 0) continue;
+                    // The profile updates the copy's own record lists: none for the presets an earlier version saved (a
+                    // kept copy has no record), those of this version for the copy it set aside (REVIEW_R5 #3).
+                    var copyDone = ProfileMigrations.DoneIn(folder);
                     var presets = Path.Combine(folder, "presets");
                     if (Directory.Exists(presets))
                         foreach (var file in Directory.EnumerateFiles(presets, "*.json"))
@@ -210,10 +222,11 @@ public sealed class Rollback
                             if (File.Exists(destination)) continue;
                             Directory.CreateDirectory(Path.GetDirectoryName(destination)!); File.Copy(file, destination);
                             returned.Add(Path.GetFileNameWithoutExtension(file));
+                            done[Path.GetFileNameWithoutExtension(file)] = copyDone;
                         }
                     AtomicFile.WriteText(Path.Combine(folder, "info.json"), JsonSerializer.Serialize(info with { Returned = true }, Lenient));
                 }
-            return new(false, returned);
+            return new(false, returned, done);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NotSupportedException or InvalidDataException) { return new(false, []); }
     }
