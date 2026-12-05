@@ -265,6 +265,39 @@ bool UpdateGazeAndCheckHold(const std::vector<ViewInfo>& views) {
   return frame <= g_holdUntil.load();
 }
 
+// W1 no-submit ([Water] SkipHiddenWater 3 / 4, w1_water.h): this frame's four HMD cameras, as DCS culls them, for the
+// spatial guard. Written by the collect hook (Prepare, below) on the render thread before the frame's first pass, read
+// by w1's first water pass of the same frame (g_quadFrame is both sides' frame id). Each camera is its view's
+// image-plane corners at distance 1 along its forward axis, relative to its apex, in DCS's world axes (Frustum::corners,
+// winding order). HMD view order: periphery left, periphery right, focus left, focus right (the two periphery views in
+// collect order, each followed by its focus partner; the order DCS draws the views and w1 counts them, verified
+// 2026-10-11 by gProj FOV and gViewInv). A seqlock, so a reader on another thread never takes a torn copy.
+namespace w1cam {
+struct Cam {
+  bool ok = false;
+  double c[4][3] = {};
+};
+std::atomic<bool> g_want{false};  // w1: a no-submit mode is on (nothing is written otherwise)
+std::atomic<uint32_t> g_seq{0};
+uint64_t g_frame = 0;
+Cam g_cam[4];
+inline void Publish(uint64_t frame, const Cam (&cams)[4]) {
+  g_seq.fetch_add(1, std::memory_order_acq_rel);  // odd: being written
+  g_frame = frame;
+  for (int v = 0; v < 4; ++v) g_cam[v] = cams[v];
+  g_seq.fetch_add(1, std::memory_order_acq_rel);
+}
+// The cameras of `frame`; false when the last snapshot is of another frame (or none, or being written).
+inline bool Read(uint64_t frame, Cam (&out)[4]) {
+  const uint32_t s0 = g_seq.load(std::memory_order_acquire);
+  if (s0 & 1) return false;
+  const uint64_t f = g_frame;
+  for (int v = 0; v < 4; ++v) out[v] = g_cam[v];
+  std::atomic_thread_fence(std::memory_order_acquire);
+  return g_seq.load(std::memory_order_relaxed) == s0 && f == frame && s0 != 0;
+}
+}  // namespace w1cam
+
 // R123 (focus_twin.h, [Model] FocusTwin): the classified views of each collect call (this frame's cameras, before
 // the render graph runs). nullptr unless the focus twin is installed.
 using CollectTapFn = void (*)(uint32_t count, const uint8_t* infos, const std::vector<ViewInfo>& views);
@@ -439,6 +472,26 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
       scenecut::OnCamera(pos, fwd);
       break;
     }
+  // W1 no-submit's spatial guard: the four HMD cameras of this frame (w1cam above). Not ok unless both periphery views
+  // have a focus partner and every frustum decoded: w1 then draws the views.
+  if (w1cam::g_want.load(std::memory_order_relaxed)) {
+    w1cam::Cam cams[4];
+    const ViewInfo* per[2] = {};
+    int np = 0;
+    for (const ViewInfo& v : views)
+      if (v.role == 1 && v.partner >= 0 && np < 2) per[np++] = &v;
+    if (np == 2) {
+      const ViewInfo* hmd[4] = {per[0], per[1], &views[per[0]->partner], &views[per[1]->partner]};
+      for (int k = 0; k < 4; ++k) {
+        if (!hmd[k]->fr.valid) continue;
+        cams[k].ok = true;
+        for (int i = 0; i < 4; ++i)
+          cams[k].c[i][0] = hmd[k]->fr.corners[i].x, cams[k].c[i][1] = hmd[k]->fr.corners[i].y,
+          cams[k].c[i][2] = hmd[k]->fr.corners[i].z;
+      }
+    }
+    w1cam::Publish(g_quadFrame.load(std::memory_order_relaxed), cams);
+  }
   // Three views (engaged by the worker only with the engine on): the right periphery's strip, before R3's exclusion.
   const int tvRight = tvc::g_engaged.load(std::memory_order_relaxed) && !g_faulted.load()
                           ? TvPatch(count, infos, patches, maxPatches, patchedOut, views)
